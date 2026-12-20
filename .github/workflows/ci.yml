@@ -152,25 +152,26 @@ jobs:
       - name: Z3 SMT proofs, Quint simulation, ITF trace replay and negative controls
         run: cd tests/formal && npm ci --no-audit --no-fund && npm test
 
-  # The macOS unit tests: two jobs compile their binaries (./build.sh test build PKG: the window's,
-  # and the core's with the mod host), four run a quarter of them each on that build (tests/unit.py --shard I/4; the timing tests, alone and last,
-  # on 1/4), one runs every other test job (./build.sh test checks): each under 2 minutes, where a
-  # shard compiling the binaries itself was not (40-64 s of compile on a 3-core runner).
-  unit-build:
+  # The macOS unit tests (tests/unit.py), one package's share per job: each compiles its test
+  # binary itself (./build.sh test build PKG: the window's with the UI host; the core's with the mod
+  # and UI hosts and the signed hooks holder), then runs its chunks (--package PKG --shard I/N,
+  # balanced by tests/unit-weights.json; the package's timing tests alone and last on its shard 1).
+  # No artifact hand-off: they start with the other macOS jobs and leave the runners to the scenes.
+  # More shards for a package: add matrix rows (each I/N of the same N).
+  unit:
     runs-on: ${{ vars.DECKHAND_MACOS_RUNNER || 'macos-15' }} # arm64
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { pkg: src, files: "build/deckhand-core-tests* build/deckhand-ui-host*", artifact: unit-build-src }
-          # src/core/mod_host_test.odin runs build/deckhand-mod-host, src/core/launchd_test.odin the
-          # signed holders with test hooks (build.sh's hooks job); the UI supervisor tests (src/core)
-          # and the W06 proofs (src) run the headless UI host, build/deckhand-ui-host
-          - { pkg: src/core, files: "build/deckhand-core-unit-tests* build/deckhand-mod-host* build/deckhand-ui-host* build/deckhand-core-hooks build/deckhand-core-swapped", artifact: unit-build-core }
-    name: unit build (${{ matrix.pkg }})
-    outputs:
-      native: ${{ steps.lanes.outputs.native }}
+          - { pkg: src/core, shard: 1/1, id: core-1 }
+          - { pkg: src, shard: 1/2, id: src-1 }
+          - { pkg: src, shard: 2/2, id: src-2 }
+    name: unit (${{ matrix.pkg }} ${{ matrix.shard }})
+    env:
+      # the tests mostly wait on files and child processes (`unit: CPU` in the summary)
+      UNIT_JOBS: "5"
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
@@ -182,71 +183,18 @@ jobs:
       - uses: ./.github/actions/setup
         if: steps.lanes.outputs.native == 'true'
         with: { cef: "false", web: "true", submodules: "true" }
-      - name: The test binary
+      - name: The test binary (and the hosts and holder its tests run)
         if: steps.lanes.outputs.native == 'true'
         run: ./build.sh test build ${{ matrix.pkg }}
-      - name: Pack it for the unit jobs
-        if: steps.lanes.outputs.native == 'true'
-        env:
-          FILES: ${{ matrix.files }}
-          ARTIFACT: ${{ matrix.artifact }}
-        run: |
-          git rev-parse HEAD > build/.ci-commit
-          # what the tests run
-          # shellcheck disable=SC2086 # FILES: globs
-          tar -cf - build/.ci-commit $FILES | zstd -T0 -3 -q -o "$RUNNER_TEMP/$ARTIFACT.tar.zst"
-          ls -l "$RUNNER_TEMP/$ARTIFACT.tar.zst"
-      - uses: actions/upload-artifact@v4
-        if: steps.lanes.outputs.native == 'true'
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ runner.temp }}/${{ matrix.artifact }}.tar.zst
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
-
-  unit:
-    needs: unit-build
-    if: needs.unit-build.outputs.native == 'true'
-    runs-on: ${{ vars.DECKHAND_MACOS_RUNNER || 'macos-15' }} # arm64
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        shard: [1, 2, 3, 4]
-    name: unit (${{ matrix.shard }}/4)
-    env:
-      UNIT_JOBS: "3"
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      # Odin: src/core/launchd_test.odin builds the holder itself when the shipped one is not fresh
-      - uses: ./.github/actions/setup
-        with: { cef: "false", vendor: "false" }
-      - uses: actions/download-artifact@v4
-        with: { pattern: unit-build-*, merge-multiple: true, path: "${{ runner.temp }}" }
-      - name: Unpack the build (this commit's)
-        run: |
-          # -m: unpacked after the checkout, so newer than the sources
-          for f in unit-build-src unit-build-core; do
-            # each archive's own commit stamp: a missing or empty one cannot pass on the other's
-            rm -f build/.ci-commit
-            # to a file, then tar: macOS tar may stop reading at the end-of-archive marker, and a pipe
-            # then fails zstd on its padding (EPIPE) under pipefail; this way each one's error counts
-            zstd -dqf "$RUNNER_TEMP/$f.tar.zst" -o "$RUNNER_TEMP/$f.tar"
-            tar -xmf "$RUNNER_TEMP/$f.tar"
-            built=$(cat build/.ci-commit 2>/dev/null || :)
-            [ "$built" = "$(git rev-parse HEAD)" ] || { echo "::error::$f is of '${built:-no commit}', not $(git rev-parse HEAD)"; exit 1; }
-          done
       - name: Unit tests
-        run: python3 tests/unit.py --no-build --shard ${{ matrix.shard }}/4
+        if: steps.lanes.outputs.native == 'true'
+        run: python3 tests/unit.py --no-build --package ${{ matrix.pkg }} --shard ${{ matrix.shard }}
       # each chunk's seconds, for tests/unit-weights.json (tests/unit.py --merge-weights)
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.lanes.outputs.native == 'true'
         continue-on-error: true
         with:
-          name: unit-times-${{ matrix.shard }}
+          name: unit-times-${{ matrix.id }}
           path: build/unit-times.json
           retention-days: 30
           if-no-files-found: ignore
@@ -254,7 +202,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: unit-output-${{ matrix.shard }}
+          name: unit-output-${{ matrix.id }}
           path: build/unit
           if-no-files-found: ignore
 
@@ -706,7 +654,7 @@ jobs:
   # or was cancelled. A job skipped by the paths filter passes, as does one whose `needs:` failed
   # (it is skipped), which is why the jobs it needs are listed here too.
   ci-ok:
-    needs: [paths, holder-rev, core-boundary, web, pi, formal, unit-build, unit, unit-checks, linux-core, linux, scenes, scenes-build, scenes-main]
+    needs: [paths, holder-rev, core-boundary, web, pi, formal, unit, unit-checks, linux-core, linux, scenes, scenes-build, scenes-main]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

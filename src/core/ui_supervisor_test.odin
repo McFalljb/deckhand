@@ -328,6 +328,12 @@ ui_supervisor_sends_user_mod_files_and_pins :: proc(t: ^testing.T) {
 	got := uist_input(cfg_out, `"platform":"web"`)
 	testing.expect(t, strings.contains(got, `"trust":"user"`) && strings.contains(got, `"winners":{"deckhand.sidebar":"moda"}`), "the config carries the user's files and pins")
 
+	v, _ := jg.parse_string(got, .JSON, true, context.temp_allocator)
+	commands, _ := v.(json.Object)["user_commands"].(json.Array)
+	allowed := make(map[string]bool, context.temp_allocator)
+	for cmd in commands do allowed[string(cmd.(json.String))] = true
+	for spec in COMMAND_SPECS do testing.expect_value(t, allowed[spec.type], ui_bridge_untrusted_may(spec.type))
+
 	// nothing moved: the host stays; an override edited: a host on the new package
 	far := time.tick_add(time.tick_now(), 10 * time.Second)
 	testing.expect(t, !ui_supervisor_package_moved(far), "the same package: no restart")

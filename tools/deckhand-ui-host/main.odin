@@ -13,7 +13,8 @@ package deckhand_ui_host
 //       the config (JSON, read once and closed): {"package": {"files": [{path, provider, trust,
 //       source}]} (the bundled ui/, the user's <data_dir>/ui files as trust "user" and each
 //       approved running mod's approved ui/ bytes as trust "mod"), "winners": {"<component>":
-//       "<provider>"} (the user's pins), "look": "deckhand.graphite", "light": false,
+//       "<provider>"} (the user's pins), "user_commands": ["set_focus", ...] (Edit copy),
+//       "look": "deckhand.graphite", "light": false,
 //       "platform": "web"}; a later
 //       config.theme line changes the look and appearance. The host never
 //       reads a source from disk in this mode: the core sent the bytes it read (O_NOFOLLOW).
@@ -149,6 +150,9 @@ main :: proc() {
 		if plat, pok := cfg["platform"].(json.String); pok && plat != "" {
 			delete(hs.host.platform)
 			hs.host.platform = strings.clone(string(plat))
+		}
+		if commands, ok := cfg["user_commands"].(json.Array); ok {
+			uilua.host_set_user_commands(&hs.host, commands)
 		}
 		// the user's conflict-chooser pins (the window saves them): resolution by the pin, never load order
 		if w, wok := cfg["winners"].(json.Object); wok {

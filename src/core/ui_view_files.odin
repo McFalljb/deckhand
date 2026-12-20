@@ -40,7 +40,10 @@ uv_view_files :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: 
 	// The absolute-path index is local only. A browser gets checkout-relative
 	// names in the paged explorer, never this index or another machine's tree.
 	strings.write_string(b, `],"entries":[`)
-	if paths do uv_files_entries(b, s, preview = cp.explorer)
+	// The live Explorer reads visible, not the palette's duplicate index.
+	if paths && (!cp.explorer || s.layout.left_tab != .Files || ui_focus_widget(s.focus_widget) == "palette") {
+		uv_files_entries(b, s, preview = cp.explorer)
+	}
 	strings.write_byte(b, ']')
 	if scope.web && !scope.hub && s == &state {
 		if root := ui_web_files_root(); root != "" {
@@ -113,6 +116,7 @@ uv_view_docs :: proc(b: ^strings.Builder, s: ^State, paths: bool) {
 }
 
 UI_VIEW_FILES_MAX :: 500 // the Project Files entries projected at most
+UI_VIEW_EXPLORER_PAGE_MAX :: 200 // visible rows and selections on one Explorer page
 UI_VIEW_FILES_SKIP :: [?]string{".git", "node_modules", "build"}
 
 // Quick Open keeps only its best page. No borrowed file-list strings survive a
@@ -301,14 +305,14 @@ uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := fa
 	if s := cur(); s != nil && s.machine == 0 && (!web || !files_ad_hoc(s)) {
 		for tab in s.tabs do if et, ok := tab.kind.(Editor_Tab); ok && et.view == .File && et.preview do previews[et.path] = tab.id
 	}
-	page := clamp(requested, 0, max(0, len(rows)-1) / UI_VIEW_FILES_MAX)
-	start := page * UI_VIEW_FILES_MAX
+	page := clamp(requested, 0, max(0, len(rows)-1) / UI_VIEW_EXPLORER_PAGE_MAX)
+	start := page * UI_VIEW_EXPLORER_PAGE_MAX
 	uv_u(b, `,"page":`, u64(page))
-	uv_u(b, `,"pages":`, u64((len(rows) + UI_VIEW_FILES_MAX - 1) / UI_VIEW_FILES_MAX))
+	uv_u(b, `,"pages":`, u64((len(rows) + UI_VIEW_EXPLORER_PAGE_MAX - 1) / UI_VIEW_EXPLORER_PAGE_MAX))
 	prefix := strings.concatenate({root, "/"}, context.temp_allocator)
 	strings.write_string(b, `,"visible":[`)
 	n := 0
-	for r in rows[start:min(start + UI_VIEW_FILES_MAX, len(rows))] {
+	for r in rows[start:min(start + UI_VIEW_EXPLORER_PAGE_MAX, len(rows))] {
 		rel := r.path == root ? "" : strings.trim_prefix(r.path, prefix)
 		path := r.path
 		if web {

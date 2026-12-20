@@ -22,6 +22,7 @@ package uilua
 // Invariant (host_authoring_check): every excluded path is a user or mod file of the package,
 // every pin names a provider, and an excluded file never loaded into the current generation.
 
+import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
@@ -54,7 +55,8 @@ Inspect_Component :: struct {
 	trust:                                                       uiir.Trust,
 	overridden, restored:                                        bool,
 	has_bundled:                                                 bool, // a bundled component of this id exists (Restore default can act)
-	copyable:                                                    bool, // Edit a copy: bundled, and its copy would load (no bundled-only call)
+	copyable:                                                    bool, // no known bundled-only dependencies
+	outdated:                                                    bool, // the user copy names an older bundled source
 	extensions:                                                  []Inspect_Ext,
 	replacers:                                                   []Inspect_Replacer,
 	diagnostics:                                                 int,
@@ -323,8 +325,9 @@ host_user_copy :: proc(h: ^Host, id: string) -> (path: string, created: bool, er
 	c := find_component(h.cur, id, bundled_only = true)
 	if c == nil || c.trust != .Bundled do return "", false, fmt.tprintf("no bundled component %s", id)
 	if strings.contains(id, "/") || strings.has_prefix(id, ".") do return "", false, "a component id with a slash"
-	source := host_package_source(h, c.file)
-	if !source_copyable(source) do return "", false, fmt.tprintf("%s uses calls for bundled components only: a copy would not load", id)
+	file := host_package_file(h, c.file)
+	if !source_copyable(h, file) do return "", false, fmt.tprintf("%s requires bundled privileges", id)
+	source := fmt.tprintf("-- deckhand:copied-from %s sha256:%s\n%s", id, string(hex.encode(file.sha256[:], context.temp_allocator)), file.source)
 	path = host_override_path(h, id)
 	if path == "" do return "", false, "no data folder"
 	for dir in ([]string{fmt.tprintf("%s/ui", h.data_dir), fmt.tprintf("%s/ui/overrides", h.data_dir)}) {
@@ -354,21 +357,107 @@ host_user_copy :: proc(h: ^Host, id: string) -> (path: string, created: bool, er
 @(private, thread_local)
 user_copy_fault: bool
 
-// Calls only the bundled VM answers (deck.ui.inspect's snapshot, deck.ui.choose): a user copy of
-// a component making them runs in the untrusted VM, where they raise.
-BUNDLED_ONLY_CALLS :: [?]string{"deck.ui.inspect()", "deck.ui.choose("}
-
+// Lua long strings and block comments use matching [=*[ and ]=*] delimiters.
+// Zero bytes means an ordinary bracket; -1 means an unterminated literal.
 @(private)
-source_copyable :: proc(source: string) -> bool {
-	for call in BUNDLED_ONLY_CALLS do if strings.contains(source, call) do return false
+long_bracket :: proc(s: string) -> (value: string, bytes: int) {
+	if len(s) == 0 || s[0] != '[' do return "", 0
+	n := 1
+	for n < len(s) && s[n] == '=' do n += 1
+	if n == len(s) || s[n] != '[' do return "", 0
+	for j := n+1; j+n < len(s); j += 1 {
+		if s[j] == ']' && s[j+n] == ']' && s[j+1:j+n] == s[1:n] do return s[n+1:j], j+n+1
+	}
+	return "", -1
+}
+
+// Scan the literal forms used by bundled components. This is an authoring hint,
+// not an authority check: the VM and dispatch still enforce trust at runtime.
+@(private)
+source_copyable :: proc(h: ^Host, file: ^Package_File) -> bool {
+	if file == nil do return false
+	s := file.source
+	// Previous tokens, newest first. Skip whitespace and line comments, but
+	// keep quoted strings intact (e.g. the slot name "picker.library").
+	word :: proc(c: u8) -> bool {return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'}
+	prev: [5]string
+	after_command := false
+	for i := 0; i < len(s); {
+		start, c := i, s[i]
+		i += 1
+		if c <= ' ' do continue
+		if c == '-' && i < len(s) && s[i] == '-' {
+			i += 1
+			_, size := long_bracket(s[i:])
+			if size < 0 do return false
+			i += size
+			if size == 0 do for i < len(s) && s[i] != '\n' && s[i] != '\r' do i += 1
+			continue
+		}
+		// A literal followed by an operator is still a dynamic command.
+		if after_command && c != ',' && c != ')' do return false
+		after_command = prev[0] == "(" && prev[1] == "act" && prev[2] == "." && prev[3] == "deck"
+		value, size := long_bracket(s[start:])
+		if size < 0 do return false
+		if c == '"' || c == '\'' || size > 0 {
+			if size > 0 {
+				i = start + size
+			} else {
+				for i < len(s) && s[i] != c {
+					if s[i] == '\\' && i+1 < len(s) do i += 1
+					i += 1
+				}
+				if i == len(s) do return false
+				value = s[start+1:i]
+				i += 1
+			}
+			if prev[0] == "=" && prev[1] == "kind" && value == "native" do return false
+			if prev[0] == "(" && prev[1] == "native" do return false
+			if after_command {
+				allowed := h.user_command_ok != nil ? h.user_command_ok(value) : h.user_commands[value]
+				if !allowed do return false
+			}
+		} else if after_command {
+			return false
+		} else if c == '=' {
+			if i < len(s) && s[i] == '=' {
+				i += 1
+			} else if prev[1] != "local" {
+				switch prev[0] {
+				case "shortcut", "save_key", "file_keys", "replace_parent", "accept_files", "on_drag": return false
+				}
+			}
+		} else if c == '(' || c == '{' {
+			if prev == ([5]string{"after", ".", "timer", ".", "deck"}) do return false
+			if prev[1] == "." && prev[2] == "ui" {
+				if prev[0] == "native" do return false
+				if (prev[0] == "inspect" || prev[0] == "choose") && prev[3] == "." && prev[4] == "deck" do return false
+			}
+		} else if word(c) {
+			for i < len(s) && word(s[i]) do i += 1
+			if prev[0] == "." && slice.contains(BUNDLED_ONLY_SELECTORS[:], s[start:i]) do return false
+		}
+		prev = {s[start:i], prev[0], prev[1], prev[2], prev[3]}
+	}
 	return true
 }
 
-// A package file's source ("": not in the package).
 @(private)
-host_package_source :: proc(h: ^Host, path: string) -> string {
-	if h.has_pkg do for f in h.pkg.files do if f.path == path do return f.source
-	return ""
+host_package_file :: proc(h: ^Host, path: string) -> ^Package_File {
+	if h.has_pkg do for &f in h.pkg.files do if f.path == path do return &f
+	return nil
+}
+
+@(private)
+copy_outdated :: proc(id: string, bundled, user: ^Package_File) -> bool {
+	if bundled == nil || user == nil do return false
+	prefix := fmt.tprintf("-- deckhand:copied-from %s sha256:", id)
+	if !strings.has_prefix(user.source, prefix) do return false
+	rest := user.source[len(prefix):]
+	line, _ := strings.split_by_byte_iterator(&rest, '\n')
+	line = strings.trim_suffix(line, "\r")
+	if len(line) != 64 || strings.trim(line, "0123456789abcdefABCDEF") != "" do return false
+	return !strings.equal_fold(line, string(hex.encode(bundled.sha256[:], context.temp_allocator)))
 }
 
 // Every component of the generation compose is placing (else the current one), by id (temp).
@@ -398,7 +487,13 @@ host_inspect_components :: proc(h: ^Host) -> []Inspect_Component {
 		if by, _, _, ok := replacement_for(h, g, id); ok {
 			if r := resolve(h, g, by); r != nil do active = r
 		}
-		ic.copyable = has_bundled && source_copyable(host_package_source(h, base.file))
+		if has_bundled {
+			file := host_package_file(h, base.file)
+			ic.copyable = source_copyable(h, file)
+			if active.trust == .User && ic.overridden {
+				ic.outdated = copy_outdated(id, file, host_package_file(h, active.file))
+			}
+		}
 		ic.provider, ic.trust, ic.source, ic.slot = active.provider, active.trust, active.file, active.slot
 		exts := make([dynamic]Inspect_Ext, context.temp_allocator)
 		if active.slot != "" do append(&exts, Inspect_Ext{active.slot, active.provider, active.order})
@@ -479,7 +574,7 @@ inspect_snapshot_json :: proc(h: ^Host, redact: bool) -> string {
 		json_str(&b, c.slot)
 		strings.write_string(&b, `,"winner":`)
 		json_str(&b, c.winner)
-		fmt.sbprintf(&b, `,"overridden":%v,"restored":%v,"has_bundled":%v,"copyable":%v,"diagnostics":%d,"last_error":`, c.overridden, c.restored, c.has_bundled, c.copyable, c.diagnostics)
+		fmt.sbprintf(&b, `,"overridden":%v,"restored":%v,"has_bundled":%v,"copyable":%v,"outdated":%v,"diagnostics":%d,"last_error":`, c.overridden, c.restored, c.has_bundled, c.copyable, c.outdated, c.diagnostics)
 		json_str(&b, c.last_error)
 		strings.write_byte(&b, ',')
 		file_fields(h, &b, c.source, redact)

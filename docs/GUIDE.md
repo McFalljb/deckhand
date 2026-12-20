@@ -5758,7 +5758,10 @@ component, override a stock one (`<data_dir>/ui/overrides/<component id>.lua`) o
 (`deck.ui.replace`), and add themes. A mod's components live in `<data_dir>/mods/<id>/ui/`.
 **Edit UI** lists every component, who provides it and its status (Bundled, Modified, Added,
 Conflict, Error). Filter by component or provider, then expand the component name for
-**Open source**, **Edit copy** (when available) and restore actions. The bundled UI’s Lua memory
+**Open source**, **Edit copy** (when available) and restore actions. **Edit copy** is hidden
+when Deckhand detects features that only bundled components can use. Keep the first comment
+in your copy so Edit UI can flag it as **Outdated** if the bundled source changes. Your edits
+are never overwritten. The bundled UI’s Lua memory
 budget grows on demand for large workspaces, from 32 MiB up to 256 MiB. User components and mods
 keep their separate fixed limits. **Reload UI** reloads all components. **Kit gallery**, beside
 it, shows every `ui.kit` helper (buttons, fields, rows, status pills, tables and the rest) in its

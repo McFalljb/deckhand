@@ -627,8 +627,11 @@ diagnostic. It is read-only in `render`.
 - **Extend** adds a component to a slot beside what is there: nothing bundled changes.
 - **Override**: `<data_dir>/ui/overrides/<id>.lua` stands for the bundled component `<id>` until it
   is restored. Edit UI's **Edit a copy** writes the bundled source there first (never over an
-  existing file). It is not offered for a component calling `deck.ui.inspect()` or
-  `deck.ui.choose` (Edit UI itself): a copy runs as user code, where those raise.
+  existing file). Copies run as user code, so Edit UI hides this action when it detects
+  bundled-only calls, selectors, native controls or actions, restricted props or a `deck.act`
+  command that is not a literal name on the user allowlist. The first line, `-- deckhand:copied-from <id> sha256:<hex>`, records
+  the bundled source hash. `deck.ui.inspect()` reports `outdated: true` when that hash no
+  longer matches the bundled component, not when you edit your copy.
 - **Replace**: `deck.ui.replace(target, by)` puts `by` in the target's place. One provider replacing
   a component applies at once.
 - **Conflicts**: two or more providers replacing the same component is a conflict. Load order

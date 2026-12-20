@@ -780,11 +780,12 @@ proposal_remove_by_id :: proc(id: string) -> string {
 
 // ---- command handlers ----
 
-proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) {
+@(private = "package")
+proposal_list_collect :: proc(limit := 0, allocator := context.temp_allocator) -> (out: Atlas_Wire_Proposal_List, err: string) {
 	sync.lock(&pending_proposals_mu)
-	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
+	entries, lerr := pending_proposals_load_locked(allocator)
 	sync.unlock(&pending_proposals_mu)
-	if lerr != "" do return fail(lerr), false
+	if lerr != "" do return {}, lerr
 
 	// Load skills snapshot ONCE (0 disk reads warm) if any bulk customization proposal is present.
 	skills_snap: []Skill_Record
@@ -797,17 +798,51 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 		}
 	}
 
-	max_out := c.limit > 0 ? min(c.limit, PENDING_PROPOSALS_MAX_ENTRIES) : PENDING_PROPOSALS_MAX_ENTRIES
+	max_out := limit > 0 ? min(limit, PENDING_PROPOSALS_MAX_ENTRIES) : PENDING_PROPOSALS_MAX_ENTRIES
+	out.count = pending_proposals_active_count(entries[:])
 
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"count":%d,"proposals":[`, pending_proposals_active_count(entries[:]))
-	written := 0
+	list := make([dynamic]Atlas_Wire_Proposal, 0, min(out.count, max_out), allocator)
 	#reverse for p in entries {
 		if !proposal_is_active_kind(p.kind) do continue
-		if written >= max_out do break
-		if written > 0 do strings.write_byte(&b, ',')
-		written += 1
+		if len(list) >= max_out do break
 		pres := proposal_compute_presentation(p, skills_snap)
+		seen := p.seen_sessions > 0 ? p.seen_sessions : 1
+		append(&list, Atlas_Wire_Proposal{
+			id              = p.id,
+			kind            = p.kind,
+			signature       = p.signature,
+			scope_key       = p.scope_key,
+			scope_projects  = p.scope_projects,
+			scope_harnesses = p.scope_harnesses,
+			scope_models    = p.scope_models,
+			session_id      = p.session_id,
+			summary         = p.summary,
+			why             = p.why,
+			suggested_scope = p.suggested_scope,
+			seen_sessions   = seen,
+			similar_to      = p.similar_to,
+			conflict_note   = strings.clone(pres.conflict_note, allocator),
+			delivery        = strings.clone(pres.delivery, allocator),
+			target_file     = strings.clone(pres.target_file, allocator),
+			preview         = strings.clone(pres.preview, allocator),
+			capacity_note   = "",
+			target_locked   = false,
+			custom_cmd_type = p.custom_cmd_type,
+			created_ts      = p.created_ts,
+		})
+	}
+	out.proposals = list[:]
+	return out, ""
+}
+
+proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) {
+	out, lerr := proposal_list_collect(c.limit, context.temp_allocator)
+	if lerr != "" do return fail(lerr), false
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"count":%d,"proposals":[`, out.count)
+	for p, i in out.proposals {
+		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"id":`); json_quote(&b, p.id)
 		strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
 		strings.write_string(&b, `,"signature":`); json_quote(&b, p.signature)
@@ -819,13 +854,12 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 		strings.write_string(&b, `,"summary":`); json_quote(&b, p.summary)
 		strings.write_string(&b, `,"why":`); json_quote(&b, p.why)
 		strings.write_string(&b, `,"suggested_scope":`); json_quote(&b, p.suggested_scope)
-		seen := p.seen_sessions > 0 ? p.seen_sessions : 1
-		fmt.sbprintf(&b, `,"seen_sessions":%d`, seen)
+		fmt.sbprintf(&b, `,"seen_sessions":%d`, p.seen_sessions)
 		strings.write_string(&b, `,"similar_to":`); json_quote(&b, p.similar_to)
-		strings.write_string(&b, `,"conflict_note":`); json_quote(&b, pres.conflict_note)
-		strings.write_string(&b, `,"delivery":`); json_quote(&b, pres.delivery)
-		strings.write_string(&b, `,"target_file":`); json_quote(&b, pres.target_file)
-		strings.write_string(&b, `,"preview":`); json_quote(&b, pres.preview)
+		strings.write_string(&b, `,"conflict_note":`); json_quote(&b, p.conflict_note)
+		strings.write_string(&b, `,"delivery":`); json_quote(&b, p.delivery)
+		strings.write_string(&b, `,"target_file":`); json_quote(&b, p.target_file)
+		strings.write_string(&b, `,"preview":`); json_quote(&b, p.preview)
 		strings.write_string(&b, `,"capacity_note":""`)
 		strings.write_string(&b, `,"target_locked":false`)
 		strings.write_string(&b, `,"custom_cmd_type":`); json_quote(&b, p.custom_cmd_type)

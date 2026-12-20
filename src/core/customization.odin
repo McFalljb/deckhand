@@ -1614,7 +1614,8 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) {
+@(private = "package")
+adoption_list_collect :: proc(allocator := context.temp_allocator) -> (out: Atlas_Wire_Adoption_List) {
 	broot := adoption_backups_root(context.temp_allocator)
 	manifests := make([dynamic]Adoption_Manifest, 0, 8, context.temp_allocator)
 	if broot != "" && path_kind(broot) == .Dir && !memory_is_symlink_path(broot) {
@@ -1627,7 +1628,7 @@ adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) 
 				mpath := fmt.tprintf("%s/manifest.json", edir)
 				raw, exists, rerr := memory_read_text_nofollow(mpath, context.temp_allocator)
 				if rerr != "" || !exists do continue
-				if m, mok := adoption_parse_manifest(raw, context.temp_allocator); mok {
+				if m, mok := adoption_parse_manifest(raw, allocator); mok {
 					append(&manifests, m)
 				}
 			}
@@ -1637,12 +1638,62 @@ adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) 
 		if a.ts != b.ts do return a.ts > b.ts
 		return a.id > b.id
 	})
+	if len(manifests) > 0 {
+		list := make([]Atlas_Wire_Adoption, len(manifests), allocator)
+		for m, i in manifests {
+			rs: []Atlas_Wire_Adoption_Symlink
+			if len(m.removed_symlinks) > 0 {
+				rs = make([]Atlas_Wire_Adoption_Symlink, len(m.removed_symlinks), allocator)
+				for s, si in m.removed_symlinks {
+					rs[si] = {link_path = s.link_path, target = s.target}
+				}
+			}
+			list[i] = {
+				id               = m.id,
+				kind             = m.kind,
+				harness          = m.harness,
+				account          = m.account,
+				source_path      = m.source_path,
+				dest_path        = m.dest_path,
+				archived         = m.archived,
+				backup_rel       = m.backup_rel,
+				ts               = m.ts,
+				restored         = m.restored,
+				restored_ts      = m.restored_ts,
+				removed_symlinks = rs,
+			}
+		}
+		out.adoptions = list
+	}
+	return
+}
 
+adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) {
+	out := adoption_list_collect(context.temp_allocator)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"adoptions":[`)
-	for m, i in manifests {
+	for m, i in out.adoptions {
 		if i > 0 do strings.write_byte(&b, ',')
-		adoption_write_manifest_json(&b, m)
+		strings.write_string(&b, `{"id":`); json_quote(&b, m.id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, m.kind)
+		strings.write_string(&b, `,"harness":`); json_quote(&b, m.harness)
+		strings.write_string(&b, `,"account":`); json_quote(&b, m.account)
+		strings.write_string(&b, `,"source_path":`); json_quote(&b, m.source_path)
+		strings.write_string(&b, `,"dest_path":`); json_quote(&b, m.dest_path)
+		fmt.sbprintf(&b, `,"archived":%s`, m.archived ? "true" : "false")
+		strings.write_string(&b, `,"backup_rel":`); json_quote(&b, m.backup_rel)
+		fmt.sbprintf(&b, `,"ts":%d,"restored":%s,"restored_ts":%d`, m.ts, m.restored ? "true" : "false", m.restored_ts)
+		if len(m.removed_symlinks) > 0 {
+			strings.write_string(&b, `,"removed_symlinks":[`)
+			for rs, ri in m.removed_symlinks {
+				if ri > 0 do strings.write_byte(&b, ',')
+				strings.write_string(&b, `{"link_path":`); json_quote(&b, rs.link_path)
+				strings.write_string(&b, `,"target":`); json_quote(&b, rs.target)
+				strings.write_byte(&b, '}')
+			}
+			strings.write_byte(&b, ']')
+		}
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `]}`)
 	return {ok = true, data = strings.to_string(b)}, false

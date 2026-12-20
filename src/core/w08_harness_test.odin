@@ -11,6 +11,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
@@ -733,16 +734,18 @@ agent_setup_wire :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Ledger_Undo{change_id = u64(w8_num(o, "change_id"))}, ui).ok)
 	testing.expect_value(t, w8_read(catalog_file_path()), before)
 	catalog_native_sources = true
-	path := fmt.tprintf("%s/.pi/prompts/ship.md", e.proj_dir)
+	path := fmt.tprintf("%s/.deckhand/prompts/ship.md", e.proj_dir)
+	native_pi_path := fmt.tprintf("%s/.pi/prompts/ship.md", e.proj_dir)
 	testing.expect(t, !os.exists(path))
 	p := w8_obj(t, run_command(prompt, ui))
 	testing.expect(t, os.exists(path) && w8_read(path) == "")
+	testing.expect(t, !os.exists(native_pi_path))
 	testing.expect(t, w8_num(p, "change_id") > 0 && w8_str(p, "path") == path)
 	testing.expect(t, strings.contains(run_command(Ledger_List{}, ui).data, path))
 	testing.expect(t, tk_write(path, "untouched"))
 	testing.expect(t, !run_command(prompt, ui).ok)
 	testing.expect_value(t, w8_read(path), "untouched")
-	testing.expect(t, strings.contains(run_command(Catalog_List{project_id = 42}, ui).data, `"prompt:pi:ship"`))
+	testing.expect(t, strings.contains(run_command(Catalog_List{project_id = 42}, ui).data, `"prompt:ship"`))
 	testing.expect(t, !run_command(Prompt_Create{harness = "pi", scope = "global", name = "../x"}, ui).ok)
 	testing.expect(t, !run_command(Prompt_Create{harness = "codex", scope = "global", name = "test"}, ui).ok)
 	testing.expect(t, !run_command(Prompt_Create{harness = "pi", scope = "project", name = "x"}, ui).ok)
@@ -757,38 +760,45 @@ agent_setup_sources :: proc(t: ^testing.T) {
 		os.make_directory_all(dir)
 		testing.expect(t, tk_write(fmt.tprintf("%s/custom.md", dir), "---\nharnesses: [pi]\n---\nReview."))
 	}
-	for pid in ([]u64{0, 42}) {
-		for h in ([]string{"pi", "claude"}) {
-			cmd := Prompt_Create{project_id = pid, harness = h, scope = pid == 0 ? "global" : "project", name = "ship"}
-			testing.expect(t, run_command(cmd, ui).ok)
-		}
-	}
+	// Managed global and project prompts go to Deckhand's library/project folders (shared across pi & Claude).
+	testing.expect(t, run_command(Prompt_Create{project_id = 0, harness = "pi", scope = "global", name = "ship"}, ui).ok)
+	testing.expect(t, !run_command(Prompt_Create{project_id = 0, harness = "claude", scope = "global", name = "ship"}, ui).ok)
+	testing.expect(t, run_command(Prompt_Create{project_id = 42, harness = "claude", scope = "project", name = "ship"}, ui).ok)
+	testing.expect(t, !run_command(Prompt_Create{project_id = 42, harness = "pi", scope = "project", name = "ship"}, ui).ok)
+	// Native harness prompt files remain read-only discovery (found_by_harness = true).
+	testing.expect(t, tk_write(fmt.tprintf("%s/.pi/agent/prompts/native-pi.md", e.home_dir), "Native pi."))
+	testing.expect(t, tk_write(fmt.tprintf("%s/.claude/commands/native-cl.md", e.home_dir), "Native claude."))
 	state.layout.left_tab = .Tools
 	cp := Ui_Control_Plane{has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
 	ui_cp_catalog(&cp)
 	found := 0
 	for x in cp.tools {
 		switch x.global.id {
-		case "prompt:pi:ship", "prompt:claude:ship":
-			testing.expect(t, x.found_by_harness && x.local && strings.has_prefix(x.origin, e.proj_dir))
+		case "prompt:ship":
+			testing.expect(t, !x.found_by_harness && x.owner == "user" && x.local && strings.has_prefix(x.origin, e.proj_dir))
+		case "prompt:pi:native-pi":
+			testing.expect(t, x.found_by_harness && x.owner == "pi" && !x.local)
+		case "prompt:claude:native-cl":
+			testing.expect(t, x.found_by_harness && x.owner == "claude" && !x.local)
 		case "subagent:custom": testing.expect(t, x.all && x.of == 3 && x.on == 3)
 		case "profile:project:custom": testing.expect(t, !x.all && x.of == 3 && x.on == 2)
 		case: continue
 		}
 		found += 1
 	}
-	testing.expect_value(t, found, 4)
+	testing.expect_value(t, found, 5)
 	// A path that reappears between scans must wait for rediscovery before
 	// its project-local prompts and profiles enter the library again.
 	find_project(42).missing = true
 	for d in catalog_native_defs() do testing.expect(t, d.project != e.proj_dir, d.id)
 	find_project(42).missing = false
 	testing.expect(t, !os.exists(catalog_file_path()))
-	r := w8_obj(t, run_command(Catalog_Set_Activations{changes = {"42/profile:project:custom=off", "43/subagent:custom=off"}}, ui))
+	r := w8_obj(t, run_command(Catalog_Set_Activations{changes = {"42/profile:project:custom=off", "43/subagent:custom=off", "42/prompt:ship=off"}}, ui))
 	ui_cp_catalog(&cp)
 	for x in cp.tools {
 		if x.global.id == "profile:project:custom" do testing.expect(t, !x.project.on && x.on == 1)
 		if x.global.id == "subagent:custom" do testing.expect(t, x.project.on && x.on == 2)
+		if x.global.id == "prompt:ship" do testing.expect(t, !x.project.on && x.on == 2)
 	}
 	u := run_command(Ledger_Undo{change_id = u64(w8_num(r, "change_id"))}, ui)
 	testing.expect(t, u.ok, u.error)
@@ -1046,8 +1056,12 @@ agent_setup_prompt_copy :: proc(t: ^testing.T) {
 	assert(tk_write(fmt.tprintf("%s/extensions.json", pi), `{}`))
 	body :: "---\ndescription: Review\n---\nAssess the change.\n"
 	assert(tk_write(fmt.tprintf("%s/prompts/review.md", pi), body))
+	// Atlas's protected <notes_root>/prompts/review.md must remain untouched.
+	atlas_review := fmt.tprintf("%s/prompts/review.md", e.notes)
+	assert(tk_write(atlas_review, "Atlas review prompt"))
 	ui := Caller{kind = .UI}
-	path := fmt.tprintf("%s/.pi/agent/prompts/review.md", e.home_dir)
+	path := fmt.tprintf("%s/instructions/prompts/review.md", e.notes)
+	native_pi := fmt.tprintf("%s/.pi/agent/prompts/review.md", e.home_dir)
 	for from in ([]string{"skill:review", "prompt:pi:other", "prompt:claude:review", "prompt:pi:review"}) {
 		cmd, err := parse_command(fmt.tprintf(`{{"type":"prompt_create","harness":"pi","scope":"global","name":"review","from":%q}}`, from), context.temp_allocator)
 		if !testing.expect_value(t, err, "") do return
@@ -1060,9 +1074,130 @@ agent_setup_prompt_copy :: proc(t: ^testing.T) {
 		testing.expect_value(t, w8_str(receipt, "path"), path)
 		testing.expect(t, w8_num(receipt, "change_id") > 0)
 		testing.expect_value(t, w8_read(path), body)
+		testing.expect(t, !os.exists(native_pi))
+		testing.expect_value(t, w8_read(atlas_review), "Atlas review prompt")
 		assert(tk_write(path, "my copy"))
 		testing.expect(t, !run_command(cmd, ui).ok)
 		testing.expect_value(t, w8_read(path), "my copy")
+	}
+}
+
+@(test)
+library_prompts_contract :: proc(t: ^testing.T) {
+	e := w8_begin(t, "libprompts")
+	ui := Caller{kind = .UI}
+	catalog_native_sources = true
+	pi := fmt.tprintf("%s/pi-int", e.root)
+	old_pi := pi_integration_override
+	pi_integration_override = pi
+	defer pi_integration_override = old_pi
+	testing.expect(t, tk_write(fmt.tprintf("%s/extensions.json", pi), `{}`))
+	testing.expect(t, tk_write(fmt.tprintf("%s/prompts/review.md", pi), "Bundled review.\n"))
+	atlas_review := fmt.tprintf("%s/prompts/review.md", e.notes)
+	testing.expect(t, tk_write(atlas_review, "Atlas protected review.\n"))
+
+	// 1. Create global and project prompts in Deckhand's library/project folders (never harness dirs or <notes>/prompts/).
+	g_res := w8_obj(t, run_command(Prompt_Create{harness = "pi", scope = "global", name = "deploy"}, ui))
+	p_res := w8_obj(t, run_command(Prompt_Create{harness = "claude", scope = "project", project_id = 42, name = "local-only"}, ui))
+	g_path := fmt.tprintf("%s/instructions/prompts/deploy.md", e.notes)
+	p_path := fmt.tprintf("%s/.deckhand/prompts/local-only.md", e.proj_dir)
+	testing.expect_value(t, w8_str(g_res, "path"), g_path)
+	testing.expect_value(t, w8_str(p_res, "path"), p_path)
+	testing.expect(t, tk_write(g_path, "Global deploy.\n"))
+	testing.expect(t, tk_write(p_path, "Project local.\n"))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/.pi/agent/prompts/deploy.md", e.home_dir)))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/.claude/commands/deploy.md", e.home_dir)))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/.claude/commands/local-only.md", e.proj_dir)))
+	testing.expect_value(t, w8_read(atlas_review), "Atlas protected review.\n")
+
+	// Native prompts stay read-only discovery with found_by_harness = true.
+	testing.expect(t, tk_write(fmt.tprintf("%s/.pi/agent/prompts/nat-pi.md", e.home_dir), "Native pi.\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/.claude/commands/nat-cl.md", e.home_dir), "Native claude.\n"))
+
+	// 2. Ownership & per-project toggling via catalog_resolve.
+	f, _, _, lerr := catalog_load()
+	testing.expect_value(t, lerr, "")
+	defs := catalog_defs(&f)
+	for h in ([]string{"pi", "claude"}) {
+		r_glob := catalog_resolve(&f, defs, {e.proj_dir, h, ""}, "prompt:deploy")
+		r_loc_a := catalog_resolve(&f, defs, {e.proj_dir, h, ""}, "prompt:local-only")
+		r_loc_b := catalog_resolve(&f, defs, {e.proj_b, h, ""}, "prompt:local-only")
+		testing.expect(t, r_glob.on && !r_glob.native)
+		testing.expect(t, r_loc_a.on && !r_loc_a.native)
+		testing.expect(t, !r_loc_b.on && r_loc_b.source == .Missing)
+	}
+	r_nat_pi := catalog_resolve(&f, defs, {e.proj_dir, "pi", ""}, "prompt:pi:nat-pi")
+	r_nat_cl := catalog_resolve(&f, defs, {e.proj_dir, "claude", ""}, "prompt:claude:nat-cl")
+	testing.expect(t, r_nat_pi.on && r_nat_pi.native)
+	testing.expect(t, r_nat_cl.on && r_nat_cl.native)
+
+	// Toggle global prompt OFF in project 42 only.
+	testing.expect(t, run_command(Catalog_Set_Activations{changes = {"42/prompt:deploy=off"}}, ui).ok)
+
+	// 3. Pi launch delivery receives ONLY active library/project prompts for each workspace.
+	pi_a_tools := catalog_launch("pi", e.proj_dir, project_id = 42)
+	pi_b_tools := catalog_launch("pi", e.proj_b, project_id = 43)
+	pi_a := prompts_launch_files_for("pi", e.proj_dir, &pi_a_tools)
+	pi_b := prompts_launch_files_for("pi", e.proj_b, &pi_b_tools)
+	testing.expect_value(t, len(pi_a), 1)
+	if len(pi_a) == 1 do testing.expect_value(t, pi_a[0].path, p_path)
+	testing.expect_value(t, len(pi_b), 1)
+	if len(pi_b) == 1 do testing.expect_value(t, pi_b[0].path, g_path)
+
+	// 4. Claude Code staged plugin dir receives ONLY active prompts under <staged>/commands/<name>.md.
+	bundled := fmt.tprintf("%s/bundled-claude", e.root)
+	testing.expect(t, tk_write(fmt.tprintf("%s/.claude-plugin/plugin.json", bundled), `{"name":"deckhand"}`))
+	testing.expect(t, tk_write(fmt.tprintf("%s/hooks/hooks.json", bundled), `{}`))
+	testing.expect(t, tk_write(fmt.tprintf("%s/skills/deckhand/SKILL.md", bundled), "skill\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/bin/deckhand", bundled), "#!/bin/sh\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/bin/pi-desk", bundled), "#!/bin/sh\n"))
+
+	cl_a_tools := catalog_launch("claude", e.proj_dir, project_id = 42)
+	cl_b_tools := catalog_launch("claude", e.proj_b, project_id = 43)
+	staged_a := claude_staged_plugin_dir(bundled, 0, context.temp_allocator, e.proj_dir, &cl_a_tools)
+	staged_b := claude_staged_plugin_dir(bundled, 0, context.temp_allocator, e.proj_b, &cl_b_tools)
+	testing.expect(t, staged_a != staged_b)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/commands/deploy.md", staged_a)))
+	testing.expect_value(t, w8_read(fmt.tprintf("%s/commands/local-only.md", staged_a)), "Project local.\n")
+	testing.expect_value(t, w8_read(fmt.tprintf("%s/commands/deploy.md", staged_b)), "Global deploy.\n")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/commands/local-only.md", staged_b)))
+
+	// 5. Project prompt shadowing a bundled pi prompt suppresses bundled only in that project,
+	//    even when turned off there; other projects keep the bundled copy.
+	testing.expect(t, !catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
+	testing.expect(t, !catalog_launch("pi", e.proj_b, project_id = 43).off["prompt:pi:review"])
+	testing.expect(t, run_command(Prompt_Create{harness = "pi", scope = "project", project_id = 42, name = "review"}, ui).ok)
+	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
+	testing.expect(t, !catalog_launch("pi", e.proj_b, project_id = 43).off["prompt:pi:review"])
+	testing.expect(t, run_command(Catalog_Set_Activations{changes = {"42/prompt:review=off"}}, ui).ok)
+	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:pi:review"])
+	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).off["prompt:review"])
+	testing.expect(t, !catalog_launch("pi", e.proj_b, project_id = 43).off["prompt:pi:review"])
+
+	// 6. Symlink safety: symlinked prompt files or directories are refused by discovery, creation, and staging.
+	outside := fmt.tprintf("%s/outside.md", e.root)
+	testing.expect(t, tk_write(outside, "Secret outside.\n"))
+	sym_file := fmt.tprintf("%s/instructions/prompts/evil.md", e.notes)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(sym_file, context.temp_allocator)) == .OK)
+	testing.expect(t, !run_command(Prompt_Create{harness = "pi", scope = "global", name = "evil"}, ui).ok)
+	cl_b_tools2 := catalog_launch("claude", e.proj_b, project_id = 43)
+	staged_b2 := claude_staged_plugin_dir(bundled, 0, context.temp_allocator, e.proj_b, &cl_b_tools2)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/commands/evil.md", staged_b2)))
+	for pf in prompts_launch_files_for("pi", e.proj_b, &pi_b_tools) {
+		testing.expect(t, pf.name != "evil")
+	}
+	os.remove(sym_file)
+
+	// Symlinked <project>/.deckhand/prompts directory is refused cleanly.
+	sym_target_dir := fmt.tprintf("%s/elsewhere-prompts", e.root)
+	os.make_directory_all(sym_target_dir)
+	testing.expect(t, tk_write(fmt.tprintf("%s/hijack.md", sym_target_dir), "Hijack.\n"))
+	os.make_directory_all(fmt.tprintf("%s/.deckhand", e.proj_c))
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(sym_target_dir, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/.deckhand/prompts", e.proj_c), context.temp_allocator)) == .OK)
+	testing.expect(t, !run_command(Prompt_Create{harness = "pi", scope = "project", project_id = 44, name = "fresh"}, ui).ok)
+	pi_c_tools := catalog_launch("pi", e.proj_c, project_id = 44)
+	for pf in prompts_launch_files_for("pi", e.proj_c, &pi_c_tools) {
+		testing.expect(t, pf.name != "hijack")
 	}
 }
 

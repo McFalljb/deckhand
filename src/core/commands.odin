@@ -4006,6 +4006,9 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 		term_note(t, "Pi cannot start until managed Antigravity skill links can be checked.")
 		return false
 	}
+	for pf in prompts_launch_files_for("pi", cwd, &tools) {
+		append(&argv, "--prompt-template", pf.path)
+	}
 	pi_reload_record_start(tab, launch) // its extensions, stamp and folder: a later change offers a reload or restart
 	// extras is the Settings baseline reload_outdated compares; names records the actual argv.
 	tab.reload.names = names

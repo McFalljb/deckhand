@@ -1178,12 +1178,13 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 			for f in PLUGIN_FILES do add(w, fmt.tprintf("%s/%s", plugin, f), "", .File, ids)
 			add(w, fmt.tprintf("%s/agents", plugin), "", .Folder, ids)
 		}
-		// Deckhand unified instructions (Claude-relevant files only; cold-start safe) & exported Claude skill plugin dirs.
+		// Deckhand unified instructions (Claude-relevant files only; cold-start safe), managed prompts & exported Claude skill plugin dirs.
 		if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
 			add(w, fmt.tprintf("%s/AGENTS.md", idir), "", .File, ids)
 			add(w, fmt.tprintf("%s/CLAUDE.md", idir), "", .File, ids)
 			add(w, fmt.tprintf("%s/overrides.json", idir), "", .File, ids)
 			add(w, fmt.tprintf("%s/agents", idir), "", .Subagent_Profiles, ids)
+			add(w, fmt.tprintf("%s/prompts", idir), "", .Folder, ids)
 		}
 		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
 			add(w, fmt.tprintf("%s/claude-plugin/skills", exp_root), "", .Folder, ids)
@@ -1208,6 +1209,7 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 			}
 			add(w, fmt.tprintf("%s/.mcp.json", c), c, .File, ids)
 			for f in RESTART_FOLDERS do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Folder, ids)
+			add(w, fmt.tprintf("%s/.deckhand/prompts", c), c, .Folder, ids)
 			for f in NEW_FOLDERS do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Exists, ids)
 			for f in ([]string{"settings.json", "settings.local.json"}) do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Keys, ids)
 		}

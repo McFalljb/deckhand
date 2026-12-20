@@ -3172,6 +3172,15 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 			exec = af.exec,
 		})
 	}
+	prompt_cmds := prompts_export_claude_commands(project_cwd, context.temp_allocator, tools)
+	has_commands := len(prompt_cmds) > 0
+	for pf in prompt_cmds {
+		append(&files, Claude_Staged_File {
+			rel  = pf.rel,
+			data = pf.data,
+			exec = pf.exec,
+		})
+	}
 
 	// Compute deterministic content hash over all staged files.
 	hctx: sha2.Context_256
@@ -3226,7 +3235,8 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 			claude_stage_mkdir(fmt.tprintf("%s/skills", tmp_dir)) &&
 			claude_stage_mkdir(fmt.tprintf("%s/skills/deckhand", tmp_dir)) &&
 			claude_stage_mkdir(fmt.tprintf("%s/bin", tmp_dir)) &&
-			claude_stage_mkdir(fmt.tprintf("%s/agents", tmp_dir))
+			claude_stage_mkdir(fmt.tprintf("%s/agents", tmp_dir)) &&
+			(!has_commands || claude_stage_mkdir(fmt.tprintf("%s/commands", tmp_dir)))
 		if ok {
 			for f in files {
 				if !claude_stage_write_file(fmt.tprintf("%s/%s", tmp_dir, f.rel), f.data, f.exec) {

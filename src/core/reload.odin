@@ -1135,11 +1135,16 @@ reload_build :: proc(cwds: []string) {
 			add_dir(fmt.tprintf("%s/prompts", pd), "")
 			add_dir(fmt.tprintf("%s/rules", pd), "")
 		}
-		// Deckhand unified instructions (pi-relevant files only; cold-start safe) & exported pi skills.
+		// Deckhand unified instructions (pi-relevant files only; cold-start safe), managed prompts & exported pi skills.
 		if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
 			add_file(fmt.tprintf("%s/AGENTS.md", idir), "")
 			add_file(fmt.tprintf("%s/pi.md", idir), "")
 			add_file(fmt.tprintf("%s/overrides.json", idir), "")
+			add_dir(fmt.tprintf("%s/prompts", idir), "")
+		}
+		for c in cwds {
+			if c == RELOAD_SCOPE_ATLAS do continue
+			add_dir(fmt.tprintf("%s/.deckhand/prompts", c), c)
 		}
 		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
 			add_dir(fmt.tprintf("%s/pi", exp_root), "")

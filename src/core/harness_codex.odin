@@ -57,18 +57,18 @@ codex_materialize :: proc(ctx: Launch_Ctx) -> (launch: Launch_Spec, why: string)
 		return {}, why
 	}
 	tools := catalog_launch("codex", cwd, s)
+	managed_overrides: []string
+	if tools.managed_only {
+		managed_overrides = codex_managed_only_overrides(claude_account_dir(ct.account, .Codex), user)
+	}
 	args: []string
 	awhy: string
 	if plain != "" {
-		args, awhy = codex_plain_args(cwd, ct.session_id, user)
+		args, awhy = codex_plain_args(cwd, ct.session_id, user, managed_overrides)
 	} else {
 		agent_overrides: []string
 		if codex_agents_allowed(codex_ver, user) {
 			agent_overrides, _ = codex_staged_agent_overrides(tab_id, cwd, context.temp_allocator, &tools)
-		}
-		managed_overrides: []string
-		if tools.managed_only {
-			managed_overrides = codex_managed_only_overrides(claude_account_dir(ct.account, .Codex), user)
 		}
 		args, awhy = codex_args(cli, cwd, ct.session_id, user, agent_overrides, managed_overrides)
 	}

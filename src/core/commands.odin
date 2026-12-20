@@ -1031,11 +1031,11 @@ Command :: union {
 	Inspect_Comment, // session-addressed UI picks (comments.odin)
 	Forget_Workspace,
 	Catalog_Set_Activations,
-	Catalog_Set_Policy,
 	Prompt_Create,
 	Set_Harness_Model,
 	Set_Project_Harness,
 	Reset_Project_Harnesses,
+	Catalog_Set_Policy,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,

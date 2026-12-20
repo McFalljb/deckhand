@@ -555,7 +555,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		}
 	}
 	if cp.has_project {
-		digest := catalog_digest_ids(active[:], cp.managed_only_effective)
+		digest := catalog_digest_ids(active[:], cp.managed_only_effective, cp.harness == "pi" && cp.managed_only_default)
 		for &t in tools do catalog_runtime(&t.project, pctx, digest, obs, has_tab)
 	}
 	cp.tools = tools

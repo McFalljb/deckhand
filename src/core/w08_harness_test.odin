@@ -1296,8 +1296,19 @@ w08_managed_only_policy_and_authority :: proc(t: ^testing.T) {
 	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).managed_only, "workspace managed_only survives empty tool overrides")
 
 	// 6. Library default "on" + project 43 explicit "off" + project 42 "inherit".
+	//    Pi's launch digest must also change when library default flips even while a project
+	//    has an explicit "on" or "off" override (because DECKHAND_AGY_MANAGED_ONLY follows library default).
+	d_pi_42_pinned_on_lib_off := catalog_launch("pi", e.proj_dir, project_id = 42).digest
+	testing.expect(t, run_command(Catalog_Set_Policy{project_id = 43, managed_only = "off"}, ui).ok)
+	d_pi_43_pinned_off_lib_off := catalog_launch("pi", e.proj_b, project_id = 43).digest
+	testing.expect_value(t, d_pi_43_pinned_off_lib_off, base_digest)
 	r_lib := w8_obj(t, run_command(Catalog_Set_Policy{project_id = 0, managed_only = "on"}, ui))
 	testing.expect(t, w8_bool(r_lib, "managed_only_default") && w8_bool(r_lib, "managed_only_effective"))
+	d_pi_42_pinned_on_lib_on := catalog_launch("pi", e.proj_dir, project_id = 42).digest
+	d_pi_43_pinned_off_lib_on := catalog_launch("pi", e.proj_b, project_id = 43).digest
+	testing.expect(t, d_pi_42_pinned_on_lib_on != d_pi_42_pinned_on_lib_off, "pi digest must change on library default flip while project is pinned on")
+	testing.expect(t, d_pi_43_pinned_off_lib_on != d_pi_43_pinned_off_lib_off, "pi digest must change on library default flip while project is pinned off")
+	testing.expect(t, d_pi_42_pinned_on_lib_on != d_pi_43_pinned_off_lib_on, "pinned on vs pinned off stay distinct")
 	r_off := w8_obj(t, run_command(Catalog_Set_Policy{project_id = 43, managed_only = "off"}, ui))
 	testing.expect(t, w8_bool(r_off, "managed_only_default") && w8_str(r_off, "managed_only_here") == "off" && !w8_bool(r_off, "managed_only_effective"))
 	r_inh := w8_obj(t, run_command(Catalog_Set_Policy{project_id = 42, managed_only = "inherit"}, ui))
@@ -1305,6 +1316,9 @@ w08_managed_only_policy_and_authority :: proc(t: ^testing.T) {
 	testing.expect(t, catalog_launch("pi", e.proj_dir, project_id = 42).managed_only)
 	testing.expect(t, !catalog_launch("pi", e.proj_b, project_id = 43).managed_only)
 	testing.expect(t, catalog_launch("agy", e.proj_b, project_id = 43).managed_only, "global_only harness follows library default even when project is off")
+	// catalog_list digest must agree with catalog_launch for pi when library default is on and project is pinned off.
+	cl_dig := w8_obj(t, run_command(Catalog_List{project_id = 43, harness = "pi"}, ui))
+	testing.expect_value(t, w8_str(cl_dig, "digest"), d_pi_43_pinned_off_lib_on)
 
 	// 7. catalog_list and deck.view("tools") project managed_only fields and per-adapter isolation notes.
 	cl := w8_obj(t, run_command(Catalog_List{project_id = 43, harness = "pi"}, ui))
@@ -1327,11 +1341,19 @@ w08_managed_only_policy_and_authority :: proc(t: ^testing.T) {
 	f_undone, _, _, _ := catalog_load(fresh = true)
 	testing.expect_value(t, catalog_workspace_managed_only(&f_undone, e.proj_dir), Activation_Mode.On)
 
-	// 9. Corrupt workspace managed_only on disk fails closed and refuses writes.
-	bad_json := fmt.tprintf(`{{"v":1,"managed_only":false,"workspaces":[{{"key":%q,"managed_only":"invalid","tools":[]}}]}}`, e.proj_dir)
-	testing.expect(t, tk_write(catalog_file_path(), bad_json))
-	_, _, _, perr := catalog_load(fresh = true)
-	testing.expect(t, perr != "", "invalid managed_only on disk must fail closed")
-	testing.expect(t, !run_command(Catalog_Set_Policy{project_id = 0, managed_only = "off"}, ui).ok)
-	testing.expect_value(t, w8_read(catalog_file_path()), bad_json)
+	// 9. Corrupt managed_only on disk (invalid string, explicit JSON null, or wrong type on root/workspace)
+	//    fails closed and refuses writes without modifying the file.
+	for bad_json in ([]string{
+		fmt.tprintf(`{{"v":1,"managed_only":false,"workspaces":[{{"key":%q,"managed_only":"invalid","tools":[]}}]}}`, e.proj_dir),
+		`{"v":1,"managed_only":null,"workspaces":[]}`,
+		`{"v":1,"managed_only":"on","workspaces":[]}`,
+		fmt.tprintf(`{{"v":1,"managed_only":false,"workspaces":[{{"key":%q,"managed_only":null,"tools":[]}}]}}`, e.proj_dir),
+		fmt.tprintf(`{{"v":1,"managed_only":false,"workspaces":[{{"key":%q,"managed_only":true,"tools":[]}}]}}`, e.proj_dir),
+	}) {
+		testing.expect(t, tk_write(catalog_file_path(), bad_json))
+		_, _, _, perr := catalog_load(fresh = true)
+		testing.expectf(t, perr != "", "malformed managed_only must fail closed: %s", bad_json)
+		testing.expectf(t, !run_command(Catalog_Set_Policy{project_id = 0, managed_only = "off"}, ui).ok, "write must be refused on malformed catalog: %s", bad_json)
+		testing.expect_value(t, w8_read(catalog_file_path()), bad_json)
+	}
 }

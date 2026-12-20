@@ -76,6 +76,7 @@ import {
 	ensurePiAgent,
 	prepareProfile,
 	profileOf,
+	unlinkUserConfig,
 	type Account,
 } from "../lib/agy-accounts.ts";
 import { delegate } from "../lib/agy-delegate.ts";
@@ -1557,6 +1558,25 @@ test("profile management: native plugin skill dedup, withdrawn deckhand-skills, 
 	const moInPlace = path.join(moHome, ".gemini");
 	prepareProfile(moRoot, { name: "own", method: "oauth-personal", dir: moInPlace }, moHome, { managedOnly: true });
 	assert.equal(readFileSync(path.join(moInPlace, "AGENTS.md"), "utf8"), "# user agents\n");
+
+	// Symlinked intermediate directory (config/ -> another account's config/) must NEVER unlink symlinks inside the target.
+	const otherCfg = path.join(moRoot, "other-account-config");
+	mkdirSync(otherCfg, { recursive: true });
+	const otherSkillsLink = path.join(otherCfg, "skills");
+	symlinkSync(path.join(moHome, ".gemini", "config", "skills"), otherSkillsLink);
+	rmSync(path.join(moProf.geminiHome, "config"), { recursive: true, force: true });
+	symlinkSync(otherCfg, path.join(moProf.geminiHome, "config"));
+	prepareProfile(moRoot, acct, moHome, { managedOnly: true });
+	assert.equal(lstatSync(otherSkillsLink).isSymbolicLink(), true, "symlinked config/ must not unlink skills inside another dir");
+	assert.equal(readlinkSync(otherSkillsLink), path.join(moHome, ".gemini", "config", "skills"));
+	// Symlinked profile root itself must also be a strict no-op in unlinkUserConfig.
+	const otherProf = path.join(moRoot, "other-profile");
+	mkdirSync(otherProf, { recursive: true });
+	symlinkSync(path.join(moHome, ".gemini", "AGENTS.md"), path.join(otherProf, "AGENTS.md"));
+	const symProf = path.join(moRoot, "sym-profile");
+	symlinkSync(otherProf, symProf);
+	unlinkUserConfig(symProf, moInPlace);
+	assert.equal(lstatSync(path.join(otherProf, "AGENTS.md")).isSymbolicLink(), true, "symlinked profile root must not unlink target links");
 
 	// 7c. hooks.json lifecycle: 0600, idempotent (mtime/ino), 4->3 & #331->nodelegate upgrades, enabled:false, bad JSON, symlinks, inPlace
 	const hRoot = makeDir("df-hooks-");

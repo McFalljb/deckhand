@@ -275,6 +275,32 @@ catalog_load_disk :: proc(path: string, allocator := context.temp_allocator) -> 
 	}
 	f.v = CATALOG_VERSION
 	if err != "" || !exists do return
+	// Reject explicit JSON null or wrong types for managed_only on root and workspaces
+	// before struct unmarshaling, which would otherwise silently zero them to false / "".
+	if val, perr := jg.parse_string(raw, allocator = context.temp_allocator); perr != nil {
+		return {}, text, true, "tool-catalog.json is unreadable (left as it is)"
+	} else if root, rok := val.(json.Object); !rok {
+		return {}, text, true, "tool-catalog.json is unreadable (left as it is)"
+	} else {
+		if mo, has_mo := root["managed_only"]; has_mo {
+			if _, bok := mo.(json.Boolean); !bok {
+				return {}, text, true, "tool-catalog.json has invalid managed_only (left as it is)"
+			}
+		}
+		if ws_val, has_ws := root["workspaces"]; has_ws {
+			if ws_arr, aok := ws_val.(json.Array); aok {
+				for elem in ws_arr {
+					if wobj, wok := elem.(json.Object); wok {
+						if wmo, has_wmo := wobj["managed_only"]; has_wmo {
+							if _, sok := wmo.(json.String); !sok {
+								return {}, text, true, "tool-catalog.json has invalid workspace managed_only (left as it is)"
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	if jg.unmarshal_string(raw, &f, allocator = allocator) != nil do return {}, text, true, "tool-catalog.json is unreadable (left as it is)"
 	if f.v > CATALOG_VERSION do return {}, text, true, "tool-catalog.json is from a newer Deckhand"
 	if len(f.defs) > CATALOG_MAX_DEFS || len(f.workspaces) > CATALOG_MAX_WORKSPACES do return {}, text, true, "tool-catalog.json is over its limits"
@@ -619,14 +645,18 @@ catalog_digest :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context)
 		r := catalog_resolve(f, defs, ctx, d.id)
 		if r.on do append(&ids, d.id)
 	}
-	return catalog_digest_ids(ids[:], catalog_managed_only_effective(f, ctx.workspace, ctx.harness))
+	return catalog_digest_ids(ids[:], catalog_managed_only_effective(f, ctx.workspace, ctx.harness), ctx.harness == "pi" && f.managed_only)
 }
 
-catalog_digest_ids :: proc(ids: []string, managed_only := false) -> string {
+catalog_digest_ids :: proc(ids: []string, managed_only := false, managed_only_default := false) -> string {
 	slice.sort(ids)
 	joined := strings.join(ids, "\n", context.temp_allocator)
-	if !managed_only do return customization_sha256_hex(joined)
-	return customization_sha256_hex(strings.concatenate({joined, "\n\x00managed_only=1"}, context.temp_allocator))
+	if !managed_only && !managed_only_default do return customization_sha256_hex(joined)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, joined)
+	if managed_only do strings.write_string(&b, "\n\x00managed_only=1")
+	if managed_only_default do strings.write_string(&b, "\n\x00managed_only_default=1")
+	return customization_sha256_hex(strings.to_string(b))
 }
 
 // Runtime state and next action for a resolution (after catalog_resolve). obs: the digest a

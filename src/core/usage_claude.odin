@@ -32,6 +32,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:time"
@@ -501,6 +502,12 @@ usage_claude_live_of :: proc(c: Claude_Usage_Report) -> Usage_Live {
 	return l
 }
 
+@(private = "file")
+usage_has_setting_sources_flag :: proc(args: []string) -> bool {
+	for a in args do if a == "--setting-sources" || strings.has_prefix(a, "--setting-sources=") do return true
+	return false
+}
+
 // claude.usage (run_command): the tab's own report (caller_may), of a Claude Code tab whose
 // account is configured.
 usage_claude_report_apply :: proc(c: Claude_Usage_Report) -> (Result, bool) {
@@ -518,7 +525,18 @@ usage_claude_report_apply :: proc(c: Claude_Usage_Report) -> (Result, bool) {
 		with, wok := usage_claude_sources(claude_with_defaults(ct.args))
 		own, ook := usage_claude_sources(ct.args)
 		sok := wok && ook
-		usage_claude_tab_started(c.tab_id, dir, cwd, sok ? .Wrapped : .Bad_Sources, sok ? with & own : {})
+		sources := sok ? with & own : {}
+		// Match claude_materialize: when managed_only is active and the tab's saved flags did not
+		// pass an explicit --setting-sources, keep .User excluded across Core restart.
+		if sok && !usage_has_setting_sources_flag(ct.args) {
+			pid := s != nil ? s.project_id : 0
+			ws, _ := catalog_workspace_key(pid)
+			if ws == "" && cwd != "" do ws, _ = filepath.clean(cwd, context.temp_allocator)
+			if f, _, _, cerr := catalog_load(); cerr == "" && catalog_managed_only_effective(&f, ws, "claude") {
+				sources -= {.User}
+			}
+		}
+		usage_claude_tab_started(c.tab_id, dir, cwd, sok ? .Wrapped : .Bad_Sources, sources)
 	}
 	t := &usage_tabs[c.tab_id]
 	cwd, sources := t.cwd, t.sources

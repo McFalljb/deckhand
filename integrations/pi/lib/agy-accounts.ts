@@ -897,11 +897,35 @@ export function linkUserConfig(profile: string, userGemini: string) {
 
 /** Removes USER_CONFIG symlinks pointing into userGemini when managed-only isolation is active; never deletes real files or dirs. */
 export function unlinkUserConfig(profile: string, userGemini: string) {
+	try {
+		const profSt = fs.lstatSync(profile);
+		if (!profSt.isDirectory() || profSt.isSymbolicLink()) return;
+	} catch {
+		return;
+	}
 	let realUserGemini = userGemini;
 	try {
 		realUserGemini = fs.realpathSync(userGemini);
 	} catch {}
 	for (const segs of USER_CONFIG) {
+		// Verify every intermediate directory from the managed profile root down to the link's parent
+		// is a real directory (not a symlink) so a symlinked subdir can never unlink files elsewhere.
+		let cur = profile;
+		let parentSafe = true;
+		for (let i = 0; i < segs.length - 1; i++) {
+			cur = path.join(cur, segs[i]);
+			try {
+				const pst = fs.lstatSync(cur);
+				if (!pst.isDirectory() || pst.isSymbolicLink()) {
+					parentSafe = false;
+					break;
+				}
+			} catch {
+				parentSafe = false;
+				break;
+			}
+		}
+		if (!parentSafe) continue;
 		const link = path.join(profile, ...segs), target = path.join(userGemini, ...segs);
 		const realTarget = path.join(realUserGemini, ...segs);
 		try {

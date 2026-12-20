@@ -349,8 +349,14 @@ harness_adapters_managed_only_materialization :: proc(t: ^testing.T) {
 	}
 
 	// Seed Codex config.toml and Copilot mcp-config.json user servers.
+	COPILOT_SECRET_CANARY :: "copilot-mcp-secret-canary-42"
 	testing.expect(t, tk_write(fmt.tprintf("%s/.codex/config.toml", home), "[mcp_servers.alpha]\ncommand = \"a\"\n\n[mcp_servers.beta]\ncommand = \"b\"\n\n[mcp_servers.deckhand]\ncommand = \"d\"\n\n[mcp_servers.\"bad.id\"]\ncommand = \"x\"\n"))
-	testing.expect(t, tk_write(fmt.tprintf("%s/.copilot/mcp-config.json", home), `{"mcpServers":{"zeta":{"command":"z","env":{"API_KEY":"secret-token-xyz"}},"alpha":{"command":"a"},"deckhand":{"command":"d"},"-bad":{"command":"x"}}}`))
+	copilot_cfg_path := fmt.tprintf("%s/.copilot/mcp-config.json", home)
+	copilot_cfg_json := fmt.tprintf(
+		`{{"mcpServers":{{"zeta":{{"command":"z","env":{{"API_KEY":%q}}}},"alpha":{{"command":"a"}},"deckhand":{{"command":"d"}},"-bad":{{"command":"x"}},"-x":{{"command":"x"}},"bad name":{{"command":"x"}}," --foo":{{"command":"x"}},"a\tb":{{"command":"x"}},"a\nb":{{"command":"x"}}}}}}`,
+		COPILOT_SECRET_CANARY,
+	)
+	testing.expect(t, tk_write(copilot_cfg_path, copilot_cfg_json))
 
 	// Seed Antigravity managed default profile with a ~/.gemini symlink + a real file, plus an inPlace user folder.
 	agy_accounts_refresh()
@@ -483,19 +489,46 @@ harness_adapters_managed_only_materialization :: proc(t: ^testing.T) {
 		testing.expect(t, !has_pair(sp_u.argv, "-c", "skills.bundled.enabled=false"))
 		testing.expect(t, !has_pair(sp_u.argv, "-c", "mcp_servers.alpha.enabled=false"))
 		testing.expect(t, has_pair(sp_u.argv, "-c", "mcp_servers.beta.enabled=false"))
+
+		// Plain Codex tabs (0.157.0..0.162.x) also receive managed-only overrides and honor explicit user -c flags.
+		plain_bin := fmt.tprintf("%s/Caskroom/codex/0.160.0/codex", fx.real_root)
+		testing.expect(t, tk_write(plain_bin, "#!/bin/sh\n"))
+		prev_cbin, had_cbin := os.lookup_env("DECKHAND_CODEX_BIN", context.temp_allocator)
+		os.set_env("DECKHAND_CODEX_BIN", plain_bin)
+		defer {
+			if had_cbin do os.set_env("DECKHAND_CODEX_BIN", prev_cbin)
+			else do os.unset_env("DECKHAND_CODEX_BIN")
+		}
+		sp_p, why_p := codex_materialize({s = &sess, t = &term, tab_id = 103, ct = &ct, cwd = proj})
+		testing.expect_value(t, why_p, "")
+		testing.expect_value(t, sp_p.plain, "0.160.0")
+		testing.expect(t, has_pair(sp_p.argv, "-c", "skills.bundled.enabled=false"))
+		testing.expect(t, has_pair(sp_p.argv, "-c", "mcp_servers.alpha.enabled=false"))
+		testing.expect(t, has_pair(sp_p.argv, "-c", "mcp_servers.beta.enabled=false"))
+		testing.expect(t, !has_pair(sp_p.argv, "-c", "mcp_servers.deckhand.enabled=false"))
+		sp_pu, why_pu := codex_materialize({s = &sess, t = &term, tab_id = 103, ct = &ct, cwd = proj, args = {"-c", "skills.bundled.enabled=true", "-c", "mcp_servers.alpha.enabled=true"}})
+		testing.expect_value(t, why_pu, "")
+		testing.expect_value(t, sp_pu.plain, "0.160.0")
+		testing.expect(t, !has_pair(sp_pu.argv, "-c", "skills.bundled.enabled=false"))
+		testing.expect(t, !has_pair(sp_pu.argv, "-c", "mcp_servers.alpha.enabled=false"))
+		testing.expect(t, has_pair(sp_pu.argv, "-c", "mcp_servers.beta.enabled=false"))
 	}
 
 	// 4. Copilot: --disable-builtin-mcps + --disable-mcp-server=<name>, skipping deckhand/unsafe names, zero secret leak, COPILOT_HOME intact.
 	{
+		// Prove the seeded fixture actually contains the canary string before asserting argv/env omit it.
+		cfg_raw, cfg_err := os.read_entire_file(copilot_cfg_path, context.temp_allocator)
+		testing.expect(t, cfg_err == nil && strings.contains(string(cfg_raw), COPILOT_SECRET_CANARY), "fixture must contain secret canary")
 		sp, why := copilot_materialize({s = &sess, t = &term, tab_id = 104, ct = &ct, cwd = proj})
 		testing.expect_value(t, why, "")
 		testing.expect(t, has_arg(sp.argv, "--disable-builtin-mcps"))
 		testing.expect(t, has_arg(sp.argv, "--disable-mcp-server=alpha"))
 		testing.expect(t, has_arg(sp.argv, "--disable-mcp-server=zeta"))
-		testing.expect(t, !has_arg(sp.argv, "--disable-mcp-server=deckhand"))
-		testing.expect(t, !has_arg(sp.argv, "--disable-mcp-server=-bad"))
-		for a in sp.argv do testing.expect(t, !strings.contains(a, "secret-token-xyz"), "no secret in argv")
-		for e in sp.env do testing.expect(t, !strings.has_prefix(e, "COPILOT_HOME=") && !strings.contains(e, "secret-token-xyz"), "COPILOT_HOME not swapped & no secret in env")
+		for rejected in ([]string{"deckhand", "-bad", "-x", "bad name", " --foo", "a\tb", "a\nb"}) {
+			testing.expectf(t, !has_arg(sp.argv, fmt.tprintf("--disable-mcp-server=%s", rejected)), "rejected copilot server name %q must not appear", rejected)
+		}
+		for a in sp.argv do testing.expect(t, !strings.contains(a, COPILOT_SECRET_CANARY), "no secret in argv")
+		for e in sp.env do testing.expect(t, !strings.has_prefix(e, "COPILOT_HOME=") && !strings.contains(e, COPILOT_SECRET_CANARY), "COPILOT_HOME not swapped & no secret in env")
 	}
 
 	// 5. Antigravity: follows library default only (global_only), unlinks ~/.gemini symlinks on managed profiles, never touches real files or ~/.gemini.

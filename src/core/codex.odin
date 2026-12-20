@@ -422,8 +422,8 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Agent_Tab, cwd
 }
 
 // A plain Codex tab's command line (temp): the resume subcommand, the user's flags, then
-// `--no-daemon -C <cwd>`; no hooks, no MCP server (CODEX_PLAIN_MIN_VERSION).
-codex_plain_args :: proc(cwd, resume: string, user: []string = nil) -> (args: []string, why: string) {
+// `--no-daemon -C <cwd>` and any per-run isolation overrides; no hooks, no MCP server (CODEX_PLAIN_MIN_VERSION).
+codex_plain_args :: proc(cwd, resume: string, user: []string = nil, extra_overrides: []string = nil) -> (args: []string, why: string) {
 	if !filepath.is_abs(cwd) do return nil, "the tab's folder is not an absolute path"
 	if resume != "" && !codex_id_ok(resume) do return nil, "not a Codex session id"
 	if e := codex_args_check(user); e != "" do return nil, e
@@ -431,6 +431,7 @@ codex_plain_args :: proc(cwd, resume: string, user: []string = nil) -> (args: []
 	if resume != "" do append(&out, "resume", resume)
 	append(&out, ..user)
 	append(&out, "--no-daemon", "-C", cwd)
+	append(&out, ..extra_overrides)
 	return out[:], ""
 }
 

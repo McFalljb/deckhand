@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:unicode"
 import jg "../jsonguard"
 
 @(private = "package")
@@ -101,7 +102,10 @@ copilot_launch_mode :: proc(args: []string) -> string {
 copilot_mcp_name_ok :: proc(name: string) -> bool {
 	if len(name) == 0 || len(name) > 128 || name[0] == '-' do return false
 	for ch in transmute([]u8)name {
-		if ch < 0x20 || ch == 0x7f || ch == '=' do return false
+		if ch <= 0x20 || ch == 0x7f || ch == '=' do return false
+	}
+	for r in name {
+		if unicode.is_white_space(r) do return false
 	}
 	return true
 }

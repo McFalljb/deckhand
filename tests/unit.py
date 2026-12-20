@@ -7,7 +7,8 @@ several processes at once, each with its own TMPDIR (temp folders, the control s
 dir). One test binary is built per package (the core's links no sokol, Clay or CEF), then every
 file's tests run as one chunk (an ALONE test in its own, a SPLIT file's over several, a PER_TEST
 file's each in its own); chunks go to
--j workers, the slowest first (build/unit-times.json, from the last run). The timing tests
+-j workers, the slowest first (build/unit-times.json, from the last run; --shard I/N balances by
+measured CI seconds, tests/unit-weights.json). The timing tests
 (TIMING below) run after the rest, one at a time, so the other chunks' load does not skew them.
 
 The perf layer: a time budget (perf_expect, src/core/cpu_clock_test.odin) never fails this run unless
@@ -18,7 +19,8 @@ it is 10x over (an accidentally quadratic change); over the budget it is a warni
 Fails if a test fails, or if the number of tests that ran is not the number of @(test) procs
 found in src/*.odin and src/core/*.odin (a test that silently stopped running is a failure too).
 
-Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only [--package PKG]] [--shard I/N] [--only NAME,...] [--timing-only] [--timing-after FILE [--timing-after-pid PID]] [--perf-strict]
+Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--package PKG] [--shard I/N] [--only NAME,...] [--timing-only] [--timing-after FILE [--timing-after-pid PID]] [--perf-strict]
+       tests/unit.py --merge-weights OUT TIMES...   (chunk seconds from CI's unit-times-* artifacts)
 Logs: build/unit/<chunk>.log. Never runs a real pi or claude (the tests use stand-ins).
 """
 import argparse
@@ -125,55 +127,17 @@ TEST_COSTS = {
     "stream_history_after_ready": 2.2, "stream_scrollback_limit": 1.3,
 }
 TEST_COST_DEFAULT = 0.3
-# Static serial duration weights (seconds) for chunks > ~1.5 s (build/unit-times.json, two local runs;
-# only their ratios matter: CI's are ~1.5-2x). Used for deterministic
-# duration-balanced --shard assignment across CI workers (which have no shared unit-times.json)
-# and as the LPT scheduling fallback when build/unit-times.json is absent.
-CHUNK_WEIGHTS = {
-    # a SPLIT file's weight is shared by its parts (by TEST_COSTS); an ALONE test's own is left out of its file's
-    "settings_files_test": 6.5,
-    "changes_test": 11.5,
-    "markdown_preview_audit": 10.9,
-    "holder_client_test": 4.4,
-    "core/customization_bulk_auth_test": 7.7,
-    "worktrees_test": 7.2,
-    "state_wire_decode_is_bounded": 5.9,
-    "core/memory_index_test": 5.8,
-    "term_view_stream_test": 5.6,
-    "claude_accounts_test": 4.9,
-    "codex_test": 4.7,
-    "editor_test": 4.1,
-    "core/agy_install_test": 3.9,
-    "agent_test": 3.7,
-    "core/launchd_test": 3.7,
-    "core/fs_read_test": 3.7,
-    "files_test": 3.4,
-    "socket_test": 3.4,
-    "core/skill_verify_test": 3.4,
-    "diff_view_test": 3.2,
-    "dead_tab_test": 3.0,
-    "json_guard_test": 3.0,
-    "core/login_env_test": 2.9,
-    "claude_test": 2.8,
-    "claude_extras_test": 2.8,
-    "snapshot_test": 2.8,
-    "core/customization_skills_test": 2.6,
-    "core/fs_copy_test": 2.6,
-    "harness_test": 2.3,
-    "core/skills_test": 1.9,
-    "update_test": 1.8,
-    "jobs_review_test": 1.8,
-    "docs_test": 1.7,
-    "core/subagent_export_test": 1.7,
-    "client_facts_test": 1.6,
-    "core/memory_query_test": 1.5,
-    "client_core_test": 1.5,
-    "border_draw_test": 1.5,
-}
-# Serial-equivalent weight of the TIMING group (runs sequentially on shard 1: ~5.1 s locally
-# after adding tool_calls_perf_and_row_size_10000 and markdown_pathological, ~10-12 s on CI;
-# weighted ~2x to offset sequential execution beside parallel workers on shard 1).
-TIMING_WEIGHT = 11.0
+# Measured seconds per chunk (a process: a file, an ALONE test, a SPLIT part "<stem>.N", a PER_TEST
+# test; "timing", "timing-1": the timing group) on CI's macOS unit jobs (UNIT_JOBS of them at once).
+# --shard balances by them (LPT: every shard computes the same bins from the same checked-in file),
+# and each run starts the slowest first. Refresh WEIGHTS_FILE from CI's unit-times-* artifacts with
+# --merge-weights when tests got much faster or slower. A chunk never measured counts
+# UNMEASURED_PROCESS + UNMEASURED_TEST a test.
+WEIGHTS_FILE = "tests/unit-weights.json"
+UNMEASURED_PROCESS, UNMEASURED_TEST = 0.15, 0.025
+# the timing group's seconds when not measured; it runs alone after the parallel phase of shard 1
+TIMING_SECS = 5.0
+WEIGHTS = {}  # chunk name -> seconds (load_weights)
 # The test packages: (source folder, test binary, chunk name prefix). src/core is the core
 # (docs/plans/background-core.md §10.2, M2-B); before the move everything is in src.
 PACKAGES = [("src", "build/deckhand-core-tests", ""), ("src/core", "build/deckhand-core-unit-tests", "core/")]
@@ -286,12 +250,51 @@ def kill_process_group(p, grace=KILL_GRACE):
     kill_process_groups([p], grace=grace)
 
 
+def load_weights(path=None):
+    """WEIGHTS_FILE's chunk seconds (none when it is missing)."""
+    try:
+        with open(path or os.path.join(ROOT, WEIGHTS_FILE)) as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    return {str(k): float(v) for k, v in data.items() if isinstance(v, (int, float)) and v >= 0}
+
+
 def chunk_weight(name, test_names):
+    if name in WEIGHTS:
+        return WEIGHTS[name]
     stem, _, part = name.rpartition(".")
-    if stem in SPLIT and part.isdigit() and stem in CHUNK_WEIGHTS and name in _split_share:
-        return CHUNK_WEIGHTS[stem] * _split_share[name]
-    # a file not listed: measured, ~0.15 s a process and ~0.025 s a test
-    return CHUNK_WEIGHTS.get(name, 0.15 + len(test_names) * 0.025)
+    if stem in SPLIT and part.isdigit() and stem in WEIGHTS and name in _split_share:
+        return WEIGHTS[stem] * _split_share[name]
+    return UNMEASURED_PROCESS + len(test_names) * UNMEASURED_TEST
+
+
+def timing_group_weight(jobs):
+    """The timing group as serial chunk seconds: it runs alone, so its wall time counts `jobs` times."""
+    secs = sum(v for k, v in WEIGHTS.items() if k == "timing" or re.fullmatch(r"timing-\d+", k))
+    return (secs or TIMING_SECS) * jobs
+
+
+def merge_weights(out, inputs, known=None):
+    """out (else WEIGHTS_FILE) with every chunk in the unit-times.json files `inputs` (the newest
+    measurement wins), without chunks no longer in `known` (when given); written to out."""
+    base = out if os.path.exists(out) else os.path.join(ROOT, WEIGHTS_FILE)
+    try:
+        with open(base) as fh:
+            merged = json.load(fh)
+    except FileNotFoundError:
+        merged = {}
+    for path in inputs:
+        with open(path) as fh:
+            merged.update({k: round(float(v), 1) for k, v in json.load(fh).items()})
+    if known is not None:
+        merged = {k: v for k, v in merged.items() if k in known or k == "timing" or re.fullmatch(r"timing-\d+", k)}
+    tmp = out + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(merged, fh, indent=0, sort_keys=True)
+        fh.write("\n")
+    os.replace(tmp, out)
+    return merged
 
 
 _split_share = {}  # SPLIT part -> its share of its file's TEST_COSTS (make_chunks)
@@ -726,7 +729,8 @@ def main():
     build.add_argument("--no-build", action="store_true", help="use the existing test binaries")
     build.add_argument("--build-only", action="store_true", help="compile only (vendor archives already prepared by build.sh)")
     ap.add_argument("--package", metavar="PKG",
-                    help="with --build-only: compile only this package's test binary (src or src/core; CI's unit build jobs)")
+                    help="only this package's tests (src or src/core; CI's unit jobs, one or more per package): "
+                         "its test binary, and with --shard its share")
     ap.add_argument("--shard", default="1/1", help="run shard I of N of the test chunks (timing tests on shard 1)")
     ap.add_argument("--only", help="comma-separated test names (still one process per file, per SPLIT part or per PER_TEST test)")
     ap.add_argument("--timing-after", metavar="FILE",
@@ -736,7 +740,19 @@ def main():
     ap.add_argument("--timing-only", action="store_true", help="only the timing group (TIMING): the perf layer")
     ap.add_argument("--perf-strict", action="store_true",
                     help="a time budget over its limit fails the run (DECKHAND_PERF_STRICT=1; a quiet machine only)")
+    ap.add_argument("--merge-weights", nargs="+", metavar=("OUT", "TIMES"),
+                    help=f"merge unit-times.json files into OUT (else {WEIGHTS_FILE}'s), then exit: "
+                         f"`--merge-weights {WEIGHTS_FILE} unit-times-*/unit-times.json` refreshes the checked-in one")
     a = ap.parse_args()
+    if a.merge_weights:
+        if len(a.merge_weights) < 2:
+            ap.error("--merge-weights OUT TIMES [TIMES...]")
+        os.chdir(ROOT)
+        # chunks of files for another OS are not found here: prune only on the Mac CI measures
+        known = set(make_chunks(find_tests())) if sys.platform == "darwin" else None
+        merged = merge_weights(a.merge_weights[0], a.merge_weights[1:], known)
+        print(f"unit: {len(merged)} chunk weights in {a.merge_weights[0]} ({sum(merged.values()):.0f} s in all)")
+        return
     timeout = parse_timeout(a.timeout)
     if timeout is None:
         ap.error(f"--timeout / UNIT_TIMEOUT must be a positive number of seconds (got {a.timeout!r})")
@@ -750,8 +766,6 @@ def main():
         known = [pkg for pkg, _, _ in PACKAGES]
         if a.package not in known:
             ap.error(f"--package: unknown package {a.package!r} (one of: {', '.join(known)})")
-        if not a.build_only:
-            ap.error("--package is for --build-only (a run takes every package's tests)")
     if a.perf_strict:
         os.environ["DECKHAND_PERF_STRICT"] = "1"
     os.chdir(ROOT)
@@ -777,6 +791,9 @@ def main():
         for n in TEST_COSTS:
             if n not in split_tests:
                 sys.exit(f"unit.py: {n} is listed in TEST_COSTS but is not a test in a SPLIT file (renamed? update the list)")
+        if a.package:
+            tests = [t for t in tests if t[2] == dict((p, b) for p, b, _ in PACKAGES)[a.package]]
+            names = {n for _, n, _ in tests}
         if a.timing_only:
             a.only = ",".join(TIMING)
         if a.only:
@@ -832,11 +849,14 @@ def main():
     timing = [n for _, n, _ in tests if n in TIMING]
     if sum(map(len, chunks.values())) + len(timing) != len(tests):
         sys.exit("unit: FAILED: not every discovered test was scheduled")
-    timing_weight = TIMING_WEIGHT if timing else 0.0
+    global WEIGHTS
+    WEIGHTS = load_weights()
+    timing_weight = timing_group_weight(jobs) if timing else 0.0
     if shard != 1:
         timing = []
     if shards > 1:
-        # All workers must agree on shard membership: use static weights, never local timing history.
+        # All workers must agree on shard membership: the same weights (WEIGHTS_FILE, CI's --weights),
+        # never local timing history.
         bins = assign_shards(chunks, shards, timing_weight=timing_weight)
         chunks = {name: chunks[name] for name in bins[shard - 1]}
     expected = sum(map(len, chunks.values())) + len(timing)

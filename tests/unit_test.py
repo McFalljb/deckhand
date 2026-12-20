@@ -287,6 +287,10 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertLess(secs, 5)
         self.assertIn("unit: all passed", out)
         self.assertNotIn("TIMEOUT", out)
+        # --package: that package's tests, still every one of them
+        rc, out, _ = self.run_runner(env_extra={"UNIT_TIMEOUT": "5"}, extra_args=["--package", "src"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("2/2 tests ran", out)
 
         # SPLIT round-robin & cost-balanced.
         self.reset_src()
@@ -339,7 +343,6 @@ class UnitRunnerTimeout(unittest.TestCase):
             ((), {"UNIT_TIMEOUT": "bogus"}, ""),
             (("--timeout", "0"), None, ""),
             (("--package", "src/nope"), None, "unknown package"),
-            (("--package", "src"), None, "--package is for --build-only"),
         ]
         for args, env_extra, want in cases:
             with self.subTest(args=args, env=env_extra):
@@ -577,20 +580,45 @@ class UnitRunnerTimeout(unittest.TestCase):
             p_tagged.kill()
             p_tagged.wait()
 
-        # Shard assignment: deterministic exact partition across shard counts + balanced duration weight.
+        # Shard assignment: deterministic exact partition across shard counts + balanced measured weights
+        # (an unmeasured chunk counts by its number of tests).
         chunks = {
             "holder_client_test": ["t1"], "changes_test": ["t2"], "socket_test": ["t3"], "codex_test": ["t4"],
             "light_many_a": [f"a{i}" for i in range(15)], "light_many_b": [f"b{i}" for i in range(15)],
         }
-        for n_shards in (2, 3, 4):
-            bins_a = unit.assign_shards(chunks, n_shards, timing_weight=unit.TIMING_WEIGHT)
-            bins_b = unit.assign_shards(chunks, n_shards, timing_weight=unit.TIMING_WEIGHT)
-            self.assertEqual(bins_a, bins_b)
-            self.assertEqual(sorted(c for b in bins_a for c in b), sorted(chunks.keys()))
-        bins2 = unit.assign_shards(chunks, 2, timing_weight=unit.TIMING_WEIGHT)
-        w0 = unit.TIMING_WEIGHT + sum(unit.chunk_weight(c, chunks[c]) for c in bins2[0])
-        w1 = sum(unit.chunk_weight(c, chunks[c]) for c in bins2[1])
-        self.assertLess(abs(w0 - w1), 5.0, f"shards unbalanced: shard1={w0:.1f}s shard2={w1:.1f}s")
+        saved = unit.WEIGHTS
+        unit.WEIGHTS = {"holder_client_test": 9.0, "changes_test": 11.5, "socket_test": 3.4, "codex_test": 4.7, "timing": 3.0}
+        try:
+            tw = unit.timing_group_weight(3)
+            self.assertEqual(tw, 9.0)
+            for n_shards in (2, 3, 4):
+                bins_a = unit.assign_shards(chunks, n_shards, timing_weight=tw)
+                bins_b = unit.assign_shards(chunks, n_shards, timing_weight=tw)
+                self.assertEqual(bins_a, bins_b)
+                self.assertEqual(sorted(c for b in bins_a for c in b), sorted(chunks.keys()))
+            bins2 = unit.assign_shards(chunks, 2, timing_weight=tw)
+            w0 = tw + sum(unit.chunk_weight(c, chunks[c]) for c in bins2[0])
+            w1 = sum(unit.chunk_weight(c, chunks[c]) for c in bins2[1])
+            self.assertLess(abs(w0 - w1), 5.0, f"shards unbalanced: shard1={w0:.1f}s shard2={w1:.1f}s")
+        finally:
+            unit.WEIGHTS = saved
+
+    def test_merge_weights_newest_wins_and_prunes(self):
+        sys.path.insert(0, TESTS_DIR)
+        import unit
+
+        out = os.path.join(self.tmp, "weights.json")
+        with open(out, "w") as fh:
+            json.dump({"a_test": 9.0, "gone_test": 4.0, "timing": 2.0}, fh)
+        runs = []
+        for i, times in enumerate(({"a_test": 1.04, "b_test.1": 2.0}, {"b_test.1": 3.0, "timing-1": 1.0})):
+            runs.append(os.path.join(self.tmp, f"times{i}.json"))
+            with open(runs[-1], "w") as fh:
+                json.dump(times, fh)
+        merged = unit.merge_weights(out, runs, known={"a_test", "b_test.1"})
+        self.assertEqual(merged, {"a_test": 1.0, "b_test.1": 3.0, "timing": 2.0, "timing-1": 1.0})
+        self.assertEqual(unit.load_weights(out), merged)  # what was written is what --shard reads
+        self.assertEqual(unit.load_weights(os.path.join(self.tmp, "missing.json")), {})
 
 
 def main_parallel():

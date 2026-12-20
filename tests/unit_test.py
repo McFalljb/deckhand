@@ -87,7 +87,8 @@ extra = sys.argv[5:]
 sys.path.insert(0, tests_dir)
 import unit
 unit.ROOT = repo
-unit.PACKAGES = [("src", "build/fake-test-bin", os.environ.get("UNIT_TEST_PREFIX", ""))]
+unit.PACKAGES = [tuple(p) for p in json.loads(os.environ.get("UNIT_TEST_PACKAGES", "null"))
+                 or [("src", "build/fake-test-bin", os.environ.get("UNIT_TEST_PREFIX", ""))]]
 unit.TIMING = json.loads(timing_json)
 unit.ALONE = json.loads(alone_json)
 unit.SPLIT = json.loads(os.environ.get("UNIT_TEST_SPLIT", "{}"))
@@ -287,10 +288,26 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertLess(secs, 5)
         self.assertIn("unit: all passed", out)
         self.assertNotIn("TIMEOUT", out)
-        # --package: that package's tests, still every one of them
-        rc, out, _ = self.run_runner(env_extra={"UNIT_TIMEOUT": "5"}, extra_args=["--package", "src"])
-        self.assertEqual(rc, 0, out)
-        self.assertIn("2/2 tests ran", out)
+        # --package: that package's tests only, every one of them, each file's on its own package's
+        # binary even when the other package has a test of the same name (the core's binary writes "core:")
+        os.makedirs(os.path.join(self.tmp, "src", "core"))
+        with open(os.path.join(self.tmp, "src", "core", "fast_test.odin"), "w") as fh:
+            fh.write("package core\n@(test)\nfast_one :: proc(t: ^testing.T) {}\n")
+        core_bin = os.path.join(self.tmp, "build", "fake-core-bin")
+        with open(core_bin, "w") as fh:
+            fh.write(FAKE_BIN.replace('fh.write(",".join(names)', 'fh.write("core:" + ",".join(names)'))
+        os.chmod(core_bin, 0o755)
+        two = {"UNIT_TIMEOUT": "5", "UNIT_TEST_PACKAGES": json.dumps([["src", "build/fake-test-bin", ""],
+                                                                       ["src/core", "build/fake-core-bin", "core/"]])}
+        for args, want, ran in ((["--package", "src"], "2/2", ["fast_one,fast_two"]),
+                                (["--package", "src/core"], "1/1", ["core:fast_one"]),
+                                ([], "3/3", ["core:fast_one", "fast_one,fast_two"])):
+            os.remove(os.path.join(self.tmp, "ran.txt"))
+            rc, out, _ = self.run_runner(env_extra=two, extra_args=args)
+            self.assertEqual(rc, 0, out)
+            self.assertIn(f"{want} tests ran", out)
+            self.assertEqual(sorted(self.ran().split()), ran)
+        shutil.rmtree(os.path.join(self.tmp, "src", "core"))
 
         # SPLIT round-robin & cost-balanced.
         self.reset_src()

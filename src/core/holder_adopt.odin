@@ -331,13 +331,7 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 		switch _ in tab.kind {
 		case Shell_Tab:  kind = .Shell
 		case Pi_Tab:     kind = .Pi
-		case Agent_Tab:
-			switch tab.kind.(Agent_Tab).harness { // a Codex tab's codex is its own kind
-			case .Codex:       kind = .Codex
-			case .Agy:         kind = .Agy
-			case .Copilot:     kind = .Copilot
-			case .Claude, .Pi: kind = .Claude
-			}
+		case Agent_Tab: kind = harness_spec(agent_tab_harness(tab.kind.(Agent_Tab).harness)).held_kind
 		case Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab:
 			continue
 		}

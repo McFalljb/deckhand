@@ -1322,13 +1322,51 @@ AGY_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\"}\n"
 AGY_GLOBAL_HOOKS_JSON :: `{"deckhand-memory":{"SessionStart":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-session-start; fi","timeout":10}],"PostToolUse":[{"matcher":"read_file|view_file","hooks":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-post-tool-use; fi","timeout":5}]}]},"deckhand-subagents":{"PreToolUse":[{"matcher":"invoke_subagent|run_workflow","hooks":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{\"decision\":\"allow\"}'; else exec \"$DECKHAND_CLI\" hook agy-subagent-pre; fi","timeout":5}]}],"PostToolUse":[{"matcher":"invoke_subagent|manage_subagents|run_workflow","hooks":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-subagent-post; fi","timeout":5}]}],"Stop":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-stop; fi","timeout":5}]}}` + "\n"
 
 @(private = "file")
+skills_ensure_export_dir :: proc(path: string) -> (string, string) {
+	fd := fsio_open_dir_nofollow(path, true)
+	if fd < 0 {
+		if memory_is_symlink_path(path) do return "", "memory directory is a symlink"
+		return "", "cannot create memory directory"
+	}
+	posix.close(fd)
+	return path, ""
+}
+
+// Mutable plugin manifests live beside the slug-addressed skill exports.
+// Compare and replace in the same checked directory, never via its path.
+@(private = "file")
+skills_sync_manifest :: proc(path, body: string) -> string {
+	parent, name := filepath.split(path)
+	fd := fsio_open_dir_nofollow(parent, true)
+	if fd < 0 do return "cannot create memory directory"
+	defer posix.close(fd)
+	cn := strings.clone_to_cstring(name, context.temp_allocator)
+	st: posix.stat_t
+	if posix.fstatat(fd, cn, &st, {.SYMLINK_NOFOLLOW}) == .OK {
+		if !posix.S_ISREG(st.st_mode) do return "refused non-regular memory file (symlink or special file)"
+		r := fsio_read_at(fd, name, {max_bytes = len(body), nofollow = true, check_hardlinks = true, check_growth = true})
+		if r.err == .None && r.text == body do return ""
+	}
+	if hook := memory_write_get_fail_hook(); hook != nil && hook(path) do return "injected memory write failure"
+	tmp := fmt.tprintf("%s.tmp-%s", name, fsio_stage_random_name())
+	if why := fsio_stage_write(fd, {tmp, body, false}, true); why != "" do return why
+	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
+	if posix.renameat(fd, ctmp, fd, cn) != .OK {
+		err := fmt.tprintf("cannot write memory file: %s", posix.strerror(posix.errno()))
+		posix.unlinkat(fd, ctmp, {})
+		return err
+	}
+	return ""
+}
+
+@(private = "file")
 skills_sync_skill_map_locked :: proc(
 	real_export: string,
 	target_skills_dir: string,
 	skill_map: map[string]Skill_Record,
 	manifests: map[string]Skill_Asset_Manifest,
 ) -> string {
-	real_dir, derr := memory_ensure_dir_nofollow(target_skills_dir)
+	real_dir, derr := skills_ensure_export_dir(target_skills_dir)
 	if derr != "" do return derr
 
 	skill_cleanup_stale_exports(real_export, real_dir, skill_map)
@@ -1367,7 +1405,7 @@ skills_assigned_plugin_locked :: proc(root, source, harness, workspace: string, 
 	manifest := harness == "claude" ? ".claude-plugin/plugin.json" : "plugin.json"
 	body := project ? CLAUDE_PROJECT_PLUGIN_JSON : CLAUDE_GLOBAL_PLUGIN_JSON
 	if harness == "copilot" do body = project ? COPILOT_PROJECT_PLUGIN_JSON : COPILOT_GLOBAL_PLUGIN_JSON
-	if ok, _ := memory_write_atomic(root, fmt.tprintf("%s/%s", dir, manifest), body); !ok do return ""
+	if skills_sync_manifest(fmt.tprintf("%s/%s", dir, manifest), body) != "" do return ""
 	if skills_sync_skill_map_locked(root, mount, selected, skills_asset_manifests_load_locked()) != "" do return ""
 	entries, read_err := os.read_all_directory_by_path(mount, context.temp_allocator)
 	if read_err != nil || len(entries) != len(selected) do return ""
@@ -1515,7 +1553,7 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	}
 	active_count = len(global_exportable) + len(project_exportable)
 
-	real_export, rerr := memory_ensure_dir_nofollow(root)
+	real_export, rerr := skills_ensure_export_dir(root)
 	if rerr != "" do return active_count, rerr
 
 	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
@@ -1585,18 +1623,12 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	}
 	claude_plugin_dir := fmt.tprintf("%s/claude-plugin", real_export)
 	if len(claude_global_set) > 0 {
-		real_cp, cperr := memory_ensure_dir_nofollow(claude_plugin_dir)
+		real_cp, cperr := skills_ensure_export_dir(claude_plugin_dir)
 		if cperr != "" {
 			if first_err == "" do first_err = cperr
 		} else {
 			manifest_path := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cp)
-			cur_m, cur_m_ok, _ := memory_read_text_nofollow(manifest_path, context.temp_allocator)
-			m_ok := true
-			m_err := ""
-			if !cur_m_ok || cur_m != CLAUDE_GLOBAL_PLUGIN_JSON {
-				m_ok, m_err = memory_write_atomic(real_export, manifest_path, CLAUDE_GLOBAL_PLUGIN_JSON)
-			}
-			if !m_ok {
+			if m_err := skills_sync_manifest(manifest_path, CLAUDE_GLOBAL_PLUGIN_JSON); m_err != "" {
 				if first_err == "" do first_err = m_err
 			} else if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cp), claude_global_set, manifests); cerr != "" && first_err == "" {
 				first_err = cerr
@@ -1620,27 +1652,15 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		}
 	}
 	agy_plugin_dir := fmt.tprintf("%s/agy-plugin", real_export)
-	real_ap, aperr := memory_ensure_dir_nofollow(agy_plugin_dir)
+	real_ap, aperr := skills_ensure_export_dir(agy_plugin_dir)
 	if aperr != "" {
 		if first_err == "" do first_err = aperr
 	} else {
 		ap_manifest := fmt.tprintf("%s/plugin.json", real_ap)
-		cur_am, cur_am_ok, _ := memory_read_text_nofollow(ap_manifest, context.temp_allocator)
-		am_ok := true
-		am_err := ""
-		if !cur_am_ok || cur_am != AGY_GLOBAL_PLUGIN_JSON {
-			am_ok, am_err = memory_write_atomic(real_export, ap_manifest, AGY_GLOBAL_PLUGIN_JSON)
-		}
-		if !am_ok && first_err == "" do first_err = am_err
+		if am_err := skills_sync_manifest(ap_manifest, AGY_GLOBAL_PLUGIN_JSON); am_err != "" && first_err == "" do first_err = am_err
 
 		ap_hooks := fmt.tprintf("%s/hooks.json", real_ap)
-		cur_ah, cur_ah_ok, _ := memory_read_text_nofollow(ap_hooks, context.temp_allocator)
-		ah_ok := true
-		ah_err := ""
-		if !cur_ah_ok || cur_ah != AGY_GLOBAL_HOOKS_JSON {
-			ah_ok, ah_err = memory_write_atomic(real_export, ap_hooks, AGY_GLOBAL_HOOKS_JSON)
-		}
-		if !ah_ok && first_err == "" do first_err = ah_err
+		if ah_err := skills_sync_manifest(ap_hooks, AGY_GLOBAL_HOOKS_JSON); ah_err != "" && first_err == "" do first_err = ah_err
 
 		if aerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_ap), agy_global_set, manifests); aerr != "" && first_err == "" {
 			first_err = aerr
@@ -1658,18 +1678,12 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	}
 	copilot_plugin_dir := fmt.tprintf("%s/copilot-plugin", real_export)
 	if len(copilot_global_set) > 0 {
-		real_cop, coperr := memory_ensure_dir_nofollow(copilot_plugin_dir)
+		real_cop, coperr := skills_ensure_export_dir(copilot_plugin_dir)
 		if coperr != "" {
 			if first_err == "" do first_err = coperr
 		} else {
 			cop_manifest := fmt.tprintf("%s/plugin.json", real_cop)
-			cur_cm, cur_cm_ok, _ := memory_read_text_nofollow(cop_manifest, context.temp_allocator)
-			cm_ok := true
-			cm_err := ""
-			if !cur_cm_ok || cur_cm != COPILOT_GLOBAL_PLUGIN_JSON {
-				cm_ok, cm_err = memory_write_atomic(real_export, cop_manifest, COPILOT_GLOBAL_PLUGIN_JSON)
-			}
-			if !cm_ok {
+			if cm_err := skills_sync_manifest(cop_manifest, COPILOT_GLOBAL_PLUGIN_JSON); cm_err != "" {
 				if first_err == "" do first_err = cm_err
 			} else if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cop), copilot_global_set, manifests); cerr != "" && first_err == "" {
 				first_err = cerr
@@ -1721,18 +1735,12 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 				if len(cl_pset) > 0 {
 					claude_proj_keep[phash] = true
 					cdir := fmt.tprintf("%s/claude-projects/%s", real_export, phash)
-					real_cdir, cderr := memory_ensure_dir_nofollow(cdir)
+					real_cdir, cderr := skills_ensure_export_dir(cdir)
 					if cderr != "" {
 						if first_err == "" do first_err = cderr
 					} else {
 						cmanifest := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cdir)
-						cur_cm, cur_cm_ok, _ := memory_read_text_nofollow(cmanifest, context.temp_allocator)
-						cm_ok := true
-						cm_err := ""
-						if !cur_cm_ok || cur_cm != CLAUDE_PROJECT_PLUGIN_JSON {
-							cm_ok, cm_err = memory_write_atomic(real_export, cmanifest, CLAUDE_PROJECT_PLUGIN_JSON)
-						}
-						if !cm_ok {
+						if cm_err := skills_sync_manifest(cmanifest, CLAUDE_PROJECT_PLUGIN_JSON); cm_err != "" {
 							if first_err == "" do first_err = cm_err
 						} else if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cdir), cl_pset, manifests); cerr != "" && first_err == "" {
 							first_err = cerr
@@ -1765,18 +1773,12 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 				if len(cop_pset) > 0 {
 					copilot_proj_keep[phash] = true
 					cpdir := fmt.tprintf("%s/copilot-projects/%s", real_export, phash)
-					real_cpdir, cpderr := memory_ensure_dir_nofollow(cpdir)
+					real_cpdir, cpderr := skills_ensure_export_dir(cpdir)
 					if cpderr != "" {
 						if first_err == "" do first_err = cpderr
 					} else {
 						cpmanifest := fmt.tprintf("%s/plugin.json", real_cpdir)
-						cur_cpm, cur_cpm_ok, _ := memory_read_text_nofollow(cpmanifest, context.temp_allocator)
-						cpm_ok := true
-						cpm_err := ""
-						if !cur_cpm_ok || cur_cpm != COPILOT_PROJECT_PLUGIN_JSON {
-							cpm_ok, cpm_err = memory_write_atomic(real_export, cpmanifest, COPILOT_PROJECT_PLUGIN_JSON)
-						}
-						if !cpm_ok {
+						if cpm_err := skills_sync_manifest(cpmanifest, COPILOT_PROJECT_PLUGIN_JSON); cpm_err != "" {
 							if first_err == "" do first_err = cpm_err
 						} else if cperr2 := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cpdir), cop_pset, manifests); cperr2 != "" && first_err == "" {
 							first_err = cperr2

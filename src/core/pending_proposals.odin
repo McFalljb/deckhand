@@ -567,14 +567,7 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, skills_snap: []Skill_
 			return t
 		}
 		target_inst_file :: proc(t: string) -> string {
-			switch strings.to_lower(strings.trim_space(t), context.temp_allocator) {
-			case "global":  return "instructions/AGENTS.md"
-			case "pi":      return "instructions/pi.md"
-			case "claude":  return "instructions/CLAUDE.md"
-			case "codex":   return "instructions/codex.md"
-			case "agy":     return "instructions/agy.md"
-			case "copilot": return "instructions/copilot.md"
-			}
+			if _, file, ok := customization_target_to_file(t); ok do return fmt.tprintf("instructions/%s", file)
 			return t != "" ? fmt.tprintf("instructions/%s", t) : "instructions"
 		}
 		parsed_cmd, perr := parse_command(p.custom_cmd_json, context.temp_allocator)

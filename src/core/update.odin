@@ -522,46 +522,16 @@ private_dir :: proc(path: string) -> bool {
 // folder), and keeps going past what it cannot remove.
 remove_tree :: proc(path: string) {
 	if path == "" do return
-	cp := strings.clone_to_cstring(path, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(fio_c(cp), &st) != .OK do return
-	if !posix.S_ISDIR(st.st_mode) {
-		posix.unlink(fio_c(cp))
-		return
+	parent, name := filepath.split(strings.trim_right(path, "/"))
+	when ODIN_OS == .Darwin {
+		// Scratch homes use TMPDIR. Spell the two macOS system aliases
+		// physically without resolving a single user-controlled component.
+		if strings.has_prefix(parent, "/tmp/") || strings.has_prefix(parent, "/var/") do parent = fmt.tprintf("/private%s", parent)
 	}
-	fd := posix.open(fio_c(cp), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	fd := fsio_open_dir_nofollow(parent)
 	if fd < 0 do return
-	remove_below(fd, 0)
-	posix.rmdir(fio_c(cp))
-
-	// empties the folder open at fd (and closes fd)
-	remove_below :: proc(fd: posix.FD, depth: int) {
-		dir := posix.fdopendir(fd)
-		if dir == nil {
-			posix.close(fd)
-			return
-		}
-		defer posix.closedir(dir)
-		names := make([dynamic]cstring, context.temp_allocator)
-		for {
-			e := posix.readdir(dir)
-			if e == nil do break
-			n := cstring(raw_data(e.d_name[:]))
-			if n == "." || n == ".." do continue
-			append(&names, strings.clone_to_cstring(string(n), context.temp_allocator))
-		}
-		for n in names {
-			st: posix.stat_t
-			if posix.fstatat(fd, fio_c(n), &st, {.SYMLINK_NOFOLLOW}) != .OK do continue
-			if posix.S_ISDIR(st.st_mode) && depth < 256 {
-				sub := posix.openat(fd, fio_c(n), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-				if sub >= 0 do remove_below(sub, depth + 1)
-				posix.unlinkat(fd, fio_c(n), {.REMOVEDIR})
-			} else {
-				posix.unlinkat(fd, fio_c(n), {})
-			}
-		}
-	}
+	defer posix.close(fd)
+	fsio_remove_tree_at(fd, name)
 }
 
 // The staged bundle's path for a version, next to the running bundle.

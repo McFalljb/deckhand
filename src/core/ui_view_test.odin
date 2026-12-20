@@ -1179,6 +1179,7 @@ ui_cp_per_part_invalidation_oracle_and_check :: proc(t: ^testing.T) {
 	append(&state.open_sessions, Open_Session{id = 10, project_id = 42, cwd = proj_a, active_tab = 1, tabs = tabs})
 	state.current_session = 10
 	defer {
+		discovery_reset()
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
 		state = saved_state
@@ -1266,6 +1267,11 @@ ui_cp_per_part_invalidation_oracle_and_check :: proc(t: ^testing.T) {
 			}
 		}
 	}
+
+	// Pre-warm discovery for proj_a so the async discovery worker does not publish mid-test
+	// and perturb single-part rebuild assertions while Tools/Settings are open.
+	discovery_reset()
+	discovery_run_sync_for_test(proj_a)
 
 	// Initial cold gather populates all 14 slots and matches the uncached oracle byte-for-byte.
 	assert_oracle(t, "cold initial gather")
@@ -1446,6 +1452,7 @@ ui_cp_workspace_survives_temp_poison_and_atlas_rebuild :: proc(t: ^testing.T) {
 	append(&state.open_sessions, Open_Session{id = 10, project_id = 42, cwd = proj_a, active_tab = 1, tabs = tabs})
 	state.current_session = 10
 	defer {
+		discovery_reset()
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
 		state = saved_state
@@ -1519,6 +1526,7 @@ ui_cp_claude_mcp_discovery_invalidates_catalog :: proc(t: ^testing.T) {
 	claude_lists_reset()
 	claude_accounts_refresh()
 	defer {
+		discovery_reset()
 		claude_lists_reset()
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
@@ -1526,7 +1534,9 @@ ui_cp_claude_mcp_discovery_invalidates_catalog :: proc(t: ^testing.T) {
 		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
 	}
 
-	// Prime cache before .claude.json has any MCP server.
+	// Prime discovery + cache before .claude.json has any MCP server.
+	discovery_reset()
+	discovery_run_sync_for_test()
 	claude_lists_refresh_now()
 	_ = ui_supervisor_cp()
 	k0 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
@@ -1577,6 +1587,7 @@ ui_cp_mod_blame_invalidates_catalog :: proc(t: ^testing.T) {
 	state = {}
 	mod_host_reset(mods_d, no_spawn = true)
 	defer {
+		discovery_reset()
 		mod_host_reset(no_spawn = true)
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
@@ -1646,6 +1657,7 @@ ui_cp_settings_models_key_and_focus_refresh :: proc(t: ^testing.T) {
 	append(&state.open_sessions, Open_Session{id = 10, active_tab = 1, tabs = tabs})
 	state.current_session = 10
 	defer {
+		discovery_reset()
 		delete(state.settings.agent_model)
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
@@ -1654,6 +1666,8 @@ ui_cp_settings_models_key_and_focus_refresh :: proc(t: ^testing.T) {
 	}
 
 	// 1. Warm Settings_Models while unfocused on Settings: refresh must NOT fire yet.
+	discovery_reset()
+	discovery_run_sync_for_test()
 	when TEST_HOOKS && ODIN_TEST do sync.atomic_store(&pi_models_refresh_calls, 0)
 	_ = ui_supervisor_cp()
 	testing.expect(t, ui_sup.cp_cache.settings_models.valid, "Settings_Models warmed while Tools open")
@@ -1719,6 +1733,7 @@ ui_cp_harnesses_key_tracks_account_last_and_history :: proc(t: ^testing.T) {
 	state.selected_project = 1
 	claude_accounts_refresh()
 	defer {
+		discovery_reset()
 		ui_supervisor_cp_free()
 		ui_sup = saved_sup
 		state = saved_state

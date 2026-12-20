@@ -54,8 +54,10 @@ when ODIN_TEST {
 		customization_home_override = f.home_dir
 		fsnap_on = true
 		ui_window_view_free()
+		discovery_reset()
 		testing.cleanup(t, proc(_: rawptr) {
 			ui_window_view_free()
+			discovery_reset()
 			fsnap_reset()
 			fsnap_on = false
 			customization_home_override = ""
@@ -143,13 +145,13 @@ when ODIN_TEST {
 		return fsnap_cp_json(cp)
 	}
 
-	// The window's view until its gather completed from the snapshot (false: not within ~10 s).
+	// The window's view until its gather (and any triggered discovery) completed from the snapshot (false: not within ~10 s).
 	@(private = "file")
 	fsnap_settle :: proc() -> bool {
 		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {
 			ui_window_view()
-			if !ui_sup.cp_waiting do return true
-			for !ui_cp_snapshot_due() && time.tick_since(start) < 10 * time.Second do time.sleep(time.Millisecond)
+			if !ui_sup.cp_waiting && !discovery_busy() && !ui_cp_snapshot_due() do return true
+			for !ui_cp_snapshot_due() && (ui_sup.cp_waiting || discovery_busy()) && time.tick_since(start) < 10 * time.Second do time.sleep(time.Millisecond)
 		}
 		return false
 	}
@@ -207,10 +209,11 @@ when ODIN_TEST {
 			}
 		}
 		customization_home_override = f.home_dir
+		discovery_run_sync_for_test(f.proj_dir)
 		c := fsnap_counts()
 		testing.expect(t, c.incomplete > 0 && c.misses > 0, "sometimes: a gather missed and was dropped")
 		testing.expect(t, c.reads > 0 && c.lists > 0, "sometimes: the thread read and listed")
-		// the fixture is what the twin covers: a project's natives, a symlink refused, the credential
+		// the fixture is what the twin covers: a project's natives (after discovery), a symlink refused, the credential
 		disk := fsnap_disk_twin(42)
 		for want in ([]string{"style.instructions.md", "more.instructions.md", f.proj_dir}) do testing.expectf(t, strings.contains(disk, want), "the fixture reaches %s", want)
 		testing.expect(t, !strings.contains(disk, "leak.instructions.md"), "the credential is refused on the disk too")
@@ -232,9 +235,13 @@ when ODIN_TEST {
 			for x in f.sites[:f.n] do fmt.eprintfln("  %4d  %-18s %s (%s:%d)", x.calls, x.part, x.loc.procedure, x.loc.file_path[strings.last_index_byte(x.loc.file_path, '/') + 1:], x.loc.line)
 		}
 		want: [len(FSNAP_VIEWS)]string
+		for v in FSNAP_VIEWS {
+			fsnap_view(v.focus, v.tab)
+			testing.expectf(t, fsnap_settle(), "%s: settles", v.name) // first: every cache cold (+ discovery on Tools)
+		}
 		for v, i in FSNAP_VIEWS {
 			fsnap_view(v.focus, v.tab)
-			testing.expectf(t, fsnap_settle(), "%s: settles", v.name) // first: every cache cold
+			testing.expectf(t, fsnap_settle(), "%s: warm settles", v.name)
 			want[i] = fsnap_disk_cp()
 		}
 		fsnap_view(42, .Sessions)
@@ -308,19 +315,20 @@ when ODIN_TEST {
 		f := fsnap_fix(t, "fsnap-miss")
 		state.selected_project = 42
 		testing.expect(t, fsnap_settle())
-		last := fsnap_instructions(&ui_sup.cp)
+		last := ui_sup.cp.atlas.memory.capacities.memory_used
 		missed := fsnap_counts().incomplete
-		fresh := fmt.tprintf("%s/.github/instructions/fresh.instructions.md", f.proj_dir)
-		testing.expect(t, tk_write(fresh, "# fresh\n"))
+		fresh := fmt.tprintf("%s/MEMORY.md", memory_store_dir())
+		FRESH_BODY :: "- fsnap miss test\n"
+		testing.expect(t, tk_write(fresh, FRESH_BODY))
 		g := fsnap_gen()
-		testing.expect(t, fsnap_wait(g) && fsnap_wait(g + 1), "a pass begun after the write sees the folder move")
+		testing.expect(t, fsnap_wait(g) && fsnap_wait(g + 1), "a pass begun after the write sees the file appear")
 		ui_window_view() // no timer: the snapshot moved
 		testing.expect(t, ui_sup.cp_waiting, "the new file is a miss: the gather is dropped")
-		testing.expect(t, fsnap_instructions(&ui_sup.cp) == last, "the last result stays")
+		testing.expect_value(t, ui_sup.cp.atlas.memory.capacities.memory_used, last)
 		testing.expect(t, fsnap_settle())
 		testing.expect(t, fsnap_counts().incomplete > missed, "sometimes: the incomplete path ran")
-		testing.expect(t, strings.contains(fsnap_instructions(&ui_sup.cp), fresh), "the next pass brought the file")
-		testing.expect(t, fsnap_instructions(&ui_sup.cp) == fsnap_disk_twin(42))
+		testing.expect_value(t, ui_sup.cp.atlas.memory.capacities.memory_used, len(FRESH_BODY))
+		testing.expect(t, fsnap_cp_json(ui_sup.cp) == fsnap_disk_cp())
 	}
 
 	// A switch to a project never seen: each gather reveals the next layer of its files
@@ -392,16 +400,16 @@ when ODIN_TEST {
 	fsnap_rewrite_in_place :: proc(t: ^testing.T) {
 		context.allocator = tk_atlas_lock(t)
 		f := fsnap_fix(t, "fsnap-ctime")
-		style := fmt.tprintf("%s/.github/instructions/style.instructions.md", f.proj_dir)
+		agents := fmt.tprintf("%s/AGENTS.md", f.proj_dir)
 		mtime := time.Time{_nsec = 1_700_000_000 * 1e9} // whole seconds: what utimes(2) can put back
-		testing.expect(t, os.change_times(style, mtime, mtime) == nil)
+		testing.expect(t, os.change_times(agents, mtime, mtime) == nil)
 		state.selected_project = 42
 		testing.expect(t, fsnap_settle())
-		k, before := path_stat(style)
+		k, before := path_stat(agents)
 		testing.expect(t, k == .File)
-		testing.expect(t, os.write_entire_file(style, transmute([]u8)string("# STYLE A\n")) == nil) // the same size, in place
-		testing.expect(t, os.change_times(style, mtime, mtime) == nil)
-		_, after := path_stat(style)
+		testing.expect(t, os.write_entire_file(agents, transmute([]u8)string("# PROJECT A\n")) == nil) // the same size, in place
+		testing.expect(t, os.change_times(agents, mtime, mtime) == nil)
+		_, after := path_stat(agents)
 		testing.expect(t, after.inode == before.inode && after.size == before.size && after.mtime == before.mtime, "the stamp is as it was")
 		testing.expect(t, fsnap_after_now())
 		testing.expect(t, fsnap_settle())
@@ -443,20 +451,21 @@ when ODIN_TEST {
 		testing.expect_value(t, after, customization_sha256_hex(text))
 	}
 
-	// The snapshot never holds a credential's bytes, here a project's CLAUDE.md hard-linked to pi's
+	// The snapshot never holds a credential's bytes, here a project's AGENTS.md hard-linked to pi's
 	// sign-in (read with no credential check of its own): the thread refuses it before reading.
 	@(test)
 	fsnap_no_credential_bytes :: proc(t: ^testing.T) {
 		context.allocator = tk_atlas_lock(t)
 		f := fsnap_fix(t, "fsnap-creds")
-		claude := fmt.tprintf("%s/CLAUDE.md", f.proj_b)
-		testing.expect(t, posix.link(strings.clone_to_cstring(f.pi_auth, context.temp_allocator), strings.clone_to_cstring(claude, context.temp_allocator)) == .OK)
+		agents := fmt.tprintf("%s/AGENTS.md", f.proj_b)
+		os.remove(agents)
+		testing.expect(t, posix.link(strings.clone_to_cstring(f.pi_auth, context.temp_allocator), strings.clone_to_cstring(agents, context.temp_allocator)) == .OK)
 		state.selected_project = 43
 		testing.expect(t, fsnap_settle())
 		refused := false
 		for e in fsnap_entries() {
 			testing.expectf(t, !strings.contains(e.text, SECRET), "%v %s holds the secret", e.op, e.path)
-			if e.path == claude && e.op == .Read_Nofollow do refused = e.filled && e.refused != ""
+			if e.path == agents && e.op == .Read_Nofollow do refused = e.filled && e.refused != ""
 		}
 		testing.expect(t, refused, "the hard link was asked for and refused")
 		testing.expect(t, fsnap_counts().refused > 0, "sometimes: a refusal")

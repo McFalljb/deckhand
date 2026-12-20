@@ -25,7 +25,6 @@ Watch :: struct {
 	any:       bool, // atomic: pending is not empty
 	folders:   [dynamic]string, // project folders to watch (owned)
 	last_set:        [dynamic]string, // what the platform watcher has (owned)
-	inproc_lib_dirs: [dynamic]string, // single-process library watch dirs last synced (owned)
 	last_ids:        [dynamic]Watch_Root_Id, // each one's identity when it was set (watch_roots_check)
 	last_poll: time.Tick,
 	roots_at:  time.Tick, // the last watch_roots_check
@@ -62,7 +61,6 @@ watch_init :: proc "contextless" () {
 	watch.folders.allocator = heap
 	watch.last_set.allocator = heap
 	watch.last_ids.allocator = heap
-	watch.inproc_lib_dirs.allocator = heap
 }
 
 @(private = "file")
@@ -98,7 +96,8 @@ watch_folder :: proc(folder: string) {
 // such a folder) is followed by the stat poll alone.
 watch_sync :: proc(at: time.Tick = {}) {
 	watch_sync_runs_for_test += 1
-	if core.replica_process do client_live_watch_synced(state.live.watch)
+	core_dirs := core.core_watch_dirs()
+	client_live_watch_synced(core_dirs)
 	now := at == {} ? time.tick_now() : at
 	want := make([dynamic]string, context.temp_allocator)
 	home := core.fs_real(os.get_env("HOME", context.temp_allocator))
@@ -106,7 +105,7 @@ watch_sync :: proc(at: time.Tick = {}) {
 		return f == "/" || f == "" || f == home || (home != "" && strings.has_prefix(home, f) && home[len(f)] == '/')
 	}
 	for f in watch.folders do if !too_wide(f, home) do append(&want, f)
-	for f in core.reload_watch_dirs() do if !too_wide(f, home) do append(&want, f) // pi's config folders (reload.odin)
+	for f in core_dirs do if !too_wide(f, home) do append(&want, f) // unified core watch dirs (core_live.odin)
 	roots: []string
 	roots_ready := false
 	in_project :: proc(d: string, roots: ^[]string, ready: ^bool) -> bool {
@@ -140,6 +139,10 @@ watch_sync :: proc(at: time.Tick = {}) {
 	}
 	// a watcher that failed waits out its backoff: never a tight loop of failing streams
 	if watch.retry_at != {} && time.tick_diff(now, watch.retry_at) > 0 do return
+	// Reconcile every root in the new stream: dh_fsw_set stops the old stream before starting
+	// its replacement SinceNow, so adding or removing any folder creates a brief gap across all
+	// kept roots that discovery reconciles via FSE_WATCH_INSTALLED.
+	reconcile := keep[:]
 	for f in watch.last_set do delete(f, runtime.heap_allocator())
 	clear(&watch.last_set)
 	clear(&watch.last_ids)
@@ -161,6 +164,14 @@ watch_sync :: proc(at: time.Tick = {}) {
 	for f in keep {
 		append(&watch.last_set, strings.clone(f, runtime.heap_allocator()))
 		append(&watch.last_ids, watch_root_id(f))
+	}
+	if len(reconcile) > 0 {
+		sync.mutex_lock(&watch.lock)
+		for f in reconcile {
+			append(&watch.pending, Watch_Event{strings.clone(f, runtime.heap_allocator()), core.FSE_WATCH_INSTALLED})
+		}
+		sync.mutex_unlock(&watch.lock)
+		sync.atomic_store(&watch.any, true)
 	}
 }
 
@@ -229,7 +240,7 @@ editor_tick :: proc() {
 	if !client_separate() {
 		core.reload_tick()
 		core.claude_reload_tick()
-		watch_inproc_lib_sync()
+		if !live_watch_same(core.core_watch_dirs()) || watch_retry_due() do watch_sync()
 	}
 	watch_roots_check(time.tick_now())
 	if sync.atomic_load(&watch.any) {
@@ -238,22 +249,24 @@ editor_tick :: proc() {
 		watch.pending = make([dynamic]Watch_Event, runtime.heap_allocator())
 		sync.atomic_store(&watch.any, false)
 		sync.mutex_unlock(&watch.lock)
-		if client_separate() { // a separate core's file models follow too (fs_model.odin's Fs_Changed)
-			fc := core.Fs_Changed{paths = make([]string, len(paths), context.temp_allocator), flags = make([]u32, len(paths), context.temp_allocator)}
-			for p, i in paths do fc.paths[i], fc.flags[i] = p.path, p.flags
-			client_internal(fc)
+		ev_paths := make([]string, len(paths), context.temp_allocator)
+		ev_flags := make([]u32, len(paths), context.temp_allocator)
+		for p, i in paths do ev_paths[i], ev_flags[i] = p.path, p.flags
+		if client_separate() {
+			client_internal(core.Fs_Changed{paths = ev_paths, flags = ev_flags})
 		} else {
-			ev_paths := make([]string, len(paths), context.temp_allocator)
-			for p, i in paths do ev_paths[i] = p.path
-			core.library_store_note_fs_changed(ev_paths)
+			core.core_note_fs_events(ev_paths, ev_flags)
 		}
+		has_real_event := false
 		for p in paths {
-			if !client_separate() do core.reload_fs_event(p.path) // one of pi's config folders? (reload.odin; a separate core polls)
-			editor_path_changed(p.path, p.flags)
+			if p.flags & core.FSE_WATCH_INSTALLED == 0 {
+				has_real_event = true
+				editor_path_changed(p.path, p.flags, update_fs_model = client_separate())
+			}
 			delete(p.path, runtime.heap_allocator())
 		}
 		delete(paths)
-		app.redraw = true
+		if has_real_event do app.redraw = true
 	}
 	explorer := state.layout.left_tab == .Files
 	if (explorer || len(editors) > 0) && time.tick_since(watch.last_poll) > core.EDITOR_POLL {
@@ -281,8 +294,8 @@ editor_tick :: proc() {
 // One changed path: the file model forgets what it cached there; an open
 // file at (or in a folder event for) that path looks at the disk; a change
 // under .git may have moved HEAD.
-editor_path_changed :: proc(path: string, flags: u32 = 0) {
-	core.fs_model_changed(path, flags)
+editor_path_changed :: proc(path: string, flags: u32 = 0, update_fs_model := true) {
+	if update_fs_model do core.fs_model_changed(path, flags)
 	in_git := strings.contains(path, "/.git/") || strings.has_suffix(path, "/.git")
 	for id in editor_tabs_now() {
 		e := editor_of(id)
@@ -342,24 +355,6 @@ keep_previews_due :: proc(ids: []u64, now: time.Tick) -> []u64 {
 	return due[:]
 }
 
-// In single-process mode (!client_separate()), client_live_mirror does not run, so keep the
-// platform watcher synced when managed library watch directories (<notes_root>/{skills,instructions})
-// appear, disappear, or move (e.g. startup, Set_Home_Dir, or first Instructions_Set/Skill_Write).
-@(private = "file")
-watch_inproc_lib_sync :: proc() {
-	dirs := core.library_store_watch_dirs()
-	same := len(dirs) == len(watch.inproc_lib_dirs)
-	if same do for d, i in dirs do if d != watch.inproc_lib_dirs[i] {
-		same = false
-		break
-	}
-	if same && !watch_retry_due() do return
-	for d in watch.inproc_lib_dirs do delete(d, runtime.heap_allocator())
-	clear(&watch.inproc_lib_dirs)
-	for d in dirs do append(&watch.inproc_lib_dirs, strings.clone(d, runtime.heap_allocator()))
-	watch_sync()
-}
-
 // Tests: the changed paths queued and not taken yet, with their flags (temp).
 watch_pending_for_test :: proc() -> (paths: []string, flags: []u32) {
 	sync.mutex_lock(&watch.lock)
@@ -376,8 +371,7 @@ watch_folders_for_test :: proc(folder: string) -> string {
 	was := len(watch.folders) > 0 ? strings.clone(watch.folders[0], context.temp_allocator) : ""
 	for f in watch.folders do delete(f, runtime.heap_allocator())
 	clear(&watch.folders)
-	for f in watch.inproc_lib_dirs do delete(f, runtime.heap_allocator())
-	clear(&watch.inproc_lib_dirs)
+	client_live_watch_reset()
 	watch.retry_at, watch.retry_for, watch.fails, watch.fail_said, watch.fails_all = {}, 0, 0, {}, 0
 	if folder != "" do append(&watch.folders, strings.clone(folder, runtime.heap_allocator()))
 	watch_sync()

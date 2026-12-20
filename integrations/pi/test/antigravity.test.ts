@@ -3095,3 +3095,394 @@ test("PR 1 resumed-session per-section instruction sync: resume delta, legacy he
 
 	W.assertAll(["resume_removal_legacy", "aborts", "compaction_resets", "fork_hashes"]);
 });
+
+test("reload stale-ctx defense & post-close ACP silence: getSettings/uiCtx staleness, late AcpConnection/AgySession updates, and session_shutdown permanent teardown", async () => {
+	const { EventEmitter } = await import("node:events");
+	const { PassThrough } = await import("node:stream");
+	const W = createWitnesses([
+		"stale_ctx_callbacks",
+		"acp_post_close_silent",
+		"agy_closing_silent",
+		"antigravity_closeall_silent",
+		"antigravity_closeall_summary",
+		"extension_reload_teardown",
+	]);
+	const STALE_ERR = "This extension ctx is stale after session replacement or reload.";
+
+	// Helper: controllable mock ChildProcess for testing late stdout/stderr after close()
+	const makeMockChild = () => {
+		const child: any = new EventEmitter();
+		child.pid = undefined;
+		child.exitCode = null;
+		child.signalCode = null;
+		child.stdin = new PassThrough();
+		child.stdout = new PassThrough();
+		child.stderr = new PassThrough();
+		const writes: any[] = [];
+		let inBuf = "";
+		child.stdin.setEncoding("utf8");
+		child.stdin.on("data", (chunk: string) => {
+			inBuf += chunk;
+			let nl: number;
+			while ((nl = inBuf.indexOf("\n")) >= 0) {
+				const line = inBuf.slice(0, nl).trim();
+				inBuf = inBuf.slice(nl + 1);
+				if (line) writes.push(JSON.parse(line));
+			}
+		});
+		const emitExit = (code = 0) => {
+			if (child.exitCode !== null) return;
+			child.exitCode = code;
+			child.emit("exit", code, null);
+		};
+		return { child, writes, emitExit };
+	};
+
+	// 1. Layer A: stale pi.getSettings() and stale uiCtx getters never throw uncaught during onUpdate -> compactionThreshold / onCompacted / approvals / windowBoundedUsage / projectTrusted
+	{
+		const fStale = fake();
+		const aStale = signedInAccountsEnv({ FAKE_AGY_LOG: fStale.log });
+		let stale = false;
+		const staleHits = { getSettings: 0, hasUI: 0, ui: 0, sessionManager: 0, isProjectTrusted: 0 };
+		const assertLive = (prop: keyof typeof staleHits) => {
+			if (stale) {
+				staleHits[prop]++;
+				throw new Error(STALE_ERR);
+			}
+		};
+		await withEnv({ ...aStale.env, PI_SUBAGENT_CHILD: undefined, PI_SUBAGENT_RUNNER_PID: undefined }, async () => {
+			const pi = await loadExtension(() => {
+				assertLive("getSettings");
+				return { compaction: { enabled: true, reserveTokens: 600_000 } };
+			});
+			// Replace pi.ctx getters with stale-throwing descriptors matching pi 1.10.0 ExtensionRunner.createContext()
+			const baseCtx = { ...pi.ctx };
+			for (const prop of ["hasUI", "ui", "sessionManager"] as const) {
+				Object.defineProperty(pi.ctx, prop, {
+					configurable: true,
+					enumerable: true,
+					get() {
+						assertLive(prop);
+						return baseCtx[prop];
+					},
+				});
+			}
+			pi.ctx.isProjectTrusted = () => {
+				assertLive("isProjectTrusted");
+				return true;
+			};
+			await pi.start();
+			try {
+				const provider = prov(pi, "antigravity");
+				// Warm turn while live so lastCompaction caches reserveTokens=600_000 (threshold 400_000)
+				const t1 = await drive(provider.streamSimple(MODEL, { messages: [SYS, user("occupancy:100000")] }, { sessionId: "stale-1" }));
+				assert.equal(t1.msg.stopReason, "stop");
+
+				// Now invalidate pi + uiCtx WITHOUT firing session_shutdown (worst-case race)
+				stale = true;
+				pi.invalidate(STALE_ERR);
+
+				// Next turn receives usage_update (410_000 > cached 400_000 threshold) AND a permission request (`run: echo stale-perm-ok`):
+				// exercises compactionThreshold -> pi.getSettings(), approvals() -> uiCtx.hasUI (must allow "once" instead of throwing into
+				// ACP's deny fallback), windowBoundedUsage() -> uiCtx.hasUI (non-subagent), and post-turn /compact -> onCompacted (uiCtx.sessionManager + pi.events.emit).
+				const t2 = await drive(
+					provider.streamSimple(
+						MODEL,
+						{ messages: [SYS, user("occupancy:100000"), t1.msg, user("occupancy:410000\nrun: echo stale-perm-ok")] },
+						{ sessionId: "stale-1" },
+					),
+				);
+				assert.equal(t2.msg.stopReason, "stop");
+				assert.ok(textOfMsg(t2.msg).includes('"optionId":"once"'), `approvals() guard must fall back cleanly instead of denying via ACP catch: ${textOfMsg(t2.msg)}`);
+				assert.equal(t2.msg.usage.totalTokens, 35_000, "cached compaction threshold still applied on stale pi.getSettings()");
+
+				// Subagent-child turn on the same stale uiCtx exercises createAntigravity's projectTrusted() -> uiCtx.isProjectTrusted() guard
+				const t3 = await withEnv({ PI_SUBAGENT_CHILD: "1", PI_SUBAGENT_RUNNER_PID: String(process.pid) }, () =>
+					drive(provider.streamSimple(MODEL, { messages: [SYS, user("stale subagent trust check")] }, { sessionId: "stale-sub" })),
+				);
+				assert.equal(t3.msg.stopReason, "stop");
+
+				assert.ok(staleHits.getSettings >= 1, "stale pi.getSettings() path was exercised");
+				assert.ok(staleHits.hasUI >= 2, `stale uiCtx.hasUI path was exercised by both approvals() and windowBoundedUsage() (got ${staleHits.hasUI})`);
+				assert.ok(staleHits.sessionManager >= 1, "stale uiCtx.sessionManager path was exercised by onCompacted()");
+				assert.ok(staleHits.isProjectTrusted >= 1, "stale uiCtx.isProjectTrusted() path was exercised by projectTrusted()");
+			} finally {
+				stale = false;
+				await pi.fire("session_shutdown");
+			}
+		});
+		// Also cold-cache stale pi.getSettings() + stale uiCtx.isProjectTrusted() (never succeeded before going stale) falls back cleanly without throwing
+		const fCold = fake();
+		const aCold = signedInAccountsEnv({ FAKE_AGY_LOG: fCold.log });
+		await withEnv({ ...aCold.env, PI_SUBAGENT_CHILD: undefined, PI_SUBAGENT_RUNNER_PID: undefined }, async () => {
+			let coldTrustedHits = 0;
+			const pi = await loadExtension(() => {
+				throw new Error(STALE_ERR);
+			});
+			pi.ctx.isProjectTrusted = () => {
+				coldTrustedHits++;
+				throw new Error(STALE_ERR);
+			};
+			await pi.start();
+			try {
+				const t = await drive(prov(pi, "antigravity").streamSimple(MODEL, { messages: [SYS, user("occupancy:100000")] }, { sessionId: "stale-cold" }));
+				assert.equal(t.msg.stopReason, "stop");
+				assert.ok(coldTrustedHits >= 1, "cold-cache disk fallback exercised stale uiCtx.isProjectTrusted()");
+			} finally {
+				await pi.fire("session_shutdown");
+			}
+		});
+		W.hit("stale_ctx_callbacks");
+	}
+
+	// 2a. Layer B: AcpConnection.close() & killNow() suppress late/buffered stdout/stderr updates, sign-in links & agent requests
+	{
+		for (const mode of ["close", "killNow"] as const) {
+			const mock = makeMockChild();
+			let updates = 0, signIns = 0, answers = 0, reqs = 0;
+			const conn = new AcpConnection("mock-agy", ["acp"], {
+				cwd: TMP_ROOT,
+				spawnImpl: (() => mock.child) as any,
+				onUpdate: () => void updates++,
+				onSignIn: () => void signIns++,
+				answer: () => {
+					answers++;
+					return { result: {} };
+				},
+				onAgentRequest: () => void reqs++,
+			});
+			conn.start();
+			// Before close: updates flow normally
+			mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 100 } } })}\n`);
+			assert.equal(updates, 1);
+
+			// Begin close/killNow while child is still alive and still flushing stdout/stderr
+			const closing = mode === "close" ? conn.close({ stdinWaitMs: 500, termGraceMs: 500 }) : (conn.killNow(), Promise.resolve());
+			mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "usage_update", used: 200 } } })}\n`);
+			mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 9, method: "session/request_permission", params: {} })}\n`);
+			mock.child.stderr.write(`Open the following link to authenticate the ACP server: ${LINK}\n`);
+			await new Promise((r) => setTimeout(r, 20));
+			assert.equal(updates, 1, `${mode}: late session/update ignored after close`);
+			assert.equal(signIns, 0, `${mode}: late sign-in link ignored after close`);
+			assert.equal(answers, 0, `${mode}: late agent request ignored after close`);
+			assert.equal(reqs, 0, `${mode}: late onAgentRequest ignored after close`);
+			mock.emitExit(0);
+			await closing;
+		}
+		W.hit("acp_post_close_silent");
+	}
+
+	// 2b. Layer B: AgySession.close() silences onUpdate, answer, and onAgentRequest immediately while session/close RPC is still in flight,
+	// and settles session/close cleanly from the JSON-RPC response itself (without relying on child exit rejection)
+	{
+		const mock = makeMockChild();
+		let closeReqId: number | undefined;
+		let stdinEnded = false;
+		mock.child.stdin.on("finish", () => {
+			stdinEnded = true;
+		});
+		mock.child.stdin.on("data", () => {
+			for (const m of mock.writes.splice(0)) {
+				if (m.method === "initialize") {
+					mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { agentInfo: { version: "1.5.25" }, agentCapabilities: { sessionCapabilities: { close: {} } } } })}\n`);
+				} else if (m.method === "authenticate") {
+					mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} })}\n`);
+				} else if (m.method === "session/new") {
+					mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s-close", modes: { currentModeId: "default", availableModes: [{ id: "default" }] }, configOptions: [] } })}\n`);
+				} else if (m.method === "session/close") {
+					closeReqId = m.id;
+				}
+			}
+		});
+		let updates = 0, answers = 0, agentRequests = 0;
+		const sess = await AgySession.open({
+			agyPath: "mock-agy",
+			cwd: TMP_ROOT,
+			spawnImpl: (() => mock.child) as any,
+			onUpdate: () => void updates++,
+			answer: () => {
+				answers++;
+				return { result: {} };
+			},
+			onAgentRequest: () => void agentRequests++,
+			closeTimes: { stdinWaitMs: 500, termGraceMs: 500 },
+		});
+		const closing = sess.close();
+		await waitUntil(() => closeReqId !== undefined, 2000);
+		assert.equal(stdinEnded, false, "conn.close() waits for session/close RPC before ending stdin");
+		// Emit session/update and session/request_permission WHILE session/close is still pending (conn.alive is still true!)
+		mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s-close", update: { sessionUpdate: "usage_update", used: 500_000, size: 1_000_000 } } })}\n`);
+		mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: { sessionId: "s-close", toolCall: { toolCallId: "late_1" }, options: [{ optionId: "deny", kind: "reject_once" }] } })}\n`);
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(updates, 0, "AgySession.close() suppresses updates while session/close is in flight");
+		assert.equal(answers, 0, "AgySession.close() suppresses answer callback while session/close is in flight");
+		assert.equal(agentRequests, 0, "AgySession.close() suppresses onAgentRequest while session/close is in flight");
+		// Reply to session/close WITHOUT exiting the child yet: verify session/close settles from the JSON-RPC response itself
+		// and advances to conn.close() (closing stdin) while the child is still alive (strictly under the 2000ms RPC timeout).
+		mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: closeReqId, result: {} })}\n`);
+		await waitUntil(() => stdinEnded, 1000);
+		assert.equal(mock.child.exitCode, null, "session/close settled cleanly from JSON-RPC response before child exited");
+		assert.equal(sess.conn.alive, false, "conn marked ended once session/close settled into conn.close()");
+		mock.emitExit(0);
+		await closing;
+		W.hit("agy_closing_silent");
+	}
+
+	// 2c. Layer B: createAntigravity.closeAll() during an active turn suppresses subsequent usage_update -> compactionThreshold calls
+	{
+		const mock = makeMockChild();
+		let promptReqId: number | undefined;
+		mock.child.stdin.on("data", () => {
+			for (const m of mock.writes.splice(0)) {
+				if (m.method === "initialize") {
+					mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { agentInfo: { version: "1.5.25" }, agentCapabilities: { sessionCapabilities: { close: {} } } } })}\n`);
+				} else if (m.method === "authenticate") {
+					mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} })}\n`);
+				} else if (m.method === "session/new") {
+					mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s-turn", modes: { currentModeId: "default", availableModes: [{ id: "default" }] }, configOptions: [] } })}\n`);
+				} else if (m.method === "session/prompt") {
+					promptReqId = m.id;
+				}
+			}
+		});
+		let closedNow = false;
+		let thresholdCallsAfterClose = 0;
+		const ag = createAntigravity({
+			agyPath: "mock-agy",
+			cwd: () => TMP_ROOT,
+			spawnImpl: (() => mock.child) as any,
+			closeTimes: { stdinWaitMs: 50, termGraceMs: 50 },
+			cancelWaitMs: 50,
+			compactionThreshold: () => {
+				if (closedNow) {
+					thresholdCallsAfterClose++;
+					throw new Error(STALE_ERR);
+				}
+				return 400_000;
+			},
+		});
+		const turnP = drive(ag.provider.streamSimple(MODEL, { messages: [SYS, user("go")] }, { sessionId: "pi-close" }));
+		await waitUntil(() => promptReqId !== undefined, 2000);
+		closedNow = true;
+		const closeP = ag.closeAll({ permanent: true });
+		// Late usage_update arrives while closeAll() is shutting down agy
+		mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s-turn", update: { sessionUpdate: "usage_update", used: 500_000, size: 1_000_000 } } })}\n`);
+		await new Promise((r) => setTimeout(r, 20));
+		mock.emitExit(0);
+		await closeP;
+		const res = await turnP;
+		assert.equal(thresholdCallsAfterClose, 0, "compactionThreshold never called after closeAll()");
+		assert.equal(res.msg.stopReason, "aborted");
+		W.hit("antigravity_closeall_silent");
+	}
+
+	// 2d. Layer B: createAntigravity.closeAll() awaits an in-flight summarize() (`writing`) session close via Promise.all([...]) without unhandled rejections or hangs
+	{
+		const mock = makeMockChild();
+		let sumPromptReqId: number | undefined;
+		let sumCloseReqId: number | undefined;
+		let sumStdinEnded = false;
+		mock.child.stdin.on("finish", () => {
+			sumStdinEnded = true;
+		});
+		mock.child.stdin.on("data", () => {
+			for (const m of mock.writes.splice(0)) {
+				if (m.method === "initialize") {
+					mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { agentInfo: { version: "1.5.25" }, agentCapabilities: { sessionCapabilities: { close: {} } } } })}\n`);
+				} else if (m.method === "authenticate") {
+					mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} })}\n`);
+				} else if (m.method === "session/new") {
+					mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s-sum", modes: { currentModeId: "default", availableModes: [{ id: "default" }] }, configOptions: [] } })}\n`);
+				} else if (m.method === "session/prompt") {
+					sumPromptReqId = m.id;
+				} else if (m.method === "session/close") {
+					sumCloseReqId = m.id;
+				}
+			}
+		});
+		const ag = createAntigravity({
+			agyPath: "mock-agy",
+			cwd: () => TMP_ROOT,
+			spawnImpl: (() => mock.child) as any,
+			closeTimes: { stdinWaitMs: 500, termGraceMs: 500 },
+			cancelWaitMs: 50,
+		});
+		const sumP = drive(ag.provider.streamSimple(MODEL, { messages: SUMMARY_REQUEST }, { sessionId: "pi-sum-close" }));
+		await waitUntil(() => sumPromptReqId !== undefined, 2000);
+		let closeSettled = false;
+		const closeP = ag.closeAll({ permanent: true }).then(() => {
+			closeSettled = true;
+		});
+		await waitUntil(() => sumCloseReqId !== undefined, 2000);
+		// While summary's session/close is still in flight, closeAll() MUST remain pending (proves Promise.all([...]) awaits `writing`)
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(closeSettled, false, "closeAll() awaits in-flight summarize() session close before resolving");
+		assert.equal(sumStdinEnded, false, "summary conn.close() waits for session/close RPC");
+		// Settle session/close from JSON-RPC response without exiting child yet
+		mock.child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: sumCloseReqId, result: {} })}\n`);
+		await waitUntil(() => sumStdinEnded, 1000);
+		assert.equal(mock.child.exitCode, null, "summary session/close settled before child exited");
+		assert.equal(closeSettled, false, "closeAll() stays pending until summary child actually exits");
+		mock.emitExit(0);
+		await closeP;
+		assert.equal(closeSettled, true);
+		const sumRes = await sumP;
+		assert.ok(sumRes.msg.stopReason === "error" || sumRes.msg.stopReason === "aborted", `in-flight summary terminated cleanly (got ${sumRes.msg.stopReason})`);
+		W.hit("antigravity_closeall_summary");
+	}
+
+	// 3. Full pi 1.10.0 ctx.reload() lifecycle: session_shutdown tears down pre-reload agy permanently, stale old provider refuses new turns, post-reload extension runs cleanly
+	{
+		const fRel = fake();
+		const aRel = signedInAccountsEnv({ FAKE_AGY_LOG: fRel.log });
+		let pi1Stale = false;
+		let pi1SettingsCallsAfterReload = 0;
+		await withEnv(aRel.env, async () => {
+			const pi1 = await loadExtension(() => {
+				if (pi1Stale) {
+					pi1SettingsCallsAfterReload++;
+					throw new Error(STALE_ERR);
+				}
+				return { compaction: { enabled: true, reserveTokens: 600_000 } };
+			});
+			await pi1.start();
+			const oldProv = prov(pi1, "antigravity");
+			const t1 = await drive(oldProv.streamSimple(MODEL, { messages: [SYS, user("before reload")] }, { sessionId: "rel-1" }));
+			assert.equal(t1.msg.stopReason, "stop");
+			const pidsBefore = fRel.read().filter((m) => Array.isArray(m.argv)).map((m) => m.pid as number);
+			assert.equal(pidsBefore.length, 1);
+			assert.ok(pidAlive(pidsBefore[0]), "pre-reload agy is alive before reload");
+
+			// Simulate pi 1.10.0 ctx.reload(): emit session_shutdown(reason: "reload"), then invalidate()
+			await pi1.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+			pi1Stale = true;
+			pi1.invalidate(STALE_ERR);
+			assert.ok(await untilGone(pidsBefore[0]), "pre-reload agy exited on session_shutdown");
+
+			// Even if something still holds a reference to oldProv and calls streamSimple() after reload,
+			// it must refuse cleanly without spawning a new agy process or touching stale pi1.getSettings()
+			const staleTurn = await drive(
+				oldProv.streamSimple(MODEL, { messages: [SYS, user("before reload"), t1.msg, user("after reload on stale provider")] }, { sessionId: "rel-1" }),
+			);
+			assert.equal(staleTurn.msg.stopReason, "aborted");
+			assert.equal(fRel.read().filter((m) => Array.isArray(m.argv)).length, 1, "stale pre-reload provider spawns no new agy");
+			assert.equal(pi1SettingsCallsAfterReload, 0, "stale pi1.getSettings() never called after reload");
+
+			// Post-reload extension loads fresh and serves turns cleanly
+			const pi2 = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: 600_000 } }));
+			await pi2.start("reload");
+			try {
+				const t2 = await drive(
+					prov(pi2, "antigravity").streamSimple(MODEL, { messages: [SYS, user("before reload"), t1.msg, user("after reload on fresh provider")] }, { sessionId: "rel-1" }),
+				);
+				assert.equal(t2.msg.stopReason, "stop");
+				assert.equal(fRel.read().filter((m) => Array.isArray(m.argv)).length, 2, "fresh post-reload provider starts cleanly");
+			} finally {
+				await pi2.fire("session_shutdown");
+			}
+		});
+		W.hit("extension_reload_teardown");
+	}
+
+	W.assertAllHit("reload stale-ctx defense & post-close ACP silence");
+});

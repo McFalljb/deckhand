@@ -333,6 +333,7 @@ export class AcpConnection {
 		let errBuf = "";
 		child.stderr!.setEncoding("utf8");
 		child.stderr!.on("data", (s: string) => {
+			if (this.ended) return;
 			// only sign-in links are read; the rest of agy's log stays out of pi
 			const lines = (errBuf + s).split("\n");
 			errBuf = (lines.pop() ?? "").slice(-MAX_LINE);
@@ -353,11 +354,13 @@ export class AcpConnection {
 	}
 
 	private noticeLink(line: string) {
+		if (this.ended) return;
 		const url = signInLink(line);
 		if (url) this.opts.onSignIn?.(url);
 	}
 
 	private onData(s: string) {
+		if (this.ended) return;
 		this.buf += s;
 		if (this.buf.length > MAX_LINE && !this.buf.includes("\n")) {
 			this.buf = "";
@@ -366,7 +369,7 @@ export class AcpConnection {
 			return;
 		}
 		let i: number;
-		while ((i = this.buf.indexOf("\n")) >= 0) {
+		while (!this.ended && (i = this.buf.indexOf("\n")) >= 0) {
 			const line = this.buf.slice(0, i).replace(/\r$/, "");
 			this.buf = this.buf.slice(i + 1);
 			this.onLine(line);
@@ -374,7 +377,7 @@ export class AcpConnection {
 	}
 
 	private onLine(line: string) {
-		if (!line.trim()) return;
+		if (this.ended || !line.trim()) return;
 		let msg: any;
 		try {
 			msg = JSON.parse(line);
@@ -396,6 +399,7 @@ export class AcpConnection {
 			void Promise.resolve(pending)
 				.catch(fallback)
 				.then((answer) => {
+					if (this.ended) return;
 					this.write({ jsonrpc: "2.0", id, ...answer });
 					this.opts.onAgentRequest?.(method, params, answer.result ?? answer.error);
 				});
@@ -447,6 +451,7 @@ export class AcpConnection {
 	private fail(e: Error) {
 		if (this.ended) return;
 		this.ended = e;
+		this.buf = "";
 		for (const p of this.pending.values()) p.reject(e);
 		this.pending.clear();
 	}

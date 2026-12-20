@@ -197,16 +197,36 @@ export default function antigravity(pi: ExtensionAPI) {
 		return a;
 	};
 
-	const compactionSettings = () => {
-		let global: CompactionSettings | undefined, project: CompactionSettings | undefined;
-		if (typeof pi.getSettings === "function") global = pi.getSettings().compaction;
-		else {
-			const raw = process.env.PI_CODING_AGENT_DIR;
-			const dir = !raw ? path.join(os.homedir(), ".pi", "agent") : raw === "~" ? os.homedir() : raw.startsWith("~/") ? path.join(os.homedir(), raw.slice(2)) : raw;
-			global = readCompactionSettings(path.join(dir, "settings.json"));
-			if (uiCtx?.isProjectTrusted?.()) project = readCompactionSettings(path.join(cwd, ".pi", "settings.json"));
+	let lastCompaction: { global?: CompactionSettings; project?: CompactionSettings } = {};
+	const readProjectTrusted = (): boolean => {
+		if (stopped) return false;
+		try {
+			return uiCtx?.isProjectTrusted?.() === true;
+		} catch {
+			return false;
 		}
+	};
+	const readCompactionFromDisk = () => {
+		const raw = process.env.PI_CODING_AGENT_DIR;
+		const dir = !raw ? path.join(os.homedir(), ".pi", "agent") : raw === "~" ? os.homedir() : raw.startsWith("~/") ? path.join(os.homedir(), raw.slice(2)) : raw;
+		const global = readCompactionSettings(path.join(dir, "settings.json"));
+		const project = readProjectTrusted() ? readCompactionSettings(path.join(cwd, ".pi", "settings.json")) : undefined;
 		return { global, project };
+	};
+	const compactionSettings = () => {
+		if (stopped) return lastCompaction;
+		if (typeof pi.getSettings === "function") {
+			try {
+				lastCompaction = { global: pi.getSettings()?.compaction, project: undefined };
+				return lastCompaction;
+			} catch {
+				// Stale pi ctx after reload or session replacement: fall back to cached or disk settings.
+				if (lastCompaction.global !== undefined || lastCompaction.project !== undefined) return lastCompaction;
+				return readCompactionFromDisk();
+			}
+		}
+		lastCompaction = readCompactionFromDisk();
+		return lastCompaction;
 	};
 	const keepRecentTokens = () => {
 		const { global, project } = compactionSettings();
@@ -222,6 +242,7 @@ export default function antigravity(pi: ExtensionAPI) {
 
 	let proxyOn = false;
 	const readExtraPiTools = (): { deferred: PiToolDef[] } => {
+		if (stopped) return { deferred: [] };
 		const getAll = (pi as any).getAllTools;
 		if (!proxyOn || typeof getAll !== "function") return { deferred: [] };
 		let all: any[] = [];
@@ -275,31 +296,60 @@ export default function antigravity(pi: ExtensionAPI) {
 			launch: (key, opts) => launchOf(current(a.name), key, false, { ...opts, session: true, piAgent: true }),
 			ledgerDir: path.join(profileOf(root, a).acpDir, "deckhand-sessions"),
 			profileDir: profileOf(root, a).geminiHome,
-			onModels: (n, list, thinking) => noteModels(root, a.name, list, thinking, n),
-			onModelThinking: (modelId, levels) => noteModelThinking(root, a.name, modelId, levels),
+			onModels: (n, list, thinking) => {
+				if (!stopped) noteModels(root, a.name, list, thinking, n);
+			},
+			onModelThinking: (modelId, levels) => {
+				if (!stopped) noteModelThinking(root, a.name, modelId, levels);
+			},
 			onVersion: (v) => {
+				if (stopped) return;
 				version = v || version;
 				if (agyPath && version) noteAgySeen(root, agyPath, version);
 			},
 			initialModels: cachedModels(root, a.name),
-			approvals: () => ({ cwd, hasUI: !!uiCtx?.hasUI, ui: uiCtx?.hasUI ? (uiCtx.ui as any) : undefined, readonly: readonlySession(), mode: approvalsOf(root, a.name) }),
+			approvals: () => {
+				let hasUI = false;
+				let ui: any;
+				if (!stopped && uiCtx) {
+					try {
+						hasUI = !!uiCtx.hasUI;
+						ui = hasUI ? (uiCtx.ui as any) : undefined;
+					} catch {
+						hasUI = false;
+						ui = undefined;
+					}
+				}
+				return { cwd, hasUI, ui, readonly: readonlySession(), mode: approvalsOf(root, a.name) };
+			},
 			getExtraPiTools: readExtraPiTools,
 			deferredProxyTool: DEFERRED_PROXY_TOOL,
 			onCompacted: ({ sessionId, piWillEmitCompact }) => {
-				pendingAgy = uiCtx?.sessionManager?.getLeafId?.() ?? "";
-				if (!stopped) {
-					try {
-						pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId, deferred: piWillEmitCompact });
-					} catch {}
+				if (stopped) return;
+				try {
+					pendingAgy = uiCtx?.sessionManager?.getLeafId?.() ?? "";
+				} catch {
+					pendingAgy = "";
+				}
+				try {
+					pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId, deferred: piWillEmitCompact });
+				} catch {}
+			},
+			windowBoundedUsage: () => {
+				if (isSubagentChild()) return true;
+				if (stopped || !uiCtx) return false;
+				try {
+					return uiCtx.hasUI === false;
+				} catch {
+					return false;
 				}
 			},
-			windowBoundedUsage: () => isSubagentChild() || uiCtx?.hasUI === false,
-			projectTrusted: () => uiCtx?.isProjectTrusted?.() === true,
+			projectTrusted: readProjectTrusted,
 		});
 		ag.bind(registry);
 		const old = live.get(a.name);
 		live.set(a.name, { account: a, ag });
-		if (old) void old.ag.closeAll();
+		if (old) void old.ag.closeAll({ permanent: true });
 		pi.registerProvider(ag.provider as any);
 	};
 	const activeEntry = (ctx: ExtensionContext) => [...live.values()].find(({ ag }) => ag.provider.id === ctx.model?.provider);
@@ -336,6 +386,7 @@ export default function antigravity(pi: ExtensionAPI) {
 			registry = (ctx as any).modelRegistry;
 			for (const { ag } of live.values()) ag.bind(registry);
 			setStatus = ctx.hasUI ? (t) => ctx.ui.setStatus("antigravity", t) : undefined;
+			compactionSettings();
 			offerDeferredProxy();
 			await offerTool(ctx);
 			scheduleRefresh(ctx);
@@ -350,7 +401,12 @@ export default function antigravity(pi: ExtensionAPI) {
 				setStatus?.(undefined);
 			} catch {}
 			setStatus = undefined;
-			await Promise.all([...live.values()].map(({ ag }) => ag.closeAll()));
+			uiCtx = undefined;
+			registry = undefined;
+			const entries = [...live.values()];
+			live.clear();
+			for (const { ag } of entries) ag.bind(undefined);
+			await Promise.all(entries.map(({ ag }) => ag.closeAll({ permanent: true })));
 		});
 
 		// agy compacts its own context; pi's transcript is cut by pi's own compaction (its summary
@@ -461,6 +517,7 @@ export default function antigravity(pi: ExtensionAPI) {
 		refreshed = true;
 		// a random part (0-5 s) so tabs that start together do not all list at once
 		refreshTimer = setTimeout(() => {
+			if (stopped) return;
 			PROBE.last = refreshModels(ctx).catch(() => {});
 		}, PROBE.delayMs + Math.random() * (PROBE.jitterMs ?? 5000));
 		refreshTimer.unref?.();
@@ -805,7 +862,7 @@ export default function antigravity(pi: ExtensionAPI) {
 		} catch (e) {
 			return fail(ctx, (e as Error).message);
 		}
-		await live.get(a.name)?.ag.closeAll();
+		await live.get(a.name)?.ag.closeAll({ permanent: true });
 		if (!p.inPlace) {
 			if (!usesKey(a) && !a.keyring && hasSavedLogin(p)) await agyLogout({ agyPath, cwd, ...launchOf(a, undefined) }).catch(() => {});
 			fs.rmSync(p.geminiHome, { recursive: true, force: true });
@@ -874,7 +931,7 @@ export default function antigravity(pi: ExtensionAPI) {
 		const next = p || findAgy(process.env); // env-read-ok: PATH only (findAgy)
 		await updateAccounts(root, () => ({ agyPath: p || null }));
 		if (!next) return ctx.ui.notify("Cleared agy's path. There is no agy on your PATH, so Antigravity is off from pi's next start (/antigravity path sets it again)", "warning");
-		await Promise.all([...live.values()].map(({ ag }) => ag.closeAll()));
+		await Promise.all([...live.values()].map(({ ag }) => ag.closeAll({ permanent: true })));
 		agyPath = next;
 		version = "";
 		for (const { account } of [...live.values()]) register(accountNow(account.name) ?? account);

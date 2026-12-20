@@ -5,6 +5,7 @@ package fsio
 // tail reads, procfs zero-size chunked reads, openat reads, result_destroy,
 // stat/lstat/fd_real_path, I/O observer hook firing, and result invariant checks.
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -364,10 +365,26 @@ when ODIN_TEST {
 	obs_hits: int
 
 	@(private = "file")
-	obs_callback :: proc(path: string) {
+	obs_locs: [16]runtime.Source_Code_Location
+	@(private = "file")
+	obs_loc_count: int
+
+	@(private = "file")
+	obs_callback :: proc(path: string, loc: runtime.Source_Code_Location) {
 		sync.guard(&obs_mu)
 		if obs_prefix != "" && strings.has_prefix(path, obs_prefix) {
 			obs_hits += 1
+			seen := false
+			for i in 0 ..< obs_loc_count {
+				if obs_locs[i].file_path == loc.file_path && obs_locs[i].line == loc.line {
+					seen = true
+					break
+				}
+			}
+			if !seen && obs_loc_count < len(obs_locs) {
+				obs_locs[obs_loc_count] = loc
+				obs_loc_count += 1
+			}
 		}
 	}
 
@@ -399,10 +416,11 @@ when ODIN_TEST {
 		testing.expect_value(t, fd_real_path(fd), moved)
 		testing.expect_value(t, fd_real_path(-1), "")
 
-		// I/O observer seam sees stat_raw, lstat_raw, read, and write_atomic calls.
+		// I/O observer seam sees stat_raw, lstat_raw, read, and write_atomic calls with distinct source locations.
 		sync.lock(&obs_mu)
 		obs_prefix = dir
 		obs_hits = 0
+		obs_loc_count = 0
 		sync.unlock(&obs_mu)
 		prev := set_io_observer(obs_callback)
 		defer {
@@ -422,7 +440,9 @@ when ODIN_TEST {
 
 		sync.lock(&obs_mu)
 		hits := obs_hits
+		distinct_locs := obs_loc_count
 		sync.unlock(&obs_mu)
 		testing.expectf(t, hits >= 5, "expected observer hits on stat/lstat/read/write, got %d", hits)
+		testing.expectf(t, distinct_locs >= 4, "expected distinct syscall source locations across stat/lstat/read/write, got %d", distinct_locs)
 	}
 }

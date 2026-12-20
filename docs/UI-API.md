@@ -520,6 +520,9 @@ tree is refused unless that node's action is unchanged.
     `evidence` and lists of `instructions` and `skills` with `name`, `source` and instruction `delivery`.
     Skills describe configuration, not load status: a workspace digest cannot confirm an individual tab.
     Missing is unknown, not zero. No historical launch defaults are inferred.
+  - `attention.inbox_pending` counts Atlas Inbox decisions even with Atlas closed: agent
+    proposals, managed skill drafts, untrusted skill files, new or changed mods and pending
+    harness overlays. `attention.pending_proposals` counts just the agent proposals.
   - `atlas.status` gives the current `model` and `pending_proposals` count.
     `atlas.memory.atlas_learns` is the Agent memory switch; only the Mac can change it.
   - `status.allowed` exposes command permissions for `mod_check`, `restart_without_mods`,

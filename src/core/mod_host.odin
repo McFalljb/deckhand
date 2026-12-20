@@ -2203,6 +2203,7 @@ mod_record_error :: proc(mod_id, err_msg: string) -> (disabled: bool) {
 		mod_actions_remove_for_mod(mod_id)
 		mod_host_stop_mod_host(mod_id)
 		harness_overlays_deactivate_for_mod(mod_id)
+		ui_control_plane_input_moved({.Catalog, .Settings_Overlays}) // catalog_native_defs derives default_on from r.hold == .None; mod overlays deactivated
 		notify_failed(fmt.tprintf("Mod %s disabled", mod_id), fmt.tprintf("Disabled after %d errors: %s", r.error_count, r.last_error))
 		return true
 	}
@@ -3095,6 +3096,7 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 	harness_overlays_deactivate_for_mod(c.id)
 	if revert_err != "" {
 		mod_state_save()
+		ui_control_plane_input_moved({.Atlas_Mods, .Catalog, .Settings_Overlays})
 		return fail(fmt.tprintf("mod disabled; revert failed: %s", revert_err)), false
 	}
 

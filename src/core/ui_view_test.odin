@@ -11,6 +11,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:log"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -1279,6 +1280,356 @@ ui_cp_per_part_invalidation_oracle_and_check :: proc(t: ^testing.T) {
 
 	fmt.eprintfln("cp per-part rebuild perf (14 parts total): full=%.0fus | memory(1/14)=%.0fus | grants(1/14)=%.0fus | ledger(1/14)=%.0fus | models(1/14)=%.0fus | catalog+applied(2/14)=%.0fus",
 		full_us, mem_us, gr_us, led_us, models_us, cat_us)
+}
+
+// Regression (P0): workspace resolved in outer_temp must be cloned into each owning slot arena
+// (Harnesses, Catalog, Instructions). Poisoning outer_temp and rebuilding only an Atlas slot must
+// leave plan.workspace, cp.workspace, and wire serialization intact, and ui_cp_cache_check() must
+// catch any plan.workspace pointing outside the Instructions arena.
+@(test)
+ui_cp_workspace_survives_temp_poison_and_atlas_rebuild :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-poison-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	data_d := fmt.tprintf("%s/data", root)
+	home_d := fmt.tprintf("%s/home", root)
+	notes_d := fmt.tprintf("%s/notes", root)
+	proj_a := fmt.tprintf("%s/proj-a", root)
+	for d in ([]string{data_d, home_d, notes_d, proj_a}) do testing.expect(t, os.make_directory_all(d) == nil)
+	testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", proj_a), "# poison test rules\n"))
+
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+	tk_env(t, "DECKHAND_NOTES_DIR", notes_d)
+	saved_home_override := customization_home_override
+	customization_home_override = home_d
+	defer customization_home_override = saved_home_override
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	state.settings.home_dir = notes_d
+	state.settings.atlas_learns = true
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 42, group = .Projects, name = "proj-a", cwd = proj_a})
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs, Tab{id = 1, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 10, project_id = 42, cwd = proj_a, active_tab = 1, tabs = tabs})
+	state.current_session = 10
+	defer {
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	want_ws := strings.clone(proj_a, context.temp_allocator)
+
+	// Run the initial cold gather with a dedicated scratch buffer as context.temp_allocator (outer_temp).
+	scratch_buf := make([]u8, 64 * 1024)
+	defer delete(scratch_buf)
+	scratch: mem.Arena
+	mem.arena_init(&scratch, scratch_buf)
+	{
+		prev_temp := context.temp_allocator
+		context.temp_allocator = mem.arena_allocator(&scratch)
+		defer context.temp_allocator = prev_temp
+		_ = ui_supervisor_cp()
+	}
+
+	// Poison EVERY byte of outer_temp: any retained string pointing to outer_temp becomes 0xDD garbage.
+	mem.set(raw_data(scratch_buf), 0xDD, len(scratch_buf))
+
+	// Rebuild ONLY Atlas_Memory so Instructions/Harnesses/Catalog stay cached from the first gather.
+	ins_rebuilds_before := ui_sup.cp_cache.instructions.rebuilds
+	ui_control_plane_bump({.Atlas_Memory})
+	cp := ui_supervisor_cp()
+	testing.expect_value(t, ui_sup.cp_cache.instructions.rebuilds, ins_rebuilds_before)
+	testing.expect_value(t, ui_cp_cache_check(&ui_sup.cp_cache, cp), "")
+	testing.expect_value(t, cp.workspace, want_ws)
+	testing.expect(t, len(cp.plans) > 0, "plans gathered for focused project")
+	for p in cp.plans {
+		testing.expect_value(t, p.plan.workspace, want_ws)
+	}
+	wire := ui_cp_section()
+	testing.expect(t, strings.contains(wire, want_ws), "serialized section keeps intact workspace")
+	testing.expect(t, !strings.contains(wire, "\xdd\xdd"), "serialized section contains no poisoned bytes")
+
+	// Mutant check: ui_cp_cache_check() must reject a plan.workspace pointing outside the Instructions arena.
+	if len(ui_sup.cp_cache.instructions.data.plans) > 0 {
+		saved_ws := ui_sup.cp_cache.instructions.data.plans[0].plan.workspace
+		ui_sup.cp_cache.instructions.data.plans[0].plan.workspace = want_ws
+		testing.expect(t, ui_cp_cache_check(&ui_sup.cp_cache, cp) != "", "cache check rejects plan.workspace outside instructions arena")
+		ui_sup.cp_cache.instructions.data.plans[0].plan.workspace = saved_ws
+		testing.expect_value(t, ui_cp_cache_check(&ui_sup.cp_cache, cp), "")
+	}
+}
+
+// Regression (P1): Claude Code user MCP discovery moves both .Settings_Plugins and .Catalog
+// (catalog_native_defs reads claude_lists_of), while plugins-only changes move only .Settings_Plugins.
+@(test)
+ui_cp_claude_mcp_discovery_invalidates_catalog :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-mcp-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	home_d := fmt.tprintf("%s/home", root)
+	data_d := fmt.tprintf("%s/data", root)
+	claude_d := fmt.tprintf("%s/claude-cfg", root)
+	for d in ([]string{home_d, data_d, claude_d}) do testing.expect(t, os.make_directory_all(d) == nil)
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+	tk_env(t, "CLAUDE_CONFIG_DIR", claude_d)
+	tk_env(t, "PATH", "/usr/bin:/bin")
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	state.focus_widget = "settings"
+	claude_lists_reset()
+	claude_accounts_refresh()
+	defer {
+		claude_lists_reset()
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	// Prime cache before .claude.json has any MCP server.
+	claude_lists_refresh_now()
+	_ = ui_supervisor_cp()
+	k0 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
+	testing.expect_value(t, ui_supervisor_cp_stale(k0, wants_settings = true), Ui_Cp_Parts{})
+
+	// Add a user MCP server to <CLAUDE_CONFIG_DIR>/.claude.json and refresh.
+	acct_file := fmt.tprintf("%s/.claude.json", claude_d)
+	testing.expect(t, tk_write(acct_file, `{"mcpServers":{"cp_demo_srv":{"type":"stdio","command":"echo"}}}`))
+	claude_lists_refresh_now()
+
+	k1 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
+	testing.expect(t, k1.catalog.input > k0.catalog.input, "MCP discovery moves .Catalog input rev")
+	testing.expect(t, k1.settings_plugins.input > k0.settings_plugins.input, "MCP discovery moves .Settings_Plugins input rev")
+	testing.expect_value(t, ui_supervisor_cp_stale(k1, wants_settings = true), Ui_Cp_Parts{.Catalog, .Settings_Plugins})
+
+	cp := ui_supervisor_cp()
+	found_mcp := false
+	for tool in cp.tools do if tool.global.id == "mcp:claude:cp_demo_srv" do found_mcp = true
+	testing.expect(t, found_mcp, "Catalog rebuild includes discovered Claude MCP server")
+
+	// Plugins-only edit (settings.json) moves .Settings_Plugins without spuriously moving .Catalog.
+	k2 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
+	testing.expect(t, tk_write(fmt.tprintf("%s/settings.json", claude_d), `{"enabledPlugins":{"demo-plugin":true}}`))
+	claude_lists_refresh_now()
+	k3 := ui_cp_keys(0, "", ui_supervisor_wants_assignments())
+	testing.expect_value(t, ui_supervisor_cp_stale(k3, wants_settings = true), Ui_Cp_Parts{.Settings_Plugins})
+	testing.expect_value(t, k3.catalog.input, k2.catalog.input)
+}
+
+// Regression (P1): Auto-disabling a mod via MOD_BLAME_LIMIT (r.hold = .Blamed) moves .Catalog
+// (catalog_native_defs derives default_on from r.hold == .None) and updates the tool's state.
+@(test)
+ui_cp_mod_blame_invalidates_catalog :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-blame-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	home_d := fmt.tprintf("%s/home", root)
+	data_d := fmt.tprintf("%s/data", root)
+	mods_d := fmt.tprintf("%s/mods", root)
+	for d in ([]string{home_d, data_d, mods_d}) do testing.expect(t, os.make_directory_all(d) == nil)
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	mod_host_reset(mods_d, no_spawn = true)
+	defer {
+		mod_host_reset(no_spawn = true)
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	ui := Caller{kind = .UI}
+	toml := "id = \"cp_blame_mod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
+	r := run_command(Mod_Propose{id = "cp_blame_mod", manifest_toml = toml, init_lua = "return 1\n"}, ui)
+	testing.expectf(t, r.ok, "mod_propose: %s", r.error)
+	r = run_command(Mod_Approve{id = "cp_blame_mod"}, ui)
+	testing.expectf(t, r.ok, "mod_approve: %s", r.error)
+
+	mod_on :: proc(cp: ^Ui_Control_Plane) -> (found, on: bool) {
+		for tool in cp.tools do if tool.global.id == "mod:cp_blame_mod" do return true, tool.global.on
+		return false, false
+	}
+
+	cp := ui_supervisor_cp()
+	found, on := mod_on(cp)
+	testing.expect(t, found && on, "approved mod starts enabled in catalog")
+
+	// Errors below MOD_BLAME_LIMIT move Atlas_Mods without moving Catalog.
+	for _ in 0 ..< MOD_BLAME_LIMIT - 1 {
+		testing.expect(t, !mod_record_error("cp_blame_mod", "transient"))
+	}
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(0, "", false), wants_settings = false), Ui_Cp_Parts{.Atlas_Mods})
+	_ = ui_supervisor_cp()
+
+	// Final error hits MOD_BLAME_LIMIT -> r.hold = .Blamed -> Catalog & Settings_Overlays also move.
+	k_before := ui_cp_keys(0, "", false)
+	testing.expect(t, mod_record_error("cp_blame_mod", "fatal"))
+	k_after := ui_cp_keys(0, "", false)
+	testing.expect(t, k_after.catalog.input > k_before.catalog.input, "mod blame moves .Catalog input rev")
+	stale := ui_supervisor_cp_stale(k_after, wants_settings = true)
+	testing.expect(t, .Catalog in stale && .Atlas_Mods in stale && .Settings_Overlays in stale, "mod blame invalidates Catalog, Atlas_Mods, and Settings_Overlays")
+
+	cp = ui_supervisor_cp()
+	found, on = mod_on(cp)
+	testing.expect(t, found && !on, "blamed mod becomes disabled in rebuilt catalog")
+}
+
+// Regression (P1): Settings_Models key tracks Atlas model (Set_Agent_Model) and live Pi tab models,
+// and focusing Settings after an unfocused warm gather still triggers pi_models_refresh().
+@(test)
+ui_cp_settings_models_key_and_focus_refresh :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-models-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	home_d := fmt.tprintf("%s/home", root)
+	data_d := fmt.tprintf("%s/data", root)
+	for d in ([]string{home_d, data_d}) do testing.expect(t, os.make_directory_all(d) == nil)
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	state.layout.left_tab = .Tools // wants_settings = true while Settings is NOT focused
+	state.focus_widget = ""
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs, Tab{id = 1, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 10, active_tab = 1, tabs = tabs})
+	state.current_session = 10
+	defer {
+		delete(state.settings.agent_model)
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	// 1. Warm Settings_Models while unfocused on Settings: refresh must NOT fire yet.
+	when TEST_HOOKS && ODIN_TEST do sync.atomic_store(&pi_models_refresh_calls, 0)
+	_ = ui_supervisor_cp()
+	testing.expect(t, ui_sup.cp_cache.settings_models.valid, "Settings_Models warmed while Tools open")
+	when TEST_HOOKS && ODIN_TEST do testing.expect_value(t, sync.atomic_load(&pi_models_refresh_calls), 0)
+
+	// 2. Focus Settings with warm Settings_Models: pi_models_refresh() must still run without rebuilding slot.
+	rebuilds_before := ui_sup.cp_cache.settings_models.rebuilds
+	state.focus_widget = "settings"
+	_ = ui_supervisor_cp()
+	testing.expect_value(t, ui_sup.cp_cache.settings_models.rebuilds, rebuilds_before)
+	when TEST_HOOKS && ODIN_TEST do testing.expect_value(t, sync.atomic_load(&pi_models_refresh_calls), 1)
+
+	has_model :: proc(cp: ^Ui_Control_Plane, id: string) -> bool {
+		for m in cp.models do if m.id == id do return true
+		return false
+	}
+
+	// 3. Set_Agent_Model must invalidate ONLY Settings_Models and surface the new Atlas model.
+	r := run_command(Set_Agent_Model{model = "anthropic/claude-opus-4:high"}, Caller{kind = .UI})
+	testing.expectf(t, r.ok, "set_agent_model: %s", r.error)
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(0, "pi", true), wants_settings = true), Ui_Cp_Parts{.Settings_Models})
+	cp := ui_supervisor_cp()
+	testing.expect(t, has_model(cp, "anthropic/claude-opus-4"), "Set_Agent_Model surfaced in cp.models")
+
+	// 4. Changing an open Pi tab's model must invalidate ONLY Settings_Models and surface the tab's model.
+	state.open_sessions[0].tabs[0].kind = Pi_Tab{model = "openai/gpt-5.4", thinking = "high"}
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(0, "pi", true), wants_settings = true), Ui_Cp_Parts{.Settings_Models})
+	cp = ui_supervisor_cp()
+	testing.expect(t, has_model(cp, "openai/gpt-5.4"), "live Pi tab model surfaced in cp.models")
+}
+
+// Regression (P1): Harnesses key tracks last-used account and project session-account history so
+// recording a session under another account moves .Harnesses and updates the displayed launch account.
+@(test)
+ui_cp_harnesses_key_tracks_account_last_and_history :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := fmt.tprintf("/tmp/deckhand-cp-acct-%d", posix.getpid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	home := fmt.tprintf("%s/home", root)
+	data_d := fmt.tprintf("%s/data", root)
+	work_dir := fmt.tprintf("%s/acct-work", root)
+	other_dir := fmt.tprintf("%s/acct-other", root)
+	proj_dir := fmt.tprintf("%s/proj", root)
+	for d in ([]string{home, data_d, work_dir, other_dir, proj_dir}) do testing.expect(t, os.make_directory_all(d) == nil)
+	tk_env(t, "HOME", home)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
+	tk_env(t, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/default", root))
+	tk_env(t, "PATH", "/usr/bin:/bin")
+
+	saved_sup, saved_state := ui_sup, state
+	saved_rev, saved_parts, saved_sg := ui_control_plane_rev, ui_control_plane_part_rev, settings_gen
+	ui_sup = {}
+	state = {}
+	state.settings.claude_accounts = make([dynamic]Claude_Account_Setting, context.temp_allocator)
+	append(&state.settings.claude_accounts,
+		Claude_Account_Setting{dir = work_dir, label = "Work", added = true},
+		Claude_Account_Setting{dir = other_dir, label = "Other", added = true},
+	)
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = proj_dir})
+	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
+	state.selected_project = 1
+	claude_accounts_refresh()
+	defer {
+		ui_supervisor_cp_free()
+		ui_sup = saved_sup
+		state = saved_state
+		ui_control_plane_rev, ui_control_plane_part_rev, settings_gen = saved_rev, saved_parts, saved_sg
+	}
+
+	claude_row :: proc(cp: ^Ui_Control_Plane) -> (launch, proj: string) {
+		for h in cp.harnesses do if h.id == "claude" do return h.launch_account, h.project_account
+		return "", ""
+	}
+
+	// Warm cache before any last-used account or history.
+	_ = ui_supervisor_cp()
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "", false), wants_settings = false), Ui_Cp_Parts{})
+
+	// 1. Last-used account changes (as claude_open does): ONLY .Harnesses becomes stale.
+	state.settings.claude_account_last = work_dir
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "", false), wants_settings = false), Ui_Cp_Parts{.Harnesses})
+	cp := ui_supervisor_cp()
+	launch, proj_acct := claude_row(cp)
+	testing.expect_value(t, launch, "Work")
+
+	// 2. Recording a session in claude_history under Other account: ONLY .Harnesses becomes stale.
+	append(&state.claude_history, Agent_Record{id = "sess-other", harness = .Claude, project = proj_dir, account = other_dir})
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "", false), wants_settings = false), Ui_Cp_Parts{.Harnesses})
+	cp = ui_supervisor_cp()
+	launch, proj_acct = claude_row(cp)
+	testing.expect_value(t, launch, "Other")
+	testing.expect_value(t, proj_acct, "Other")
+
+	// 3. Recording a newer session at the front of claude_history under Work account: ONLY .Harnesses becomes stale.
+	inject_at(&state.claude_history, 0, Agent_Record{id = "sess-work", harness = .Claude, project = proj_dir, account = work_dir})
+	testing.expect_value(t, ui_supervisor_cp_stale(ui_cp_keys(1, "", false), wants_settings = false), Ui_Cp_Parts{.Harnesses})
+	cp = ui_supervisor_cp()
+	launch, proj_acct = claude_row(cp)
+	testing.expect_value(t, launch, "Work")
+	testing.expect_value(t, proj_acct, "Work")
 }
 
 // R1/R2: files.entries is the project's files and folders for the window's own scope (listed

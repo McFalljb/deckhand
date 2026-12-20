@@ -478,7 +478,7 @@ Ui_Cp_Atlas_Memory_Part :: struct {
 
 // Per-part exact input keys: each part depends ONLY on the inputs it actually reads.
 Ui_Cp_Harnesses_Key :: struct {
-	fsnap, rev, input, settings_gen, projects, project: u64,
+	fsnap, rev, input, settings_gen, projects, project, accounts: u64,
 }
 
 Ui_Cp_Catalog_Key :: struct {
@@ -502,7 +502,7 @@ Ui_Cp_Grants_Key :: struct {
 }
 
 Ui_Cp_Settings_Models_Key :: struct {
-	fsnap, rev, input: u64,
+	fsnap, rev, input, models: u64,
 }
 
 Ui_Cp_Settings_Skills_Key :: struct {
@@ -619,6 +619,50 @@ ui_cp_mods_flags :: proc() -> u64 {
 	return h
 }
 
+@(private = "file")
+ui_cp_accounts_hash :: proc() -> u64 {
+	h := hash.fnv64a(nil)
+	sep := [1]u8{0}
+	for harness in Harness {
+		last := claude_account_last_of(harness)^
+		h = hash.fnv64a(sep[:], h)
+		h = hash.fnv64a(transmute([]u8)last, h)
+	}
+	h = hash.fnv64a(sep[:], h)
+	h = hash.fnv64a(transmute([]u8)state.settings.claude_account_default, h)
+	h = hash.fnv64a(sep[:], h)
+	h = hash.fnv64a(transmute([]u8)state.settings.codex_account_default, h)
+	for &r in state.claude_history {
+		if r.account == "" do continue
+		kind := u8(r.harness)
+		h = hash.fnv64a(mem.ptr_to_bytes(&kind), h)
+		h = hash.fnv64a(sep[:], h)
+		h = hash.fnv64a(transmute([]u8)r.project, h)
+		h = hash.fnv64a(sep[:], h)
+		h = hash.fnv64a(transmute([]u8)r.account, h)
+	}
+	return h
+}
+
+@(private = "file")
+ui_cp_models_hash :: proc() -> u64 {
+	h := hash.fnv64a(transmute([]u8)state.settings.agent_model)
+	sep := [1]u8{0}
+	h = hash.fnv64a(sep[:], h)
+	h = hash.fnv64a(transmute([]u8)agent_cached_model(), h)
+	for &s in state.open_sessions {
+		for &tab in s.tabs {
+			if pt, ok := tab.kind.(Pi_Tab); ok && pt.model != "" {
+				h = hash.fnv64a(sep[:], h)
+				h = hash.fnv64a(transmute([]u8)pt.model, h)
+				h = hash.fnv64a(sep[:], h)
+				h = hash.fnv64a(transmute([]u8)pt.thinking, h)
+			}
+		}
+	}
+	return h
+}
+
 ui_cp_keys :: proc(project: u64, harness: string, assignments: bool) -> Ui_Cp_Keys {
 	projects := ui_cp_projects_hash()
 	sg := settings_gen
@@ -631,6 +675,7 @@ ui_cp_keys :: proc(project: u64, harness: string, assignments: bool) -> Ui_Cp_Ke
 			settings_gen = sg,
 			projects     = projects,
 			project      = project,
+			accounts     = ui_cp_accounts_hash(),
 		},
 		catalog = {
 			fsnap       = fsnap_part_moved(.Catalog),
@@ -654,9 +699,10 @@ ui_cp_keys :: proc(project: u64, harness: string, assignments: bool) -> Ui_Cp_Ke
 			input = sync.atomic_load(&ui_control_plane_input_rev[.Grants]),
 		},
 		settings_models = {
-			fsnap = fsnap_part_moved(.Settings_Models),
-			rev   = ui_control_plane_part_rev[.Settings_Models],
-			input = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Models]),
+			fsnap  = fsnap_part_moved(.Settings_Models),
+			rev    = ui_control_plane_part_rev[.Settings_Models],
+			input  = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Models]),
+			models = ui_cp_models_hash(),
 		},
 		settings_skills = {
 			fsnap    = fsnap_part_moved(.Settings_Skills),
@@ -922,15 +968,45 @@ ui_cp_cache_check :: proc(c: ^Ui_Cp_Cache, cp: ^Ui_Control_Plane = nil) -> strin
 
 	// Immutable harnesses invariants & arena ownership per valid slot.
 	if c.harnesses.valid {
+		ha := &c.harnesses.arenas.a[c.harnesses.arenas.cur]
 		if len(c.harnesses.data.harnesses) != len(Harness) do return "cp cache: harnesses length mismatch"
-		if !ui_cp_arena_owns(&c.harnesses.arenas.a[c.harnesses.arenas.cur], raw_data(c.harnesses.data.harnesses)) do return "cp cache: harnesses slice outside harnesses arena"
+		if !ui_cp_arena_owns(ha, raw_data(c.harnesses.data.harnesses)) do return "cp cache: harnesses slice outside harnesses arena"
 		if c.harnesses.data.has_project != (c.harnesses.data.workspace != "") do return "cp cache: harnesses has_project/workspace mismatch"
+		if len(c.harnesses.data.workspace) > 0 && !ui_cp_arena_owns(ha, raw_data(c.harnesses.data.workspace)) do return "cp cache: harnesses workspace outside harnesses arena"
 		for h in c.harnesses.data.harnesses {
 			if h.global_tools != {} || h.project_tools != {} || h.instruction_mode != "" do return "cp cache: harnesses base row mutated by another part"
+			if len(h.accounts) > 0 && !ui_cp_arena_owns(ha, raw_data(h.accounts)) do return "cp cache: harnesses accounts outside harnesses arena"
+			if len(h.account_dirs) > 0 && !ui_cp_arena_owns(ha, raw_data(h.account_dirs)) do return "cp cache: harnesses account_dirs outside harnesses arena"
+			if len(h.projects) > 0 && !ui_cp_arena_owns(ha, raw_data(h.projects)) do return "cp cache: harnesses projects outside harnesses arena"
 		}
 	}
-	if c.catalog.valid && len(c.catalog.data.tools) > 0 && !ui_cp_arena_owns(&c.catalog.arenas.a[c.catalog.arenas.cur], raw_data(c.catalog.data.tools)) do return "cp cache: catalog tools outside catalog arena"
-	if c.instructions.valid && len(c.instructions.data.plans) > 0 && !ui_cp_arena_owns(&c.instructions.arenas.a[c.instructions.arenas.cur], raw_data(c.instructions.data.plans)) do return "cp cache: instructions plans outside instructions arena"
+	if c.catalog.valid {
+		ca := &c.catalog.arenas.a[c.catalog.arenas.cur]
+		if len(c.catalog.data.tools) > 0 && !ui_cp_arena_owns(ca, raw_data(c.catalog.data.tools)) do return "cp cache: catalog tools outside catalog arena"
+		if len(c.catalog.data.workspaces) > 0 && !ui_cp_arena_owns(ca, raw_data(c.catalog.data.workspaces)) do return "cp cache: catalog workspaces outside catalog arena"
+		for w in c.catalog.data.workspaces {
+			if len(w.label) > 0 && !ui_cp_arena_owns(ca, raw_data(w.label)) do return "cp cache: catalog workspace label outside catalog arena"
+		}
+		if len(c.catalog.data.links) > 0 && !ui_cp_arena_owns(ca, raw_data(c.catalog.data.links)) do return "cp cache: catalog links outside catalog arena"
+		for l in c.catalog.data.links {
+			if len(l.label) > 0 && !ui_cp_arena_owns(ca, raw_data(l.label)) do return "cp cache: catalog link label outside catalog arena"
+		}
+	}
+	if c.instructions.valid {
+		ia := &c.instructions.arenas.a[c.instructions.arenas.cur]
+		if len(c.instructions.data.shared_path) > 0 && !ui_cp_arena_owns(ia, raw_data(c.instructions.data.shared_path)) do return "cp cache: instructions shared_path outside instructions arena"
+		if len(c.instructions.data.plans) > 0 && !ui_cp_arena_owns(ia, raw_data(c.instructions.data.plans)) do return "cp cache: instructions plans outside instructions arena"
+		for p in c.instructions.data.plans {
+			if len(p.plan.workspace) > 0 && !ui_cp_arena_owns(ia, raw_data(p.plan.workspace)) do return "cp cache: instructions plan.workspace outside instructions arena"
+			if len(p.destination) > 0 && !ui_cp_arena_owns(ia, raw_data(p.destination)) do return "cp cache: instructions destination outside instructions arena"
+			if len(p.plan.managed_text) > 0 && !ui_cp_arena_owns(ia, raw_data(p.plan.managed_text)) do return "cp cache: instructions managed_text outside instructions arena"
+			if len(p.plan.managed_digest) > 0 && !ui_cp_arena_owns(ia, raw_data(p.plan.managed_digest)) do return "cp cache: instructions managed_digest outside instructions arena"
+			if len(p.plan.layers) > 0 && !ui_cp_arena_owns(ia, raw_data(p.plan.layers)) do return "cp cache: instructions layers outside instructions arena"
+			for l in p.plan.layers {
+				if len(l.path) > 0 && !ui_cp_arena_owns(ia, raw_data(l.path)) do return "cp cache: instructions layer path outside instructions arena"
+			}
+		}
+	}
 	if c.applied.valid && len(c.applied.data.applied) > 0 && !ui_cp_arena_owns(&c.applied.arenas.a[c.applied.arenas.cur], raw_data(c.applied.data.applied)) do return "cp cache: applied string outside applied arena"
 	if c.grants.valid && len(c.grants.data.grants) > 0 && !ui_cp_arena_owns(&c.grants.arenas.a[c.grants.arenas.cur], raw_data(c.grants.data.grants)) do return "cp cache: grants slice outside grants arena"
 	if c.settings_models.valid && len(c.settings_models.data.models) > 0 && !ui_cp_arena_owns(&c.settings_models.arenas.a[c.settings_models.arenas.cur], raw_data(c.settings_models.data.models)) do return "cp cache: models slice outside settings_models arena"
@@ -1254,7 +1330,7 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 		for k, i in keys {
 			w := &out.workspaces[i]
 			w.key = k
-			if p := projects[k]; p != nil do w.project, w.label = p.id, project_display_cached(p^, bases)
+			if p := projects[k]; p != nil do w.project, w.label = p.id, strings.clone(project_display_cached(p^, bases), context.temp_allocator)
 		}
 		out.compare = make([]Ui_Cp_Compare, len(rows), context.temp_allocator)
 	}
@@ -1310,7 +1386,7 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 	for &l, i in tf.links {
 		x := &out.links[i]
 		x.link = l
-		if p := projects[l.project_id]; p != nil do x.project, x.label = p.id, project_display_cached(p^, bases)
+		if p := projects[l.project_id]; p != nil do x.project, x.label = p.id, strings.clone(project_display_cached(p^, bases), context.temp_allocator)
 		if t := template_find(&tf, l.template_id); t != nil do x.preview = template_preview_sync(&f, defs, t, &l)
 	}
 	return

@@ -81,24 +81,26 @@ Fsnap_Sig :: struct {
 }
 
 Fsnap_Entry :: struct {
-	asked:   time.Tick, // when a gather last asked for it
-	filled:  bool, // a pass answered it (false: a miss)
-	parts:   Ui_Cp_Parts, // which control-plane parts asked for this pair
-	sig:     Fsnap_Sig, // Read, Read_Nofollow, List: what the answer was made at
-	kind:    Path_Kind, // Stat, Lstat
-	link:    bool, // Lstat: a symlink
-	stamp:   Disk_Stamp, // Stat, Lstat
-	real:    string, // Real
-	partial: bool, // Real: fs_real_resolve's incomplete
-	read:    Fsnap_Read, // Read, Read_Nofollow
-	list:    []Fsnap_Dirent, // List
-	list_ok: bool,
-	cap:     int, // Read, Read_Nofollow: the largest cap a gather asked for (bytes held: at most this)
+	asked:       time.Tick, // when a gather last asked for it
+	filled:      bool, // a pass answered it (false: a miss)
+	parts:       Ui_Cp_Parts, // which control-plane parts asked for this pair
+	changed_gen: u64, // snapshot gen when this entry was created or last moved
+	sig:         Fsnap_Sig, // Read, Read_Nofollow, List: what the answer was made at
+	kind:        Path_Kind, // Stat, Lstat
+	link:        bool, // Lstat: a symlink
+	stamp:       Disk_Stamp, // Stat, Lstat
+	real:        string, // Real
+	partial:     bool, // Real: fs_real_resolve's incomplete
+	read:        Fsnap_Read, // Read, Read_Nofollow
+	list:        []Fsnap_Dirent, // List
+	list_ok:     bool,
+	cap:         int, // Read, Read_Nofollow: the largest cap a gather asked for (bytes held: at most this)
 }
 
 Fsnap_Asked :: struct {
-	cap:   int,
-	parts: Ui_Cp_Parts,
+	cap:      int,
+	parts:    Ui_Cp_Parts,
+	seen_gen: [Ui_Cp_Part]u64, // earliest snapshot gen observed by each part in parts
 }
 
 Fsnap_Snap :: struct {
@@ -248,12 +250,29 @@ fsnap_scope_end :: proc() {
 	fsnap_cur = nil
 	sync.lock(&fsnap.mu)
 	fsnap.counts.misses += fsnap_missed
+	stale_hit := false
+	if fsnap.snap != nil && cur != fsnap.snap {
+		for k, m in fsnap_asked {
+			if cur_e, ok := fsnap.snap.entries[k]; ok {
+				for p in m.parts do if m.seen_gen[p] < cur_e.changed_gen && fsnap.snap.part_moved[p] < cur_e.changed_gen {
+					stale_hit = true
+					break
+				}
+			}
+			if stale_hit do break
+		}
+	}
 	if fsnap.asked == nil {
 		fsnap.asked, fsnap_asked = fsnap_asked, nil
 	} else {
 		for k, m in fsnap_asked {
 			if prev_asked, has := &fsnap.asked[k]; has {
 				prev_asked.cap = max(prev_asked.cap, m.cap)
+				for p in m.parts {
+					if p not_in prev_asked.parts || m.seen_gen[p] < prev_asked.seen_gen[p] {
+						prev_asked.seen_gen[p] = m.seen_gen[p]
+					}
+				}
 				prev_asked.parts += m.parts
 				delete(k, heap)
 			} else do fsnap.asked[k] = m
@@ -261,8 +280,8 @@ fsnap_scope_end :: proc() {
 		clear(&fsnap_asked)
 	}
 	if creds != nil do fsnap.creds, creds = creds, fsnap.creds
-	if fsnap_missed > 0 {
-		fsnap.woken = true // pairs to answer (a read waits for whole credentials too)
+	if fsnap_missed > 0 || stale_hit {
+		fsnap.woken = true // pairs to answer (or a concurrent pass already moved a hit)
 		sync.cond_signal(&fsnap.cond)
 	}
 	sync.unlock(&fsnap.mu)
@@ -309,11 +328,17 @@ fsnap_poke_parts :: proc(parts: Ui_Cp_Parts) {
 fsnap_find :: proc(op: Fsnap_Op, path: string, cap := 0) -> ^Fsnap_Entry {
 	assert(fsnap_reading && fsnap_cur != nil)
 	key := fsnap_key(op, path, context.temp_allocator)
+	cur_gen := fsnap_cur.gen
 	if m, has := &fsnap_asked[key]; has {
 		m.cap = max(m.cap, cap)
+		for p in fsnap_cur_part {
+			if p not_in m.parts || cur_gen < m.seen_gen[p] do m.seen_gen[p] = cur_gen
+		}
 		m.parts += fsnap_cur_part
 	} else {
-		fsnap_asked[strings.clone(key, runtime.heap_allocator())] = {cap = cap, parts = fsnap_cur_part}
+		req := Fsnap_Asked{cap = cap, parts = fsnap_cur_part}
+		for p in fsnap_cur_part do req.seen_gen[p] = cur_gen
+		fsnap_asked[strings.clone(key, runtime.heap_allocator())] = req
 	}
 	e, ok := &fsnap_cur.entries[key]
 	if !ok || !e.filled || e.cap < cap { // (a read under a smaller cap: read again under this one)
@@ -479,6 +504,7 @@ fsnap_pass :: proc() {
 	next.entries = make(map[string]Fsnap_Entry, 64, a)
 	marks := credential_mark_cache_init(context.temp_allocator)
 	now := time.tick_now()
+	next_gen := (old == nil ? 0 : old.gen) + 1
 	changed := false
 	moved_parts: Ui_Cp_Parts
 	counts: Fsnap_Counts
@@ -493,16 +519,25 @@ fsnap_pass :: proc() {
 		e, moved := fsnap_answer(key, &prev, max(prev.cap, req.cap), &marks, &counts, a)
 		e.asked = asked_at
 		e.parts = prev.parts + req.parts
+		e.changed_gen = moved ? next_gen : prev.changed_gen
 		next.entries[strings.clone(key, a)] = e
 		if moved {
 			changed = true
 			moved_parts += e.parts
+		} else if was_asked {
+			for p in req.parts {
+				if req.seen_gen[p] < prev.changed_gen && old.part_moved[p] < prev.changed_gen {
+					changed = true
+					moved_parts += {p}
+				}
+			}
 		}
 	}
 	for key, req in asked do if old == nil || key not_in old.entries {
 		e, _ := fsnap_answer(key, nil, req.cap, &marks, &counts, a)
 		e.asked = now
 		e.parts = req.parts
+		e.changed_gen = next_gen
 		next.entries[strings.clone(key, a)] = e
 		changed = true
 		moved_parts += e.parts
@@ -512,6 +547,7 @@ fsnap_pass :: proc() {
 	sync.lock(&fsnap.mu)
 	prev := fsnap.snap
 	next.gen, next.poke, next.refs = (prev == nil ? 0 : prev.gen) + 1, poke, 1
+	assert(next.gen == next_gen, "fsnap_pass snapshots are published serially")
 	next.all_poke, next.part_poke = all_poke, part_pokes
 	answered := prev == nil || poke > prev.poke
 	all_answered := prev == nil || all_poke > prev.all_poke
@@ -522,6 +558,17 @@ fsnap_pass :: proc() {
 	}
 	assert(prev == nil || next.poke >= prev.poke, "a snapshot answers no fewer pokes than the one before")
 	fsnap.snap = next
+	if changed && len(fsnap.asked) > 0 {
+		for k, req in fsnap.asked {
+			if e, ok := next.entries[k]; ok {
+				for p in req.parts do if req.seen_gen[p] < e.changed_gen && next.part_moved[p] < e.changed_gen {
+					fsnap.woken = true
+					break
+				}
+			}
+			if fsnap.woken do break
+		}
+	}
 	fsnap.counts.passes += 1
 	fsnap.counts.reads += counts.reads
 	fsnap.counts.lists += counts.lists
@@ -650,6 +697,9 @@ fsnap_check :: proc() -> string {
 	for p in Ui_Cp_Part {
 		if s.part_poke[p] > fsnap.part_pokes[p] do return "fsnap: a snapshot answers a part poke not made"
 		if s.part_moved[p] > s.gen do return "fsnap: a part's moved generation is past the snapshot's"
+	}
+	for _, e in s.entries {
+		if e.changed_gen > s.gen do return "fsnap: an entry's changed generation is past the snapshot's"
 	}
 	return fsnap_snap_check(s)
 }

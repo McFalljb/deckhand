@@ -695,6 +695,7 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 
 	any_committed := false
 	non_atlas_committed := false
+	ran_models_refresh := false
 	if ui_sup.cp_waiting && ui_cp_snapshot_due() {
 		ui_sup.gathers += 1
 		eff_project: u64
@@ -715,7 +716,8 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 			if next != nil {
 				context.temp_allocator = virtual.arena_allocator(next)
 				fsnap_part_scope(.Harnesses)
-				val = ui_cp_gather_harnesses(project, eff_project, workspace, has_project)
+				ws := workspace != "" ? strings.clone(workspace, context.temp_allocator) : ""
+				val = ui_cp_gather_harnesses(project, eff_project, ws, has_project)
 			}
 			context.temp_allocator = outer_temp
 			if ui_cp_commit_slot(&c.harnesses, keys.harnesses, val, next != nil && fsnap_misses() == m0) {
@@ -729,7 +731,8 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 			if next != nil {
 				context.temp_allocator = virtual.arena_allocator(next)
 				fsnap_part_scope(.Catalog)
-				val = ui_cp_gather_catalog(eff_project, workspace, has_project, harness, assignments)
+				ws := workspace != "" ? strings.clone(workspace, context.temp_allocator) : ""
+				val = ui_cp_gather_catalog(eff_project, ws, has_project, harness, assignments)
 			}
 			context.temp_allocator = outer_temp
 			if ui_cp_commit_slot(&c.catalog, keys.catalog, val, next != nil && fsnap_misses() == m0) {
@@ -743,7 +746,8 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 			if next != nil {
 				context.temp_allocator = virtual.arena_allocator(next)
 				fsnap_part_scope(.Instructions)
-				val = ui_cp_gather_instructions(workspace, has_project)
+				ws := workspace != "" ? strings.clone(workspace, context.temp_allocator) : ""
+				val = ui_cp_gather_instructions(ws, has_project)
 			}
 			context.temp_allocator = outer_temp
 			if ui_cp_commit_slot(&c.instructions, keys.instructions, val, next != nil && fsnap_misses() == m0) {
@@ -771,6 +775,7 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 			if next != nil {
 				context.temp_allocator = virtual.arena_allocator(next)
 				fsnap_part_scope(.Settings_Models)
+				if settings_focus(state.focus_widget) || state.focus_widget == "setup" do ran_models_refresh = true
 				val = ui_cp_gather_settings_models()
 			}
 			context.temp_allocator = outer_temp
@@ -896,6 +901,11 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 		c.miss_parts = missed_parts
 		c.miss_keys = keys
 		ui_sup.cp_waiting = ui_cp_cache_stale(c, keys, wants_settings) != {}
+	}
+	if !ran_models_refresh && (settings_focus(state.focus_widget) || state.focus_widget == "setup") {
+		frame_io_part("settings")
+		fsnap_part_scope(.Settings_Models)
+		pi_models_refresh()
 	}
 
 	// Another project or harness not read whole yet (snapshot not ready or a miss): its focus-

@@ -12,10 +12,12 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import jg "../jsonguard"
 
@@ -802,5 +804,105 @@ when ODIN_TEST {
 			testing.expect_value(t, ui_cp_keys(0, "", false).moved, read)
 		}
 		testing.expect(t, ui_cp_snapshot_due(), "after it: the newer snapshot is due")
+	}
+
+	// Regression (P1): a concurrent pass that observes an external edit while a newly interested
+	// part B reads the cached entry from snapshot G0 must not lose B's first invalidation when B is
+	// merged into e.parts on the following pass (and steady-state merging with no edit must not
+	// spuriously advance B).
+	@(test)
+	fsnap_concurrent_pass_does_not_lose_new_part_invalidation :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		root := fmt.tprintf("/tmp/deckhand-fsnap-race-%d", posix.getpid())
+		os.remove_all(root)
+		defer os.remove_all(root)
+		testing.expect(t, os.make_directory_all(root) == nil)
+		f_steady := fmt.tprintf("%s/steady.txt", root)
+		f_race := fmt.tprintf("%s/race.txt", root)
+		testing.expect(t, tk_write(f_steady, "v1"))
+		testing.expect(t, tk_write(f_race, "v1"))
+
+		old_on := fsnap_on
+		fsnap_reset()
+		fsnap_on = true
+		defer {
+			fsnap_reset()
+			fsnap_on = old_on
+		}
+
+		// Run one fsnap_pass on a separate worker thread so thread-local fsnap_reading stays isolated.
+		run_pass_on_worker :: proc() {
+			th := thread.create_and_start(proc() {
+				a: virtual.Arena
+				if virtual.arena_init_growing(&a) != nil do return
+				defer virtual.arena_destroy(&a)
+				context.allocator = runtime.heap_allocator()
+				context.temp_allocator = virtual.arena_allocator(&a)
+				fsnap_pass()
+			})
+			thread.join(th)
+			thread.destroy(th)
+		}
+
+		// 1. Seed both entries under part .Catalog only (pass G1).
+		{
+			fsnap_scope()
+			fsnap_part_scope(.Catalog)
+			_, _ = path_stat(f_steady)
+			_, _ = path_stat(f_race)
+		}
+		run_pass_on_worker()
+		testing.expect_value(t, fsnap_check(), "")
+
+		// 2. Steady state: part .Instructions hits f_steady in G1 with no external edit.
+		// Merging .Instructions into e.parts on G2 must NOT spuriously advance .Instructions.
+		ins_before_steady := fsnap_part_moved(.Instructions)
+		{
+			fsnap_scope()
+			fsnap_part_scope(.Instructions)
+			_, _ = path_stat(f_steady)
+			testing.expect_value(t, fsnap_misses(), 0)
+		}
+		run_pass_on_worker()
+		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_before_steady)
+		testing.expect_value(t, fsnap_check(), "")
+
+		// 3. Concurrent race on f_race:
+		//    - Part .Instructions pins snapshot G2 and hits f_race (seen_gen = G2, 0 misses).
+		//    - Before .Instructions's scope ends, f_race changes on disk and worker pass G3 runs:
+		//      G3 advances .Catalog (changed_gen = G3) and does NOT know about .Instructions yet.
+		//    - .Instructions's scope ends (merges seen_gen = G2 into fsnap.asked) and pass G4 runs:
+		//      G4 sees moved == false on disk, yet seen_gen[.Instructions] (G2) < prev.changed_gen (G3),
+		//      so it MUST advance fsnap_part_moved(.Instructions) to G4!
+		ins_before_race := fsnap_part_moved(.Instructions)
+		cat_before_race := fsnap_part_moved(.Catalog)
+		{
+			fsnap_scope()
+			{
+				fsnap_part_scope(.Instructions)
+				k, st := path_stat(f_race)
+				testing.expect(t, k == .File && st.size == 2, "part B observed G2's pre-edit entry")
+				testing.expect_value(t, fsnap_misses(), 0)
+			}
+			// Concurrent external edit + pass G3 while part B's scope still holds G2.
+			testing.expect(t, tk_write(f_race, "v2-external-edit"))
+			run_pass_on_worker()
+			// Inside the scope, fsnap_part_moved still sees pinned G2.
+			testing.expect_value(t, fsnap_part_moved(.Catalog), cat_before_race)
+			testing.expect_value(t, fsnap_part_moved(.Instructions), ins_before_race)
+		}
+		// After scope ends (before pass G4): G3 advanced .Catalog only, not .Instructions yet.
+		testing.expect(t, fsnap_part_moved(.Catalog) > cat_before_race, "pass G3 advanced .Catalog")
+		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_before_race)
+		// Pass G4 merges .Instructions (seen_gen=G2 < changed_gen=G3) and MUST advance .Instructions.
+		run_pass_on_worker()
+		ins_after_g4 := fsnap_part_moved(.Instructions)
+		testing.expect(t, ins_after_g4 > ins_before_race, "pass G4 must advance newly interested part .Instructions")
+		testing.expect_value(t, fsnap_check(), "")
+
+		// 4. Subsequent idle pass G5 must NOT re-advance .Instructions.
+		run_pass_on_worker()
+		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_after_g4)
+		testing.expect_value(t, fsnap_check(), "")
 	}
 }

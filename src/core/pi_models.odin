@@ -285,10 +285,22 @@ pi_models_cache: struct {
 	cli_list: [dynamic]Pi_Model_Entry, // heap strings
 }
 
+when TEST_HOOKS && ODIN_TEST {
+	pi_models_refresh_calls: int
+}
+
 // Triggers a non-blocking background `pi --list-models` refresh (at most once every 5 minutes).
 // Strictly a no-op in unit tests and test mode (never starts a real `pi` from a test).
 pi_models_refresh :: proc() {
+	when TEST_HOOKS && ODIN_TEST do sync.atomic_add(&pi_models_refresh_calls, 1)
 	if ODIN_TEST || test_mode() do return
+
+	sync.lock(&pi_models_cache.lock)
+	if pi_models_cache.fetching || (pi_models_cache.has_at && time.tick_since(pi_models_cache.last_at) < PI_MODELS_TTL) {
+		sync.unlock(&pi_models_cache.lock)
+		return
+	}
+	sync.unlock(&pi_models_cache.lock)
 
 	pi_bin := job_pi_path()
 	if pi_bin == "" do pi_bin = harness_binary(.Pi)

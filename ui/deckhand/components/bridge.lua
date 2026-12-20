@@ -89,7 +89,7 @@ return ui.component{
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
 			session_keys = a.session_keys or {}, needing = a.needing_you or 0,
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
-			errors = a.errors or 0, unread = n.unread or 0, proposals = a.pending_proposals or 0}
+			errors = a.errors or 0, unread = n.unread or 0, inbox = a.inbox_pending or a.pending_proposals or 0}
 	end,
 	render = function(p, st, ctx)
 		-- Only mounted when Open Sessions is collapsed or the rail is absent.
@@ -129,7 +129,7 @@ return ui.component{
 					ui.icon{key = "glyph", name = "file_agent", fg = atlas},
 					not p.tight and ui.column{key = "copy", w = "grow", clip = true, ui.text{key = "atlas_label", "Atlas", clip = true}} or false,
 					ui.tooltip{key = "tip", "Toggle Atlas ⌘J"},
-					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = atlas} or false},
+					p.inbox > 0 and ui.badge{key = "unread", tostring(p.inbox), fg = atlas} or false},
 				ui.row{key = "tools", gap = 2, align = "center",
 					search(),
 					k.icon_button{key = "more", icon = "more", label = "Bridge actions", dense = true, fg = "text_secondary", selected = st.more, on_press = ui.intent("more")}}},

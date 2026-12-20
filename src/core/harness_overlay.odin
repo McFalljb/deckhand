@@ -726,6 +726,7 @@ overlay_deactivate_mod_owned :: proc(only_id: string) -> bool {
 		return false
 	}
 
+	before := len(overlay_store.entries)
 	#reverse for &e, i in overlay_store.entries {
 		if e.owner_kind != "mod" || (only_id != "" && e.mod_id != only_id) do continue
 		if e.mod_id not_in overlay_store.pending_removals {
@@ -736,7 +737,13 @@ overlay_deactivate_mod_owned :: proc(only_id: string) -> bool {
 		ordered_remove(&overlay_store.entries, i)
 	}
 	pending := only_id == "" ? len(overlay_store.pending_removals) > 0 : only_id in overlay_store.pending_removals
-	return !pending || overlay_store_save_locked()
+	saved := !pending || overlay_store_save_locked()
+	// A host failure can remove pending rules without a UI command.
+	if len(overlay_store.entries) != before {
+		fsnap_poke_parts({.Settings_Overlays, .Atlas_Proposals})
+		ui_control_plane_input_moved({.Settings_Overlays, .Atlas_Proposals})
+	}
+	return saved
 }
 
 // ---- command handlers ----

@@ -246,6 +246,7 @@ fsnap_scope_end :: proc() {
 		}
 	}
 	missed := fsnap_missed
+	when ODIN_TEST do fsnap_last_asked = len(fsnap_asked)
 	fsnap_reading, fsnap_missed = false, 0
 	cur := fsnap_cur
 	fsnap_cur = nil
@@ -746,7 +747,17 @@ when ODIN_TEST {
 		fsnap_thread_creds = nil
 		fsnap_release(fsnap.snap)
 		fsnap = {}
+		fsnap_creds_moved = nil
+		fsnap_last_asked = 0
 		library_store_reset()
+	}
+
+	@(thread_local, private = "file")
+	fsnap_last_asked: int
+
+	// How many distinct (op, path) pairs the most recent fsnap_scope on this thread queried.
+	fsnap_last_asked_count :: proc() -> int {
+		return fsnap_last_asked
 	}
 
 	// Waits until a snapshot newer than gen is out (false after ~10 s).

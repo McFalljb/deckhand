@@ -318,8 +318,8 @@ native_skill_scan_dir :: proc(
 		return
 	}
 
-	entries, ok := fsnap_list(clean_root)
-	if !ok do return
+	entries, err := os.read_all_directory_by_path(fio(clean_root), context.temp_allocator)
+	if err != nil do return
 
 	names := make([dynamic]string, 0, min(len(entries), NATIVE_SKILL_DIR_MAX), context.temp_allocator)
 	for e in entries {
@@ -664,7 +664,7 @@ skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, alloca
 	}
 	natives := customization_dedup_native_skills(raw_natives[:], allocator)
 	when ODIN_TEST {
-		if !skills_inventory_check(visible_records, raw_natives[:], natives[:], sess_scope, no_fs_probes = use_discovery_cache && fsnap_reading) {
+		if !skills_inventory_check(visible_records, raw_natives[:], natives[:], sess_scope, no_fs_probes = use_discovery_cache) {
 			return {}, false, "invalid skills inventory"
 		}
 	}

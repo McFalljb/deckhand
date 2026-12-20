@@ -1431,7 +1431,7 @@ return ui.component{
 			end
 			menus = {{title = "Keyboard shortcuts", items = keys}}
 		end
-		if target == "skills" or target == "crew" or target == "edit_ui" then start = target end
+		if target == "skills" or target == "crew" or target == "edit_ui" or target == "overlays" or target == "safety" then start = target end
 		local inventory = status.left_tab == "inventory"
 		local harnesses, checklist, upgrade, updates_count = {}, {}, {}, 0
 		for _, item in ipairs((w.setup or {}).agents or {}) do if item.kind == "harness" then checklist[item.id] = item end end

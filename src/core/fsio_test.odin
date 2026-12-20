@@ -380,7 +380,7 @@ when ODIN_TEST {
 
 			frame_io_take()
 			{
-				frame_io_scope("fsio-fsnap-test")
+				frame_io_scope("fsio-fsnap-test", strict = true)
 				fsnap_scope()
 				r_ok := fsio_read(file, {max_bytes = 64, nofollow = true})
 				testing.expect_value(t, r_ok.err, Fsio_Read_Error.None)

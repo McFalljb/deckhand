@@ -442,13 +442,15 @@ mods_page_controls_never_approve_a_waiting_version :: proc(t: ^testing.T) {
 		}
 		// the Tool library's entry for each mod (Settings › Tool library › Mods: agent_setup.lua)
 		mp_tool_library(t, &pkg, platform, mods_on, paused, recs[:], mods[:], &reached)
+		// Atlas › Inbox review rows (atlas.lua)
+		mp_atlas_inbox(t, &pkg, platform, mods_on, paused, recs[:], mods[:], &reached)
 	}
-	WANT :: [?]string{"review", "disable", "enable", "off at the Mac", "off: mods off or paused", "details enable", "details approve", "library review", "library turn on", "library turn off"}
+	WANT :: [?]string{"review", "disable", "enable", "off at the Mac", "off: mods off or paused", "details enable", "details approve", "library review", "library turn on", "library turn off", "atlas approve", "atlas reject", "atlas web disabled"}
 	for want in WANT do testing.expectf(t, reached[want] > 0, "the sweep reached %q (%v)", want, reached)
 	// every sender of mod_approve in the bundled UI is one this sweep covers: a new one fails here
 	// until it is swept too (mods.lua: the switch; mod_detail.lua: Enable and Approve this
-	// version; agent_setup.lua: the Tool library's Turn on)
-	SWEPT :: [?]struct {file: string, n: int}{{"deckhand/components/mods.lua", 1}, {"deckhand/components/mod_detail.lua", 2}, {"deckhand/components/agent_setup.lua", 1}}
+	// version; agent_setup.lua: the Tool library's Turn on; atlas.lua: Inbox Approve)
+	SWEPT :: [?]struct {file: string, n: int}{{"deckhand/components/mods.lua", 1}, {"deckhand/components/mod_detail.lua", 2}, {"deckhand/components/agent_setup.lua", 1}, {"deckhand/components/atlas.lua", 1}}
 	for f in pkg.files {
 		n := strings.count(f.source, `"mod_approve"`)
 		if n == 0 do continue
@@ -530,6 +532,62 @@ mp_tool_library :: proc(t: ^testing.T, pkg: ^Package, platform: string, mods_on,
 			} else if strings.contains(e.json, "mod_disable") do reached["library turn off"] += 1
 		}
 		host_update(&h)
+	}
+}
+
+// Atlas › Inbox: shows only non-disabled mods with a waiting version, names the waiting exec
+// warning, approves only that waiting hash at the Mac (disabled in a browser), and sends no
+// mod_approve from any other button on the row.
+@(private = "file")
+mp_atlas_inbox :: proc(t: ^testing.T, pkg: ^Package, platform: string, mods_on, paused: bool, recs: []Mp_Rec, mods: []Mp_Mod, reached: ^map[string]int) {
+	mac := platform == "macos"
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	delete(h.platform)
+	h.platform = strings.clone(platform)
+	h.view_rev = 1
+	assert(host_set_view(&h, "atlas", mp_atlas(mods, mods_on, paused)))
+	assert(host_set_view(&h, "settings", `{}`))
+	assert(host_set_view(&h, "status", `{"home_open":true}`))
+	assert(host_set_view(&h, "navigation", `{"left_tab":"sessions"}`))
+	if !testing.expectf(t, host_reload(&h, pkg), "%v", h.diags[:]) do return
+	host_activate(&h, PROFILE_DESKTOP)
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	mp_fire(t, &h, PROFILE_DESKTOP, "deckhand.atlas", "section:inbox")
+	for r, i in recs {
+		m := mods[i]
+		at := fmt.tprintf("atlas %v on=%v paused=%v %s", r, mods_on, paused, platform)
+		row_key := fmt.tprintf("mod:%s", m.id)
+		row := waveb_find(tr, row_key)
+		want_row := r.candidate && r.hold != "disabled"
+		if !testing.expectf(t, (row != 0) == want_row, "%s: inbox row=%v want=%v", at, row != 0, want_row) do continue
+		if row == 0 do continue
+		detail := mp_under(tr, row, "detail")
+		testing.expectf(t, detail != 0 && strings.contains(uiir.str_get(tr, tr.nodes[detail].text), "Can run any command on this Mac"), "%s: waiting exec warning", at)
+		approve, disable := mp_under(tr, row, "approve"), mp_under(tr, row, "disable")
+		if !testing.expectf(t, approve != 0 && disable != 0, "%s: approve and reject buttons", at) do continue
+		if !mac {
+			testing.expectf(t, .Disabled in tr.nodes[approve].flags && .Disabled in tr.nodes[disable].flags, "%s: Mac-only controls disabled in browser", at)
+			reached["atlas web disabled"] += 1
+			continue
+		}
+		testing.expectf(t, .Disabled not_in tr.nodes[approve].flags && .Disabled not_in tr.nodes[disable].flags, "%s: controls enabled on Mac", at)
+		mp_fire(t, &h, PROFILE_DESKTOP, row_key, "approve", "press", `"action":"mod_approve"`, fmt.tprintf(`"hash":"cand-%s"`, m.id))
+		reached["atlas approve"] += 1
+		mp_fire(t, &h, PROFILE_DESKTOP, row_key, "disable", "press", `"action":"mod_disable"`, fmt.tprintf(`"id":"%s"`, m.id))
+		reached["atlas reject"] += 1
+		others := make([dynamic]uiir.Node_Id, context.temp_allocator)
+		for n, j in tr.nodes {
+			if j == 0 || u32(j) == approve || u32(j) == disable || n.kind != .Button || .Disabled in n.flags do continue
+			for q := n.parent; q != 0; q = tr.nodes[q].parent do if q == row {append(&others, n.id); break}
+		}
+		for id in others {
+			host_effects_clear(&h)
+			host_event(&h, PROFILE_DESKTOP, id, "press", "", tr.generation)
+			for e in h.effects do testing.expectf(t, !strings.contains(e.json, "mod_approve"), "%s: other row button approves: %s", at, e.json)
+			host_update(&h)
+		}
 	}
 }
 

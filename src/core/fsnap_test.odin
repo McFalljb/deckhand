@@ -12,6 +12,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:log"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
@@ -941,6 +942,139 @@ when ODIN_TEST {
 		run_pass_on_worker()
 		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_after_g6)
 		testing.expect_value(t, fsnap_part_moved(.Settings_Skills), sk_after_g6)
+		testing.expect_value(t, fsnap_check(), "")
+	}
+
+	// Step 3.3 contract:
+	// 1. None of the 5 native discovery families (native instructions, native skills, native Crew
+	//    profiles, native prompts, Codex plugins/MCP) register entries in fsnap on .Sessions or .Tools.
+	// 2. Warm .Sessions and .Tools gathers keep frame_io_failures == 0 both under fsnap and when
+	//    ui_supervisor_cp() runs with frame_io_strict = true and fsnap_on = false (fsnap_reading == false).
+	// 3. An accidental uncached disk read inside a strict frame_io_scope with fsnap_reading == false
+	//    is still caught with frame_io_failures > 0.
+	@(test)
+	fsnap_working_set_and_strict_frame_io :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := fsnap_fix(t, "fsnap-shrink")
+		catalog_native_sources = true
+		fail_before := frame_io_failures
+		defer frame_io_failures = fail_before
+
+		// Populate all 5 native discovery families so we prove they are served from discovery
+		// cache and NEVER enter fsnap's working set.
+		testing.expect(t, tk_write(fmt.tprintf("%s/.claude/skills/shrink-sk/SKILL.md", f.home_dir), "---\nname: shrink-sk\ndescription: Global native skill\n---\nbody\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/.github/skills/proj-sk/SKILL.md", f.proj_dir), "---\nname: proj-sk\ndescription: Project native skill\n---\nbody\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/.claude/agents/shrink-agent.md", f.home_dir), "---\nname: shrink-agent\ndescription: Global native agent\n---\nbody\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/.claude/agents/proj-agent.md", f.proj_dir), "---\nname: proj-agent\ndescription: Project native agent\n---\nbody\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/.pi/agent/prompts/shrink-prompt.md", f.home_dir), "# shrink prompt\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/.claude/commands/proj-prompt.md", f.proj_dir), "# proj prompt\n"))
+		testing.expect(t, os.make_directory_all(fmt.tprintf("%s/.codex/plugins/cache/market/shrink-plug/1.0.0", f.home_dir)) == nil)
+		testing.expect(t, tk_write(fmt.tprintf("%s/.codex/config.toml", f.home_dir), "[mcp_servers.shrink_mcp]\ncommand = \"npx\"\n"))
+
+		// 1. Settle .Sessions and measure warm fsnap working set.
+		fsnap_view(42, .Sessions)
+		testing.expect(t, fsnap_settle(), ".Sessions settles")
+		frame_io_take()
+		_ = ui_window_view() // steady warm pass under fsnap + strict frame_io
+		testing.expect_value(t, frame_io_take().calls, 0)
+		sessions_entries := fsnap_entries()
+		sessions_snap_n := len(sessions_entries)
+		sessions_warm_asked := fsnap_last_asked_count()
+		testing.expect_value(t, frame_io_failures, fail_before)
+
+		// 2. Settle .Tools (triggers background discovery for all 5 families) and measure warm working set.
+		fsnap_view(42, .Tools)
+		testing.expect(t, fsnap_settle(), ".Tools settles")
+		testing.expect(t, discovery_stats().published > 0, "sometimes: background discovery published")
+		frame_io_take()
+		_ = ui_window_view() // steady warm pass under fsnap + strict frame_io
+		testing.expect_value(t, frame_io_take().calls, 0)
+		tools_entries := fsnap_entries()
+		tools_snap_n := len(tools_entries)
+		tools_warm_asked := fsnap_last_asked_count()
+		testing.expect_value(t, frame_io_failures, fail_before)
+
+		// Non-vacuous: confirm discovery actually projected items from the 5 families onto .Tools.
+		cp_dump := fmt.tprintf("%v", ui_sup.cp)
+		for want in ([]string{"shrink-sk", "proj-sk", "shrink-agent", "proj-agent", "shrink-prompt", "proj-prompt", "shrink-plug", "shrink_mcp", "style.instructions.md"}) {
+			testing.expectf(t, strings.contains(cp_dump, want), "Tools view projects %s from discovery cache", want)
+		}
+
+		// Assert ZERO native discovery roots or leaf paths entered fsnap's working set on either tab.
+		forbidden_native := []string{
+			".claude/skills", ".github/skills", ".claude/agents", ".pi/agent/prompts", ".claude/commands",
+			".codex/plugins/cache", ".github/instructions", ".codex/config.toml",
+			"shrink-sk", "proj-sk", "shrink-agent", "proj-agent", "shrink-prompt", "proj-prompt",
+			"shrink-plug", "style.instructions.md", "more.instructions.md",
+		}
+		for snap in ([2][]Fsnap_Entry_View{sessions_entries, tools_entries}) {
+			for e in snap {
+				for forbidden in forbidden_native {
+					testing.expectf(t, !strings.contains(e.path, forbidden), "fsnap must not track native discovery path: %v %s", e.op, e.path)
+				}
+			}
+		}
+
+		// 3. With fsnap_on == false (fsnap_reading == false) and frame_io_strict == true:
+		//    - Warm .Sessions and .Tools ui_supervisor_cp() gathers make 0 disk calls & 0 failures.
+		//    - An accidental uncached disk read inside a strict frame_io_scope is STILL caught
+		//      with frame_io_failures > 0 even though fsnap_reading == false.
+		{
+			prev_fsnap, prev_strict := fsnap_on, frame_io_strict
+			fsnap_on = false
+			defer {
+				fsnap_on, frame_io_strict = prev_fsnap, prev_strict
+			}
+			for tab in ([2]Left_Tab{.Sessions, .Tools}) {
+				fsnap_view(42, tab)
+				frame_io_strict = false
+				_ = ui_supervisor_cp() // warm cp_cache under non-fsnap keys
+				frame_io_strict = true
+				frame_io_take()
+				_ = ui_supervisor_cp()
+				testing.expect(t, !fsnap_reading, "fsnap_reading stays false")
+				testing.expect_value(t, frame_io_take().calls, 0)
+				testing.expect_value(t, frame_io_failures, fail_before)
+			}
+
+			// Deliberate fault through the production supervisor gather paths with fsnap_on == false:
+			// a cold ui_supervisor_cp() / ui_window_view() read MUST be caught by their
+			// strict = frame_io_strict || fsnap_on wiring (frame_io_failures > 0).
+			err_logs := 0
+			prev_logger := context.logger
+			context.logger = log.Logger{
+				procedure = proc(data: rawptr, level: log.Level, text: string, options: log.Options, location := #caller_location) {
+					if level >= .Error do (cast(^int)data)^ += 1
+				},
+				data = &err_logs,
+			}
+			defer context.logger = prev_logger
+
+			ui_supervisor_cp_free()
+			frame_io_take()
+			_ = ui_supervisor_cp()
+			testing.expect(t, !fsnap_reading, "fsnap_reading stays false during cold strict cp gather")
+			testing.expect(t, frame_io_take().calls > 0, "sometimes: cold ui_supervisor_cp performs disk I/O")
+			testing.expect(t, frame_io_failures > fail_before, "ui_supervisor_cp strict wiring catches disk read without fsnap_reading")
+			testing.expect(t, err_logs > 0, "ui_supervisor_cp strict wiring logs error in ODIN_TEST")
+			frame_io_failures = fail_before
+			err_logs = 0
+
+			// And verify ui_window_view()'s own strict scope catches disk I/O outside ui_supervisor_cp
+			// (worktrees/uv_files_root path on a warm cp_cache).
+			frame_io_take()
+			_ = ui_window_view()
+			testing.expect(t, !fsnap_reading, "fsnap_reading stays false during ui_window_view")
+			testing.expect(t, frame_io_take().calls > 0, "sometimes: ui_window_view uv_files_root performs disk I/O with fsnap off")
+			testing.expect(t, frame_io_failures > fail_before, "ui_window_view strict wiring catches disk read without fsnap_reading")
+			testing.expect(t, err_logs > 0, "ui_window_view strict wiring logs error in ODIN_TEST")
+			frame_io_failures = fail_before
+		}
+
+		if os.get_env("FRAME_IO_REPORT", context.temp_allocator) != "" {
+			fmt.eprintfln("fsnap working set: sessions_entries=%d sessions_warm_asked=%d tools_entries=%d tools_warm_asked=%d",
+				sessions_snap_n, sessions_warm_asked, tools_snap_n, tools_warm_asked)
+		}
 		testing.expect_value(t, fsnap_check(), "")
 	}
 }

@@ -771,8 +771,8 @@ customization_scan_copilot_instructions_dir :: proc(
 	allocator := context.temp_allocator,
 ) {
 	if dir == "" || depth > 4 || remaining^ <= 0 || path_kind(dir) != .Dir do return
-	ents, ok := fsnap_list(dir)
-	if !ok do return
+	ents, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
+	if err != nil do return
 	slice.sort_by(ents, proc(a, b: os.File_Info) -> bool {
 		return a.name < b.name
 	})

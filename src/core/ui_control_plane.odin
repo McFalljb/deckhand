@@ -155,7 +155,13 @@ Ui_Cp_Plugin :: struct {
 	enabled: bool,
 }
 
+Ui_Cp_Memory_Project :: struct {
+	id: u64,
+	linked: bool,
+}
+
 Ui_Cp_Settings :: struct {
+	memory_projects: []Ui_Cp_Memory_Project,
 	models:   []Pi_Model_Entry,
 	plugins:  [dynamic]Ui_Cp_Plugin,
 	mcp:      [dynamic]Ui_Cp_Mcp,
@@ -165,6 +171,7 @@ Ui_Cp_Settings :: struct {
 }
 
 Ui_Control_Plane :: struct {
+	memory_projects: []Ui_Cp_Memory_Project,
 	models:          []Pi_Model_Entry,
 	plugins:         [dynamic]Ui_Cp_Plugin,
 	mcp:             [dynamic]Ui_Cp_Mcp,
@@ -357,6 +364,7 @@ ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
 	tmp := Ui_Control_Plane{project = project}
 	ui_cp_settings(&tmp)
 	s = {
+		memory_projects = tmp.memory_projects,
 		models   = tmp.models,
 		plugins  = tmp.plugins,
 		mcp      = tmp.mcp,
@@ -368,6 +376,7 @@ ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
 }
 
 ui_cp_apply_settings :: proc(cp: ^Ui_Control_Plane, s: Ui_Cp_Settings) {
+	cp.memory_projects = s.memory_projects
 	cp.models   = s.models
 	cp.plugins  = s.plugins
 	cp.mcp      = s.mcp
@@ -721,6 +730,23 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 	if settings_focus(state.focus_widget) || state.focus_widget == "setup" {
 		claude_lists_want()
 		pi_models_refresh()
+	}
+	// Resolve roots in the settings gather, never in a view projection. A worktree
+	// alias of a listed root must not get a second, apparently independent switch.
+	if own := memory_link_root(find_project(cp.project)); own != "" {
+		linked := make(map[string]bool, context.temp_allocator)
+		seen := make(map[string]bool, context.temp_allocator)
+		for edge in state.settings.memory_project_links {
+			if peer := memory_link_peer(edge, own); peer != "" do linked[peer] = true
+		}
+		projects := make([dynamic]Ui_Cp_Memory_Project, context.temp_allocator)
+		for &p in state.projects {
+			root := memory_link_root(&p)
+			if root == "" || root == own || seen[root] do continue
+			seen[root] = true
+			append(&projects, Ui_Cp_Memory_Project{p.id, linked[root]})
+		}
+		cp.memory_projects = projects[:]
 	}
 	cp.models = pi_models_snapshot()
 	cp.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = cp.project}, me)

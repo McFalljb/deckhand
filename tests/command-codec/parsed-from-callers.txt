@@ -846,7 +846,6 @@ Set_Left_Tab.keep_layout
 Set_Left_Tab.tab
 Set_Machines_Reachable.confirm
 Set_Machines_Reachable.on
-Set_Memory_Cross_Project.on
 Set_Memory_Fts_Retention.days
 Set_Mod_Allow_Hide_Rows.on
 Set_Mods_Enabled.on
@@ -871,6 +870,9 @@ Set_Project_Harness.field
 Set_Project_Harness.harness
 Set_Project_Harness.project_id
 Set_Project_Harness.value
+Set_Project_Memory_Link.linked
+Set_Project_Memory_Link.project_id
+Set_Project_Memory_Link.target_project_id
 Set_Prompt_Recall.on
 Set_Reduce_Motion.on
 Set_Remote_Machines.on

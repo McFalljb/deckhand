@@ -11,7 +11,7 @@ package core
 // the one Mod_Cap that lets a mod holding only it send the command (. none). A memory or atlas
 // query's row names its project (project 1 is tab 101's: `.` for panel2 is "another project's");
 // the scope section after the matrix runs those queries by the callers their scope reads, with
-// cross-project memory off and on.
+// two projects unlinked and linked.
 // am_invariants holds what no golden update may loosen (it fails while one is written too).
 // The run's text is in build/authority/matrix.out; DECKHAND_GOLDEN_UPDATE=1 writes it over the
 // golden: read the diff, and say in the pull request why it changed.
@@ -395,8 +395,8 @@ authority_matrix :: proc(t: ^testing.T) {
 	for v in AM_VARIANTS do testing.expectf(t, v.type in rows, "untested variant %s.%s", v.type, v.field)
 	// the scope section: each memory or atlas query by the callers its scope reads
 	for cross in ([]bool{false, true}) {
-		state.settings.memory_cross_project = cross
-		fmt.sbprintf(&b, "\n# scope: memory_cross_project %v\n%-44s %-13s", cross, "# command", "who")
+		if cross do memory_set_link(scope_canonical_project(state.projects[0].cwd), scope_canonical_project(state.projects[1].cwd), true)
+		fmt.sbprintf(&b, "\n# scope: projects linked %v\n%-44s %-13s", cross, "# command", "who")
 		for c in AM_SCOPE_COLS do fmt.sbprintf(&b, " %s", c.name)
 		strings.write_byte(&b, '\n')
 		for cmd in scoped do for v in AM_SCOPE {
@@ -405,7 +405,7 @@ authority_matrix :: proc(t: ^testing.T) {
 			am_row(t, &b, fmt.tprintf("%s{{%s=%s}}", command_type(cmd), v.field, v.value), x, AM_SCOPE_COLS[:], mods = false)
 		}
 	}
-	state.settings.memory_cross_project = false
+	memory_set_link(scope_canonical_project(state.projects[0].cwd), scope_canonical_project(state.projects[1].cwd), false)
 	// the services section: each service_* command by the callers §4.6 names, a job run's too
 	{
 		jobs_test_push_run(AM_JOB_REF)

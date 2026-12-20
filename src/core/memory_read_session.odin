@@ -17,7 +17,7 @@ package core
 //   the public event replay ring.
 // - `include_tools` is strictly restricted to the local user (`.Internal` or local `.UI`),
 //   local Atlas (`memory_caller_is_atlas`), OR a local project tab whose canonical project matches
-//   the session (or any project when `memory_cross_project` is enabled) — never `.Mod`, hub, web,
+//   the session or has a direct memory link to it — never `.Mod`, hub, web,
 //   or `.Script`.
 
 import "base:runtime"
@@ -52,7 +52,7 @@ Memory_Read_Session :: struct {
 	session_id:    string,
 	from_turn:     int    `cmd:"omit,nonneg"`, // default 1
 	to_turn:       int    `cmd:"omit,nonneg"`, // default from_turn + 19; span capped at 100
-	include_tools: bool   `cmd:"omit"`,        // strictly local user OR session's own local project tab
+	include_tools: bool   `cmd:"omit"`,        // local user, Atlas, or an in-scope local project tab
 	expect_hash:   string `cmd:"omit"`,        // optional 6-hex content hash prefix for stale_ref detection
 }
 
@@ -104,65 +104,6 @@ memory_turn_hash6 :: proc(redacted_body: string, allocator := context.temp_alloc
 		buf[i * 2 + 1] = hex[digest[i] & 0x0f]
 	}
 	return strings.clone(string(buf[:]), allocator)
-}
-
-// Appends the canonical project + account/harness WHERE predicates for `sources` alias `s`
-// (shared with memory_sessions).
-// Returns the 1-based parameter index bound for `sc.project_path` (0 if none).
-@(private = "package")
-memory_append_sources_scope_where :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, sc: Memory_Scope) -> (project_param_idx: int) {
-	next_param :: proc(binds: ^[dynamic]string, val: string) -> int {
-		append(binds, val)
-		return len(binds)
-	}
-	write_harness_scope :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, sc: Memory_Scope) {
-		parts := make([dynamic]string, context.temp_allocator)
-		if sc.claude_account != "" {
-			ca := next_param(binds, sc.claude_account)
-			append(&parts, fmt.tprintf("(s.harness = 'claude' AND s.account_id = ?%d)", ca))
-		}
-		if sc.codex_account != "" {
-			xa := next_param(binds, sc.codex_account)
-			append(&parts, fmt.tprintf("(s.harness = 'codex' AND s.account_id = ?%d)", xa))
-		}
-		if sc.copilot_account != "" {
-			pa := next_param(binds, sc.copilot_account)
-			append(&parts, fmt.tprintf("(s.harness = 'copilot' AND s.account_id = ?%d)", pa))
-		}
-		if sc.allow_pi {
-			append(&parts, "(s.harness = 'pi' AND s.account_id = '')")
-		}
-		if len(parts) == 0 {
-			strings.write_string(sb, "0")
-			return
-		}
-		for part, i in parts {
-			if i > 0 do strings.write_string(sb, " OR ")
-			strings.write_string(sb, part)
-		}
-	}
-
-	if sc.is_project_tab {
-		if sc.project_path == "" {
-			strings.write_string(sb, " AND 0")
-			return 0
-		}
-		pidx := next_param(binds, sc.project_path)
-		fmt.sbprintf(sb, " AND (s.canonical_project = ?%d OR (s.canonical_project = '' AND s.project_path = ?%d)) AND (", pidx, pidx)
-		write_harness_scope(sb, binds, sc)
-		strings.write_byte(sb, ')')
-		return pidx
-	}
-	if sc.project_path != "" {
-		project_param_idx = next_param(binds, sc.project_path)
-		fmt.sbprintf(sb, " AND (s.canonical_project = ?%d OR (s.canonical_project = '' AND s.project_path = ?%d))", project_param_idx, project_param_idx)
-	}
-	if !sc.all_accounts {
-		strings.write_string(sb, " AND (")
-		write_harness_scope(sb, binds, sc)
-		strings.write_byte(sb, ')')
-	}
-	return project_param_idx
 }
 
 // ---- memory_sessions ----
@@ -246,7 +187,7 @@ memory_sessions_apply :: proc(c: Memory_Sessions, caller: Caller) -> (r: Result,
 			fmt.sbprintf(&where_b, " AND COALESCE(st.max_err_streak, 0) >= %d", c.min_errors)
 		}
 
-		_ = memory_append_sources_scope_where(&where_b, &binds, sc)
+		memory_write_transcript_scope_where(&where_b, &binds, "s", sc)
 
 		where_sql := strings.to_string(where_b)
 
@@ -1251,25 +1192,12 @@ memory_caller_may_ever_include_tools :: proc(caller: Caller) -> bool {
 	return is_proj && s != nil
 }
 
-// Strict privilege gate for include_tools:
-// Refused for .Mod, remote hub, paired web, Script, and cross-project tabs (unless opted in);
-// permitted for .User_Here (.Internal or local .UI), local Atlas (memory_caller_is_atlas),
-// or a local project tab whose canonical project matches the session (or any project when
-// state.settings.memory_cross_project is enabled; account boundary is still enforced by
-// memory_scope_allows_row).
+// Tool access follows the same project set. The caller must also pass memory_scope_allows_row.
 @(private = "package")
 memory_caller_may_include_tools :: proc(caller: Caller, row_canon_proj: string) -> bool {
-	if caller.kind == .Mod || caller.kind == .Script || caller_from_hub(caller) || caller_from_web(caller) do return false
-	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return true
-	s, is_proj := memory_caller_project_session(caller)
-	if !is_proj || s == nil do return false
-	if memory_project_cross_allowed(caller) do return true
-	own := scope_canonical_project(s.cwd)
-	if own == "" {
-		real := fs_real(s.cwd)
-		own = real != "" ? real : s.cwd
-	}
-	return own != "" && row_canon_proj != "" && own == row_canon_proj
+	if !memory_caller_may_ever_include_tools(caller) do return false
+	allowed, is_proj, err := memory_allowed_projects_for(caller)
+	return err == "" && (!is_proj || list_index(allowed, row_canon_proj) >= 0)
 }
 
 memory_read_session_apply :: proc(c: Memory_Read_Session, caller: Caller, request_id: u64 = 0) -> (r: Result, changed: bool) {

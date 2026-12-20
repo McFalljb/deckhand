@@ -610,8 +610,9 @@ it back within the displayed capacity. **Rebuild index** refreshes the local sea
 
 - **Agent memory** is off by default. Turn it on at your Mac for shared agent memory.
   **Prompt recall** also requires Agent memory. Turning memory off doesn’t remove the files,
-  manual search, managed instructions or active skills. **Cross-project search** is a separate
-  control; don’t assume a project session sees everything Atlas sees.
+  manual search, managed instructions or active skills. **Project Settings → Linked memory projects**
+  shares transcripts, Recent Sessions and tagged Loaded notes between two local projects.
+  Links apply both ways, not through other projects, and never change account limits.
 - **Loaded** notes are a startup snapshot, not a live link. **Recall** notes are searchable
   but don’t go into that startup snapshot. For rules an agent should always receive, use
   **Settings → Instructions**, not memory.

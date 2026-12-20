@@ -822,7 +822,7 @@ MEMORY_INJECTION_MARKERS := [?]string{
 	"set_atlas_learns",
 	"set_mods_enabled",
 	"set_prompt_recall",
-	"set_memory_cross_project",
+	"set_project_memory_link",
 	"set_memory_fts_retention",
 	"permission_mode",
 	"bypasspermissions",
@@ -1771,24 +1771,8 @@ memory_recent_account_allowed :: proc(caller: Caller, is_proj: bool, rec_harness
 }
 
 @(private = "file")
-memory_collect_recent_sessions_in_memory :: proc(caller: Caller, project_id_filter: u64) -> (out: [dynamic]Memory_Recent_Session, scope_project: string, is_proj: bool, scope_ok: bool) {
+memory_collect_recent_sessions_in_memory :: proc(caller: Caller, sc: Memory_Scope) -> (out: [dynamic]Memory_Recent_Session) {
 	out = make([dynamic]Memory_Recent_Session, context.temp_allocator)
-
-	// Scope: project tabs only see their own project & account; Atlas/UI/Control see default account (or all for local UI).
-	// Canonicalize project root via git common dir so worktree tabs see their parent repo's recent sessions.
-	s: ^Open_Session
-	s, is_proj = memory_caller_project_session(caller)
-	if is_proj {
-		if s == nil do return out, "", true, false
-		scope_project = scope_canonical_project(s.cwd)
-	} else if project_id_filter != 0 {
-		if p := find_project(project_id_filter); p != nil {
-			scope_project = scope_canonical_project(p.cwd)
-		} else {
-			return out, "", false, false
-		}
-	}
-
 	seen := make(map[string]bool, 8, context.temp_allocator)
 
 	// 1. Most recent Claude & Codex sessions from state.claude_history (already most-recent-first).
@@ -1796,10 +1780,10 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, project_id_filt
 		if len(out) >= MEMORY_RECENT_SESSIONS_MAX do break
 		if rec.id == "" || seen[rec.id] do continue
 		h := agent_tab_harness(rec.harness)
-		if !memory_recent_account_allowed(caller, is_proj, h, rec.account) do continue
+		if !memory_recent_account_allowed(caller, sc.is_project_tab, h, rec.account) do continue
 		proj_path := rec.project != "" ? rec.project : rec.cwd
 		proj_canon := scope_canonical_project(proj_path)
-		if scope_project != "" && proj_canon != scope_project do continue
+		if !memory_scope_allows_project(sc, proj_canon) do continue
 
 		seen[rec.id] = true
 		date_s := ""
@@ -1822,7 +1806,7 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, project_id_filt
 		if len(out) >= MEMORY_RECENT_SESSIONS_MAX do break
 		if osess.home || osess.agent != .Pi || osess.pi_session_id == "" || seen[osess.pi_session_id] do continue
 		proj_canon := scope_canonical_project(osess.cwd)
-		if scope_project != "" && proj_canon != scope_project do continue
+		if !memory_scope_allows_project(sc, proj_canon) do continue
 
 		seen[osess.pi_session_id] = true
 		title := osess.title != "" ? memory_sanitize_title(osess.title) : "(untitled)"
@@ -1835,7 +1819,7 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, project_id_filt
 		})
 	}
 
-	return out, scope_project, is_proj, true
+	return out
 }
 
 // Enriches recent_sessions with opaque sess_... handles and closed pi sessions from memory-index.db
@@ -1844,7 +1828,7 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, project_id_filt
 // and stays compatible during v7 -> v8 transition).
 // Never reads or injects episode_summary.
 @(private = "file")
-memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, scope_project: string, out: ^[dynamic]Memory_Recent_Session) {
+memory_enrich_recent_sessions_from_db :: proc(caller: Caller, scope: Memory_Scope, out: ^[dynamic]Memory_Recent_Session) {
 	db_path := memory_db_path()
 	if db_path == "" || !os.exists(db_path) do return
 	db, oerr := memory_query_db_get(db_path, create_if_missing = false, min_schema_version = 7)
@@ -1863,40 +1847,17 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, sco
 	}
 
 	binds := make([dynamic]string, context.temp_allocator)
-	next_param :: proc(binds: ^[dynamic]string, val: string) -> int {
-		append(binds, val)
-		return len(binds)
+	sc := scope
+	sc.all_accounts = memory_is_local_user(caller)
+	sc.allow_pi = true
+	if !sc.all_accounts {
+		// Recent Sessions keeps its active-account default, including for Atlas.
+		tab_id := sc.is_project_tab ? caller.tab_id : 0
+		sc.claude_account = memory_tab_account_dir(tab_id, .Claude)
+		sc.codex_account = memory_tab_account_dir(tab_id, .Codex)
+		sc.copilot_account = memory_tab_account_dir(tab_id, .Copilot)
 	}
-
-	if scope_project != "" {
-		pidx := next_param(&binds, scope_project)
-		fmt.sbprintf(&sb, " AND (s.canonical_project = ?%d OR (s.canonical_project = '' AND s.project_path = ?%d))", pidx, pidx)
-	}
-	if !memory_is_local_user(caller) {
-		claude_acct := is_proj ? memory_tab_account_dir(caller.tab_id, .Claude) : memory_default_account_dir(.Claude)
-		codex_acct := is_proj ? memory_tab_account_dir(caller.tab_id, .Codex) : memory_default_account_dir(.Codex)
-		copilot_acct := is_proj ? memory_tab_account_dir(caller.tab_id, .Copilot) : memory_default_account_dir(.Copilot)
-		parts := make([dynamic]string, context.temp_allocator)
-		append(&parts, "(s.harness = 'pi' AND s.account_id = '')")
-		if claude_acct != "" {
-			ca := next_param(&binds, claude_acct)
-			append(&parts, fmt.tprintf("(s.harness = 'claude' AND s.account_id = ?%d)", ca))
-		}
-		if codex_acct != "" {
-			xa := next_param(&binds, codex_acct)
-			append(&parts, fmt.tprintf("(s.harness = 'codex' AND s.account_id = ?%d)", xa))
-		}
-		if copilot_acct != "" {
-			pa := next_param(&binds, copilot_acct)
-			append(&parts, fmt.tprintf("(s.harness = 'copilot' AND s.account_id = ?%d)", pa))
-		}
-		strings.write_string(&sb, " AND (")
-		for part, i in parts {
-			if i > 0 do strings.write_string(&sb, " OR ")
-			strings.write_string(&sb, part)
-		}
-		strings.write_byte(&sb, ')')
-	}
+	memory_write_transcript_scope_where(&sb, &binds, "s", sc)
 	strings.write_string(&sb, " ORDER BY eff_ts DESC, s.session_id ASC LIMIT 32")
 
 	stmt, perr := sq.prepare(db, strings.to_string(sb))
@@ -1920,7 +1881,7 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, sco
 		raw_proj := sq.column_text(stmt, 3)
 		canon_proj := sq.column_text(stmt, 4)
 		eff_proj := canon_proj != "" ? canon_proj : scope_canonical_project(raw_proj)
-		if scope_project != "" && eff_proj != scope_project do continue
+		if !memory_scope_allows_project(sc, eff_proj) do continue
 		title := sq.column_text(stmt, 5)
 		eff_ts := sq.column_int64(stmt, 6)
 		date_s := eff_ts > 0 ? date_from_ns(eff_ts * 1_000_000_000) : ""
@@ -1963,14 +1924,6 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, sco
 			date       = row.date,
 		})
 	}
-}
-
-@(private = "file")
-memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -> [dynamic]Memory_Recent_Session {
-	out, scope_project, is_proj, scope_ok := memory_collect_recent_sessions_in_memory(caller, project_id_filter)
-	if !scope_ok do return out
-	memory_enrich_recent_sessions_from_db(caller, is_proj, scope_project, &out)
-	return out
 }
 
 @(private = "file")
@@ -2088,16 +2041,20 @@ memory_loaded_has_context :: proc(caller: Caller, harness := "") -> bool {
 	if memory_loaded_has_instructions(caller, harness) do return true
 	if memory_loaded_has_codex_skills(caller, harness) do return true
 	if !agent_memory_enabled() do return false
+	sc: Memory_Scope
+	err: string
+	sc.allowed_projects, sc.is_project_tab, err = memory_allowed_projects_for(caller)
+	if err != "" do return false
 	mem_dir := memory_store_dir()
 	if mem_dir != "" {
-		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok && strings.trim_space(u) != "" do return true
-		if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok && strings.trim_space(m) != "" do return true
+		cs := scope_resolve_caller(caller, 0, harness, "")
+		if u, ok, e := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); e == "" && ok && memory_filter_loaded_md(u, cs) != "" do return true
+		if m, ok, e := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); e == "" && ok && memory_filter_loaded_md(m, cs, memory_loaded_tags(caller, sc)) != "" do return true
 	}
 	// Check in-memory claude_history and open_sessions BEFORE probing SQLite.
-	sessions, scope_project, is_proj, scope_ok := memory_collect_recent_sessions_in_memory(caller, 0)
+	sessions := memory_collect_recent_sessions_in_memory(caller, sc)
 	if len(sessions) > 0 do return true
-	if !scope_ok do return false
-	memory_enrich_recent_sessions_from_db(caller, is_proj, scope_project, &sessions)
+	memory_enrich_recent_sessions_from_db(caller, sc, &sessions)
 	return len(sessions) > 0
 }
 
@@ -2131,11 +2088,42 @@ memory_line_is_superseded :: proc(line: string) -> bool {
 	return false
 }
 
+// Project slugs are metadata, not arbitrary occurrences of "project:" in the prose.
+// nil means unfiltered (USER.md, Atlas or the local user).
+@(private = "file")
+memory_loaded_tags :: proc(caller: Caller, sc: Memory_Scope) -> map[string]bool {
+	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return nil
+	tags := make(map[string]bool, context.temp_allocator)
+	for root in sc.allowed_projects {
+		for label in ([]string{memory_project_label(root), filepath.base(root)}) {
+			if tag := memory_sanitize_tag(label); tag != "" do tags[strings.to_lower(tag, context.temp_allocator)] = true
+		}
+	}
+	return tags
+}
+
+@(private = "file")
+memory_loaded_line_allowed :: proc(line: string, tags: map[string]bool) -> bool {
+	rest := line
+	for {
+		start := strings.index_byte(rest, '[')
+		if start < 0 do break
+		rest = rest[start + 1:]
+		end := strings.index_byte(rest, ']')
+		if end < 0 do break
+		for token in strings.fields(rest[:end], context.temp_allocator) {
+			if len(token) >= 8 && strings.equal_fold(token[:8], "project:") && !tags[strings.to_lower(token[8:], context.temp_allocator)] do return false
+		}
+		rest = rest[end + 1:]
+	}
+	return true
+}
+
 // Filters Loaded Markdown lines by optional inline `[scope: ...]` tags using `scope_matches`,
 // and skips legacy `(superseded ...)` lines so replaced bullets are never injected alongside replacements.
 // Untagged lines remain global and backward-compatible.
 @(private = "file")
-memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope) -> string {
+memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope, tags: map[string]bool = nil) -> string {
 	if raw == "" do return ""
 	lines := memory_split_lines_keep(raw)
 	if len(lines) == 0 do return ""
@@ -2143,6 +2131,7 @@ memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope) -> string
 	kept := 0
 	for l in lines {
 		if memory_line_is_superseded(l) do continue
+		if tags != nil && !memory_loaded_line_allowed(l, tags) do continue
 		if sc, has_scope := scope_parse_inline_tag(l); has_scope {
 			if !scope_matches(sc, cs.project_root, cs.harness, cs.model) do continue
 		}
@@ -2216,6 +2205,10 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 	ctx := ""
 	total_chars := 0
 	if enabled {
+		sc: Memory_Scope
+		err: string
+		sc.allowed_projects, sc.is_project_tab, err = memory_allowed_projects_for(caller, c.project_id)
+		if err != "" do return fail(err), false
 		mem_dir := memory_store_dir()
 		if mem_dir != "" {
 			if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
@@ -2223,11 +2216,12 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 				user_md = memory_cut_loaded_by_budget(memory_redact(filtered_u), MEMORY_USER_CAP, MEMORY_USER_REF_OVERHEAD_MAX)
 			}
 			if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
-				filtered_m := memory_filter_loaded_md(m, caller_scope)
+				filtered_m := memory_filter_loaded_md(m, caller_scope, memory_loaded_tags(caller, sc))
 				memory_md = memory_cut_loaded_by_budget(memory_redact(filtered_m), MEMORY_MEMORY_CAP, MEMORY_MEMORY_REF_OVERHEAD_MAX)
 			}
 		}
-		sessions = memory_collect_recent_sessions(caller, c.project_id)
+		sessions = memory_collect_recent_sessions_in_memory(caller, sc)
+		memory_enrich_recent_sessions_from_db(caller, sc, &sessions)
 		ctx = memory_build_loaded_context(user_md, memory_md, sessions[:])
 		total_chars = memory_budget_runes(user_md, MEMORY_USER_REF_OVERHEAD_MAX) + memory_budget_runes(memory_md, MEMORY_MEMORY_REF_OVERHEAD_MAX)
 	}

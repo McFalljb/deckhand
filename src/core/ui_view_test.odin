@@ -25,6 +25,7 @@ import sq "../sqlite"
 // else the whole path, e.g. /Volumes/…); no rename.
 @(private = "file")
 uvt_state :: proc() -> State {
+	context.allocator = context.temp_allocator // short_label allocates when it abbreviates a home path
 	s: State
 	s.projects = make([dynamic]Project, context.temp_allocator)
 	append(&s.projects, Project{id = 1, label = short_label("/Users/someone/secret-path/repo"), cwd = "/Users/someone/secret-path/repo"})
@@ -543,8 +544,8 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		for k in ([]string{"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off"}) do testing.expectf(t, k in so, "settings keeps %s", k)
 		items := so["items"].(json.Array)
 		testing.expect_value(t, len(items), len(SETTINGS))
-		testing.expect_value(t, len(SETTINGS), 75)
-		testing.expect_value(t, int(so["count"].(json.Float)), 75)
+		testing.expect_value(t, len(SETTINGS), 74)
+		testing.expect_value(t, int(so["count"].(json.Float)), 74)
 		for &r, i in SETTINGS {
 			it := items[i].(json.Object)
 			if r.id == "atlas_learns" {
@@ -853,7 +854,7 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		testing.expect(t, len(mods) == 1 && str(mods[0], "status") == "pending_approval" && str(mods[0], "hash") == "abc123", "a pending mod with the hash its approve names")
 		mem := obj(av, "memory")
 		testing.expect(t, len(arr(mem, "recent")) == 1 && str(arr(mem, "recent")[0], "file") == (local ? "memory/MEMORY.md" : "MEMORY.md"), "a memory note")
-		for k in ([]string{"prompt_recall", "cross_project", "fts_retention_days", "atlas_learns"}) do testing.expectf(t, k in mem, "memory has %s", k)
+		for k in ([]string{"prompt_recall", "fts_retention_days", "atlas_learns"}) do testing.expectf(t, k in mem, "memory has %s", k)
 
 		jt, _ := ui_view_json(&s, "jobs", scope, &cp)
 		jv, jerr := json.parse_string(jt, allocator = context.temp_allocator)
@@ -1519,12 +1520,15 @@ ui_view_project_tabs :: proc(t: ^testing.T) {
 	s.selected_project = 2
 	cp.jobs = uvt_slice([]Job_View{{id = "one", owner_project = 1}, {id = "other", owner_project = 2}})
 	cp.harnesses[1].project_account = "work"
+	cp.memory_projects = []Ui_Cp_Memory_Project{{id = 2, linked = true}}
 	for web in ([]bool{false, true}) {
 		scope := Ui_View_Scope{web = web}
 		s.layout.left_tab = .Sessions
 		before, _ := uvt_all(&s, scope, &cp)
 		for part in ([]string{`"project_sessions":1`, `"project_jobs":1`, `"project_tools":2`}) do testing.expect(t, strings.contains(before["tabs"], part), part)
 		testing.expect(t, strings.contains(before["settings"], `"project_account":"work"`))
+		testing.expect_value(t, strings.contains(before["settings"], `"memory_projects":[{"id":2,`), !web)
+		testing.expect_value(t, strings.contains(before["status"], `"set_project_memory_link":true`), !web)
 		testing.expect_value(t, strings.contains(before["tools"], "/repo/CLAUDE.md"), !web)
 		s.layout.left_tab = .Project_Settings
 		for sel in ([]string{"workspaces", "sessions", "tabs", "settings", "tools", "jobs"}) {

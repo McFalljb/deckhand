@@ -59,7 +59,7 @@ out=$(awk '
                "Add_Claude_Account|Rename_Claude_Account|Remove_Claude_Account|Set_Claude_Account_Default|" \
                "Add_Antigravity_Account|Rename_Antigravity_Account|Remove_Antigravity_Account|Set_Antigravity_Account_Default|" \
                "Reveal_In_Finder|Fs_Reveal_Path|Set_Claude_Default_Flags|Set_Folder|Set_Home_Dir|Set_Pi_Extension|Rescan|" \
-               "Memory_Rebuild|Set_Atlas_Learns|Set_Mods_Enabled|Set_Prompt_Recall|Set_Memory_Cross_Project|" \
+               "Memory_Rebuild|Set_Atlas_Learns|Set_Mods_Enabled|Set_Prompt_Recall|Set_Project_Memory_Link|" \
                "Set_Mod_Allow_Hide_Rows|Set_Safety_Dial|Set_Mods_Paused|Mod_Reload|" \
                "Changes_Stage|Changes_Unstage|Changes_Discard|Changes_Commit|Changes_Stage_Hunk|" \
                "Comment_Edit|Comment_Delete|Comment_Resolve|Comments_Clear|Comments_Send_Now|" \

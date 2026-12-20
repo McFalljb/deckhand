@@ -1,5 +1,6 @@
 package core
 
+import "core:strings"
 import "core:time"
 
 // Shared Safety Dial, master switches, and emergency pause controls (#191 item 6 / #192 Step 4).
@@ -62,8 +63,13 @@ Set_Prompt_Recall :: struct {
 	on: bool,
 }
 
-Set_Memory_Cross_Project :: struct {
-	on: bool,
+Memory_Project_Link :: struct {
+	a, b: string, // canonical project paths, a < b
+}
+
+Set_Project_Memory_Link :: struct {
+	project_id, target_project_id: u64,
+	linked: bool,
 }
 
 safety_dial_of :: proc(area: Safety_Area) -> Safety_Dial {
@@ -141,8 +147,51 @@ apply_set_prompt_recall :: proc(c: Set_Prompt_Recall) -> (Result, bool) {
 	return {ok = true}, true
 }
 
-apply_set_memory_cross_project :: proc(c: Set_Memory_Cross_Project) -> (Result, bool) {
-	if state.settings.memory_cross_project == c.on do return {ok = true}, false
-	state.settings.memory_cross_project = c.on
-	return {ok = true}, true
+// Shared with Project Settings. Worktrees of the same root are already in scope.
+memory_link_root :: proc(p: ^Project) -> string {
+	if p == nil || p.id == 0 || p.machine != 0 || p.group != .Projects || p.missing || p.cwd == "" do return ""
+	return scope_canonical_project(p.cwd)
+}
+
+memory_link_peer :: proc(link: Memory_Project_Link, own: string) -> string {
+	if link.a == own do return link.b
+	if link.b == own do return link.a
+	return ""
+}
+
+// Sole writer, including workspace restore: store each edge once in lexicographic order.
+memory_set_link :: proc(left, right: string, linked: bool) -> bool {
+	a, b := left, right
+	if a == "" || b == "" || a == b do return false
+	if a > b do a, b = b, a
+	links := &state.settings.memory_project_links
+	i := 0
+	for i < len(links^) {
+		x := links^[i]
+		if x.a == a && x.b == b {
+			if linked do return false
+			delete(x.a)
+			delete(x.b)
+			ordered_remove(links, i)
+			return true
+		}
+		if x.a > a || (x.a == a && x.b > b) do break
+		i += 1
+	}
+	if !linked do return false
+	assert(a < b)
+	append(links, Memory_Project_Link{})
+	copy(links^[i + 1:], links^[i:len(links^) - 1])
+	links^[i] = {strings.clone(a), strings.clone(b)}
+	return true
+}
+
+apply_set_project_memory_link :: proc(c: Set_Project_Memory_Link) -> (Result, bool) {
+	a := memory_link_root(find_project(c.project_id))
+	b := memory_link_root(find_project(c.target_project_id))
+	if a == "" || b == "" || a == b do return fail("choose two distinct local projects"), false
+	if !memory_set_link(a, b, c.linked) do return {ok = true}, false
+	settings_gen += 1
+	ui_control_plane_input_moved()
+	return {ok = true}, true // persist_on_event marks the workspace dirty
 }

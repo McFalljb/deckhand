@@ -55,7 +55,7 @@ local PLACE_BY_ID = {
 	update_checks = "updates", shortcuts = "keyboard", control_token = "safety",
 	dial_mods = "safety", dial_atlas_memory = "safety", dial_atlas_skills = "safety", confirm_policy = "confirmations", confirm_close = "confirmations",
 	web_access = "web", web_listen = "web", web_pair = "web", web_devices = "web",
-	agent_name = "learning", memory_cross_project = "learning", memory_fts_retention_days = "learning",
+	agent_name = "learning", memory_fts_retention_days = "learning",
 }
 local PLACE_BY_SECTION = {
 	appearance = "appearance", sessions = "browser", notifications = "notifications", agents = "harnesses",
@@ -654,7 +654,7 @@ local function control(p, st, r)
 	local id, cmd = r.id, r.command
 	local locked = p.web and r.this_mac_only or r.section == "agents" and (p.web or p.allowed[cmd] == false)
 	if cmd == "set_remote_machines" or cmd == "set_machines_reachable" then locked = p.web or p.allowed[cmd] == false end
-	if cmd == "set_atlas_learns" or cmd == "set_prompt_recall" or cmd == "set_memory_cross_project" then
+	if cmd == "set_atlas_learns" or cmd == "set_prompt_recall" then
 		locked = not p.allowed[cmd] or (id == "prompt_recall_enabled" and not p.memory)
 	end
 	local key = "control:" .. id

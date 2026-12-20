@@ -763,8 +763,17 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	h := mem_home(t, "atlas")
 	ddir, notes, proj_a, proj_b := h.data_root, h.notes, h.alpha, h.beta
 	acct_a, acct_b := h.claude, fmt.tprintf("%s/claude-work", h.root)
-	old_persist := persist
-	defer persist = old_persist
+	old_persist, old_settings_gen := persist, settings_gen
+	defer persist, settings_gen = old_persist, old_settings_gen
+	proj_c := fmt.tprintf("%s/proj-gamma", h.root)
+	os.make_directory_all(proj_c)
+	append(&state.projects, Project{id = 30, cwd = proj_c, name = "Gamma"})
+	defer {
+		for edge in state.settings.memory_project_links {
+			delete(edge.a); delete(edge.b)
+		}
+		delete(state.settings.memory_project_links)
+	}
 	append(&state.settings.claude_accounts, Claude_Account_Setting{dir = acct_b, label = "Work", added = true})
 	append(&state.projects, Project{id = 10, cwd = proj_a, name = "Alpha", label = "Alpha"}, Project{id = 20, cwd = proj_b, name = "Beta", label = "Beta"})
 	home_s := Open_Session{id = 50, home = true, cwd = notes}
@@ -775,16 +784,19 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	)
 	proj_s := Open_Session{id = 100, project_id = 10, cwd = proj_a}
 	append(&proj_s.tabs, Tab{id = 101, title = "Claude", kind = Agent_Tab{account = acct_a}})
-	append(&state.open_sessions, home_s, proj_s)
+	proj_b_s := Open_Session{id = 200, project_id = 20, cwd = proj_b}
+	append(&proj_b_s.tabs, Tab{id = 201, kind = Pi_Tab{}})
+	append(&state.open_sessions, home_s, proj_s, proj_b_s)
 	state.home = 50
 
 	for c in ([]struct{acct, cwd, slug, prose, cmd: string}{
 		{acct_a, proj_a, "alpha", "Alpha prose xproj_alpha_tok", "make alpha_check"},
 		{acct_a, proj_b, "beta", "Beta prose xproj_beta_tok contact bob@example.com", "make beta_check TOKEN=ghp_0123456789abcdef0123456789abcdef0123"},
+		{acct_a, proj_c, "gamma", "Gamma prose xproj_gamma_tok", "make gamma_check"},
 		{acct_b, proj_b, "work", "Work prose xproj_work_tok", "make work_check"},
 	}) {
 		stamp := log_stamp(time.now())
-		testing.expect(t, tk_write(fmt.tprintf("%s/projects/%s/sess-%s.jsonl", c.acct, c.cwd == proj_a ? "alpha" : "beta", c.slug), fmt.tprintf(
+		testing.expect(t, tk_write(fmt.tprintf("%s/projects/%s/sess-%s.jsonl", c.acct, c.cwd == proj_a ? "alpha" : c.cwd == proj_b ? "beta" : "gamma", c.slug), fmt.tprintf(
 			`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":%q}}}}`+"\n"+
 			`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"tool_use","id":%q,"name":"bash","input":{{"command":%q}}}}]}}}}`+"\n"+
 			`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":%q,"is_error":true,"content":"xproj_%s_tool_err_tok"}}]}}}}`+"\n"+
@@ -798,6 +810,23 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	home_copilot, home_agy := Caller{kind = .Panel, tab_id = 505}, Caller{kind = .Panel, tab_id = 506}
 	proj_alpha_tab, proj_alpha_ctl, closed_ctl := Caller{kind = .Panel, tab_id = 101, claude = true}, Caller{kind = .Control, tab_id = 101}, Caller{kind = .Control, tab_id = 999999}
 	hub_ui, hub_ctl, web_ui, scr, mod_all := Caller{kind = .UI, hub = true}, Caller{kind = .Control, hub = true}, Caller{kind = .UI, web = true}, Caller{kind = .Script}, Caller{kind = .Mod, mod_id = "m1", mod_caps = MOD_CAPS_ALL}
+
+	state.settings.atlas_learns = true
+	md := fmt.tprintf("%s/MEMORY.md", memory_store_dir())
+	testing.expect(t, tk_write(md, "- [kind:fact v:1 src:agent project:BETA] beta-only\n"))
+	testing.expect(t, memory_loaded_has_context({kind = .Panel, tab_id = 201}), "matching project note alone is loaded context")
+	testing.expect(t, !memory_loaded_has_context(proj_alpha_tab), "foreign notes alone are not loaded context")
+	testing.expect(t, !strings.contains(run_command(Memory_Loaded{}, proj_alpha_tab).data, "beta-only"))
+
+	testing.expect(t, tk_write(md, "- prose project:Gamma is global\n- [kind:fact project:AlPhA] alpha-only\n" +
+		"- [project:BETA] beta-only\n- [project:PrOj-BeTa] beta-folder\n- [project:gamma] gamma-only\n"))
+	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
+	for rec in ([]Agent_Record{
+		{id = "sess-alpha", account = acct_a, project = proj_a},
+		{id = "sess-beta", account = acct_a, project = proj_b},
+		{id = "sess-work", account = acct_b, project = proj_b},
+		{id = "sess-gamma", account = acct_a, project = proj_c},
+	}) {append(&state.claude_history, rec)}
 
 	// memory_caller_is_atlas & caller_is_home_main matrices.
 	atlas_callers := []Caller{ctl, home_main, home_pi2, home_claude, home_codex, home_copilot, home_agy}
@@ -815,10 +844,19 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	mem_rebuild(t, ui)
 	beta := mem_hits(t, {query = "xproj_beta_tok", all_accounts = true}, ui, 3)
 	work := mem_hits(t, {query = "xproj_work_tok", all_accounts = true}, ui, 3)
-	if len(beta) == 0 || len(work) == 0 do return
+	gamma := mem_hits(t, {query = "xproj_gamma_tok", all_accounts = true}, ui, 3)
+	alpha := mem_hits(t, {query = "xproj_alpha_tok", all_accounts = true}, ui, 3)
+	if len(beta) == 0 || len(work) == 0 || len(gamma) == 0 || len(alpha) == 0 do return
+	gamma_sid := string(gamma[0].(json.Object)["session_id"].(json.String))
+	alpha_sid := string(alpha[0].(json.Object)["session_id"].(json.String))
 	beta_prose_id, beta_sid := string(beta[0].(json.Object)["id"].(json.String)), string(beta[0].(json.Object)["session_id"].(json.String))
 	work_prose_id, work_sid := string(work[0].(json.Object)["id"].(json.String)), string(work[0].(json.Object)["session_id"].(json.String))
 	beta_tool_id := mem_id(t, {query = "xproj_beta_tool_err_tok", role = "tool", all_accounts = true}, ui)
+
+	for caller in ([]Caller{ui, home_main}) {
+		loaded := run_command(Memory_Loaded{}, caller)
+		for token in ([]string{"alpha-only", "beta-only", "gamma-only", alpha_sid, beta_sid, gamma_sid}) do testing.expectf(t, loaded.ok && strings.contains(loaded.data, token), "unrestricted caller missing %s: %s", token, loaded.data)
+	}
 
 	// Every Atlas caller gets full multi-account + tool + read_session + memory_query access.
 	for ac in atlas_callers {
@@ -834,21 +872,68 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 		}
 	}
 
-	// Set_Memory_Cross_Project gate + project-tab behavior off vs on + denied callers.
-	for bad in ([]Caller{ctl, home_main, proj_alpha_tab, scr, mod_all, hub_ui, hub_ctl, web_ui}) {
-		testing.expect(t, !run_command(Set_Memory_Cross_Project{on = true}, bad).ok)
+	link := Set_Project_Memory_Link{project_id = 10, target_project_id = 20, linked = true}
+	for bad in ([]Caller{ctl, home_main, proj_alpha_tab, scr, mod_all, hub_ui, hub_ctl, web_ui, {kind = .Tab_Host}}) {
+		testing.expect(t, !run_command(link, bad).ok)
 	}
-	testing.expect(t, !state.settings.memory_cross_project)
-	for cmd in ([]Command{
-		Memory_Search{query = "xproj_beta_tok", all_projects = true}, Memory_Search{query = "xproj_beta_tok", project_id = 20},
-		Memory_Sessions{all_projects = true}, Memory_Query{sql = "SELECT count(*) FROM sessions", all_projects = true},
-		Memory_Open{id = beta_prose_id}, Memory_Read_Session{session_id = beta_sid},
-	}) {
-		testing.expect(t, !run_command(cmd, proj_alpha_tab).ok)
+	for invalid in ([]Project{{id = 40, cwd = proj_a}, {id = 40, cwd = proj_b, missing = true}, {id = 40, cwd = proj_b, machine = 1}, {id = 40, cwd = proj_b, group = .Chats}, {id = 40}}) {
+		append(&state.projects, invalid)
+		testing.expect(t, !run_command(Set_Project_Memory_Link{10, 40, true}, ui).ok)
+		pop(&state.projects)
 	}
+	for id in ([]u64{0, 10, 999}) do testing.expect(t, !run_command(Set_Project_Memory_Link{10, id, true}, ui).ok)
+	testing.expect_value(t, len(state.settings.memory_project_links), 0)
 
-	testing.expect(t, run_command(Set_Memory_Cross_Project{on = true}, ui).ok && state.settings.memory_cross_project)
-	testing.expect(t, strings.contains(run_command(Memory_Search{query = "xproj_beta_tok"}, proj_alpha_tab).data, `"total":0`))
+	// B-C must never grant A access to C, even while A-B is linked. Check default,
+	// linked, then unlinked again with warm query snapshots and already-known handles.
+	testing.expect(t, run_command(Set_Project_Memory_Link{30, 20, true}, ui).ok)
+	for linked, step in ([]bool{false, true, false}) {
+		gen, sg := persist.gen, settings_gen
+		if step > 0 {
+			testing.expect(t, run_command(Set_Project_Memory_Link{20, 10, linked}, ui).ok)
+			testing.expect_value(t, persist.gen, gen + 1)
+			testing.expect_value(t, settings_gen, sg + 1)
+		}
+		gen, sg = persist.gen, settings_gen
+		testing.expect(t, run_command(Set_Project_Memory_Link{10, 20, linked}, ui).ok)
+		testing.expect(t, persist.gen == gen && settings_gen == sg)
+		testing.expect_value(t, run_command(Memory_Read_Session{session_id = alpha_sid}, {kind = .Panel, tab_id = 201}).ok, linked)
+		for all in ([]bool{false, true}) {
+			for cmd in ([]Command{
+				Memory_Search{query = "xproj", all_projects = all}, Memory_Sessions{all_projects = all},
+				Memory_Query{sql = "SELECT session_id FROM sessions", all_projects = all},
+			}) {
+				r := run_command(cmd, proj_alpha_tab)
+				if all && !linked {
+					testing.expect(t, !r.ok)
+					continue
+				}
+				testing.expectf(t, r.ok && strings.contains(r.data, alpha_sid) && strings.contains(r.data, beta_sid) == linked && !strings.contains(r.data, gamma_sid) && !strings.contains(r.data, work_sid), "%s step %d: %s %s", command_type(cmd), step, r.error, r.data)
+			}
+			for cmd in ([]Command{
+				Memory_Search{query = "xproj", project_id = 30, all_projects = all},
+				Memory_Sessions{project_id = 30, all_projects = all},
+				Memory_Query{sql = "SELECT * FROM sessions", project_id = 30, all_projects = all},
+			}) {
+				testing.expect(t, !run_command(cmd, proj_alpha_tab).ok)
+			}
+		}
+		for cmd in ([]Command{
+			Memory_Search{query = "xproj_beta_tok", project_id = 20}, Memory_Sessions{project_id = 20},
+			Memory_Query{sql = "SELECT * FROM sessions", project_id = 20}, Memory_Loaded{project_id = 20},
+			Memory_Open{id = beta_prose_id}, Memory_Read_Session{session_id = beta_sid},
+		}) {
+			testing.expect_value(t, run_command(cmd, proj_alpha_tab).ok, linked)
+		}
+		testing.expect(t, !run_command(Memory_Loaded{project_id = 30}, proj_alpha_tab).ok)
+		testing.expect(t, !run_command(Memory_Query{sql = "SELECT * FROM events", session_id = gamma_sid}, proj_alpha_tab).ok)
+		testing.expect(t, run_command(Memory_Read_Session{session_id = alpha_sid}, proj_alpha_tab).ok && !run_command(Memory_Read_Session{session_id = gamma_sid}, proj_alpha_tab).ok)
+		loaded := run_command(Memory_Loaded{}, proj_alpha_tab)
+		for token in ([]string{"global", "alpha-only", "sess-alpha", alpha_sid}) do testing.expectf(t, loaded.ok && strings.contains(loaded.data, token), "missing %s: %s", token, loaded.data)
+		for token in ([]string{"beta-only", "beta-folder", "sess-beta", beta_sid}) do testing.expectf(t, strings.contains(loaded.data, token) == linked, "step %d: %s: %s", step, token, loaded.data)
+		for token in ([]string{"gamma-only", "sess-gamma", gamma_sid, "sess-work", work_sid}) do testing.expect(t, !strings.contains(loaded.data, token))
+	}
+	testing.expect(t, run_command(link, ui).ok)
 	testing.expect(t, strings.contains(run_command(Memory_Search{query = "xproj_beta_tok", all_projects = true}, proj_alpha_tab).data, "xproj_beta_tok"))
 	testing.expect(t, strings.contains(run_command(Memory_Search{query = "xproj_work_tok", all_projects = true}, proj_alpha_tab).data, `"total":0`))
 	testing.expect(t, strings.contains(run_command(Memory_Search{query = "xproj_beta_tok", project_id = 20}, proj_alpha_tab).data, "xproj_beta_tok"))
@@ -868,6 +953,7 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 
 	for cmd in ([]Command{
 		Memory_Search{query = "xproj_work_tok", account = "Work"}, Memory_Search{query = "xproj_work_tok", all_accounts = true},
+		Memory_Sessions{all_accounts = true}, Memory_Query{sql = "SELECT * FROM sessions", all_accounts = true},
 		Memory_Open{id = work_prose_id}, Memory_Read_Session{session_id = work_sid, include_tools = true},
 	}) {
 		testing.expect(t, !run_command(cmd, proj_alpha_tab).ok)
@@ -882,7 +968,7 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 		}
 	}
 
-	// Workspace persistence round-trip.
+	// Restore paths, never transient ids. The old global flag alone grants nothing.
 	saved_state := state
 	state = {}
 	defer {
@@ -890,14 +976,22 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 		delete(state.open_sessions); delete(state.projects)
 		state = saved_state
 	}
-	ws_path := fmt.tprintf("%s/workspace.json", ddir)
-	testing.expect(t, run_command(Set_Memory_Cross_Project{on = true}, ui).ok)
-	saved := workspace_json()
-	testing.expect(t, strings.contains(saved, `"memory_cross_project":true`) && os.write_entire_file(ws_path, transmute([]u8)saved) == nil)
-	state.settings.memory_cross_project = false
-	persist.path = ws_path
+	persist.path = fmt.tprintf("%s/workspace.json", ddir)
+	testing.expect(t, tk_write(persist.path, `{"v":1,"settings":{"memory_cross_project":true,"atlas_learns":true}}`))
 	persist_load()
-	testing.expect(t, state.settings.memory_cross_project)
+	testing.expect(t, state.settings.atlas_learns, "legacy workspace restored")
+	testing.expect_value(t, len(state.settings.memory_project_links), 0)
+	state.settings.memory_project_links = saved_state.settings.memory_project_links
+	saved := workspace_json()
+	testing.expect(t, strings.contains(saved, `"memory_project_links":[`) && !strings.contains(saved, "memory_cross_project") && tk_write(persist.path, saved))
+	state.settings.memory_project_links = nil
+	persist_load()
+	testing.expect_value(t, len(state.settings.memory_project_links), 2)
+	for edge, i in state.settings.memory_project_links {
+		testing.expect(t, edge.a < edge.b && edge == saved_state.settings.memory_project_links[i])
+		delete(edge.a); delete(edge.b)
+	}
+	delete(state.settings.memory_project_links)
 }
 
 // ---- 4. Incremental/date filters, Claude alias, mixed-harness partition law, BM25/stemming/RRF, v5 compaction & FTS retention ----

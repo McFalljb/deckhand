@@ -5,7 +5,7 @@ package uilua
 // (core/ui_view.odin) shape them. Requirements (Release-Plan D06-D09, D16; W00 §3.5):
 // - each renders a tree uiir_check accepts, in the desktop and the compact profile, with no
 //   diagnostic, and the compact one is never wider than a phone;
-// - Settings places every one of the registry's 75 rows (read from the registry's own source) in
+// - Settings places every one of the registry's 74 rows (read from the registry's own source) in
 //   exactly one of its grouped sections, its search finds each row by its label and each section by its
 //   name, a narrower query never finds more (monotone, a subset), and Esc unwinds one layer at a time;
 // - Settings › Instructions edits the shared AGENTS.md in the real editor: an interactive
@@ -335,7 +335,7 @@ w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
 @(test)
 w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	rows := w10_registry(t)
-	testing.expect_value(t, len(rows), 75)
+	testing.expect_value(t, len(rows), 74)
 	pkg: Package
 	h: Host
 	defer package_destroy(&pkg)
@@ -704,8 +704,14 @@ w10_tool_library :: proc(t: ^testing.T) {
 	defer package_destroy(&pkg)
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.project_settings") do return
-	w10_view(&h, "status", `{"session_project":1}`)
+	w10_view(&h, "status", `{"session_project":1,"allowed":{"set_project_memory_link":true}}`)
 	tr := &h.profiles[0].tree
+	for linked in ([]bool{false, true}) {
+		w10_view(&h, "settings", fmt.tprintf(`{{"memory_projects":[{{"id":2,"label":"Harbor","linked":%v}}]}}`, linked))
+		press(t, &h, 0, first_key(tr, "link:2"), "memory link", "toggle")
+		testing.expect(t, effect_has(&h, `"action":"set_project_memory_link"`, `"project_id":1`, `"target_project_id":2`, fmt.tprintf(`"linked":%v`, !linked)))
+	}
+	w10_view(&h, "settings", w10_settings_json(w10_registry(t)))
 	for id in ([]string{"skill:review", "subagent:worker", "mcp:claude:github", "extension:guardrails", "mod:compact", "prompt:fix"}) {
 		testing.expectf(t, first_key(tr, fmt.tprintf("tool:%s", id)) != 0, "%s is listed", id)
 	}

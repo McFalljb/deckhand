@@ -936,6 +936,17 @@ memory_pr1_loaded_recent_sessions_and_no_migration :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(r_v7.data, "Other Project Pi Secret") && !strings.contains(r_v7.data, sid_other), "closed pi session from other project must stay isolated")
 	testing.expect(t, !strings.contains(r_v7.data, "DO_NOT_INJECT_EPISODE_SUMMARY_999"), "memory_loaded must NEVER inject episode_summary")
 
+	// A closed pi session exists only in SQLite. A direct link exposes it and unlinking
+	// removes it again without requiring a reindex or migrating the DB.
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 1, cwd = proj}, Project{id = 2, cwd = other_proj})
+	defer delete(state.settings.memory_project_links)
+	for linked in ([]bool{true, false}) {
+		testing.expect(t, run_command(Set_Project_Memory_Link{1, 2, linked}, ui).ok)
+		r := run_command(Memory_Loaded{}, panel1)
+		testing.expect(t, r.ok && strings.contains(r.data, sid_pi) && strings.contains(r.data, sid_other) == linked)
+	}
+
 	// Verify rendered ## Recent Sessions context contains sess_... handles.
 	if o, ok := pr1_parse_obj(t, r_v7.data); ok {
 		ctx_s := string(o["context"].(json.String))

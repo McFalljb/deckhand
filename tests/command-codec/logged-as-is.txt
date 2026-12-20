@@ -224,6 +224,14 @@ Open_Session_Cmd.pi_session_id
 Panel_Remove.panel
 Panel_Set.panel
 Panel_Set.title
+Peer_Approve.mail_id
+Peer_Ask.expected_session_id
+Peer_Cancel.ask_id
+Peer_Drop.mail_id
+Peer_Read.mail_id
+Peer_Reply.ask_id
+Peer_Send.expected_session_id
+Peer_Wait.ask_id
 Pi_Handoff.folder
 Pi_Handoff.pi_session_id
 Pi_Handoff.run

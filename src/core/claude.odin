@@ -211,6 +211,11 @@ claude_typed :: proc(tab_id: u64) -> bool {
 	return claude_rt[tab_id].typed
 }
 
+// Whether a delayed Enter (\r) is still pending after a paste into tab_id.
+claude_enter_due :: proc(tab_id: u64) -> bool {
+	return claude_rt[tab_id].enter_due != {}
+}
+
 // Whether a held text may go into the tab now: running, its turn idle per both signals (the
 // hooks: Stop, or SessionStart; and Claude's own OSC 7501 program status when it reports one,
 // agent_status.odin: neither working nor blocked), nothing typed since the user's last prompt,
@@ -339,10 +344,25 @@ claude_paste_message :: proc(tab: ^Tab, text: string, slash := false) -> string 
 	rt.enter_due = time.tick_add(time.tick_now(), CLAUDE_ENTER_DELAY)
 	rt.typed = false
 	claude_rt[tab.id] = rt
+	claude_timer_kick()
 	return ""
 }
 
-// Frame upkeep: a held text that can go is delivered (Claude_Deliver), its Enter follows the paste.
+// Readiness re-check immediately before sending Enter (\r) after CLAUDE_ENTER_DELAY: applies to
+// Claude, Codex, and Copilot alike so an Enter never lands in a permission dialog, active turn,
+// half-typed user prompt, or non-bracketed-paste screen.
+claude_enter_ready :: proc(tab: ^Tab, ct: ^Agent_Tab, rt: Claude_Rt) -> bool {
+	if tab == nil || ct == nil || tab.status != .Running do return false
+	if rt.typed do return false
+	if ct.turn == .Waiting do return false
+	v := tab_status_view(tab^)
+	if v.source == .Osc7501 && (v.state == .Working || v.state == .Blocked) do return false
+	t := term_of(tab.id)
+	if t == nil || !t.running || !mode_on(t, 2004) do return false
+	return true
+}
+
+// Frame upkeep: a held text (or queued peer wake-up nudge) that can go is delivered, its Enter follows the paste.
 claude_tick :: proc() {
 
 	for &s in state.open_sessions {
@@ -353,19 +373,22 @@ claude_tick :: proc() {
 			if rt.enter_due != {} && time.tick_since(rt.enter_due) >= 0 {
 				rt.enter_due = {}
 				claude_rt[tab.id] = rt
-				// Codex working or blocked since the paste (its OSC 7501, or its hooks' permission): an
-				// Enter now would steer the turn or answer a dialog; dropped (the text stays typed)
-				enter := true
-				if harness_spec(agent_tab_harness(ct.harness)).guard_enter {
-					v := tab_status_view(tab)
-					if (v.source == .Osc7501 && (v.state == .Working || v.state == .Blocked)) || ct.turn == .Waiting do enter = false
+				// Re-check readiness immediately before sending \r on Claude, Codex, and Copilot alike:
+				// if the tab became working/blocked/waiting, the user typed, or bracketed paste dropped,
+				// drop Enter (the pasted text stays in the input).
+				if claude_enter_ready(&tab, ct, rt) {
+					if t := term_of(tab.id); t != nil && t.running do pty_write(&t.pty, transmute([]u8)string("\r"))
 				}
-				if t := term_of(tab.id); enter && t != nil && t.running do pty_write(&t.pty, transmute([]u8)string("\r"))
 				window_state_changed()
 				continue
 			}
-			if len(ct.held) == 0 do continue
-			if ok, _ := agent_tab_ready(&tab, ct); ok do run_command(Claude_Deliver{tab_id = tab.id})
+			if len(ct.held) > 0 {
+				if ok, _ := agent_tab_ready(&tab, ct); ok do run_command(Claude_Deliver{tab_id = tab.id})
+				continue
+			}
+			if !tab.peer_muted && peer_mail_has_queued(tab.id) {
+				if ok, _ := agent_tab_ready(&tab, ct); ok do _ = peer_mail_deliver_agent_tab(&tab, ct)
+			}
 		}
 	}
 }
@@ -925,6 +948,7 @@ agent_tab_gone :: proc(tab: ^Tab) {
 	if tab_held_away(tab) == 0 do skills_assignment_forget(tab.id)
 	subagent_staged_forget(agent_tab_harness(ct.harness), tab.id)
 	claude_work_reset(tab.id) // its panels went with the exit (Tab_Exited)
+	peer_mail_on_tab_gone(tab.id)
 	if r, _ := agent_record(ct.session_id); r != nil do r.used = time.now()._nsec / 1e9
 }
 
@@ -1101,9 +1125,15 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		if rec, _ := agent_record(c.session_id); rec != nil && rec.harness != ct.harness do return fail("that id is another harness's conversation"), false
 		if claude_id_taken(s, tab, p, c.session_id) do return fail("that id is another session's"), false
 		if harness_is_codex(ct.harness) || ct.harness == .Copilot do claude_status_heard(tab.id) // its hooks run (claude_status.odin)
+		prev_sid := strings.clone(ct.session_id, context.temp_allocator)
 		if ct.session_id != c.session_id {
 			delete(ct.session_id)
 			ct.session_id = strings.clone(c.session_id)
+		}
+		if (prev_sid != "" && prev_sid != c.session_id) || c.source == "clear" || c.source == "resume" {
+			peer_mail_on_session_changed(tab.id, c.session_id)
+		} else {
+			peer_mail_bind_session(tab.id, c.session_id)
 		}
 		// a Claude-only session is known by its main tab's Claude session (pins, rows, the bell)
 		if s.agent == .Claude && s.tabs[0].id == tab.id && s.pi_session_id != c.session_id {
@@ -1138,13 +1168,22 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 				title      = prompt_preview(c.title),
 				ts         = time.now(),
 			})
-			recall_data := agent_memory_enabled() && state.settings.prompt_recall_enabled ? `{"recall_available":true}` : ""
+			recall_avail := agent_memory_enabled() && state.settings.prompt_recall_enabled
+			pending_asks := peer_mail_pending_asks_count(tab.id)
+			submit_data := ""
+			if recall_avail && pending_asks > 0 {
+				submit_data = fmt.tprintf(`{{"recall_available":true,"pending_peer_asks":%d}}`, pending_asks)
+			} else if recall_avail {
+				submit_data = `{"recall_available":true}`
+			} else if pending_asks > 0 {
+				submit_data = fmt.tprintf(`{{"pending_peer_asks":%d}}`, pending_asks)
+			}
 			if r, _ := agent_record(ct.session_id); r != nil {
 				r.used = time.now()._nsec / 1e9 // its row's "last active"
 				if r.title == "" && c.title != "" do r.title = strings.clone(cut_utf8(strings.trim_space(one_line(c.title, context.temp_allocator)), CLAUDE_TITLE_MAX))
-				return {ok = true, data = recall_data}, true
+				return {ok = true, data = submit_data}, true
 			}
-			if recall_data != "" do return {ok = true, data = recall_data}, true
+			if submit_data != "" do return {ok = true, data = submit_data}, true
 		case "idle", "error":
 			ct.turn = .Idle // StopFailure ends the turn too
 			if harness_is_codex(ct.harness) do usage_codex_turn_ended(ct.account) // its usage read soon after (usage.odin)

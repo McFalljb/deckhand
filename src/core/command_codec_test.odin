@@ -363,6 +363,16 @@ command_redacted_leaks :: proc(t: ^testing.T) {
 		lacks(t, js, TOKEN)
 		holds(t, js, `"confirm":"<redacted>"`)
 	}
+	for cmd in ([]Command{
+		Peer_Send{to_tab = 2, message = "secret-peer-body-123", cwd_guard = "/Users/alice/secret-proj"},
+		Peer_Ask{to_tab = 2, message = "secret-peer-body-123", cwd_guard = "/Users/alice/secret-proj"},
+		Peer_Reply{ask_id = "pa_1", message = "secret-peer-body-123"},
+	}) {
+		js = red(cmd)
+		lacks(t, js, "secret-peer-body-123")
+		lacks(t, js, "secret-proj")
+		holds(t, js, `"message":"<redacted 20 bytes>"`)
+	}
 	free_all(context.temp_allocator)
 }
 

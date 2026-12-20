@@ -31,6 +31,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)
 	if caller.kind == .Panel && (s.who == .Claude) != caller.claude && (s.who == .Claude || s.who == .Report || s.who == .Bridge) do return false
 	if caller.kind == .Panel && caller.claude && strings.has_prefix(s.type, "pi_tab_") do return false
+	if peer_agent_rpc_type(s.type) do return peer_caller_may(caller)
 	return true
 }
 
@@ -46,6 +47,7 @@ hello_method :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .User_Control && ((caller.hub && !hub_ui_user_control_ok(caller, s.type)) || caller.job_run != 0) do return false
 	if s.type == "service_logs" && caller.hub do return false
 	if s.who == .Report && (caller.hub || caller.web) do return false // a pi tab's reports (pi_report_refused)
+	if peer_agent_rpc_type(s.type) do return peer_caller_may_flags(caller)
 	return true
 }
 
@@ -410,7 +412,7 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "claude_prompt", data_schema = `{"type":"object","properties":{"held":{"type":"integer","minimum":0},"waits":{"type":"integer","minimum":0}}}`},
 	{type = "claude_wait_idle", data_schema = `{"type":"object","properties":{"background":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"label":{"type":"string"}}}},"background_count":{"type":"integer","minimum":0}}}`},
 	{type = "claude.session", data_schema = `{"type":"object","properties":{"title":{"type":"string"},"memory_available":{"type":"boolean"},"instructions_available":{"type":"boolean"},"skills_catalog_available":{"type":"boolean"}}}`},
-	{type = "claude.turn", data_schema = `{"type":"object","properties":{"recall_available":{"type":"boolean"}}}`},
+	{type = "claude.turn", data_schema = `{"type":"object","properties":{"recall_available":{"type":"boolean"},"pending_peer_asks":{"type":"integer","minimum":0}}}`},
 	{type = "claude.comments", data_schema = `{"type":"object","properties":{"count":{"type":"integer","minimum":0},"attachment_id":{"type":"integer","minimum":0},"text":{"type":"string"},"images":{"type":"array","items":{"type":"object"}},"more":{"type":"integer","minimum":0}}}`},
 	{type = "browser_popup", created_id = true},
 	{type = "search_chats", data_schema = `{"type":"object","properties":{"serial":{"type":"integer"},"hits":{"type":"array","items":{"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"]}}},"required":["serial","hits"]}`},
@@ -475,6 +477,17 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "proposal_list", data_schema = `{"type":"object","properties":{"count":{"type":"integer","minimum":0},"proposals":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"kind":{"type":"string"},"signature":{"type":"string"},"scope_key":{"type":"string"},"scope_projects":{"type":"string"},"scope_harnesses":{"type":"string"},"scope_models":{"type":"string"},"session_id":{"type":"string"},"summary":{"type":"string"},"why":{"type":"string"},"suggested_scope":{"type":"string"},"seen_sessions":{"type":"integer","minimum":1},"similar_to":{"type":"string"},"conflict_note":{"type":"string"},"delivery":{"type":"string"},"target_file":{"type":"string"},"preview":{"type":"string"},"capacity_note":{"type":"string"},"target_locked":{"type":"boolean"},"created_ts":{"type":"integer"},"custom_cmd_type":{"type":"string"}},"required":["id","kind","signature","scope_key","summary","created_ts"]}}},"required":["count","proposals"]}`},
 	{type = "proposal_approve", data_schema = `{"type":"object","properties":{"approved":{"type":"boolean"},"id":{"type":"string"},"kind":{"type":"string"},"scope_projects":{"type":"string"},"scope_harnesses":{"type":"string"},"scope_models":{"type":"string"},"detail":{"type":"string"},"warning":{"type":"string"}},"required":["approved","id","kind"]}`},
 	{type = "proposal_dismiss", data_schema = `{"type":"object","properties":{"dismissed":{"type":"boolean"},"id":{"type":"string"},"remembered":{"type":"boolean"},"rejection_id":{"type":"string"}},"required":["dismissed","id","remembered"]}`},
+	{type = "peer_list", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"permission_level":{"type":"string","enum":["strict","balanced","free"]},"peers":{"type":"array","items":{"type":"object","properties":{"tab_id":{"type":"integer","minimum":1},"session_id":{"type":"string"},"harness":{"type":"string","enum":["pi","claude","codex","copilot"]},"project_id":{"type":"integer","minimum":0},"project_name":{"type":"string"},"cwd":{"type":"string"},"title":{"type":"string"},"state":{"type":"string"},"peer_muted":{"type":"boolean"}},"required":["tab_id","session_id","harness","project_id","project_name","cwd","title","state","peer_muted"]}}},"required":["ok","permission_level","peers"]}`},
+	{type = "peer_send", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"mail_id":{"type":"string"},"status":{"type":"string","enum":["queued","awaiting_approval"]}},"required":["ok","mail_id","status"]}`},
+	{type = "peer_ask", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"mail_id":{"type":"string"},"ask_id":{"type":"string"},"status":{"type":"string","enum":["queued","awaiting_approval"]},"expires_in_s":{"type":"integer","minimum":0}},"required":["ok","mail_id","ask_id","status","expires_in_s"]}`},
+	{type = "peer_wait", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"ask_id":{"type":"string"},"status":{"type":"string"},"fenced":{"type":"boolean"},"reply":{"type":"string"},"code":{"type":"string"}},"required":["ok","ask_id","status"]}`},
+	{type = "peer_reply", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"ask_id":{"type":"string"},"status":{"type":"string"},"code":{"type":"string"}},"required":["ok","ask_id","status"]}`},
+	{type = "peer_cancel", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"ask_id":{"type":"string"},"status":{"type":"string"}},"required":["ok","ask_id","status"]}`},
+	{type = "peer_pending", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"count":{"type":"integer","minimum":0},"messages":{"type":"array","items":{"type":"object","properties":{"mail_id":{"type":"string"},"ask_id":{"type":"string"},"kind":{"type":"string","enum":["send","ask"]},"state":{"type":"string"},"from_tab":{"type":"integer","minimum":1},"from_harness":{"type":"string"},"from_title":{"type":"string"},"bytes":{"type":"integer","minimum":0},"needs_reply":{"type":"boolean"},"expires_in_s":{"type":"integer","minimum":0}},"required":["mail_id","kind","state","from_tab","from_harness","from_title","bytes","needs_reply"]}}},"required":["ok","count","messages"]}`},
+	{type = "peer_read", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"mail_id":{"type":"string"},"ask_id":{"type":"string"},"kind":{"type":"string","enum":["send","ask"]},"state":{"type":"string"},"from_tab":{"type":"integer","minimum":1},"from_harness":{"type":"string"},"from_session_id":{"type":"string"},"fenced":{"type":"boolean"},"payload":{"type":"string"}},"required":["ok","mail_id","kind","state","from_tab","from_harness","fenced","payload"]}`},
+	{type = "peer_approve", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"mail_id":{"type":"string"},"status":{"type":"string"}},"required":["ok","mail_id","status"]}`},
+	{type = "peer_drop", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"mail_id":{"type":"string"},"status":{"type":"string"}},"required":["ok","mail_id","status"]}`},
+	{type = "peer_set_mute", data_schema = `{"type":"object","properties":{"ok":{"type":"boolean"},"tab_id":{"type":"integer","minimum":1},"muted":{"type":"boolean"}},"required":["ok","tab_id","muted"]}`},
 }
 
 @(private = "file")
@@ -615,6 +628,17 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "proposal_list", example = `{"type":"proposal_list"}`},
 	{type = "proposal_approve", example = `{"type":"proposal_approve","id":"prop_01234567"}`},
 	{type = "proposal_dismiss", example = `{"type":"proposal_dismiss","id":"prop_01234567","remember":true,"reason":"too noisy"}`},
+	{type = "peer_list", example = `{"type":"peer_list"}`},
+	{type = "peer_send", example = `{"type":"peer_send","to_tab":12,"message":"Build succeeded; ready for review."}`},
+	{type = "peer_ask", example = `{"type":"peer_ask","to_tab":12,"message":"Which port is the API server running on?","ttl_s":60}`},
+	{type = "peer_wait", example = `{"type":"peer_wait","ask_id":"pa_1","timeout_s":30}`},
+	{type = "peer_reply", example = `{"type":"peer_reply","ask_id":"pa_1","message":"Port 8080."}`},
+	{type = "peer_cancel", example = `{"type":"peer_cancel","ask_id":"pa_1"}`},
+	{type = "peer_pending", example = `{"type":"peer_pending"}`},
+	{type = "peer_read", example = `{"type":"peer_read","mail_id":"pm_1"}`},
+	{type = "peer_approve", example = `{"type":"peer_approve","mail_id":"pm_1"}`},
+	{type = "peer_drop", example = `{"type":"peer_drop","mail_id":"pm_1"}`},
+	{type = "peer_set_mute", example = `{"type":"peer_set_mute","tab_id":12,"muted":true}`},
 }
 
 // Concrete valid JSON command object string for any non-Internal command (temp allocator).

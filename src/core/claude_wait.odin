@@ -88,6 +88,9 @@ claude_wait_why :: proc(tab: ^Tab) -> string {
 		}
 	}
 	if n := len(ct.held); n > 0 do return n == 1 ? "1 held text waits to go" : fmt.tprintf("%d held texts wait to go", n)
+	if !tab.peer_muted {
+		if n := peer_mail_queued_count(tab.id); n > 0 do return n == 1 ? "1 peer message waits to go" : fmt.tprintf("%d peer messages wait to go", n)
+	}
 	if claude_typed(tab.id) do return "the user is typing in it"
 	return ""
 }
@@ -184,10 +187,19 @@ claude_wait_reset :: proc() {clear(&claude_waits)}
 
 // ---- the timer (frames may be paused) ----
 
-// Whether the timer should run: a wait, or a held text in some Claude tab.
+// Whether the timer should run: a wait, peer mail activity, a held text, or a delayed Enter due
+// in some running Agent_Tab.
 claude_wait_timer_wanted :: proc() -> bool {
 	if len(claude_waits) > 0 do return true
-	for s in state.open_sessions do for tab in s.tabs do if ct, is := tab.kind.(Agent_Tab); is && len(ct.held) > 0 do return true
+	if peer_mail_timer_wanted() do return true
+	for s in state.open_sessions {
+		for tab in s.tabs {
+			ct, is := tab.kind.(Agent_Tab)
+			if !is do continue
+			if len(ct.held) > 0 do return true
+			if tab.status == .Running && claude_enter_due(tab.id) do return true
+		}
+	}
 	return false
 }
 
@@ -219,8 +231,9 @@ claude_timer :: proc() {
 	}
 }
 
-// Claude_Wait_Tick: what a frame would do for Claude tabs.
+// Claude_Wait_Tick: what a frame would do for Claude tabs and peer mail.
 claude_wait_tick_apply :: proc() -> (Result, bool) {
+	peer_mail_tick()
 	claude_tick()
 	claude_wait_tick()
 	claude_timer_kick()

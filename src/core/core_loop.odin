@@ -58,6 +58,7 @@ core_tick_body :: proc() {
 	atlas_live_state_sync() // zero-disk-IO sync of state.atlas_pending & state.memory_indexing (atlas_overview.odin)
 	agent_pending_tick() // Send to Atlas text that waited too long for pi (session_info.odin)
 	peer_pi_tick() // peer pi tabs: parked sends and awaiting_start no-run timeouts (peer_pi.odin)
+	peer_mail_tick() // cross-harness peer mail: ask deadlines, peer_wait timeouts, Pi outbox retries (peer_mail.odin)
 	claude_tick() // Claude tabs: held texts that can go now, their Enter (claude.odin)
 	usage_tick() // quota and usage: the view follows the accounts; a read when one is due (usage.odin)
 	claude_wait_tick() // claude_wait_idle: waits whose Claude tab is idle, gone or past its deadline (claude_wait.odin)

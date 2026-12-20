@@ -413,6 +413,7 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 			if !go_on do return gr, ch
 		}
 		pi_version_probe_again()
+		peer_mail_on_tab_gone(tab.id)
 		if tab.status == .Running {
 			pid := stop_pi_tab(tab)
 			tab.reload.queued = .None
@@ -447,6 +448,7 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 			if !go_on do return gr, ch
 		}
 		flags := caller.kind == .UI || caller.kind == .Script
+		peer_mail_on_tab_gone(tab.id)
 		if tab.status == .Running {
 			pid := stop_claude_tab(tab)
 			if pid > 0 && pty_dying(pid) {

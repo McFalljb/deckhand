@@ -335,9 +335,11 @@ list_commands_per_caller :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(ctl["pi_prompt"], "tab_id, text, images?|<missing>|true|"), ctl["pi_prompt"])
 	testing.expect(t, strings.has_prefix(ctl["pi_reload"], "tab_id, confirm?|session_restart|true|"), ctl["pi_reload"])
 	testing.expect(t, strings.has_prefix(ctl["get_state"], "<missing>|<missing>|<missing>|"), ctl["get_state"])
-	// a pi tab: queries, its own reports, peer pi tab controls, and its own session's browser tabs (browser_nav.odin)
+	// a pi tab: queries, its own reports, peer pi tab controls, peer messaging RPCs, and its own session's browser tabs (browser_nav.odin)
 	pan := types({kind = .Panel, tab_id = 7})
-	testing.expect_value(t, len(pan), 93) // + memory_note, memory_timeline, memory_nap; + mod_exec, mod_exec_status, mod_exec_cancel; + harness_capabilities, catalog_list
+	testing.expect_value(t, len(pan), 101) // + memory_note, memory_timeline, memory_nap; + mod_exec, mod_exec_status, mod_exec_cancel; + harness_capabilities, catalog_list; + 8 peer_* agent RPCs
+	for want in ([]string{"peer_list", "peer_send", "peer_ask", "peer_wait", "peer_reply", "peer_cancel", "peer_pending", "peer_read"}) do testing.expectf(t, want in pan, "panel lists %s", want)
+	for not in ([]string{"peer_approve", "peer_drop", "peer_set_mute"}) do testing.expectf(t, !(not in pan), "panel does not list UI-only %s", not)
 	testing.expect(t, "memory_note" in pan && "memory_timeline" in pan && "memory_nap" in pan && !("memory_forget_block" in pan), "panel lists scoped timeline commands, not user-only memory_forget_block")
 	testing.expect(t, "harness_capabilities" in pan && "catalog_list" in pan, "panel lists harness_capabilities and catalog_list")
 	testing.expect(t, "action_items.set" in pan && !("action_item_answer" in pan), "panel lists action_items.set, not action_item_answer")
@@ -351,7 +353,9 @@ list_commands_per_caller :: proc(t: ^testing.T) {
 	for not in ([]string{"claude.session", "claude.turn", "claude.comments", "claude.attached", "claude.todos", "claude.task", "claude.subagent", "claude.background", "claude_restart", "new_claude_tab", "claude_prompt", "memory_rebuild", "set_memory_fts_retention", "ledger_list", "ledger_check", "ledger_record", "set_safety_dial", "set_atlas_learns", "set_mods_enabled", "set_mods_paused", "skill_graduate", "skill_verify", "skill_remove", "set_prompt_recall", "set_project_memory_link", "atlas_overview", "adoption_restore", "adoption_purge", "skill_purge", "subagent_profile_archive", "subagent_profile_purge", "projects_forget_missing", "subagent_profile_set", "subagent_profile_create", "subagent_profile_clone", "subagent_profile_delete", "subagent_adopt", "subagents_adopt_all", "rejection_list", "rejection_restore", "proposal_list", "proposal_approve", "proposal_dismiss"}) do testing.expectf(t, !(not in pan), "a pi tab does not list %s", not)
 	// a Claude tab: what a pi tab may, minus the pi bridge's reports and peer pi controls, plus its own claude.* reports
 	cl := types({kind = .Panel, tab_id = 7, claude = true})
-	testing.expect_value(t, len(cl), 93 - 10 + 10)
+	testing.expect_value(t, len(cl), 101 - 10 + 10)
+	for want in ([]string{"peer_list", "peer_send", "peer_ask", "peer_wait", "peer_reply", "peer_cancel", "peer_pending", "peer_read"}) do testing.expectf(t, want in cl, "a Claude tab lists %s", want)
+	for not in ([]string{"peer_approve", "peer_drop", "peer_set_mute"}) do testing.expectf(t, !(not in cl), "a Claude tab does not list UI-only %s", not)
 	for want in ([]string{"claude.session", "claude.turn", "claude.comments", "claude.attached", "claude.todos", "claude.task", "claude.subagent", "claude.background", "claude.usage", "browser_read", "app_call", "get_state", "show_file"}) do testing.expectf(t, want in cl, "a Claude tab lists %s", want)
 	for not in ([]string{"pi.session", "pi.status", "panel.set", "panel.remove", "action_items.set", "action_item_answer", "pi.attached", "pi_tab_open", "pi_tab_status", "pi_tab_send", "pi_tab_close", "new_claude_tab", "claude_prompt", "claude_restart", "send_text", "pi_prompt", "close_tab"}) do testing.expectf(t, !(not in cl), "a Claude tab does not list %s", not)
 	for want in ([]string{"get_state", "list_commands", "list_worktrees", "job_list", "job_runs", "pi.session", "pi.status", "panel.set", "panel.remove", "pi.attached", "browser_open", "browser_navigate", "browser_back", "browser_forward", "browser_reload", "browser_stop", "browser_tabs", "browser_read", "browser_screenshot", "browser_wait", "browser_console", "browser_network", "browser_comments", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_select", "browser_hover", "browser_upload"}) do testing.expectf(t, want in pan, "panel lists %s", want)

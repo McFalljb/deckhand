@@ -118,6 +118,10 @@ Tab :: struct {
 	// what only the core's runtime knows of it, for a window in another process (tab_live_tick;
 	// not saved; zero in process, where the window's core reads its runtime itself)
 	live:          Tab_Live,
+	// Cross-harness peer messaging (peer_mail.odin; not saved): mute flag and safe pending
+	// headers (never raw untrusted peer message bodies).
+	peer_muted:    bool,
+	peer_notices:  [dynamic]Peer_Mail_Notice,
 }
 
 // A tab's runtime facts as the core sees them (deckhand-core serve, §10.3 M4-C): the helpers the

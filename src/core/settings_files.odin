@@ -147,18 +147,23 @@ credential_open :: proc(real: string, dev, inode: u64) -> bool {
 	return false
 }
 
-// The device and inode of each of pi's sign-in files now.
+// Fixed names first. The directory scans stay after Web Push in credential_ids
+// so the serialized credential snapshot keeps its previous inode order.
+pi_credential_files :: proc() -> []string {
+	ad := pi_agent_dir()
+	out := make([]string, len(PI_SIGN_IN_FILES), context.temp_allocator)
+	for f, i in PI_SIGN_IN_FILES do out[i] = fmt.tprintf("%s/%s", ad, f)
+	return out
+}
+
+// The device and inode of each sign-in file now.
 credential_ids :: proc() -> []Cred_Id {
 	out := make([dynamic]Cred_Id, context.temp_allocator)
 	ad := pi_agent_dir()
 	add :: proc(out: ^[dynamic]Cred_Id, p: string) {
 		if k, st := path_stat(p); k == .File do append(out, Cred_Id{st.dev, st.inode})
 	}
-	for f in PI_SIGN_IN_FILES do add(&out, fmt.tprintf("%s/%s", ad, f))
-	for p in claude_credential_files() do add(&out, p) // .credentials.json, .claude.json
-	for p in codex_credential_files() do add(&out, p) // Codex's auth.json (codex.odin)
-	for p in agy_credential_files() do add(&out, p) // agy's saved sign-ins (agy_accounts.odin)
-	for p in copilot_credential_files() do add(&out, p) // Copilot's config/providers/mcp-config (copilot.odin)
+	for h in Harness do for p in harness_spec(h).credential_files() do add(&out, p)
 	for p in web_push_credential_files() do add(&out, p) // Web Push VAPID private key and subscriptions (web_push.odin)
 	for dir in ([2]string{ad, fmt.tprintf("%s/intercom", ad)}) {
 		entries, ok := fsnap_list(dir)
@@ -180,6 +185,72 @@ credential_inode :: proc(dev, inode: u64, ids: []Cred_Id = nil) -> bool {
 	return fsio_cred_inode_match(dev, inode, list)
 }
 
+// Each adapter supplies the inputs to its check on the main thread. The single
+// fsio_cred matcher stays independent of the table and of mutable application state.
+@(private = "file")
+credential_add_path :: proc(list: ^[dynamic]string, path: string, lower: bool, alloc: runtime.Allocator) {
+	// Match the path as configured and the file or directory a link leads to.
+	for val in ([2]string{path, fs_real(path)}) {
+		v := strings.trim_right(val, "/")
+		if v == "" do continue
+		if lower do v = strings.to_lower(v, context.temp_allocator)
+		if !slice.contains(list[:], v) do append(list, strings.clone(v, alloc))
+	}
+}
+
+pi_credential_rules :: proc(snap: ^Credential_Snapshot, allocator: runtime.Allocator) {
+	// Pi agent dir (both logical and real paths, cleaned and lowercased)
+	ad, _ := filepath.clean(pi_agent_dir(), context.temp_allocator)
+	credential_add_path(&snap.pi_agent_dirs, ad, true, allocator)
+}
+
+claude_credential_rules :: proc(snap: ^Credential_Snapshot, allocator: runtime.Allocator) {
+	// Claude config dirs
+	for cfg in claude_config_dirs() {
+		credential_add_path(&snap.claude_dirs, cfg, false, allocator)
+	}
+}
+
+codex_credential_rules :: proc(snap: ^Credential_Snapshot, allocator: runtime.Allocator) {
+	// Codex dirs and auth.json
+	if a := codex_auth_file(); a != "" {
+		ca, _ := filepath.clean(a, context.temp_allocator)
+		credential_add_path(&snap.codex_auth_files, ca, false, allocator)
+	}
+	for ch in claude_account_dirs(harness = .Codex) {
+		credential_add_path(&snap.codex_dirs, ch, false, allocator)
+	}
+}
+
+agy_credential_rules :: proc(snap: ^Credential_Snapshot, allocator: runtime.Allocator) {
+	// Agy profile dirs & profiles root
+	apr := strings.trim_right(agy_profiles_root(), "/")
+	snap.agy_profiles_root = strings.clone(apr, allocator)
+	snap.agy_profiles_root_real = strings.clone(strings.trim_right(fs_real(apr), "/"), allocator)
+	for ap in agy_profile_dirs() {
+		credential_add_path(&snap.agy_dirs, ap, false, allocator)
+	}
+}
+
+copilot_credential_rules :: proc(snap: ^Credential_Snapshot, allocator: runtime.Allocator) {
+	// Copilot dirs & COPILOT_HOME sensitive files/folders (lowercased for APFS parity)
+	if h, ok := child_home_setting(.Copilot); ok && filepath.is_abs(h) {
+		ch, _ := filepath.clean(h, context.temp_allocator)
+		base := strings.trim_right(ch, "/")
+		for f in COPILOT_SENSITIVE_FILES {
+			a := strings.concatenate({base, "/", f}, context.temp_allocator)
+			credential_add_path(&snap.copilot_sensitive_files, a, true, allocator)
+		}
+		for d in COPILOT_SENSITIVE_FOLDERS {
+			a := strings.concatenate({base, "/", d}, context.temp_allocator)
+			credential_add_path(&snap.copilot_sensitive_folders, a, true, allocator)
+		}
+	}
+	for dir in copilot_dirs() {
+		credential_add_path(&snap.copilot_dirs, dir, true, allocator)
+	}
+}
+
 // Builds a Credential_Snapshot on the main thread from current harness settings and env vars.
 // Pass include_ids = false for path-only live checks to avoid stat/list work on sign-in files.
 credential_snapshot :: proc(allocator := context.allocator, include_ids := true) -> Credential_Snapshot {
@@ -194,74 +265,16 @@ credential_snapshot :: proc(allocator := context.allocator, include_ids := true)
 	snap.copilot_sensitive_folders.allocator = allocator
 	snap.web_push_files.allocator = allocator
 
-	add_uniq :: proc(list: ^[dynamic]string, val: string, lower: bool, alloc: runtime.Allocator) {
-		v := strings.trim_right(val, "/")
-		if v == "" do return
-		if lower do v = strings.to_lower(v, context.temp_allocator)
-		for existing in list do if existing == v do return
-		append(list, strings.clone(v, alloc))
-	}
-
 	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
 	snap.home = strings.clone(home, allocator)
 	snap.real_home = strings.clone(strings.trim_right(fs_real(home), "/"), allocator)
 
-	// Pi agent dir (both logical and real paths, cleaned and lowercased)
-	ad, _ := filepath.clean(pi_agent_dir(), context.temp_allocator)
-	add_uniq(&snap.pi_agent_dirs, ad, true, allocator)
-	add_uniq(&snap.pi_agent_dirs, fs_real(ad), true, allocator)
-
-	// Claude config dirs
-	for cfg in claude_config_dirs() {
-		add_uniq(&snap.claude_dirs, cfg, false, allocator)
-		add_uniq(&snap.claude_dirs, fs_real(cfg), false, allocator)
-	}
-
-	// Codex dirs and auth.json
-	if a := codex_auth_file(); a != "" {
-		ca, _ := filepath.clean(a, context.temp_allocator)
-		add_uniq(&snap.codex_auth_files, ca, false, allocator)
-		add_uniq(&snap.codex_auth_files, fs_real(ca), false, allocator)
-	}
-	for ch in claude_account_dirs(harness = .Codex) {
-		add_uniq(&snap.codex_dirs, ch, false, allocator)
-		add_uniq(&snap.codex_dirs, fs_real(ch), false, allocator)
-	}
-
-	// Agy profile dirs & profiles root
-	apr := strings.trim_right(agy_profiles_root(), "/")
-	snap.agy_profiles_root = strings.clone(apr, allocator)
-	snap.agy_profiles_root_real = strings.clone(strings.trim_right(fs_real(apr), "/"), allocator)
-	for ap in agy_profile_dirs() {
-		add_uniq(&snap.agy_dirs, ap, false, allocator)
-		add_uniq(&snap.agy_dirs, fs_real(ap), false, allocator)
-	}
-
-	// Copilot dirs & COPILOT_HOME sensitive files/folders (lowercased for APFS parity)
-	if h, ok := child_home_setting(.Copilot); ok && filepath.is_abs(h) {
-		ch, _ := filepath.clean(h, context.temp_allocator)
-		base := strings.trim_right(ch, "/")
-		for f in COPILOT_SENSITIVE_FILES {
-			a := strings.concatenate({base, "/", f}, context.temp_allocator)
-			add_uniq(&snap.copilot_sensitive_files, a, true, allocator)
-			add_uniq(&snap.copilot_sensitive_files, fs_real(a), true, allocator)
-		}
-		for d in COPILOT_SENSITIVE_FOLDERS {
-			a := strings.concatenate({base, "/", d}, context.temp_allocator)
-			add_uniq(&snap.copilot_sensitive_folders, a, true, allocator)
-			add_uniq(&snap.copilot_sensitive_folders, fs_real(a), true, allocator)
-		}
-	}
-	for dir in copilot_dirs() {
-		add_uniq(&snap.copilot_dirs, dir, true, allocator)
-		add_uniq(&snap.copilot_dirs, fs_real(dir), true, allocator)
-	}
+	for h in Harness do harness_spec(h).credential_rules(&snap, allocator)
 
 	// Web Push VAPID private key & subscriptions (lowercased for APFS parity)
 	for f in web_push_credential_files() {
 		cf, _ := filepath.clean(f, context.temp_allocator)
-		add_uniq(&snap.web_push_files, cf, true, allocator)
-		add_uniq(&snap.web_push_files, fs_real(cf), true, allocator)
+		credential_add_path(&snap.web_push_files, cf, true, allocator)
 	}
 
 	// Sign-in file device+inode snapshot

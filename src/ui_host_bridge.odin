@@ -2268,13 +2268,14 @@ ui_bridge_settings_files :: proc(b: ^UI_Host_Bridge, o: json.Object) -> core.Res
 	// and subsequent opens. Resolve account labels exactly, never as paths.
 	if "group" in o || "account" in o {
 		group := string(o["group"].(json.String) or_else "")
-		if group != "pi" && group != "claude" && group != "codex" do return core.fail("Unknown harness file group.")
+		h, ok := core.harness_from_id(group)
+		if !ok || (group != "pi" && core.harness_spec(h).accounts.settings == nil) do return core.fail("Unknown harness file group.")
 		if query != "" do return core.fail("Choose a harness or search files, not both.")
 		all := !("account" in o)
 		if !all {
 			account := string(o["account"].(json.String) or_else "")
 			if group == "pi" || account == "" do return core.fail("Unknown account.")
-			accounts := core.claude_accounts(group == "claude" ? .Claude : .Codex)
+			accounts := core.claude_accounts(h)
 			known := false
 			for a in accounts do if a.label == account {known = true; break}
 			if !known do return core.fail("Unknown account.")

@@ -13,6 +13,7 @@ package core
 //       manifest.json
 //       payload/<basename>                      (original file or directory)
 
+import "base:runtime"
 import "core:crypto"
 import "core:crypto/sha2"
 import "core:encoding/hex"
@@ -117,6 +118,77 @@ customization_home_dir :: proc(allocator := context.temp_allocator) -> string {
 		return strings.clone(strings.trim_right(customization_home_override, "/"), allocator)
 	}
 	return strings.clone(strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"), allocator)
+}
+
+// Native paths are relative to the harness's config home or to the project.
+// These describe discovery only; scanners still enforce their own limits, link
+// checks and adoption permissions. Never substitute managed agy profiles for ~/.gemini.
+Harness_Native :: struct {
+	home:                 string,
+	home_only:            bool, // discovery ignores the launch profile
+	instructions:         []string,
+	instruction_tree:     string,
+	project_instructions: string,
+	skills:               string,
+	project_skills:       []string,
+	shared_root:          string, // pi owns the shared ~/.agents tree
+	shared_skills:        bool, // also reads pi's shared skills
+	via:                  string, // additional provider for pi sessions
+	agents:               string,
+	project_agents:       []string,
+	account_agents:       bool,
+	format:               Subagent_Scan_Ext,
+	read_only:            bool,
+	prompts:              string,
+	project_prompts:      string,
+}
+
+Native_Root :: struct {dir, label: string}
+
+// Global native homes in discovery order (temp). Skills in a session see only
+// the tab's own account. Codex agents use just CODEX_HOME, not every account.
+harness_native_roots :: proc(h: Harness, home: string, agents := false, scoped := false, tab_id: u64 = 0) -> []Native_Root {
+	spec := harness_spec(h)
+	n := spec.native
+	folders := spec.accounts.settings != nil && (!agents || n.account_agents)
+	roots := make([dynamic]Native_Root, context.temp_allocator)
+	if folders && scoped {
+		if customization_home_override == "" {
+			dir := strings.trim_right(memory_tab_account_dir(tab_id, h), "/")
+			if dir == "" do return nil
+			label := "default"
+			for acc in claude_accounts(h) do if strings.trim_right(acc.dir, "/") == dir {
+				if acc.label != "" do label = acc.label
+				break
+			}
+			append(&roots, Native_Root{dir, label})
+			return roots[:]
+		}
+		if tab_id != 0 do if _, tab, _ := find_tab(tab_id); tab != nil {
+			if ct, ok := tab.kind.(Agent_Tab); ok && agent_tab_harness(ct.harness) == h {
+				dir := strings.trim_right(ct.account, "/")
+				if dir != "" {
+					append(&roots, Native_Root{dir, filepath.base(dir)})
+					return roots[:]
+				}
+			}
+		}
+	}
+	if n.home_only || customization_home_override != "" {
+		if home == "" && (n.home_only || (folders && (agents || scoped))) do return nil
+		append(&roots, Native_Root{fmt.tprintf("%s/%s", home, n.home), "default"})
+	} else if folders {
+		for acc in claude_accounts(h) {
+			if acc.dir == "" do continue
+			dir := strings.trim_right(acc.dir, "/")
+			label := acc.label
+			if label == "" do label = agents ? filepath.base(dir) : "default"
+			append(&roots, Native_Root{dir, label})
+		}
+	} else if dir := strings.trim_right(spec.accounts.default_home(), "/"); dir != "" {
+		append(&roots, Native_Root{dir, "default"})
+	}
+	return roots[:]
 }
 
 @(private = "package")
@@ -547,7 +619,7 @@ instruction_prepare_override :: proc(d: ^Ledger_Data, target: string, mode: Inst
 	u, err := adoption_prepare_update(d, path)
 	if err != "" do return {}, err
 	valid := false
-	merged := instruction_read_overrides_map(input = &u.before, valid = &valid)
+	merged := instruction_read_overrides_map(u.before, valid = &valid)
 	if u.original.digest != "missing" && !valid do return {}, "invalid instruction overrides"
 	merged[target] = mode
 	b := strings.builder_make(context.temp_allocator)
@@ -588,6 +660,7 @@ instruction_execute :: proc(d: ^Ledger_Data, edit: Ledger_File_Edit, has_text, h
 	why = adoption_write_update(&override)
 	if why == "" && has_text do why = ledger_execute_files(plan)
 	if why != "" do return 0, adoption_cancel_archive(archive, adoption_cancel_update(override, why))
+	library_store_invalidate({.Instructions, .Evidence, .Watch_Dirs})
 	return has_text ? plan.edit.entries[0].change_id : 0, ""
 }
 
@@ -755,53 +828,18 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
 
-	// 1. pi: <pi_agent_dir>/AGENTS.md
-	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
-	if pdir != "" {
-		customization_probe_native_file(&raw, &seen, "pi", "default", fmt.tprintf("%s/AGENTS.md", pdir), false, allocator)
-	}
-
-	// 2. claude: per-account <claude_dir>/CLAUDE.md
-	if customization_home_override != "" {
-		customization_probe_native_file(&raw, &seen, "claude", "default", fmt.tprintf("%s/.claude/CLAUDE.md", home), false, allocator)
-	} else {
-		for acc in claude_accounts(.Claude) {
-			if acc.dir == "" do continue
-			label := acc.label != "" ? acc.label : "default"
-			customization_probe_native_file(&raw, &seen, "claude", label, fmt.tprintf("%s/CLAUDE.md", strings.trim_right(acc.dir, "/")), false, allocator)
+	scan :: proc(raw: ^[dynamic]Native_Instruction_File, seen: ^map[string]bool, h: Harness, root: Native_Root, alloc: runtime.Allocator) {
+		n := harness_spec(h).native
+		for file in n.instructions {
+			customization_probe_native_file(raw, seen, harness_id(h), root.label, fmt.tprintf("%s/%s", root.dir, file), n.read_only, alloc)
+		}
+		if n.instruction_tree != "" {
+			rem := 64
+			customization_scan_copilot_instructions_dir(raw, seen, fmt.tprintf("%s/%s", root.dir, n.instruction_tree), root.label, 0, &rem, alloc)
 		}
 	}
+	for h in Harness do for root in harness_native_roots(h, home) do scan(&raw, &seen, h, root, allocator)
 
-	// 3. codex: per-account <codex_dir>/AGENTS.md and AGENTS.override.md
-	if customization_home_override != "" {
-		customization_probe_native_file(&raw, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.md", home), false, allocator)
-		customization_probe_native_file(&raw, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.override.md", home), false, allocator)
-	} else {
-		for acc in claude_accounts(.Codex) {
-			if acc.dir == "" do continue
-			label := acc.label != "" ? acc.label : "default"
-			d := strings.trim_right(acc.dir, "/")
-			customization_probe_native_file(&raw, &seen, "codex", label, fmt.tprintf("%s/AGENTS.md", d), false, allocator)
-			customization_probe_native_file(&raw, &seen, "codex", label, fmt.tprintf("%s/AGENTS.override.md", d), false, allocator)
-		}
-	}
-
-	// 4. agy: ~/.gemini/AGENTS.md and ~/.gemini/GEMINI.md (NEVER <data_dir>/antigravity/profiles/)
-	if home != "" {
-		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/AGENTS.md", home), false, allocator)
-		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/GEMINI.md", home), false, allocator)
-	}
-
-	// 5. copilot: read-only discovery of $COPILOT_HOME/copilot-instructions.md,
-	//    $COPILOT_HOME/instructions/**/*.instructions.md, and registered projects'
-	//    .github/copilot-instructions.md & .github/instructions/**/*.instructions.md.
-	//    NEVER writes to ~/.copilot/ or $COPILOT_HOME/.
-	cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
-	if cdir != "" {
-		customization_probe_native_file(&raw, &seen, "copilot", "default", fmt.tprintf("%s/copilot-instructions.md", cdir), true, allocator)
-		rem := 64
-		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/instructions", cdir), "default", 0, &rem, allocator)
-	}
 	target_clean := ""
 	target_real := ""
 	if only_project_for_path != "" {
@@ -814,12 +852,13 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 		pr := strings.trim_right(p.cwd, "/")
 		if only_project_for_path != "" && !customization_project_matches_target(pr, target_clean, target_real) do continue
 		if show_slow_path(p.cwd) do continue
-		gh_dir := fmt.tprintf("%s/.github", pr)
-		if path_kind(gh_dir) != .Dir do continue
 		plabel := p.name != "" ? p.name : filepath.base(pr)
-		customization_probe_native_file(&raw, &seen, "copilot", plabel, fmt.tprintf("%s/copilot-instructions.md", gh_dir), true, allocator)
-		rem := 64
-		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/instructions", gh_dir), plabel, 0, &rem, allocator)
+		for h in Harness {
+			rel := harness_spec(h).native.project_instructions
+			if rel == "" do continue
+			dir := fmt.tprintf("%s/%s", pr, rel)
+			if path_kind(dir) == .Dir do scan(&raw, &seen, h, {dir, plabel}, allocator)
+		}
 	}
 
 	return customization_dedup_native_instructions(raw[:], allocator)
@@ -1155,20 +1194,8 @@ customization_write_native_file_json :: proc(b: ^strings.Builder, nf: Native_Ins
 @(private = "file")
 customization_target_to_file :: proc(target: string) -> (norm_target, fname: string, ok: bool) {
 	t := strings.to_lower(strings.trim_space(target), context.temp_allocator)
-	switch t {
-	case "global":
-		return "global", "AGENTS.md", true
-	case "pi":
-		return "pi", "pi.md", true
-	case "claude":
-		return "claude", "CLAUDE.md", true
-	case "codex":
-		return "codex", "codex.md", true
-	case "agy":
-		return "agy", "agy.md", true
-	case "copilot":
-		return "copilot", "copilot.md", true
-	}
+	if t == "global" do return "global", "AGENTS.md", true
+	if h, found := harness_from_id(t); found do return t, harness_spec(h).addition_file, true
 	return "", "", false
 }
 
@@ -1196,10 +1223,9 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 	global_path := idir != "" ? fmt.tprintf("%s/AGENTS.md", idir) : ""
 	global_raw := ""
 	global_exists := false
-	if global_path != "" && !memory_is_symlink_path(idir) {
-		raw, ex, rerr := memory_read_text_nofollow(global_path, context.temp_allocator)
-		if rerr == "" && ex {
-			global_raw = raw
+	if global_path != "" {
+		if tf, ok, _ := library_instructions_file("AGENTS.md", context.temp_allocator); ok && tf.err == "" && tf.exists {
+			global_raw = tf.text
 			global_exists = true
 		}
 	}
@@ -1226,10 +1252,9 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 		opath := idir != "" ? fmt.tprintf("%s/%s", idir, fname) : ""
 		oraw := ""
 		oexists := false
-		if opath != "" && !memory_is_symlink_path(idir) {
-			raw, ex, rerr := memory_read_text_nofollow(opath, context.temp_allocator)
-			if rerr == "" && ex {
-				oraw = raw
+		if opath != "" {
+			if tf, ok, _ := library_instructions_file(fname, context.temp_allocator); ok && tf.err == "" && tf.exists {
+				oraw = tf.text
 				oexists = true
 			}
 		}
@@ -1614,7 +1639,8 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) {
+@(private = "package")
+adoption_list_collect :: proc(allocator := context.temp_allocator) -> (out: Atlas_Wire_Adoption_List) {
 	broot := adoption_backups_root(context.temp_allocator)
 	manifests := make([dynamic]Adoption_Manifest, 0, 8, context.temp_allocator)
 	if broot != "" && path_kind(broot) == .Dir && !memory_is_symlink_path(broot) {
@@ -1627,7 +1653,7 @@ adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) 
 				mpath := fmt.tprintf("%s/manifest.json", edir)
 				raw, exists, rerr := memory_read_text_nofollow(mpath, context.temp_allocator)
 				if rerr != "" || !exists do continue
-				if m, mok := adoption_parse_manifest(raw, context.temp_allocator); mok {
+				if m, mok := adoption_parse_manifest(raw, allocator); mok {
 					append(&manifests, m)
 				}
 			}
@@ -1637,12 +1663,62 @@ adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) 
 		if a.ts != b.ts do return a.ts > b.ts
 		return a.id > b.id
 	})
+	if len(manifests) > 0 {
+		list := make([]Atlas_Wire_Adoption, len(manifests), allocator)
+		for m, i in manifests {
+			rs: []Atlas_Wire_Adoption_Symlink
+			if len(m.removed_symlinks) > 0 {
+				rs = make([]Atlas_Wire_Adoption_Symlink, len(m.removed_symlinks), allocator)
+				for s, si in m.removed_symlinks {
+					rs[si] = {link_path = s.link_path, target = s.target}
+				}
+			}
+			list[i] = {
+				id               = m.id,
+				kind             = m.kind,
+				harness          = m.harness,
+				account          = m.account,
+				source_path      = m.source_path,
+				dest_path        = m.dest_path,
+				archived         = m.archived,
+				backup_rel       = m.backup_rel,
+				ts               = m.ts,
+				restored         = m.restored,
+				restored_ts      = m.restored_ts,
+				removed_symlinks = rs,
+			}
+		}
+		out.adoptions = list
+	}
+	return
+}
 
+adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) {
+	out := adoption_list_collect(context.temp_allocator)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"adoptions":[`)
-	for m, i in manifests {
+	for m, i in out.adoptions {
 		if i > 0 do strings.write_byte(&b, ',')
-		adoption_write_manifest_json(&b, m)
+		strings.write_string(&b, `{"id":`); json_quote(&b, m.id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, m.kind)
+		strings.write_string(&b, `,"harness":`); json_quote(&b, m.harness)
+		strings.write_string(&b, `,"account":`); json_quote(&b, m.account)
+		strings.write_string(&b, `,"source_path":`); json_quote(&b, m.source_path)
+		strings.write_string(&b, `,"dest_path":`); json_quote(&b, m.dest_path)
+		fmt.sbprintf(&b, `,"archived":%s`, m.archived ? "true" : "false")
+		strings.write_string(&b, `,"backup_rel":`); json_quote(&b, m.backup_rel)
+		fmt.sbprintf(&b, `,"ts":%d,"restored":%s,"restored_ts":%d`, m.ts, m.restored ? "true" : "false", m.restored_ts)
+		if len(m.removed_symlinks) > 0 {
+			strings.write_string(&b, `,"removed_symlinks":[`)
+			for rs, ri in m.removed_symlinks {
+				if ri > 0 do strings.write_byte(&b, ',')
+				strings.write_string(&b, `{"link_path":`); json_quote(&b, rs.link_path)
+				strings.write_string(&b, `,"target":`); json_quote(&b, rs.target)
+				strings.write_byte(&b, '}')
+			}
+			strings.write_byte(&b, ']')
+		}
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `]}`)
 	return {ok = true, data = strings.to_string(b)}, false
@@ -1849,9 +1925,11 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 	defer if payload.path != payload.origin || copy.path != copy.origin || archive.payload.path != archive.payload.origin {
 		if is_deckhand_skill_restore || copy_target.kind == .Skill {
 			skills_snapshot_invalidate_locked()
+			library_store_invalidate({.Watch_Dirs})
 			memory_sync_trigger()
 			_, _ = skills_sync_harnesses_locked()
 		} else if copy_target.id != "" {
+			library_store_invalidate({.Instructions, .Evidence, .Watch_Dirs} + LIBRARY_PROFILE_SLOTS)
 			memory_sync_trigger()
 			if strings.has_prefix(copy_target.id, "rule:agents/") do claude_reload_note_save(copy_target.path)
 		}
@@ -1913,12 +1991,9 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 			if err != "" do return fail(err), false
 			if m.kind == "instruction" {
 				h := ""
-				switch filepath.base(copy_target.path) {
-				case "pi.md":      h = "pi"
-				case "CLAUDE.md":  h = "claude"
-				case "codex.md":   h = "codex"
-				case "agy.md":     h = "agy"
-				case "copilot.md": h = "copilot"
+				for spec in HARNESS_SPECS do if spec.addition_file == filepath.base(copy_target.path) {
+					h = spec.id
+					break
 				}
 				if h != "" {
 					override, err = instruction_prepare_override(&d, h, .Inherit)
@@ -2005,18 +2080,8 @@ rule_instructions_dir :: proc(allocator := context.temp_allocator) -> string {
 
 @(private = "package")
 instruction_harness_filename :: proc(harness: string) -> string {
-	switch strings.to_lower(strings.trim_space(harness), context.temp_allocator) {
-	case "pi":
-		return "pi.md"
-	case "claude":
-		return "CLAUDE.md"
-	case "codex":
-		return "codex.md"
-	case "agy":
-		return "agy.md"
-	case "copilot":
-		return "copilot.md"
-	}
+	h, ok := harness_from_id(strings.to_lower(strings.trim_space(harness), context.temp_allocator))
+	if ok do return harness_spec(h).addition_file
 	return ""
 }
 
@@ -2033,22 +2098,10 @@ instruction_parse_mode :: proc(s: string) -> (Instruction_Override_Mode, bool) {
 	return .Inherit, false
 }
 
-// Reads explicit override modes from <notes_root>/instructions/overrides.json (if present and valid).
+// Parses explicit override modes from <notes_root>/instructions/overrides.json raw text (if present and valid).
 @(private = "package")
-instruction_read_overrides_map :: proc(allocator := context.temp_allocator, input: ^string = nil, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
+instruction_read_overrides_map :: proc(raw: string, allocator := context.temp_allocator, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
 	out := make(map[string]Instruction_Override_Mode, 4, allocator)
-	raw: string
-	if input != nil {
-		raw = input^
-	} else {
-		idir := rule_instructions_dir(context.temp_allocator)
-		if idir == "" || memory_is_symlink_path(idir) || path_kind(idir) != .Dir do return out
-		opath := fmt.tprintf("%s/overrides.json", idir)
-		exists: bool
-		err: string
-		raw, exists, err = memory_read_text_nofollow(opath, context.temp_allocator)
-		if err != "" || !exists do return out
-	}
 	if len(raw) == 0 || len(raw) > INSTRUCTION_OVERRIDES_MAX_BYTES do return out
 	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
 	if perr != nil do return out
@@ -2071,24 +2124,7 @@ instruction_read_overrides_map :: proc(allocator := context.temp_allocator, inpu
 // - Otherwise "inherit".
 @(private = "package")
 instruction_override_mode :: proc(harness: string) -> Instruction_Override_Mode {
-	h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
-	fname := instruction_harness_filename(h)
-	if fname == "" do return .Inherit
-
-	ov := instruction_read_overrides_map(context.temp_allocator)
-	if m, found := ov[h]; found {
-		return m
-	}
-
-	idir := rule_instructions_dir(context.temp_allocator)
-	if idir != "" && !memory_is_symlink_path(idir) && path_kind(idir) == .Dir {
-		fpath := fmt.tprintf("%s/%s", idir, fname)
-		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
-		if err == "" && exists && strings.trim_space(text) != "" {
-			return .Append
-		}
-	}
-	return .Inherit
+	return library_instruction_override_mode(harness)
 }
 
 @(private = "file")
@@ -2126,12 +2162,9 @@ rule_truncate_utf8_line :: proc(s: string, max_bytes: int) -> string {
 // under <notes_root>/instructions/ (refusing symlinks, never touching ~/.pi or ~/.claude dotfiles).
 @(private = "package")
 rule_has_managed_instructions :: proc(harness: string) -> bool {
-	idir := rule_instructions_dir(context.temp_allocator)
-	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return false
 	for fname in rule_managed_files_for_harness(harness) {
-		fpath := fmt.tprintf("%s/%s", idir, fname)
-		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
-		if err == "" && exists && strings.trim_space(text) != "" {
+		tf, ok, _ := library_instructions_file(fname, context.temp_allocator)
+		if ok && tf.err == "" && tf.exists && strings.trim_space(tf.text) != "" {
 			return true
 		}
 	}
@@ -2144,9 +2177,6 @@ rule_has_managed_instructions :: proc(harness: string) -> bool {
 // other, and bounds output to MEMORY_INSTRUCTIONS_CONTEXT_MAX bytes cleanly at a newline/UTF-8 boundary.
 @(private = "package")
 rule_load_managed_instructions :: proc(harness: string, allocator := context.temp_allocator) -> (raw, formatted: string, truncated: bool) {
-	idir := rule_instructions_dir(context.temp_allocator)
-	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return "", "", false
-
 	Entry :: struct {
 		name: string,
 		text: string,
@@ -2154,11 +2184,10 @@ rule_load_managed_instructions :: proc(harness: string, allocator := context.tem
 	entries := make([dynamic]Entry, 0, 2, context.temp_allocator)
 	files := rule_managed_files_for_harness(harness, context.temp_allocator)
 	for fname in files {
-		fpath := fmt.tprintf("%s/%s", idir, fname)
-		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
-		if err != "" || !exists do continue
-		if strings.trim_space(text) == "" do continue
-		redacted := memory_redact(text, context.temp_allocator)
+		tf, ok, _ := library_instructions_file(fname, context.temp_allocator)
+		if !ok || tf.err != "" || !tf.exists do continue
+		if strings.trim_space(tf.text) == "" do continue
+		redacted := memory_redact(tf.text, context.temp_allocator)
 		if strings.trim_space(redacted) == "" do continue
 		append(&entries, Entry{name = fname, text = redacted})
 	}

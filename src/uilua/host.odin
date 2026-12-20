@@ -77,15 +77,18 @@ Replacement :: struct {
 }
 
 Unit :: struct {
-	component: string, // the rendered component's id (owned)
-	frag:      uiir.Tree,
-	ok:        bool, // frag is a good render (the last one)
-	dirty:     bool,
-	failed:    bool, // the last render failed (frag, if ok, is the one before)
-	deps:      map[string]u64, // selector -> its revision when select read it
-	renders:   int,
-	live:      bool, // placed by the compose in progress (or the last one): the rest are swept
-	state:     string, // its ui.state key ("": none; owned)
+	component:      string, // the rendered component's id (owned)
+	frag:           uiir.Tree,
+	ok:             bool, // frag is a good render (the last one)
+	dirty:          bool,
+	failed:         bool, // the last render failed (frag, if ok, is the one before)
+	deps:           map[string]u64, // selector -> its revision when select read it
+	renders:        int,
+	memo_hits:      int,
+	props_hash:     u64,
+	has_props_hash: bool,
+	live:           bool, // placed by the compose in progress (or the last one): the rest are swept
+	state:          string, // its ui.state key ("": none; owned)
 }
 
 Conflict :: struct {
@@ -186,8 +189,9 @@ Host :: struct {
 	inspect_rev:  u64,
 	ui_dir, data_dir, mods_dir: string, // where package paths live on this machine ("": unknown)
 	// counters (rule 5: the hard branches ran)
-	reloads, reload_failures, quarantines, late_failures, renders, composes: int,
+	reloads, reload_failures, quarantines, late_failures, renders, memo_hits, composes: int,
 	inspect_builds: int, // snapshots inspect_refresh built (only while a unit reads it)
+	no_memo:        bool, // tests: bypass props-hash memoization (unmemoized oracle)
 	on_view_miss:   proc(ud: rawptr, selector: string), // optional lazy view projector (called during render)
 	view_miss_ud:   rawptr,
 }
@@ -683,32 +687,57 @@ unit_render :: proc(c: ^Compose, key: string, rendered: ^Component, wrap: bool, 
 	state_ensure(h, g, rendered, skey, c.diags)
 	h.recording, host_recording_profile = u, c.profile
 	h.bundled_view = rendered.trust == .Bundled && rendered.vm == VM_BUNDLED
+	memo: lua.UI_Render_Memo
+	memo_ptr: ^lua.UI_Render_Memo
+	if !h.no_memo {
+		memo = {
+			has_prev  = u.ok && !u.failed && u.has_props_hash,
+			prev_hash = u.props_hash,
+		}
+		memo_ptr = &memo
+	}
 	frag, err, _ := lua.ui_vm_render(g.vms[rendered.vm], {
-		module    = rendered.module,
-		component = rendered.id,
-		placement = inst[strings.last_index_byte(inst, '/') + 1:],
-		provider  = rendered.provider,
-		trust     = rendered.trust,
-		file      = rendered.file,
-		profile   = c.profile,
-		tokens    = g.tokens,
-		original  = wrap,
-		state_key = skey,
-	}, h.allocator)
+		module      = rendered.module,
+		component   = rendered.id,
+		placement   = inst[strings.last_index_byte(inst, '/') + 1:],
+		provider    = rendered.provider,
+		trust       = rendered.trust,
+		file        = rendered.file,
+		profile     = c.profile,
+		tokens      = g.tokens,
+		tokens_hash = g.theme_hash,
+		original    = wrap,
+		state_key   = skey,
+	}, h.allocator, memo_ptr)
 	h.recording = nil
 	h.bundled_view = false
+	u.dirty = false
+	if err == "" && memo_ptr != nil && memo.hit {
+		assert(u.ok && !u.failed && u.has_props_hash && memo.hashable && memo.hash == u.props_hash)
+		u.memo_hits += 1
+		h.memo_hits += 1
+		return u
+	}
 	u.renders += 1
 	h.renders += 1
-	u.dirty = false
 	if err != "" {
 		host_diag(c.diags, rendered.provider, rendered.id, rendered.file, 0, DIAG_ERROR, err)
 		delete(err, h.allocator)
 		u.failed = true
+		u.has_props_hash = false
+		u.props_hash = 0
 		append(&c.failed, rendered)
 		return u
 	}
 	if u.ok do uiir.tree_destroy(&u.frag)
 	u.frag, u.ok, u.failed = frag, true, false
+	if memo_ptr != nil && memo.hashable {
+		u.has_props_hash = true
+		u.props_hash = memo.hash
+	} else {
+		u.has_props_hash = false
+		u.props_hash = 0
+	}
 	return u
 }
 
@@ -962,7 +991,11 @@ mark_component_dirty :: proc(g: ^Generation, id: string) {
 
 @(private)
 mark_all_dirty :: proc(g: ^Generation) {
-	for &m in g.units do for _, u in m do u.dirty = true
+	for &m in g.units do for _, u in m {
+		u.dirty = true
+		u.has_props_hash = false
+		u.props_hash = 0
+	}
 }
 
 // Commits t (and its nodes' instances, taken) as profile's tree when it differs from the
@@ -1415,6 +1448,10 @@ host_state_reset :: proc(h: ^Host, id: string) {
 	for k in keys {
 		if d := lua.ui_vm_state_init(h.cur.vms[comp.vm], comp.module, k, "", 0, context.temp_allocator); d != "" do host_diag(&h.diags, comp.provider, comp.id, comp.file, 0, DIAG_WARN, d)
 	}
+	for &m in h.cur.units do for _, u in m do if u.component == comp.id {
+		u.has_props_hash = false
+		u.props_hash = 0
+	}
 	mark_component_dirty(h.cur, comp.id)
 }
 
@@ -1483,4 +1520,24 @@ host_renders :: proc(h: ^Host, p: u8, key: string) -> int {
 	if h.cur == nil do return 0
 	if u, ok := h.cur.units[p][key]; ok do return u.renders
 	return 0
+}
+
+// A unit's props-memo hit count (tests: renders skipped when props and state were unchanged).
+host_memo_hits :: proc(h: ^Host, p: u8, key: string) -> int {
+	if h.cur == nil do return 0
+	if u, ok := h.cur.units[p][key]; ok do return u.memo_hits
+	return 0
+}
+
+// Invariants for cached unit fragments and props-hash memoization.
+host_units_check :: proc(h: ^Host) {
+	if h.cur == nil do return
+	assert(h.memo_hits == 0 || h.renders > 0, "host memo hit requires at least one prior render")
+	live_hits := 0
+	for &m in h.cur.units do for _, u in m {
+		assert(!u.has_props_hash || (u.ok && !u.failed), "cached props_hash requires a valid non-failed fragment")
+		assert(u.memo_hits == 0 || u.renders > 0, "unit memo hit requires at least one prior render")
+		live_hits += u.memo_hits
+	}
+	assert(live_hits <= h.memo_hits, "live unit memo hits cannot exceed host total")
 }

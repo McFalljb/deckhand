@@ -446,7 +446,10 @@ fs_copy_done :: proc(c: Fs_Copy_Done) -> (r: Result) {
 		k, _ := delete_key(&fs_copy_busy, c.path)
 		delete(k, runtime.heap_allocator())
 	}
-	if c.copied > 0 do fs_changed_ours(c.path)
+	if c.copied > 0 {
+		fs_changed_ours(c.path)
+		library_store_note_path_changed(c.path, bump_cp = true)
+	}
 	q := strings.builder_make(context.temp_allocator)
 	json_quote(&q, c.path)
 	if c.err == "" {

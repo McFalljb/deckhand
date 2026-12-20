@@ -71,7 +71,9 @@ tk_home_keep :: proc(t: ^testing.T) {
 // Writes text to path, making its folders first; false if it could not.
 tk_write :: proc(path: string, text := "x") -> bool {
 	if i := strings.last_index_byte(path, '/'); i > 0 do os.make_directory_all(path[:i])
-	return os.write_entire_file(path, transmute([]u8)text) == nil
+	ok := os.write_entire_file(path, transmute([]u8)text) == nil
+	if ok do library_store_note_path_changed(path, bump_cp = false, touch_skills = false)
+	return ok
 }
 
 // Sets an environment variable until t ends.

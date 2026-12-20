@@ -189,7 +189,7 @@ folders_migration :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.folder_of(.Jobs), fmt.tprintf("%s/jobs", notes))
 	testing.expect_value(t, core.folder_of(.Chats), fmt.tprintf("%s/talks", dir))
 	testing.expect(t, !core.setup_due(), "no setup sheet")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/sessions", notes)), "nothing made by the migration")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory", notes)) && !os.exists(fmt.tprintf("%s/atlas", notes)), "nothing made by the migration")
 	// saved in the new shape
 	text := core.workspace_json()
 	testing.expect(t, strings.contains(text, `"home_dir"`) && !strings.contains(text, `"notes_dir"`), text)

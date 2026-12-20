@@ -516,8 +516,30 @@ ui_hash_render_inputs_stack_balance_and_fn_id_gc :: proc(t: ^testing.T) {
 	live_entries := count_fn_id_entries(L)
 	testing.expectf(t, live_entries >= 1 && live_entries <= 6, "UI_REG_FN_ID weak-key table must evict collected closures (got %d live entries after 20 reassignments)", live_entries)
 
+	// (6b) Function-first non-_ENV cycle: render visits f before M, M.label points back to f,
+	// and N aliases M. Reassigning N = {label = f} changes f() == N from true to false, so
+	// hashing must refuse the cycle (hashable == false).
+	{
+		fn_cycle_src :: `local M = {}
+		local function f() return M end
+		M.label = f
+		local N = M
+		return ui.component{
+			id = "fn_cycle_alias",
+			render = function() return ui.text{key = "t", tostring(f() == N)} end,
+		}`
+		if !testing.expect_value(t, ui_vm_load(vm, "fn_cycle_alias", fn_cycle_src, "user", "fn_cycle_alias.lua", context.temp_allocator), "") do return
+		fn_cycle_in := UI_Render_In{module = "fn_cycle_alias", component = "fn_cycle_alias", provider = "user", file = "fn_cycle_alias.lua", state_key = "fn_cycle_alias"}
+		fn_cycle_memo: UI_Render_Memo
+		fn_cycle_frag, fn_cycle_err, _ := ui_vm_render(vm, fn_cycle_in, context.temp_allocator, &fn_cycle_memo)
+		defer uiir.tree_destroy(&fn_cycle_frag)
+		testing.expect_value(t, fn_cycle_err, "")
+		testing.expect(t, !fn_cycle_memo.hashable, "function-first non-_ENV cycle (f -> M -> f) must refuse hashing cleanly")
+	}
+
 	// (7) Tight-memory-cap OOM inside ui_fn_id_get during ui_vm_render: must set vm.oom = true,
-	// return an OOM error immediately without running render(), and leave Lua stack balanced.
+	// clear any pre-existing memo state, return an OOM error immediately without calling
+	// ui_push_state or render(), and leave Lua stack balanced.
 	{
 		oom_vm, oom_cerr := ui_vm_create(UI_Config{trusted = false}, context.temp_allocator)
 		if !testing.expect(t, oom_vm != nil, oom_cerr) do return
@@ -534,7 +556,7 @@ ui_hash_render_inputs_stack_balance_and_fn_id_gc :: proc(t: ^testing.T) {
 		// Allow props table creation in ui_vm_render, but deny UI_REG_FN_ID table growth during hashing.
 		oom_vm.sb.cfg.max_mem_bytes = oom_vm.sb.mem_used + 256
 		top := lua_gettop(oom_vm.L)
-		oom_memo: UI_Render_Memo
+		oom_memo := UI_Render_Memo{has_prev = true, prev_hash = 0x1234}
 		oom_in := UI_Render_In{module = "fn_id_oom", component = "fn_id_oom", provider = "user", file = "fn_id_oom.lua", state_key = "fn_id_oom"}
 		oom_frag, oom_err, _ := ui_vm_render(oom_vm, oom_in, context.temp_allocator, &oom_memo)
 		defer uiir.tree_destroy(&oom_frag)
@@ -544,6 +566,13 @@ ui_hash_render_inputs_stack_balance_and_fn_id_gc :: proc(t: ^testing.T) {
 		testing.expect(t, oom_vm.oom, "OOM inside ui_fn_id_get must mark vm.oom = true")
 		testing.expectf(t, strings.contains(oom_err, "memory"), "OOM inside ui_fn_id_get must return memory error, got %q", oom_err)
 		testing.expect_value(t, len(oom_frag.nodes), 0)
-		testing.expect(t, !oom_memo.hashable && !oom_memo.hit && oom_memo.hash == 0, "memo output must be cleared on OOM")
+		testing.expect(t, !oom_memo.has_prev && oom_memo.prev_hash == 0 && !oom_memo.hashable && !oom_memo.hit && oom_memo.hash == 0, "seeded memo must be cleared on OOM")
+		// Verify ui_vm_render returned before ui_push_state allocated a state entry for "fn_id_oom".
+		lua_getfield(oom_vm.L, LUA_REGISTRYINDEX, UI_REG_STATE)
+		lua_push_odin_string(oom_vm.L, "fn_id_oom")
+		st_type := lua_rawget(oom_vm.L, -2)
+		lua_pop(oom_vm.L, 2)
+		testing.expect_value(t, st_type, LUA_TNIL)
+		testing.expect_value(t, lua_gettop(oom_vm.L), top)
 	}
 }

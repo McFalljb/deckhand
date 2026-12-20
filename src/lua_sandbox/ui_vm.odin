@@ -1709,6 +1709,8 @@ UI_Hash_Env_State :: struct {
 	fn_id_tbl:       c.int,  // positive stack index of LUA_REGISTRYINDEX[UI_REG_FN_ID]
 	module_env:      rawptr, // first module _ENV encountered during upvalue walk (hashed once at root)
 	module_env_slot: c.int,  // positive stack index holding module_env (nil until seen)
+	active_fns:      [UI_HASH_MAX_FNS]u64,
+	active_fn_count: int,
 	seen_fns:        [UI_HASH_MAX_FNS]u64,
 	fn_count:        int,
 	fn_acc1:         u64,
@@ -1881,11 +1883,13 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 		fn_id, id_ok := ui_fn_id_get(L, abs, env)
 		if !id_ok do return 0, false
 		id := ui_hash_mix(UI_HASH_TAG_FN, fn_id)
+		for i in 0 ..< env.active_fn_count do if env.active_fns[i] == fn_id do return 0, false
 		for i in 0 ..< env.fn_count do if env.seen_fns[i] == fn_id do return id, true
-		if env.fn_count >= UI_HASH_MAX_FNS do return 0, false
-		env.seen_fns[env.fn_count] = fn_id
-		env.fn_count += 1
+		if env.active_fn_count >= UI_HASH_MAX_FNS || env.fn_count >= UI_HASH_MAX_FNS do return 0, false
 		if lua_checkstack(L, 4) == 0 do return 0, false
+		env.active_fns[env.active_fn_count] = fn_id
+		env.active_fn_count += 1
+		defer env.active_fn_count -= 1
 		up_h := id
 		for n := c.int(1); ; n += 1 {
 			if lua_getupvalue(L, abs, n) == nil do break
@@ -1894,6 +1898,9 @@ ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HAS
 			if !uok do return 0, false
 			up_h = ui_hash_mix(up_h, uh)
 		}
+		if env.fn_count >= UI_HASH_MAX_FNS do return 0, false
+		env.seen_fns[env.fn_count] = fn_id
+		env.fn_count += 1
 		env.fn_acc1 += up_h
 		env.fn_acc2 ~= ui_hash_splitmix(up_h ~ 0x94d049bb133111eb)
 		return id, true

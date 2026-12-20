@@ -200,6 +200,11 @@ reload_class :: proc(t: ^Tab) -> Reload_Class {
 reload_in_scope :: proc(s: ^Open_Session, scope: string) -> bool {
 	if scope == "" do return true
 	if scope == RELOAD_SCOPE_ATLAS do return s.home
+	if strings.has_prefix(scope, PROMPT_WORKSPACE_SCOPE) {
+		target := scope[len(PROMPT_WORKSPACE_SCOPE):]
+		ws := session_prompt_workspace(s)
+		return ws != "" && (ws == target || fs_real(ws) == target || (fs_real(ws) != "" && fs_real(ws) == fs_real(target)))
+	}
 	at :: proc(p, d: string) -> bool {
 		if p == "" do return false
 		return p == d || d == "/" || (len(p) > len(d) && strings.has_prefix(p, d) && p[len(d)] == '/')
@@ -873,12 +878,26 @@ reload_cwds :: proc() -> []string {
 	return out[:]
 }
 
+// The running pi tabs' owning project workspace roots (matching catalog_launch), sorted.
+@(private = "file")
+reload_prompt_workspaces :: proc() -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	for &s in state.open_sessions {
+		if running_pi(&s) == nil || s.home do continue
+		ws := session_prompt_workspace(&s)
+		if ws != "" && !slice.contains(out[:], ws) do append(&out, ws)
+	}
+	slice.sort(out[:])
+	return out[:]
+}
+
 // One poll: the sources again if the tabs' folders changed, every file
 // source's stamp, pi's version.
 reload_poll :: proc() {
 	now := time.tick_now()
 	cwds := reload_cwds()
-	key := strings.join(cwds, "\x00", context.temp_allocator)
+	pws := reload_prompt_workspaces()
+	key := strings.concatenate({strings.join(cwds, "\x00", context.temp_allocator), "\x01", strings.join(pws, "\x00", context.temp_allocator)}, context.temp_allocator)
 	if key != rw.key || rw.rebuild {
 		delete(rw.key)
 		rw.key = strings.clone(key)
@@ -1138,11 +1157,24 @@ reload_build :: proc(cwds: []string) {
 			add_dir(fmt.tprintf("%s/prompts", pd), "")
 			add_dir(fmt.tprintf("%s/rules", pd), "")
 		}
-		// Deckhand unified instructions (pi-relevant files only; cold-start safe) & exported pi skills.
+		// Deckhand unified instructions (pi-relevant files only; cold-start safe), managed prompts & exported pi skills.
 		if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
 			add_file(fmt.tprintf("%s/AGENTS.md", idir), "")
 			add_file(fmt.tprintf("%s/pi.md", idir), "")
 			add_file(fmt.tprintf("%s/overrides.json", idir), "")
+			add_dir(fmt.tprintf("%s/prompts", idir), "")
+		}
+		// Watch owning project workspace roots (matching catalog_launch), never checkout CWDs of worktrees.
+		prompt_ws := reload_prompt_workspaces()
+		if len(prompt_ws) > 0 {
+			for ws in prompt_ws {
+				add_dir(fmt.tprintf("%s/.deckhand/prompts", ws), fmt.tprintf("%s%s", PROMPT_WORKSPACE_SCOPE, ws))
+			}
+		} else {
+			for c in cwds {
+				if c == RELOAD_SCOPE_ATLAS do continue
+				add_dir(fmt.tprintf("%s/.deckhand/prompts", c), fmt.tprintf("%s%s", PROMPT_WORKSPACE_SCOPE, c))
+			}
 		}
 		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
 			add_dir(fmt.tprintf("%s/pi", exp_root), "")

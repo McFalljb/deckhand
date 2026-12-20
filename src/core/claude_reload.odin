@@ -282,6 +282,11 @@ claude_file_class :: proc(path: string) -> Claude_File_Class {
 		real_adir := fs_real(adir)
 		if under(p, adir) || (real_adir != "" && under(p, real_adir)) do return .Restart
 	}
+	if pdir := prompt_library_dir(context.temp_allocator); pdir != "" && strings.has_suffix(p, ".md") {
+		real_pdir := fs_real(pdir)
+		if under(p, pdir) || (real_pdir != "" && under(p, real_pdir)) do return .Restart
+	}
+	if strings.has_suffix(p, ".md") && strings.contains(p, "/.deckhand/prompts/") do return .Restart
 	switch filepath.base(p) {
 	case "CLAUDE.md", "CLAUDE.local.md", ".mcp.json": return .Restart
 	}
@@ -489,10 +494,15 @@ accounts_now :: proc(h: Harness) -> []string {
 // Whether a Claude (Codex) tab at cwd reads files of scope ("" every tab, an account's scope: its
 // tabs, else a folder: at or below).
 @(private = "file")
-in_scope_tab :: proc(t: ^Tab, cwd, scope: string) -> bool {
+in_scope_tab :: proc(s: ^Open_Session, t: ^Tab, cwd, scope: string) -> bool {
 	if strings.has_prefix(scope, ACCOUNT_SCOPE) {
 		ct, _ := t.kind.(Agent_Tab)
 		return claude_account_dir(ct.account, agent_tab_harness(ct.harness)) == scope[len(ACCOUNT_SCOPE):]
+	}
+	if strings.has_prefix(scope, PROMPT_WORKSPACE_SCOPE) {
+		target := scope[len(PROMPT_WORKSPACE_SCOPE):]
+		ws := session_prompt_workspace(s, cwd)
+		return ws != "" && (ws == target || fs_real(ws) == target || (fs_real(ws) != "" && fs_real(ws) == fs_real(target)))
 	}
 	return in_scope(cwd, scope)
 }
@@ -662,7 +672,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 			info.changed_more += c.more
 			for x in running_harness(c.harness) {
 				cwd := tab_cwd(x.s, x.t)
-				for scope in c.scopes do if in_scope_tab(x.t, cwd, scope) {
+				for scope in c.scopes do if in_scope_tab(x.s, x.t, cwd, scope) {
 					x.t.reload.stale = true
 					x.t.reload.stale_gen = info.gen
 					break
@@ -872,9 +882,16 @@ claude_reload_note_save :: proc(path: string) {
 		}
 	}
 	in_plugin := plugin != "" && (under(p, plugin) || (fs_real(plugin) != "" && under(p, fs_real(plugin))))
-	if !in_config && !in_plugin && !in_profiles {
-		// a project's file: the folder that holds its .claude/ (at any depth in it), else its own
-		if i := strings.last_index(p, "/.claude/"); i > 0 do scope = p[:i]
+	in_lib_prompts := false
+	if pdir := prompt_library_dir(context.temp_allocator); pdir != "" {
+		real_pdir := fs_real(pdir)
+		if under(p, pdir) || (real_pdir != "" && under(p, real_pdir)) do in_lib_prompts = true
+	}
+	if !in_config && !in_plugin && !in_profiles && !in_lib_prompts {
+		// a project's file: .deckhand/prompts/ belongs to the owning project workspace;
+		// .claude/ belongs to the folder that holds it, else the file's own folder
+		if i := strings.last_index(p, "/.deckhand/prompts/"); i > 0 do scope = fmt.tprintf("%s%s", PROMPT_WORKSPACE_SCOPE, p[:i])
+		else if i := strings.last_index(p, "/.claude/"); i > 0 do scope = p[:i]
 		else do scope = filepath.dir(p)
 	}
 	pending_add(w, p, scope)
@@ -1069,13 +1086,30 @@ keys_changed :: proc(s: ^Src) -> bool {
 	return true
 }
 
+// The running Claude tabs' owning project workspace roots (matching catalog_launch), sorted.
+@(private = "file")
+prompt_workspaces_now :: proc(h: Harness) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	for x in running_harness(h) {
+		ws := session_prompt_workspace(x.s, tab_cwd(x.s, x.t))
+		if ws != "" && !slice.contains(out[:], ws) do append(&out, ws)
+	}
+	slice.sort(out[:])
+	return out[:]
+}
+
 // One poll: the sources again if the tabs' folders changed, every source, claude's version.
 @(private = "file")
 claude_reload_poll :: proc(h: Harness) {
 	w := &cws[h]
 	now := time.tick_now()
 	cwds := cwds_now(h)
-	key := strings.concatenate({strings.join(cwds, "\x00", context.temp_allocator), "\x01", strings.join(accounts_now(h), "\x00", context.temp_allocator)}, context.temp_allocator)
+	pws := h == .Claude ? prompt_workspaces_now(h) : nil
+	key := strings.concatenate({
+		strings.join(cwds, "\x00", context.temp_allocator), "\x01",
+		strings.join(accounts_now(h), "\x00", context.temp_allocator), "\x02",
+		strings.join(pws, "\x00", context.temp_allocator),
+	}, context.temp_allocator)
 	dirty := (h == .Codex && sync.atomic_exchange(&codex_skills_watcher_dirty, false)) ||
 		(h == .Agy && sync.atomic_exchange(&agy_skills_watcher_dirty, false)) ||
 		(h == .Copilot && sync.atomic_exchange(&copilot_skills_watcher_dirty, false))
@@ -1179,12 +1213,13 @@ claude_sources :: proc(w: ^Watcher, cwds: []string) {
 		for f in PLUGIN_FILES do add(w, fmt.tprintf("%s/%s", plugin, f), "", .File, ids)
 		add(w, fmt.tprintf("%s/agents", plugin), "", .Folder, ids)
 	}
-	// Deckhand unified instructions (Claude-relevant files only; cold-start safe) & exported Claude skill plugin dirs.
+	// Deckhand unified instructions (Claude-relevant files only; cold-start safe), managed prompts & exported Claude skill plugin dirs.
 	if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
 		add(w, fmt.tprintf("%s/AGENTS.md", idir), "", .File, ids)
 		add(w, fmt.tprintf("%s/CLAUDE.md", idir), "", .File, ids)
 		add(w, fmt.tprintf("%s/overrides.json", idir), "", .File, ids)
 		add(w, fmt.tprintf("%s/agents", idir), "", .Subagent_Profiles, ids)
+		add(w, fmt.tprintf("%s/prompts", idir), "", .Folder, ids)
 	}
 	if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
 		add(w, fmt.tprintf("%s/claude-plugin/skills", exp_root), "", .Folder, ids)
@@ -1211,6 +1246,17 @@ claude_sources :: proc(w: ^Watcher, cwds: []string) {
 		for f in RESTART_FOLDERS do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Folder, ids)
 		for f in NEW_FOLDERS do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Exists, ids)
 		for f in ([]string{"settings.json", "settings.local.json"}) do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Keys, ids)
+	}
+	// Watch owning project workspace roots (matching catalog_launch), never checkout CWDs of worktrees.
+	prompt_ws := prompt_workspaces_now(.Claude)
+	if len(prompt_ws) > 0 {
+		for ws in prompt_ws {
+			add(w, fmt.tprintf("%s/.deckhand/prompts", ws), fmt.tprintf("%s%s", PROMPT_WORKSPACE_SCOPE, ws), .Folder, ids)
+		}
+	} else {
+		for c in cwds {
+			add(w, fmt.tprintf("%s/.deckhand/prompts", c), fmt.tprintf("%s%s", PROMPT_WORKSPACE_SCOPE, c), .Folder, ids)
+		}
 	}
 }
 

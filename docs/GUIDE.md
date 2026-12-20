@@ -2805,14 +2805,17 @@ version is approved.
 **New** or **New in _project_** offers a skill, a Crew profile or a prompt (`prompt_create`,
 for pi or Claude Code). Choose **Save to**. A skill made for a project is saved in your
 library and limited to that project. A project Crew profile lives in `.deckhand/agents/`.
-A project prompt lives in its harness’s folder. pi and Claude Code discover their own
-prompt files directly; those files can’t be turned off per project in Deckhand. Choose
-**Edit** after creating one. Creation does not offer Undo. The project menu also offers `AGENTS.md`
-when it’s missing.
+Library prompts live in `<notes root>/instructions/prompts/<name>.md` and project prompts
+live in `<project>/.deckhand/prompts/<name>.md`; both belong to your Deckhand library,
+can be turned on or off per project under **Where it applies**, and are delivered at launch
+to pi (`--prompt-template`) and Claude Code (staged plugin `commands/`). Prompt files placed
+directly in pi’s `prompts/` or Claude Code’s `commands/` folders remain read-only discovery
+and can’t be turned off per project in Deckhand. Choose **Edit** after creating one. Creation
+does not offer Undo. The project menu also offers `AGENTS.md` when it’s missing.
 
 **Bundled with Deckhand · read-only** marks a built-in prompt. Choose **View** to read it,
-or **Make an editable copy** to open a same-named prompt in your own pi agent’s `prompts/`
-folder. **Your copy replaces the bundled one** for new pi sessions. If the file already
+or **Make an editable copy** to open a same-named prompt in `<notes root>/instructions/prompts/`.
+**Your copy replaces the bundled one** for new pi sessions. If the file already
 exists, choose **Open your copy**. Deckhand won’t overwrite it or save into the app bundle.
 
 **Edit** opens prompts, instructions, skills and Crew profiles in place on your Mac.

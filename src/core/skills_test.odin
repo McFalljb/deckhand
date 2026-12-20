@@ -1724,7 +1724,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 			printf '%s\n' "$@" "$DECKHAND_TOOLS_OFF" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"
 			for dir in "$@"; do
 				case "$dir" in /*) ;; *) continue;; esac
-				for f in "$dir"/agents/*.md "$dir"/skills/*/SKILL.md "$dir"/*/SKILL.md "$dir"/SKILL.md; do
+				for f in "$dir"/agents/*.md "$dir"/commands/*.md "$dir"/skills/*/SKILL.md "$dir"/*/SKILL.md "$dir"/SKILL.md; do
 					if test -f "$f"; then printf '%s\n' "$f"; fi
 				done
 			done
@@ -1737,7 +1737,12 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	}
 	a, b := tk_dir(t, "proj-a"), tk_dir(t, "proj-b")
 	pa, pb := run_command(Add_Project{cwd = a}, ui).created_id, run_command(Add_Project{cwd = b}, ui).created_id
-	seed := fmt.tprintf(`{{"v":1,"workspaces":[{{"key":"%s","tools":[{{"id":"skill:drop-me","mode":"off","origin":"user"}},{{"id":"subagent:worker","mode":"off","origin":"user"}},{{"id":"extension:shell","mode":"off","origin":"user"}},{{"id":"prompt:pi:review","mode":"off","origin":"user"}}]}}]}}`, a)
+	for pname in ([]string{"keep-prompt", "drop-prompt"}) {
+		pr := run_command(Prompt_Create{harness = "pi", scope = "global", name = pname}, ui)
+		testing.expect(t, pr.ok, pr.error)
+	}
+	testing.expect(t, run_command(Prompt_Create{harness = "claude", scope = "project", project_id = pa, name = "proj-a-prompt"}, ui).ok)
+	seed := fmt.tprintf(`{{"v":1,"workspaces":[{{"key":"%s","tools":[{{"id":"skill:drop-me","mode":"off","origin":"user"}},{{"id":"subagent:worker","mode":"off","origin":"user"}},{{"id":"extension:shell","mode":"off","origin":"user"}},{{"id":"prompt:pi:review","mode":"off","origin":"user"}},{{"id":"prompt:drop-prompt","mode":"off","origin":"user"}}]}}]}}`, a)
 	testing.expect(t, tk_write(catalog_file_path(), seed))
 	for h in ([]Harness{.Pi, .Claude, .Codex, .Copilot, .Agy}) {
 		harness_found[h] = .Yes
@@ -1860,8 +1865,16 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 				testing.expect(t, !strings.contains(got, `"*"`))
 				testing.expect(t, strings.contains(got, "/extensions/bridge") && strings.contains(got, "/extensions/shell") == (pid == pb))
 				testing.expect(t, strings.contains(got, "subagent:worker") == (pid == pa) && strings.contains(got, "prompt:pi:review") == (pid == pa))
+				testing.expectf(t, strings.contains(got, "--prompt-template\n") && strings.contains(got, "/instructions/prompts/keep-prompt.md"), "pi missing keep-prompt: %s", got)
+				testing.expectf(t, strings.contains(got, "/instructions/prompts/drop-prompt.md") == (pid == pb), "pi drop-prompt filter: %s", got)
+				testing.expectf(t, strings.contains(got, "/.deckhand/prompts/proj-a-prompt.md") == (pid == pa), "pi proj-a-prompt filter: %s", got)
 			} else {
 				testing.expectf(t, strings.contains(got, "reviewer.") && strings.contains(got, "worker.") == (pid == pb), "%v: filtered Crew: %s", h, got)
+				if h == .Claude {
+					testing.expectf(t, strings.contains(got, "/commands/keep-prompt.md"), "claude missing keep-prompt: %s", got)
+					testing.expectf(t, strings.contains(got, "/commands/drop-prompt.md") == (pid == pb), "claude drop-prompt filter: %s", got)
+					testing.expectf(t, strings.contains(got, "/commands/proj-a-prompt.md") == (pid == pa), "claude proj-a-prompt filter: %s", got)
+				}
 			}
 			// The tab now runs in another checkout. Only its owning project
 			// should decide which resources a restore or restart supplies.
@@ -1885,6 +1898,11 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 						testing.expect(t, strings.contains(string(args), option[h]) && !strings.contains(string(args), "--model") && !strings.contains(string(args), "--thinking"))
 					} else do testing.expectf(t, strings.contains(string(args), "changed-2"), "%v step %d: wrong project model", h, i)
 					testing.expectf(t, err == nil && strings.contains(string(args), "/keep-me/SKILL.md") && !strings.contains(string(args), "/drop-me/SKILL.md"), "%v step %d: wrong checkout", h, i)
+					if h == .Pi {
+						testing.expectf(t, strings.contains(string(args), "/instructions/prompts/keep-prompt.md") && !strings.contains(string(args), "/instructions/prompts/drop-prompt.md") && strings.contains(string(args), "/.deckhand/prompts/proj-a-prompt.md"), "pi step %d: wrong checkout prompts", i)
+					} else {
+						testing.expectf(t, strings.contains(string(args), "/commands/keep-prompt.md") && !strings.contains(string(args), "/commands/drop-prompt.md") && strings.contains(string(args), "/commands/proj-a-prompt.md"), "claude step %d: wrong checkout prompts", i)
+					}
 				}
 			}
 		}
@@ -1899,7 +1917,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 		if !testing.expect(t, r.ok, r.error) do continue
 		testing.expect(t, tk_wait_exited(find_session(r.created_id).tabs[0].id))
 		args, err := os.read_entire_file(fmt.tprintf("%s/received", a), context.temp_allocator)
-		testing.expect(t, err == nil && strings.contains(string(args), `["*"]`) && !strings.contains(string(args), "/keep-me/SKILL.md"))
+		testing.expect(t, err == nil && strings.contains(string(args), `["*"]`) && !strings.contains(string(args), "/keep-me/SKILL.md") && !strings.contains(string(args), "/instructions/prompts/keep-prompt.md"))
 		for ext in pi_integration_optional() do testing.expectf(t, strings.contains(string(args), fmt.tprintf("/extensions/%s", ext.name)) == ext.on, "baseline %s", ext.name)
 	}
 	testing.expect(t, tk_write(catalog_file_path(), seed))
@@ -1907,7 +1925,7 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	// Drop the existing Offs; a second Off then Inherit restores exactly
 	// the same mounts, staged bytes, Codex list and pi extension arguments.
 	changes := make([dynamic]string, context.temp_allocator)
-	for id in ([]string{"skill:drop-me", "subagent:worker", "extension:shell", "prompt:pi:review"}) do append(&changes, fmt.tprintf("%d/%s=inherit", pa, id))
+	for id in ([]string{"skill:drop-me", "subagent:worker", "extension:shell", "prompt:pi:review", "prompt:drop-prompt"}) do append(&changes, fmt.tprintf("%d/%s=inherit", pa, id))
 	reset := Catalog_Set_Activations{changes = changes[:]}
 	testing.expect(t, run_command(reset, ui).ok)
 	projection :: proc(cwd: string) -> string {
@@ -1923,15 +1941,17 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 			}
 			for dir in skills_launch_dirs_for(h, cwd, tools = &tools) do append(&rows, dir)
 			for entry in subagent_collect_for_harness(h, cwd, tools = &tools) do append(&rows, entry.slug, entry.body)
+			for pf in prompts_launch_files_for(h, cwd, &tools) do append(&rows, pf.id, pf.path)
 		}
 		return strings.join(rows[:], "\n", context.temp_allocator)
 	}
 	before := projection(a)
+	before_b := projection(b)
 	off := make([dynamic]string, context.temp_allocator)
 	for c in changes do append(&off, fmt.tprintf("%s=off", strings.trim_suffix(c, "=inherit")))
 	testing.expect(t, run_command(Catalog_Set_Activations{changes = off[:]}, ui).ok)
 	testing.expect(t, projection(a) != before)
-	testing.expect_value(t, projection(b), before)
+	testing.expect_value(t, projection(b), before_b)
 	testing.expect(t, run_command(reset, ui).ok)
 	testing.expect_value(t, projection(a), before)
 	// No saved argv on adoption: unknown Claude mounts must survive, but

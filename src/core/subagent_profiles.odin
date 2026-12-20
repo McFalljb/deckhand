@@ -3117,7 +3117,9 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 	}
 
 	append(&files, ..subagent_export_claude_agents(project_cwd, context.temp_allocator, tools)[:])
-	dirs := []string{".claude-plugin", "hooks", "skills", "skills/deckhand", "bin", "agents"}
+	prompt_cmds := prompts_export_claude_commands(project_cwd, context.temp_allocator, tools)
+	append(&files, ..prompt_cmds[:])
+	dirs := len(prompt_cmds) > 0 ? []string{".claude-plugin", "hooks", "skills", "skills/deckhand", "bin", "agents", "commands"} : []string{".claude-plugin", "hooks", "skills", "skills/deckhand", "bin", "agents"}
 	if target := subagent_export_stage_tree(.Claude, tab_id, dirs, files[:], allocator); target != "" do return target
 	return strings.clone(bundled_plugin, allocator)
 }

@@ -75,10 +75,8 @@ Disk_Home :: struct {
 // (the accounts and the environment are the main thread's). Temp.
 disk_homes :: proc(h: Harness) -> []Disk_Home {
 	out := make([dynamic]Disk_Home, context.temp_allocator)
-	switch h {
-	case .Codex:
-		for a in claude_accounts(harness = .Codex) do if root := codex_sessions_dir(a.dir); root != "" do append(&out, Disk_Home{account = a.dir, root = root})
-	case .Pi, .Claude, .Agy, .Copilot:
+	if sessions := harness_spec(h).disk.sessions; sessions != nil {
+		for a in claude_accounts(h) do if root := sessions(a.dir); root != "" do append(&out, Disk_Home{account = a.dir, root = root})
 	}
 	return out[:]
 }
@@ -87,24 +85,14 @@ disk_homes :: proc(h: Harness) -> []Disk_Home {
 // first. Claude Code's are listed per project by claude_disk_scan itself (its folder names); pi's
 // are its own (sessions.odin). Any thread. Temp.
 disk_files :: proc(h: Harness, homes: []Disk_Home) -> []Disk_File {
-	switch h {
-	case .Codex:
-		return codex_disk_files(homes)
-	case .Pi, .Claude, .Agy, .Copilot:
-		return nil
-	}
+	if list := harness_spec(h).disk.files; list != nil do return list(homes)
 	return nil
 }
 
 // What the scan reads of one of harness h's files (from disk_files): the cwd it ran in and how it
 // was started (its source), or skip (not a conversation). Any thread.
 disk_first_line :: proc(h: Harness, path: string) -> (cwd, source: string, skip, unreadable: bool) {
-	switch h {
-	case .Codex:
-		return codex_first_line(path)
-	case .Pi, .Claude, .Agy, .Copilot:
-		return "", "", true, false
-	}
+	if read := harness_spec(h).disk.first_line; read != nil do return read(path)
 	return "", "", true, false
 }
 
@@ -219,7 +207,7 @@ codex_sessions_dir :: proc(home: string) -> string {
 // (sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl): all of them, up to the hard ceilings
 // (CODEX_DISK_DIRS_MAX folders walked, CODEX_DISK_FILES_MAX files a home); regular files only.
 // Any thread. Temp.
-@(private = "file")
+@(private = "package")
 codex_disk_files :: proc(homes: []Disk_Home) -> []Disk_File {
 	out := make([dynamic]Disk_File, context.temp_allocator)
 	for h in homes do codex_disk_files_in(&out, h.account, h.root)

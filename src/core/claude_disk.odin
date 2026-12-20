@@ -766,24 +766,19 @@ claude_disk_json :: proc(b: ^strings.Builder, p: ^Project, list: []Claude_Disk, 
 // A found row clicked (open_session): resumed in a Claude-only session under its account, by
 // the transcript's path; the history keeps it from now on (with its title).
 claude_disk_resume :: proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Result, bool) {
-	switch f.harness {
-	case .Codex:
-		r, ch := codex_disk_resume(p, f, caller)
-		// its title (session_index.jsonl) goes with it, as a Claude row's
-		if r.ok && f.title != "" do if rec, _ := agent_record(f.id); rec != nil && rec.title == "" do rec.title = strings.clone(f.title)
-		return r, ch
-	case .Agy:     return fail("an Antigravity conversation is not resumed from its row yet"), false // none listed yet (agy.odin)
-	case .Copilot: return fail("a Copilot conversation is resumed from Deckhand's history, not disk scan"), false
-	case .Claude, .Pi: // Claude Code's transcript, below
-	}
+	disk := harness_spec(agent_tab_harness(f.harness)).disk
+	if disk.resume == nil do return fail(disk.refusal), false
+	r, ch := disk.resume(p, f, caller)
+	if r.ok && f.title != "" do if rec, _ := agent_record(f.id); rec != nil && rec.title == "" do rec.title = strings.clone(f.title)
+	return r, ch
+}
+
+claude_transcript_resume :: proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Result, bool) {
 	if mr, missing := claude_missing(caller); missing do return mr, false
 	if !claude_account_known(f.account, .Claude) do return fail("its Claude account is no longer in Settings → Claude accounts"), false
 	if p.missing || !os.is_dir(p.cwd) do return fail("the project's folder is gone"), false
 	codex_claim_drop(p, f.id) // Claude Code's transcript: a Codex claim on its id goes (claude.odin)
-	r, ch := claude_open_disk(p, f, caller)
-	if !r.ok do return r, ch
-	if rec, _ := agent_record(f.id); rec != nil && rec.title == "" && f.title != "" do rec.title = strings.clone(f.title)
-	return r, true
+	return claude_open_disk(p, f, caller)
 }
 
 // ---- projects where only Claude ran (the Rescan worker) ----
@@ -949,8 +944,8 @@ claude_scan_prepare :: proc() {
 	clear(&claude_scan_dirs)
 	if claude_scan_dirs.allocator.procedure == nil do claude_scan_dirs = make([dynamic]Claude_Scan_Dir, heap)
 	for a in claude_accounts(.Claude) do append(&claude_scan_dirs, Claude_Scan_Dir{dir = strings.clone(a.dir, heap), override = strings.clone(claude_project_dir_override(a.dir), heap)})
-	for a in claude_accounts(harness = .Codex) {
-		if s := codex_sessions_dir(a.dir); s != "" do append(&claude_scan_dirs, Claude_Scan_Dir{dir = strings.clone(a.dir, heap), override = strings.clone(s, heap), harness = .Codex})
+	for home in disk_homes(.Codex) {
+		append(&claude_scan_dirs, Claude_Scan_Dir{dir = strings.clone(home.account, heap), override = strings.clone(home.root, heap), harness = .Codex})
 	}
 	for h in claude_scan_home do delete(h, heap)
 	claude_scan_home = {}
@@ -969,13 +964,12 @@ claude_scan_prepare :: proc() {
 claude_scan_projects :: proc(projects: ^[dynamic]Project) {
 	codex_homes := make([dynamic]Disk_Home, context.temp_allocator)
 	for sd in claude_scan_dirs {
-		switch sd.harness {
-		case .Codex:
+		disk := harness_spec(agent_tab_harness(sd.harness)).disk
+		if disk.sessions != nil {
 			append(&codex_homes, Disk_Home{account = sd.dir, root = sd.override})
 			continue
-		case .Agy, .Copilot: continue // none scanned yet
-		case .Claude, .Pi: // Claude Code's projects/, below
 		}
+		if disk.resume == nil do continue
 		root := strings.concatenate({sd.dir, "/projects"}, context.temp_allocator)
 		dirs, err := os.read_all_directory_by_path(root, context.temp_allocator)
 		if err != nil do continue

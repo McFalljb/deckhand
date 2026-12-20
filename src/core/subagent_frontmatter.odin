@@ -77,10 +77,7 @@ subagent_thinking_valid :: proc(raw: string) -> (norm: string, ok: bool) {
 
 subagent_harness_valid :: proc(raw: string) -> (norm: string, ok: bool) {
 	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
-	switch s {
-	case "pi", "claude", "agy", "copilot", "codex":
-		return s, true
-	}
+	if _, found := harness_from_id(s); found do return s, true
 	return "", false
 }
 
@@ -476,103 +473,23 @@ subagent_agy_tool_allowed :: proc(t: string) -> bool {
 subagent_expand_tool_token :: proc(out: ^[dynamic]string, token, harness: string, allocator: runtime.Allocator) {
 	t := strings.trim_space(token)
 	if t == "" do return
-	switch harness {
-	case "pi":
-		switch t {
-		case "read":
-			subagent_append_unique(out, "read", allocator)
-			subagent_append_unique(out, "ls", allocator)
-		case "search":
-			subagent_append_unique(out, "grep", allocator)
-			subagent_append_unique(out, "find", allocator)
-		case "edit":
-			subagent_append_unique(out, "edit", allocator)
-			subagent_append_unique(out, "write", allocator)
-		case "execute":
-			subagent_append_unique(out, "bash", allocator)
-		case "web":
-			subagent_append_unique(out, "web_search", allocator)
-			subagent_append_unique(out, "source_check", allocator)
-			subagent_append_unique(out, "fetch_content", allocator)
-			subagent_append_unique(out, "get_search_content", allocator)
-		case:
-			subagent_append_unique(out, t, allocator)
-		}
-	case "claude":
-		switch t {
-		case "read":
-			subagent_append_unique(out, "Read", allocator)
-		case "search":
-			subagent_append_unique(out, "Grep", allocator)
-			subagent_append_unique(out, "Glob", allocator)
-		case "edit":
-			subagent_append_unique(out, "Edit", allocator)
-			subagent_append_unique(out, "Write", allocator)
-			subagent_append_unique(out, "NotebookEdit", allocator)
-		case "execute":
-			subagent_append_unique(out, "Bash", allocator)
-		case "web":
-			subagent_append_unique(out, "WebSearch", allocator)
-			subagent_append_unique(out, "WebFetch", allocator)
-		case:
-			subagent_append_unique(out, t, allocator)
-		}
-	case "agy":
-		switch t {
-		case "read":
-			subagent_append_unique(out, "read_file", allocator)
-		case "search":
-			subagent_append_unique(out, "read_file", allocator)
-		case "edit":
-			subagent_append_unique(out, "edit_file", allocator)
-			subagent_append_unique(out, "write_file", allocator)
-		case "execute":
-			subagent_append_unique(out, "run_command", allocator)
-		case "web":
-			subagent_append_unique(out, "search_web", allocator)
-		case:
-			if subagent_agy_tool_allowed(t) {
-				subagent_append_unique(out, t, allocator)
-			}
-		}
-	case "copilot":
-		switch t {
-		case "read":
-			subagent_append_unique(out, "read", allocator)
-			subagent_append_unique(out, "ls", allocator)
-		case "search":
-			subagent_append_unique(out, "grep", allocator)
-			subagent_append_unique(out, "glob", allocator)
-		case "edit":
-			subagent_append_unique(out, "edit", allocator)
-			subagent_append_unique(out, "write", allocator)
-		case "execute":
-			subagent_append_unique(out, "bash", allocator)
-		case "web":
-			subagent_append_unique(out, "web_search", allocator)
-			subagent_append_unique(out, "web_fetch", allocator)
-		case:
-			subagent_append_unique(out, t, allocator)
-		}
-	case "codex":
-		switch t {
-		case "read":
-			subagent_append_unique(out, "read", allocator)
-		case "search":
-			subagent_append_unique(out, "search", allocator)
-		case "edit":
-			subagent_append_unique(out, "edit", allocator)
-			subagent_append_unique(out, "write", allocator)
-		case "execute":
-			subagent_append_unique(out, "shell", allocator)
-		case "web":
-			subagent_append_unique(out, "web_search", allocator)
-		case:
-			subagent_append_unique(out, t, allocator)
-		}
-	case:
+	h, known := harness_from_id(harness)
+	if !known {
 		subagent_append_unique(out, t, allocator)
+		return
 	}
+	tools := harness_spec(h).tools
+	names: []string
+	switch t {
+	case "read":    names = tools.read
+	case "search":  names = tools.search
+	case "edit":    names = tools.edit
+	case "execute": names = tools.execute
+	case "web":     names = tools.web
+	case:
+		if tools.allowed == nil || tools.allowed(t) do subagent_append_unique(out, t, allocator)
+	}
+	for name in names do subagent_append_unique(out, name, allocator)
 }
 
 // Maps portable capability tokens (`read`, `search`, `edit`, `execute`, `web`) and explicit

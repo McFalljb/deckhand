@@ -240,12 +240,7 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 	switch f.codec {
 	case "inverse": kv_bool(w, f.key, !(^bool)(data)^) // no_focus as focus
 	case "harness_ct": // a Claude command's harness: "codex" or nothing (Claude's wire is unchanged)
-		switch (^Harness)(data)^ {
-		case .Codex:       kv_str(w, f.key, "codex")
-		case .Agy:         kv_str(w, f.key, "agy")
-		case .Copilot:     kv_str(w, f.key, "copilot")
-		case .Claude, .Pi:
-		}
+		if h := (^Harness)(data)^; !harness_is_claude(h) do kv_str(w, f.key, harness_word(h))
 	case "images": write_prompt_images(w.b, (^[]Prompt_Image)(data)^)
 	case "int_list":
 		vals := (^[]int)(data)^
@@ -419,12 +414,7 @@ write_command_hook :: proc(w: ^Jw, cmd: Command, mode: Cmd_Mode) -> bool {
 	case New_Claude_Session: // the log's order is not the wire's
 		if mode == .Wire do return false
 		kv_u64(w, "project_id", c.project_id)
-		switch c.harness {
-		case .Codex:       kv_str(w, "harness", "codex")
-		case .Agy:         kv_str(w, "harness", "agy")
-		case .Copilot:     kv_str(w, "harness", "copilot")
-		case .Claude, .Pi:
-		}
+		if !harness_is_claude(c.harness) do kv_str(w, "harness", harness_word(c.harness))
 		if c.account != "" do kv_str(w, "account", c.account)
 		if c.cwd != "" do kv_str(w, "cwd", c.cwd)
 		if len(c.args) > 0 do kv_u64(w, "argc", u64(len(c.args)))

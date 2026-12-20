@@ -106,61 +106,7 @@ codex_access_choices :: proc(args: []string) -> []Codex_Access {
 // The mode a tab's start flags set ("" = none stated, or none worth a badge). args: as they went
 // (the defaults in).
 claude_mode_of_args :: proc(h: Harness, args: []string) -> string {
-	switch h {
-	case .Agy:
-		// skipping permissions first, else the last --mode (agy 1.5.18: accept-edits, auto, plan)
-		mode := ""
-		for a, i in args {
-			if a == "--dangerously-skip-permissions" || a == "--dangerously-skip-permissions=true" do return "bypassPermissions"
-			v := ""
-			if a == "--mode" do v = i + 1 < len(args) ? args[i + 1] : ""
-			else if strings.has_prefix(a, "--mode=") do v = a[len("--mode="):]
-			else do continue
-			switch v {
-			case "accept-edits": mode = "acceptEdits"
-			case "plan":         mode = "plan"
-			case "auto":         mode = "auto"
-			case:                mode = "" // agy warns and runs its default
-			}
-		}
-		return mode
-	case .Codex:
-		// the strongest, whatever the order: bypass, full access, never asks, approves for you
-		rank := 0
-		for c in codex_access_choices(args) {
-			r := 0
-			switch c.what {
-			case "bypass":                          r = 4
-			case "sandbox", "sandbox_mode":         if c.value == "danger-full-access" do r = 3
-			case "approval", "approval_policy":     if c.value == "never" do r = 2
-			case "approve-for-me":                  r = 1
-			}
-			rank = max(rank, r)
-		}
-		switch rank {
-		case 4: return CODEX_MODE_BYPASS
-		case 3: return CODEX_MODE_FULL_ACCESS
-		case 2: return CODEX_MODE_NEVER_ASKS
-		case 1: return CODEX_MODE_APPROVES
-		}
-		return ""
-	case .Copilot:
-		for a in args {
-			if a == "--allow-all" || a == "--yolo" do return "bypassPermissions"
-		}
-		return ""
-	case .Claude, .Pi: // Claude Code's flags, below
-	}
-	mode := ""
-	for a, i in args {
-		if a == "--dangerously-skip-permissions" do return "bypassPermissions"
-		v := ""
-		if a == "--permission-mode" do v = i + 1 < len(args) ? args[i + 1] : ""
-		else if strings.has_prefix(a, "--permission-mode=") do v = a[len("--permission-mode="):]
-		else do continue
-		if w := claude_mode_word(v); w != "" do mode = w
-	}
-	return mode == "default" ? "" : mode
+	return harness_spec(agent_tab_harness(h)).mode_of_args(args)
 }
 
 // Tabs whose process started with skip-permissions (their flags said bypass): their badge is not

@@ -50,9 +50,15 @@
 @unit | | | | src/core/fs_read.odin
 @unit | | | | src/core/fsio.odin
 @unit | | | | src/core/fsio_cred.odin
+@unit | | | | src/core/fsio_stage.odin
 @unit | | | | src/core/fsio_write.odin
 @unit | | | | src/core/fsnap.odin
+@unit | | | | src/core/harness_agy.odin
 @unit | | | | src/core/harness_caps.odin
+@unit | | | | src/core/harness_claude.odin
+@unit | | | | src/core/harness_codex.odin
+@unit | | | | src/core/harness_copilot.odin
+@unit | | | | src/core/harness_pi.odin
 @unit | | | | src/core/hello_proof.odin
 @unit | | | | src/core/instance.odin
 @unit | | | | src/core/ledger.odin

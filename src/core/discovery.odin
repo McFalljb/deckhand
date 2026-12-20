@@ -438,10 +438,17 @@ disc_projects_hash :: proc() -> u64 {
 @(private = "file")
 disc_accounts_hash :: proc() -> u64 {
 	h := hash.fnv64a(nil)
-	for env_name in ([5]string{"PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "HOME"}) {
-		v := os.get_env(env_name, context.temp_allocator)
-		h = hash.fnv64a(transmute([]u8)env_name, h)
+	env_vals := [5]string{
+		os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator),
+		os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator),
+		os.get_env("CODEX_HOME", context.temp_allocator),
+		os.get_env("COPILOT_HOME", context.temp_allocator),
+		os.get_env("HOME", context.temp_allocator),
+	}
+	for v in env_vals {
 		h = hash.fnv64a(transmute([]u8)v, h)
+		sep := [1]u8{0}
+		h = hash.fnv64a(sep[:], h)
 	}
 	h = hash.fnv64a(transmute([]u8)customization_home_override, h)
 	for &a in state.settings.claude_accounts {

@@ -229,12 +229,17 @@
 ---@field atlas? table
 ---@field settings? table
 ---@field status? table
+---@field desk? table
 ---@field usage? table
 ---@field tools? table
 ---@field mods? table
 ---@field notifications? table
 ---@field attention? table
 ---@field client? {profile: UiProfile, platform: string, width_class: "wide"|"medium"|"narrow", height_class: "tall"|"short", caps: {surfaces: boolean, local_window: boolean}}
+---@field actions? table
+---@field navigation? table
+---@field library? table Bundled components only
+---@field services? table
 
 ---The deck.ui.inspect() snapshot (bundled components; select or an intent).
 ---@class DeckUiSnapshot
@@ -354,11 +359,14 @@ return {
 		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "render", "replace_parent", "reveal", "role", "save_key", "selected", "shortcut", "size", "src",
 		"tabular", "text", "title", "tone", "value", "view", "w", "weight", "wrap",
 	},
-	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections"},
+	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections", "picker.library"},
+	-- Core projections in delivery order.
 	selectors = {
 		"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas",
-		"settings", "status", "usage", "tools", "mods", "notifications", "attention", "client",
+		"settings", "status", "desk", "usage", "tools", "mods", "notifications", "attention", "client",
+		"actions", "navigation", "library", "services",
 	},
+	bundled_selectors = {"library"},
 	tokens = {
 		"accent", "atlas_accent", "atlas_bg", "atlas_line", "atlas_sel", "bg",
 		"bg_app", "bg_elevated", "bg_field", "bg_overlay", "bg_panel", "bg_sidebar",

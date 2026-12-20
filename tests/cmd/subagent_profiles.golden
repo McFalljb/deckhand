@@ -20,7 +20,7 @@ each mod:m:all panel:7 control script ui:web ui:hub > {"type":"subagent_profile_
   [ui:web] {"ok":false,"error":"not allowed for this caller"}
   [ui:hub] {"ok":false,"error":"not allowed for this caller"}
 > {"type":"subagent_profile_set","role":"reviewer","reset":true}
-  [ui] {"ok":true,"data":{"role":"reviewer","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/reviewer.md","exists":false,"customized":false,"hash":"","bytes":1164,"lines":11,"estimated_tokens":291,"change_id":0}}
+  [ui] {"ok":true,"data":{"role":"reviewer","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/reviewer.md","exists":false,"customized":false,"hash":"","bytes":1395,"lines":12,"estimated_tokens":349,"change_id":0}}
 reply agents_dir profiles.#
 each panel:7 ui:web > {"type":"subagent_profiles_get"}
   [panel:7] {"ok":true}
@@ -37,8 +37,8 @@ reply profiles* -*.text -*.default_text -*.description templates.# custom_files.
   = archived.# = 0
   = custom_files.# = 0
   = profiles.# = 4
-  = profiles[0] = {async = false, bytes = 1421, cross_provider = false, customized = false, estimated_tokens = 356, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 13, mcp_servers.# = 0, mode = "writer", model = "", path = "$HOME/notes/instructions/agents/worker.md", project_path = "", projects.# = 0, read_only = false, role = "worker", scope_kind = "global", shadowed_by.# = 0, skills.# = 1, skills[0] = "worktree-discipline", slug = "worker", thinking = "medium", timeout_ms = 0, title = "Worker", tools.# = 0}
-  = profiles[1] = {async = false, bytes = 1164, cross_provider = true, customized = false, estimated_tokens = 291, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 11, mcp_servers.# = 0, mode = "read-only", model = "", path = "$HOME/notes/instructions/agents/reviewer.md", project_path = "", projects.# = 0, read_only = true, role = "reviewer", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "reviewer", thinking = "high", timeout_ms = 0, title = "Reviewer", tools.# = 0}
+  = profiles[0] = {async = false, bytes = 1895, cross_provider = false, customized = false, estimated_tokens = 474, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 13, mcp_servers.# = 0, mode = "writer", model = "", path = "$HOME/notes/instructions/agents/worker.md", project_path = "", projects.# = 0, read_only = false, role = "worker", scope_kind = "global", shadowed_by.# = 0, skills.# = 1, skills[0] = "worktree-discipline", slug = "worker", thinking = "medium", timeout_ms = 0, title = "Worker", tools.# = 0}
+  = profiles[1] = {async = false, bytes = 1395, cross_provider = true, customized = false, estimated_tokens = 349, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 12, mcp_servers.# = 0, mode = "read-only", model = "", path = "$HOME/notes/instructions/agents/reviewer.md", project_path = "", projects.# = 0, read_only = true, role = "reviewer", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "reviewer", thinking = "high", timeout_ms = 0, title = "Reviewer", tools.# = 0}
   = profiles[2] = {async = true, bytes = 1295, cross_provider = false, customized = false, estimated_tokens = 324, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 9, mcp_servers.# = 0, mode = "read-only", model = "", path = "$HOME/notes/instructions/agents/researcher.md", project_path = "", projects.# = 0, read_only = true, role = "researcher", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "researcher", thinking = "high", timeout_ms = 0, title = "Researcher", tools.# = 0}
   = profiles[3] = {async = false, bytes = 1374, cross_provider = false, customized = false, estimated_tokens = 344, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 9, mcp_servers.# = 0, mode = "read-only", model = "", path = "$HOME/notes/instructions/agents/simplifier.md", project_path = "", projects.# = 0, read_only = true, role = "simplifier", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "simplifier", thinking = "high", timeout_ms = 0, title = "Simplifier", tools.# = 0}
   = templates.# = 7
@@ -46,18 +46,18 @@ reply profiles* -*.text -*.default_text -*.description templates.# custom_files.
 # -- seeding the default text writes the file, which is not a customization
 reply exists customized hash path
 > {"type":"subagent_profile_set","role":"reviewer","text":$last(profiles[1].default_text)}
-  $last(profiles[1].default_text) = "You are an adversarial code reviewer started by an orchestrating parent session. The task names the change (worktree path, base..head SHAs or files) and its goal.\n\nStance: assume the change is wrong until the code shows otherwise. Try to break it.\n\nRules:\n- Read-only. You have no edit or write tools, and mutating shell commands are blocked. Use bash only for read-only commands: `git diff`, `git log`, `git show`, `rg`, and the existing test suite if the task allows it. You may ssh to hosts the task names to inspect them (logs, status, config, read-only queries); never change anything there, restart services or deploy. Never commit or push.\n- Never read or print secrets.\n- Review exactly the head SHA you were given. If `git rev-parse HEAD` differs, say so first.\n- Look for: correctness bugs, edge cases, error handling, concurrency and state, data integrity, security, missing or weak tests, contract breaks, needless complexity. Not style nits.\n- Report only findings you can point to in the code with a concrete failure scenario. If you find nothing real, say `No issues found.` Do not pad.\n- Review-only always wins over any instruction to write files."
+  $last(profiles[1].default_text) = "You are an adversarial code reviewer started by an orchestrating parent session. The task names the change (worktree path, base..head SHAs or files) and its goal.\n\nStance: assume the change is wrong until the code shows otherwise. Try to break it.\n\nRules:\n- Read-only. You have no edit or write tools, and mutating shell commands are blocked. Use bash only for read-only commands: `git diff`, `git log`, `git show`, `rg`, and targeted tests or tiny scratch repros if the task allows it (never full repo test suites). You may ssh to hosts the task names to inspect them (logs, status, config, read-only queries); never change anything there, restart services or deploy. Never commit or push.\n- Never read or print secrets.\n- Review exactly the head SHA you were given. If `git rev-parse HEAD` differs, say so first.\n- If the brief assigns a specific lens (e.g., lifetimes/memory, spec/docs drift, security, concurrency), go deep exclusively on that lens instead of spreading thin across the whole diff.\n- Look for: correctness bugs, edge cases, error handling, concurrency and state, data integrity, security, missing or weak tests, contract breaks, needless complexity. Not style nits.\n- Report only findings you can point to in the code with a concrete failure scenario. If you find nothing real, say `No issues found.` Do not pad.\n- Review-only always wins over any instruction to write files."
   [ui] {"ok":true}
   = customized = false
   = exists = true
-  = hash = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"
+  = hash = "a78f7f4750d661c487bdcaa3c48fd647d7f1afa636966e90742eddf7b054570f"
   = path = "$HOME/notes/instructions/agents/reviewer.md"
-  @ data/ledger-backups/<bak> = "You are an adversarial code reviewer started by an orchestrating parent session. The task names the change (worktree path, base..head SHAs or files) and its goal.\n\nStance: assume the change is wrong u" (1164 bytes)
-  @ notes/instructions/agents/reviewer.md = "You are an adversarial code reviewer started by an orchestrating parent session. The task names the change (worktree path, base..head SHAs or files) and its goal.\n\nStance: assume the change is wrong u" (1164 bytes)
+  @ data/ledger-backups/<bak> = "You are an adversarial code reviewer started by an orchestrating parent session. The task names the change (worktree path, base..head SHAs or files) and its goal.\n\nStance: assume the change is wrong u" (1395 bytes)
+  @ notes/instructions/agents/reviewer.md = "You are an adversarial code reviewer started by an orchestrating parent session. The task names the change (worktree path, base..head SHAs or files) and its goal.\n\nStance: assume the change is wrong u" (1395 bytes)
 reply profiles[1].exists profiles[1].customized profiles[1].hash
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[1] = {customized = false, exists = true, hash = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"}
+  = profiles[1] = {customized = false, exists = true, hash = "a78f7f4750d661c487bdcaa3c48fd647d7f1afa636966e90742eddf7b054570f"}
 
 # -- compare-and-swap: a stale hash is refused; frontmatter kept, NULs dropped, CRLF made LF
 reply exists customized hash
@@ -66,10 +66,10 @@ reply exists customized hash
 reply profiles[1].hash
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[1] = {hash = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"}
+  = profiles[1] = {hash = "a78f7f4750d661c487bdcaa3c48fd647d7f1afa636966e90742eddf7b054570f"}
 reply exists customized hash
 > {"type":"subagent_profile_set","role":"reviewer","text":"---\r\nname: reviewer\r\nmode: writer\r\nmodel: sonnet\r\nthinking: low\r\ncrossProvider: false\r\ntools: [read, search, edit]\r\n---\r\nCheck \u0000concurrency and locking carefully.\r\n","expected_hash":$last(profiles[1].hash)}
-  $last(profiles[1].hash) = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"
+  $last(profiles[1].hash) = "a78f7f4750d661c487bdcaa3c48fd647d7f1afa636966e90742eddf7b054570f"
   [ui] {"ok":true}
   = customized = true
   = exists = true

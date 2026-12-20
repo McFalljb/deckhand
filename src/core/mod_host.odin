@@ -787,75 +787,70 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	has_id, has_ver, has_api := false, false, false
 
-	it := toml_flat_iter_init(toml_src, strict_basic_strings = true, allocator = context.temp_allocator)
-	for entry in toml_flat_next(&it, context.temp_allocator) {
-		switch entry.kind {
+	it := toml_scan_iter_init(toml_src, allocator = context.temp_allocator)
+	for ev in toml_scan_next(&it, context.temp_allocator) {
+		switch ev.kind {
 		case .Table:
-			if entry.line == "[mod]" do continue
-			return {}, false, fmt.tprintf("unsupported TOML section %q", entry.line)
+			if !ev.header.is_array && len(ev.header.parts) == 1 && !ev.header.parts[0].quoted && ev.header.parts[0].value == "mod" do continue
+			return {}, false, fmt.tprintf("unsupported TOML section %q", ev.raw)
 		case .Malformed:
-			return {}, false, fmt.tprintf("malformed line in mod.toml: %q", cut_utf8(entry.line, 40))
+			return {}, false, fmt.tprintf("malformed line in mod.toml: %q", cut_utf8(ev.raw, 40))
 		case .Key_Value:
 		}
 
-		key, val_raw := entry.key, entry.raw
+		key, val := ev.key, ev.value
 		if key in seen do return {}, false, fmt.tprintf("duplicate key %q in mod.toml", key)
 		seen[key] = true
 
 		switch key {
 		case "id":
-			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || !mod_id_ok(v) do return {}, false, "invalid mod id in mod.toml"
-			out.id = v
+			if !ev.is_string || !mod_id_ok(val) do return {}, false, "invalid mod id in mod.toml"
+			out.id = val
 			has_id = true
 		case "version":
-			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || v == "" || len(v) > 64 do return {}, false, "invalid version in mod.toml"
-			out.version = v
+			if !ev.is_string || val == "" || len(val) > 64 do return {}, false, "invalid version in mod.toml"
+			out.version = val
 			has_ver = true
 		case "api":
-			if strings.has_prefix(val_raw, "\"") {
-				v, vok := toml_parse_string(val_raw, context.temp_allocator)
-				if !vok || v != "1" do return {}, false, "unsupported api version (expected 1)"
+			if ev.is_string {
+				if val != "1" do return {}, false, "unsupported api version (expected 1)"
 				out.api = 1
 			} else {
-				n, nok := strconv.parse_int(val_raw, 10)
+				n, nok := strconv.parse_int(val, 10)
 				if !nok || n != 1 do return {}, false, "unsupported api version (expected 1)"
 				out.api = n
 			}
 			has_api = true
 		case "name":
-			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || len(v) > 128 do return {}, false, "invalid name in mod.toml"
-			out.name = mod_sanitize_label(v, 128, context.temp_allocator)
+			if !ev.is_string || len(val) > 128 do return {}, false, "invalid name in mod.toml"
+			out.name = mod_sanitize_label(val, 128, context.temp_allocator)
 		case "description":
-			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || len(v) > 512 do return {}, false, "invalid description in mod.toml"
-			out.description = mod_sanitize_label(v, 512, context.temp_allocator)
+			if !ev.is_string || len(val) > 512 do return {}, false, "invalid description in mod.toml"
+			out.description = mod_sanitize_label(val, 512, context.temp_allocator)
 		case "created_by":
-			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || (v != "user" && v != "agent") do return {}, false, "created_by must be \"user\" or \"agent\""
-			out.created_by = v
+			if !ev.is_string || (val != "user" && val != "agent") do return {}, false, "created_by must be \"user\" or \"agent\""
+			out.created_by = val
 		case "claim":
-			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || len(v) > MOD_CLAIM_MAX do return {}, false, "invalid claim in mod.toml"
-			out.claim = mod_sanitize_label(v, MOD_CLAIM_MAX, context.temp_allocator)
+			if !ev.is_string || len(val) > MOD_CLAIM_MAX do return {}, false, "invalid claim in mod.toml"
+			out.claim = mod_sanitize_label(val, MOD_CLAIM_MAX, context.temp_allocator)
 		case "metric":
-			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || len(v) > MOD_METRIC_MAX do return {}, false, "invalid metric in mod.toml"
-			out.metric = mod_sanitize_label(v, MOD_METRIC_MAX, context.temp_allocator)
+			if !ev.is_string || len(val) > MOD_METRIC_MAX do return {}, false, "invalid metric in mod.toml"
+			out.metric = mod_sanitize_label(val, MOD_METRIC_MAX, context.temp_allocator)
 		case "baseline_metric":
-			fv, fok := strconv.parse_f64(val_raw)
+			if ev.is_string do return {}, false, "baseline_metric must be a finite non-negative number"
+			fv, fok := strconv.parse_f64(val)
 			if !fok || math.is_nan(fv) || math.is_inf(fv, 0) || fv < 0 {
 				return {}, false, "baseline_metric must be a finite non-negative number"
 			}
 			out.baseline_metric = fv
 		case "enabled":
-			if val_raw == "true" do out.enabled = true
-			else if val_raw == "false" do out.enabled = false
+			if ev.is_string do return {}, false, "enabled must be true or false"
+			if val == "true" do out.enabled = true
+			else if val == "false" do out.enabled = false
 			else do return {}, false, "enabled must be true or false"
 		case "capabilities":
-			arr, aok := toml_parse_string_array(val_raw, context.temp_allocator)
+			if ev.is_string do return {}, false, "invalid capabilities array in mod.toml"
+			arr, aok := toml_parse_string_array(val, context.temp_allocator)
 			if !aok do return {}, false, "invalid capabilities array in mod.toml"
 			caps: Mod_Caps
 			for cn in arr {
@@ -865,20 +860,19 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 			}
 			out.capabilities = caps
 		case "icon":
-			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || !mod_icon_ok(v) do return {}, false, "icon must be one of Deckhand's icon names (docs/GUIDE.md, Mods and capabilities)"
-			out.icon = v
+			if !ev.is_string || !mod_icon_ok(val) do return {}, false, "icon must be one of Deckhand's icon names (docs/GUIDE.md, Mods and capabilities)"
+			out.icon = val
 		case "open":
-			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok do return {}, false, "invalid open in mod.toml"
-			if _, _, pok := mod_open_parse(v); !pok {
+			if !ev.is_string do return {}, false, "invalid open in mod.toml"
+			if _, _, pok := mod_open_parse(val); !pok {
 				return {}, false, "open must be details, action:<action id>, service:<name> or url:<http(s)://127.0.0.1, localhost or [::1] with a port from 1024>"
 			}
-			out.open = v
+			out.open = val
 		case:
 			return {}, false, fmt.tprintf("unknown key %q in mod.toml", key)
 		}
 	}
+	if it.failed do return {}, false, "malformed value in mod.toml"
 
 	if !has_id do return {}, false, "mod.toml missing required key \"id\""
 	if !has_ver do return {}, false, "mod.toml missing required key \"version\""

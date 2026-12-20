@@ -16,7 +16,7 @@ package core
 //   - Codex CLI:   <export_root>/codex-deckhand/<sha16>/deckhand-<slug>.toml (+ -c overrides)
 
 import "base:runtime"
-import "core:crypto"
+import "core:time"
 import "core:crypto/sha2"
 import "core:encoding/endian"
 import "core:encoding/hex"
@@ -58,26 +58,12 @@ Subagent_Export_Entry :: struct {
 	permission_mode: string,
 }
 
-Subagent_Staged_File :: struct {
-	rel:  string,
-	data: string,
-	exec: bool,
+// The actual published basename may differ from the content hash.
+@(private = "file")
+subagent_stages: [Harness]struct {
+	mu: sync.Mutex,
+	tabs: map[u64]string,
 }
-
-@(private = "file")
-agy_staged_mu: sync.Mutex
-@(private = "file")
-agy_staged_tabs: map[u64]string
-
-@(private = "file")
-copilot_staged_mu: sync.Mutex
-@(private = "file")
-copilot_staged_tabs: map[u64]string
-
-@(private = "file")
-codex_staged_mu: sync.Mutex
-@(private = "file")
-codex_staged_tabs: map[u64]string
 
 // ---- UTF-8, scalar, YAML, and MCP sanitization helpers ----
 
@@ -673,7 +659,7 @@ subagent_collect_for_harness :: proc(
 // ---- shared content-addressed staging helper ----
 
 @(private = "file")
-subagent_export_hash_files :: proc(files: []Subagent_Staged_File, allocator := context.temp_allocator) -> string {
+subagent_export_hash_files :: proc(files: []Fsio_Stage_File, allocator := context.temp_allocator) -> string {
 	hctx: sha2.Context_256
 	sha2.init_256(&hctx)
 	for f in files {
@@ -688,93 +674,33 @@ subagent_export_hash_files :: proc(files: []Subagent_Staged_File, allocator := c
 	return strings.clone(full_hex[:16], allocator)
 }
 
-@(private = "file")
-subagent_export_target_files_present :: proc(target_dir: string, files: []Subagent_Staged_File) -> bool {
-	if ok_t, _, _ := subagent_verify_dir_nofollow(target_dir); !ok_t do return false
-	for f in files {
-		full := fmt.tprintf("%s/%s", target_dir, f.rel)
-		if !os.is_file(full) || memory_is_symlink_path(full) do return false
-	}
-	return true
+subagent_export_stage_tree :: proc(h: Harness, tab_id: u64, subdirs: []string, files: []Fsio_Stage_File, allocator := context.temp_allocator) -> string {
+	root := skills_harness_export_root()
+	if root == "" || len(files) == 0 do return ""
+	fd := skills_open_export_dir(fmt.tprintf("%s/%s", root, harness_spec(h).stage_subdir), true)
+	if fd < 0 do return ""
+	defer posix.close(fd)
+	path := fd_real_path(fd)
+	if path == "" do return ""
+	tree := make(Fsio_Stage_Tree, context.temp_allocator)
+	for dir in subdirs do tree[dir] = nil
+	for &f in files do tree[f.rel] = &f
+	if len(tree) != len(files) + len(subdirs) do return ""
+	hash := subagent_export_hash_files(files)
+	stage := &subagent_stages[h]
+	sync.guard(&stage.mu)
+	name := fsio_stage_publish_dir(fd, hash, tree, fsio_stage_matches)
+	if name == "" do return ""
+	assert(skill_is_proj_hash_dir(name))
+	subagent_staged_track_and_gc(&stage.tabs, h, tab_id, fd, name, hash)
+	return fmt.aprintf("%s/%s", path, name, allocator = allocator)
 }
 
 @(private = "file")
-subagent_export_stage_tree :: proc(
-	stage_subdir: string,
-	subdirs: []string,
-	files: []Subagent_Staged_File,
-	allocator := context.temp_allocator,
-) -> (target_dir: string, real_stage_root: string, sha16: string, ok: bool) {
-	exp_root := skills_harness_export_root(context.temp_allocator)
-	if exp_root == "" || len(files) == 0 do return "", "", "", false
-
-	sha16 = subagent_export_hash_files(files, allocator)
-
-	real_exp, eerr := memory_ensure_dir_nofollow(exp_root)
-	if eerr != "" do return "", "", "", false
-	stage_root := fmt.tprintf("%s/%s", real_exp, stage_subdir)
-	sroot, serr := memory_ensure_dir_nofollow(stage_root)
-	if serr != "" do return "", "", "", false
-	real_stage_root = strings.clone(sroot, allocator)
-
-	target_dir = fmt.aprintf("%s/%s", real_stage_root, sha16, allocator = allocator)
-	if subagent_export_target_files_present(target_dir, files) {
-		claude_stage_touch_mtime(target_dir)
-		return target_dir, real_stage_root, sha16, true
-	}
-
-	rnd: [6]u8
-	crypto.rand_bytes(rnd[:])
-	tmp_dir := fmt.tprintf("%s/.tmp-%d-%s", real_stage_root, int(posix.getpid()), string(hex.encode(rnd[:], context.temp_allocator)))
-
-	dir_ok := claude_stage_mkdir(tmp_dir)
-	if dir_ok {
-		for sub in subdirs {
-			if !claude_stage_mkdir(fmt.tprintf("%s/%s", tmp_dir, sub)) {
-				dir_ok = false
-				break
-			}
-		}
-	}
-	if dir_ok {
-		for f in files {
-			if !claude_stage_write_file(fmt.tprintf("%s/%s", tmp_dir, f.rel), f.data, f.exec) {
-				dir_ok = false
-				break
-			}
-		}
-	}
-	if !dir_ok {
-		skill_remove_tree_nofollow(real_stage_root, tmp_dir)
-		return "", "", "", false
-	}
-
-	ctmp := strings.clone_to_cstring(tmp_dir, context.temp_allocator)
-	ctgt := strings.clone_to_cstring(target_dir, context.temp_allocator)
-	if posix.rename(ctmp, ctgt) == 0 {
-		return target_dir, real_stage_root, sha16, true
-	}
-	skill_remove_tree_nofollow(real_stage_root, tmp_dir)
-	if subagent_export_target_files_present(target_dir, files) {
-		claude_stage_touch_mtime(target_dir)
-		return target_dir, real_stage_root, sha16, true
-	}
-	return "", "", "", false
-}
-
-@(private = "file")
-subagent_staged_track_and_gc_harness :: proc(
-	mu: ^sync.Mutex,
-	tabs: ^map[u64]string,
-	expected_harness: Harness,
-	tab_id: u64,
-	cur_hash, real_stage_root: string,
-) {
+subagent_staged_track_and_gc :: proc(tabs: ^map[u64]string, expected_harness: Harness, tab_id: u64, fd: posix.FD, cur_hash, requested: string) {
 	keep := make(map[string]bool, 8, context.temp_allocator)
-	keep[strings.clone(cur_hash, context.temp_allocator)] = true
-
-	sync.lock(mu)
-	defer sync.unlock(mu)
+	keep[cur_hash] = true
+	keep[requested] = true // never collect the occupied destination on a fallback
 
 	if tab_id != 0 {
 		if old, ok := tabs^[tab_id]; ok {
@@ -812,14 +738,22 @@ subagent_staged_track_and_gc_harness :: proc(
 		}
 	}
 
-	claude_staged_gc_locked(real_stage_root, keep)
+	max_age := claude_staged_gc_max_age_override >= 0 ? claude_staged_gc_max_age_override : CLAUDE_STAGED_GC_MAX_AGE_SECS
+	now := time.time_to_unix(time.now())
+	names, _ := fsio_names_at(fd)
+	for name in names {
+		if !skill_is_proj_hash_dir(name) || keep[name] do continue
+		st: posix.stat_t
+		if posix.fstatat(fd, strings.clone_to_cstring(name, context.temp_allocator), &st, {.SYMLINK_NOFOLLOW}) != .OK do continue
+		if posix.S_ISDIR(st.st_mode) && now - i64(st.st_mtim.tv_sec) >= max_age do fsio_remove_tree_at(fd, name)
+	}
 }
 
-@(private = "file")
-subagent_staged_forget_map :: proc(mu: ^sync.Mutex, tabs: ^map[u64]string, tab_id: u64) {
+subagent_staged_forget :: proc(h: Harness, tab_id: u64) {
 	if tab_id == 0 do return
-	sync.lock(mu)
-	defer sync.unlock(mu)
+	stage := &subagent_stages[h]
+	sync.guard(&stage.mu)
+	tabs := &stage.tabs
 	if h, ok := tabs^[tab_id]; ok {
 		delete(h)
 		delete_key(tabs, tab_id)
@@ -828,21 +762,6 @@ subagent_staged_forget_map :: proc(mu: ^sync.Mutex, tabs: ^map[u64]string, tab_i
 		delete(tabs^)
 		tabs^ = nil
 	}
-}
-
-@(private = "package")
-agy_staged_forget :: proc(tab_id: u64) {
-	subagent_staged_forget_map(&agy_staged_mu, &agy_staged_tabs, tab_id)
-}
-
-@(private = "package")
-copilot_staged_forget :: proc(tab_id: u64) {
-	subagent_staged_forget_map(&copilot_staged_mu, &copilot_staged_tabs, tab_id)
-}
-
-@(private = "package")
-codex_staged_forget :: proc(tab_id: u64) {
-	subagent_staged_forget_map(&codex_staged_mu, &codex_staged_tabs, tab_id)
 }
 
 // ---- Claude Code exporter (--plugin-dir + optional --agents JSON) ----
@@ -929,12 +848,12 @@ subagent_render_claude_entry_md :: proc(entry: Subagent_Export_Entry, allocator 
 }
 
 @(private = "package")
-subagent_export_claude_agents :: proc(project_cwd: string = "", allocator := context.temp_allocator, tools: ^Catalog_Launch = nil) -> [dynamic]Subagent_Staged_File {
+subagent_export_claude_agents :: proc(project_cwd: string = "", allocator := context.temp_allocator, tools: ^Catalog_Launch = nil) -> [dynamic]Fsio_Stage_File {
 	entries := subagent_collect_for_harness("claude", project_cwd, context.temp_allocator, tools)
-	out := make([dynamic]Subagent_Staged_File, 0, len(entries), allocator)
+	out := make([dynamic]Fsio_Stage_File, 0, len(entries), allocator)
 	for entry in entries {
 		rendered := subagent_render_claude_entry_md(entry, allocator)
-		append(&out, Subagent_Staged_File {
+		append(&out, Fsio_Stage_File {
 			rel  = fmt.aprintf("agents/%s.md", entry.slug, allocator = allocator),
 			data = rendered,
 			exec = false,
@@ -1209,19 +1128,16 @@ subagent_stage_agy_plugin :: proc(tab_id: u64 = 0, allocator := context.temp_all
 	entries := subagent_collect_for_harness("agy", "", context.temp_allocator, tools)
 	if len(entries) == 0 do return ""
 
-	files := make([dynamic]Subagent_Staged_File, 0, len(entries) + 1, context.temp_allocator)
-	append(&files, Subagent_Staged_File{rel = "plugin.json", data = AGY_SUBAGENTS_PLUGIN_JSON})
+	files := make([dynamic]Fsio_Stage_File, 0, len(entries) + 1, context.temp_allocator)
+	append(&files, Fsio_Stage_File{rel = "plugin.json", data = AGY_SUBAGENTS_PLUGIN_JSON})
 	for entry in entries {
-		append(&files, Subagent_Staged_File {
+		append(&files, Fsio_Stage_File {
 			rel  = fmt.tprintf("agents/%s.md", entry.slug),
 			data = subagent_render_agy_agent_md(entry, context.temp_allocator),
 		})
 	}
 
-	target_dir, real_stage_root, sha16, ok := subagent_export_stage_tree("agy-subagents", {"agents"}, files[:], allocator)
-	if !ok do return ""
-	subagent_staged_track_and_gc_harness(&agy_staged_mu, &agy_staged_tabs, .Agy, tab_id, sha16, real_stage_root)
-	return target_dir
+	return subagent_export_stage_tree(.Agy, tab_id, {"agents"}, files[:], allocator)
 }
 
 // ---- GitHub Copilot CLI exporter ----
@@ -1419,19 +1335,16 @@ copilot_staged_agents_plugin_dir :: proc(
 	entries := subagent_collect_for_harness("copilot", project_cwd, context.temp_allocator, tools)
 	if len(entries) == 0 do return ""
 
-	files := make([dynamic]Subagent_Staged_File, 0, len(entries) + 1, context.temp_allocator)
-	append(&files, Subagent_Staged_File{rel = "plugin.json", data = COPILOT_SUBAGENTS_PLUGIN_JSON})
+	files := make([dynamic]Fsio_Stage_File, 0, len(entries) + 1, context.temp_allocator)
+	append(&files, Fsio_Stage_File{rel = "plugin.json", data = COPILOT_SUBAGENTS_PLUGIN_JSON})
 	for entry in entries {
-		append(&files, Subagent_Staged_File {
+		append(&files, Fsio_Stage_File {
 			rel  = fmt.tprintf("agents/%s.agent.md", entry.slug),
 			data = subagent_render_copilot_agent_md(entry, context.temp_allocator),
 		})
 	}
 
-	target_dir, real_stage_root, sha16, ok := subagent_export_stage_tree("copilot-deckhand", {"agents"}, files[:], allocator)
-	if !ok do return ""
-	subagent_staged_track_and_gc_harness(&copilot_staged_mu, &copilot_staged_tabs, .Copilot, tab_id, sha16, real_stage_root)
-	return target_dir
+	return subagent_export_stage_tree(.Copilot, tab_id, {"agents"}, files[:], allocator)
 }
 
 // ---- OpenAI Codex CLI exporter ----
@@ -1611,17 +1524,16 @@ codex_staged_agent_overrides :: proc(
 	entries := subagent_collect_for_harness("codex", project_cwd, context.temp_allocator, tools)
 	if len(entries) == 0 do return nil, ""
 
-	files := make([dynamic]Subagent_Staged_File, 0, len(entries), context.temp_allocator)
+	files := make([dynamic]Fsio_Stage_File, 0, len(entries), context.temp_allocator)
 	for entry in entries {
-		append(&files, Subagent_Staged_File {
+		append(&files, Fsio_Stage_File {
 			rel  = fmt.tprintf("deckhand-%s.toml", entry.slug),
 			data = subagent_render_codex_agent_toml(entry, context.temp_allocator),
 		})
 	}
 
-	target_dir, real_stage_root, sha16, ok := subagent_export_stage_tree("codex-deckhand", nil, files[:], allocator)
-	if !ok do return nil, ""
-	subagent_staged_track_and_gc_harness(&codex_staged_mu, &codex_staged_tabs, .Codex, tab_id, sha16, real_stage_root)
+	target_dir := subagent_export_stage_tree(.Codex, tab_id, nil, files[:], allocator)
+	if target_dir == "" do return nil, ""
 
 	out := make([dynamic]string, 0, len(entries) * 2, allocator)
 	for entry in entries {
@@ -1672,11 +1584,8 @@ subagent_preview_harness_export :: proc(
 		return fmt.aprintf("# Not exported for %s (empty prompt body — skipped by export)", h, allocator = allocator)
 	}
 	entry := subagent_export_build_entry(slug, is_builtin, scope_kind, role_meta, fm, body, fallback_desc, context.temp_allocator)
-	switch h {
-	case "claude":  return subagent_render_claude_entry_md(entry, allocator)
-	case "codex":   return subagent_render_codex_agent_toml(entry, allocator)
-	case "agy":     return subagent_render_agy_agent_md(entry, allocator)
-	case "copilot": return subagent_render_copilot_agent_md(entry, allocator)
+	if kind, ok := harness_from_id(h); ok {
+		return harness_spec(kind).export_subagent(entry, allocator)
 	}
 	return strings.clone(raw_md, allocator)
 }

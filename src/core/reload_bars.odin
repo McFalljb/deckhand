@@ -107,11 +107,8 @@ reload_message :: proc(restart: bool) -> (msg: string, can: bool) {
 // which has no update bar).
 claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Reload_Counts) {
 	want := agent_tab_harness(harness)
-	switch want {
-	case .Codex, .Copilot: if update do return // no update bar
-	case .Agy:             return // no settings bar yet
-	case .Claude, .Pi:
-	}
+	spec := harness_spec(want)
+	if !spec.reload_bar || (update && !spec.update_bar) do return
 	for &s in state.open_sessions {
 		if s.machine != 0 do continue // another machine's tabs are its core's
 		for &t in s.tabs {
@@ -137,20 +134,13 @@ claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Rel
 }
 
 claude_bar_shows :: proc(update: bool, harness := Harness.Claude) -> bool {
-	switch harness {
-	case .Codex, .Copilot:
-		info := harness == .Codex ? state.reload.codex : state.reload.copilot
-		if update || info.dismissed do return false
-		n := claude_reload_counts(false, harness)
-		return n.idle + n.busy + n.no_bridge + n.queued + n.reloading > 0 || info.from_save
-	case .Agy: return false // no settings bar yet
-	case .Claude, .Pi: // Claude Code's bars, below
-	}
-	info := state.reload.claude
+	spec := harness_spec(agent_tab_harness(harness))
+	if !spec.reload_bar || (update && !spec.update_bar) do return false
+	info := spec.reload
 	if update {
 		if info.update_dismissed || info.ident == "" do return false
 	} else if info.dismissed do return false
-	n := claude_reload_counts(update)
+	n := claude_reload_counts(update, harness)
 	return n.idle + n.busy + n.no_bridge + n.queued + n.reloading > 0 || (!update && info.from_save)
 }
 
@@ -172,11 +162,9 @@ claude_reload_silent_tab :: proc(update: bool) -> (tab: ^Tab, why: string) {
 
 // The bar's text, and whether its Restart button shows.
 claude_reload_message :: proc(update: bool, harness := Harness.Claude) -> (msg: string, can: bool) {
-	switch harness {
-	case .Codex, .Copilot: return start_only_reload_message(harness)
-	case .Agy:             return "", false
-	case .Claude, .Pi: // Claude Code's, below
-	}
+	spec := harness_spec(agent_tab_harness(harness))
+	if !spec.reload_bar do return "", false
+	if !spec.update_bar do return start_only_reload_message(harness)
 	n := claude_reload_counts(update)
 	head := "Claude Code settings changed"
 	if update do head = fmt.tprintf("Claude Code updated to %s", claude_version_label(state.reload.claude.version))

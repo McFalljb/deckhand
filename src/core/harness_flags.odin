@@ -43,7 +43,7 @@ FLAGS_TEXT_MAX :: 4096
 // escapes the next character. $, `, globs, ~ and ; are plain characters. err: an open quote or a
 // trailing backslash. ''/"" make an empty word (the harness's rule refuses it).
 flags_split :: proc(line: string, allocator := context.temp_allocator) -> (args: []string, err: string) {
-	toks, terr := shell_tokenize_texts(line, SHELL_TOK_FLAGS, allocator)
+	toks, terr := shell_tokenize_texts(line, SHELL_MODE_STANDARD, allocator, strict = true)
 	#partial switch terr {
 	case .Trailing_Backslash:
 		return nil, "a backslash at the end of the flags"

@@ -1,24 +1,25 @@
 package core
 
-// Unified Markdown YAML frontmatter fence splitter, flat/permissive parser,
+// Unified Markdown YAML frontmatter fence splitter, strict flat parser,
 // block-scalar / list helpers, and scalar quote/unquote utilities.
 //
 // Leaf module: depends only on Odin standard library packages (`base:runtime`,
 // `core:fmt`, `core:strings`) with zero references to `State`, `Settings`, or
 // harness globals.
+//
+// Normalized grammar across all callers:
+//   - Always strips at most one leading UTF-8 BOM (recording `bom_len` so exact raw
+//     byte offsets are preserved in `frontmatter_split`).
+//   - Always accepts `---[ \t]*` fences (with optional `reject_horizontal_rule` for
+//     optional-frontmatter Markdown documents where `---\n\n...` is a Markdown `<hr>`).
+//   - Consistent YAML quote/escape (`\"`, `\\`, `\n`, `\r`, `\t`, `''`) and inline `#`
+//     comment handling across skills, jobs, scope, and Crew profiles.
 
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
 
-// ---- Types & Options ----
-
-Fm_Split_Opts :: struct {
-	allow_trailing_ws_open:  bool, // allow [ \t]* after opening `---` (subagents, locked-skill fallback)
-	allow_trailing_ws_close: bool, // allow [ \t]* after closing `---` (skills, subagents)
-	reject_horizontal_rule:  bool, // treat `---\n\n...` (blank 2nd line) as Markdown <hr>, not frontmatter
-	no_strip_bom:            bool, // when false (default), ignores one leading UTF-8 BOM while keeping raw byte offsets
-}
+// ---- Types ----
 
 Fm_Split :: struct {
 	header:         string, // raw slice of full frontmatter including BOM, fences, and closing EOL (raw[:header_end]); "" if !closed
@@ -30,11 +31,6 @@ Fm_Split :: struct {
 	closed:         bool,   // closing `---` fence also matched
 	has_key:        bool,   // at least one valid column-0 `key:` line was seen between fences
 	is_empty_block: bool,   // `---\n---` empty frontmatter block
-}
-
-Fm_Parse_Mode :: enum {
-	Strict,     // flat YAML subset (jobs_note): exact-case keys, space after ':', no dupes/indents/blocks, strict escapes & lists
-	Permissive, // tolerant flat YAML scan: lowercases keys, skips comments/blank/malformed lines, permissive unquoting
 }
 
 Fm_Value :: struct {
@@ -54,11 +50,8 @@ fm_is_horiz_ws :: proc(s: string) -> bool {
 }
 
 @(private = "package")
-fm_is_fence :: proc(line: string, allow_trailing_ws := true) -> bool {
+fm_is_fence :: proc(line: string) -> bool {
 	clean := strings.trim_right(line, "\r")
-	if !allow_trailing_ws {
-		return clean == "---"
-	}
 	if len(clean) < 3 || clean[:3] != "---" do return false
 	return fm_is_horiz_ws(clean[3:])
 }
@@ -83,31 +76,16 @@ fm_is_key_line :: proc(line: string) -> bool {
 	return i < len(line) && line[i] == ':'
 }
 
-// Normalizes raw markdown text before line-oriented frontmatter parsing.
+// Normalizes raw markdown line endings (`\r\n` and `\r` -> `\n`) and optionally strips NUL bytes.
+// Single leading UTF-8 BOM stripping is handled uniformly by `frontmatter_split`.
 @(private = "package")
-fm_normalize_text :: proc(
-	raw: string,
-	strip_nul := false,
-	strip_bom := true,
-	strip_all_boms := false,
-	normalize_cr := false,
-	allocator := context.temp_allocator,
-) -> string {
+fm_normalize_text :: proc(raw: string, strip_nul := false, allocator := context.temp_allocator) -> string {
 	s := raw
 	if strip_nul {
 		s, _ = strings.remove_all(s, "\x00", allocator)
 	}
-	if strip_all_boms {
-		for strings.has_prefix(s, "\xef\xbb\xbf") {
-			s = s[3:]
-		}
-	} else if strip_bom && strings.has_prefix(s, "\xef\xbb\xbf") {
-		s = s[3:]
-	}
 	s, _ = strings.replace_all(s, "\r\n", "\n", allocator)
-	if normalize_cr {
-		s, _ = strings.replace_all(s, "\r", "\n", allocator)
-	}
+	s, _ = strings.replace_all(s, "\r", "\n", allocator)
 	return s
 }
 
@@ -143,11 +121,14 @@ fm_split_check :: proc(raw: string, res: Fm_Split) -> bool {
 }
 
 // Splits raw Markdown into YAML frontmatter header/front/body slices using exact byte
-// offsets into `raw`, without allocating or mutating line endings.
-frontmatter_split :: proc(raw: string, opts := Fm_Split_Opts{}) -> (res: Fm_Split) {
+// offsets into `raw`, without allocating or mutating line endings. Always skips at most
+// one leading UTF-8 BOM and accepts `---[ \t]*` fences.
+// When `reject_horizontal_rule` is true, treats `---\n\n...` (blank 2nd line) as a
+// Markdown horizontal rule rather than frontmatter.
+frontmatter_split :: proc(raw: string, reject_horizontal_rule := false) -> (res: Fm_Split) {
 	res.body = raw
 	t := raw
-	if !opts.no_strip_bom && strings.has_prefix(t, "\xef\xbb\xbf") {
+	if strings.has_prefix(t, "\xef\xbb\xbf") {
 		res.bom_len = 3
 		t = t[3:]
 	}
@@ -155,15 +136,15 @@ frontmatter_split :: proc(raw: string, opts := Fm_Split_Opts{}) -> (res: Fm_Spli
 	nl0 := strings.index_byte(t, '\n')
 	if nl0 < 0 do return
 	first := t[:nl0]
-	if !fm_is_fence(first, opts.allow_trailing_ws_open) do return
+	if !fm_is_fence(first) do return
 
 	start := nl0 + 1
 	rest := t[start:]
 
-	if opts.reject_horizontal_rule {
+	if reject_horizontal_rule {
 		nl1 := strings.index_byte(rest, '\n')
 		line1 := strings.trim_right(nl1 >= 0 ? rest[:nl1] : rest, "\r")
-		if !fm_is_fence(line1, opts.allow_trailing_ws_close) && fm_is_horiz_ws(line1) {
+		if !fm_is_fence(line1) && fm_is_horiz_ws(line1) {
 			return // horizontal rule `---\n\n...`, NOT frontmatter
 		}
 	}
@@ -175,7 +156,7 @@ frontmatter_split :: proc(raw: string, opts := Fm_Split_Opts{}) -> (res: Fm_Spli
 		nl := strings.index_byte(rem, '\n')
 		line := nl < 0 ? rem : rem[:nl]
 		line_clean := strings.trim_right(line, "\r")
-		if fm_is_fence(line_clean, opts.allow_trailing_ws_close) {
+		if fm_is_fence(line_clean) {
 			end := at + len(line) + (nl < 0 ? 0 : 1)
 			res.closed = true
 			res.is_empty_block = (at == start)
@@ -223,13 +204,13 @@ fm_tail_ok :: proc(s: string) -> bool {
 }
 
 // Parses a leading single- or double-quoted YAML scalar from `s` (which must begin with `"` or `'`).
+// Supports standard YAML escapes (`\"`, `\\`, `\n`, `\r`, `\t`) in double quotes and `''` in single quotes.
 // Returns the decoded value, the unparsed suffix `rest`, whether closing quotes matched, and an
 // error string (non-empty only when `strict = true`).
 @(private = "package")
 fm_parse_quoted :: proc(
 	s: string,
 	strict := false,
-	allow_cr_escape := true,
 	allocator := context.temp_allocator,
 ) -> (val: string, rest: string, ok: bool, err: string) {
 	if len(s) == 0 || (s[0] != '"' && s[0] != '\'') {
@@ -261,18 +242,10 @@ fm_parse_quoted :: proc(
 				nx := s[i + 1]
 				switch nx {
 				case 'n':  strings.write_byte(&b, '\n')
+				case 'r':  strings.write_byte(&b, '\r')
 				case 't':  strings.write_byte(&b, '\t')
 				case '"':  strings.write_byte(&b, '"')
 				case '\\': strings.write_byte(&b, '\\')
-				case 'r':
-					if allow_cr_escape && !strict {
-						strings.write_byte(&b, '\r')
-					} else if strict {
-						strings.builder_destroy(&b)
-						return "", "", false, "unsupported escape in a quoted string"
-					} else {
-						strings.write_byte(&b, nx)
-					}
 				case:
 					if strict {
 						strings.builder_destroy(&b)
@@ -294,35 +267,13 @@ fm_parse_quoted :: proc(
 	return "", s, false, ""
 }
 
-// Strips matching outer single or double quotes from a trimmed scalar without decoding YAML escapes
-// or stripping `#` comments (preserves literal path/CSV tokens such as scope globs and CSV lists).
-fm_strip_outer_quotes :: proc(raw: string) -> string {
-	s := strings.trim_space(raw)
-	if len(s) >= 2 && ((s[0] == '"' && s[len(s) - 1] == '"') || (s[0] == '\'' && s[len(s) - 1] == '\'')) {
-		return s[1:len(s) - 1]
-	}
-	return s
-}
-
-// Permissively unquotes a YAML scalar value.
-// When `strip_comments` is true (subagents), trailing `# ...` comments are allowed after quotes
-// and stripped after whitespace on unquoted scalars; when false (skills/scope), `#` is kept
-// verbatim and quotes must wrap the entire trimmed scalar.
-fm_unquote :: proc(
-	raw: string,
-	strip_comments := true,
-	allow_cr_escape := true,
-	allocator := context.temp_allocator,
-) -> string {
+// Unquotes a YAML scalar value, decoding standard quotes/escapes and stripping trailing `# ...` comments.
+fm_unquote :: proc(raw: string, allocator := context.temp_allocator) -> string {
 	s := strings.trim_space(raw)
 	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') {
-		if val, rest, qok, _ := fm_parse_quoted(s, strict = false, allow_cr_escape = allow_cr_escape, allocator = allocator); qok {
-			if strip_comments {
-				t := strings.trim_left(rest, " \t")
-				if t == "" || t[0] == '#' {
-					return val
-				}
-			} else if rest == "" {
+		if val, rest, qok, _ := fm_parse_quoted(s, strict = false, allocator = allocator); qok {
+			t := strings.trim_left(rest, " \t")
+			if t == "" || t[0] == '#' {
 				return val
 			}
 			if allocator != context.temp_allocator {
@@ -330,17 +281,12 @@ fm_unquote :: proc(
 			}
 		}
 	}
-	clean := strip_comments ? fm_strip_inline_comment(s) : s
+	clean := fm_strip_inline_comment(s)
 	return allocator == context.temp_allocator ? clean : strings.clone(clean, allocator)
 }
 
-// Encodes `s` as a double-quoted YAML scalar.
-fm_quote_double :: proc(
-	s: string,
-	escape_cr := true,
-	escape_tab := true,
-	allocator := context.temp_allocator,
-) -> string {
+// Encodes `s` as a double-quoted YAML scalar with standard escapes (`\"`, `\\`, `\n`, `\r`, `\t`).
+fm_quote_double :: proc(s: string, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	strings.write_byte(&b, '"')
 	for i in 0 ..< len(s) {
@@ -349,20 +295,9 @@ fm_quote_double :: proc(
 		case '"':  strings.write_string(&b, `\"`)
 		case '\\': strings.write_string(&b, `\\`)
 		case '\n': strings.write_string(&b, `\n`)
-		case '\r':
-			if escape_cr {
-				strings.write_string(&b, `\r`)
-			} else {
-				strings.write_byte(&b, c)
-			}
-		case '\t':
-			if escape_tab {
-				strings.write_string(&b, `\t`)
-			} else {
-				strings.write_byte(&b, c)
-			}
-		case:
-			strings.write_byte(&b, c)
+		case '\r': strings.write_string(&b, `\r`)
+		case '\t': strings.write_string(&b, `\t`)
+		case:      strings.write_byte(&b, c)
 		}
 	}
 	strings.write_byte(&b, '"')
@@ -450,7 +385,7 @@ fm_parse_inline_list :: proc(raw: string, allocator := context.temp_allocator) -
 			}
 			if i >= len(inner) do break
 			if inner[i] == '"' || inner[i] == '\'' {
-				if item, rest, qok, _ := fm_parse_quoted(inner[i:], strict = false, allow_cr_escape = true, allocator = allocator); qok {
+				if item, rest, qok, _ := fm_parse_quoted(inner[i:], strict = false, allocator = allocator); qok {
 					if item != "" do append(&out, item)
 					i = len(inner) - len(rest)
 				} else {
@@ -640,14 +575,14 @@ frontmatter_extra_entry :: proc(fm_lines: []string, i: int, v: string, allocator
 	return strings.join(fm_lines[i:last], "\n", allocator), j
 }
 
-// ---- Flat YAML Parser (Strict & Permissive) ----
+// ---- Strict Flat YAML Parser (jobs_note) ----
 
 @(private = "file")
 fm_parse_strict_value :: proc(s: string, allocator := context.temp_allocator) -> (v: Fm_Value, err: string) {
 	if s == "" do return {}, ""
 	switch s[0] {
 	case '"', '\'':
-		val, rest, _, e := fm_parse_quoted(s, strict = true, allow_cr_escape = false, allocator = allocator)
+		val, rest, _, e := fm_parse_quoted(s, strict = true, allocator = allocator)
 		if e != "" do return {}, e
 		if !fm_tail_ok(rest) {
 			if allocator != context.temp_allocator do delete(val, allocator)
@@ -693,7 +628,7 @@ fm_parse_strict_value :: proc(s: string, allocator := context.temp_allocator) ->
 				p := strings.trim_space(part)
 				if p == "" do return {}, "an empty list item"
 				if p[0] == '"' || p[0] == '\'' {
-					val, rest, _, e := fm_parse_quoted(p, strict = true, allow_cr_escape = false, allocator = allocator)
+					val, rest, _, e := fm_parse_quoted(p, strict = true, allocator = allocator)
 					if e != "" do return {}, e
 					if strings.trim_space(rest) != "" {
 						if allocator != context.temp_allocator do delete(val, allocator)
@@ -712,21 +647,17 @@ fm_parse_strict_value :: proc(s: string, allocator := context.temp_allocator) ->
 	case '{', '|', '>', '&', '*', '!', '%', '@', '`':
 		return {}, "only plain values, quoted strings and [a, b] lists are supported"
 	}
-	val := s
-	if i := strings.index(s, " #"); i >= 0 do val = s[:i]
-	if i := strings.index(val, "\t#"); i >= 0 do val = val[:i]
-	val = strings.trim_space(val)
+	val := fm_strip_inline_comment(s)
 	if strings.has_prefix(val, "- ") do return {}, "block lists are not supported (use [a, b])"
 	return {s = allocator == context.temp_allocator ? val : strings.clone(val, allocator)}, ""
 }
 
-// Parses flat `key: value` YAML frontmatter lines.
-// In `.Strict` mode (used by job notes), preserves exact-case keys and fail-closed
-// line-numbered errors for indented lines, missing colons/spaces, bad keys, duplicates,
-// bad escapes, unclosed quotes/lists, and nested/block YAML constructs.
+// Parses strict flat `key: value` YAML frontmatter lines (used by job notes).
+// Preserves exact-case keys and returns fail-closed line-numbered errors for indented lines,
+// missing colons/spaces, bad keys, duplicates, bad escapes, unclosed quotes/lists, and
+// nested/block YAML constructs.
 fm_parse_flat :: proc(
 	front: string,
-	mode := Fm_Parse_Mode.Strict,
 	allocator := context.temp_allocator,
 ) -> (vals: map[string]Fm_Value, keys: [dynamic]string, err: string) {
 	vals = make(map[string]Fm_Value, allocator)
@@ -738,69 +669,32 @@ fm_parse_flat :: proc(
 		line := strings.trim_right(raw, "\r")
 		if strings.trim_space(line) == "" || strings.has_prefix(line, "#") do continue
 		if line[0] == ' ' || line[0] == '\t' {
-			if mode == .Strict {
-				return vals, keys, fmt.tprintf("frontmatter line %d: indented lines are not supported (flat key: value only)", n)
-			}
-			continue
+			return vals, keys, fmt.tprintf("frontmatter line %d: indented lines are not supported (flat key: value only)", n)
 		}
 		colon := strings.index_byte(line, ':')
 		if colon <= 0 {
-			if mode == .Strict {
-				return vals, keys, fmt.tprintf("frontmatter line %d: expected key: value", n)
-			}
-			continue
+			return vals, keys, fmt.tprintf("frontmatter line %d: expected key: value", n)
 		}
 		key := line[:colon]
-		if mode == .Strict {
-			for c in key {
-				if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-					return vals, keys, fmt.tprintf("frontmatter line %d: bad key %q", n, key)
-				}
+		for c in key {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+				return vals, keys, fmt.tprintf("frontmatter line %d: bad key %q", n, key)
 			}
-		} else {
-			key = strings.to_lower(strings.trim_space(key), context.temp_allocator)
-			if key == "" do continue
 		}
 		rest := line[colon + 1:]
-		if mode == .Strict && len(rest) > 0 && rest[0] != ' ' && rest[0] != '\t' {
+		if len(rest) > 0 && rest[0] != ' ' && rest[0] != '\t' {
 			return vals, keys, fmt.tprintf("frontmatter line %d: expected a space after %s:", n, key)
 		}
-		if mode == .Strict && key in vals {
+		if key in vals {
 			return vals, keys, fmt.tprintf("frontmatter line %d: %s is set twice", n, key)
 		}
-		trimmed := strings.trim_space(rest)
-		if mode == .Strict {
-			v, verr := fm_parse_strict_value(trimmed, allocator)
-			if verr != "" {
-				return vals, keys, fmt.tprintf("frontmatter line %d (%s): %s", n, key, verr)
-			}
-			k_store := allocator == context.temp_allocator ? key : strings.clone(key, allocator)
-			vals[k_store] = v
-			append(&keys, k_store)
-		} else {
-			v: Fm_Value
-			vc := fm_strip_inline_comment(trimmed)
-			if len(vc) >= 2 && vc[0] == '[' && vc[len(vc) - 1] == ']' {
-				v = Fm_Value{list = fm_parse_inline_list(vc, allocator), is_list = true}
-			} else {
-				v = Fm_Value{s = fm_unquote(trimmed, allocator = allocator)}
-			}
-			if prev, exists := &vals[key]; exists {
-				if allocator != context.temp_allocator {
-					if prev.is_list {
-						for item in prev.list do delete(item, allocator)
-						delete(prev.list, allocator)
-					} else {
-						delete(prev.s, allocator)
-					}
-				}
-				prev^ = v
-			} else {
-				k_store := allocator == context.temp_allocator ? key : strings.clone(key, allocator)
-				vals[k_store] = v
-				append(&keys, k_store)
-			}
+		v, verr := fm_parse_strict_value(strings.trim_space(rest), allocator)
+		if verr != "" {
+			return vals, keys, fmt.tprintf("frontmatter line %d (%s): %s", n, key, verr)
 		}
+		k_store := allocator == context.temp_allocator ? key : strings.clone(key, allocator)
+		vals[k_store] = v
+		append(&keys, k_store)
 	}
 	return vals, keys, ""
 }

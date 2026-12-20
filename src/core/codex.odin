@@ -417,79 +417,7 @@ codex_start_path_why :: proc(bin: string) -> string {
 }
 
 codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Agent_Tab, cwd: string, user: []string) -> (ok: bool, why: string) {
-	// the codex this start runs, decided once: its version is checked and the tab is told its
-	// folder (codex_tab_cmd), so the tab never starts another copy than the one checked
-	bin := harness_path(.Codex) // by stat, else what the login shell named
-	if hook_env(.Codex_Cmd) == "" {
-		if why = codex_start_path_why(bin); why != "" {
-			term_note(t, why)
-			return false, why
-		}
-	}
-	codex_plain_forget(tab_id)
-	plain := ""
-	codex_ver := codex_version_of(bin)
-	if harness_version_below(codex_ver, CODEX_MIN_VERSION) {
-		hint := codex_update_hint(bin)
-		if harness_version_below(codex_ver, CODEX_PLAIN_MIN_VERSION) { 	// no --no-daemon: not at all
-			term_note(t, codex_old_text(codex_ver, hint))
-			return false, fmt.tprintf("Codex %s is older than %s: update it %s", codex_ver, CODEX_PLAIN_MIN_VERSION, hint) // the refusal: short (a hub cuts it)
-		}
-		plain = codex_ver // no OSC 7501: a plain tab
-	}
-	// its account (claude_accounts.odin): only a configured one starts
-	if ct.account != "" && !claude_account_known(ct.account, harness = .Codex) {
-		why = fmt.tprintf("This Codex tab's account (%s) is no longer in Settings → Codex accounts: add it again, then Restart.", path_tilde(ct.account))
-		term_note(t, why)
-		return false, why
-	}
-	cli := harness_cli_path()
-	if e := codex_args_check(user); e != "" { // a saved tab or entry: checked again at every start
-		why = fmt.tprintf("Codex can't start with this tab's flags: %s.", e)
-		term_note(t, why)
-		return false, why
-	}
-	tools := catalog_launch("codex", cwd, s)
-	args: []string
-	awhy: string
-	if plain != "" {
-		args, awhy = codex_plain_args(cwd, ct.session_id, user)
-	} else {
-		agent_overrides: []string
-		if codex_agents_allowed(codex_ver, user) {
-			agent_overrides, _ = codex_staged_agent_overrides(tab_id, cwd, context.temp_allocator, &tools)
-		}
-		args, awhy = codex_args(cli, cwd, ct.session_id, user, agent_overrides)
-	}
-	if awhy != "" {
-		codex_staged_forget(tab_id)
-		why = fmt.tprintf("Codex can't start: %s.", awhy)
-		term_note(t, why)
-		return false, why
-	}
-	cmd := strings.concatenate({CODEX_ACCOUNT_SH, NOTES_DIR_SH, codex_tab_cmd(bin)}, context.temp_allocator) // the account and the notes root again after the login profile
-	argv := shell_script_argv(login_shell(), cmd, "codex")
-	append(&argv, ..args)
-	env := make([dynamic]string, context.temp_allocator)
-	// a plain tab gets no token: nothing of it may reach Deckhand (no hooks, no MCP server)
-	if plain == "" do append(&env, ..pi_extra_env(socket_claude_env(tab_id, cli)))
-	else {
-		socket_forget_tab(tab_id) // a token of an earlier run of this tab dies too
-		append(&env, ..pi_extra_env({}))
-	}
-	append(&env, ..claude_account_env(ct.account, harness = .Codex)) // its account: CODEX_HOME (none for the default)
-	start := Held_Start{kind = .Codex} // tokens.json: never adopted as a Claude tab
-	if plain != "" do start.plain, _ = version_triple(plain) // and adopted plain again (holder_adopt)
-	if !term_start(t, argv[:], cwd, env_with_legacy(env[:]), start) {
-		codex_staged_forget(tab_id)
-		socket_forget_tab(tab_id)
-		return false, ""
-	}
-	agent_tab_run_started(tab_id, t, ct)
-	if plain == "" do catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab_id)
-	codex_login_check(ct.account)
-	if plain != "" do codex_plain_set(tab_id, plain)
-	return true, ""
+	return harness_launch(.Codex, {s = s, t = t, tab_id = tab_id, ct = ct, cwd = cwd, args = user})
 }
 
 // A plain Codex tab's command line (temp): the resume subcommand, the user's flags, then
@@ -509,7 +437,7 @@ codex_plain_args :: proc(cwd, resume: string, user: []string = nil) -> (args: []
 @(private = "file")
 codex_plain: map[u64]string
 
-@(private = "file")
+@(private = "package")
 codex_plain_set :: proc(tab_id: u64, v: string) {
 	codex_plain_forget(tab_id)
 	if codex_plain == nil do codex_plain = make(map[u64]string, runtime.heap_allocator())
@@ -985,18 +913,6 @@ slice_has :: proc(list: []string, x: string) -> bool {
 @(private = "file")
 path_under :: proc(p, dir: string) -> bool {return dir != "" && len(p) > len(dir) && strings.has_prefix(p, dir) && p[len(dir)] == '/'}
 
-// codex_missing for a Codex start, else claude_missing.
-harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, missing: bool) {
-	switch harness {
-	case .Codex:       return codex_missing(caller)
-	case .Agy:         return agy_missing(caller)
-	case .Copilot:     return copilot_missing(caller)
-	case .Claude, .Pi: return claude_missing(caller) // .Pi: never a Claude tab's (agent_tab_harness_check)
-	}
-	return claude_missing(caller)
-}
-
-
 // Why text Deckhand puts into a Codex tab's composer on its own initiative (a dropped file's path,
 // anyone's send_text but the user's own) cannot go now ("" = it can; not a Codex tab: ""): the
 // composer rule (codex_command_text), and Codex not working or blocked (Enter or a paste mid-turn
@@ -1008,23 +924,15 @@ harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, missing
 codex_paste_refusal :: proc(tab: ^Tab, text: string, drop := false) -> string {
 	ct, is := &tab.kind.(Agent_Tab)
 	if !is do return ""
-	switch ct.harness {
-	case .Agy:         return drop ? agy_drop_refusal(tab, text) : AGY_NO_TYPING // agy.odin
-	case .Claude, .Pi: return ""
-	case .Copilot:
-		if why := copilot_command_text(text); why != "" do return why
-		w := replica_process ? tab.live.claude_wait : agent_tab_wait_of(tab, ct)
-		if tab.status != .Running do w = .Not_Running
-		if w == .Typing do w = .None
-		return COPILOT_WAIT_WHY[w]
-	case .Codex:
-	}
-	if !replica_process && codex_plain_version(tab.id) != "" do return CODEX_PLAIN_REFUSAL // nothing typed into a plain tab
-	if why := codex_command_text(text); why != "" do return why
+	spec := harness_spec(agent_tab_harness(ct.harness))
+	if spec.no_typing_text != "" do return drop ? agy_drop_refusal(tab, text) : spec.no_typing_text
+	if !spec.guard_enter do return ""
+	if harness_is_codex(ct.harness) && !replica_process && codex_plain_version(tab.id) != "" do return CODEX_PLAIN_REFUSAL
+	if why := spec.command_text(text); why != "" do return why
 	w := replica_process ? tab.live.claude_wait : agent_tab_wait_of(tab, ct) // a window's replica: the core's (Tab_Live)
 	if tab.status != .Running do w = .Not_Running
 	if w == .Typing do w = .None
-	return CODEX_WAIT_WHY[w]
+	return spec.wait_why[w]
 }
 
 // ---- one id, one harness ----

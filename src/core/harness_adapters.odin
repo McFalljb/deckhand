@@ -26,9 +26,72 @@ Harness_Mark :: struct {
 	glyph: Icon,
 }
 
+// Launch inputs are borrowed. Pi has its own session model; the other
+// harnesses share an Agent_Tab and its already resolved user flags.
+Launch_Ctx :: struct {
+	s:      ^Open_Session,
+	t:      ^Term,
+	tab_id: u64,
+	ct:     ^Agent_Tab,
+	cwd:    string,
+	args:   []string,
+	pi:     ^Pi_Launch_Ctx,
+}
+
+// argv and env live through term_start. A minted id transfers to the tab
+// only after a successful spawn. Plain Codex runs deliberately omit tools.
+Launch_Spec :: struct {
+	argv, env: []string,
+	held:      Held_Start,
+	tools:     Catalog_Launch,
+	applied:   bool,
+	minted:    string,
+	plain:     string,
+}
+
+// Account-wide listings are optional (Claude lists per project). Readers
+// run on workers; resume and account discovery run on the main thread.
+Harness_Disk :: struct {
+	sessions:   proc(home: string) -> string,
+	files:      proc(homes: []Disk_Home) -> []Disk_File,
+	first_line: proc(path: string) -> (string, string, bool, bool),
+	resume:     proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Result, bool),
+	refusal:    string,
+}
+
+Harness_Tools :: struct {
+	read, search, edit, execute, web: []string,
+	allowed: proc(tool: string) -> bool, // optional allowlist for explicit names
+}
+
+// Per-harness policy for a launch, the files it exports and the running tab.
+Harness_Lifecycle :: struct {
+	started:            proc(ctx: Launch_Ctx, launch: ^Launch_Spec),
+	mode_of_args:       proc(args: []string) -> string,
+	tools:              Harness_Tools,
+	export_subagent:    proc(entry: Subagent_Export_Entry, allocator: runtime.Allocator) -> string,
+	reload:             ^Claude_Reload_Info,
+	reload_sources:     proc(w: ^Watcher, cwds: []string),
+	permission_default: ^bool,
+	permission_notice:  string, // confirmation, or refusal when no such default exists
+	stage_subdir:       string,
+	skill_root:         string,
+	skill_ready:        proc(dir: string) -> bool,
+	skill_projects:     bool,
+	disk:               Harness_Disk,
+	history_refusal:    string,
+	guard_enter:        bool, // re-check the composer before sending Enter
+	silent_notice:      string, // hook silence measured from the first turn
+	reload_bar:         bool,
+	update_bar:         bool,
+}
+
 // One built-in harness's unified specification: adapter metadata, UI marks, display names,
 // wire fragment, and tab/CLI hooks.
 Harness_Spec :: struct {
+	materialize:        proc(ctx: Launch_Ctx) -> (Launch_Spec, string),
+	held_kind:          Held_Kind,
+	using lifecycle:    ^Harness_Lifecycle,
 	install:            Harness_Install_Spec,
 	accounts:           Harness_Accounts,
 	native:             ^Harness_Native,
@@ -100,6 +163,8 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 	// pi reads AGENTS.md in the cwd and its ancestors itself; Deckhand's part arrives through the
 	// extension's prompt context after them.
 	.Pi = {
+		materialize = pi_materialize, held_kind = .Pi,
+		lifecycle = &PI_LIFECYCLE,
 		adapter = {
 			id                = "pi",
 			name              = "pi",
@@ -126,6 +191,8 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 	},
 	// Claude Code reads CLAUDE.md files itself, not AGENTS.md: the project's AGENTS.md is Deckhand's to deliver.
 	.Claude = {
+		materialize = claude_materialize, held_kind = .Claude,
+		lifecycle = &CLAUDE_LIFECYCLE,
 		adapter = {
 			id                = "claude",
 			name              = "Claude Code",
@@ -168,6 +235,8 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 		command_text       = claude_command_text,
 	},
 	.Codex = {
+		materialize = codex_materialize, held_kind = .Codex,
+		lifecycle = &CODEX_LIFECYCLE,
 		adapter = {
 			id                = "codex",
 			name              = "Codex",
@@ -211,6 +280,8 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 		command_text       = codex_command_text,
 	},
 	.Agy = {
+		materialize = agy_materialize, held_kind = .Agy,
+		lifecycle = &AGY_LIFECYCLE,
 		adapter = {
 			id                = "agy",
 			name              = "Antigravity",
@@ -249,6 +320,8 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 		id_ok             = agy_id_ok,
 	},
 	.Copilot = {
+		materialize = copilot_materialize, held_kind = .Copilot,
+		lifecycle = &COPILOT_LIFECYCLE,
 		adapter = {
 			id                = "copilot",
 			name              = "GitHub Copilot",
@@ -296,6 +369,8 @@ harness_specs_init :: proc "contextless" () {
 		HARNESS_ADAPTERS_BUILTIN[h] = spec.adapter
 	}
 	for &row in HARNESS_MANIFEST do if row.kind == .Harness do row.min_version = HARNESS_SPECS[row.harness].install.min_version
+	context = runtime.default_context()
+	if why := harness_specs_check(); why != "" do panic(why)
 }
 
 // Canonical adapter / wire id for a built-in harness ("pi", "claude", "codex", "agy", "copilot").
@@ -332,6 +407,18 @@ harness_specs_check :: proc() -> string {
 		if HARNESS_ADAPTERS_BUILTIN[h].id != spec.id || HARNESS_ADAPTERS_BUILTIN[h].name != spec.name || HARNESS_ADAPTERS_BUILTIN[h].global_only != spec.global_only {
 			return fmt.tprintf("%v: HARNESS_ADAPTERS_BUILTIN out of sync with HARNESS_SPECS", h)
 		}
+		if spec.lifecycle == nil do return fmt.tprintf("%v: missing lifecycle", h)
+		for names in ([][]string{spec.tools.read, spec.tools.search, spec.tools.edit, spec.tools.execute, spec.tools.web}) {
+			if len(names) == 0 do return fmt.tprintf("%v: incomplete portable tool mapping", h)
+		}
+		if spec.materialize == nil || HELD_KIND_NAMES[spec.held_kind] != spec.id do return fmt.tprintf("%v: missing launch hook or mismatched holder kind", h)
+		if (spec.skill_ready == nil) != (spec.skill_root == "") || (spec.skill_projects && spec.skill_ready == nil) {
+			return fmt.tprintf("%v: incomplete skill mount", h)
+		}
+		d := spec.disk
+		if (d.sessions != nil) != (d.files != nil) || (d.sessions != nil) != (d.first_line != nil) {
+			return fmt.tprintf("%v: incomplete disk reader", h)
+		}
 		if spec.args_check == nil || spec.thinking_flag == nil do return fmt.tprintf("%v: missing flag hooks", h)
 		if spec.all_options_safe != (len(spec.safe_options) == 0) || spec.all_options_safe != (spec.bypass_warning == nil) {
 			return fmt.tprintf("%v: inconsistent automated options and permission policy", h)
@@ -358,6 +445,13 @@ harness_specs_check :: proc() -> string {
 			return fmt.tprintf("%v: incomplete discovery roots", h)
 		}
 		if claude_kind_harness(h) == h {
+			if (d.resume == nil) != (d.refusal != "") || (spec.update_bar && !spec.reload_bar) || spec.guard_enter != (spec.silent_notice != "") {
+				return fmt.tprintf("%v: inconsistent resume, status or reload policy", h)
+			}
+			if spec.mode_of_args == nil || spec.export_subagent == nil || !fsio_component(spec.stage_subdir) ||
+			   spec.reload == nil || spec.reload_sources == nil || spec.permission_notice == "" || (spec.permission_default != nil) != folders {
+				return fmt.tprintf("%v: incomplete agent launch, export or reload policy", h)
+			}
 			if folders == (a.folder_refusal != "") do return fmt.tprintf("%v: inconsistent folder_refusal", h)
 			if i.bin_hook == .Script do return fmt.tprintf("%v: missing test binary hook", h)
 			if spec.id_ok == nil do return fmt.tprintf("%v: missing id_ok", h)
@@ -369,4 +463,31 @@ harness_specs_check :: proc() -> string {
 		}
 	}
 	return ""
+}
+
+// Materialize once, then share the spawn, rollback and catalog accounting.
+harness_launch :: proc(h: Harness, ctx: Launch_Ctx) -> (bool, string) {
+	adapter := harness_spec(h)
+	assert((ctx.pi != nil) == (h == .Pi) && (ctx.ct == nil) == (h == .Pi))
+	launch, why := adapter.materialize(ctx)
+	if why != "" do return false, why
+	assert(len(launch.argv) > 0 && launch.tools.harness == adapter.id)
+	launch.held.kind = adapter.held_kind
+	no_fallback := false
+	dev, ino: u64
+	if p := ctx.pi; p != nil do no_fallback, dev, ino = p.no_fallback, p.expect_dev, p.expect_ino
+	if !term_start(ctx.t, launch.argv, ctx.cwd, launch.env, launch.held, no_fallback = no_fallback, expect_dev = dev, expect_ino = ino) {
+		if ctx.ct != nil {
+			skills_assignment_forget(ctx.tab_id)
+			subagent_staged_forget(h, ctx.tab_id)
+			socket_forget_tab(ctx.tab_id)
+			if launch.minted != "" do delete(launch.minted)
+		}
+		return false, ""
+	}
+	if launch.minted != "" do ctx.ct.session_id = launch.minted
+	if ctx.ct != nil do agent_tab_run_started(ctx.tab_id, ctx.t, ctx.ct)
+	if launch.applied do catalog_note_applied(launch.tools.workspace, launch.tools.harness, launch.tools.digest, ctx.tab_id)
+	if adapter.started != nil do adapter.started(ctx, &launch)
+	return true, ""
 }

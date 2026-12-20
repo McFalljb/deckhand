@@ -15,7 +15,6 @@ package core
 //     follows symlinks.
 
 import "base:runtime"
-import "core:crypto"
 import "core:crypto/sha2"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -136,8 +135,7 @@ skill_scan_assets_walk :: proc(
 		return fmt.tprintf("skill assets exceed maximum directory depth (%d)", SKILL_ASSETS_MAX_DEPTH)
 	}
 
-	cdir := strings.clone_to_cstring(cur_dir, context.temp_allocator)
-	dir_fd := posix.open(fio_c(cdir), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	dir_fd := fsio_open_dir_nofollow(cur_dir)
 	if dir_fd < 0 {
 		e := posix.errno()
 		if e == .ELOOP do return "refused symlink directory in skill assets"
@@ -166,9 +164,9 @@ skill_scan_assets_walk :: proc(
 		full := fmt.tprintf("%s/%s", cur_dir, nm)
 		rel := rel_prefix == "" ? nm : fmt.tprintf("%s/%s", rel_prefix, nm)
 
-		cfull := strings.clone_to_cstring(full, context.temp_allocator)
+		cname := strings.clone_to_cstring(nm, context.temp_allocator)
 		st: posix.stat_t
-		if posix.lstat(fio_c(cfull), &st) != .OK {
+		if posix.fstatat(dir_fd, fio_c(cname), &st, {.SYMLINK_NOFOLLOW}) != .OK {
 			return fmt.tprintf("cannot stat skill asset %s", rel)
 		}
 		if posix.S_ISLNK(st.st_mode) {
@@ -197,7 +195,7 @@ skill_scan_assets_walk :: proc(
 			return fmt.tprintf("skill assets exceed maximum file count (%d)", SKILL_ASSETS_MAX_FILES)
 		}
 
-		fd := posix.open(fio_c(cfull), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+		fd := posix.openat(dir_fd, fio_c(cname), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 		if fd < 0 {
 			e := posix.errno()
 			if e == .ELOOP do return fmt.tprintf("refused symlink in skill assets: %s", rel)
@@ -316,12 +314,25 @@ skill_scan_assets_snap :: proc(real_root, cur_dir, rel_prefix: string, depth: in
 }
 
 @(private = "package")
-skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator) -> (scan: Skill_Asset_Scan, err: string) {
+skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator, staging := false) -> (scan: Skill_Asset_Scan, err: string) {
 	scan.files = make([dynamic]Skill_Asset_Entry, 0, 8, allocator)
 	if skill_dir == "" do return scan, "skill directory is empty"
 	if memory_is_symlink_path(skill_dir) do return scan, "refused symlink skill directory"
 	if path_kind(skill_dir) != .Dir do return scan, "skill directory does not exist"
-	real_root := strings.trim_right(fs_real(skill_dir), "/")
+	real_root := staging ? skill_dir : strings.trim_right(fs_real(skill_dir), "/")
+	if staging && !fsnap_reading {
+		// A configured notes folder may be linked, but skills/ and the
+		// skill itself must both be real directories below that folder.
+		store := skills_store_dir()
+		if store != "" && strings.has_prefix(skill_dir, fmt.tprintf("%s/", store)) {
+			notes, _ := filepath.split(store)
+			rel := strings.trim_prefix(skill_dir[len(notes):], "/")
+			fd := fsio_open_subpath_nofollow(notes, rel)
+			if fd < 0 do return scan, "cannot open skill directory"
+			real_root = fd_real_path(fd)
+			posix.close(fd)
+		}
+	}
 	if real_root == "" do return scan, "cannot resolve skill directory"
 
 	walk := fsnap_reading ? skill_scan_assets_snap : skill_scan_assets_walk // a gather: the file snapshot's
@@ -523,67 +534,16 @@ skill_assets_status :: proc(slug, skill_dir, created_by: string, allocator := co
 
 // ---- symlink-safe recursive cleanup & atomic staging-dir swap ----
 
-@(private = "file")
-skill_remove_tree_nofollow_depth :: proc(real_export_root, target_dir: string, depth: int) {
-	if depth > SKILL_CLEANUP_MAX_DEPTH do return
-	if target_dir == "" || real_export_root == "" do return
-	if skills_path_has_dotdot(target_dir) do return
-
-	// Verify parent is strictly inside real_export_root.
-	parent := strings.trim_right(filepath.dir(target_dir), "/")
-	real_parent := strings.trim_right(fs_real(parent), "/")
-	if real_parent == "" do return
-	if real_parent != real_export_root && !strings.has_prefix(real_parent, fmt.tprintf("%s/", real_export_root)) {
-		return
-	}
-
-	ctarget := strings.clone_to_cstring(target_dir, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(ctarget, &st) != .OK do return
-	// NEVER follow or unlink a symlink target's contents.
-	if posix.S_ISLNK(st.st_mode) do return
-	if !posix.S_ISDIR(st.st_mode) {
-		_ = posix.unlink(ctarget)
-		return
-	}
-
-	dir_fd := posix.open(ctarget, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-	if dir_fd < 0 do return
-	dp := posix.fdopendir(dir_fd)
-	if dp == nil {
-		posix.close(dir_fd)
-		return
-	}
-	children := make([dynamic]string, 0, 16, context.temp_allocator)
-	for {
-		ent := posix.readdir(dp)
-		if ent == nil do break
-		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
-		if nm == "." || nm == ".." do continue
-		append(&children, nm)
-	}
-	posix.closedir(dp)
-
-	for nm in children {
-		child := fmt.tprintf("%s/%s", target_dir, nm)
-		cchild := strings.clone_to_cstring(child, context.temp_allocator)
-		cst: posix.stat_t
-		if posix.lstat(cchild, &cst) != .OK do continue
-		if posix.S_ISLNK(cst.st_mode) {
-			// Unlink only the symlink entry itself inside our owned directory, never descend.
-			_ = posix.unlink(cchild)
-		} else if posix.S_ISDIR(cst.st_mode) {
-			skill_remove_tree_nofollow_depth(real_export_root, child, depth + 1)
-		} else {
-			_ = posix.unlink(cchild)
-		}
-	}
-	_ = posix.rmdir(ctarget)
-}
-
 @(private = "package")
 skill_remove_tree_nofollow :: proc(real_export_root, target_dir: string) {
-	skill_remove_tree_nofollow_depth(real_export_root, target_dir, 0)
+	if real_export_root == "" || skills_path_has_dotdot(target_dir) || !strings.has_prefix(target_dir, fmt.tprintf("%s/", real_export_root)) do return
+	fd := fsio_open_dir_nofollow(filepath.dir(target_dir))
+	if fd < 0 do return
+	defer posix.close(fd)
+	name := filepath.base(target_dir)
+	st: posix.stat_t
+	if posix.fstatat(fd, strings.clone_to_cstring(name, context.temp_allocator), &st, {.SYMLINK_NOFOLLOW}) != .OK || posix.S_ISLNK(st.st_mode) do return
+	fsio_remove_tree_at(fd, name, SKILL_CLEANUP_MAX_DEPTH)
 }
 
 // Tests only: a path ending in this is left in place, as one that cannot be removed would be.
@@ -665,37 +625,11 @@ purge_sweep_leftovers :: proc(real_root: string) {
 }
 
 @(private = "file")
-skill_write_file_nofollow_mode :: proc(path: string, data: []u8, mode: posix.mode_t) -> (ok: bool, err: string) {
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(cpath, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, mode)
-	if fd < 0 {
-		return false, fmt.tprintf("cannot create exported file: %s", posix.strerror(posix.errno()))
-	}
-	rest := data
-	write_ok := true
-	for len(rest) > 0 {
-		n := posix.write(fd, raw_data(rest), uint(len(rest)))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			write_ok = false
-			break
-		}
-		rest = rest[n:]
-	}
-	if write_ok && posix.fsync(fd) != .OK {
-		write_ok = false
-	}
-	posix.close(fd)
-	if !write_ok {
-		_ = posix.unlink(cpath)
-		return false, "failed writing exported skill file"
-	}
-	return true, ""
-}
-
-@(private = "package")
-skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: string, executable: bool, created: ^Ledger_Target = nil) -> (ok: bool, err: string) {
-	r := fsio_read(src_path, {
+skill_verified_asset :: proc(src_path, expected_sha256: string) -> (string, string) {
+	parent := fsio_open_dir_nofollow(filepath.dir(src_path))
+	if parent < 0 do return "", "cannot open source skill asset"
+	defer posix.close(parent)
+	r := fsio_read_at(parent, filepath.base(src_path), {
 		max_bytes       = SKILL_ASSETS_MAX_BYTES,
 		nofollow        = true,
 		check_hardlinks = true,
@@ -704,16 +638,16 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 	switch r.err {
 	case .None:
 	case .Missing, .Symlink:
-		return false, "cannot open source skill asset"
+		return "", "cannot open source skill asset"
 	case .Not_Regular:
-		return false, "source skill asset is not a regular file"
+		return "", "source skill asset is not a regular file"
 	case .Hard_Linked:
-		return false, "refused hard-linked file in skill assets"
+		return "", "refused hard-linked file in skill assets"
 	case .Too_Large:
-		return false, "source skill asset exceeds size cap"
+		return "", "source skill asset exceeds size cap"
 	case .Uid_Mismatch, .Changed, .Refused, .Io_Error:
-		if !r.stat_ok do return false, "cannot open source skill asset"
-		return false, "cannot read source skill asset"
+		if !r.stat_ok do return "", "cannot open source skill asset"
+		return "", "cannot read source skill asset"
 	}
 	data := r.bytes
 
@@ -724,9 +658,16 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 	sha2.final(&ctx, digest[:])
 	actual_hex := string(hex.encode(digest[:], context.temp_allocator))
 	if actual_hex != expected_sha256 {
-		return false, "skill asset changed during export (digest mismatch)"
+		return "", "skill asset changed during export (digest mismatch)"
 	}
 
+	return string(data), ""
+}
+
+@(private = "package")
+skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: string, executable: bool, created: ^Ledger_Target = nil) -> (ok: bool, err: string) {
+	data, why := skill_verified_asset(src_path, expected_sha256)
+	if why != "" do return false, why
 	mode: posix.mode_t = executable ? {.IRUSR, .IWUSR, .IXUSR} : {.IRUSR, .IWUSR}
 	if created != nil {
 		original, why := ledger_capture_target(dst_path)
@@ -734,7 +675,11 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 		created^, why = ledger_install(original, string(data), restore_mode = mode)
 		return why == "", why
 	}
-	return skill_write_file_nofollow_mode(dst_path, data, mode)
+	parent := fsio_open_dir_nofollow(filepath.dir(dst_path))
+	if parent < 0 do return false, "cannot create exported file"
+	defer posix.close(parent)
+	err = fsio_stage_write(parent, {filepath.base(dst_path), data, executable}, true)
+	return err == "", err
 }
 
 @(private = "package")
@@ -765,34 +710,6 @@ skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string, owned: ^[dynamic]Ado
 	return true, ""
 }
 
-@(private = "file")
-skill_export_dir_matches :: proc(dest_dir, skill_md_content: string, desired_assets: []Skill_Asset_Entry) -> bool {
-	dest_md := fmt.tprintf("%s/SKILL.md", dest_dir)
-	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(dest_md, context.temp_allocator), &st) != .OK {
-		return false
-	}
-	if posix.S_ISLNK(st.st_mode) || !posix.S_ISREG(st.st_mode) || (.IXUSR in st.st_mode) {
-		return false
-	}
-	cur_md, exists, rerr := memory_read_text_nofollow(dest_md, context.temp_allocator)
-	if rerr != "" || !exists || cur_md != skill_md_content {
-		return false
-	}
-	cur_scan, serr := skill_scan_assets(dest_dir, context.temp_allocator)
-	if serr != "" || len(cur_scan.files) != len(desired_assets) {
-		return false
-	}
-	for i in 0 ..< len(desired_assets) {
-		a := cur_scan.files[i]
-		b := desired_assets[i]
-		if a.rel_path != b.rel_path || a.executable != b.executable || a.sha256 != b.sha256 {
-			return false
-		}
-	}
-	return true
-}
-
 // Builds `<parent_dir>/<slug>/` into a sibling temp staging directory inside `parent_dir`
 // and swaps it atomically into place, recursively removing the replaced directory.
 // Copies sibling assets ONLY when `created_by == "user"` and the scanned manifest matches
@@ -809,15 +726,17 @@ skill_export_dir_atomic :: proc(
 	manifests: map[string]Skill_Asset_Manifest,
 ) -> (ok: bool, err: string) {
 	if !skill_name_ok(slug) do return false, "invalid skill slug"
-	if real_parent_dir != real_export_root && !strings.has_prefix(real_parent_dir, fmt.tprintf("%s/", real_export_root)) {
+	if real_export_root == "" || (real_parent_dir != real_export_root && !strings.has_prefix(real_parent_dir, fmt.tprintf("%s/", real_export_root))) {
 		return false, "refused export outside harness-skills root"
 	}
 
-	dest_dir := fmt.tprintf("%s/%s", real_parent_dir, slug)
-	cdest := strings.clone_to_cstring(dest_dir, context.temp_allocator)
+	parent := fsio_open_dir_nofollow(real_parent_dir)
+	if parent < 0 do return false, "refused export outside harness-skills root"
+	defer posix.close(parent)
+	cdest := strings.clone_to_cstring(slug, context.temp_allocator)
 	dst_st: posix.stat_t
 	dest_exists := false
-	if posix.lstat(cdest, &dst_st) == .OK {
+	if posix.fstatat(parent, cdest, &dst_st, {.SYMLINK_NOFOLLOW}) == .OK {
 		if posix.S_ISLNK(dst_st.st_mode) {
 			return false, "refused symlink at skill export target"
 		}
@@ -832,7 +751,7 @@ skill_export_dir_atomic :: proc(
 	desired_assets: []Skill_Asset_Entry
 	if (created_by == "user" || created_by == "agent") && src_skill_dir != "" {
 		if trusted, has_trusted := manifests[slug]; has_trusted {
-			scan, serr := skill_scan_assets(src_skill_dir, context.temp_allocator)
+			scan, serr := skill_scan_assets(src_skill_dir, context.temp_allocator, staging = true)
 			if serr == "" && len(scan.files) > 0 &&
 			   scan.manifest_sha256 == trusted.manifest_sha256 &&
 			   len(scan.files) == trusted.file_count {
@@ -841,65 +760,54 @@ skill_export_dir_atomic :: proc(
 		}
 	}
 
-	if dest_exists && skill_export_dir_matches(dest_dir, skill_md_content, desired_assets) {
-		return true, ""
+	// Unlike immutable plugin caches, skills are addressed by slug. A changed
+	// selection replaces the old export, but an exact match keeps its inode.
+	tree := make(Fsio_Stage_Tree, context.temp_allocator)
+	files := make([]Fsio_Stage_File, 1 + len(desired_assets), context.temp_allocator)
+	files[0] = {"SKILL.md", skill_md_content, false}
+	for asset, i in desired_assets {
+		data, why := skill_verified_asset(asset.abs_path, asset.sha256)
+		if why != "" do return false, why
+		files[i+1] = {asset.rel_path, data, asset.executable}
+		for dir := filepath.dir(asset.rel_path); dir != "" && dir != "."; dir = filepath.dir(dir) do tree[dir] = nil
 	}
+	for &f in files do tree[f.rel] = &f
+	if dest_exists && fsio_stage_verify_dir(parent, slug, tree, fsio_stage_matches) do return true, ""
 
-	rnd: [6]u8
-	crypto.rand_bytes(rnd[:])
-	tag := string(hex.encode(rnd[:], context.temp_allocator))
-	stage_dir := fmt.tprintf("%s/.stage-%s-%s", real_parent_dir, slug, tag)
-	cstage := strings.clone_to_cstring(stage_dir, context.temp_allocator)
-	if posix.mkdir(cstage, {.IRUSR, .IWUSR, .IXUSR}) != .OK {
+	tag := fsio_stage_random_name()
+	stage := fmt.tprintf(".stage-%s-%s", slug, tag)
+	cstage := strings.clone_to_cstring(stage, context.temp_allocator)
+	if posix.mkdirat(parent, cstage, posix.S_IRWXU) != .OK {
 		return false, fmt.tprintf("cannot create staging dir: %s", posix.strerror(posix.errno()))
 	}
-
-	stage_cleanup := true
-	defer if stage_cleanup {
-		skill_remove_tree_nofollow(real_export_root, stage_dir)
+	defer if !ok do fsio_remove_tree_at(parent, stage, SKILL_CLEANUP_MAX_DEPTH)
+	fd := posix.openat(parent, fio_c(cstage), FSIO_DIR_FLAGS)
+	if fd < 0 do return false, "refused non-directory in export staging path"
+	defer posix.close(fd)
+	for f in files {
+		if why := fsio_stage_write(fd, f, true); why != "" do return false, why
 	}
-
-	// 1. Write clean harness-facing SKILL.md (0600, O_NOFOLLOW).
-	stage_md := fmt.tprintf("%s/SKILL.md", stage_dir)
-	if wok, werr := skill_write_file_nofollow_mode(stage_md, transmute([]u8)skill_md_content, {.IRUSR, .IWUSR}); !wok {
-		return false, werr
+	if !fsio_stage_matches(fd, tree) do return false, "failed writing exported skill file"
+	// Linux renameat2 returns its own error, not libc's errno.
+	rename_error :: proc(result: Trash_Rename) -> string {
+		return result == .Exists ? "destination already exists" : "rename failed"
 	}
-
-	// 2. For user-owned skills with a matching trusted manifest, copy verified sibling assets.
-	for asset in desired_assets {
-		rel_dir := filepath.dir(asset.rel_path)
-		if rel_dir != "" && rel_dir != "." {
-			if mok, merr := skill_mkdir_rel_nofollow(stage_dir, rel_dir); !mok {
-				return false, merr
-			}
-		}
-		dst_asset := fmt.tprintf("%s/%s", stage_dir, asset.rel_path)
-		if cok, cerr := skill_copy_verified_asset_nofollow(asset.abs_path, dst_asset, asset.sha256, asset.executable); !cok {
-			return false, cerr
-		}
-	}
-
-	// 3. Swap staging dir into dest_dir atomically.
 	if !dest_exists {
-		if posix.rename(cstage, cdest) != 0 {
-			return false, fmt.tprintf("cannot install exported skill dir: %s", posix.strerror(posix.errno()))
+		if result := rename_exclusive_at(parent, cstage, cdest); result != .Ok {
+			return false, fmt.tprintf("cannot install exported skill dir: %s", rename_error(result))
 		}
-		stage_cleanup = false
 		return true, ""
 	}
-
-	old_dir := fmt.tprintf("%s/.old-%s-%s", real_parent_dir, slug, tag)
-	cold := strings.clone_to_cstring(old_dir, context.temp_allocator)
-	if posix.rename(cdest, cold) != 0 {
-		return false, fmt.tprintf("cannot rotate previous skill export dir: %s", posix.strerror(posix.errno()))
+	old := fmt.tprintf(".old-%s-%s", slug, tag)
+	cold := strings.clone_to_cstring(old, context.temp_allocator)
+	if result := rename_exclusive_at(parent, cdest, cold); result != .Ok {
+		return false, fmt.tprintf("cannot rotate previous skill export dir: %s", rename_error(result))
 	}
-	if posix.rename(cstage, cdest) != 0 {
-		e := posix.strerror(posix.errno())
-		_ = posix.rename(cold, cdest)
-		return false, fmt.tprintf("cannot swap skill export dir: %s", e)
+	if result := rename_exclusive_at(parent, cstage, cdest); result != .Ok {
+		rename_exclusive_at(parent, cold, cdest)
+		return false, fmt.tprintf("cannot swap skill export dir: %s", rename_error(result))
 	}
-	stage_cleanup = false
-	skill_remove_tree_nofollow(real_export_root, old_dir)
+	fsio_remove_tree_at(parent, old, SKILL_CLEANUP_MAX_DEPTH)
 	return true, ""
 }
 
@@ -907,69 +815,37 @@ skill_export_dir_atomic :: proc(
 // skills parent dir (e.g. `harness-skills/pi` or `harness-skills/claude-plugin/skills`).
 @(private = "package")
 skill_cleanup_stale_exports :: proc(real_export_root, real_parent_dir: string, keep: map[string]Skill_Record) {
-	cdir := strings.clone_to_cstring(real_parent_dir, context.temp_allocator)
-	dir_fd := posix.open(cdir, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-	if dir_fd < 0 do return
-	dp := posix.fdopendir(dir_fd)
-	if dp == nil {
-		posix.close(dir_fd)
-		return
-	}
-	entries := make([dynamic]string, 0, 16, context.temp_allocator)
-	for {
-		ent := posix.readdir(dp)
-		if ent == nil do break
-		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
-		if nm == "." || nm == ".." do continue
-		append(&entries, nm)
-	}
-	posix.closedir(dp)
-
+	if real_export_root == "" || !strings.has_prefix(real_parent_dir, fmt.tprintf("%s/", real_export_root)) do return
+	fd := fsio_open_dir_nofollow(real_parent_dir)
+	if fd < 0 do return
+	defer posix.close(fd)
+	entries, _ := fsio_names_at(fd)
 	for nm in entries {
 		is_temp := strings.has_prefix(nm, ".stage-") || strings.has_prefix(nm, ".old-")
 		if !is_temp && !skill_name_ok(nm) do continue
 		if !is_temp && (nm in keep) do continue
-		stale_dir := fmt.tprintf("%s/%s", real_parent_dir, nm)
 		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(stale_dir, context.temp_allocator), &st) != .OK ||
-		   posix.S_ISLNK(st.st_mode) || !posix.S_ISDIR(st.st_mode) {
-			continue
+		if posix.fstatat(fd, strings.clone_to_cstring(nm, context.temp_allocator), &st, {.SYMLINK_NOFOLLOW}) == .OK && posix.S_ISDIR(st.st_mode) {
+			fsio_remove_tree_at(fd, nm, SKILL_CLEANUP_MAX_DEPTH)
 		}
-		skill_remove_tree_nofollow(real_export_root, stale_dir)
 	}
 }
 
 // Cleans up stale `<proj-hash>` directories under `pi-projects/` or `claude-projects/`.
 @(private = "package")
 skill_cleanup_stale_project_dirs :: proc(real_export_root, real_proj_parent: string, keep_hashes: map[string]bool) {
-	cdir := strings.clone_to_cstring(real_proj_parent, context.temp_allocator)
-	dir_fd := posix.open(cdir, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-	if dir_fd < 0 do return
-	dp := posix.fdopendir(dir_fd)
-	if dp == nil {
-		posix.close(dir_fd)
-		return
-	}
-	entries := make([dynamic]string, 0, 16, context.temp_allocator)
-	for {
-		ent := posix.readdir(dp)
-		if ent == nil do break
-		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
-		if nm == "." || nm == ".." do continue
-		append(&entries, nm)
-	}
-	posix.closedir(dp)
-
+	if real_export_root == "" || !strings.has_prefix(real_proj_parent, fmt.tprintf("%s/", real_export_root)) do return
+	fd := fsio_open_dir_nofollow(real_proj_parent)
+	if fd < 0 do return
+	defer posix.close(fd)
+	entries, _ := fsio_names_at(fd)
 	for nm in entries {
 		if !skill_is_proj_hash_dir(nm) do continue
 		if keep_hashes[nm] do continue
-		stale_dir := fmt.tprintf("%s/%s", real_proj_parent, nm)
 		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(stale_dir, context.temp_allocator), &st) != .OK ||
-		   posix.S_ISLNK(st.st_mode) || !posix.S_ISDIR(st.st_mode) {
-			continue
+		if posix.fstatat(fd, strings.clone_to_cstring(nm, context.temp_allocator), &st, {.SYMLINK_NOFOLLOW}) == .OK && posix.S_ISDIR(st.st_mode) {
+			fsio_remove_tree_at(fd, nm, SKILL_CLEANUP_MAX_DEPTH)
 		}
-		skill_remove_tree_nofollow(real_export_root, stale_dir)
 	}
 }
 
@@ -978,26 +854,29 @@ skill_cleanup_stale_project_dirs :: proc(real_export_root, real_proj_parent: str
 // failed removal is not absence. All calls run under skills_mu.
 @(private = "file")
 skill_withdraw_from :: proc(root, dir, slug: string) -> bool {
-	path := fmt.tprintf("%s/%s", dir, slug)
-	cp := strings.clone_to_cstring(path, context.temp_allocator)
+	if !fsio_component(slug) || !strings.has_prefix(dir, fmt.tprintf("%s/", root)) do return false
+	fd := skills_open_export_dir(dir)
+	if fd < 0 do return posix.errno() == .ENOENT
+	defer posix.close(fd)
+	name := strings.clone_to_cstring(slug, context.temp_allocator)
 	st: posix.stat_t
-	if posix.lstat(cp, &st) != .OK do return posix.errno() == .ENOENT
-	if !posix.S_ISDIR(st.st_mode) || fs_real(dir) != dir do return false
-	skill_remove_tree_nofollow(root, path)
-	return posix.lstat(cp, &st) != .OK && posix.errno() == .ENOENT && ledger_sync_dir(path)
+	if posix.fstatat(fd, name, &st, {.SYMLINK_NOFOLLOW}) != .OK do return posix.errno() == .ENOENT
+	if !posix.S_ISDIR(st.st_mode) do return false
+	fsio_remove_tree_at(fd, slug, SKILL_CLEANUP_MAX_DEPTH)
+	return posix.fstatat(fd, name, &st, {.SYMLINK_NOFOLLOW}) != .OK && posix.errno() == .ENOENT && ledger_sync_directory_fd(fd)
 }
 
 @(private = "package")
 skill_withdraw_exports_locked :: proc(slug: string) -> bool {
 	base := skills_harness_export_root()
 	if base == "" || memory_is_symlink_path(base) do return false
-	root := fs_real_resolve(base)
+	root := base
 	for rel in ([]string{"pi", "pi-explicit", "codex", "claude-plugin/skills", "copilot-plugin/skills", "agy-plugin/skills"}) {
 		if !skill_withdraw_from(root, fmt.tprintf("%s/%s", root, rel), slug) do return false
 	}
 	for harness in ([]string{"pi", "pi-explicit", "claude", "copilot", "agy", "claude-assigned", "copilot-assigned"}) {
 		parent := fmt.tprintf("%s/%s-projects", root, harness)
-		fd := posix.open(strings.clone_to_cstring(parent, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+		fd := skills_open_export_dir(parent)
 		if fd < 0 {
 			if posix.errno() == .ENOENT do continue
 			return false
@@ -1033,11 +912,9 @@ skills_mount_ready_locked :: proc(root, dir: string, held: []string) -> bool {
 
 // ---- launch resolution helpers (ready for Phase 2b) ----
 
-@(private = "file")
+@(private = "package")
 skills_dir_has_exported_skills :: proc(dir: string) -> bool {
-	if dir == "" || memory_is_symlink_path(dir) || !os.is_dir(dir) do return false
-	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
-	dir_fd := posix.open(cdir, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	dir_fd := fsio_open_dir_nofollow(dir)
 	if dir_fd < 0 do return false
 	dp := posix.fdopendir(dir_fd)
 	if dp == nil {
@@ -1051,9 +928,11 @@ skills_dir_has_exported_skills :: proc(dir: string) -> bool {
 		if ent == nil do break
 		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
 		if !skill_name_ok(nm) do continue
-		md := fmt.tprintf("%s/%s/SKILL.md", dir, nm)
+		child := posix.openat(dir_fd, strings.clone_to_cstring(nm, context.temp_allocator), FSIO_DIR_FLAGS)
+		if child < 0 do continue
+		defer posix.close(child)
 		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(md, context.temp_allocator), &st) == .OK &&
+		if posix.fstatat(child, "SKILL.md", &st, {.SYMLINK_NOFOLLOW}) == .OK &&
 		   !posix.S_ISLNK(st.st_mode) && posix.S_ISREG(st.st_mode) {
 			return true
 		}
@@ -1061,16 +940,14 @@ skills_dir_has_exported_skills :: proc(dir: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 skills_claude_plugin_ready :: proc(plugin_dir: string) -> bool {
-	if plugin_dir == "" || memory_is_symlink_path(plugin_dir) || !os.is_dir(plugin_dir) do return false
-	manifest := fmt.tprintf("%s/.claude-plugin/plugin.json", plugin_dir)
+	manifest := fsio_open_dir_nofollow(fmt.tprintf("%s/.claude-plugin", plugin_dir))
+	if manifest < 0 do return false
+	defer posix.close(manifest)
 	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(manifest, context.temp_allocator), &st) != .OK ||
-	   posix.S_ISLNK(st.st_mode) || !posix.S_ISREG(st.st_mode) {
-		return false
-	}
-	return skills_dir_has_exported_skills(fmt.tprintf("%s/skills", plugin_dir))
+	return posix.fstatat(manifest, "plugin.json", &st, {.SYMLINK_NOFOLLOW}) == .OK && posix.S_ISREG(st.st_mode) &&
+	       skills_dir_has_exported_skills(fmt.tprintf("%s/skills", plugin_dir))
 }
 
 @(private = "package")
@@ -1115,12 +992,14 @@ skills_find_project_export_dir :: proc(
 	return ""
 }
 
-@(private = "file")
+@(private = "package")
 skills_copilot_plugin_ready :: proc(plugin_dir: string) -> bool {
-	if plugin_dir == "" || !os.is_dir(plugin_dir) || memory_is_symlink_path(plugin_dir) do return false
-	manifest := fmt.tprintf("%s/plugin.json", strings.trim_right(plugin_dir, "/"))
-	if !os.is_file(manifest) || memory_is_symlink_path(manifest) do return false
-	return skills_dir_has_exported_skills(fmt.tprintf("%s/skills", strings.trim_right(plugin_dir, "/")))
+	fd := fsio_open_dir_nofollow(plugin_dir)
+	if fd < 0 do return false
+	defer posix.close(fd)
+	st: posix.stat_t
+	return posix.fstatat(fd, "plugin.json", &st, {.SYMLINK_NOFOLLOW}) == .OK && posix.S_ISREG(st.st_mode) &&
+	       skills_dir_has_exported_skills(fmt.tprintf("%s/skills", plugin_dir))
 }
 
 // Returns the deterministic harness-skills directories to pass at launch time for a
@@ -1141,37 +1020,21 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 		// First start after upgrading may precede the background sync.
 		_, _ = skills_sync_harnesses_locked()
 	}
-	real_exp := strings.trim_right(fs_real(exp_root), "/")
-	if real_exp == "" do real_exp = fs_real_resolve(exp_root)
-
+	// Restore the physical path expected by skills_mount_ready_locked, even
+	// when a pi profile mount does not yet exist. Resolve only the data root.
+	real_exp := fmt.tprintf("%s/%s", fs_real_resolve(filepath.dir(exp_root)), filepath.base(exp_root))
+	kind, known := harness_from_id(h)
+	if !known do return nil
+	spec := harness_spec(kind)
+	if spec.skill_ready == nil do return nil
 	out := make([dynamic]string, 0, 2, allocator)
-	pi_project := ""
-	switch h {
-	case "pi":
-		append(&out, fmt.aprintf("%s/pi", real_exp, allocator = allocator))
-		pi_project = skills_find_project_export_dir(fmt.tprintf("%s/pi-projects", real_exp), cwd, skills_dir_has_exported_skills, allocator)
-		if pi_project != "" do append(&out, pi_project)
-	case "claude":
-		gdir := fmt.tprintf("%s/claude-plugin", real_exp)
-		if skills_claude_plugin_ready(gdir) {
-			append(&out, strings.clone(gdir, allocator))
-		}
-		if pdir := skills_find_project_export_dir(fmt.tprintf("%s/claude-projects", real_exp), cwd, skills_claude_plugin_ready, allocator); pdir != "" {
-			append(&out, pdir)
-		}
-	case "codex":
-		gdir := fmt.tprintf("%s/codex", real_exp)
-		if skills_dir_has_exported_skills(gdir) {
-			append(&out, strings.clone(gdir, allocator))
-		}
-	case "copilot":
-		gdir := fmt.tprintf("%s/copilot-plugin", real_exp)
-		if skills_copilot_plugin_ready(gdir) {
-			append(&out, strings.clone(gdir, allocator))
-		}
-		if pdir := skills_find_project_export_dir(fmt.tprintf("%s/copilot-projects", real_exp), cwd, skills_copilot_plugin_ready, allocator); pdir != "" {
-			append(&out, pdir)
-		}
+	global := fmt.tprintf("%s/%s", real_exp, spec.skill_root)
+	// Pi also passes the (possibly empty) checked root to its subagents.
+	if kind == .Pi || spec.skill_ready(global) do append(&out, strings.clone(global, allocator))
+	project := ""
+	if spec.skill_projects {
+		project = skills_find_project_export_dir(fmt.tprintf("%s/%s-projects", real_exp, h), cwd, spec.skill_ready, allocator)
+		if project != "" do append(&out, project)
 	}
 	#reverse for dir, i in out {
 		mount := h == "pi" || h == "codex" ? dir : fmt.tprintf("%s/skills", dir)
@@ -1191,7 +1054,7 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 		candidates := make([dynamic]string, context.temp_allocator)
 		append(&candidates, fmt.tprintf("%s/pi-explicit", real_exp))
 		// Non-git subdirectories may inherit an ancestor's scoped export.
-		for hash in ([]string{skill_project_hash(skills_canonical_cwd(cwd)), filepath.base(pi_project), filepath.base(matching)}) {
+		for hash in ([]string{skill_project_hash(skills_canonical_cwd(cwd)), filepath.base(project), filepath.base(matching)}) {
 			if !skill_is_proj_hash_dir(hash) do continue
 			append(&candidates, fmt.tprintf("%s/pi-projects/%s", real_exp, hash), fmt.tprintf("%s/%s", explicit, hash))
 		}
@@ -1203,18 +1066,22 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 	}
 	if tools != nil {
 		filtered := make([dynamic]string, allocator)
-		assignment := Skill_Assignment{harness = h == "claude" ? "claude" : "copilot"}
+		assignment := Skill_Assignment{harness = h}
 		for dir, i in out {
 			mount := h == "pi" ? dir : fmt.tprintf("%s/skills", dir)
-			entries, err := os.read_all_directory_by_path(mount, context.temp_allocator)
-			if err != nil do continue
+			fd := fsio_open_dir_nofollow(mount)
+			if fd < 0 do continue
+			defer posix.close(fd)
+			entries, ok := fsio_names_at(fd)
+			if !ok do continue
 			keep := make([dynamic]string, context.temp_allocator)
 			omitted := false
-			for e in entries {
-				if !skill_name_ok(e.name) || e.type != .Directory do continue
-				if catalog_omits(tools, fmt.tprintf("skill:%s", e.name)) {
+			for name in entries {
+				st: posix.stat_t
+				if !skill_name_ok(name) || posix.fstatat(fd, strings.clone_to_cstring(name, context.temp_allocator), &st, {.SYMLINK_NOFOLLOW}) != .OK || !posix.S_ISDIR(st.st_mode) do continue
+				if catalog_omits(tools, fmt.tprintf("skill:%s", name)) {
 					omitted = true
-				} else do append(&keep, e.name)
+				} else do append(&keep, name)
 			}
 			if !omitted {
 				append(&filtered, dir)

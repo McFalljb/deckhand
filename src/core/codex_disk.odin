@@ -35,7 +35,6 @@ import "core:sync"
 import "core:sys/posix"
 import "core:thread"
 import "core:time"
-import "../zstd"
 
 CODEX_DISK_DIRS_MAX :: 20_000 // folders walked a home (years, months, days): a hard ceiling
 CODEX_DISK_FILES_MAX :: 50_000 // rollouts listed a home, newest first: a hard ceiling
@@ -76,10 +75,8 @@ Disk_Home :: struct {
 // (the accounts and the environment are the main thread's). Temp.
 disk_homes :: proc(h: Harness) -> []Disk_Home {
 	out := make([dynamic]Disk_Home, context.temp_allocator)
-	switch h {
-	case .Codex:
-		for a in claude_accounts(harness = .Codex) do if root := codex_sessions_dir(a.dir); root != "" do append(&out, Disk_Home{account = a.dir, root = root})
-	case .Pi, .Claude, .Agy, .Copilot:
+	if sessions := harness_spec(h).disk.sessions; sessions != nil {
+		for a in claude_accounts(h) do if root := sessions(a.dir); root != "" do append(&out, Disk_Home{account = a.dir, root = root})
 	}
 	return out[:]
 }
@@ -88,24 +85,14 @@ disk_homes :: proc(h: Harness) -> []Disk_Home {
 // first. Claude Code's are listed per project by claude_disk_scan itself (its folder names); pi's
 // are its own (sessions.odin). Any thread. Temp.
 disk_files :: proc(h: Harness, homes: []Disk_Home) -> []Disk_File {
-	switch h {
-	case .Codex:
-		return codex_disk_files(homes)
-	case .Pi, .Claude, .Agy, .Copilot:
-		return nil
-	}
+	if list := harness_spec(h).disk.files; list != nil do return list(homes)
 	return nil
 }
 
 // What the scan reads of one of harness h's files (from disk_files): the cwd it ran in and how it
 // was started (its source), or skip (not a conversation). Any thread.
 disk_first_line :: proc(h: Harness, path: string) -> (cwd, source: string, skip, unreadable: bool) {
-	switch h {
-	case .Codex:
-		return codex_first_line(path)
-	case .Pi, .Claude, .Agy, .Copilot:
-		return "", "", true, false
-	}
+	if read := harness_spec(h).disk.first_line; read != nil do return read(path)
 	return "", "", true, false
 }
 
@@ -155,15 +142,11 @@ codex_first_line :: proc(path: string) -> (cwd, source: string, skip, unreadable
 	v, perr := jg.parse(transmute([]u8)line, .JSON, false, context.temp_allocator)
 	if perr != nil do return
 	o, _ := v.(json.Object)
-	if t, _ := o["type"].(json.String); t != "session_meta" do return
-	pl, _ := o["payload"].(json.Object)
-	id, _ := pl["id"].(json.String)
-	c, _ := pl["cwd"].(json.String)
-	src, src_ok := pl["source"].(json.String)
-	if !src_ok do return // a subagent's ({"subagent": …})
-	if !codex_id_ok(string(id)) || !strings.has_suffix(name, string(id)) || !filepath.is_abs(string(c)) do return
-	if len(c) > CODEX_CWD_MAX || strings.index_byte(string(c), 0) >= 0 do return
-	return string(c), cut_utf8(string(src), CODEX_SOURCE_MAX), false, false
+	ev := codex_transcript_decode_line(o, context.temp_allocator)
+	if ev.kind != .Session_Meta || !ev.source_is_string do return // a subagent's ({"subagent": …}) or non-meta
+	if !codex_id_ok(ev.session_id) || !strings.has_suffix(name, ev.session_id) || !filepath.is_abs(ev.cwd) do return
+	if len(ev.cwd) > CODEX_CWD_MAX || strings.index_byte(ev.cwd, 0) >= 0 do return
+	return ev.cwd, cut_utf8(ev.source, CODEX_SOURCE_MAX), false, false
 }
 
 // A rollout file name without its extension, and whether it is compressed: "x.jsonl" -> "x", false;
@@ -182,34 +165,30 @@ codex_rollout_stem :: proc(name: string) -> (stem: string, zst: bool) {
 // decode error or the end of the file first: ok false. decoded: the bytes decoded (tests). unreadable:
 // a read failed (not what the file is). Any thread.
 codex_zst_first_line :: proc(fd: posix.FD) -> (line: string, decoded: int, ok, unreadable: bool) {
-	d := zstd.dctx_create()
-	if d == nil do return
-	defer zstd.dctx_free(d)
-	if zstd.is_error(zstd.dctx_set_parameter(d, zstd.D_WINDOW_LOG_MAX, CODEX_ZST_WINDOW_LOG_MAX)) != 0 do return
-	out := make([]u8, min(CODEX_ZST_OUT_MAX, CODEX_DISK_LINE_MAX), context.temp_allocator)
-	in_buf := make([]u8, CODEX_ZST_READ, context.temp_allocator)
-	read := 0
-	for read < CODEX_ZST_IN_MAX {
-		got := int(posix.pread(fd, raw_data(in_buf), uint(min(CODEX_ZST_READ, CODEX_ZST_IN_MAX - read)), posix.off_t(read)))
-		unreadable = got < 0 // a read error: not what the file is
-		if got <= 0 do return // the end (truncated: no newline yet) or an error
-		read += got
-		sync.atomic_add(&claude_disk_bytes_read, i64(got))
-		input := zstd.In_Buffer{raw_data(in_buf), uint(got), 0}
-		for input.pos < input.size {
-			output := zstd.Out_Buffer{raw_data(out), uint(len(out)), uint(decoded)}
-			before_in, before_out := input.pos, output.pos
-			r := zstd.decompress_stream(d, &output, &input)
-			if zstd.is_error(r) != 0 do return
-			if nl := strings.index_byte(string(out[decoded:output.pos]), '\n'); nl >= 0 {
-				return string(out[:decoded + nl]), int(output.pos), true, false
-			}
-			decoded = int(output.pos)
-			if decoded == len(out) do return // the caps, and no newline
-			if input.pos == before_in && output.pos == before_out do return // no progress: never spin
-		}
+	Ctx :: struct {
+		line:  string,
+		alloc: runtime.Allocator,
+		got:   bool,
 	}
-	return
+	ctx := Ctx{alloc = context.temp_allocator}
+	on_line :: proc(ud: rawptr, ln: string, _: i64, _: bool, _: i64, _: runtime.Allocator) -> bool {
+		c := (^Ctx)(ud)
+		c.line = strings.clone(ln, c.alloc)
+		c.got = true
+		return false // stop after the first newline
+	}
+	out_cap := min(CODEX_ZST_OUT_MAX, CODEX_DISK_LINE_MAX)
+	res := transcript_stream_fd(fd, {
+		is_zst             = true,
+		max_read_bytes     = CODEX_ZST_IN_MAX,
+		max_out_bytes      = i64(out_cap),
+		max_line_bytes     = out_cap,
+		require_newline    = true,
+		bytes_read_counter = &claude_disk_bytes_read,
+		on_line            = on_line,
+		ud                 = &ctx,
+	})
+	return ctx.line, int(res.bytes_decoded), ctx.got, res.err == .Io_Error
 }
 
 // A Codex home's sessions folder ("" = none; in tests and test mode never the developer's own
@@ -228,7 +207,7 @@ codex_sessions_dir :: proc(home: string) -> string {
 // (sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl): all of them, up to the hard ceilings
 // (CODEX_DISK_DIRS_MAX folders walked, CODEX_DISK_FILES_MAX files a home); regular files only.
 // Any thread. Temp.
-@(private = "file")
+@(private = "package")
 codex_disk_files :: proc(homes: []Disk_Home) -> []Disk_File {
 	out := make([dynamic]Disk_File, context.temp_allocator)
 	for h in homes do codex_disk_files_in(&out, h.account, h.root)

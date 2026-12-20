@@ -26,8 +26,6 @@ package core
 // is made until they do. AGENT_SEND_SUBMITS = true sends it at once instead
 // (pi_prompt to Atlas's tab, through its bridge).
 
-import "core:encoding/json"
-import jg "../jsonguard"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -76,29 +74,17 @@ session_facts_read :: proc(path: string) -> (f: Session_Facts, err: string) {
 	head := string(buf[:max(n, 0)])
 	if nl := strings.index_byte(head, '\n'); nl >= 0 do head = head[:nl]
 	else if i64(n) < info.size do return f, "the session header is too long"
-	v, perr := jg.parse_string(strings.trim_right(head, "\r"), .JSON, true)
-	obj, is_obj := v.(json.Object)
-	if perr != nil || !is_obj do return f, "the session file has no header"
-	str :: proc(o: json.Object, k: string) -> string {
-		s, _ := o[k].(json.String)
-		return one_line(string(s))
-	}
-	if str(obj, "type") != "session" do return f, "the session file has no header"
+	hdr, _, ok := pi_transcript_decode_header_line(strings.trim_right(head, "\r"), context.temp_allocator, copy_strings = true)
+	if !ok || !hdr.valid do return f, "the session file has no header"
 	f.file = path
-	f.id = str(obj, "id")
+	f.id = one_line(hdr.id)
 	if f.id == "" do f.id = session_id_from_name(filepath.base(path))
-	f.cwd = str(obj, "cwd")
-	f.created = str(obj, "timestamp")
+	f.cwd = one_line(hdr.cwd)
+	f.created = one_line(hdr.timestamp)
 	if f.created == "" do f.created = stamp_iso(filepath.base(path))
 	if f.created == "" && info.creation_time != {} do f.created = time_iso(info.creation_time)
 	if info.modification_time != {} do f.modified = time_iso(info.modification_time)
-	f.model = str(obj, "model")
-	if f.model == "" {
-		if id := str(obj, "modelId"); id != "" {
-			p := str(obj, "provider")
-			f.model = p != "" ? fmt.tprintf("%s/%s", p, id) : id
-		}
-	}
+	f.model = one_line(hdr.model)
 	return f, ""
 }
 

@@ -185,7 +185,7 @@ subagent_claude_staged_gc_grace_and_live_tabs :: proc(t: ^testing.T) {
 	append(&tabs, Tab{id = tab_id, kind = Agent_Tab{harness = .Claude}, status = .Running, cwd = env.proj_dir})
 	append(&state.open_sessions, Open_Session{id = tab_id, tabs = tabs})
 	defer {
-		claude_staged_forget(tab_id)
+		subagent_staged_forget(.Claude, tab_id)
 		s := pop(&state.open_sessions)
 		delete(s.tabs)
 	}

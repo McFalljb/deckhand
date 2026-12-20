@@ -193,6 +193,131 @@ uvt_all :: proc(s: ^State, scope: Ui_View_Scope, cp: ^Ui_Control_Plane = nil) ->
 	return
 }
 
+// The published list is also the hosts' delivery order. Compare both ways,
+// so a stale selector in the Lua stub fails just like an undocumented one.
+@(test)
+ui_view_selector_manifest :: proc(t: ^testing.T) {
+	check :: proc(t: ^testing.T, field: string, want: []string) {
+		api :: #load("../../ui/api.lua", string)
+		_, _, rest := strings.partition(api, fmt.tprintf("\t%s = {{", field))
+		list, _, _ := strings.partition(rest, "}")
+		names := make([dynamic]string, context.temp_allocator)
+		for entry in strings.split(list, ",", context.temp_allocator) {
+			name := strings.trim(strings.trim_space(entry), `"`)
+			if name != "" do append(&names, name)
+		}
+		testing.expectf(t, rest != "" && slice.equal(names[:], want), "ui/api.lua %s: %v, expected %v", field, names[:], want)
+	}
+	bundled := make([dynamic]string, context.temp_allocator)
+	for decl in UI_VIEW_SELECTOR_DECLS do if decl.bundled_only do append(&bundled, decl.name)
+	check(t, "selectors", UI_VIEW_SELECTORS[:])
+	check(t, "bundled_selectors", bundled[:])
+}
+
+@(private = "file")
+UVT_MIRROR :: `{"type":"user","entrypoint":"cli","version":"2.1.83","gitBranch":"HEAD","slug":"calm-blue-river","message":{"role":"user"}}`+"\n"+
+	`{"type":"assistant","requestId":"req_syn_abcdef012345456789abcdef","message":{"role":"assistant","id":"msg_syn_0123456789ab4def81234567"}}`+"\n"
+
+@(private = "file")
+uvt_mirror :: proc(t: ^testing.T, base: string, cp: ^Ui_Control_Plane) -> (account, mirror: string) {
+	account = fmt.tprintf("%s/.claude", base)
+	cp.harnesses[1].chosen_dir = account
+	cp.harnesses[1].account_dirs = uvt_slice([]string{account})
+	mirror = fmt.tprintf("%s/projects/example/legacy-mirror.jsonl", account)
+	testing.expect(t, tk_write(mirror, UVT_MIRROR))
+	return
+}
+
+// Optional fields need not appear in every scope. Nothing outside the declaration
+// may appear, and every declared field must be reachable in at least one view.
+@(test)
+ui_view_selector_keys :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	home, root := tk_dir(t, "home"), tk_dir(t, "project")
+	tk_env(t, "HOME", home)
+	tk_env(t, "DECKHAND_DATA_DIR", home)
+	state = uvt_state()
+	uvt_jobs(&state)
+	cp := uvt_cp()
+	cp.assignments = true
+	cp.applied = uv_applied_evidence(&cp)
+	state.live.machine = "Mac"
+	state.home_open = true
+	state.layout.left_tab = .Docks
+	state.focus_widget = "picker:add_project"
+	state.page_detail.page = "mods"
+	state.projects[0].cwd, state.projects[1].missing = root, true
+	o := &state.open_sessions[0]
+	o.cwd, o.active_tab = root, 100
+	// Both the update and the reload bars are local to the live host.
+	o.tabs[0].reload.queued, o.tabs[0].reload.stale = .Restart, true
+	o.tabs[3].kind = Agent_Tab{harness = .Claude}
+	o.tabs[3].reload.version, o.tabs[3].reload.stale = "old", true
+	state.reload.claude.ident = "new"
+
+	Keys :: map[[2]string]bool
+	seen := make(Keys, context.temp_allocator)
+	observe :: proc(t: ^testing.T, seen: ^Keys, cp: ^Ui_Control_Plane, scope: Ui_View_Scope, names: []string) {
+		for name in names {
+			text, _ := ui_view_json(&state, name, scope, cp)
+			v, err := json.parse_string(text, allocator = context.temp_allocator)
+			obj, ok := v.(json.Object)
+			testing.expectf(t, err == nil && ok, "%s: %v: %s", name, err, text)
+			for key in obj do seen[{name, string(key)}] = true
+		}
+	}
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) do observe(t, &seen, &cp, scope, UI_VIEW_SELECTORS[:])
+
+	// Observe the worker before and after publishing its snapshot.
+	state.claude_disk = make([dynamic]Claude_Disk, context.temp_allocator)
+	_, mirror := uvt_mirror(t, home, &cp)
+	append(&state.claude_disk, Claude_Disk{listed = true, harness = .Claude, path = mirror})
+	cache: Ui_Library
+	defer ui_library_free(&cache)
+	ui_library_request(&cache, &state, &cp, false)
+	observe(t, &seen, &cp, {library = &cache}, {"library"})
+	ui_library_poll(&cache, wait = true)
+	observe(t, &seen, &cp, {library = &cache}, {"library"})
+
+	// A web Explorer with a pending listing and filter, undo, and a known branch.
+	old_viewer, repos := viewer, wt_repos
+	defer viewer, wt_repos = old_viewer, repos
+	rt: Viewer_Runtime
+	viewer = &rt
+	viewer.files.filter.root, viewer.files.filter.query = root, "x"
+	viewer.undo.root = root
+	viewer.undo.ops = make([dynamic]Files_Undo, 1, context.temp_allocator)
+	fs_project_files(root)
+	dir := files_dir(root, false)
+	dir.loading = true
+	defer dir.loading = false
+	repo := Wt_Repo{ok = true, checkouts = make([dynamic]Wt_Checkout, context.temp_allocator)}
+	append(&repo.checkouts, Wt_Checkout{path = root, branch = "main"})
+	wt_repos = make([dynamic]^Wt_Repo, context.temp_allocator)
+	append(&wt_repos, &repo)
+	cp.explorer, cp.worktrees = true, &repo
+	state.layout.left_tab, state.focus_widget, state.files.filter = .Files, "palette", "x"
+	observe(t, &seen, &cp, {web = true}, {"files", "actions"})
+
+	state.focus_widget, state.usage_subagents.subagent_month.turns = "usage", 1
+	observe(t, &seen, &cp, {}, {"usage"})
+	o.agent, o.project_id, state.files.back_session = .Files, 0, o.id
+	state.focus_widget = "files"
+	observe(t, &seen, &cp, {}, {"status", "desk", "tabs"})
+	state.focus_widget = "atlas"
+	observe(t, &seen, &cp, {web = true}, {"status", "desk"})
+
+	for decl, id in UI_VIEW_SELECTOR_DECLS {
+		testing.expectf(t, !slice.contains(UI_VIEW_SELECTORS[:int(id)], decl.name), "duplicate selector %s", decl.name)
+		for key in decl.keys {
+			pair := [2]string{decl.name, key}
+			testing.expectf(t, pair in seen, "%s.%s never emitted or declared twice", decl.name, key)
+			delete_key(&seen, pair)
+		}
+	}
+	for pair in seen do testing.expectf(t, false, "undeclared %s.%s", pair[0], pair[1])
+}
+
 @(test)
 ui_view_selectors_are_objects :: proc(t: ^testing.T) {
 	s := uvt_state()
@@ -1287,6 +1412,8 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	o.tabs[3].live = {holder_lost = true, claude_status = "Hooks missing"}
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		local := !scope.web && !scope.hub
+		// The worktree location cache survives this test and is read by later views.
+		context.allocator = runtime.heap_allocator()
 		views, _ := uvt_all(&s, scope, &cp)
 		for sel, text in views {
 			_, err := json.parse_string(text, allocator = context.temp_allocator)
@@ -1504,13 +1631,8 @@ ui_library_worker :: proc(t: ^testing.T) {
 	cache: Ui_Library
 	defer ui_library_free(&cache)
 	cp := uvt_cp()
-	account := fmt.tprintf("%s/.claude", base)
-	cp.harnesses[1].chosen_dir = account
-	cp.harnesses[1].account_dirs = uvt_slice([]string{account})
-	mirror := fmt.tprintf("%s/projects/example/legacy-mirror.jsonl", account)
-	imported :: `{"type":"user","entrypoint":"cli","version":"2.1.83","gitBranch":"HEAD","slug":"calm-blue-river","message":{"role":"user"}}`+"\n"+
-		`{"type":"assistant","requestId":"req_syn_abcdef012345456789abcdef","message":{"role":"assistant","id":"msg_syn_0123456789ab4def81234567"}}`+"\n"
-	testing.expect(t, tk_write(mirror, imported))
+	account, mirror := uvt_mirror(t, base, &cp)
+	imported :: UVT_MIRROR
 	db, why := sq.open_readwrite(memory_db_path())
 	if !testing.expect(t, why == "", why) do return
 	defer sq.close(db)

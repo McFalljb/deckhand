@@ -156,9 +156,19 @@ api_lua_matches_the_odin :: proc(t: ^testing.T) {
 	slice.sort(fields)
 	testing.expectf(t, list_diff(component_fields_read(t), fields) == "", "UI_COMPONENT_FIELDS is what the host reads: %s", list_diff(component_fields_read(t), fields))
 	check(t, vm, "component_fields", lua.UI_COMPONENT_FIELDS[:])
-	// the theme tokens: the default theme's names, in both appearances
 	pkg := bundled_pkg(t)
 	defer package_destroy(&pkg)
+	// Stock slots come from the bundled layouts; repeated placements count once.
+	slots := make([dynamic]string, context.temp_allocator)
+	for f in pkg.files {
+		for name in source_names(f.source, {`ui.slot("`}, slots[:]) do append(&slots, name)
+	}
+	slice.sort(slots[:])
+	stock := api_list(t, vm, "slots")
+	slice.sort(stock)
+	testing.expect_value(t, list_diff(stock, slots[:]), "")
+
+	// the theme tokens: the default theme's names, in both appearances
 	tvm, _ := lua.ui_vm_create({})
 	defer lua.ui_vm_destroy(tvm)
 	for f in pkg.files do if f.path == "deckhand/themes/study06.lua" {
@@ -174,6 +184,26 @@ api_lua_matches_the_odin :: proc(t: ^testing.T) {
 	nk := slice.enumerated_array(&uiir.NODE_KIND_NAMES)[1:]
 	testing.expect(t, list_diff(nk[:len(nk) - 1], nk) != "", "a dropped node kind is caught")
 	testing.expect(t, list_diff(lua.UI_DECK_UI_NAMES[:], lua.UI_DECK_UI_NAMES[1:]) != "", "an extra deck.ui method is caught")
+}
+
+// Seed every projection so a missing value cannot masquerade as an access denial.
+@(test)
+api_selector_access :: proc(t: ^testing.T) {
+	vm := api_vm(t)
+	defer lua.ui_vm_destroy(vm)
+	bundled := api_list(t, vm, "bundled_selectors")
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	for name in api_list(t, vm, "selectors") {
+		testing.expect(t, host_set_view(&h, name, `{}`))
+		for trusted in ([]bool{false, true}) {
+			h.bundled_view = trusted
+			text, ok := host_view_fn(&h, name)
+			allowed := trusted || !slice.contains(bundled, name)
+			testing.expectf(t, ok == allowed && (text != "") == allowed, "%s: bundled=%v, expected access=%v", name, trusted, allowed)
+		}
+	}
 }
 
 // The functions really registered on ui, deck, deck.ui, deck.actions and deck.timer (every key
@@ -252,12 +282,28 @@ ui_api_doc_matches :: proc(t: ^testing.T) {
 	fields := [?]string {
 		"node_kinds", "ui_functions", "deck_functions", "deck_ui", "deck_actions", "deck_timer", "surface_kinds", "native_kinds",
 		"events", "profiles", "tones", "weights", "aligns", "motions", "navs", "lives", "roles", "action_kinds", "view_kinds",
-		"trusts", "component_fields", "props", "slots", "selectors", "tokens", "kit",
+		"trusts", "component_fields", "props", "slots", "selectors", "bundled_selectors", "tokens", "kit",
 	}
 	named := 0
 	for f in fields {
 		pre := prefixed[f] or_else ""
-		for name in api_list(t, vm, f) {
+		names := api_list(t, vm, f)
+		// Compare these lists exactly, not just mentions elsewhere in the manual.
+		marker := ""
+		switch f {
+		case "selectors":         marker = "Selectors: "
+		case "bundled_selectors": marker = "Bundled-only selectors: "
+		case "slots":             marker = "Slots of the stock shell: "
+		}
+		if marker != "" {
+			_, _, rest := strings.partition(doc, marker)
+			list, _, _ := strings.partition(rest, "`.")
+			got := strings.split(strings.trim_prefix(list, "`"), "`, `", context.temp_allocator)
+			testing.expectf(t, slice.equal(got, names), "docs/UI-API.md %s: %s", f, list_diff(got, names))
+			named += len(names)
+			continue
+		}
+		for name in names {
 			// ui.slot is a function, not a constructor call ui.slot{}
 			want := fmt.tprintf("`%s%s`", pre, name)
 			if f == "node_kinds" && name == "slot" do want = "`ui.slot("

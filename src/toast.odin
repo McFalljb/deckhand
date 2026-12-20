@@ -2,7 +2,7 @@ package main
 
 // A short line at the bottom of the window for a few seconds: what a menu
 // choice did when nothing else on screen shows it ("Session info copied"),
-// or why it could not (menu_result, ui_sidebar.odin; an error's reason wraps
+// or why it could not (core.menu_result, inbox.odin; an error's reason wraps
 // to two lines and stays longer). One at a time: a new
 // one replaces the last. Not saved, not in the bell. A toast may carry one action (the Files
 // tree's Undo: toast_show_action), a button at its end that a click runs; the press and its

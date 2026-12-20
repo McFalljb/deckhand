@@ -231,7 +231,7 @@
 ---@field status? table
 ---@field desk? table
 ---@field usage? table
----@field tools? table
+---@field tools? {actions?: table[], kinds?: string[], adapters?: {id: string, name: string, builtin: boolean, isolation_support?: "none"|"partial"|"full", isolation_note?: string, order?: string[], native_files?: string[]}[], caps?: table[], project?: table, catalog?: {error?: string, managed_only_default?: boolean, managed_only_here?: "inherit"|"on"|"off", managed_only_effective?: boolean, items?: table[]}, compare?: table, templates?: table, instructions?: table, undo?: table}
 ---@field mods? table
 ---@field notifications? table
 ---@field attention? table

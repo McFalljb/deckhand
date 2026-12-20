@@ -138,8 +138,10 @@ catalog_required_extension :: proc(d: ^Tool_Def, harness: string) -> string {
 // observed digest all use the same choices. Existing exporter gates still run.
 Catalog_Launch :: struct {
 	workspace, harness, digest: string,
-	off: map[string]bool,
-	failed: bool,
+	off:                  map[string]bool,
+	managed_only:         bool,
+	managed_only_default: bool,
+	failed:               bool,
 }
 
 catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, project_id: u64 = 0) -> (l: Catalog_Launch) {
@@ -175,7 +177,9 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 			l.off[fmt.tprintf("prompt:pi:%s", d.name)] = true
 		}
 	}
-	l.digest = catalog_digest_ids(active[:])
+	l.managed_only_default = f.managed_only
+	l.managed_only = catalog_managed_only_effective(&f, l.workspace, harness)
+	l.digest = catalog_digest_ids(active[:], l.managed_only, catalog_managed_only_tracks_default(harness) && l.managed_only_default)
 	return
 }
 

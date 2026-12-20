@@ -49,6 +49,14 @@ claude_materialize :: proc(ctx: Launch_Ctx) -> (launch: Launch_Spec, why: string
 	if agents_json := claude_agents_arg_for_launch(args, cwd, context.temp_allocator, &tools); agents_json != "" {
 		append(&argv, "--agents", agents_json)
 	}
+	if tools.managed_only {
+		if iso := claude_managed_only_args(args); len(iso) > 0 {
+			combined := make([dynamic]string, 0, len(iso) + len(args), context.temp_allocator)
+			append(&combined, ..iso)
+			append(&combined, ..args)
+			args = combined[:]
+		}
+	}
 	// Deckhand's status line (usage_claude.odin): --settings naming `deckhand statusline` here, or
 	// merged into the user's own --settings; never saved into the tab's flags
 	{
@@ -71,6 +79,7 @@ claude_materialize :: proc(ctx: Launch_Ctx) -> (launch: Launch_Spec, why: string
 	env := make([dynamic]string, context.temp_allocator)
 	append(&env, ..pi_extra_env(socket_claude_env(tab_id, cli))) // + PI_KIT_NOTES_DIR, as pi tabs get it (folders.odin)
 	append(&env, ..claude_account_env(ct.account, .Claude)) // its account: CLAUDE_CONFIG_DIR (none for the default)
+	if tools.managed_only do append(&env, "ENABLE_CLAUDEAI_MCP_SERVERS=false")
 	if fallback != "" do append(&env, fallback)
 	claude_shots_tidy()
 	// every DECKHAND_ name with its PI_DESK_ twin (env_names.odin)
@@ -88,4 +97,24 @@ claude_launch_mode :: proc(args: []string) -> string {
 		if w := claude_mode_word(v); w != "" do mode = w
 	}
 	return mode == "default" ? "" : mode
+}
+
+// Per-run isolation flags for Claude Code when "Only what Deckhand assigns" is active:
+// omits user setting sources unless the user explicitly passed --setting-sources, and adds
+// --strict-mcp-config --mcp-config '{"mcpServers":{}}' unless enterprise managed-mcp.json
+// exists (where Claude Code exits at startup) or the user explicitly passed MCP flags.
+claude_managed_only_args :: proc(user_args: []string) -> []string {
+	has_flag :: proc(args: []string, name: string) -> bool {
+		prefix := strings.concatenate({name, "="}, context.temp_allocator)
+		for a in args do if a == name || strings.has_prefix(a, prefix) do return true
+		return false
+	}
+	out := make([dynamic]string, 0, 5, context.temp_allocator)
+	if !has_flag(user_args, "--setting-sources") {
+		append(&out, "--setting-sources", "project,local")
+	}
+	if !claude_managed_mcp_exists() && !has_flag(user_args, "--strict-mcp-config") && !has_flag(user_args, "--mcp-config") {
+		append(&out, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
+	}
+	return out[:]
 }

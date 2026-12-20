@@ -602,6 +602,52 @@ local function project_row(p, st, t)
 		open and st.trace == t.id and not st.detail and trace(p, t))
 end
 
+local function isolation_policy(p, st, project)
+	if (p.error or "") ~= "" then return nil end
+	local fh = st.harness ~= "" and st.harness or (project and project.harness or "")
+	local info = fh ~= "" and p.isolation[fh] or nil
+	local has_notes = false
+	local notes = {}
+	for _, a in ipairs(p.adapters) do
+		if (a.isolation_note or "") ~= "" then
+			has_notes = true
+			if st.iso_notes then
+				local lvl = a.isolation_support == "full" and "full" or a.isolation_support == "partial" and "partial" or "none"
+				notes[#notes + 1] = text("iso-note:" .. a.id, (HARNESS[a.id] or a.name) .. " (" .. lvl .. "): " .. a.isolation_note)
+			end
+		end
+	end
+	local note_line
+	if not st.iso_notes then
+		if info and (info.note or "") ~= "" then
+			note_line = text("isolation-note", (HARNESS[fh] or info.name or fh) .. ": " .. info.note)
+		elseif (project and p.managed_only_effective) or (not project and p.managed_only_default) then
+			note_line = text("isolation-note", "Hides unmanaged user tools per harness where supported while keeping sign-in and history intact.")
+		end
+	end
+	local control
+	if project then
+		local here = p.managed_only_here
+		local def_label = p.managed_only_default and "On" or "Off"
+		control = N(k.toolbar, {key = "controls", label = "Only what Deckhand assigns", gap = 4},
+			ui.text{key = "title", "Only what Deckhand assigns", weight = "medium"},
+			chip("managed-only:inherit", "Default (" .. def_label .. ")", here == "inherit",
+				p.manage and deck.act("catalog_set_policy", {project_id = project.id, managed_only = "inherit"}) or nil, not p.manage),
+			chip("managed-only:on", "On", here == "on",
+				p.manage and deck.act("catalog_set_policy", {project_id = project.id, managed_only = "on"}) or nil, not p.manage),
+			chip("managed-only:off", "Off", here == "off",
+				p.manage and deck.act("catalog_set_policy", {project_id = project.id, managed_only = "off"}) or nil, not p.manage),
+			has_notes and chip("isolation-notes", st.iso_notes and "Hide notes" or "Harness notes", st.iso_notes == true, ui.intent("iso-notes")) or false)
+	else
+		control = N(k.toolbar, {key = "controls", label = "Only what Deckhand assigns", gap = 6},
+			ui.toggle{key = "managed-only-default", label = "Only what Deckhand assigns", on = p.managed_only_default, disabled = not p.manage,
+				on_toggle = p.manage and deck.act("catalog_set_policy", {project_id = 0, managed_only = p.managed_only_default and "off" or "on"}) or nil},
+			has_notes and chip("isolation-notes", st.iso_notes and "Hide notes" or "Harness notes", st.iso_notes == true, ui.intent("iso-notes")) or false)
+	end
+	return N(ui.column, {key = "isolation-policy", gap = 4, pad = {6, 8}, bg = "bg_sidebar", border = "border", radius = "radius.md"},
+		control, note_line, table.unpack(notes))
+end
+
 local function body(p, st, ctx)
 	p.compact = ctx.profile == "compact"
 	local embedded = ctx.placement:match("^embedded:")
@@ -691,8 +737,9 @@ local function body(p, st, ctx)
 		st.menu == "bulk" and p.manage and ui.scroll{key = "maintenance", gap = 8, max_h = 184,
 			ui.use("deckhand.settings_skills", {key = "bulk-skills"}), ui.use("deckhand.settings_crew", {key = "bulk-crew"})},
 		(p.error or "") ~= "" and k.feedback{key = "error", label = "Couldn’t load tools", detail = p.error, kind = "error"},
-		p.reply.ok == false and p.reply.command == "catalog_set_activations" and k.feedback{key = "refused", label = "Projects unchanged", detail = p.reply.error, kind = "error"},
+		p.reply.ok == false and (p.reply.command == "catalog_set_activations" or p.reply.command == "catalog_set_policy") and k.feedback{key = "refused", label = p.reply.command == "catalog_set_policy" and "Policy unchanged" or "Projects unchanged", detail = p.reply.error, kind = "error"},
 		filters(p, st, kind),
+		isolation_policy(p, st, project),
 		project and (st.harness == "agy" or project.harness == "agy") and p.shared_note and text("capability", p.shared_note),
 		project and ui.use("deckhand.instructions", {key = "project:" .. st.harness}), list,
 		st.new and not created and p.manage and new_form(p, st),
@@ -722,10 +769,14 @@ local function select_view(v)
 		last_copy = {seq = reply.seq, path = data.path, doc = data.doc_id, ok = reply.ok, error = reply.error}
 	end
 	local project = type(tools.project) == "table" and tools.project or nil
-	local p = {items = {}, defs = {}, slot = {}, assignment = {}, matrix = {}, setup = {}, different = {}, override = {}, labels = {}, templates = {}, owner = {}, exts = {}, mods = {}, allowed = {}, note = {},
+	local p = {items = {}, defs = {}, slot = {}, assignment = {}, matrix = {}, setup = {}, different = {}, override = {}, labels = {}, templates = {}, owner = {}, exts = {}, mods = {}, allowed = {}, note = {}, isolation = {},
 		project = project, registry = ws.items or {}, docks = ws.docks or {}, compare = tools.compare or {}, adapters = tools.adapters or {}, undo = tools.undo or {},
+		managed_only_default = catalog.managed_only_default == true, managed_only_here = catalog.managed_only_here or "inherit", managed_only_effective = catalog.managed_only_effective == true,
 		manage = manage, host = status.host_name or "Deckhand host", inventory = status.left_tab == "inventory", error = catalog.error, small = v.client.width_class == "narrow",
 		reply = reply, copy = last_copy, edit_path = ((reply.data or {}).edit or {}).path, starters = s.subagent_templates or {}, agent_write = (status.allowed or {}).skill_write}
+	for _, a in ipairs(p.adapters) do
+		if a.id then p.isolation[a.id] = {name = a.name, support = a.isolation_support, note = a.isolation_note} end
+	end
 	local seen = {}
 	local function add(t, x, slot)
 		if not t.id or not LABEL[t.kind] then return end
@@ -829,6 +880,7 @@ return ui.component{
 		retain = {"selected", "detail", "editing", "serial", "prompt", "limit", "kind", "tool_search", "harness", "chosen_harness", "show", "new", "draft", "target", "path", "submitted"}},
 	select = select_view, render = body, compact = body,
 	intents = {
+		["iso-notes"] = function(st) st.iso_notes = not st.iso_notes end,
 		clear = clear, select = select_item,
 		search = function(st, a) st[a.key], st.page = a.value or "", 1 end,
 		kind = function(st, a) st.kind, st.menu, st.tool_search, st.selected = a.kind, nil, "", nil end,

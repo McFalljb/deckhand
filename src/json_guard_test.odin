@@ -709,6 +709,8 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/dry_dock.odin", "dry_docks_load", "jg.unmarshal_string", "", ""}, // <data_dir>/dry_docks.json (0600, regular file, DRY_DOCKS_MAX_BYTES checked first)
 		{"src/core/dry_dock.odin", "dry_dock_resources_parse", "jg.unmarshal_string", "", ""}, // a command's resources: objects the command parser already read (a socket line, socket_line_max)
 		{"src/core/tool_catalog.odin", "catalog_load_disk", "jg.unmarshal_string", "", ""}, // <data_dir>/tool-catalog.json (json_store_load size-capped)
+		{"src/core/tool_catalog.odin", "catalog_load_disk", "jg.parse_string", "", ""}, // <data_dir>/tool-catalog.json strict managed_only bool validation (json_store_load size-capped)
+		{"src/core/harness_copilot.odin", "copilot_mcp_server_names", "jg.parse_string", "", ""}, // Copilot ~/.copilot/mcp-config.json server names (fsio size-capped)
 		{"src/core/tool_catalog.odin", "instruction_evidence_load_disk", "jg.unmarshal_string", "", ""}, // <data_dir>/instruction-plans/evidence.json (json_store_load size-capped)
 		{"src/core/harness_project.odin", "project_harness_decode", "jg.unmarshal_string", "", ""}, // project-harnesses.json: w08_read or verified ledger backup (regular files, size-capped)
 		{"src/core/setup_templates.odin", "templates_load_disk", "jg.unmarshal_string", "", ""}, // <data_dir>/setup-templates.json (json_store_load size-capped)

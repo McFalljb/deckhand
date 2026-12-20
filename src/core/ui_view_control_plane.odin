@@ -497,6 +497,8 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, b
 		uv_s(b, `{"id":`, a.id)
 		uv_s(b, `,"name":`, a.name)
 		uv_b(b, `,"builtin":`, a.builtin)
+		uv_s(b, `,"isolation_support":`, ISOLATION_SUPPORT_NAMES[a.isolation_support])
+		uv_s(b, `,"isolation_note":`, a.isolation_note)
 		strings.write_string(b, `,"order":[`)
 		for k, j in a.instruction_order {
 			if j > 0 do strings.write_byte(b, ',')
@@ -535,6 +537,9 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, b
 		strings.write_byte(b, '}')
 	} else do strings.write_string(b, "null")
 	uv_s(b, `,"catalog":{"error":`, uv_text(cp.catalog_error, paths))
+	uv_b(b, `,"managed_only_default":`, cp.managed_only_default)
+	uv_s(b, `,"managed_only_here":`, ACTIVATION_MODE_NAMES[cp.managed_only_here])
+	uv_b(b, `,"managed_only_effective":`, cp.managed_only_effective)
 	strings.write_string(b, `,"items":[`)
 	for &t, i in cp.tools {
 		if i > 0 do strings.write_byte(b, ',')

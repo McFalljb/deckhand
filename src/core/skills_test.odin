@@ -1287,6 +1287,13 @@ memory_recall_precision_packing_and_v3_triggers :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, rc_hits == 5 && rc_empty == 5 && rc_forbid == 5, "precision & IDF matrix reached")
 
+	// Frequent Atlas diary terms must not change the project tab's curated IDF.
+	for i in 0 ..< 5 {
+		testing.expect(t, run_command(Memory_Note{text = fmt.tprintf("alembic run %d", i)}, ui).ok)
+	}
+	ctx_diary, _ := sk_recall_ctx(t, Memory_Recall{prompt = "alembic", trigger = "prompt"}, panel_dh)
+	testing.expect(t, strings.contains(ctx_diary, "alembic-rollback-check"), "Atlas timeline suppressed a rare skill")
+
 	// Unindexed brand-new draft skill added AFTER Memory_Rebuild delivers via direct supplement.
 	_ = sk_parse_data(t, run_command(Skill_Write{op = "add", name = "fresh-unindexed-draft", description = "Verify quartz_unindexed_preflight before releasing", body = SK_GOOD_BODY}, agent))
 	ctx_unidx, _ := sk_recall_ctx(t, Memory_Recall{prompt = "quartz_unindexed_preflight releasing", limit = 5, trigger = "prompt"}, panel_dh)

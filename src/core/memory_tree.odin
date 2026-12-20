@@ -2,11 +2,11 @@ package core
 
 import "core:encoding/json"
 import "core:fmt"
-import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:time"
 import "core:unicode/utf8"
 import sq "../sqlite"
@@ -48,13 +48,27 @@ memory_tree_open :: proc(write := false, snapshot_path := "") -> (db: ^sq.DB, er
 	path := snapshot_path != "" ? snapshot_path : memory_tree_path()
 	if path == "" do return nil, "data directory is not available"
 	if !write {
-		if !os.exists(path) do return nil, ""
-		return sq.open_readonly_wal(path)
+		sb, exists := memory_lstat(path)
+		if !exists {
+			if posix.errno() == .ENOENT do return nil, ""
+			return nil, "cannot inspect memory timelines"
+		}
+		if !posix.S_ISREG(sb.st_mode) do return nil, "invalid memory timelines file"
+		if sb.st_size == 0 do return nil, ""
+		db, err = sq.open_readonly_wal(path)
+		if err != "" do return
+		// A first writer may have created the file but not yet committed the schema.
+		switch tree_int(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='entries'") {
+		case 1: return db, ""
+		case 0: sq.close(db); return nil, ""
+		case:   sq.close(db); return nil, "cannot read timeline schema"
+		}
 	}
 	if !ensure_0600_nofollow(path) do return nil, "cannot open memory timelines"
 	db, err = sq.open_readwrite(path)
 	if err != "" do return
 	err = sq.exec(db, `
+		BEGIN IMMEDIATE;
 		CREATE TABLE IF NOT EXISTS entries (
 			scope TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq >= 0), at INTEGER NOT NULL,
 			actor TEXT NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(scope,seq));
@@ -63,8 +77,10 @@ memory_tree_open :: proc(write := false, snapshot_path := "") -> (db: ^sq.DB, er
 			scope TEXT NOT NULL, lo INTEGER NOT NULL, width INTEGER NOT NULL,
 			rev INTEGER NOT NULL DEFAULT 0 CHECK(rev >= 0), summary TEXT, PRIMARY KEY(scope,lo,width),
 			CHECK(lo >= 0 AND width >= 2 AND (width & (width-1)) = 0 AND lo % width = 0));
-		CREATE INDEX IF NOT EXISTS pending_blocks ON blocks(scope,width,lo) WHERE summary IS NULL;`)
+		CREATE INDEX IF NOT EXISTS pending_blocks ON blocks(scope,width,lo) WHERE summary IS NULL;
+		COMMIT;`)
 	if err != "" {
+		sq.rollback(db)
 		sq.close(db)
 		return nil, err
 	}
@@ -190,8 +206,12 @@ memory_tree_scope :: proc(caller: Caller, project_id: u64, requested: string, wr
 memory_tree_validate :: proc(caller: Caller, text, source: string, nap: bool) -> (src, err: string) {
 	local := memory_is_local_user(caller)
 	ok: bool
-	src, ok = memory_normalize_source(source, local ? "user" : "agent")
-	if !ok || (!local && (src == "user" || src == "user_approved")) do return "", "invalid source"
+	default_src := local ? "user" : "agent"
+	if caller.job_run != 0 do default_src = "job"
+	src, ok = memory_normalize_source(source, default_src)
+	if !ok || src == "atlas_auto" || (caller.job_run != 0 && src == "agent") || (!local && (src == "user" || src == "user_approved")) {
+		return "", "invalid source"
+	}
 	if !local {
 		if !agent_memory_enabled() do return "", "Agent memory is off"
 		dial := safety_dial_of(.Atlas_Memory)
@@ -202,6 +222,9 @@ memory_tree_validate :: proc(caller: Caller, text, source: string, nap: bool) ->
 	if len(text) > 280 || !utf8.valid_string(text) || strings.contains_any(text, "\r\n") do return "", "expected one UTF-8 line of at most 280 bytes"
 	if scan := memory_scan_write_text_opts(text, 280, allow_tabs = false); scan != "" do return "", scan
 	if dir := memory_store_dir(); dir != "" {
+		sb, exists := memory_lstat(dir)
+		if !exists && posix.errno() == .ENOENT do return src, ""
+		if !exists || !posix.S_ISDIR(sb.st_mode) do return "", "invalid memory directory"
 		if _, hit, ferr := memory_check_forgotten(dir, text); hit || ferr != "" do return "", "refused by FORGOTTEN.md"
 	}
 	return src, ""
@@ -384,6 +407,8 @@ memory_note_apply :: proc(c: Memory_Note, caller: Caller) -> (Result, bool) {
 	if oerr != "" do return fail(oerr), false
 	defer sq.close(db)
 	if berr := sq.begin_immediate(db); berr != "" do return fail(berr), false
+	committed := false
+	defer if !committed do sq.rollback(db)
 	now := int(time.time_to_unix(time.now()))
 	if !memory_is_local_user(caller) {
 		if cap_err := memory_agent_cap_error(db); cap_err != "" do return fail(cap_err), false
@@ -401,6 +426,7 @@ memory_note_apply :: proc(c: Memory_Note, caller: Caller) -> (Result, bool) {
 	if !memory_tree_next_nap(&b, db, scope) do return fail("cannot read pending task"), false
 	strings.write_byte(&b, '}')
 	if cerr := sq.commit(db); cerr != "" do return fail(cerr), false
+	committed = true
 	if !memory_tree_try_project(db, scope) do memory_sync_mark_dirty()
 	return {ok = true, data = strings.to_string(b)}, false
 }
@@ -416,6 +442,8 @@ memory_nap_apply :: proc(c: Memory_Nap, caller: Caller) -> (Result, bool) {
 	if oerr != "" do return fail(oerr), false
 	defer sq.close(db)
 	if berr := sq.begin_immediate(db); berr != "" do return fail(berr), false
+	committed := false
+	defer if !committed do sq.rollback(db)
 	if _, ready := memory_tree_children(db, scope, c.lo, c.width, false); !ready do return fail("children not ready"), false
 	if !tree_exec(db, `UPDATE blocks SET summary=?1 WHERE scope=?2 AND lo=?3 AND width=?4 AND rev=?5 AND summary IS NULL`, c.text, scope, c.lo, c.width, c.rev) || sq.changes(db) != 1 {
 		return fail("stale or completed timeline block"), false
@@ -426,6 +454,7 @@ memory_nap_apply :: proc(c: Memory_Nap, caller: Caller) -> (Result, bool) {
 	if !memory_tree_next_nap(&b, db, scope) do return fail("cannot read pending task"), false
 	strings.write_byte(&b, '}')
 	if cerr := sq.commit(db); cerr != "" do return fail(cerr), false
+	committed = true
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
@@ -438,6 +467,8 @@ memory_forget_block_apply :: proc(c: Memory_Forget_Block, caller: Caller) -> (Re
 	if oerr != "" do return fail(oerr), false
 	defer sq.close(db)
 	if berr := sq.begin_immediate(db); berr != "" do return fail(berr), false
+	committed := false
+	defer if !committed do sq.rollback(db)
 	invalidated := 0
 	for w := c.width; w > 0; w *= 2 {
 		if !tree_exec(db, `UPDATE blocks SET summary=NULL,rev=rev+1 WHERE scope=? AND lo=? AND width=?`, scope, c.lo-c.lo%w, w) do return fail("cannot invalidate block"), false
@@ -447,6 +478,7 @@ memory_forget_block_apply :: proc(c: Memory_Forget_Block, caller: Caller) -> (Re
 	rev := tree_int(db, "SELECT rev FROM blocks WHERE scope=? AND lo=? AND width=?", scope, c.lo, c.width)
 	if rev < 0 || invalidated == 0 do return fail("no such timeline block"), false
 	if cerr := sq.commit(db); cerr != "" do return fail(cerr), false
+	committed = true
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"scope":`); json_quote(&b, scope)
 	fmt.sbprintf(&b, `,"lo":%d,"hi":%d,"width":%d,"new_rev":%d,"invalidated":%d}}`, c.lo, c.lo+c.width-1, c.width, rev, invalidated)

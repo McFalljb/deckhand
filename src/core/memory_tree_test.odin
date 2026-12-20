@@ -239,3 +239,58 @@ memory_tree_linked_search_open_and_rebuild :: proc(t: ^testing.T) {
 	memory_sync_wait()
 	testing.expect_value(t, memory_index_db_check(index), "")
 }
+
+@(test)
+memory_tree_job_provenance :: proc(t: ^testing.T) {
+	tree_home(t)
+	// Exercise the handlers without the live scheduler's run-liveness gate.
+	job := Caller{kind = .Control, job_run = 42}
+	ui := Caller{kind = .UI}
+	for source in ([]string{"", "agent", "job"}) {
+		r, _ := memory_note_apply(Memory_Note{text = "blocked", source = source}, job)
+		testing.expectf(t, !r.ok, "Balanced accepted job source %q", source)
+	}
+	state.settings.dial_atlas_memory = .Free
+	for source in ([]string{"", "job"}) {
+		r, _ := memory_note_apply(Memory_Note{text = "allowed", source = source}, job)
+		testing.expect(t, r.ok, r.error)
+	}
+	db, err := memory_tree_open()
+	if !testing.expect(t, db != nil && err == "") do return
+	defer sq.close(db)
+	testing.expect_value(t, tree_int(db, "SELECT count(*) FROM entries WHERE source='job'"), 2)
+	nap := Memory_Nap{width = 2, text = "job summary"}
+	state.settings.dial_atlas_memory = .Strict
+	strict, _ := memory_nap_apply(nap, job)
+	testing.expect(t, !strict.ok)
+	state.settings.dial_atlas_memory = .Balanced
+	balanced, _ := memory_nap_apply(nap, job)
+	testing.expect(t, balanced.ok, balanced.error)
+	tree_run(t, Memory_Forget_Block{width = 2}, ui)
+	state.settings.dial_atlas_memory = .Free
+	nap.rev, nap.source = 1, "job"
+	free_nap, _ := memory_nap_apply(nap, job)
+	testing.expect(t, free_nap.ok, free_nap.error)
+}
+
+@(test)
+memory_tree_empty_store_and_directory_guards :: proc(t: ^testing.T) {
+	h := tree_home(t)
+	ui := Caller{kind = .UI}
+	path := memory_tree_path()
+	testing.expect(t, tk_write(path, ""))
+	for initialized in ([]bool{false, true}) {
+		if initialized {
+			db, err := sq.open_readwrite(path)
+			if !testing.expect_value(t, err, "") do return
+			sq.close(db)
+		}
+		testing.expect_value(t, json_path(tree_run(t, Memory_Timeline{}, ui), "lines.#"), "0")
+		testing.expect_value(t, json_path(tree_run(t, Memory_Timeline{pending_only = true}, ui), "total_pending"), "0")
+		tree_run(t, Memory_Rebuild{full = true}, ui)
+	}
+	tree_run(t, Memory_Note{text = "retired", source = "atlas_auto"}, ui, false)
+	os.make_directory_all(h.notes)
+	testing.expect(t, os.symlink(h.data_root, memory_store_dir()) == nil)
+	tree_run(t, Memory_Note{text = "symlink"}, ui, false)
+}

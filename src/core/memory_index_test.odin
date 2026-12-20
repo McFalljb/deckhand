@@ -1724,3 +1724,36 @@ memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 		testing.expect_value(t, rejected, len(faults))
 	}
 }
+
+@(test)
+memory_index_linked_tools_do_not_consume_limits :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
+	context.allocator = runtime.heap_allocator()
+	h := mem_home(t, "tool-limits")
+	alpha := Open_Session{id = 1, cwd = h.alpha}
+	append(&alpha.tabs, Tab{id = 11, kind = Pi_Tab{}})
+	append(&state.open_sessions, alpha)
+	append(&state.settings.memory_project_links, Memory_Project_Link{a = h.alpha, b = h.beta})
+	defer delete(state.settings.memory_project_links)
+	// Four newer, shorter peer hits outrank the single eligible result.
+	for i in 0 ..< 5 {
+		root := i == 0 ? h.alpha : h.beta
+		stamp := log_stamp(time.unix(time.time_to_unix(time.now()) - (i == 0 ? 86400 : 0), 0))
+		cmd := i == 0 ? "make starve_tool_tok alpha_build own_only" : "make starve_tool_tok"
+		testing.expect(t, tk_write(fmt.tprintf("%s/sessions/test/%d.jsonl", h.pi, i), fmt.tprintf(
+			`{{"type":"session","id":"s%d","timestamp":%q,"cwd":%q}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"toolCall","id":"t1","name":"bash","arguments":{{"command":%q}}}}]}}}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"t1","toolName":"bash","isError":false,"content":"ok"}}}}`+"\n",
+			i, stamp, root, stamp, cmd, stamp)))
+	}
+	ui, tab := Caller{kind = .UI}, Caller{kind = .Panel, tab_id = 11}
+	mem_rebuild(t, ui)
+	mem_hits(t, {query = "starve_tool_tok", role = "tool"}, ui, 5)
+	hits := mem_hits(t, {query = "starve_tool_tok", role = "tool", limit = 2}, tab, 1)
+	if len(hits) == 1 do testing.expect(t, strings.contains(string(hits[0].(json.Object)["excerpt"].(json.String)), "own_only"))
+	old := memory_query_max_events
+	defer memory_query_max_events = old
+	memory_query_max_events = 2
+	r := run_command(Memory_Query{sql = "SELECT body FROM events WHERE role = 'tool'"}, tab)
+	testing.expectf(t, r.ok && json_path(r.data, "rows.#") == "1" && strings.contains(r.data, "own_only"), "%s %s", r.error, r.data)
+}

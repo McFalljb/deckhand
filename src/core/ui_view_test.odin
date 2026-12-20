@@ -1236,7 +1236,10 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	// Crew authoring gets only local inventory metadata, never prompts or account identities.
 	shadow := uvt_slice([]Atlas_Wire_Subagent_Shadow{{pi_native_wins = true, account = "private-account"}})
 	cp.profiles.profiles = uvt_slice([]Atlas_Wire_Subagent_Profile{{slug = "writer", project_path = secret, text = "private-prompt", default_text = "private-default", shadowed_by = shadow}})
-	cp.profiles.custom_files = uvt_slice([]Atlas_Wire_Subagent_Custom_File{{name = "native-writer", path = secret, harness = "pi", account = "private-account", shadows = shadow}})
+	cp.profiles.custom_files = uvt_slice([]Atlas_Wire_Subagent_Custom_File{
+		{name = "native-writer", path = secret, harness = "pi", account = "private-account", shadows = shadow, can_archive = true},
+		{name = "read-only", harness = "copilot", can_archive = false},
+	})
 	cp.profiles.templates = uvt_slice([]Atlas_Wire_Subagent_Template{{id = "docs-writer", title = "Docs Writer"}})
 	cp.profiles.archived = uvt_slice([]Atlas_Wire_Subagent_Profile{{slug = "former"}})
 	cp.overlays.overlays = uvt_slice([]Ui_Cp_Overlay{{overlay_id = "o1", install_cmd = secret}})
@@ -1312,6 +1315,14 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 			testing.expect(t, strings.contains(views["settings"], `"account_hidden":true`))
 		}
 		settings, _ := json.parse_string(views["settings"], allocator = context.temp_allocator)
+		native, present := settings.(json.Object)["subagent_native"].(json.Array)
+		testing.expect_value(t, present, local)
+		if local && testing.expect(t, len(native) == len(cp.profiles.custom_files)) {
+			for row, i in native {
+				can_archive, ok := row.(json.Object)["can_archive"].(json.Boolean)
+				testing.expect(t, ok && can_archive == cp.profiles.custom_files[i].can_archive, "Crew archive eligibility follows the native file")
+			}
+		}
 		for key in ([]string{"claude_accounts", "codex_accounts", "agy_accounts"}) {
 			rows := settings.(json.Object)[key].(json.Array)
 			testing.expect(t, len(rows) > 0)

@@ -429,7 +429,58 @@ memory_list_entry_matches :: proc(e: Memory_Snapshot_Entry, tier_filter, kind_fi
 }
 
 @(private = "file")
-memory_list_format_item :: proc(b: ^strings.Builder, e: Memory_Snapshot_Entry) {
+memory_json_quoted_len :: proc(s: string) -> int {
+	n := 2 // surrounding quotes
+	for r in s {
+		switch r {
+		case '"', '\\', '\n', '\r', '\t':
+			n += 2
+		case 0 ..< 0x20, 0x7f, 0x2028, 0x2029:
+			n += 6 // \uXXXX
+		case:
+			n += utf8.rune_size(r)
+		}
+	}
+	return n
+}
+
+@(private = "file")
+memory_int_digits :: proc(v: int) -> int {
+	buf: [32]u8
+	return len(strconv.write_int(buf[:], i64(v), 10))
+}
+
+// Exact byte length of memory_list_format_item(e) without allocating JSON.
+@(private = "package")
+memory_list_item_json_len :: proc(e: Memory_Snapshot_Entry) -> int {
+	n := len(`{"id":`) + memory_json_quoted_len(e.id)
+	n += len(`,"version":`) + memory_int_digits(e.version)
+	n += len(`,"tier":`) + memory_json_quoted_len(e.tier)
+	n += len(`,"kind":`) + memory_json_quoted_len(e.kind)
+	n += len(`,"source":`) + memory_json_quoted_len(e.source)
+	n += len(`,"project":`) + memory_json_quoted_len(e.project)
+	if len(e.refs) > 0 {
+		n += len(`,"refs":[`)
+		for r, ri in e.refs {
+			if ri > 0 do n += 1
+			n += memory_json_quoted_len(r)
+		}
+		n += 1 // ']'
+	}
+	n += len(`,"locked":`) + (e.locked ? 4 : 5)
+	n += len(`,"archived":`) + (e.archived ? 4 : 5)
+	n += len(`,"date":`) + memory_json_quoted_len(e.date)
+	n += len(`,"file":`) + memory_json_quoted_len(e.file)
+	n += len(`,"line":`) + memory_int_digits(e.line)
+	n += len(`,"line_chars":`) + memory_int_digits(e.line_chars)
+	n += len(`,"preview":`) + memory_json_quoted_len(e.preview)
+	n += len(`,"text":`) + memory_json_quoted_len(e.text)
+	n += 1 // '}'
+	return n
+}
+
+@(private = "package")
+memory_list_format_item :: proc(b: ^strings.Builder, e: Atlas_Wire_Memory_Item) {
 	strings.write_byte(b, '{')
 	strings.write_string(b, `"id":`); json_quote(b, e.id)
 	fmt.sbprintf(b, `,"version":%d`, e.version)
@@ -456,31 +507,38 @@ memory_list_format_item :: proc(b: ^strings.Builder, e: Memory_Snapshot_Entry) {
 
 // ---- memory_list command handler ----
 
-memory_list_apply :: proc(c: Memory_List, caller: Caller) -> (Result, bool) {
-	tier_filter := strings.to_lower(strings.trim_space(c.tier), context.temp_allocator)
+@(private = "package")
+memory_list_collect :: proc(
+	tier := "",
+	kind := "",
+	limit := 0,
+	after := "",
+	allocator := context.temp_allocator,
+) -> (out: Atlas_Wire_Memory_List, err: string) {
+	tier_filter := strings.to_lower(strings.trim_space(tier), context.temp_allocator)
 	if tier_filter != "" && tier_filter != "loaded" && tier_filter != "recall" {
-		return fail("tier must be loaded or recall"), false
+		return {}, "tier must be loaded or recall"
 	}
-	kind_filter := strings.to_lower(strings.trim_space(c.kind), context.temp_allocator)
+	kind_filter := strings.to_lower(strings.trim_space(kind), context.temp_allocator)
 	if kind_filter != "" {
 		switch kind_filter {
 		case "user", "memory", "fact", "preference", "lesson", "project":
 		case:
-			return fail("kind must be user, memory, fact, preference, lesson, or project"), false
+			return {}, "kind must be user, memory, fact, preference, lesson, or project"
 		}
 	}
 
-	limit := c.limit
-	if limit <= 0 do limit = MEMORY_LIST_DEFAULT_LIMIT
-	if limit > MEMORY_LIST_MAX_LIMIT do limit = MEMORY_LIST_MAX_LIMIT
-	after_raw := strings.trim_space(c.after)
+	lim := limit
+	if lim <= 0 do lim = MEMORY_LIST_DEFAULT_LIMIT
+	if lim > MEMORY_LIST_MAX_LIMIT do lim = MEMORY_LIST_MAX_LIMIT
+	after_raw := strings.trim_space(after)
 
 	use_offset := after_raw == "" || strings.has_prefix(after_raw, "pos:")
 	start_offset := 0
 	if strings.has_prefix(after_raw, "pos:") {
 		off, ok := strconv.parse_int(after_raw[4:])
 		if !ok || off < 0 {
-			return fail("invalid after cursor"), false
+			return {}, "invalid after cursor"
 		}
 		start_offset = off
 	}
@@ -490,7 +548,7 @@ memory_list_apply :: proc(c: Memory_List, caller: Caller) -> (Result, bool) {
 
 	memory_snapshot_ensure_fresh_locked()
 
-	caps := Memory_Capacities{
+	out.capacities = Atlas_Wire_Memory_Capacities{
 		user_used   = memory_snapshot.slots[0].chars,
 		user_cap    = MEMORY_USER_CAP,
 		memory_used = memory_snapshot.slots[1].chars,
@@ -499,13 +557,11 @@ memory_list_apply :: proc(c: Memory_List, caller: Caller) -> (Result, bool) {
 
 	// Reserve headroom for footer fields so the total JSON payload strictly obeys <= 64 KB.
 	FOOTER_RESERVE :: 288
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"items":[`)
+	json_bytes := len(`{"items":[`)
 
-	item_buf := strings.builder_make(context.temp_allocator)
+	items := make([dynamic]Atlas_Wire_Memory_Item, 0, min(lim, 64), allocator)
 
 	total := 0
-	emitted := 0
 	has_more := false
 	next_offset := 0
 	past_after := use_offset
@@ -532,36 +588,68 @@ memory_list_apply :: proc(c: Memory_List, caller: Caller) -> (Result, bool) {
 				// Still counting total matching items across all slots.
 				continue
 			}
-			if emitted >= limit {
+			if len(items) >= lim {
 				has_more = true
 				continue
 			}
 
-			strings.builder_reset(&item_buf)
-			if emitted > 0 do strings.write_byte(&item_buf, ',')
-			memory_list_format_item(&item_buf, e)
-			item_str := strings.to_string(item_buf)
-
-			if strings.builder_len(b) + len(item_str) + FOOTER_RESERVE > MEMORY_LIST_MAX_JSON_BYTES {
+			item_bytes := (len(items) > 0 ? 1 : 0) + memory_list_item_json_len(e)
+			if json_bytes + item_bytes + FOOTER_RESERVE > MEMORY_LIST_MAX_JSON_BYTES {
 				has_more = true
 				continue
 			}
-			strings.write_string(&b, item_str)
-			emitted += 1
+			json_bytes += item_bytes
+
+			refs: []string
+			if len(e.refs) > 0 {
+				refs = make([]string, len(e.refs), allocator)
+				for r, ri in e.refs do refs[ri] = strings.clone(r, allocator)
+			}
+			append(&items, Atlas_Wire_Memory_Item{
+				id         = strings.clone(e.id, allocator),
+				version    = e.version,
+				tier       = strings.clone(e.tier, allocator),
+				kind       = strings.clone(e.kind, allocator),
+				source     = strings.clone(e.source, allocator),
+				project    = strings.clone(e.project, allocator),
+				refs       = refs,
+				locked     = e.locked,
+				archived   = e.archived,
+				date       = strings.clone(e.date, allocator),
+				file       = strings.clone(e.file, allocator),
+				line       = e.line,
+				line_chars = e.line_chars,
+				preview    = strings.clone(e.preview, allocator),
+				text       = strings.clone(e.text, allocator),
+			})
 			next_offset = match_idx + 1
 		}
 	}
 
-	stale_cursor := !use_offset && after_raw != "" && !found_legacy_id
-	next_cursor := has_more ? fmt.tprintf("pos:%d", next_offset) : ""
+	out.items = items[:]
+	out.total = total
+	out.has_more = has_more
+	out.stale_cursor = !use_offset && after_raw != "" && !found_legacy_id
+	out.next_cursor = has_more ? fmt.aprintf("pos:%d", next_offset, allocator = allocator) : ""
+	return out, ""
+}
 
-	fmt.sbprintf(&b, `],"total":%d,"has_more":%v,"stale_cursor":%v,"next_cursor":`, total, has_more, stale_cursor)
-	json_quote(&b, next_cursor)
+memory_list_apply :: proc(c: Memory_List, caller: Caller) -> (Result, bool) {
+	out, err := memory_list_collect(c.tier, c.kind, c.limit, c.after, context.temp_allocator)
+	if err != "" do return fail(err), false
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"items":[`)
+	for e, i in out.items {
+		if i > 0 do strings.write_byte(&b, ',')
+		memory_list_format_item(&b, e)
+	}
+	fmt.sbprintf(&b, `],"total":%d,"has_more":%v,"stale_cursor":%v,"next_cursor":`, out.total, out.has_more, out.stale_cursor)
+	json_quote(&b, out.next_cursor)
 	fmt.sbprintf(
 		&b,
 		`,"capacities":{{"user_used":%d,"user_cap":%d,"memory_used":%d,"memory_cap":%d}}}}`,
-		caps.user_used, caps.user_cap, caps.memory_used, caps.memory_cap,
+		out.capacities.user_used, out.capacities.user_cap, out.capacities.memory_used, out.capacities.memory_cap,
 	)
-
 	return {ok = true, data = strings.to_string(b)}, false
 }

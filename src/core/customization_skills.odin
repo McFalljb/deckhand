@@ -687,17 +687,18 @@ skill_parse_projects_csv :: proc(raw: string, allocator := context.temp_allocato
 
 // ---- command handlers ----
 
-skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, bool) {
+@(private = "file")
+skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator) -> (out: Atlas_Wire_Skills_Inventory, has_project: bool, err: string) {
 	sess_scope, sc_err := skills_resolve_caller_scope(
 		caller,
 		c.project_id,
 		"project tabs can only inspect skills for their own project",
-		context.temp_allocator,
+		allocator,
 	)
-	if sc_err != "" do return fail(sc_err), false
+	if sc_err != "" do return {}, false, sc_err
 
-	records, rerr := skills_list_records(context.temp_allocator)
-	if rerr != "" do return fail(rerr), false
+	records, rerr := skills_list_records(allocator)
+	if rerr != "" do return {}, false, rerr
 
 	manifests: map[string]Skill_Asset_Manifest
 	{
@@ -721,16 +722,16 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 			sess_scope.via_harness,
 			sess_scope.session,
 			caller.tab_id,
-			context.temp_allocator,
+			allocator,
 		)
 	} else {
 		visible_records = records[:]
-		raw_natives = customization_discover_native_skills_raw(context.temp_allocator)
+		raw_natives = customization_discover_native_skills_raw(allocator)
 	}
-	natives := customization_dedup_native_skills(raw_natives[:], context.temp_allocator)
+	natives := customization_dedup_native_skills(raw_natives[:], allocator)
 	when ODIN_TEST {
 		if !skills_inventory_check(visible_records, raw_natives[:], natives[:], sess_scope) {
-			return fail("invalid skills inventory"), false
+			return {}, false, "invalid skills inventory"
 		}
 	}
 
@@ -751,150 +752,254 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 			proj_cwd = skills_canonical_cwd(p.cwd, context.temp_allocator)
 		}
 	}
+	has_project = proj_cwd != ""
+
+	if sess_scope.scoped {
+		out.scope = "session"
+		out.project = sess_scope.project_root
+		out.harness = sess_scope.harness
+		out.via = sess_scope.via_harness
+	}
+
+	actual_canon := ""
+	if sess_scope.scoped {
+		actual_canon = scope_canonical_repo_root(sess_scope.project_root, context.temp_allocator)
+	}
+
+	if len(visible_records) > 0 {
+		dh_list := make([]Atlas_Wire_Deckhand_Skill, len(visible_records), allocator)
+		for rec, idx in visible_records {
+			skill_dir := filepath.dir(rec.abs_path)
+			ast := skill_assets_status_locked(rec.meta.name, skill_dir, rec.meta.created_by, manifests, context.temp_allocator)
+			if rec.effective_status == "archived" || rec.meta.status == "archived" {
+				ast.dirty = false
+				ast.trusted = false
+			}
+
+			matches_project := false
+			if proj_cwd != "" {
+				proj_only := rec.meta.scope
+				proj_only.harnesses = nil
+				proj_only.models = nil
+				matches_project = scope_matches(proj_only, proj_cwd, "", "")
+			}
+
+			scope_projects: []string
+			scope_projects_other := 0
+			if !sess_scope.scoped {
+				scope_projects = rec.meta.scope.projects
+			} else if len(rec.meta.scope.projects) > 0 {
+				kept := make([dynamic]string, 0, len(rec.meta.scope.projects), allocator)
+				for sp in rec.meta.scope.projects {
+					if scope_project_entry_matches(sp, actual_canon) {
+						append(&kept, sp)
+					} else {
+						scope_projects_other += 1
+					}
+				}
+				scope_projects = kept[:]
+			}
+
+			shadows := make([dynamic]Atlas_Wire_Skill_Shadow, 0, 0, allocator)
+			if sess_scope.scoped {
+				if rec.effective_status == "active" && !rec.meta.scope.invalid {
+					for ns in raw_natives {
+						if ns.name != rec.meta.name do continue
+						overlaps_primary := false
+						switch sess_scope.harness {
+						case "pi":      overlaps_primary = ns.harness == "pi" && skill_scope_matches_harness(rec.meta.scope, "pi")
+						case "claude":  overlaps_primary = ns.harness == "claude" && skill_scope_matches_harness(rec.meta.scope, "claude")
+						case "codex":   overlaps_primary = (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
+						case "agy":     overlaps_primary = (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy")
+						case "copilot": overlaps_primary = (ns.harness == "copilot" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "copilot")
+						}
+						if overlaps_primary {
+							append(&shadows, Atlas_Wire_Skill_Shadow{
+								harness        = sess_scope.harness,
+								account        = ns.account,
+								source_path    = ns.source_path,
+								pi_native_wins = sess_scope.harness == "pi",
+							})
+						}
+						if sess_scope.via_harness == "agy" && (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy") {
+							append(&shadows, Atlas_Wire_Skill_Shadow{
+								harness        = "agy",
+								account        = ns.account,
+								source_path    = ns.source_path,
+								pi_native_wins = false,
+							})
+						}
+					}
+				}
+			} else if rec.meta.status == "active" && !rec.meta.scope.invalid {
+				for ns in raw_natives {
+					if ns.name != rec.meta.name do continue
+					overlaps_pi := (ns.harness == "pi") && skill_scope_matches_harness(rec.meta.scope, "pi")
+					overlaps_claude := (ns.harness == "claude") && skill_scope_matches_harness(rec.meta.scope, "claude")
+					overlaps_codex := (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
+					overlaps_agy := (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy")
+					overlaps_copilot := (ns.harness == "copilot" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "copilot")
+					if ns.also_codex {
+						if overlaps_pi {
+							append(&shadows, Atlas_Wire_Skill_Shadow{harness = "pi", account = ns.account, source_path = ns.source_path, pi_native_wins = true})
+						}
+						if overlaps_codex {
+							append(&shadows, Atlas_Wire_Skill_Shadow{harness = "codex", account = ns.account, source_path = ns.source_path, pi_native_wins = false})
+						}
+						if overlaps_agy {
+							append(&shadows, Atlas_Wire_Skill_Shadow{harness = "agy", account = ns.account, source_path = ns.source_path, pi_native_wins = false})
+						}
+						if overlaps_copilot {
+							append(&shadows, Atlas_Wire_Skill_Shadow{harness = "copilot", account = ns.account, source_path = ns.source_path, pi_native_wins = false})
+						}
+						continue
+					}
+					if !overlaps_pi && !overlaps_claude && !overlaps_codex && !overlaps_agy && !overlaps_copilot do continue
+					append(&shadows, Atlas_Wire_Skill_Shadow{
+						harness        = ns.harness,
+						account        = ns.account,
+						source_path    = ns.source_path,
+						pi_native_wins = overlaps_pi,
+					})
+				}
+			}
+
+			dh_list[idx] = {
+				name                 = rec.meta.name,
+				description          = rec.meta.description,
+				status               = rec.effective_status,
+				created_by           = rec.meta.created_by,
+				version              = rec.meta.version,
+				usage_count          = rec.meta.usage_count,
+				last_used_ts         = rec.meta.last_used_ts,
+				locked               = rec.meta.locked,
+				pinned               = rec.meta.pinned,
+				allow_atlas_patches  = rec.meta.allow_atlas_patches,
+				evidence             = memory_redact(rec.meta.evidence, allocator),
+				matches_project      = matches_project,
+				scope_harnesses      = rec.meta.scope.harnesses,
+				scope_projects       = scope_projects,
+				scope_projects_other = scope_projects_other,
+				scope_models         = rec.meta.scope.models,
+				scope_invalid        = rec.meta.scope.invalid,
+				path                 = rec.abs_path,
+				assets               = {
+					file_count  = ast.file_count,
+					total_bytes = ast.total_bytes,
+					has_assets  = ast.has_assets,
+					trusted     = ast.trusted,
+					dirty       = ast.dirty,
+				},
+				shadowed_by          = shadows[:],
+			}
+		}
+		out.deckhand_skills = dh_list
+	}
+
+	if len(natives) > 0 {
+		ns_list := make([]Atlas_Wire_Native_Skill, len(natives), allocator)
+		for ns, idx in natives {
+			ns_list[idx] = {
+				name                 = ns.name,
+				description          = ns.description,
+				harness              = ns.harness,
+				also_codex           = ns.also_codex,
+				account              = ns.account,
+				source_path          = ns.source_path,
+				is_symlink           = ns.is_symlink,
+				has_symlink_ancestor = ns.has_symlink_ancestor,
+				can_archive          = ns.can_archive,
+				can_remove           = native_skill_can_remove(ns),
+				file_count           = ns.file_count,
+				asset_files          = ns.asset_files[:],
+				linked_paths         = ns.linked_paths[:],
+				already_in_deckhand  = dh_slugs[ns.name],
+			}
+		}
+		out.native_skills = ns_list
+	}
+
+	return out, has_project, ""
+}
+
+@(private = "package")
+skills_inventory_collect :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator) -> (out: Atlas_Wire_Skills_Inventory, err: string) {
+	out, _, err = skills_inventory_collect_raw(c, caller, allocator)
+	return
+}
+
+skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, bool) {
+	out, has_project, err := skills_inventory_collect_raw(c, caller, context.temp_allocator)
+	if err != "" do return fail(err), false
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')
-	if sess_scope.scoped {
-		strings.write_string(&b, `"scope":"session","project":`); json_quote(&b, sess_scope.project_root)
-		strings.write_string(&b, `,"harness":`); json_quote(&b, sess_scope.harness)
-		if sess_scope.via_harness != "" {
-			strings.write_string(&b, `,"via":`); json_quote(&b, sess_scope.via_harness)
+	if out.scope != "" {
+		strings.write_string(&b, `"scope":"session","project":`); json_quote(&b, out.project)
+		strings.write_string(&b, `,"harness":`); json_quote(&b, out.harness)
+		if out.via != "" {
+			strings.write_string(&b, `,"via":`); json_quote(&b, out.via)
 		}
 		strings.write_byte(&b, ',')
 	}
 	strings.write_string(&b, `"deckhand_skills":[`)
 
-	for rec, idx in visible_records {
+	for s, idx in out.deckhand_skills {
 		if idx > 0 do strings.write_byte(&b, ',')
-		skill_dir := filepath.dir(rec.abs_path)
-		ast := skill_assets_status_locked(rec.meta.name, skill_dir, rec.meta.created_by, manifests, context.temp_allocator)
-		if rec.effective_status == "archived" || rec.meta.status == "archived" {
-			ast.dirty = false
-			ast.trusted = false
-		}
-
-		strings.write_string(&b, `{"name":`); json_quote(&b, rec.meta.name)
-		strings.write_string(&b, `,"description":`); json_quote(&b, rec.meta.description)
-		strings.write_string(&b, `,"status":`); json_quote(&b, rec.effective_status)
-		strings.write_string(&b, `,"created_by":`); json_quote(&b, rec.meta.created_by)
+		strings.write_string(&b, `{"name":`); json_quote(&b, s.name)
+		strings.write_string(&b, `,"description":`); json_quote(&b, s.description)
+		strings.write_string(&b, `,"status":`); json_quote(&b, s.status)
+		strings.write_string(&b, `,"created_by":`); json_quote(&b, s.created_by)
 		fmt.sbprintf(&b, `,"version":%d,"usage_count":%d,"last_used_ts":%d,"locked":%s,"pinned":%s,"allow_atlas_patches":%s,"evidence":`,
-			rec.meta.version,
-			rec.meta.usage_count,
-			rec.meta.last_used_ts,
-			rec.meta.locked ? "true" : "false",
-			rec.meta.pinned ? "true" : "false",
-			rec.meta.allow_atlas_patches ? "true" : "false")
-		json_quote(&b, memory_redact(rec.meta.evidence, context.temp_allocator))
-		if proj_cwd != "" {
-			proj_only := rec.meta.scope
-			proj_only.harnesses = nil
-			proj_only.models = nil
-			matches := scope_matches(proj_only, proj_cwd, "", "")
-			fmt.sbprintf(&b, `,"matches_project":%s`, matches ? "true" : "false")
+			s.version,
+			s.usage_count,
+			s.last_used_ts,
+			s.locked ? "true" : "false",
+			s.pinned ? "true" : "false",
+			s.allow_atlas_patches ? "true" : "false")
+		json_quote(&b, s.evidence)
+		if has_project {
+			fmt.sbprintf(&b, `,"matches_project":%s`, s.matches_project ? "true" : "false")
 		}
 		strings.write_string(&b, `,"scope_harnesses":[`)
-		for sh, si in rec.meta.scope.harnesses {
+		for sh, si in s.scope_harnesses {
 			if si > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, sh)
 		}
+		strings.write_string(&b, `],"scope_projects":[`)
+		for sp, si in s.scope_projects {
+			if si > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, sp)
+		}
 		strings.write_byte(&b, ']')
-		skill_write_scope_projects_json(&b, rec.meta.scope.projects, sess_scope)
+		if s.scope_projects_other > 0 {
+			fmt.sbprintf(&b, `,"scope_projects_other":%d`, s.scope_projects_other)
+		}
 		strings.write_string(&b, `,"scope_models":[`)
-		for sm, si in rec.meta.scope.models {
+		for sm, si in s.scope_models {
 			if si > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, sm)
 		}
-		fmt.sbprintf(&b, `],"scope_invalid":%s,"path":`, rec.meta.scope.invalid ? "true" : "false")
-		json_quote(&b, rec.abs_path)
+		fmt.sbprintf(&b, `],"scope_invalid":%s,"path":`, s.scope_invalid ? "true" : "false")
+		json_quote(&b, s.path)
 		fmt.sbprintf(&b, `,"assets":{{"file_count":%d,"total_bytes":%d,"has_assets":%s,"trusted":%s,"dirty":%s}},"shadowed_by":[`,
-			ast.file_count,
-			ast.total_bytes,
-			ast.has_assets ? "true" : "false",
-			ast.trusted ? "true" : "false",
-			ast.dirty ? "true" : "false")
-
-		scount := 0
-		if sess_scope.scoped {
-			if rec.effective_status == "active" && !rec.meta.scope.invalid {
-				emit_scoped_shadow :: proc(b: ^strings.Builder, scount: ^int, h: string, ns: Native_Skill_Item) {
-					if scount^ > 0 do strings.write_byte(b, ',')
-					strings.write_string(b, `{"harness":`); json_quote(b, h)
-					strings.write_string(b, `,"account":`); json_quote(b, ns.account)
-					strings.write_string(b, `,"source_path":`); json_quote(b, ns.source_path)
-					fmt.sbprintf(b, `,"pi_native_wins":%s}}`, h == "pi" ? "true" : "false")
-					scount^ += 1
-				}
-				for ns in raw_natives {
-					if ns.name != rec.meta.name do continue
-					overlaps_primary := false
-					switch sess_scope.harness {
-					case "pi":      overlaps_primary = ns.harness == "pi" && skill_scope_matches_harness(rec.meta.scope, "pi")
-					case "claude":  overlaps_primary = ns.harness == "claude" && skill_scope_matches_harness(rec.meta.scope, "claude")
-					case "codex":   overlaps_primary = (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
-					case "agy":     overlaps_primary = (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy")
-					case "copilot": overlaps_primary = (ns.harness == "copilot" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "copilot")
-					}
-					if overlaps_primary {
-						emit_scoped_shadow(&b, &scount, sess_scope.harness, ns)
-					}
-					if sess_scope.via_harness == "agy" && (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy") {
-						emit_scoped_shadow(&b, &scount, "agy", ns)
-					}
-				}
-			}
-		} else if rec.meta.status == "active" && !rec.meta.scope.invalid {
-			for ns in raw_natives {
-				if ns.name != rec.meta.name do continue
-				overlaps_pi := (ns.harness == "pi") && skill_scope_matches_harness(rec.meta.scope, "pi")
-				overlaps_claude := (ns.harness == "claude") && skill_scope_matches_harness(rec.meta.scope, "claude")
-				overlaps_codex := (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
-				overlaps_agy := (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy")
-				overlaps_copilot := (ns.harness == "copilot" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "copilot")
-				if ns.also_codex {
-					if overlaps_pi {
-						if scount > 0 do strings.write_byte(&b, ',')
-						strings.write_string(&b, `{"harness":"pi","account":`); json_quote(&b, ns.account)
-						strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
-						strings.write_string(&b, `,"pi_native_wins":true}`)
-						scount += 1
-					}
-					if overlaps_codex {
-						if scount > 0 do strings.write_byte(&b, ',')
-						strings.write_string(&b, `{"harness":"codex","account":`); json_quote(&b, ns.account)
-						strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
-						strings.write_string(&b, `,"pi_native_wins":false}`)
-						scount += 1
-					}
-					if overlaps_agy {
-						if scount > 0 do strings.write_byte(&b, ',')
-						strings.write_string(&b, `{"harness":"agy","account":`); json_quote(&b, ns.account)
-						strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
-						strings.write_string(&b, `,"pi_native_wins":false}`)
-						scount += 1
-					}
-					if overlaps_copilot {
-						if scount > 0 do strings.write_byte(&b, ',')
-						strings.write_string(&b, `{"harness":"copilot","account":`); json_quote(&b, ns.account)
-						strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
-						strings.write_string(&b, `,"pi_native_wins":false}`)
-						scount += 1
-					}
-					continue
-				}
-				if !overlaps_pi && !overlaps_claude && !overlaps_codex && !overlaps_agy && !overlaps_copilot do continue
-				if scount > 0 do strings.write_byte(&b, ',')
-				strings.write_string(&b, `{"harness":`); json_quote(&b, ns.harness)
-				strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
-				strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
-				fmt.sbprintf(&b, `,"pi_native_wins":%s}}`, overlaps_pi ? "true" : "false")
-				scount += 1
-			}
+			s.assets.file_count,
+			s.assets.total_bytes,
+			s.assets.has_assets ? "true" : "false",
+			s.assets.trusted ? "true" : "false",
+			s.assets.dirty ? "true" : "false")
+		for sh, si in s.shadowed_by {
+			if si > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"harness":`); json_quote(&b, sh.harness)
+			strings.write_string(&b, `,"account":`); json_quote(&b, sh.account)
+			strings.write_string(&b, `,"source_path":`); json_quote(&b, sh.source_path)
+			fmt.sbprintf(&b, `,"pi_native_wins":%s}}`, sh.pi_native_wins ? "true" : "false")
 		}
 		strings.write_string(&b, `]}`)
 	}
 
 	strings.write_string(&b, `],"native_skills":[`)
-	for ns, idx in natives {
+	for ns, idx in out.native_skills {
 		if idx > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"name":`); json_quote(&b, ns.name)
 		strings.write_string(&b, `,"description":`); json_quote(&b, ns.description)
@@ -902,12 +1007,11 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		fmt.sbprintf(&b, `,"also_codex":%s`, ns.also_codex ? "true" : "false")
 		strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
 		strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
-		can_rm := native_skill_can_remove(ns)
 		fmt.sbprintf(&b, `,"is_symlink":%s,"has_symlink_ancestor":%s,"can_archive":%s,"can_remove":%s,"file_count":%d,"asset_files":[`,
 			ns.is_symlink ? "true" : "false",
 			ns.has_symlink_ancestor ? "true" : "false",
 			ns.can_archive ? "true" : "false",
-			can_rm ? "true" : "false",
+			ns.can_remove ? "true" : "false",
 			ns.file_count)
 		for af, ai in ns.asset_files {
 			if ai > 0 do strings.write_byte(&b, ',')
@@ -918,7 +1022,7 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 			if li > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, lp)
 		}
-		fmt.sbprintf(&b, `],"already_in_deckhand":%s}}`, dh_slugs[ns.name] ? "true" : "false")
+		fmt.sbprintf(&b, `],"already_in_deckhand":%s}}`, ns.already_in_deckhand ? "true" : "false")
 	}
 	strings.write_string(&b, `]}`)
 	return {ok = true, data = strings.to_string(b)}, false

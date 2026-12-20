@@ -566,12 +566,13 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		project_count += 1
 		if !seen[key] do append(&keys, key)
 	}
+	bases := project_display_bases()
 	if cp.assignments {
 		cp.workspaces = make([]Ui_Cp_Workspace, len(keys), context.temp_allocator)
 		for k, i in keys {
 			w := &cp.workspaces[i]
 			w.key = k
-			if p := projects[k]; p != nil do w.project, w.label = p.id, project_display(p^)
+			if p := projects[k]; p != nil do w.project, w.label = p.id, project_display_cached(p^, bases)
 		}
 		cp.compare = make([]Ui_Cp_Compare, len(rows), context.temp_allocator)
 	}
@@ -627,7 +628,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	for &l, i in tf.links {
 		x := &cp.links[i]
 		x.link = l
-		if p := projects[l.project_id]; p != nil do x.project, x.label = p.id, project_display(p^)
+		if p := projects[l.project_id]; p != nil do x.project, x.label = p.id, project_display_cached(p^, bases)
 		if t := template_find(&tf, l.template_id); t != nil do x.preview = template_preview_sync(&f, defs, t, &l)
 	}
 }
@@ -688,39 +689,27 @@ ui_cp_grants :: proc(cp: ^Ui_Control_Plane) {
 	cp.grants, cp.groups, cp.propose_only, cp.grants_error = delegation_view_snapshot()
 }
 
-// One list command's answer, decoded (its error, or the decode's).
-@(private = "file")
-ui_cp_decode :: proc(r: Result, out: ^$T) -> string {
-	if !r.ok do return r.error != "" ? r.error : "unavailable"
-	if ok, err := atlas_wire_decode(r.data, out); !ok do return err
-	return ""
-}
-
 // Atlas's lists as this Mac's user reads them (the commands' own projections: redacted where
 // they redact). Reads only.
 @(private = "file")
 ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	frame_io_part("atlas") // frame_io.odin
-	me := Caller{kind = .UI}
-	r: Result
 	a.notes_warning = agent_prompt_warning()
-	r, _ = rejection_list_apply(Rejection_List{}, me)
-	ui_cp_decode(r, &a.dismissed)
-	r, _ = proposal_list_apply(Proposal_List{brief = true}, me)
-	a.proposals_error = ui_cp_decode(r, &a.proposals)
+	a.dismissed, _ = rejection_list_collect()
+	a.proposals, a.proposals_error = proposal_list_collect()
 	// the changes only: never every entry's prev_snapshot, which the Ship's Log does not show
-	a.ledger_error = ui_cp_decode(ledger_changes_list(UI_CP_LEDGER_LIMIT), &a.ledger)
-	r, _ = adoption_list_apply(Adoption_List{}, me)
-	a.adoptions_error = ui_cp_decode(r, &a.adoptions)
+	a.ledger = ledger_list_collect(nil, UI_CP_LEDGER_LIMIT, include_entries = false, prev_snapshot = false)
+	a.ledger_error = ""
+	a.adoptions = adoption_list_collect()
+	a.adoptions_error = ""
 	// the mods live in the core, which sends its list (ui_supervisor.odin); a window gathering its own
 	// (an older core) has none in its process
 	if replica_process do a.mods_error = "Update Deckhand's core to list its mods here"
 	else {
-		r, _ = apply_mod_list(Mod_List{})
-		a.mods_error = ui_cp_decode(r, &a.mods)
+		a.mods = mod_list_collect()
+		a.mods_error = ""
 	}
-	r, _ = memory_list_apply(Memory_List{limit = UI_CP_MEMORY_LIMIT}, me)
-	a.memory_error = ui_cp_decode(r, &a.memory)
+	a.memory, a.memory_error = memory_list_collect(limit = UI_CP_MEMORY_LIMIT)
 }
 
 // Use the same read-only inventory sources as the local user's commands. Never
@@ -734,10 +723,8 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 		pi_models_refresh()
 	}
 	cp.models = pi_models_snapshot()
-	r, _ := skills_inventory_apply(Skills_Inventory{project_id = cp.project}, me)
-	ui_cp_decode(r, &cp.skills)
-	r, _ = subagent_profiles_get_apply(Subagent_Profiles_Get{}, me)
-	ui_cp_decode(r, &cp.profiles)
+	cp.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = cp.project}, me)
+	cp.profiles, _ = subagent_profiles_collect(me)
 	// Skills and project profiles already have physical paths. Pin the global
 	// profiles to the same root as the writer, even before a built-in exists.
 	// Resolve only the root: links below it must still fail the no-follow checks.
@@ -747,8 +734,7 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 			x.path = strings.concatenate({real, strings.trim_prefix(x.path, root)}, context.temp_allocator)
 		}
 	}
-	r, _ = apply_harness_overlay_list({})
-	ui_cp_decode(r, &cp.overlays)
+	cp.overlays.overlays = harness_overlay_list_collect()
 	cp.plugins.allocator, cp.mcp.allocator = context.temp_allocator, context.temp_allocator
 	for a in claude_accounts(.Claude) {
 		name := strings.clone(a.label, context.temp_allocator)
@@ -770,12 +756,23 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 // never the command, URL, environment, or any other configuration values.
 ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
 	rest := raw
+	scan: Toml_Line_State
 	for row in strings.split_lines_iterator(&rest) {
-		line, _, _ := strings.partition(row, "#")
-		line = strings.trim_space(line)
-		if !strings.has_prefix(line, "[mcp_servers.") || !strings.has_suffix(line, "]") do continue
-		id := strings.trim(line[len("[mcp_servers.") : len(line)-1], " \"'")
-		if !codex_profile_ok(id) || strings.contains(id, ".") do continue
-		append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, "", path})
+		line := strings.trim_space(row)
+		if scan.ml == "" && scan.depth == 0 {
+			if line == "" || line[0] == '#' do continue
+			if line[0] == '[' {
+				if hdr, ok := toml_parse_table_header(line, context.temp_allocator); ok {
+					if !hdr.is_array && len(hdr.parts) == 2 && !hdr.parts[0].quoted && hdr.parts[0].value == "mcp_servers" {
+						id := hdr.parts[1].value
+						if codex_profile_ok(id) && !strings.contains(id, ".") {
+							append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, "", path})
+						}
+					}
+				}
+				continue
+			}
+		}
+		scan = toml_scan_line_state(line, scan)
 	}
 }

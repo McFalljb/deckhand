@@ -513,6 +513,112 @@ project_display_cached_and_many_missing :: proc(t: ^testing.T) {
 	testing.expect(t, fmt.tprintf("webp:%d", state.projects[len(state.projects) - 1].id) in by_key, "missing project webp section present")
 }
 
+// Sidebar and web labels obey visibility. UI snapshots count every unnamed, non-missing
+// project even when the sidebar hides it.
+@(test)
+project_display_bases_of_and_session_place_cached :: proc(t: ^testing.T) {
+	heap := tk_state(t)
+
+	// Neither Chats nor a renamed project should make the visible "miss" a clash.
+	p_chats := Project{id = new_id(), group = .Chats, cwd = "/chats/miss", label = "~/chats/miss"}
+	p_clash_a := Project{id = new_id(), group = .Projects, cwd = "/work/a/app", label = "~/work/a/app"}
+	p_clash_b := Project{id = new_id(), group = .Projects, cwd = "/work/b/app", label = "~/work/b/app"}
+	p_renamed := Project{id = new_id(), group = .Projects, cwd = "/work/c/miss", label = "~/work/c/miss", name = "Custom App"}
+	p_hid_shown := Project{id = new_id(), group = .Projects, cwd = "/work/a/hid", label = "~/work/a/hid"}
+	p_hid_user := Project{id = new_id(), group = .Projects, cwd = "/work/b/hid", label = "~/work/b/hid"}
+	p_tmp_shown := Project{id = new_id(), group = .Projects, cwd = "/work/a/tmp", label = "~/work/a/tmp"}
+	p_tmp_tidied := Project{id = new_id(), group = .Projects, cwd = "/work/b/tmp", label = "~/work/b/tmp", temp = true}
+	p_miss_shown := Project{id = new_id(), group = .Projects, cwd = "/work/a/miss", label = "~/work/a/miss"}
+	p_miss_gone := Project{id = new_id(), group = .Projects, cwd = "/work/b/miss", label = "~/work/b/miss", missing = true}
+
+	append(&state.projects, p_chats, p_clash_a, p_clash_b, p_renamed, p_hid_shown, p_hid_user, p_tmp_shown, p_tmp_tidied, p_miss_shown, p_miss_gone)
+	defer delete(state.projects)
+	append(&state.sidebar.hidden_projects, p_hid_user.cwd)
+	defer delete(state.sidebar.hidden_projects)
+
+	for tidy_off in ([]bool{false, true}) {
+		state.settings.tidy_off = tidy_off
+		bases_hidden := project_display_bases_of(&state, true)
+		for p in state.projects {
+			got, want := project_display_cached(p, bases_hidden), project_display(p)
+			testing.expectf(t, got == want, "tidy_off=%v project %s: cached %q != display %q", tidy_off, p.cwd, got, want)
+		}
+		// User-hidden never clashes when check_hidden = true; temp/missing only clash when tidy_off.
+		testing.expect_value(t, project_display_cached(p_hid_shown, bases_hidden), "hid")
+		testing.expect_value(t, project_display_cached(p_hid_user, bases_hidden), "~/work/b/hid")
+		testing.expect_value(t, project_display_cached(p_tmp_shown, bases_hidden), tidy_off ? "~/work/a/tmp" : "tmp")
+		testing.expect_value(t, project_display_cached(p_miss_shown, bases_hidden), tidy_off ? "~/work/a/miss" : "miss")
+
+		// check_hidden = false: q.missing-only semantics (ignores hidden_projects, temp, tidy_off).
+		bases_ui := project_display_bases_of(&state, false)
+		testing.expect_value(t, project_display_cached(p_clash_a, bases_ui), "~/work/a/app")
+		testing.expect_value(t, project_display_cached(p_clash_b, bases_ui), "~/work/b/app")
+		testing.expect_value(t, project_display_cached(p_renamed, bases_ui), "Custom App")
+		testing.expect_value(t, project_display_cached(p_hid_shown, bases_ui), "~/work/a/hid")
+		testing.expect_value(t, project_display_cached(p_hid_user, bases_ui), "~/work/b/hid")
+		testing.expect_value(t, project_display_cached(p_tmp_shown, bases_ui), "~/work/a/tmp")
+		testing.expect_value(t, project_display_cached(p_tmp_tidied, bases_ui), "~/work/b/tmp")
+		testing.expect_value(t, project_display_cached(p_miss_shown, bases_ui), "miss")
+		testing.expect_value(t, project_display_cached(p_miss_gone, bases_ui), "~/work/b/miss")
+	}
+	state.settings.tidy_off = false
+
+	// Isolated snapshot s != &state: project_display_bases_of reads s's own projects and hide list.
+	snap := State{}
+	s_vis := Project{id = 9001, group = .Projects, cwd = "/snap/a/solo", label = "~/snap/a/solo"}
+	s_hid := Project{id = 9002, group = .Projects, cwd = "/snap/b/solo", label = "~/snap/b/solo"}
+	s_miss := Project{id = 9003, group = .Projects, cwd = "/snap/c/only", label = "~/snap/c/only", missing = true}
+	s_only := Project{id = 9004, group = .Projects, cwd = "/snap/d/only", label = "~/snap/d/only"}
+	append(&snap.projects, s_vis, s_hid, s_miss, s_only)
+	defer delete(snap.projects)
+	append(&snap.sidebar.hidden_projects, s_hid.cwd)
+	defer delete(snap.sidebar.hidden_projects)
+	snap_hidden := project_display_bases_of(&snap, true)
+	snap_ui := project_display_bases_of(&snap, false)
+	testing.expect_value(t, project_display_cached(s_vis, snap_hidden), "solo")
+	testing.expect_value(t, project_display_cached(s_vis, snap_ui), "~/snap/a/solo")
+	testing.expect_value(t, project_display_cached(s_only, snap_hidden), "only")
+	testing.expect_value(t, project_display_cached(s_only, snap_ui), "only")
+	// Global state's projects must not leak into snap's bases.
+	testing.expect(t, "app" not_in snap_hidden && "app" not_in snap_ui, "snapshot bases must not read global state")
+
+	// The unlisted session exercises short_label's allocating ~/... path.
+	home := os.get_env("HOME", context.temp_allocator)
+	sessions := []Open_Session{
+		{id = new_id(), project_id = p_chats.id, cwd = p_chats.cwd},
+		{id = new_id(), project_id = p_clash_a.id, cwd = p_clash_a.cwd},
+		{id = new_id(), project_id = p_hid_shown.id, cwd = p_hid_shown.cwd},
+		{id = new_id(), project_id = p_renamed.id, cwd = p_renamed.cwd},
+		{id = new_id(), project_id = 88888, machine = 2, cwd = "/remote/chat"},
+		{id = new_id(), project_id = 0, cwd = fmt.tprintf("%s/unlisted", home)},
+	}
+	append(&state.open_sessions, ..sessions)
+	defer delete(state.open_sessions)
+	bases := project_display_bases()
+	tracked := context.allocator
+	for &s, i in state.open_sessions {
+		context.allocator = tracked
+		got_ic, got_name := session_place_cached(&s, bases)
+		context.allocator = context.temp_allocator
+		want_ic, want_name := session_place(&s)
+		testing.expectf(t, got_ic == want_ic && got_name == want_name, "session %d: cached (%v, %q) != place (%v, %q)", s.id, got_ic, got_name, want_ic, want_name)
+		if i == len(state.open_sessions) - 1 && home != "" {
+			testing.expect_value(t, got_name, "~/unlisted")
+		}
+	}
+	context.allocator = tracked
+	// Spot-check webo:* rows rendered via hoisted display_bases + session_place_cached.
+	context.allocator = heap
+	secs := state_sections(&state)
+	out := web_view_cached(secs[:])
+	by_key := make(map[string]string, context.temp_allocator)
+	for x in out do by_key[x[0]] = x[1]
+	testing.expect(t, strings.contains(by_key[fmt.tprintf("webo:%d", state.open_sessions[0].id)], `"place":"Chat","chat":true`), "chats session place")
+	testing.expect(t, strings.contains(by_key[fmt.tprintf("webo:%d", state.open_sessions[1].id)], `"place":"~/work/a/app","chat":false`), "clashing project session place")
+	testing.expect(t, strings.contains(by_key[fmt.tprintf("webo:%d", state.open_sessions[2].id)], `"place":"hid","chat":false`), "non-clashing project session place")
+	testing.expect(t, strings.contains(by_key[fmt.tprintf("webo:%d", state.open_sessions[3].id)], `"place":"Custom App","chat":false`), "renamed project session place")
+}
+
 @(test)
 web_view_atlas_files_dir :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

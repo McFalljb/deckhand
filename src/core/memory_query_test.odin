@@ -112,6 +112,7 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 		memory_query_cache_idle_ttl = old_cache_ttl
 		sync.atomic_store(&memory_query_test_hold_mu, nil)
 		core_detach_window()
+		for &session in state.open_sessions do session_panes_free(&session)
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
 		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)

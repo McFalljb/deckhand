@@ -26,7 +26,7 @@ package core
 //   (24), compound select (4), bind vars (0), and attached DBs (0).
 // - `sqlite3_progress_handler` aborts at 500,000 VM ops, 200 ms wall clock, or cancellation.
 // - Borrow-and-return LRU cache (max 2 `:memory:` DBs, invalidated on `memory_sync_completed_gen()`
-//   change or 60 s idle) ensures no `^sq.DB` is ever shared concurrently between threads.
+//   change, link changes or 60 s idle) ensures no `^sq.DB` is ever shared concurrently between threads.
 
 import "base:runtime"
 import "core:c"
@@ -318,9 +318,8 @@ Memory_Query_Cache_Key :: struct {
 	scope_key:          string, // heap
 	session_id:         string, // heap
 	may_include_tools:  bool,
-	tools_all_projects: bool,
-	own_canon_proj:     string, // heap
 	completed_gen:      u64,
+	auth_gen:           u64,
 	projects_sig:       u64,
 }
 
@@ -331,9 +330,8 @@ mq_cache_key_clone :: proc(k: Memory_Query_Cache_Key, alloc: runtime.Allocator) 
 		scope_key          = strings.clone(k.scope_key, alloc),
 		session_id         = strings.clone(k.session_id, alloc),
 		may_include_tools  = k.may_include_tools,
-		tools_all_projects = k.tools_all_projects,
-		own_canon_proj     = strings.clone(k.own_canon_proj, alloc),
 		completed_gen      = k.completed_gen,
+		auth_gen           = k.auth_gen,
 		projects_sig       = k.projects_sig,
 	}
 }
@@ -343,20 +341,18 @@ mq_cache_key_free :: proc(k: ^Memory_Query_Cache_Key, alloc: runtime.Allocator) 
 	delete(k.db_path, alloc)
 	delete(k.scope_key, alloc)
 	delete(k.session_id, alloc)
-	delete(k.own_canon_proj, alloc)
 	k^ = {}
 }
 
 @(private = "file")
 mq_cache_key_equal :: proc(a, b: Memory_Query_Cache_Key) -> bool {
 	return a.may_include_tools == b.may_include_tools &&
-		a.tools_all_projects == b.tools_all_projects &&
 		a.completed_gen == b.completed_gen &&
+		a.auth_gen == b.auth_gen &&
 		a.projects_sig == b.projects_sig &&
 		a.db_path == b.db_path &&
 		a.scope_key == b.scope_key &&
-		a.session_id == b.session_id &&
-		a.own_canon_proj == b.own_canon_proj
+		a.session_id == b.session_id
 }
 
 @(private = "file")
@@ -388,20 +384,26 @@ memory_query_cache_stats :: proc() -> (hits, misses, cached_count: int) {
 	return memory_query_cache.hits, memory_query_cache.misses, len(memory_query_cache.entries)
 }
 
+// Only the core thread changes authority. Workers check it under the cache lock
+// so snapshots borrowed before an unlink cannot repopulate the cleared cache.
 @(private = "package")
-memory_query_cache_clear :: proc() {
+memory_auth_gen: u64
+
+@(private = "package")
+memory_query_cache_clear :: proc(invalidate_auth := false) {
 	heap := runtime.heap_allocator()
 	to_close: [dynamic]^sq.DB
 	sync.lock(&memory_query_cache.mu)
+	if invalidate_auth do memory_auth_gen += 1
 	if len(memory_query_cache.entries) > 0 {
 		to_close = make([dynamic]^sq.DB, 0, len(memory_query_cache.entries), heap)
 		for &e in memory_query_cache.entries {
 			if e.db != nil do append(&to_close, e.db)
 			mq_cache_key_free(&e.key, heap)
 		}
-		delete(memory_query_cache.entries)
-		memory_query_cache.entries = {}
 	}
+	delete(memory_query_cache.entries)
+	memory_query_cache.entries = {}
 	memory_query_cache.seq = 0
 	memory_query_cache.hits = 0
 	memory_query_cache.misses = 0
@@ -535,7 +537,7 @@ mq_cache_return :: proc(key: Memory_Query_Cache_Key, db: ^sq.DB, scope_truncated
 
 	sync.lock(&memory_query_cache.mu)
 	// Re-check generation inside lock so a concurrent sync completion invalidates cleanly.
-	if key.completed_gen != memory_sync_completed_gen() {
+	if key.auth_gen != memory_auth_gen || key.completed_gen != memory_sync_completed_gen() {
 		sync.unlock(&memory_query_cache.mu)
 		sq.close(db)
 		return
@@ -614,38 +616,37 @@ mq_write_harness_scope :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, al
 	}
 }
 
-@(private = "file")
-mq_write_transcript_scope_where :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, alias: string, sc: Memory_Scope) {
-	if sc.is_project_tab {
-		if sc.project_path == "" {
-			strings.write_string(sb, " AND 0")
-			return
+// Used for sources and chunks, including Recent Sessions. Mixed FTS tables also contain
+// global skills and notes; only non-tab explicit project filters narrow those rows.
+@(private = "package")
+memory_write_transcript_scope_where :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, alias: string, sc: Memory_Scope, mixed := false) {
+	if len(sc.allowed_projects) > 0 || sc.is_project_tab {
+		strings.write_string(sb, " AND (")
+		if mixed && sc.is_project_tab do fmt.sbprintf(sb, "%s.kind != 'transcript' OR ", alias)
+		if len(sc.allowed_projects) == 0 {
+			strings.write_string(sb, "0")
+		} else {
+			fmt.sbprintf(sb, "COALESCE(NULLIF(%s.canonical_project, ''), %s.project_path) IN (", alias, alias)
+			for root, i in sc.allowed_projects {
+				if i > 0 do strings.write_byte(sb, ',')
+				fmt.sbprintf(sb, "?%d", mq_next_param(binds, root))
+			}
+			strings.write_byte(sb, ')')
 		}
-		pidx := mq_next_param(binds, sc.project_path)
-		fmt.sbprintf(sb, " AND (%s.canonical_project = ?%d OR (%s.canonical_project = '' AND %s.project_path = ?%d)) AND (", alias, pidx, alias, alias, pidx)
-		mq_write_harness_scope(sb, binds, alias, sc)
 		strings.write_byte(sb, ')')
-		return
-	}
-	if sc.project_path != "" {
-		pidx := mq_next_param(binds, sc.project_path)
-		fmt.sbprintf(sb, " AND (%s.canonical_project = ?%d OR (%s.canonical_project = '' AND %s.project_path = ?%d))", alias, pidx, alias, alias, pidx)
 	}
 	if !sc.all_accounts {
 		strings.write_string(sb, " AND (")
+		if mixed do fmt.sbprintf(sb, "%s.kind != 'transcript' OR ", alias)
 		mq_write_harness_scope(sb, binds, alias, sc)
 		strings.write_byte(sb, ')')
 	}
 }
 
-@(private = "file")
-mq_scope_allows_transcript_row :: proc(sc: Memory_Scope, harness, account_id, project_path, canonical_project: string) -> bool {
-	if sc.is_project_tab || sc.project_path != "" {
-		if sc.project_path == "" do return false
-		eff := canonical_project != "" ? canonical_project : scope_canonical_project(project_path)
-		if eff == "" do eff = project_path
-		if eff != sc.project_path do return false
-	}
+@(private = "package")
+memory_scope_allows_transcript_row :: proc(sc: Memory_Scope, harness, account_id, project_path, canonical_project: string) -> bool {
+	eff := canonical_project != "" ? canonical_project : scope_canonical_project(project_path)
+	if !memory_scope_allows_project(sc, eff) do return false
 	if sc.all_accounts do return true
 	switch harness {
 	case "claude":
@@ -658,6 +659,18 @@ mq_scope_allows_transcript_row :: proc(sc: Memory_Scope, harness, account_id, pr
 		return sc.allow_pi && account_id == ""
 	}
 	return false
+}
+
+// Apply the same tool boundary before the snapshot row limit and when counting events.
+@(private = "file")
+mq_write_event_roles :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, sc: Memory_Scope, tools: bool) {
+	if !tools {
+		strings.write_string(sb, " AND c.role IN ('user', 'assistant')")
+	} else if sc.is_project_tab {
+		fmt.sbprintf(sb, " AND (c.role IN ('user', 'assistant') OR (c.role = 'tool' AND COALESCE(NULLIF(c.canonical_project, ''), c.project_path) = ?%d))", mq_next_param(binds, sc.own_project))
+	} else {
+		strings.write_string(sb, " AND c.role IN ('user', 'assistant', 'tool')")
+	}
 }
 
 // ---- worker-side :memory: snapshot materialization ----
@@ -934,7 +947,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 		sq.finalize(st)
 
 		// Fail closed on missing session, hash collision (>1 row), or out-of-scope session.
-		if count != 1 || !mq_scope_allows_transcript_row(job.scope, row_harness, row_account_id, row_proj, row_canon) {
+		if count != 1 || !memory_scope_allows_transcript_row(job.scope, row_harness, row_account_id, row_proj, row_canon) {
 			return nil, false, "not found or out of scope"
 		}
 
@@ -977,7 +990,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 		wb := strings.builder_make(context.temp_allocator)
 		strings.write_string(&wb, " WHERE s.kind = 'transcript' AND s.is_subagent = 0 AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')")
 		binds := make([dynamic]string, context.temp_allocator)
-		mq_write_transcript_scope_where(&wb, &binds, "s", job.scope)
+		memory_write_transcript_scope_where(&wb, &binds, "s", job.scope)
 
 		sess_sql := fmt.tprintf(`
 			SELECT s.session_id, s.harness, s.project_path, s.canonical_project, s.account_label,
@@ -1070,13 +1083,9 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 			fmt.sbprintf(&wb, " WHERE c.kind = 'transcript' AND c.source_path = ?%d AND c.session_id = ?%d", sp_idx, sid_idx)
 		} else {
 			strings.write_string(&wb, " WHERE c.kind = 'transcript'")
-			mq_write_transcript_scope_where(&wb, &binds, "c", job.scope)
 		}
-		if !job.may_include_tools_ever {
-			strings.write_string(&wb, " AND c.role IN ('user', 'assistant')")
-		} else {
-			strings.write_string(&wb, " AND c.role IN ('user', 'assistant', 'tool')")
-		}
+		memory_write_transcript_scope_where(&wb, &binds, "c", job.scope)
+		mq_write_event_roles(&wb, &binds, job.scope, job.may_include_tools_ever)
 
 		ev_sql := ""
 		if job.session_id != "" {
@@ -1112,15 +1121,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 			raw_proj := sq.column_text(st, 3)
 			canon_proj := sq.column_text(st, 4)
 			eff_canon := canon_proj != "" ? canon_proj : scope_canonical_project(raw_proj)
-			if role == "tool" {
-				// Per-row privilege gate: local user, Atlas, or owning local project tab (all projects when opted in).
-				if !job.may_include_tools_ever do continue
-				if !job.tools_all_projects {
-					if job.own_canon_proj == "" || eff_canon == "" || eff_canon != job.own_canon_proj {
-						continue
-					}
-				}
-			}
+			if role == "tool" && (!job.may_include_tools_ever || (job.scope.is_project_tab && eff_canon != job.scope.own_project) || !memory_scope_allows_project(job.scope, eff_canon)) do continue
 			if job.session_id == "" && ev_count >= max_events {
 				scope_truncated = true
 				break
@@ -1490,6 +1491,7 @@ Async_Job_Metric :: #type proc(caller_kind: Caller_Kind, ok: bool, async: bool, 
 
 @(private = "file")
 Async_Job_Entry :: struct {
+	auth_gen:    u64,
 	pool:        ^Async_Job_Pool,
 	request_id:  u64,
 	caller_key:  Memory_Read_Caller_Key,
@@ -1503,6 +1505,7 @@ Async_Job_Entry :: struct {
 
 @(private = "file")
 Async_Job_Done :: struct {
+	auth_gen:    u64,
 	request_id:  u64,
 	tab_id:      u64,
 	caller_kind: Caller_Kind,
@@ -1559,6 +1562,7 @@ async_job_worker :: proc(t: ^thread.Thread) {
 			pool.completed = make([dynamic]Async_Job_Done, heap)
 		}
 		append(&pool.completed, Async_Job_Done{
+			auth_gen    = entry.auth_gen,
 			request_id  = entry.request_id,
 			tab_id      = entry.caller_key.tab_id,
 			caller_kind = entry.caller_kind,
@@ -1604,6 +1608,7 @@ async_job_pool_submit :: proc(
 	ctx: rawptr,
 	run: Async_Job_Runner,
 	free_ctx: Async_Job_Freer,
+	auth_gen := u64(0),
 ) -> Result {
 	// Direct unit-test / synchronous call (request_id == 0): run using the exact same job runner.
 	if request_id == 0 {
@@ -1618,6 +1623,7 @@ async_job_pool_submit :: proc(
 	heap := runtime.heap_allocator()
 	entry := new(Async_Job_Entry, heap)
 	entry.pool = pool
+	entry.auth_gen = auth_gen
 	entry.request_id = request_id
 	entry.caller_key = memory_read_caller_key(caller)
 	entry.caller_kind = caller.kind
@@ -1676,7 +1682,7 @@ async_job_pool_submit :: proc(
 }
 
 @(private = "package")
-async_job_pool_tick :: proc(pool: ^Async_Job_Pool) {
+async_job_pool_tick :: proc(pool: ^Async_Job_Pool, auth_gen := u64(0)) {
 	async_job_pool_join_finished(pool)
 
 	heap := runtime.heap_allocator()
@@ -1696,8 +1702,12 @@ async_job_pool_tick :: proc(pool: ^Async_Job_Pool) {
 			delete(d.data, heap)
 			delete(d.err, heap)
 		}
-		if pool.on_metric != nil do pool.on_metric(d.caller_kind, d.ok, true, d.started_at)
-		if d.ok {
+		// A result already queued before an unlink must also fail closed at delivery.
+		stale := d.auth_gen != auth_gen
+		if pool.on_metric != nil do pool.on_metric(d.caller_kind, d.ok && !stale, true, d.started_at)
+		if stale {
+			emit_event(Finished_Event{request_id = d.request_id, result = fail("query scope changed"), private = true})
+		} else if d.ok {
 			emit_event(Finished_Event{
 				request_id = d.request_id,
 				result     = {ok = true, data = strings.clone(d.data, context.temp_allocator)},
@@ -1863,9 +1873,8 @@ Memory_Query_Job :: struct {
 	scope:                  Memory_Scope, // heap strings
 	scope_key:              string, // heap
 	may_include_tools_ever: bool,
-	tools_all_projects:     bool,
-	own_canon_proj:         string, // heap
 	completed_gen:          u64,
+	auth_gen:               u64,
 	projects_sig:           u64,
 	project_labels:         [dynamic]Memory_Query_Project_Label, // heap
 }
@@ -1894,12 +1903,13 @@ mq_job_free :: proc(job: ^Memory_Query_Job) {
 	delete(job.sql, heap)
 	delete(job.session_id, heap)
 	delete(job.db_path, heap)
-	delete(job.scope.project_path, heap)
+	for root in job.scope.allowed_projects do delete(root, heap)
+	delete(job.scope.allowed_projects, heap)
+	delete(job.scope.own_project, heap)
 	delete(job.scope.claude_account, heap)
 	delete(job.scope.codex_account, heap)
 	delete(job.scope.copilot_account, heap)
 	delete(job.scope_key, heap)
-	delete(job.own_canon_proj, heap)
 	mq_free_project_labels(&job.project_labels, heap)
 	free(job, heap)
 }
@@ -1930,9 +1940,8 @@ mq_run_job :: proc(job: ^Memory_Query_Job, cancelled: ^bool, allocator := contex
 		scope_key          = job.scope_key,
 		session_id         = job.session_id,
 		may_include_tools  = job.may_include_tools_ever,
-		tools_all_projects = job.tools_all_projects,
-		own_canon_proj     = job.own_canon_proj,
 		completed_gen      = job.completed_gen,
+		auth_gen           = job.auth_gen,
 		projects_sig       = job.projects_sig,
 	}
 
@@ -1954,7 +1963,7 @@ mq_run_job :: proc(job: ^Memory_Query_Job, cancelled: ^bool, allocator := contex
 @(private = "package")
 memory_query_tick :: proc() {
 	mq_cache_sweep_idle()
-	async_job_pool_tick(&memory_query_pool)
+	async_job_pool_tick(&memory_query_pool, memory_auth_gen)
 }
 
 // Cancels an in-flight memory_query request when the requester cancels or disconnects.
@@ -1980,29 +1989,6 @@ memory_query_shutdown :: proc() {
 @(private = "package", require_results)
 memory_query_wait :: proc(timeout := 60 * time.Second) -> bool {
 	return async_job_pool_wait(&memory_query_pool, timeout)
-}
-
-// ---- shared caller tool-chunk policy (used by memory_query and memory_describe) ----
-
-@(private = "file")
-mq_caller_tool_policy :: proc(caller: Caller) -> (may_tools_ever: bool, tools_all_projects: bool, own_canon_proj: string) {
-	may_tools_ever = memory_caller_may_ever_include_tools(caller)
-	if !may_tools_ever do return false, false, ""
-	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) {
-		return true, true, ""
-	}
-	if s, is_proj := memory_caller_project_session(caller); is_proj && s != nil {
-		if memory_project_cross_allowed(caller) {
-			return true, true, ""
-		}
-		own := scope_canonical_project(s.cwd)
-		if own == "" {
-			real := fs_real(s.cwd)
-			own = real != "" ? real : s.cwd
-		}
-		return true, false, own
-	}
-	return false, false, ""
 }
 
 // ---- memory_query command handler ----
@@ -2034,12 +2020,13 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	db_path := memory_db_path()
 	if db_path == "" do return fail("data directory is not available"), false
 
-	may_tools_ever, tools_all_projects, own_canon_proj := mq_caller_tool_policy(caller)
+	may_tools_ever := memory_caller_may_ever_include_tools(caller)
 
 	scope_key := fmt.tprintf(
-		"pt=%v|p=%s|cl=%s|cx=%s|cp=%s|pi=%v|all=%v",
+		"pt=%v|own=%q|p=%q|cl=%q|cx=%q|cp=%q|pi=%v|all=%v",
 		sc.is_project_tab,
-		sc.project_path,
+		sc.own_project,
+		strings.join(sc.allowed_projects, "\x00", context.temp_allocator),
 		sc.claude_account,
 		sc.codex_account,
 		sc.copilot_account,
@@ -2057,22 +2044,23 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	job.db_path = strings.clone(db_path, heap)
 	job.scope = Memory_Scope{
 		is_project_tab  = sc.is_project_tab,
-		project_path    = strings.clone(sc.project_path, heap),
+		own_project     = strings.clone(sc.own_project, heap),
+		allowed_projects = make([]string, len(sc.allowed_projects), heap),
 		claude_account  = strings.clone(sc.claude_account, heap),
 		codex_account   = strings.clone(sc.codex_account, heap),
 		copilot_account = strings.clone(sc.copilot_account, heap),
 		allow_pi        = sc.allow_pi,
 		all_accounts    = sc.all_accounts,
 	}
+	for root, i in sc.allowed_projects do job.scope.allowed_projects[i] = strings.clone(root, heap)
 	job.scope_key = strings.clone(scope_key, heap)
 	job.may_include_tools_ever = may_tools_ever
-	job.tools_all_projects = tools_all_projects
-	job.own_canon_proj = strings.clone(own_canon_proj, heap)
 	job.completed_gen = memory_sync_completed_gen()
+	job.auth_gen = memory_auth_gen
 	job.projects_sig = proj_sig
 	job.project_labels = proj_labels
 
-	return async_job_pool_submit(&memory_query_pool, request_id, caller, t0, rawptr(job), mq_run_job_raw, mq_job_free_raw), false
+	return async_job_pool_submit(&memory_query_pool, request_id, caller, t0, rawptr(job), mq_run_job_raw, mq_job_free_raw, job.auth_gen), false
 }
 
 // ---- memory_describe command handler ----
@@ -2085,7 +2073,7 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 	})
 	if serr != "" do return fail(serr), false
 
-	tools_included, tools_all_projects, own_canon_proj := mq_caller_tool_policy(caller)
+	tools_included := memory_caller_may_ever_include_tools(caller) && (!sc.is_project_tab || memory_scope_allows_project(sc, sc.own_project))
 	sessions_count := 0
 	events_count := 0
 	memories_count := 0
@@ -2100,7 +2088,7 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 				wb := strings.builder_make(context.temp_allocator)
 				strings.write_string(&wb, " WHERE s.kind = 'transcript' AND s.is_subagent = 0 AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')")
 				binds := make([dynamic]string, context.temp_allocator)
-				mq_write_transcript_scope_where(&wb, &binds, "s", sc)
+				memory_write_transcript_scope_where(&wb, &binds, "s", sc)
 				csql := fmt.tprintf("SELECT COUNT(*) FROM sources s LEFT JOIN session_stats st ON st.source_path = s.path%s", strings.to_string(wb))
 				if st, perr := sq.prepare(db, csql); perr == "" && st != nil {
 					for val, i in binds do sq.bind_text(st, i + 1, val)
@@ -2113,39 +2101,13 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 				wb := strings.builder_make(context.temp_allocator)
 				strings.write_string(&wb, " WHERE c.kind = 'transcript'")
 				binds := make([dynamic]string, context.temp_allocator)
-				mq_write_transcript_scope_where(&wb, &binds, "c", sc)
-				scope_where := strings.to_string(wb)
-
-				if tools_all_projects || !tools_included {
-					role_clause := tools_included ? " AND c.role IN ('user', 'assistant', 'tool')" : " AND c.role IN ('user', 'assistant')"
-					csql := fmt.tprintf("SELECT COUNT(*) FROM chunks c%s%s", scope_where, role_clause)
-					if st, perr := sq.prepare(db, csql); perr == "" && st != nil {
-						for val, i in binds do sq.bind_text(st, i + 1, val)
-						if sq.step(st) == sq.ROW do events_count = int(sq.column_int64(st, 0))
-						sq.finalize(st)
-					}
-				} else {
-					csql_prose := fmt.tprintf("SELECT COUNT(*) FROM chunks c%s AND c.role IN ('user', 'assistant')", scope_where)
-					if st, perr := sq.prepare(db, csql_prose); perr == "" && st != nil {
-						for val, i in binds do sq.bind_text(st, i + 1, val)
-						if sq.step(st) == sq.ROW do events_count = int(sq.column_int64(st, 0))
-						sq.finalize(st)
-					}
-					if own_canon_proj != "" {
-						csql_tools := fmt.tprintf("SELECT c.project_path, c.canonical_project FROM chunks c%s AND c.role = 'tool'", scope_where)
-						if st, perr := sq.prepare(db, csql_tools); perr == "" && st != nil {
-							for val, i in binds do sq.bind_text(st, i + 1, val)
-							for sq.step(st) == sq.ROW {
-								raw_proj := sq.column_text(st, 0)
-								canon_proj := sq.column_text(st, 1)
-								eff_canon := canon_proj != "" ? canon_proj : scope_canonical_project(raw_proj)
-								if eff_canon != "" && eff_canon == own_canon_proj {
-									events_count += 1
-								}
-							}
-							sq.finalize(st)
-						}
-					}
+				memory_write_transcript_scope_where(&wb, &binds, "c", sc)
+				mq_write_event_roles(&wb, &binds, sc, tools_included)
+				csql := fmt.tprintf("SELECT COUNT(*) FROM chunks c%s", strings.to_string(wb))
+				if st, perr := sq.prepare(db, csql); perr == "" && st != nil {
+					for val, i in binds do sq.bind_text(st, i + 1, val)
+					if sq.step(st) == sq.ROW do events_count = int(sq.column_int64(st, 0))
+					sq.finalize(st)
 				}
 			}
 			// memories_count

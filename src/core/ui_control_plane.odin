@@ -183,7 +183,13 @@ Ui_Cp_Plugin :: struct {
 	enabled: bool,
 }
 
+Ui_Cp_Memory_Project :: struct {
+	id: u64,
+	linked: bool,
+}
+
 Ui_Cp_Settings :: struct {
+	memory_projects: []Ui_Cp_Memory_Project,
 	models:   []Pi_Model_Entry,
 	plugins:  [dynamic]Ui_Cp_Plugin,
 	mcp:      [dynamic]Ui_Cp_Mcp,
@@ -193,6 +199,7 @@ Ui_Cp_Settings :: struct {
 }
 
 Ui_Control_Plane :: struct {
+	memory_projects: []Ui_Cp_Memory_Project,
 	models:          []Pi_Model_Entry,
 	plugins:         [dynamic]Ui_Cp_Plugin,
 	mcp:             [dynamic]Ui_Cp_Mcp,
@@ -444,7 +451,8 @@ Ui_Cp_Settings_Models_Part :: struct {
 }
 
 Ui_Cp_Settings_Skills_Part :: struct {
-	skills: Atlas_Wire_Skills_Inventory,
+	skills:          Atlas_Wire_Skills_Inventory,
+	memory_projects: []Ui_Cp_Memory_Project,
 }
 
 Ui_Cp_Settings_Profiles_Part :: struct {
@@ -514,7 +522,7 @@ Ui_Cp_Settings_Models_Key :: struct {
 }
 
 Ui_Cp_Settings_Skills_Key :: struct {
-	fsnap, rev, input, projects, project: u64,
+	fsnap, rev, input, projects, project, memory_links: u64,
 }
 
 Ui_Cp_Settings_Profiles_Key :: struct {
@@ -713,11 +721,12 @@ ui_cp_keys :: proc(project: u64, harness: string, assignments: bool) -> Ui_Cp_Ke
 			models = ui_cp_models_hash(),
 		},
 		settings_skills = {
-			fsnap    = fsnap_part_moved(.Settings_Skills),
-			rev      = ui_control_plane_part_rev[.Settings_Skills],
-			input    = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Skills]),
-			projects = projects,
-			project  = project,
+			fsnap        = fsnap_part_moved(.Settings_Skills),
+			rev          = ui_control_plane_part_rev[.Settings_Skills],
+			input        = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Skills]),
+			projects     = projects,
+			project      = project,
+			memory_links = memory_auth_gen,
 		},
 		settings_profiles = {
 			fsnap    = fsnap_part_moved(.Settings_Profiles),
@@ -866,7 +875,10 @@ ui_cp_assemble :: proc(cp: ^Ui_Control_Plane, c: ^Ui_Cp_Cache, project: u64, har
 	}
 	// Settings: focus-independent parts stay visible; project-scoped skills clear on project mismatch.
 	if c.settings_models.valid do cp.models = c.settings_models.data.models
-	if c.settings_skills.valid && c.settings_skills.key.project == project do cp.skills = c.settings_skills.data.skills
+	if c.settings_skills.valid && c.settings_skills.key.project == project {
+		cp.skills = c.settings_skills.data.skills
+		cp.memory_projects = c.settings_skills.data.memory_projects
+	}
 	if c.settings_profiles.valid do cp.profiles = c.settings_profiles.data.profiles
 	if c.settings_overlays.valid do cp.overlays.overlays = c.settings_overlays.data.overlays
 	if c.settings_plugins.valid {
@@ -1039,7 +1051,11 @@ ui_cp_cache_check :: proc(c: ^Ui_Cp_Cache, cp: ^Ui_Control_Plane = nil) -> strin
 			if len(m.id) > 0 && !ui_cp_arena_owns(ma, raw_data(m.id)) do return "cp cache: model id outside settings_models arena"
 		}
 	}
-	if c.settings_skills.valid && len(c.settings_skills.data.skills.deckhand_skills) > 0 && !ui_cp_arena_owns(&c.settings_skills.arenas.a[c.settings_skills.arenas.cur], raw_data(c.settings_skills.data.skills.deckhand_skills)) do return "cp cache: skills slice outside settings_skills arena"
+	if c.settings_skills.valid {
+		sa := &c.settings_skills.arenas.a[c.settings_skills.arenas.cur]
+		if len(c.settings_skills.data.skills.deckhand_skills) > 0 && !ui_cp_arena_owns(sa, raw_data(c.settings_skills.data.skills.deckhand_skills)) do return "cp cache: skills slice outside settings_skills arena"
+		if len(c.settings_skills.data.memory_projects) > 0 && !ui_cp_arena_owns(sa, raw_data(c.settings_skills.data.memory_projects)) do return "cp cache: memory_projects slice outside settings_skills arena"
+	}
 	if c.settings_profiles.valid && len(c.settings_profiles.data.profiles.profiles) > 0 && !ui_cp_arena_owns(&c.settings_profiles.arenas.a[c.settings_profiles.arenas.cur], raw_data(c.settings_profiles.data.profiles.profiles)) do return "cp cache: profiles slice outside settings_profiles arena"
 	if c.settings_overlays.valid && len(c.settings_overlays.data.overlays) > 0 && !ui_cp_arena_owns(&c.settings_overlays.arenas.a[c.settings_overlays.arenas.cur], raw_data(c.settings_overlays.data.overlays)) do return "cp cache: overlays slice outside settings_overlays arena"
 	if c.settings_plugins.valid && len(c.settings_plugins.data.plugins) > 0 && !ui_cp_arena_owns(&c.settings_plugins.arenas.a[c.settings_plugins.arenas.cur], raw_data(c.settings_plugins.data.plugins)) do return "cp cache: plugins slice outside settings_plugins arena"
@@ -1130,6 +1146,7 @@ ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
 	tmp := Ui_Control_Plane{project = project}
 	ui_cp_settings(&tmp)
 	s = {
+		memory_projects = tmp.memory_projects,
 		models   = tmp.models,
 		plugins  = tmp.plugins,
 		mcp      = tmp.mcp,
@@ -1141,6 +1158,7 @@ ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
 }
 
 ui_cp_apply_settings :: proc(cp: ^Ui_Control_Plane, s: Ui_Cp_Settings) {
+	cp.memory_projects = s.memory_projects
 	cp.models   = s.models
 	cp.plugins  = s.plugins
 	cp.mcp      = s.mcp
@@ -1601,6 +1619,23 @@ ui_cp_gather_settings_models :: proc() -> (out: Ui_Cp_Settings_Models_Part) {
 ui_cp_gather_settings_skills :: proc(project: u64) -> (out: Ui_Cp_Settings_Skills_Part) {
 	frame_io_part("settings") // frame_io.odin
 	out.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = project}, Caller{kind = .UI}, use_discovery_cache = true)
+	// Resolve roots in the settings gather, never in a view projection. A worktree
+	// alias of a listed root must not get a second, apparently independent switch.
+	if own := memory_link_root(find_project(project)); own != "" {
+		linked := make(map[string]bool, context.temp_allocator)
+		seen := make(map[string]bool, context.temp_allocator)
+		for edge in state.settings.memory_project_links {
+			if peer := memory_link_peer(edge, own); peer != "" do linked[peer] = true
+		}
+		projects := make([dynamic]Ui_Cp_Memory_Project, context.temp_allocator)
+		for &p in state.projects {
+			root := memory_link_root(&p)
+			if root == "" || root == own || seen[root] do continue
+			seen[root] = true
+			append(&projects, Ui_Cp_Memory_Project{p.id, linked[root]})
+		}
+		out.memory_projects = projects[:]
+	}
 	return
 }
 
@@ -1656,7 +1691,8 @@ ui_cp_gather_settings_plugins :: proc() -> (out: Ui_Cp_Settings_Plugins_Part) {
 @(private = "file")
 ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 	cp.models = ui_cp_gather_settings_models().models
-	cp.skills = ui_cp_gather_settings_skills(cp.project).skills
+	sk := ui_cp_gather_settings_skills(cp.project)
+	cp.skills, cp.memory_projects = sk.skills, sk.memory_projects
 	cp.profiles = ui_cp_gather_settings_profiles().profiles
 	cp.overlays.overlays = ui_cp_gather_settings_overlays().overlays
 	pl := ui_cp_gather_settings_plugins()

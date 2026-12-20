@@ -15,10 +15,8 @@ package core
 // - Redacts secrets/tokens/emails/credentials across the full file before chunking/slicing and
 //   wraps excerpts & opened content in data fences; sanitizes titles.
 // - Strict scoping enforced in both caller_may and handlers:
-//   - Non-Home project tab caller (.Panel or non-Home tab_id != 0): own project + own/default
-//     account + global memory/skills by default. When state.settings.memory_cross_project is
-//     enabled (local user opt-in), local project tabs may also pass all_projects: true or a
-//     foreign project_id and open/read cross-project handles (still within their own account).
+//   - Project tabs: self and directly linked projects only, always within their own/default
+//     account. Explicit project filters can narrow but never widen this set.
 //   - Atlas (local .Control or any local tab inside Home s.home == true): all projects and all
 //     configured accounts by default (plus explicit account/all_accounts and tool chunks).
 //   - Local user (.UI with !hub && !web, or .Internal): all projects, default account unless
@@ -2612,6 +2610,7 @@ memory_sync_shutdown :: proc() {
 // Resets sync state between tests (shuts down and waits for any active worker first).
 memory_sync_reset :: proc() {
 	memory_sync_shutdown()
+	memory_auth_gen = 0
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync_auto_enabled = false
@@ -4029,7 +4028,8 @@ memory_excerpt_centered :: proc(body: string, query_tokens: []string, max_bytes 
 
 Memory_Scope :: struct {
 	is_project_tab: bool,
-	project_path:   string, // "" = all projects allowed; non-empty = restricted to this canonical project cwd
+	own_project:    string, // canonical tab root, independent of links and requested filters
+	allowed_projects: []string, // canonical roots; empty only for unrestricted non-project callers
 	claude_account: string, // allowed Claude account dir when !all_accounts
 	codex_account:  string, // allowed Codex account dir when !all_accounts
 	copilot_account: string, // allowed Copilot home (COPILOT_HOME) when !all_accounts
@@ -4127,17 +4127,6 @@ memory_caller_is_atlas :: proc(caller: Caller) -> bool {
 	return false
 }
 
-// True when a local non-Home project tab is permitted to search/open cross-project memory
-// (requires user opt-in setting state.settings.memory_cross_project == true).
-// Always false for .Mod, .Script, hub, web, and non-project callers.
-@(private = "package")
-memory_project_cross_allowed :: proc(caller: Caller) -> bool {
-	if !state.settings.memory_cross_project do return false
-	if caller.kind == .Mod || caller.kind == .Script || caller_from_hub(caller) || caller_from_web(caller) do return false
-	s, is_proj := memory_caller_project_session(caller)
-	return is_proj && s != nil
-}
-
 // Determines whether a caller is bound to a non-Atlas project tab.
 // Any local Atlas caller (memory_caller_is_atlas) is NOT treated as a restricted project tab.
 @(private = "package")
@@ -4156,19 +4145,56 @@ memory_caller_project_session :: proc(caller: Caller) -> (s: ^Open_Session, is_p
 	return nil, false
 }
 
+memory_caller_may_expand_links :: proc(caller: Caller) -> bool {
+	return caller.kind != .Mod && caller.kind != .Script && !caller_from_hub(caller) && !caller_from_web(caller)
+}
+
+// Resolve the caller's project boundary once, before any requested filter. Only direct edges
+// count: a link between B and C must not extend A's access via B.
+memory_allowed_projects_for :: proc(caller: Caller, project_id := u64(0), all_projects := false) -> (allowed: []string, is_proj: bool, own, err: string) {
+	s: ^Open_Session
+	s, is_proj = memory_caller_project_session(caller)
+	if is_proj {
+		if s == nil do return nil, true, "", "calling tab has no session"
+		own = scope_canonical_project(s.cwd)
+		if own == "" do return nil, true, "", "calling tab has no project root"
+		roots := make([dynamic]string, context.temp_allocator)
+		append(&roots, own)
+		if memory_caller_may_expand_links(caller) {
+			for link in state.settings.memory_project_links {
+				if peer := memory_link_peer(link, own); peer != "" do append(&roots, peer)
+			}
+		}
+		allowed = roots[:]
+		if all_projects && len(allowed) == 1 do return nil, true, "", "all_projects requires a linked project"
+	} else if all_projects {
+		if !memory_is_local_user(caller) && !memory_caller_is_atlas(caller) do return nil, false, "", "all_projects is not allowed"
+		return nil, false, "", ""
+	}
+	if project_id != 0 {
+		p := find_project(project_id)
+		if p == nil do return nil, is_proj, "", "no such project"
+		root := scope_canonical_project(p.cwd)
+		if root == "" || (is_proj && list_index(allowed, root) < 0) do return nil, is_proj, "", "project out of scope"
+		allowed = make([]string, 1, context.temp_allocator)
+		allowed[0] = root
+	}
+	return
+}
+
+memory_scope_allows_project :: proc(sc: Memory_Scope, canon: string) -> bool {
+	if len(sc.allowed_projects) == 0 do return !sc.is_project_tab
+	return canon != "" && list_index(sc.allowed_projects, canon) >= 0
+}
+
 // Checks caller_may for scoped memory queries (Memory_Search, Memory_Sessions, Memory_Query, etc.).
 memory_caller_may_scoped_query :: proc(caller: Caller, project_id: u64, account: string, all_accounts: bool, all_projects := false) -> bool {
-	is_local := memory_is_local_user(caller)
-	is_atlas := memory_caller_is_atlas(caller)
-	if all_accounts && !is_local && !is_atlas do return false
-	if all_projects && !is_local && !is_atlas && !memory_project_cross_allowed(caller) do return false
-	s, is_proj := memory_caller_project_session(caller)
-	if is_proj {
-		if s == nil do return false
-		if account != "" do return false
-		if project_id != 0 && project_id != s.project_id && !memory_project_cross_allowed(caller) do return false
-	}
-	return true
+	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return true
+	if all_accounts do return false
+	if _, is_proj := memory_caller_project_session(caller); !is_proj do return !all_projects
+	if account != "" do return false
+	_, _, _, err := memory_allowed_projects_for(caller, project_id, all_projects)
+	return err == ""
 }
 
 // Checks caller_may for Memory_Search (called from caller_may in commands.odin).
@@ -4185,56 +4211,15 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 		return sc, "all_accounts is only allowed for the local user or Atlas"
 	}
 
-	s, is_proj := memory_caller_project_session(caller)
-	if c.all_projects && !is_local && !is_atlas && !memory_project_cross_allowed(caller) {
-		return sc, "all_projects is only allowed for the local user, Atlas, or project tabs when cross-project memory search is enabled"
-	}
-
-	if is_proj {
-		if s == nil do return sc, "calling tab has no session"
+	sc.allowed_projects, sc.is_project_tab, sc.own_project, err = memory_allowed_projects_for(caller, c.project_id, c.all_projects)
+	if err != "" do return sc, err
+	if sc.is_project_tab {
 		if c.account != "" do return sc, "project tabs cannot search another account"
-		cross_ok := memory_project_cross_allowed(caller)
-		if c.all_projects {
-			if !cross_ok do return sc, "cross-project memory search is disabled"
-			sc.is_project_tab = false
-			sc.project_path = ""
-		} else if c.project_id != 0 && c.project_id != s.project_id {
-			if !cross_ok do return sc, "project tabs can only search their own project"
-			p := find_project(c.project_id)
-			if p == nil do return sc, "no such project"
-			canon := scope_canonical_project(p.cwd)
-			if canon == "" {
-				real := fs_real(p.cwd)
-				canon = real != "" ? real : p.cwd
-			}
-			sc.is_project_tab = true
-			sc.project_path = canon
-		} else {
-			sc.is_project_tab = true
-			canon := scope_canonical_project(s.cwd)
-			if canon == "" {
-				real := fs_real(s.cwd)
-				canon = real != "" ? real : s.cwd
-			}
-			sc.project_path = canon
-		}
 		sc.claude_account = memory_tab_account_dir(caller.tab_id, .Claude)
 		sc.codex_account = memory_tab_account_dir(caller.tab_id, .Codex)
 		sc.copilot_account = memory_tab_account_dir(caller.tab_id, .Copilot)
 		sc.allow_pi = true
 		return sc, ""
-	}
-
-	// Optional project filter (all_projects takes precedence over project_id)
-	if !c.all_projects && c.project_id != 0 {
-		p := find_project(c.project_id)
-		if p == nil do return sc, "no such project"
-		canon := scope_canonical_project(p.cwd)
-		if canon == "" {
-			real := fs_real(p.cwd)
-			canon = real != "" ? real : p.cwd
-		}
-		sc.project_path = canon
 	}
 
 	// Account scoping: local user and Atlas may use all_accounts or select any configured account;
@@ -4329,50 +4314,8 @@ memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, r
 
 	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return true
 
-	s, is_proj := memory_caller_project_session(caller)
-	if is_proj {
-		if s == nil do return false
-		if !memory_project_cross_allowed(caller) {
-			own_proj := scope_canonical_project(s.cwd)
-			if own_proj == "" {
-				real := fs_real(s.cwd)
-				own_proj = real != "" ? real : s.cwd
-			}
-			row_proj := row_canonical_project != "" ? row_canonical_project : scope_canonical_project(row_project_path)
-			if row_proj == "" do row_proj = row_project_path
-			if own_proj == "" || row_proj == "" || row_proj != own_proj do return false
-		}
-		switch harness {
-		case "pi":
-			return row_account_id == ""
-		case "claude":
-			own_acct := memory_tab_account_dir(caller.tab_id, .Claude)
-			return own_acct != "" && row_account_id == own_acct
-		case "codex":
-			own_acct := memory_tab_account_dir(caller.tab_id, .Codex)
-			return own_acct != "" && row_account_id == own_acct
-		case "copilot":
-			own_acct := memory_tab_account_dir(caller.tab_id, .Copilot)
-			return own_acct != "" && row_account_id == own_acct
-		}
-		return false
-	}
-
-	// .Mod, Script, hub UI, web UI: restricted to active default account per harness
-	switch harness {
-	case "pi":
-		return row_account_id == ""
-	case "claude":
-		def_acct := memory_default_account_dir(.Claude)
-		return def_acct != "" && row_account_id == def_acct
-	case "codex":
-		def_acct := memory_default_account_dir(.Codex)
-		return def_acct != "" && row_account_id == def_acct
-	case "copilot":
-		def_acct := memory_default_account_dir(.Copilot)
-		return def_acct != "" && row_account_id == def_acct
-	}
-	return false
+	sc, err := memory_resolve_search_scope(caller, {})
+	return err == "" && memory_scope_allows_transcript_row(sc, harness, row_account_id, row_project_path, row_canonical_project)
 }
 
 @(private = "file")
@@ -4459,6 +4402,15 @@ memory_project_label :: proc(project_path: string) -> string {
 				rp := fs_real(p.cwd)
 				if rp != "" && rp != p.cwd && !(rp in memory_project_label_cache.labels) {
 					memory_project_label_cache.labels[strings.clone(rp, heap)] = strings.clone(san, heap)
+				}
+			}
+		}
+		// Only use worktree aliases as a fallback, regardless of registration order.
+		for p in state.projects {
+			if label, ok := memory_project_label_cache.labels[p.cwd]; ok {
+				root := scope_canonical_project(p.cwd)
+				if root != "" && !(root in memory_project_label_cache.labels) {
+					memory_project_label_cache.labels[strings.clone(root, heap)] = strings.clone(label, heap)
 				}
 			}
 		}
@@ -4566,53 +4518,17 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 			fmt.sbprintf(&sb, " AND c.date <= ?%d", idx)
 		}
 
-		write_harness_scope :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, sc: Memory_Scope) {
-			parts := make([dynamic]string, context.temp_allocator)
-			if sc.claude_account != "" {
-				ca := next_param(binds, sc.claude_account)
-				append(&parts, fmt.tprintf("(c.harness = 'claude' AND c.account_id = ?%d)", ca))
-			}
-			if sc.codex_account != "" {
-				xa := next_param(binds, sc.codex_account)
-				append(&parts, fmt.tprintf("(c.harness = 'codex' AND c.account_id = ?%d)", xa))
-			}
-			if sc.copilot_account != "" {
-				pa := next_param(binds, sc.copilot_account)
-				append(&parts, fmt.tprintf("(c.harness = 'copilot' AND c.account_id = ?%d)", pa))
-			}
-			if sc.allow_pi {
-				append(&parts, "(c.harness = 'pi' AND c.account_id = '')")
-			}
-			if len(parts) == 0 {
-				strings.write_string(sb, "0")
-				return
-			}
-			for part, i in parts {
-				if i > 0 do strings.write_string(sb, " OR ")
-				strings.write_string(sb, part)
+		table_sc := sc
+		if fts_table == "tool_fts" || c.role == "tool" {
+			if sc.is_project_tab {
+				if !memory_scope_allows_project(sc, sc.own_project) {
+					return ""
+				}
+				own := []string{sc.own_project}
+				table_sc.allowed_projects = own
 			}
 		}
-
-		if sc.is_project_tab {
-			if sc.project_path == "" {
-				strings.write_string(&sb, " AND c.kind != 'transcript'")
-			} else {
-				pidx := next_param(&binds, sc.project_path)
-				fmt.sbprintf(&sb, " AND (c.kind != 'transcript' OR ((c.canonical_project = ?%d OR (c.canonical_project = '' AND c.project_path = ?%d)) AND (", pidx, pidx)
-				write_harness_scope(&sb, &binds, sc)
-				strings.write_string(&sb, ")))")
-			}
-		} else {
-			if sc.project_path != "" {
-				pidx := next_param(&binds, sc.project_path)
-				fmt.sbprintf(&sb, " AND (c.canonical_project = ?%d OR (c.canonical_project = '' AND c.project_path = ?%d))", pidx, pidx)
-			}
-			if !sc.all_accounts {
-				strings.write_string(&sb, " AND (c.kind != 'transcript' OR (")
-				write_harness_scope(&sb, &binds, sc)
-				strings.write_string(&sb, "))")
-			}
-		}
+		memory_write_transcript_scope_where(&sb, &binds, "c", table_sc, mixed = true)
 
 		fmt.sbprintf(&sb, " ORDER BY score ASC, c.date DESC LIMIT %d", limit)
 
@@ -4658,7 +4574,7 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		allow_transcript := c.kind == "" || c.kind == "transcript"
 		use_curated := c.role == "" && c.kind != "transcript" && c.harness == ""
 		use_transcript := allow_transcript && (c.role == "" || c.role == "user" || c.role == "assistant")
-		use_tool := allow_transcript && may_tools && (c.role == "" || c.role == "tool")
+		use_tool := allow_transcript && may_tools && (c.role == "" || c.role == "tool") && (!sc.is_project_tab || memory_scope_allows_project(sc, sc.own_project))
 
 		active_tables := (use_curated ? 1 : 0) + (use_transcript ? 1 : 0) + (use_tool ? 1 : 0)
 		if active_tables == 0 {

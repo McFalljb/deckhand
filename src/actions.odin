@@ -46,7 +46,6 @@ separate_core_on         :: proc() -> bool {return state.settings.separate_core}
 keep_sessions_on         :: proc() -> bool {return state.settings.keep_sessions}
 remote_machines_on       :: proc() -> bool {return state.settings.remote_machines}
 tidy_projects_on         :: proc() -> bool {return !state.settings.tidy_off}
-memory_cross_project_on  :: proc() -> bool {return state.settings.memory_cross_project}
 
 // File actions are offered by context alone. Only activation may look up
 // the file, including the settings allowlist and project symlink checks.
@@ -291,7 +290,6 @@ actions_init :: proc "contextless" () {
 		return core.Agent_Model_Picker{}, true
 	}, prepare = proc() {atlas_want_section("chat")}, detail = proc() -> string {m := core.agent_model_short(); return m != "" ? m : "pi's default"}})
 	bind("atlas_learns", {checked = core.agent_memory_enabled, toggle_name = "Agent memory"})
-	bind("memory_cross_project", {checked = memory_cross_project_on, toggle_name = "Cross-project memory search"})
 	// Atlas's prompt file (<data dir>/atlas/ATLAS.md), in an editor tab
 	bind("agent_prompt", {title = proc() -> string {return fmt.tprintf("%s: edit prompt", core.agent_name())}, make = proc() -> (core.Command, bool) {
 		if core.cur() == nil || core.home_root == "" do return nil, false

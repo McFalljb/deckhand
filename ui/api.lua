@@ -227,7 +227,7 @@
 ---@field docs? table
 ---@field jobs? table
 ---@field atlas? table
----@field settings? table
+---@field settings? table Project Settings: memory_projects is a list of {id, label, linked} on the local Mac.
 ---@field status? table
 ---@field desk? table
 ---@field usage? table

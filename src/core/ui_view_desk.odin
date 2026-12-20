@@ -538,7 +538,7 @@ uv_view_status :: proc(b: ^strings.Builder, s: ^State, selector: Ui_View_Selecto
 	caller := Caller{kind = .UI, web = scope.web, hub = scope.hub}
 	strings.write_string(b, `,"allowed":{`)
 	uv_machine_allowed(b, scope)
-	for cmd in ([]Command{Mod_Check{}, Restart_Without_Mods{}, Set_Atlas_Learns{}, Set_Prompt_Recall{}, Set_Memory_Cross_Project{}, Panel_Action{}}) {
+	for cmd in ([]Command{Mod_Check{}, Restart_Without_Mods{}, Set_Atlas_Learns{}, Set_Prompt_Recall{}, Set_Project_Memory_Link{}, Panel_Action{}}) {
 		fmt.sbprintf(b, `,"%s":%v`, command_type(cmd), caller_may(caller, cmd))
 	}
 	if scope.web {

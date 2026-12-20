@@ -32,7 +32,7 @@ W11_ATLAS :: `{"pending":3,"memory_indexing":false,"unread":0,"open":false,"name
  {"id":"p2","kind":"customization","retired":false,"summary":"Use the Warm look","custom":"set_theme","preview":""},
  {"id":"p4","kind":"customization","retired":false,"summary":"Use the Warm look","custom":"set_theme","preview":""}]},
 "undo":{"change_id":77},
-"memory":{"indexing":false,"prompt_recall":true,"cross_project":false,"fts_retention_days":365,"error":"","total":2,
+"memory":{"indexing":false,"prompt_recall":true,"fts_retention_days":365,"error":"","total":2,
  "capacities":{"user_used":10,"user_cap":1500,"memory_used":20,"memory_cap":4000},
  "recent":[{"id":"mem_1","version":3,"tier":"loaded","kind":"fact","preview":"The build uses odin dev-2026-09","locked":false},{"id":"mem_2","version":1,"tier":"recall","kind":"lesson","preview":"Run scenes with --changed","locked":true}]},
 "log":{"error":"","rejected":false,"items":[
@@ -310,7 +310,7 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_sent(t, &h, "ledger_undo", `"change_id":77`)
 	// Memory
 	h.view_rev += 1
-	assert(host_set_view(&h, "status", `{"allowed":{"set_atlas_learns":true,"set_prompt_recall":true,"set_memory_cross_project":true}}`))
+	assert(host_set_view(&h, "status", `{"allowed":{"set_atlas_learns":true,"set_prompt_recall":true}}`))
 	host_update(&h)
 	w11_tap(t, &h, D, A, "section:memory")
 	testing.expect(t, .Disabled in tr.nodes[w11_first(tr, "recall")].flags && w11_first(tr, "recall-hint") != 0, "recall requires Agent memory")
@@ -323,8 +323,6 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	testing.expect(t, w11_first(&h.profiles[D].tree, "note:mem_1") == 0 && w11_first(&h.profiles[D].tree, "note:mem_2") != 0, "a search narrows them")
 	w11_tap(t, &h, D, "memory", "rebuild")
 	w11_sent(t, &h, "memory_rebuild", `"async":true`)
-	w11_tap(t, &h, D, "memory", "cross", "toggle")
-	w11_sent(t, &h, "set_memory_cross_project", `"on":true`)
 	w11_tap(t, &h, D, "note:mem_2", "lock")
 	w11_sent(t, &h, "memory_curate", `"op":"unlock"`, `"id":"mem_2"`, `"version":1`)
 	w11_tap(t, &h, D, "remember", "text", "change", `{"value":"Prefer rg"}`)
@@ -350,7 +348,7 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_sent(t, &h, "set_left_tab", `"tab":"inventory"`)
 	w11_tap(t, &h, D, A, "jobs_link")
 	w11_sent(t, &h, "set_left_tab", `"tab":"all_jobs"`)
-	testing.expect(t, w11_effects_known(t, &h, cmds) == 15, "every command sent is the core's")
+	testing.expect(t, w11_effects_known(t, &h, cmds) == 14, "every command sent is the core's")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 
 	// no Atlas tab: Start Atlas
@@ -425,7 +423,7 @@ w11_memory_capability :: proc(t: ^testing.T) {
 	w11_tap(t, &h, PROFILE_DESKTOP, "deckhand.atlas", "section:memory")
 	for allowed in ([]bool{false, true}) {
 		h.view_rev += 1
-		assert(host_set_view(&h, "status", fmt.tprintf(`{{"host_name":"Studio","allowed":{{"set_atlas_learns":%v,"set_prompt_recall":%v,"set_memory_cross_project":%v}}}}`, allowed, allowed, allowed)))
+		assert(host_set_view(&h, "status", fmt.tprintf(`{{"host_name":"Studio","allowed":{{"set_atlas_learns":%v,"set_prompt_recall":%v}}}}`, allowed, allowed)))
 		host_update(&h)
 		tr := &h.profiles[PROFILE_DESKTOP].tree
 		switch_ := w11_first(tr, "agent-memory")

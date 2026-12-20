@@ -591,7 +591,7 @@ ui_window_view_free :: proc() {
 
 // ---- the control_plane section: the core's control plane, to its window ----
 
-FEATURE_CONTROL_PLANE :: "control_plane_v2" // the core sends a window link the control_plane section
+FEATURE_CONTROL_PLANE :: "control_plane_v3" // the core sends a window link the control_plane section
 SECTION_CONTROL_PLANE :: "control_plane"
 
 // The window's (with a separate core): the core's control plane as the state stream last carried it

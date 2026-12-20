@@ -363,7 +363,7 @@ skill_graduate                               user_here     Y  .   .   .   .     
 skill_record_use                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 memory_recall                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 set_prompt_recall                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_memory_cross_project                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_project_memory_link                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 mod.command                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 mod.command{cmd_type=mod.other.ping}         anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 mod.command{cmd_type=mod.sample}             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
@@ -484,7 +484,7 @@ set_project_harness                          user_here     Y  .   .   .   .     
 reset_project_harnesses                      user_here     Y  .   .   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 catalog_set_policy                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 
-# scope: memory_cross_project false
+# scope: projects linked false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script
 memory_search{project_id=0}                  query         Y     Y      .      .      Y     Y      Y   Y      Y       Y      Y
 memory_search{project_id=1}                  query         Y     .      .      .      Y     Y      Y   Y      Y       Y      Y
@@ -506,7 +506,7 @@ memory_describe{project_id=1}                query         Y     .      .      .
 memory_describe{project_id=2}                query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
 memory_describe{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
 
-# scope: memory_cross_project true
+# scope: projects linked true
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script
 memory_search{project_id=0}                  query         Y     Y      .      .      Y     Y      Y   Y      Y       Y      Y
 memory_search{project_id=1}                  query         Y     Y      .      .      Y     Y      Y   Y      Y       Y      Y

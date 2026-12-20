@@ -899,7 +899,7 @@ Command :: union {
 	Skill_Record_Use,
 	Memory_Recall,
 	Set_Prompt_Recall,
-	Set_Memory_Cross_Project,
+	Set_Project_Memory_Link,
 	// Mod caller & mod.<id>.* namespace (mod_caller.odin, #191 item 3)
 	Mod_Command,
 	Mod_Action,
@@ -2039,8 +2039,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return {ok = true}, true
 	case Set_Prompt_Recall:
 		return apply_set_prompt_recall(c)
-	case Set_Memory_Cross_Project:
-		return apply_set_memory_cross_project(c)
+	case Set_Project_Memory_Link:
+		return apply_set_project_memory_link(c)
 	case Ledger_List:
 		return apply_ledger_list(c, caller)
 	case Ledger_Check:

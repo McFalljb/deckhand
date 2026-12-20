@@ -109,7 +109,7 @@ test("compact: visual viewport resize triggers the keyboard layout even with a t
 });
 
 // Review W14 r1: on a phone the This browser button sits in the top-right corner, clear of the
-// terminal's bottom bars (Show keyboard, the composer's Send row, the key bar).
+// terminal key bar.
 test("compact: the This browser button is top-right, never over the phone terminal's bottom bars", () => {
   const rule = /\.device-btn\.phone\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert.match(rule, /width:\s*var\(--tap\)/, rule);
@@ -118,4 +118,14 @@ test("compact: the This browser button is top-right, never over the phone termin
   assert.match(rule, /(^|;|\s)right:\s*calc\(/, rule);
   assert.match(rule, /bottom:\s*auto/, rule);
   assert.match(rule, /left:\s*auto/, rule);
+});
+
+test("compact: the PTY flexes between two fixed 38px rows in the visual viewport", () => {
+  const tree = readFileSync(join(srcDir, "uitree", "uitree.css"), "utf8");
+  assert.match(css, /#app\s*\{[^}]*height: var\(--vvh\)/);
+  const bar = /\.keybar\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  for (const rule of ["height: 38px", "flex: none", "padding: 3px", "gap: 2px"]) assert.ok(bar.includes(rule), rule);
+  assert.match(css, /\.phone-term \.term \{ inset: 6px 6px 0 8px;/);
+  assert.match(tree, /\[data-uit-key="session_head"\]\s*\{[^}]*height: 38px;[^}]*padding-right: 42px/);
+  assert.match(css, /:has\([^{}]*session_head[^{}]*\.device-btn\.phone\s*\{[^}]*width: 38px;[^}]*height: 38px/);
 });

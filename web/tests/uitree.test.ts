@@ -1710,6 +1710,15 @@ test("compact Tool library: closing the assignment sheet and detail restores eac
       await draw();
       assert.equal(root.ownerDocument.activeElement, opener);
     }
+
+    // The device's Copy sheet takes focus before the core acknowledges dismissal.
+    item.focus(); item.click(); await draw();
+    const copy = root.ownerDocument.createElement("textarea");
+    root.ownerDocument.body.appendChild(copy);
+    copy.focus();
+    depth = 0;
+    await draw();
+    assert.equal(root.ownerDocument.activeElement === copy, true, "a late unmount leaves the new overlay focused");
   });
 });
 

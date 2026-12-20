@@ -429,6 +429,7 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
       term.focus();
     },
     blur() {
+      field?.blur();
       term.blur();
     },
     setKeyboard(on, viaField) {

@@ -32,7 +32,7 @@ dd_start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package) -> bool {
 	views := [][2]string{
 		{"workspaces", DD_WORKSPACES},
 		{"sessions", `{"current":5,"open":[{"id":5,"project":7,"title":"Ship it","home":false}]}`},
-		{"status", `{"current_session":5,"active_tab":7}`},
+		{"status", `{"current_session":5}`},
 		{"attention", `{"confirmations":[],"waiting":0}`},
 		{"notifications", `{"unread":0,"items":[]}`},
 	}

@@ -135,3 +135,21 @@ export function quickReplyKeys(harness: string | null | undefined): readonly Qui
   if (harness === "pi" || harness === "agy" || harness === "copilot") return QUICK_YES_NO;
   return QUICK_SHELL;
 }
+
+export type KeybarKey = QuickKey
+  | { kind: "arrow"; label: "←" | "→"; dir: "D" | "C"; aria: "Left" | "Right" }
+  | { kind: "modifier"; label: "Ctrl" | "Alt"; mod: "ctrl" | "alt"; aria?: string }
+  | { kind: "paste"; label: "Paste"; aria: string };
+
+const NORMAL: readonly KeybarKey[] = [
+  QK.esc, Q("Tab", "\t"), { kind: "seq", label: "⇧Tab", seq: SHIFT_TAB, aria: "Shift Tab" },
+  { kind: "modifier", label: "Ctrl", mod: "ctrl" }, { kind: "modifier", label: "Alt", mod: "alt" },
+  QK.cc, QK.up, QK.down,
+  { kind: "arrow", label: "←", dir: "D", aria: "Left" }, { kind: "arrow", label: "→", dir: "C", aria: "Right" },
+  { kind: "paste", label: "Paste", aria: "Paste from clipboard" },
+];
+
+export function keybarKeys({ waiting, harness }: { waiting: boolean; harness: string | null | undefined }): readonly KeybarKey[] {
+  if (!waiting) return NORMAL;
+  return quickReplyKeys(harness).map(k => k === QK.enter ? { kind: "seq", label: "↵", seq: "\r", aria: "Enter" } : k);
+}

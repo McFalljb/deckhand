@@ -57,7 +57,8 @@ export function UiTreeHost(props: {
   // Only fold the stock shell. A replacement layout keeps its navigation and Inspector placement.
   const child = (node: UiNode | undefined, key: string) => node?.children.map((id) => tree.nodes.get(id)!).find((n) => n.key === key && tree.providers[n.provider]?.trust === "bundled");
   const shell = compact ? child(tree.nodes.get(tree.root), "shell") : undefined;
-  const inspector = child(shell, "inspector");
+  const fullBleed = tree.nodes.get(tree.root)?.key === "deckhand.root" && !!child(shell, "session_head");
+  const inspector = fullBleed ? undefined : child(shell, "inspector");
   const hasSlot = inspector?.kind === "slot" && inspector.text === "workspace.inspector";
   const stock = child(inspector, "deckhand.inspector");
   const bar = child(stock, "inspector_bar");
@@ -76,7 +77,7 @@ export function UiTreeHost(props: {
   const questions = Number(child(bar, "questions")?.text.match(/^\d+/)?.[0] || 0);
   const [done, total] = child(bar, "todo")?.text.match(/^\d+\s*\/\s*\d+$/)?.[0].split("/").map(Number) ?? [0, 0];
   const globalPage = child(shell, "yard") || child(shell, "inventory") || child(shell, "all_jobs") || child(shell, "mods");
-  const nav = session && !session.home && !globalPage && child(shell, "navigator");
+  const nav = !fullBleed && session && !session.home && !globalPage && child(shell, "navigator");
   const work = child(child(shell, "work.bar"), "deckhand.work");
   const strip = child(work, "strip");
   const tabs = child(child(strip, "session_strip"), "tabs") ?? child(strip, "tabs");
@@ -122,7 +123,7 @@ export function UiTreeHost(props: {
         ) : content}>
           <UiTreeView
             tree={tree}
-            class={nav ? "uit-session uit-show-" + (drawer || "tab") : undefined}
+            class={fullBleed ? "uit-full-bleed" : nav ? "uit-session uit-show-" + (drawer || "tab") : undefined}
             sessionTabs={nav && hasSlot && tabs ? { id: tabs.id, links: <>
               <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("crew")}>Crew</button>
               <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("details")}>Context</button>
@@ -148,7 +149,7 @@ export function UiTreeHost(props: {
           </ul>
         </details>
       ) : null}
-      {compact && !hasSlot && !globalPage ? <PhoneSessionInspector offline={offline} guard={guard} /> : null}
+      {compact && !fullBleed && !hasSlot && !globalPage ? <PhoneSessionInspector offline={offline} guard={guard} /> : null}
       {props.children}
     </div>
   );

@@ -19,6 +19,7 @@ import {
   newestButtonLabel,
   nextScrollBackState,
   quickReplyKeys,
+  keybarKeys,
   readClipboardForPaste,
   SHIFT_TAB,
   TabMemo,
@@ -165,4 +166,14 @@ test("quick replies: every harness gets the same ten keys (1 2 3 y n ↑ ↓ Ent
   assert.equal(quickReplyKeys("claude")[0].label, "1");
   assert.equal(quickReplyKeys("pi")[0].label, "y");
   for (const k of quickReplyKeys(null)) if (k.kind === "seq") assert.equal(k.seq, { Enter: "\r", Esc: "\x1b" }[k.label] ?? k.label);
+});
+
+test("one compact key row switches by harness only while waiting", () => {
+  for (const harness of ["claude", "codex", "pi", "agy", "copilot", null, undefined]) {
+    assert.equal(keybarKeys({ waiting: false, harness }).map(k => k.label).join(" "), "Esc Tab ⇧Tab Ctrl Alt ^C ↑ ↓ ← → Paste");
+    const keys = keybarKeys({ waiting: true, harness });
+    assert.equal(keys.map(k => k.label).join(" "), !harness ? "y n ↵ ^C Esc ↑ ↓ 1 2 3" :
+      harness === "claude" || harness === "codex" ? "1 2 3 ↑ ↓ ↵ Esc ^C y n" : "y n ↑ ↓ ↵ Esc ^C 1 2 3");
+    assert.equal(keys.find(k => k.label === "↵")?.aria, "Enter");
+  }
 });

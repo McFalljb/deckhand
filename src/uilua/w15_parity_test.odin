@@ -309,6 +309,7 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "status", `{"current_session":0}`)
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
 		if p == PROFILE_COMPACT do w15_fire(t, &h, p, "press", "", bar, "filters")
@@ -362,6 +363,7 @@ bridge_web_views :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:], "web") do return
+	w15_set(&h, "status", `{"current_session":0}`)
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
 		for src, i in ([]string{`{"view":"projects","sort":"attention"}`, `{"view":"attention","sort":"name"}`}) {
@@ -382,6 +384,7 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "status", `{"current_session":5}`)
 	D :: PROFILE_DESKTOP
 	C :: PROFILE_COMPACT
 	// a hidden session is not listed unless Hidden is on, except while it needs the user (session 6 waits)
@@ -447,7 +450,7 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	w15_fire(t, &h, D, "change", `{"value":"Harbor"}`, "library", "rename", "name")
 	eff = w15_fire(t, &h, D, "submit", `{"value":"Harbor"}`, "library", "rename", "name")
 	testing.expect(t, w15_effect(eff, `"action":"rename_project","args":{"name":"Harbor","project_id":1}`))
-	w15_set(&h, "status", W15_VIEWS[2][1])
+	w15_set(&h, "status", `{"current_session":5}`)
 	w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "view_bar", "more")
 	w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "row_menu", "rename_project")
 	w15_fire(t, &h, C, "change", `{"value":"Dock"}`, "deckhand.session_actions", "rename_form", "rename_name")
@@ -490,13 +493,14 @@ sidebar_view_invalidation :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "status", `{"current_session":5}`)
 	profiles := []u8{PROFILE_DESKTOP, PROFILE_COMPACT}
 	before: [2]int
 	for p in profiles {
 		before[p] = host_renders(&h, p, "deckhand.sidebar")
 		testing.expect(t, before[p] > 0)
 	}
-	w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0,"focus_widget":"palette"}`)
+	w15_set(&h, "status", `{"current_session":5,"focus_widget":"palette"}`)
 	w15_set(&h, "files", `{"root":"/p/deckhand","page":2}`)
 	for p in profiles do testing.expect_value(t, host_renders(&h, p, "deckhand.sidebar"), before[p])
 	w15_set(&h, "sessions", `{"current":5,"open":[{"id":5,"title":"Updated session"}]}`)
@@ -627,6 +631,7 @@ tab_close_targets :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "status", `{"current_session":5}`)
 	for tc in ([]struct {kind, harness: string, main: int, pinned, home: bool}{
 		{"pi", "pi", 10, false, false}, {"claude", "claude", 10, false, false}, {"claude", "codex", 10, false, false},
 		{"pi", "pi", 10, true, false}, {"claude", "codex", 10, true, false}, {"pi", "pi", 10, false, true},
@@ -671,7 +676,9 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
-	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+	// The active session's work strip is desktop-only. Compact uses the Tabs sheet.
+	{
+		p :: PROFILE_DESKTOP
 		what := uiir.PROFILE_NAMES[p]
 		// exited pi and Claude tabs: Restart
 		for c in ([][2]string{{"13", `"action":"pi_restart","args":{"tab_id":13}`}, {"12", `"action":"claude_restart","args":{"tab_id":12}`}}) {
@@ -724,7 +731,7 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 		// the selected name (not the displayed command or folder) goes back to core.
 		W :: "deckhand.work"
 		w15_set(&h, "window", `{}`) // the bundled Mac component has the private reply channel
-		seq := 3*int(p) + 1
+		seq := 1
 		reply := `{{"last_result":{{"seq":%d,"command":"app_declared","ok":true,"data":{{"session":%d,"apps":%s}}}}}}`
 		w15_fire(t, &h, p, "press", "", W, "new")
 		eff = w15_fire(t, &h, p, "press", "", W, "new_menu", "new:app")
@@ -738,8 +745,7 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 		tr := &h.profiles[p].tree
 		testing.expect(t, .Selected in tr.nodes[w15_path(tr, W, "app_form", "app:2")].flags, "Enter target highlighted")
 		testing.expect(t, !w15_has(&h, p, W, "app_form", "app:3"), "only the first declaration of a name can run")
-		if p == PROFILE_DESKTOP do eff = w15_fire(t, &h, p, "submit", "", W, "app_form", "app_command")
-		else do eff = w15_fire(t, &h, p, "press", "", W, "app_form", "app:2")
+		eff = w15_fire(t, &h, p, "submit", "", W, "app_form", "app_command")
 		testing.expect(t, w15_core_effects(eff) == 1 && w15_effect(eff, `"action":"new_app_tab","args":{"name":"Harbor","session":5}`), "open by declared name only")
 		testing.expect(t, !w15_has(&h, p, W, "app_form"), "choice closes the form")
 		w15_set(&h, "status", `{"current_session":5,"active_tab":11,"focus_widget":"palette"}`)
@@ -777,11 +783,11 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 	}
 	// The core asks about the tab being closed, even from its menu while another is active.
 	// Neither the first close nor dismissal chooses what to do with pending comments.
-	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+	{
+		p :: PROFILE_DESKTOP
 		W :: "deckhand.work"
 		w15_set(&h, "status", `{"current_session":5,"active_tab":14}`)
-		row, key := p == PROFILE_DESKTOP ? "tabs" : "tab_tools", p == PROFILE_DESKTOP ? "close:14" : "close"
-		close := w15_fire(t, &h, p, "press", "", W, row, key)
+		close := w15_fire(t, &h, p, "press", "", W, "tabs", "close:14")
 		testing.expect(t, w15_core_effects(close) == 1 && w15_effect(close, `"action":"close_tab","args":{"tab_id":14}`))
 		w15_set(&h, "status", `{"current_session":5,"active_tab":11}`)
 		w15_fire(t, &h, p, "context", "", W, "tab:14")
@@ -853,6 +859,7 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 	wp: Package
 	defer package_destroy(&wp)
 	if !w15_start(t, &web, &wp, W15_VIEWS[:], "web") do return
+	w15_set(&web, "status", `{"current_session":5}`)
 	w15_fire(t, &web, PROFILE_COMPACT, "press", "", "deckhand.work", "new")
 	eff = w15_fire(t, &web, PROFILE_COMPACT, "press", "", "deckhand.work", "new:app")
 	testing.expect_value(t, w15_core_effects(eff), 0)
@@ -1001,6 +1008,7 @@ launch_flows :: proc(t: ^testing.T) {
 		h: Host
 		defer host_destroy(&h)
 		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
+		w15_set(&h, "status", `{"current_session":0}`)
 		w15_set(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"selected":1,"host":"Studio","items":[{{"id":1,"name":"Harbor","branch":"fix/timeout","cwd":"/code/Harbor"}},{{"id":2,"group":"chats"}},{{"id":3,"machine":3,"name":"Harbor","cwd":"/work/Harbor"}}],"machines":[{{"no":3,"name":"Builder"}}],"recent_folders":[{{"id":"@42","label":"Beacon","path":"/code/Beacon"}}]}}`, platform == "macos"))
 		w15_set(&h, "settings", fmt.tprintf(`{{"can_manage_tools":%v,"harnesses":[{{"id":"pi","installed":true}},{{"id":"codex","installed":true,"accounts":["personal","work"]}},{{"id":"agy","installed":false}}]}}`, platform == "macos"))
 		w15_set(&h, "tools", `{"templates":{"items":[{"id":"review","name":"Review","harness":"codex"}]}}`)
@@ -1445,6 +1453,7 @@ bridge_machines :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "status", `{"current_session":0}`)
 	D :: PROFILE_DESKTOP
 	C :: PROFILE_COMPACT
 	tr := &h.profiles[D].tree
@@ -1668,6 +1677,7 @@ phone_machine_navigation :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "status", `{"current_session":0}`)
 	C :: PROFILE_COMPACT
 	w15_set(&h, "workspaces", `{"selected":1,"machines_enabled":true,"items":[{"id":1,"label":"api"},{"id":8,"label":"api","machine":2,"launch_revision":"r1"}],"machines":[{"no":2,"name":"nuc","status":"online"}]}`)
 	for key in ([]string{"session:5", "add_machine", "settings", "new:8"}) {
@@ -1770,6 +1780,7 @@ sidebar_recent_folders :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "status", `{"current_session":0}`)
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree

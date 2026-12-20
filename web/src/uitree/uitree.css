@@ -515,9 +515,18 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-ln { height: 20px; }
 .uit-code { flex: 1; min-width: 0; resize: none; border: none; outline: none; padding: 6px 8px; margin: 0; background: transparent; color: inherit; font: inherit; tab-size: 4; white-space: pre; overflow: auto; }
 
+/* The Lua row reserves its final cell for the protected This browser control. */
+.uit-full-bleed [data-ui-trusted][data-uit-key="session_head"] { --uit-tap: 36px; flex: none; height: 38px; padding-right: 42px !important; }
+.uit-full-bleed [data-uit-key="session_head"] > button { position: relative; justify-content: center; padding: 0; }
+.uit-full-bleed [data-uit-key="session_head"] > [data-uit-key="title"] { font-size: 14px; font-weight: 600; }
+.uit-full-bleed [data-uit-key="session_head"] button > [data-uit-key] { position: absolute; right: 1px; top: 5px; pointer-events: none; }
+.uit-full-bleed [data-uit-key="session_head"] button > [data-uit-key="count"] { top: 2px; min-width: 15px; padding: 1px 3px; font: 650 10px/13px system-ui; text-align: center; }
+.uit-full-bleed [data-surface="terminal"] { min-height: 0 !important; }
+[data-kbd="1"] .uit-host-compact:has(.uit-full-bleed .term:focus-within) { padding-bottom: 0; }
+
 /* The two header buttons unfold the existing Bridge and work actions; keep protected content
    and dialogs visible in every state, including while a drawer is closed. */
-.uit-p-compact:not(.uit-session) [data-uit-key="drawer"] { padding-right: var(--uit-tap); }
+.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-uit-key="drawer"] { padding-right: var(--uit-tap); }
 .uit-session-head { anchor-name: --browser-header; display: flex; align-items: center; flex: none; min-height: 48px; padding: 4px calc(var(--uit-tap) + 8px) 4px 4px; gap: 4px; border-bottom: 1px solid var(--uit-c-line); }
 .uit-session-head button { flex: none; width: var(--uit-tap); height: var(--uit-tap); background: none; border: none; border-radius: 10px; display: grid; place-items: center; cursor: pointer; }
 .uit-session-head .uit-icon { width: 19px; height: 19px; }
@@ -529,12 +538,12 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-session-count b { line-height: 20px; padding-inline: 6px; border-radius: 6px; color: var(--uit-c-accent); background: color-mix(in srgb, var(--uit-c-accent) 9%, transparent); }
 /* A tall navigator must not squeeze the page below it to zero. Let the
    compact shell scroll as a unit; a live session keeps its own scrollers. */
-.uit-p-compact:not(.uit-session) [data-ui-trusted][data-uit-key="shell"] { overflow-y: auto; }
-.uit-p-compact:not(.uit-session) [data-ui-trusted][data-uit-key="shell"] > .uit-k-column { min-height: min(100%, 16rem) !important; }
+.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-ui-trusted][data-uit-key="shell"] { overflow-y: auto; }
+.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-ui-trusted][data-uit-key="shell"] > .uit-k-column { min-height: min(100%, 16rem) !important; }
 /* Reserve a scrollable body for grow slots only, not bars or overlays. In
    landscape leave room above the page for This browser and the last Bridge row. */
-.uit-p-compact:not(.uit-session) [data-ui-trusted][data-uit-key="shell"] > .uit-k-slot.uit-grow-h { min-height: clamp(16rem, 100% - 2 * var(--uit-tap), 28rem) !important; }
-.uit-p-compact:not(.uit-session) .uit-k-scroll.uit-clip { overflow-y: auto; overscroll-behavior-y: auto; }
+.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-ui-trusted][data-uit-key="shell"] > .uit-k-slot.uit-grow-h { min-height: clamp(16rem, 100% - 2 * var(--uit-tap), 28rem) !important; }
+.uit-p-compact:not(.uit-session, .uit-full-bleed) .uit-k-scroll.uit-clip { overflow-y: auto; overscroll-behavior-y: auto; }
 /* Phone Study 03: identity belongs to the expanded navigator, not session headers. */
 .uit-show-sessions [data-slot="navigator"] [data-uit-key="drawer"]::before {
   content: ""; flex: none; width: 26px; height: 26px;
@@ -562,7 +571,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-p-compact [data-uit-key="deckhand.session_actions"] > .uit-k-field { width: 100%; }
 .uit-p-compact [data-ui-trusted][data-uit-key="deckhand.ide"] > * { flex-shrink: 0; }
 /* No active session: lead with Bridge. An empty list leaves the rest to Welcome. */
-.uit-p-compact:not(.uit-session) [data-slot="navigator"] { flex: none; padding-inline: 16px; }
+.uit-p-compact:not(.uit-session, .uit-full-bleed) [data-slot="navigator"] { flex: none; padding-inline: 16px; }
 .uit-p-compact [data-uit-key="no_session"] [data-uit-key="brand"] .uit-k-icon { width: 40px !important; height: 40px !important; }
 .uit-p-compact [data-uit-key="no_session"] .uit-k-scroll { flex-shrink: 1; }
 @media (orientation: landscape) {
@@ -578,7 +587,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
   }
   .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) { grid-template-rows: auto minmax(0, 1fr); }
   .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) > [data-slot="navigator"] { grid-area: 1 / 1 / 3; overflow: auto; }
-  .uit-p-compact:not(.uit-session) [data-uit-key="drawer"] { padding-right: 0; }
+  .uit-p-compact:not(.uit-session, .uit-full-bleed) [data-uit-key="drawer"] { padding-right: 0; }
   .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) > [data-slot="work.bar"] { grid-area: 1 / 2; }
   .uit-p-compact [data-uit-key="shell"] > [data-uit-key="no_session"] { grid-area: 2 / 2; min-height: 0 !important; }
   .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) [data-uit-key="context"] { padding-right: var(--uit-tap) !important; }
@@ -588,8 +597,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
   .uit-show-tools .phone-term-wrap > *, .uit-show-tools .uit-insp { grid-column: 2; }
   .uit-show-tools .phone-term { grid-row: 1; }
   .uit-show-tools .uit-insp { grid-row: 2; }
-  .uit-show-tools .composer-tools { grid-row: 3; min-height: var(--uit-tap); }
-  .uit-show-tools .composer-row { grid-row: 4; }
+  .uit-show-tools .keybar { grid-row: 3; }
 }
 .uit-session [data-uit-key="view_bar"], .uit-session [data-uit-key="drawer"], .uit-session [data-uit-key="tab_actions"] { flex-wrap: wrap; }
 .uit-session [data-uit-key="deckhand.work"]:has([data-uit-key="strip"]) { padding: 0 !important; border: none !important; background: transparent !important; }
@@ -604,7 +612,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-p-compact .uit-k-field { font-size: max(1rem, 16px); }
 .uit-p-compact [data-uit-key="more"] .uit-desc { display: none; }
 /* Flatten the bundled terminal boxes (directly in the shell or nested in the work slot)
-   so the sheet sits between the screen and the composer without remounting the draft. */
+   so the legacy sheet sits between the screen and the key bar. */
 .uit-session [data-uit-key="shell"] [data-ui-trusted="1"]:is([data-uit-key="work.bar"], [data-uit-key="deckhand.work"], [data-uit-key="session"]):has(.phone-term-wrap),
 .uit-session [data-ui-trusted="1"][data-surface="terminal"]:has(.phone-term-wrap),
 .uit-session [data-ui-trusted="1"][data-surface="terminal"] > .uit-term:has(.phone-term-wrap),
@@ -695,21 +703,6 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-reply-box:focus-visible, .uit-find-input:focus-visible, .uit-diff-draft:focus-visible { outline: 2px solid var(--uit-c-accent); outline-offset: -2px; }
 .uit-q-answer { display: flex; flex-direction: column; gap: 2px; padding: 10px; border-radius: 8px; background: var(--uit-c-rail); }
 
-/* The page composer lives alongside the tree on compact, outside protected notices. */
-.uit-host-compact :is(.composer-tools, .composer-row) {
-  --uit-rail: var(--uit-c-rail);
-  --uit-line: var(--uit-c-line);
-  --uit-fg: var(--uit-c-fg);
-  --uit-hi: var(--uit-c-accent);
-  --uit-field: var(--uit-c-field);
-  --uit-hover: var(--uit-c-hover);
-  --uit-sel: var(--uit-c-pressed);
-  --uit-muted: var(--uit-c-muted);
-  --text-on-accent: var(--ui-text_on_accent);
-}
-.uit-host-compact .composer-row { border-color: var(--uit-c-strong); }
-.uit-host-compact .composer-row:focus-within { outline: 2px solid var(--uit-c-focus); }
-
 /* Take Back remains in the protected host palette. */
 .uit-handoff .uit-btn.primary { background: var(--uit-hi); border-color: var(--uit-hi); color: var(--text-on-accent); }
 /* the handoff banner and the tree's diagnostics */
@@ -722,17 +715,15 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
   .uit-session-head { min-height: var(--uit-tap); padding-block: 0; }
   .uit-insp { --uit-handle: var(--uit-tap); }
   .uit-insp-peek { height: 34%; }
-  .uit-host-compact:has(.composer-input:focus) .uit-insp-peek:not(:has([data-protected])) { height: var(--uit-handle); }
+  .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp-peek:not(:has([data-protected])) { height: var(--uit-handle); }
 }
 [data-kbd="1"] .uit-session-head { min-height: var(--uit-tap); padding-block: 0; }
 [data-kbd="1"] .uit-insp { --uit-handle: var(--uit-tap); }
 [data-kbd="1"] .uit-insp-peek { height: 34%; }
-[data-kbd="1"] .uit-host-compact:has(.composer-input:focus) .uit-insp-peek:not(:has([data-protected])) { height: var(--uit-handle); }
-[data-kbd="1"] .uit-host-compact:has(.composer-input:focus) .uit-insp:has([data-protected]):not(.uit-insp-expanded) { max-height: calc(var(--uit-handle) + 56px); }
-[data-kbd="1"] .uit-host-compact:has(.composer-input:focus) .uit-insp-peek:not(:has([data-protected])) .uit-insp-body { display: none; }
-/* Leave room for the toolbars and allow scrolling below Term's normal 132px growth limit. */
-[data-kbd="1"] .uit-host-compact .composer-input:focus { max-height: calc(var(--vvh) * .17); overflow-y: auto !important; }
-/* the keyboard is up (a composer or a reply has focus): the Inspector gives the room back */
+[data-kbd="1"] .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp-peek:not(:has([data-protected])) { height: var(--uit-handle); }
+[data-kbd="1"] .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp:has([data-protected]):not(.uit-insp-expanded) { max-height: calc(var(--uit-handle) + 56px); }
+[data-kbd="1"] .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp-peek:not(:has([data-protected])) .uit-insp-body { display: none; }
+/* the keyboard is up (the terminal or a reply has focus): the Inspector gives the room back */
 .uit-host-compact:has(.uit-reply-box:focus) .uit-insp-peek { position: absolute; inset: 0; z-index: 3; height: auto; }
 /* A protected notice cannot out-stack a mod dialog from inside a lower Inspector layer. */
 .uit-host-compact .uit-insp:is(.uit-insp-expanded, .uit-insp-peek):has([data-protected]) { z-index: 22; }
@@ -811,14 +802,10 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
   .uit-host-compact .uit-insp-expanded .uit-insp-body { padding-top: 4px; }
   .uit-insp-expanded .uit-insp-inline { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 8px; }
   .uit-insp-inline > div { min-width: 0; }
-  .uit-host-compact:has(.composer-input:focus) .uit-session-head small { display: none; }
-  .uit-host-compact:has(.composer-input:focus) .uit-session-head b.uit-cut { white-space: nowrap; }
-  .uit-host-compact:has(.composer-input:focus) .uit-session.uit-show-tab :is([data-uit-key="strip"], [data-uit-key="context"]):not(:has([data-protected], .uit-k-dialog, .uit-k-menu)) { display: none; }
-  .uit-host-compact:has(.composer-input:focus) .phone-term .term { top: 0; }
-  /* The tools and the prompt share a row in a reduced landscape viewport. */
-  .uit-host-compact:has(.composer-input:focus) .composer-tools { width: 50%; }
-  .uit-host-compact:has(.composer-input:focus) .composer-row { margin: calc(-1 * var(--uit-tap)) 8px 4px 50%; }
-  .uit-host-compact:has(.composer-input:focus) .uit-insp-collapsed:not(:has([data-protected])) { display: none; }
+  .uit-host-compact:has(.phone-term .term:focus-within) .uit-session-head small { display: none; }
+  .uit-host-compact:has(.phone-term .term:focus-within) .uit-session-head b.uit-cut { white-space: nowrap; }
+  .uit-host-compact:has(.phone-term .term:focus-within) .uit-session.uit-show-tab :is([data-uit-key="strip"], [data-uit-key="context"]):not(:has([data-protected], .uit-k-dialog, .uit-k-menu)) { display: none; }
+  .uit-host-compact:has(.phone-term .term:focus-within) .uit-insp-collapsed:not(:has([data-protected])) { display: none; }
 }
 
 /* DeviceSheet */

@@ -122,26 +122,12 @@ tree_int :: proc(db: ^sq.DB, sql: string, args: ..Tree_Value) -> int {
 	return int(sq.column_int64(st, 0))
 }
 
-memory_tree_count_recent_agent_entries :: proc(db: ^sq.DB, since: int) -> int {
-	return tree_int(db, "SELECT count(*) FROM entries WHERE actor != 'user' AND at >= ?1", since)
-}
-
-// Called under memory_write_mu by both Markdown and timeline writers.
-memory_agent_cap_error :: proc(tree: ^sq.DB = nil) -> string {
-	db := tree
-	if db == nil {
-		err: string
-		db, err = memory_tree_open()
-		if err != "" do return err
-	}
-	defer if tree == nil && db != nil do sq.close(db)
+// Called under memory_write_mu by Markdown memory_write (append-only memory_note timelines are uncapped).
+memory_agent_cap_error :: proc() -> string {
+	cap := memory_effective_daily_agent_cap()
+	if cap <= 0 do return ""
 	recent := ledger_count_recent_changes(.Memory, 86400, exclude_user = true)
-	if db != nil {
-		count := memory_tree_count_recent_agent_entries(db, int(time.time_to_unix(time.now()))-86400)
-		if count < 0 do return "cannot check daily memory write limit"
-		recent += count
-	}
-	if recent >= memory_daily_agent_cap do return fmt.tprintf("daily memory write limit reached (%d/%d changes in 24h)", recent, memory_daily_agent_cap)
+	if recent >= cap do return fmt.tprintf("daily memory write limit reached (%d/%d changes in 24h)", recent, cap)
 	return ""
 }
 
@@ -410,9 +396,6 @@ memory_note_apply :: proc(c: Memory_Note, caller: Caller) -> (Result, bool) {
 	committed := false
 	defer if !committed do sq.rollback(db)
 	now := int(time.time_to_unix(time.now()))
-	if !memory_is_local_user(caller) {
-		if cap_err := memory_agent_cap_error(db); cap_err != "" do return fail(cap_err), false
-	}
 	seq := memory_tree_size(db, scope)
 	if seq < 0 || !tree_exec(db, `INSERT INTO entries(scope,seq,at,actor,source,text) VALUES(?,?,?,?,?,?)`, scope, seq, now, memory_who_label(caller), src, c.text) {
 		return fail("cannot append timeline entry"), false

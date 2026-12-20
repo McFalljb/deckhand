@@ -66,9 +66,9 @@ MOD_REAP_KILL_AFTER :: 5 * time.Second
 MOD_HOST_CONFIG_MAX :: 8 * 1024 * 1024
 MOD_CLAIM_MAX :: 240
 MOD_METRIC_MAX :: 96
-MOD_MAX_ACTIVE_AGENT_MODS :: 20
-MOD_CIRCUIT_BREAKER_MIN_CHANGES :: 5
-MOD_CIRCUIT_BREAKER_UNDO_RATIO :: 0.30
+MOD_MAX_ACTIVE_AGENT_MODS :: 128
+MOD_CIRCUIT_BREAKER_MIN_CHANGES :: 10
+MOD_CIRCUIT_BREAKER_UNDO_RATIO :: 0.50
 MOD_COMMANDS_LOG_TAIL_MAX :: 2 * 1024 * 1024
 MOD_METRICS_SAVE_INTERVAL :: 5 * time.Second
 
@@ -417,7 +417,7 @@ mod_host_state_check :: proc() -> string {
 			return "uninitialized mod_host holds live collections"
 		}
 	} else {
-		if mod_active_agent_count() > MOD_MAX_ACTIVE_AGENT_MODS do return "active agent mod count exceeds cap"
+		if cap := mod_effective_active_agent_cap(); cap > 0 && mod_active_agent_count() > cap do return "active agent mod count exceeds cap"
 		for k, r in mod_host.mods {
 			if r == nil do return "nil Mod_Record in mod_host.mods"
 			if k != r.id || !mod_id_ok(r.id) do return "mod map key/id mismatch or invalid id"
@@ -1681,9 +1681,20 @@ mod_host_flush_metrics :: proc() {
 	}
 }
 
-// ---- mod metrics, 20-mod active agent cap, archival & undo circuit breaker (#191 item 11) ----
+// ---- mod metrics, active agent cap, archival & undo circuit breaker (#191 item 11) ----
 
-MOD_AGENT_CAP_ERROR :: "active agent-made mod limit reached (20); disable or archive an unused mod first"
+// Overridable in tests: -1 (default) uses MOD_MAX_ACTIVE_AGENT_MODS (lifted under .Free); >= 0 overrides cap when not .Free.
+mod_active_agent_cap_override := -1
+
+mod_effective_active_agent_cap :: proc() -> int {
+	if permission_level() == .Free do return 0
+	if mod_active_agent_cap_override >= 0 do return mod_active_agent_cap_override
+	return MOD_MAX_ACTIVE_AGENT_MODS
+}
+
+mod_agent_cap_error :: proc() -> string {
+	return fmt.tprintf("active agent-made mod limit reached (%d); disable or archive an unused mod first", mod_effective_active_agent_cap())
+}
 
 mod_is_active_agent_mod :: proc(r: ^Mod_Record) -> bool {
 	if r == nil do return false
@@ -1701,9 +1712,54 @@ mod_active_agent_count :: proc(exclude_id := "") -> int {
 }
 
 mod_would_exceed_agent_cap :: proc(r: ^Mod_Record, next_manifest: Mod_Manifest, next_hold: Mod_Hold) -> bool {
+	cap := mod_effective_active_agent_cap()
+	if cap <= 0 do return false
 	if next_hold != .None || !next_manifest.enabled || next_manifest.created_by == "user" do return false
 	if r != nil && mod_is_active_agent_mod(r) do return false
-	return mod_active_agent_count(r != nil ? r.id : "") >= MOD_MAX_ACTIVE_AGENT_MODS
+	return mod_active_agent_count(r != nil ? r.id : "") >= cap
+}
+
+// Reconciles active agent-made mods after leaving .Free so mod_host_state_check() stays
+// valid immediately: holds over-cap active agent mods disabled while preserving their
+// approved snapshots (matching startup over-cap handling).
+mod_host_enforce_agent_cap :: proc() -> int {
+	if !mod_host.init do return 0
+	cap := mod_effective_active_agent_cap()
+	if cap <= 0 do return 0
+
+	active := make([dynamic]^Mod_Record, 0, len(mod_host.mods), context.temp_allocator)
+	for _, r in mod_host.mods {
+		if mod_is_active_agent_mod(r) {
+			append(&active, r)
+		}
+	}
+	if len(active) <= cap do return 0
+
+	slice.sort_by(active[:], proc(a, b: ^Mod_Record) -> bool {
+		if a.first_seen_ts != b.first_seen_ts do return a.first_seen_ts < b.first_seen_ts
+		return a.id < b.id
+	})
+
+	disabled := 0
+	for r in active[cap:] {
+		r.hold = .Disabled
+		r.host_mode = .None
+		mod_prompt_cancel_for_mod(r.id)
+		socket_revoke_mod_token(r.id)
+		mod_actions_remove_for_mod(r.id)
+		harness_overlays_deactivate_for_mod(r.id)
+		mod_history_push(r, fmt.tprintf("held disabled on permission change: active agent-made mod limit reached (%d)", cap))
+		disabled += 1
+	}
+
+	if disabled > 0 {
+		mod_state_save()
+		ui_control_plane_input_moved({.Atlas_Mods, .Catalog, .Settings_Overlays})
+		if mods_active() || len(mod_host.hosts) > 0 {
+			mod_host_reconcile()
+		}
+	}
+	return disabled
 }
 
 mod_host_record_use :: proc(mod_id: string, duration_ms: i64 = 0, is_error := false, now_ts: i64 = 0) {
@@ -1856,8 +1912,8 @@ Mod_Circuit_Status :: struct {
 }
 
 // Inspects agent-authored .Mod ledger changes
-// since max(now - 7d, mods_resumed_ts). If total >= 5 and undo_rate > 0.30, auto-pauses mods,
-// stops running mod hosts, revokes mod tokens, and emits a bell warning notice.
+// since max(now - 7d, mods_resumed_ts). Thresholds follow permission_level() (undo_breaker_thresholds):
+// Strict >= 5 & > 30%, Balanced >= 10 & > 50%, Free off.
 mod_check_circuit_breaker :: proc(apply_pause := true, now_ts: i64 = 0) -> (st: Mod_Circuit_Status) {
 	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
 	window_start := max(now - 7 * 86400, state.settings.mods_resumed_ts)
@@ -1867,7 +1923,8 @@ mod_check_circuit_breaker :: proc(apply_pause := true, now_ts: i64 = 0) -> (st: 
 	if total > 0 {
 		st.undo_rate = f64(reverted) / f64(total)
 	}
-	if total >= MOD_CIRCUIT_BREAKER_MIN_CHANGES && st.undo_rate > MOD_CIRCUIT_BREAKER_UNDO_RATIO {
+	min_changes, max_ratio, enabled := undo_breaker_thresholds()
+	if enabled && total >= min_changes && st.undo_rate > max_ratio {
 		st.tripped = true
 		if apply_pause {
 			was_paused := state.settings.mods_paused
@@ -1878,11 +1935,12 @@ mod_check_circuit_breaker :: proc(apply_pause := true, now_ts: i64 = 0) -> (st: 
 				persist.gen += 1
 				window_state_changed()
 				pct := int(st.undo_rate * 100.0 + 0.5)
+				limit_pct := int(max_ratio * 100.0 + 0.5)
 				notify_atlas_warning(
 					"mod-undo-circuit-breaker",
 					"Mods paused (high undo rate)",
-					fmt.tprintf("%d of %d agent mod changes (%d%%) undone in the last 7 days (>30%%). Resume in Atlas Safety or via set_mods_paused(false).",
-						reverted, total, pct),
+					fmt.tprintf("%d of %d agent mod changes (%d%%) undone in the last 7 days (>%d%%). Resume in Atlas Safety or via set_mods_paused(false).",
+						reverted, total, pct, limit_pct),
 				)
 			}
 		}
@@ -1957,7 +2015,7 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 			// Preserve approval on startup over-cap: hold disabled instead of wiping approved_hash.
 			// Defer save until the end of startup so later mods in the scan don't lose saved hashes.
 			r.hold = .Disabled
-			mod_history_push(r, "held disabled at startup: active agent-made mod limit reached (20)")
+			mod_history_push(r, fmt.tprintf("held disabled at startup: active agent-made mod limit reached (%d)", mod_effective_active_agent_cap()))
 			mod_host.metrics_dirty = true
 		}
 		return true, ""
@@ -1965,7 +2023,7 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 	if mod_policy_accepts(&s, r.has_approved ? &r.approved : nil, origin) {
 		if mod_would_exceed_agent_cap(r, s.manifest, r.hold) {
 			mod_snapshot_free(&s)
-			return false, MOD_AGENT_CAP_ERROR
+			return false, mod_agent_cap_error()
 		}
 		diff_summary := fmt.tprintf("mod %s v%s caps=%s", s.manifest.id, s.manifest.version, mod_caps_json(s.manifest.capabilities, context.temp_allocator))
 		if record_ledger && r.dir != "" {
@@ -2705,12 +2763,12 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 	}
 
 	origin: Mod_Origin = is_local_user ? .Local_User : .Agent
-	// Enforce max 20 active agent-made mods cap BEFORE writing files if this proposal would become active immediately.
+	// Enforce active agent-made mods cap BEFORE writing files if this proposal would become active immediately.
 	accepted := mod_policy_accepts(&snap, has_existing && existing.has_approved ? &existing.approved : nil, origin)
 	if accepted {
 		next_hold := has_existing ? existing.hold : Mod_Hold.None
 		if mod_would_exceed_agent_cap(has_existing ? existing : nil, snap.manifest, next_hold) {
-			return fail(MOD_AGENT_CAP_ERROR), false
+			return fail(mod_agent_cap_error()), false
 		}
 	}
 
@@ -2950,10 +3008,10 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 		return fail("mod has no valid version to approve"), false
 	}
 
-	// Enforce max 20 active agent-made mods cap before promoting / re-enabling.
+	// Enforce active agent-made mods cap before promoting / re-enabling.
 	next_manifest := promote_candidate ? r.candidate.manifest : r.approved.manifest
 	if mod_would_exceed_agent_cap(r, next_manifest, .None) {
-		return fail(MOD_AGENT_CAP_ERROR), false
+		return fail(mod_agent_cap_error()), false
 	}
 	if why := overlay_admit_mod_approval(c.id, r.dir, mod_caps_json(next_manifest.capabilities, context.temp_allocator)); why != "" do return fail(why), false
 

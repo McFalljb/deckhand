@@ -112,6 +112,7 @@ AM_VARIANTS := [?]Am_Variant {
 	{"memory_describe", "all_accounts", "true"},
 	{"memory_describe", "account", "other"},
 	{"memory_describe", "project_id", "2"},
+	{"instruction_plan", "apply", "true"},
 }
 
 // Sets the top-level field of cmd's variant by its name, from text; false if it has none.
@@ -195,6 +196,9 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	}
 	if who == .User_Here {
 		refused(t, row, cells, "this Mac's user's", "hub", "ctlhub", "lhub")
+		spec := command_spec(command_type(cmd))^
+		testing.expectf(t, !hello_method({kind = .UI, hub = true}, spec), "%s: User_Here must not be advertised to hub UI", row)
+		testing.expectf(t, hello_method({kind = .UI}, spec), "%s: User_Here must be advertised to local UI", row)
 		// The browser's only exceptions are view state, Take back and panel actions.
 		if row == "panel.action" {
 			testing.expect(t, cells["web"] == "Y", "the paired user may act on Inspector rows")
@@ -202,7 +206,18 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 			refused(t, row, cells, "not a browser view command", "web")
 		}
 	}
-	if who == .User_Control do refused(t, row, cells, "user and control only", "script", "panel", "panel2", "claude", "claude2", "atlas", "host")
+	if who == .User_Control {
+		refused(t, row, cells, "user and local control only", "hub", "lhub", "ctlhub", "script", "panel", "panel2", "claude", "claude2", "atlas", "host", "modall", "mod")
+		spec := command_spec(command_type(cmd))^
+		testing.expectf(t, !hello_method({kind = .UI, hub = true}, spec), "%s: User_Control must not be in hub UI hello", row)
+		testing.expectf(t, !hello_method({kind = .Control, hub = true}, spec), "%s: User_Control must not be in hub Control hello", row)
+		testing.expectf(t, !hello_method({kind = .Control, job_run = AM_JOB_REF}, spec), "%s: User_Control must not be in job Control hello", row)
+		testing.expectf(t, !caller_may_list({kind = .UI, hub = true}, spec), "%s: User_Control must not list for hub UI", row)
+		testing.expectf(t, !caller_may_list({kind = .Control, hub = true}, spec), "%s: User_Control must not list for hub Control", row)
+		testing.expectf(t, !caller_may_list({kind = .Control, job_run = AM_JOB_REF}, spec), "%s: User_Control must not list for job Control", row)
+		testing.expectf(t, hello_method({kind = .UI}, spec) && hello_method({kind = .Control}, spec), "%s: User_Control must be in local UI/Control hello", row)
+		testing.expectf(t, caller_may_list({kind = .UI}, spec) && caller_may_list({kind = .Control}, spec), "%s: User_Control must list for local UI/Control", row)
+	}
 	for name in WEB_REFUSED do if name == command_type(cmd) do refused(t, row, cells, "denied to browsers", "web")
 	// Keep these owner gates even if a spec and its golden change together.
 	switch row {
@@ -230,20 +245,27 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	if who != .Query && who != .Anyone && who != .Own_Session do refused(t, row, cells, "above a mod's ceiling", "modall", "mod")
 	for d in MOD_DENIED_COMMANDS do if d == command_type(cmd) do refused(t, row, cells, "denied to mods", "modall", "mod")
 	// services (§4.6, P3): this Mac's, never another machine's; no tab agent, app or mod in P3;
-	// saving or deleting a spec, and reading a log (logs are Mac-only, the user's decision of
-	// 2026-12-18), are the user's at this Mac (the services section adds job runs)
+	// saving or deleting a spec are the user's at this Mac; reading a log is local user + local non-job Atlas
+	// (the services section adds job runs)
 	if strings.has_prefix(row, "service_") {
 		refused(t, row, cells, "this Mac's services", "hub", "ctlhub", "lhub", "panel", "panel2", "claude", "claude2", "atlas", "app", "host", "modall", "mod", "none")
-		here := row == "service_save" || row == "service_delete" || row == "service_logs"
+		here := row == "service_save" || row == "service_delete"
 		if here {
 			testing.expectf(t, who == .User_Here, "%s: the user's at this Mac (who %v)", row, who)
 			refused(t, row, cells, "the user's at this Mac", "web", "ctl", "script")
 			for col in ([]string{"ctllh", "scrlh"}) do if v, ok := cells[col]; ok do testing.expectf(t, v == ".", "%s: %s let through (the user's at this Mac)", row, col)
 			if v, ok := cells["ui"]; ok do testing.expectf(t, v == "Y", "%s: the user at this Mac refused", row)
+		} else if row == "service_logs" {
+			testing.expectf(t, who == .User_Control, "%s: local user and local non-job Atlas only (who %v)", row, who)
+			refused(t, row, cells, "local user and local non-job Atlas only", "web", "script")
+			if v, ok := cells["scrlh"]; ok do testing.expectf(t, v == ".", "%s: scrlh let through", row)
+			if v, ok := cells["ui"]; ok do testing.expectf(t, v == "Y", "%s: the user at this Mac refused", row)
+			if v, ok := cells["ctl"]; ok do testing.expectf(t, v == "Y", "%s: local Atlas refused", row)
+			if v, ok := cells["ctllh"]; ok do testing.expectf(t, v == "Y", "%s: local Atlas refused while a hub is attached", row)
 		} else do testing.expectf(t, who == .Anyone, "%s: .Anyone plus refusals (who %v)", row, who)
 		if job, ok := cells["job"]; ok do testing.expectf(t, job == ".", "%s: a job run let through", row)
 		// a local script or Atlas is this Mac's while a hub is attached (Script: all)
-		if !here do for col in ([]string{"ctllh", "scrlh"}) {
+		if !here && row != "service_logs" do for col in ([]string{"ctllh", "scrlh"}) {
 			if v, ok := cells[col]; ok do testing.expectf(t, v == "Y", "%s: %s refused while a hub is attached", row, col)
 		}
 	}
@@ -254,7 +276,7 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 // checks, notifications), a mod's prompt and the browser bars: this Mac's user's.
 @(private = "file")
 AM_USER_HERE := [?]string {
-	"set_confirm_policy", "set_pi_path", "set_home_dir", "set_folder", "job_save", "open_workspace", "forget_workspace",
+	"set_permission_level", "set_confirm_policy", "set_pi_path", "set_home_dir", "set_folder", "job_save", "open_workspace", "forget_workspace",
 	"add_claude_account", "set_claude_account_default", "add_antigravity_account", "set_antigravity_account_default",
 	"holder_replace", "set_update_check", "set_notify", "mod_ui_prompt_reply",
 	"browser_permission", "browser_dialog", "browser_upload_answer", "browser_popup", "browser_download", "browser_external", "browser_agent_take_over",
@@ -268,6 +290,7 @@ user_here_refused_changes_nothing :: proc(t: ^testing.T) {
 	settings_defaults()
 	dir := tk_dir(t, "dh-uh")
 	cmds := []Command {
+		Set_Permission_Level{level = .Free},
 		Set_Confirm_Policy{caller = .Control, class = .Delete, mode = .Auto},
 		Set_Pi_Path{path = "/tmp/planted-pi"},
 		Set_Home_Dir{path = dir},
@@ -308,6 +331,7 @@ user_here_refused_changes_nothing :: proc(t: ^testing.T) {
 			testing.expectf(t, state.version == v, "%s: State changed", command_type(cmd))
 		}
 	}
+	testing.expect_value(t, state.settings.permission_level, Permission_Level.Balanced)
 	testing.expect_value(t, state.settings.confirm[.Control][.Delete], Confirm_Mode.Ask)
 	testing.expect_value(t, state.settings.pi_path, "")
 	testing.expect(t, state.settings.home_dir != dir && state.settings.folders[.Jobs] != dir, "no folder moved")
@@ -335,6 +359,30 @@ pi_reports_listed_as_allowed :: proc(t: ^testing.T) {
 		testing.expectf(t, !by_link, "%s: listed for a hub by the link", type)
 		testing.expectf(t, !hello_method({kind = .UI, hub = true}, spec), "%s: in a hub's hello", type)
 		testing.expectf(t, !strings.contains(web, fmt.tprintf(`"%s"`, type)), "%s: in a browser's hello: %s", type, web)
+	}
+
+	// set_permission_level (.User_Here): local UI only, never hub UI or web.
+	perm_spec := command_spec("set_permission_level")^
+	testing.expect(t, caller_may_list({kind = .UI}, perm_spec) && hello_method({kind = .UI}, perm_spec), "set_permission_level: local UI")
+	testing.expect(t, !caller_may_list({kind = .UI, hub = true}, perm_spec) && !hello_method({kind = .UI, hub = true}, perm_spec), "set_permission_level: refused for hub UI")
+	testing.expect(t, !caller_may_list({kind = .UI, web = true}, perm_spec) && !hello_method({kind = .UI, web = true}, perm_spec), "set_permission_level: refused for web UI")
+	testing.expect(t, !strings.contains(web, `"set_permission_level"`), "set_permission_level absent from web hello")
+
+	// .User_Control commands: admitted for local UI and local non-job Control (including ctllh),
+	// excluded from hub UI, hub Control, lhub, and job runs in both caller_may_list and hello_method.
+	for type in ([]string{"atlas_overview", "memory_list", "proposal_list", "rejection_list", "instruction_plan", "dry_dock_list", "service_logs", "reveal"}) {
+		spec := command_spec(type)^
+		testing.expectf(t, caller_may_list({kind = .UI}, spec) && hello_method({kind = .UI}, spec), "%s: local UI", type)
+		testing.expectf(t, caller_may_list({kind = .Control}, spec) && hello_method({kind = .Control}, spec), "%s: local Control", type)
+		testing.expectf(t, !caller_may_list({kind = .UI, hub = true}, spec) && !hello_method({kind = .UI, hub = true}, spec), "%s: hub UI refused", type)
+		testing.expectf(t, !caller_may_list({kind = .Control, hub = true}, spec) && !hello_method({kind = .Control, hub = true}, spec), "%s: hub Control refused", type)
+		testing.expectf(t, !caller_may_list({kind = .Control, job_run = AM_JOB_REF}, spec) && !hello_method({kind = .Control, job_run = AM_JOB_REF}, spec), "%s: job Control refused", type)
+		old := window_link_swap_for_test(&hub_link)
+		ui_lhub := caller_may_list({kind = .UI}, spec)
+		ctl_lhub := caller_may_list({kind = .Control}, spec)
+		window_link_swap_for_test(old)
+		testing.expectf(t, !ui_lhub, "%s: lhub UI refused", type)
+		testing.expectf(t, ctl_lhub, "%s: ctllh local Control preserved while hub attached", type)
 	}
 }
 

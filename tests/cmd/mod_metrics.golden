@@ -113,9 +113,9 @@ set mods stop
   @ data/mod-state.json mods.x.use_count = 0
   @ data/mod-state.json v = 1
 
-# -- the undo circuit breaker: 5 agent changes (the fewest it judges), 1 reverted (20%) holds; a
-# 2nd (40%) pauses mods with a notice; a resume sets the watermark, so the old history does not
-# trip it again
+# -- the undo circuit breaker (Strict: >= 5 changes & > 30% undone): 5 agent changes, 1 reverted
+# (20%) holds; a 2nd (40%) pauses mods with a notice; a resume sets the watermark, so the old
+# history does not trip it again
 as control
 > {"type": "mod_propose", "id": "cb_mod_0", "manifest_toml": "id = \"cb_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
   [control] {"ok":true,"data":{"id":"cb_mod_0","status":"loaded","host_mode":"shared_display"}}
@@ -183,6 +183,12 @@ as control
   @ data/mod-state.json mods.cb_mod_4.total_ms = 0
   @ data/mod-state.json mods.cb_mod_4.use_count = 0
 as ui
+> {"type":"set_permission_level","level":"strict"}
+  [ui] {"ok":true}
+  ~ settings.settings.dial_atlas_memory = "strict"
+  ~ settings.settings.dial_atlas_skills = "strict"
+  ~ settings.settings.dial_mods = "strict"
+  ~ settings.settings.permission_level = "strict"
 > {"type":"mod_revert","id":"cb_mod_0"}
   [ui] {"ok":true,"data":{"id":"cb_mod_0","status":"disabled","reverted":false}}
   @ data/mod-state.json mods.cb_mod_0.hold = "disabled"

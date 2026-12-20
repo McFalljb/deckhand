@@ -1,10 +1,9 @@
-# Mods' limits (mod_host.odin, curator.odin): 20 active agent-made mods at most (an update, a user's
-# mod and a freed slot aside); the curator archives a stale agent mod, never a user's or a used one,
-# never on its first run, keeping its files; re-enabling it refreshes its clock; a revert's backup
-# does not dilute the undo rate.
+# Mods' limits (mod_host.odin, curator.odin): active agent-made mod cap (default 128, pinned to 20
+# here via set mod_cap 20; lifted under Free; an update, a user's mod and a freed slot aside).
 fixture home
 fixture notes
 fixture mods
+set mod_cap 20
 mask hash [0-9a-f]{64}
 files -data/*
 

@@ -732,14 +732,14 @@ another user's process), the card says so ("its run lock can't be freed: held by
 **Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with
 Deckhand's own lines: "— started pid N, spec 3f2a…" and "— exited code 1 after 4 m". The log turns
 over at 10 MiB, keeping two older ones (`current.log.1`, `.2`). **Logs** shows the end of it and
-follows it (`service_logs`). Only you at the Mac read it there: a browser, a phone, a script,
-Atlas or another machine is told "Logs are available on your Mac" (a log can hold anything the
+follows it (`service_logs`). Only you and local interactive Atlas at the Mac read it there: a browser, a phone, a script,
+a job run or another machine is told "Logs are available on your Mac" (a log can hold anything the
 program prints, secrets too). The program's output is not a terminal: as under launchd, it is a
 file.
 
 **Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`) and
-Start, Stop and Restart them. Reading a log (`service_logs`), saving and deleting a service are
-yours at the Mac. Another machine's Deckhand and job runs can do none of it; agents in tabs and mods can't
+Start, Stop and Restart them. You and local interactive Atlas at the Mac can read logs
+(`service_logs`); saving and deleting a service are yours at the Mac. Another machine's Deckhand and job runs can do none of it; agents in tabs and mods can't
 yet.
 
 ## Projects, sessions and chats
@@ -2725,8 +2725,8 @@ Under **Job defaults**, **Pause all schedules** prevents future starts without s
 run in progress. **Edit limits…** opens the limits and safety stops. **Save limits** sends
 only the changed values together. **Cancel** or Esc discards those changes.
 
-Under **Safety → Policies · Safety dials**, choose Strict, Balanced or Free for each remaining
-area (`set_safety_dial`). A paired browser shows the levels read-only, with the selected level named beside each dial (for example, **Current: Balanced**). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
+Under **Safety → Policies · Safety dials**, choose Strict, Balanced or Free (`set_permission_level`
+for the unified permission level, or `set_safety_dial` per legacy area). A paired browser shows the levels read-only, with the selected level named beside each dial (for example, **Current: Balanced**). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
 Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
 choose **Resume mods** to allow them again. Paired browsers can check mods and stop mod hosts too.
 
@@ -3166,8 +3166,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   process-group kill on timeout or core shutdown (including during clone/checkout), non-fatal
   draining past 64 KiB with up to 4 KiB redacted diagnostic `output` per check and
   `output_truncated`, and bounded 32-entry in-memory results kept for the core's lifetime),
-  with Agent memory on, draft-by-default agent writes that graduate
-  to `active` after 3+ real uses or local-user `skill_graduate`, privacy-safe per-skill usage
+  with Agent memory on, draft-by-default agent writes under Balanced that graduate
+  to `active` after 1+ real use or local-user `skill_graduate` (and activate directly under Free
+  after full write-scan/lint validation, including unarchive), privacy-safe per-skill usage
   events via `skill_record_use` in `<data_dir>/metrics/skill-usage.jsonl` — automatically fired
   once per session by the pi memory extension when pi reads a Deckhand-managed `SKILL.md` under
   `<notes root>/skills/` or `<data_dir>/harness-skills/`, and recorded once per Codex session during
@@ -3198,7 +3199,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   fencing). Typed entries carry stable `^mem_...` IDs and compare-and-swap
   `v:N` versions; Loaded-tier overflows and (in `balanced` mode) untrusted sources (`tool_output`,
   `web`, `job`, `pasted`) auto-route to Recall. Includes secret/PEM/invisible-Unicode/prompt-injection
-  write scans, `FORGOTTEN.md` and `locked`-entry guards, a 20-changes/day agent write cap,
+  write scans, `FORGOTTEN.md` and `locked`-entry guards, a permission-level daily agent write cap (50/day Strict, 200/day Balanced, unlimited Free),
   cross-harness frozen `memory_loaded` snapshots (with up to 5 scoped recent sessions, mapping
   linked git worktrees to their parent repository while preserving monorepo subpaths, and filtering
   optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and no-model
@@ -3214,7 +3215,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   skills' `## Error Recovery` bullets, and falls back to high-precision `curated_fts` hits. In the Atlas **Memory**
   tab, **What Atlas knows** shows `memory/USER.md` ("Every session", 1,500-char cap)
   and `memory/recall/*.md` ("Only when relevant"). The notes list is
-  backed by an mtime-cached snapshot and two dedicated commands: `memory_list` (user-only,
+  backed by an mtime-cached snapshot and two dedicated commands: `memory_list` (user and local non-job Atlas,
   read-only, filterable by `tier` and `kind`, paginated via the `after` offset cursor `pos:<N>`
   — with legacy entry-id cursors supported and `stale_cursor: true` if an explicit id is gone —
   with `limit` default 50 / max 100 and a 64 KB response cap, returning redacted text, relative

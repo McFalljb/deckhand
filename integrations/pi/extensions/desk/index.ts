@@ -51,7 +51,7 @@ const HELLO_TIMEOUT_MS = 5000;
 const REQUEST_TIMEOUT_MS = 15_000; // socket round-trip timeout for synchronous replies (get_state, command ack, etc.)
 const WAIT_S = 600; // default wait for long-running commands, confirmations and idle tabs
 const MAX_WAIT_S = 3600;
-const MAX_WATCHES = 5;
+const MAX_WATCHES = 20;
 type R = Record<string, any>;
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], details: undefined });
 const seconds = (s: unknown) => Math.min(MAX_WAIT_S, Math.max(1, Number(s) || WAIT_S));

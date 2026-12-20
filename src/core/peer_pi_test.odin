@@ -915,3 +915,63 @@ peer_pi_project_harness :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(args, "--model\nrole-model\n") && strings.contains(args, "--thinking\nhigh\n") && strings.contains(args, "--offline\n"))
 	testing.expect(t, !strings.contains(args, "project-model") && !strings.contains(args, "--verbose"))
 }
+
+// Lifetime per-owner spawn cap is removed (>32 sequential open/close cycles succeed);
+// live concurrency caps are 16 per owner and 32 global.
+@(test)
+peer_pi_no_lifetime_cap_and_live_concurrency_caps :: proc(t: ^testing.T) {
+	peer_begin(t)
+	root := tk_dir(t, "dh-peer-caps")
+	_, _, owner1_tab := peer_test_setup_owner(root)
+	owner1 := Caller{kind = .Panel, tab_id = owner1_tab}
+
+	// Second owner tab in the same project to verify global cap (32) across owners.
+	p_id := state.projects[0].id
+	tab2 := Tab{id = new_id(), kind = Pi_Tab{}, title = "pi2", status = .Running, agent = .Idle}
+	s2 := Open_Session{id = new_id(), pi_session_id = strings.clone("owner-conv-2"), project_id = p_id, cwd = strings.clone(root), active_tab = tab2.id}
+	append(&s2.tabs, tab2)
+	session_panes_init(&s2)
+	append(&state.open_sessions, s2)
+	peer_mock_connected[tab2.id] = true
+	owner2 := Caller{kind = .Panel, tab_id = tab2.id}
+
+	// Third owner tab to verify 33rd live peer hits global cap of 32.
+	tab3 := Tab{id = new_id(), kind = Pi_Tab{}, title = "pi3", status = .Running, agent = .Idle}
+	s3 := Open_Session{id = new_id(), pi_session_id = strings.clone("owner-conv-3"), project_id = p_id, cwd = strings.clone(root), active_tab = tab3.id}
+	append(&s3.tabs, tab3)
+	session_panes_init(&s3)
+	append(&state.open_sessions, s3)
+	peer_mock_connected[tab3.id] = true
+	owner3 := Caller{kind = .Panel, tab_id = tab3.id}
+
+	// 1. Sequential open + close past the old 32 lifetime cap (35 spawns) succeeds.
+	for i in 0 ..< 35 {
+		r := run_command(Pi_Tab_Open{cwd = root}, owner1)
+		if !testing.expectf(t, r.ok, "sequential spawn %d failed: %s", i, r.error) do return
+		rc := run_command(Pi_Tab_Close{tab_id = r.created_id}, owner1)
+		if !testing.expectf(t, rc.ok, "sequential close %d failed: %s", i, rc.error) do return
+	}
+
+	// 2. Live per-owner cap is 16 (17th simultaneous live peer fails).
+	live1: [PEER_PI_TABS_PER_OWNER_MAX]u64
+	for i in 0 ..< PEER_PI_TABS_PER_OWNER_MAX {
+		r := run_command(Pi_Tab_Open{cwd = root}, owner1)
+		if !testing.expectf(t, r.ok, "owner1 live %d failed: %s", i, r.error) do return
+		live1[i] = r.created_id
+	}
+	r_own_over := run_command(Pi_Tab_Open{cwd = root}, owner1)
+	testing.expect(t, !r_own_over.ok && strings.contains(r_own_over.error, "max 16"), r_own_over.error)
+
+	// 3. Live global cap is 32 (owner2 opens 16 more -> 32 total; owner3's 33rd fails).
+	live2: [PEER_PI_TABS_PER_OWNER_MAX]u64
+	for i in 0 ..< PEER_PI_TABS_PER_OWNER_MAX {
+		r := run_command(Pi_Tab_Open{cwd = root}, owner2)
+		if !testing.expectf(t, r.ok, "owner2 live %d failed: %s", i, r.error) do return
+		live2[i] = r.created_id
+	}
+	r_glob_over := run_command(Pi_Tab_Open{cwd = root}, owner3)
+	testing.expect(t, !r_glob_over.ok && strings.contains(r_glob_over.error, "max 32"), r_glob_over.error)
+
+	for tid in live1 do _ = run_command(Pi_Tab_Close{tab_id = tid}, owner1)
+	for tid in live2 do _ = run_command(Pi_Tab_Close{tab_id = tid}, owner2)
+}

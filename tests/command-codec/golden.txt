@@ -4511,6 +4511,12 @@ Memory_Forget_Block.c	log	{"type":"memory_forget_block","project_id":5000001353,
 Memory_Forget_Block.c	var	{"memory_forget_block":{"project_id":5000001353,"scope":"https://user:pass@host1354.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1354#frag","lo":-3,"width":-3}}
 Memory_Forget_Block.c	dump	Memory_Forget_Block{project_id=5000001353, scope="https://user:pass@host1354.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1354#frag", lo=-3, width=-3}
 Memory_Forget_Block.c	p.wire	err lo must be a non-negative integer
+Set_Permission_Level.zero	log	{"type":"set_permission_level","level":"balanced"}
+Set_Permission_Level.zero	var	{"set_permission_level":{"level":"balanced"}}
+Set_Permission_Level.a	log	{"type":"set_permission_level","level":"strict"}
+Set_Permission_Level.a	var	{"set_permission_level":{"level":"strict"}}
+Set_Permission_Level.b	log	{"type":"set_permission_level","level":"free"}
+Set_Permission_Level.b	var	{"set_permission_level":{"level":"free"}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	24c596935fc0840a 21
@@ -4864,6 +4870,7 @@ ledger_list	parse.digest	d246dd1dfc8de6af 31
 ledger_check	parse.digest	3a2bc8828f9b8115 31
 ledger_record	parse.digest	ea4bb5240d5d40d2 71
 ledger_undo	parse.digest	4ae27ea53fc58be6 41
+set_permission_level	parse.digest	eaf9dd71f90687a1 21
 set_safety_dial	parse.digest	0c5d4ae577805718 31
 set_atlas_learns	parse.digest	66781d633ba7fcf0 21
 set_mods_enabled	parse.digest	3d24f00993064a54 21

@@ -71,7 +71,7 @@ set_sidebar_folded                           anyone        Y  Y   Y   Y   Y     
 set_sidebar_view                             user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_row_expanded                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 set_filter                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
-reveal                                       user_control  Y  Y   .   Y   Y      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+reveal                                       user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 copy_path                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 session_info                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
 set_home_dir                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -353,7 +353,7 @@ set_memory_fts_retention                     user_here     Y  .   .   .   .     
 memory_write                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 remember                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 memory_loaded                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-memory_list                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+memory_list                                  user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 memory_curate                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 skill_list                                   query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skill_write                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
@@ -375,7 +375,7 @@ set_safety_dial                              user_here     Y  .   .   .   .     
 set_atlas_learns                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_mods_enabled                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_mods_paused                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-atlas_overview                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+atlas_overview                               user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 instructions_get                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 instructions_set                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 instructions_adopt                           own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
@@ -388,9 +388,9 @@ skill_adopt                                  own_session   Y  Y   .   Y   Y     
 skills_adopt_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skills_trust_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skill_remove                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-rejection_list                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+rejection_list                               user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 rejection_restore                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-proposal_list                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+proposal_list                                user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 proposal_approve                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 proposal_dismiss                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 mod_list                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
@@ -408,7 +408,7 @@ restart_without_mods                         user          Y  Y   Y   .   .     
 set_page_detail                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 mod_open                                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 service_list                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
-service_logs                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+service_logs                                 user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
 service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
 service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -453,13 +453,14 @@ mod_exec_cancel                              own_session   Y  Y   Y   Y   Y     
 harness_capabilities                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
 catalog_list                                 query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 catalog_set_activation                       user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-instruction_plan                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+instruction_plan                             user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+instruction_plan{apply=true}                 user_control  Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 setup_template_save                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 setup_template_apply                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 setup_template_sync                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 setup_template_unlink                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 dry_dock_create                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-dry_dock_list                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+dry_dock_list                                user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 dry_dock_add_resource                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 dry_dock_remove_resource                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 dry_dock_recipe_save                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
@@ -486,6 +487,7 @@ memory_note                                  own_session   Y  .   .   Y   .     
 memory_timeline                              query         Y  .   .   Y   .      .      Y   .    Y     .      Y      .       Y     .   .    .      .    .
 memory_nap                                   own_session   Y  .   .   Y   .      .      Y   .    Y     .      Y      .       Y     .   .    .      .    .
 memory_forget_block                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_permission_level                         user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 
 # scope: projects linked false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script
@@ -534,7 +536,7 @@ memory_describe{account=other}               query         .     .      .      .
 # services (docs/plans/mods-and-services.md §4.6): the columns above, then job: Control with a live job run; ctllh, scrlh: Control and Script on this Mac while its window shows a hub's
 # command                                    who           ui hub web ctl ctlhub script int none panel panel2 claude claude2 atlas app host modall lhub job ctllh scrlh mod
 service_list                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
-service_logs                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .     .     .
+service_logs                                 user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   Y     .     .
 service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
 service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
 service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .

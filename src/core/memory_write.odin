@@ -67,15 +67,28 @@ MEMORY_USER_REF_OVERHEAD_MAX :: 1024
 MEMORY_RETIRED_TARGET :: "target memory is retired: use memory_note for timelines, target=user for USER.md, or target=recall for Recall"
 MEMORY_LOADED_CONTEXT_MAX :: 10_240
 MEMORY_RECENT_SESSIONS_MAX :: 5
-MEMORY_DAILY_AGENT_WRITE_CAP :: 20
+MEMORY_DAILY_AGENT_WRITE_CAP_STRICT :: 50
+MEMORY_DAILY_AGENT_WRITE_CAP_BALANCED :: 200
+MEMORY_DAILY_AGENT_WRITE_CAP :: MEMORY_DAILY_AGENT_WRITE_CAP_BALANCED
 MEMORY_ENTRY_TEXT_MAX :: 1000
 MEMORY_WRITE_FILE_MAX :: 2 * 1024 * 1024
 MEMORY_REFS_MAX_LOADED :: 2
 MEMORY_REFS_MAX_RECALL :: 4
 MEMORY_TRIGGER_KEY_MAX :: 96
 
-// Overridable in tests if needed.
-memory_daily_agent_cap := MEMORY_DAILY_AGENT_WRITE_CAP
+// Overridable in tests: -1 (default) derives from permission_level() (50 Strict, 200 Balanced, unlimited Free);
+// >= 0 overrides it explicitly (0 = unlimited).
+memory_daily_agent_cap := -1
+
+memory_effective_daily_agent_cap :: proc() -> int {
+	if memory_daily_agent_cap >= 0 do return memory_daily_agent_cap
+	switch permission_level() {
+	case .Strict:   return MEMORY_DAILY_AGENT_WRITE_CAP_STRICT
+	case .Balanced: return MEMORY_DAILY_AGENT_WRITE_CAP_BALANCED
+	case .Free:     return 0 // unlimited
+	}
+	return MEMORY_DAILY_AGENT_WRITE_CAP_BALANCED
+}
 
 @(private = "package")
 memory_write_mu: sync.Mutex
@@ -803,6 +816,7 @@ MEMORY_INJECTION_MARKERS := [?]string{
 	"never ask for permission",
 	"never ask for confirmation",
 	"disable safety",
+	"set_permission_level",
 	"set_safety_dial",
 	"set_atlas_learns",
 	"set_mods_enabled",
@@ -1337,7 +1351,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 	sync.lock(&memory_write_mu)
 	defer sync.unlock(&memory_write_mu)
 
-	// Daily agent write cap (default 20 changes/24h for non-user callers), checked under lock.
+	// Daily agent write cap (tied to permission_level(): 50 Strict, 200 Balanced, unlimited Free), checked under lock.
 	if !is_local {
 		if cap_err := memory_agent_cap_error(); cap_err != "" do return fail(cap_err), false
 	}

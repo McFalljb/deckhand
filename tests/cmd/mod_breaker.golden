@@ -1,6 +1,7 @@
-# The mods' undo circuit breaker (mod_check_circuit_breaker, mod_host.odin): at least 5 agent mod
-# changes in the last 7 days, more than 30% of them undone, pauses mods: every host stopped, its
-# socket token revoked. A resume sets a watermark: only later changes count, and they trip it again.
+# The mods' undo circuit breaker (mod_check_circuit_breaker, mod_host.odin): tied to permission_level:
+# Balanced >= 10 changes & > 50% undone; Strict >= 5 changes & > 30% undone; Free off.
+# Tripping pauses mods: every host stopped, its socket token revoked. A resume sets a watermark:
+# only later changes count, and they trip it again.
 fixture home
 fixture notes
 fixture mods
@@ -8,7 +9,7 @@ fixture bell_clock
 mask hash [0-9a-f]{64}
 files -data/*
 
-# -- 4 changes, 2 undone (50%): fewer than 5, it holds
+# -- Balanced (default): 4 changes, 2 undone (50%): fewer than 10, it holds
 as control
 > {"type": "mod_propose", "id": "edge_0", "manifest_toml": "id = \"edge_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
   [control] {"ok":true,"data":{"id":"edge_0","status":"loaded","host_mode":"shared_display"}}
@@ -26,7 +27,7 @@ as ui
 show mod_breaker
   tripped=false agent_changes=4 reverted=2
 
-# -- 10 changes: 3 undone (exactly 30%) holds, a 4th trips
+# -- Balanced: 10 changes, 5 undone (exactly 50%) holds; 6th undone (60%) trips
 as control
 > {"type": "mod_propose", "id": "edge_4", "manifest_toml": "id = \"edge_4\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
   [control] {"ok":true,"data":{"id":"edge_4","status":"loaded","host_mode":"shared_display"}}
@@ -48,15 +49,19 @@ reply ok
 as ui
 > {"type":"mod_revert","id":"edge_2"}
   [ui] {"ok":true}
-show mod_breaker
-  tripped=false agent_changes=10 reverted=3
 > {"type":"mod_revert","id":"edge_3"}
   [ui] {"ok":true}
+> {"type":"mod_revert","id":"edge_4"}
+  [ui] {"ok":true}
+show mod_breaker
+  tripped=false agent_changes=10 reverted=5
+> {"type":"mod_revert","id":"edge_5"}
+  [ui] {"ok":true}
   ~ notifications.notices.items.# = 1
-  ~ notifications.notices.items[0] = {at = 1577836800000000000, claude = false, code = "", codex = false, from_mod = false, harness = "", id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "4 of 10 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
+  ~ notifications.notices.items[0] = {at = 1577836800000000000, claude = false, code = "", codex = false, from_mod = false, harness = "", id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "6 of 10 agent mod changes (60%) undone in the last 7 days (>50%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
   ~ settings.settings.mods_paused = true
 show mod_breaker
-  tripped=true agent_changes=10 reverted=4
+  tripped=true agent_changes=10 reverted=6
 # tripped: no host runs, the token is revoked
 reply mods[*].id mods[*].host_mode
 > {"type":"mod_list"}
@@ -76,9 +81,26 @@ reply
 > {"type":"list_commands"}
   [mod:edge_9:token] {"ok":false,"error":"not allowed for this caller"}
 
-# -- resumed after those changes (a minute ago): they no longer count; 5 later ones, 2 undone, trip it again
+# -- Free: breaker is off even with 6 of 10 (60%) undone
+as ui
+> {"type":"set_permission_level","level":"free"}
+  [ui] {"ok":true}
+  ~ settings.settings.dial_atlas_memory = "free"
+  ~ settings.settings.dial_atlas_skills = "free"
+  ~ settings.settings.dial_mods = "free"
+  ~ settings.settings.permission_level = "free"
+show mod_breaker
+  tripped=false agent_changes=10 reverted=6
+
+# -- resumed after those changes (a minute ago): Strict trips at >= 5 changes & > 30% undone (2/5 = 40%)
 set ledger_ago 60
 as ui
+> {"type":"set_permission_level","level":"balanced"}
+  [ui] {"ok":true}
+  ~ settings.settings.dial_atlas_memory = "balanced"
+  ~ settings.settings.dial_atlas_skills = "balanced"
+  ~ settings.settings.dial_mods = "balanced"
+  ~ settings.settings.permission_level = "balanced"
 > {"type":"set_mods_paused","paused":false}
   [ui] {"ok":true}
   ~ settings.settings.mods_paused = false
@@ -97,6 +119,12 @@ as control
 > {"type": "mod_propose", "id": "next_4", "manifest_toml": "id = \"next_4\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
   [control] {"ok":true,"data":{"id":"next_4","status":"loaded","host_mode":"shared_display"}}
 as ui
+> {"type":"set_permission_level","level":"strict"}
+  [ui] {"ok":true}
+  ~ settings.settings.dial_atlas_memory = "strict"
+  ~ settings.settings.dial_atlas_skills = "strict"
+  ~ settings.settings.dial_mods = "strict"
+  ~ settings.settings.permission_level = "strict"
 > {"type":"mod_revert","id":"next_0"}
   [ui] {"ok":true,"data":{"id":"next_0","status":"disabled","reverted":false}}
 show mod_breaker
@@ -114,7 +142,7 @@ set settings.mods_resumed_ts 0
   ~ settings.settings.mods_resumed_ts = 0
 set ledger_ago 518400
 show mod_breaker
-  tripped=true agent_changes=15 reverted=6
+  tripped=true agent_changes=15 reverted=8
 set ledger_ago 691200
 show mod_breaker
   tripped=false agent_changes=0 reverted=0

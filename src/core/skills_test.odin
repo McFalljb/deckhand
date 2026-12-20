@@ -444,15 +444,16 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	refusal_hits += 1
 
 	grad_hits, withdraw_hits := 0, 0
-	for i in 1 ..= 3 {
-		h := i == 1 ? "pi" : (i == 2 ? "claude" : "codex")
+	// Balanced: auto-graduates after 1 use (SKILL_GRADUATE_MIN_USES = 1); subsequent uses keep status active without re-graduating.
+	for i in 1 ..= 2 {
+		h := i == 1 ? "pi" : "claude"
 		du := sk_parse_data(t, run_command(Skill_Record_Use{
 			name = "db-migrate-check", version = 1, trigger = "agent", harness = h, cost_delta_usd = 0.015,
 		}, agent))
 		testing.expect_value(t, sk_int(du, "usage_count"), i)
-		testing.expect_value(t, sk_str(du, "status"), i == 3 ? "active" : "draft")
-		testing.expect_value(t, sk_bool(du, "graduated"), i == 3)
-		if i == 3 do grad_hits += 1
+		testing.expect_value(t, sk_str(du, "status"), "active")
+		testing.expect_value(t, sk_bool(du, "graduated"), i == 1)
+		if i == 1 do grad_hits += 1
 	}
 	for exp_rel in ([]string{
 		"pi/db-migrate-check/SKILL.md", "claude-plugin/skills/db-migrate-check/SKILL.md",
@@ -463,7 +464,7 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	}
 	sk_check_snapshot(t)
 
-	// Agent update resets graduated skill back to v2 draft & withdraws active export until 3 v2 uses.
+	// Agent update under Balanced resets graduated skill back to v2 draft & withdraws active export until 1 v2 use.
 	d_v2 := sk_parse_data(t, run_command(Skill_Write{
 		op = "update", name = "db-migrate-check", expected_version = 1,
 		description = "Verify SQLite schema migrations safely (v2)", body = SK_GOOD_BODY,
@@ -472,30 +473,27 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/db-migrate-check/SKILL.md", exp_root)), "v2 update withdraws pi/ export")
 	withdraw_hits += 1
 
-	for i in 1 ..= 3 {
-		h := i == 1 ? "pi" : (i == 2 ? "claude" : "codex")
-		du := sk_parse_data(t, run_command(Skill_Record_Use{name = "db-migrate-check", version = 2, trigger = "agent", harness = h}, agent))
-		testing.expect_value(t, sk_str(du, "status"), i == 3 ? "active" : "draft")
-		testing.expect_value(t, sk_bool(du, "graduated"), i == 3)
-		if i == 3 do grad_hits += 1
-	}
+	du_v2 := sk_parse_data(t, run_command(Skill_Record_Use{name = "db-migrate-check", version = 2, trigger = "agent", harness = "pi"}, agent))
+	testing.expect_value(t, sk_str(du_v2, "status"), "active")
+	testing.expect_value(t, sk_bool(du_v2, "graduated"), true)
+	grad_hits += 1
 
 	// Strict dial never auto-graduates drafts.
 	_ = sk_parse_data(t, run_command(Skill_Write{op = "add", name = "strict-draft", description = "Draft under strict dial", body = SK_GOOD_BODY}, agent))
 	state.settings.dial_atlas_skills = .Strict
-	for _ in 1 ..= 4 {
+	for _ in 1 ..= 2 {
 		rs := sk_parse_data(t, run_command(Skill_Record_Use{name = "strict-draft", trigger = "agent", harness = "pi"}, agent))
 		testing.expect(t, sk_str(rs, "status") == "draft" && !sk_bool(rs, "graduated"), "strict blocks auto-graduation")
 	}
 	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/strict-draft/SKILL.md", exp_root)), "strict draft never exported")
 	state.settings.dial_atlas_skills = .Balanced
 
-	// Ledger stays clean after usage bumps; skill-usage.jsonl is strictly privacy-safe (10 lines).
+	// Ledger stays clean after usage bumps; skill-usage.jsonl is strictly privacy-safe (5 lines).
 	testing.expect_value(t, sk_bool(sk_parse_data(t, run_command(Ledger_Check{kind = "skill"}, ui)), "ok"), true)
 	log_raw, log_err := os.read_entire_file(skills_usage_log_path(), context.temp_allocator)
 	testing.expect(t, log_err == nil && len(log_raw) > 0, "skill-usage.jsonl written")
 	log_lines := strings.split_lines(strings.trim_space(string(log_raw)), context.temp_allocator)
-	testing.expect_value(t, len(log_lines), 10)
+	testing.expect_value(t, len(log_lines), 5)
 	for ln in log_lines {
 		testing.expect(t, strings.contains(ln, `"skill":`) && !strings.contains(ln, `"prompt"`) && !strings.contains(ln, `"body"`) && !strings.contains(ln, `"args"`), ln)
 	}
@@ -509,6 +507,26 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	if active_arr, aok := d_list["skills"].(json.Array); testing.expect(t, aok, "active skills array") {
 		testing.expect_value(t, len(active_arr), 6)
 	}
+	sk_check_snapshot(t)
+
+	// Free mode: agent skill_write (add, update, unarchive) activates directly and exports immediately,
+	// while locked skills and write safety scans stay enforced.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, ui).ok)
+	defer run_command(Set_Permission_Level{level = .Balanced}, ui)
+	d_free_add := sk_parse_data(t, run_command(Skill_Write{
+		op = "add", name = "free-direct", description = "Directly active under Free", body = SK_GOOD_BODY,
+	}, agent))
+	testing.expect_value(t, sk_str(d_free_add, "status"), "active")
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/free-direct/SKILL.md", exp_root)), "free add exports immediately")
+	d_free_upd := sk_parse_data(t, run_command(Skill_Write{
+		op = "update", name = "free-direct", expected_version = 1, description = "Directly active v2", body = SK_GOOD_BODY,
+	}, agent))
+	testing.expect_value(t, sk_str(d_free_upd, "status"), "active")
+	_ = sk_parse_data(t, run_command(Skill_Write{op = "archive", name = "free-direct", expected_version = 2}, agent))
+	d_free_unarch := sk_parse_data(t, run_command(Skill_Write{op = "unarchive", name = "free-direct", expected_version = 3}, agent))
+	testing.expect_value(t, sk_str(d_free_unarch, "status"), "active")
+	testing.expect(t, !run_command(Skill_Write{op = "update", name = "user-release", expected_version = 1, body = SK_GOOD_BODY}, agent).ok, "locked skill still refused under Free")
+	testing.expect(t, !run_command(Skill_Write{op = "add", name = "free-secret", description = "Bad secret", body = "-----BEGIN PRIVATE KEY-----\nabc"}, agent).ok, "secret scan still enforced under Free")
 	sk_check_snapshot(t)
 
 	// Sometimes witnesses
@@ -2049,4 +2067,63 @@ agent_setup_agy_sync :: proc(t: ^testing.T) {
 	testing.expect(t, os.is_file(mount))
 	testing.expect(t, tk_write(catalog_file_path(), `{"v":1,"globals":[{"id":"skill:test-0","mode":"off","origin":"user"}]}`))
 	testing.expect(t, agy_sync_profile_plugin_link(profile) && !os.is_file(mount))
+}
+
+// Regression test: agent skill_write op=unarchive under .Free activates directly, so it must
+// run the full write-safety scan and deterministic skill linter before activating or exporting.
+@(test)
+skills_free_unarchive_enforces_linter :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := sk_env_begin(t, "free-unarchive-lint")
+	ui := Caller{kind = .UI}
+	agent := Caller{kind = .Control}
+
+	// Local user creates an unlocked skill with valid frontmatter but an invalid body (no steps, no Error Recovery).
+	r_add := run_command(Skill_Write{
+		op          = "add",
+		name        = "unlinted-archived",
+		description = "Valid frontmatter with an unlinted body",
+		body        = "Just run the command and hope it works.",
+	}, ui)
+	testing.expectf(t, r_add.ok, "user add should succeed without lint: %s", r_add.error)
+
+	r_arch := run_command(Skill_Write{op = "archive", name = "unlinted-archived", expected_version = 1}, ui)
+	testing.expectf(t, r_arch.ok, "user archive should succeed: %s", r_arch.error)
+
+	skill_path := fmt.tprintf("%s/skills/unlinted-archived/SKILL.md", env.notes)
+	before_raw, before_err := os.read_entire_file(skill_path, context.temp_allocator)
+	testing.expect(t, before_err == nil && len(before_raw) > 0, "archived SKILL.md present")
+
+	exp_root := skills_harness_export_root()
+	for h in ([]string{"pi", "claude", "codex"}) {
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/unlinted-archived/SKILL.md", exp_root, h)), "archived skill must not be exported to %s", h)
+	}
+
+	// Under Free mode, agent unarchive must fail the linter and leave disk state & exports untouched.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, ui).ok)
+	defer run_command(Set_Permission_Level{level = .Balanced}, ui)
+
+	r_unarch := run_command(Skill_Write{op = "unarchive", name = "unlinted-archived", expected_version = 2}, agent)
+	testing.expectf(t, !r_unarch.ok && strings.contains(r_unarch.error, "skill lint failed"), "expected lint refusal on Free unarchive, got ok=%v err=%q", r_unarch.ok, r_unarch.error)
+
+	after_raw, after_err := os.read_entire_file(skill_path, context.temp_allocator)
+	testing.expect(t, after_err == nil && string(after_raw) == string(before_raw), "refused Free unarchive must leave archived SKILL.md untouched")
+
+	// Confirm skill_list still reports archived v2 and no harness exports were created.
+	d_list := sk_parse_data(t, run_command(Skill_List{}, ui))
+	arr := d_list["skills"].(json.Array)
+	found := false
+	for item in arr {
+		o := item.(json.Object)
+		if sk_str(o, "name") == "unlinted-archived" {
+			found = true
+			testing.expect_value(t, sk_str(o, "status"), "archived")
+			testing.expect_value(t, sk_int(o, "version"), 2)
+		}
+	}
+	testing.expect(t, found, "archived skill still listed")
+	for h in ([]string{"pi", "claude", "codex"}) {
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/unlinted-archived/SKILL.md", exp_root, h)), "refused Free unarchive must not export to %s", h)
+	}
+	sk_check_snapshot(t)
 }

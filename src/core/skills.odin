@@ -88,7 +88,7 @@ SKILL_NAME_MAX :: 64
 SKILL_BODY_MAX :: 32 * 1024
 SKILL_DESC_MAX :: 512
 SKILL_EVIDENCE_MAX :: 512
-SKILL_GRADUATE_MIN_USES :: 3
+SKILL_GRADUATE_MIN_USES :: 1
 MEMORY_RECALL_DEFAULT_LIMIT :: 3
 MEMORY_RECALL_MAX_LIMIT :: 5
 MEMORY_RECALL_MAX_CHARS :: 600
@@ -2206,7 +2206,7 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 			description             = desc,
 			version                 = 1,
 			created_by              = created_by,
-			status                  = is_local ? "active" : "draft",
+			status                  = (is_local || dial == .Free) ? "active" : "draft",
 			locked                  = is_local && c.locked,
 			pinned                  = false,
 			evidence                = ev,
@@ -2286,8 +2286,8 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 			if c.locked do next_meta.locked = true
 			else if c.unlock do next_meta.locked = false
 		} else {
-			// Agent updates ALWAYS reset status back to draft until re-graduated or approved by user.
-			next_meta.status = "draft"
+			// Under Free, agent updates activate directly; under Balanced, reset to draft (auto-graduates after 1 use).
+			next_meta.status = dial == .Free ? "active" : "draft"
 		}
 		next_body = strings.trim_space(c.body) != "" ? strings.trim_space(c.body) : existing_body
 		summary = fmt.tprintf("update skill:%s v%d", name, next_meta.version)
@@ -2332,15 +2332,16 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 		next_meta = existing_meta
 		next_meta.name = name
 		next_meta.version += 1
-		next_meta.status = is_local ? "active" : "draft"
+		next_meta.status = (is_local || dial == .Free) ? "active" : "draft"
 		next_body = existing_body
 		summary = fmt.tprintf("unarchive skill:%s v%d (%s)", name, next_meta.version, next_meta.status)
 	}
 
 	next_raw := skill_format_markdown(next_meta, next_body)
 
-	// Write safety scan on full rendered SKILL.md for all add/update writes.
-	if op == "add" || op == "update" {
+	// Write safety scan on full rendered SKILL.md for all add/update writes,
+	// and when an agent activates an archived skill directly under Free mode.
+	if op == "add" || op == "update" || (op == "unarchive" && !is_local && dial == .Free) {
 		if serr := memory_scan_write_text_opts(next_raw, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
 			return fail(serr), false
 		}

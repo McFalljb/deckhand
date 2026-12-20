@@ -53,7 +53,7 @@ exist only in Atlas's own pi, which Deckhand starts with its integration.
   sends you one "Deckhand: ... fired" message and ends; pass it on. What is already true when you
   set it (idle, already waiting for the user) is not watched: the result says so, so tell the
   user at once. A shell tab can only fire on its exit. A desk_wait or desk_prompt wait that sees
-  the tab idle ends its watch. Cancel with `cancel: true`; `desk_watch {}` lists them. At most 5;
+  the tab idle ends its watch. Cancel with `cancel: true`; `desk_watch {}` lists them. At most 20;
   they end when this pi reloads.
 - "How do I … in Deckhand?": read Deckhand's user guide (the `Deckhand user guide:` path in
   your system prompt, if present) and answer from it; never invent a feature.

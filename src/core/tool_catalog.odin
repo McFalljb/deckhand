@@ -1509,6 +1509,7 @@ instruction_plan_apply_cmd :: proc(c: Instruction_Plan, caller: Caller) -> (Resu
 	if want != "" {
 		if _, ok := harness_adapter_find(want); !ok do return fail("unknown harness"), false
 	}
+	if c.apply && caller.kind == .Control do return fail("instruction_plan apply requires the local user"), false
 	if c.apply && !customization_caller_may_mutate(caller) do return fail("only the local user or a local agent can apply instructions"), false
 	plans := make([dynamic]Effective_Instructions, context.temp_allocator)
 	inputs := make([dynamic]Instruction_Plan_Input, context.temp_allocator)

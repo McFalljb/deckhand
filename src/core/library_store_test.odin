@@ -857,7 +857,7 @@ when ODIN_TEST {
 		tf, idir_ok, idir_sym := library_instructions_file("AGENTS.md")
 		testing.expect(t, !idir_ok && idir_sym && tf.path == "" && !tf.exists, "symlinked instructions dir flagged cleanly")
 
-		pi_adapter := HARNESS_ADAPTERS_BUILTIN[0]
+		pi_adapter := HARNESS_ADAPTERS_BUILTIN[.Pi]
 		inp := instruction_plan_input_with_natives(pi_adapter, "", nil)
 		testing.expect_value(t, inp.shared.path, "")
 		testing.expect_value(t, inp.addition.path, "")
@@ -938,7 +938,7 @@ when ODIN_TEST {
 		// 4. Direct instruction_plan_apply (no run_command) invalidates .Evidence.
 		ev0 := instruction_evidence_load()
 		testing.expect_value(t, len(ev0.targets), 0)
-		inp := instruction_plan_input_with_natives(HARNESS_ADAPTERS_BUILTIN[0], "", nil)
+		inp := instruction_plan_input_with_natives(HARNESS_ADAPTERS_BUILTIN[.Pi], "", nil)
 		plan, perr := instruction_plan_resolve(inp)
 		testing.expect_value(t, perr, "")
 		_, save_err := instruction_plan_apply([]Effective_Instructions{plan}, []Instruction_Plan_Input{inp}, "user")

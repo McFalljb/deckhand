@@ -547,7 +547,7 @@ instruction_prepare_override :: proc(d: ^Ledger_Data, target: string, mode: Inst
 	u, err := adoption_prepare_update(d, path)
 	if err != "" do return {}, err
 	valid := false
-	merged := instruction_read_overrides_map(input = &u.before, valid = &valid)
+	merged := instruction_read_overrides_map(u.before, valid = &valid)
 	if u.original.digest != "missing" && !valid do return {}, "invalid instruction overrides"
 	merged[target] = mode
 	b := strings.builder_make(context.temp_allocator)
@@ -588,6 +588,7 @@ instruction_execute :: proc(d: ^Ledger_Data, edit: Ledger_File_Edit, has_text, h
 	why = adoption_write_update(&override)
 	if why == "" && has_text do why = ledger_execute_files(plan)
 	if why != "" do return 0, adoption_cancel_archive(archive, adoption_cancel_update(override, why))
+	library_store_invalidate({.Instructions, .Evidence, .Watch_Dirs})
 	return has_text ? plan.edit.entries[0].change_id : 0, ""
 }
 
@@ -1196,10 +1197,9 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 	global_path := idir != "" ? fmt.tprintf("%s/AGENTS.md", idir) : ""
 	global_raw := ""
 	global_exists := false
-	if global_path != "" && !memory_is_symlink_path(idir) {
-		raw, ex, rerr := memory_read_text_nofollow(global_path, context.temp_allocator)
-		if rerr == "" && ex {
-			global_raw = raw
+	if global_path != "" {
+		if tf, ok, _ := library_instructions_file("AGENTS.md", context.temp_allocator); ok && tf.err == "" && tf.exists {
+			global_raw = tf.text
 			global_exists = true
 		}
 	}
@@ -1226,10 +1226,9 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 		opath := idir != "" ? fmt.tprintf("%s/%s", idir, fname) : ""
 		oraw := ""
 		oexists := false
-		if opath != "" && !memory_is_symlink_path(idir) {
-			raw, ex, rerr := memory_read_text_nofollow(opath, context.temp_allocator)
-			if rerr == "" && ex {
-				oraw = raw
+		if opath != "" {
+			if tf, ok, _ := library_instructions_file(fname, context.temp_allocator); ok && tf.err == "" && tf.exists {
+				oraw = tf.text
 				oexists = true
 			}
 		}
@@ -1900,9 +1899,11 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 	defer if payload.path != payload.origin || copy.path != copy.origin || archive.payload.path != archive.payload.origin {
 		if is_deckhand_skill_restore || copy_target.kind == .Skill {
 			skills_snapshot_invalidate_locked()
+			library_store_invalidate({.Watch_Dirs})
 			memory_sync_trigger()
 			_, _ = skills_sync_harnesses_locked()
 		} else if copy_target.id != "" {
+			library_store_invalidate({.Instructions, .Evidence, .Watch_Dirs} + LIBRARY_PROFILE_SLOTS)
 			memory_sync_trigger()
 			if strings.has_prefix(copy_target.id, "rule:agents/") do claude_reload_note_save(copy_target.path)
 		}
@@ -2084,22 +2085,10 @@ instruction_parse_mode :: proc(s: string) -> (Instruction_Override_Mode, bool) {
 	return .Inherit, false
 }
 
-// Reads explicit override modes from <notes_root>/instructions/overrides.json (if present and valid).
+// Parses explicit override modes from <notes_root>/instructions/overrides.json raw text (if present and valid).
 @(private = "package")
-instruction_read_overrides_map :: proc(allocator := context.temp_allocator, input: ^string = nil, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
+instruction_read_overrides_map :: proc(raw: string, allocator := context.temp_allocator, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
 	out := make(map[string]Instruction_Override_Mode, 4, allocator)
-	raw: string
-	if input != nil {
-		raw = input^
-	} else {
-		idir := rule_instructions_dir(context.temp_allocator)
-		if idir == "" || memory_is_symlink_path(idir) || path_kind(idir) != .Dir do return out
-		opath := fmt.tprintf("%s/overrides.json", idir)
-		exists: bool
-		err: string
-		raw, exists, err = memory_read_text_nofollow(opath, context.temp_allocator)
-		if err != "" || !exists do return out
-	}
 	if len(raw) == 0 || len(raw) > INSTRUCTION_OVERRIDES_MAX_BYTES do return out
 	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
 	if perr != nil do return out
@@ -2122,24 +2111,7 @@ instruction_read_overrides_map :: proc(allocator := context.temp_allocator, inpu
 // - Otherwise "inherit".
 @(private = "package")
 instruction_override_mode :: proc(harness: string) -> Instruction_Override_Mode {
-	h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
-	fname := instruction_harness_filename(h)
-	if fname == "" do return .Inherit
-
-	ov := instruction_read_overrides_map(context.temp_allocator)
-	if m, found := ov[h]; found {
-		return m
-	}
-
-	idir := rule_instructions_dir(context.temp_allocator)
-	if idir != "" && !memory_is_symlink_path(idir) && path_kind(idir) == .Dir {
-		fpath := fmt.tprintf("%s/%s", idir, fname)
-		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
-		if err == "" && exists && strings.trim_space(text) != "" {
-			return .Append
-		}
-	}
-	return .Inherit
+	return library_instruction_override_mode(harness)
 }
 
 @(private = "file")
@@ -2177,12 +2149,9 @@ rule_truncate_utf8_line :: proc(s: string, max_bytes: int) -> string {
 // under <notes_root>/instructions/ (refusing symlinks, never touching ~/.pi or ~/.claude dotfiles).
 @(private = "package")
 rule_has_managed_instructions :: proc(harness: string) -> bool {
-	idir := rule_instructions_dir(context.temp_allocator)
-	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return false
 	for fname in rule_managed_files_for_harness(harness) {
-		fpath := fmt.tprintf("%s/%s", idir, fname)
-		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
-		if err == "" && exists && strings.trim_space(text) != "" {
+		tf, ok, _ := library_instructions_file(fname, context.temp_allocator)
+		if ok && tf.err == "" && tf.exists && strings.trim_space(tf.text) != "" {
 			return true
 		}
 	}
@@ -2195,9 +2164,6 @@ rule_has_managed_instructions :: proc(harness: string) -> bool {
 // other, and bounds output to MEMORY_INSTRUCTIONS_CONTEXT_MAX bytes cleanly at a newline/UTF-8 boundary.
 @(private = "package")
 rule_load_managed_instructions :: proc(harness: string, allocator := context.temp_allocator) -> (raw, formatted: string, truncated: bool) {
-	idir := rule_instructions_dir(context.temp_allocator)
-	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return "", "", false
-
 	Entry :: struct {
 		name: string,
 		text: string,
@@ -2205,11 +2171,10 @@ rule_load_managed_instructions :: proc(harness: string, allocator := context.tem
 	entries := make([dynamic]Entry, 0, 2, context.temp_allocator)
 	files := rule_managed_files_for_harness(harness, context.temp_allocator)
 	for fname in files {
-		fpath := fmt.tprintf("%s/%s", idir, fname)
-		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
-		if err != "" || !exists do continue
-		if strings.trim_space(text) == "" do continue
-		redacted := memory_redact(text, context.temp_allocator)
+		tf, ok, _ := library_instructions_file(fname, context.temp_allocator)
+		if !ok || tf.err != "" || !tf.exists do continue
+		if strings.trim_space(tf.text) == "" do continue
+		redacted := memory_redact(tf.text, context.temp_allocator)
 		if strings.trim_space(redacted) == "" do continue
 		append(&entries, Entry{name = fname, text = redacted})
 	}

@@ -84,6 +84,7 @@ ir_env_restore :: proc(old: ^IR_Saved) {
 	delete(state.projects)
 	memory_sync_reset()
 	ledger_reset()
+	library_store_reset()
 	home_root = old.home
 	memory_sync_cooldown = old.cooldown
 	state = old.state
@@ -146,6 +147,7 @@ customization_override_modes_and_codex_support :: proc(t: ^testing.T) {
 
 	// 2. Explicit modes via overrides.json: pi=inherit, claude=replace, codex=append.
 	_ = os.write_entire_file(fmt.tprintf("%s/overrides.json", idir), transmute([]u8)string(`{"pi":"inherit","claude":"replace","codex":"append"}`))
+	library_store_invalidate({.Instructions})
 	testing.expect_value(t, instruction_override_mode("pi"), Instruction_Override_Mode.Inherit)
 	testing.expect_value(t, instruction_override_mode("claude"), Instruction_Override_Mode.Replace)
 	testing.expect_value(t, instruction_override_mode("codex"), Instruction_Override_Mode.Append)
@@ -165,6 +167,7 @@ customization_override_modes_and_codex_support :: proc(t: ^testing.T) {
 	// 3. Empty/missing override file without overrides.json defaults to "inherit".
 	_ = os.remove(fmt.tprintf("%s/overrides.json", idir))
 	_ = os.remove(fmt.tprintf("%s/codex.md", idir))
+	library_store_invalidate({.Instructions})
 	testing.expect_value(t, instruction_override_mode("codex"), Instruction_Override_Mode.Inherit)
 }
 
@@ -541,6 +544,7 @@ customization_managed_instructions_security_and_bounding :: proc(t: ^testing.T) 
 	os.make_directory_all(outside_dir)
 	_ = os.write_entire_file(fmt.tprintf("%s/AGENTS.md", outside_dir), transmute([]u8)string("- Escaped dir symlink rule.\n"))
 	testing.expect_value(t, posix.symlink(strings.clone_to_cstring(outside_dir, context.temp_allocator), strings.clone_to_cstring(idir, context.temp_allocator)), posix.result.OK)
+	library_store_invalidate({.Instructions})
 	raw_dsym, fmt_dsym, trunc_dsym := rule_load_managed_instructions("pi")
 	testing.expect(t, raw_dsym == "" && fmt_dsym == "" && !trunc_dsym && !rule_has_managed_instructions("pi"), "symlinked instructions dir refused")
 	_ = os.remove(idir)
@@ -552,6 +556,7 @@ customization_managed_instructions_security_and_bounding :: proc(t: ^testing.T) 
 	_ = os.write_entire_file(outside_file, transmute([]u8)string("- Escaped symlink rule.\n"))
 	testing.expect_value(t, posix.symlink(strings.clone_to_cstring(outside_file, context.temp_allocator), strings.clone_to_cstring(agents_path, context.temp_allocator)), posix.result.OK)
 	_ = os.write_entire_file(pi_path, transmute([]u8)string("   \n\t\n"))
+	library_store_invalidate({.Instructions})
 	raw_sym, fmt_sym, trunc_sym := rule_load_managed_instructions("pi")
 	testing.expect(t, raw_sym == "" && fmt_sym == "" && !trunc_sym && !rule_has_managed_instructions("pi") && !memory_loaded_has_context(ctl), "symlink file & whitespace skipped")
 	_ = os.remove(agents_path)
@@ -562,6 +567,7 @@ customization_managed_instructions_security_and_bounding :: proc(t: ^testing.T) 
 	_ = os.write_entire_file(pi_path, transmute([]u8)string("- Use pi memory tools for recalls.\n"))
 	_ = os.write_entire_file(claude_path, transmute([]u8)string("- Use Read before Edit in Claude Code.\n"))
 	_ = os.write_entire_file(codex_path, transmute([]u8)string("- Keep codex patches surgical.\n"))
+	library_store_invalidate({.Instructions})
 
 	Deliv_Case :: struct { harness, want_a, want_b, forbid_a, forbid_b: string }
 	deliv_cases := [?]Deliv_Case{
@@ -610,6 +616,7 @@ customization_managed_instructions_security_and_bounding :: proc(t: ^testing.T) 
 	_ = os.write_entire_file(pi_path, transmute([]u8)fmt.tprintf(
 		"- Keep pi harness rule visible even when AGENTS.md is huge.\n- Token %s and key %s and %s must redact.\n",
 		gh_canary, sk_canary, email_canary))
+	library_store_invalidate({.Instructions})
 
 	raw_big, fmt_big, trunc_big := rule_load_managed_instructions("pi")
 	testing.expect(t, len(raw_big) > 0 && len(raw_big) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "raw bounded to 16 KiB")
@@ -648,11 +655,13 @@ customization_managed_instructions_security_and_bounding :: proc(t: ^testing.T) 
 	// Reverse direction: huge pi.md must not starve small AGENTS.md, and both huge share fairly.
 	_ = os.write_entire_file(agents_path, transmute([]u8)string("- Small AGENTS.md rule stays visible.\n"))
 	_ = os.write_entire_file(pi_path, transmute([]u8)strings.to_string(big))
+	library_store_invalidate({.Instructions})
 	_, fmt_rev, trunc_rev := rule_load_managed_instructions("pi")
 	testing.expect(t, trunc_rev && len(fmt_rev) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX && utf8.valid_string(fmt_rev), "reverse bounded valid UTF-8")
 	testing.expect(t, strings.contains(fmt_rev, "Small AGENTS.md rule stays visible."), "AGENTS.md not starved by large pi.md")
 
 	_ = os.write_entire_file(agents_path, transmute([]u8)strings.to_string(big))
+	library_store_invalidate({.Instructions})
 	_, fmt_both, trunc_both := rule_load_managed_instructions("pi")
 	testing.expect(t, trunc_both && len(fmt_both) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX && utf8.valid_string(fmt_both), "both-huge bounded valid UTF-8")
 	testing.expect(t, strings.contains(fmt_both, "## AGENTS.md\n") && strings.contains(fmt_both, "## pi.md\n"), "both-huge keeps both headers")

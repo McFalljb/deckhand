@@ -188,6 +188,7 @@ files_cmd_apply :: proc(cmd: Command, caller: Caller, request_id: u64 = 0) -> (r
 		if dir do created, err = fs_create_dir(p, rules)
 		else do created, err = fs_create_file(p, rules)
 		if err != "" do return fail(err), ch
+		library_store_note_path_changed(created, bump_cp = true)
 		return {ok = true, data = fmt.aprintf(`{{"path":%s}}`, quoted(created))}, ch
 	case Rename_Path:
 		a, _, e1 := fs_check_write(c.from, caller)
@@ -208,6 +209,8 @@ files_cmd_apply :: proc(cmd: Command, caller: Caller, request_id: u64 = 0) -> (r
 			ch = gch
 		}
 		if err := fs_rename(a, b, rules); err != "" do return fail(err), ch
+		library_store_note_path_changed(a, bump_cp = true)
+		library_store_note_path_changed(b, bump_cp = true)
 		return {ok = true}, true // open tabs may have new titles
 	case Delete_Path:
 		if len(c.paths) > 0 do return delete_batch_apply(c, caller)
@@ -231,6 +234,7 @@ files_cmd_apply :: proc(cmd: Command, caller: Caller, request_id: u64 = 0) -> (r
 		id := ""
 		if derr == "" do derr, id = fs_trash_checked(checked)
 		if derr != "" do return fail(derr), ch
+		library_store_note_path_changed(checked, bump_cp = true)
 		ids := [1]string{id}
 		paths := [1]string{checked}
 		return {ok = true, data = fmt.aprintf(`{{"trashed":1%s}}`, restore_json(paths[:], ids[:]))}, ch
@@ -246,6 +250,7 @@ files_cmd_apply :: proc(cmd: Command, caller: Caller, request_id: u64 = 0) -> (r
 	case Restore_Path:
 		p, err := fs_restore(c.id, caller)
 		if err != "" do return fail(err), false
+		library_store_note_path_changed(p, bump_cp = true)
 		return {ok = true, data = fmt.aprintf(`{{"path":%s}}`, quoted(p))}, true
 	case Git_Status_Done:
 		git_status_done(c)
@@ -295,6 +300,7 @@ delete_batch_apply :: proc(c: Delete_Path, caller: Caller) -> (r: Result, change
 		_, derr := fs_delete_check(p, rules) // by the asker's rules
 		if derr == "" do derr, ids[i] = fs_trash_checked(p)
 		if derr != "" {
+			if i > 0 do library_store_note_fs_changed(plan[:i])
 			r = fail(fmt.tprintf("moved %d of %d to the Trash, then %s: %s (the %d moved stay in the Trash)", i, len(plan), p, derr, i))
 			b := strings.builder_make(context.temp_allocator)
 			json_quote(&b, p)
@@ -302,6 +308,7 @@ delete_batch_apply :: proc(c: Delete_Path, caller: Caller) -> (r: Result, change
 			return r, true
 		}
 	}
+	library_store_note_fs_changed(plan)
 	return {ok = true, data = fmt.aprintf(`{{"trashed":%d%s}}`, len(plan), restore_json(plan, ids))}, true
 }
 

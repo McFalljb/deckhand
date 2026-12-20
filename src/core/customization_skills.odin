@@ -1113,6 +1113,7 @@ skill_remove_deckhand :: proc(c: Skill_Remove) -> (Result, bool) {
 	// publication was uncertain or the original could not be moved back.
 	defer if archive.payload.path != archive.payload.origin {
 		skills_snapshot_invalidate_locked()
+		library_store_invalidate({.Watch_Dirs})
 		memory_sync_trigger()
 		_, _ = skills_sync_harnesses_locked()
 	}
@@ -1180,6 +1181,7 @@ skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
 	if source_err != "" || source.digest != ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator) do return fail("skill changed before purge"), false
 	defer if source.path != source.origin {
 		skills_snapshot_invalidate_locked()
+		library_store_invalidate({.Watch_Dirs})
 		memory_sync_trigger()
 		_, _ = skills_sync_harnesses_locked()
 	}
@@ -2055,6 +2057,7 @@ skill_adopt_selection :: proc(selected: []Bulk_Adopt_Plan_Item, sdir: string, ha
 	changed := false
 	defer if changed {
 		skills_snapshot_invalidate_locked()
+		library_store_invalidate({.Watch_Dirs})
 		memory_sync_trigger()
 		_, _ = skills_sync_harnesses_locked()
 	}

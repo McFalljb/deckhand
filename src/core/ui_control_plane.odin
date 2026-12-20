@@ -241,6 +241,7 @@ UI_CP_MEMORY_LIMIT :: 50
 
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind = .UI) {
+	library_store_note_command(cmd)
 	#partial switch c in cmd {
 	case Set_Focus:
 		// a window's Settings or setup sheet, or its Refresh settings files: the harness rows look again (core_live.odin)
@@ -635,7 +636,7 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 @(private = "package")
 PROJECT_INSTRUCTION_FILES := [2]string{"AGENTS.md", "CLAUDE.md"}
 
-@(private = "file")
+@(private = "package")
 ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 	frame_io_part("instructions") // frame_io.odin
 	if cp.has_project do for name, i in PROJECT_INSTRUCTION_FILES {
@@ -645,7 +646,7 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 	// Keep the exact file below it, including when AGENTS.md doesn't exist yet.
 	root := strings.trim_right(memory_notes_root_dir(context.temp_allocator), "/")
 	real := root
-	if root != "" do real = fs_real(root)
+	if root != "" do real = library_notes_real_root(root)
 	if idir := rule_instructions_dir(); idir != "" {
 		cp.shared_path = strings.concatenate({idir, "/AGENTS.md"}, context.temp_allocator)
 		if real != "" && real != root && within(cp.shared_path, root) {
@@ -728,7 +729,7 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 	// profiles to the same root as the writer, even before a built-in exists.
 	// Resolve only the root: links below it must still fail the no-follow checks.
 	root := memory_notes_root_dir()
-	if real := fs_real(root); real != "" && real != root {
+	if real := library_notes_real_root(root); real != "" && real != root {
 		for &x in cp.profiles.profiles do if x.scope_kind == "global" && x.path != "" {
 			x.path = strings.concatenate({real, strings.trim_prefix(x.path, root)}, context.temp_allocator)
 		}

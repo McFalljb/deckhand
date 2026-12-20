@@ -283,6 +283,7 @@ ledger_reset :: proc(dir_override := "") {
 	ledger_store.dir_override = dir_override != "" ? strings.clone(dir_override, runtime.heap_allocator()) : ""
 	ledger_write_fail_hook = nil
 	ledger_sync_fail_hook = nil
+	library_store_invalidate_all()
 }
 
 // Returns whether `id` is tracked in the ledger, whether its on-disk hash matches the
@@ -2364,8 +2365,15 @@ ledger_record_undoable_removal_internal :: proc(
 		err = "file changed during reset"
 	} else if posix.unlinkat(pfd, strings.clone_to_cstring(filepath.base(canon), context.temp_allocator), {}) != .OK {
 		err = "cannot remove file"
-	} else if !ledger_sync_directory_fd(pfd) {
-		return e.change_id, false, "file removed; directory durability uncertain, backup retained"
+	} else {
+		// The file is unlinked on disk; invalidate the in-memory library cache immediately
+		// even if the follow-up directory fsync returns an error. Pass touch_skills = false
+		// because ledger_store.write_mu is held (avoids ledger_store.write_mu -> skills_mu).
+		library_store_note_path_changed(canon, bump_cp = true, touch_skills = false)
+		if archive_path != "" do library_store_note_path_changed(archive_path, bump_cp = true, touch_skills = false)
+		if !ledger_sync_directory_fd(pfd) {
+			return e.change_id, false, "file removed; directory durability uncertain, backup retained"
+		}
 	}
 	if err != "" {
 		sync.lock(&ledger_store.mu)
@@ -3333,6 +3341,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 	done := make([dynamic]Ledger_Member, context.temp_allocator)
 	skipped := make([dynamic]string, context.temp_allocator)
 	defer {
+		if len(done) > 0 do library_store_invalidate_all()
 		for m in done {
 			if m.entry.kind == .Memory {
 				memory_snapshot_invalidate()

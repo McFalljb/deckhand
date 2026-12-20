@@ -180,7 +180,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 		assert(host_set_view(&h, "settings", `{"items":[
 			{"id":"look","section":"appearance","kind":"choice","label":"Look","command":"set_theme","choices":[{"action":"look_study06","name":"Study 06"}]},
 			{"id":"pi_default_flags","section":"agents","label":"Default flags","command":"set_harness_flags"},
-			{"id":"dial_mods","label":"Mods","command":"set_safety_dial"},
+			{"id":"permission_level","section":"sessions","card":"Safety","label":"Permission level","command":"set_permission_level","this_mac_only":true},
 			{"id":"confirm_policy","label":"Confirm"},{"id":"confirm_close","label":"Close"},
 			{"id":"notify_grid","section":"notifications","label":"Notify"},{"id":"job_limits","section":"jobs","label":"Limits"},
 			{"id":"machines","section":"machines","label":"Machines"},{"id":"machine_add","section":"machines","label":"Add"},{"id":"web_pair","label":"Pair"},
@@ -407,7 +407,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "control:look/trigger")
 			waveb_fire(t, &h, p, "look:study06", "press", "", `"action":"set_theme"`, `"name":"study06"`)
 			section(t, &h, p, "safety")
-			waveb_fire(t, &h, p, "dial_mods:strict", "press", "", `"action":"set_safety_dial"`, `"area":"mods"`, `"level":"strict"`)
+			waveb_fire(t, &h, p, "permission_level:strict", "press", "", `"action":"set_permission_level"`, `"level":"strict"`)
 			waveb_fire(t, &h, p, "sub:confirmations")
 			waveb_fire(t, &h, p, "script:fs_write:trusted", "press", "", `"action":"set_confirm_policy"`, `"class":"fs_write"`, `"caller":"script"`, `"mode":"trusted"`)
 			waveb_fire(t, &h, p, "shell:always", "press", "", `"action":"set_close_confirm"`, `"tab_kind":"shell"`, `"rule":"always"`)
@@ -794,5 +794,133 @@ settings_overview :: proc(t: ^testing.T) {
 		if platform == "macos" do waveb_fire(t, &h, p, "mode:pi/replace", "press", "", `"action":"instructions_set"`, `"target":"pi"`, `"mode":"replace"`)
 		else do testing.expect(t, has(texts_in(tr, "here", "message"), "Change defaults at your Mac · Studio"))
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}
+
+@(test)
+settings_safety_permission_level :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	for platform in ([]string{"macos", "web"}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		delete(h.platform)
+		h.platform = strings.clone(platform)
+		h.view_rev = 1
+		for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings","host_name":"Studio"}`))
+		assert(host_set_view(&h, "settings", `{"items":[
+			{"id":"permission_level","section":"sessions","card":"Safety","label":"Permission level","hint":"Strict, Balanced, or Free across Atlas, memory, skills, mods, and confirmations","kind":"button","command":"set_permission_level","this_mac_only":true,"value":"balanced"},
+			{"id":"confirm_policy","section":"sessions","card":"Safety prompts","label":"Caller confirmation rules","kind":"button","command":"set_confirm_policy","this_mac_only":true}
+		],
+		"choices":{"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"]},
+		"safety":{"permission_level":"balanced","dial_mods":"balanced","dial_atlas_memory":"balanced","dial_atlas_skills":"balanced"},
+		"confirm_policy":[
+			{"caller":"control","class":"library_write","mode":"auto"},
+			{"caller":"control","class":"settings_write","mode":"ask"},
+			{"caller":"control","class":"delete","mode":"ask"},
+			{"caller":"script","class":"fs_write","mode":"ask"}
+		]}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+			host_activate(&h, p)
+			tr := &h.profiles[p].tree
+			if waveb_find(tr, "section:safety") == 0 do waveb_fire(t, &h, p, "back")
+			waveb_fire(t, &h, p, "section:safety")
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			// Unified permission_level selector present; legacy 3-dial cards absent.
+			testing.expect(t, waveb_find(tr, "setting:permission_level") != 0, "permission_level setting shown")
+			for legacy in ([]string{"setting:dial_mods", "setting:dial_atlas_memory", "setting:dial_atlas_skills"}) {
+				testing.expectf(t, waveb_find(tr, legacy) == 0, "legacy %s must not be rendered", legacy)
+			}
+			// Concise summary and Trust-Root note shown; clean state has no mixed-dial or custom-override warnings.
+			summary_txt := strings.join(texts_in(tr, "setting:permission_level", "summary"), " ", context.temp_allocator)
+			testing.expect(t, strings.has_prefix(summary_txt, "Default behavior:") && strings.contains(summary_txt, "auto-runs reversible library edits"), "Balanced default summary shown")
+			testing.expect(t, has(texts_in(tr, "trust-root", "note"), "Even in Free mode, Deckhand never lets agents change permissions, add SSH machines/browsers/accounts, weaken sandbox flags, approve Lua mods, or self-update."), "Trust-Root note shown")
+			testing.expect_value(t, waveb_find(tr, "mixed-dials"), 0)
+			testing.expect_value(t, waveb_find(tr, "confirm-overrides-notice"), 0)
+			// Segments reflect Balanced selection and web read-only state.
+			for level in ([]string{"strict", "balanced", "free"}) {
+				btn := waveb_find(tr, fmt.tprintf("permission_level:%s", level))
+				testing.expectf(t, btn != 0 && (.Selected in tr.nodes[btn].flags) == (level == "balanced") && (.Disabled in tr.nodes[btn].flags) == (platform == "web"), "%s %d level %s", platform, p, level)
+			}
+			if platform == "web" {
+				testing.expect(t, has(texts_in(tr, "setting:permission_level", "current"), "Current: Balanced"), "web names current permission level")
+				testing.expect_value(t, waveb_find(tr, "toggle-confirm-overrides"), 0)
+			} else {
+				// Dispatches set_permission_level.
+				waveb_fire(t, &h, p, "permission_level:free", "press", "", `"action":"set_permission_level"`, `"level":"free"`)
+				// Fine-grained confirmation overrides start collapsed below Permission level.
+				testing.expect(t, strings.contains(strings.join(texts_in(tr, "confirm-disclosure", "sync"), " ", context.temp_allocator), "Synced to Balanced"), "synced confirmation summary shown")
+				testing.expect_value(t, waveb_find(tr, "control:library_write"), 0)
+				// Expanding reveals library_write and synced confirmations, and dispatches set_confirm_policy.
+				waveb_fire(t, &h, p, "toggle-confirm-overrides")
+				testing.expect(t, has(texts_in(tr, "control:library_write", "label"), "Library writes"), "library_write labeled cleanly")
+				auto_btn := waveb_find(tr, "control:library_write:auto")
+				testing.expect(t, auto_btn != 0 && .Selected in tr.nodes[auto_btn].flags, "Balanced syncs control library_write to auto")
+				waveb_fire(t, &h, p, "control:library_write:ask", "press", "", `"action":"set_confirm_policy"`, `"caller":"control"`, `"class":"library_write"`, `"mode":"ask"`)
+				// Collapsing hides overrides again.
+				waveb_fire(t, &h, p, "toggle-confirm-overrides")
+				testing.expect_value(t, waveb_find(tr, "control:library_write"), 0)
+			}
+
+			// Free description honestly warns about permanent deletions and peer concurrency caps.
+			h.view_rev += 1
+			assert(host_set_view(&h, "settings", `{"items":[
+				{"id":"permission_level","section":"sessions","card":"Safety","label":"Permission level","kind":"button","command":"set_permission_level","this_mac_only":true,"value":"free"}
+			],"choices":{"safety":["strict","balanced","free"]},"safety":{"permission_level":"free","dial_mods":"free","dial_atlas_memory":"free","dial_atlas_skills":"free","dials_mixed":false,"confirm_overrides_custom":false}}`))
+			host_update(&h)
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			free_summary := strings.join(texts_in(tr, "setting:permission_level", "summary"), " ", context.temp_allocator)
+			for needle in ([]string{"Default behavior:", "skill_purge", "adoption_purge", "subagent_profile_purge", "service_delete", "cannot be undone", "16 per owner / 32 global"}) {
+				testing.expectf(t, strings.contains(free_summary, needle), "%s Free summary contains %q", platform, needle)
+			}
+			testing.expect(t, !strings.contains(strings.to_lower(free_summary, context.temp_allocator), "uncapped peers"), "Free summary does not claim uncapped peers")
+
+			// Mixed legacy dials + custom confirmation overrides (Strict + Control Delete=Auto):
+			// disclose per-area overrides and custom overrides on BOTH macOS and web, and offer Mac-only normalize button.
+			h.view_rev += 1
+			if platform == "web" {
+				assert(host_set_view(&h, "settings", `{"items":[
+					{"id":"permission_level","section":"sessions","card":"Safety","label":"Permission level","kind":"button","command":"set_permission_level","this_mac_only":true,"value":"strict"}
+				],"choices":{"safety":["strict","balanced","free"]},"safety":{"permission_level":"strict","dial_mods":"strict","dial_atlas_memory":"free","dial_atlas_skills":"free","dials_mixed":true,"confirm_overrides_custom":true,"confirm_overrides_count":1}}`))
+			} else {
+				assert(host_set_view(&h, "settings", `{"items":[
+					{"id":"permission_level","section":"sessions","card":"Safety","label":"Permission level","kind":"button","command":"set_permission_level","this_mac_only":true,"value":"strict"}
+				],"choices":{"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"]},"safety":{"permission_level":"strict","dial_mods":"strict","dial_atlas_memory":"free","dial_atlas_skills":"free","dials_mixed":true,"confirm_overrides_custom":true,"confirm_overrides_count":1},
+				"confirm_policy":[{"caller":"control","class":"delete","mode":"auto"}]}`))
+			}
+			host_update(&h)
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			testing.expect(t, has(texts_in(tr, "mixed-dials", "note"), "Legacy per-area overrides active (Mods: Strict, Memory: Free, Skills: Free)."), "mixed dials notice disclosed on both platforms")
+			testing.expect(t, has(texts_in(tr, "confirm-overrides-notice", "note"), "Custom confirmation overrides are active — effective rules differ from the preset defaults."), "custom confirmation override notice shown on both platforms")
+			if platform == "web" {
+				testing.expect_value(t, waveb_find(tr, "normalize-dials"), 0)
+			} else {
+				norm := waveb_find(tr, "normalize-dials")
+				testing.expect(t, norm != 0 && uiir.str_get(tr, tr.nodes[norm].sem.label) == "Apply Strict uniformly", "Mac-only normalize button shown")
+				waveb_fire(t, &h, p, "normalize-dials", "press", "", `"action":"set_permission_level"`, `"level":"strict"`)
+				testing.expect(t, strings.contains(strings.join(texts_in(tr, "confirm-disclosure", "sync"), " ", context.temp_allocator), "Custom confirmation overrides active"), "disclosure sync reflects custom override")
+			}
+
+			// Restore clean Balanced fixture before next profile iteration.
+			h.view_rev += 1
+			assert(host_set_view(&h, "settings", `{"items":[
+				{"id":"permission_level","section":"sessions","card":"Safety","label":"Permission level","hint":"Strict, Balanced, or Free across Atlas, memory, skills, mods, and confirmations","kind":"button","command":"set_permission_level","this_mac_only":true,"value":"balanced"},
+				{"id":"confirm_policy","section":"sessions","card":"Safety prompts","label":"Caller confirmation rules","kind":"button","command":"set_confirm_policy","this_mac_only":true}
+			],
+			"choices":{"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"]},
+			"safety":{"permission_level":"balanced","dial_mods":"balanced","dial_atlas_memory":"balanced","dial_atlas_skills":"balanced","dials_mixed":false,"confirm_overrides_custom":false,"confirm_overrides_count":0},
+			"confirm_policy":[
+				{"caller":"control","class":"library_write","mode":"auto"},
+				{"caller":"control","class":"settings_write","mode":"ask"},
+				{"caller":"control","class":"delete","mode":"ask"},
+				{"caller":"script","class":"fs_write","mode":"ask"}
+			]}`))
+			host_update(&h)
+			testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+		}
 	}
 }

@@ -35,10 +35,15 @@ settings_registry_commands :: proc(t: ^testing.T) {
 		case .Switch, .Button, .Status, .List:
 		}
 	}
-	// the known ones (the grid and machines are this Mac's; the look is anyone's)
+	// the known ones (the grid, machines, and permission_level are this Mac's; the look is anyone's)
 	testing.expect(t, setting_this_mac_only(setting_by_id("notify_grid")), "notify grid")
 	testing.expect(t, setting_this_mac_only(setting_by_id("machine_add")), "machine_add")
 	testing.expect(t, !setting_this_mac_only(setting_by_id("look")), "look")
+	perm := setting_by_id("permission_level")
+	testing.expect(t, perm != nil && perm.command == "set_permission_level" && setting_this_mac_only(perm), "permission_level is registered and Mac-only")
+	for legacy in ([]string{"dial_mods", "dial_atlas_memory", "dial_atlas_skills"}) {
+		testing.expectf(t, setting_by_id(legacy) == nil, "legacy dial %s replaced by permission_level", legacy)
+	}
 	// the pi extensions' switches are the integration's optional extensions, all of them
 	v, err := json.parse_string(PI_EXTENSIONS_JSON, allocator = context.temp_allocator)
 	testing.expect(t, err == nil, "extensions.json")
@@ -108,4 +113,10 @@ settings_registry_search :: proc(t: ^testing.T) {
 	// a hint's words count ("redaction": Guardrails)
 	h = first("redaction", rows)
 	testing.expect(t, h.setting != nil && h.setting.id == "pi_ext_guardrails", "redaction")
+	// unified permission_level is found by safety/level/legacy-area keywords
+	for q in ([]string{"permission level", "permissions", "safety", "strict", "balanced", "free", "mods", "memory", "skills"}) {
+		found := false
+		for x in settings_search(q, rows) do if x.kind == .Setting && x.setting != nil && x.setting.id == "permission_level" do found = true
+		testing.expectf(t, found, "settings_search(%q) finds permission_level", q)
+	}
 }

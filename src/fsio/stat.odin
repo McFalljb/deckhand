@@ -36,9 +36,9 @@ stamp_of_stat :: proc(sb: ^posix.stat_t) -> Disk_Stamp {
 
 // stat(2) (symlinks followed) without opening anything: core:os's stat
 // opens the path, which blocks on a FIFO.
-stat_raw :: proc(path: string) -> (kind: Path_Kind, st: Disk_Stamp) {
+stat_raw :: proc(path: string, loc := #caller_location) -> (kind: Path_Kind, st: Disk_Stamp) {
 	sb: posix.stat_t
-	if posix.stat(note_io_c(strings.clone_to_cstring(path, context.temp_allocator)), &sb) != .OK do return .Missing, {}
+	if posix.stat(note_io_c(strings.clone_to_cstring(path, context.temp_allocator), loc), &sb) != .OK do return .Missing, {}
 	return kind_of_stat(&sb), stamp_of_stat(&sb)
 }
 
@@ -48,8 +48,8 @@ path_kind_raw :: proc(path: string) -> Path_Kind {
 }
 
 // lstat(2): a symlink is link (kind .Other), never followed.
-lstat_raw :: proc(path: string) -> (kind: Path_Kind, link: bool, st: Disk_Stamp) {
+lstat_raw :: proc(path: string, loc := #caller_location) -> (kind: Path_Kind, link: bool, st: Disk_Stamp) {
 	sb: posix.stat_t
-	if posix.lstat(note_io_c(strings.clone_to_cstring(path, context.temp_allocator)), &sb) != .OK do return .Missing, false, {}
+	if posix.lstat(note_io_c(strings.clone_to_cstring(path, context.temp_allocator), loc), &sb) != .OK do return .Missing, false, {}
 	return kind_of_stat(&sb), posix.S_ISLNK(sb.st_mode), stamp_of_stat(&sb)
 }

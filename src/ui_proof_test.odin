@@ -3929,20 +3929,80 @@ seq_reset :: proc(t: ^testing.T, b: ^UI_Host_Bridge, dirty: bool) -> (Seq_Seen, 
 }
 
 // All jobs' form is a modal drawn in place of the job's details (no scrim). Every sequence of three
-// of the user's actions around it (Seq_Step), from a clean form and (the second test) from one with
-// unsaved changes:
+// of the user's actions around it (Seq_Step), from a clean form (the _clean tests) and from one with
+// unsaved changes (_dirty), each walk in SEQ_PARTS parts:
 // after each step the edits are never lost (the same job's form shows them, or its note holds them,
 // or the user chose Discard), the window holds quit and new forms exactly while the form shown has
 // unsaved changes, at most one job form shows and it is the front modal, and the job selected in
 // the list only changes by a press on it with no form open.
 @(test)
-job_form_in_place_sequences_clean :: proc(t: ^testing.T) {seq_walk(t, dirty = false)}
+job_form_in_place_sequences_clean_1 :: proc(t: ^testing.T) {seq_walk(t, dirty = false, part = 0)}
 
 @(test)
-job_form_in_place_sequences_dirty :: proc(t: ^testing.T) {seq_walk(t, dirty = true)}
+job_form_in_place_sequences_clean_2 :: proc(t: ^testing.T) {seq_walk(t, dirty = false, part = 1)}
+
+@(test)
+job_form_in_place_sequences_clean_3 :: proc(t: ^testing.T) {seq_walk(t, dirty = false, part = 2)}
+
+@(test)
+job_form_in_place_sequences_clean_4 :: proc(t: ^testing.T) {seq_walk(t, dirty = false, part = 3)}
+
+@(test)
+job_form_in_place_sequences_clean_5 :: proc(t: ^testing.T) {seq_walk(t, dirty = false, part = 4)}
+
+@(test)
+job_form_in_place_sequences_clean_6 :: proc(t: ^testing.T) {seq_walk(t, dirty = false, part = 5)}
+
+@(test)
+job_form_in_place_sequences_clean_7 :: proc(t: ^testing.T) {seq_walk(t, dirty = false, part = 6)}
+
+@(test)
+job_form_in_place_sequences_clean_8 :: proc(t: ^testing.T) {seq_walk(t, dirty = false, part = 7)}
+
+@(test)
+job_form_in_place_sequences_dirty_1 :: proc(t: ^testing.T) {seq_walk(t, dirty = true, part = 0)}
+
+@(test)
+job_form_in_place_sequences_dirty_2 :: proc(t: ^testing.T) {seq_walk(t, dirty = true, part = 1)}
+
+@(test)
+job_form_in_place_sequences_dirty_3 :: proc(t: ^testing.T) {seq_walk(t, dirty = true, part = 2)}
+
+@(test)
+job_form_in_place_sequences_dirty_4 :: proc(t: ^testing.T) {seq_walk(t, dirty = true, part = 3)}
+
+@(test)
+job_form_in_place_sequences_dirty_5 :: proc(t: ^testing.T) {seq_walk(t, dirty = true, part = 4)}
+
+@(test)
+job_form_in_place_sequences_dirty_6 :: proc(t: ^testing.T) {seq_walk(t, dirty = true, part = 5)}
+
+@(test)
+job_form_in_place_sequences_dirty_7 :: proc(t: ^testing.T) {seq_walk(t, dirty = true, part = 6)}
+
+@(test)
+job_form_in_place_sequences_dirty_8 :: proc(t: ^testing.T) {seq_walk(t, dirty = true, part = 7)}
+
+// The walk in SEQ_PARTS processes, by the sequence's middle step (a prefix's sequences stay
+// together): each part pairs a middle step that leads somewhere (a prompt, a save, a reload, the
+// form closed) with one that is mostly refused or reaches nothing, so each part on its own reaches
+// every step and every kind of outcome; the pairs balance the parts' times (Reload is the slowest).
+@(private = "file")
+SEQ_PARTS :: 8
+@(private = "file")
+SEQ_MIDDLE := [SEQ_PARTS][2]Seq_Step {
+	{.Row, .Type},
+	{.Back, .Fail_Save},
+	{.New_Button, .Menu_Action},
+	{.Project_New, .Discard},
+	{.Reload, .Menu_New},
+	{.Esc, .Focus_New},
+	{.Toggle_Esc, .Keep},
+	{.Cancel, .Toggle_Save},
+}
 
 @(private = "file")
-seq_walk :: proc(t: ^testing.T, dirty: bool) {
+seq_walk :: proc(t: ^testing.T, dirty: bool, part: int) {
 	context.allocator = runtime.heap_allocator()
 	if !proof_setup(t) do return
 	dir := proof_data_dir("jobseq")
@@ -3960,7 +4020,11 @@ seq_walk :: proc(t: ^testing.T, dirty: bool) {
 	n_steps := len(Seq_Step)
 	total := 1
 	for _ in 0 ..< DEPTH do total *= n_steps
-	prompts, refusals, reloads_kept, saves, fails_kept, outside_closed, discards, ran, same_as_shorter := 0, 0, 0, 0, 0, 0, 0, 0, 0
+	total /= SEQ_PARTS // this part's
+	parts: [Seq_Step]int // the parts' middle steps: each step in exactly one
+	for pair in SEQ_MIDDLE do for st in pair do parts[st] += 1
+	for n, st in parts do if !testing.expectf(t, n == 1, "%v is the middle step of %d parts (want 1)", st, n) do return
+	prompts, refusals, reloads_kept, saves, fails_kept, outside_closed, discards, ran, same_as_shorter, resumed := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	reached: [Seq_Step]int // steps that reached the window
 	started := time.tick_now()
 	run: {
@@ -3968,21 +4032,46 @@ seq_walk :: proc(t: ^testing.T, dirty: bool) {
 		// with it is one without that step (the last step varies fastest: they come together)
 		dead: [DEPTH]Seq_Step
 		dead_len := 0
-		next: for code in 0 ..< total {
+		// the same rule for a last step that reached nothing: the window is where the prefix before
+		// it left it, so the next sequence with that prefix goes on from here (no reset and replay)
+		Seq_Path :: struct {
+			seen:               Seq_Seen,
+			was_dirty, flipped: bool,
+			selected:           string,
+		}
+		resume: Maybe(Seq_Path)
+		resume_steps: [DEPTH - 1]Seq_Step
+		next: for code in 0 ..< total * SEQ_PARTS {
 			steps: [DEPTH]Seq_Step
 			for &st, k in steps {
 				c := code
 				for _ in k + 1 ..< DEPTH do c /= n_steps
 				st = Seq_Step(c % n_steps)
 			}
+			if steps[1] != SEQ_MIDDLE[part][0] && steps[1] != SEQ_MIDDLE[part][1] do continue
 			if dead_len > 0 && slice.equal(steps[:dead_len], dead[:dead_len]) {
 				same_as_shorter += 1
 				continue
 			}
-			seen, opened := seq_reset(t, &b, dirty)
-			if !opened do break run
+			seen: Seq_Seen
 			was_dirty, flipped, selected := dirty, false, "a"
-			for step, k in steps {
+			from := 0
+			if p, ok := resume.?; ok && slice.equal(steps[:DEPTH - 1], resume_steps[:]) {
+				seen, was_dirty, flipped, selected = p.seen, p.was_dirty, p.flipped, p.selected
+				from = DEPTH - 1
+				resumed += 1
+			} else {
+				opened: bool
+				seen, opened = seq_reset(t, &b, dirty)
+				if !opened do break run
+			}
+			resume = nil
+			for k in from ..< DEPTH {
+				step := steps[k]
+				if k == DEPTH - 1 {
+					copy(resume_steps[:], steps[:])
+					resume = Seq_Path{seen, was_dirty, flipped, selected}
+				}
 				before, dirty_before := seen, was_dirty
 				tab, focus := state.layout.left_tab, strings.clone(state.focus_widget, context.temp_allocator)
 				did := seq_do(t, &b, step, before)
@@ -4001,6 +4090,8 @@ seq_walk :: proc(t: ^testing.T, dirty: bool) {
 						same_as_shorter += 1
 						continue next
 					}
+				} else if k == DEPTH - 1 {
+					resume = nil // the window moved on: the next sequence starts over
 				}
 				if did.toggled do flipped = !flipped
 				same := before.form != 0 && seen.form != 0 && seen.who == before.who
@@ -4044,10 +4135,13 @@ seq_walk :: proc(t: ^testing.T, dirty: bool) {
 			ran += 1
 		}
 	}
-	fmt.printfln("job form sequences from a %s form: %d ran and %d the same as a shorter one, of %d, in %v; prompts %d, refusals %d, reloads kept %d, saves %d, failed saves kept %d, outside presses closed %d, discards %d",
-		dirty ? "dirty" : "clean", ran, same_as_shorter, total, time.tick_since(started), prompts, refusals, reloads_kept, saves, fails_kept, outside_closed, discards)
+	fmt.printfln("job form sequences from a %s form, part %d of %d: %d ran (%d going on from the last one's prefix) and %d the same as a shorter one, of %d, in %v; prompts %d, refusals %d, reloads kept %d, saves %d, failed saves kept %d, outside presses closed %d, discards %d",
+		dirty ? "dirty" : "clean", part + 1, SEQ_PARTS, ran, resumed, same_as_shorter, total, time.tick_since(started), prompts, refusals, reloads_kept, saves, fails_kept, outside_closed, discards)
 	testing.expect(t, ran + same_as_shorter == total, "every sequence ran, or one without a step that reached nothing")
-	testing.expect(t, prompts > 0 && refusals > 0 && reloads_kept > 0 && saves > 0 && fails_kept > 0 && outside_closed > 0 && discards > 0, "every kind of outcome happened")
+	// (from a dirty form, a clean one to press outside of takes a save, then New job: only the part
+	// whose middle step is New_Button gets there)
+	outside_reachable := !dirty || SEQ_MIDDLE[part][0] == .New_Button || SEQ_MIDDLE[part][1] == .New_Button
+	testing.expect(t, prompts > 0 && refusals > 0 && reloads_kept > 0 && saves > 0 && fails_kept > 0 && (outside_closed > 0 || !outside_reachable) && discards > 0 && resumed > 0, "every kind of outcome happened")
 	for n, step in reached do testing.expectf(t, n > 0, "%v reached the window (%v)", step, reached)
 }
 

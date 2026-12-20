@@ -110,6 +110,7 @@ export class AgySession {
 		let self!: AgySession;
 		const calls = new ToolCallTracker();
 		const answer = o.answer;
+		const onAgentRequest = o.onAgentRequest;
 		const conn = new AcpConnection(o.agyPath, o.args ?? ["acp"], {
 			cwd: o.cwd,
 			makeRunDir: o.makeRunDir,
@@ -123,7 +124,7 @@ export class AgySession {
 				o.onUpdate?.(p);
 			},
 			...(answer ? { answer: (m: string, p: any) => (self?.closed ? answerAgentRequest(m, p) : answer(m, calls.withTracked(m, p))) } : {}),
-			onAgentRequest: o.onAgentRequest,
+			...(onAgentRequest ? { onAgentRequest: (m: string, p: any, a: unknown) => { if (!self?.closed) onAgentRequest(m, p, a); } } : {}),
 			onSignIn: (url) => (self?.closed ? undefined : o.signIn ? o.signIn.showLink(url) : self?.sawSignIn(url)),
 			onExit: () => o.onExit?.(),
 		});

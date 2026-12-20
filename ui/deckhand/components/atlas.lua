@@ -453,6 +453,11 @@ local function body(p, st, compact)
 			label = item.name,
 			active = active, icon = item.id == "chat" and "file_shell" or nil, fg = (active or item.id == "inbox" and pending > 0) and "atlas_accent" or "text_secondary",
 			on_press = ui.intent("section", {id = item.id, serial = p.want_serial, direct = p.target ~= nil, leave = shown and p.main ~= 0 and p.main or nil})}
+		if item.id == "chat" and not compact and p.home ~= 0 and p.tab > 0 then
+			tabs[#tabs + 1] = kit.icon_button{key = "restart", icon = "refresh", dense = true, fg = "text_secondary", focus_order = -1,
+				label = "Restart " .. p.name,
+				on_press = deck.act("restart_session", {session = p.home, tab_id = p.tab})}
+		end
 		if item.id == "inbox" and pending > 0 then
 			tabs[#tabs + 1] = ui.badge{key = "pending", tostring(pending), fg = "atlas_accent", bg = "atlas_sel"}
 		end
@@ -473,13 +478,12 @@ local function body(p, st, compact)
 			ui.text{key = "section", not shown and sec == "chat" and "Across projects" or title, weight = "semibold", w = "grow", clip = true},
 			kit.button{key = "back", label = "← Back", ui.tooltip{key = "tip", p.back}, border = "atlas_line", on_press = ui.intent("back", {focus = p.focus})},
 			kit.icon_button{key = "settings", label = "Open settings", icon = "sliders", on_press = deck.act("set_focus", {widget = "settings"})},
+			not compact and kit.icon_button{key = "inspect_ui", label = "Inspect UI · point at an element or region", icon = "compose", dense = true, fg = "text_secondary",
+				on_press = ui.intent("inspect_ui", {web = p.web})} or false,
 			not compact and (p.sheet or not p.right) and kit.icon_button{key = "inspector", label = "Show Inspector", icon = "sidebar_right",
 				on_press = p.sheet and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})} or false},
 		ui.row{key = "tab_bar", align = "center", bg = "atlas_bg",
-			ui.scroll{key = "sections", axis = "x", grow = 1, ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}},
-			not shown and sec == "chat" and ui.button{key = "model_picker", label = "Model", icon = "chevron_down", min_h = 32, pad = {0, 8}, fg = "atlas_accent", bg = "atlas_sel",
-				on_press = p.web and deck.act("agent_model_picker", {}) or {kind = "native", action = "agent_model", args = {}},
-				ui.tooltip{key = "tip", "Change the model: pi's model selector ⌃L"}} or false},
+			ui.scroll{key = "sections", axis = "x", grow = 1, ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}}},
 		ui.separator{key = "section_line"},
 		p.notes ~= "" and ui.text{key = "notes_warning", p.notes, pad = 8, role = "alert", tone = "waiting", wrap = true},
 		shown and opened(p, shown) or sec == "chat" and chat(p) or ui.scroll{key = "content", grow = 1,
@@ -522,7 +526,7 @@ return ui.component{
 			for _, f in ipairs(changes.files or {}) do if f.selected then change = f; break end end
 		end
 		return {
-			main = main, opened = opened, shown = shown, change = change,
+			home = home, main = main, opened = opened, shown = shown, change = change,
 			back = back, clearance = local_window and desk.left_open == false, right = desk.right_open ~= false, sheet = (v.client.width_class or "wide") ~= "wide",
 			allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
 			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = (w.boot or "") .. ":" .. (w.atlas_serial or 0), result = w.last_result or {},
@@ -536,6 +540,9 @@ return ui.component{
 	end,
 	render = function(p, st, ctx) return body(p, st, ctx.profile == "compact") end,
 	intents = {
+		inspect_ui = function(_, a)
+			if not a.web then deck.actions.dispatch{kind = "native", action = "inspect_ui"} end
+		end,
 		back = function(st, a)
 			-- Menu deep links can show Atlas without ever opening the Home session.
 			st.pending, st.undo_since = nil, nil

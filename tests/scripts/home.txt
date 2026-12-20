@@ -24,12 +24,13 @@ type hello home
 wait 300
 assert_screen hello home
 shot home/open
-# the Model button: pi's model selector key (Ctrl+L) into Atlas's terminal
+# Atlas top bar & tab bar: Inspect UI in header, Restart beside Chat, no Model button in tab bar
+assert_no_node tab_bar/model_picker
+assert_node header/inspect_ui Inspect UI · point at an element or region
+assert_node tab_bar/sections/list/restart Restart Atlas
+# agent_model_picker: pi's model selector key (Ctrl+L) into Atlas's terminal
 # once pi reports its status (the fake echoes it as ^L)
-hovernode tab_bar/model_picker
-eventually
-assert_tip Change the model: pi's model selector ⌃L
-clicknode tab_bar/model_picker
+ui_command {"type":"agent_model_picker"}
 wait 200
 command {"type":"pi.status","tab_id":$hometab,"agent":"idle","waiting":false}
 wait 300

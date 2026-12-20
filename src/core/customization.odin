@@ -1191,7 +1191,7 @@ customization_write_native_file_json :: proc(b: ^strings.Builder, nf: Native_Ins
 	strings.write_string(b, `]}`)
 }
 
-@(private = "file")
+@(private = "package")
 customization_target_to_file :: proc(target: string) -> (norm_target, fname: string, ok: bool) {
 	t := strings.to_lower(strings.trim_space(target), context.temp_allocator)
 	if t == "global" do return "global", "AGENTS.md", true

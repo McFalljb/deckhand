@@ -570,18 +570,11 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 	info := &state.reload.claude
 	#partial switch c in cmd {
 	case Claude_Restart_Changed:
-		kh := agent_tab_harness(c.harness)
-		if kh == .Agy do return fail("Antigravity tabs have no reload bar yet"), false
-		codex := kh == .Codex
-		copilot := kh == .Copilot
-		if codex {
-			info = &state.reload.codex
-			if c.update do return fail("Codex tabs have no update bar"), false
-		} else if copilot {
-			info = &state.reload.copilot
-			if c.update do return fail("Copilot tabs have no update bar"), false
-		}
-		name := codex ? "Codex" : copilot ? "Copilot" : "Claude"
+		spec := harness_spec(agent_tab_harness(c.harness))
+		name := spec.short_name
+		if !spec.reload_bar do return fail(fmt.tprintf("%s tabs have no reload bar yet", name)), false
+		if c.update && !spec.update_bar do return fail(fmt.tprintf("%s tabs have no update bar", name)), false
+		info = spec.reload
 		now := make([dynamic]^Tab, context.temp_allocator)
 		later := make([dynamic]^Tab, context.temp_allocator)
 		cut := make([dynamic]^Tab, context.temp_allocator)
@@ -601,14 +594,16 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 			}
 		}
 		if len(now) + len(later) == 0 {
-			if len(cut) > 0 do return fail(codex ? "no Codex tab here has a conversation yet (or Deckhand's hooks did not run there): new settings apply when you restart it" : copilot ? "no Copilot tab here has a conversation yet (or Deckhand's hooks did not run there): new settings apply when you restart it" : "no Claude tab here has reported its conversation (its plugin's hooks did not run): restart it by hand"), false
+			if len(cut) > 0 {
+				if spec.update_bar do return fail("no Claude tab here has reported its conversation (its plugin's hooks did not run): restart it by hand"), false
+				return fail(fmt.tprintf("no %s tab here has a conversation yet (or Deckhand's hooks did not run there): new settings apply when you restart it", name)), false
+			}
 			if c.all do return fail(fmt.tprintf("no %s tab is running", name)), false
 			return fail(c.update ? "no Claude tab runs an older Claude Code" : fmt.tprintf("no %s tab needs a restart", name)), false
 		}
 		n := len(now) + len(later)
 		what := fmt.tprintf("restart %d Claude tab%s%s? Each resumes its conversation; background work Claude started there (background shells, monitors) stops.", n, n == 1 ? "" : "s", c.update && !c.all ? fmt.tprintf(" on Claude Code %s", claude_version_label(info.version)) : "")
-		if codex do what = fmt.tprintf("restart %d Codex tab%s? Each resumes its conversation; what Codex runs there now (its commands, background terminals) stops.", n, n == 1 ? "" : "s")
-		if copilot do what = fmt.tprintf("restart %d Copilot tab%s? Each resumes its conversation; what Copilot runs there now (its commands, background terminals) stops.", n, n == 1 ? "" : "s")
+		if !spec.update_bar do what = fmt.tprintf("restart %d %s tab%s? Each resumes its conversation; what %s runs there now (its commands, background terminals) stops.", n, name, n == 1 ? "" : "s", name)
 		if len(later) > 0 do what = fmt.tprintf("%s %d busy tab%s wait%s until idle.", what, len(later), len(later) == 1 ? "" : "s", len(later) == 1 ? "s" : "")
 		// what runs there now, as Claude's last turn reported it (claude_panels.odin)
 		for x in ([][dynamic]^Tab{now, later}) do for t in x do if bg := claude_background_names(t.id); bg != "" do what = fmt.tprintf("%s Running in %s: %s.", what, cut_utf8(one_line(t.title, context.temp_allocator), 40), bg)
@@ -753,7 +748,7 @@ Src :: struct {
 	keys_ok: bool, // .Keys, .Toml: digest is of a file that parsed (one that does not keeps the last)
 }
 
-@(private = "file")
+@(private = "package")
 Watcher :: struct {
 	srcs:      [dynamic]Src,
 	key:       string, // the running tabs' folders the sources were built for (owned)
@@ -777,13 +772,7 @@ cws: [Harness]Watcher
 
 // The bars' model of a harness (State.reload.claude, State.reload.codex, State.reload.agy, State.reload.copilot).
 claude_reload_info :: proc(h: Harness) -> ^Claude_Reload_Info {
-	switch agent_tab_harness(h) {
-	case .Codex:   return &state.reload.codex
-	case .Agy:     return &state.reload.agy
-	case .Copilot: return &state.reload.copilot
-	case .Claude, .Pi:
-	}
-	return &state.reload.claude
+	return harness_spec(agent_tab_harness(h)).reload
 }
 
 // Forgets the watchers' state (tests).
@@ -1159,59 +1148,7 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 	w := &cws[h]
 	old := w.srcs
 	w.srcs = {}
-	if len(cwds) > 0 && h == .Codex do codex_sources(w, cwds)
-	else if len(cwds) > 0 && h == .Agy do agy_sources(w, cwds)
-	else if len(cwds) > 0 && h == .Copilot do copilot_sources(w, cwds)
-	else if len(cwds) > 0 {
-		ids := credential_ids() // the sign-in files' ids, once for every source
-		// each running tab's account's config folder (claude_accounts.odin), for its tabs only
-		accts := accounts_now(.Claude)
-		if len(accts) == 0 do accts = []string{claude_config_dir()} // none running: the default's
-		for cfg in accts {
-			sc := account_scope(cfg, .Claude)
-			add(w, fmt.tprintf("%s/CLAUDE.md", cfg), sc, .File, ids)
-			for d in RESTART_FOLDERS do add(w, fmt.tprintf("%s/%s", cfg, d), sc, .Folder, ids)
-			for d in NEW_FOLDERS do add(w, fmt.tprintf("%s/%s", cfg, d), sc, .Exists, ids)
-			add(w, fmt.tprintf("%s/settings.json", cfg), sc, .Keys, ids)
-		}
-		if plugin := claude_plugin_dir(); plugin != "" {
-			for f in PLUGIN_FILES do add(w, fmt.tprintf("%s/%s", plugin, f), "", .File, ids)
-			add(w, fmt.tprintf("%s/agents", plugin), "", .Folder, ids)
-		}
-		// Deckhand unified instructions (Claude-relevant files only; cold-start safe) & exported Claude skill plugin dirs.
-		if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
-			add(w, fmt.tprintf("%s/AGENTS.md", idir), "", .File, ids)
-			add(w, fmt.tprintf("%s/CLAUDE.md", idir), "", .File, ids)
-			add(w, fmt.tprintf("%s/overrides.json", idir), "", .File, ids)
-			add(w, fmt.tprintf("%s/agents", idir), "", .Subagent_Profiles, ids)
-		}
-		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
-			add(w, fmt.tprintf("%s/claude-plugin/skills", exp_root), "", .Folder, ids)
-			for c in cwds {
-				if canon := skills_canonical_cwd(c, context.temp_allocator); canon != "" {
-					if h := skill_project_hash(canon, context.temp_allocator); h != "" {
-						add(w, fmt.tprintf("%s/claude-projects/%s/skills", exp_root, h), c, .Folder, ids)
-					}
-				}
-			}
-		}
-		for c in cwds {
-			// instructions: the cwd (watched for being made) and every folder above it
-			d, _ := filepath.clean(c, context.temp_allocator)
-			for i := 0; i < 32; i += 1 {
-				for name in ([]string{"CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"}) {
-					p := fmt.tprintf("%s/%s", d == "/" ? "" : d, name)
-					if d == c || path_kind(p) == .File do add(w, p, d, .File, ids)
-				}
-				if d == "/" || d == "" || d == "." do break
-				d = filepath.dir(d)
-			}
-			add(w, fmt.tprintf("%s/.mcp.json", c), c, .File, ids)
-			for f in RESTART_FOLDERS do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Folder, ids)
-			for f in NEW_FOLDERS do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Exists, ids)
-			for f in ([]string{"settings.json", "settings.local.json"}) do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Keys, ids)
-		}
-	}
+	if len(cwds) > 0 do harness_spec(h).reload_sources(w, cwds)
 	for &s in w.srcs {
 		for &o in old do if o.path == s.path && o.kind == s.kind {
 			s.pk, s.stamp, s.digest, s.keys_ok = o.pk, o.stamp, o.digest, o.keys_ok
@@ -1225,11 +1162,63 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 	delete(old)
 }
 
+@(private = "package")
+claude_sources :: proc(w: ^Watcher, cwds: []string) {
+	ids := credential_ids() // the sign-in files' ids, once for every source
+	// each running tab's account's config folder (claude_accounts.odin), for its tabs only
+	accts := accounts_now(.Claude)
+	if len(accts) == 0 do accts = []string{claude_config_dir()} // none running: the default's
+	for cfg in accts {
+		sc := account_scope(cfg, .Claude)
+		add(w, fmt.tprintf("%s/CLAUDE.md", cfg), sc, .File, ids)
+		for d in RESTART_FOLDERS do add(w, fmt.tprintf("%s/%s", cfg, d), sc, .Folder, ids)
+		for d in NEW_FOLDERS do add(w, fmt.tprintf("%s/%s", cfg, d), sc, .Exists, ids)
+		add(w, fmt.tprintf("%s/settings.json", cfg), sc, .Keys, ids)
+	}
+	if plugin := claude_plugin_dir(); plugin != "" {
+		for f in PLUGIN_FILES do add(w, fmt.tprintf("%s/%s", plugin, f), "", .File, ids)
+		add(w, fmt.tprintf("%s/agents", plugin), "", .Folder, ids)
+	}
+	// Deckhand unified instructions (Claude-relevant files only; cold-start safe) & exported Claude skill plugin dirs.
+	if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
+		add(w, fmt.tprintf("%s/AGENTS.md", idir), "", .File, ids)
+		add(w, fmt.tprintf("%s/CLAUDE.md", idir), "", .File, ids)
+		add(w, fmt.tprintf("%s/overrides.json", idir), "", .File, ids)
+		add(w, fmt.tprintf("%s/agents", idir), "", .Subagent_Profiles, ids)
+	}
+	if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
+		add(w, fmt.tprintf("%s/claude-plugin/skills", exp_root), "", .Folder, ids)
+		for c in cwds {
+			if canon := skills_canonical_cwd(c, context.temp_allocator); canon != "" {
+				if h := skill_project_hash(canon, context.temp_allocator); h != "" {
+					add(w, fmt.tprintf("%s/claude-projects/%s/skills", exp_root, h), c, .Folder, ids)
+				}
+			}
+		}
+	}
+	for c in cwds {
+		// instructions: the cwd (watched for being made) and every folder above it
+		d, _ := filepath.clean(c, context.temp_allocator)
+		for i := 0; i < 32; i += 1 {
+			for name in ([]string{"CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"}) {
+				p := fmt.tprintf("%s/%s", d == "/" ? "" : d, name)
+				if d == c || path_kind(p) == .File do add(w, p, d, .File, ids)
+			}
+			if d == "/" || d == "" || d == "." do break
+			d = filepath.dir(d)
+		}
+		add(w, fmt.tprintf("%s/.mcp.json", c), c, .File, ids)
+		for f in RESTART_FOLDERS do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Folder, ids)
+		for f in NEW_FOLDERS do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Exists, ids)
+		for f in ([]string{"settings.json", "settings.local.json"}) do add(w, fmt.tprintf("%s/.claude/%s", c, f), c, .Keys, ids)
+	}
+}
+
 // What a running Codex reads only when it starts (codex_file_class), as sources: each running
 // tab's home's CODEX_RESTART_FILES (config.toml by codex_config_digest) and CODEX_POLLED_FOLDERS
 // (stamps and folder digests; nothing else in a home, which add refuses anyway: codex_credential),
 // and the project's instructions in every folder codex_project_dirs names, there or not yet.
-@(private = "file")
+@(private = "package")
 codex_sources :: proc(w: ^Watcher, cwds: []string) {
 	ids := credential_ids()
 	accts := accounts_now(.Codex)
@@ -1255,7 +1244,7 @@ codex_sources :: proc(w: ^Watcher, cwds: []string) {
 
 // What a running Antigravity tab reads at SessionStart / plugin load: Deckhand unified instructions
 // (AGENTS.md, agy.md, overrides.json) and exported agy-plugin / agy-projects skills.
-@(private = "file")
+@(private = "package")
 agy_sources :: proc(w: ^Watcher, cwds: []string) {
 	ids := credential_ids()
 	if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
@@ -1279,7 +1268,7 @@ agy_sources :: proc(w: ^Watcher, cwds: []string) {
 // What a running Copilot tab reads at start: allowed config files/folders in $COPILOT_HOME,
 // Deckhand's bundled Copilot plugin, unified instructions (AGENTS.md, copilot.md, overrides.json),
 // exported copilot-plugin / copilot-projects skills, and repo .github/copilot-instructions.md / AGENTS.md.
-@(private = "file")
+@(private = "package")
 copilot_sources :: proc(w: ^Watcher, cwds: []string) {
 	ids := credential_ids()
 	if ch := strings.trim_right(copilot_home(), "/"); ch != "" {

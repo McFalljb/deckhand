@@ -3,9 +3,9 @@
 This is the reference for Deckhand's programmable interface: the contract a Lua UI component is
 written against, how a user override or a mod extends or replaces a stock component, what stays
 protected, and how a broken file is reported and recovered from. It matches `ui/api.lua`
-revision 1 (`API_REVISION = 1`, `IR_WIRE = 1`); a unit test (`src/uilua/api_contract_test.odin`)
-fails when this page, `ui/api.lua` and the Odin sources (`src/uiir`, `src/lua_sandbox/ui_vm.odin`,
-`src/uilua`) drift apart. The design behind it is
+revision 1 (`API_REVISION = 1`, `IR_WIRE = 1`); unit tests (`src/uilua/api_contract_test.odin`,
+`src/core/ui_view_test.odin`) fail when this page, `ui/api.lua` and the Odin sources (`src/uiir`, `src/lua_sandbox/ui_vm.odin`,
+`src/uilua`, `src/core/ui_view*.odin`) drift apart. The design behind it is
 [W01 §3](programmable-ide/W01-ARCHITECTURE.md#3-shared-lua-ui-contract). There is no
 compatibility promise before 1.0: a component says which revision it was written for
 (`api = 1`), and another revision is refused with a diagnostic, never run half-understood.
@@ -421,7 +421,8 @@ tree is refused unless that node's action is unchanged.
   makes a core action; `deck.exec(spec)` runs a command (an intent's effect).
 - `deck.actions`: `deck.actions.dispatch`, `deck.actions.list`, `deck.actions.applicable`.
 - `deck.timer`: `deck.timer.after``(ms, intent_name)` runs an intent later.
-- `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `navigation`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`. `deck.view.client` is
+- `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `desk`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`, `actions`, `navigation`, `library`, `services`.
+  Bundled-only selectors: `library`. `deck.view.client` is
   `{profile, platform, width_class, caps}` (`platform` is `"web"` in a browser).
   `deck.view.client.width_class` is `"wide"` at 1200+ logical points, `"medium"` at 960–1199,
   and `"narrow"` below 960 or for every compact profile. Width is adjusted for enlarged UI
@@ -557,6 +558,10 @@ tree is refused unless that node's action is unchanged.
   - On web `tools.instructions.project_files[]` names `AGENTS.md` and `CLAUDE.md` with a
     checked `handle` for `show_file` or a disabled `reason`. With `create=true`, pass that
     handle to `create_file` instead; only a successful exclusive create opens the editor.
+  - `desk` shares `status`'s session and layout fields but reports `atlas_focus` and `files_focus`
+    instead of the focus widget and target. `actions` lists browser palette actions and their
+    availability while the palette, settings or shortcuts are open. `services` lists this Mac's
+    services and whether the caller may run, save or delete them.
   - `navigation` carries `focus_widget`, optional
     `focus_target`, `left_tab`, `left_open` and `home_open` without the active tab or pane geometry.
     The bundled-only `library` selector reads an immutable worker snapshot while the finder, palette
@@ -565,7 +570,7 @@ tree is refused unless that node's action is unchanged.
     The browser's bundled Chats search receives opaque transcript handles, not message excerpts.
 - `deck.ui`: `deck.ui.extend`, `deck.ui.replace`, `deck.ui.layout`, `deck.ui.theme`, `deck.ui.command`, `deck.ui.keybinding`, `deck.ui.inspect`, `deck.ui.restore`, `deck.ui.choose` (and `deck.ui.api`):
   - `deck.ui.extend(slot, component_id, {order = n})`: place a component in a slot, ordered by
-    `order` then id. Slots of the stock shell: `workspace.navigator`, `workspace.work`, `workspace.inspector`, `workspace.overlay`, `workspace.jobs`, `inspector.sections`.
+    `order` then id. Slots of the stock shell: `workspace.navigator`, `workspace.work`, `workspace.inspector`, `workspace.overlay`, `workspace.jobs`, `inspector.sections`, `picker.library`.
   - `deck.ui.replace(component_id, by_id, {wrap = true})`: put `by_id` in the component's place;
     with `wrap`, `ctx.original()` places the original inside it.
   - `deck.ui.layout(name, render | ui.component{...})`: a root layout the user may pick.

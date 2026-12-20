@@ -376,7 +376,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		bad(&d, "no frontmatter (the note must start with ---)")
 		return
 	}
-	vals, keys, ferr := fm_parse_flat(front, .Strict)
+	vals, keys, ferr := fm_parse_flat(front)
 	if ferr != "" {
 		bad(&d, ferr)
 		return
@@ -741,7 +741,7 @@ yaml_quote :: proc(s: string) -> string {
 	// "- x", "? x": a list item or a key to YAML; quoted
 	plain := s != "" && strings.index_any(s, "#:\"'[]{}|>&*!%@`,\\") < 0 && s == strings.trim_space(s) && s[0] != '-' && s[0] != '?'
 	if plain do return s
-	return fm_quote_double(s, escape_cr = false, escape_tab = true, allocator = context.temp_allocator)
+	return fm_quote_double(s, allocator = context.temp_allocator)
 }
 
 // ---- the report (§7) ----
@@ -961,7 +961,7 @@ note_front_values :: proc(text: string) -> (vals: map[string]string, err: string
 	front, _, _, has := note_split(text)
 	vals = make(map[string]string, context.temp_allocator)
 	if !has do return vals, "no frontmatter (the note must start with ---)", false
-	fm, _, ferr := fm_parse_flat(front, .Strict)
+	fm, _, ferr := fm_parse_flat(front)
 	if ferr != "" do return vals, ferr, false
 	for k, v in fm do if !v.is_list do vals[k] = v.s
 	return vals, "", true
@@ -971,7 +971,7 @@ note_front_values :: proc(text: string) -> (vals: map[string]string, err: string
 note_front_list_values :: proc(text, key: string) -> (items: []string, ok: bool) {
 	front, _, _, has := note_split(text)
 	if !has do return nil, false
-	fm, _, ferr := fm_parse_flat(front, .Strict)
+	fm, _, ferr := fm_parse_flat(front)
 	if ferr != "" do return nil, false
 	v, found := fm[key]
 	if !found do return nil, false

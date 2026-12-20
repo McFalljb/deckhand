@@ -51,9 +51,15 @@
 @unit | | | | src/core/fs_read.odin
 @unit | | | | src/core/fsio.odin
 @unit | | | | src/core/fsio_cred.odin
+@unit | | | | src/core/fsio_stage.odin
 @unit | | | | src/core/fsio_write.odin
 @unit | | | | src/core/fsnap.odin
+@unit | | | | src/core/harness_agy.odin
 @unit | | | | src/core/harness_caps.odin
+@unit | | | | src/core/harness_claude.odin
+@unit | | | | src/core/harness_codex.odin
+@unit | | | | src/core/harness_copilot.odin
+@unit | | | | src/core/harness_pi.odin
 @unit | | | | src/core/hello_proof.odin
 @unit | | | | src/core/instance.odin
 @unit | | | | src/core/ledger.odin
@@ -86,6 +92,11 @@
 @unit | | | | src/core/toml.odin
 @unit | | | | src/core/tool_calls.odin
 @unit | | | | src/core/tool_catalog.odin
+@unit | | | | src/core/transcript_claude.odin
+@unit | | | | src/core/transcript_codex.odin
+@unit | | | | src/core/transcript_copilot.odin
+@unit | | | | src/core/transcript_pi.odin
+@unit | | | | src/core/transcript_stream.odin
 @unit | | | | src/core/ui_control_plane.odin
 @unit | | | | src/core/ui_library.odin
 @unit | | | | src/core/ui_palette.odin
@@ -238,4 +249,4 @@ services-stopall    | full     |                       |   40 | src/core/service
 services-orphan     | full     |                       |   20 | src/core/services*.odin src/coremain/svc_run.odin src/coremain/serve.odin src/core/holder_client.odin src/core/holder_adopt.odin src/core/holder_recover.odin src/core/machine_page.odin tests/scripts/services-* tests/scripts/svc-server.py
 services-holder-away | full     | idle                  |   60 | src/core/services*.odin src/coremain/svc_run.odin src/coremain/serve.odin src/core/holder_client.odin src/core/holder_adopt.odin src/core/holder_recover.odin src/core/machine_page.odin tests/scripts/services-* tests/scripts/svc-server.py
 services-group      | full     |                       |   20 | src/core/services*.odin src/coremain/svc_run.odin src/coremain/serve.odin src/core/holder_client.odin src/core/holder_adopt.odin src/core/machine_page.odin tests/scripts/services-* tests/scripts/svc-server.py
-services-page       | full     |                       |   25 | ui/deckhand/components/services.lua ui/deckhand/components/navigation.lua ui/deckhand/root.lua src/core/ui_view.odin src/ui_host_bridge.odin tests/scripts/services-page.* tests/scripts/svc-server.py
+services-page       | full     |                       |   25 | ui/deckhand/components/services.lua ui/deckhand/components/navigation.lua ui/deckhand/root.lua src/core/ui_view.odin src/core/ui_view_automation.odin src/ui_host_bridge.odin tests/scripts/services-page.* tests/scripts/svc-server.py

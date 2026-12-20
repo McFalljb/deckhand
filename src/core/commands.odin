@@ -2230,14 +2230,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return {ok = true}, true
 	case Set_Claude_Default_Flags:
 		agent_tab_harness_check(c.harness)
-		on := &state.settings.claude_skip_permissions
-		warning := CLAUDE_SKIP_CONFIRM
-		switch c.harness {
-		case .Codex:       on, warning = &state.settings.codex_full_access, CODEX_FULL_ACCESS_CONFIRM
-		case .Agy:         return fail("Antigravity tabs have no such default: agy's own prompts are its approvals (give --dangerously-skip-permissions as a tab's flag)"), false
-		case .Copilot:     return fail("Copilot tabs have no such default: give --allow-all or --yolo in Copilot default flags or as a tab's flag"), false
-		case .Claude, .Pi:
-		}
+		spec := harness_spec(agent_tab_harness(c.harness))
+		on, warning := spec.permission_default, spec.permission_notice
+		if on == nil do return fail(warning), false
 		if on^ == c.skip_permissions do return {ok = true}, false
 		// on: the user confirms first, with the warning (a saved setting coming back does not ask)
 		if c.skip_permissions && caller.kind != .Internal {
@@ -3976,85 +3971,12 @@ EXPECT_CWD_SH :: `if [ -n "${DECKHAND_EXPECT_CWD:-}" ] || [ -n "${DECKHAND_EXPEC
 // atlas: Atlas's start (its desk skill, through the same folder as its -e).
 @(private = "file")
 start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false, project_id: u64 = 0, defaults := false, restarting := false) -> bool {
-	argv: [dynamic]string
-	// A login shell finds pi on the user's PATH (from Finder or the Dock, PATH
-	// is the interactive shell's: login_env.odin). DECKHAND_CMD replaces pi (benchmarks: e.g.
-	// "cat big.log"); it sees the pi arguments as "$@". Test mode fails closed (pi_tab_cmd).
-	// the pi this start runs, decided once: its version decides `-e` and the tab starts it
-	bin := hook_env(.Cmd) != "" ? "" : harness_path(.Pi) // DECKHAND_CMD replaces pi: none
-	pi_start_bin = bin
-	defer pi_start_bin = ""
-	verify_cwd := expect_dev != 0 || expect_ino != 0
-	script := verify_cwd ? strings.concatenate({NOTES_DIR_SH, EXPECT_CWD_SH, pi_tab_cmd(bin)}, context.temp_allocator) : strings.concatenate({NOTES_DIR_SH, pi_tab_cmd(bin)}, context.temp_allocator)
-	argv = shell_script_argv(login_shell(), script, "pi") // fish and co.: /bin/sh; the notes root again after the profile (folders.odin)
-	// the integration's folder, read once: its -e, Atlas's --skill, DECKHAND_PI_DIR and the tab's
-	// record agree (through core/current when that is this core's: pi_integration.odin)
-	launch := pi_launch_now()
-	tools := catalog_launch("pi", cwd, project_id = project_id)
-	if tools.failed do term_note(t, "Project tool choices could not be read. Using Settings extensions without managed skills, Crew or prompts.")
-	integration, _, names := integration_load_list(launch.dir, launch.given, &tools)
-	append(&argv, ..integration) // first: Deckhand's pi integration, `-e` per extension (pi_integration.odin)
-	profile_dirs := make([dynamic]string, context.temp_allocator)
-	blocked := false
-	for sdir in skills_launch_dirs_for("pi", cwd, context.temp_allocator, &profile_dirs, &blocked, &tools) {
-		append(&argv, "--skill", sdir)
+	pi := Pi_Launch_Ctx{
+		tab = tab, pi_session_id = pi_session_id, path = path, session_dir = session_dir, fork = fork, env = env,
+		atlas = atlas, defaults = defaults, restarting = restarting, no_fallback = no_fallback,
+		expect_dev = expect_dev, expect_ino = expect_ino, project_id = project_id,
 	}
-	if blocked {
-		term_note(t, "Pi cannot start until managed Antigravity skill links can be checked.")
-		return false
-	}
-	pi_reload_record_start(tab, launch) // its extensions, stamp and folder: a later change offers a reload or restart
-	// extras is the Settings baseline reload_outdated compares; names records the actual argv.
-	tab.reload.names = names
-	tab.reload.tools_digest, tab.reload.tools_stale = ui_view_hash(tools.digest), false
-	env := env
-	if len(integration) > 0 || verify_cwd {
-		// what the integration hands its subagents and reads later (lib/integration-dir.ts)
-		more := make([dynamic]string, 0, len(env) + 4, context.temp_allocator)
-		append(&more, ..env)
-		if len(integration) > 0 {
-			append(&more, fmt.tprintf("%s=%s", PI_DIR_ENV, launch.given))
-			checked := strings.builder_make(context.temp_allocator)
-			strings.write_string(&checked, "DECKHAND_PI_SKILL_DIRS=[")
-			for dir, i in profile_dirs {
-				if i > 0 do strings.write_byte(&checked, ',')
-				json_quote(&checked, dir)
-			}
-			strings.write_byte(&checked, ']')
-			append(&more, strings.to_string(checked))
-			off := make([dynamic]string, context.temp_allocator)
-			if tools.failed do append(&off, "*")
-			for id in tools.off {
-				// Only runtime ids, never arbitrary catalog keys, origins or paths.
-				if !catalog_id_ok(id) || strings.contains(id, "/") do continue
-				if strings.has_prefix(id, "subagent:") || strings.has_prefix(id, "profile:project:") ||
-				   strings.has_prefix(id, "skill:") || strings.has_prefix(id, "prompt:pi:") {append(&off, id)}
-			}
-			if len(off) > 0 {
-				slice.sort(off[:])
-				append(&more, fmt.tprintf("DECKHAND_TOOLS_OFF=%s", strings.trim_space(w08_encode(off))))
-			}
-		}
-		if verify_cwd {
-			append(&more, fmt.tprintf("DECKHAND_EXPECT_CWD=%s", fs_real(cwd)))
-			append(&more, fmt.tprintf("DECKHAND_EXPECT_DEV_INO=%d:%d", expect_dev, expect_ino))
-		}
-		env = more[:]
-	}
-	if session_dir != "" do append(&argv, "--session-dir", session_dir)
-	if fork != "" do append(&argv, "--fork", fork) // Atlas (home_session_start) and a conversation from another machine (pi_handoff.odin): copied into session pi_session_id, here
-	if path != "" do append(&argv, "--session", path)
-	else do append(&argv, "--session-id", pi_session_id)
-	if atlas {
-		append(&argv, ..extra) // agent_extra_args
-		append(&argv, ..pi_integration_atlas_args_for(launch)) // last: its desk skill
-	} else {
-		choice := project_harness_for(tools.workspace, .Pi, t)
-		if restarting do choice.model, choice.thinking = "", ""
-		append(&argv, ..harness_with_defaults(.Pi, extra, choice, defaults))
-	}
-	ok := term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}, no_fallback = no_fallback, expect_dev = expect_dev, expect_ino = expect_ino) // + PI_KIT_NOTES_DIR (folders.odin)
-	if ok && len(integration) != 0 do catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab.id)
+	ok, _ := harness_launch(.Pi, {t = t, tab_id = tab.id, cwd = cwd, args = extra, pi = &pi})
 	return ok
 }
 

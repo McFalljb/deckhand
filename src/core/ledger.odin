@@ -1516,7 +1516,7 @@ ledger_publication :: proc(body: string, a: runtime.Allocator, capacity: ^bool =
 	return parsed, ""
 }
 
-@(private = "file")
+@(private = "package")
 ledger_sync_directory_fd :: proc(fd: posix.FD) -> bool {
 	if ledger_sync_fail_hook != nil && ledger_sync_fail_hook() do return false
 	return posix.fsync(fd) == .OK

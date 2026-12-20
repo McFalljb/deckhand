@@ -35,7 +35,6 @@ import "core:crypto"
 import "core:crypto/hash"
 import "core:encoding/base64"
 import "core:encoding/hex"
-import "core:encoding/json"
 import "core:encoding/uuid"
 import "core:fmt"
 import "core:os"
@@ -43,8 +42,6 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
 import "core:time"
-
-import jg "../jsonguard"
 
 PI_HANDOFF_MAX :: 256 << 20 // a transcript larger than this is not sent (nor taken)
 PI_HANDOFF_PART :: 1 << 20 // bytes of it per pi_handoff_part (base64 on the wire)
@@ -459,15 +456,9 @@ handoff_header_fd :: proc(fd: posix.FD) -> (id: string, why: string) {
 	}
 	nl := strings.index_byte(string(buf[:got]), '\n')
 	if nl <= 0 do return "", NOT
-	v, err := jg.parse(buf[:nl], .JSON, allocator = context.temp_allocator)
-	if err != nil do return "", NOT
-	obj, ok := v.(json.Object)
-	if !ok do return "", NOT
-	t, _ := obj["type"].(json.String)
-	hid, _ := obj["id"].(json.String)
-	_, has_cwd := obj["cwd"].(json.String)
-	if t != "session" || hid == "" || len(hid) > 256 || !has_cwd do return "", NOT
-	return hid, ""
+	hdr, _, ok := pi_transcript_decode_header_line(string(buf[:nl]), context.temp_allocator)
+	if !ok || !hdr.valid || hdr.id == "" || len(hdr.id) > 256 || !hdr.has_cwd do return "", NOT
+	return hdr.id, ""
 }
 
 // The id a copy gets here: a name-based UUID (v8, SHA-256) of its header's id, the project's

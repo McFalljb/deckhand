@@ -2192,7 +2192,7 @@ discovery_note_closed :: proc() {
 		// Preserve any queued mutation-driven scan so cancelling the in-flight view scan
 		// does not cause the mutation scan to fail disc_cancelled().
 		if disc.pending != nil && !disc.pending.view_driven {
-			disc.pending.req_gen = new_gen
+			disc.pending.gen = new_gen
 		}
 	}
 	has_mutation_job := (disc.running && !disc.running_view_driven) || (disc.pending != nil && !disc.pending.view_driven)

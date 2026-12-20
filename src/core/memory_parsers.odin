@@ -21,8 +21,6 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
-import "core:hash"
-import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -31,7 +29,6 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
-import "../zstd"
 
 // Per-session directly observable counters stored in memory-index.db's session_stats table.
 // Zero prompt or tool output text is ever stored here.
@@ -163,13 +160,13 @@ memory_tool_path_is_secret :: proc(raw_tok, home, real_home: string) -> bool {
 // and also extracts inner `$(...)` and backtick subshell commands (even inside double quotes).
 @(private = "package")
 memory_shell_extract_segments :: proc(cmd: string, out: ^[dynamic]string, depth := 0) {
-	shell_split_segments_into(cmd, out, SHELL_SPLIT_SECRET, depth)
+	shell_split_segments_into(cmd, out, SHELL_MODE_SECRET_SCAN, depth)
 }
 
 // Quote-aware tokenizer for a single shell segment (secret-detection mode).
 @(private = "package")
 memory_shell_tokenize :: proc(seg: string) -> [dynamic]string {
-	toks, _ := shell_tokenize_texts(seg, SHELL_TOK_SECRET)
+	toks, _ := shell_tokenize_texts(seg, SHELL_MODE_SECRET_SCAN)
 	return toks
 }
 
@@ -1544,39 +1541,11 @@ stats_record_ts_ms :: proc(acc: ^Session_Stats_Acc, ms: i64) {
 }
 
 @(private = "file")
-stats_json_i64 :: proc(o: json.Object, k: string) -> i64 {
-	#partial switch x in o[k] {
-	case json.Integer: return max(i64(x), 0)
-	case json.Float:   return max(i64(x), 0)
-	}
-	return 0
-}
-
-@(private = "file")
-stats_json_f64 :: proc(o: json.Object, k: string) -> f64 {
-	#partial switch x in o[k] {
-	case json.Integer: return max(f64(x), 0.0)
-	case json.Float:   return max(f64(x), 0.0)
-	}
-	return 0.0
-}
-
-@(private = "file")
 stats_record_usage :: proc(acc: ^Session_Stats_Acc, inp, outp, cache_read: i64, cost: f64) {
 	if inp > 0 do acc.input_tokens += inp
 	if outp > 0 do acc.output_tokens += outp
 	if cache_read > 0 do acc.cache_read_tokens += cache_read
 	if cost > 0 do acc.cost_usd += cost
-}
-
-// The model call behind pi's compaction or branch summary entry (its `usage`; agyActual preferred).
-@(private = "file")
-stats_record_summary_usage :: proc(acc: ^Session_Stats_Acc, o: json.Object) {
-	u, ok := o["usage"].(json.Object)
-	if !ok do return
-	cost := 0.0
-	if co, cok := u["cost"].(json.Object); cok do cost = stats_json_f64(co, "total")
-	stats_record_usage(acc, usage_agy_actual(u, "input", stats_json_i64(u, "input")), usage_agy_actual(u, "output", stats_json_i64(u, "output")), usage_agy_actual(u, "cacheRead", stats_json_i64(u, "cacheRead")), cost)
 }
 
 // Normalizes a subagent role identifier (e.g. "deckhand.worker", "deckhand.reviewer",
@@ -2144,184 +2113,14 @@ stats_finalize :: proc(acc: ^Session_Stats_Acc, harness, proj_path, title: strin
 	}
 }
 
-// Bounded streaming zstd decompressor for an already-opened regular FD (O_NOFOLLOW).
-// Refuses frames requesting a window > 2^CODEX_ZST_WINDOW_LOG_MAX, rejects corrupt/truncated frames,
-// and caps both compressed bytes read (max_in_bytes) and decompressed bytes produced (max_out_bytes).
-// When header_cap > 0 && tail_cap > 0 && hard_out_cap > max_out_bytes, oversized valid streams
-// keep complete leading header lines + a line-aligned rolling tail up to hard_out_cap.
-@(private = "package")
-memory_read_codex_zst_fd_bounded :: proc(
-	fd: posix.FD,
-	max_in_bytes: i64,
-	max_out_bytes: i64,
-	allocator := context.temp_allocator,
-	header_cap: i64 = 0,
-	tail_cap: i64 = 0,
-	hard_out_cap: i64 = 0,
-) -> (data: []u8, ok: bool) {
-	if max_in_bytes <= 0 || max_out_bytes <= 0 do return nil, false
-	d := zstd.dctx_create()
-	if d == nil do return nil, false
-	defer zstd.dctx_free(d)
-	if zstd.is_error(zstd.dctx_set_parameter(d, zstd.D_WINDOW_LOG_MAX, CODEX_ZST_WINDOW_LOG_MAX)) != 0 {
-		return nil, false
-	}
-
-	allow_oversized := header_cap > 0 && tail_cap > 0 && hard_out_cap > max_out_bytes
-	eff_hard_out := allow_oversized ? hard_out_cap : max_out_bytes
-
-	in_buf: [CODEX_ZST_READ]u8
-	out_chunk: [32 * 1024]u8
-
-	buf := make([dynamic]u8, 0, int(min(max_out_bytes, i64(64 * 1024))), allocator)
-	oversized := false
-	header_buf := make([dynamic]u8, 0, 0, context.temp_allocator)
-	tail_buf := make([dynamic]u8, 0, 0, context.temp_allocator)
-
-	total_in: i64 = 0
-	total_out: i64 = 0
-	last_r: uint = 0
-	saw_any := false
-
-	for {
-		n := posix.read(fd, raw_data(in_buf[:]), len(in_buf))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			delete(buf)
-			return nil, false
-		}
-		if n == 0 do break
-		saw_any = true
-		if total_in + i64(n) > max_in_bytes {
-			delete(buf)
-			return nil, false
-		}
-		total_in += i64(n)
-
-		input := zstd.In_Buffer{raw_data(in_buf[:]), uint(n), 0}
-		for input.pos < input.size {
-			output := zstd.Out_Buffer{raw_data(out_chunk[:]), len(out_chunk), 0}
-			before_in, before_out := input.pos, output.pos
-			r := zstd.decompress_stream(d, &output, &input)
-			if zstd.is_error(r) != 0 {
-				delete(buf)
-				return nil, false
-			}
-			last_r = r
-			if output.pos > 0 {
-				piece := out_chunk[:output.pos]
-				if total_out + i64(len(piece)) > eff_hard_out {
-					delete(buf)
-					return nil, false
-				}
-				total_out += i64(len(piece))
-
-				if !oversized {
-					if i64(len(buf)) + i64(len(piece)) <= max_out_bytes {
-						append(&buf, ..piece)
-					} else if allow_oversized {
-						oversized = true
-						// Preserve leading header_cap bytes (complete lines) and rolling tail_cap bytes.
-						h_take := int(min(i64(len(buf)), header_cap))
-						append(&header_buf, ..buf[:h_take])
-						t_keep := int(min(i64(len(buf)), tail_cap))
-						if t_keep > 0 {
-							append(&tail_buf, ..buf[len(buf) - t_keep:])
-						}
-						clear(&buf)
-						append(&tail_buf, ..piece)
-						if i64(len(tail_buf)) > tail_cap * 2 {
-							drop := len(tail_buf) - int(tail_cap)
-							copy(tail_buf[:], tail_buf[drop:])
-							resize(&tail_buf, int(tail_cap))
-						}
-					} else {
-						delete(buf)
-						return nil, false
-					}
-				} else {
-					append(&tail_buf, ..piece)
-					if i64(len(tail_buf)) > tail_cap * 2 {
-						drop := len(tail_buf) - int(tail_cap)
-						copy(tail_buf[:], tail_buf[drop:])
-						resize(&tail_buf, int(tail_cap))
-					}
-				}
-			}
-			if input.pos == before_in && output.pos == before_out {
-				delete(buf)
-				return nil, false
-			}
-		}
-	}
-
-	if saw_any && last_r != 0 {
-		delete(buf)
-		return nil, false
-	}
-
-	if !oversized {
-		return buf[:], true
-	}
-
-	// Trim header to last complete newline and tail to first complete newline after trim.
-	header_len := 0
-	for i := len(header_buf) - 1; i >= 0; i -= 1 {
-		if header_buf[i] == '\n' {
-			header_len = i + 1
-			break
-		}
-	}
-	t_start := len(tail_buf) > int(tail_cap) ? len(tail_buf) - int(tail_cap) : 0
-	tail_raw := tail_buf[t_start:]
-	tail_slice: []u8
-	for i in 0 ..< len(tail_raw) {
-		if tail_raw[i] == '\n' {
-			if i + 1 < len(tail_raw) do tail_slice = tail_raw[i + 1:]
-			break
-		}
-	}
-	if header_len > 0 do append(&buf, ..header_buf[:header_len])
-	if len(tail_slice) > 0 do append(&buf, ..tail_slice)
-	return buf[:], true
-}
-
-// Opens path safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG, optional root/cred checks)
-// and decompresses a zstd-compressed Codex rollout within strict input/output byte caps.
-@(private = "package")
-memory_read_codex_zst_bounded :: proc(
-	path: string,
-	max_in_bytes: i64,
-	max_out_bytes: i64,
-	check_cred := true,
-	has_cred_snapshot := false,
-	cred_ids: []Cred_Id = nil,
-	expect_root_real := "",
-	allocator := context.temp_allocator,
-) -> (data: []u8, stamp: Disk_Stamp, ok: bool) {
-	fd, st, open_ok := memory_open_regular_fd(path, check_cred, has_cred_snapshot, cred_ids, expect_root_real)
-	if !open_ok do return nil, {}, false
-	defer posix.close(fd)
-	if st.size == 0 do return nil, st, true
-	if st.size > max_in_bytes do return nil, {}, false
-	dec, dok := memory_read_codex_zst_fd_bounded(fd, max_in_bytes, max_out_bytes, allocator)
-	if !dok do return nil, {}, false
-	return dec, st, true
-}
-
-// Streams a transcript file line-by-line with bounded memory:
+// Streams a transcript file line-by-line via transcript_stream_fd with bounded memory:
 // - Opens with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG, root containment, and cred check.
 // - Derives collect_turns directly from fstat's st.size at open (not discovery-time src.size).
 // - If st.size <= memory_max_transcript_bytes, collect_turns is true and reads up to that cap.
 // - If memory_max_transcript_bytes < st.size <= memory_max_stats_stream_bytes, collect_turns is
-//   false (FTS chunks skipped) and streams up to memory_max_stats_stream_bytes (64 MB) in fixed
-//   32 KiB chunks, discarding any single line > CLAUDE_DISK_CHUNK (calling transcript_overflow(out, false)
-//   to reset active error streaks so skipped giant outputs never merge separate errors) and
-//   rebinding context.temp_allocator to a per-line arena reclaimed after every line.
+//   false (FTS chunks skipped) and streams up to memory_max_stats_stream_bytes (64 MB).
 // - If st.size > memory_max_stats_stream_bytes (64 MB), collect_turns is false and streams the
-//   bounded 64 KiB leading header (complete lines only) plus the recent 16 MiB tail aligned on a
-//   JSONL line boundary, calling transcript_overflow(out, true) across the skipped middle to reset both
-//   active error and identical-call streaks.
+//   bounded 64 KiB leading header plus the recent 16 MiB tail aligned on a JSONL line boundary.
 @(private = "file")
 memory_stream_transcript_lines :: proc(
 	src: Memory_Source,
@@ -2345,340 +2144,75 @@ memory_stream_transcript_lines :: proc(
 	max_fts := memory_max_transcript_bytes
 	max_stream := max(memory_max_stats_stream_bytes, max_fts)
 	collect_turns = !src.is_subagent && !src.stats_only_backfill && st.size <= max_fts
-	read_cap := collect_turns ? max_fts : max_stream
-
 	if st.size == 0 do return read_stamp, collect_turns, false, true
 
-	line_arena: virtual.Arena
-	_ = virtual.arena_init_growing(&line_arena)
-	defer virtual.arena_destroy(&line_arena)
-	line_alloc := virtual.arena_allocator(&line_arena)
-
-	line_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
-	defer delete(line_buf)
-	line_overflow := false
-
-	chunk: [32 * 1024]u8
-	total_read: i64 = 0
-	keep_going := true
-
-	dispatch_line :: proc(
-		line_buf: ^[dynamic]u8,
-		line_overflow: ^bool,
-		line_arena: ^virtual.Arena,
-		line_alloc: runtime.Allocator,
+	is_zst := strings.has_suffix(strings.to_lower(src.path, context.temp_allocator), ".jsonl.zst")
+	Adapter :: struct {
+		user_data:     rawptr,
+		on_line:       proc(user_data: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool,
+		out:           ^Transcript_Output,
 		collect_turns: bool,
-		user_data: rawptr,
-		on_line: proc(user_data: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool,
-		out: ^Transcript_Output,
-	) -> bool {
-		defer {
-			clear(line_buf)
-			line_overflow^ = false
-			virtual.arena_free_all(line_arena)
+		is_zst:        bool,
+		max_fts:       i64,
+	}
+	adapter := Adapter{
+		user_data     = user_data,
+		on_line       = on_line,
+		out           = out,
+		collect_turns = is_zst ? (!src.is_subagent && !src.stats_only_backfill) : collect_turns,
+		is_zst        = is_zst,
+		max_fts       = max_fts,
+	}
+	line_cb :: proc(ud: rawptr, line: string, _: i64, _: bool, total_out: i64, line_alloc: runtime.Allocator) -> bool {
+		a := (^Adapter)(ud)
+		if a.is_zst && total_out > a.max_fts {
+			a.collect_turns = false
 		}
-		if line_overflow^ {
-			transcript_overflow(out, false)
-			return true
-		}
-		if len(line_buf^) == 0 do return true
-		s := strings.trim_right(string(line_buf^[:]), "\r")
-		if len(s) == 0 do return true
-		prev_temp := context.temp_allocator
-		context.temp_allocator = line_alloc
-		defer context.temp_allocator = prev_temp
-		return on_line(user_data, s, collect_turns, line_alloc)
+		return a.on_line(a.user_data, line, a.collect_turns, line_alloc)
+	}
+	overflow_cb :: proc(ud: rawptr, is_gap: bool) {
+		transcript_overflow((^Adapter)(ud).out, is_gap)
 	}
 
-	if strings.has_suffix(strings.to_lower(src.path, context.temp_allocator), ".jsonl.zst") {
-		d := zstd.dctx_create()
-		if d == nil do return {}, false, false, false
-		defer zstd.dctx_free(d)
-		if zstd.is_error(zstd.dctx_set_parameter(d, zstd.D_WINDOW_LOG_MAX, CODEX_ZST_WINDOW_LOG_MAX)) != 0 {
-			return {}, false, false, false
-		}
-		in_buf: [CODEX_ZST_READ]u8
-		out_chunk: [32 * 1024]u8
-		total_in: i64 = 0
-		total_out: i64 = 0
-		last_r: uint = 0
-		saw_any := false
-		cap_reached := false
-		collect_turns = true
-		for keep_going {
-			in_rem := max_stream - total_in
-			if in_rem <= 0 {
-				cap_reached = true
-				collect_turns = false
-				keep_going = false
-				break
-			}
-			want_in := int(min(i64(len(in_buf)), in_rem))
-			n := posix.read(fd, raw_data(in_buf[:]), uint(want_in))
-			if n < 0 {
-				if posix.errno() == .EINTR do continue
-				return {}, false, false, false
-			}
-			if n == 0 do break
-			saw_any = true
-			total_in += i64(n)
-
-			input := zstd.In_Buffer{raw_data(in_buf[:]), uint(n), 0}
-			for input.pos < input.size && keep_going {
-				output := zstd.Out_Buffer{raw_data(out_chunk[:]), len(out_chunk), 0}
-				before_in, before_out := input.pos, output.pos
-				r := zstd.decompress_stream(d, &output, &input)
-				if zstd.is_error(r) != 0 do return {}, false, false, false
-				last_r = r
-				if output.pos > 0 {
-					rem := max_stream - total_out
-					if rem <= 0 {
-						cap_reached = true
-						collect_turns = false
-						keep_going = false
-						break
-					}
-					take := int(min(i64(output.pos), rem))
-					hit_cap_now := i64(output.pos) > rem
-					total_out += i64(take)
-					if total_out > max_fts {
-						collect_turns = false
-					}
-					data := out_chunk[:take]
-					off := 0
-					for off < len(data) && keep_going {
-						nl := -1
-						for i in off ..< len(data) {
-							if data[i] == '\n' {
-								nl = i
-								break
-							}
-						}
-						if nl < 0 {
-							if !line_overflow {
-								if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
-									line_overflow = true
-									clear(&line_buf)
-								} else {
-									append(&line_buf, ..data[off:])
-								}
-							}
-							break
-						}
-						if !line_overflow {
-							seg := data[off:nl]
-							if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
-								line_overflow = true
-								clear(&line_buf)
-							} else {
-								append(&line_buf, ..seg)
-							}
-						}
-						keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, out)
-						off = nl + 1
-					}
-					if hit_cap_now {
-						cap_reached = true
-						collect_turns = false
-						keep_going = false
-						clear(&line_buf)
-						break
-					}
-				}
-				if input.pos == before_in && output.pos == before_out do return {}, false, false, false
-			}
-		}
-		if !cap_reached && keep_going && saw_any && last_r != 0 do return {}, false, false, false
-		if !cap_reached && keep_going && (len(line_buf) > 0 || line_overflow) {
-			_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, out)
-		}
-		return read_stamp, collect_turns, cap_reached, true
+	opts := Transcript_Stream_Opts{
+		is_zst         = is_zst,
+		file_size      = st.size,
+		max_line_bytes = CLAUDE_DISK_CHUNK,
+		trim_cr        = true,
+		skip_empty     = true,
+		per_line_arena = true,
+		on_line        = line_cb,
+		on_overflow    = overflow_cb,
+		ud             = &adapter,
+	}
+	if is_zst {
+		opts.max_read_bytes = max_stream
+		opts.max_out_bytes = max_stream
+	} else if st.size <= max_stream {
+		opts.max_read_bytes = collect_turns ? max_fts : max_stream
+	} else {
+		adapter.collect_turns = false
+		opts.head_tail = true
+		opts.head_bytes = min(i64(64 * 1024), max_stream)
+		opts.tail_bytes = min(max_stream, max_fts)
 	}
 
-	if st.size <= max_stream {
-		for keep_going && total_read < read_cap {
-			want := int(min(i64(len(chunk)), read_cap - total_read))
-			n := posix.read(fd, raw_data(chunk[:]), uint(want))
-			if n < 0 {
-				if posix.errno() == .EINTR do continue
-				return {}, false, false, false
-			}
-			if n == 0 do break
-			total_read += i64(n)
-
-			data := chunk[:n]
-			off := 0
-			for off < len(data) && keep_going {
-				nl := -1
-				for i in off ..< len(data) {
-					if data[i] == '\n' {
-						nl = i
-						break
-					}
-				}
-				if nl < 0 {
-					if !line_overflow {
-						if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
-							line_overflow = true
-							clear(&line_buf)
-						} else {
-							append(&line_buf, ..data[off:])
-						}
-					}
-					break
-				}
-				if !line_overflow {
-					seg := data[off:nl]
-					if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
-						line_overflow = true
-						clear(&line_buf)
-					} else {
-						append(&line_buf, ..seg)
-					}
-				}
-				keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, out)
-				off = nl + 1
+	sres := transcript_stream_fd(fd, opts)
+	if sres.err != .None do return {}, false, false, false
+	if is_zst {
+		if sres.cap_reached || sres.bytes_decoded > max_fts {
+			adapter.collect_turns = false
+			if out != nil {
+				clear(&out.turns)
+				clear(&out.tool_turns)
 			}
 		}
-
-		if keep_going && (len(line_buf) > 0 || line_overflow) {
-			_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, out)
-		}
-		return read_stamp, collect_turns, false, true
+		return read_stamp, adapter.collect_turns, sres.cap_reached, true
 	}
-
-	// Oversized transcript (> max_stream): never collect FTS chunks; stream a bounded leading header
-	// (complete lines only) for session metadata/cwd, reset streaks across the skipped middle,
-	// then seek and stream the recent tail aligned to a clean JSONL line boundary.
-	collect_turns = false
-	partial_scan = true
-	header_cap := min(i64(64 * 1024), max_stream)
-	header_read: i64 = 0
-	header_end: i64 = 0
-	for keep_going && header_read < header_cap {
-		want := int(min(i64(len(chunk)), header_cap - header_read))
-		n := posix.read(fd, raw_data(chunk[:]), uint(want))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return {}, false, false, false
-		}
-		if n == 0 do break
-		chunk_start := header_read
-		header_read += i64(n)
-
-		data := chunk[:n]
-		off := 0
-		for off < len(data) && keep_going {
-			nl := -1
-			for i in off ..< len(data) {
-				if data[i] == '\n' {
-					nl = i
-					break
-				}
-			}
-			if nl < 0 {
-				if !line_overflow {
-					if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
-						line_overflow = true
-						clear(&line_buf)
-					} else {
-						append(&line_buf, ..data[off:])
-					}
-				}
-				break
-			}
-			if !line_overflow {
-				seg := data[off:nl]
-				if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
-					line_overflow = true
-					clear(&line_buf)
-				} else {
-					append(&line_buf, ..seg)
-				}
-			}
-			keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, false, user_data, on_line, out)
-			header_end = chunk_start + i64(nl + 1)
-			off = nl + 1
-		}
+	if st.size > max_stream {
+		return read_stamp, false, true, true
 	}
-	clear(&line_buf)
-	line_overflow = false
-	if !keep_going do return read_stamp, false, partial_scan, true
-
-	tail_cap := min(max_stream, max_fts)
-	if tail_cap <= 0 do return read_stamp, false, partial_scan, true
-	tail_offset := max(header_end, st.size - tail_cap)
-	skip_first_line := false
-	if tail_offset > header_end {
-		transcript_overflow(out, true)
-		skip_first_line = true
-	}
-	if posix.lseek(fd, posix.off_t(tail_offset), .SET) < 0 {
-		return {}, false, false, false
-	}
-
-	tail_read: i64 = 0
-	for keep_going && tail_read < tail_cap {
-		want := int(min(i64(len(chunk)), tail_cap - tail_read))
-		n := posix.read(fd, raw_data(chunk[:]), uint(want))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return {}, false, false, false
-		}
-		if n == 0 do break
-		tail_read += i64(n)
-
-		data := chunk[:n]
-		off := 0
-		if skip_first_line {
-			nl := -1
-			for i in 0 ..< len(data) {
-				if data[i] == '\n' {
-					nl = i
-					break
-				}
-			}
-			if nl < 0 do continue
-			off = nl + 1
-			skip_first_line = false
-		}
-		for off < len(data) && keep_going {
-			nl := -1
-			for i in off ..< len(data) {
-				if data[i] == '\n' {
-					nl = i
-					break
-				}
-			}
-			if nl < 0 {
-				if !line_overflow {
-					if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
-						line_overflow = true
-						clear(&line_buf)
-					} else {
-						append(&line_buf, ..data[off:])
-					}
-				}
-				break
-			}
-			if !line_overflow {
-				seg := data[off:nl]
-				if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
-					line_overflow = true
-					clear(&line_buf)
-				} else {
-					append(&line_buf, ..seg)
-				}
-			}
-			keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, false, user_data, on_line, out)
-			off = nl + 1
-		}
-	}
-
-	if keep_going && !skip_first_line && (len(line_buf) > 0 || line_overflow) {
-		_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, false, user_data, on_line, out)
-	}
-	return read_stamp, false, partial_scan, true
+	return read_stamp, collect_turns, false, true
 }
 
 // Emits redacted, bounded chunks for a parsed sequence of conversation turns, capped at
@@ -2808,57 +2342,6 @@ transcript_is_automated_notice :: proc(txt: string) -> bool {
 		if strings.has_prefix(t, pre) do return true
 	}
 	return codex_user_boilerplate(t)
-}
-
-// Stateful provenance tracker for Claude transcripts so non-human detection only looks at
-// opening real conversation lines (non-meta, non-compact, non-attachment user/assistant turns).
-// Real human CLI sessions frequently contain later `type:"attachment"` lines with `entrypoint:"sdk-ts"`;
-// those must NEVER cause a human session to be dropped. `userType` is intentionally ignored
-// (it distinguishes account types like "ant" vs "external", not human vs agent).
-@(private = "package")
-Claude_Session_Provenance :: struct {
-	decided_sc:   bool,
-	is_sidechain: bool,
-	decided_ep:   bool,
-	is_sdk_only:  bool,
-}
-
-@(private = "package")
-claude_session_check_provenance :: proc(p: ^Claude_Session_Provenance, o: json.Object) -> (stop_session: bool, skip_line: bool) {
-	if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
-		if !p.decided_sc {
-			p.decided_sc = true
-			p.is_sidechain = bool(sc)
-			if p.is_sidechain do return true, true
-		}
-		if bool(sc) do return false, true
-	}
-
-	typ, _ := o["type"].(json.String)
-	is_conv := (typ == "user" || typ == "assistant")
-	if is_conv {
-		if m, _ := o["isMeta"].(json.Boolean); m do is_conv = false
-		if m, _ := o["isCompactSummary"].(json.Boolean); m do is_conv = false
-	}
-	if is_conv {
-		if ep, has_ep := o["entrypoint"].(json.String); has_ep && string(ep) != "" {
-			if !p.decided_ep {
-				p.decided_ep = true
-				p.is_sdk_only = (string(ep) == "sdk-ts")
-			} else if p.is_sdk_only && string(ep) != "sdk-ts" {
-				p.is_sdk_only = false
-			}
-		} else if !p.decided_ep {
-			p.decided_ep = true
-			p.is_sdk_only = false
-		}
-	}
-	return false, false
-}
-
-@(private = "package")
-claude_session_is_non_human :: proc(p: Claude_Session_Provenance) -> bool {
-	return p.is_sidechain || p.is_sdk_only
 }
 
 // The per-source output outlives the per-line arena. Keep only cloned text, dates already
@@ -3080,167 +2563,107 @@ memory_chunk_claude_transcript :: proc(
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
 		if !o_ok do return true
 
-		if cwd_v, cok := o["cwd"].(json.String); cok && c.cwd == "" {
-			c.cwd = strings.clone(string(cwd_v), c.alloc)
+		ev := claude_transcript_decode_line(o, line_alloc)
+		if ev.cwd != "" && c.cwd == "" {
+			c.cwd = strings.clone(ev.cwd, c.alloc)
 		}
 		stop_sess, skip_ln := claude_session_check_provenance(&c.prov, o)
 		if stop_sess do return false
 		if skip_ln do return true
 
 		line_ts_ms: i64 = 0
-		if ts, tok := o["timestamp"].(json.String); tok {
-			stats_record_ts_iso(&c.acc, string(ts))
-			line_ts_ms = tool_calls_parse_iso_ms(string(ts))
+		if ev.timestamp != "" {
+			stats_record_ts_iso(&c.acc, ev.timestamp)
+			line_ts_ms = tool_calls_parse_iso_ms(ev.timestamp)
 		}
-		if m, mok := o["model"].(json.String); mok && m != "" {
-			stats_record_model(&c.acc, string(m), c.alloc)
+		if ev.outer_model != "" {
+			stats_record_model(&c.acc, ev.outer_model, c.alloc)
 		}
 
-		typ, _ := o["type"].(json.String)
-		switch typ {
-		case "custom-title":
-			if t, tok := o["customTitle"].(json.String); tok do c.custom_title = strings.clone(string(t), c.alloc)
+		#partial switch ev.kind {
+		case .Custom_Title:
+			if ev.has_title do c.custom_title = strings.clone(ev.title, c.alloc)
 			return true
-		case "ai-title":
-			if t, tok := o["aiTitle"].(json.String); tok do c.ai_title = strings.clone(string(t), c.alloc)
+		case .Ai_Title:
+			if ev.has_title do c.ai_title = strings.clone(ev.title, c.alloc)
 			return true
-		case "summary":
-			if t, tok := o["summary"].(json.String); tok do c.summary_title = strings.clone(string(t), c.alloc)
+		case .Summary:
+			if ev.has_title do c.summary_title = strings.clone(ev.title, c.alloc)
 			return true
-		case "system":
-			if sub, sok := o["subtype"].(json.String); sok && sub == "compact_boundary" {
-				tool_tracker_record_compaction(c.tools, 0, "")
-			}
+		case .Compact_Boundary:
+			tool_tracker_record_compaction(c.tools, 0, "")
 			return true
 		}
-		if typ != "user" && typ != "assistant" do return true
-		if m, _ := o["isMeta"].(json.Boolean); m do return true
-		if m, _ := o["isCompactSummary"].(json.Boolean); m do return true
-
-		msg, msg_ok := o["message"].(json.Object)
-		if !msg_ok do return true
-		if m, mok := msg["model"].(json.String); mok && m != "" {
-			stats_record_model(&c.acc, string(m), c.alloc)
+		if ev.raw_type != "user" && ev.raw_type != "assistant" do return true
+		if ev.is_meta || ev.is_compact_summary || !ev.has_message do return true
+		if ev.msg_model != "" {
+			stats_record_model(&c.acc, ev.msg_model, c.alloc)
 		}
-		role, _ := msg["role"].(json.String)
-		if role != "user" && role != "assistant" do return true
+		if ev.kind != .Message do return true
 
 		ts_date := c.file_date
-		if ts, tok := o["timestamp"].(json.String); tok {
-			if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
+		if ev.timestamp != "" {
+			if d := date_from_str(ev.timestamp); d != "" do ts_date = strings.clone(d, c.alloc)
 		}
 
-		is_assistant := typ == "assistant" && role == "assistant"
-		msg_id := ""
-		if is_assistant {
-			if mid, mok := msg["id"].(json.String); mok do msg_id = string(mid)
-			if msg_id == "" || msg_id != c.cur_msg_id do tool_tracker_clear_batch(c.tools)
+		is_assistant := ev.raw_type == "assistant" && ev.role == "assistant"
+		if is_assistant && (ev.msg_id == "" || ev.msg_id != c.cur_msg_id) {
+			tool_tracker_clear_batch(c.tools)
 		}
-		tool_use_batch := 0
-		if arr, aok := msg["content"].(json.Array); aok {
-			for part in arr {
-				if po, pok := part.(json.Object); pok {
-					if pt, _ := po["type"].(json.String); pt == "tool_use" {
-						tool_use_batch += 1
-						if is_assistant do tool_tracker_batch_target(c.tools, po, track_reads = msg_id != "")
-					}
-				}
+		tool_use_batch := len(ev.tool_uses)
+		if is_assistant {
+			for tu in ev.tool_uses {
+				tool_tracker_batch_target(c.tools, tu.raw, track_reads = ev.msg_id != "")
 			}
 		}
 
 		// Claude Code writes each parallel tool_use on its own JSONL line sharing `message.id`.
 		// Track calls per `message.id` so parallel calls never get `dur_reliable = true`.
 		eff_batch := tool_use_batch
-		if is_assistant {
-			if tool_use_batch > 0 && msg_id != "" {
-				if msg_id == c.cur_msg_id {
-					eff_batch = len(c.cur_msg_call_ids) + tool_use_batch
-					if eff_batch > 1 && len(c.cur_msg_call_ids) > 0 {
-						tool_tracker_mark_batch_multi(c.tools, c.cur_msg_call_ids[:])
-					}
-				} else {
-					c.cur_msg_id = strings.clone(msg_id, c.alloc)
-					clear(&c.cur_msg_call_ids)
+		if is_assistant && tool_use_batch > 0 && ev.msg_id != "" {
+			if ev.msg_id == c.cur_msg_id {
+				eff_batch = len(c.cur_msg_call_ids) + tool_use_batch
+				if eff_batch > 1 && len(c.cur_msg_call_ids) > 0 {
+					tool_tracker_mark_batch_multi(c.tools, c.cur_msg_call_ids[:])
 				}
+			} else {
+				c.cur_msg_id = strings.clone(ev.msg_id, c.alloc)
+				clear(&c.cur_msg_call_ids)
 			}
 		}
 
-		tb := strings.builder_make(line_alloc)
-		#partial switch content in msg["content"] {
-		case json.String:
-			strings.write_string(&tb, string(content))
-		case json.Array:
-			for part in content {
-				po, pok := part.(json.Object)
-				if !pok do continue
-				pt, _ := po["type"].(json.String)
-				switch pt {
-				case "text":
-					if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
-						if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
-						strings.write_string(&tb, string(txt))
-					}
-				case "tool_use":
-					tid, _ := po["id"].(json.String)
-					tname, _ := po["name"].(json.String)
-					if is_assistant && msg_id != "" && string(tid) != "" {
-						append(&c.cur_msg_call_ids, strings.clone(string(tid), c.alloc))
-					}
-					transcript_record_tool_call(&c.output, string(tid), string(tname), po["input"], collect_turns, line_ts_ms, eff_batch, is_assistant)
-				case "tool_result":
-					tid, _ := po["tool_use_id"].(json.String)
-					is_err, has_status := po["is_error"].(json.Boolean)
-					out_txt := ""
-					#partial switch rc in po["content"] {
-					case json.String:
-						out_txt = string(rc)
-					case json.Array:
-						rb := strings.builder_make(line_alloc)
-						for rp in rc {
-							if rpo, rpok := rp.(json.Object); rpok {
-								if rpt, rptok := rpo["text"].(json.String); rptok {
-									if strings.builder_len(rb) > 0 do strings.write_byte(&rb, '\n')
-									strings.write_string(&rb, string(rpt))
-								}
-							}
-						}
-						out_txt = strings.to_string(rb)
-					}
-					transcript_record_tool_result(&c.output, string(tid), "", bool(is_err), out_txt, ts_date, collect_turns, line_ts_ms, has_status = has_status && typ == "user" && role == "user")
-				}
+		for tu in ev.tool_uses {
+			if is_assistant && ev.msg_id != "" && tu.id != "" {
+				append(&c.cur_msg_call_ids, strings.clone(tu.id, c.alloc))
 			}
+			transcript_record_tool_call(&c.output, tu.id, tu.name, tu.input, collect_turns, line_ts_ms, eff_batch, is_assistant)
 		}
-		txt := strings.trim_space(strings.to_string(tb))
-		if role == "assistant" {
-			if u, uok := msg["usage"].(json.Object); uok {
-				inp := stats_json_i64(u, "input_tokens")
-				outp := stats_json_i64(u, "output_tokens")
-				cr := stats_json_i64(u, "cache_read_input_tokens")
-				cost := stats_json_f64(o, "costUSD")
-				if cost <= 0 do cost = stats_json_f64(msg, "costUSD")
-				stats_record_usage(&c.acc, inp, outp, cr, cost)
+		for tr in ev.tool_results {
+			transcript_record_tool_result(&c.output, tr.tool_use_id, "", tr.is_error, tr.text, ts_date, collect_turns, line_ts_ms, has_status = tr.has_status && ev.raw_type == "user" && ev.role == "user")
+		}
+
+		if ev.role == "assistant" {
+			if ev.usage.present {
+				stats_record_usage(&c.acc, ev.usage.input_tokens, ev.usage.output_tokens, ev.usage.cache_read, ev.usage.cost_usd)
 			}
-			is_api_err, _ := o["isApiErrorMessage"].(json.Boolean)
-			err_s, _ := o["error"].(json.String)
-			stop_r, _ := msg["stop_reason"].(json.String)
-			err_detail := string(err_s) != "" ? string(err_s) : txt
+			err_detail := ev.error_str != "" ? ev.error_str : ev.text
 			// Known Claude Code interrupt shapes: `[Request interrupted...]` user lines (below) and
 			// assistant error/interrupted messages carrying interrupt/abort text (Claude's API has no stop_reason:"aborted").
 			is_abort := stats_is_interrupt_text(err_detail) || stats_err_has_interrupt_or_denial(err_detail)
 			if is_abort {
 				tool_tracker_record_user_interrupt(c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 			}
-			stop_err := !is_abort && (bool(is_api_err) || string(err_s) != "" || string(stop_r) == "error")
+			stop_err := !is_abort && (ev.is_api_error || ev.error_str != "" || ev.stop_reason == "error")
 			tool_tracker_record_asst_turn(c.tools, line_ts_ms, tool_use_batch > 0, stop_err, err_detail, c.turn_idx)
-			transcript_record_answer(&c.output, txt)
+			transcript_record_answer(&c.output, ev.text)
 		}
-		if txt == "" do return true
+		if ev.text == "" do return true
 
-		if role == "user" {
-			if !transcript_accept_prompt(&c.output, txt) do return true
+		if ev.role == "user" {
+			if !transcript_accept_prompt(&c.output, ev.text) do return true
 			tool_tracker_record_user_turn(c.tools, line_ts_ms, c.is_subagent)
 		}
-		transcript_record_turn(&c.output, role, txt, ts_date, collect_turns)
+		transcript_record_turn(&c.output, ev.role, ev.text, ts_date, collect_turns)
 		return true
 	}
 
@@ -3286,100 +2709,67 @@ memory_chunk_pi_transcript :: proc(
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
 		if !o_ok do return true
 
-		typ, _ := o["type"].(json.String)
+		ev := pi_transcript_decode_line(o, line_alloc, allow_alt_usage_keys = true)
 		outer_ts_ms: i64 = 0
-		if ts, tok := o["timestamp"].(json.String); tok {
-			stats_record_ts_iso(&c.acc, string(ts), typ != "session")
-			outer_ts_ms = tool_calls_parse_iso_ms(string(ts))
+		if ev.timestamp != "" {
+			stats_record_ts_iso(&c.acc, ev.timestamp, ev.kind != .Session)
+			outer_ts_ms = tool_calls_parse_iso_ms(ev.timestamp)
 		}
-		switch typ {
-		case "session":
-			if cwd_v, cok := o["cwd"].(json.String); cok && c.cwd == "" {
-				c.cwd = strings.clone(string(cwd_v), c.alloc)
+		#partial switch ev.kind {
+		case .Session:
+			if ev.header.cwd != "" && c.cwd == "" {
+				c.cwd = strings.clone(ev.header.cwd, c.alloc)
 			}
-			if ts, tok := o["timestamp"].(json.String); tok && c.header_date == "" {
-				if d := date_from_str(string(ts)); d != "" do c.header_date = strings.clone(d, c.alloc)
+			if ev.timestamp != "" && c.header_date == "" {
+				if d := date_from_str(ev.timestamp); d != "" do c.header_date = strings.clone(d, c.alloc)
 			}
 			if c.is_subagent && c.acc.agent_role == "" {
 				if r := subagent_extract_role_from_obj(o, c.alloc); r != "" {
 					c.acc.agent_role = r
 				}
 			}
-			return true
-		case "compaction":
-			tok_before: i64 = 0
-			#partial switch tbv in o["tokensBefore"] {
-			case json.Integer: tok_before = i64(tbv)
-			case json.Float:   tok_before = i64(tbv)
-			}
-			sum_s, _ := o["summary"].(json.String)
-			tool_tracker_record_compaction(c.tools, tok_before, string(sum_s))
-			stats_record_summary_usage(&c.acc, o)
-			return true
-		case "branch_summary":
-			stats_record_summary_usage(&c.acc, o)
-			return true
-		case "model_change":
-			mid, _ := o["modelId"].(json.String)
-			prov, _ := o["provider"].(json.String)
-			if mid != "" {
-				raw := prov != "" ? fmt.tprintf("%s/%s", string(prov), string(mid)) : string(mid)
+		case .Compaction:
+			tool_tracker_record_compaction(c.tools, ev.tokens_before, ev.summary)
+			if ev.usage.present do stats_record_usage(&c.acc, ev.usage.input, ev.usage.output, ev.usage.cache_read, ev.usage.cost_total)
+		case .Branch_Summary:
+			if ev.usage.present do stats_record_usage(&c.acc, ev.usage.input, ev.usage.output, ev.usage.cache_read, ev.usage.cost_total)
+		case .Model_Change:
+			if ev.model_id != "" {
+				raw := ev.provider != "" ? fmt.tprintf("%s/%s", ev.provider, ev.model_id) : ev.model_id
 				stats_record_model(&c.acc, raw, c.alloc)
 			}
-			return true
-		case "session_info":
+		case .Session_Info:
 			// Latest session_info entry wins; an empty name clears an earlier name (matches titles.odin).
-			if n, nok := o["name"].(json.String); nok {
-				c.session_name = strings.clone(strings.trim_space(string(n)), c.alloc)
+			if ev.has_name {
+				c.session_name = strings.clone(strings.trim_space(ev.name), c.alloc)
 			}
-			return true
-		case "custom":
-			if c.is_subagent && c.acc.agent_role == "" {
-				if d, dok := o["data"].(json.Object); dok {
-					if r := subagent_extract_role_from_obj(d, c.alloc); r != "" {
-						c.acc.agent_role = r
-					}
+		case .Custom:
+			if c.is_subagent && c.acc.agent_role == "" && ev.custom_data != nil {
+				if r := subagent_extract_role_from_obj(ev.custom_data, c.alloc); r != "" {
+					c.acc.agent_role = r
 				}
 			}
-			if c.goal_title == "" {
-				if ct, _ := o["customType"].(json.String); ct == "pi-goal" {
-					if d, dok := o["data"].(json.Object); dok {
-						if g, gok := d["goal"].(json.Object); gok {
-							if obj, ook := g["objective"].(json.String); ook {
-								c.goal_title = strings.clone(strings.trim_space(string(obj)), c.alloc)
-							}
-						}
-					}
-				}
+			if c.goal_title == "" && ev.custom_type == "pi-goal" && ev.goal_objective != "" {
+				c.goal_title = strings.clone(strings.trim_space(ev.goal_objective), c.alloc)
 			}
-			return true
-		case "message":
-			msg, msg_ok := o["message"].(json.Object)
-			if !msg_ok do return true
-			if m, mok := msg["model"].(json.String); mok && m != "" {
-				stats_record_model(&c.acc, string(m), c.alloc)
+		case .Message:
+			if ev.msg_model != "" {
+				stats_record_model(&c.acc, ev.msg_model, c.alloc)
 			}
-			if sr, srok := msg["stopReason"].(json.String); srok && sr == "aborted" {
+			if ev.stop_reason == "aborted" {
 				stats_record_interrupt(&c.acc)
 				tool_tracker_record_user_interrupt(c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 			}
-
-			ms: i64 = 0
-			#partial switch x in msg["timestamp"] {
-			case json.Integer: ms = i64(x)
-			case json.Float:   ms = i64(x)
-			}
-			if ms > 0 {
-				stats_record_ts_ms(&c.acc, ms)
-			}
+			ms := ev.msg_timestamp
+			if ms > 0 do stats_record_ts_ms(&c.acc, ms)
 			// For pi timing (tool durations & user_wait), prefer the entry's outer ISO timestamp
 			// (written when the entry finished/flushed), NOT `message.timestamp` (which is when
 			// model generation started and would include LLM thinking/generation time).
 			entry_ts_ms := outer_ts_ms > 0 ? outer_ts_ms : (ms > 0 ? tool_calls_norm_ts_ms(ms) : 0)
 
 			ts_date := ""
-			if ts, tok := o["timestamp"].(json.String); tok {
-				if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
+			if ev.timestamp != "" {
+				if d := date_from_str(ev.timestamp); d != "" do ts_date = strings.clone(d, c.alloc)
 			}
 			if ts_date == "" && ms > 0 {
 				ns := ms > 1_000_000_000_000 ? ms * 1_000_000 : ms * 1_000_000_000
@@ -3387,99 +2777,36 @@ memory_chunk_pi_transcript :: proc(
 			}
 			if ts_date == "" do ts_date = c.header_date != "" ? c.header_date : c.file_date
 
-			role, _ := msg["role"].(json.String)
-			switch role {
+			switch ev.role {
 			case "system", "developer":
 				if c.is_subagent && c.acc.agent_role == "" {
-					#partial switch content in msg["content"] {
-					case json.String:
-						if r := subagent_extract_active_agent_tag(string(content), c.alloc); r != "" {
-							c.acc.agent_role = r
-						}
-					case json.Array:
-						for part in content {
-							if po, pok := part.(json.Object); pok {
-								if txt, tok := po["text"].(json.String); tok {
-									if r := subagent_extract_active_agent_tag(string(txt), c.alloc); r != "" {
-										c.acc.agent_role = r
-										break
-									}
-								}
-							}
-						}
+					if r := pi_content_extract_active_agent(ev.msg_obj["content"], c.alloc); r != "" {
+						c.acc.agent_role = r
 					}
 				}
 			case "user", "assistant":
-				call_batch := 0
-				if role == "assistant" {
+				call_batch := len(ev.tool_calls)
+				if ev.role == "assistant" {
 					tool_tracker_clear_batch(c.tools)
-					if arr, aok := msg["content"].(json.Array); aok {
-						for part in arr {
-							if po, pok := part.(json.Object); pok {
-								if pt, _ := po["type"].(json.String); pt == "toolCall" || pt == "tool_use" {
-									call_batch += 1
-									tool_tracker_batch_target(c.tools, po)
-								}
-							}
-						}
+					for tc in ev.tool_calls {
+						tool_tracker_batch_target(c.tools, tc.raw)
+					}
+					for tc in ev.tool_calls {
+						transcript_record_tool_call(&c.output, tc.id, tc.name, tc.args, collect_turns, entry_ts_ms, call_batch)
 					}
 				}
-				tb := strings.builder_make(line_alloc)
-				#partial switch content in msg["content"] {
-				case json.String:
-					strings.write_string(&tb, string(content))
-				case json.Array:
-					for part in content {
-						po, pok := part.(json.Object)
-						if !pok do continue
-						pt, _ := po["type"].(json.String)
-						switch pt {
-						case "text":
-							if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
-								if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
-								strings.write_string(&tb, string(txt))
-							}
-						case "toolCall", "tool_use":
-							if role == "assistant" {
-								tid, _ := po["id"].(json.String)
-								tname, _ := po["name"].(json.String)
-								inp := po["arguments"]
-								if inp == nil do inp = po["input"]
-								transcript_record_tool_call(&c.output, string(tid), string(tname), inp, collect_turns, entry_ts_ms, call_batch)
-							}
-						}
+				txt := strings.trim_space(ev.text)
+				if ev.role == "assistant" {
+					if ev.usage.present {
+						stats_record_usage(&c.acc, ev.usage.input, ev.usage.output, ev.usage.cache_read, ev.usage.cost_total)
 					}
-				}
-				txt := strings.trim_space(strings.to_string(tb))
-				if role == "assistant" {
-					if u, uok := msg["usage"].(json.Object); uok {
-						inp := stats_json_i64(u, "input")
-						if inp == 0 do inp = stats_json_i64(u, "input_tokens")
-						outp := stats_json_i64(u, "output")
-						if outp == 0 do outp = stats_json_i64(u, "output_tokens")
-						cr := stats_json_i64(u, "cacheRead")
-						if cr == 0 do cr = stats_json_i64(u, "cache_read_input_tokens")
-						// Antigravity's real counts when the visible ones are not (usage_pi.odin usage_agy_actual)
-						inp = usage_agy_actual(u, "input", inp)
-						outp = usage_agy_actual(u, "output", outp)
-						cr = usage_agy_actual(u, "cacheRead", cr)
-						cost := 0.0
-						if co, cok := u["cost"].(json.Object); cok {
-							cost = stats_json_f64(co, "total")
-						}
-						if cost <= 0 do cost = stats_json_f64(u, "costUSD")
-						if cost <= 0 do cost = stats_json_f64(msg, "costUSD")
-						stats_record_usage(&c.acc, inp, outp, cr, cost)
-					}
-					sr, _ := msg["stopReason"].(json.String)
-					err_msg, _ := msg["errorMessage"].(json.String)
-					stop_err := string(sr) != "aborted" && (string(sr) == "error" || strings.trim_space(string(err_msg)) != "")
-					tool_tracker_record_asst_turn(c.tools, entry_ts_ms, call_batch > 0, stop_err, string(err_msg), c.turn_idx)
+					stop_err := ev.stop_reason != "aborted" && (ev.stop_reason == "error" || strings.trim_space(ev.error_message) != "")
+					tool_tracker_record_asst_turn(c.tools, entry_ts_ms, call_batch > 0, stop_err, ev.error_message, c.turn_idx)
 					transcript_record_answer(&c.output, txt)
 				}
 				if txt == "" do return true
 
-				if role == "user" {
+				if ev.role == "user" {
 					if c.is_subagent && c.acc.agent_role == "" {
 						if r := subagent_extract_active_agent_tag(txt, c.alloc); r != "" {
 							c.acc.agent_role = r
@@ -3488,46 +2815,10 @@ memory_chunk_pi_transcript :: proc(
 					if !transcript_accept_prompt(&c.output, txt) do return true
 					tool_tracker_record_user_turn(c.tools, entry_ts_ms, c.is_subagent)
 				}
-				transcript_record_turn(&c.output, role, txt, ts_date, collect_turns)
+				transcript_record_turn(&c.output, ev.role, txt, ts_date, collect_turns)
 
 			case "toolResult":
-				tid, _ := msg["toolCallId"].(json.String)
-				tname, _ := msg["toolName"].(json.String)
-				is_err, has_status := msg["isError"].(json.Boolean)
-				explicit_dur_ms: i64 = -1
-				#partial switch dv in msg["durationMs"] {
-				case json.Integer:
-					if i64(dv) >= 0 do explicit_dur_ms = i64(dv)
-				case json.Float:
-					if dv >= 0 do explicit_dur_ms = i64(dv)
-				}
-				if explicit_dur_ms < 0 {
-					if det, dok := msg["details"].(json.Object); dok {
-						#partial switch dv in det["durationMs"] {
-						case json.Integer:
-							if i64(dv) >= 0 do explicit_dur_ms = i64(dv)
-						case json.Float:
-							if dv >= 0 do explicit_dur_ms = i64(dv)
-						}
-					}
-				}
-				out_txt := ""
-				#partial switch rc in msg["content"] {
-				case json.String:
-					out_txt = string(rc)
-				case json.Array:
-					rb := strings.builder_make(line_alloc)
-					for rp in rc {
-						if rpo, rpok := rp.(json.Object); rpok {
-							if rpt, rptok := rpo["text"].(json.String); rptok {
-								if strings.builder_len(rb) > 0 do strings.write_byte(&rb, '\n')
-								strings.write_string(&rb, string(rpt))
-							}
-						}
-					}
-					out_txt = strings.to_string(rb)
-				}
-				transcript_record_tool_result(&c.output, string(tid), string(tname), bool(is_err), out_txt, ts_date, collect_turns, entry_ts_ms, explicit_dur_ms, has_status)
+				transcript_record_tool_result(&c.output, ev.tool_call_id, ev.tool_name, ev.is_error, ev.tool_output, ts_date, collect_turns, entry_ts_ms, ev.duration_ms, ev.has_error_flag)
 			}
 		}
 		return true
@@ -3798,34 +3089,58 @@ codex_sed_is_readonly_print_expr :: proc(expr: string) -> bool {
 
 // Checks whether a single shell command segment is strictly a read-only file viewer
 // (cat, head, tail, less, more, bat, nl, or sed in strict read-only print form
-// `sed -n '<N>[,<M>]p' <path>`) with no unquoted output redirection (`>` / `>>`).
-@(private = "package")
-codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
+// `sed -n '<N>[,<M>]p' [--] <path>`) with no unquoted output redirection (`>` / `>>`)
+// and no executable command substitution (`$(...)` or `` `...` `` unquoted or inside `"..."`).
+// Returns the non-comment operand tokens to inspect for managed SKILL.md paths.
+@(private = "file")
+codex_shell_seg_readonly_args :: proc(seg: string) -> (paths: []string, ok: bool) {
 	s := strings.trim_space(seg)
-	if s == "" do return false
+	if s == "" do return nil, false
 
-	// Reject any unquoted output redirection (`>`, `>>`, `1>`, etc.).
+	// Reject any unquoted output redirection (`>`, `>>`, `1>`, etc.) and any unquoted or
+	// double-quoted command substitution (`$(...)` or backticks); stop at unquoted `#` comments
+	// only at a true unescaped word boundary (not after `\ `).
 	quote: u8 = 0
+	at_word_start := true
 	for i := 0; i < len(s); i += 1 {
 		ch := s[i]
-		if quote != 0 {
-			if ch == '\\' && quote == '"' && i + 1 < len(s) { i += 1; continue }
-			if ch == quote do quote = 0
+		if quote == '\'' {
+			if ch == '\'' do quote = 0
 			continue
 		}
-		if ch == '\\' && i + 1 < len(s) { i += 1; continue }
-		if ch == '\'' || ch == '"' { quote = ch; continue }
-		if ch == '>' do return false
+		if quote == '"' {
+			if ch == '\\' && i + 1 < len(s) { i += 1; continue }
+			if ch == '"' { quote = 0; continue }
+			if ch == '`' || (ch == '$' && i + 1 < len(s) && s[i + 1] == '(') do return nil, false
+			continue
+		}
+		if ch == '\\' && i + 1 < len(s) {
+			at_word_start = false
+			i += 1
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			at_word_start = false
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			at_word_start = true
+			continue
+		}
+		if ch == '#' && at_word_start do break
+		if ch == '>' || ch == '`' || (ch == '$' && i + 1 < len(s) && s[i + 1] == '(') do return nil, false
+		at_word_start = false
 	}
 
-	toks, _ := shell_tokenize_texts(s, SHELL_TOK_CODEX_VIEWER)
-	if len(toks) < 2 do return false
+	toks, terr := shell_tokenize_texts(s, SHELL_MODE_STANDARD, strict = true)
+	if terr != .None || len(toks) < 2 do return nil, false
 
 	fi := 0
 	for fi < len(toks) {
 		tok := toks[fi]
 		eq := strings.index_byte(tok, '=')
-		if eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "/") && !strings.has_prefix(tok, "./") {
+		if eq > 0 && env_name_valid(tok[:eq]) {
 			fi += 1
 			continue
 		}
@@ -3835,39 +3150,48 @@ codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
 		}
 		break
 	}
-	if fi >= len(toks) do return false
+	if fi + 1 >= len(toks) do return nil, false
 
 	raw_exe := toks[fi]
 	slash := strings.last_index_byte(raw_exe, '/')
 	base := strings.to_lower(slash >= 0 ? raw_exe[slash + 1:] : raw_exe, context.temp_allocator)
 	switch base {
 	case "cat", "head", "tail", "less", "more", "bat", "nl":
-		return true
+		return toks[fi + 1:], true
 	case "sed":
 		// Strict allowlist: accept ONLY read-only print form `sed -n '<N>[,<M>]p' [--] <path>`
 		// (rejects -I, -i, -i.bak, `s/x/y/w ...`, GNU `e`, extra flags, etc.).
 		args := toks[fi + 1:]
-		path_arg := ""
+		path_idx := -1
 		if len(args) == 3 && args[0] == "-n" && codex_sed_is_readonly_print_expr(args[1]) {
-			path_arg = args[2]
+			path_idx = 2
 		} else if len(args) == 4 && args[0] == "-n" && codex_sed_is_readonly_print_expr(args[1]) && args[2] == "--" {
-			path_arg = args[3]
+			path_idx = 3
 		}
-		if path_arg == "" || strings.has_prefix(path_arg, "-") do return false
-		return true
+		if path_idx < 0 || args[path_idx] == "" || strings.has_prefix(args[path_idx], "-") do return nil, false
+		return args[path_idx:path_idx + 1], true
 	}
-	return false
+	return nil, false
+}
+
+@(private = "package")
+codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
+	_, ok := codex_shell_seg_readonly_args(seg)
+	return ok
 }
 
 // Splits a Codex shell command quote-aware on `;`, `&&`, `||`, `|`, `\n` and extracts managed
-// SKILL.md reads ONLY from segments running an allowlisted read-only viewer.
-@(private = "file")
+// SKILL.md reads ONLY from parsed non-comment operand tokens of allowlisted read-only viewers.
+@(private = "package")
 codex_extract_shell_readonly_skill_reads :: proc(cmd: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
 	if cmd == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
-	segs := shell_split_segments(cmd, SHELL_SPLIT_CODEX_VIEWER)
+	segs := shell_split_segments(cmd, SHELL_MODE_STANDARD)
 	for seg in segs {
-		if codex_shell_seg_is_readonly_viewer(seg) {
-			codex_extract_managed_skill_reads(seg, roots, dst, alloc)
+		if paths, ok := codex_shell_seg_readonly_args(seg); ok {
+			for p in paths {
+				if p == "" || strings.has_prefix(p, "-") do continue
+				codex_extract_managed_skill_reads(p, roots, dst, alloc)
+			}
 		}
 	}
 }
@@ -3971,11 +3295,7 @@ memory_chunk_codex_transcript :: proc(
 		saw_session_meta:    bool,
 		is_subagent:         bool,
 		abort_parse:         bool,
-		last_role:           string,
-		last_text_hash:      u64,
-		last_text_len:       int,
-		last_from_event:     bool,
-		last_paired:         bool,
+		dedup:               Codex_Turn_Dedup,
 		track_skills:        bool,
 		managed_roots:       []string,
 		pending_skill_reads: map[string][dynamic]string,
@@ -3996,20 +3316,11 @@ memory_chunk_codex_transcript :: proc(
 	add_turn :: proc(c: ^Ctx, role, txt, ts_date: string, from_event: bool, collect_turns: bool) {
 		if txt == "" do return
 		if role == "user" && !transcript_accept_prompt(&c.output, txt) do return
-		h := hash.fnv64a(transmute([]u8)txt)
-		if c.last_role != "" && c.last_role == role && c.last_text_len == len(txt) && c.last_text_hash == h && !c.last_paired && c.last_from_event != from_event {
-			c.last_paired = true
-			return
-		}
+		if codex_turn_dedup_is_dup(&c.dedup, role, txt, from_event) do return
 		if role == "user" && c.track_skills {
 			codex_extract_dollar_skill_invocations(txt, &c.used_skills, c.alloc)
 		}
 		if role == "assistant" do transcript_record_answer(&c.output, txt)
-		c.last_role = role == "user" ? "user" : "assistant"
-		c.last_text_hash = h
-		c.last_text_len = len(txt)
-		c.last_from_event = from_event
-		c.last_paired = false
 		transcript_record_turn(&c.output, role, txt, ts_date, collect_turns)
 	}
 
@@ -4025,13 +3336,12 @@ memory_chunk_codex_transcript :: proc(
 			return true
 		}
 
-		typ, _ := o["type"].(json.String)
-		if ts, tok := o["timestamp"].(json.String); tok {
-			stats_record_ts_iso(&c.acc, string(ts), typ != "session_meta")
+		ev := codex_transcript_decode_line(o, line_alloc)
+		if ev.timestamp != "" {
+			stats_record_ts_iso(&c.acc, ev.timestamp, ev.raw_type != "session_meta")
 		}
-		pl, pl_ok := o["payload"].(json.Object)
-		if !pl_ok {
-			if typ == "session_meta" {
+		if !ev.has_payload {
+			if ev.raw_type == "session_meta" {
 				c.abort_parse = true
 				return false
 			}
@@ -4039,137 +3349,77 @@ memory_chunk_codex_transcript :: proc(
 		}
 
 		entry_date := ""
-		if ts, tok := o["timestamp"].(json.String); tok {
-			if d := date_from_str(string(ts)); d != "" do entry_date = strings.clone(d, c.alloc)
+		if ev.timestamp != "" {
+			if d := date_from_str(ev.timestamp); d != "" do entry_date = strings.clone(d, c.alloc)
 		}
 		ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
+		if ev.model != "" {
+			stats_record_model(&c.acc, ev.model, c.alloc)
+		}
 
-		switch typ {
-		case "session_meta":
+		#partial switch ev.kind {
+		case .Session_Meta:
 			c.saw_session_meta = true
-			if sid_v, sok := pl["id"].(json.String); sok && c.session_id == "" {
-				sid_clean := strings.trim_space(string(sid_v))
-				if sid_clean != "" {
+			if ev.session_id != "" && c.session_id == "" {
+				if sid_clean := strings.trim_space(ev.session_id); sid_clean != "" {
 					c.session_id = strings.clone(sid_clean, c.alloc)
 				}
 			}
-			if cwd_v, cok := pl["cwd"].(json.String); cok && c.cwd == "" {
-				c.cwd = strings.clone(string(cwd_v), c.alloc)
-			}
-			if m, mok := pl["model"].(json.String); mok && m != "" {
-				stats_record_model(&c.acc, string(m), c.alloc)
+			if ev.cwd != "" && c.cwd == "" {
+				c.cwd = strings.clone(ev.cwd, c.alloc)
 			}
 			if c.header_date == "" {
 				if entry_date != "" {
 					c.header_date = entry_date
-				} else if ts, tok := pl["timestamp"].(json.String); tok {
-					stats_record_ts_iso(&c.acc, string(ts), false)
-					if d := date_from_str(string(ts)); d != "" do c.header_date = strings.clone(d, c.alloc)
+				} else if ev.payload_timestamp != "" {
+					stats_record_ts_iso(&c.acc, ev.payload_timestamp, false)
+					if d := date_from_str(ev.payload_timestamp); d != "" do c.header_date = strings.clone(d, c.alloc)
 				}
 			}
 			// A non-string source (e.g. {"subagent": ...}) is a subagent rollout: skip cleanly.
-			if src_val, has_src := pl["source"]; has_src {
-				if _, is_str := src_val.(json.String); !is_str {
-					c.is_subagent = true
-					return false
+			if ev.is_subagent {
+				c.is_subagent = true
+				return false
+			}
+
+		case .Message:
+			add_turn(c, ev.role, ev.text, ts_date, from_event = ev.from_event, collect_turns = collect_turns)
+
+		case .Tool_Call:
+			transcript_record_tool_call(&c.output, ev.call_id, ev.tool_name, ev.tool_args, collect_turns)
+			if c.track_skills && len(c.managed_roots) > 0 && ev.call_id != "" {
+				found := make([dynamic]string, 0, 2, c.alloc)
+				codex_extract_tool_skill_reads(ev.tool_name, ev.tool_args, c.managed_roots, &found, c.alloc)
+				if len(found) > 0 {
+					if len(c.pending_skill_reads) >= STATS_CALL_MAP_CAP {
+						clear(&c.pending_skill_reads)
+					}
+					c.pending_skill_reads[strings.clone(ev.call_id, c.alloc)] = found
 				}
 			}
 
-		case "turn_context":
-			if m, mok := pl["model"].(json.String); mok && m != "" {
-				stats_record_model(&c.acc, string(m), c.alloc)
-			}
-
-		case "response_item":
-			if m, mok := pl["model"].(json.String); mok && m != "" {
-				stats_record_model(&c.acc, string(m), c.alloc)
-			}
-			pt, _ := pl["type"].(json.String)
-			switch pt {
-			case "message":
-				role, _ := pl["role"].(json.String)
-				if role != "user" && role != "assistant" do return true
-
-				tb := strings.builder_make(line_alloc)
-				#partial switch content in pl["content"] {
-				case json.String:
-					strings.write_string(&tb, string(content))
-				case json.Array:
-					for part in content {
-						po, pok := part.(json.Object)
-						if !pok do continue
-						part_type, _ := po["type"].(json.String)
-						if part_type != "input_text" && part_type != "output_text" && part_type != "text" do continue
-						if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
-							if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
-							strings.write_string(&tb, string(txt))
+		case .Tool_Output:
+			transcript_record_tool_result(&c.output, ev.call_id, "", false, ev.tool_output, ts_date, collect_turns)
+			if c.track_skills && ev.call_id != "" {
+				if slugs, has := c.pending_skill_reads[ev.call_id]; has {
+					if !stats_codex_output_looks_error(ev.tool_output) {
+						for sl in slugs {
+							codex_append_unique_slug(&c.used_skills, sl, c.alloc)
 						}
 					}
-				}
-				txt := strings.trim_space(strings.to_string(tb))
-				add_turn(c, role, txt, ts_date, from_event = false, collect_turns = collect_turns)
-
-			case "function_call", "custom_tool_call":
-				cid, _ := pl["call_id"].(json.String)
-				fname, _ := pl["name"].(json.String)
-				inp := pl["arguments"]
-				if inp == nil do inp = pl["input"]
-				transcript_record_tool_call(&c.output, string(cid), string(fname), inp, collect_turns)
-				if c.track_skills && len(c.managed_roots) > 0 && cid != "" {
-					found := make([dynamic]string, 0, 2, c.alloc)
-					codex_extract_tool_skill_reads(string(fname), inp, c.managed_roots, &found, c.alloc)
-					if len(found) > 0 {
-						if len(c.pending_skill_reads) >= STATS_CALL_MAP_CAP {
-							clear(&c.pending_skill_reads)
-						}
-						c.pending_skill_reads[strings.clone(string(cid), c.alloc)] = found
-					}
-				}
-
-			case "function_call_output", "custom_tool_call_output":
-				cid, _ := pl["call_id"].(json.String)
-				out_s, _ := pl["output"].(json.String)
-				transcript_record_tool_result(&c.output, string(cid), "", false, string(out_s), ts_date, collect_turns)
-				if c.track_skills && cid != "" {
-					if slugs, has := c.pending_skill_reads[string(cid)]; has {
-						if !stats_codex_output_looks_error(string(out_s)) {
-							for sl in slugs {
-								codex_append_unique_slug(&c.used_skills, sl, c.alloc)
-							}
-						}
-						delete_key(&c.pending_skill_reads, string(cid))
-					}
+					delete_key(&c.pending_skill_reads, ev.call_id)
 				}
 			}
 
-		case "event_msg":
-			pt, _ := pl["type"].(json.String)
-			if pt == "token_count" {
-				if info, iok := pl["info"].(json.Object); iok {
-					if tot, tok := info["total_token_usage"].(json.Object); tok {
-						inp := stats_json_i64(tot, "input_tokens")
-						outp := stats_json_i64(tot, "output_tokens")
-						cr := stats_json_i64(tot, "cached_input_tokens")
-						if inp > c.acc.input_tokens do c.acc.input_tokens = inp
-						if outp > c.acc.output_tokens do c.acc.output_tokens = outp
-						if cr > c.acc.cache_read_tokens do c.acc.cache_read_tokens = cr
-					}
-				}
-				return true
+		case .Token_Count:
+			if ev.has_tokens {
+				if ev.input_tokens > c.acc.input_tokens do c.acc.input_tokens = ev.input_tokens
+				if ev.output_tokens > c.acc.output_tokens do c.acc.output_tokens = ev.output_tokens
+				if ev.cached_input_tokens > c.acc.cache_read_tokens do c.acc.cache_read_tokens = ev.cached_input_tokens
 			}
-			if pt == "turn_aborted" {
-				stats_record_interrupt(&c.acc)
-				return true
-			}
-			role := ""
-			if pt == "user_message" do role = "user"
-			else if pt == "agent_message" do role = "assistant"
-			else do return true
 
-			msg_str, mok := pl["message"].(json.String)
-			if !mok do return true
-			txt := strings.trim_space(string(msg_str))
-			add_turn(c, role, txt, ts_date, from_event = true, collect_turns = collect_turns)
+		case .Turn_Aborted:
+			stats_record_interrupt(&c.acc)
 		}
 		return true
 	}
@@ -4311,117 +3561,69 @@ memory_chunk_copilot_transcript :: proc(
 		ctx.used_skills = make([dynamic]string, 0, 4, alloc)
 	}
 
-	// A context's cwd: data.context.cwd, else data.cwd (absolute only).
-	event_cwd :: proc(data: json.Object) -> string {
-		if cx, ok := data["context"].(json.Object); ok {
-			if s, sok := cx["cwd"].(json.String); sok && strings.has_prefix(string(s), "/") do return string(s)
-		}
-		if s, sok := data["cwd"].(json.String); sok && strings.has_prefix(string(s), "/") do return string(s)
-		return ""
-	}
-
 	on_line :: proc(ud: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool {
 		c := (^Ctx)(ud)
 		if len(strings.trim_space(line)) == 0 do return true
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
 		if !o_ok do return true // malformed / truncated / too deep: skip the line, keep the file
-		typ, _ := o["type"].(json.String)
-		data, data_ok := o["data"].(json.Object)
-		if typ == "" || !data_ok do return true
+		ev, ev_ok := copilot_transcript_decode_line(o)
+		if !ev_ok do return true
 
 		entry_date := ""
-		if ts, tok := o["timestamp"].(json.String); tok {
-			stats_record_ts_iso(&c.acc, string(ts), typ != "session.start" && typ != "session.resume")
-			if d := date_from_str(string(ts)); d != "" do entry_date = strings.clone(d, c.alloc)
+		if ev.timestamp != "" {
+			stats_record_ts_iso(&c.acc, ev.timestamp, ev.kind != .Session_Start && ev.kind != .Session_Resume)
+			if d := date_from_str(ev.timestamp); d != "" do entry_date = strings.clone(d, c.alloc)
 		}
 		ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
 
-		switch string(typ) {
-		case "session.start", "session.resume":
-			if typ == "session.start" && c.session_id == "" {
-				if sid, ok := data["sessionId"].(json.String); ok {
-					if t := strings.trim_space(string(sid)); t != "" do c.session_id = strings.clone(t, c.alloc)
-				}
+		#partial switch ev.kind {
+		case .Session_Start, .Session_Resume:
+			if ev.kind == .Session_Start && c.session_id == "" && ev.session_id != "" {
+				c.session_id = strings.clone(ev.session_id, c.alloc)
 			}
-			if c.cwd == "" {
-				if cwd := event_cwd(data); cwd != "" do c.cwd = strings.clone(cwd, c.alloc)
+			if c.cwd == "" && ev.cwd != "" {
+				c.cwd = strings.clone(ev.cwd, c.alloc)
 			}
-			if m, ok := data["selectedModel"].(json.String); ok && m != "" {
-				stats_record_model(&c.acc, string(m), c.alloc)
+			if ev.selected_model != "" {
+				stats_record_model(&c.acc, ev.selected_model, c.alloc)
 			}
 			if c.header_date == "" {
 				if entry_date != "" {
 					c.header_date = entry_date
-				} else if st, ok := data["startTime"].(json.String); ok {
-					stats_record_ts_iso(&c.acc, string(st), false)
-					if d := date_from_str(string(st)); d != "" do c.header_date = strings.clone(d, c.alloc)
+				} else if ev.start_time != "" {
+					stats_record_ts_iso(&c.acc, ev.start_time, false)
+					if d := date_from_str(ev.start_time); d != "" do c.header_date = strings.clone(d, c.alloc)
 				}
 			}
 
-		case "session.model_change":
-			if m, ok := data["newModel"].(json.String); ok && m != "" {
-				stats_record_model(&c.acc, string(m), c.alloc)
-			}
+		case .Model_Change:
+			if ev.model != "" do stats_record_model(&c.acc, ev.model, c.alloc)
 
-		case "abort":
+		case .Abort:
 			stats_record_interrupt(&c.acc)
 
-		case "user.message":
-			s, ok := data["content"].(json.String)
-			if !ok do return true
-			txt := strings.trim_space(string(s))
-			if txt == "" do return true
-			if !transcript_accept_prompt(&c.output, txt) do return true
-			transcript_record_turn(&c.output, "user", txt, ts_date, collect_turns)
+		case .User_Message:
+			if ev.text == "" do return true
+			if !transcript_accept_prompt(&c.output, ev.text) do return true
+			transcript_record_turn(&c.output, "user", ev.text, ts_date, collect_turns)
 
-		case "assistant.message":
-			// A subagent's reply (inside a task tool call) is not this session's conversation.
-			if p, ok := data["parentToolCallId"].(json.String); ok && p != "" do return true
-			if m, ok := data["model"].(json.String); ok && m != "" {
-				stats_record_model(&c.acc, string(m), c.alloc)
-			}
-			s, ok := data["content"].(json.String)
-			if !ok do return true
-			txt := strings.trim_space(string(s))
-			if txt == "" do return true
-			transcript_record_turn(&c.output, "assistant", txt, ts_date, collect_turns)
+		case .Assistant_Message:
+			if ev.model != "" do stats_record_model(&c.acc, ev.model, c.alloc)
+			if ev.text == "" do return true
+			transcript_record_turn(&c.output, "assistant", ev.text, ts_date, collect_turns)
 
-		case "tool.execution_start":
-			cid, _ := data["toolCallId"].(json.String)
-			raw_name, _ := data["toolName"].(json.String)
-			if raw_name == "" do raw_name, _ = data["name"].(json.String)
-			name := copilot_tool_name(string(raw_name))
-			inp := data["arguments"]
-			transcript_record_tool_call(&c.output, string(cid), name, inp, collect_turns)
+		case .Tool_Execution_Start:
+			transcript_record_tool_call(&c.output, ev.tool_call_id, copilot_tool_name(ev.tool_name), ev.tool_args, collect_turns)
 
-		case "tool.execution_complete":
-			cid, _ := data["toolCallId"].(json.String)
-			is_err := false
-			if ok_v, has := data["success"].(json.Boolean); has do is_err = !bool(ok_v)
-			out := ""
-			if res, ok := data["result"].(json.Object); ok {
-				if s, sok := res["content"].(json.String); sok do out = string(s)
-			} else if s, sok := data["result"].(json.String); sok {
-				out = string(s)
-			}
-			if eo, ok := data["error"].(json.Object); ok {
-				is_err = true
-				if m, mok := eo["message"].(json.String); mok && m != "" do out = string(m)
-			} else if es, ok := data["error"].(json.String); ok && es != "" {
-				is_err = true
-				out = string(es)
-			}
-			transcript_record_tool_result(&c.output, string(cid), "", is_err, out, ts_date, collect_turns)
+		case .Tool_Execution_Complete:
+			transcript_record_tool_result(&c.output, ev.tool_call_id, "", ev.tool_is_error, ev.tool_output, ts_date, collect_turns)
 
-		case "skill.invoked":
-			if !c.track_skills do return true
-			name, ok := data["name"].(json.String)
-			if !ok do return true
+		case .Skill_Invoked:
+			if !c.track_skills || ev.skill_name == "" do return true
 			// Fail closed on where the skill came from: a missing, empty, null or non-string path,
 			// or one that is not this managed skill's own SKILL.md, is never counted.
-			p, pok := data["path"].(json.String)
-			if !pok || p == "" || !copilot_skill_path_managed(string(p), string(name), c.notes_roots, c.export_roots) do return true
-			codex_append_unique_slug(&c.used_skills, strings.trim_space(string(name)), c.alloc)
+			if ev.skill_path == "" || !copilot_skill_path_managed(ev.skill_path, ev.skill_name, c.notes_roots, c.export_roots) do return true
+			codex_append_unique_slug(&c.used_skills, strings.trim_space(ev.skill_name), c.alloc)
 		}
 		return true
 	}

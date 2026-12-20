@@ -1,54 +1,30 @@
 package core
 
-// Shared POSIX-ish shell syntactic helpers: heredoc stripping, segment splitting,
+// Shared POSIX shell syntactic helpers: heredoc stripping, segment splitting,
 // word tokenization, subshell-paren stripping, and lossless single-argument quoting.
 //
-// Security-critical separation of modes:
-//   - Secret detection (`SHELL_SPLIT_SECRET` / `SHELL_TOK_SECRET`) recursively extracts
-//     `$(...)` and backtick substitutions, never preserves substitutions opaque inside a
-//     single word, and never stops at `#` comments.
-//   - Tool-call normalization (`SHELL_SPLIT_TOOL_CALL` / `SHELL_TOK_TOOL_CALL`) strips
-//     heredocs, splits top-level segments only (skipping substitutions intact), preserves
-//     `$(...)`/backticks inside tokens, and stops at unquoted `#` comments.
-//   - Strict argv/flag splitters (`SHELL_TOK_FLAGS` / `SHELL_TOK_SKILL_VERIFY`) split a
-//     single line on space/tab only, fail closed on unclosed quotes or trailing backslash,
-//     and use distinct double-quote backslash rules (`Posix` vs `Minimal`).
-//
-// Callers MUST pass an explicit option preset so normalizer changes can never drift
-// secret-detection or strict-argv security boundaries.
+// Strictly two security modes:
+//   - `SHELL_MODE_STANDARD` (`.Standard`): standard POSIX/argv shell semantics used by
+//     tool-call normalization, harness flags, skill verification, and the Codex readonly
+//     viewer. Strips heredocs, keeps `$(...)` and backtick substitutions intact inside
+//     words/segments, stops at unquoted `#` comments, and uses POSIX double-quote escaping.
+//   - `SHELL_MODE_SECRET_SCAN` (`.Secret_Scan`): fail-closed secret-detection mode.
+//     Never strips heredocs, recursively extracts inner `$(...)` and backtick segments,
+//     splits through substitutions during tokenization, and never stops at `#` comments so
+//     hidden secrets inside substitutions, heredocs, or comments are never missed.
 
 import "base:runtime"
 import "core:strings"
 
 SHELL_SPLIT_MAX_DEPTH :: 4
 
-// Double-quote backslash escaping rules:
-//   - Permissive: `\` escapes any next byte (`memory_shell_tokenize`, tool-call normalizer).
-//   - Posix:      `\` escapes only `$`, `` ` ``, `"`, `\` (`flags_split`).
-//   - Minimal:    `\` escapes only `"`, `\` (`skill_verify_split_argv`).
-Shell_Dquote_Escape :: enum {
-	Permissive,
-	Posix,
-	Minimal,
+Shell_Mode :: enum {
+	Standard,
+	Secret_Scan,
 }
 
-Shell_Split_Opts :: struct {
-	extract_subst:    bool, // recursively emit segments inside `$(...)` and `` `...` `` (up to SHELL_SPLIT_MAX_DEPTH)
-	skip_subst:       bool, // skip `$(...)` and `` `...` `` intact without splitting inside them (implied by extract_subst)
-	split_single_amp: bool, // split on single `&` (still skips `>&` and `<&` fd redirections); `&&` always splits
-	drop_comments:    bool, // omit trimmed segments starting with `#`
-	strip_heredocs:   bool, // strip `<<`/`<<-` heredoc bodies (preserving `<<<`) before splitting
-}
-
-Shell_Tok_Opts :: struct {
-	preserve_subst:     bool,                // keep `$(...)` and `` `...` `` intact inside the current word (outside `'...'`)
-	stop_at_comment:    bool,                // stop tokenizing at unquoted `#` at token start
-	strict:             bool,                // fail closed on unclosed quote or trailing unquoted `\`
-	split_newlines:     bool,                // treat `\r` and `\n` as word separators (in addition to ` ` and `\t`)
-	no_unquoted_escape: bool,                // treat unquoted `\` as a literal byte rather than escaping the next byte
-	drop_empty_quoted:  bool,                // omit empty quoted tokens (`""`, `''`) instead of emitting `""`
-	dquote_escape:      Shell_Dquote_Escape, // backslash semantics inside `"..."`
-}
+SHELL_MODE_STANDARD    :: Shell_Mode.Standard
+SHELL_MODE_SECRET_SCAN :: Shell_Mode.Secret_Scan
 
 Shell_Tok :: struct {
 	text:   string,
@@ -60,72 +36,6 @@ Shell_Tok_Err :: enum {
 	Unclosed_Single_Quote,
 	Unclosed_Double_Quote,
 	Trailing_Backslash,
-}
-
-// Explicit presets pinning each caller's security boundary.
-SHELL_SPLIT_SECRET :: Shell_Split_Opts{
-	extract_subst    = true,
-	split_single_amp = true,
-	drop_comments    = false,
-	strip_heredocs   = false,
-}
-
-SHELL_SPLIT_TOOL_CALL :: Shell_Split_Opts{
-	extract_subst    = false,
-	skip_subst       = true,
-	split_single_amp = true,
-	drop_comments    = true,
-	strip_heredocs   = true,
-}
-
-SHELL_SPLIT_CODEX_VIEWER :: Shell_Split_Opts{
-	extract_subst    = false,
-	skip_subst       = false,
-	split_single_amp = false,
-	drop_comments    = false,
-	strip_heredocs   = false,
-}
-
-SHELL_TOK_SECRET :: Shell_Tok_Opts{
-	preserve_subst  = false,
-	stop_at_comment = false,
-	strict          = false,
-	split_newlines  = true,
-	dquote_escape   = .Permissive,
-}
-
-SHELL_TOK_TOOL_CALL :: Shell_Tok_Opts{
-	preserve_subst  = true,
-	stop_at_comment = true,
-	strict          = false,
-	split_newlines  = true,
-	dquote_escape   = .Permissive,
-}
-
-SHELL_TOK_FLAGS :: Shell_Tok_Opts{
-	preserve_subst  = false,
-	stop_at_comment = false,
-	strict          = true,
-	split_newlines  = false,
-	dquote_escape   = .Posix,
-}
-
-SHELL_TOK_SKILL_VERIFY :: Shell_Tok_Opts{
-	preserve_subst  = false,
-	stop_at_comment = false,
-	strict          = true,
-	split_newlines  = false,
-	dquote_escape   = .Minimal,
-}
-
-SHELL_TOK_CODEX_VIEWER :: Shell_Tok_Opts{
-	preserve_subst     = false,
-	stop_at_comment    = false,
-	strict             = false,
-	split_newlines     = true,
-	no_unquoted_escape = true,
-	drop_empty_quoted  = true,
-	dquote_escape      = .Permissive,
 }
 
 // Scans a `$(...)` command substitution starting at `s[i] == '$' && s[i + 1] == '('`.
@@ -177,19 +87,6 @@ shell_scan_backtick :: proc(s: string, i: int) -> (end_pos: int, inner_end: int)
 		j += 1
 	}
 	return j, j
-}
-
-@(private = "file")
-shell_dquote_escapes :: proc(mode: Shell_Dquote_Escape, next_byte: u8) -> bool {
-	switch mode {
-	case .Permissive:
-		return true
-	case .Posix:
-		return next_byte == '$' || next_byte == '`' || next_byte == '"' || next_byte == '\\'
-	case .Minimal:
-		return next_byte == '"' || next_byte == '\\'
-	}
-	return false
 }
 
 // Strips heredoc bodies (`<<DELIM`, `<<'DELIM'`, `<<"DELIM"`, `<<-DELIM`, NOT `<<<` here-strings)
@@ -300,16 +197,20 @@ shell_strip_heredocs :: proc(cmd: string) -> string {
 	return strings.to_string(b)
 }
 
-// Splits a shell command quote-aware into segments on `;`, `\n`, `|`, `||`, `&&` (and optionally
-// single `&` skipping `>&`/`<&` fd redirects), appending trimmed slices into `out`.
-// When `opts.extract_subst` is true, also recursively extracts inner `$(...)` and backtick
-// subshells (both unquoted and inside double quotes) up to `SHELL_SPLIT_MAX_DEPTH`.
+// Splits a shell command quote-aware into segments on `;`, `\n`, `|`, `||`, `&&`, and `&`
+// (skipping `>&`/`<&` fd redirects), appending trimmed slices into `out`.
+// In `.Standard` mode, strips heredocs, keeps `$(...)`/backtick substitutions intact, and
+// drops `#` comment segments. In `.Secret_Scan` mode, keeps heredocs and `#` comments and
+// recursively emits inner `$(...)`/backtick segments up to `SHELL_SPLIT_MAX_DEPTH`.
 @(private = "package")
-shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, opts: Shell_Split_Opts, depth := 0) {
+shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shell_Mode, depth := 0) {
 	if cmd == "" || depth > SHELL_SPLIT_MAX_DEPTH do return
-	src := (opts.strip_heredocs && depth == 0) ? shell_strip_heredocs(cmd) : cmd
+	is_secret := mode == .Secret_Scan
+	src := (!is_secret && depth == 0) ? shell_strip_heredocs(cmd) : cmd
 	if src == "" do return
+	drop_comments := !is_secret
 	quote: u8 = 0
+	at_word_start := true
 	start := 0
 	i := 0
 	push_seg :: proc(out: ^[dynamic]string, s: string, drop_comments: bool) {
@@ -326,30 +227,31 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, opts: Shel
 			continue
 		}
 		if ch == '\\' && i + 1 < len(src) {
+			at_word_start = false
 			i += 2
 			continue
 		}
-		// Scan $(...) and `...` subshells both unquoted and inside double quotes when enabled.
-		if opts.extract_subst || opts.skip_subst {
-			if ch == '$' && i + 1 < len(src) && src[i + 1] == '(' {
-				end_pos, closed := shell_scan_dollar_paren(src, i)
-				if opts.extract_subst {
-					end_inner := closed ? end_pos - 1 : end_pos
-					if end_inner > i + 2 {
-						shell_split_segments_into(src[i + 2:end_inner], out, opts, depth + 1)
-					}
+		// Scan $(...) and `...` subshells both unquoted and inside double quotes.
+		if ch == '$' && i + 1 < len(src) && src[i + 1] == '(' {
+			end_pos, closed := shell_scan_dollar_paren(src, i)
+			if is_secret {
+				end_inner := closed ? end_pos - 1 : end_pos
+				if end_inner > i + 2 {
+					shell_split_segments_into(src[i + 2:end_inner], out, mode, depth + 1)
 				}
-				i = end_pos
-				continue
 			}
-			if ch == '`' {
-				end_pos, inner_end := shell_scan_backtick(src, i)
-				if opts.extract_subst && inner_end > i + 1 {
-					shell_split_segments_into(src[i + 1:inner_end], out, opts, depth + 1)
-				}
-				i = end_pos
-				continue
+			at_word_start = false
+			i = end_pos
+			continue
+		}
+		if ch == '`' {
+			end_pos, inner_end := shell_scan_backtick(src, i)
+			if is_secret && inner_end > i + 1 {
+				shell_split_segments_into(src[i + 1:inner_end], out, mode, depth + 1)
 			}
+			at_word_start = false
+			i = end_pos
+			continue
 		}
 		if quote == '"' {
 			if ch == '"' do quote = 0
@@ -358,59 +260,77 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, opts: Shel
 		}
 		if ch == '\'' || ch == '"' {
 			quote = ch
+			at_word_start = false
 			i += 1
 			continue
 		}
+		if !is_secret && ch == '#' && at_word_start {
+			push_seg(out, src[start:i], drop_comments)
+			for i < len(src) && src[i] != '\n' do i += 1
+			if i < len(src) do i += 1
+			start = i
+			at_word_start = true
+			continue
+		}
 		if ch == ';' || ch == '\n' {
-			push_seg(out, src[start:i], opts.drop_comments)
+			push_seg(out, src[start:i], drop_comments)
 			i += 1
 			start = i
+			at_word_start = true
 			continue
 		}
 		if ch == '|' {
 			step := (i + 1 < len(src) && src[i + 1] == '|') ? 2 : 1
-			push_seg(out, src[start:i], opts.drop_comments)
+			push_seg(out, src[start:i], drop_comments)
 			i += step
 			start = i
+			at_word_start = true
 			continue
 		}
 		if ch == '&' {
 			// Skip fd redirections like 2>&1 or >&2 or <&0.
 			if i > 0 && (src[i - 1] == '>' || src[i - 1] == '<') {
+				at_word_start = false
 				i += 1
 				continue
 			}
-			is_and := i + 1 < len(src) && src[i + 1] == '&'
-			if !is_and && !opts.split_single_amp {
-				i += 1
-				continue
-			}
-			push_seg(out, src[start:i], opts.drop_comments)
-			i += is_and ? 2 : 1
+			step := (i + 1 < len(src) && src[i + 1] == '&') ? 2 : 1
+			push_seg(out, src[start:i], drop_comments)
+			i += step
 			start = i
+			at_word_start = true
 			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' {
+			at_word_start = true
+		} else {
+			at_word_start = false
 		}
 		i += 1
 	}
-	push_seg(out, src[start:], opts.drop_comments)
+	push_seg(out, src[start:], drop_comments)
 }
 
 @(private = "package")
-shell_split_segments :: proc(cmd: string, opts: Shell_Split_Opts, allocator := context.temp_allocator) -> [dynamic]string {
+shell_split_segments :: proc(cmd: string, mode: Shell_Mode, allocator := context.temp_allocator) -> [dynamic]string {
 	out := make([dynamic]string, 0, 8, allocator)
-	shell_split_segments_into(cmd, &out, opts)
+	shell_split_segments_into(cmd, &out, mode)
 	return out
 }
 
-// Quote-aware tokenizer for a single shell segment or flag line, parameterized by `opts`.
-// On error (only possible when `opts.strict == true`), frees any partially allocated tokens
-// and returns `nil, err`.
+// Quote-aware POSIX shell tokenizer for a single segment or flag line.
+// In `.Standard` mode, keeps `$(...)`/backtick substitutions opaque inside words and stops
+// at unquoted `#` comments. In `.Secret_Scan` mode, splits through substitutions and comments.
+// Both modes use standard POSIX double-quote escaping (`$`, `` ` ``, `"`, `\`), unquoted
+// backslash escaping, and preserve empty quoted tokens (`""`, `''`).
+// When `strict` is true, fails closed on unclosed quotes or trailing backslash (freeing any
+// partially allocated tokens and returning `nil, err`).
 @(private = "package")
-shell_tokenize :: proc(seg: string, opts: Shell_Tok_Opts, allocator := context.temp_allocator) -> (toks: [dynamic]Shell_Tok, err: Shell_Tok_Err) {
+shell_tokenize :: proc(seg: string, mode: Shell_Mode, allocator := context.temp_allocator, strict := false) -> (toks: [dynamic]Shell_Tok, err: Shell_Tok_Err) {
 	toks = make([dynamic]Shell_Tok, allocator)
 	cur := strings.builder_make(context.temp_allocator)
 	quote: u8 = 0
-	was_quoted := false
+	quoted := false
 	has_tok := false
 
 	cleanup :: proc(toks: ^[dynamic]Shell_Tok, allocator: runtime.Allocator) {
@@ -419,14 +339,14 @@ shell_tokenize :: proc(seg: string, opts: Shell_Tok_Opts, allocator := context.t
 		toks^ = nil
 	}
 
-	flush :: proc(toks: ^[dynamic]Shell_Tok, cur: ^strings.Builder, was_quoted, has_tok: ^bool, allocator: runtime.Allocator) {
+	flush :: proc(toks: ^[dynamic]Shell_Tok, cur: ^strings.Builder, quoted, has_tok: ^bool, allocator: runtime.Allocator) {
 		if !has_tok^ do return
 		append(toks, Shell_Tok{
 			text   = strings.clone(strings.to_string(cur^), allocator),
-			quoted = was_quoted^,
+			quoted = quoted^,
 		})
 		strings.builder_reset(cur)
-		was_quoted^ = false
+		quoted^ = false
 		has_tok^ = false
 	}
 
@@ -444,7 +364,7 @@ shell_tokenize :: proc(seg: string, opts: Shell_Tok_Opts, allocator := context.t
 			i += 1
 			continue
 		}
-		if opts.preserve_subst {
+		if mode == .Standard {
 			if ch == '$' && i + 1 < len(seg) && seg[i + 1] == '(' {
 				end_pos, _ := shell_scan_dollar_paren(seg, i)
 				strings.write_string(&cur, seg[i:end_pos])
@@ -466,20 +386,23 @@ shell_tokenize :: proc(seg: string, opts: Shell_Tok_Opts, allocator := context.t
 				i += 1
 				continue
 			}
-			if ch == '\\' && i + 1 < len(seg) && shell_dquote_escapes(opts.dquote_escape, seg[i + 1]) {
-				strings.write_byte(&cur, seg[i + 1])
-				has_tok = true
-				i += 2
-				continue
+			if ch == '\\' && i + 1 < len(seg) {
+				nx := seg[i + 1]
+				if nx == '$' || nx == '`' || nx == '"' || nx == '\\' {
+					strings.write_byte(&cur, nx)
+					has_tok = true
+					i += 2
+					continue
+				}
 			}
 			strings.write_byte(&cur, ch)
 			has_tok = true
 			i += 1
 			continue
 		}
-		if ch == '\\' && !opts.no_unquoted_escape {
+		if ch == '\\' {
 			if i + 1 >= len(seg) {
-				if opts.strict {
+				if strict {
 					cleanup(&toks, allocator)
 					return nil, .Trailing_Backslash
 				}
@@ -495,19 +418,17 @@ shell_tokenize :: proc(seg: string, opts: Shell_Tok_Opts, allocator := context.t
 		}
 		if ch == '\'' || ch == '"' {
 			quote = ch
-			was_quoted = true
-			if !opts.drop_empty_quoted do has_tok = true
+			quoted = true
+			has_tok = true
 			i += 1
 			continue
 		}
-		is_ws := ch == ' ' || ch == '\t' || (opts.split_newlines && (ch == '\r' || ch == '\n'))
-		if is_ws {
-			flush(&toks, &cur, &was_quoted, &has_tok, allocator)
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			flush(&toks, &cur, &quoted, &has_tok, allocator)
 			i += 1
 			continue
 		}
-		// Stop at comment start when unquoted at token start.
-		if opts.stop_at_comment && ch == '#' && !has_tok {
+		if mode == .Standard && ch == '#' && !has_tok {
 			break
 		}
 		strings.write_byte(&cur, ch)
@@ -515,19 +436,19 @@ shell_tokenize :: proc(seg: string, opts: Shell_Tok_Opts, allocator := context.t
 		i += 1
 	}
 
-	if opts.strict && quote != 0 {
+	if strict && quote != 0 {
 		cleanup(&toks, allocator)
 		return nil, quote == '\'' ? .Unclosed_Single_Quote : .Unclosed_Double_Quote
 	}
-	flush(&toks, &cur, &was_quoted, &has_tok, allocator)
+	flush(&toks, &cur, &quoted, &has_tok, allocator)
 	return toks, .None
 }
 
 // Tokenizes `seg` and returns only the token texts, transferring ownership of each cloned string
 // to the returned dynamic array (zero extra string copies, zero leaks on error).
 @(private = "package")
-shell_tokenize_texts :: proc(seg: string, opts: Shell_Tok_Opts, allocator := context.temp_allocator) -> (toks: [dynamic]string, err: Shell_Tok_Err) {
-	raw, terr := shell_tokenize(seg, opts, allocator)
+shell_tokenize_texts :: proc(seg: string, mode: Shell_Mode, allocator := context.temp_allocator, strict := false) -> (toks: [dynamic]string, err: Shell_Tok_Err) {
+	raw, terr := shell_tokenize(seg, mode, allocator, strict)
 	if terr != .None do return nil, terr
 	defer delete(raw)
 	if len(raw) == 0 do return nil, .None

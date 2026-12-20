@@ -83,13 +83,7 @@ Caller_Runtime_Scope :: struct {
 
 scope_normalize_harness :: proc(raw: string) -> string {
 	s := strings.trim_space(raw)
-	switch {
-	case strings.equal_fold(s, "pi"):      return "pi"
-	case strings.equal_fold(s, "claude"):  return "claude"
-	case strings.equal_fold(s, "codex"):   return "codex"
-	case strings.equal_fold(s, "agy"):     return "agy"
-	case strings.equal_fold(s, "copilot"): return "copilot"
-	}
+	for h in Harness do if strings.equal_fold(s, harness_id(h)) do return harness_id(h)
 	return ""
 }
 
@@ -642,13 +636,13 @@ scope_append_invalid_line :: proc(scope: ^Artifact_Scope, raw_line: string, allo
 }
 
 scope_is_clear_token :: proc(raw: string) -> bool {
-	s := strings.to_lower(strings.trim_space(fm_strip_outer_quotes(raw)), context.temp_allocator)
+	s := strings.to_lower(strings.trim_space(fm_unquote(raw)), context.temp_allocator)
 	return s == "*" || s == "all"
 }
 
 @(private = "package")
 scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_allocator) -> (items: []string, ok: bool, err: string) {
-	val := strings.trim_space(fm_strip_outer_quotes(raw_val))
+	val := strings.trim_space(fm_unquote(raw_val))
 	if val == "" {
 		return nil, false, fmt.tprintf("%s must not be empty", axis)
 	}
@@ -776,30 +770,36 @@ scope_parse_csv_fields :: proc(projects_csv, harnesses_csv, models_csv: string, 
 // If `scope.invalid` is true, re-emits preserved raw invalid lines (or a fail-closed marker)
 // so formatting an invalid scope can NEVER silently drop the invalid axis and become global.
 scope_format_lines :: proc(b: ^strings.Builder, scope: Artifact_Scope) {
-	if len(scope.projects) > 0 {
-		strings.write_string(b, "scope_projects: ")
-		for p, i in scope.projects {
-			if i > 0 do strings.write_string(b, ", ")
-			strings.write_string(b, one_line(p, context.temp_allocator))
+	write_axis :: proc(b: ^strings.Builder, key: string, items: []string) {
+		if len(items) == 0 do return
+		vb := strings.builder_make(context.temp_allocator)
+		for item, i in items {
+			if i > 0 do strings.write_string(&vb, ", ")
+			strings.write_string(&vb, one_line(item, context.temp_allocator))
+		}
+		csv := strings.to_string(vb)
+		strings.write_string(b, key)
+		strings.write_string(b, ": ")
+		needs_q := len(csv) > 0 && (csv[0] == ' ' || csv[0] == '\t' || csv[len(csv) - 1] == ' ' || csv[len(csv) - 1] == '\t')
+		if !needs_q {
+			for c in transmute([]u8)csv {
+				if c == '#' || c == '"' || c == '\'' || c == '\\' {
+					needs_q = true
+					break
+				}
+			}
+		}
+		if needs_q {
+			strings.write_string(b, fm_quote_double(csv, allocator = context.temp_allocator))
+		} else {
+			strings.write_string(b, csv)
 		}
 		strings.write_byte(b, '\n')
 	}
-	if len(scope.harnesses) > 0 {
-		strings.write_string(b, "scope_harnesses: ")
-		for h, i in scope.harnesses {
-			if i > 0 do strings.write_string(b, ", ")
-			strings.write_string(b, one_line(h, context.temp_allocator))
-		}
-		strings.write_byte(b, '\n')
-	}
-	if len(scope.models) > 0 {
-		strings.write_string(b, "scope_models: ")
-		for m, i in scope.models {
-			if i > 0 do strings.write_string(b, ", ")
-			strings.write_string(b, one_line(m, context.temp_allocator))
-		}
-		strings.write_byte(b, '\n')
-	}
+
+	write_axis(b, "scope_projects", scope.projects)
+	write_axis(b, "scope_harnesses", scope.harnesses)
+	write_axis(b, "scope_models", scope.models)
 	if scope.invalid {
 		if len(scope.raw_invalid_lines) > 0 {
 			for raw in scope.raw_invalid_lines {

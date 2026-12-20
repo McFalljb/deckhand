@@ -2367,15 +2367,8 @@ tokens_load :: proc(path: string, key: []u8) -> (ok: bool, why: string) {
 		st: Held_Start
 		kn, kok := o["kind"].(json.String)
 		if !kok do return false, "bad kind"
-		switch kn {
-		case "shell":   st.kind = .Shell
-		case "pi":      st.kind = .Pi
-		case "claude":  st.kind = .Claude
-		case "codex":   st.kind = .Codex
-		case "agy":     st.kind = .Agy
-		case "copilot": st.kind = .Copilot
-		case:           return false, "bad kind"
-		}
+		for name, kind in HELD_KIND_NAMES do if name == string(kn) do st.kind = kind
+		if st.kind == .Unknown do return false, "bad kind"
 
 		if r, has := o["extras"]; has {
 			n, nok := r.(json.Integer)

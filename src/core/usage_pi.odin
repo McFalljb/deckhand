@@ -172,7 +172,7 @@ usage_local_day_start :: proc(now: i64) -> i64 {
 
 // ---- incremental transcript cache (owned by the worker under mu) ----
 
-@(private = "file")
+@(private = "package")
 Pi_Usage_Turn :: struct {
 	ts:          i64,
 	provider:    string, // heap
@@ -263,85 +263,45 @@ usage_pi_result_free :: proc(r: ^Usage_Pi_Result) {
 	free(r, runtime.heap_allocator())
 }
 
-// One token count (`input`, `output`, `cacheRead`, `cacheWrite`) of a pi usage object: its
-// `agyActual` field's when that is a number (Antigravity's real counts when the visible ones are
-// not: integrations/pi/lib/antigravity.ts usageOf), else `visible`; never below 0. A missing,
-// partial or malformed agyActual falls back field by field.
-usage_agy_actual :: proc(u: json.Object, k: string, visible: i64) -> i64 {
-	if a, ok := u["agyActual"].(json.Object); ok {
-		#partial switch x in a[k] {
-		case json.Integer: return max(i64(x), 0)
-		case json.Float:   return max(i64(x), 0)
-		}
-	}
-	return max(visible, 0)
-}
-
 // Parses one pi session `.jsonl` file for assistant turns with non-zero usage, and pi's
 // compaction and branch summaries' (their model calls: attributed to the session's model then,
 // the last assistant reply's or model_change before them),
 // plus optional subagent role (`<active_agent name="..."/>` / header metadata / path fallback)
 // and wall-clock span in a single pass with zero extra file reads.
-@(private = "file")
+@(private = "package")
 pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[dynamic]Pi_Usage_Turn) -> (agent_role: string, duration_ms: i64) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	heap := runtime.heap_allocator()
-	data, err := fsio_read_bytes(path, {max_bytes = USAGE_PI_FILE_MAX, nofollow = true, use_fsnap = false})
-	if err != .None || len(data) == 0 do return "", 0
-
-	first_ts_ms: i64 = 0
-	last_ts_ms: i64 = 0
-	// the session's model so far (a summary entry names none)
-	last_prov, last_model: string
-	defer delete(last_prov, heap)
-	defer delete(last_model, heap)
-	note_model :: proc(prov, model: ^string, p, m: string, heap: runtime.Allocator) {
-		if p == "" || p == prov^ && m == model^ do return
-		delete(prov^, heap)
-		delete(model^, heap)
-		prov^ = strings.clone(p, heap)
-		model^ = strings.clone(m, heap)
+	orig_len := len(out^)
+	Ctx :: struct {
+		heap:        runtime.Allocator,
+		fallback_ts: i64,
+		is_subagent: bool,
+		out:         ^[dynamic]Pi_Usage_Turn,
+		first_ts_ms: i64,
+		last_ts_ms:  i64,
+		last_prov:   string,
+		last_model:  string,
+		found_role:  string,
 	}
-	record_ts_ms :: proc(first_ts, last_ts: ^i64, raw_ms: i64) {
-		if raw_ms <= 0 do return
-		ms := raw_ms > 1_000_000_000_000 ? raw_ms : raw_ms * 1000
-		if ms <= 0 do return
-		if first_ts^ == 0 || ms < first_ts^ do first_ts^ = ms
-		if ms > last_ts^ do last_ts^ = ms
+	ctx := Ctx{
+		heap        = heap,
+		fallback_ts = fallback_ts,
+		is_subagent = is_subagent,
+		out         = out,
 	}
-	num_i64 :: proc(o: json.Object, k: string) -> i64 {
-		#partial switch x in o[k] {
-		case json.Integer: return max(i64(x), 0)
-		case json.Float:   return max(i64(x), 0)
-		}
-		return 0
-	}
-	num_f64 :: proc(o: json.Object, k: string) -> f64 {
-		#partial switch x in o[k] {
-		case json.Integer: return max(f64(x), 0)
-		case json.Float:   return max(f64(x), 0)
-		}
-		return 0
+	defer {
+		delete(ctx.last_prov, heap)
+		delete(ctx.last_model, heap)
+		if ctx.found_role != "" do delete(ctx.found_role, heap)
 	}
 
-	found_role := ""
-	defer if found_role != "" do delete(found_role, heap)
-	rest := string(data)
-	for len(rest) > 0 {
-		nl := strings.index_byte(rest, '\n')
-		line: string
-		if nl >= 0 {
-			line = rest[:nl]
-			rest = rest[nl + 1:]
-		} else {
-			line = rest
-			rest = ""
-		}
-		if len(line) < 20 do continue
+	on_line :: proc(ud: rawptr, line: string, _: i64, _: bool, _: i64, line_alloc: runtime.Allocator) -> bool {
+		c := (^Ctx)(ud)
+		if len(line) < 20 do return true
 
 		// Only parse lines that can legitimately carry role metadata (session, custom, or system/developer/user message)
 		// or assistant usage — never scan raw JSONL lines (which would match toolResult stdout or assistant prose).
-		need_role_parse := is_subagent && found_role == "" && (
+		need_role_parse := c.is_subagent && c.found_role == "" && (
 			strings.contains(line, `"session"`) ||
 			strings.contains(line, `"custom"`) ||
 			strings.contains(line, `"system"`) ||
@@ -349,137 +309,130 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[
 			strings.contains(line, `"user"`)
 		)
 		has_usage := strings.contains(line, `"usage"`) && (strings.contains(line, `"assistant"`) || strings.contains(line, `"compaction"`) || strings.contains(line, `"branch_summary"`))
-		if !has_usage && !need_role_parse && !strings.contains(line, `"model_change"`) do continue
+		if !has_usage && !need_role_parse && !strings.contains(line, `"model_change"`) do return true
 
-		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		val, jerr := jg.parse(transmute([]u8)line, .JSON, allocator = context.temp_allocator, max_depth = jg.MAX_DEPTH_TRANSCRIPT, fix_utf8 = true)
-		if jerr != nil do continue
+		val, jerr := jg.parse(transmute([]u8)line, .JSON, allocator = line_alloc, max_depth = jg.MAX_DEPTH_TRANSCRIPT, fix_utf8 = true)
+		if jerr != nil do return true
 		obj, ok := val.(json.Object)
-		if !ok do continue
+		if !ok do return true
 
-		typ_s := string(obj["type"].(json.String) or_else "")
-		if typ_s != "session" {
-			if ots, otok := obj["timestamp"].(json.String); otok {
-				if ms := tool_calls_parse_iso_ms(string(ots)); ms > 0 {
-					record_ts_ms(&first_ts_ms, &last_ts_ms, ms)
-				}
+		note_model :: proc(prov, model: ^string, p, m: string, heap: runtime.Allocator) {
+			if p == "" || p == prov^ && m == model^ do return
+			delete(prov^, heap)
+			delete(model^, heap)
+			prov^ = strings.clone(p, heap)
+			model^ = strings.clone(m, heap)
+		}
+		record_ts_ms :: proc(first_ts, last_ts: ^i64, raw_ms: i64) {
+			if raw_ms <= 0 do return
+			ms := raw_ms > 1_000_000_000_000 ? raw_ms : raw_ms * 1000
+			if ms <= 0 do return
+			if first_ts^ == 0 || ms < first_ts^ do first_ts^ = ms
+			if ms > last_ts^ do last_ts^ = ms
+		}
+
+		ev := pi_transcript_decode_line(obj, line_alloc, allow_alt_usage_keys = false, decode_tools = false)
+		if ev.kind != .Session && ev.timestamp != "" {
+			if ms := tool_calls_parse_iso_ms(ev.timestamp); ms > 0 {
+				record_ts_ms(&c.first_ts_ms, &c.last_ts_ms, ms)
 			}
 		}
 
-		if is_subagent && found_role == "" {
-			if typ_s == "session" {
-				found_role = subagent_extract_role_from_obj(obj, heap)
-			} else if typ_s == "custom" {
-				if dobj, dok := obj["data"].(json.Object); dok {
-					found_role = subagent_extract_role_from_obj(dobj, heap)
-				}
+		#partial switch ev.kind {
+		case .Session:
+			if c.is_subagent && c.found_role == "" {
+				c.found_role = subagent_extract_role_from_obj(obj, c.heap)
 			}
-		}
-
-		if typ_s == "model_change" {
-			p := strings.to_lower(strings.trim_space(string(obj["provider"].(json.String) or_else "")), context.temp_allocator)
-			note_model(&last_prov, &last_model, cut_utf8(p, USAGE_TEXT_MAX), cut_utf8(strings.trim_space(string(obj["modelId"].(json.String) or_else "")), USAGE_TEXT_MAX), heap)
-			continue
-		}
-		if typ_s == "compaction" || typ_s == "branch_summary" {
-			su, sok := obj["usage"].(json.Object)
-			if !sok || last_prov == "" do continue
-			inp := usage_agy_actual(su, "input", num_i64(su, "input"))
-			outp := usage_agy_actual(su, "output", num_i64(su, "output"))
-			cr := usage_agy_actual(su, "cacheRead", num_i64(su, "cacheRead"))
-			cw := usage_agy_actual(su, "cacheWrite", num_i64(su, "cacheWrite"))
-			cost := 0.0
-			if co, cok := su["cost"].(json.Object); cok do cost = num_f64(co, "total")
-			if inp == 0 && outp == 0 && cr == 0 && cw == 0 && cost <= 0 do continue
-			ts_ms: i64 = 0
-			if ots, otok := obj["timestamp"].(json.String); otok do ts_ms = tool_calls_parse_iso_ms(string(ots))
-			append(out, Pi_Usage_Turn{
-				ts          = ts_ms > 0 ? ts_ms / 1000 : fallback_ts,
-				provider    = strings.clone(last_prov, heap),
-				model       = strings.clone(last_model, heap),
-				is_subagent = is_subagent,
-				input       = inp,
-				output      = outp,
-				cache_read  = cr,
-				cache_write = cw,
-				cost        = cost,
+		case .Custom:
+			if c.is_subagent && c.found_role == "" && ev.custom_data != nil {
+				c.found_role = subagent_extract_role_from_obj(ev.custom_data, c.heap)
+			}
+		case .Model_Change:
+			p := strings.to_lower(strings.trim_space(ev.provider), line_alloc)
+			note_model(&c.last_prov, &c.last_model, cut_utf8(p, USAGE_TEXT_MAX), cut_utf8(strings.trim_space(ev.model_id), USAGE_TEXT_MAX), c.heap)
+		case .Compaction, .Branch_Summary:
+			if !ev.usage.present || c.last_prov == "" do return true
+			u := ev.usage
+			if u.input == 0 && u.output == 0 && u.cache_read == 0 && u.cache_write == 0 && u.cost_total <= 0 do return true
+			ts_ms := ev.timestamp != "" ? tool_calls_parse_iso_ms(ev.timestamp) : 0
+			append(c.out, Pi_Usage_Turn{
+				ts          = ts_ms > 0 ? ts_ms / 1000 : c.fallback_ts,
+				provider    = strings.clone(c.last_prov, c.heap),
+				model       = strings.clone(c.last_model, c.heap),
+				is_subagent = c.is_subagent,
+				input       = u.input,
+				output      = u.output,
+				cache_read  = u.cache_read,
+				cache_write = u.cache_write,
+				cost        = u.cost_total,
 			})
-			continue
-		}
-		if typ_s != "message" do continue
-		msg, mok := obj["message"].(json.Object)
-		if !mok do continue
-		role_s := string(msg["role"].(json.String) or_else "")
-		if is_subagent && found_role == "" && (role_s == "system" || role_s == "developer" || role_s == "user") {
-			#partial switch content in msg["content"] {
-			case json.String:
-				found_role = subagent_extract_active_agent_tag(string(content), heap)
-			case json.Array:
-				for part in content {
-					if po, pok := part.(json.Object); pok {
-						if pt, ptok := po["text"].(json.String); ptok {
-							if r := subagent_extract_active_agent_tag(string(pt), heap); r != "" {
-								found_role = r
-								break
-							}
-						}
-					}
-				}
+		case .Message:
+			if c.is_subagent && c.found_role == "" && (ev.role == "system" || ev.role == "developer" || ev.role == "user") {
+				c.found_role = pi_content_extract_active_agent(ev.msg_obj["content"], c.heap)
 			}
+			if ev.role != "assistant" || !ev.usage.present do return true
+			prov := strings.to_lower(strings.trim_space(ev.msg_provider), line_alloc)
+			if prov == "" do return true
+			prov = cut_utf8(prov, USAGE_TEXT_MAX)
+			model := cut_utf8(strings.trim_space(ev.msg_model), USAGE_TEXT_MAX)
+			note_model(&c.last_prov, &c.last_model, prov, model, c.heap)
+
+			u := ev.usage
+			if u.input == 0 && u.output == 0 && u.cache_read == 0 && u.cache_write == 0 && u.cost_total <= 0 do return true
+			ts_ms := max(ev.msg_timestamp, 0)
+			if ts_ms > 0 do record_ts_ms(&c.first_ts_ms, &c.last_ts_ms, ts_ms)
+			ts := ts_ms > 1_000_000_000_000 ? ts_ms / 1000 : (ts_ms > 0 ? ts_ms : c.fallback_ts)
+			append(c.out, Pi_Usage_Turn{
+				ts          = ts,
+				provider    = strings.clone(prov, c.heap),
+				model       = strings.clone(model, c.heap),
+				is_subagent = c.is_subagent,
+				input       = u.input,
+				output      = u.output,
+				cache_read  = u.cache_read,
+				cache_write = u.cache_write,
+				cost        = u.cost_total,
+			})
 		}
+		return true
+	}
 
-		if role_s != "assistant" do continue
-		u, uok := msg["usage"].(json.Object)
-		if !uok do continue
-
-		prov_raw := string(msg["provider"].(json.String) or_else "")
-		prov := strings.to_lower(strings.trim_space(prov_raw), context.temp_allocator)
-		if prov == "" do continue
-		prov = cut_utf8(prov, USAGE_TEXT_MAX)
-		model := cut_utf8(strings.trim_space(string(msg["model"].(json.String) or_else "")), USAGE_TEXT_MAX)
-		note_model(&last_prov, &last_model, prov, model, heap)
-
-		// Antigravity's real counts when the visible ones are not (a subagent's are its context size;
-		// agy's /compact calls ride on the next reply)
-		inp := usage_agy_actual(u, "input", num_i64(u, "input"))
-		outp := usage_agy_actual(u, "output", num_i64(u, "output"))
-		cr := usage_agy_actual(u, "cacheRead", num_i64(u, "cacheRead"))
-		cw := usage_agy_actual(u, "cacheWrite", num_i64(u, "cacheWrite"))
-		cost := 0.0
-		if co, cok := u["cost"].(json.Object); cok do cost = num_f64(co, "total")
-		if inp == 0 && outp == 0 && cr == 0 && cw == 0 && cost <= 0 do continue
-
-		ts_ms := num_i64(msg, "timestamp")
-		if ts_ms > 0 do record_ts_ms(&first_ts_ms, &last_ts_ms, ts_ms)
-		ts := ts_ms > 1_000_000_000_000 ? ts_ms / 1000 : (ts_ms > 0 ? ts_ms : fallback_ts)
-		append(out, Pi_Usage_Turn{
-			ts          = ts,
-			provider    = strings.clone(prov, heap),
-			model       = strings.clone(model, heap),
-			is_subagent = is_subagent,
-			input       = inp,
-			output      = outp,
-			cache_read  = cr,
-			cache_write = cw,
-			cost        = cost,
-		})
+	stamp, sres := transcript_stream_path(
+		path,
+		{nofollow = true, reject_over_size = USAGE_PI_FILE_MAX},
+		{
+			max_read_bytes = USAGE_PI_FILE_MAX,
+			max_line_bytes = USAGE_PI_FILE_MAX,
+			per_line_arena = true,
+			on_line        = on_line,
+			ud             = &ctx,
+		},
+	)
+	if sres.err != .None || sres.cap_reached || stamp.size == 0 {
+		for &t in out^[orig_len:] {
+			delete(t.provider, heap)
+			delete(t.model, heap)
+			delete(t.agent_role, heap)
+		}
+		resize(out, orig_len)
+		return "", 0
 	}
 
 	if is_subagent {
-		if found_role == "" {
-			found_role = subagent_extract_role_from_path(path, heap)
+		if ctx.found_role == "" {
+			ctx.found_role = subagent_extract_role_from_path(path, heap)
 		}
-		if found_role == "" {
-			found_role = strings.clone("subagent", heap)
+		if ctx.found_role == "" {
+			ctx.found_role = strings.clone("subagent", heap)
 		}
-		agent_role = strings.clone(found_role, heap)
-		for &t in out^ {
+		agent_role = strings.clone(ctx.found_role, heap)
+		for &t in out^[orig_len:] {
 			t.is_subagent = true
-			t.agent_role = strings.clone(found_role, heap)
+			t.agent_role = strings.clone(ctx.found_role, heap)
 		}
 	}
-	if first_ts_ms > 0 && last_ts_ms >= first_ts_ms {
-		duration_ms = last_ts_ms - first_ts_ms
+	if ctx.first_ts_ms > 0 && ctx.last_ts_ms >= ctx.first_ts_ms {
+		duration_ms = ctx.last_ts_ms - ctx.first_ts_ms
 	}
 	return agent_role, duration_ms
 }

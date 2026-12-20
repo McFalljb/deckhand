@@ -257,26 +257,13 @@ claude_usage_lines :: proc(u: ^Claude_Usage, text: string) {
 		if err != nil do continue
 		o, ok := v.(json.Object)
 		if !ok do continue
-		msg, mok := o["message"].(json.Object)
-		if !mok do continue
-		if role, _ := msg["role"].(json.String); role != "assistant" do continue
-		if content, cok := msg["content"].(json.Array); cok {
-			for c in content do if co, is := c.(json.Object); is {
-				if t, _ := co["type"].(json.String); t == "thinking" || t == "redacted_thinking" do u.thinking = true
-			}
-		}
-		usage, uok := msg["usage"].(json.Object)
-		if !uok do continue
-		num :: proc(o: json.Object, k: string) -> i64 {
-			#partial switch n in o[k] {
-			case json.Integer: return max(i64(n), 0)
-			case json.Float:   return n >= 0 && n < 1e15 ? i64(n) : 0
-			}
-			return 0
-		}
-		input, output := num(usage, "input_tokens"), num(usage, "output_tokens")
-		cache := num(usage, "cache_read_input_tokens") + num(usage, "cache_creation_input_tokens")
-		id, _ := msg["id"].(json.String)
+		ev := claude_transcript_decode_line(o, context.temp_allocator, decode_text = false, decode_tools = false)
+		if !ev.has_message || ev.role != "assistant" do continue
+		if ev.has_thinking do u.thinking = true
+		if !ev.usage.present do continue
+		input, output := ev.usage.input_tokens, ev.usage.output_tokens
+		cache := ev.usage.cache_read + ev.usage.cache_creation
+		id := ev.msg_id
 		if id != "" && id == u.msg_id {
 			// the same message again (it streams): its last report replaces its first
 			u.tok_in -= u.msg_in
@@ -284,7 +271,7 @@ claude_usage_lines :: proc(u: ^Claude_Usage, text: string) {
 			u.tok_cache -= u.msg_cache
 		} else {
 			delete(u.msg_id)
-			u.msg_id = strings.clone(string(id))
+			u.msg_id = strings.clone(id)
 		}
 		u.msg_in, u.msg_out, u.msg_cache = input, output, cache
 		u.tok_in += input

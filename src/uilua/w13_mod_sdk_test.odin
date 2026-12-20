@@ -277,9 +277,13 @@ w13_broken_mods_keep_their_source :: proc(t: ^testing.T) {
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		tr := &h.profiles[p].tree
 		testing.expectf(t, !h.profiles[p].recovery && uiir.uiir_check(tr) == "", "profile %d: a real, valid tree", p)
+		w13_terminal(t, tr, "broken mods")
+		if p == PROFILE_COMPACT {
+			host_set_view(&h, "status", `{"current_session":0}`)
+			host_update(&h)
+		}
 		testing.expectf(t, w13_key(tr, "deckhand.sidebar") != 0 && w13_key(tr, "deckhand.inspector") != 0, "profile %d: the bundled sidebar and inspector stand in", p)
 		testing.expectf(t, w13_text(tr, "old panel") == 0 && w13_key(tr, "boom.panel") == 0, "profile %d: the broken mods are out", p)
-		w13_terminal(t, tr, "broken mods")
 	}
 	testing.expect(t, w13_text(&h.profiles[0].tree, "Sessions") != 0, "the stock sidebar's title")
 	testing.expect_value(t, len(h.excluded), 3)
@@ -452,6 +456,10 @@ w13_example_mods_compose :: proc(t: ^testing.T) {
 			tr := &h.profiles[p].tree
 			testing.expectf(t, uiir.uiir_check(tr) == "" && !h.profiles[p].recovery, "%q profile %d: valid", only, p)
 			w13_terminal(t, tr, "examples")
+			if p == PROFILE_COMPACT {
+				host_set_view(&h, "status", `{"current_session":0}`)
+				host_update(&h)
+			}
 			for id, i in ids do if (only == "" || only == id) && (p == PROFILE_DESKTOP || !strings.has_prefix(placed[i], "blocked") && !strings.has_prefix(placed[i], "git")) {
 				// (the stock compact root has no work bar: workspace.work's extensions show on the desktop)
 				testing.expectf(t, host_renders(&h, p, placed[i]) > 0, "%q profile %d: %s is placed", only, p, placed[i])

@@ -1001,6 +1001,11 @@ project_tab_sets :: proc(t: ^testing.T) {
 			assert(host_set_view(&h, "status", ide ? `{"current_session":5,"active_tab":8,"left_tab":"files"}` : `{"current_session":5,"active_tab":7,"left_tab":"sessions"}`))
 			host_update(&h)
 			for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+				// The compact strip belongs to the Bridge, before a tab takes the screen.
+				if profile == PROFILE_COMPACT && !ide {
+					assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":0,"left_tab":"sessions"}`))
+					host_update(&h)
+				}
 				tr := &h.profiles[profile].tree
 				testing.expect_value(t, work_node(tr, "deckhand.work", "tab:7") != 0, !ide)
 				testing.expect_value(t, work_node(tr, "deckhand.work", "tab:10") != 0, !ide)

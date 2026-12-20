@@ -113,13 +113,13 @@ export function createTerm() {
     keyboard: [], mounted: 0, disposed: false, writes: 0,
     mount() { v.mounted++; }, reset() {}, resize() {}, write(_d, done) { v.writes++; done && done(); },
     fit() { return { cols: 100, rows: 30, cellW: 8, cellH: 16 }; },
-    scrollToBottom() {}, focus() {}, blur() {},
-    setKeyboard(on) { v.keyboard.push(on); }, setCovered() {}, showKeyboard() {}, setScrollReports() {}, stopScroll() {}, setPinch() {},
+    jumps: 0, scrollToBottom() { v.jumps++; }, focus() {}, blur() { v.shown = false; },
+    setKeyboard(on) { v.keyboard.push(on); }, setCovered() {}, showKeyboard() { v.shown = true; }, setScrollReports() {}, stopScroll() {}, setPinch() {},
     screenText() { return "SCREEN TEXT"; }, allText(n) { return "ALL TEXT " + n; },
     paste(t) { for (const f of cb.input) f(enc.encode(t)); },
     appCursor() { return false; }, setLight() {}, fonts: [], setFontSize(px) { v.fonts.push(px); },
     onInput(f) { cb.input.push(f); }, onScrollInput(f) { cb.scroll.push(f); }, onPlainInput(f) { cb.plain.push(f); },
-    onArmed() {}, onDisarm() {}, resetField() {}, onScrollState() {}, onOutput() {}, onPinch() {}, onLink() {},
+    onArmed() {}, onDisarm() {}, resetField() {}, onScrollState(f) { v.scroll = f; }, onOutput(f) { v.output = f; }, onPinch() {}, onLink() {},
     dispose() { v.disposed = true; },
     type(s) { const b = enc.encode(s); for (const f of [...cb.input, ...cb.plain, ...cb.scroll]) f(b); },
   };
@@ -129,7 +129,7 @@ export function createTerm() {
 const B = () =>
   loadBundle(
     `export { Shell, Main, recoveryWhy, startPaired, unpairBrowser } from "./App.tsx";
-export { termFontSize } from "./Term.tsx";
+export { termFontSize, phoneTermAction } from "./Term.tsx";
 export { SurfaceView } from "../uitree/Surfaces.tsx";
 export { UiTreeView, growRatio } from "../uitree/Renderer.tsx";
 export { UiTreeClient, decodeFull } from "../uitree/store.ts";
@@ -217,7 +217,7 @@ test("paired and up: the shell draws UiTreeHost (desktop and phone widths), neve
       noLegacy(root, profile);
       // the terminal surface: a phone's has the key bar, a desktop's none
       assert.equal(!!root.one("keybar"), phone, `${profile}: the key bar`);
-      if (phone) assert.deepEqual(root.one("keybar")!.findAll((e) => e.localName === "button").map((e) => e.textContent), ["Esc", "Tab", "←", "↓", "↑", "→", "^C", "⇧Tab", "Ctrl", "Alt", "Paste", "Select", "Copy"]);
+      if (phone) assert.deepEqual(root.one("keybar")!.findAll((e) => e.localName === "button").map((e) => e.textContent), ["Esc", "Tab", "⇧Tab", "Ctrl", "Alt", "^C", "↑", "↓", "←", "→", "Paste", ""]);
       assert.ok(root.one("device-btn"), "This browser's button");
     });
   }
@@ -735,92 +735,72 @@ async function phoneTerm(b: any, root: FakeElement, kind: object, mark: string, 
 }
 const sent = (p: any) => p.frames.filter((f: any) => f.kind === Kind.Data).map((f: any) => new TextDecoder().decode(f.payload));
 
-test("phone terminal, agent tab: the message composer by default (dictation-friendly), Send pastes then Enter, Keys/Compose toggle, a draft per tab", async () => {
+test("a bundled compact session_head replaces both legacy phone bars", async () => {
   const b = await B();
   await withDom(b, async ({ root }) => {
-    const { p, draw, view } = await phoneTerm(b, root, { claude_tab: {} }, "working", 31);
-    const field = () => root.find((e) => e.getAttribute("aria-label") === "Message composer");
-    const f = field()!;
-    assert.ok(f, "the composer");
-    assert.equal(f.localName, "textarea");
-    assert.equal(f.getAttribute("autocorrect"), "on");
-    assert.equal(f.getAttribute("autocapitalize"), "sentences");
-    assert.equal(root.one("keybar"), null, "no raw key bar while composing");
-    assert.ok(view.keyboard.length && view.keyboard.at(-1) === false, "the terminal does not take the keyboard under the composer");
-    const send = () => root.find((e) => e.getAttribute("aria-label") === "Send")!;
-    assert.equal(send().disabled, true, "nothing to send");
-    send().click();
-    assert.deepEqual(sent(p), [], "an empty send is nothing (never a bare Enter into a prompt)");
-    // "/" starts a slash command
-    root.find((e) => e.getAttribute("aria-label") === "Insert slash command")!.click();
-    draw();
+    const p = paired(b, { phone: true, sections: {
+      sessions: { open_sessions: [{ id: 3, machine: 0, project_id: 1, active_tab: 7, title: "Active" }], current_session: 3, home: 0 },
+    } });
+    p.client.start();
+    const full = termTree(false);
+    p.link.emit({ ...full, profile: "compact", nodes: [
+      { id: "0x1", k: "column", key: "deckhand.root", c: ["0x3"] },
+      { id: "0x3", k: "column", key: "shell", p: "0x1", c: ["0x4", "0x2"] },
+      { id: "0x4", k: "row", key: "session_head", p: "0x3" },
+      { ...full.nodes[1], p: "0x3", key: "terminal" },
+    ] });
+    shell(b, root, p.app);
     await flush();
-    assert.equal(field()!.value, "/");
-    field()!.typeIn("fix the build");
-    draw();
-    await flush();
-    assert.equal(send().disabled, false);
-    send().click();
-    await wait(60);
-    assert.deepEqual(sent(p), ["fix the build", "\r"], "the text as a paste, Enter apart");
-    draw();
-    await flush();
-    assert.equal(field()!.value, "", "cleared after sending");
-    // Cmd+Enter sends from a hardware keyboard; plain Enter is a new line
-    field()!.typeIn("second");
-    const enter = new FakeEvent("keydown", { key: "Enter", bubbles: true });
-    field()!.dispatchEvent(enter);
-    assert.deepEqual(sent(p).length, 2, "plain Enter sends nothing");
-    field()!.dispatchEvent(Object.assign(new FakeEvent("keydown", { key: "Enter", bubbles: true }), { metaKey: true }));
-    await wait(60);
-    assert.deepEqual(sent(p).slice(2), ["second", "\r"]);
-    // a draft stays with its tab: type in tab 31, go to Keys, back: still there
-    field()!.typeIn("draft for 31");
-    draw();
-    await flush();
-    root.find((e) => e.getAttribute("aria-label") === "Switch to terminal keys")!.click();
-    draw();
-    await flush();
-    assert.equal(field(), null);
-    assert.ok(root.one("keybar"), "the raw key bar");
-    assert.ok(view.keyboard.at(-1) === true, "the terminal has the keyboard again");
-    const compose = root.find((e) => e.getAttribute("aria-label") === "Switch to message composer")!;
-    assert.ok(compose.hasClass("has-draft"), "the toggle shows a draft waits");
-    compose.click();
-    draw();
-    await flush();
-    assert.equal(field()!.value, "draft for 31");
-    // per tab: tab 32 of the same session (its terminal in this surface now) has its own draft;
-    // back on tab 31, its draft is there
-    await phoneTerm(b, root, {}, "working", 32, p);
-    assert.equal(field()!.value, "", "tab 32: its own draft");
-    field()!.typeIn("for 32");
-    await phoneTerm(b, root, {}, "working", 31, p);
-    assert.equal(field()!.value, "draft for 31", "tab 31's draft after tab 32");
-    await phoneTerm(b, root, {}, "working", 32, p);
-    assert.equal(field()!.value, "for 32");
-  });
-  // a closed tab's draft goes: tab 31 is in no open session here
-  await withDom(b, async ({ root }) => {
-    await phoneTerm(b, root, { claude_tab: {} }, "working", 35);
-    await phoneTerm(b, root, { claude_tab: {} }, "working", 31);
-    assert.equal(root.find((e) => e.getAttribute("aria-label") === "Message composer")!.value, "", "pruned with its tab");
-  });
-  // a shell tab: raw keys, no composer
-  await withDom(b, async ({ root }) => {
-    await phoneTerm(b, root, { shell_tab: {} }, "working", 33);
-    assert.equal(root.find((e) => e.getAttribute("aria-label") === "Message composer"), null);
-    assert.equal(root.find((e) => e.getAttribute("aria-label") === "Switch to message composer"), null);
+    assert.ok(root.find(e => e.getAttribute("data-uit-key") === "session_head"));
     assert.ok(root.one("keybar"));
+    assert.equal(root.one("uit-session-head"), null);
+    assert.equal(root.one("uit-insp"), null);
+  });
+});
+
+test("phone terminal: agent and shell type into the PTY, one key row and no scroll yank", async () => {
+  const b = await B();
+  for (const [i, kind] of [{ claude_tab: {} }, { shell_tab: {} }].entries()) await withDom(b, async ({ root }) => {
+    const id = 31 + 2 * i;
+    const { p, draw, view } = await phoneTerm(b, root, kind, "working", id);
+    assert.equal(root.one("composer-row"), null);
+    assert.equal(root.one("phone-term-row"), null);
+    assert.equal(view.keyboard.at(-1), true);
+    const bar = root.one("keybar")!;
+    bar.find(e => e.getAttribute("aria-label") === "Show keyboard")!.click();
+    await flush();
+    assert.equal(view.shown, true);
+    bar.find(e => e.getAttribute("aria-label") === "Hide keyboard")!.click();
+    assert.equal(view.shown, false);
+    for (const key of ["Ctrl", "Alt"]) {
+      bar.button(key)!.click();
+      await flush();
+      assert.equal(bar.button(key)!.getAttribute("aria-pressed"), "true");
+      bar.button("↑")!.click();
+      await flush();
+      assert.equal(bar.button(key)!.getAttribute("aria-pressed"), "false");
+    }
+    assert.deepEqual(sent(p), ["\x1b[1;5A", "\x1b[1;3A"]);
+    view.scroll({ baseY: 100, viewportY: 20, alternate: false });
+    view.output(7);
+    p.store.applyDelta({ sections: { ["webst:3"]: { from: id, tabs: { [id]: ["waiting", "permission", -1] } } } });
+    draw();
+    await flush();
+    assert.equal(root.findAll(e => e.hasClass("keybar")).length, 1);
+    assert.ok(root.one("keybar")!.button("y") && !root.one("keybar")!.button("Alt"));
+    assert.equal(root.one("term-newest")!.textContent, "↓ Newest · 7");
+    assert.equal(view.jumps, 0);
+    root.one("term-newest")!.click();
+    assert.equal(view.jumps, 1);
   });
 });
 
 test("phone terminal, a waiting agent: quick replies (1 2 3 y n, arrows, Enter, Esc, ^C) in the harness's order, each sent as typed", async () => {
   const b = await B();
   const orders: [object, string[]][] = [
-    [{ claude_tab: {} }, ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]],
-    [{ claude_tab: { codex: true } }, ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]],
-    [{ pi_tab: {} }, ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]],
+    [{ claude_tab: {} }, ["1", "2", "3", "↑", "↓", "↵", "Esc", "^C", "y", "n"]],
+    [{ claude_tab: { codex: true } }, ["1", "2", "3", "↑", "↓", "↵", "Esc", "^C", "y", "n"]],
+    [{ pi_tab: {} }, ["y", "n", "↑", "↓", "↵", "Esc", "^C", "1", "2", "3"]],
   ];
   let id = 41;
   for (const [kind, want] of orders) {
@@ -828,11 +808,11 @@ test("phone terminal, a waiting agent: quick replies (1 2 3 y n, arrows, Enter, 
       const { p } = await phoneTerm(b, root, kind, "waiting", (id += 2));
       const bar = root.find((e) => e.getAttribute("aria-label") === "Quick replies")!;
       assert.ok(bar, "the quick-reply bar");
-      assert.deepEqual(bar.findAll((e) => e.localName === "button").map((e) => e.textContent), want);
-      for (const k of ["1", "y", "Enter", "^C"]) bar.button(k)!.click();
+      assert.deepEqual(bar.findAll((e) => e.localName === "button").map((e) => e.textContent), [...want, ""]);
+      for (const k of ["1", "y", "↵", "^C"]) bar.button(k)!.click();
       bar.find((e) => e.getAttribute("aria-label") === "Up")!.click();
       assert.deepEqual(sent(p), ["1", "y", "\r", "\x03", "\x1b[A"]);
-      assert.ok(root.find((e) => e.getAttribute("aria-label") === "Message composer"), "the composer under it");
+      assert.equal(root.findAll(e => e.hasClass("keybar")).length, 1);
     });
   }
   // not waiting: no quick replies
@@ -846,8 +826,7 @@ test("phone terminal: Select text opens the terminal's text in a sheet (Copy cop
   const b = await B();
   await withDom(b, async ({ root }) => {
     const { p, draw } = await phoneTerm(b, root, { shell_tab: {} }, "working", 51);
-    const bar = root.one("keybar")!;
-    bar.find((e) => e.getAttribute("aria-label") === "Select text")!.click();
+    b.phoneTermAction("term_select", 51);
     assert.equal(p.app.overlay.select, "ALL TEXT 5000", "the scrollback's last rows and the screen");
     draw();
     await flush();
@@ -858,14 +837,11 @@ test("phone terminal: Select text opens the terminal's text in a sheet (Copy cop
     assert.equal(p.app.overlay.select, null);
     draw();
     await flush();
-    root.one("keybar")!.find((e) => e.getAttribute("aria-label") === "Copy screen text")!.click();
+    b.phoneTermAction("term_copy", 51);
     assert.equal(p.app.overlay.copy, "SCREEN TEXT");
-  });
-  // from the composer's bar too
-  await withDom(b, async ({ root }) => {
-    const { p } = await phoneTerm(b, root, { claude_tab: {} }, "working", 53);
-    root.find((e) => e.getAttribute("aria-label") === "Message tools")!.find((e) => e.getAttribute("aria-label") === "Select text")!.click();
-    assert.equal(p.app.overlay.select, "ALL TEXT 5000");
+    b.phoneTermAction("term_interrupt", 999);
+    b.phoneTermAction("term_interrupt", 51);
+    assert.deepEqual(sent(p), ["\x03"]);
   });
 });
 
@@ -899,7 +875,7 @@ test("This browser: Text smaller / larger (A− A+) step every terminal's size, 
   });
 });
 
-test("phone terminal: sticky Alt armed on a shell tab is cleared before Composer Send on an agent tab", async () => {
+test("phone terminal: sticky Alt armed on a shell tab is cleared before input on an agent tab", async () => {
   const b = await B();
   await withDom(b, async ({ root }) => {
     const p = paired(b, {
@@ -919,17 +895,10 @@ test("phone terminal: sticky Alt armed on a shell tab is cleared before Composer
     alt.click();
     draw();
     await flush();
-    // Switch the same PhoneTerm surface to Claude tab 72 (composing mode)
-    await phoneTerm(b, root, { claude_tab: {} }, "working", 72, p);
-    const f = root.find((e) => e.getAttribute("aria-label") === "Message composer")!;
-    assert.ok(f, "composer shown on agent tab");
-    f.typeIn("fix the tests");
-    await flush();
-    root.find((e) => e.getAttribute("aria-label") === "Send")!.click();
-    await wait(60);
-    const out = sent(p);
-    assert.equal(out[0], "fix the tests", "no stray ESC prefix from armed Alt");
-    assert.equal(out[1], "\r");
+    const { view } = await phoneTerm(b, root, { claude_tab: {} }, "working", 72, p);
+    assert.equal(view.keyboard.at(-1), true, "the newly focused terminal accepts taps immediately");
+    view.paste("fix the tests");
+    assert.deepEqual(sent(p), ["fix the tests"], "no stray ESC prefix from armed Alt");
   });
 });
 

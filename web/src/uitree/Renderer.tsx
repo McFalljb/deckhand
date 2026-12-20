@@ -417,7 +417,11 @@ function DialogLayer(props: { settings: boolean; modal: boolean; trusted: boolea
     return () => {
       for (const el of blocked.current) el.inert = false;
       blocked.current = [];
-      if (previous && group.contains(previous)) previous.focus({ preventScroll: true });
+      // A browser-local sheet may already own focus before this dismissal arrives.
+      const active = layer.ownerDocument.activeElement;
+      if ((!active || active === layer.ownerDocument.body || layer.contains(active)) && previous && group.contains(previous)) {
+        previous.focus({ preventScroll: true });
+      }
     };
   }, [props.modal]);
   return (

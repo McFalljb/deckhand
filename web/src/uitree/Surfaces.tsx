@@ -282,6 +282,11 @@ function TermSurface(props: { node: UiNode; deps: SurfaceDeps }) {
       if (activeTerm === tabId) activeTerm = 0;
     };
   }, [tabId]);
+  // The compact shell reuses its one surface when Tabs switches its view.
+  // Follow that view before the old listener cleans up, not after another tap.
+  const previousTab = useRef(tabId);
+  if (props.deps.phone && activeTerm === previousTab.current) activeTerm = tabId;
+  previousTab.current = tabId;
   if (!activeTerm && (hasFlag(props.node, "selected") || !termListeners.size)) activeTerm = tabId;
   const take = () => {
     if (activeTerm === tabId) return;

@@ -2222,7 +2222,7 @@ For objects drawn by an app tab, use **Inspect app boxes** instead.
 
 Click **Inspect UI** in the project title bar, choose **Inspect UI** in Bridge actions or
 **View → Inspect UI**, search the palette, or press **⌥⌘U** (Ctrl+Alt+U on a non-Mac
-browser). On a phone, tap the pencil in the session header. The floating toolbar follows
+browser). On a phone, tap **Actions (⋯) → Inspect UI**. The floating toolbar follows
 you between sessions, menus and dialogs without resizing your terminal.
 
 - **Navigate** starts selected. Use Deckhand normally. Hold Option (Alt) to pick temporarily.
@@ -2901,7 +2901,7 @@ in an editor tab.
 ### Appearance
 
 Study 06, Ghostty, Graphite and Warm each have light and dark palettes. The phone's
-session header, Inspector and composer follow the chosen look too. A focus ring marks
+session header, Inspector and terminal keys follow the chosen look too. A focus ring marks
 the keyboard target; a filled row or underlined tab marks the selection. Opening a dialog
 does not show a ring or tooltip. Use Tab or arrow keys to move focus and see tips. Focus or hover
 a shortened path to see its full value. Inspect UI floats over the desk; drag its handle to
@@ -4832,8 +4832,7 @@ terminal as visible to that browser.
 
 What the browser draws itself:
 
-- **Terminals** are the page's own: agent tabs type straight into the terminal; the session menu
-  (⋯) has **Message composer** for the composer and **Terminal keys** to go back.
+- **Terminals** are the page's own: agent and shell tabs both type straight into the terminal.
 - **Project files** lists the current local checkout. **New file** creates and opens a file.
   Expand folders, rename, cut, copy, paste, duplicate or trash items. **Undo Trash** restores
   the items the system can put back, including a batch on this device. **Copy paths** copies
@@ -4920,53 +4919,29 @@ On **Needs you** Deck cards, structured confirmations (**Confirm** / **Cancel**)
 actions (such as held messages' **Send now** / **Drop**) act inline without leaving the Deck, open
 action items show a preview with **Answer** to open the session and its Panels sheet, and waiting
 terminal prompts offer **Reply** / **Open** to jump straight into that tab without sending blind
-keystrokes from the Deck. Inside a session, when another session or tab needs attention, a
-**Next** pill in the header (or a horizontal swipe across the session header bar) jumps straight
-to the next or previous waiting target in Deck attention order.
+keystrokes from the Deck.
 
-Pull up the **Inspector** above the composer to **Peek**. Pull again or tap **Expand** for
-[Crew](#monitor-crew), background shells, mod panels and **Context** (harness, model and
-project tools). The collapsed bar shows an unread dot and Crew count. It never opens itself
-or takes the keyboard. Use a worker's **…** for details and any available stop controls.
-Send instructions through the parent session, not the worker card.
+**Inside a session**, the live terminal fills the screen between a single 38 px header and a
+38 px key bar. **Back** returns to sessions; an amber dot on Back means another session needs
+you. The next dot shows this session’s status. **Tabs** counts tabs and workers and lets you
+switch tabs or jump to the agent or shell. **Read** shows session details and points you to the
+active tab’s live output. **Actions (⋯)** offers **Inspect UI** and terminal controls.
 
-Under **Background shells**, use **Open shell** to see output in the terminal when it isn't
-available in the Inspector. While another device has the view, the **View here** / **Take Back** banner shows and
-nothing is sent from the Inspector until you tap it; a reconnect alone never takes the view back.
+**Tap the terminal** to type directly into an agent or shell. The keyboard button at the end of
+the key bar shows or hides the phone keyboard. The bar stays above it with **Esc**, **Tab**,
+**⇧Tab**, **Ctrl**, **Alt**, **^C**, arrows and **Paste**. Ctrl and Alt apply to the next key.
+When the tab waits for confirmation, the same row switches to **1**, **2**, **3**, **y**, **n**,
+**↑**, **↓**, **↵** (Enter), **Esc** and **^C**, ordered for that program’s prompts.
 
-**Agent tabs** (pi, Claude, Codex, Antigravity, Copilot, and Atlas's
-**Chat** tab) open with a persistent, auto-growing multi-line **message composer** docked under the
-terminal with autocorrect, autocapitalize, spellcheck and dictation enabled. Inside the composer,
-**Return / Enter** inserts a newline so you can write multi-line prompts; tap **Send** (or press
-⌘Enter / Ctrl+Enter on a hardware keyboard) to submit the whole message as one prompt, and the
-composer stays open. Unsent drafts are preserved per tab while you switch tabs or visit the Deck.
-Compact controls above the composer offer **`/`** (insert a slash command), **`⇧Tab`** (toggle
-agent mode), **`Paste`** (paste clipboard text at the cursor) and **`Keys`** (also **Terminal
-keys** / **Message composer** in the session menu ⋯) to switch temporarily to raw terminal typing
-with the full key bar and **Show keyboard** — tap **Compose** to return without losing your draft.
-While an agent waits for you, an agent-aware quick-reply bar keeping **`↑`**, **`↓`**,
-**`Enter`**, **`Esc`**, and **`^C`** available alongside **`1`**, **`2`**, **`3`**, **`y`**, and
-**`n`** (ordered for Claude/Codex choice menus or pi/shell prompts, with horizontal scroll for
-overflow) appears above the composer without hiding it or clearing your draft, and stays available
-in raw **Keys** mode too. **Shell tabs** keep raw terminal typing and the
-key bar by default (Esc, Tab, the arrows, ^C, ⇧Tab, Ctrl and Alt that stay down for the next key,
-and Paste): tap the terminal, or **Show keyboard** under it, to type straight in as on a desktop (a
-menu, a sheet or another tab stops the typing until you tap again), or pick **Type in a text box**
-in the session menu (⋯) for a one-time compose box (dictation, autocorrect, or long-press Paste)
-that closes after sending. To copy part of a terminal, **Select text** in
-the same menu shows its scrollback and screen (the last 5,000 rows, a wrapped line joined) as text:
-touch and hold to select with the phone's own handles, then **Copy** (or **Copy all** with nothing
-selected); **Copy screen text** copies the rows on screen. Drag a terminal up or down to scroll it as the
-mouse wheel would: its scrollback, or inside a full-screen program (less, an agent) what the wheel
-sends there; while scrolled back, a floating **↓ Newest** button jumps back to the bottom. Pinch with
-two fingers on a terminal to adjust its text size (saved in this browser, as **Text smaller** / **Text larger**
-in the session menu). A tab whose program exited shows **Restart** (an agent's) and **Close** (any but
-pi's), as at the Mac. When the session's agents publish panels (pi's, or a Claude tab's Todos,
-Crew and Background shells) or open action items, the panels button in the session's bar shows how
-many and opens them in a sheet, kept up to date; folding one there doesn't fold it at the Mac.
+Drag to scroll. New output won’t pull you out of scrollback; tap **↓ Newest** to return to the
+bottom. Pinch or use **Actions → A− / A+** to adjust text size in this browser. The same menu
+has **Copy terminal** for the visible screen, **Select text** for the last 5,000 rows including
+scrollback, **Paste** and **Interrupt (^C)**. While another device has the view, tap **View here**
+or **Take Back** to regain control. Reconnecting alone doesn’t take the view back.
+
 **Atlas** opens full screen with its sections as a strip of short names (**Chat**, **Inbox**,
 **Memory**, **Log** for the Ship's Log);
-its **Chat** tab uses the same agent composer and **Keys** / **Show keyboard** controls as a session. It is the
+its **Chat** tab uses the same terminal and key bar as a session. It is the
 phone's own: opening or closing it never switches to or leaves Atlas at the Mac. When Atlas isn't
 running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the
 Mac or taking the Mac's keyboard. The filter box and its chips (Working,

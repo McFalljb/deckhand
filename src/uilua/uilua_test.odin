@@ -125,6 +125,9 @@ bundled_package_composes :: proc(t: ^testing.T) {
 	ct := &h.profiles[PROFILE_COMPACT].tree
 	testing.expect_value(t, uiir.uiir_check(ct), "")
 	terminal_ok(t, ct, 7, "compact")
+	testing.expect(t, find_key(ct, "session_head") != 0 && find_key(ct, "navigator") == 0)
+	host_set_view(&h, "status", `{"current_session":0}`)
+	host_update(&h)
 	testing.expect(t, ct.nodes[find_key(ct, "deckhand.sidebar")].kind == .Column, "compact: the sidebar is a vertical list")
 	testing.expect_value(t, ui_count_kind(ct, .Tree_Item), 0)
 }
@@ -190,7 +193,11 @@ invalidation_follows_selectors :: proc(t: ^testing.T) {
 	defer package_destroy(&pkg)
 	h: Host
 	defer host_destroy(&h)
-	if !start(t, &h, &pkg) do return
+	// With no focused tab the compact Bridge and Inspector are both mounted.
+	host_init(&h)
+	set_views(&h, FIXTURE_SMALL[:])
+	host_set_view(&h, "status", `{"current_session":5}`)
+	if !testing.expect(t, host_reload(&h, &pkg)) do return
 	host_activate(&h, PROFILE_COMPACT)
 	counts :: proc(h: ^Host) -> [3][2]int {
 		r: [3][2]int
@@ -250,7 +257,7 @@ invalidation_follows_selectors :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, rows, 1)
-	host_set_view(&h, "status", `{"current_session":5,"active_tab":8,"focus_widget":"settings"}`)
+	host_set_view(&h, "status", `{"current_session":5,"focus_widget":"settings"}`)
 	host_update(&h)
 	c3 := counts(&h)
 	testing.expect_value(t, c3[1], c2[1]) // focus changes don't rebuild the session list
@@ -1346,6 +1353,8 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !start(t, &h, &p) do return
+	host_set_view(&h, "status", `{"current_session":0}`)
+	host_update(&h)
 	for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		host_activate(&h, profile)
 		tree := &h.profiles[profile].tree

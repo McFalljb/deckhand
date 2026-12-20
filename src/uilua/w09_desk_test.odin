@@ -254,6 +254,8 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
 	cmds := w9_commands()
+	host_set_view(&h, "status", `{"current_session":5}`)
+	host_update(&h)
 	testing.expect(t, len(cmds) > 300 && cmds["focus_tab"] && cmds["panel.action"], "the command table reads")
 	acts := 0
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
@@ -728,6 +730,8 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 		eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", c[0])
 		testing.expectf(t, w9_effect(eff, c[1]), "%s: %v", c[0], eff)
 	}
+	host_set_view(&h, "status", `{"current_session":5}`)
+	host_update(&h)
 	host_set_view(&h, "attention", `{"unseen":1,"needing_you":0}`)
 	host_update(&h)
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
@@ -835,7 +839,9 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 		eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", fmt.tprintf(`{{"value":%q}}`, row[2]), "deckhand.palette", "query")
 		testing.expectf(t, w9_effect(eff, row[3], row[4]), "%s: %v", row[0], eff)
 	}
-	// compact: a drawer
+	// compact: the Bridge drawer is available from home.
+	host_set_view(&h, "status", `{"current_session":0}`)
+	host_update(&h)
 	ct := &h.profiles[PROFILE_COMPACT].tree
 	testing.expect(t, w9_path(ct, "deckhand.bridge", "actions") == 0, "compact: the drawer is closed")
 	w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.bridge", "menu")
@@ -930,7 +936,7 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	host_update(&h)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, w9_path(tree, "deckhand.inspector", "section:crew") == 0 && w9_path(tree, "deckhand.inspector", "section:questions") == 0, "scoped to the session")
-	host_set_view(&h, "status", W9_VIEWS[2][1])
+	host_set_view(&h, "status", `{"current_session":5,"machine":0,"allowed":{"panel.action":true}}`)
 	host_update(&h)
 	// the phone's pull-up: collapsed (counts only) → peek → expanded → collapsed
 	ct := &h.profiles[PROFILE_COMPACT].tree
@@ -1118,7 +1124,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 		if web {delete(h.platform); h.platform = strings.clone("web")}
 		h.view_rev = 1
 		for v in W9_VIEWS do host_set_view(&h, v[0], v[1])
-		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":11,"machine":0,"allowed":{{"panel.action":%v}}}}`, allowed))
+		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"machine":0,"allowed":{{"panel.action":%v}}}}`, allowed))
 		ok := host_reload(&h, &pkg)
 		testing.expectf(t, ok, "loads: %v", h.diags[:])
 		host_activate(&h, PROFILE_COMPACT)
@@ -1532,6 +1538,7 @@ bridge_optional_filter :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
+	host_set_view(&h, "status", `{"current_session":0}`)
 	for filter in ([]string{"", `"filter":"other",`, `"only_waiting":true,`, `"only_pinned":true,`, `"only_running":true,`, ""}) {
 		host_set_view(&h, "sessions", strings.concatenate({`{`, filter, `"open":[{"id":4,"waiting":true},{"id":5,"working":true,"question":true,"quick":"running"}]}`}, context.temp_allocator))
 		host_update(&h)
@@ -1623,5 +1630,64 @@ w09_inspector_row_details :: proc(t: ^testing.T) {
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect_value(t, text(tree, "shell_dialog", "command"), "make")
 	for k in ([]string{"cwd", "exit", "started", "output", "act:default"}) do testing.expectf(t, w9_path(tree, "shell_dialog", k) == 0, "no %s", k)
+	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+}
+
+// A compact active session owns the viewport. Only another open, non-home
+// session's core attention tier can light Back, never raw waiting flags.
+@(test)
+compact_session_shell :: proc(t: ^testing.T) {
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
+	C :: PROFILE_COMPACT
+	ct := &h.profiles[C].tree
+	for key in ([]string{"navigator", "work.bar", "inspector", "waiting_dot"}) do testing.expectf(t, w9_path(ct, key) == 0, "no %s", key)
+	host_set_view(&h, "sessions", `{"open":[{"id":5,"project":1,"title":"Ship it","attention_tier":"needs_you"},{"id":9,"home":true,"attention_tier":"needs_you"}]}`)
+	host_update(&h)
+	testing.expect(t, w9_path(ct, "waiting_dot") == 0)
+	host_set_view(&h, "sessions", `{"open":[{"id":5,"project":1,"title":"Ship it"},{"id":4,"attention_tier":"needs_you"}]}`)
+	host_update(&h)
+	for key in ([]string{"back", "waiting_dot", "status_dot", "title", "tabs", "read", "actions"}) do testing.expectf(t, w9_path(ct, "session_head", key) != 0, "header: %s", key)
+	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "session_head", "title")), "Shell · Deckhand"))
+	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "session_head", "tabs")), "13"), "12 tabs and one worker")
+	i := w9_path(ct, "shell", "terminal")
+	testing.expect(t, i != 0 && ct.nodes[i].surface.view == 11 && .Mirror not_in ct.nodes[i].flags)
+	if w9_path(ct, "session_head") == 0 do return
+	host_set_view(&h, "agents", `{"items":[{"session":5,"tab":10,"panels":[{"id":"crew","rows":[{"id":"worker","text":"worker"},{"text":"detail"},{"indent":1,"id":"step"},{"id":"old","badge":"closed"}]}]}]}`)
+	host_update(&h)
+	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "session_head", "tabs")), "13"), "only open worker cards count")
+	for key in ([]string{"read", "actions", "tabs"}) {
+		w9_fire(t, &h, C, "press", "", "session_head", key)
+		if key == "read" {
+			testing.expect(t, w9_path(ct, "approval", "approve:7") != 0, "the confirmation stays above the sheet")
+			host_set_view(&h, "attention", `{"confirmations":[]}`)
+			host_update(&h)
+		}
+		if key == "actions" {
+			for action in ([]string{"text_smaller", "text_bigger", "term_copy", "term_select", "term_paste", "term_interrupt", "inspect_ui"}) do testing.expectf(t, w9_path(ct, "session_sheet", action) != 0, "actions: %s", action)
+		}
+		testing.expect(t, w9_path(ct, "session_sheet", "close") != 0)
+		if key != "tabs" do w9_fire(t, &h, C, "press", "", "session_sheet", "close")
+	}
+	testing.expect(t, w9_effect(w9_fire(t, &h, C, "press", "", "session_sheet", "tab:10"), `"action":"focus_tab"`, `"tab_id":10`))
+	testing.expect(t, w9_path(ct, "session_sheet") == 0)
+	host_set_view(&h, "tabs", `{"items":[{"id":11,"session":5,"kind":"shell","title":""}]}`)
+	host_update(&h)
+	w9_fire(t, &h, C, "press", "", "session_head", "read")
+	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "session_sheet", "output")), "shell"), "untitled output uses the tab kind")
+	for widget in ([]string{"settings", "palette"}) {
+		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":11,"focus_widget":%q}}`, widget))
+		host_update(&h)
+		testing.expectf(t, w9_path(ct, "session_head") != 0 && w9_path(ct, "terminal") != 0 && w9_path(ct, "inspector") == 0, "%s keeps the compact shell", widget)
+		testing.expect(t, w9_path(ct, "session_sheet") == 0, "only the core overlay is visible")
+	}
+	host_set_view(&h, "status", W9_VIEWS[2][1])
+	host_update(&h)
+	testing.expect(t, w9_path(ct, "session_sheet") != 0)
+	testing.expect(t, w9_effect(w9_fire(t, &h, C, "press", "", "session_head", "back"), `"action":"show_no_session"`))
+	testing.expect(t, w9_path(ct, "session_sheet") == 0, "Back clears the sheet before leaving")
 	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 }

@@ -19,7 +19,7 @@ import { HandoffGuard } from "../uitree/inspector.ts";
 import { AppCtx, IS_MAC, NO_OVERLAY, textSizeKey, useApp, type App, type Overlay, type ToastAction } from "./ctx.ts";
 import { listenRoutes, PendingRoute, takeRoute } from "./nav.ts";
 import { editorPalette } from "../uitree/WebEditor.tsx";
-import { fitFor, focusedFit, setTermFont, termFontSize, termFor } from "./Term.tsx";
+import { fitFor, focusedFit, phoneTermAction, setTermFont, termFontSize, termFor } from "./Term.tsx";
 import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { Icon } from "./icons.tsx";
 import tile from "../../../assets/icon/deckhand.svg";
@@ -86,6 +86,10 @@ function Root() {
             case "text_reset": return setTermFont(0);
             case "text_bigger": return setTermFont(termFontSize() + 1);
             case "text_smaller": return setTermFont(termFontSize() - 1);
+            case "term_copy":
+            case "term_select":
+            case "term_interrupt":
+            case "term_paste": return phoneTermAction(id, tab);
             case "term_find": {
               const text = window.prompt("Find in terminal");
               if (text && !termFor(tab)?.findText(text)) toast("No matching terminal text");

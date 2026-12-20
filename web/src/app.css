@@ -137,40 +137,20 @@ a { color: inherit; }
 .term-mirror .term { pointer-events: none; }
 .term-mirror-badge { position: absolute; top: 6px; right: 8px; z-index: 2; padding: 1px 8px; border-radius: 999px; background: var(--bg-elevated); color: var(--text-muted); font-size: 11px; pointer-events: none; }
 
-/* a phone's terminal: the pane, then its key bar and Show keyboard (raw keys always in reach) */
+/* a phone's terminal: the pane, then one key row */
 .phone-term-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .phone-term { position: relative; flex: 1; min-height: 0; }
-.phone-term .term { inset: 16px 6px 0 18px; }
-.keybar { flex: none; display: flex; gap: 4px; padding: 4px 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; border-top: 1px solid var(--border); background: var(--bg-sidebar); }
-.keybar::-webkit-scrollbar { display: none; }
-.key { flex: 1 0 auto; min-width: var(--tap); height: var(--tap); padding: 0 6px; white-space: nowrap; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); font: 13px var(--font-mono); cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
-.key:active { background: var(--selected); }
-.key.on { background: var(--accent); border-color: var(--accent); color: var(--text-on-accent); }
-.show-kb { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: var(--tap); margin: 0 6px 6px; font-size: 15px; touch-action: manipulation; }
-.phone-term-row { flex: none; display: flex; gap: 6px; margin: 0 6px 6px; }
-.phone-term-row .show-kb { flex: 1; margin: 0; }
-.composer-toggle { flex: none; display: flex; align-items: center; gap: 6px; min-height: var(--tap); touch-action: manipulation; }
-.composer-toggle.has-draft { border-color: var(--accent); color: var(--accent); }
-/* quick replies while the tab waits for the user (over the key bar or the composer) */
-.quick-replies { border-top-color: var(--waiting); }
-/* an agent's message composer: its tools, then the box and Send */
-.composer-tools { flex: none; display: flex; gap: 4px; padding: 0 12px; overflow-x: auto; scrollbar-width: none; border-top: 1px solid var(--uit-line); background: var(--uit-rail); }
-.composer-tools::-webkit-scrollbar { display: none; }
-.composer-pill { flex: none; display: inline-flex; justify-content: center; align-items: center; gap: 4px; min-height: var(--tap); min-width: var(--tap); padding: 0 8px; border: none; border-radius: 10px; background: transparent; color: var(--uit-fg); transition: background-color 120ms var(--ease); font-size: 13px; font-weight: 540; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
-.composer-pill.mono { font-family: var(--font-mono); }
-.composer-pill.mode-btn { margin-left: auto; color: var(--uit-hi); }
-@media (hover: hover) {
-  .composer-pill:hover { background: var(--uit-hover); }
-  .btn.composer-send:enabled:hover { background: color-mix(in srgb, var(--uit-hi) 90%, var(--uit-fg)); }
-}
-.composer-pill:active { background: var(--uit-sel); }
-.composer-row { flex: none; display: flex; align-items: flex-end; gap: 6px; margin: 0 13px 14px; padding: 4px 5px 4px 10px; border: 1px solid color-mix(in srgb, var(--uit-line) 90%, var(--uit-hi)); border-radius: 14px; background: var(--uit-field); transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease); }
-.composer-row:focus-within { border-color: var(--uit-hi); box-shadow: 0 0 0 3px color-mix(in srgb, var(--uit-hi) 14%, transparent); }
-.composer-input::placeholder { color: var(--uit-muted); }
-.composer-input, .composer-input:focus { flex: 1; min-width: 0; min-height: var(--tap); max-height: 132px; padding: 10px 0; border: 0; box-shadow: none; background: transparent; color: var(--uit-fg); resize: none; font-size: 16px; line-height: 1.35; overflow-y: hidden; }
-.btn.composer-send { flex: none; width: var(--tap); min-height: var(--tap); display: inline-grid; place-items: center; padding: 0; border: none; border-radius: 11px; background: var(--uit-hi); color: var(--text-on-accent); }
-.btn.composer-send:enabled:active { background: color-mix(in srgb, var(--uit-hi) 80%, var(--uit-fg)); }
-.composer-send .icon { width: 22px; height: 22px; stroke-width: 1.1; }
+.phone-term .term { inset: 6px 6px 0 8px; }
+.keybar { display: flex; height: 38px; flex: none; padding: 3px; gap: 2px; border-top: 1px solid var(--border); background: var(--bg-panel); }
+.keybar .key { flex: 1; min-width: 0; min-height: 0; padding: 0; border: none; border-radius: 5px; font-size: 11.5px; letter-spacing: -.035em; white-space: nowrap; background: var(--hover); cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.keybar .wide { flex: 1.4; }
+.keybar .arrow-key { font-size: 17px; }
+.keybar .error { color: var(--error); }
+.keybar .waiting { color: var(--waiting); }
+.keybar .toggle { flex: 1.3; display: flex; align-items: center; justify-content: center; gap: 2px; color: var(--accent); }
+.keybar .toggle.hide { flex: 1.95; }
+.keybar .key:active { background: var(--selected); }
+.keybar .key.on { background: var(--accent); color: var(--text-on-accent); }
 
 /* ---- the page's sheets ---- */
 .scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); display: flex; align-items: flex-start; justify-content: center; animation: fade 120ms var(--ease); }
@@ -318,6 +298,7 @@ a { color: inherit; }
   background: transparent;
   opacity: 1;
 }
+#app:has(.uit-full-bleed [data-ui-trusted][data-uit-key="session_head"]) .device-btn.phone { width: 38px; height: 38px; }
 /* The protected control occupies the last cell of the visible header. */
 #app:has(.device-btn.phone) .status-line { min-height: var(--tap); padding-inline: calc(var(--tap) + 4px); }
 #app:has(.device-btn.phone) .away { padding-top: var(--tap); }

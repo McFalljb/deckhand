@@ -819,11 +819,13 @@ Catalog_Set_Activation :: struct {
 	project_id: u64    `cmd:"omit"`, // 0 = the global default
 	tool_id:    string `cmd:"red=bytes"`,
 	mode:       string `cmd:"red=bytes"`, // inherit | on | off
+	confirm:    string `cmd:"omit,red=token"`,
 }
 
 Catalog_Set_Policy :: struct {
 	project_id:   u64    `cmd:"omit"`, // 0 = library default; else one project's override
 	managed_only: string `cmd:"red=bytes"`, // library (project_id 0): on | off; project: inherit | on | off
+	confirm:      string `cmd:"omit,red=token"`,
 }
 
 // A project tab (skills_resolve_caller_scope) sees its own project only: another project_id is
@@ -904,6 +906,7 @@ catalog_list_apply :: proc(c: Catalog_List, caller: Caller) -> (Result, bool) {
 
 Catalog_Set_Activations :: struct {
 	changes: []string `cmd:"red=len:count"`,
+	confirm: string   `cmd:"omit,red=token"`,
 }
 
 catalog_set_activations_apply :: proc(c: Catalog_Set_Activations, caller: Caller) -> (Result, bool) {
@@ -914,7 +917,7 @@ catalog_set_activations_apply :: proc(c: Catalog_Set_Activations, caller: Caller
 		id, _, mode := strings.partition(rest, "=")
 		pid, ok := strconv.parse_u64(project, 10)
 		if !ok || fmt.tprintf("%d", pid) != project || !catalog_id_ok(id) do return fail("expected project_id/tool_id=mode"), false
-		changes[i] = {pid, id, mode}
+		changes[i] = {project_id = pid, tool_id = id, mode = mode}
 	}
 	return catalog_change_apply(changes, caller, true)
 }
@@ -1500,6 +1503,7 @@ Instruction_Plan :: struct {
 	project_id: u64    `cmd:"omit"`,
 	harness:    string `cmd:"omit,red=bytes"`, // "" = every adapter
 	apply:      bool   `cmd:"omit"`, // write each plan's managed text (else: preview only)
+	confirm:    string `cmd:"omit,red=token"`,
 }
 
 instruction_plan_apply_cmd :: proc(c: Instruction_Plan, caller: Caller) -> (Result, bool) {
@@ -1509,8 +1513,14 @@ instruction_plan_apply_cmd :: proc(c: Instruction_Plan, caller: Caller) -> (Resu
 	if want != "" {
 		if _, ok := harness_adapter_find(want); !ok do return fail("unknown harness"), false
 	}
-	if c.apply && caller.kind == .Control do return fail("instruction_plan apply requires the local user"), false
 	if c.apply && !customization_caller_may_mutate(caller) do return fail("only the local user or a local agent can apply instructions"), false
+	confirm_changed := false
+	if c.apply && ((caller.kind != .UI && caller.kind != .Internal) || c.confirm != "") {
+		what := want != "" ? fmt.tprintf("apply managed %s instructions?", want) : "apply managed instructions?"
+		gr, go_on, ch := confirm_gate(c, .Fs_Write, caller, c.confirm, what)
+		if !go_on do return gr, ch
+		confirm_changed = ch
+	}
 	plans := make([dynamic]Effective_Instructions, context.temp_allocator)
 	inputs := make([dynamic]Instruction_Plan_Input, context.temp_allocator)
 	skipped := make([dynamic]string, context.temp_allocator)
@@ -1596,5 +1606,5 @@ instruction_plan_apply_cmd :: proc(c: Instruction_Plan, caller: Caller) -> (Resu
 		fmt.sbprintf(&b, `],"partial":%v`, partial)
 	}
 	strings.write_byte(&b, '}')
-	return {ok = true, data = strings.to_string(b)}, false
+	return {ok = true, data = strings.to_string(b)}, confirm_changed
 }

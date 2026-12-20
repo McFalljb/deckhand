@@ -99,36 +99,79 @@ project_harness_reset :: proc() -> (Result, bool) {
 	return project_harness_save(write, {v = 1}, "reset project harness settings")
 }
 
-claude_bypass_warning :: proc(name, value, next: string) -> string {
-	if name == "--dangerously-skip-permissions" || (name == "--permission-mode" && (value == "bypassPermissions" || next == "bypassPermissions")) do return CLAUDE_SKIP_CONFIRM
+claude_bypass_warning :: proc(args: []string) -> string {
+	for a, i in args {
+		name, eq, value := strings.partition(a, "=")
+		next := eq == "" && i + 1 < len(args) ? args[i + 1] : ""
+		val := eq != "" ? value : next
+		switch name {
+		case "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions":
+			if !(eq != "" && strings.to_lower(value, context.temp_allocator) == "false") {
+				return CLAUDE_SKIP_CONFIRM
+			}
+		case "--permission-mode":
+			if val == "bypassPermissions" do return CLAUDE_SKIP_CONFIRM
+			if _, warn := claude_mode_label(val); warn {
+				return "Save project options that weaken Claude Code permission prompts?"
+			}
+		case "--allowedTools", "--allowed-tools", "--permission-prompt-tool", "--settings":
+			return "Save project options that change Claude Code permission rules or settings?"
+		}
+	}
 	return ""
 }
 
-codex_bypass_warning :: proc(name, value, next: string) -> string {
-	if name == "--dangerously-bypass-approvals-and-sandbox" do return CODEX_FULL_ACCESS_CONFIRM
+codex_bypass_warning :: proc(args: []string) -> string {
+	for a in args {
+		name, _, _ := strings.partition(a, "=")
+		if name == "--full-auto" do return CODEX_FULL_ACCESS_CONFIRM
+	}
+	for c in codex_access_choices(args) {
+		switch c.what {
+		case "bypass", "approve-for-me", "sandbox_workspace_write":
+			return CODEX_FULL_ACCESS_CONFIRM
+		case "sandbox", "sandbox_mode":
+			low := strings.to_lower(c.value, context.temp_allocator)
+			if low != "read-only" && low != "workspace-write" do return CODEX_FULL_ACCESS_CONFIRM
+		case "approval", "approval_policy":
+			low := strings.to_lower(c.value, context.temp_allocator)
+			if low != "untrusted" && low != "on-request" do return CODEX_FULL_ACCESS_CONFIRM
+		}
+	}
 	return ""
 }
 
-copilot_bypass_warning :: proc(name, value, next: string) -> string {
-	if name == "--yolo" || strings.has_prefix(name, "--allow-all") do return "Save project options that let Copilot run commands and edit files without asking you first?"
+copilot_bypass_warning :: proc(args: []string) -> string {
+	for a in args {
+		name, _, _ := strings.partition(a, "=")
+		if name == "--yolo" || strings.has_prefix(name, "--allow-all") || name == "--no-sandbox" || name == "--allow-tool" {
+			return "Save project options that let Copilot run commands and edit files without asking you first?"
+		}
+	}
 	return ""
 }
 
-agy_bypass_warning :: proc(name, value, next: string) -> string {
-	if name == "--dangerously-skip-permissions" && value != "false" do return "Save project options that let Antigravity run commands and edit files without asking you first?"
+agy_bypass_warning :: proc(args: []string) -> string {
+	for a, i in args {
+		name, eq, value := strings.partition(a, "=")
+		next := eq == "" && i + 1 < len(args) ? args[i + 1] : ""
+		val := eq != "" ? value : next
+		if name == "--dangerously-skip-permissions" && strings.to_lower(value, context.temp_allocator) != "false" {
+			return "Save project options that let Antigravity run commands and edit files without asking you first?"
+		}
+		if name == "--mode" && strings.to_lower(val, context.temp_allocator) == "auto" {
+			return "Save project options that let Antigravity run commands and edit files without asking you first?"
+		}
+	}
 	return ""
 }
 
 project_harness_warning :: proc(h: Harness, flags: string) -> string {
 	warn := harness_spec(h).bypass_warning
 	if warn == nil do return "" // no bypass switch on pi's allowlist
-	args, _ := flags_split(flags) // already validated
-	for a, i in args {
-		name, eq, value := strings.partition(a, "=")
-		next := eq == "" && i+1 < len(args) ? args[i+1] : ""
-		if why := warn(name, value, next); why != "" do return why
-	}
-	return ""
+	args, err := flags_split(flags)
+	if err != "" do return ""
+	return warn(args)
 }
 
 project_harness_apply :: proc(c: Set_Project_Harness, caller: Caller) -> (Result, bool) {
@@ -162,23 +205,34 @@ project_harness_apply :: proc(c: Set_Project_Harness, caller: Caller) -> (Result
 	case: return fail("choose account, model, thinking, flags or all"), false
 	}
 	if e := project_harness_check(c.harness, x); e != "" do return fail(e), false
+	confirm_changed := false
+	asked_bypass := false
 	if c.field == "flags" {
 		if warning := project_harness_warning(c.harness, x.flags); warning != "" {
+			// Permission bypass flags always require explicit human confirmation even under Free.
 			r, proceed, changed := confirm_gate(c, .Settings_Write, caller, c.confirm, warning, force_ask = true)
 			if !proceed do return r, changed
+			confirm_changed = changed
+			asked_bypass = true
 		}
 	}
+	if !asked_bypass && ((caller.kind != .UI && caller.kind != .Internal) || c.confirm != "") {
+		r, proceed, changed := confirm_gate(c, .Settings_Write, caller, c.confirm, fmt.tprintf("change project %s %s setting?", enum_wire_name(c.harness), c.field))
+		if !proceed do return r, changed
+		confirm_changed = changed
+	}
 	if x.account == "" && x.model == "" && x.thinking == "" && x.flags == "" {
-		if index < 0 do return {ok = true, data = `{"change_id":0}`}, false
+		if index < 0 do return {ok = true, data = `{"change_id":0}`}, confirm_changed
 		ordered_remove(&f.choices, index)
 	} else if index >= 0 {
 		f.choices[index] = x
 	} else {
-		if len(f.choices) >= CATALOG_MAX_WORKSPACES * len(Harness) do return fail("too many project harness settings"), false
+		if len(f.choices) >= CATALOG_MAX_WORKSPACES * len(Harness) do return fail("too many project harness settings"), confirm_changed
 		if f.choices == nil do f.choices = make([dynamic]Project_Harness, context.temp_allocator)
 		append(&f.choices, x)
 	}
-	return project_harness_save(write, f, fmt.tprintf("%s · %s", enum_wire_name(c.harness), c.field))
+	res, saved := project_harness_save(write, f, fmt.tprintf("%s · %s", enum_wire_name(c.harness), c.field))
+	return res, saved || confirm_changed
 }
 
 project_harness_save :: proc(before: W08_Write, f: Project_Harness_File, summary: string) -> (Result, bool) {

@@ -102,7 +102,7 @@ Harness_Spec :: struct {
 	short_flag:         proc(name: string) -> string, // attached values and -c keys
 	safe_options:       []string, // standalone switches for automated starts
 	all_options_safe:   bool, // allowlist already excludes unsafe options
-	bypass_warning:     proc(name, value, next: string) -> string,
+	bypass_warning:     proc(args: []string) -> string,
 	using adapter:      Harness_Adapter,
 	title:              string, // picker & UI name ("pi", "Claude Code", "Codex", "Antigravity", "Copilot")
 	short_name:         string, // tab & message short name ("pi", "Claude", "Codex", "Antigravity", "Copilot")

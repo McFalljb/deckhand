@@ -49,6 +49,7 @@ Subagent_Profile_Set :: struct {
 	projects:        Maybe([]string) `cmd:"omit,red=items:projects"`, // optional frontmatter patch: canonical project paths
 	async:           Maybe(bool)     `cmd:"omit"`,                    // optional frontmatter patch: default async flag
 	timeout_ms:      Maybe(u64)      `cmd:"omit"`,                    // optional frontmatter patch: timeout in ms (0 = default)
+	confirm:         string          `cmd:"omit,red=token"`,
 }
 
 Subagent_Profile_Create :: struct {
@@ -65,6 +66,7 @@ Subagent_Profile_Create :: struct {
 	mcp_servers: Maybe([]string) `cmd:"omit,red=items:servers"`,
 	harnesses:   Maybe([]string) `cmd:"omit,red=items:harnesses"`,
 	body:        Maybe(string)   `cmd:"omit,red=bytes"`,
+	confirm:     string          `cmd:"omit,red=token"`,
 }
 
 Subagent_Profile_Clone :: struct {
@@ -74,6 +76,7 @@ Subagent_Profile_Clone :: struct {
 	project_cwd:        string `cmd:"omit,red=bytes"`, // target project path when scope == "project"
 	source_scope:       string `cmd:"omit,red=bytes"`, // optional source scope: "" | "global" | "project"
 	source_project_cwd: string `cmd:"omit,red=bytes"`, // optional source project path
+	confirm:            string `cmd:"omit,red=token"`,
 }
 
 Subagent_Profile_Delete :: struct {
@@ -81,6 +84,7 @@ Subagent_Profile_Delete :: struct {
 	scope:         string `cmd:"omit,red=bytes"`, // "" | "global" | "project"
 	project_cwd:   string `cmd:"omit,red=bytes"`, // registered local project path when scope == "project"
 	expected_hash: string `cmd:"omit,red=bytes"`,
+	confirm:       string `cmd:"omit,red=token"`,
 }
 
 // Moves a custom profile to <agents dir>/.archived/<slug>.md (archived=true) or back (false).
@@ -90,6 +94,7 @@ Subagent_Profile_Archive :: struct {
 	project_cwd:   string `cmd:"omit,red=bytes"`, // registered local project path when scope == "project"
 	expected_hash: string `cmd:"omit,red=bytes"`, // optional CAS: SHA-256 hex of the file being moved
 	archived:      bool,
+	confirm:       string `cmd:"omit,red=token"`,
 }
 
 // Permanently deletes an archived custom profile (<agents dir>/.archived/<slug>.md).
@@ -97,6 +102,7 @@ Subagent_Profile_Purge :: struct {
 	role:        string `cmd:"red=bytes"`,
 	scope:       string `cmd:"omit,red=bytes"`, // "" | "global" | "project"
 	project_cwd: string `cmd:"omit,red=bytes"`, // registered local project path when scope == "project"
+	confirm:     string `cmd:"omit,red=token"`,
 }
 
 Subagent_Adopt :: struct {
@@ -105,12 +111,14 @@ Subagent_Adopt :: struct {
 	archive_native: bool   `cmd:"omit"`,
 	scope:          string `cmd:"omit,red=bytes"`, // "" | "global" | "project"
 	project_cwd:    string `cmd:"omit,red=bytes"`,
+	confirm:        string `cmd:"omit,red=token"`,
 }
 
 Subagents_Adopt_All :: struct {
 	archive_native: bool   `cmd:"omit"`,
 	scope:          string `cmd:"omit,red=bytes"`, // "" | "global" | "project"
 	project_cwd:    string `cmd:"omit,red=bytes"`,
+	confirm:        string `cmd:"omit,red=token"`,
 }
 
 // ---- constants & single-source bundled defaults ----
@@ -1951,8 +1959,8 @@ subagent_profile_set_apply :: proc(c: Subagent_Profile_Set, caller: Caller) -> (
 
 @(private = "package")
 subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, ledger_who := "user_direct", ledger_why := "") -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can modify Deckhand subagent profiles"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can modify Deckhand subagent profiles"), false
 	}
 	slug, is_builtin_role, slug_ok := subagent_profile_normalize_slug(c.role, context.temp_allocator)
 	sc := strings.to_lower(strings.trim_space(c.scope), context.temp_allocator)
@@ -2143,8 +2151,8 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 }
 
 subagent_profile_create_apply :: proc(c: Subagent_Profile_Create, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can create Deckhand subagent profiles"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can create Deckhand subagent profiles"), false
 	}
 	slug := strings.to_lower(strings.trim_space(c.slug), context.temp_allocator)
 	if !subagent_slug_valid(slug) {
@@ -2233,8 +2241,8 @@ subagent_profile_create_apply :: proc(c: Subagent_Profile_Create, caller: Caller
 }
 
 subagent_profile_clone_apply :: proc(c: Subagent_Profile_Clone, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can clone Deckhand subagent profiles"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can clone Deckhand subagent profiles"), false
 	}
 	src_slug := strings.to_lower(strings.trim_space(c.source_role), context.temp_allocator)
 	tgt_slug := strings.to_lower(strings.trim_space(c.target_slug), context.temp_allocator)
@@ -2338,8 +2346,8 @@ subagent_profile_clone_apply :: proc(c: Subagent_Profile_Clone, caller: Caller) 
 }
 
 subagent_profile_delete_apply :: proc(c: Subagent_Profile_Delete, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can delete Deckhand subagent profiles"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can delete Deckhand subagent profiles"), false
 	}
 	slug := strings.to_lower(strings.trim_space(c.role), context.temp_allocator)
 	sc := strings.to_lower(strings.trim_space(c.scope), context.temp_allocator)
@@ -2457,8 +2465,8 @@ subagent_custom_target_locked :: proc(role, scope, project_cwd: string) -> (slug
 // as the active profile (a recorded ledger change, not undoable: archive it again) and removes
 // the archived copy. Each refuses when the other copy exists.
 subagent_profile_archive_apply :: proc(c: Subagent_Profile_Archive, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can archive Deckhand subagent profiles"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can archive Deckhand subagent profiles"), false
 	}
 	sync.lock(&rules_mu)
 	defer sync.unlock(&rules_mu)
@@ -2532,8 +2540,8 @@ SUBAGENT_ARCHIVE_WHY :: "user archived custom subagent profile"
 
 // Deletes an archived custom profile for good; the ledger records it (not undoable).
 subagent_profile_purge_apply :: proc(c: Subagent_Profile_Purge, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can delete Deckhand subagent profiles"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can delete Deckhand subagent profiles"), false
 	}
 	sync.lock(&rules_mu)
 	defer sync.unlock(&rules_mu)
@@ -2773,8 +2781,8 @@ subagent_adopt_selected_locked :: proc(items: []Subagent_Adoption) -> (count: in
 }
 
 subagent_adopt_apply :: proc(c: Subagent_Adopt, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can adopt native subagents"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can adopt native subagents"), false
 	}
 	src_in := strings.trim_space(c.source_path)
 	if src_in == "" || !strings.has_prefix(src_in, "/") {
@@ -2824,8 +2832,8 @@ subagent_adopt_apply :: proc(c: Subagent_Adopt, caller: Caller) -> (Result, bool
 subagent_test_before_bulk_admission: proc(last: string)
 
 subagents_adopt_all_apply :: proc(c: Subagents_Adopt_All, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can adopt native subagents"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can adopt native subagents"), false
 	}
 	sc := strings.to_lower(strings.trim_space(c.scope), context.temp_allocator)
 	if sc == "" do sc = "global"

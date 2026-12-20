@@ -261,6 +261,7 @@ Prompt_Create :: struct {
 	project_id: u64    `cmd:"omit"`,
 	name:       string `cmd:"red=bytes"`,
 	from:       string `cmd:"omit,red=bytes"`,
+	confirm:    string `cmd:"omit,red=token"`,
 }
 
 // Lexically cleans an absolute path and normalizes ONLY macOS's root OS symlinks

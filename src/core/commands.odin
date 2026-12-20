@@ -246,12 +246,14 @@ Set_Claude_Default_Flags :: struct {
 	confirm:          string `cmd:"omit,red=token"`, // turning it on: the user's confirmation (confirm_gate)
 }
 Set_Agent_Name :: struct {
-	name: string, // "" = the default
+	name:    string, // "" = the default
+	confirm: string `cmd:"omit,red=token"`,
 }
 // The agent's model (agent.odin): "provider/id", optionally ":thinking";
 // "" = pi's default. Passed as --model when Atlas starts.
 Set_Agent_Model :: struct {
-	model: string `cmd:"opt"`,
+	model:   string `cmd:"opt"`,
+	confirm: string `cmd:"omit,red=token"`,
 }
 // Shows the drawer and opens pi's model selector in Atlas's terminal.
 Agent_Model_Picker :: struct {}
@@ -267,7 +269,8 @@ Set_Tidy_Projects :: struct {
 // gone leave the list (Settings.forgotten_projects) until their folder is back. Nothing on disk is
 // deleted. cwds omitted: every one that may go.
 Projects_Forget_Missing :: struct {
-	cwds: []string `cmd:"omit,red=len:cwds"`,
+	cwds:    []string `cmd:"omit,red=len:cwds"`,
+	confirm: string `cmd:"omit,red=token"`,
 }
 // Keep sessions running in the session holder when Deckhand quits and while it updates
 // (docs/plans/background-core.md). On by default (keep_sessions_default). User-only.
@@ -361,6 +364,7 @@ settings_defaults :: proc() {
 	state.settings.remote_machines = remote_machines_default_on
 	state.settings.machines_reachable = machines_reachable_default_on
 	state.settings.memory_fts_retention_days, state.settings.memory_fts_retention_chosen = MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS, false
+	_ = apply_permission_level_confirm_defaults(state.settings.permission_level)
 }
 
 // Settings › Copy a control token: a new control token, as the shell exports `deckhand --ctl` reads,
@@ -1134,12 +1138,59 @@ WEB_REFUSED := [?]string{
 	"service_logs",
 }
 
+// The User_Control commands a paired browser may send: read-only views and previously-.User
+// workspace commands already supported from paired browsers. Previously-.User_Here commands moved
+// to .User_Control are NEVER admitted to web.
+WEB_USER_CONTROL_OK := [?]string{
+	"memory_list",
+	"atlas_overview",
+	"rejection_list",
+	"proposal_list",
+	"instruction_plan",
+	"dry_dock_list",
+	"ledger_undo",
+	"catalog_set_activation",
+	"catalog_set_activations",
+	"catalog_set_policy",
+	"setup_template_save",
+	"setup_template_apply",
+	"setup_template_sync",
+	"setup_template_unlink",
+	"dry_dock_create",
+	"dry_dock_add_resource",
+	"dry_dock_remove_resource",
+	"dry_dock_recipe_save",
+	"dry_dock_recipe_delete",
+	"job_set_enabled",
+	"job_owner_reassign",
+	"jobs_resume",
+	"worktree_cleanup",
+	"restart_session",
+	"pi_restart_updated",
+	"claude_restart_anyway",
+	"projects_forget_missing",
+	"refresh_usage",
+	"refresh_shell_env",
+	"set_agent_name",
+	"set_agent_model",
+	"notifications_mark_read",
+	"notifications_clear",
+	"mark_all_read",
+	"restore_path",
+}
+
 // Whether a paired browser may send a command of this type and who (caller_may; web.hello's methods).
 web_may_run :: proc(type: string, who: Command_Who) -> bool {
 	for x in WEB_REFUSED do if x == type do return false
-	if who != .User_Here do return true
-	for x in WEB_USER_HERE_OK do if x == type do return true
-	return false
+	if who == .User_Here {
+		for x in WEB_USER_HERE_OK do if x == type do return true
+		return false
+	}
+	if who == .User_Control {
+		for x in WEB_USER_CONTROL_OK do if x == type do return true
+		return false
+	}
+	return true
 }
 
 fail :: proc(msg: string) -> Result {return {error = msg}}
@@ -1192,7 +1243,13 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	} else {
 		mod_start := caller.kind == .Mod ? time.tick_now() : time.Tick{}
 		opened_before := job_caller_before(caller) // a job run's: what it opens is the job's (jobs_control.odin)
-		r, changed = apply(cmd, caller, request_id)
+		gr, go_on, gch := bucket_b_confirm_gate(cmd, caller)
+		if !go_on {
+			r, changed = gr, gch
+		} else {
+			r, changed = apply(cmd, caller, request_id)
+			changed ||= gch
+		}
 		if r.ok {
 			ui_control_plane_note(cmd, r, caller.kind)
 			#partial switch _ in cmd {
@@ -1373,9 +1430,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 		_, _, err := memory_tree_scope(caller, c.project_id, c.scope, false)
 		return err == ""
 	case Memory_Forget_Block:
-		return memory_is_local_user(caller)
-	case Instruction_Plan:
-		if c.apply && caller.kind == .Control do return false
+		return caller_is_local_user_or_control(caller)
 	}
 	if ms, is_ms := cmd.(Memory_Search); is_ms {
 		return memory_caller_may_search(caller, ms)
@@ -1419,6 +1474,7 @@ confirm_mode :: proc(caller: Caller, class: Command_Class) -> Confirm_Mode {
 	case .Internal: return .Auto
 	case .UI:       return .Ask
 	case .Script, .Control, .Panel:
+		if caller.job_run != 0 && class == .Delete do return .Ask // unattended jobs never auto-run deletes
 		return state.settings.confirm[caller.kind][class]
 	case .App, .Tab_Host, .Mod, .None:
 		return .Ask
@@ -2226,7 +2282,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Service_Restart_Cmd:
 		return apply_service_run(c.id, .Restart)
 	case Service_Save:
-		return apply_service_save(c)
+		return apply_service_save(c, caller)
 	case Service_Delete:
 		return apply_service_delete(c)
 	case Mod_Exec:
@@ -2990,7 +3046,7 @@ confirmation_consumed: u64
 confirmation_mac_only :: proc(cmd: Command, hub := false) -> bool {
 	#partial switch _ in cmd {
 	case Worktree_Cleanup: if !hub do return true
-	case Dry_Dock_Create, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource: return true
+	case Dry_Dock_Create, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource, Dry_Dock_Recipe_Save, Dry_Dock_Recipe_Delete: return true
 	}
 	if hub do return !caller_may({kind = .UI, hub = true}, cmd)
 	name := command_type(cmd)
@@ -3092,6 +3148,116 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 		return {}, true, true
 	}
 	return fail("unknown or expired confirmation token"), false, false
+}
+
+// Uniform confirmation summaries and classes for Bucket B .User_Control commands that do not carry
+// specialized per-handler confirmation logic. Local .UI and .Internal bypass this gate unless a
+// confirmation token is supplied (preserving existing direct-click UI UX while letting the UI confirm
+// parked .Control requests).
+@(private = "file")
+bucket_b_confirm_summary :: proc(cmd: Command, caller: Caller) -> (summary: string, class: Command_Class, gated: bool) {
+	#partial switch c in cmd {
+	case Set_Project_Memory_Link:
+		return fmt.tprintf("%s project memory link?", c.linked ? "create" : "remove"), .Settings_Write, true
+	case Memory_Curate:
+		return fmt.tprintf("curate memory entry %s (%s)?", c.id, c.op), .Library_Write, true
+	case Memory_Forget_Block:
+		return fmt.tprintf("invalidate timeline summary block %d (width %d)?", c.lo, c.width), .Library_Write, true
+	case Set_Memory_Fts_Retention:
+		return fmt.tprintf("set transcript search retention to %d days?", c.days), .Settings_Write, true
+	case Set_Prompt_Recall:
+		return fmt.tprintf("turn prompt-time recall %s?", c.on ? "on" : "off"), .Settings_Write, true
+	case Rejection_Restore:
+		return fmt.tprintf("restore rejected proposal pattern %s?", c.id), .Library_Write, true
+	case Skill_Graduate:
+		return fmt.tprintf("graduate skill %q to active?", c.name), .Library_Write, true
+	case Skill_Remove:
+		return fmt.tprintf("remove skill %q to adoption backup?", c.name != "" ? c.name : c.kind), .Library_Write, true
+	case Skill_Verify:
+		if !c.run_checks do return "", {}, false
+		return fmt.tprintf("run verification checks for skill %q?", c.name), .Library_Write, true
+	case Adoption_Restore:
+		return fmt.tprintf("restore adoption backup %s?", c.id), .Library_Write, true
+	case Skill_Purge:
+		return fmt.tprintf("permanently delete archived skill %q?", c.name), .Delete, true
+	case Adoption_Purge:
+		return fmt.tprintf("permanently delete adoption backup %s?", c.id), .Delete, true
+	case Subagent_Profile_Create:
+		return fmt.tprintf("create subagent profile %q?", c.slug), .Library_Write, true
+	case Subagent_Profile_Set:
+		return fmt.tprintf("update subagent profile %q?", c.role), .Library_Write, true
+	case Subagent_Profile_Clone:
+		return fmt.tprintf("clone subagent profile %q to %q?", c.source_role, c.target_slug), .Library_Write, true
+	case Subagent_Profile_Archive:
+		return fmt.tprintf("%s subagent profile %q?", c.archived ? "archive" : "restore", c.role), .Library_Write, true
+	case Subagent_Profile_Delete:
+		return fmt.tprintf("remove subagent profile %q?", c.role), .Library_Write, true
+	case Subagent_Profile_Purge:
+		return fmt.tprintf("permanently delete archived subagent profile %q?", c.role), .Delete, true
+	case Subagent_Adopt:
+		return fmt.tprintf("adopt native subagent %q?", c.slug != "" ? c.slug : c.source_path), .Library_Write, true
+	case Subagents_Adopt_All:
+		return "adopt all discovered native subagents?", .Library_Write, true
+	case Catalog_Set_Activation:
+		return fmt.tprintf("set tool %s activation to %s?", c.tool_id, c.mode), .Library_Write, true
+	case Catalog_Set_Activations:
+		return fmt.tprintf("apply %d tool activation change(s)?", len(c.changes)), .Library_Write, true
+	case Catalog_Set_Policy:
+		return fmt.tprintf("set managed-only tool policy to %s?", c.managed_only), .Settings_Write, true
+	case Setup_Template_Save:
+		if c.sync {
+			cl := Command_Class.Fs_Write
+			if confirm_mode(caller, .Library_Write) < confirm_mode(caller, .Fs_Write) do cl = .Library_Write
+			return fmt.tprintf("save setup template %q and sync linked projects?", c.name), cl, true
+		}
+		return fmt.tprintf("save setup template %q?", c.name), .Library_Write, true
+	case Setup_Template_Apply:
+		if c.preview do return "", {}, false
+		return fmt.tprintf("apply setup template %s?", c.template_id), .Fs_Write, true
+	case Setup_Template_Sync:
+		if c.preview do return "", {}, false
+		return fmt.tprintf("sync setup template %s to linked projects?", c.template_id), .Fs_Write, true
+	case Setup_Template_Unlink:
+		return "unlink project from its setup template?", .Library_Write, true
+	case Prompt_Create:
+		return fmt.tprintf("create %s prompt %q?", c.harness, c.name), .Library_Write, true
+	case Dry_Dock_Recipe_Save:
+		return fmt.tprintf("save Dry Dock recipe %q?", c.name), .Library_Write, true
+	case Dry_Dock_Recipe_Delete:
+		return fmt.tprintf("permanently delete Dry Dock recipe %s?", c.id), .Delete, true
+	case Job_Save:
+		return c.path != "" ? "save job note?" : "create job note?", .Library_Write, true
+	case Job_Set_Enabled:
+		return fmt.tprintf("%s job %q?", c.on ? "enable" : "disable", c.job), .Library_Write, true
+	case Job_Owner_Reassign:
+		return fmt.tprintf("reassign owner of job %q?", c.job), .Library_Write, true
+	case Jobs_Resume:
+		return c.job != "" ? fmt.tprintf("resume job %q?", c.job) : "resume all jobs?", .Library_Write, true
+	case Service_Delete:
+		return fmt.tprintf("stop and permanently delete service %q?", c.id), .Delete, true
+	case Projects_Forget_Missing:
+		return "forget missing projects from the list?", .Library_Write, true
+	case Set_Harness_Model:
+		return fmt.tprintf("set %s default model?", enum_wire_name(c.harness)), .Settings_Write, true
+	case Set_Agent_Name:
+		return fmt.tprintf("set agent name to %q?", c.name), .Settings_Write, true
+	case Set_Agent_Model:
+		return fmt.tprintf("set agent model to %q?", c.model), .Settings_Write, true
+	case Restore_Path:
+		return "restore deleted item from Trash?", .Fs_Write, true
+	}
+	return "", {}, false
+}
+
+@(private = "file")
+bucket_b_confirm_gate :: proc(cmd: Command, caller: Caller) -> (r: Result, proceed: bool, changed: bool) {
+	summary, class, gated := bucket_b_confirm_summary(cmd, caller)
+	if !gated do return {}, true, false
+	token, _ := command_confirm_token(cmd)
+	if (caller.kind == .UI || caller.kind == .Internal) && token == "" {
+		return {}, true, false
+	}
+	return confirm_gate(cmd, class, caller, token, summary)
 }
 
 pending_confirmation_remove :: proc(i: int) {
@@ -3361,7 +3527,11 @@ same_target :: proc(a, b: Command) -> bool {
 		y, ok := b.(Changes_Discard)
 		return ok && x.tab_id == y.tab_id && x.path == y.path && x.status == y.status && x.second == y.second
 	}
-	return false
+	if command_type(a) != command_type(b) do return false
+	ac, bc := a, b
+	command_clear_confirm(&ac)
+	command_clear_confirm(&bc)
+	return command_wire_json(ac) == command_wire_json(bc)
 }
 
 HOME_NOT_A_SESSION :: "the agent is not a session tab: show it with set_home"
@@ -3477,7 +3647,7 @@ sync_home_open :: proc() {
 	state.home_open = state.home != 0 && state.current_session == state.home
 }
 
-PENDING_PER_CALLER :: 3 // confirmations one caller (not the user) may have waiting at once
+PENDING_PER_CALLER :: 12 // confirmations one caller (not the user) may have waiting at once
 
 // A Files session left without tabs (its last one closed, or the file it was made for did not
 // open) closes (files_session.odin). True: it did.

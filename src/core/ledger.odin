@@ -185,6 +185,7 @@ Ledger_Undo :: struct {
 	change_id: u64    `cmd:"omit"`,
 	id:        string `cmd:"omit"`,
 	since_ts:  i64    `cmd:"omit,nonneg"`,
+	confirm:   string `cmd:"omit,red=token"`,
 }
 
 // ---- runtime state (single virtual.Arena) ----
@@ -3390,7 +3391,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 		for m in g.members do seen[m.entry.id] = true
 		plan := Ledger_Restore{group = g, targets = make([]Ledger_Target, len(g.members), context.temp_allocator)}
 		for m, i in g.members {
-			if m.entry.id == PROJECT_HARNESS_LEDGER && (caller_from_web(caller) || caller_from_hub(caller)) {
+			if m.entry.id == PROJECT_HARNESS_LEDGER && (caller.kind != .UI && caller.kind != .Internal || caller_from_web(caller) || caller_from_hub(caller) || c.confirm != "") {
 				err = "Undo project harness settings at your Mac"
 			} else if ledger_retired(m.entry) {
 				err = "Atlas learning was retired"
@@ -3410,16 +3411,23 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 	if c.change_id == 0 && c.id != "" && len(selected) == 0 && !ledger_data_has_entry(&d, c.id) do return fail("entry not found"), false
 	if single && len(selected) == 0 do return fail("change not found or not the latest undoable change for this entry"), false
 
+	confirm_changed := false
+	if (caller.kind != .UI && caller.kind != .Internal) || c.confirm != "" {
+		gr, proceed, gch := confirm_gate(c, .Library_Write, caller, c.confirm, "undo tracked ledger change?")
+		if !proceed do return gr, gch
+		confirm_changed = gch
+	}
+
 	actor := caller_from_web(caller) ? "user (web)" : "user"
 	now := time.now()._nsec / 1_000_000_000
 	for &plan in selected {
 		g := &plan.group
 		if g.phase != .Held do g.actor, g.completed = actor, now
-		if d.next_change_id > u64(max(i64)) - u64(len(g.members)) do return fail("ledger capacity exceeded"), false
+		if d.next_change_id > u64(max(i64)) - u64(len(g.members)) do return fail("ledger capacity exceeded"), confirm_changed
 		for phase in ([3]Ledger_Phase{.Restoring, .Held, .Released}) {
 			if g.phase == .Held && phase != .Released do continue
 			ledger_transition(&d, g^, phase, context.temp_allocator)
-			if err := ledger_admit(&d); err != "" do return fail(err), false
+			if err := ledger_admit(&d); err != "" do return fail(err), confirm_changed
 		}
 	}
 	for plan, i in selected {
@@ -3432,7 +3440,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 		prior_files := len(done)
 		if released do append(&done, ..g.members)
 		if err != "" {
-			return fail(fmt.tprintf("Undo stopped: completed groups: %d (%d files) before group #%d: %s", i, prior_files, g.members[0].entry.change_id, err)), false
+			return fail(fmt.tprintf("Undo stopped: completed groups: %d (%d files) before group #%d: %s", i, prior_files, g.members[0].entry.change_id, err)), confirm_changed
 		}
 	}
 	b := strings.builder_make(context.temp_allocator)
@@ -3447,7 +3455,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 		json_quote(&b, id)
 	}
 	strings.write_string(&b, "]}")
-	return {ok = true, data = strings.to_string(b)}, false
+	return {ok = true, data = strings.to_string(b)}, confirm_changed
 }
 
 // Preserve old history without probing or restoring retired files.

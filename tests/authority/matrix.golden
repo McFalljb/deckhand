@@ -58,7 +58,7 @@ set_layout                                   anyone        Y  Y   Y   Y   Y     
 set_panel                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
 cancel_confirmation                          anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 rescan                                       anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
-refresh_shell_env                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+refresh_shell_env                            user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 quit                                         anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 get_state                                    query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
 list_commands                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
@@ -80,8 +80,8 @@ setup_sheet                                  user          Y  Y   Y   .   .     
 set_claude_default_flags                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_harness_flags                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_pi_extension                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_agent_name                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-set_agent_model                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_agent_name                               user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_agent_model                              user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 agent_model_picker                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 set_notify                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_tidy_projects                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
@@ -136,8 +136,8 @@ set_panel_collapsed                          anyone        Y  Y   Y   Y   Y     
 tab_exited                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 program_status                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_unread                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
-mark_all_read                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-refresh_usage                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+mark_all_read                                user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+refresh_usage                                user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 usage_done                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 usage_pi_done                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 claude.usage                                 claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
@@ -164,7 +164,7 @@ reveal_in_finder                             anyone        Y  Y   .   Y   Y     
 keep_tab                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
 fs_copy                                      anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
 fs_copy_done                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-restore_path                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+restore_path                                 user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 find_files                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
 doc_open                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 doc_edit                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
@@ -184,7 +184,7 @@ set_files_filter                             anyone        Y  Y   Y   Y   Y     
 set_files_hide_ignored                       user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 list_worktrees                               query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
 files_set_root                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
-worktree_cleanup                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+worktree_cleanup                             user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 worktree_session                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
 worktree_cleanup_done                        internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 worktrees_done                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -192,8 +192,8 @@ git_head_done                                internal      .  .   .   .   .     
 git_status_done                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 file_list_done                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 notifications_list                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
-notifications_mark_read                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-notifications_clear                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+notifications_mark_read                      user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+notifications_clear                          user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 notify_post                                  own_session   .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    Y      .    display
 set_notifications                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 update_check                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
@@ -211,12 +211,12 @@ job_runs                                     query         Y  Y   Y   Y   Y     
 job_run_now                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
 job_stop                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
 jobs_pause                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
-jobs_resume                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+jobs_resume                                  user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 job_create                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
-job_save                                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+job_save                                     user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 job_sheet                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 job_mark_read                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
-job_set_enabled                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+job_set_enabled                              user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 job_delete                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
 job_open                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
 set_pi_path                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -252,7 +252,7 @@ app_screenshot                               own_session   Y  Y   Y   Y   Y     
 app_inspect                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 app_update                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   Y    .      .    .
 pi_reload_all                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
-pi_restart_updated                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+pi_restart_updated                           user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 pi_reload_later                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 reload_watch                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 reload_kick                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -322,7 +322,7 @@ claude_restart_changed                       anyone        Y  Y   Y   Y   Y     
 claude_reload_later                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 claude_reload_watch                          internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 claude_reload_kick                           internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-claude_restart_anyway                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+claude_restart_anyway                        user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 install_agy                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 agy_install_step                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 agy_install_done                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -349,20 +349,20 @@ memory_describe{all_accounts=true}           query         Y  .   .   Y   .     
 memory_describe{account=other}               query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      Y    .
 memory_describe{project_id=2}                query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      Y    .
 memory_rebuild                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
-set_memory_fts_retention                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_memory_fts_retention                     user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 memory_write                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 remember                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 memory_loaded                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 memory_list                                  user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-memory_curate                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+memory_curate                                user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 skill_list                                   query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skill_write                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skill_lint                                   query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-skill_graduate                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+skill_graduate                               user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 skill_record_use                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 memory_recall                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-set_prompt_recall                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_project_memory_link                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_prompt_recall                            user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_project_memory_link                      user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 mod.command                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 mod.command{cmd_type=mod.other.ping}         anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 mod.command{cmd_type=mod.sample}             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
@@ -370,7 +370,7 @@ mod.action                                   user          Y  Y   Y   .   .     
 ledger_list                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 ledger_check                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
 ledger_record                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-ledger_undo                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+ledger_undo                                  user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_safety_dial                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_atlas_learns                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_mods_enabled                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -380,16 +380,16 @@ instructions_get                             query         Y  Y   Y   Y   Y     
 instructions_set                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 instructions_adopt                           own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 adoption_list                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-adoption_restore                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+adoption_restore                             user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 skills_inventory                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skill_set_scope                              own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skill_trust_assets                           own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skill_adopt                                  own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skills_adopt_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skills_trust_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-skill_remove                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+skill_remove                                 user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 rejection_list                               user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-rejection_restore                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+rejection_restore                            user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 proposal_list                                user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 proposal_approve                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 proposal_dismiss                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -412,8 +412,8 @@ service_logs                                 user_control  Y  .   .   Y   .     
 service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
 service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
 service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .
-service_save                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-service_delete                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+service_save                                 user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+service_delete                               user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 harness_overlay_list                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 harness_overlay_set                          own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    harness_overlay
 harness_overlay_approve                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -426,8 +426,8 @@ bar.remove                                   own_session   Y  Y   Y   Y   Y     
 mod_style_set                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
 mod_style_clear                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
 set_mod_allow_hide_rows                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-restart_session                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-skill_verify                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+restart_session                              user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+skill_verify                                 user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 pi_tab_open                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
 pi_tab_status                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
 pi_tab_send                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
@@ -436,35 +436,35 @@ action_items.set                             bridge        .  .   .   .   .     
 action_item_answer                           user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 panel.action                                 user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 subagent_profiles_get                        query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-subagent_profile_set                         user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-subagent_profile_create                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-subagent_profile_clone                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-subagent_profile_delete                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-subagent_adopt                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-subagents_adopt_all                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-skill_purge                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-adoption_purge                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-subagent_profile_archive                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-subagent_profile_purge                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-projects_forget_missing                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+subagent_profile_set                         user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_create                      user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_clone                       user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_delete                      user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_adopt                               user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagents_adopt_all                          user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+skill_purge                                  user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+adoption_purge                               user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_archive                     user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_purge                       user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+projects_forget_missing                      user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 mod_exec                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
 mod_exec_status                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
 mod_exec_cancel                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
 harness_capabilities                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
 catalog_list                                 query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-catalog_set_activation                       user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+catalog_set_activation                       user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 instruction_plan                             user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-instruction_plan{apply=true}                 user_control  Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-setup_template_save                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-setup_template_apply                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-setup_template_sync                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-setup_template_unlink                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-dry_dock_create                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+instruction_plan{apply=true}                 user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+setup_template_save                          user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+setup_template_apply                         user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+setup_template_sync                          user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+setup_template_unlink                        user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+dry_dock_create                              user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 dry_dock_list                                user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-dry_dock_add_resource                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-dry_dock_remove_resource                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-dry_dock_recipe_save                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-dry_dock_recipe_delete                       user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+dry_dock_add_resource                        user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+dry_dock_remove_resource                     user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+dry_dock_recipe_save                         user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+dry_dock_recipe_delete                       user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 grant_create                                 user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 grant_list                                   user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 grant_pause                                  user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -472,21 +472,21 @@ grant_resume                                 user          Y  .   Y   .   .     
 grant_revoke                                 user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 grant_narrow                                 user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 grant_undo_group                             user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-job_owner_reassign                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+job_owner_reassign                           user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 open_workspace                               user_here     Y  .   .   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 search_chats                                 user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 inspect_comment                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 forget_workspace                             user_here     Y  .   .   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
-catalog_set_activations                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-prompt_create                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_harness_model                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_project_harness                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+catalog_set_activations                      user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+prompt_create                                user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_harness_model                            user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_project_harness                          user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 reset_project_harnesses                      user_here     Y  .   .   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
-catalog_set_policy                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+catalog_set_policy                           user_control  Y  .   Y   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 memory_note                                  own_session   Y  .   .   Y   .      .      Y   .    Y     .      Y      .       Y     .   .    .      .    .
 memory_timeline                              query         Y  .   .   Y   .      .      Y   .    Y     .      Y      .       Y     .   .    .      .    .
 memory_nap                                   own_session   Y  .   .   Y   .      .      Y   .    Y     .      Y      .       Y     .   .    .      .    .
-memory_forget_block                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+memory_forget_block                          user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_permission_level                         user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 
 # scope: projects linked false
@@ -540,5 +540,5 @@ service_logs                                 user_control  Y  .   .   Y   .     
 service_start                                anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
 service_stop                                 anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
 service_restart                              anyone        Y  .   Y   Y   .      Y      Y   .    .     .      .      .       .     .   .    .      .    .   Y     Y     .
-service_save                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .     .     .
-service_delete                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   .     .     .
+service_save                                 user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   Y     .     .
+service_delete                               user_control  Y  .   .   Y   .      .      Y   .    .     .      .      .       .     .   .    .      .    .   Y     .     .

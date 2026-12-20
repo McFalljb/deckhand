@@ -1367,6 +1367,10 @@ confirm_pending :: proc(token: string) {
 				text    = c.text != "" ? strings.clone(c.text, context.temp_allocator) : "",
 			}
 			cmd = pa
+		case:
+			if with_tok, ok := core.command_with_confirm(p.command, token, context.temp_allocator); ok {
+				cmd = with_tok
+			}
 		}
 		if p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, true) // the user's own close: ⇧⌘T (closed_tabs.odin)
 		lbl, done := confirm_action_feedback(cmd)

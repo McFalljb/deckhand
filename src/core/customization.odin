@@ -54,12 +54,14 @@ Adoption_Restore :: struct {
 	id:                   string `cmd:"red=bytes"`,
 	remove_deckhand_copy: bool   `cmd:"omit"`,
 	force_overwrite:      bool   `cmd:"omit"`,
+	confirm:              string `cmd:"omit,red=token"`,
 }
 
 // Permanently deletes one backup folder, <data_dir>/adoption-backups/<id>/ (Settings › Skills ›
-// Archived › Delete permanently for a removed native skill). Local user only; not undoable.
+// Archived › Delete permanently for a removed native skill). Local user or local non-job control; not undoable.
 Adoption_Purge :: struct {
-	id: string `cmd:"red=bytes"`,
+	id:      string `cmd:"red=bytes"`,
+	confirm: string `cmd:"omit,red=token"`,
 }
 
 // ---- constants & test hooks ----
@@ -1725,8 +1727,8 @@ adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) 
 }
 
 adoption_purge_apply :: proc(c: Adoption_Purge, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can permanently delete an adoption backup"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can permanently delete an adoption backup"), false
 	}
 	id := strings.trim_space(c.id)
 	if !adoption_id_ok(id) {
@@ -1802,8 +1804,8 @@ adoption_copy_target :: proc(m: Adoption_Manifest) -> Ledger_Record_Item {
 }
 
 adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can restore an adopted item"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can restore an adopted item"), false
 	}
 	id := strings.trim_space(c.id)
 	if !adoption_id_ok(id) {

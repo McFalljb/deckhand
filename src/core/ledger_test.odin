@@ -781,11 +781,11 @@ ledger_undo_single_bulk_oob_and_refusals :: proc(t: ^testing.T) {
 	since := time.now()._nsec / 1_000_000_000 - 1
 	_ = lt_rec(t, "memory:note3", .Memory, f3, "f3 v2\n", who = "atlas")
 	_ = lt_rec(t, "memory:note4", .Memory, f4, "f4 v2\n", who = "atlas")
-	for remote in ([2]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}}) {
-		r_rem := run_command(Ledger_Undo{since_ts = since}, remote)
-		testing.expect(t, !r_rem.ok && r_rem.error == "Undo since is done at your Mac" && lt_read(f3) == "f3 v2\n")
-		hit += {.Remote_Since}
-	}
+	r_web_since := run_command(Ledger_Undo{since_ts = since}, {kind = .UI, web = true})
+	testing.expect(t, !r_web_since.ok && r_web_since.error == "Undo since is done at your Mac" && lt_read(f3) == "f3 v2\n")
+	r_hub_since := run_command(Ledger_Undo{since_ts = since}, {kind = .UI, hub = true})
+	testing.expect(t, !r_hub_since.ok && r_hub_since.error == "not allowed for this caller" && lt_read(f3) == "f3 v2\n")
+	hit += {.Remote_Since}
 	r_since := run_command(Ledger_Undo{since_ts = since}, ui)
 	idx4, idx3 := strings.index(r_since.data, `"memory:note4"`), strings.index(r_since.data, `"memory:note3"`)
 	testing.expectf(t, r_since.ok && strings.contains(r_since.data, `"undone":2`) && strings.contains(r_since.data, `"skipped":["memory:note2"]`) && idx4 > 0 && idx3 > idx4 && lt_read(f3) == "f3 v1\n" && lt_read(f4) == "f4 v1\n", r_since.data)

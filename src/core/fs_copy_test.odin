@@ -449,13 +449,14 @@ restore_path_user_only_core_ids :: proc(t: ^testing.T) {
 	ids := delete_ids(t, f)
 	id := ids[f]
 	testing.expect(t, id != "" && !os.exists(f), "trashed, with a restore id")
-	// nobody but the user here: refused, the item stays in the Trash
+	// non-user/hub callers: refused or parked (Control asks under Balanced), the item stays in the Trash
 	for c in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .UI, hub = true}, {kind = .Panel, tab_id = 1}, {kind = .Internal}}) {
 		r := run_command(Restore_Path{id = id}, c)
 		testing.expect(t, !r.ok, "refused")
 		testing.expect(t, !os.exists(f), "not restored")
 	}
-	testing.expect_value(t, run_command(Restore_Path{id = id}, Caller{kind = .UI, hub = true}).error, FS_RESTORE_USER_ONLY)
+	clear(&state.pending_confirmations)
+	testing.expect_value(t, run_command(Restore_Path{id = id}, Caller{kind = .UI, hub = true}).error, "not allowed for this caller")
 	// only an id the core issued: a Trash path, a made-up id, nothing
 	entries, _ := os.read_all_directory_by_path(outside, context.temp_allocator)
 	for x in ([]string{fmt.tprintf("%s/%s", outside, entries[0].name), "00000000-0000-0000-0000-000000000000", ""}) {
@@ -682,8 +683,8 @@ restore_path_same_item_and_browser :: proc(t: ^testing.T) {
 	h := fmt.tprintf("%s/c.txt", proj)
 	tk_write(h, "c")
 	hid := delete_ids(t, h)[h]
-	testing.expect_value(t, run_command(Restore_Path{id = hid}, Caller{kind = .UI, hub = true}).error, FS_RESTORE_USER_ONLY)
-	testing.expect_value(t, run_command(Restore_Path{id = hid}, Caller{kind = .UI, web = true, hub = true}).error, FS_RESTORE_USER_ONLY)
+	testing.expect_value(t, run_command(Restore_Path{id = hid}, Caller{kind = .UI, hub = true}).error, "not allowed for this caller")
+	testing.expect_value(t, run_command(Restore_Path{id = hid}, Caller{kind = .UI, web = true, hub = true}).error, "not allowed for this caller")
 	r := run_command(Restore_Path{id = hid}, Caller{kind = .UI, web = true})
 	testing.expect(t, r.ok, r.error)
 	testing.expect_value(t, cread(h), "c")

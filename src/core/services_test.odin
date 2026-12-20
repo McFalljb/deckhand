@@ -1011,3 +1011,70 @@ service_changed_never_to_a_hub :: proc(t: ^testing.T) {
 	testing.expect(t, event_visible_to(ev, Caller{kind = .Control}), "this Mac's")
 	testing.expect(t, event_visible_to(ev, Caller{kind = .Script, tab_id = 5}), "this Mac's, bound to a tab")
 }
+
+@(test)
+services_save_control_confirmation_and_attribution :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fx := svc_fx(t)
+	defer svc_fx_end(fx)
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+
+	spec_auto := "name = \"Worker\"\ncmd = \"/bin/cat\"\ncwd = \"/tmp\"\nstart = \"deckhand\"\n"
+	spec_manual := "name = \"Worker\"\nargv = [\"/bin/cat\", \"-u\"]\nstart = \"manual\"\n"
+	spec_free := "name = \"AtlasSvc\"\nargv = [\"/bin/cat\"]\nstart = \"manual\"\n"
+
+	// 1. Strict: asks for human confirmation with informative summary; nothing created.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Strict}, ui).ok)
+	r_strict := run_command(Service_Save{toml = spec_auto}, ctl)
+	testing.expectf(t, !r_strict.ok && r_strict.error == "needs_confirmation" && r_strict.confirm_by_user, "Strict asks: %s", r_strict.error)
+	testing.expect_value(t, len(services.list), 0)
+	for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
+
+	// 2. Balanced: Fs_Write is Ask -> MUST NOT auto-approve executable service specs under Balanced.
+	// Confirmation summary explicitly names service name, command, cwd, and autostart.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Balanced}, ui).ok)
+	r_bal := run_command(Service_Save{toml = spec_auto}, ctl)
+	testing.expectf(t, !r_bal.ok && r_bal.error == "needs_confirmation" && r_bal.confirm_by_user, "Balanced asks: %s", r_bal.error)
+	testing.expectf(t, strings.contains(r_bal.confirm_summary, "Worker") && strings.contains(r_bal.confirm_summary, "/bin/cat") && strings.contains(r_bal.confirm_summary, "/tmp") && strings.contains(r_bal.confirm_summary, "autostart: on"), "summary must name service, command, cwd, autostart: %s", r_bal.confirm_summary)
+	testing.expect_value(t, len(services.list), 0)
+	if testing.expect_value(t, len(state.pending_confirmations), 1) {
+		tok := state.pending_confirmations[0].token
+		// Control cannot self-confirm; tampered spec is rejected.
+		testing.expect(t, !run_command(Service_Save{toml = spec_auto, confirm = tok}, ctl).ok)
+		testing.expect(t, !run_command(Service_Save{toml = spec_manual, confirm = tok}, ui).ok)
+		testing.expect_value(t, len(services.list), 0)
+		// UI confirming applies and attributes approval to "user".
+		r_go := run_command(Service_Save{toml = spec_auto, confirm = tok}, ui)
+		testing.expectf(t, r_go.ok, "UI confirm succeeds: %s", r_go.error)
+		s := services_find("u/worker")
+		if testing.expect(t, s != nil) {
+			testing.expect_value(t, s.created_by, "user")
+			testing.expect_value(t, s.approved_by, "user")
+		}
+	}
+
+	// Updating an existing service under Balanced also asks with service id, new command, and autostart: off.
+	r_upd := run_command(Service_Save{id = "u/worker", toml = spec_manual}, ctl)
+	testing.expectf(t, !r_upd.ok && r_upd.error == "needs_confirmation" && r_upd.confirm_by_user, "Balanced update asks: %s", r_upd.error)
+	testing.expectf(t, strings.contains(r_upd.confirm_summary, "u/worker") && strings.contains(r_upd.confirm_summary, "/bin/cat -u") && strings.contains(r_upd.confirm_summary, "autostart: off"), "update summary: %s", r_upd.confirm_summary)
+	for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
+
+	// 3. Free: auto-runs for .Control and records accurate attribution ("atlas", never "user"),
+	// persisting cleanly across services.json reload.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, ui).ok)
+	r_free := run_command(Service_Save{toml = spec_free}, ctl)
+	testing.expectf(t, r_free.ok, "Free auto-runs service_save: %s", r_free.error)
+	sa := services_find("u/atlassvc")
+	if testing.expect(t, sa != nil) {
+		testing.expect_value(t, sa.created_by, "atlas")
+		testing.expect_value(t, sa.approved_by, "atlas")
+	}
+	services_reset()
+	services_load()
+	sa2 := services_find("u/atlassvc")
+	if testing.expect(t, sa2 != nil) {
+		testing.expect_value(t, sa2.created_by, "atlas")
+		testing.expect_value(t, sa2.approved_by, "atlas")
+	}
+}

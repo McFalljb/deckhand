@@ -219,10 +219,15 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 		testing.expectf(t, caller_may_list({kind = .UI}, spec) && caller_may_list({kind = .Control}, spec), "%s: User_Control must list for local UI/Control", row)
 	}
 	for name in WEB_REFUSED do if name == command_type(cmd) do refused(t, row, cells, "denied to browsers", "web")
-	// Keep these owner gates even if a spec and its golden change together.
+	// Keep these owner gates even if a spec and its golden change together:
+	// permanent purges are .User_Control (local Mac user + local non-job Atlas only, never web)
+	// and always carry confirm = .Delete.
 	switch row {
 	case "skill_purge", "adoption_purge", "subagent_profile_purge":
-		testing.expectf(t, who == .User_Here, "%s requires the local user", row)
+		spec := command_spec(row)
+		testing.expectf(t, who == .User_Control, "%s requires local user or local non-job control", row)
+		testing.expectf(t, spec != nil && spec.confirm == .Delete, "%s must require .Delete confirmation", row)
+		refused(t, row, cells, "permanent purges are Mac-only", "web")
 	}
 	// D16 agent access: the user's here, never another machine's, never an agent's (delegation.odin)
 	if strings.has_prefix(row, "grant_") {
@@ -245,17 +250,12 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	if who != .Query && who != .Anyone && who != .Own_Session do refused(t, row, cells, "above a mod's ceiling", "modall", "mod")
 	for d in MOD_DENIED_COMMANDS do if d == command_type(cmd) do refused(t, row, cells, "denied to mods", "modall", "mod")
 	// services (§4.6, P3): this Mac's, never another machine's; no tab agent, app or mod in P3;
-	// saving or deleting a spec are the user's at this Mac; reading a log is local user + local non-job Atlas
+	// saving, deleting, or reading logs of a service are local user + local non-job Atlas only
 	// (the services section adds job runs)
 	if strings.has_prefix(row, "service_") {
 		refused(t, row, cells, "this Mac's services", "hub", "ctlhub", "lhub", "panel", "panel2", "claude", "claude2", "atlas", "app", "host", "modall", "mod", "none")
-		here := row == "service_save" || row == "service_delete"
-		if here {
-			testing.expectf(t, who == .User_Here, "%s: the user's at this Mac (who %v)", row, who)
-			refused(t, row, cells, "the user's at this Mac", "web", "ctl", "script")
-			for col in ([]string{"ctllh", "scrlh"}) do if v, ok := cells[col]; ok do testing.expectf(t, v == ".", "%s: %s let through (the user's at this Mac)", row, col)
-			if v, ok := cells["ui"]; ok do testing.expectf(t, v == "Y", "%s: the user at this Mac refused", row)
-		} else if row == "service_logs" {
+		ctl_only := row == "service_save" || row == "service_delete" || row == "service_logs"
+		if ctl_only {
 			testing.expectf(t, who == .User_Control, "%s: local user and local non-job Atlas only (who %v)", row, who)
 			refused(t, row, cells, "local user and local non-job Atlas only", "web", "script")
 			if v, ok := cells["scrlh"]; ok do testing.expectf(t, v == ".", "%s: scrlh let through", row)
@@ -265,7 +265,7 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 		} else do testing.expectf(t, who == .Anyone, "%s: .Anyone plus refusals (who %v)", row, who)
 		if job, ok := cells["job"]; ok do testing.expectf(t, job == ".", "%s: a job run let through", row)
 		// a local script or Atlas is this Mac's while a hub is attached (Script: all)
-		if !here && row != "service_logs" do for col in ([]string{"ctllh", "scrlh"}) {
+		if !ctl_only do for col in ([]string{"ctllh", "scrlh"}) {
 			if v, ok := cells[col]; ok do testing.expectf(t, v == "Y", "%s: %s refused while a hub is attached", row, col)
 		}
 	}
@@ -276,7 +276,7 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 // checks, notifications), a mod's prompt and the browser bars: this Mac's user's.
 @(private = "file")
 AM_USER_HERE := [?]string {
-	"set_permission_level", "set_confirm_policy", "set_pi_path", "set_home_dir", "set_folder", "job_save", "open_workspace", "forget_workspace",
+	"set_permission_level", "set_confirm_policy", "set_pi_path", "set_home_dir", "set_folder", "open_workspace", "forget_workspace",
 	"add_claude_account", "set_claude_account_default", "add_antigravity_account", "set_antigravity_account_default",
 	"holder_replace", "set_update_check", "set_notify", "mod_ui_prompt_reply",
 	"browser_permission", "browser_dialog", "browser_upload_answer", "browser_popup", "browser_download", "browser_external", "browser_agent_take_over",
@@ -297,7 +297,6 @@ user_here_refused_changes_nothing :: proc(t: ^testing.T) {
 		Set_Folder{kind = .Jobs, path = dir},
 		Open_Workspace{path = dir},
 		Forget_Workspace{path = dir},
-		Job_Save{path = fmt.tprintf("%s/job.md", dir), text = "---\nname: x\n---\n"},
 		Add_Claude_Account{dir = dir, harness = .Claude},
 		Set_Claude_Account_Default{account = dir, harness = .Claude},
 		Add_Antigravity_Account{dir = dir},
@@ -507,6 +506,229 @@ authority_matrix :: proc(t: ^testing.T) {
 		if shown >= 20 do break
 	}
 	testing.expect(t, false, "tests/authority/matrix.golden differs from build/authority/matrix.out; DECKHAND_GOLDEN_UPDATE=1 takes a change you meant")
+}
+
+// Comprehensive Bucket A Trust-Root preservation, Bucket B .User_Control authority,
+// permission_level confirmation defaults + overrides, unattended job Delete safety,
+// and end-to-end confirmation-bar execution tests.
+@(test)
+bucket_a_trust_root_and_bucket_b_user_control_invariants :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	settings_defaults()
+	jobs_test_push_run(AM_JOB_REF)
+	defer jobs_test_pop_run()
+	@(static) hub_link: Window_Link
+	hub_link = {hub = true}
+
+	// 1. Every Bucket A Trust-Root command remains strictly .User_Here (or .User where already so)
+	// and is REFUSED for .Control.
+	bucket_a_user_here := []string{
+		"set_permission_level", "set_confirm_policy", "set_safety_dial", "copy_control_token",
+		"set_machines_reachable", "set_remote_machines", "set_web_access", "set_web_listen",
+		"web_pair", "web_devices", "web_revoke",
+		"machine_add", "machine_remove", "machine_rename", "machine_connect",
+		"machine_install", "machine_linger", "machine_login", "machine_open_page", "pi_handoff",
+		"add_claude_account", "set_claude_account_default",
+		"add_antigravity_account", "set_antigravity_account_default",
+		"set_pi_path", "set_claude_default_flags", "set_harness_flags", "set_pi_extension",
+		"install_agy", "holder_replace", "holder_recover",
+		"set_mods_enabled", "mod_approve", "mod_reload", "set_mod_allow_hide_rows",
+		"harness_overlay_approve", "proposal_approve", "proposal_dismiss", "set_atlas_learns",
+		"browser_upload_answer", "browser_permission", "browser_dialog", "browser_popup",
+		"browser_agent_take_over",
+	}
+	bucket_a_user := []string{
+		"grant_create", "grant_list", "grant_pause", "grant_resume", "grant_revoke", "grant_narrow", "grant_undo_group",
+		"pi_handoff_part", "rename_claude_account", "remove_claude_account",
+		"rename_antigravity_account", "remove_antigravity_account",
+		"update_check", "update_download", "update_install", "core_handover",
+		"set_mods_paused", "mod_disable", "mod_revert", "restart_without_mods", "browser_agent_stop",
+	}
+	for name in bucket_a_user_here {
+		spec := command_spec(name)
+		if testing.expectf(t, spec != nil, "missing Bucket A spec %s", name) {
+			testing.expectf(t, spec.who == .User_Here, "Bucket A %s must remain .User_Here (got %v)", name, spec.who)
+			testing.expectf(t, !who_allows(.Control, spec.who), "Bucket A %s must refuse .Control", name)
+		}
+	}
+	for name in bucket_a_user {
+		spec := command_spec(name)
+		if testing.expectf(t, spec != nil, "missing Bucket A spec %s", name) {
+			testing.expectf(t, spec.who == .User, "Bucket A %s must remain .User (got %v)", name, spec.who)
+			testing.expectf(t, !who_allows(.Control, spec.who), "Bucket A %s must refuse .Control", name)
+		}
+	}
+
+	// 2. Every Bucket B command is .User_Control, with web access strictly preserved
+	// (previously-.User_Here commands NEVER admitted to paired web browsers).
+	bucket_b_mac_only_web_refused := []string{
+		"set_project_memory_link", "memory_curate", "memory_forget_block",
+		"set_memory_fts_retention", "set_prompt_recall", "rejection_restore",
+		"skill_graduate", "skill_remove", "skill_verify", "adoption_restore", "skill_purge", "adoption_purge",
+		"subagent_profile_create", "subagent_profile_set", "subagent_profile_clone",
+		"subagent_profile_archive", "subagent_profile_delete", "subagent_profile_purge",
+		"subagent_adopt", "subagents_adopt_all",
+		"prompt_create", "job_save", "service_save", "service_delete",
+		"set_project_harness", "set_harness_model",
+	}
+	bucket_b_web_ok := []string{
+		"ledger_undo",
+		"catalog_set_activation", "catalog_set_activations", "catalog_set_policy",
+		"setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink",
+		"dry_dock_create", "dry_dock_add_resource", "dry_dock_remove_resource",
+		"dry_dock_recipe_save", "dry_dock_recipe_delete", "instruction_plan",
+		"job_set_enabled", "job_owner_reassign", "jobs_resume",
+		"worktree_cleanup", "restart_session", "pi_restart_updated", "claude_restart_anyway",
+		"projects_forget_missing", "refresh_usage", "refresh_shell_env",
+		"set_agent_name", "set_agent_model",
+		"notifications_mark_read", "notifications_clear", "mark_all_read", "restore_path",
+	}
+	for name in bucket_b_mac_only_web_refused {
+		spec := command_spec(name)
+		if testing.expectf(t, spec != nil, "missing Bucket B spec %s", name) {
+			testing.expectf(t, spec.who == .User_Control, "Bucket B %s must be .User_Control (got %v)", name, spec.who)
+			testing.expectf(t, !web_may_run(name, spec.who), "previously .User_Here %s must NOT open to web", name)
+			testing.expectf(t, !caller_may_list({kind = .UI, web = true}, spec^), "web must not list %s", name)
+		}
+	}
+	for name in bucket_b_web_ok {
+		spec := command_spec(name)
+		if testing.expectf(t, spec != nil, "missing Bucket B spec %s", name) {
+			testing.expectf(t, spec.who == .User_Control, "Bucket B %s must be .User_Control (got %v)", name, spec.who)
+			testing.expectf(t, web_may_run(name, spec.who), "previously .User %s keeps web_may_run", name)
+		}
+	}
+
+	// 3. Every .User_Control command strictly admits local UI + local non-job Control,
+	// and strictly refuses Panel, Mod, Script, hub UI, hub Control, lhub, and job runs.
+	u := runtime.type_info_base(type_info_of(Command)).variant.(runtime.Type_Info_Union)
+	authority_probing = true
+	defer authority_probing = false
+	denied := []Caller{
+		{kind = .Panel, tab_id = 101},
+		{kind = .Panel, tab_id = 101, claude = true},
+		{kind = .Mod, mod_id = "sample", mod_caps = MOD_CAPS_ALL},
+		{kind = .Script},
+		{kind = .UI, hub = true},
+		{kind = .Control, hub = true},
+		{kind = .Control, job_run = AM_JOB_REF},
+	}
+	uc_count := 0
+	for _, i in u.variants {
+		cmd := cg_sample(i, 0)
+		spec := command_spec(command_type(cmd))
+		if spec == nil || spec.who != .User_Control do continue
+		uc_count += 1
+		testing.expectf(t, run_command(cmd, {kind = .UI}).data == AUTHORITY_PROBED, "%s: local UI admitted", spec.type)
+		testing.expectf(t, run_command(cmd, {kind = .Control}).data == AUTHORITY_PROBED, "%s: local non-job Control admitted", spec.type)
+		for bad in denied {
+			r := run_command(cmd, bad)
+			testing.expectf(t, !r.ok, "%s: caller %v must be refused", spec.type, bad)
+		}
+		old := window_link_swap_for_test(&hub_link)
+		r_lhub := run_command(cmd, {kind = .UI})
+		window_link_swap_for_test(old)
+		testing.expectf(t, !r_lhub.ok, "%s: lhub must be refused", spec.type)
+	}
+	testing.expectf(t, uc_count >= 56, "expected >= 56 .User_Control commands, got %d", uc_count)
+}
+
+@(test)
+bucket_b_confirmation_matrix_and_lifecycle :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	settings_defaults()
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+
+	// 1. Default (.Balanced) confirm matrix for .Control.
+	testing.expect_value(t, state.settings.permission_level, Permission_Level.Balanced)
+	testing.expect_value(t, confirm_mode(ctl, .Library_Write), Confirm_Mode.Auto)
+	testing.expect_value(t, confirm_mode(ctl, .Settings_Write), Confirm_Mode.Ask)
+	testing.expect_value(t, confirm_mode(ctl, .Fs_Write), Confirm_Mode.Ask)
+	testing.expect_value(t, confirm_mode(ctl, .Session_Restart), Confirm_Mode.Ask)
+	testing.expect_value(t, confirm_mode(ctl, .Delete), Confirm_Mode.Ask)
+
+	// 2. Switching to .Strict sets all 5 classes to .Ask.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Strict}, ui).ok)
+	for cl in PERMISSION_LEVEL_CONFIRM_CLASSES {
+		testing.expect_value(t, confirm_mode(ctl, cl), Confirm_Mode.Ask)
+	}
+
+	// Under .Strict: Library_Write (projects_forget_missing) asks for .Control, executes on UI confirm;
+	// direct UI call executes immediately without confirmation.
+	r_strict := run_command(Projects_Forget_Missing{}, ctl)
+	testing.expect(t, !r_strict.ok && r_strict.error == "needs_confirmation" && r_strict.confirm_by_user && r_strict.confirm_token == "", "Strict parks Library_Write")
+	if testing.expect_value(t, len(state.pending_confirmations), 1) {
+		tok := state.pending_confirmations[0].token
+		// .Control cannot self-confirm in Ask mode.
+		r_self := run_command(Projects_Forget_Missing{confirm = tok}, ctl)
+		testing.expect(t, !r_self.ok && r_self.error == "only the user can confirm this, in Deckhand", "Control cannot self-confirm")
+		// .UI confirming via command_with_confirm runs it cleanly and consumes the confirmation.
+		confirmed_cmd, ok := command_with_confirm(state.pending_confirmations[0].command, tok, context.temp_allocator)
+		testing.expect(t, ok)
+		r_go := run_command(confirmed_cmd, ui)
+		testing.expectf(t, r_go.ok, "UI confirm succeeds: %s", r_go.error)
+		testing.expect_value(t, len(state.pending_confirmations), 0)
+	}
+	// Direct .UI invocation skips Bucket B confirmation bar.
+	r_ui_direct := run_command(Set_Prompt_Recall{on = true}, ui)
+	testing.expectf(t, r_ui_direct.ok && state.settings.prompt_recall_enabled, "UI direct Set_Prompt_Recall skips bar: %s", r_ui_direct.error)
+
+	// 3. Under .Balanced: Library_Write auto-runs for .Control; Settings_Write, Fs_Write, Delete park.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Balanced}, ui).ok)
+	testing.expect_value(t, confirm_mode(ctl, .Library_Write), Confirm_Mode.Auto)
+	testing.expect(t, run_command(Projects_Forget_Missing{}, ctl).ok, "Balanced auto-runs Library_Write")
+
+	r_sw := run_command(Set_Agent_Name{name = "Navigator"}, ctl)
+	testing.expect(t, !r_sw.ok && r_sw.error == "needs_confirmation" && r_sw.confirm_by_user, "Balanced parks Settings_Write")
+	testing.expect_value(t, state.settings.agent_name, "")
+	if testing.expect_value(t, len(state.pending_confirmations), 1) {
+		tok := state.pending_confirmations[0].token
+		// Swapping the name with the same token must fail target match.
+		testing.expect(t, !run_command(Set_Agent_Name{name = "Tampered", confirm = tok}, ui).ok, "target mismatch rejected")
+		testing.expect(t, run_command(Set_Agent_Name{name = "Navigator", confirm = tok}, ui).ok, "matching UI confirm applies")
+		testing.expect_value(t, state.settings.agent_name, "Navigator")
+		testing.expect_value(t, len(state.pending_confirmations), 0)
+	}
+
+	// Read-only / notification commands require zero confirmation even under Strict.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Strict}, ui).ok)
+	testing.expect(t, run_command(Notifications_Clear{}, ctl).ok, "notifications_clear needs no confirm")
+	testing.expect(t, run_command(Mark_All_Read{}, ctl).ok, "mark_all_read needs no confirm")
+	testing.expect(t, run_command(Instruction_Plan{apply = false}, ctl).ok, "instruction_plan read-only needs no confirm")
+
+	// instruction_plan apply=true asks under Balanced (Fs_Write) and auto-runs under Free.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Balanced}, ui).ok)
+	r_ip := run_command(Instruction_Plan{apply = true}, ctl)
+	testing.expect(t, !r_ip.ok && r_ip.error == "needs_confirmation" && r_ip.confirm_by_user, "Balanced parks instruction_plan apply")
+	for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
+
+	// 4. Switching to .Free sets all 5 classes to .Auto; explicit set_confirm_policy override sticks afterwards.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, ui).ok)
+	for cl in PERMISSION_LEVEL_CONFIRM_CLASSES {
+		testing.expect_value(t, confirm_mode(ctl, cl), Confirm_Mode.Auto)
+	}
+	testing.expect(t, run_command(Set_Agent_Name{name = "FreeAtlas"}, ctl).ok, "Free auto-runs Settings_Write")
+	testing.expect_value(t, state.settings.agent_name, "FreeAtlas")
+	testing.expect(t, run_command(Set_Prompt_Recall{on = false}, ctl).ok, "Free auto-runs Set_Prompt_Recall")
+	testing.expect(t, !state.settings.prompt_recall_enabled)
+
+	// Explicit override after Set_Permission_Level{.Free} takes effect.
+	testing.expect(t, run_command(Set_Confirm_Policy{caller = .Control, class = .Settings_Write, mode = .Ask}, ui).ok)
+	testing.expect_value(t, confirm_mode(ctl, .Settings_Write), Confirm_Mode.Ask)
+	r_over := run_command(Set_Agent_Name{name = "BlockedByOverride"}, ctl)
+	testing.expect(t, !r_over.ok && r_over.error == "needs_confirmation", "explicit override respected under Free")
+	for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
+
+	// 5. Unattended job runs NEVER auto-run .Delete even when permission_level == .Free.
+	jobs_test_push_run(AM_JOB_REF)
+	defer jobs_test_pop_run()
+	job_ctl := Caller{kind = .Control, job_run = AM_JOB_REF}
+	testing.expect_value(t, state.settings.confirm[.Control][.Delete], Confirm_Mode.Auto)
+	testing.expect_value(t, confirm_mode(job_ctl, .Delete), Confirm_Mode.Ask)
+	r_jdel, proceed_jdel, _ := confirm_gate(Delete_Path{path = "/tmp/x"}, .Delete, job_ctl, "", "move /tmp/x to the Trash?")
+	testing.expect(t, !proceed_jdel && !r_jdel.ok, "unattended job never auto-runs Delete under Free")
+	testing.expect_value(t, len(state.pending_confirmations), 0)
 }
 
 } // when TEST_HOOKS

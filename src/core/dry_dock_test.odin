@@ -747,3 +747,56 @@ wait
 	if alive do posix.kill(posix.pid_t(pid), .SIGKILL) // never left behind by the test
 	testing.expect(t, !alive, "git's child was killed with it")
 }
+
+@(test)
+dry_dock_nonlive_control_confirmation_bound_to_target :: proc(t: ^testing.T) {
+	e, a := dd_env(t)
+	context.allocator = a
+	ctl := Caller{kind = .Control}
+
+	// Non-live recipe (copy): parked by .Control under Balanced; mutating the recipe before UI confirms
+	// MUST invalidate the parked confirmation (both non-live -> non-live and non-live -> live).
+	testing.expect(t, run_command(Set_Permission_Level{level = .Balanced}, DD_UI).ok)
+	r := dd_run(t, Dry_Dock_Recipe_Save{name = "Snap", resources = dd_list(dd_res("snap", "copy", e.folder))})
+	testing.expect(t, r.ok, r.error)
+	rid := strings.clone(state.dock_recipes[0].id, context.temp_allocator)
+
+	// Case 1: non-live recipe source_path mutated before confirm.
+	ask := run_command(Dry_Dock_Create{recipe_id = rid}, ctl)
+	testing.expectf(t, !ask.ok && ask.error == "needs_confirmation" && ask.confirm_by_user, "Balanced parks non-live create: %s", ask.error)
+	if testing.expect_value(t, len(state.pending_confirmations), 1) {
+		tok := state.pending_confirmations[0].token
+		testing.expect(t, dd_run(t, Dry_Dock_Recipe_Save{id = rid, name = "Snap", resources = dd_list(dd_res("snap", "copy", e.other))}).ok)
+		r_stale := run_command(Dry_Dock_Create{recipe_id = rid, confirm = tok}, DD_UI)
+		testing.expectf(t, !r_stale.ok && strings.contains(r_stale.error, "changed since you were asked"), "stale non-live recipe rejected: %s", r_stale.error)
+		testing.expect_value(t, len(state.dry_docks), 0)
+	}
+
+	// Case 2: non-live recipe mutated into a live symlink before confirm.
+	ask = run_command(Dry_Dock_Create{recipe_id = rid}, ctl)
+	testing.expect(t, !ask.ok && ask.error == "needs_confirmation")
+	if testing.expect_value(t, len(state.pending_confirmations), 1) {
+		tok := state.pending_confirmations[0].token
+		testing.expect(t, dd_run(t, Dry_Dock_Recipe_Save{id = rid, name = "Snap", resources = dd_list(dd_res("snap", "symlink", e.other))}).ok)
+		r_stale := run_command(Dry_Dock_Create{recipe_id = rid, confirm = tok}, DD_UI)
+		testing.expectf(t, !r_stale.ok && strings.contains(r_stale.error, "changed since you were asked"), "stale recipe escalated to live rejected: %s", r_stale.error)
+		testing.expect_value(t, len(state.dry_docks), 0)
+	}
+
+	// Case 3: symlink Dry_Dock_Remove_Resource parked by .Control, then target resource mutated before confirm.
+	r = dd_run(t, Dry_Dock_Create{name = "Sym", resources = dd_list(dd_res("link", "symlink", e.other))})
+	testing.expect(t, r.ok, r.error)
+	did := strings.clone(state.dry_docks[0].id, context.temp_allocator)
+	ask = run_command(Dry_Dock_Remove_Resource{dock_id = did, alias = "link"}, ctl)
+	testing.expectf(t, !ask.ok && ask.error == "needs_confirmation" && ask.confirm_by_user, "Balanced parks symlink remove: %s", ask.error)
+	if testing.expect_value(t, len(state.pending_confirmations), 1) {
+		tok := state.pending_confirmations[0].token
+		f, lerr := dry_docks_load()
+		testing.expect_value(t, lerr, "")
+		for &x in f.docks[0].resources do if x.alias == "link" do x.source_path = e.folder
+		testing.expect_value(t, dry_docks_save(&f), "")
+		r_stale := run_command(Dry_Dock_Remove_Resource{dock_id = did, alias = "link", confirm = tok}, DD_UI)
+		testing.expectf(t, !r_stale.ok && strings.contains(r_stale.error, "changed since you were asked"), "stale symlink remove rejected: %s", r_stale.error)
+		testing.expect_value(t, len(state.dry_docks[0].resources), 1)
+	}
+}

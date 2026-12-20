@@ -73,7 +73,8 @@ Memory_Rebuild :: struct {
 }
 
 Set_Memory_Fts_Retention :: struct {
-	days: int `cmd:"nonneg,max=36500"`, // 0 = unlimited; default 365
+	days:    int    `cmd:"nonneg,max=36500"`, // 0 = unlimited; default 365
+	confirm: string `cmd:"omit,red=token"`,
 }
 
 // ---- constants & sync tuning ----
@@ -4188,6 +4189,14 @@ memory_is_local_user :: proc(caller: Caller) -> bool {
 	if caller.kind == .Internal do return true
 	if caller.kind == .UI && !caller_from_hub(caller) && !caller_from_web(caller) do return true
 	return false
+}
+
+// Local user (.UI at this Mac), .Internal, or local interactive non-job Atlas (.Control).
+// Never paired web browsers, remote hubs, .Panel, .Mod, .Script, or unattended job runs.
+@(private = "package")
+caller_is_local_user_or_control :: proc(caller: Caller) -> bool {
+	if memory_is_local_user(caller) do return true
+	return caller.kind == .Control && !caller.hub && caller.job_run == 0
 }
 
 // True for local Atlas callers: local .Control (unbound or bound to Home, not hub/web) AND any

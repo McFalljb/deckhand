@@ -961,7 +961,7 @@ memory_pr1_loaded_recent_sessions_and_no_migration :: proc(t: ^testing.T) {
 	append(&state.projects, Project{id = 1, cwd = proj}, Project{id = 2, cwd = other_proj})
 	defer delete(state.settings.memory_project_links)
 	for linked in ([]bool{true, false}) {
-		testing.expect(t, run_command(Set_Project_Memory_Link{1, 2, linked}, ui).ok)
+		testing.expect(t, run_command(Set_Project_Memory_Link{project_id = 1, target_project_id = 2, linked = linked}, ui).ok)
 		r := run_command(Memory_Loaded{}, panel1)
 		testing.expect(t, r.ok && strings.contains(r.data, sid_pi) && strings.contains(r.data, sid_other) == linked)
 	}

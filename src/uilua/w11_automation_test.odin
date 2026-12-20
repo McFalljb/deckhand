@@ -362,6 +362,104 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_sent(t, &h, "start_home")
 }
 
+// Only actionable decisions count. The same queue is inspectable in a paired browser,
+// even when an unrelated web capability (skill_write) would allow an agent-style write.
+@(test)
+w11_atlas_unified_inbox :: proc(t: ^testing.T) {
+	atlas :: `{"status":{"pending_proposals":1},"inbox":{"items":[{"id":"p","kind":"customization","summary":"Change theme"}]},
+		"mods":{"items":[{"id":"fresh","name":"Fresh","hash":"new","pending_caps":["exec"]},
+		{"id":"changed","name":"Changed","hash":"after","approved_hash":"before"},
+		{"id":"same","hash":"a","approved_hash":"a"},{"id":"off","hash":"b","hold":"disabled"}]}}`
+	settings :: `{"skills":[{"name":"draft","source":"deckhand","status":"draft","trusted":true,"version":8},
+		{"name":"bundle","source":"deckhand","status":"active","trusted":false,"version":4},
+		{"name":"old","source":"deckhand","status":"archived","trusted":false},
+		{"name":"native","source":"native","trusted":false}],"subagent_native":[{"name":"scout"}],
+		"harness_overlays":[{"id":"rule","status":"pending","harness":"pi","row_id":"pi","content":{"min_version":"2.4"}},
+		{"id":"ok","status":"active"}]}`
+	for platform in ([]string{"macos", "web"}) {
+		pkg: Package
+		h: Host
+		defer package_destroy(&pkg)
+		defer host_destroy(&h)
+		if !w11_start(t, &h, &pkg, platform, "deckhand.bridge", "deckhand.atlas") do continue
+		web := platform == "web"
+		profile := web ? PROFILE_COMPACT : PROFILE_DESKTOP
+		host_activate(&h, profile)
+		tr := &h.profiles[profile].tree
+		// The sidebar badge lives on the desktop, not in the compact drawer.
+		host_activate(&h, PROFILE_DESKTOP)
+		desktop := &h.profiles[PROFILE_DESKTOP].tree
+		h.view_rev += 1
+		assert(host_set_view(&h, "attention", `{"pending_proposals":1,"inbox_pending":6}`))
+		host_update(&h)
+		testing.expect(t, has(texts_in(desktop, "atlas", "unread"), "6"), "Bridge needs only attention, not the Settings inventory")
+		h.view_rev += 1
+		assert(host_set_view(&h, "atlas", atlas))
+		assert(host_set_view(&h, "settings", settings))
+		assert(host_set_view(&h, "status", `{"home_open":true,"allowed":{"skill_write":true}}`))
+		host_update(&h)
+		testing.expect(t, has(texts_in(desktop, "atlas", "unread"), "6") && has(texts_in(tr, "tab_bar", "pending"), "6"), "Bridge and Inbox agree across all five categories")
+		w11_tap(t, &h, profile, "deckhand.atlas", "section:inbox")
+		if !testing.expect(t, w11_in(tr, "drafts", "draft:draft") != 0, "draft review") do continue
+		w11_tap(t, &h, profile, "card:p", "preview")
+		for row in ([][3]string{{"proposals", "card:p", "settings:safety"}, {"drafts", "draft:draft", "settings:skills"},
+			{"assets", "assets:bundle", "settings:skills"}, {"mods", "mod:fresh", "settings_mods"}, {"mods", "mod:changed", "settings_mods"},
+			{"overlays", "overlay:rule", "settings:overlays"}}) {
+			testing.expect(t, w11_in(tr, row[0], row[1]) != 0, row[1])
+			host_effects_clear(&h)
+			w11_tap(t, &h, profile, row[1], "settings")
+			w11_sent(t, &h, "set_focus", fmt.tprintf(`"widget":%q`, row[2]))
+		}
+		testing.expect(t, strings.contains(dd_texts(tr, w11_first(tr, "mod:fresh")), "exec"))
+		testing.expect(t, strings.contains(dd_texts(tr, w11_first(tr, "overlay:rule")), "2.4"))
+		for action in ([][5]string{
+			{"card:p", "approve", "proposal_approve", `"id":"p"`, ""},
+			{"draft:draft", "activate", "skill_graduate", `"name":"draft"`, `"expected_version":8`},
+			{"draft:draft", "archive", "skill_write", `"op":"archive"`, `"expected_version":8`},
+			{"assets:bundle", "trust", "skill_trust_assets", `"name":"bundle"`, ""},
+			{"mod:changed", "approve", "mod_approve", `"id":"changed"`, `"hash":"after"`},
+			{"mod:fresh", "disable", "mod_disable", `"id":"fresh"`, ""},
+			{"overlay:rule", "approve", "harness_overlay_approve", `"overlay_id":"rule"`, ""},
+			{"overlay:rule", "remove", "harness_overlay_remove", `"overlay_id":"rule"`, ""},
+		}) {
+			if web {
+				i := w11_in(tr, action[0], action[1])
+				testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && tr.nodes[i].events[.Press] == 0, action[2])
+			} else {
+				host_effects_clear(&h)
+				w11_tap(t, &h, profile, action[0], action[1])
+				if action[1] == "trust" {
+					testing.expect(t, w11_effect(&h, action[2]) == "", "inspect before trusting")
+					w11_tap(t, &h, profile, action[0], "confirm")
+					// Trust succeeds, then the same skill's siblings change without leaving Inbox.
+					for view in ([]string{`{"skills":[]}`, settings}) {
+						h.view_rev += 1
+						assert(host_set_view(&h, "settings", view))
+						host_update(&h)
+					}
+					testing.expect(t, w11_in(tr, action[0], "trust") != 0 && w11_in(tr, action[0], "confirm") == 0, "changed files require a new inspection")
+				}
+				w11_sent(t, &h, action[2], action[3], action[4])
+			}
+		}
+		if !web {
+			host_effects_clear(&h)
+			w11_tap(t, &h, profile, "assets:bundle", "ignore")
+			testing.expect(t, len(h.effects) == 0 && has(texts_in(tr, "tab_bar", "pending"), "5"), "ignore without trusting")
+			w11_tap(t, &h, profile, "deckhand.atlas", "section:chat")
+			testing.expect(t, has(texts_in(tr, "tab_bar", "pending"), "6"), "ignore lasts only this visit")
+			w11_tap(t, &h, profile, "deckhand.atlas", "section:inbox")
+		}
+		h.view_rev += 1
+		assert(host_set_view(&h, "settings", `{"skills":[{"source":"native","trusted":false}],"subagent_native":[{"name":"scout"}]}`))
+		assert(host_set_view(&h, "atlas", `{}`))
+		assert(host_set_view(&h, "attention", `{"pending_proposals":0,"inbox_pending":0}`))
+		host_update(&h)
+		testing.expect(t, w11_in(desktop, "atlas", "unread") == 0 && w11_in(tr, "tab_bar", "pending") == 0 && w11_in(tr, "inbox", "empty") != 0, "native discoveries alone are quiet")
+		testing.expectf(t, len(h.diags) == 0, "%s: %v", platform, h.diags[:])
+	}
+}
+
 // A browser: what only this Mac's user may send is disabled (and says so); a retired card still
 // has no Approve; the isolated worktree is not offered (the projection leaves it false there).
 @(test)

@@ -1,6 +1,7 @@
 package core
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import "../uiir"
@@ -77,9 +78,23 @@ uv_view_workspaces :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope,
 	}
 	strings.write_string(b, `,"items":[`)
 	bases := project_display_bases_of(s, check_hidden = false)
+	// Redaction may collapse distinct labels to the same basename. Count only
+	// emitted rows and keep machines in separate namespaces.
+	Display :: struct {machine: u64, name: string}
+	counts := make(map[Display]int, context.temp_allocator)
+	labels := make([]string, len(s.projects), context.temp_allocator)
+	displays := make([]Display, len(s.projects), context.temp_allocator)
+	for &p, i in s.projects {
+		if p.missing do continue
+		labels[i] = uv_project_label(&p, bases, paths)
+		name := p.name != "" ? uv_text(p.name, paths) : labels[i]
+		if name == "" do name = uv_base(strings.trim_right(p.cwd, "/\\"))
+		displays[i] = {p.machine, name != "" ? name : "Project"}
+		if p.group != .Chats do counts[displays[i]] += 1
+	}
 	can_launch := !scope.hub && caller_may({kind = .UI, web = scope.web}, New_Chat{}) && s.settings.remote_machines && len(s.machines) > 0
 	first_project, missing_local := true, false
-	for &p in s.projects {
+	for &p, i in s.projects {
 		if p.missing {
 			missing_local ||= project_forget_candidate(s, p)
 			continue
@@ -88,7 +103,7 @@ uv_view_workspaces :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope,
 		first_project = false
 		uv_u(b, `{"id":`, p.id)
 		if p.group == .Chats do uv_s(b, `,"group":`, "chats")
-		uv_s(b, `,"label":`, uv_project_label(&p, bases, paths))
+		uv_s(b, `,"label":`, labels[i])
 		uv_s(b, `,"name":`, p.name)
 		uv_u(b, `,"machine":`, p.machine)
 		uv_b(b, `,"missing":`, p.missing)
@@ -104,7 +119,14 @@ uv_view_workspaces :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope,
 		reason := project_hide_reason(p, s)
 		uv_b(b, `,"hidden":`, reason == .User)
 		if reason == .Temp do uv_b(b, `,"tidied":`, true)
-		if ranks != nil && p.machine == 0 && p.group == .Projects do uv_u(b, `,"rank":`, u64(ranks[p.id]))
+		ranked := ranks != nil && p.machine == 0 && p.group == .Projects
+		if ranked do uv_u(b, `,"rank":`, u64(ranks[p.id]))
+		kind := p.group == .Chats ? "chat" : "project"
+		if p.machine == 0 && p.group != .Chats do for &d in s.dry_docks do if d.root_dir == p.cwd do kind = "dry_dock"
+		uv_s(b, `,"kind":`, kind)
+		uv_b(b, `,"listed":`, p.group != .Chats && (ranked ? ranks[p.id] > 0 : reason == .None))
+		display := displays[i]
+		uv_s(b, `,"display":`, p.group != .Chats && counts[display] > 1 ? fmt.tprintf("%s · #%d", display.name, p.id) : display.name)
 		if paths do uv_s(b, `,"cwd":`, p.cwd)
 		strings.write_byte(b, '}')
 	}
@@ -203,55 +225,87 @@ uv_view_sessions :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, c
 	uv_b(b, `,"only_pinned":`, !scope.hub && s.sidebar.only_pinned)
 	uv_s(b, `,"agent_name":`, s.settings.agent_name != "" ? s.settings.agent_name : AGENT_NAME_DEFAULT)
 	strings.write_string(b, `,"open":[`)
-	first := true
+	// Rank only emitted rows, using the same scope-safe title and whole seconds
+	// as the wire. Sort pointers so the emitted array retains its original order.
+	Row :: struct {
+		os: ^Open_Session,
+		title, name, tier: string,
+		shown: u64,
+		waiting, unseen, question, errored, working, done: bool,
+		quick: Row_Status,
+		rank, recent, named, created, attention: int,
+	}
+	rows := make([dynamic]Row, 0, len(s.open_sessions), context.temp_allocator)
 	for &os in s.open_sessions {
 		if files_ad_hoc(&os) do continue
-		if !first do strings.write_byte(b, ',')
-		first = false
+		r := Row{os = &os, title = os.title, shown = u64(max(os.shown_at, 0) / 1_000_000_000)}
+		if os.agent == .Claude && os.machine == 0 && s == &state do r.title = uv_red(open_session_title(&os, false), paths)
+		r.name = strings.to_lower(r.title != "" ? r.title : "Untitled session", context.temp_allocator)
+		// the Bridge's row (W09 D02): pinned, recency and what needs the user, from its tabs
+		for &t in os.tabs {
+			v := tab_status_view(t)
+			r.waiting ||= t.waiting || v.dot == .Waiting
+			r.unseen ||= t.unseen
+			r.question ||= t.question || v.dot == .Question || tab_open_action_items_count(t) > 0
+			r.errored ||= t.agent == .Error || v.dot == .Error
+			r.working ||= t.agent == .Working || v.dot == .Running
+			r.done ||= v.state == .Done
+		}
+		r.quick = session_quick_status(&os)
+		waiting := r.waiting || (r.quick == .Waiting && !r.question)
+		working := !waiting && (r.working || r.quick == .Running)
+		needs := waiting || r.errored || (r.question && !working)
+		r.tier = needs ? "needs_you" : working ? "working" : "done"
+		r.rank = needs ? 1 : r.unseen ? 2 : working ? 3 : 4
+		append(&rows, r)
+	}
+	order := make([]^Row, len(rows), context.temp_allocator)
+	for &r, i in rows do order[i] = &r
+	slice.sort_by(order, proc(a, b: ^Row) -> bool {return a.shown != b.shown ? a.shown > b.shown : a.os.id < b.os.id})
+	for r, i in order do r.recent = i + 1
+	slice.sort_by(order, proc(a, b: ^Row) -> bool {return a.name != b.name ? a.name < b.name : a.os.id < b.os.id})
+	for r, i in order do r.named = i + 1
+	slice.sort_by(order, proc(a, b: ^Row) -> bool {return a.os.id > b.os.id})
+	for r, i in order do r.created = i + 1
+	slice.sort_by(order, proc(a, b: ^Row) -> bool {return a.rank != b.rank ? a.rank < b.rank : a.recent < b.recent})
+	for r, i in order do r.attention = i + 1
+	for &r, i in rows {
+		os := r.os
+		if i > 0 do strings.write_byte(b, ',')
 		uv_u(b, `{"id":`, os.id)
 		uv_u(b, `,"project":`, os.project_id)
-		title := os.title
 		if os.agent == .Claude && os.machine == 0 && s == &state {
-			title = uv_red(open_session_title(&os, false), paths)
 			if rec, _ := agent_record(os.pi_session_id); rec != nil && !scope.hub do uv_b(b, `,"transcript":`, rec.transcript != "")
 		}
-		uv_s(b, `,"title":`, title)
+		uv_s(b, `,"title":`, r.title)
 		uv_b(b, `,"home":`, os.home)
 		uv_b(b, `,"missing":`, os.missing)
 		uv_u(b, `,"machine":`, os.machine)
 		uv_s(b, `,"agent":`, enum_wire_name(os.agent))
-		if os.agent == .Claude do uv_s(b, `,"harness":`, enum_wire_name(open_session_harness(&os)))
+		if os.agent == .Claude do uv_s(b, `,"harness":`, enum_wire_name(open_session_harness(os)))
 		uv_u(b, `,"active_tab":`, os.active_tab)
 		uv_u(b, `,"tabs":`, u64(len(os.tabs)))
-		// the Bridge's row (W09 D02): pinned, recency and what needs the user, from its tabs
-		waiting, unseen, question, errored, working, done := false, false, false, false, false, false
-		for &t in os.tabs {
-			v := tab_status_view(t)
-			waiting ||= t.waiting || v.dot == .Waiting
-			unseen ||= t.unseen
-			question ||= t.question || v.dot == .Question || tab_open_action_items_count(t) > 0
-			errored ||= t.agent == .Error || v.dot == .Error
-			working ||= t.agent == .Working || v.dot == .Running
-			done ||= v.state == .Done
-		}
 		uv_pin(b, s.sidebar.pinned_sessions[:], os.pi_session_id)
 		if os.agent == .Pi && !os.home && os.machine == 0 && os.pi_session_id != "" {
-			pi := session_pi_tab(&os)
+			pi := session_pi_tab(os)
 			uv_b(b, `,"pi_rename":`, pi != nil && pi.status == .Running && pi.agent != .Unknown)
-			if !scope.hub && caller_may({kind = .UI, web = scope.web}, Pi_Handoff{}) do uv_pi_handoff(b, s, &os)
+			if !scope.hub && caller_may({kind = .UI, web = scope.web}, Pi_Handoff{}) do uv_pi_handoff(b, s, os)
 		}
 		// the row's Pin / Hide (set_pinned, set_hidden by pi session id): an id, never a path
 		uv_s(b, `,"pi_session_id":`, os.pi_session_id)
 		uv_b(b, `,"hidden":`, os.pi_session_id != "" && uv_has(s.sidebar.hidden_sessions[:], os.pi_session_id))
-		uv_u(b, `,"shown_at":`, u64(max(os.shown_at, 0) / 1_000_000_000))
-		if n := comments_open_count(&os); n > 0 do uv_u(b, `,"comments":`, u64(n))
-		uv_b(b, `,"waiting":`, waiting)
-		uv_b(b, `,"unseen":`, unseen)
-		uv_b(b, `,"question":`, question)
-		uv_b(b, `,"error":`, errored)
-		uv_b(b, `,"working":`, working)
-		uv_b(b, `,"done":`, done)
-		uv_s(b, `,"quick":`, enum_wire_name(session_quick_status(&os)))
+		uv_u(b, `,"shown_at":`, r.shown)
+		if n := comments_open_count(os); n > 0 do uv_u(b, `,"comments":`, u64(n))
+		uv_b(b, `,"waiting":`, r.waiting)
+		uv_b(b, `,"unseen":`, r.unseen)
+		uv_b(b, `,"question":`, r.question)
+		uv_b(b, `,"error":`, r.errored)
+		uv_b(b, `,"working":`, r.working)
+		uv_b(b, `,"done":`, r.done)
+		uv_s(b, `,"quick":`, enum_wire_name(r.quick))
+		uv_s(b, `,"attention_tier":`, r.tier)
+		uv_u(b, `,"attention_rank":`, u64(r.rank))
+		fmt.sbprintf(b, `,"sort_order":{{"recent":%d,"name":%d,"created":%d,"attention":%d}}`, r.recent, r.named, r.created, r.attention)
 		uv_b(b, `,"job":`, os.origin_job != "")
 		if paths do uv_s(b, `,"cwd":`, os.cwd)
 		strings.write_byte(b, '}')

@@ -56,6 +56,8 @@ mp_atlas :: proc(mods: []Mp_Mod, enabled := true, paused := false) -> string {
 		hash := m.waiting ? fmt.tprintf("cand-%s", m.id) : approved
 		fmt.sbprintf(&b, `{{"id":"%s","name":"Mod %s","version":"1.0","description":"What %s does.","created_by":"user","status":"%s","hold":"%s","hash":"%s","approved_hash":"%s","has_previous":%v,`,
 			m.id, m.id, m.id, m.status, m.hold != "" ? m.hold : "none", hash, approved, m.previous)
+		need := m.waiting || m.status == "pending_approval" || m.status == "error" || m.status == "out_of_band" || m.status == "disabled_blame"
+		fmt.sbprintf(&b, `"waiting_approval":%v,"needs_you":%v,`, m.waiting, need)
 		fmt.sbprintf(&b, `"caps":[%s],"pending_caps":[%s],"errors":0,"last_error":"%s","archived":false,"icon":"clock","open":"%s","open_label":"%s","claim":"","use_count":2,"last_used":"2h ago","actions":[]}}`,
 			m.caps, m.asks, m.error, m.open != "" ? m.open : "details", m.label != "" ? m.label : "Opens its details")
 	}

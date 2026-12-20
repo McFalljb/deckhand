@@ -554,7 +554,7 @@ return ui.component{
 			for _, x in ipairs(p.open) do if x.id == ss.current and not x.home then current = x.project end end
 		end
 		for i, x in ipairs(ws.items or {}) do
-			local name = (x.name or "") ~= "" and x.name or x.label or "Project"
+			local name = k.project_name(x)
 			local remote = (x.machine or 0) ~= 0
 			local host = remote and "on " .. (machines[x.machine] or "Remote") or ws.host or "This Mac"
 			local branch = x.branch or active_branches[x.cwd] or branches[tostring(x.id)] or (x.repo and "Repository" or "Folder")
@@ -574,7 +574,7 @@ return ui.component{
 				-- Older selectors have no core order: keep their selected, pinned, then listed order.
 				local rank = x.rank or (#ws.items + i)
 				if not ws.sort and not x.rank then rank = x.id == ws.selected and 0 or x.pinned and i or rank end
-				p.projects[#p.projects + 1] = {id = x.id, rank = rank, name = k.project_name(x), path = x.cwd or "", host = host, branch = branch, remote = remote, harnesses = remote_harnesses[x.machine], missing = x.missing, revision = x.launch_revision,
+				p.projects[#p.projects + 1] = {id = x.id, rank = rank, name = name, path = x.cwd or "", host = host, branch = branch, remote = remote, harnesses = remote_harnesses[x.machine], missing = x.missing, revision = x.launch_revision,
 					pinned = x.pinned == true, pin_index = x.pin_index, pin_count = x.pin_count, targets = x.targets, hidden = x.hidden, search = table.concat({name, x.cwd or "", host, branch}, " "):lower()}
 			end
 		end

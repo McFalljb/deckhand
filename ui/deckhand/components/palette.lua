@@ -256,7 +256,7 @@ local function results(p, st, limit)
 		if pr.targets then targets[pr.id] = pr.targets end
 		if pr.group == "chats" and (pr.machine or 0) == 0 then chat_id = pr.id end
 		project_hosts[pr.id] = hosts[pr.machine]
-		projects[pr.id] = pr.group == "chats" and "Chats" or (pr.name ~= "" and pr.name) or pr.label
+		projects[pr.id] = pr.group == "chats" and "Chats" or k.project_name(pr)
 	end
 	local function place(project, machine)
 		local host = hosts[machine] or project_hosts[project]

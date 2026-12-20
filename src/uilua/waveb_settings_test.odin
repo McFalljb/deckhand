@@ -238,7 +238,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			} else do testing.expect_value(t, code, 0)
 			if p == PROFILE_DESKTOP {
 				h.view_rev += 1
-				assert(host_set_view(&h, "atlas", `{"safety":{"mods_paused":false},"mods":{"items":[{"id":"demo","name":"Demo","status":"pending_approval","version":"1","hash":"abc"}]}}`))
+				assert(host_set_view(&h, "atlas", `{"safety":{"mods_paused":false},"mods":{"items":[{"id":"demo","name":"Demo","status":"pending_approval","needs_you":true,"waiting_approval":true,"version":"1","hash":"abc"}]}}`))
 				host_update(&h)
 				section(t, &h, p, "safety")
 				waveb_fire(t, &h, p, "sub:mods")

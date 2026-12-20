@@ -52,7 +52,7 @@ W9_VIEWS := [?][2]string {
 		`{"id":1,"active":11,"kind":"shell","slot":0},{"id":2,"active":12,"kind":"claude","slot":1},{"id":3,"active":16,"kind":"editor","slot":2},{"id":4,"active":17,"kind":"browser","slot":3},` +
 		`{"id":5,"active":18,"kind":"app","slot":4},{"id":6,"active":19,"kind":"markdown","slot":5},{"id":7,"active":20,"kind":"changes","slot":6},{"id":8,"active":21,"kind":"atlas_view","slot":7},{"id":9,"active":10,"kind":"pi","slot":8}]}]}`},
 	{"agents", `{"items":[` +
-		`{"session":5,"tab":10,"kind":"pi","state":"working","status":"running","waiting":false,"question":true,"unseen":false,"blockers":0,"harness":"pi","model":"opus",` +
+		`{"session":5,"tab":10,"fleet_rank":3,"kind":"pi","state":"working","status":"running","waiting":false,"question":true,"unseen":false,"blockers":0,"harness":"pi","model":"opus",` +
 		`"action_items":[{"id":"q1","rev":3,"title":"Ship now?","context":"The tests pass.","mode":"single","status":"open","free_text":true,"options":[{"label":"Ship","description":""},{"label":"Wait","description":""}]}],` +
 		`"panels":[{"id":"subagents","title":"Crew","rows":[{"id":"w1","text":"Reviewer","title":"","subtitle":"opus","badge":"running","tone":"accent","head":false,"indent":0,` +
 		`"actions":[{"id":"pause","label":"Pause","asks":false,"prompt":""},{"id":"stop","label":"Stop","asks":true,"prompt":""},{"id":"reply","label":"Reply","asks":false,"prompt":"Steer the reviewer"}]}]},` +
@@ -60,8 +60,8 @@ W9_VIEWS := [?][2]string {
 		`{"id":"t2","text":"Ship","title":"","subtitle":"","badge":"","tone":"normal","head":false,"indent":0,"actions":[]}]},` +
 		`{"id":"shells","title":"Background","rows":[{"id":"s1","text":"npm test","title":"","subtitle":"","badge":"running","tone":"normal","head":false,"indent":0,"actions":[]}]},` +
 		`{"id":"deploy","title":"Deploy","rows":[{"id":"d1","text":"staging","title":"","subtitle":"","badge":"","tone":"normal","head":false,"indent":0,"actions":[]}]}]},` +
-		`{"session":5,"tab":12,"kind":"claude","state":"idle","status":"running","waiting":true,"question":false,"unseen":false,"blockers":0,"harness":"claude","model":"","action_items":[],"panels":[]},` +
-		`{"session":6,"tab":30,"kind":"pi","state":"idle","status":"running","waiting":true,"question":false,"unseen":false,"blockers":0,"harness":"pi","model":"","action_items":[],"panels":[]}]}`},
+		`{"session":5,"tab":12,"fleet_rank":1,"kind":"claude","state":"idle","status":"running","waiting":true,"question":false,"unseen":false,"blockers":0,"harness":"claude","model":"","action_items":[],"panels":[]},` +
+		`{"session":6,"tab":30,"fleet_rank":1,"kind":"pi","state":"idle","status":"running","waiting":true,"question":false,"unseen":false,"blockers":0,"harness":"pi","model":"","action_items":[],"panels":[]}]}`},
 	{"attention", `{"confirmations":[{"id":7,"summary":"Close tab","class":"tab_close"}],"waiting":2,"unseen":0,"questions":1,"errors":1,"needing_you":2,"session_keys":[5,6,4]}`},
 	{"notifications", `{"unread":1,"items":[{"id":3,"kind":"finished","title":"Fix the build","place":"Deckhand","read":false,"session":4,"tab":0}],` +
 		`"web":{"listening":true,"devices":1,"viewer":"Pixel","push":"per_browser"}}`},

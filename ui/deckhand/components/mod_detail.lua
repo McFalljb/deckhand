@@ -67,7 +67,7 @@ local function view(p, compact)
 	if p.paused and p.enabled and (m.status == "loaded" or m.status == "disabled" and m.hold == "none") then word, tone = "Paused", "waiting" end
 	local held = m.hold == "disabled" or m.hold == "blamed"
 	-- a version waits: mod_list's hash is its, not the approved one's
-	local waiting = (m.hash or "") ~= "" and m.hash ~= (m.approved_hash or "")
+	local waiting = m.waiting_approval
 	local caps = m.caps or {}
 	local by = {}
 	if (m.version or "") ~= "" then by[#by + 1] = "v" .. m.version end

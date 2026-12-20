@@ -921,6 +921,9 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 		uv_s(b, `,"hold":`, x.hold)
 		uv_s(b, `,"hash":`, x.hash)
 		uv_s(b, `,"approved_hash":`, x.approved_hash)
+		waiting := x.hash != "" && x.hash != x.approved_hash
+		uv_b(b, `,"waiting_approval":`, waiting)
+		uv_b(b, `,"needs_you":`, waiting || x.status == "pending_approval" || x.status == "out_of_band" || x.status == "disabled_blame" || x.status == "error")
 		uv_b(b, `,"has_previous":`, x.has_previous)
 		uv_arr(b, `,"caps":`, x.caps)
 		uv_arr(b, `,"pending_caps":`, x.pending_caps)

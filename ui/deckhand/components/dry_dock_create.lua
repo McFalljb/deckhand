@@ -285,7 +285,7 @@ local function sources(p, st, compact)
 	local full = #st.rows >= 32
 	local list = {}
 	if not folders then for _, pr in ipairs(p.projects) do
-		local name = (pr.name or "") ~= "" and pr.name or pr.label or "Project"
+		local name = k.project_name(pr)
 		local path = p.web and name or pr.cwd
 		if matches(st.search, name .. " " .. path .. (p.open[pr.id] and " open" or "")) then
 			list[#list + 1] = {name = name, path = path, project = pr}
@@ -490,7 +490,7 @@ return ui.component{
 			end
 		end
 		for _, pr in ipairs(ws.items or {}) do
-			names[pr.id] = (pr.name or "") ~= "" and pr.name or pr.label
+			names[pr.id] = k.project_name(pr)
 			if k.project_listed(pr, ss.show_hidden) and (pr.machine or 0) == 0 and (web or (pr.cwd or "") ~= "") then
 				local list = p.open[pr.id] and p.projects or closed
 				list[#list + 1] = pr

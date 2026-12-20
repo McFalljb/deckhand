@@ -40,8 +40,8 @@ W11_ATLAS :: `{"pending":3,"memory_indexing":false,"unread":0,"open":false,"name
  {"change_id":40,"ts":90,"actor":"user","kind":"skill","action":"approved","entry":"skill:p0","summary":"","undoable":false}],
  "adoptions_error":"","adoptions":[{"id":"a1","kind":"skill","harness":"claude","name":"review","ts":5,"restored":false}]},
 "mods":{"enabled":true,"paused":false,"dial":"balanced","error":"","items":[
- {"id":"compact","name":"Compact","status":"pending_approval","hash":"abc123","pending_caps":["display"],"caps":[],"errors":0},
- {"id":"bad","name":"Bad","status":"disabled_blame","hash":"def","pending_caps":[],"caps":["display"],"errors":3,"last_error":"init.lua:3: boom"}]}}`
+ {"id":"compact","name":"Compact","status":"pending_approval","hash":"abc123","waiting_approval":true,"needs_you":true,"pending_caps":["display"],"caps":[],"errors":0},
+ {"id":"bad","name":"Bad","status":"disabled_blame","hash":"def","waiting_approval":true,"needs_you":true,"pending_caps":[],"caps":["display"],"errors":3,"last_error":"init.lua:3: boom"}]}}`
 
 @(private = "file")
 W11_JOBS :: `{"unread":1,"limit_reached":false,"other_machines":0,"paused":false,"limits":{"timeout":0,"concurrency":2,"max_turns":0},
@@ -390,9 +390,9 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 @(test)
 w11_atlas_unified_inbox :: proc(t: ^testing.T) {
 	atlas :: `{"status":{"pending_proposals":1},"inbox":{"items":[{"id":"p","kind":"customization","summary":"Change theme"}]},
-		"mods":{"items":[{"id":"fresh","name":"Fresh","hash":"new","pending_caps":["exec"]},
-		{"id":"changed","name":"Changed","hash":"after","approved_hash":"before"},
-		{"id":"same","hash":"a","approved_hash":"a"},{"id":"off","hash":"b","hold":"disabled"}]}}`
+		"mods":{"items":[{"id":"fresh","name":"Fresh","hash":"new","waiting_approval":true,"pending_caps":["exec"]},
+		{"id":"changed","name":"Changed","hash":"after","approved_hash":"before","waiting_approval":true},
+		{"id":"same","hash":"a","approved_hash":"a"},{"id":"off","hash":"b","waiting_approval":true,"hold":"disabled"}]}}`
 	settings :: `{"skills":[{"name":"draft","source":"deckhand","status":"draft","trusted":true,"version":8},
 		{"name":"bundle","source":"deckhand","status":"active","trusted":false,"version":4},
 		{"name":"old","source":"deckhand","status":"archived","trusted":false},
@@ -661,7 +661,7 @@ w11_jobs :: proc(t: ^testing.T) {
 	// Owners come from the same available, local projects as the desk. Older
 	// windows can still send missing entries; neither owner picker may offer them.
 	h.view_rev += 1
-	assert(host_set_view(&h, "workspaces", `{"items":[{"id":1,"label":"deckhand"},{"id":2,"label":"harbor"},{"id":3,"label":"Gone","missing":true},{"id":4,"label":"Hidden","hidden":true},{"id":5,"label":"Temporary","tidied":true},{"id":6,"label":"Remote","machine":2},{"id":7,"label":"Chats","group":"chats"}]}`))
+	assert(host_set_view(&h, "workspaces", `{"items":[{"id":1,"label":"deckhand"},{"id":2,"label":"harbor"},{"id":3,"label":"Gone","missing":true},{"id":4,"label":"Hidden","hidden":true,"listed":false},{"id":5,"label":"Temporary","tidied":true,"listed":false},{"id":6,"label":"Remote","machine":2},{"id":7,"label":"Chats","group":"chats"}]}`))
 	host_update(&h)
 	// Reassign owner: only the owner moves; never a folder or run_dir
 	w11_tap(t, &h, D, "job:nightly", "owner")

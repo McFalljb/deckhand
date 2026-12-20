@@ -22,7 +22,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 			{"sessions", `{"open":[{"id":4,"project":1,"title":"Fix checkout","active_tab":10,"waiting":true},{"id":5,"project":1,"title":"Tests","working":true},{"id":6,"project":2,"title":"Plan"}],` +
 				`"history":[{"id":"old","project_id":1,"title":"Previous","resume_id":"saved"},{"id":"missing","project_id":1,"gone":true},{"id":"other","project_id":3,"title":"Release plan","harness":"codex"}],` +
 				`"chat_history":[{"id":"chat","project_id":2,"title":"Planning","harness":"codex"},{"id":"lost","project_id":2,"gone":true}]}`},
-			{"agents", `{"items":[{"session":4,"tab":10,"state":"idle","harness":"pi","waiting":true}]}`},
+			{"agents", `{"items":[{"session":4,"tab":10,"state":"idle","harness":"pi","waiting":true,"fleet_rank":1}]}`},
 			{"notifications", `{"unread":2}`},
 			{"usage", `{"totals":{"today":{"tokens":41,"cost":1.5},"week":{"tokens":52,"cost":2.75},"month":{"tokens":63,"cost":3}},"items":[{"source":"pi","status":"ok","provider":"Test","extra_spend":"extra usage $5","models":[{"model":"sample","week":{"tokens":37,"cost":1}}]}]}`},
 			{"files", `{"outline_symbols":[{"name":"parse","line":11}]}`},
@@ -305,7 +305,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "facts", node(tr, "session_info"))].text), "model: opus")
 			e = fire(t, &h, p, node(tr, "send", node(tr, "session_info")))
 			testing.expect(t, strings.contains(e, `"action":"session_info","args":{"pi_session_id":"s4","project_id":1,"to":"agent"}`), e)
-			host_set_view(&h, "workspaces", `{"selected":1,"sort":"name","items":[{"id":1,"label":"Harbor","rank":2},{"id":2,"label":"Hidden","rank":0},{"id":3,"label":"Alpha","rank":1}]}`)
+			host_set_view(&h, "workspaces", `{"selected":1,"sort":"name","items":[{"id":1,"label":"Harbor","rank":2},{"id":2,"label":"Hidden","rank":0,"listed":false},{"id":3,"label":"Alpha","rank":1}]}`)
 			status(&h, picker)
 			list := node(tr, "list", node(tr, "projects", node(tr, "deckhand.picker")))
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[tr.nodes[list].first_child].key), "row:3")

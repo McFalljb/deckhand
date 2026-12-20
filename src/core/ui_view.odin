@@ -226,7 +226,7 @@ uv_inputs :: proc(s: ^State, selector: Ui_View_Selector, scope: Ui_View_Scope, c
 		return &c.notifications, h, 0
 	case .Workspaces:
 		// The picker also reads sidebar rankings; folder handles, machines and
-		// docks have their own lifetimes. Only memoize the plain project list.
+		// docks have their own lifetimes. Only memoize the plain project list (no dock kinds or picker visibility overrides).
 		if len(s.files.recent_folders) + len(s.machines) + len(s.dry_docks) + len(s.dock_recipes) > 0 || ui_focus_widget(s.focus_widget) == "picker" do return
 		host := s.live.machine
 		if host == "" && s == &state && !scope.hub do host = machine_here_name(cached_only = true)
@@ -263,13 +263,14 @@ uv_inputs :: proc(s: ^State, selector: Ui_View_Selector, scope: Ui_View_Scope, c
 			kind := tab_kind_name(t.kind)
 			if kind != "pi" && kind != "claude" do continue
 			if len(t.action_items) + len(t.panels) > 0 do return
-			uv_mix(&h, o.id, t.id, ui_view_hash(kind), u64(t.agent), u64(t.status), u64(t.waiting), u64(t.question), u64(t.unseen), u64(len(t.blockers)), u64(tab_harness(t)), ui_view_hash(uv_tab_model(t)))
+			uv_mix(&h, o.id, t.id, ui_view_hash(kind), u64(t.agent), u64(t.status), u64(t.waiting), u64(t.question), u64(t.unseen), u64(tab_open_action_items_count(t)), u64(len(t.blockers)), u64(tab_harness(t)), ui_view_hash(uv_tab_model(t)))
 		}
 		return &c.agents, h, 0
 	case .Sessions:
 		history = uv_history_stamp(s, h)
 		// In addition to history: focus, filters, open-row metadata, status and
-		// rename eligibility. Re-evaluate derived status (not a State.version).
+		// rename eligibility. History includes Claude titles; tab status, shown_at,
+		// id and title below cover attention and every sort ordinal.
 		if s.settings.remote_machines && len(s.machines) > 0 do return // live handoff targets
 		x := &s.sidebar
 		uv_mix(&h, history, current, s.home, u64(s.layout.left_tab), u64(s.home_open), u64(ui_focus_widget(s.focus_widget) == "atlas"), ui_view_hash(s.settings.agent_name))

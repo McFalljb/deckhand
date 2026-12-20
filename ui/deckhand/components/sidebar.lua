@@ -143,13 +143,6 @@ end
 -- What needs the user, as the Needs you view and the attention sort rank it (set_sort's
 -- attention: needs you, then finished and not seen, then working, then the rest).
 local TIERS = {{key = "needs", label = "Needs you"}, {key = "finished", label = "Finished"}, {key = "working", label = "Working"}, {key = "idle", label = "Idle"}}
-local function tier(s)
-	if waiting(s) or s.error or s.question and not working(s) then return 1 end
-	if s.unseen then return 2 end
-	if working(s) then return 3 end
-	return 4
-end
-
 -- The flat list sorts by last shown; grouped projects retain their core order.
 local SORTS = {"recent", "name", "created", "attention"}
 local SORT_LABEL = {recent = "Recent", name = "Name", created = "Created", attention = "Needs you first"}
@@ -157,19 +150,7 @@ local function sorted(list, by)
 	if SORT_LABEL[by] == nil then return list end
 	local out = {table.unpack(list)}
 	table.sort(out, function(a, b)
-		if by == "recent" then
-			if (a.shown_at or 0) ~= (b.shown_at or 0) then return (a.shown_at or 0) > (b.shown_at or 0) end
-		elseif by == "name" then
-			local x, y = title(a):lower(), title(b):lower()
-			if x ~= y then return x < y end
-		elseif by == "created" then
-			return a.id > b.id -- an open session's id grows with each one opened
-		else
-			local x, y = tier(a), tier(b)
-			if x ~= y then return x < y end
-			if (a.shown_at or 0) ~= (b.shown_at or 0) then return (a.shown_at or 0) > (b.shown_at or 0) end
-		end
-		return a.id < b.id
+		return ((a.sort_order or {})[by] or a.id) < ((b.sort_order or {})[by] or b.id)
 	end)
 	return out
 end
@@ -345,7 +326,7 @@ local function list(p, st)
 	-- Needs you: one list of the open sessions on every machine, by what needs the user
 	if p.view == "attention" then
 		local by = {{}, {}, {}, {}}
-		for _, s in ipairs(sorted(shown, "attention")) do table.insert(by[tier(s)], row(s, p)) end
+		for _, s in ipairs(sorted(shown, "attention")) do table.insert(by[s.attention_rank] or by[4], row(s, p)) end
 		for i, x in ipairs(TIERS) do
 			if #by[i] > 0 then kids[#kids + 1] = section(p, "tier:" .. x.key, x.label, by[i]) end
 		end
@@ -382,7 +363,7 @@ local function list(p, st)
 			local c = p.count[no] or {open = 0, needs = 0, working = 0}
 			p.count[no], c.open = c, c.open + 1
 			if p.phone then
-				if tier(s) == 1 then c.needs = c.needs + 1 end
+				if s.attention_rank == 1 then c.needs = c.needs + 1 end
 				if working(s) then c.working = c.working + 1 end
 			end
 		end end
@@ -676,7 +657,7 @@ local function props(v, card)
 					table.insert(by_machine[no], pr)
 				end
 			end
-			local name = (pr.name ~= nil and pr.name ~= "") and pr.name or pr.label or "Project"
+			local name = k.project_name(pr)
 			group_of[pr.id] = pr.group == "chats" and {key = "chats", label = "Chats"} or
 				{key = "project:" .. pr.id, label = name, desc = pr.missing and "Missing" or nil,
 					project = pr.id, name = pr.name or "", missing = pr.missing, targets = pr.targets, machine = pr.machine, host = machine_name[pr.machine or 0], remote = (pr.machine or 0) ~= 0}

@@ -163,7 +163,7 @@ assert_state open_sessions.0.layout.dir down
 # The pi tab can move below or close the session, but has no Close tab.
 rclicknode tabs/tab:$strip0
 eventually
-assert_node session_strip/deckhand.tab_strip/tab_menu Split right|Split down|Move to next pane|Move tab to the pane below|Restart session|Close session
+assert_node session_strip/deckhand.tab_strip/tab_menu Split right|Split down|Move to next pane|Move tab to the pane below|Mute peer messages|Restart session|Close session
 key escape
 eventually
 # Keep open: a preview tab's (a file opened as a preview)

@@ -277,10 +277,10 @@ def basic(sc):
     soft, hard = (int(x) if x.isdigit() else -1 for x in re.search(r"svc-server leader nofile (\S+) (\S+)", text).groups())
     check(soft >= 10240 or soft == hard, "svc-run raised RLIMIT_NOFILE (%d of %d)" % (soft, hard))
     check(sc.saved()[sid]["instance"]["pid"] == pid, "services.json (the temp data dir) records the instance")
-    # logs are Mac-only: a control caller (Atlas, a script) is refused, and no log text is in the
-    # state, the services section or a row's note
-    r = sc.ask({"type": "service_logs", "id": sid}, ok=False)
-    check(not r["ok"] and "available on your Mac" in r.get("error", "") and not r.get("data"), "a control caller never reads a log: %s" % r)
+    # logs are Mac-only: local interactive Atlas (control) can read service_logs, while state and
+    # service_list carry no log text (script/panel/web/hub/job refusals are checked in unit tests)
+    r = sc.ask({"type": "service_logs", "id": sid})
+    check(r["ok"] and ("svc-server leader pid %d" % pid) in r.get("data", {}).get("text", ""), "local control reads service_logs: %s" % r)
     for what, d in (("get_state", sc.send({"type": "get_state"})), ("service_list", sc.answer({"type": "service_list"}))):
         check("svc-server leader" not in json.dumps(d), "%s carries no log text" % what)
     # Stop: kept stopped

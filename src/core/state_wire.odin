@@ -488,8 +488,15 @@ wire_write :: proc(b: ^strings.Builder, data: rawptr, ti: ^runtime.Type_Info) {
 	if ti.id == typeid_of(Command) {
 		cmd := (^Command)(data)^
 		if cmd == nil do strings.write_string(b, "null")
-		else if _, project := cmd.(Set_Project_Harness); project do strings.write_string(b, command_wire_json(cmd)) // the local window must confirm the exact options, not the log placeholder
-		else do write_command(b, cmd)
+		else {
+			use_wire := false
+			#partial switch _ in cmd {
+			case Set_Project_Harness, Set_Harness_Model, Service_Save, Dry_Dock_Recipe_Save:
+				use_wire = true // the local window must confirm the exact options/spec/resources, not log placeholders
+			}
+			if use_wire do strings.write_string(b, command_wire_json(cmd))
+			else do write_command(b, cmd)
+		}
 		return
 	}
 	#partial switch v in ti.variant {

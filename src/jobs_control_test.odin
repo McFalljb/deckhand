@@ -615,12 +615,19 @@ jobs_control_attribution :: proc(t: ^testing.T) {
 	delete(s.pi_session_id)
 	s.pi_session_id = strings.clone("claude-123") // reported after it opened
 
-	// Trusted for control callers: it goes on, and the run says so
-	saved := state.settings.confirm[.Control][.Delete]
-	defer state.settings.confirm[.Control][.Delete] = saved
-	state.settings.confirm[.Control][.Delete] = .Trusted
-	_, proceed, _ := core.confirm_gate(core.Get_State{}, .Delete, JC, "", "Trash notes.txt")
-	testing.expect(t, proceed, "trusted: it goes on")
+	// Trusted for control callers (non-Delete): it goes on, while Delete is NEVER auto-run for unattended jobs even under Free.
+	saved_fs := state.settings.confirm[.Control][.Fs_Write]
+	saved_del := state.settings.confirm[.Control][.Delete]
+	defer {
+		state.settings.confirm[.Control][.Fs_Write] = saved_fs
+		state.settings.confirm[.Control][.Delete] = saved_del
+	}
+	state.settings.confirm[.Control][.Fs_Write] = .Trusted
+	_, proceed, _ := core.confirm_gate(core.Get_State{}, .Fs_Write, JC, "", "Save notes.txt")
+	testing.expect(t, proceed, "trusted: non-Delete goes on")
+	state.settings.confirm[.Control][.Delete] = .Auto
+	r_del, proceed_del, _ := core.confirm_gate(core.Get_State{}, .Delete, JC, "", "Trash notes.txt")
+	testing.expect(t, !proceed_del && !r_del.ok, "unattended job never auto-runs Delete even under Auto/Free")
 
 	end_gated(t, "t1", gate)
 	meta := last_run_file(fx, "t1", "meta.json")

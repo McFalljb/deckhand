@@ -401,7 +401,7 @@ reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		// about; Atlas always asks the user; scripts follow their policy
 		ask := token != "" || (caller.kind == .UI && blocked > 0) || caller.kind == .Control || caller.kind == .Script || caller.kind == .Panel || caller.kind == .Mod
 		if ask {
-			gr, go_on, ch := confirm_gate(cmd, .Session_Restart, caller, token, reload_summary(restart, now[:], later[:]), force_ask = caller.kind == .Control)
+			gr, go_on, ch := confirm_gate(cmd, .Session_Restart, caller, token, reload_summary(restart, now[:], later[:]), force_ask = !restart && caller.kind == .Control)
 			if !go_on do return gr, ch
 		}
 		op := restart ? Reload_Op.Restart : Reload_Op.Reload

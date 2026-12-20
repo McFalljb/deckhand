@@ -31,7 +31,7 @@ enum_wire_names_pinned :: proc(t: ^testing.T) {
 	enum_wire_pin(t, [Agy_Source]string, "default profile found added") // AGY_SOURCE_NAMES
 	enum_wire_pin(t, [Agy_Sign_In]string, "no yes keychain key adc") // AGY_SIGN_IN_NAMES
 	enum_wire_pin(t, [Caller_Kind]string, "none internal ui script control panel app tab_host mod") // CALLER_NAMES
-	enum_wire_pin(t, [Command_Class]string, "tab_close session_restart settings_write app_quit delete fs_write open_link panel_action") // CLASS_NAMES
+	enum_wire_pin(t, [Command_Class]string, "tab_close session_restart settings_write app_quit delete fs_write open_link panel_action library_write") // CLASS_NAMES
 	enum_wire_pin(t, [Confirm_Mode]string, "ask trusted auto") // MODE_NAMES
 	enum_wire_pin(t, [Close_Confirm]string, "auto always never") // CLOSE_NAMES
 	enum_wire_pin(t, [Agent_State]string, "unknown idle working error") // AGENT_NAMES

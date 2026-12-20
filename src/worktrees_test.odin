@@ -391,7 +391,8 @@ cleanup :: proc(path: string, token := "", hub := false) -> (err, summary, tok: 
 	return "", "", ""
 }
 
-// Another Mac returns the parked token through its hub proxy. A browser cannot use it.
+// .User_Control worktree_cleanup refuses hubs; local non-job Control parks under Balanced
+// (confirmable/cancellable only by local UI, never web or hub) and auto-runs under Free.
 @(test)
 wt_cleanup_hub :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -399,16 +400,24 @@ wt_cleanup_hub :: proc(t: ^testing.T) {
 	defer wt_teardown()
 	if !ok do return
 	wt_scan_now(f.main)
+	// Remote hub UI and hub Control are refused at the .User_Control gate.
+	hub_ui := core.Caller{kind = .UI, hub = true}
+	hub_ctl := core.Caller{kind = .Control, hub = true}
+	testing.expect_value(t, core.run_command(core.Worktree_Cleanup{path = f.merged}, hub_ui).error, "not allowed for this caller")
+	testing.expect_value(t, core.run_command(core.Worktree_Cleanup{path = f.merged}, hub_ctl).error, "not allowed for this caller")
+
+	// Local UI parks and cannot be confirmed/cancelled by web or hub.
 	for cancel in ([]bool{true, false}) {
-		err, _, token := cleanup(f.merged, hub = true)
-		if !testing.expect(t, err == "needs_confirmation" && token != "", "parked for the hub") do return
+		err, _, token := cleanup(f.merged, hub = false)
+		if !testing.expect(t, err == "needs_confirmation" && token != "", "parked locally") do return
 		web := core.Caller{kind = .UI, web = true}
 		testing.expect(t, !core.run_command(core.Worktree_Cleanup{path = f.merged, confirm = token}, web).ok)
 		testing.expect(t, !core.run_command(core.Cancel_Confirmation{token = token}, web).ok)
+		testing.expect(t, !core.run_command(core.Cancel_Confirmation{token = token}, hub_ui).ok)
 		if cancel {
-			testing.expect(t, core.run_command(core.Cancel_Confirmation{token = token}, {kind = .UI, hub = true}).ok)
+			testing.expect(t, core.run_command(core.Cancel_Confirmation{token = token}, {kind = .UI}).ok)
 		} else {
-			e, _, _ := cleanup(f.merged, token, hub = true)
+			e, _, _ := cleanup(f.merged, token, hub = false)
 			testing.expect_value(t, e, "")
 		}
 		testing.expect(t, len(state.pending_confirmations) == 0 && os.is_dir(f.merged) == cancel)

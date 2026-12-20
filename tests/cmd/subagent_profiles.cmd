@@ -9,9 +9,9 @@ mask bak \d+-[0-9a-f]{12}\.bak
 # ledger.json's stamps are seconds: one rewritten within a second or across one reads the same
 files -data/ledger.json
 
-# -- who: anyone but a mod reads; only the user at this Mac writes
+# -- who: anyone but a mod reads; only the user or local non-job control at this Mac writes
 each mod:m:all > {"type":"subagent_profiles_get"}
-each mod:m:all panel:7 control script ui:web ui:hub > {"type":"subagent_profile_set","role":"reviewer","text":"hack"}
+each mod:m:all panel:7 control:hub script ui:web ui:hub > {"type":"subagent_profile_set","role":"reviewer","text":"hack"}
 > {"type":"subagent_profile_set","role":"reviewer","reset":true}
 reply agents_dir profiles.#
 each panel:7 ui:web > {"type":"subagent_profiles_get"}

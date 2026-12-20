@@ -308,7 +308,7 @@ project_harness_launch_recovery :: proc(t: ^testing.T) {
 	set.value = ""
 	cleared := run_command(set, RV_UI)
 	testing.expect(t, cleared.ok && json_path(cleared.data, "change_id") != "0")
-	testing.expect(t, run_command(Set_Harness_Model{.Claude, "global-model", ""}, RV_UI).ok)
+	testing.expect(t, run_command(Set_Harness_Model{harness = .Claude, model = "global-model", thinking = ""}, RV_UI).ok)
 	start := run_command(launch, RV_UI)
 	if !testing.expect(t, start.ok, start.error) do return
 	testing.expect(t, tk_wait_exited(find_session(start.created_id).tabs[0].id))

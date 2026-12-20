@@ -17,7 +17,9 @@ Add_Claude_Account.label
 Add_Project.cwd
 Add_Project.folder_id
 Add_Project.machine
+Adoption_Purge.confirm
 Adoption_Purge.id
+Adoption_Restore.confirm
 Adoption_Restore.force_overwrite
 Adoption_Restore.id
 Adoption_Restore.remove_deckhand_copy
@@ -135,10 +137,13 @@ Catalog_List.kind
 Catalog_List.model
 Catalog_List.project_id
 Catalog_List.trace
+Catalog_Set_Activation.confirm
 Catalog_Set_Activation.mode
 Catalog_Set_Activation.project_id
 Catalog_Set_Activation.tool_id
 Catalog_Set_Activations.changes
+Catalog_Set_Activations.confirm
+Catalog_Set_Policy.confirm
 Catalog_Set_Policy.managed_only
 Catalog_Set_Policy.project_id
 Changes_Commit.message
@@ -306,7 +311,9 @@ Dry_Dock_Create.open
 Dry_Dock_Create.recipe_id
 Dry_Dock_Create.resources
 Dry_Dock_List.query
+Dry_Dock_Recipe_Delete.confirm
 Dry_Dock_Recipe_Delete.id
+Dry_Dock_Recipe_Save.confirm
 Dry_Dock_Recipe_Save.description
 Dry_Dock_Recipe_Save.id
 Dry_Dock_Recipe_Save.name
@@ -381,6 +388,7 @@ Inspect_Comment.visible
 Inspect_Comment.width
 Install_Agy.confirm
 Instruction_Plan.apply
+Instruction_Plan.confirm
 Instruction_Plan.harness
 Instruction_Plan.project_id
 Instructions_Adopt.archive_source
@@ -406,6 +414,7 @@ Job_Mark_Read.job
 Job_Mark_Read.run
 Job_Open.job
 Job_Open.what
+Job_Owner_Reassign.confirm
 Job_Owner_Reassign.job
 Job_Owner_Reassign.owner
 Job_Owner_Reassign.project_id
@@ -413,8 +422,10 @@ Job_Run_Now.job
 Job_Runs.job
 Job_Runs.limit
 Job_Save.based_on
+Job_Save.confirm
 Job_Save.path
 Job_Save.text
+Job_Set_Enabled.confirm
 Job_Set_Enabled.job
 Job_Set_Enabled.on
 Job_Sheet.for_project
@@ -422,6 +433,7 @@ Job_Sheet.job
 Job_Sheet.open
 Job_Stop.job
 Jobs_Pause.job
+Jobs_Resume.confirm
 Jobs_Resume.job
 Keep_Buffer.tab_id
 Keep_Tab.tab_id
@@ -436,6 +448,7 @@ Ledger_Record.path
 Ledger_Record.who_actor
 Ledger_Record.why
 Ledger_Undo.change_id
+Ledger_Undo.confirm
 Ledger_Undo.id
 Ledger_Undo.since_ts
 List_Dir.ignored
@@ -470,6 +483,7 @@ Markdown_Scroll.line
 Markdown_Scroll.tab_id
 Markdown_Set_View.source
 Markdown_Set_View.tab_id
+Memory_Curate.confirm
 Memory_Curate.id
 Memory_Curate.op
 Memory_Curate.to
@@ -477,6 +491,7 @@ Memory_Curate.version
 Memory_Describe.account
 Memory_Describe.all_accounts
 Memory_Describe.project_id
+Memory_Forget_Block.confirm
 Memory_Forget_Block.lo
 Memory_Forget_Block.project_id
 Memory_Forget_Block.scope
@@ -731,7 +746,9 @@ Pi_Tab_Send.tab_id
 Pi_Tab_Status.tab_id
 Pi_Wait_Idle.tab_id
 Pi_Wait_Idle.timeout_ms
+Projects_Forget_Missing.confirm
 Projects_Forget_Missing.cwds
+Prompt_Create.confirm
 Prompt_Create.from
 Prompt_Create.harness
 Prompt_Create.name
@@ -748,6 +765,7 @@ Proposal_List.brief
 Proposal_List.limit
 Quit.confirm
 Quit.stop_sessions
+Rejection_Restore.confirm
 Rejection_Restore.id
 Reload_File.confirm
 Reload_File.tab_id
@@ -773,6 +791,7 @@ Rename_Project.project_id
 Restart_Session.confirm
 Restart_Session.session
 Restart_Session.tab_id
+Restore_Path.confirm
 Restore_Path.id
 Reveal_In_Finder.path
 Reveal_Path.pi_session_id
@@ -785,6 +804,7 @@ Select_Project.project_id
 Send_Text.generated
 Send_Text.tab_id
 Send_Text.text
+Service_Delete.confirm
 Service_Delete.id
 Service_List.id
 Service_Logs.id
@@ -792,6 +812,7 @@ Service_Logs.log
 Service_Logs.max_bytes
 Service_Logs.since
 Service_Restart_Cmd.id
+Service_Save.confirm
 Service_Save.id
 Service_Save.toml
 Service_Start_Cmd.id
@@ -799,7 +820,9 @@ Service_Stop.id
 Session_Info.pi_session_id
 Session_Info.project_id
 Session_Info.to
+Set_Agent_Model.confirm
 Set_Agent_Model.model
+Set_Agent_Name.confirm
 Set_Agent_Name.name
 Set_Antigravity_Account_Default.account
 Set_Appearance.mode
@@ -837,6 +860,7 @@ Set_Folder.kind
 Set_Folder.path
 Set_Harness_Flags.flags
 Set_Harness_Flags.harness
+Set_Harness_Model.confirm
 Set_Harness_Model.harness
 Set_Harness_Model.model
 Set_Harness_Model.thinking
@@ -868,6 +892,7 @@ Set_Left_Tab.keep_layout
 Set_Left_Tab.tab
 Set_Machines_Reachable.confirm
 Set_Machines_Reachable.on
+Set_Memory_Fts_Retention.confirm
 Set_Memory_Fts_Retention.days
 Set_Mod_Allow_Hide_Rows.on
 Set_Mods_Enabled.on
@@ -893,9 +918,11 @@ Set_Project_Harness.field
 Set_Project_Harness.harness
 Set_Project_Harness.project_id
 Set_Project_Harness.value
+Set_Project_Memory_Link.confirm
 Set_Project_Memory_Link.linked
 Set_Project_Memory_Link.project_id
 Set_Project_Memory_Link.target_project_id
+Set_Prompt_Recall.confirm
 Set_Prompt_Recall.on
 Set_Reduce_Motion.on
 Set_Remote_Machines.on
@@ -925,10 +952,12 @@ Set_Web_Listen.address
 Set_Wrap.on
 Set_Wrap.tab_id
 Setup_Sheet.open
+Setup_Template_Apply.confirm
 Setup_Template_Apply.mode
 Setup_Template_Apply.preview
 Setup_Template_Apply.project_id
 Setup_Template_Apply.template_id
+Setup_Template_Save.confirm
 Setup_Template_Save.created_from
 Setup_Template_Save.harness
 Setup_Template_Save.id
@@ -936,8 +965,10 @@ Setup_Template_Save.model
 Setup_Template_Save.name
 Setup_Template_Save.selections
 Setup_Template_Save.sync
+Setup_Template_Sync.confirm
 Setup_Template_Sync.preview
 Setup_Template_Sync.template_id
+Setup_Template_Unlink.confirm
 Setup_Template_Unlink.project_id
 Show_File.anchor
 Show_File.line
@@ -950,6 +981,7 @@ Skill_Adopt.harnesses
 Skill_Adopt.name
 Skill_Adopt.projects
 Skill_Adopt.source_path
+Skill_Graduate.confirm
 Skill_Graduate.expected_version
 Skill_Graduate.name
 Skill_Graduate.pinned
@@ -957,6 +989,7 @@ Skill_Graduate.why
 Skill_Lint.content
 Skill_List.edit_path
 Skill_List.status
+Skill_Purge.confirm
 Skill_Purge.expected_version
 Skill_Purge.name
 Skill_Record_Use.cost_delta_usd
@@ -965,6 +998,7 @@ Skill_Record_Use.name
 Skill_Record_Use.trigger
 Skill_Record_Use.version
 Skill_Remove.cleanup_symlinks
+Skill_Remove.confirm
 Skill_Remove.expected_version
 Skill_Remove.kind
 Skill_Remove.name
@@ -978,6 +1012,7 @@ Skill_Set_Scope.name
 Skill_Set_Scope.projects
 Skill_Trust_Assets.expected_manifest_sha256
 Skill_Trust_Assets.name
+Skill_Verify.confirm
 Skill_Verify.confirm_digest
 Skill_Verify.name
 Skill_Verify.project_root
@@ -1008,15 +1043,18 @@ Split_Pane.no_focus
 Split_Pane.pane
 Split_Pane.tab_id
 Subagent_Adopt.archive_native
+Subagent_Adopt.confirm
 Subagent_Adopt.project_cwd
 Subagent_Adopt.scope
 Subagent_Adopt.slug
 Subagent_Adopt.source_path
 Subagent_Profile_Archive.archived
+Subagent_Profile_Archive.confirm
 Subagent_Profile_Archive.expected_hash
 Subagent_Profile_Archive.project_cwd
 Subagent_Profile_Archive.role
 Subagent_Profile_Archive.scope
+Subagent_Profile_Clone.confirm
 Subagent_Profile_Clone.project_cwd
 Subagent_Profile_Clone.scope
 Subagent_Profile_Clone.source_project_cwd
@@ -1024,6 +1062,7 @@ Subagent_Profile_Clone.source_role
 Subagent_Profile_Clone.source_scope
 Subagent_Profile_Clone.target_slug
 Subagent_Profile_Create.body
+Subagent_Profile_Create.confirm
 Subagent_Profile_Create.description
 Subagent_Profile_Create.harnesses
 Subagent_Profile_Create.mcp_servers
@@ -1036,14 +1075,17 @@ Subagent_Profile_Create.slug
 Subagent_Profile_Create.template
 Subagent_Profile_Create.thinking
 Subagent_Profile_Create.tools
+Subagent_Profile_Delete.confirm
 Subagent_Profile_Delete.expected_hash
 Subagent_Profile_Delete.project_cwd
 Subagent_Profile_Delete.role
 Subagent_Profile_Delete.scope
+Subagent_Profile_Purge.confirm
 Subagent_Profile_Purge.project_cwd
 Subagent_Profile_Purge.role
 Subagent_Profile_Purge.scope
 Subagent_Profile_Set.async
+Subagent_Profile_Set.confirm
 Subagent_Profile_Set.cross_provider
 Subagent_Profile_Set.description
 Subagent_Profile_Set.exclude_tools
@@ -1066,6 +1108,7 @@ Subagent_Profile_Set.timeout_ms
 Subagent_Profile_Set.tools
 Subagent_Profiles_Get.edit_path
 Subagents_Adopt_All.archive_native
+Subagents_Adopt_All.confirm
 Subagents_Adopt_All.project_cwd
 Subagents_Adopt_All.scope
 Terminal_Link.external

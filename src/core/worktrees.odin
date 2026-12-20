@@ -741,19 +741,22 @@ worktrees_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Re
 		// commands.odin starts it (open_new_session); the checks are here
 		return fail("unknown command"), false
 	case Worktree_Cleanup:
-		if caller.kind != .UI do return fail("only the user can clean up a worktree, in Deckhand"), false
+		if caller.kind != .UI && !(caller.kind == .Control && !caller.hub && caller.job_run == 0) {
+			return fail("only the user or local control can clean up a worktree, in Deckhand"), false
+		}
 		if c.confirm != "" && caller_from_web(caller) do return fail("confirm worktree cleanup at your Mac"), false
 		p := fs_real(fs_abs(c.path, caller))
 		main, err := wt_cleanup_pre(p)
 		if err != "" do return fail(err), false
 		ch := false
+		auto_remove := caller.kind == .Control && c.confirm == "" && confirm_mode(caller, .Delete) == .Auto
 		if c.confirm != "" {
 			// confirmed: the token is used up here, git checks again on the worker before removing
 			gr, go_on, gch := confirm_gate(Worktree_Cleanup{path = p}, .Delete, caller, c.confirm, "")
 			if !go_on do return gr, gch
 			ch = gch
 		}
-		wt_cleanup_start(p, main, request_id, remove = c.confirm != "")
+		wt_cleanup_start(p, main, request_id, remove = c.confirm != "" || auto_remove, caller = caller)
 		return {ok = true, pending = true}, ch
 	case Worktree_Cleanup_Done:
 		return wt_cleanup_done(c)
@@ -798,6 +801,7 @@ Worktree_Cleanup_Done :: struct {
 	removed:    bool `cmd:"-"`, // the worktree is gone (the branch may not be)
 	branch:     string `cmd:"-"`,
 	ignored:    string `cmd:"-"`, // the checks: "N ignored paths (a/, b/ …)" ("" = none)
+	caller:     Caller `cmd:"-"`, // requester (for parking confirmation under the real caller)
 	err:        string `cmd:"omit"`,
 }
 
@@ -869,7 +873,7 @@ wt_cleanup_pre :: proc(p: string) -> (main, err: string) {
 // Runs the git checks (and with remove, the removal) on a worker; the
 // result comes back as Worktree_Cleanup_Done.
 @(private = "file")
-wt_cleanup_start :: proc(p, main: string, request_id: u64, remove: bool) {
+wt_cleanup_start :: proc(p, main: string, request_id: u64, remove: bool, caller: Caller = {kind = .UI}) {
 	wt_set_error(p, "")
 	wt_busy[strings.clone(p)] = remove ? .Removing : .Checking
 	window_state_changed()
@@ -877,12 +881,13 @@ wt_cleanup_start :: proc(p, main: string, request_id: u64, remove: bool) {
 		path, main: string,
 		request_id: u64,
 		remove:     bool,
+		caller:     Caller,
 	}
 	h := runtime.heap_allocator()
-	job := new_clone(Job{strings.clone(p, h), strings.clone(main, h), request_id, remove}, h)
+	job := new_clone(Job{strings.clone(p, h), strings.clone(main, h), request_id, remove, caller}, h)
 	thread.run_with_poly_data(job, proc(job: ^Job) {
 		h := runtime.heap_allocator()
-		d := Worktree_Cleanup_Done{path = job.path, main = job.main, request_id = job.request_id, remove = job.remove}
+		d := Worktree_Cleanup_Done{path = job.path, main = job.main, request_id = job.request_id, remove = job.remove, caller = job.caller}
 		d.branch, d.ignored, d.err = wt_cleanup_git(job.path, job.main)
 		if d.err == "" && job.remove {
 			if _, ok := git_run_for(job.main, WT_REMOVE_TIMEOUT, "worktree", "remove", job.path); !ok {
@@ -923,7 +928,8 @@ wt_cleanup_done :: proc(c: Worktree_Cleanup_Done) -> (r: Result, changed: bool) 
 	} else if !c.remove {
 		what := fmt.tprintf("Remove worktree %s and delete merged branch %s?", fs_display(c.path), c.branch)
 		if c.ignored != "" do what = fmt.tprintf("%s It also deletes %s.", what, c.ignored)
-		gr, _, gch := confirm_gate(Worktree_Cleanup{path = c.path}, .Delete, {kind = .UI}, "", what)
+		asker := c.caller.kind != .None ? c.caller : Caller{kind = .UI}
+		gr, _, gch := confirm_gate(Worktree_Cleanup{path = c.path}, .Delete, asker, "", what)
 		r = gr
 		changed ||= gch
 	} else {

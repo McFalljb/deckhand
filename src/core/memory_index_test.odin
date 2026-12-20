@@ -881,24 +881,24 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	}
 	for invalid in ([]Project{{id = 40, cwd = proj_a}, {id = 40, cwd = proj_b, missing = true}, {id = 40, cwd = proj_b, machine = 1}, {id = 40, cwd = proj_b, group = .Chats}, {id = 40}}) {
 		append(&state.projects, invalid)
-		testing.expect(t, !run_command(Set_Project_Memory_Link{10, 40, true}, ui).ok)
+		testing.expect(t, !run_command(Set_Project_Memory_Link{project_id = 10, target_project_id = 40, linked = true}, ui).ok)
 		pop(&state.projects)
 	}
-	for id in ([]u64{0, 10, 999}) do testing.expect(t, !run_command(Set_Project_Memory_Link{10, id, true}, ui).ok)
+	for id in ([]u64{0, 10, 999}) do testing.expect(t, !run_command(Set_Project_Memory_Link{project_id = 10, target_project_id = id, linked = true}, ui).ok)
 	testing.expect_value(t, len(state.settings.memory_project_links), 0)
 
 	// B-C must never grant A access to C, even while A-B is linked. Check default,
 	// linked, then unlinked again with warm query snapshots and already-known handles.
-	testing.expect(t, run_command(Set_Project_Memory_Link{30, 20, true}, ui).ok)
+	testing.expect(t, run_command(Set_Project_Memory_Link{project_id = 30, target_project_id = 20, linked = true}, ui).ok)
 	for linked, step in ([]bool{false, true, false}) {
 		gen, sg := persist.gen, settings_gen
 		if step > 0 {
-			testing.expect(t, run_command(Set_Project_Memory_Link{20, 10, linked}, ui).ok)
+			testing.expect(t, run_command(Set_Project_Memory_Link{project_id = 20, target_project_id = 10, linked = linked}, ui).ok)
 			testing.expect_value(t, persist.gen, gen + 1)
 			testing.expect_value(t, settings_gen, sg + 1)
 		}
 		gen, sg = persist.gen, settings_gen
-		testing.expect(t, run_command(Set_Project_Memory_Link{10, 20, linked}, ui).ok)
+		testing.expect(t, run_command(Set_Project_Memory_Link{project_id = 10, target_project_id = 20, linked = linked}, ui).ok)
 		testing.expect(t, persist.gen == gen && settings_gen == sg)
 		testing.expect_value(t, run_command(Memory_Read_Session{session_id = alpha_sid}, {kind = .Panel, tab_id = 201}).ok, linked)
 		for all in ([]bool{false, true}) {
@@ -1017,7 +1017,7 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 		pending := run_command(beta_events, proj_alpha_tab, request_id = 7801)
 		testing.expect(t, pending.ok && pending.pending)
 		if queued do testing.expect(t, memory_query_wait())
-		testing.expect(t, run_command(Set_Project_Memory_Link{10, 20, false}, ui).ok)
+		testing.expect(t, run_command(Set_Project_Memory_Link{project_id = 10, target_project_id = 20, linked = false}, ui).ok)
 		if !queued {
 			sync.atomic_store(&memory_query_test_hold_mu, nil)
 			sync.unlock(&hold)

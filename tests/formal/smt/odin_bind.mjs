@@ -8,8 +8,9 @@
  *     `Safety_Dial`, and all 7 `Tool_Fact_*` enums)
  *   - Exact bit-packing shifts, masks, and total bit width (`tool_call_facts_pack`
  *     vs `tool_call_facts_unpack` agreement)
- *   - Exact `WEB_USER_HERE_OK` and `WEB_REFUSED` command lists (cross-checked
- *     against `COMMAND_SPECS` in `src/core/command_table.odin`)
+ *   - Exact `WEB_USER_HERE_OK`, `WEB_USER_CONTROL_OK`, `HUB_UI_USER_CONTROL_OK`, and
+ *     `WEB_REFUSED` command lists (cross-checked against `COMMAND_SPECS` in
+ *     `src/core/command_table.odin`)
  *   - Exact production guard expressions in `machine_mirror.odin`, `tool_calls.odin`,
  *     `commands.odin`,
  *     `safety_dial.odin`, and `scope.odin`
@@ -338,11 +339,15 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
   }
 
   const webUserHereOk = extractStringArray(commandsPath, commandsSrc, 'WEB_USER_HERE_OK');
+  const webUserControlOk = extractStringArray(commandsPath, commandsSrc, 'WEB_USER_CONTROL_OK');
+  const hubUiUserControlOk = extractStringArray(commandsPath, commandsSrc, 'HUB_UI_USER_CONTROL_OK');
   const webRefused = extractStringArray(commandsPath, commandsSrc, 'WEB_REFUSED');
 
-  // Cross-check WEB_USER_HERE_OK and WEB_REFUSED against COMMAND_SPECS in command_table.odin
+  // Cross-check WEB_USER_HERE_OK, WEB_USER_CONTROL_OK, HUB_UI_USER_CONTROL_OK, and WEB_REFUSED
+  // against COMMAND_SPECS in command_table.odin
   const cmdWhoMap = extractCommandWhoMap(cmdTableSrc);
   const webUserHereSet = new Set(webUserHereOk);
+  const webUserControlSet = new Set(webUserControlOk);
   for (const cmd of webUserHereOk) {
     const who = cmdWhoMap.get(cmd);
     if (who !== 'User_Here') {
@@ -351,10 +356,36 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
       );
     }
   }
+  for (const cmd of webUserControlOk) {
+    const who = cmdWhoMap.get(cmd);
+    if (who !== 'User_Control') {
+      throw new Error(
+        `Odin source binding drift: WEB_USER_CONTROL_OK command "${cmd}" has who=.${who ?? 'MISSING'} in ${cmdTablePath} (expected .User_Control)`,
+      );
+    }
+    if (webUserHereSet.has(cmd)) {
+      throw new Error(
+        `Odin source binding drift in ${commandsPath}: "${cmd}" appears in both WEB_USER_HERE_OK and WEB_USER_CONTROL_OK`,
+      );
+    }
+  }
+  for (const cmd of hubUiUserControlOk) {
+    const who = cmdWhoMap.get(cmd);
+    if (who !== 'User_Control') {
+      throw new Error(
+        `Odin source binding drift: HUB_UI_USER_CONTROL_OK command "${cmd}" has who=.${who ?? 'MISSING'} in ${cmdTablePath} (expected .User_Control)`,
+      );
+    }
+  }
   for (const cmd of webRefused) {
     if (webUserHereSet.has(cmd)) {
       throw new Error(
         `Odin source binding drift in ${commandsPath}: "${cmd}" appears in both WEB_USER_HERE_OK and WEB_REFUSED`,
+      );
+    }
+    if (webUserControlSet.has(cmd)) {
+      throw new Error(
+        `Odin source binding drift in ${commandsPath}: "${cmd}" appears in both WEB_USER_CONTROL_OK and WEB_REFUSED`,
       );
     }
     const who = cmdWhoMap.get(cmd);
@@ -369,11 +400,13 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
   requireSnippets(commandsPath, commandsSrc, [
     'caller_from_hub :: proc(c: Caller) -> bool {return c.hub || window_link_hub()}',
     'caller_from_web :: proc(c: Caller) -> bool {return c.web || (c.kind == .UI && window_link_web())}',
+    'hub_ui_user_control_ok :: proc(caller: Caller, type: string) -> bool { if caller.kind != .UI do return false for x in HUB_UI_USER_CONTROL_OK do if x == type do return true return false }',
     'for x in WEB_REFUSED do if x == type do return false',
-    'if who != .User_Here do return true',
-    'for x in WEB_USER_HERE_OK do if x == type do return true',
+    'if who == .User_Here { for x in WEB_USER_HERE_OK do if x == type do return true return false }',
+    'if who == .User_Control { for x in WEB_USER_CONTROL_OK do if x == type do return true return false }',
     'if caller.kind == .None do return false',
     'if spec.who == .User_Here && caller_from_hub(caller) do return false',
+    'if spec.who == .User_Control && (((caller.hub || (caller.kind == .UI && window_link_hub())) && !hub_ui_user_control_ok(caller, spec.type)) || caller.job_run != 0) do return false',
     'if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false',
   ]);
 
@@ -381,6 +414,7 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
     'if kind == .Tab_Host || kind == .None do return false',
     'case .User, .User_Here: return kind == .UI || kind == .Internal',
     'case .Own_Session: return kind != .App',
+    'case .User_Control: return kind == .UI || kind == .Control || kind == .Internal',
   ]);
 
   requireSnippets(dialPath, dialSrc, [
@@ -397,6 +431,8 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
     callerKindMax: callerKind.max,
     commandWho: commandWho.map,
     webUserHereOk,
+    webUserControlOk,
+    hubUiUserControlOk,
     webRefused,
     webRefusedWho: Object.fromEntries(webRefused.map((c) => [c, cmdWhoMap.get(c)])),
   };
@@ -481,6 +517,24 @@ export async function runOdinBindingRedFirstTests({
     }
     if (!threw) {
       throw new Error('RED-FIRST FAILURE: mutating WEB_USER_HERE_OK did NOT fail binding!');
+    }
+    checks += 1;
+  }
+
+  // 5. Mutate WEB_USER_CONTROL_OK in commands.odin to include a non-User_Control command:
+  //    source binding MUST fail RED immediately!
+  {
+    const orig = readSource('src/core/commands.odin');
+    const mutated = orig.replace('"restore_path"', '"instructions_set"');
+    if (mutated === orig) throw new Error('Red-first test setup error: WEB_USER_CONTROL_OK not mutated');
+    let threw = false;
+    try {
+      extractAuthorityAndMergeBindings({ 'src/core/commands.odin': mutated });
+    } catch (err) {
+      if (String(err.message).includes('WEB_USER_CONTROL_OK')) threw = true;
+    }
+    if (!threw) {
+      throw new Error('RED-FIRST FAILURE: mutating WEB_USER_CONTROL_OK did NOT fail binding!');
     }
     checks += 1;
   }

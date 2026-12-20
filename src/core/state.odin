@@ -354,12 +354,13 @@ Pending_Confirmation :: struct {
 Command_Class :: enum {
 	Tab_Close,
 	Session_Restart, // reload or restart pi tabs (pi_reload, pi_reload_all, pi_restart_updated)
-	Settings_Write, // later: edit pi settings
+	Settings_Write, // project/harness/agent/memory settings & links
 	App_Quit,
-	Delete, // delete_path (to the Trash); later: remove projects, sessions
-	Fs_Write, // a bound control caller creating or renaming outside its own project
+	Delete, // delete_path (to the Trash), worktree_cleanup, permanent purges, service_delete
+	Fs_Write, // a bound control caller creating or renaming outside its own project, dry docks, restore_path, instruction_plan apply
 	Open_Link, // a Markdown tab's web or mail link followed by a caller other than the user
 	Panel_Action, // a structured panel row's confirmed action (panel.action)
+	Library_Write, // reversible workspace/library edits (skills, memory curation, subagents, catalog, templates, jobs, services)
 }
 
 // How a caller's destructive commands of one class are confirmed.

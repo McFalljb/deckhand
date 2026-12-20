@@ -671,11 +671,11 @@ workspace_json :: proc() -> string {
 	for ck in Caller_Kind {
 		if ck == .None || ck == .UI || ck == .Internal || ck == .Tab_Host || ck == .Mod do continue
 		set := false
-		for cl in Command_Class do if st.confirm[ck][cl] != .Ask do set = true
+		for cl in Command_Class do if st.confirm[ck][cl] != confirm_default_for(st.permission_level, ck, cl) do set = true
 		if !set do continue
 		k(&w, enum_wire_name(ck))
 		open_obj(&w)
-		for cl in Command_Class do if st.confirm[ck][cl] != .Ask do ks(&w, enum_wire_name(cl), enum_wire_name(st.confirm[ck][cl]))
+		for cl in Command_Class do if st.confirm[ck][cl] != confirm_default_for(st.permission_level, ck, cl) do ks(&w, enum_wire_name(cl), enum_wire_name(st.confirm[ck][cl]))
 		close_obj(&w)
 	}
 	close_obj(&w)
@@ -887,6 +887,11 @@ workspace_restore :: proc(text: string) -> string {
 	if st, is := root["settings"].(json.Object); is {
 		// Older workspaces omitted Graphite and System. Keep their appearance on upgrade.
 		state.settings.theme = .Graphite
+		// Load permission_level (and legacy dials) before confirm so explicit per-class overrides win.
+		if pl, pok := enum_of(st, "permission_level", PERMISSION_LEVEL_NAMES); pok do run(Set_Permission_Level{level = pl})
+		if dm, dok := enum_of(st, "dial_mods", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Mods, level = dm})
+		if dam, dok := enum_of(st, "dial_atlas_memory", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Atlas_Memory, level = dam})
+		if das, dok := enum_of(st, "dial_atlas_skills", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Atlas_Skills, level = das})
 		if cf, cok := st["confirm"].(json.Object); cok {
 			for ck in Caller_Kind {
 				if ck == .None || ck == .UI || ck == .Internal do continue
@@ -1012,10 +1017,6 @@ workspace_restore :: proc(text: string) -> string {
 			n :: proc(o: json.Object, k: string) -> Maybe(int) {if v, ok := f(o, k).?; ok && v > 0 do return int(v); return nil}
 			run(Set_Job_Limits{max_cost = f(lo, "max_cost"), day = f(lo, "day"), week = f(lo, "week"), month = f(lo, "month"), timeout = i(lo, "timeout"), stall = i(lo, "stall"), max_turns = n(lo, "max_turns"), concurrency = n(lo, "concurrency"), loop_calls = n(lo, "loop_calls"), fail_pause = n(lo, "fail_pause")})
 		}
-		if pl, pok := enum_of(st, "permission_level", PERMISSION_LEVEL_NAMES); pok do run(Set_Permission_Level{level = pl})
-		if dm, dok := enum_of(st, "dial_mods", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Mods, level = dm})
-		if dam, dok := enum_of(st, "dial_atlas_memory", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Atlas_Memory, level = dam})
-		if das, dok := enum_of(st, "dial_atlas_skills", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Atlas_Skills, level = das})
 		if me, mok := st["mods_enabled"].(json.Boolean); mok do run(Set_Mods_Enabled{on = bool(me)})
 		if mrt, mrok := st["mods_resumed_ts"].(json.Integer); mrok && mrt > 0 {
 			state.settings.mods_resumed_ts = i64(mrt)

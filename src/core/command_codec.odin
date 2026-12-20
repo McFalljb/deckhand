@@ -504,3 +504,42 @@ cmd_sibling :: proc(info: ^Cmd_Info, cmd: ^Command, name: string) -> rawptr {
 	for &f in info.fields do if f.name == name do return rawptr(uintptr(cmd) + f.offset)
 	panic("command_codec: no such field")
 }
+
+// Reads the `confirm` token field of a Command variant, if it has a string `confirm` field.
+command_confirm_token :: proc(cmd: Command) -> (token: string, has_field: bool) {
+	info := command_info(cmd)
+	if info == nil do return "", false
+	c := cmd
+	for &f in info.fields {
+		if f.name == "confirm" && f.ti.id == typeid_of(string) {
+			return (^string)(uintptr(&c) + f.offset)^, true
+		}
+	}
+	return "", false
+}
+
+// Clears the `confirm` token field of `cmd` in place (for target comparison).
+command_clear_confirm :: proc(cmd: ^Command) {
+	info := command_info(cmd^)
+	if info == nil do return
+	for &f in info.fields {
+		if f.name == "confirm" && f.ti.id == typeid_of(string) {
+			(^string)(uintptr(cmd) + f.offset)^ = ""
+			return
+		}
+	}
+}
+
+// Clones `cmd` and sets its `confirm` token field to `token`, if it has one.
+command_with_confirm :: proc(cmd: Command, token: string, allocator := context.temp_allocator) -> (out: Command, ok: bool) {
+	info := command_info(cmd)
+	if info == nil do return nil, false
+	out = command_clone(cmd, allocator)
+	for &f in info.fields {
+		if f.name == "confirm" && f.ti.id == typeid_of(string) {
+			(^string)(uintptr(&out) + f.offset)^ = strings.clone(token, allocator)
+			return out, true
+		}
+	}
+	return out, false
+}

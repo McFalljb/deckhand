@@ -108,7 +108,8 @@ sv_preview_digest :: proc(t: ^testing.T, name, project_root: string) -> (digest:
 	return digest, obj
 }
 
-// (a) Strict .User_Here authority: .Panel, .Mod, .Control, .Script, and remote .UI (hub/web) refused.
+// (a) Strict .User_Control authority: .Panel, .Mod, hub/job .Control, .Script, and remote .UI (hub/web) refused;
+// local .UI and local non-job .Control admitted.
 @(test)
 skill_verify_refuses_non_local_callers :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
@@ -123,7 +124,8 @@ skill_verify_refuses_non_local_callers :: proc(t: ^testing.T) {
 		{kind = .Panel, tab_id = 1},
 		{kind = .Panel, tab_id = 2, claude = true},
 		{kind = .Mod, mod_id = "super-mod", mod_caps = MOD_CAPS_ALL},
-		{kind = .Control},
+		{kind = .Control, hub = true},
+		{kind = .Control, job_run = 42},
 		{kind = .Script},
 		{kind = .UI, hub = true},
 		{kind = .UI, web = true},
@@ -136,6 +138,10 @@ skill_verify_refuses_non_local_callers :: proc(t: ^testing.T) {
 	r_ok := run_command(cmd, {kind = .UI})
 	d_ok := sv_parse_data(t, r_ok)
 	testing.expect_value(t, sv_str(d_ok, "status"), "idle")
+
+	r_ctl := run_command(cmd, {kind = .Control})
+	d_ctl := sv_parse_data(t, r_ctl)
+	testing.expect_value(t, sv_str(d_ctl, "status"), "idle")
 }
 
 // (b) Table-driven validator tests: positive plain-operand allowlist AND every Round 2 bypass rejected.

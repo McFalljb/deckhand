@@ -70,6 +70,7 @@ Service :: struct {
 	toml:        string, // the approved spec's text
 	approved_at: i64,
 	created_by:  string,
+	approved_by: string,
 	// from the approved spec
 	name, description, open: string,
 	ports:       []int,
@@ -187,7 +188,7 @@ svc_inst_free :: proc(i: ^Service_Instance) {
 
 @(private = "file")
 svc_free :: proc(s: ^Service) {
-	for x in ([]string{s.id, s.slug, s.hash, s.argv0, s.toml, s.created_by, s.name, s.description, s.open, s.note, s.lock_note, s.file_text, s.extra}) do delete(x)
+	for x in ([]string{s.id, s.slug, s.hash, s.argv0, s.toml, s.created_by, s.approved_by, s.name, s.description, s.open, s.note, s.lock_note, s.file_text, s.extra}) do delete(x)
 	delete(s.ports)
 	for e in s.pass_env do delete(e)
 	delete(s.pass_env)
@@ -304,6 +305,7 @@ services_load :: proc() {
 		s.hash, s.argv0, s.toml = strings.clone(hash), strings.clone(argv0), strings.clone(toml)
 		s.approved_at = int_of(o, "approved_at")
 		s.created_by = strings.clone(str(o, "created_by") != "" ? str(o, "created_by") : "user")
+		s.approved_by = strings.clone(str(o, "approved_by") != "" ? str(o, "approved_by") : "user")
 		svc_apply_spec(s, spec)
 		s.m.approved = svc_hash_id(hash)
 		s.m.stopped_by_user, _ = o["stopped_by_user"].(json.Boolean)
@@ -316,7 +318,7 @@ services_load :: proc() {
 		s.m.live = s.inst.pid != 0
 		s.m.inst_hash = svc_hash_id(s.inst.hash)
 		s.m.prev = s.prev.pid != 0
-		s.extra = others(o, {"id", "owner", "created_by", "hash", "argv0", "approved_at", "stopped_by_user", "restarts", "last_exit", "instance", "previous", "toml"})
+		s.extra = others(o, {"id", "owner", "created_by", "approved_by", "hash", "argv0", "approved_at", "stopped_by_user", "restarts", "last_exit", "instance", "previous", "toml"})
 		append(&services.list, s)
 	}
 }
@@ -341,6 +343,8 @@ services_save :: proc() {
 		json_quote(&b, s.id)
 		strings.write_string(&b, `,"owner":"user","created_by":`)
 		json_quote(&b, s.created_by)
+		strings.write_string(&b, `,"approved_by":`)
+		json_quote(&b, s.approved_by != "" ? s.approved_by : "user")
 		strings.write_string(&b, `,"hash":`)
 		json_quote(&b, s.hash)
 		strings.write_string(&b, `,"argv0":`)
@@ -1346,11 +1350,13 @@ Service_Restart_Cmd :: struct {
 	id: string,
 }
 Service_Save :: struct {
-	id:   string `cmd:"omit"`, // "" = a new service
-	toml: string `cmd:"log=bytes,full"`, // the spec's text: its size in the log, whole on the wire
+	id:      string `cmd:"omit"`, // "" = a new service
+	toml:    string `cmd:"log=bytes,full"`, // the spec's text: its size in the log, whole on the wire
+	confirm: string `cmd:"omit,red=token"`,
 }
 Service_Delete :: struct {
-	id: string,
+	id:      string,
+	confirm: string `cmd:"omit,red=token"`,
 }
 
 @(private = "file")
@@ -1490,7 +1496,25 @@ apply_service_run :: proc(id: string, kind: Svc_Ev_Kind) -> (Result, bool) {
 	return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s"}}`, id, st)}, true
 }
 
-apply_service_save :: proc(c: Service_Save) -> (Result, bool) {
+@(private = "file")
+service_save_confirm_summary :: proc(existing: ^Service, spec: Service_Spec) -> string {
+	raw_cmd := spec.cmd != "" ? spec.cmd : strings.join(spec.argv, " ", context.temp_allocator)
+	clean_cmd := one_line(raw_cmd, context.temp_allocator)
+	cmd_preview := len(clean_cmd) > 80 ? strings.concatenate({cut_utf8(clean_cmd, 80), "…"}, context.temp_allocator) : clean_cmd
+	cwd_part := ""
+	if spec.cwd != "" {
+		clean_cwd := one_line(spec.cwd, context.temp_allocator)
+		cwd_preview := len(clean_cwd) > 60 ? strings.concatenate({cut_utf8(clean_cwd, 60), "…"}, context.temp_allocator) : clean_cwd
+		cwd_part = fmt.tprintf(" in %q", cwd_preview)
+	}
+	autostart := spec.start == .Deckhand ? "on" : "off"
+	if existing != nil {
+		return fmt.tprintf("save service %q (%s) running %q%s (autostart: %s)?", spec.name, existing.id, cmd_preview, cwd_part, autostart)
+	}
+	return fmt.tprintf("create service %q running %q%s (autostart: %s)?", spec.name, cmd_preview, cwd_part, autostart)
+}
+
+apply_service_save :: proc(c: Service_Save, caller: Caller) -> (Result, bool) {
 	if !services.loaded do services_load()
 	if home_root == "" do return fail("no data folder"), false
 	spec, ok, why := service_spec_parse(c.toml)
@@ -1511,31 +1535,44 @@ apply_service_save :: proc(c: Service_Save) -> (Result, bool) {
 	for o in services.list do if o != s {
 		for p in spec.ports do if service_port_listed(o.ports, p) do return fail(fmt.tprintf("port %d is %s's already (two services never declare the same port)", p, o.name)), false
 	}
+	confirm_changed := false
+	if (caller.kind != .UI && caller.kind != .Internal) || c.confirm != "" {
+		gr, proceed, gch := confirm_gate(c, .Fs_Write, caller, c.confirm, service_save_confirm_summary(s, spec))
+		if !proceed do return gr, gch
+		confirm_changed = gch
+	}
 	slug := s != nil ? s.slug : ""
 	if s == nil {
 		base := service_slug_of(spec.name)
 		slug = base
 		for n := 2; services_find(fmt.tprintf("u/%s", slug)) != nil || os.exists(service_dir(slug)); n += 1 do slug = fmt.tprintf("%s-%d", base[:min(len(base), 36)], n)
 	}
-	if !svc_private_dir(fmt.tprintf("%s/%s", svc_data(), SERVICES_DIR)) || !svc_private_dir(service_dir(slug)) do return fail("its folder cannot be made"), false
-	if w := write_atomic(service_spec_path(slug), c.toml); w != "" do return fail(fmt.tprintf("cannot write service.toml: %s", w)), false
+	if !svc_private_dir(fmt.tprintf("%s/%s", svc_data(), SERVICES_DIR)) || !svc_private_dir(service_dir(slug)) do return fail("its folder cannot be made"), confirm_changed
+	if w := write_atomic(service_spec_path(slug), c.toml); w != "" do return fail(fmt.tprintf("cannot write service.toml: %s", w)), confirm_changed
 	hash := service_spec_hash(c.toml, argv0)
+	by_user := caller.kind == .UI || caller.kind == .Internal
+	actor := by_user ? "user" : "atlas"
 	fresh := s == nil
 	if fresh {
 		s = new(Service)
 		s.id, s.slug = strings.clone(fmt.tprintf("u/%s", slug)), strings.clone(slug)
-		s.created_by = strings.clone("user")
+		s.created_by = strings.clone(actor)
 		append(&services.list, s)
 	}
 	svc_set(&s.hash, hash)
 	svc_set(&s.argv0, argv0)
 	svc_set(&s.toml, c.toml)
 	svc_set(&s.file_text, "")
+	svc_set(&s.approved_by, actor)
 	s.approved_at = time.to_unix_seconds(time.now())
 	svc_apply_spec(s, spec)
 	s.file_at = time.tick_now()
 	services.dirty, services.rows = true, true
-	log_fln("Deckhand: service %s saved (spec %s), approved by the local user", s.id, hash[:12])
+	if by_user {
+		log_fln("Deckhand: service %s saved (spec %s), approved by the local user", s.id, hash[:12])
+	} else {
+		log_fln("Deckhand: service %s saved (spec %s), auto-approved by %s", s.id, hash[:12], actor)
+	}
 	note := ""
 	if fresh {
 		s.m.approved = svc_hash_id(hash)

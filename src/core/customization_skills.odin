@@ -65,13 +65,15 @@ Skill_Remove :: struct {
 	source_path:      string `cmd:"omit,red=path"`,  // for kind="native"
 	expected_version: int    `cmd:"omit,nonneg"`,    // for kind="deckhand" (optional CAS; >0 enforces)
 	cleanup_symlinks: bool   `cmd:"omit"`,           // for kind="native"
+	confirm:          string `cmd:"omit,red=token"`,
 }
 
 // Permanently deletes an archived, unlocked Deckhand skill's folder (Settings › Skills › Archived ›
-// Delete permanently). Local user only; not undoable.
+// Delete permanently). Local user or local non-job control; not undoable.
 Skill_Purge :: struct {
 	name:             string `cmd:"red=bytes"`,
 	expected_version: int    `cmd:"omit,nonneg"`, // optional CAS; >0 enforces
+	confirm:          string `cmd:"omit,red=token"`,
 }
 
 // ---- constants & data structures ----
@@ -946,8 +948,8 @@ native_skill_can_remove :: proc(ns: Native_Skill_Item) -> bool {
 }
 
 skill_remove_apply :: proc(c: Skill_Remove, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can remove skills"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can remove skills"), false
 	}
 	kind := strings.to_lower(strings.trim_space(c.kind), context.temp_allocator)
 	switch kind {
@@ -1046,8 +1048,8 @@ skill_remove_deckhand :: proc(c: Skill_Remove) -> (Result, bool) {
 }
 
 skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can permanently delete skills"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can permanently delete skills"), false
 	}
 	name := strings.trim_space(c.name)
 	if !skill_name_ok(name) {

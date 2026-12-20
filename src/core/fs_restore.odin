@@ -102,9 +102,11 @@ trashed_same :: proc(t: Fs_Trashed) -> bool {
 	return true
 }
 
-// Who may restore: the user, in this window or a paired browser (which acts as the user); never
-// another machine's core, a script, an agent or Deckhand itself.
-fs_restore_may :: proc(caller: Caller) -> bool {return caller.kind == .UI && !caller_from_hub(caller)}
+// Who may restore: the user (in this window or a paired browser) or local interactive non-job
+// control (Atlas); never another machine's core, a script, a tab agent, a job run, or Deckhand itself.
+fs_restore_may :: proc(caller: Caller) -> bool {
+	return (caller.kind == .UI && !caller_from_hub(caller)) || (caller.kind == .Control && !caller.hub && caller.job_run == 0)
+}
 
 // Moves the item of a restore id back to where it was. path: that path.
 fs_restore :: proc(id: string, caller: Caller) -> (path: string, err: string) {

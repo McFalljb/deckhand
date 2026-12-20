@@ -76,7 +76,8 @@ Set_Mods_Paused :: struct {
 }
 
 Set_Prompt_Recall :: struct {
-	on: bool,
+	on:      bool,
+	confirm: string `cmd:"omit,red=token"`,
 }
 
 Memory_Project_Link :: struct {
@@ -85,7 +86,8 @@ Memory_Project_Link :: struct {
 
 Set_Project_Memory_Link :: struct {
 	project_id, target_project_id: u64,
-	linked: bool,
+	linked:  bool,
+	confirm: string `cmd:"omit,red=token"`,
 }
 
 permission_level :: proc() -> Permission_Level {
@@ -96,6 +98,44 @@ permission_level_from_dials :: proc(mods, mem, skills: Safety_Dial) -> Permissio
 	if mods == .Free && mem == .Free && skills == .Free do return .Free
 	if mods == .Strict || mem == .Strict || skills == .Strict do return .Strict
 	return .Balanced
+}
+
+// Confirmation default for (level, caller, class). Non-control callers default to .Ask;
+// .Control follows the permission_level matrix:
+//   Strict:   Library_Write=.Ask,  Settings_Write=.Ask,  Fs_Write=.Ask,  Session_Restart=.Ask,  Delete=.Ask
+//   Balanced: Library_Write=.Auto, Settings_Write=.Ask,  Fs_Write=.Ask,  Session_Restart=.Ask,  Delete=.Ask
+//   Free:     Library_Write=.Auto, Settings_Write=.Auto, Fs_Write=.Auto, Session_Restart=.Auto, Delete=.Auto
+PERMISSION_LEVEL_CONFIRM_CLASSES :: [?]Command_Class{.Library_Write, .Settings_Write, .Fs_Write, .Session_Restart, .Delete}
+
+confirm_default_for :: proc(level: Permission_Level, caller: Caller_Kind, class: Command_Class) -> Confirm_Mode {
+	if caller != .Control do return .Ask
+	switch level {
+	case .Strict:
+		return .Ask
+	case .Balanced:
+		if class == .Library_Write do return .Auto
+		return .Ask
+	case .Free:
+		switch class {
+		case .Library_Write, .Settings_Write, .Fs_Write, .Session_Restart, .Delete:
+			return .Auto
+		case .Tab_Close, .App_Quit, .Open_Link, .Panel_Action:
+			return .Ask
+		}
+	}
+	return .Ask
+}
+
+apply_permission_level_confirm_defaults :: proc(level: Permission_Level) -> bool {
+	changed := false
+	for cl in PERMISSION_LEVEL_CONFIRM_CLASSES {
+		want := confirm_default_for(level, .Control, cl)
+		if state.settings.confirm[.Control][cl] != want {
+			state.settings.confirm[.Control][cl] = want
+			changed = true
+		}
+	}
+	return changed
 }
 
 // Undo-rate circuit breaker thresholds for mods (mod_host.odin) and delegated grants
@@ -137,10 +177,18 @@ apply_set_permission_level :: proc(c: Set_Permission_Level) -> (Result, bool) {
 	case .Free:     dial = .Free
 	case:           return fail("unknown permission level"), false
 	}
+	confirm_differs := false
+	for cl in PERMISSION_LEVEL_CONFIRM_CLASSES {
+		if state.settings.confirm[.Control][cl] != confirm_default_for(c.level, .Control, cl) {
+			confirm_differs = true
+			break
+		}
+	}
 	if state.settings.permission_level == c.level &&
 		state.settings.dial_mods == dial &&
 		state.settings.dial_atlas_memory == dial &&
-		state.settings.dial_atlas_skills == dial {
+		state.settings.dial_atlas_skills == dial &&
+		!confirm_differs {
 		return {ok = true}, false
 	}
 	prev := state.settings.permission_level
@@ -148,6 +196,7 @@ apply_set_permission_level :: proc(c: Set_Permission_Level) -> (Result, bool) {
 	state.settings.dial_mods = dial
 	state.settings.dial_atlas_memory = dial
 	state.settings.dial_atlas_skills = dial
+	_ = apply_permission_level_confirm_defaults(c.level)
 	if prev == .Free && c.level != .Free {
 		mod_host_enforce_agent_cap()
 	}
@@ -179,6 +228,7 @@ apply_set_safety_dial :: proc(c: Set_Safety_Dial) -> (Result, bool) {
 	next := permission_level_from_dials(state.settings.dial_mods, state.settings.dial_atlas_memory, state.settings.dial_atlas_skills)
 	if state.settings.permission_level != next {
 		state.settings.permission_level = next
+		_ = apply_permission_level_confirm_defaults(next)
 		changed = true
 	}
 	if prev == .Free && next != .Free {

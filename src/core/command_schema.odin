@@ -24,7 +24,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.type == "notify_post" do return false
 	if caller.job_run != 0 && job_command_type(s.type) do return false // a job run's connection (jobs_control.odin)
 	if s.who == .User_Here && caller_from_hub(caller) do return false
-	if s.who == .User_Control && (caller.hub || (caller.kind == .UI && window_link_hub()) || caller.job_run != 0) do return false
+	if s.who == .User_Control && (((caller.hub || (caller.kind == .UI && window_link_hub())) && !hub_ui_user_control_ok(caller, s.type)) || caller.job_run != 0) do return false
 	if s.type == "service_logs" && (caller.hub || (caller.kind == .UI && window_link_hub()) || caller.job_run != 0) do return false
 	if caller_from_web(caller) && !web_may_run(s.type, s.who) do return false
 	if s.who == .Report && pi_report_refused(caller) do return false
@@ -43,7 +43,7 @@ hello_method :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if (s.type == "memory_note" || s.type == "memory_timeline" || s.type == "memory_nap") && caller.hub do return false
 	if caller.web && !web_may_run(s.type, s.who) do return false
 	if s.who == .User_Here && caller.hub do return false
-	if s.who == .User_Control && (caller.hub || caller.job_run != 0) do return false
+	if s.who == .User_Control && ((caller.hub && !hub_ui_user_control_ok(caller, s.type)) || caller.job_run != 0) do return false
 	if s.type == "service_logs" && caller.hub do return false
 	if s.who == .Report && (caller.hub || caller.web) do return false // a pi tab's reports (pi_report_refused)
 	return true

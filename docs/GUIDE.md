@@ -2726,7 +2726,14 @@ run in progress. **Edit limits…** opens the limits and safety stops. **Save li
 only the changed values together. **Cancel** or Esc discards those changes.
 
 Under **Safety → Policies · Safety dials**, choose Strict, Balanced or Free (`set_permission_level`
-for the unified permission level, or `set_safety_dial` per legacy area). A paired browser shows the levels read-only, with the selected level named beside each dial (for example, **Current: Balanced**). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
+for the unified permission level, or `set_safety_dial` per legacy area). Changing the permission
+level also sets Atlas's default confirmation policy across `library_write`, `settings_write`,
+`fs_write`, `session_restart`, and `delete`: **Strict** asks for all five in the confirmation bar,
+**Balanced** auto-runs reversible `library_write` edits while asking for settings/links, filesystem
+writes, restarts, and permanent deletes, and **Free** auto-runs all five (while keeping Trust-Root
+settings strictly Mac-only and preventing unattended job runs from auto-running deletes). You can
+still override any individual class afterwards under **Safety → Confirmations** (`set_confirm_policy`).
+A paired browser shows the levels read-only, with the selected level named beside each dial (for example, **Current: Balanced**). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
 Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
 choose **Resume mods** to allow them again. Paired browsers can check mods and stop mod hosts too.
 
@@ -3861,7 +3868,7 @@ USER.md**, **Move to Recall**, **Archive** or **Forget**.
 
 - **Timelines → Browse timelines** on your Mac shows pending counts. Choose Atlas, Chats
   or a project to read its diary. **Zoom** opens a block. **Forget summary**
-  (`memory_forget_block`, local user only) invalidates that summary and its ancestors
+  (`memory_forget_block`, local user and local non-job control) invalidates that summary and its ancestors
   for recomputation. It does not erase the original entries.
 - **Remember** saves a fact or preference. Use the timeline for diary entries.
 - **Edit** updates the version you opened (`op = "update"`). If someone changed it meanwhile,

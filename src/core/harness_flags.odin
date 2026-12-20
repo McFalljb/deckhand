@@ -35,6 +35,7 @@ Set_Harness_Model :: struct {
 	harness:  Harness `cmd:"names=harness,codec=harness_key"`,
 	model:    string `cmd:"log=bytes,full"`,
 	thinking: string `cmd:"log=bytes,full"`,
+	confirm:  string `cmd:"omit,red=token"`,
 }
 
 FLAGS_TEXT_MAX :: 4096

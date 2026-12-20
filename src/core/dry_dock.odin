@@ -154,10 +154,12 @@ Dry_Dock_Recipe_Save :: struct {
 	description:    string   `cmd:"omit,red=bytes"`,
 	resources:      []string `cmd:"log=len,full,codec=raw_list"`, // [{alias, method, source_path, branch?}]
 	tool_overrides: []string `cmd:"omit,red=len"`, // "tool_id=on" | "tool_id=off"
+	confirm:        string   `cmd:"omit,red=token"`,
 }
 
 Dry_Dock_Recipe_Delete :: struct {
-	id: string `cmd:"red=bytes"`,
+	id:      string `cmd:"red=bytes"`,
+	confirm: string `cmd:"omit,red=token"`,
 }
 
 // ---- storage ----
@@ -836,7 +838,7 @@ dry_dock_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token,
 		changed = true
 		break
 	}
-	gr, ok, ch := confirm_gate(cmd, class, caller, token, what, force_ask = true)
+	gr, ok, ch := confirm_gate(cmd, class, caller, token, what, force_ask = caller.kind == .UI)
 	if !ok && gr.confirm_id != 0 {
 		for &p in state.pending_confirmations do if p.id == gr.confirm_id && p.key == "" do p.key = strings.clone(key, runtime.heap_allocator())
 	}
@@ -906,14 +908,21 @@ dry_dock_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		if len(raw) == 0 do return fail("a Dry Dock needs at least one resource"), false
 		list, verr := dry_dock_validate(raw[:], nil, true)
 		if verr != "" do return fail(verr), false
-		// a live resource: the user says so first (the summary names what writes reach)
+		// a live resource: the user says so first (the summary names what writes reach);
+		// non-UI callers also confirm non-live docks under .Fs_Write, bound to the same resolved key.
 		changed := false
 		live := false
 		for r in list do live ||= dry_dock_live(r.method)
+		key := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&key, "name\x00%s\n", name)
+		for r in list do dry_dock_key(&key, r.alias, r.method, r.source_path, r.branch)
+		if recipe != nil do for ov in recipe.tool_overrides do fmt.sbprintf(&key, "tool\x00%s\n", ov)
 		if live {
-			key := strings.builder_make(context.temp_allocator)
-			for r in list do dry_dock_key(&key, r.alias, r.method, r.source_path, r.branch)
 			gr, go_on, ch := dry_dock_gate(cmd, .Fs_Write, caller, c.confirm, dry_dock_live_summary(fmt.tprintf("Create Dry Dock “%s”?", name), list[:]), strings.to_string(key))
+			if !go_on do return gr, ch
+			changed = ch
+		} else if (caller.kind != .UI && caller.kind != .Internal) || c.confirm != "" {
+			gr, go_on, ch := dry_dock_gate(cmd, .Fs_Write, caller, c.confirm, fmt.tprintf("create Dry Dock “%s”?", name), strings.to_string(key))
 			if !go_on do return gr, ch
 			changed = ch
 		}
@@ -977,10 +986,14 @@ dry_dock_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		list, verr := dry_dock_validate(one[:], d.resources[:], true)
 		if verr != "" do return fail(verr), false
 		changed := false
+		key := strings.builder_make(context.temp_allocator)
+		dry_dock_key(&key, list[0].alias, list[0].method, list[0].source_path, list[0].branch)
 		if dry_dock_live(list[0].method) {
-			key := strings.builder_make(context.temp_allocator)
-			dry_dock_key(&key, list[0].alias, list[0].method, list[0].source_path, list[0].branch)
 			gr, go_on, ch := dry_dock_gate(cmd, .Fs_Write, caller, c.confirm, dry_dock_live_summary(fmt.tprintf("Add %s to Dry Dock “%s”?", list[0].alias, d.name), list[:]), strings.to_string(key))
+			if !go_on do return gr, ch
+			changed = ch
+		} else if (caller.kind != .UI && caller.kind != .Internal) || c.confirm != "" {
+			gr, go_on, ch := dry_dock_gate(cmd, .Fs_Write, caller, c.confirm, fmt.tprintf("add %s to Dry Dock “%s”?", list[0].alias, d.name), strings.to_string(key))
 			if !go_on do return gr, ch
 			changed = ch
 		}
@@ -1013,11 +1026,15 @@ dry_dock_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		if idx < 0 do return fail("no such resource in this Dry Dock"), false
 		r := d.resources[idx]
 		changed := false
+		rkey := strings.builder_make(context.temp_allocator)
+		dry_dock_key(&rkey, r.alias, r.method, r.source_path, r.branch)
 		if r.method != "symlink" {
 			what := r.method == "worktree" ? fmt.tprintf("Remove the worktree %s from Dry Dock “%s”? Its folder goes; the repository and its branches stay.", r.alias, d.name) : fmt.tprintf("Delete the dock's own %s %s from Dry Dock “%s”? Its files go (the source %s is not touched).", r.method, r.alias, d.name, r.source_path)
-			key := strings.builder_make(context.temp_allocator)
-			dry_dock_key(&key, r.alias, r.method, r.source_path, r.branch)
-			gr, go_on, ch := dry_dock_gate(cmd, .Delete, caller, c.confirm, what, strings.to_string(key))
+			gr, go_on, ch := dry_dock_gate(cmd, .Delete, caller, c.confirm, what, strings.to_string(rkey))
+			if !go_on do return gr, ch
+			changed = ch
+		} else if (caller.kind != .UI && caller.kind != .Internal) || c.confirm != "" {
+			gr, go_on, ch := dry_dock_gate(cmd, .Delete, caller, c.confirm, fmt.tprintf("remove symlink %s from Dry Dock “%s”?", r.alias, d.name), strings.to_string(rkey))
 			if !go_on do return gr, ch
 			changed = ch
 		}

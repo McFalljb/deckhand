@@ -21,7 +21,8 @@ import "core:time"
 Rejection_List :: struct {}
 
 Rejection_Restore :: struct {
-	id: string,
+	id:      string,
+	confirm: string `cmd:"omit,red=token"`,
 }
 
 // ---- constants & types ----
@@ -341,8 +342,8 @@ rejection_list_apply :: proc(c: Rejection_List, caller: Caller) -> (Result, bool
 }
 
 rejection_restore_apply :: proc(c: Rejection_Restore, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("rejection_restore requires the local user"), false
+	if !caller_is_local_user_or_control(caller) {
+		return fail("rejection_restore requires the local user or control"), false
 	}
 	id := strings.trim_space(c.id)
 	if id == "" do return fail("id is required"), false

@@ -27,6 +27,7 @@ Memory_Curate :: struct {
 	id:      string,                // mem_...
 	version: int    `cmd:"nonneg"`, // compare-and-swap version (> 0)
 	to:      string `cmd:"omit"`,   // required for op="move": "user", "recall"
+	confirm: string `cmd:"omit,red=token"`,
 }
 
 @(private = "file")
@@ -62,8 +63,8 @@ Memory_Prepared_Move :: struct {
 }
 
 memory_curate_apply :: proc(c: Memory_Curate, caller: Caller, move: ^Memory_Prepared_Move = nil) -> (Result, bool) {
-	// Defense-in-depth: command_table also enforces who = .User_Here.
-	if !memory_is_local_user(caller) {
+	// Defense-in-depth: command_table also enforces who = .User_Control (local Mac user or local non-job Atlas).
+	if !caller_is_local_user_or_control(caller) {
 		return fail("memory_curate is local Mac only"), false
 	}
 

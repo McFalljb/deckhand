@@ -63,6 +63,7 @@ Skill_Graduate :: struct {
 	expected_version: int    `cmd:"omit,nonneg"`,
 	pinned:           bool   `cmd:"omit"`,
 	why:              string `cmd:"omit,red=bytes"`,
+	confirm:          string `cmd:"omit,red=token"`,
 }
 
 Skill_Record_Use :: struct {

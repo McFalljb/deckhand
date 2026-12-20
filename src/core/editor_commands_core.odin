@@ -121,7 +121,8 @@ Find_Files :: struct {
 // Puts an item delete_path moved to the Trash back where it was, by the restore id its result
 // gave (fs_restore.odin). The user's at this window only.
 Restore_Path :: struct {
-	id: string,
+	id:      string,
+	confirm: string `cmd:"omit,red=token"`,
 }
 
 // Internal: a worker refreshed a project's file list (NUL-separated paths).

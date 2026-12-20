@@ -382,6 +382,7 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 		if tab == nil do return fail("this session has no agent tab to restart"), false
 	}
 	if tab_held_away(tab) != 0 do return fail("this session still runs in the session holder, which isn't answering: quit and reopen Deckhand to get it back"), false
+	if owns_tab(caller, tab.id) do return fail("a caller cannot restart its own tab"), false
 	if reload_step_is(tab, true) || restart_waiting(tab.id) do return fail("this tab is already restarting"), false
 
 	// Normalize session and resolved tab_id so pending confirmations stay bound to the exact
@@ -400,7 +401,7 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 		unknown := tab.agent == .Unknown
 		blocked := len(tab.blockers) > 0
 		need_confirm := tab.status == .Running && (busy || blocked || no_file || unknown)
-		if need_confirm || c.confirm != "" {
+		if need_confirm || c.confirm != "" || (caller.kind != .UI && caller.kind != .Internal) {
 			b := strings.builder_make(context.temp_allocator)
 			fmt.sbprintf(&b, "restart %s?", s.home ? agent_name() : session_where(s))
 			if busy do strings.write_string(&b, tab.waiting ? " It is waiting for your answer." : " It is currently working.")
@@ -408,7 +409,7 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 			if blocked do strings.write_string(&b, reload_blockers_note(tab))
 			if no_file do strings.write_string(&b, " No session file has been saved yet, so restarting starts a fresh conversation.")
 			else do strings.write_string(&b, " It will resume its conversation.")
-			gr, go_on, ch := confirm_gate(norm, .Session_Restart, caller, c.confirm, strings.to_string(b), force_ask = true)
+			gr, go_on, ch := confirm_gate(norm, .Session_Restart, caller, c.confirm, strings.to_string(b), force_ask = caller.kind == .UI)
 			if !go_on do return gr, ch
 		}
 		pi_version_probe_again()
@@ -435,14 +436,14 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 			if v := tab_status_view(tab^); v.source == .Osc7501 && v.state != .Working && v.state != .Blocked do class = .Idle
 		}
 		need_confirm := tab.status == .Running && (class != .Idle || no_id || bg != "")
-		if need_confirm || c.confirm != "" {
+		if need_confirm || c.confirm != "" || (caller.kind != .UI && caller.kind != .Internal) {
 			b := strings.builder_make(context.temp_allocator)
 			fmt.sbprintf(&b, "restart %s in %s?", harness_title(k.harness), session_where(s))
 			if no_id do strings.write_string(&b, " No conversation ID has been reported yet, so restarting starts a fresh conversation.")
 			else do strings.write_string(&b, " It will resume its conversation.")
 			if class == .Busy || class == .Blocked do fmt.sbprintf(&b, " Currently %s.", claude_busy_why(tab))
 			if bg != "" do fmt.sbprintf(&b, " Background work stops: %s.", bg)
-			gr, go_on, ch := confirm_gate(norm, .Session_Restart, caller, c.confirm, strings.to_string(b), force_ask = true)
+			gr, go_on, ch := confirm_gate(norm, .Session_Restart, caller, c.confirm, strings.to_string(b), force_ask = caller.kind == .UI)
 			if !go_on do return gr, ch
 		}
 		flags := caller.kind == .UI || caller.kind == .Script

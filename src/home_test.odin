@@ -574,10 +574,14 @@ confirmations_deduped_and_capped :: proc(t: ^testing.T) {
 	testing.expect(t, a.confirm_token != "" && a.confirm_token == b.confirm_token, "same token")
 	testing.expect_value(t, len(state.pending_confirmations), 2)
 	core.run_command(core.Quit{}, ctl)
-	testing.expect_value(t, len(state.pending_confirmations), 3)
+	for len(state.pending_confirmations) < core.PENDING_PER_CALLER {
+		extra := h_busy_shell(t, sess)
+		core.run_command(core.Close_Tab{tab_id = extra}, ctl)
+	}
+	testing.expect_value(t, len(state.pending_confirmations), core.PENDING_PER_CALLER)
 	sh3 := h_busy_shell(t, sess)
-	testing.expect_value(t, core.run_command(core.Close_Tab{tab_id = sh3}, ctl).error, "too many confirmations waiting for this caller (max 3)")
-	testing.expect_value(t, len(state.pending_confirmations), 3)
+	testing.expect_value(t, core.run_command(core.Close_Tab{tab_id = sh3}, ctl).error, fmt.tprintf("too many confirmations waiting for this caller (max %d)", core.PENDING_PER_CALLER))
+	testing.expect_value(t, len(state.pending_confirmations), core.PENDING_PER_CALLER)
 	// another caller has its own room
 	testing.expect_value(t, core.run_command(core.Close_Tab{tab_id = sh3}, H_SCRIPT).error, "needs_confirmation")
 }

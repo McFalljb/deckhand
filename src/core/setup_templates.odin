@@ -337,6 +337,7 @@ Setup_Template_Save :: struct {
 	selections:   []string `cmd:"omit,red=len"`, // "tool_id=on" | "tool_id=off"
 	created_from: string   `cmd:"omit,red=bytes"`,
 	sync:         bool     `cmd:"omit"`, // then sync every Live link (a second, separate undo)
+	confirm:      string   `cmd:"omit,red=token"`,
 }
 
 Setup_Template_Apply :: struct {
@@ -344,15 +345,18 @@ Setup_Template_Apply :: struct {
 	project_id:  u64,
 	mode:        string `cmd:"omit,red=bytes"`, // live (default) | pinned (the current revision)
 	preview:     bool   `cmd:"omit"`,
+	confirm:     string `cmd:"omit,red=token"`,
 }
 
 Setup_Template_Sync :: struct {
 	template_id: string `cmd:"red=bytes"`,
 	preview:     bool   `cmd:"omit"`,
+	confirm:     string `cmd:"omit,red=token"`,
 }
 
 Setup_Template_Unlink :: struct {
 	project_id: u64,
+	confirm:    string `cmd:"omit,red=token"`,
 }
 
 setup_template_save_apply :: proc(c: Setup_Template_Save, caller: Caller) -> (Result, bool) {

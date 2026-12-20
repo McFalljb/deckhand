@@ -272,7 +272,8 @@ Jobs_Pause :: struct {
 	job: string `cmd:"omit"`, // "" = all jobs (the kill switch)
 }
 Jobs_Resume :: struct {
-	job: string `cmd:"omit"`,
+	job:     string `cmd:"omit"`,
+	confirm: string `cmd:"omit,red=token"`,
 }
 Job_Create :: struct {
 	name:     string `cmd:"opt"`,
@@ -287,14 +288,16 @@ Job_Save :: struct {
 	path:     string `cmd:"omit"`, // "" = a new note
 	text:     string `cmd:"red=bytes"`,
 	based_on: string `cmd:"omit"`, // editing: job_note_hash of the note's text the edit started from (refused when the file has changed since)
+	confirm:  string `cmd:"omit,red=token"`,
 }
 Job_Mark_Read :: struct {
 	job: string `cmd:"omit"`, // "" = every job
 	run: string `cmd:"omit"`, // "" = all its runs
 }
 Job_Set_Enabled :: struct {
-	job: string,
-	on:  bool,
+	job:     string,
+	on:      bool,
+	confirm: string `cmd:"omit,red=token"`,
 }
 Job_Delete :: struct {
 	job:     string,
@@ -306,6 +309,7 @@ Job_Owner_Reassign :: struct {
 	job:        string,
 	owner:      string `cmd:"omit"`, // atlas, chats, none, a project's folder or name; "" = unset
 	project_id: u64    `cmd:"omit"`, // a listed project (wins over owner): no folder needed from a browser
+	confirm:    string `cmd:"omit,red=token"`,
 }
 Job_Open :: struct {
 	job:  string,

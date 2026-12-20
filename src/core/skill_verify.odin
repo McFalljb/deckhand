@@ -58,6 +58,7 @@ Skill_Verify :: struct {
 	project_root:   string `cmd:"omit,red=bytes"`,
 	run_checks:     bool   `cmd:"omit"`,
 	confirm_digest: string `cmd:"omit"`,
+	confirm:        string `cmd:"omit,red=token"`,
 }
 
 // ---- constants & runtime state ----
@@ -1378,9 +1379,9 @@ skill_verify_resolve_project_root :: proc(raw_root: string, require_git: bool) -
 // ---- command handler ----
 
 skill_verify_apply :: proc(c: Skill_Verify, caller: Caller) -> (Result, bool) {
-	// Defense-in-depth: strict local user only (.User_Here).
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can verify skills"), false
+	// Defense-in-depth: local Mac user or local non-job control (.User_Control).
+	if !caller_is_local_user_or_control(caller) {
+		return fail("only the local user or control can verify skills"), false
 	}
 
 	name := strings.trim_space(c.name)

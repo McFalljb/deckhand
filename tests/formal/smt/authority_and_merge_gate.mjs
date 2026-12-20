@@ -29,11 +29,13 @@ const SAFETY_DIAL = {
 
 export async function runAuthorityAndMergeProofs(overrides = {}) {
   const t0 = performance.now();
-  // Bind directly to real Odin production constants, enums, WEB_USER_HERE_OK, WEB_REFUSED & guards.
+  // Bind directly to real Odin production constants, enums, allowlists, WEB_REFUSED & guards.
   const bind = extractAuthorityAndMergeBindings(overrides);
   const CALLER_KIND = bind.callerKind;
   const COMMAND_WHO = bind.commandWho;
   const WEB_USER_HERE_OK = bind.webUserHereOk;
+  const WEB_USER_CONTROL_OK = bind.webUserControlOk;
+  const HUB_UI_USER_CONTROL_OK = bind.hubUiUserControlOk;
   const WEB_REFUSED = bind.webRefused;
 
   const { Context } = await init();
@@ -81,6 +83,7 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
     const kind = Int.const(`${prefix}_kind`);
     const hub = Bool.const(`${prefix}_hub`);
     const web = Bool.const(`${prefix}_web`);
+    const jobRun = Bool.const(`${prefix}_job_run`);
     const winLinkHub = Bool.const(`${prefix}_win_link_hub`);
     const winLinkWeb = Bool.const(`${prefix}_win_link_web`);
     const domain = And(
@@ -89,7 +92,7 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
     const fromHub = Or(hub, winLinkHub);
     const fromWeb = Or(web, And(kind.eq(CALLER_KIND.UI), winLinkWeb));
     return {
-      kind, hub, web,
+      kind, hub, web, jobRun,
       winLinkHub, winLinkWeb, domain, fromHub, fromWeb,
     };
   }
@@ -97,6 +100,9 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
   function whoAllows(kind, who) {
     if (who === COMMAND_WHO.User || who === COMMAND_WHO.User_Here) {
       return Or(kind.eq(CALLER_KIND.UI), kind.eq(CALLER_KIND.Internal));
+    }
+    if (who === COMMAND_WHO.User_Control) {
+      return Or(kind.eq(CALLER_KIND.UI), kind.eq(CALLER_KIND.Control), kind.eq(CALLER_KIND.Internal));
     }
     if (who === COMMAND_WHO.Own_Session) {
       return And(
@@ -108,14 +114,19 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
     throw new Error(`Unsupported who=${who}`);
   }
 
-  // Exact: src/core/commands.odin:1096-1115 & 1264-1278 (web_may_run + caller_may)
-  // Command IDs are indexed directly from the Odin-extracted WEB_USER_HERE_OK and WEB_REFUSED arrays:
-  //   0 .. WEB_USER_HERE_OK.length - 1                     => WEB_USER_HERE_OK commands (.User_Here)
-  //   WEB_USER_HERE_OK.length .. + WEB_REFUSED.length - 1  => WEB_REFUSED commands
-  //   >= WEB_USER_HERE_OK.length + WEB_REFUSED.length      => arbitrary other commands
-  const WEB_OK_IDS = WEB_USER_HERE_OK.map((_, idx) => idx);
-  const WEB_REFUSED_OFFSET = WEB_USER_HERE_OK.length;
-  const WEB_REFUSED_IDS = WEB_REFUSED.map((_, idx) => WEB_REFUSED_OFFSET + idx);
+  // Exact: src/core/commands.odin (web_may_run + hub_ui_user_control_ok + caller_may)
+  // Command IDs are indexed directly from the Odin-extracted allowlists and WEB_REFUSED array;
+  // any command present in multiple compatible lists (e.g. mark_all_read in WEB_USER_CONTROL_OK
+  // and HUB_UI_USER_CONTROL_OK) shares its exact integer ID.
+  const cmdIdByName = new Map();
+  function assignCmdId(name) {
+    if (!cmdIdByName.has(name)) cmdIdByName.set(name, cmdIdByName.size);
+    return cmdIdByName.get(name);
+  }
+  const WEB_OK_IDS = WEB_USER_HERE_OK.map(assignCmdId);
+  const WEB_USER_CONTROL_OK_IDS = WEB_USER_CONTROL_OK.map(assignCmdId);
+  const HUB_UI_USER_CONTROL_OK_IDS = HUB_UI_USER_CONTROL_OK.map(assignCmdId);
+  const WEB_REFUSED_IDS = WEB_REFUSED.map(assignCmdId);
 
   function inIdList(cmdId, ids) {
     if (ids.length === 0) return Bool.val(false);
@@ -125,19 +136,37 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
   function webMayRun(cmdId, who, opts = {}) {
     const isRefused = inIdList(cmdId, WEB_REFUSED_IDS);
     const isUserHereOk = inIdList(cmdId, WEB_OK_IDS);
+    const isUserControlOk = inIdList(cmdId, WEB_USER_CONTROL_OK_IDS);
     const refusedGuard = opts.dropWebRefusedGuard ? Bool.val(true) : Not(isRefused);
     if (who === COMMAND_WHO.User_Here) {
       const allowlistGuard = opts.dropWebUserHereGuard ? Bool.val(true) : isUserHereOk;
       return And(refusedGuard, allowlistGuard);
+    }
+    if (who === COMMAND_WHO.User_Control) {
+      const ucAllowlistGuard = opts.dropWebUserControlGuard ? Bool.val(true) : isUserControlOk;
+      return And(refusedGuard, ucAllowlistGuard);
     }
     return refusedGuard;
   }
 
   function callerMayCommand(c, cmdId, who, opts = {}) {
     const baseWho = whoAllows(c.kind, who);
-    const hubGuard = who === COMMAND_WHO.User_Here
-      ? (opts.dropHubGuard ? Bool.val(true) : Not(c.fromHub))
-      : Bool.val(true);
+    let hubGuard = Bool.val(true);
+    let jobGuard = Bool.val(true);
+    if (who === COMMAND_WHO.User_Here) {
+      hubGuard = opts.dropHubGuard ? Bool.val(true) : Not(c.fromHub);
+    } else if (who === COMMAND_WHO.User_Control) {
+      const hubUiAllowed = And(
+        c.kind.eq(CALLER_KIND.UI),
+        inIdList(cmdId, HUB_UI_USER_CONTROL_OK_IDS),
+      );
+      const hubBlocked = And(
+        Or(c.hub, And(c.kind.eq(CALLER_KIND.UI), c.winLinkHub)),
+        Not(hubUiAllowed),
+      );
+      hubGuard = opts.dropUcHubGuard ? Bool.val(true) : Not(hubBlocked);
+      jobGuard = opts.dropUcJobGuard ? Bool.val(true) : Not(c.jobRun);
+    }
     const webGuard = opts.dropWebGuard
       ? Bool.val(true)
       : Implies(c.fromWeb, webMayRun(cmdId, who, opts));
@@ -146,12 +175,17 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
       Not(c.kind.eq(CALLER_KIND.Tab_Host)),
       baseWho,
       hubGuard,
+      jobGuard,
       webGuard,
     );
   }
 
   function callerMayUserHere(c, cmdId, opts = {}) {
     return callerMayCommand(c, cmdId, COMMAND_WHO.User_Here, opts);
+  }
+
+  function callerMayUserControl(c, cmdId, opts = {}) {
+    return callerMayCommand(c, cmdId, COMMAND_WHO.User_Control, opts);
   }
 
   // .User_Here + WEB_USER_HERE_OK, and WEB_REFUSED
@@ -183,8 +217,8 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
       callerMayUserHere(c, cmdId),
     ]);
 
-    // Paired web CANNOT invoke ANY WEB_REFUSED command (whether .User, .Own_Session, or .User_Here)
-    for (const who of [COMMAND_WHO.User, COMMAND_WHO.Own_Session, COMMAND_WHO.User_Here]) {
+    // Paired web CANNOT invoke ANY WEB_REFUSED command (whether .User, .Own_Session, .User_Here, or .User_Control)
+    for (const who of [COMMAND_WHO.User, COMMAND_WHO.Own_Session, COMMAND_WHO.User_Here, COMMAND_WHO.User_Control]) {
       await expectUnsat(`auth.paired_web_blocked_web_refused_who_${who}`, [
         c.domain,
         cmdDomain,
@@ -193,6 +227,71 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
         callerMayCommand(c, cmdId, who),
       ]);
     }
+
+    // .User_Control fail-closed proofs:
+    // 1. Paired web CANNOT invoke ANY non-WEB_USER_CONTROL_OK .User_Control command
+    await expectUnsat('auth.paired_web_blocked_non_allowlisted_user_control', [
+      c.domain,
+      cmdDomain,
+      c.fromWeb,
+      Not(inIdList(cmdId, WEB_USER_CONTROL_OK_IDS)),
+      callerMayUserControl(c, cmdId),
+    ]);
+
+    // 2. Hub Control, job runs, non-allowlisted hub UI / lhub, and non-(UI|Control|Internal) callers
+    //    CANNOT invoke .User_Control commands
+    const ucHubUiAllowed = And(c.kind.eq(CALLER_KIND.UI), inIdList(cmdId, HUB_UI_USER_CONTROL_OK_IDS));
+    const ucBlockedCaller = Or(
+      c.jobRun,
+      And(c.hub, Not(ucHubUiAllowed)),
+      And(c.kind.eq(CALLER_KIND.UI), c.winLinkHub, Not(ucHubUiAllowed)),
+      And(
+        Not(c.kind.eq(CALLER_KIND.UI)),
+        Not(c.kind.eq(CALLER_KIND.Control)),
+        Not(c.kind.eq(CALLER_KIND.Internal)),
+      ),
+    );
+    await expectUnsat('auth.unauthorized_and_hub_job_blocked_user_control', [
+      c.domain,
+      cmdDomain,
+      ucBlockedCaller,
+      callerMayUserControl(c, cmdId),
+    ]);
+
+    // Positive witnesses for .User_Control:
+    await expectSat('auth.local_control_allowed_user_control_while_hub_attached', [
+      c.domain,
+      cmdDomain,
+      c.kind.eq(CALLER_KIND.Control),
+      Not(c.hub),
+      Not(c.web),
+      Not(c.jobRun),
+      c.winLinkHub,
+      Not(inIdList(cmdId, WEB_USER_CONTROL_OK_IDS)),
+      callerMayUserControl(c, cmdId),
+    ]);
+
+    await expectSat('auth.paired_web_allowed_user_control_ok', [
+      c.domain,
+      cmdDomain,
+      c.kind.eq(CALLER_KIND.UI),
+      c.web,
+      Not(c.fromHub),
+      Not(c.jobRun),
+      inIdList(cmdId, WEB_USER_CONTROL_OK_IDS),
+      callerMayUserControl(c, cmdId),
+    ]);
+
+    await expectSat('auth.hub_ui_allowed_hub_ui_user_control_ok', [
+      c.domain,
+      cmdDomain,
+      c.kind.eq(CALLER_KIND.UI),
+      c.hub,
+      Not(c.fromWeb),
+      Not(c.jobRun),
+      inIdList(cmdId, HUB_UI_USER_CONTROL_OK_IDS),
+      callerMayUserControl(c, cmdId),
+    ]);
 
     // Remote hubs & non-owners CANNOT invoke ANY .User_Here command (not even WEB_USER_HERE_OK!)
     const hubOrNonOwner = Or(
@@ -234,6 +333,38 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
       c.fromHub,
       Not(c.fromWeb),
       callerMayUserHere(c, cmdId, { dropHubGuard: true }),
+    ], 'mutant');
+
+    await expectSat('mutant.user_control_drop_web_allowlist_allows_any_user_control', [
+      c.domain,
+      cmdDomain,
+      c.kind.eq(CALLER_KIND.UI),
+      c.web,
+      Not(c.fromHub),
+      Not(c.jobRun),
+      Not(inIdList(cmdId, WEB_USER_CONTROL_OK_IDS)),
+      Not(inIdList(cmdId, WEB_REFUSED_IDS)),
+      callerMayUserControl(c, cmdId, { dropWebUserControlGuard: true }),
+    ], 'mutant');
+
+    await expectSat('mutant.user_control_drop_hub_guard_allows_hub_control', [
+      c.domain,
+      cmdDomain,
+      c.kind.eq(CALLER_KIND.Control),
+      c.hub,
+      Not(c.fromWeb),
+      Not(c.jobRun),
+      callerMayUserControl(c, cmdId, { dropUcHubGuard: true }),
+    ], 'mutant');
+
+    await expectSat('mutant.user_control_drop_job_guard_allows_job_control', [
+      c.domain,
+      cmdDomain,
+      c.kind.eq(CALLER_KIND.Control),
+      Not(c.hub),
+      Not(c.fromWeb),
+      c.jobRun,
+      callerMayUserControl(c, cmdId, { dropUcJobGuard: true }),
     ], 'mutant');
   }
 

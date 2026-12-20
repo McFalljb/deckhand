@@ -19,8 +19,8 @@ show subagent_export pi $HOME/proj
 # -- refused: anyone else, a role (Reset to default instead), a bad slug, none there, a stale hash,
 # restoring or purging what is not archived, an unregistered project
 reply
-each panel:7 mod:m:all ui:web ui:hub control > {"type":"subagent_profile_archive","role":"api-reviewer","archived":true}
-each panel:7 mod:m:all ui:web ui:hub control > {"type":"subagent_profile_purge","role":"api-reviewer"}
+each panel:7 mod:m:all ui:web ui:hub control:hub script > {"type":"subagent_profile_archive","role":"api-reviewer","archived":true}
+each panel:7 mod:m:all ui:web ui:hub control:hub script > {"type":"subagent_profile_purge","role":"api-reviewer"}
 > {"type":"subagent_profile_archive","role":"reviewer","archived":true}
 > {"type":"subagent_profile_purge","role":"worker"}
 > {"type":"subagent_profile_archive","role":"../x","archived":true}

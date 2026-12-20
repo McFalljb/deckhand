@@ -38,12 +38,13 @@ set exited 201
 show snapshot notifications.unread
 
 # -- the list: newest first, 20 by default, a limit, at most all; control sees no job summary and
-# no run folder (and is not shown the user's clear), the user sees the summary; marking and clearing;
+# no run folder (and sees notifications_clear as user_control; scripts and tabs do not), the user sees the summary; marking and clearing;
 # notify_post is Deckhand's (and a mod's): the user, control, a script and a pi tab are refused
 set job j1 needs_you title=Nightly summary="secret-ish detail" run_dir=/tmp/run
 as control
 > {"type":"notifications_list","limit":2}
 > {"type":"describe","command":"notifications_clear"}
+each script panel:101 > {"type":"describe","command":"notifications_clear"}
 as ui
 > {"type":"notifications_list","limit":1}
 > {"type":"notifications_list"}

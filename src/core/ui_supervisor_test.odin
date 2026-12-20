@@ -1703,16 +1703,15 @@ web_mac_confirmations :: proc(t: ^testing.T) {
 			replica: State
 			testing.expect_value(t, replica_apply(&replica, full, context.temp_allocator), "")
 			if testing.expect_value(t, len(replica.pending_confirmations), 3) {
-				for prompt, i in replica.pending_confirmations[1:] {
-					original := state.pending_confirmations[i+1]
+				for prompt, i in replica.pending_confirmations {
+					original := state.pending_confirmations[i]
 					testing.expect(t, prompt.token == "" && prompt.command == nil && prompt.key == "", "read-only on the hub")
 					for part in ([]string{fmt.tprintf("Confirm at your Mac · %s", machine_here_name()), command_type(original.command)}) do testing.expect(t, strings.contains(prompt.summary, part), "the hub sees what to confirm and where")
-					testing.expect_value(t, strings.contains(prompt.summary, original.summary), original.id == 41) // keep the machine question, never the dock's source details
+					testing.expect_value(t, strings.contains(prompt.summary, original.summary), original.id == 41 || original.id == p.id) // keep the machine & cleanup question, never the dock's source details
 				}
 			}
-			for wire in ([]string{full, delta}) do testing.expect(t, strings.contains(wire, p.token) && strings.contains(wire, path), "the other Mac sees the same prompt")
 			testing.expect(t, strings.contains(attention, "only-mac") && !strings.contains(attention, p.token), "hub Attention sees summaries, never tokens")
-			for token in ([]string{"machine-fixture", "dock-fixture"}) do testing.expect(t, !run_command(Cancel_Confirmation{token = token}, {kind = .UI, hub = true}).ok, "hub cannot cancel a local-only prompt")
+			for token in ([]string{p.token, "machine-fixture", "dock-fixture"}) do testing.expect(t, !run_command(Cancel_Confirmation{token = token}, {kind = .UI, hub = true}).ok, "hub cannot cancel a local-only prompt")
 		} else {
 			testing.expect(t, strings.contains(attention, `"confirmations":[{"id":43,`) && strings.contains(attention, "visible-close"), "Attention starts at the first visible prompt")
 			for wire in ([]string{full, delta, attention}) do testing.expect(t, !strings.contains(wire, "only-mac") && !strings.contains(wire, p.token) && !strings.contains(wire, "worktree_cleanup"), "no Mac confirmation on web")
@@ -1728,7 +1727,8 @@ web_mac_confirmations :: proc(t: ^testing.T) {
 	for value in ([]string{p.token, path, "machine-fixture", "dock-fixture", "host-only-dock", "host-only-key", "CREDENTIAL-private", "FLAG-private"}) {
 		testing.expect(t, strings.contains(local, value), "the local window still has its confirmations and settings")
 	}
-	testing.expect(t, run_command(Cancel_Confirmation{token = p.token}, {kind = .UI, hub = true}).ok, "a hub can cancel cleanup by token")
+	testing.expect(t, !run_command(Cancel_Confirmation{token = p.token}, {kind = .UI, hub = true}).ok, "a hub cannot cancel local .User_Control cleanup")
+	testing.expect(t, run_command(Cancel_Confirmation{token = p.token}, {kind = .UI}).ok, "the local user can cancel cleanup by token")
 }
 
 // The browser delays typing, but submitting before the pause waits for the

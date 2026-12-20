@@ -873,7 +873,7 @@ agent_setup_exhaustive :: proc(t: ^testing.T) {
 		for _ in 0 ..< 3 {
 			p, i, mode := steps%3, steps/3%2, Activation_Mode(steps/6%3)
 			steps /= 18
-			why := catalog_change(&f, &tf, defs, {p == 2 ? 0 : u64(42+p), defs[i].id, ACTIVATION_MODE_NAMES[mode]})
+			why := catalog_change(&f, &tf, defs, {project_id = p == 2 ? 0 : u64(42+p), tool_id = defs[i].id, mode = ACTIVATION_MODE_NAMES[mode]})
 			testing.expect_value(t, why, "")
 			if !testing.expect(t, catalog_check(&f, &tf, defs)) do return
 			if p == 2 {
@@ -1710,7 +1710,7 @@ harness_model_round_trip :: proc(t: ^testing.T) {
 			testing.expect_value(t, err, "")
 			if err != "" do return
 			testing.expect(t, !run_command(cmd, {kind = .UI, web = true}).ok)
-			testing.expect(t, !run_command(Set_Harness_Model{h, "--help", "high"}, ui).ok)
+			testing.expect(t, !run_command(Set_Harness_Model{harness = h, model = "--help", thinking = "high"}, ui).ok)
 			testing.expect_value(t, state.settings.harness_flags[h], line)
 			r := run_command(cmd, ui)
 			testing.expectf(t, r.ok, "%s: %s", text, r.error)
@@ -1924,4 +1924,169 @@ w08_managed_only_policy_and_authority :: proc(t: ^testing.T) {
 		testing.expectf(t, !run_command(Catalog_Set_Policy{project_id = 0, managed_only = "off"}, ui).ok, "write must be refused on malformed catalog: %s", bad_json)
 		testing.expect_value(t, w8_read(catalog_file_path()), bad_json)
 	}
+}
+
+@(test)
+project_harness_bypass_control_free_and_undo :: proc(t: ^testing.T) {
+	e := w8_begin(t, "project-harness-control-free")
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	path := fmt.tprintf("%s/project-harnesses.json", e.data_root)
+
+	// Switch to Free: all 5 control confirmation classes are Auto, yet permission-weakening flags
+	// MUST still force explicit human confirmation (never auto-run, never self-confirmed).
+	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, ui).ok)
+	for c in ([]Set_Project_Harness{
+		// Codex equivalent full-access, approval-bypass, and -c config overrides
+		{43, .Codex, "flags", "--dangerously-bypass-approvals-and-sandbox", ""},
+		{43, .Codex, "flags", "--sandbox danger-full-access", ""},
+		{43, .Codex, "flags", "--sandbox=danger-full-access", ""},
+		{43, .Codex, "flags", "-s danger-full-access", ""},
+		{43, .Codex, "flags", "-sdanger-full-access", ""},
+		{43, .Codex, "flags", "-s=danger-full-access", ""},
+		{43, .Codex, "flags", "--ask-for-approval never", ""},
+		{43, .Codex, "flags", "--ask-for-approval=never", ""},
+		{43, .Codex, "flags", "-a never", ""},
+		{43, .Codex, "flags", "-anever", ""},
+		{43, .Codex, "flags", "-a on-failure", ""},
+		{43, .Codex, "flags", "--approve-for-me", ""},
+		{43, .Codex, "flags", "-c sandbox_mode=danger-full-access", ""},
+		{43, .Codex, "flags", `--config sandbox_mode="danger-full-access"`, ""},
+		{43, .Codex, "flags", "-csandbox_mode=danger-full-access", ""},
+		{43, .Codex, "flags", "--config=sandbox_mode=danger-full-access", ""},
+		{43, .Codex, "flags", "-c approval_policy=never", ""},
+		{43, .Codex, "flags", `--config=approval_policy="never"`, ""},
+		{43, .Codex, "flags", "-c approval_policy=on-failure", ""},
+		{43, .Codex, "flags", "-c sandbox_workspace_write.network_access=true", ""},
+		// Claude equivalent bypass / auto / tool-allow / settings overrides
+		{43, .Claude, "flags", "--dangerously-skip-permissions", ""},
+		{43, .Claude, "flags", "--allow-dangerously-skip-permissions", ""},
+		{43, .Claude, "flags", "--permission-mode bypassPermissions", ""},
+		{43, .Claude, "flags", "--permission-mode=bypassPermissions", ""},
+		{43, .Claude, "flags", "--permission-mode auto", ""},
+		{43, .Claude, "flags", "--permission-mode=auto", ""},
+		{43, .Claude, "flags", "--allowedTools Bash", ""},
+		{43, .Claude, "flags", `--settings {"permissions":{"defaultMode":"bypassPermissions"}}`, ""},
+		// Copilot & Agy equivalents
+		{43, .Copilot, "flags", "--yolo", ""},
+		{43, .Copilot, "flags", "--no-sandbox", ""},
+		{43, .Copilot, "flags", "--allow-tool shell", ""},
+		{43, .Agy, "flags", "--mode auto", ""},
+	}) {
+		before := w8_read(path)
+		r := run_command(c, ctl)
+		if !testing.expectf(t, !r.ok && r.error == "needs_confirmation" && r.confirm_by_user && r.confirm_token == "" && w8_read(path) == before, "%v %q must force human confirmation under Free (got ok=%v err=%q)", c.harness, c.value, r.ok, r.error) {
+			for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
+			continue
+		}
+		if testing.expect_value(t, len(state.pending_confirmations), 1) {
+			tok := state.pending_confirmations[0].token
+			self := c
+			self.confirm = tok
+			testing.expectf(t, !run_command(self, ctl).ok && w8_read(path) == before, "%v %q: control must not self-confirm", c.harness, c.value)
+			pending_confirmation_remove(0)
+		}
+	}
+
+	// Non-weakening flags still auto-run under Free for .Control.
+	for safe in ([]Set_Project_Harness{
+		{43, .Codex, "flags", "--strict-config", ""},
+		{43, .Codex, "flags", "-s read-only", ""},
+		{43, .Claude, "flags", "--verbose", ""},
+	}) {
+		r := run_command(safe, ctl)
+		testing.expectf(t, r.ok, "%v %q should auto-run under Free: %s", safe.harness, safe.value, r.error)
+	}
+
+	// Regression: Atlas CANNOT resurrect previously revoked Claude or Codex bypass flags via ledger_undo
+	// under Strict, Balanced, or Free (neither by change_id, entry id, nor since_ts).
+	apply_ui_bypass :: proc(t: ^testing.T, c: Set_Project_Harness) {
+		ui := Caller{kind = .UI}
+		r := run_command(c, ui)
+		testing.expect(t, !r.ok && r.error == "needs_confirmation" && r.confirm_token != "")
+		confirmed := c
+		confirmed.confirm = r.confirm_token
+		testing.expect(t, run_command(confirmed, ui).ok)
+	}
+	apply_ui_bypass(t, {43, .Claude, "flags", "--dangerously-skip-permissions", ""})
+	apply_ui_bypass(t, {43, .Codex, "flags", "-c sandbox_mode=danger-full-access", ""})
+	rev_claude := w8_obj(t, run_command(Set_Project_Harness{43, .Claude, "flags", "", ""}, ui))
+	cid_claude := u64(w8_num(rev_claude, "change_id"))
+	rev_codex := w8_obj(t, run_command(Set_Project_Harness{43, .Codex, "flags", "", ""}, ui))
+	cid_codex := u64(w8_num(rev_codex, "change_id"))
+	testing.expect(t, cid_claude > 0 && cid_codex > 0)
+	revoked_bytes := w8_read(path)
+
+	for lvl in ([]Permission_Level{.Strict, .Balanced, .Free}) {
+		testing.expect(t, run_command(Set_Permission_Level{level = lvl}, ui).ok)
+		for bad in ([]Ledger_Undo{{change_id = cid_codex}, {change_id = cid_claude}, {id = PROJECT_HARNESS_LEDGER}}) {
+			r := run_command(bad, ctl)
+			testing.expectf(t, !r.ok && r.error != "needs_confirmation", "%v %v must refuse without parking: %s", lvl, bad, r.error)
+			testing.expect_value(t, len(state.pending_confirmations), 0)
+			testing.expect_value(t, w8_read(path), revoked_bytes)
+		}
+		// Bulk since_ts skips PROJECT_HARNESS_LEDGER.
+		_ = run_command(Ledger_Undo{since_ts = 1}, ctl)
+		for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
+		testing.expect_value(t, w8_read(path), revoked_bytes)
+		testing.expect_value(t, project_harness_for(e.proj_b, .Claude).flags, "")
+		testing.expect_value(t, project_harness_for(e.proj_b, .Codex).flags, "")
+	}
+
+	// Local UI can still undo its own project-harness change directly.
+	testing.expect(t, run_command(Ledger_Undo{change_id = cid_codex}, ui).ok)
+	testing.expect_value(t, project_harness_for(e.proj_b, .Codex).flags, "-c sandbox_mode=danger-full-access")
+}
+
+@(test)
+w08_template_save_sync_control_confirmation :: proc(t: ^testing.T) {
+	e := w8_begin(t, "w8tpl-sync-ctl")
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills"), w8_def("sk:b", "skills")})
+	cpath, tpath := catalog_file_path(), templates_file_path()
+
+	o := w8_obj(t, run_command(Setup_Template_Save{name = "Team", harness = "claude", selections = []string{"sk:a=on"}}, ui))
+	id := w8_str(o, "id")
+	testing.expect(t, run_command(Setup_Template_Apply{template_id = id, project_id = 42}, ui).ok)
+
+	// Under Balanced: save without sync auto-runs (Library_Write = Auto).
+	testing.expect(t, run_command(Set_Permission_Level{level = .Balanced}, ui).ok)
+	testing.expect(t, run_command(Setup_Template_Save{id = id, name = "Team", harness = "claude", selections = []string{"sk:a=on", "sk:b=off"}, sync = false}, ctl).ok)
+
+	// Under Balanced: save WITH sync=true MUST ask (Fs_Write = Ask) BEFORE saving or syncing anything.
+	cat_before, tpl_before := w8_read(cpath), w8_read(tpath)
+	cmd_sync := Setup_Template_Save{id = id, name = "Team", harness = "claude", selections = []string{"sk:a=on", "sk:b=on"}, sync = true}
+	r_ask := run_command(cmd_sync, ctl)
+	testing.expectf(t, !r_ask.ok && r_ask.error == "needs_confirmation" && r_ask.confirm_by_user, "Balanced must park save+sync: %s", r_ask.error)
+	testing.expectf(t, strings.contains(r_ask.confirm_summary, "and sync linked projects"), "summary must mention sync: %s", r_ask.confirm_summary)
+	testing.expect_value(t, w8_read(tpath), tpl_before)
+	testing.expect_value(t, w8_read(cpath), cat_before)
+	if testing.expect_value(t, len(state.pending_confirmations), 1) {
+		tok := state.pending_confirmations[0].token
+		cmd_self := cmd_sync
+		cmd_self.confirm = tok
+		testing.expect(t, !run_command(cmd_self, ctl).ok)
+		testing.expect_value(t, w8_read(tpath), tpl_before)
+		testing.expect_value(t, w8_read(cpath), cat_before)
+
+		r_ok := w8_obj(t, run_command(cmd_self, ui))
+		testing.expect(t, w8_num(r_ok, "sync_change_id") > 0 && w8_bool(w8_res(t, 42, "claude", "sk:b"), "on"))
+		testing.expect_value(t, len(state.pending_confirmations), 0)
+	}
+
+	// Custom policy: Library_Write = Ask, Fs_Write = Auto -> save+sync still asks (stricter of both).
+	testing.expect(t, run_command(Set_Confirm_Policy{caller = .Control, class = .Fs_Write, mode = .Auto}, ui).ok)
+	testing.expect(t, run_command(Set_Confirm_Policy{caller = .Control, class = .Library_Write, mode = .Ask}, ui).ok)
+	cat_before, tpl_before = w8_read(cpath), w8_read(tpath)
+	r_lib := run_command(Setup_Template_Save{id = id, name = "Team", harness = "claude", selections = []string{"sk:a=off", "sk:b=on"}, sync = true}, ctl)
+	testing.expectf(t, !r_lib.ok && r_lib.error == "needs_confirmation", "Library_Write=Ask must gate save+sync: %s", r_lib.error)
+	testing.expect_value(t, w8_read(tpath), tpl_before)
+	testing.expect_value(t, w8_read(cpath), cat_before)
+	for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
+
+	// Under Free: both Auto -> save+sync auto-runs.
+	testing.expect(t, run_command(Set_Permission_Level{level = .Free}, ui).ok)
+	r_free := w8_obj(t, run_command(Setup_Template_Save{id = id, name = "Team", harness = "claude", selections = []string{"sk:a=off", "sk:b=on"}, sync = true}, ctl))
+	testing.expect(t, w8_num(r_free, "sync_change_id") > 0 && !w8_bool(w8_res(t, 42, "claude", "sk:a"), "on"))
 }

@@ -10,12 +10,12 @@ fixture project id=2 label=proj-b cwd=$HOME/proj-b
 mask bak \d+-[0-9a-f]{12}\.bak
 files -data/*
 
-# -- who: only the user at this Mac
-each panel:7 control ui:web mod:m:all > {"type":"subagent_profile_create","slug":"new-agent"}
-each panel:7 control ui:web mod:m:all > {"type":"subagent_profile_clone","source_role":"reviewer","target_slug":"rev-copy"}
-each panel:7 control ui:web mod:m:all > {"type":"subagent_profile_delete","role":"reviewer"}
-each panel:7 control ui:web mod:m:all > {"type":"subagent_adopt","source_path":"/tmp/x.md"}
-each panel:7 control ui:web mod:m:all > {"type":"subagents_adopt_all"}
+# -- who: only the user or local non-job control at this Mac
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagent_profile_create","slug":"new-agent"}
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagent_profile_clone","source_role":"reviewer","target_slug":"rev-copy"}
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagent_profile_delete","role":"reviewer"}
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagent_adopt","source_path":"/tmp/x.md"}
+each panel:7 control:hub script ui:web mod:m:all > {"type":"subagents_adopt_all"}
 
 # -- the starter templates
 reply templates.# templates[*].id templates[*].mode

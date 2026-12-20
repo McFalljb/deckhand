@@ -31,9 +31,10 @@ Memory_Nap :: struct {
 	source: string `cmd:"omit"`,
 }
 Memory_Forget_Block :: struct {
-	project_id: u64 `cmd:"omit"`,
-	scope: string `cmd:"omit"`,
-	lo, width: int,
+	project_id: u64    `cmd:"omit"`,
+	scope:      string `cmd:"omit"`,
+	lo, width:  int,
+	confirm:    string `cmd:"omit,red=token"`,
 }
 
 // The authoritative database is never dropped by an index rebuild. A missing
@@ -442,7 +443,7 @@ memory_nap_apply :: proc(c: Memory_Nap, caller: Caller) -> (Result, bool) {
 }
 
 memory_forget_block_apply :: proc(c: Memory_Forget_Block, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) do return fail("local user only"), false
+	if !caller_is_local_user_or_control(caller) do return fail("local user or control only"), false
 	scope, _, err := memory_tree_scope(caller, c.project_id, c.scope, true)
 	if err != "" do return fail(err), false
 	if !memory_tree_aligned(c.lo, c.width) do return fail("invalid timeline block"), false

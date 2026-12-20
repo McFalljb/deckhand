@@ -700,7 +700,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 		if class != .Idle && (class != .Blocked || silent == 0) do return fail(fmt.tprintf("this tab's restart waits until it is idle (%s)", busy_why(t))), false
 		what := fmt.tprintf("restart %s anyway? It resumes its conversation; background work Claude started there stops.", cut_utf8(one_line(t.title, context.temp_allocator), 40))
 		if silent > 0 do what = fmt.tprintf("restart %s anyway? Its subagent has reported nothing for %s, but may still be working (one long step): it stops, with the background work Claude started there.", cut_utf8(one_line(t.title, context.temp_allocator), 40), silent_span(silent))
-		gr, go_on, ch := confirm_gate(cmd, .Session_Restart, caller, c.confirm, what, force_ask = true)
+		gr, go_on, ch := confirm_gate(cmd, .Session_Restart, caller, c.confirm, what, force_ask = caller.kind == .UI)
 		if !go_on do return gr, ch
 		restart_now(t, t.reload.flags)
 		return {ok = true}, true

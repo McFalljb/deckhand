@@ -53,9 +53,11 @@ uist_alive :: proc(pid: i32) -> bool {
 uist_free :: proc() {
 	for len(ui_sup.stopping) > 0 do ui_supervisor_reap()
 	for k in ui_sup.subscribers do delete(k)
+	for k in ui_sup.compact_subscribers do delete(k)
 	for k in ui_sup.sent do delete(k)
 	delete(ui_sup.events)
 	delete(ui_sup.subscribers)
+	delete(ui_sup.compact_subscribers)
 	delete(ui_sup.sent)
 	delete(ui_sup.rbuf)
 	delete(ui_sup.wbuf)
@@ -284,6 +286,60 @@ ui_supervisor_unsubscribes_a_replaced_link :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(got, `"client":"w5"`), "the current one is not unsubscribed")
 	ui_supervisor_link_check() // idempotent
 	testing.expect_value(t, len(ui_sup.subscribers), 1)
+	}
+}
+
+// Compact-profile web clients track compact_subscribers so Unified Inbox gathers on cold start,
+// and clear cleanly on profile switch, unsubscribe, or link replacement.
+@(test)
+ui_supervisor_tracks_compact_subscribers :: proc(t: ^testing.T) {
+	when TEST_HOOKS {
+	saved := ui_sup
+	defer ui_sup = saved
+	defer uist_free()
+	out := fmt.tprintf("/tmp/deckhand-uisup-%d-compact.txt", posix.getpid())
+	defer os.remove(out)
+	bin := uist_fake(fmt.tprintf("exec cat > '%s'", out))
+	defer os.remove(bin)
+	if !uist_start(t, bin) do return
+	defer ui_supervisor_stop()
+	l := Window_Link{web = true, serial = 7}
+	old := window_link_swap_for_test(&l)
+	defer window_link_swap_for_test(old)
+
+	sub_d := make(json.Object)
+	defer delete(sub_d)
+	sub_d["type"] = json.String("ui.subscribe")
+	sub_d["profile"] = json.String("desktop")
+	ui_supervisor_client_message(sub_d, "ui.subscribe")
+	testing.expect(t, "w7" in ui_sup.subscribers && "w7" not_in ui_sup.compact_subscribers, "desktop subscribe is not compact")
+	g_before := ui_sup.gathers
+
+	sub_c := make(json.Object)
+	defer delete(sub_c)
+	sub_c["type"] = json.String("ui.subscribe")
+	sub_c["profile"] = json.String("compact")
+	ui_supervisor_client_message(sub_c, "ui.subscribe")
+	testing.expect(t, "w7" in ui_sup.subscribers && "w7" in ui_sup.compact_subscribers, "compact subscribe tracked")
+	testing.expect(t, ui_sup.gathers > g_before, "compact subscribe forces immediate view gather")
+
+	ui_supervisor_client_message(sub_d, "ui.subscribe")
+	testing.expect(t, "w7" in ui_sup.subscribers && "w7" not_in ui_sup.compact_subscribers, "desktop switch clears compact tracking")
+
+	ui_supervisor_client_message(sub_c, "ui.subscribe")
+	testing.expect(t, "w7" in ui_sup.compact_subscribers, "re-entering compact re-tracks")
+
+	unsub := make(json.Object)
+	defer delete(unsub)
+	unsub["type"] = json.String("ui.unsubscribe")
+	ui_supervisor_client_message(unsub, "ui.unsubscribe")
+	testing.expect(t, "w7" not_in ui_sup.subscribers && "w7" not_in ui_sup.compact_subscribers, "unsubscribe clears compact tracking")
+
+	ui_supervisor_client_message(sub_c, "ui.subscribe")
+	l2 := Window_Link{web = true, serial = 8}
+	window_link_swap_for_test(&l2)
+	ui_supervisor_link_check()
+	testing.expect_value(t, len(ui_sup.compact_subscribers), 0)
 	}
 }
 

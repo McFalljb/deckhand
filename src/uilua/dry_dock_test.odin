@@ -142,9 +142,16 @@ dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
 		yard :: "deckhand.dry_dock_create"
-		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", p == PROFILE_DESKTOP ? "open_docks" : "toggle")
-		testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_left_tab"`) && strings.contains(h.effects[0].json, `"tab":"docks"`) && strings.contains(h.effects[0].json, `"keep_layout":true`), "docks route: %v", h.effects[:])
-		host_effects_clear(&h)
+		if p == PROFILE_DESKTOP {
+			dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", "open_docks")
+			testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_left_tab"`) && strings.contains(h.effects[0].json, `"tab":"docks"`) && strings.contains(h.effects[0].json, `"keep_layout":true`), "docks route: %v", h.effects[:])
+			host_effects_clear(&h)
+		} else {
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			testing.expect(t, dd_key(tr, "deckhand.compact_home") != 0, "compact home owns no-tab phone view")
+			assert(host_set_view(&h, "status", `{"current_session":5,"left_tab":"docks"}`))
+			host_update(&h)
+		}
 		y := dd_key(tr, yard)
 		for k in ([]string{"dock:harbor", "dock:beacon", "recipes", "new", "query", "back_session"}) do testing.expectf(t, dd_under(tr, y, k) != 0, "%s listed", k)
 		testing.expect(t, dd_under(tr, y, "dialog") == 0 && .Selected in tr.nodes[dd_under(tr, y, "pick:harbor")].flags, "the selected dock is inspected on the canvas")
@@ -179,6 +186,10 @@ dry_dock_create_form :: proc(t: ^testing.T) {
 	if !dd_start(t, &h, &pkg) do return
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		host_activate(&h, p)
+		if p == PROFILE_COMPACT {
+			// Compact enters the Dry Dock Yard canvas via left_tab="docks" (no-tab sessions shows compact_home).
+			assert(host_set_view(&h, "status", `{"current_session":5,"left_tab":"docks"}`))
+		}
 		host_state_reset(&h, "deckhand.dry_dock_create") // each profile starts from the defaults
 		host_update(&h)
 		form :: proc(h: ^Host, p: u8) -> (^uiir.Tree, u32) {

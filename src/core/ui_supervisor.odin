@@ -97,6 +97,7 @@ Ui_Supervisor :: struct {
 	sent_look:    string, // the look and appearance the host has (sent_look: a literal or owned)
 	sent_light:   bool,
 	subscribers:  map[string]bool, // client ids
+	compact_subscribers: map[string]bool, // compact-profile client ids (compact home renders Unified Inbox)
 	last_sub:     time.Tick, // when the last subscriber left (or the host started)
 	stopping:     [dynamic]Ui_Stopping,
 	bin_override: string, // tests
@@ -180,11 +181,21 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 			ui_supervisor_clear_events()
 			ui_sup.subscribers[strings.clone(client)] = true
 		}
+		profile, _ := obj["profile"].(json.String)
+		if profile == "compact" {
+			if client not_in ui_sup.compact_subscribers {
+				ui_sup.compact_subscribers[strings.clone(client)] = true
+				ui_sup.sent_version = ~state.version
+			}
+		} else if ck, had := delete_key(&ui_sup.compact_subscribers, client); had {
+			delete(ck)
+		}
 	case "ui.unsubscribe":
 		if client not_in ui_sup.subscribers do return
 		ui_supervisor_clear_events()
 		k, _ := delete_key(&ui_sup.subscribers, client)
 		delete(k)
+		if ck, had := delete_key(&ui_sup.compact_subscribers, client); had do delete(ck)
 		if len(ui_sup.subscribers) == 0 do ui_sup.last_sub = time.tick_now()
 	case "ui.event", "ui.ack":
 		if client not_in ui_sup.subscribers do return
@@ -400,7 +411,10 @@ ui_supervisor_link_check :: proc() {
 	gone := make([dynamic]string, context.temp_allocator)
 	for k in ui_sup.subscribers do if k != current do append(&gone, k)
 	if len(gone) == 0 do return
-	for k in gone do delete_key(&ui_sup.subscribers, k)
+	for k in gone {
+		delete_key(&ui_sup.subscribers, k)
+		if ck, had := delete_key(&ui_sup.compact_subscribers, k); had do delete(ck)
+	}
 	if len(ui_sup.subscribers) == 0 {
 		ui_supervisor_clear_events()
 		ui_sup.last_sub = time.tick_now()
@@ -426,6 +440,8 @@ ui_supervisor_reset :: proc(why: string) {
 	}
 	for k in ui_sup.subscribers do delete(k)
 	clear(&ui_sup.subscribers)
+	for k in ui_sup.compact_subscribers do delete(k)
+	clear(&ui_sup.compact_subscribers)
 }
 
 // The host's look: the user's theme ("deckhand.<theme>"), and light or dark.
@@ -991,7 +1007,9 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 ui_supervisor_cp_stale :: proc(keys: Ui_Cp_Keys, wants_settings := false) -> Ui_Cp_Parts {
 	// Atlas shows the Inbox badge on every section. Don't wake the rest of Settings
 	// for it, or read inventory for a Home session behind another canvas.
-	inbox := state.layout.left_tab == .Sessions && (state.home_open || ui_focus_widget(state.focus_widget) == "atlas")
+	// Compact home also renders the Unified Atlas Inbox on cold start without
+	// opening desktop Settings or full Atlas.
+	inbox := state.layout.left_tab == .Sessions && (state.home_open || ui_focus_widget(state.focus_widget) == "atlas" || len(ui_sup.compact_subscribers) > 0)
 	return ui_cp_cache_stale(&ui_sup.cp_cache, keys, wants_settings, inbox)
 }
 

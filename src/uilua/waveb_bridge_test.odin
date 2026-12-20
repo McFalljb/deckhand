@@ -64,9 +64,17 @@ waveb_bridge :: proc(t: ^testing.T) {
 			host_set_view(h, "status", json)
 			host_update(h)
 		}
-		for group, i in ([]string{"needs", "working", "ready"}) {
-			card := node(tr, fmt.tprintf("card:%d", i+4), node(tr, group, node(tr, "deckhand.deck")))
-			testing.expectf(t, card != 0 && node(tr, "open", card) != 0, "%s card", group)
+		if p == PROFILE_DESKTOP {
+			for group, i in ([]string{"needs", "working", "ready"}) {
+				card := node(tr, fmt.tprintf("card:%d", i+4), node(tr, group, node(tr, "deckhand.deck")))
+				testing.expectf(t, card != 0 && node(tr, "open", card) != 0, "%s card", group)
+			}
+		} else {
+			home := node(tr, "deckhand.compact_home")
+			testing.expect(t, home != 0, "compact home rendered")
+			testing.expect(t, node(tr, "ticket:4", node(tr, "section:needs_you", home)) != 0, "needs you ticket")
+			testing.expect(t, node(tr, "working:5", node(tr, "section:working", home)) != 0, "working row")
+			testing.expect(t, node(tr, "done:6", node(tr, "section:done", home)) != 0, "finished row")
 		}
 		if p == PROFILE_DESKTOP {
 			for k in ([]string{"rail:left", "rail:right", "open:bell", "filters_more"}) do testing.expect(t, node(tr, k) != 0, k)
@@ -239,13 +247,16 @@ waveb_bridge :: proc(t: ^testing.T) {
 		status(&h, `{"current_session":6,"session_project":2,"left_tab":"files"}`)
 		ide := node(tr, "deckhand.ide")
 		testing.expect(t, ide != 0 && node(tr, "picker", ide) == 0, "no project checkout on a chat")
-		status(&h, `{"current_session":6,"session_project":2}`)
-		fire(t, &h, p, node(tr, "new", node(tr, "strip")))
-		testing.expect(t, node(tr, "new_menu") != 0 && node(tr, "new:pi", node(tr, "new_menu")) == 0, "no project session from a Chat tab")
+		status(&h, `{"current_session":6,"active_tab":10,"session_project":2}`)
 		if p == PROFILE_DESKTOP {
+			fire(t, &h, p, node(tr, "new", node(tr, "strip")))
+			testing.expect(t, node(tr, "new_menu") != 0 && node(tr, "new:pi", node(tr, "new_menu")) == 0, "no project session from a Chat tab")
 			fire(t, &h, p, node(tr, "session:6", node(tr, "deckhand.sidebar")), "context")
 			menu := node(tr, "row_menu")
 			testing.expect(t, menu != 0 && node(tr, "new", menu) == 0 && node(tr, "rename_project", menu) == 0, "Chats is not a project")
+		} else {
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			testing.expect(t, node(tr, "session_head") != 0 && node(tr, "strip") == 0, "compact active session uses full-bleed session_head")
 		}
 		host_set_view(&h, "sessions", `{}`)
 		host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":true}]}`)

@@ -572,6 +572,12 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-p-compact [data-ui-trusted][data-uit-key="deckhand.ide"] > * { flex-shrink: 0; }
 /* No active session: lead with Bridge. An empty list leaves the rest to Welcome. */
 .uit-p-compact:not(.uit-session, .uit-full-bleed) [data-slot="navigator"] { flex: none; padding-inline: 16px; }
+/* Compact 4-tab home (M2): fixed header + scrollable content + pinned bottom nav, 0 overflow. */
+.uit-p-compact [data-ui-trusted][data-uit-key="shell"]:has(> [data-uit-key="deckhand.compact_home"]) { overflow: hidden; }
+.uit-p-compact [data-ui-trusted][data-uit-key="deckhand.compact_home"] { flex: 1 1 0; min-height: 0 !important; height: 100%; overflow: hidden; }
+.uit-p-compact [data-ui-trusted][data-uit-key="deckhand.compact_home"] > [data-uit-key="content"] { min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.uit-p-compact [data-ui-trusted][data-uit-key="deckhand.compact_home"] > [data-uit-key="bottom_nav"] { flex-shrink: 0; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+.uit-p-compact [data-ui-trusted][data-uit-key="deckhand.compact_home"] [role="tablist"] > .uit-k-button { font-size: .8125rem; min-width: 0 !important; }
 .uit-p-compact [data-uit-key="no_session"] [data-uit-key="brand"] .uit-k-icon { width: 40px !important; height: 40px !important; }
 .uit-p-compact [data-uit-key="no_session"] .uit-k-scroll { flex-shrink: 1; }
 @media (orientation: landscape) {

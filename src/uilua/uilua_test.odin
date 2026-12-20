@@ -128,8 +128,10 @@ bundled_package_composes :: proc(t: ^testing.T) {
 	testing.expect(t, find_key(ct, "session_head") != 0 && find_key(ct, "navigator") == 0)
 	host_set_view(&h, "status", `{"current_session":0}`)
 	host_update(&h)
-	testing.expect(t, ct.nodes[find_key(ct, "deckhand.sidebar")].kind == .Column, "compact: the sidebar is a vertical list")
+	testing.expect_value(t, uiir.uiir_check(ct), "")
+	testing.expect(t, find_key(ct, "deckhand.compact_home") != 0 && find_key(ct, "deckhand.sidebar") == 0, "compact: home mounts compact_home without desktop sidebar")
 	testing.expect_value(t, ui_count_kind(ct, .Tree_Item), 0)
+	testing.expect_value(t, len(h.diags), 0)
 }
 
 @(private = "file")
@@ -193,54 +195,64 @@ invalidation_follows_selectors :: proc(t: ^testing.T) {
 	defer package_destroy(&pkg)
 	h: Host
 	defer host_destroy(&h)
-	// With no focused tab the compact Bridge and Inspector are both mounted.
+	// Desktop mounts root + sidebar + inspector; compact mounts root + compact_home when no tab is focused.
 	host_init(&h)
 	set_views(&h, FIXTURE_SMALL[:])
 	host_set_view(&h, "status", `{"current_session":5}`)
 	if !testing.expect(t, host_reload(&h, &pkg)) do return
 	host_activate(&h, PROFILE_COMPACT)
-	counts :: proc(h: ^Host) -> [3][2]int {
-		r: [3][2]int
-		for p in 0 ..< 2 {
-			r[0][p] = host_renders(h, u8(p), "deckhand.root")
-			r[1][p] = host_renders(h, u8(p), "deckhand.sidebar")
-			r[2][p] = host_renders(h, u8(p), "deckhand.inspector")
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[PROFILE_COMPACT].tree), "")
+	testing.expect(t, find_key(&h.profiles[PROFILE_COMPACT].tree, "deckhand.compact_home") != 0, "compact mounts compact_home")
+	counts :: proc(h: ^Host) -> [3]int {
+		return {
+			host_renders(h, PROFILE_DESKTOP, "deckhand.root"),
+			host_renders(h, PROFILE_DESKTOP, "deckhand.sidebar"),
+			host_renders(h, PROFILE_DESKTOP, "deckhand.inspector"),
 		}
-		return r
+	}
+	compact_counts :: proc(h: ^Host) -> [2]int {
+		return {
+			host_renders(h, PROFILE_COMPACT, "deckhand.root"),
+			host_renders(h, PROFILE_COMPACT, "deckhand.compact_home@deckhand.root/compact_home"),
+		}
 	}
 	c0 := counts(&h)
-	for p in 0 ..< 2 do for u in 0 ..< 3 do testing.expectf(t, c0[u][p] == 1, "unit %d profile %d rendered once (%d)", u, p, c0[u][p])
+	cc0 := compact_counts(&h)
+	for u in 0 ..< 3 do testing.expectf(t, c0[u] == 1, "desktop unit %d rendered once (%d)", u, c0[u])
+	for u in 0 ..< 2 do testing.expectf(t, cc0[u] == 1, "compact unit %d rendered once (%d)", u, cc0[u])
 	gen0 := h.profiles[0].gen
 
-	// a terminal printing changes no selector; a job finishing changes one nobody reads
+	// a terminal printing changes no selector; a job finishing changes no desktop selector
 	host_update(&h)
 	h.view_rev += 1
 	host_set_view(&h, "jobs", `{"items":[{"id":"j1","name":"nightly","running":true}],"unread":1}`)
 	changed := host_update(&h)
 	testing.expect_value(t, counts(&h), c0)
-	testing.expect(t, !changed[0] && !changed[1], "no new tree")
+	testing.expect(t, !changed[0], "no new desktop tree")
 	testing.expect_value(t, h.profiles[0].gen, gen0)
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[PROFILE_COMPACT].tree), "")
 
-	// Only the phone Inspector subscribes to notifications.
+	// Notifications don't invalidate desktop root/sidebar/inspector or compact root.
+	cc_pre_notif := compact_counts(&h)
 	host_set_view(&h, "notifications", `{"unread":2,"items":[{"id":3,"kind":"finished","title":"Fix the build","read":false},{"id":4,"kind":"waiting","title":"Ship it","read":false}]}`)
 	host_update(&h)
 	c1 := counts(&h)
-	for p in 0 ..< 2 {
-		testing.expectf(t, c1[0][p] == c0[0][p] && c1[1][p] == c0[1][p], "profile %d: root and sidebar not re-evaluated (%v -> %v)", p, c0, c1)
-		testing.expectf(t, c1[2][p] == c0[2][p] + (p == int(PROFILE_COMPACT) ? 1 : 0), "profile %d: only the phone Inspector re-renders", p)
-	}
+	cc1 := compact_counts(&h)
+	testing.expectf(t, c1 == c0, "desktop: root, sidebar and inspector not re-evaluated (%v -> %v)", c0, c1)
+	testing.expectf(t, cc1[0] == cc_pre_notif[0], "compact: root not re-evaluated on notifications (%v -> %v)", cc_pre_notif, cc1)
 	// the same JSON again (keys in another order): no revision, nothing re-renders
 	host_set_view(&h, "notifications", `{"items":[{"title":"Fix the build","id":3,"kind":"finished","read":false},{"id":4,"kind":"waiting","title":"Ship it","read":false}],"unread":2}`)
 	host_update(&h)
 	testing.expect_value(t, counts(&h), c1)
+	testing.expect_value(t, compact_counts(&h), cc1)
 
-	// a session opens: the sidebar only
+	// a session opens: desktop sidebar only; compact_home only (not root)
 	host_set_view(&h, "sessions", `{"current":5,"open":[{"id":4,"project":1,"title":"Fix the build","home":false},{"id":5,"project":1,"title":"Ship it","home":false},{"id":6,"project":1,"title":"New","home":false}]}`)
 	host_update(&h)
 	c2 := counts(&h)
-	for p in 0 ..< 2 {
-		testing.expectf(t, c2[1][p] == c1[1][p] + 1 && c2[0][p] == c1[0][p] && c2[2][p] == c1[2][p], "profile %d: the sidebar alone (%v -> %v)", p, c1, c2)
-	}
+	cc2 := compact_counts(&h)
+	testing.expectf(t, c2[1] == c1[1] + 1 && c2[0] == c1[0] && c2[2] == c1[2], "desktop: the sidebar alone (%v -> %v)", c1, c2)
+	testing.expectf(t, cc2[1] == cc1[1] + 1 && cc2[0] == cc1[0], "compact: compact_home alone (%v -> %v)", cc1, cc2)
 	testing.expect(t, find_key(&h.profiles[0].tree, "session:6") != 0, "the new session is listed")
 	// the patch from the last tree to this one: the new row and its parent's children
 	ops := make([dynamic]uiir.Patch_Op, context.temp_allocator)
@@ -260,10 +272,14 @@ invalidation_follows_selectors :: proc(t: ^testing.T) {
 	host_set_view(&h, "status", `{"current_session":5,"focus_widget":"settings"}`)
 	host_update(&h)
 	c3 := counts(&h)
+	cc3 := compact_counts(&h)
 	testing.expect_value(t, c3[1], c2[1]) // focus changes don't rebuild the session list
 	host_set_view(&h, "workspaces", `{"items":[],"selected":0}`)
 	host_update(&h)
 	testing.expect_value(t, counts(&h)[0], c3[0]) // a link update doesn't rebuild the root
+	testing.expect_value(t, compact_counts(&h)[0], cc3[0])
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[PROFILE_COMPACT].tree), "")
+	testing.expect_value(t, len(h.diags), 0)
 }
 
 // W03: failures keep the last good tree (and the terminal) and name the file and line.
@@ -1331,7 +1347,7 @@ input_shortcut_bytes :: proc(t: ^testing.T) {
 uilua_kit_reload :: proc(t: ^testing.T) {
 	mod :: `local k = ui.kit
 	assert(not pcall(function() k.button = nil end))
-	return ui.component{slot="workspace.inspector",render=function()
+	return ui.component{slot="workspace.overlay",render=function()
 		assert(not pcall(k.icon_button, {icon="more"}))
 		return k.card{key="kit-card",
 			k.dialog{key="sheet", label="Review", placement="end", ui.text{key="body", "Details"},

@@ -650,7 +650,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		h.platform = strings.clone(platform)
 		h.view_rev = 1
 		assert(host_set_view(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"host":"Studio","items":[{{"id":1,"label":"Other"}},{{"id":2,"label":"Harbor"}}],"selected":1,"recent_folders":[{{"id":4,"label":"Sketch","path":"/host/Sketch"}},{{"id":5,"label":"Archive","path":"/host/Archive","missing":true}}]}}`, platform == "macos")))
-		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"sessions"}`))
+		assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":10,"session_project":2,"left_tab":"sessions"}`))
 		assert(host_set_view(&h, "tabs", `{"project_sessions":3,"project_jobs":2,"project_tools":1}`))
 		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","projects":[{"project_id":2,"account":"Work","account_source":"project"}]}]}`))
 		assert(host_set_view(&h, "tools", `{"project":{"id":2,"label":"Harbor"},"catalog":{"items":[{"id":"skill:a","name":"A","kind":"skills","here":{"on":true,"source":"workspace"}},
@@ -669,8 +669,11 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 				row := waveb_find(tr, fmt.tprintf("modes/mode:%s", tc[0]))
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[row].sem.label), tc[1])
 			}
+			waveb_fire(t, &h, p, "mode:settings", "press", "", `"action":"set_left_tab"`, `"tab":"project_settings"`, `"keep_layout":true`)
+		} else {
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			testing.expect(t, waveb_find(tr, "session_head") != 0 && waveb_find(tr, "modes/mode:settings") == 0, "compact active session renders session_head")
 		}
-		waveb_fire(t, &h, p, "mode:settings", "press", "", `"action":"set_left_tab"`, `"tab":"project_settings"`, `"keep_layout":true`)
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"project_settings"}`))
 		host_update(&h)
 		for key in ([]string{"default_harness", "values/account", "values/flags", "project", "CLAUDE.md", "skills", "subagents", "mcp", "extensions", "environment"}) {

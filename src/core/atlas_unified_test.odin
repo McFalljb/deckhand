@@ -400,10 +400,10 @@ atlas_unified_security_and_dynamic_exit_isolation :: proc(t: ^testing.T) {
 		testing.expect(t, memory_caller_may_scoped_query(dyn_caller, 0, "", true), "Atlas dynamic tab may pass all_accounts")
 		sc, serr := memory_resolve_search_scope(dyn_caller, Memory_Search{query = "test"})
 		testing.expect_value(t, serr, "")
-		testing.expect(t, !sc.is_project_tab && sc.project_path == "" && sc.all_accounts && sc.allow_pi, "Atlas dynamic tab defaults to full cross-project all-accounts scope")
+		testing.expect(t, !sc.is_project_tab && len(sc.allowed_projects) == 0 && sc.all_accounts && sc.allow_pi, "Atlas dynamic tab defaults to full cross-project all-accounts scope")
 	}
 
-	// Non-Home project tab MUST still be restricted by default (memory_cross_project == false).
+	// Non-Home project tab MUST still be restricted by default.
 	r_open := run_command(New_Chat{project_id = other_pid}, AU_UI)
 	testing.expectf(t, r_open.ok, "New_Chat for other-proj: %s", r_open.error)
 	if os_proj := find_session(r_open.created_id); testing.expect(t, os_proj != nil && len(os_proj.tabs) > 0) {

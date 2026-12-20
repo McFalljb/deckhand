@@ -501,9 +501,17 @@ tree is refused unless that node's action is unchanged.
     `settings.claude_accounts[]`, `settings.codex_accounts[]` and `settings.agy_accounts[]`
     omit account directories even locally. The bundled Settings action `account_reveal` takes
     `harness` and `account`; the Mac window resolves the folder when clicked.
+  - `settings.memory_projects[]` lists other linkable local projects as `{id, label, linked}`
+    for the current project (`status.session_project`). Empty on web and hub views. Only if
+    `status.allowed.set_project_memory_link` is true, send `set_project_memory_link` with
+    `{project_id, target_project_id, linked}` to set the mutual link.
   - `settings.harnesses[]` includes `flag_count`, `instruction_mode` and `global_tools` plus
     `project_tools` when resolved, each with `skills`, `subagents`, `extensions` and `mcp` counts.
-    `tools.instructions.plans[].mode` is the same override. `settings.can_manage_tools` is the
+    `tools.instructions.plans[].mode` is the same override. `tools.catalog` includes
+    `managed_only_default` (boolean), `managed_only_here` (`"inherit"|"on"|"off"`) and
+    `managed_only_effective` (boolean), and each `tools.adapters[]` entry includes
+    `isolation_support` (`"none"|"partial"|"full"`) and `isolation_note` (user-facing isolation
+    summary). `settings.can_manage_tools` is the
     caller’s local customization permission, not a grant. Only the private bundled window can
     supply `flag_defaults` (model and thinking); flag values never enter a shared selector.
   - `tabs.applied` is present for the focused local agent with matching control-plane evidence.
@@ -518,7 +526,7 @@ tree is refused unless that node's action is unchanged.
   - `atlas.status` gives the current `model` and `pending_proposals` count.
     `atlas.memory.atlas_learns` is the Agent memory switch; only the Mac can change it.
   - `status.allowed` exposes command permissions for `mod_check`, `restart_without_mods`,
-    `set_atlas_learns`, `set_prompt_recall`, `set_memory_cross_project` and `panel.action` in every scope.
+    `set_atlas_learns`, `set_prompt_recall`, `set_project_memory_link` and `panel.action` in every scope.
     `status.allowed["panel.action"]` enables Inspector row buttons and prompt fields for the
     local user and paired browsers, not hubs. A row’s `asks` still requires confirmation.
     On web it also covers `job_save`, `proposal_approve`, `proposal_dismiss`, `action_item_answer`,

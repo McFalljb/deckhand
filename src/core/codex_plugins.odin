@@ -205,6 +205,45 @@ when TEST_HOOKS {
 	}
 }
 
+// Stateless, thread-safe scan of installed plugins in Codex home `home` (used by the
+// background discovery worker without touching codex_plugins.odin's mutable cache).
+@(private = "package")
+codex_plugins_scan_dir :: proc(home: string, allocator := context.temp_allocator) -> []Codex_Plugin_Entry {
+	if home == "" do return nil
+	scan_sub :: proc(dir: string, limit: int) -> []string {
+		out := make([dynamic]string, context.temp_allocator)
+		if _, kind := stamp_of(dir); kind != .Dir do return out[:]
+		entries, err := os.read_all_directory_by_path(fio(dir), context.temp_allocator)
+		if err != nil do return out[:]
+		entries = entries[:min(len(entries), CODEX_PLUGINS_SCAN)]
+		for e in entries {
+			name := plain_name(e.name)
+			if name == "" do continue
+			if _, k := stamp_of(strings.concatenate({dir, "/", e.name}, context.temp_allocator)); k != .Dir do continue
+			append(&out, name)
+		}
+		slice.sort(out[:])
+		if len(out) > limit do return out[:limit]
+		return out[:]
+	}
+	plugins := strings.concatenate({home, "/plugins"}, context.temp_allocator)
+	if _, kind := stamp_of(plugins); kind != .Dir do return nil
+	out := make([dynamic]Codex_Plugin_Entry, 0, 4, allocator)
+	cache := strings.concatenate({plugins, "/cache"}, context.temp_allocator)
+	for mk in scan_sub(cache, MARKETPLACES_MAX) {
+		if len(out) >= LIST_MAX do break
+		mdir := strings.concatenate({cache, "/", mk}, context.temp_allocator)
+		for pl in scan_sub(mdir, LIST_MAX - len(out)) {
+			vs := scan_sub(strings.concatenate({mdir, "/", pl}, context.temp_allocator), VERSIONS_MAX)
+			versions := make([]string, len(vs), allocator)
+			for v, i in vs do versions[i] = strings.clone(v, allocator)
+			append(&out, Codex_Plugin_Entry{name = strings.concatenate({pl, "@", mk}, allocator), versions = versions})
+		}
+	}
+	slice.sort_by(out[:], proc(a, b: Codex_Plugin_Entry) -> bool {return a.name < b.name})
+	return out[:]
+}
+
 // A plugin row's detail: its versions ("version 1.2.0", "versions 1.0, 1.1"; none: "installed").
 codex_plugin_detail :: proc(e: Codex_Plugin_Entry) -> string {
 	switch len(e.versions) {

@@ -393,7 +393,7 @@ hub's, a browser's, control, a script, Deckhand, nobody, a pi tab's bridge for i
 another's, a Claude tab's, Atlas's, an app's, a page's, a mod with every capability and with each
 one alone, a plain caller whose window's link is a hub's), and the fields the gate reads (another
 mod's namespace, a memory or atlas query's scope, which a section of its own runs by the callers the
-scope reads, with cross-project memory off and on).
+scope reads, with two projects unlinked and linked).
 Each cell goes through `run_command` with `authority_probing` on (test builds only): its gate
 (`job_caller_refusal`, `caller_may`) answers and nothing after it runs. A refused cell must leave
 State as it was; any answer but the gate's fails the test. What no golden update may loosen is

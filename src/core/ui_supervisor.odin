@@ -520,11 +520,18 @@ ui_supervisor_wants_assignments :: proc() -> bool {
 		state.layout.left_tab == .Inventory || state.layout.left_tab == .Project_Settings
 }
 
-// Whether any active view reads the heavy Settings / Tool Library disk inventory (skills,
+// Whether any active view shows native third-party discovery (instructions, skills, Crew,
+// prompts, Codex plugins/MCP). Never true on .Sessions, .Files, .Jobs, or Atlas, even when
+// a browser client is connected.
+ui_supervisor_wants_discovery :: proc() -> bool {
+	return ui_supervisor_wants_assignments() || state.focus_widget == "setup"
+}
+
+// Whether any active view reads the heavy Settings / Tool Library inventory (skills,
 // subagent profiles, policies, harness overlays, plugins, MCP servers, models).
+// A browser client on .Sessions no longer forces Settings/native discovery.
 ui_supervisor_wants_settings :: proc() -> bool {
-	return ui_supervisor_running() ||
-		ui_supervisor_wants_assignments() ||
+	return ui_supervisor_wants_assignments() ||
 		state.focus_widget == "shortcuts" ||
 		state.focus_widget == "setup"
 }
@@ -584,7 +591,7 @@ ui_window_view_free :: proc() {
 
 // ---- the control_plane section: the core's control plane, to its window ----
 
-FEATURE_CONTROL_PLANE :: "control_plane_v1" // the core sends a window link the control_plane section
+FEATURE_CONTROL_PLANE :: "control_plane_v4" // the core sends a window link the control_plane section
 SECTION_CONTROL_PLANE :: "control_plane"
 
 // The window's (with a separate core): the core's control plane as the state stream last carried it
@@ -686,6 +693,17 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	frame_io_scope("the core's tick") // the window's frame too (ui_window_view); never the disk (#635)
 	fsnap_scope()
 	project, harness := ui_control_plane_focus(&state)
+	// Trigger on-demand background discovery ONLY while a view showing native discovery is open.
+	// Zero discovery I/O or active discovery watch roots on .Sessions, .Files, .Jobs, or Atlas.
+	if ui_supervisor_wants_discovery() {
+		ws := ""
+		if project != 0 {
+			if w, werr := catalog_workspace_key(project); werr == "" do ws = w
+		}
+		discovery_want(ws, view_driven = true)
+	} else {
+		discovery_note_closed()
+	}
 	assignments := ui_supervisor_wants_assignments()
 	wants_settings := ui_supervisor_wants_settings()
 	keys := ui_cp_keys(project, harness, assignments)

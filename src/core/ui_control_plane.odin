@@ -183,7 +183,13 @@ Ui_Cp_Plugin :: struct {
 	enabled: bool,
 }
 
+Ui_Cp_Memory_Project :: struct {
+	id: u64,
+	linked: bool,
+}
+
 Ui_Cp_Settings :: struct {
+	memory_projects: []Ui_Cp_Memory_Project,
 	models:   []Pi_Model_Entry,
 	plugins:  [dynamic]Ui_Cp_Plugin,
 	mcp:      [dynamic]Ui_Cp_Mcp,
@@ -193,6 +199,7 @@ Ui_Cp_Settings :: struct {
 }
 
 Ui_Control_Plane :: struct {
+	memory_projects: []Ui_Cp_Memory_Project,
 	models:          []Pi_Model_Entry,
 	plugins:         [dynamic]Ui_Cp_Plugin,
 	mcp:             [dynamic]Ui_Cp_Mcp,
@@ -221,9 +228,12 @@ Ui_Control_Plane :: struct {
 	tools:           []Ui_Cp_Tool,
 	assignments:     bool,
 	tools_generation: u64, // immutable supervisor snapshot; 0 for uncached callers
-	has_project:     bool,
-	catalog_error:   string,
-	workspaces:      []Ui_Cp_Workspace,
+	has_project:            bool,
+	catalog_error:          string,
+	managed_only_default:   bool,
+	managed_only_here:      Activation_Mode,
+	managed_only_effective: bool,
+	workspaces:             []Ui_Cp_Workspace,
 	compare:         []Ui_Cp_Compare,
 	templates:       []Setup_Template,
 	links:           []Ui_Cp_Link,
@@ -271,6 +281,7 @@ UI_CP_MEMORY_LIMIT :: 50
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind = .UI) {
 	library_store_note_command(cmd)
+	discovery_note_command(cmd)
 	#partial switch c in cmd {
 	case Set_Focus:
 		// a window's Settings or setup sheet, or its Refresh settings files: the harness rows look again (core_live.odin)
@@ -281,11 +292,12 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		ui_control_plane_bump({.Harnesses})
 	case Prompt_Create:
 		ui_control_plane_bump({.Catalog})
-	case Catalog_Set_Activation, Catalog_Set_Activations, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
+	case Catalog_Set_Activation, Catalog_Set_Activations, Catalog_Set_Policy, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
 		ui_control_plane_bump({.Catalog})
 		_, is_catalog := cmd.(Catalog_Set_Activation)
 		_, batch := cmd.(Catalog_Set_Activations)
-		is_catalog = is_catalog || batch
+		_, policy := cmd.(Catalog_Set_Policy)
+		is_catalog = is_catalog || batch || policy
 		id := ui_cp_data_u64(r.data, `"sync_change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `"change_id":`)
 		if id != 0 do ui_control_plane_undo = {id, 0, is_catalog ? "tools" : "templates"}
@@ -401,16 +413,19 @@ Ui_Cp_Harnesses_Part :: struct {
 }
 
 Ui_Cp_Catalog_Part :: struct {
-	tools:           []Ui_Cp_Tool,
-	assignments:     bool,
-	catalog_error:   string,
-	workspaces:      []Ui_Cp_Workspace,
-	compare:         []Ui_Cp_Compare,
-	templates:       []Setup_Template,
-	links:           []Ui_Cp_Link,
-	templates_error: string,
-	global_tools:    [Harness][Cap_Kind]int, // merged into assembled cp.harnesses (never mutates Harnesses)
-	project_tools:   [Harness][Cap_Kind]int,
+	tools:                  []Ui_Cp_Tool,
+	assignments:            bool,
+	catalog_error:          string,
+	managed_only_default:   bool,
+	managed_only_here:      Activation_Mode,
+	managed_only_effective: bool,
+	workspaces:             []Ui_Cp_Workspace,
+	compare:                []Ui_Cp_Compare,
+	templates:              []Setup_Template,
+	links:                  []Ui_Cp_Link,
+	templates_error:        string,
+	global_tools:           [Harness][Cap_Kind]int, // merged into assembled cp.harnesses (never mutates Harnesses)
+	project_tools:          [Harness][Cap_Kind]int,
 }
 
 Ui_Cp_Instructions_Part :: struct {
@@ -437,7 +452,8 @@ Ui_Cp_Settings_Models_Part :: struct {
 }
 
 Ui_Cp_Settings_Skills_Part :: struct {
-	skills: Atlas_Wire_Skills_Inventory,
+	skills:          Atlas_Wire_Skills_Inventory,
+	memory_projects: []Ui_Cp_Memory_Project,
 }
 
 Ui_Cp_Settings_Profiles_Part :: struct {
@@ -508,7 +524,7 @@ Ui_Cp_Settings_Models_Key :: struct {
 }
 
 Ui_Cp_Settings_Skills_Key :: struct {
-	fsnap, rev, input, projects, project: u64,
+	fsnap, rev, input, projects, project, memory_links: u64,
 }
 
 Ui_Cp_Settings_Profiles_Key :: struct {
@@ -707,11 +723,12 @@ ui_cp_keys :: proc(project: u64, harness: string, assignments: bool) -> Ui_Cp_Ke
 			models = ui_cp_models_hash(),
 		},
 		settings_skills = {
-			fsnap    = fsnap_part_moved(.Settings_Skills),
-			rev      = ui_control_plane_part_rev[.Settings_Skills],
-			input    = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Skills]),
-			projects = projects,
-			project  = project,
+			fsnap        = fsnap_part_moved(.Settings_Skills),
+			rev          = ui_control_plane_part_rev[.Settings_Skills],
+			input        = sync.atomic_load(&ui_control_plane_input_rev[.Settings_Skills]),
+			projects     = projects,
+			project      = project,
+			memory_links = memory_auth_gen,
 		},
 		settings_profiles = {
 			fsnap    = fsnap_part_moved(.Settings_Profiles),
@@ -835,6 +852,9 @@ ui_cp_assemble :: proc(cp: ^Ui_Control_Plane, c: ^Ui_Cp_Cache, project: u64, har
 			cp.tools = c.catalog.data.tools
 			cp.assignments = c.catalog.data.assignments
 			cp.catalog_error = c.catalog.data.catalog_error
+			cp.managed_only_default = c.catalog.data.managed_only_default
+			cp.managed_only_here = c.catalog.data.managed_only_here
+			cp.managed_only_effective = c.catalog.data.managed_only_effective
 			cp.workspaces = c.catalog.data.workspaces
 			cp.compare = c.catalog.data.compare
 			cp.templates = c.catalog.data.templates
@@ -859,7 +879,10 @@ ui_cp_assemble :: proc(cp: ^Ui_Control_Plane, c: ^Ui_Cp_Cache, project: u64, har
 	}
 	// Settings: focus-independent parts stay visible; project-scoped skills clear on project mismatch.
 	if c.settings_models.valid do cp.models = c.settings_models.data.models
-	if c.settings_skills.valid && c.settings_skills.key.project == project do cp.skills = c.settings_skills.data.skills
+	if c.settings_skills.valid && c.settings_skills.key.project == project {
+		cp.skills = c.settings_skills.data.skills
+		cp.memory_projects = c.settings_skills.data.memory_projects
+	}
 	if c.settings_profiles.valid do cp.profiles = c.settings_profiles.data.profiles
 	if c.settings_overlays.valid do cp.overlays.overlays = c.settings_overlays.data.overlays
 	if c.settings_plugins.valid {
@@ -1033,7 +1056,11 @@ ui_cp_cache_check :: proc(c: ^Ui_Cp_Cache, cp: ^Ui_Control_Plane = nil) -> strin
 			if len(m.id) > 0 && !ui_cp_arena_owns(ma, raw_data(m.id)) do return "cp cache: model id outside settings_models arena"
 		}
 	}
-	if c.settings_skills.valid && len(c.settings_skills.data.skills.deckhand_skills) > 0 && !ui_cp_arena_owns(&c.settings_skills.arenas.a[c.settings_skills.arenas.cur], raw_data(c.settings_skills.data.skills.deckhand_skills)) do return "cp cache: skills slice outside settings_skills arena"
+	if c.settings_skills.valid {
+		sa := &c.settings_skills.arenas.a[c.settings_skills.arenas.cur]
+		if len(c.settings_skills.data.skills.deckhand_skills) > 0 && !ui_cp_arena_owns(sa, raw_data(c.settings_skills.data.skills.deckhand_skills)) do return "cp cache: skills slice outside settings_skills arena"
+		if len(c.settings_skills.data.memory_projects) > 0 && !ui_cp_arena_owns(sa, raw_data(c.settings_skills.data.memory_projects)) do return "cp cache: memory_projects slice outside settings_skills arena"
+	}
 	if c.settings_profiles.valid && len(c.settings_profiles.data.profiles.profiles) > 0 && !ui_cp_arena_owns(&c.settings_profiles.arenas.a[c.settings_profiles.arenas.cur], raw_data(c.settings_profiles.data.profiles.profiles)) do return "cp cache: profiles slice outside settings_profiles arena"
 	if c.settings_overlays.valid && len(c.settings_overlays.data.overlays) > 0 && !ui_cp_arena_owns(&c.settings_overlays.arenas.a[c.settings_overlays.arenas.cur], raw_data(c.settings_overlays.data.overlays)) do return "cp cache: overlays slice outside settings_overlays arena"
 	if c.settings_plugins.valid && len(c.settings_plugins.data.plugins) > 0 && !ui_cp_arena_owns(&c.settings_plugins.arenas.a[c.settings_plugins.arenas.cur], raw_data(c.settings_plugins.data.plugins)) do return "cp cache: plugins slice outside settings_plugins arena"
@@ -1105,6 +1132,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	}
 	cp.harnesses = merged
 	cp.tools, cp.assignments, cp.catalog_error = cat.tools, cat.assignments, cat.catalog_error
+	cp.managed_only_default, cp.managed_only_here, cp.managed_only_effective = cat.managed_only_default, cat.managed_only_here, cat.managed_only_effective
 	cp.workspaces, cp.compare, cp.templates, cp.links, cp.templates_error = cat.workspaces, cat.compare, cat.templates, cat.links, cat.templates_error
 	cp.shared_path, cp.project_files_present, cp.plans, cp.unsupported = ins.shared_path, ins.project_files_present, ins.plans, ins.unsupported
 
@@ -1124,6 +1152,7 @@ ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
 	tmp := Ui_Control_Plane{project = project}
 	ui_cp_settings(&tmp)
 	s = {
+		memory_projects = tmp.memory_projects,
 		models   = tmp.models,
 		plugins  = tmp.plugins,
 		mcp      = tmp.mcp,
@@ -1135,6 +1164,7 @@ ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
 }
 
 ui_cp_apply_settings :: proc(cp: ^Ui_Control_Plane, s: Ui_Cp_Settings) {
+	cp.memory_projects = s.memory_projects
 	cp.models   = s.models
 	cp.plugins  = s.plugins
 	cp.mcp      = s.mcp
@@ -1282,10 +1312,19 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 		out.catalog_error = err
 		return
 	}
+	out.managed_only_default = f.managed_only
+	if has_project {
+		out.managed_only_here = catalog_workspace_managed_only(&f, workspace)
+		out.managed_only_effective = catalog_managed_only_effective(&f, workspace, harness)
+	} else {
+		out.managed_only_here = .Inherit
+		out.managed_only_effective = f.managed_only
+	}
 	tf, _, _, terr := templates_load()
 	out.templates_error = terr
 	// The inspector needs local definitions only from the focused checkout.
-	defs := catalog_defs(&f, out.assignments ? "" : workspace, global_only = !out.assignments && workspace == "")
+	// Native prompt folders come strictly from the on-demand discovery cache (zero disk I/O).
+	defs := catalog_defs(&f, out.assignments ? "" : workspace, global_only = !out.assignments && workspace == "", use_discovery_cache = true)
 	gctx := Catalog_Context{}
 	pctx := Catalog_Context{workspace, harness, ""}
 	// Resolve scope once, not once per harness. The digest reuses the same
@@ -1327,7 +1366,7 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 		}
 	}
 	if has_project {
-		digest := catalog_digest_ids(active[:])
+		digest := catalog_digest_ids(active[:], out.managed_only_effective, catalog_managed_only_tracks_default(harness) && out.managed_only_default)
 		for &t in tools do catalog_runtime(&t.project, pctx, digest, obs, has_tab)
 	}
 	out.tools = tools
@@ -1423,6 +1462,7 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	cat := ui_cp_gather_catalog(cp.project, cp.workspace, cp.has_project, cp.harness, ui_supervisor_wants_assignments())
 	cp.tools, cp.assignments, cp.catalog_error = cat.tools, cat.assignments, cat.catalog_error
+	cp.managed_only_default, cp.managed_only_here, cp.managed_only_effective = cat.managed_only_default, cat.managed_only_here, cat.managed_only_effective
 	cp.workspaces, cp.compare, cp.templates, cp.links, cp.templates_error = cat.workspaces, cat.compare, cat.templates, cat.links, cat.templates_error
 	for &h in cp.harnesses {
 		for k in Harness do if h.id == enum_wire_name(k) {
@@ -1457,10 +1497,15 @@ ui_cp_gather_instructions :: proc(workspace: string, has_project: bool) -> (out:
 	w08_lock()
 	ev := instruction_evidence_load()
 	w08_unlock()
-	// no focused project (Atlas/Home): the global files only, never every project's (each refresh)
-	natives := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = workspace, include_projects = has_project)
+	project_src: Instruction_Source
+	if has_project && workspace != "" {
+		project_src = instruction_read_source(fmt.tprintf("%s/AGENTS.md", workspace))
+	}
+	// Native instructions & workspace a.native_files come strictly from the on-demand
+	// discovery cache (zero disk I/O on .Sessions; populated by background worker on demand).
+	cached_natives, cached_ws_files, have_ws := discovery_cached_instructions(workspace, has_project)
 	for a in harness_adapters() {
-		input := instruction_plan_input_with_natives(a, workspace, natives[:])
+		input := instruction_plan_input_cached(a, workspace, project_src, cached_natives, cached_ws_files, have_ws)
 		p, perr := instruction_plan_resolve(input)
 		if perr != "" {
 			append(&skipped, a.id)
@@ -1597,14 +1642,31 @@ ui_cp_gather_settings_models :: proc() -> (out: Ui_Cp_Settings_Models_Part) {
 @(private = "package")
 ui_cp_gather_settings_skills :: proc(project: u64) -> (out: Ui_Cp_Settings_Skills_Part) {
 	frame_io_part("settings") // frame_io.odin
-	out.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = project}, Caller{kind = .UI})
+	out.skills, _ = skills_inventory_collect(Skills_Inventory{project_id = project}, Caller{kind = .UI}, use_discovery_cache = true)
+	// Resolve roots in the settings gather, never in a view projection. A worktree
+	// alias of a listed root must not get a second, apparently independent switch.
+	if own := memory_link_root(find_project(project)); own != "" {
+		linked := make(map[string]bool, context.temp_allocator)
+		seen := make(map[string]bool, context.temp_allocator)
+		for edge in state.settings.memory_project_links {
+			if peer := memory_link_peer(edge, own); peer != "" do linked[peer] = true
+		}
+		projects := make([dynamic]Ui_Cp_Memory_Project, context.temp_allocator)
+		for &p in state.projects {
+			root := memory_link_root(&p)
+			if root == "" || root == own || seen[root] do continue
+			seen[root] = true
+			append(&projects, Ui_Cp_Memory_Project{p.id, linked[root]})
+		}
+		out.memory_projects = projects[:]
+	}
 	return
 }
 
 @(private = "package")
 ui_cp_gather_settings_profiles :: proc() -> (out: Ui_Cp_Settings_Profiles_Part) {
 	frame_io_part("settings") // frame_io.odin
-	out.profiles, _ = subagent_profiles_collect(Caller{kind = .UI})
+	out.profiles, _ = subagent_profiles_collect(Caller{kind = .UI}, use_discovery_cache = true)
 	// Skills and project profiles already have physical paths. Pin the global
 	// profiles to the same root as the writer, even before a built-in exists.
 	// Resolve only the root: links below it must still fail the no-follow checks.
@@ -1637,13 +1699,13 @@ ui_cp_gather_settings_plugins :: proc() -> (out: Ui_Cp_Settings_Plugins_Part) {
 		for plugin in plugins do append(&out.plugins, Ui_Cp_Plugin{"claude", name, plugin.id, plugin.enabled})
 		for server in servers do append(&out.mcp, Ui_Cp_Mcp{"claude", name, server.name, server.transport, claude_account_file(a.dir)})
 	}
-	for a in claude_accounts(.Codex) {
-		name := strings.clone(a.label, context.temp_allocator)
-		for plugin in codex_plugins_of(a.dir) do append(&out.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
-		path, _ := filepath.join({a.dir, "config.toml"}, context.temp_allocator)
-		if r := fsio_read(path, {max_bytes = 1 << 20, nofollow = true, allow_cut = true, live_cred = true, refuse_agy = true}); r.err == .None && r.text != "" {
-			ui_cp_codex_mcp_into(&out.mcp, name, r.text, path)
+	codex_plugins, codex_mcp, have_codex := discovery_cached_codex()
+	if have_codex {
+		for entry in codex_plugins {
+			name := strings.clone(entry.label, context.temp_allocator)
+			for plugin in entry.plugins do append(&out.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
 		}
+		for m in codex_mcp do append(&out.mcp, m)
 	}
 	return
 }
@@ -1653,21 +1715,19 @@ ui_cp_gather_settings_plugins :: proc() -> (out: Ui_Cp_Settings_Plugins_Part) {
 @(private = "file")
 ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 	cp.models = ui_cp_gather_settings_models().models
-	cp.skills = ui_cp_gather_settings_skills(cp.project).skills
+	sk := ui_cp_gather_settings_skills(cp.project)
+	cp.skills, cp.memory_projects = sk.skills, sk.memory_projects
 	cp.profiles = ui_cp_gather_settings_profiles().profiles
 	cp.overlays.overlays = ui_cp_gather_settings_overlays().overlays
 	pl := ui_cp_gather_settings_plugins()
 	cp.plugins, cp.mcp = pl.plugins, pl.mcp
 }
 
-// Codex uses [mcp_servers.name] tables. Only project a valid server name;
+// Codex uses [mcp_servers.name] tables. Only extract valid server names;
 // never the command, URL, environment, or any other configuration values.
-ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
-	ui_cp_codex_mcp_into(&cp.mcp, name, raw, path)
-}
-
-@(private = "file")
-ui_cp_codex_mcp_into :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path := "") {
+codex_mcp_server_ids :: proc(raw: string, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, allocator)
+	seen := make(map[string]bool, context.temp_allocator)
 	rest := raw
 	scan: Toml_Line_State
 	for row in strings.split_lines_iterator(&rest) {
@@ -1678,8 +1738,9 @@ ui_cp_codex_mcp_into :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path :
 				if hdr, ok := toml_parse_table_header(line, context.temp_allocator); ok {
 					if !hdr.is_array && len(hdr.parts) == 2 && !hdr.parts[0].quoted && hdr.parts[0].value == "mcp_servers" {
 						id := hdr.parts[1].value
-						if codex_profile_ok(id) && !strings.contains(id, ".") {
-							append(dst, Ui_Cp_Mcp{"codex", name, id, "", path})
+						if codex_profile_ok(id) && !strings.contains(id, ".") && !seen[id] {
+							seen[id] = true
+							append(&out, allocator == context.temp_allocator ? id : strings.clone(id, allocator))
 						}
 					}
 				}
@@ -1687,5 +1748,19 @@ ui_cp_codex_mcp_into :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path :
 			}
 		}
 		scan = toml_scan_line_state(line, scan)
+	}
+	return out[:]
+}
+
+// Codex uses [mcp_servers.name] tables. Only project a valid server name;
+// never the command, URL, environment, or any other configuration values.
+ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
+	ui_cp_codex_mcp_parse(&cp.mcp, name, raw, path)
+}
+
+@(private = "package")
+ui_cp_codex_mcp_parse :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path := "", allocator := context.temp_allocator) {
+	for id in codex_mcp_server_ids(raw) {
+		append(dst, Ui_Cp_Mcp{"codex", strings.clone(name, allocator), strings.clone(id, allocator), "", strings.clone(path, allocator)})
 	}
 }

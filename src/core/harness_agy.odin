@@ -65,6 +65,7 @@ agy_materialize :: proc(ctx: Launch_Ctx) -> (launch: Launch_Spec, why: string) {
 					return {}, why
 				}
 			}
+			if tools.managed_only do agy_unlink_user_config(acct.dir)
 			_ = agy_sync_subagents_plugin_link(acct.dir, tab_id, &tools)
 		}
 		if acct.method == "oauth-personal" && !acct.keyring && !agy_signed_in_file(acct.dir) && agy_keychain_exists() {
@@ -85,6 +86,7 @@ agy_materialize :: proc(ctx: Launch_Ctx) -> (launch: Launch_Spec, why: string) {
 		if acct.keyring do append(&extra, "!AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
 		else do append(&extra, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
 	}
+	if tools.managed_only do append(&extra, "DECKHAND_AGY_MANAGED_ONLY=1")
 	env := pi_extra_env(extra[:])
 	agy_started_forget(tab_id)
 	return {argv = argv[:], env = env_with_legacy(env), tools = tools, applied = true}, ""

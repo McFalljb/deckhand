@@ -290,8 +290,8 @@ local function memory(p, st)
 		N(ui.row, {key = "switches", gap = 8, wrap = true},
 			ui.toggle{key = "agent-memory", label = "Agent memory", on = enabled, disabled = not allowed.set_atlas_learns, on_toggle = deck.act("set_atlas_learns", {on = not enabled})},
 			ui.toggle{key = "recall", label = "Prompt recall", on = m.prompt_recall, disabled = not allowed.set_prompt_recall or not enabled, on_toggle = deck.act("set_prompt_recall", {on = not m.prompt_recall})},
-			ui.toggle{key = "cross", label = "Cross-project search", on = m.cross_project, disabled = not allowed.set_memory_cross_project, on_toggle = deck.act("set_memory_cross_project", {on = not m.cross_project})},
 			not allowed.set_atlas_learns and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary"}),
+		ui.text{key = "links", "Link projects for shared memory in Project Settings.", tone = "secondary", wrap = true},
 		not enabled and ui.text{key = "recall-hint", "Turn on Agent memory to use prompt recall.", tone = "secondary", wrap = true},
 		ui.text{key = "stats", (m.total or "Unknown") .. " notes · USER.md " .. (caps.user_used or "?") .. "/" .. (caps.user_cap or "?") .. " · MEMORY.md " .. (caps.memory_used or "?") .. "/" .. (caps.memory_cap or "?")
 			.. " · Transcript retention: " .. retention, tone = "secondary", wrap = true},

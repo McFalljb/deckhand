@@ -24,7 +24,9 @@ import sys
 from pathlib import Path
 
 BASELINE = Path("tests/ui-parity-baseline.json")
-ALLOWED: dict[str, str] = {}  # "file: action" -> why the user approved removing it
+ALLOWED: dict[str, str] = {
+    "components/atlas.lua: set_memory_cross_project": "Replaced by explicit set_project_memory_link in Project Settings.",
+}
 
 
 def actions_known():

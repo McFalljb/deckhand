@@ -336,7 +336,7 @@ library_history :: proc(b: ^strings.Builder, x: ^Library_Scan, path: string) {
 	strings.write_string(&q, `SELECT s.path, s.project_path, s.harness, s.title, s.session_id, s.mtime_ns
 		FROM sources s WHERE s.kind='transcript' AND s.is_subagent=0 AND s.session_id!=''`)
 	binds := make([dynamic]string, context.temp_allocator)
-	_ = memory_append_sources_scope_where(&q, &binds, x.scope)
+	memory_write_transcript_scope_where(&q, &binds, "s", x.scope)
 	strings.write_string(&q, ` ORDER BY s.mtime_ns DESC`)
 	st, why := sq.prepare(db, strings.to_string(q))
 	if why != "" do return
@@ -514,7 +514,7 @@ chat_search_run :: proc(raw: rawptr, cancelled: ^bool, allocator: runtime.Alloca
 				AND s.is_subagent=0 AND s.session_id!='' AND c.role!='tool'`)
 			binds := make([dynamic]string, context.temp_allocator)
 			append(&binds, expr, job.folder)
-			_ = memory_append_sources_scope_where(&q, &binds, job.scope)
+			memory_write_transcript_scope_where(&q, &binds, "s", job.scope)
 			strings.write_string(&q, ` GROUP BY s.session_id ORDER BY max(s.mtime_ns) DESC, s.session_id LIMIT 50`)
 			if st, err := sq.prepare(db, strings.to_string(q)); err == "" {
 				defer sq.finalize(st)

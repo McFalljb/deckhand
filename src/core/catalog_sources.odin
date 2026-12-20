@@ -20,7 +20,7 @@ import "core:sys/posix"
 // The ids are a contract with the Tool Library (ui/deckhand/components/tools.lua): no catalog
 // default toggle for "mcp:claude:<name>" (Claude Code manages it), and "extension:<name>" is
 // switched with set_pi_extension{name} (its real on/off), never a catalog global.
-catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Tool_Def {
+catalog_native_defs :: proc(only_workspace := "", global_only := false, use_discovery_cache := false, only_prompt_harness := "") -> []Tool_Def {
 	a := context.temp_allocator
 	out := make([dynamic]Tool_Def, a)
 	def :: proc(id, name, kind, owner, origin: string, default_on: bool, harnesses: ..string) -> Tool_Def {
@@ -43,51 +43,80 @@ catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Too
 		append(&out, d)
 	}
 	Prompt_Root :: struct {harness, ws, dir, owner: string}
-	roots := make([dynamic]Prompt_Root, a)
+	managed_roots := make([dynamic]Prompt_Root, a)
 	// Managed Deckhand library and project prompts (owner = "user", found_by_harness = false).
-	append(&roots, Prompt_Root{"", "", prompt_library_dir(a), "user"})
+	append(&managed_roots, Prompt_Root{"", "", prompt_library_dir(a), "user"})
 	if !global_only do for p in state.projects {
 		if p.machine != 0 || p.missing || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
 		ws, _ := filepath.clean(p.cwd, a)
 		if only_workspace != "" && ws != only_workspace do continue
-		append(&roots, Prompt_Root{"", ws, prompt_project_dir(ws, a), "user"})
+		append(&managed_roots, Prompt_Root{"", ws, prompt_project_dir(ws, a), "user"})
 	}
-	// Native harness prompt folders remain read-only discovery (found_by_harness = true).
-	for h in Harness {
-		if harness_spec(h).native.prompts == "" do continue
-		harness := harness_id(h)
-		append(&roots, Prompt_Root{harness, "", prompt_native_dir(harness, ""), harness})
-		if !global_only do for p in state.projects {
-			if p.machine != 0 || p.missing || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
-			ws, _ := filepath.clean(p.cwd, a)
-			if only_workspace != "" && ws != only_workspace do continue
-			append(&roots, Prompt_Root{harness, ws, prompt_native_dir(harness, ws), harness})
-		}
-	}
-	if pi := pi_integration_dir(); pi != "" do append(&roots, Prompt_Root{"pi", "", fmt.tprintf("%s/prompts", pi), "deckhand"})
 	global_managed_prompts := make(map[string]bool, a)
 	bundled_pi_names := make(map[string]bool, a)
-	for root in roots {
+	for root in managed_roots {
 		if root.dir == "" do continue
 		entries, _ := fsnap_list(root.dir, a)
 		for entry in entries {
 			if entry.type != .Regular || !strings.has_suffix(entry.name, ".md") || strings.has_prefix(entry.name, ".") do continue
 			name := strings.trim_suffix(entry.name, ".md")
 			if name == "" || strings.contains_any(name, "/\\:") do continue
-			is_managed := root.owner == "user"
-			id := is_managed ? fmt.tprintf("prompt:%s", name) : fmt.tprintf("prompt:%s:%s", root.harness, name)
+			id := fmt.tprintf("prompt:%s", name)
 			if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) do continue
 			_, is_link, stamp := path_lstat(entry.fullpath)
-			if is_link || (is_managed && stamp.size > PROMPT_MAX_BYTES) do continue
-			if root.owner == "deckhand" {
-				bundled_pi_names[name] = true
-				if global_managed_prompts[name] do continue
-			}
-			d := is_managed ? def(id, name, "prompts", "user", entry.fullpath, true, "pi", "claude") : def(id, name, "prompts", root.owner, entry.fullpath, true, root.harness)
+			if is_link || stamp.size > PROMPT_MAX_BYTES do continue
+			d := def(id, name, "prompts", "user", entry.fullpath, true, "pi", "claude")
 			d.project = root.ws
-			if root.owner == "deckhand" do d.managed_shadow_id = fmt.tprintf("prompt:%s", name)
-			if is_managed && root.ws == "" do global_managed_prompts[name] = true
+			if root.ws == "" do global_managed_prompts[name] = true
 			append(&out, d)
+		}
+	}
+	for bp in pi_integration_bundled_prompts(a) {
+		id := fmt.tprintf("prompt:pi:%s", bp.name)
+		if !catalog_id_ok(id) do continue
+		bundled_pi_names[bp.name] = true
+		if global_managed_prompts[bp.name] do continue
+		d := def(id, bp.name, "prompts", "deckhand", bp.fullpath, true, "pi")
+		d.managed_shadow_id = fmt.tprintf("prompt:%s", bp.name)
+		append(&out, d)
+	}
+	if use_discovery_cache {
+		cached_prompts, _ := discovery_cached_prompts(only_workspace, global_only, a)
+		for cp_item in cached_prompts {
+			if only_prompt_harness != "" && cp_item.harness != only_prompt_harness do continue
+			d := def(cp_item.id, cp_item.name, "prompts", cp_item.owner, cp_item.origin, true, cp_item.harness)
+			d.project = cp_item.project
+			append(&out, d)
+		}
+	} else {
+		roots := make([dynamic]Prompt_Root, a)
+		for h in Harness {
+			if harness_spec(h).native.prompts == "" do continue
+			harness := harness_id(h)
+			if only_prompt_harness != "" && harness != only_prompt_harness do continue
+			append(&roots, Prompt_Root{harness, "", prompt_native_dir(harness, ""), harness})
+			if !global_only do for p in state.projects {
+				if p.machine != 0 || p.missing || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+				ws, _ := filepath.clean(p.cwd, a)
+				if only_workspace != "" && ws != only_workspace do continue
+				append(&roots, Prompt_Root{harness, ws, prompt_native_dir(harness, ws), harness})
+			}
+		}
+		for root in roots {
+			if root.dir == "" do continue
+			entries, _ := fsnap_list(root.dir, a)
+			for entry in entries {
+				if entry.type != .Regular || !strings.has_suffix(entry.name, ".md") || strings.has_prefix(entry.name, ".") do continue
+				name := strings.trim_suffix(entry.name, ".md")
+				if name == "" || strings.contains_any(name, "/\\:") do continue
+				id := fmt.tprintf("prompt:%s:%s", root.harness, name)
+				if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) do continue
+				_, is_link, _ := path_lstat(entry.fullpath)
+				if is_link do continue
+				d := def(id, name, "prompts", root.owner, entry.fullpath, true, root.harness)
+				d.project = root.ws
+				append(&out, d)
+			}
 		}
 	}
 	if len(bundled_pi_names) > 0 {
@@ -138,8 +167,10 @@ catalog_required_extension :: proc(d: ^Tool_Def, harness: string) -> string {
 // observed digest all use the same choices. Existing exporter gates still run.
 Catalog_Launch :: struct {
 	workspace, harness, digest: string,
-	off: map[string]bool,
-	failed: bool,
+	off:                  map[string]bool,
+	managed_only:         bool,
+	managed_only_default: bool,
+	failed:               bool,
 }
 
 catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, project_id: u64 = 0) -> (l: Catalog_Launch) {
@@ -153,7 +184,7 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 		l.failed = true
 		return
 	}
-	defs := catalog_defs(&f, l.workspace)
+	defs := catalog_defs(&f, l.workspace, only_prompt_harness = harness)
 	adapter, _ := harness_adapter_find(harness)
 	active := make([dynamic]string, context.temp_allocator)
 	for d in catalog_rows(defs, l.workspace) {
@@ -175,7 +206,9 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 			l.off[fmt.tprintf("prompt:pi:%s", d.name)] = true
 		}
 	}
-	l.digest = catalog_digest_ids(active[:])
+	l.managed_only_default = f.managed_only
+	l.managed_only = catalog_managed_only_effective(&f, l.workspace, harness)
+	l.digest = catalog_digest_ids(active[:], l.managed_only, catalog_managed_only_tracks_default(harness) && l.managed_only_default)
 	return
 }
 
@@ -274,19 +307,25 @@ prompt_project_dir :: proc(ws: string, allocator := context.temp_allocator) -> s
 	return strings.clone(pdir, allocator)
 }
 
-// Read-only discovery roots for harness-native prompt folders (never written to by prompt_create).
-prompt_native_dir :: proc(harness, ws: string) -> string {
+// Pure candidate native prompt folder path (no disk lstat/fs_real; caller validates symlinks/agy).
+@(private = "package")
+prompt_dir_raw :: proc(harness, ws, home: string) -> string {
 	h, ok := harness_from_id(harness)
 	if !ok do return ""
 	spec := harness_spec(h)
 	folder := spec.native.prompts
 	if folder == "" do return ""
 	base := spec.accounts.default_home()
-	if customization_home_override != "" do base = fmt.tprintf("%s/%s", customization_home_dir(), spec.native.home)
+	if customization_home_override != "" do base = fmt.tprintf("%s/%s", home, spec.native.home)
 	if ws != "" do base = fmt.tprintf("%s/%s", ws, spec.native.project_prompts)
 	if base == "" || customization_path_has_dotdot(base) do return ""
-	dir := fmt.tprintf("%s/%s", base, folder)
-	if path_has_symlink_ancestor(dir) || customization_is_agy_profile_path(dir) do return ""
+	return fmt.tprintf("%s/%s", base, folder)
+}
+
+// Read-only discovery roots for harness-native prompt folders (never written to by prompt_create).
+prompt_native_dir :: proc(harness, ws: string) -> string {
+	dir := prompt_dir_raw(harness, ws, customization_home_dir(context.temp_allocator))
+	if dir == "" || path_has_symlink_ancestor(dir) || customization_is_agy_profile_path(dir) do return ""
 	return dir
 }
 

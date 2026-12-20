@@ -1759,7 +1759,7 @@ config). The plugin gives Claude:
   ([Files an agent shows you](#files-an-agent-shows-you)), and `deckhand memory`
   (`search`, `open`, `rebuild`) to search indexed transcripts, shared memory notes, and skills
   with local SQLite FTS5 BM25 ranking (indexed in the background — search reports when the
-  index is still building — and scoped to the tab's own project and global notes, with
+  index is still building — and scoped to the tab's own project, its direct memory links and global notes, with
   secrets/emails redacted, excerpts data-fenced, and `open` returning surrounding turns or
   overlapping Markdown chunks). `deckhand --skill` prints its manual;
 - your session's **comments** ([Comments for the agent](#comments-for-the-agent)) with your next message to
@@ -2781,6 +2781,32 @@ Jobs follow the same project choices: a job that runs in a project's folder gets
 tools that are on for that project. Standalone Antigravity uses the same library defaults
 in every project.
 
+**Only what Deckhand assigns** (`catalog_set_policy`) is an opt-in isolation policy, off by
+default, that hides unmanaged user customizations at launch while preserving sign-in and
+session history. Turn on the library default in **Tool library**, or set **Inherit / On / Off**
+per project in **Tools**. Toggling it updates running-tab reload/restart bars and can be
+reversed with **Undo**. What each harness isolates (and its CLI limits):
+
+- **pi:** passes `--no-skills --no-prompt-templates --no-mcp` on non-Atlas tabs, hiding
+  `~/.pi/agent/{skills,prompts}` and `~/.agents/skills` while keeping sign-in, sessions,
+  user-installed extensions (never passes `--no-extensions`), and Deckhand's assigned tools.
+- **Claude Code:** passes `--setting-sources project,local` (unless you passed your own
+  `--setting-sources`), sets `ENABLE_CLAUDEAI_MCP_SERVERS=false`, and passes
+  `--strict-mcp-config --mcp-config '{"mcpServers":{}}'` unless enterprise `managed-mcp.json`
+  exists or you passed your own MCP flags. Omitting `user` settings also hides keys in
+  `~/.claude/settings.json` (`model`, `env`, `apiKeyHelper`, and personal permissions).
+- **Codex:** keeps `CODEX_HOME` intact (preserving sign-in and history), passes
+  `-c skills.bundled.enabled=false`, and disables user MCP servers from `$CODEX_HOME/config.toml`
+  via `-c mcp_servers.<id>.enabled=false` without overriding your explicit `-c` flags. Codex CLI
+  cannot suppress `$CODEX_HOME/AGENTS.md` or installed Codex plugins per run.
+- **Copilot:** keeps `COPILOT_HOME` intact (preserving `session-state/` and `session-store.db`),
+  passes `--disable-builtin-mcps`, and disables user servers listed in `$COPILOT_HOME/mcp-config.json`
+  via `--disable-mcp-server=<name>`. Copilot CLI has no per-run flags to hide `~/.copilot/skills`
+  or `~/.copilot/agents` (archive them on adoption).
+- **Antigravity:** managed profiles already isolate from `~/.gemini/`; when the library default
+  is on, Deckhand stops linking `~/.gemini` skills and rules into managed profiles (applies
+  library-wide across projects; in-place user folders such as `~/.gemini` are never modified).
+
 **Filter** by harness or by **Library**, **Project only**, **Off by default** or
 **Set differently in a project**.
 In project tools, **Show** also offers **On here** and **Off here**.
@@ -3156,11 +3182,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   with redacted tool errors and high-signal commands indexed in an isolated `tool_fts` table so
   tool output never dilutes prose BM25 scores and gated to the local user, Atlas — including local
   control and any tab opened inside Home/Atlas — or local project tabs; Atlas searches all projects
-  and all configured accounts by default while project tabs default to their own canonical project
-  and may opt in to cross-project search via `all_projects` or `project_id` — still within their
-  own account — when **Cross-project memory search in project tabs** (`memory_cross_project`, toggled
-  in **Settings → Atlas**, or via local-user `set_memory_cross_project`)
-  is enabled; `.Mod`, remote hubs, paired browsers, and scripts remain strictly restricted to active
+  and all configured accounts by default. Project tabs search their own project and its
+  [direct memory links](#atlas--jobs) within their own account. `project_id` narrows that set;
+  `all_projects` requires a link and never widens the set beyond those direct links.
+  `.Mod`, remote hubs, paired browsers, and scripts remain strictly restricted to active
   default accounts with no `all_accounts`, `all_projects`, or tool chunks;
   configurable `memory_fts_retention_days` via `set_memory_fts_retention` defaulting to 365
   days with `0` = unlimited and automatic re-indexing when widened, plus a 250,000 total transcript
@@ -3467,6 +3492,19 @@ editing, search, managed instructions and the active skill catalog available.
 
 If Agent memory was paused in an older version, it stays off after upgrading. Only the Mac
 can turn Agent memory on or off.
+
+**Linked memory projects.** Project tabs start with only their own transcripts and Recent
+Sessions. On your Mac, open **Project Settings → Linked memory projects** and switch on a
+second local project to share them both ways (`set_project_memory_link`). Linking A to B and
+B to C does not link A to C. Account restrictions still apply, and project tabs can read tool
+output only from their own project. Turning a link off also discards pending `memory_query`
+results. It cannot retract context an agent has already received.
+
+Loaded `MEMORY.md` notes follow those same links. For example, `- [kind:fact project:keel] …`
+loads for Keel and its linked projects. The tag matches the project name or folder name,
+ignoring case. Untagged notes stay global. Atlas and the local user can see all projects
+unless they request a specific `project_id`.
+Upgrading from the former global switch creates no links.
 
 **Atlas's model…** (see [Its model](#its-model)), Atlas's prompt file `ATLAS.md` and
 `HEARTBEAT.md` when there is one, **Show jobs** (the Jobs tab), and every job note in the jobs

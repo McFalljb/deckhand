@@ -83,7 +83,7 @@ UI_VIEW_SELECTOR_DECLS := [Ui_View_Selector]Ui_View_Selector_Decl {
 	.Settings = {"settings", false, {
 		"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off", "can_manage_tools",
 		"subagent_project", "count", "last_harness", "groups", "sections", "items", "looks", "undo",
-		"project_harnesses_invalid", "harnesses", "machines", "web", "safety", "updates", "shortcuts", "agent_name",
+		"project_harnesses_invalid", "memory_projects", "harnesses", "machines", "web", "safety", "updates", "shortcuts", "agent_name",
 		"memory_fts_retention", "pi_path", "web_listen", "choices", "notifications", "confirm_policy", "close_confirm",
 		"job_limits", "claude_accounts", "codex_accounts", "agy_accounts", "plugins", "mcp_servers", "skills",
 		"subagent_templates", "subagent_native", "subagent_profiles", "harness_overlays",

@@ -546,8 +546,10 @@ ui_attention_inbox_on_sessions :: proc(t: ^testing.T) {
 	env, alloc := wire_env_setup(t, "bridge"); context.allocator = alloc
 	saved_sup, saved_rev, saved_parts := ui_sup, ui_control_plane_rev, ui_control_plane_part_rev
 	ui_sup = {}
+	discovery_reset()
 	harness_overlays_reset(env.data)
 	defer {
+		discovery_reset()
 		ui_supervisor_cp_free()
 		ui_sup, ui_control_plane_rev, ui_control_plane_part_rev = saved_sup, saved_rev, saved_parts
 		harness_overlays_reset()
@@ -590,12 +592,20 @@ ui_attention_inbox_on_sessions :: proc(t: ^testing.T) {
 	library_store_note_fs_changed({asset})
 	check(t, "1", "0")
 
-	// Opening Atlas loads the real inventory. The native skill is discoverable
-	// but does not change the Bridge count.
+	// Opening Atlas loads the managed inventory for Inbox without waking native discovery.
 	state.home_open = true
 	cp := ui_supervisor_cp()
-	testing.expect_value(t, len(cp.skills.native_skills), 1)
+	testing.expect(t, ui_sup.cp_cache.settings_skills.valid && ui_sup.cp_cache.settings_overlays.valid, "Atlas Inbox gathers managed settings parts")
+	testing.expect_value(t, len(cp.skills.native_skills), 0)
 	att, _ := ui_view_json(&state, "attention", {}, cp)
+	testing.expect_value(t, json_path(att, "inbox_pending"), "1")
+
+	// Opening Tools discovers the native skill, which still does not change the Inbox count.
+	state.layout.left_tab = .Tools
+	discovery_run_sync_for_test()
+	cp = ui_supervisor_cp()
+	testing.expect_value(t, len(cp.skills.native_skills), 1)
+	att, _ = ui_view_json(&state, "attention", {}, cp)
 	testing.expect_value(t, json_path(att, "inbox_pending"), "1")
 }
 

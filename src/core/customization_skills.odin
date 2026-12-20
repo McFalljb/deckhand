@@ -85,9 +85,11 @@ Native_Skill_Item :: struct {
 	also_codex:           bool,   // true for ~/.agents/skills/* (shared by pi and codex)
 	account:              string,
 	source_path:          string, // canonical skill directory path
+	real_path:            string, // pre-resolved canonical realpath (set by discovery worker to avoid fs_real on UI gathers)
 	is_symlink:           bool,
 	has_symlink_ancestor: bool,
 	can_archive:          bool,
+	can_remove_cached:    Maybe(bool), // precomputed by discovery worker so cached gathers avoid fs_real/lstat
 	read_only:            bool,
 	file_count:           int,
 	asset_files:          [dynamic]string,
@@ -115,16 +117,36 @@ customization_skill_status_ok :: proc(s: string) -> bool {
 // flag consistency (symlink/archive/read-only/copilot), sorted unique asset paths, distinct
 // linked_paths, and unique canonical realpaths when deduplicated.
 @(private = "package")
-customization_native_skills_check :: proc(items: []Native_Skill_Item, deduplicated := true) -> bool {
+customization_native_skills_check :: proc(items: []Native_Skill_Item, deduplicated := true, no_fs_probes := false) -> bool {
 	seen_src := make(map[string]bool, len(items), context.temp_allocator)
 	seen_real := make(map[string]bool, len(items), context.temp_allocator)
+	agy_prof := ""
+	if no_fs_probes {
+		if dd := strings.trim_right(data_dir(context.temp_allocator), "/"); dd != "" {
+			agy_prof = fmt.tprintf("%s/antigravity/profiles", dd)
+		}
+	}
 	for ns in items {
 		if ns.name == "" || !customization_skill_harness_ok(ns.harness) || ns.account == "" do return false
 		if ns.source_path == "" || !strings.has_prefix(ns.source_path, "/") || strings.index_byte(ns.source_path, 0) >= 0 || customization_path_has_dotdot(ns.source_path) {
 			return false
 		}
-		if customization_is_agy_profile_path(ns.source_path) || settings_credential_name(ns.source_path) || settings_credential(ns.source_path) {
-			return false
+		if no_fs_probes {
+			if agy_prof != "" && (ns.source_path == agy_prof || strings.has_prefix(ns.source_path, fmt.tprintf("%s/", agy_prof))) {
+				return false
+			}
+			if ns.real_path != "" {
+				if !strings.has_prefix(ns.real_path, "/") || strings.index_byte(ns.real_path, 0) >= 0 || customization_path_has_dotdot(ns.real_path) {
+					return false
+				}
+				if agy_prof != "" && (ns.real_path == agy_prof || strings.has_prefix(ns.real_path, fmt.tprintf("%s/", agy_prof))) {
+					return false
+				}
+			}
+		} else {
+			if customization_is_agy_profile_path(ns.source_path) || settings_credential_name(ns.source_path) || settings_credential(ns.source_path) {
+				return false
+			}
 		}
 		if ns.is_symlink && !ns.has_symlink_ancestor do return false
 		if ns.can_archive && (ns.read_only || ns.is_symlink || ns.has_symlink_ancestor) do return false
@@ -147,7 +169,7 @@ customization_native_skills_check :: proc(items: []Native_Skill_Item, deduplicat
 		if deduplicated {
 			if seen_src[ns.source_path] do return false
 			seen_src[ns.source_path] = true
-			rp := strings.trim_right(fs_real(ns.source_path), "/")
+			rp := ns.real_path != "" ? strings.trim_right(ns.real_path, "/") : (no_fs_probes ? ns.source_path : strings.trim_right(fs_real(ns.source_path), "/"))
 			if rp == "" do rp = ns.source_path
 			if seen_real[rp] do return false
 			seen_real[rp] = true
@@ -175,9 +197,10 @@ skills_inventory_check :: proc(
 	raw_natives: []Native_Skill_Item,
 	natives: []Native_Skill_Item,
 	sess_scope: Skill_Session_Scope,
+	no_fs_probes := false,
 ) -> bool {
-	if !customization_native_skills_check(raw_natives, deduplicated = false) do return false
-	if !customization_native_skills_check(natives, deduplicated = true) do return false
+	if !customization_native_skills_check(raw_natives, deduplicated = false, no_fs_probes = no_fs_probes) do return false
+	if !customization_native_skills_check(natives, deduplicated = true, no_fs_probes = no_fs_probes) do return false
 	if len(natives) > len(raw_natives) do return false
 
 	raw_paths := make(map[string]bool, len(raw_natives), context.temp_allocator)
@@ -262,7 +285,7 @@ customization_bulk_adopt_plan_check :: proc(
 
 // ---- read-only native skill discovery ----
 
-@(private = "file")
+@(private = "package")
 native_skill_first_desc_line :: proc(body: string, allocator := context.temp_allocator) -> string {
 	for raw in strings.split_lines(body, context.temp_allocator) {
 		t := strings.trim_space(raw)
@@ -410,7 +433,7 @@ customization_dedup_native_skills :: proc(
 	}
 
 	for ns in raw {
-		rp := strings.trim_right(fs_real(ns.source_path), "/")
+		rp := ns.real_path != "" ? strings.trim_right(ns.real_path, "/") : strings.trim_right(fs_real(ns.source_path), "/")
 		if rp == "" do rp = ns.source_path
 		if idx, found := real_to_idx[rp]; found {
 			ex := &out[idx]
@@ -429,9 +452,11 @@ customization_dedup_native_skills :: proc(
 				ex.harness = ns.harness
 				ex.account = ns.account
 				ex.source_path = ns.source_path
+				ex.real_path = ns.real_path
 				ex.is_symlink = ns.is_symlink
 				ex.has_symlink_ancestor = ns.has_symlink_ancestor
 				ex.can_archive = ns.can_archive
+				ex.can_remove_cached = ns.can_remove_cached
 				ex.read_only = ns.read_only
 				ex.file_count = ns.file_count
 				ex.asset_files = ns.asset_files
@@ -593,7 +618,7 @@ skill_parse_projects_csv :: proc(raw: string, allocator := context.temp_allocato
 // ---- command handlers ----
 
 @(private = "file")
-skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator) -> (out: Atlas_Wire_Skills_Inventory, has_project: bool, err: string) {
+skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator, use_discovery_cache := false) -> (out: Atlas_Wire_Skills_Inventory, has_project: bool, err: string) {
 	sess_scope, sc_err := skills_resolve_caller_scope(
 		caller,
 		c.project_id,
@@ -631,11 +656,15 @@ skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, alloca
 		)
 	} else {
 		visible_records = records[:]
-		raw_natives = customization_discover_native_skills_raw(allocator)
+		if use_discovery_cache {
+			raw_natives, _ = discovery_cached_skills(allocator)
+		} else {
+			raw_natives = customization_discover_native_skills_raw(allocator)
+		}
 	}
 	natives := customization_dedup_native_skills(raw_natives[:], allocator)
 	when ODIN_TEST {
-		if !skills_inventory_check(visible_records, raw_natives[:], natives[:], sess_scope) {
+		if !skills_inventory_check(visible_records, raw_natives[:], natives[:], sess_scope, no_fs_probes = use_discovery_cache && fsnap_reading) {
 			return {}, false, "invalid skills inventory"
 		}
 	}
@@ -782,7 +811,7 @@ skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, alloca
 				is_symlink           = ns.is_symlink,
 				has_symlink_ancestor = ns.has_symlink_ancestor,
 				can_archive          = ns.can_archive,
-				can_remove           = native_skill_can_remove(ns),
+				can_remove           = ns.can_remove_cached.? or_else native_skill_can_remove(ns),
 				file_count           = ns.file_count,
 				asset_files          = ns.asset_files[:],
 				linked_paths         = ns.linked_paths[:],
@@ -796,8 +825,8 @@ skills_inventory_collect_raw :: proc(c: Skills_Inventory, caller: Caller, alloca
 }
 
 @(private = "package")
-skills_inventory_collect :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator) -> (out: Atlas_Wire_Skills_Inventory, err: string) {
-	out, _, err = skills_inventory_collect_raw(c, caller, allocator)
+skills_inventory_collect :: proc(c: Skills_Inventory, caller: Caller, allocator := context.temp_allocator, use_discovery_cache := false) -> (out: Atlas_Wire_Skills_Inventory, err: string) {
+	out, _, err = skills_inventory_collect_raw(c, caller, allocator, use_discovery_cache = use_discovery_cache)
 	return
 }
 

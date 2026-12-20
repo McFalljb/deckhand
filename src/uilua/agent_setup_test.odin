@@ -57,7 +57,7 @@ agent_setup_scopes :: proc(t: ^testing.T) {
 				a := tr.actions[i]
 				id := uiir.str_get(tr, a.id)
 				switch id {
-				case "catalog_set_activations", "set_pi_extension", "skill_set_scope", "subagent_profile_set", "mod_approve", "mod_disable", "ledger_undo", "instructions_set", "prompt_create":
+				case "catalog_set_activations", "catalog_set_policy", "set_pi_extension", "skill_set_scope", "subagent_profile_set", "mod_approve", "mod_disable", "ledger_undo", "instructions_set", "prompt_create":
 					testing.expectf(t, .Disabled in n.flags, "no enabled web mutation: %s", id)
 				}
 			}
@@ -346,5 +346,60 @@ agent_setup_bundled_prompt :: proc(t: ^testing.T) {
 		host_update(&h)
 		testing.expect_value(t, tr.nodes[waveb_find(tr, "prompt-editor")].surface.view, 17)
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}
+
+@(test)
+agent_setup_managed_only_policy :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	tools_json :: `{"project":{"id":7,"label":"Harbor","harness":"claude","workspace":"/harbor"},
+		"adapters":[
+			{"id":"pi","name":"pi","isolation_support":"full","isolation_note":"Pi isolation note"},
+			{"id":"claude","name":"Claude Code","isolation_support":"full","isolation_note":"Claude isolation note"}
+		],
+		"catalog":{"managed_only_default":false,"managed_only_here":"inherit","managed_only_effective":false,"items":[
+			{"id":"skill:test","name":"test","kind":"skills","global":{"on":true},"here":{"on":true,"source":"global","workspace":"inherit"}}
+		]}}`
+	for platform in ([]string{"macos", "web"}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		delete(h.platform)
+		h.platform = strings.clone(platform)
+		h.view_rev = 1
+		assert(host_set_view(&h, "tools", tools_json))
+		assert(host_set_view(&h, "settings", `{"can_manage_tools":true}`))
+		assert(host_set_view(&h, "workspaces", `{"items":[{"id":7,"label":"Harbor","machine":0,"cwd":"/harbor"}]}`))
+		assert(host_set_view(&h, "status", `{"session_project":7,"focus_widget":"settings_tools","host_name":"Studio"}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		p :: PROFILE_DESKTOP
+		tr := &h.profiles[p].tree
+		web := platform == "web"
+		i := waveb_find(tr, "managed-only-default")
+		testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == web, "%s: library toggle", platform)
+		if !web {
+			waveb_fire(t, &h, p, "managed-only-default", "toggle", "", `"action":"catalog_set_policy"`, `"project_id":0`, `"managed_only":"on"`)
+		}
+		// Expand per-harness isolation notes.
+		waveb_fire(t, &h, p, "isolation-notes")
+		testing.expect(t, has(texts_in(tr, "isolation-policy", "iso-note:pi"), "pi (full): Pi isolation note"))
+		testing.expect(t, has(texts_in(tr, "isolation-policy", "iso-note:claude"), "Claude Code (full): Claude isolation note"))
+
+		// Switch to Project Tools view -> Inherit / On / Off chips and focused harness note.
+		h.view_rev += 1
+		assert(host_set_view(&h, "status", `{"session_project":7,"left_tab":"tools","host_name":"Studio"}`))
+		host_update(&h)
+		for key in ([]string{"managed-only:inherit", "managed-only:on", "managed-only:off"}) {
+			j := waveb_find(tr, key)
+			testing.expectf(t, j != 0 && (.Disabled in tr.nodes[j].flags) == web, "%s: project %s", platform, key)
+		}
+		if !web {
+			waveb_fire(t, &h, p, "managed-only:on", "press", "", `"action":"catalog_set_policy"`, `"project_id":7`, `"managed_only":"on"`)
+			waveb_fire(t, &h, p, "managed-only:off", "press", "", `"action":"catalog_set_policy"`, `"project_id":7`, `"managed_only":"off"`)
+			waveb_fire(t, &h, p, "managed-only:inherit", "press", "", `"action":"catalog_set_policy"`, `"project_id":7`, `"managed_only":"inherit"`)
+		}
+		testing.expectf(t, len(h.diags) == 0 && uiir.uiir_check(tr) == "", "%v", h.diags[:])
 	}
 }

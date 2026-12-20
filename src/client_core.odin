@@ -749,7 +749,7 @@ live_watch_roots_sig: u64
 @(private = "file")
 live_watch_roots_has: bool
 
-@(private = "file")
+@(private = "package")
 live_watch_same :: proc(want: []string) -> bool {
 	if len(want) != len(live_watch) do return false
 	for f, i in want do if f != live_watch[i] do return false
@@ -827,9 +827,9 @@ client_live_mirror :: proc(at: time.Tick = {}) {
 		if ended do core.harness_checklist_refresh()
 		else do core.settings_gen += 1
 	}
-	// pi's config folders the core wants watched (live.watch), plus local project/session/checkout
+	// Core-owned watch folders (live.watch via core_watch_dirs), plus local project/session/checkout
 	// roots while any file tab is open: only sync on change or retry due
-	watch_changed := !live_watch_same(state.live.watch)
+	watch_changed := !live_watch_same(core.core_watch_dirs())
 	roots_sig := watch_roots_sig()
 	roots_changed := false
 	if !live_watch_roots_has {

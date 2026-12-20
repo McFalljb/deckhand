@@ -792,7 +792,10 @@ workspace_json :: proc() -> string {
 	if st.mods_resumed_ts > 0 do ki(&w, "mods_resumed_ts", int(st.mods_resumed_ts))
 	if st.atlas_learns do kb(&w, "atlas_learns", true)
 	if st.prompt_recall_enabled do kb(&w, "prompt_recall_enabled", true)
-	if st.memory_cross_project do kb(&w, "memory_cross_project", true)
+	if len(st.memory_project_links) > 0 {
+		k(&w, "memory_project_links")
+		memory_write_links_json(&w.b, st.memory_project_links[:])
+	}
 	if st.memory_fts_retention_chosen do ki(&w, "memory_fts_retention_days", st.memory_fts_retention_days)
 	if st.mod_allow_hide_rows do kb(&w, "mod_allow_hide_rows", true)
 	close_obj(&w)
@@ -871,6 +874,10 @@ workspace_restore :: proc(text: string) -> string {
 	// keep_sessions: the saved choice below, else the default (files from when it was off by
 	// default have it only when the user turned it on)
 	settings_defaults() // the saved choices below, else the defaults
+
+	// A workspace without a settings object or link list must revoke old links too.
+	old_links := state.settings.memory_project_links
+	state.settings.memory_project_links = nil
 
 	// settings first: the look applies before anything is drawn
 	if st, is := root["settings"].(json.Object); is {
@@ -1015,11 +1022,26 @@ workspace_restore :: proc(text: string) -> string {
 		// A pause in an older workspace must not silently opt the user back in.
 		if paused, ok := st["learning_paused"].(json.Boolean); ok && paused do state.settings.atlas_learns = false
 		if pr, pok := st["prompt_recall_enabled"].(json.Boolean); pok do run(Set_Prompt_Recall{on = bool(pr)})
-		if mc, mcok := st["memory_cross_project"].(json.Boolean); mcok do run(Set_Memory_Cross_Project{on = bool(mc)})
+		// The former global switch never grants links on upgrade.
+		if links, ok := st["memory_project_links"].(json.Array); ok do for item in links {
+			o, _ := item.(json.Object)
+			a, _ := o["a"].(json.String)
+			b, _ := o["b"].(json.String)
+			if filepath.is_abs(string(a)) && filepath.is_abs(string(b)) {
+				memory_set_link(scope_canonical_project(string(a)), scope_canonical_project(string(b)), true)
+			}
+		}
 		if mrd, mrok := st["memory_fts_retention_days"].(json.Integer); mrok && mrd >= 0 do run(Set_Memory_Fts_Retention{days = int(mrd)})
 		else if mrdf, mrfok := st["memory_fts_retention_days"].(json.Float); mrfok && mrdf >= 0 do run(Set_Memory_Fts_Retention{days = int(mrdf)})
 		if mh, mhok := st["mod_allow_hide_rows"].(json.Boolean); mhok do run(Set_Mod_Allow_Hide_Rows{on = bool(mh)})
 	}
+
+	if !slice.equal(old_links[:], state.settings.memory_project_links[:]) do memory_query_cache_clear(invalidate_auth = true)
+	for edge in old_links {
+		delete(edge.a)
+		delete(edge.b)
+	}
+	delete(old_links)
 
 	// projects: hand-added ones go back on top in their saved order; names
 	projects, _ := root["projects"].(json.Array)

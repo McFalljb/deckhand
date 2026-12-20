@@ -433,7 +433,7 @@ names the command to run.
   so nothing is silently dropped. When agy calls any of those tools (directly or through
   `deckhand_tool`), pi itself runs it under pi's own policies, Deckhand tokens, TUI rendering and
   panels, and returns the result (including screenshots) to agy. Once Deckhand detects agy 1.5.25
-  or newer, new sessions on managed profiles use the `deckhand-pi` agent. It keeps native file,
+  or newer, new pi provider sessions on managed profiles use `deckhand-pi`. It keeps native file,
   shell and task tools, but leaves out overlapping built-ins and bundled skills. Workspace rules
   and skills still load. As a fallback on managed profiles, including with older agy versions,
   agy's built-in subagent tools (`invoke_subagent`, `define_subagent`, and `swarm`) are blocked by

@@ -1660,12 +1660,13 @@ test("profile management: native plugin skill dedup, withdrawn deckhand-skills, 
 			const home = makeDir("agent-sym-");
 			const link = path.join(home, component);
 			const file = component.endsWith(".md");
-			const target = file ? agentFile : makeDir("agent-target-");
+			const target = file ? path.join(home, "sentinel.md") : makeDir("agent-target-");
+			if (file) writeFileSync(target, "keep-me\n");
 			mkdirSync(path.dirname(link), { recursive: true });
 			symlinkSync(target, link);
 			assert.equal(ensure(home), false, `symlink ${component} must be refused`);
 			assert.equal(readlinkSync(link), target);
-			if (file) assert.equal(readFileSync(target, "utf8"), content);
+			if (file) assert.equal(readFileSync(target, "utf8"), "keep-me\n");
 			else assert.deepEqual(readdirSync(target), []);
 		}
 	}

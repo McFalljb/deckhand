@@ -168,13 +168,15 @@ export default function antigravity(pi: ExtensionAPI) {
 	 * same environment as the account's sessions, so it stores where they read: the keychain account
 	 * in the keychain, every other one in its profile (lib/agy-accounts.ts agyEnvFor).
 	 */
-	const launchOf = (a: Account, key: string | undefined, login = false, opts?: { denyListPath?: string; session?: boolean; noTools?: boolean }) => {
+	const launchOf = (a: Account, key: string | undefined, login = false, opts?: { denyListPath?: string; session?: boolean; noTools?: boolean; piAgent?: boolean }) => {
 		// a Google account with no sign-in of its own would run as the keychain account's: refused
 		// (its own sign-in, `login`, is what fixes it)
 		const knownVersion = version || (agyPath ? seenAgyVersion(root, agyPath) : undefined);
 		const agentFlags = !login && opts?.session === true && supportsNoToolsFlags(knownVersion);
 		const noTools = agentFlags && (opts.noTools === true || noToolsSession());
-		const p = prepareProfile(root, a, undefined, { noTools, piAgent: agentFlags && !noTools }); // a folder used in place that is gone: said first
+		// Only provider sessions can mount the deckhand-pi MCP bridge, not the standalone delegate.
+		const piAgent = agentFlags && !noTools && opts.piAgent === true;
+		const p = prepareProfile(root, a, undefined, { noTools, piAgent }); // a folder used in place that is gone: said first
 		const rider = login ? undefined : riderReason(root, a);
 		if (rider) throw new Error(rider);
 		// the process's own TMPDIR is made only when agy starts (and removed when it ends)
@@ -269,7 +271,7 @@ export default function antigravity(pi: ExtensionAPI) {
 			account: a.name,
 			keyAuth: usesKey(a),
 			explain: (m) => explainError(m, a),
-			launch: (key, opts) => launchOf(current(a.name), key, false, { ...opts, session: true }),
+			launch: (key, opts) => launchOf(current(a.name), key, false, { ...opts, session: true, piAgent: true }),
 			ledgerDir: path.join(profileOf(root, a).acpDir, "deckhand-sessions"),
 			profileDir: profileOf(root, a).geminiHome,
 			onModels: (n, list, thinking) => noteModels(root, a.name, list, thinking, n),

@@ -546,8 +546,10 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
     or a no-delegation sentence ("Antigravity's built-in invoke_subagent, define_subagent and swarm
     are blocked in this session.") in read-only/child sessions (printing the Deckhand-first
     sentence alongside it only when `subagent` is bridged).
-  - **Normal pi sessions**: once `agy-seen.json` or ACP `initialize` identifies `agy 1.5.25+`,
+  - **Normal pi provider sessions**: once `agy-seen.json` or ACP `initialize` identifies `agy 1.5.25+`,
     Deckhand launches managed sessions with `--include-default-customizations=false --agent deckhand-pi`.
+    The standalone `antigravity` delegate does not mount the pi MCP bridge, so it keeps agy's
+    default tools unless the session is tool-less.
     `ensurePiAgent` installs `<profile>/config/agents/deckhand-pi.md` with the same file safeguards
     as `deckhand-notools.md` below. The agent sets `inheritMcp: true` and lists only `read_file`,
     `edit_file`, `write_file`, `run_command` and `manage_task`. Verified live on `agy 1.5.30`: agy

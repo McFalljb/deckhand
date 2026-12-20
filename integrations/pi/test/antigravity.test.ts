@@ -1481,6 +1481,32 @@ test("PR #211 accounts.json, locks, inPlace, keyring, defaultAccount, riderReaso
 	W.assertAll(["accounts_roundtrip_and_lock", "inplace_keyring_rider", "probe_and_cache"]);
 });
 
+test("Antigravity probes and the standalone delegate keep agy's default tools on supported versions", async () => {
+	const f = fake();
+	const a = signedInAccountsEnv({ FAKE_AGY_LOG: f.log });
+	noteAgySeen(a.root, AGY, "1.5.25");
+	await withEnv(a.env, async () => {
+		const pi = await loadExtension();
+		await pi.start();
+		try {
+			const { ctx } = cmdCtx(pi);
+			await run(pi, "antigravity", "status", ctx);
+			await run(pi, "antigravity", "models", ctx);
+			await pi.extensions[0].tools.get("antigravity").execute("d1", { task: "hello" }, undefined, undefined, ctx);
+			assert.deepEqual(f.read().filter((m) => m.method === "session/new").at(-1)!.params.mcpServers, []);
+			await run(pi, "antigravity", "logout", ctx);
+			const starts = f.read().filter((m) => m.argv);
+			assert.equal(starts.length, 4);
+			for (const { argv } of starts) {
+				assert.ok(!argv.includes("--include-default-customizations=false"));
+				assert.ok(!argv.includes("--agent"));
+			}
+		} finally {
+			await pi.fire("session_shutdown");
+		}
+	});
+});
+
 test("normal ACP sessions select deckhand-pi only on managed profiles with known agy 1.5.25+", async () => {
 	for (const version of ["1.5.24", "1.5.25", "1.5.30"]) {
 		const f = fake();
@@ -2462,7 +2488,7 @@ test("pi's summaries: fresh session & usage, error/empty/tool/question/decline f
 			const starts = fNoTools.read().filter((m) => m.argv);
 			assert.equal(starts.length, 2);
 			assert.ok(!starts[0].argv.includes("--include-default-customizations=false"));
-			assert.ok(starts[1].argv.includes("--include-default-customizations=false"));
+			assert.deepEqual(starts[1].argv.slice(-3), ["--include-default-customizations=false", "--agent", DECKHAND_NOTOOLS_AGENT_NAME]);
 			W.hit("ext_notools_summary");
 		} finally {
 			await pi.fire("session_shutdown");
@@ -2810,6 +2836,9 @@ test("agy 1.5.25 upgrades: session/fork, -32002 & same-id fallbacks, idle reaper
 						assert.ok(!s.argv.includes("--include-default-customizations=false"));
 						assert.ok(!s.argv.includes("--agent"));
 					}
+					await pi.extensions[0].tools.get("antigravity").execute("d1", { task: "text only" }, undefined, undefined, ctx);
+					const delegateStart = fNt.read().filter((m) => m.argv).at(-1)!;
+					assert.deepEqual(delegateStart.argv.slice(-3), ["--include-default-customizations=false", "--agent", DECKHAND_NOTOOLS_AGENT_NAME]);
 					const msg = await extensionConversation(pi).turn("text only analysis");
 					assert.equal(msg.stopReason, "stop");
 					const sessionStart = fNt.read().filter((m) => Array.isArray(m.argv)).at(-1)!;

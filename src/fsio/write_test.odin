@@ -35,7 +35,9 @@ when ODIN_TEST {
 	@(test)
 	write_basic_and_overwrite :: proc(t: ^testing.T) {
 		sync.shared_guard(&fw_umask_mu)
-		dir := test_dir(t, "fw-basic")
+		root := test_dir(t, "fw-basic")
+		dir := fmt.tprintf("%s/sub", root)
+		testing.expect(t, os.make_directory_all(dir) == nil)
 		path := fmt.tprintf("%s/state.json", dir)
 
 		// Basic write + default 0600 mode

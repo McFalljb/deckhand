@@ -251,7 +251,7 @@ workspace_home_without_start :: proc(t: ^testing.T) {
 		defer drop_term(pi)
 		home_root = fmt.tprintf("%s/data", fh_dir)
 		assert(os.make_directory_all(home_root) == nil)
-		state.settings.folders[.Sessions] = fmt.tprintf("%s/sessions", fh_dir)
+		state.settings.home_dir = fh_dir
 		find_session(a).cwd = strings.clone("/other-project")
 		state.home = b
 		hs := home_session()

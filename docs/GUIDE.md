@@ -250,9 +250,8 @@ Accounts and Layout. These steps and the agent checks are optional.
   Claude Code's global `CLAUDE.md` (`~/.claude/CLAUDE.md`, or `$CLAUDE_CONFIG_DIR/CLAUDE.md`),
   that has a `sessions/` folder. Those two files are the only ones it reads. pi's and Claude
   Code's own folders (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts
-  are never offered. A `PI_KIT_NOTES_DIR` set in your environment or login profile that names a
-  folder is offered first. With nothing found it offers `~/Deckhand`, or `~/pi-desk` if only
-  the older folder exists. Type any other path
+  are never offered. With nothing found it offers `~/Deckhand`, or `~/pi-desk` if only the
+  older folder exists. Type any other path
   (`~/…` or `/…`) or click **Choose…** for the Mac folder picker (Choose the main folder…).
   **Pick…** lists other eligible suggestions when available.
 - **Chats**: choose a separate folder (**Choose…**: Choose the chats folder…) or leave it blank
@@ -3236,14 +3235,11 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `instructions_context` separate from data-only
   Loaded memory — symlink-refused and budgeted up to 16 KiB in pi and 6,000 UTF-16 chars
   inside Claude/Codex/Antigravity/Copilot's `SessionStart` budget without touching user dotfiles).
-- **Session-note reminder** (`notes`, off by default): reminds the session to update its session
-  note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see
-  [Your folders](#your-folders)). Useful only if you keep session notes.
 
 With another pi extension that has the shell's tool names, Deckhand's shell steps back: the other
 one's tools and `/shells` stay, a notice in the tab says so once, and the Shells panel shows the
-other shell. Another `/guardrails` keeps its name, and an extension that claims guardrails or
-notes takes over from Deckhand's. Your pi tab starts either way.
+other shell. Another `/guardrails` keeps its name, and an extension that claims guardrails
+takes over from Deckhand's. Your pi tab starts either way.
 
 **Claude Code.** Once Claude Code has a config folder (`~/.claude` or your `CLAUDE_CONFIG_DIR`):
 `settings.json`, `CLAUDE.md`, `keybindings.json`, and the folders `agents`, `skills`, `commands`,
@@ -5101,7 +5097,6 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
 
 | Folder | What |
 |---|---|
-| `sessions/` | session notes (`sessions/…` in the notes root) |
 | `jobs/` | Atlas's job notes (see [Jobs](#jobs)) |
 | `memory/` | shared [agent memory](#atlas--jobs) notes |
 | `atlas/` | Atlas's prompt `ATLAS.md` and `HEARTBEAT.md` |
@@ -5114,12 +5109,10 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
   each subfolder with its path and whether it is the **default** (inside the main folder) or
   **custom**. Each row has **Change…** (a folder picker), **Reset** (the circular arrow: back to
   the default) and **Reveal in Finder** (the folder icon). The main folder's row has
-  **Change…** (palette: "Main folder…"), or **Set up…** while none is set. A sessions folder
-  must be named `sessions` (session notes go to `sessions/` inside the notes root). A separate
-  chats folder is common: the chats row is the same as **Chats folder…** in Settings › Sessions & files.
+  **Change…** (palette: "Main folder…"), or **Set up…** while none is set. The chats row is
+  the same as **Chats folder…** in Settings › Sessions & files.
 - **The notes root.** Every pi, Claude Code, Codex, Antigravity and Copilot tab and every job run
-  gets `PI_KIT_NOTES_DIR` set to the **sessions folder's parent**: the main folder unless you
-  moved `sessions/`, then the folder that holds your `sessions/`; with no main folder, none. A
+  gets `PI_KIT_NOTES_DIR` set to the **main folder**. With no main folder, it is unset. A
   `PI_KIT_NOTES_DIR` in Deckhand's own environment or exported by your login profile is ignored
   there (the tab sets Deckhand's again after the profile runs). Shell tabs are your own login
   shell: a value inherited by Deckhand itself is dropped there too, but one your profile exports

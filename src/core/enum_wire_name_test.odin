@@ -7,7 +7,7 @@ import "core:testing"
 // them: renaming a member changes the wire, persisted settings and the released schema.
 @(test)
 enum_wire_names_pinned :: proc(t: ^testing.T) {
-	enum_wire_pin(t, [Folder_Kind]string, "sessions jobs memory atlas chats") // FOLDER_NAMES
+	enum_wire_pin(t, [Folder_Kind]string, "jobs memory atlas chats") // FOLDER_NAMES
 	enum_wire_pin(t, [Harness]string, "pi claude codex agy copilot") // HARNESS_KEYS, HARNESS_BIN_NAMES
 	enum_wire_pin(t, [Fs_Kind]string, "file dir symlink") // FS_KIND_NAMES
 	enum_wire_pin(t, [Job_Owner_Kind]string, "project atlas chats other") // JOB_OWNER_NAMES

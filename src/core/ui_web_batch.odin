@@ -41,82 +41,121 @@ web_batch_item :: proc(root: string, item: Files_Copy_Item) -> bool {
 	return true
 }
 
-ui_web_batch :: proc(id, root: string, o: json.Object) -> string {
-	serial, session := window_link_serial(), state.current_session
-	if !web_batch_current(serial, session, root) do return "Checkout changed"
+// Plan against one displayed page. Each write rechecks its originating host;
+// undo history and pending copies stay with that host. Return the completed
+// moves (even on failure) or the copy plan to the native window.
+ui_native_batch :: proc(id, root: string, page: int, o: json.Object, w: ^Ui_Native_Window = nil) -> ([]Files_Copy_Item, string) {
+	web := w == nil
+	serial, session := u64(0), state.current_session
+	if web {
+		serial = window_link_serial()
+		if !web_batch_current(serial, session, root) do return nil, "Checkout changed"
+	} else do session = w.desk.current_session
 	if id == "explorer_undo" {
-		stack := &viewer.undo
+		stack := web ? &viewer.undo : w.undo
 		u := files_undo_top(stack, root)
-		if u == nil || u.kind != .Trash || u.serial != u64(o["serial"].(json.Integer) or_else 0) do return "Nothing to undo here"
-		if why := files_undo_check(u^, root); why != "" do return why
-		defer ui_sup.sent_version = ~state.version
+		if u == nil || web && u.kind != .Trash || u.serial != u64(o["serial"].(json.Integer) or_else 0) do return nil, "Nothing to undo here"
+		if why := files_undo_check(u^, root); why != "" {
+			if web do return nil, why
+			w.generation^ += 1
+			files_undo_pop(stack)
+			return nil, fmt.tprintf("Not undone: %s", why)
+		}
+		defer {
+			if web do ui_sup.sent_version = ~state.version
+			else do w.generation^ += 1
+		}
 		for cmd, i in files_undo_commands(u^) {
-			args := make(json.Object, context.temp_allocator)
-			args["id"] = json.String(cmd.(Restore_Path).id)
-			if !web_batch_current(serial, session, root) || !ui_web_file_args("restore_path", args) {
+			if web {
+				args := make(json.Object, context.temp_allocator)
+				args["id"] = json.String(cmd.(Restore_Path).id)
+				if !web_batch_current(serial, session, root) || !ui_web_file_args("restore_path", args) {
+					files_undo_keep_rest(stack, i)
+					return nil, fmt.tprintf("Restored %d; checkout or item changed", i)
+				}
+			} else if w.desk.current_session != session || root != uv_files_root(w.desk) || w.desk.layout.left_tab != .Files {
 				files_undo_keep_rest(stack, i)
-				return fmt.tprintf("Restored %d; checkout or item changed", i)
+				return nil, fmt.tprintf("Put back %d; checkout changed", i)
 			}
-			reply: Web_Batch_Result
-			why := link_web_effect(command_wire_json(cmd), false, &reply)
-			if why != "" || !reply.result.ok {
+			r, why := ui_native_send(w, cmd)
+			if web && (why != "" || !r.ok) {
 				files_undo_keep_rest(stack, i)
-				return fmt.tprintf("Restored %d; stopped", i)
+				return nil, fmt.tprintf("Restored %d; stopped", i)
+			}
+			if !web && (!r.ok || r.pending) {
+				if i == 0 do files_undo_pop(stack)
+				else do files_undo_keep_rest(stack, i)
+				if r.error == "needs_confirmation" do return nil, "" // the core's bar owns this request
+				return nil, fmt.tprintf("Undone %d; stopped: %s", i, r.error)
 			}
 		}
-		window_link_toast(files_undo_done_text(u^), false)
+		if web do window_link_toast(files_undo_done_text(u^), false)
+		else do w.toast(files_undo_done_text(u^))
 		files_undo_pop(stack)
-		return ""
+		return nil, ""
 	}
 	a, _ := o["paths"].(json.Array)
-	if len(a) < (id == "explorer_copy_paths" || id == "explorer_insert" ? 1 : 2) || len(a) > UI_VIEW_FILES_MAX do return "Invalid selection"
+	if len(a) < (id == "explorer_copy_paths" || id == "explorer_insert" ? 1 : 2) || len(a) > UI_VIEW_FILES_MAX do return nil, "Invalid selection"
 	paths := make([]string, len(a), context.temp_allocator)
 	for x, i in a {
-		paths[i] = ui_web_file_path(root, string(x.(json.String) or_else ""))
-		if paths[i] == "" do return "Invalid selection"
+		paths[i] = string(x.(json.String) or_else "")
+		if web {
+			paths[i] = ui_web_file_path(root, paths[i])
+			if paths[i] == "" do return nil, "Invalid selection"
+		}
 	}
-	if !files_batch_paths(root, paths, viewer.explorer_page, web = true) do return "Select the visible items again"
+	if !files_batch_paths(root, paths, page, web) do return nil, web ? "Select the visible items again" : "Selection changed. Select the items again."
 	if id == "explorer_insert" {
 		cmd, why := files_insert_paths(root, paths, o)
-		if why != "" do return why
-		return link_web_effect(command_wire_json(cmd), false)
+		if why != "" do return nil, why
+		_, err := ui_native_send(w, cmd)
+		return nil, err
 	}
 	if id == "explorer_copy_paths" {
+		clipboard := web ? window_clipboard_set : w.clipboard
+		if clipboard == nil do return nil, "Clipboard unavailable"
 		relative := bool(o["relative"].(json.Boolean) or_else false)
 		quote := bool(o["quote"].(json.Boolean) or_else false)
 		for &path in paths {
 			if relative do path = path[len(root)+1:]
 			if quote do path = drop_shell_quote(path)
 		}
-		window_clipboard_set(strings.join(paths, quote ? " " : "\n", context.temp_allocator))
-		return ""
+		clipboard(strings.join(paths, quote ? " " : "\n", context.temp_allocator))
+		return nil, ""
 	}
 	dir := string(o["dir"].(json.String) or_else "")
-	if dir != "" {
+	if web && dir != "" {
 		dir = dir == ui_web_root_id(root) ? root : ui_web_file_path(root, dir)
-		if dir == "" do return "Invalid destination"
+		if dir == "" do return nil, "Invalid destination"
 	}
 	items, why := files_batch_plan(root, dir, paths, id == "explorer_move")
-	if why != "" do return why
-	for it in items do if !web_batch_item(root, it) do return "File unavailable or checkout changed"
+	if why != "" do return nil, why
+	if web do for it in items do if !web_batch_item(root, it) do return nil, "File unavailable or checkout changed"
 	if id == "explorer_move" {
 		for it, i in items {
-			if !web_batch_current(serial, session, root) || !web_batch_item(root, it) do return fmt.tprintf("Moved %d; checkout changed", i)
-			reply: Web_Batch_Result
-			err := link_web_effect(command_wire_json(Rename_Path{from = it.from, to = it.to}), false, &reply)
-			if err != "" || !reply.result.ok || reply.result.pending do return fmt.tprintf("Moved %d of %d; stopped", i, len(items))
+			if web {
+				if !web_batch_current(serial, session, root) || !web_batch_item(root, it) do return nil, fmt.tprintf("Moved %d; checkout changed", i)
+			} else if w.desk.current_session != session || root != uv_files_root(w.desk) || w.desk.layout.left_tab != .Files {
+				return items[:i], fmt.tprintf("Moved %d; checkout changed", i)
+			}
+			r, err := ui_native_send(w, Rename_Path{from = it.from, to = it.to})
+			if web && (err != "" || !r.ok || r.pending) do return nil, fmt.tprintf("Moved %d of %d; stopped", i, len(items))
+			if !web && (!r.ok || r.pending) do return items[:i], fmt.tprintf("Moved %d of %d: %s", i, len(items), r.error)
 		}
-		window_link_toast(fmt.tprintf("Moved %d items", len(items)), false)
-		return ""
+		text := fmt.tprintf("Moved %d items", len(items))
+		if web do window_link_toast(text, false)
+		else do w.toast(text)
+		return items, ""
 	}
+	if !web do return items, ""
 	c := &viewer.copies
-	if c.root != "" do return FS_COPY_RUNNING
+	if c.root != "" do return nil, FS_COPY_RUNNING
 	context.allocator = runtime.heap_allocator()
 	c.root, c.serial, c.session = strings.clone(root), serial, session
 	c.items = make([]Files_Copy_Item, len(items))
 	for it, i in items do c.items[i] = {strings.clone(it.from), strings.clone(it.to), it.unique}
 	ui_web_copy_step()
-	return ""
+	return nil, ""
 }
 
 // A stopped queue cannot resume from a confirmation: that token authorizes

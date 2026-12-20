@@ -73,11 +73,12 @@ test("status dots: the core's (webst:<session>), kept across deltas, gone with t
   (f.state as any)["tabs:3"] = [tab(4, { kind: { pi_tab: {} }, agent: "working" }), tab(5, { prog: { state: "error", kind: "none" } })];
   (f.state as any)["webst:3"] = { from: 5, tabs: { "4": ["working", "working", -1], "5": ["error", "error", -1] } };
   s.applyFull(f);
-  const fromView = () => tabView(s, s.tabs(3).find((t) => t.id === s.markFrom(3))!);
-  assert.equal(fromView().dot, "error", "the tab the core says");
-  assert.equal(tabView(s, s.tabs(3)[0]).dot, "working");
+  const [first, second] = s.tabs(3);
+  assert.equal(tabView(s, second).dot, "error");
+  assert.equal(tabView(s, first).dot, "working");
   assert.ok(s.applyDelta({ version: 11, sections: { "webst:3": { from: 4, tabs: { "4": ["working", "progress", 25], "5": ["none", "idle", -1] } } } }));
-  assert.deepEqual([fromView().mark, fromView().progress], ["progress", 0.25]);
+  const view = tabView(s, first);
+  assert.deepEqual([view.mark, view.progress], ["progress", 0.25]);
   assert.ok(s.applyDelta({ version: 12, sections: { "webst:3": null } }));
   assert.equal(tabView(s, s.tabs(3)[0]).dot, "none", "no marks: none");
 });

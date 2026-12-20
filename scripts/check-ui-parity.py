@@ -29,7 +29,7 @@ ALLOWED: dict[str, str] = {}  # "file: action" -> why the user approved removing
 
 def actions_known():
     names = {c["type"] for c in json.loads(Path("schema/released-v1.json").read_text())["commands"]}
-    names |= set(re.findall(r'\{id = "([a-z0-9_]+)"', Path("src/actions.odin").read_text()))
+    names |= set(re.findall(r'^\s*bind\("([a-z0-9_]+)"', Path("src/actions.odin").read_text(), flags=re.M))
     for line in re.findall(r"^\s*case (\"[^\n]*):", Path("src/ui_host_bridge.odin").read_text(), flags=re.M):
         names |= set(re.findall(r'"([a-z0-9_]+)"', line))
     return names

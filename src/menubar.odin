@@ -2,7 +2,7 @@ package main
 
 // The macOS menu bar, built once at startup (menubar_install) from MENUBAR
 // through the platform layer (platform_darwin.odin, src/native/menubar_macos.m).
-// Most items are actions (actions.odin): their label, shortcut, whether they
+// Most items are actions (core/ui_palette.odin, actions.odin): their label, shortcut, whether they
 // apply (make) and what a click runs come from the action table, so the menu
 // bar, the palette and the shortcuts sheet share one source. The rest are
 // key items (Edit: a shortcut that is not an action; a click sends the key to
@@ -100,7 +100,7 @@ MENUBAR := [?]Bar_Item {
 		{id = "find_next", title = "Find next", keys = "⌘G", ok = find_next_ok},
 		{id = "find_prev", title = "Find previous", keys = "⇧⌘G", ok = find_next_ok},
 		{action = "browser_find", title = "Find in page"},
-		{action = "term_find", title = "Find in terminal"},
+		{action = "term_find"},
 		{action = "term_prev_prompt"},
 		{action = "term_next_prompt"},
 		{action = "goto_line"},

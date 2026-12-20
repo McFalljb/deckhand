@@ -92,7 +92,7 @@ def load():
             cols += [""] * (6 - len(cols))
             name, tier, tags, secs, areas, command = cols[:6]
             if name.startswith("@"):
-                special[name] = areas.split()
+                special.setdefault(name, []).extend(areas.split())
                 continue
             if tier not in TIERS:
                 sys.exit(f"scenes.txt:{n}: {name}: tier {tier!r} is not one of {', '.join(TIERS)}")

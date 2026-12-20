@@ -53,6 +53,18 @@ FSE_ROOT_CHANGED :: u32(0x20) // kFSEventStreamEventFlagRootChanged (a structura
 @(private = "file")
 watch: Watch
 
+// The watcher outlives any caller's allocator, including the callback's.
+@(init)
+watch_init :: proc "contextless" () {
+	context = runtime.default_context()
+	heap := runtime.heap_allocator()
+	watch.pending.allocator = heap
+	watch.folders.allocator = heap
+	watch.last_set.allocator = heap
+	watch.last_ids.allocator = heap
+	watch.inproc_lib_dirs.allocator = heap
+}
+
 @(private = "file")
 Watch_Event :: struct {
 	path:  string, // heap
@@ -73,7 +85,7 @@ on_change :: proc "c" (path: cstring, flags: u32) {
 watch_folder :: proc(folder: string) {
 	if folder == "" do return
 	for f in watch.folders do if f == folder do return
-	append(&watch.folders, strings.clone(folder))
+	append(&watch.folders, strings.clone(folder, runtime.heap_allocator()))
 	watch_sync()
 }
 
@@ -128,7 +140,7 @@ watch_sync :: proc(at: time.Tick = {}) {
 	}
 	// a watcher that failed waits out its backoff: never a tight loop of failing streams
 	if watch.retry_at != {} && time.tick_diff(now, watch.retry_at) > 0 do return
-	for f in watch.last_set do delete(f)
+	for f in watch.last_set do delete(f, runtime.heap_allocator())
 	clear(&watch.last_set)
 	clear(&watch.last_ids)
 	if !watch_set_hook(keep[:], on_change) {
@@ -147,7 +159,7 @@ watch_sync :: proc(at: time.Tick = {}) {
 	if watch.fails_all > 0 do wlog(fmt.tprintf("file watcher: watching %d folder(s) again, after %d failure(s)", len(keep), watch.fails_all))
 	watch.retry_at, watch.retry_for, watch.fails, watch.fail_said, watch.fails_all = {}, 0, 0, {}, 0
 	for f in keep {
-		append(&watch.last_set, strings.clone(f))
+		append(&watch.last_set, strings.clone(f, runtime.heap_allocator()))
 		append(&watch.last_ids, watch_root_id(f))
 	}
 }
@@ -223,7 +235,7 @@ editor_tick :: proc() {
 	if sync.atomic_load(&watch.any) {
 		sync.mutex_lock(&watch.lock)
 		paths := watch.pending
-		watch.pending = {}
+		watch.pending = make([dynamic]Watch_Event, runtime.heap_allocator())
 		sync.atomic_store(&watch.any, false)
 		sync.mutex_unlock(&watch.lock)
 		if client_separate() { // a separate core's file models follow too (fs_model.odin's Fs_Changed)
@@ -335,7 +347,6 @@ keep_previews_due :: proc(ids: []u64, now: time.Tick) -> []u64 {
 // appear, disappear, or move (e.g. startup, Set_Home_Dir, or first Instructions_Set/Skill_Write).
 @(private = "file")
 watch_inproc_lib_sync :: proc() {
-	if watch.inproc_lib_dirs.allocator.procedure == nil do watch.inproc_lib_dirs.allocator = runtime.heap_allocator()
 	dirs := core.library_store_watch_dirs()
 	same := len(dirs) == len(watch.inproc_lib_dirs)
 	if same do for d, i in dirs do if d != watch.inproc_lib_dirs[i] {
@@ -363,12 +374,12 @@ watch_pending_for_test :: proc() -> (paths: []string, flags: []u32) {
 // watched before ("" = none) for the test to put back.
 watch_folders_for_test :: proc(folder: string) -> string {
 	was := len(watch.folders) > 0 ? strings.clone(watch.folders[0], context.temp_allocator) : ""
-	for f in watch.folders do delete(f)
+	for f in watch.folders do delete(f, runtime.heap_allocator())
 	clear(&watch.folders)
 	for f in watch.inproc_lib_dirs do delete(f, runtime.heap_allocator())
 	clear(&watch.inproc_lib_dirs)
 	watch.retry_at, watch.retry_for, watch.fails, watch.fail_said, watch.fails_all = {}, 0, 0, {}, 0
-	if folder != "" do append(&watch.folders, strings.clone(folder))
+	if folder != "" do append(&watch.folders, strings.clone(folder, runtime.heap_allocator()))
 	watch_sync()
 	return was
 }

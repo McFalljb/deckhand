@@ -10,10 +10,12 @@ package core
 // path through fio (fio_c for a C string), which returns it unchanged. In a scope it counts the
 // call by its site (#caller_location) and logs a new site once per thread.
 //
-// Inside a gather's fsnap_scope (fsnap.odin: the app, the scenes, its tests) the file helpers read
-// the snapshot, so a counted call there is a failure: a unit test fails (an error logged), a scene
-// fails (autotest: frame_io_failures). Nothing is allowed. The rest of the frame (the projection,
-// permission checks) runs live and is only reported, as is a gather without the snapshot.
+// Inside a strict frame_io_scope (strict = true: ui_window_view, ui_supervisor_cp, and the
+// window bridge's files_only path when frame_io_strict or fsnap_on is enabled) every counted disk
+// call is a failure: a unit test fails (an error logged), a scene fails (autotest:
+// frame_io_failures). Nothing is allowed — independent of whether fsnap_reading is active. The
+// rest of the frame (the projection, permission checks) runs in a non-strict scope and is only
+// reported, as are unit tests that run without frame_io_strict or fsnap_on.
 //
 // A test can make a path prefix slow (frame_io_stall_set): an fio on it, on any thread, waits
 // until frame_io_stall_release or the wait has passed, as a scanner holds an open(2).
@@ -41,15 +43,20 @@ Frame_Io_Site :: struct {
 // Failures since the process started (scenes: autotest fails on any).
 frame_io_failures: int
 
+// Enforce strict zero-disk-on-tick on frame/tick scopes (true in app/scenes; unit tests opt in).
+// Decoupled from fsnap_reading so disk I/O inside a strict frame_io_scope is always caught.
+frame_io_strict := !ODIN_TEST
+
 // What one thread's scopes did since the last frame_io_take.
 Frame_Io :: struct {
-	depth:   int, // scopes open now (they nest)
-	scope:   string, // the outermost open scope's name (a literal)
-	part:    string, // the innermost frame_io_part now (a literal)
-	calls:   int, // filesystem calls in a scope
-	sites:   [FRAME_IO_SITES]Frame_Io_Site, // where, in first-call order
-	n:       int,
-	dropped: int, // calls at sites past FRAME_IO_SITES
+	depth:        int, // scopes open now (they nest)
+	strict_depth: int, // strict zero-disk scopes open now (they nest)
+	scope:        string, // the outermost open scope's name (a literal)
+	part:         string, // the innermost frame_io_part now (a literal)
+	calls:        int, // filesystem calls in a scope
+	sites:        [FRAME_IO_SITES]Frame_Io_Site, // where, in first-call order
+	n:            int,
+	dropped:      int, // calls at sites past FRAME_IO_SITES
 }
 
 when TEST_HOOKS {
@@ -74,18 +81,29 @@ when TEST_HOOKS {
 }
 
 // Marks this thread as on the frame path until the caller's scope ends.
-@(deferred_none = frame_io_end)
-frame_io_scope :: proc(name: string) {
+// strict: when true, any filesystem call inside this scope increments frame_io_failures (and
+// fails a unit test), independent of fsnap_reading.
+@(deferred_out = frame_io_end)
+frame_io_scope :: proc(name: string, strict := false) -> (was_strict: bool) {
 	when TEST_HOOKS {
 		if frame_io.depth == 0 do frame_io.scope = name
 		frame_io.depth += 1
+		if strict {
+			frame_io.strict_depth += 1
+			was_strict = true
+		}
 	}
+	return
 }
 
-frame_io_end :: proc() {
+frame_io_end :: proc(was_strict := false) {
 	when TEST_HOOKS {
 		assert(frame_io.depth > 0, "frame_io_end without a scope")
 		frame_io.depth -= 1
+		if was_strict {
+			assert(frame_io.strict_depth > 0, "frame_io_end strict without a strict scope")
+			frame_io.strict_depth -= 1
+		}
 	}
 }
 
@@ -119,7 +137,7 @@ fio_c :: #force_inline proc(path: cstring, loc := #caller_location) -> cstring {
 frame_io_take :: proc() -> (out: Frame_Io) {
 	when TEST_HOOKS {
 		out = frame_io
-		frame_io = {depth = out.depth, scope = out.scope, part = out.part}
+		frame_io = {depth = out.depth, strict_depth = out.strict_depth, scope = out.scope, part = out.part}
 	}
 	return
 }
@@ -181,9 +199,9 @@ when TEST_HOOKS {
 		}
 		f := &frame_io
 		f.calls += 1
-		if fsnap_reading { // a gather's call the snapshot should answer (fsnap_scope)
+		if f.strict_depth > 0 { // strict frame/tick scope: zero disk I/O allowed (independent of fsnap_reading)
 			frame_io_failures += 1
-			when ODIN_TEST do log.errorf("file I/O on %s (%s) at %s (%s:%d) inside the gather's snapshot scope", f.scope, f.part, loc.procedure, loc.file_path, loc.line)
+			when ODIN_TEST do log.errorf("file I/O on %s (%s) at %s (%s:%d) inside strict frame I/O scope", f.scope, f.part, loc.procedure, loc.file_path, loc.line)
 		}
 		for &x in f.sites[:f.n] do if x.part == f.part && same(x.loc, loc) {
 			x.calls += 1

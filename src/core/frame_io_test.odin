@@ -4,6 +4,7 @@ package core
 // for now, and the stall harness the control plane's background indexes are tested with.
 
 import "core:fmt"
+import "core:log"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -142,5 +143,54 @@ when TEST_HOOKS {
 		// nothing moved (no poke, no file snapshot here): the parts as they were (the files root is
 		// still resolved on every view); there is no timer
 		for x in f.sites[:f.n] do testing.expectf(t, x.part == "worktrees, changes", "%s read again", x.loc.procedure)
+	}
+
+	// Strict zero-disk enforcement works independently of fsnap_reading: a strict frame_io_scope
+	// catches accidental disk I/O with frame_io_failures > 0 even when fsnap_reading == false
+	// (and nested scopes + frame_io_take preserve strict_depth accurately).
+	@(test)
+	frame_io_strict_independent_of_fsnap :: proc(t: ^testing.T) {
+		testing.expect(t, !fsnap_reading && !fsnap_on, "precondition: fsnap is off")
+		frame_io_take()
+		saved_failures := frame_io_failures
+		defer frame_io_failures = saved_failures
+
+		error_logs := 0
+		prev_logger := context.logger
+		context.logger = log.Logger{
+			procedure = proc(data: rawptr, level: log.Level, text: string, options: log.Options, location := #caller_location) {
+				if level >= .Error do (cast(^int)data)^ += 1
+			},
+			data = &error_logs,
+		}
+		defer context.logger = prev_logger
+
+		{
+			frame_io_scope("non-strict-outer")
+			_ = fio("/tmp/non-strict-before")
+			testing.expect_value(t, frame_io_failures, saved_failures)
+			testing.expect_value(t, error_logs, 0)
+			{
+				frame_io_scope("strict-inner", strict = true)
+				testing.expect(t, !fsnap_reading, "strict enforcement does not require fsnap_reading")
+				_ = fio("/tmp/strict-a")
+				_ = fio_c("/tmp/strict-b")
+				// frame_io_take must preserve strict_depth while the scope stays open.
+				mid := frame_io_take()
+				testing.expect_value(t, mid.strict_depth, 1)
+				_ = fio("/tmp/strict-after-take")
+			}
+			testing.expect_value(t, frame_io_failures, saved_failures + 3)
+			testing.expect_value(t, error_logs, 3)
+
+			// Back in non-strict outer scope: counts calls, does not increment frame_io_failures.
+			_ = fio("/tmp/non-strict-after")
+			testing.expect_value(t, frame_io_failures, saved_failures + 3)
+			testing.expect_value(t, error_logs, 3)
+		}
+		end := frame_io_take()
+		testing.expect_value(t, end.depth, 0)
+		testing.expect_value(t, end.strict_depth, 0)
+		testing.expect_value(t, end.calls, 2) // strict-after-take + non-strict-after
 	}
 }

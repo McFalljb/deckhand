@@ -8,11 +8,13 @@ package uilua
 //    peer_drop with the exact mail_id.
 // 3. Muted tab disables Approve while keeping Drop active, and displays Muted badge on tab strip
 //    (desktop) and selected Mute toggle in session_head (compact).
-// 4. Per-tab Mute toggle renders for peer_supported tabs (in tab_tools + tab_menu on desktop,
-//    and in compact session_head), dispatches peer_set_mute {tab_id, muted = true/false}, and
-//    is hidden for shell, browser, and editor tabs.
-// 5. Atlas Home's pinned primary Pi tab (pinned=true, peer_supported=true) renders Mute/Unmute
-//    and peer notices on both desktop and compact, while pinned atlas_view tabs hide them.
+// 4. Per-tab Mute toggle renders for peer_supported tabs (in deckhand.inspector + tab_menu on
+//    desktop, in compact session_head for active sessions, and in compact deckhand.inspector for
+//    Atlas), dispatches peer_set_mute {tab_id, muted = true/false}, and is hidden for shell,
+//    browser, and editor tabs. deckhand.work never mounts a standalone tab_tools bar just for mute.
+// 5. Atlas Home's pinned primary Pi tab (pinned=true, peer_supported=true) renders Mute/Unmute in
+//    deckhand.inspector (and peer notices in deckhand.work without a tab_tools bar) on both
+//    desktop and compact, including Atlas deep-link focus, while pinned atlas_view tabs hide mute.
 // 6. Web platform (platform == "web", local_window == false) renders read-only status
 //    ("Manage on Mac") without active .User_Here commands in both desktop and compact profiles.
 
@@ -95,6 +97,7 @@ peer_ui_notice_bar_approve_and_drop :: proc(t: ^testing.T) {
 			testing.expect(t, pui_find(tr, "alerts", "held") != 0, "desktop keeps claude_held bar")
 			testing.expect(t, pui_find(tr, "deckhand.work", "peer_notices") != 0, "desktop mounts peer_notices bar")
 			testing.expect(t, pui_find(tr, "alerts", "peer_notices") == 0, "desktop peer_notices is separate from alerts/held")
+			testing.expect(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "desktop work bar omits tab_tools for normal running agent tab")
 		} else {
 			// Real compact session mounts session_head + peer_notices directly under shell via deckhand.root.
 			testing.expect(t, pui_find(tr, "shell", "session_head") != 0, "compact mounts real session_head")
@@ -145,7 +148,7 @@ peer_ui_mute_toggle_and_non_agent_hidden :: proc(t: ^testing.T) {
 	defer package_destroy(&base)
 	if !testing.expect_value(t, package_read_bundled(&base, UI_DIR), "") do return
 
-	// 1. Supported live agent tab: unmuted -> muted -> unmuted via tab_tools/session_head toggle (and desktop tab_menu).
+	// 1. Supported live agent tab: unmuted -> muted -> unmuted via deckhand.inspector/session_head toggle (and desktop tab_menu).
 	tabs_unmuted := `{"items":[{"session":5,"id":7,"kind":"pi","harness":"pi","title":"pi","status":"running","peer_supported":true,"peer_muted":false,"peer_notices":[]}]}`
 	tabs_muted := `{"items":[{"session":5,"id":7,"kind":"pi","harness":"pi","title":"pi","status":"running","peer_supported":true,"peer_muted":true,` +
 		`"peer_notices":[{"mail_id":"pm_20","ask_id":"","from_tab":9,"from_harness":"claude","from_title":"Reviewer","awaiting":true,"bytes":48}]}]}`
@@ -158,14 +161,19 @@ peer_ui_mute_toggle_and_non_agent_hidden :: proc(t: ^testing.T) {
 		}
 		defer host_destroy(&h)
 		tr := &h.profiles[p].tree
-		mute_parent := p == PROFILE_DESKTOP ? "tab_tools" : "session_head"
+		mute_parent := p == PROFILE_DESKTOP ? "deckhand.inspector" : "session_head"
 
-		// Unmuted: toggle is off and dispatches muted=true.
+		// Unmuted: toggle is off and dispatches muted=true. Desktop work bar mounts no tab_tools bar.
 		if p == PROFILE_DESKTOP {
+			testing.expect(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "desktop work bar omits tab_tools for normal running agent tab")
+			testing.expect(t, pui_find(tr, "deckhand.work", "peer_mute") == 0, "desktop work bar omits peer_mute")
 			testing.expect(t, pui_find(tr, "tab:7", "peer_muted") == 0, "desktop no Muted badge when unmuted")
 		}
 		tog := pui_find(tr, mute_parent, "peer_mute")
 		testing.expectf(t, tog != 0 && .Selected not_in tr.nodes[tog].flags, "profile %d %s/peer_mute toggle off", p, mute_parent)
+		if p == PROFILE_DESKTOP && tog != 0 {
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[tog].sem.label), "Mute peer messages")
+		}
 		eff_on := pui_fire(t, &h, p, mute_parent, "peer_mute", "toggle")
 		testing.expectf(t, strings.contains(eff_on, `"action":"peer_set_mute"`) && strings.contains(eff_on, `"tab_id":7`) && strings.contains(eff_on, `"muted":true`),
 			"profile %d %s mute: %s", p, mute_parent, eff_on)
@@ -186,6 +194,7 @@ peer_ui_mute_toggle_and_non_agent_hidden :: proc(t: ^testing.T) {
 		host_update(&h)
 		tr = &h.profiles[p].tree
 		if p == PROFILE_DESKTOP {
+			testing.expect(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "desktop work bar still omits tab_tools when muted")
 			badge := pui_find(tr, "tab:7", "peer_muted")
 			testing.expect(t, badge != 0 && uiir.str_get(tr, tr.nodes[badge].text) == "Muted", "desktop Muted badge shown")
 		}
@@ -222,8 +231,9 @@ peer_ui_mute_toggle_and_non_agent_hidden :: proc(t: ^testing.T) {
 			}
 			defer host_destroy(&h)
 			tr := &h.profiles[p].tree
-			mute_parent := p == PROFILE_DESKTOP ? "tab_tools" : "session_head"
+			mute_parent := p == PROFILE_DESKTOP ? "deckhand.inspector" : "session_head"
 			testing.expectf(t, pui_find(tr, mute_parent, "peer_mute") == 0, "%s profile %d hides %s/peer_mute", tc[0], p, mute_parent)
+			testing.expectf(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "%s profile %d hides work/tab_tools", tc[0], p)
 			testing.expectf(t, pui_find(tr, "", "peer_notices") == 0, "%s profile %d hides peer_notices", tc[0], p)
 			if p == PROFILE_DESKTOP && tc[0] != "editor" {
 				pui_fire(t, &h, p, "deckhand.tab_strip", "tab:7", "context")
@@ -255,37 +265,57 @@ peer_ui_atlas_home_pinned_tab_mute_and_notices :: proc(t: ^testing.T) {
 			continue
 		}
 		defer host_destroy(&h)
+		if p == PROFILE_COMPACT {
+			// Compact Atlas mounts deckhand.inspector collapsed; expand twice (collapsed -> peek -> expanded).
+			pui_fire(t, &h, p, "inspector_bar", "expand")
+			pui_fire(t, &h, p, "inspector_bar", "expand")
+		}
 		tr := &h.profiles[p].tree
 
-		// Pinned Atlas Home Pi tab mounts tab_tools/peer_mute and peer_notices even though pinned=true.
-		tog := pui_find(tr, "tab_tools", "peer_mute")
-		testing.expectf(t, tog != 0 && .Selected not_in tr.nodes[tog].flags, "Atlas Home profile %d renders unmuted peer_mute", p)
-		eff_on := pui_fire(t, &h, p, "tab_tools", "peer_mute", "toggle")
+		// Atlas work bar never mounts a standalone tab_tools bar just for peer_mute; Inspector owns it.
+		testing.expectf(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "Atlas Home profile %d work bar omits tab_tools", p)
+		testing.expectf(t, pui_find(tr, "deckhand.work", "peer_mute") == 0, "Atlas Home profile %d work bar omits peer_mute", p)
+		tog := pui_find(tr, "deckhand.inspector", "peer_mute")
+		testing.expectf(t, tog != 0 && .Selected not_in tr.nodes[tog].flags, "Atlas Home profile %d Inspector renders unmuted peer_mute", p)
+		eff_on := pui_fire(t, &h, p, "deckhand.inspector", "peer_mute", "toggle")
 		testing.expectf(t, strings.contains(eff_on, `"action":"peer_set_mute"`) && strings.contains(eff_on, `"tab_id":7`) && strings.contains(eff_on, `"muted":true`),
 			"Atlas Home profile %d mute dispatches peer_set_mute: %s", p, eff_on)
 
-		// Approve works while unmuted.
+		// Approve works while unmuted (peer_notices bar still mounted in deckhand.work).
 		eff_app := pui_fire(t, &h, p, "peer_notice:pm_home_1", "peer_approve")
 		testing.expectf(t, strings.contains(eff_app, `"action":"peer_approve"`) && strings.contains(eff_app, `"mail_id":"pm_home_1"`),
 			"Atlas Home profile %d approve dispatches peer_approve: %s", p, eff_app)
 
-		// When muted: toggle is selected, dispatches muted=false, and Approve is disabled.
+		// When muted: toggle is selected in Inspector, dispatches muted=false, and Approve is disabled.
 		assert(host_set_view(&h, "tabs", tabs_muted))
 		host_update(&h)
 		tr = &h.profiles[p].tree
-		tog = pui_find(tr, "tab_tools", "peer_mute")
-		testing.expectf(t, tog != 0 && .Selected in tr.nodes[tog].flags, "Atlas Home profile %d renders muted peer_mute", p)
+		testing.expectf(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "Atlas Home profile %d work bar still omits tab_tools when muted", p)
+		tog = pui_find(tr, "deckhand.inspector", "peer_mute")
+		testing.expectf(t, tog != 0 && .Selected in tr.nodes[tog].flags, "Atlas Home profile %d Inspector renders muted peer_mute", p)
 		app_btn := pui_find(tr, "peer_notice:pm_home_1", "peer_approve")
 		testing.expectf(t, app_btn != 0 && .Disabled in tr.nodes[app_btn].flags, "Atlas Home profile %d disables Approve when muted", p)
-		eff_off := pui_fire(t, &h, p, "tab_tools", "peer_mute", "toggle")
+		eff_off := pui_fire(t, &h, p, "deckhand.inspector", "peer_mute", "toggle")
 		testing.expectf(t, strings.contains(eff_off, `"action":"peer_set_mute"`) && strings.contains(eff_off, `"tab_id":7`) && strings.contains(eff_off, `"muted":false`),
 			"Atlas Home profile %d unmute dispatches peer_set_mute: %s", p, eff_off)
+
+		// Menu deep-link into Atlas over an unrelated project session still resolves Home's primary Pi tab.
+		assert(host_set_view(&h, "sessions", `{"home":5,"open":[{"id":4,"title":"Proj"},{"id":5,"title":"Atlas","home":true}]}`))
+		assert(host_set_view(&h, "status", `{"current_session":4,"active_tab":99,"left_tab":"sessions","home_open":false,"focus_widget":"atlas"}`))
+		host_update(&h)
+		tr = &h.profiles[p].tree
+		testing.expectf(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "Atlas deep-link profile %d omits tab_tools", p)
+		tog = pui_find(tr, "deckhand.inspector", "peer_mute")
+		testing.expectf(t, tog != 0 && .Selected in tr.nodes[tog].flags, "Atlas deep-link profile %d resolves Home primary Pi tab", p)
+		assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"sessions","home_open":true}`))
+		host_update(&h)
 
 		// Pinned non-agent Atlas view tab (e.g. Inbox: pinned=true, peer_supported=false) hides peer_mute.
 		assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"atlas_view","title":"Inbox","status":"running","pinned":true,"peer_supported":false,"peer_muted":false,"peer_notices":[]}]}`))
 		host_update(&h)
 		tr = &h.profiles[p].tree
-		testing.expectf(t, pui_find(tr, "tab_tools", "peer_mute") == 0, "Atlas Home view tab profile %d hides peer_mute", p)
+		testing.expectf(t, pui_find(tr, "deckhand.inspector", "peer_mute") == 0, "Atlas Home view tab profile %d hides Inspector peer_mute", p)
+		testing.expectf(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "Atlas Home view tab profile %d omits tab_tools", p)
 	}
 
 	// Web Atlas Home pinned Pi tab is read-only.
@@ -296,11 +326,16 @@ peer_ui_atlas_home_pinned_tab_mute_and_notices :: proc(t: ^testing.T) {
 			continue
 		}
 		defer host_destroy(&h)
+		if p == PROFILE_COMPACT {
+			pui_fire(t, &h, p, "inspector_bar", "expand")
+			pui_fire(t, &h, p, "inspector_bar", "expand")
+		}
 		tr := &h.profiles[p].tree
-		testing.expectf(t, pui_find(tr, "tab_tools", "peer_mute") == 0, "web Atlas Home profile %d omits active peer_mute", p)
-		status_badge := pui_find(tr, "tab_tools", "peer_muted_status")
-		testing.expectf(t, status_badge != 0 && strings.contains(uiir.str_get(tr, tr.nodes[status_badge].text), "Manage on Mac"),
-			"web Atlas Home profile %d shows read-only muted badge", p)
+		testing.expectf(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "web Atlas Home profile %d work bar omits tab_tools", p)
+		testing.expectf(t, pui_find(tr, "deckhand.inspector", "peer_mute") == 0, "web Atlas Home profile %d omits active peer_mute", p)
+		status_badge := pui_find(tr, "deckhand.inspector", "peer_muted_status")
+		testing.expectf(t, status_badge != 0 && uiir.str_get(tr, tr.nodes[status_badge].text) == "Peer messages muted · Manage on Mac",
+			"web Atlas Home profile %d shows read-only muted badge in Inspector", p)
 		testing.expectf(t, pui_find(tr, "peer_notice:pm_home_1", "peer_manage_mac") != 0, "web Atlas Home profile %d shows Manage on Mac notice", p)
 		for a in tr.actions {
 			act_id := uiir.str_get(tr, a.id)
@@ -331,9 +366,11 @@ peer_ui_web_is_read_only :: proc(t: ^testing.T) {
 		}
 		defer host_destroy(&h)
 		tr := &h.profiles[p].tree
-		mute_parent := p == PROFILE_DESKTOP ? "tab_tools" : "session_head"
+		mute_parent := p == PROFILE_DESKTOP ? "deckhand.inspector" : "session_head"
 
-		if p == PROFILE_COMPACT {
+		if p == PROFILE_DESKTOP {
+			testing.expect(t, pui_find(tr, "deckhand.work", "tab_tools") == 0, "web desktop work bar omits tab_tools")
+		} else {
 			testing.expect(t, pui_find(tr, "shell", "session_head") != 0, "web compact mounts real session_head")
 		}
 
@@ -352,7 +389,8 @@ peer_ui_web_is_read_only :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, pui_find(tr, mute_parent, "peer_mute") == 0, "web profile %d omits active %s/peer_mute toggle", p, mute_parent)
 		status_badge := pui_find(tr, mute_parent, "peer_muted_status")
-		testing.expectf(t, status_badge != 0 && strings.contains(uiir.str_get(tr, tr.nodes[status_badge].text), "Manage on Mac"),
+		want_badge := p == PROFILE_DESKTOP ? "Peer messages muted · Manage on Mac" : "Muted · Manage on Mac"
+		testing.expectf(t, status_badge != 0 && uiir.str_get(tr, tr.nodes[status_badge].text) == want_badge,
 			"web profile %d shows read-only muted status badge in %s", p, mute_parent)
 
 		if p == PROFILE_DESKTOP {

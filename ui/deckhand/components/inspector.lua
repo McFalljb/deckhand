@@ -706,6 +706,22 @@ local function workspace_details(p)
 	return ui.column{key = "details", pad = {12, 0}, gap = 8, table.unpack(rows)}
 end
 
+local function peer_controls(p)
+	local t = p.peer_tab
+	if not t or not t.peer_supported then return nil end
+	if not p.web then
+		return ui.row{key = "peer_controls", w = "100%", pad = {8, 0, 4, 0}, align = "center", gap = 8,
+			ui.toggle{key = "peer_mute", label = "Mute peer messages",
+				on = t.peer_muted == true,
+				on_toggle = deck.act("peer_set_mute", {tab_id = t.id, muted = not t.peer_muted}),
+				ui.tooltip{key = "tip", t.peer_muted and "Unmute peer messages for this tab" or "Mute incoming peer messages for this tab"}}}
+	elseif t.peer_muted then
+		return ui.row{key = "peer_controls", w = "100%", pad = {8, 0, 4, 0}, align = "center", gap = 8,
+			ui.badge{key = "peer_muted_status", "Peer messages muted · Manage on Mac", tone = "muted"}}
+	end
+	return nil
+end
+
 local function sections(p, st, s, counts, compact)
 	if p.offline then
 		local a = p.agent
@@ -728,6 +744,8 @@ local function sections(p, st, s, counts, compact)
 			table.unpack(s[st.section])}}
 	end
 	local kids = {}
+	local peer = peer_controls(p)
+	if peer then kids[#kids + 1] = peer end
 	local function add(id, list, extra)
 		if #list > 0 then kids[#kids + 1] = fold(st, id, list, extra, id == "questions" and request or nil) end
 	end
@@ -784,18 +802,38 @@ local function pick(v)
 		for _, t in ipairs((v.tabs or {}).items or {}) do if t.id == st.active_tab and t.session == cur and t.kind == "markdown" then files = v.files or {} end end
 	end
 	local jobs = mode == "jobs" and v.jobs or {}
-	local dock, doc, job, host, tab, agent, change, offline
+	local dock, doc, job, host, tab, peer_tab, agent, change, offline
 	if mode == "sessions" and (st.machine or 0) ~= 0 then
 		for _, m in ipairs((v.workspaces or {}).machines or {}) do
 			if m.no == st.machine and m.status == "offline" then offline = m.name; break end
 		end
 	end
-	if mode == "sessions" or mode == "files" then
+	if mode == "sessions" or mode == "files" or mode == "atlas" then
+		local primary_peer
+		local main_tab = (v.tabs or {}).main_tab or 0
 		for _, t in ipairs((v.tabs or {}).items or {}) do
-			if t.id == st.active_tab and t.session == cur then tab = t; break end
+			if t.session == cur then
+				if t.id == st.active_tab then tab = t end
+				if t.peer_supported then
+					if not primary_peer or t.id == main_tab or (t.pinned and not primary_peer.pinned) then
+						primary_peer = t
+					end
+				end
+			end
 		end
 		if mode == "sessions" then
 			for _, x in ipairs(agents) do if x.tab == st.active_tab then agent = x; break end end
+			if tab then
+				if tab.peer_supported then peer_tab = tab end
+			else
+				peer_tab = primary_peer
+			end
+		elseif mode == "atlas" then
+			if tab then
+				if tab.peer_supported then peer_tab = tab end
+			else
+				peer_tab = primary_peer
+			end
 		end
 	end
 	local docs, dirty = {}, 0
@@ -833,7 +871,7 @@ local function pick(v)
 	if doc and doc.kind == "changes" then titles.files = "Changes" end
 	local r = (v.window or {}).request or {}
 	answer_request = r.id == "answer_action_item" and r.target == cur and (((v.window or {}).boot or "") .. ":" .. r.serial) or nil
-	return {answer = answer_request, sheet = (v.client.width_class or "wide") ~= "wide", offline = offline, agent = agent, tab = tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
+	return {answer = answer_request, sheet = (v.client.width_class or "wide") ~= "wide", offline = offline, agent = agent, tab = tab, peer_tab = peer_tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, items = n.items or {},
 		panel_actions = (st.allowed or {})["panel.action"] == true,

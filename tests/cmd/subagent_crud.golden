@@ -92,8 +92,8 @@ reply profiles[4].* -*.text -*.default_text
 # -- clone a role: the copy names itself
 reply
 > {"type":"subagent_profile_clone","source_role":"reviewer","target_slug":"api-reviewer"}
-  [ui] {"ok":true,"data":{"role":"api-reviewer","slug":"api-reviewer","source_role":"reviewer","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/api-reviewer.md","exists":true,"customized":true,"hash":"abc49b6307db8e2d43ef172aa5a4d216fc688957f8e560c9c8f5a8a968fa144f","bytes":1416,"lines":19,"estimated_tokens":354,"change_id":2}}
-  @ notes/instructions/agents/api-reviewer.md = "---\nname: api-reviewer\ndescription: \"Fresh-context, read-only adversarial code and design reviewer. Tries to break a change at an exact commit and reports only evidenced findings with a verdict.\"\nmode" (1417 bytes)
+  [ui] {"ok":true,"data":{"role":"api-reviewer","slug":"api-reviewer","source_role":"reviewer","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/api-reviewer.md","exists":true,"customized":true,"hash":"5b548fea5a1b20788e3239b41b37ad4c9e1a3eed51fbdcbfc3bf29974f09e870","bytes":1647,"lines":20,"estimated_tokens":412,"change_id":2}}
+  @ notes/instructions/agents/api-reviewer.md = "---\nname: api-reviewer\ndescription: \"Fresh-context, read-only adversarial code and design reviewer. Tries to break a change at an exact commit and reports only evidenced findings with a verdict.\"\nmode" (1648 bytes)
 
 # -- a project's own profile: only a registered project; patched; deleted (compare-and-swap) and undone
 > {"type":"subagent_profile_create","slug":"proj-bot","scope":"project","project_cwd":"/tmp/unregistered-proj"}

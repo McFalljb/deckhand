@@ -1481,6 +1481,63 @@ test("PR #211 accounts.json, locks, inPlace, keyring, defaultAccount, riderReaso
 	W.assertAll(["accounts_roundtrip_and_lock", "inplace_keyring_rider", "probe_and_cache"]);
 });
 
+test("normal ACP sessions select deckhand-pi only on managed profiles with known agy 1.5.25+", async () => {
+	for (const version of ["1.5.24", "1.5.25", "1.5.30"]) {
+		const f = fake();
+		const a = signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_VERSION: version, FAKE_AGY_STRICT_FLAGS: version === "1.5.24" ? "1" : "0" });
+		const unseen = version === "1.5.30";
+		if (!unseen) noteAgySeen(a.root, AGY, version);
+		const own = path.join(a.home, "own");
+		if (unseen) {
+			mkdirSync(path.join(own, "antigravity-acp"), { recursive: true });
+			writeFileSync(path.join(own, "antigravity-acp", "acp_token.json"), "{}");
+			writeFileSync(path.join(a.root, "accounts.json"), JSON.stringify({ accounts: [{ name: "own", method: "oauth-personal", dir: own }] }));
+		}
+		await withEnv(a.env, async () => {
+			const pi = await loadExtension();
+			await pi.start();
+			try {
+				const managed = path.join(a.root, "profiles", "default");
+				const checkArgs = (home: string, ...flags: string[]) => {
+					const latest = f.read().filter((m) => m.argv).at(-1)!;
+					assert.deepEqual(latest.argv, ["acp", "--gemini-dir", home, "--app-data-dir", "antigravity-acp", ...flags]);
+				};
+				if (unseen) {
+					const msg = await extensionConversation(pi).turn("learn the version");
+					assert.equal(msg.stopReason, "stop", msg.errorMessage);
+					checkArgs(managed);
+					assert.equal(seenAgyVersion(a.root, AGY), version);
+				}
+				const sys = { ...SYS, toolsAdded: [{ name: "todo", description: "Tasks", parameters: {} }] };
+				const { msg } = await drive(prov(pi, "antigravity").streamSimple(MODEL, { messages: [sys, user("hello")] }, { sessionId: "managed" }));
+				assert.equal(msg.stopReason, "stop", msg.errorMessage);
+				if (version === "1.5.24") checkArgs(managed);
+				else checkArgs(managed, "--include-default-customizations=false", "--agent", "deckhand-pi");
+				const session = f.read().filter((m) => m.method === "session/new").at(-1)!;
+				assert.ok(session.params.mcpServers.some((s: any) => s.name === "deckhand-pi"));
+				if (unseen) {
+					const model = { ...MODEL, provider: "antigravity-own" };
+					const { msg } = await drive(prov(pi, model.provider).streamSimple(model, { messages: [SYS, user("hello")] }, { sessionId: "own" }));
+					assert.equal(msg.stopReason, "stop", msg.errorMessage);
+					checkArgs(own);
+					assert.equal(existsSync(path.join(own, "config")), false);
+				} else if (version === "1.5.25") {
+					// A refused install must not leave a dangling --agent or disable defaults alone.
+					const agent = path.join(managed, "config", "agents", "deckhand-pi.md");
+					rmSync(agent);
+					symlinkSync(path.join(a.home, "missing"), agent);
+					const fallback = await extensionConversation(pi).turn("fallback");
+					assert.equal(fallback.stopReason, "stop", fallback.errorMessage);
+					checkArgs(managed);
+					assert.ok(lstatSync(agent).isSymbolicLink());
+				}
+			} finally {
+				await pi.fire("session_shutdown");
+			}
+		});
+	}
+});
+
 // ============================================================================
 // 7. Passthrough provider: turns, images, thinking/xhigh, drift, hooks, abort,
 //    crash, catch-up, /fork, ledger locks, replays/busy, late updates & approvals

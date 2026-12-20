@@ -172,13 +172,14 @@ export default function antigravity(pi: ExtensionAPI) {
 		// a Google account with no sign-in of its own would run as the keychain account's: refused
 		// (its own sign-in, `login`, is what fixes it)
 		const knownVersion = version || (agyPath ? seenAgyVersion(root, agyPath) : undefined);
-		const noTools = !login && opts?.session === true && (opts.noTools === true || noToolsSession()) && supportsNoToolsFlags(knownVersion);
-		const p = prepareProfile(root, a, undefined, { noTools }); // a folder used in place that is gone: said first
+		const agentFlags = !login && opts?.session === true && supportsNoToolsFlags(knownVersion);
+		const noTools = agentFlags && (opts.noTools === true || noToolsSession());
+		const p = prepareProfile(root, a, undefined, { noTools, piAgent: agentFlags && !noTools }); // a folder used in place that is gone: said first
 		const rider = login ? undefined : riderReason(root, a);
 		if (rider) throw new Error(rider);
 		// the process's own TMPDIR is made only when agy starts (and removed when it ends)
 		return {
-			args: agyArgs(p, login, { noTools, noToolsAgent: p.noToolsAgent }),
+			args: agyArgs(p, login, { noTools, noToolsAgent: p.noToolsAgent, piAgent: p.piAgent }),
 			env: agyEnvFor(a, p, key, undefined, p.tmpDir, opts),
 			makeRunDir: () => runDir(p),
 			authMethod: a.method,

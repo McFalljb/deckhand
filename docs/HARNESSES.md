@@ -489,8 +489,8 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
     entry in `<profile>/config/hooks.json` (mode `0600`, atomic temp+rename, preserving all other
     entries and their order, skipped without throwing if `config` or `hooks.json` is a symlink or
     not a JSON object) with anchored `PreToolUse` rules for agy's built-in delegation tools
-    `invoke_subagent`, `define_subagent`, and `swarm` (replaced by `subagent`; `manage_subagents`
-    stays allowed). If the user's `deckhand-first` entry has `"enabled": false`, Deckhand preserves
+    `invoke_subagent`, `define_subagent`, and `swarm` (replaced by `subagent`; the hook itself
+    does not block `manage_subagents`). If the user's `deckhand-first` entry has `"enabled": false`, Deckhand preserves
     that flag when refreshing the entry and treats the hook as not installed (omitting
     `DECKHAND_AGY_FIRST` and the instructions sentence). A single per-session `0600` `deny-tools`
     file is passed to agy in `DECKHAND_AGY_FIRST` (`agyEnvFor`) and supports two denial classes:
@@ -546,6 +546,20 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
     or a no-delegation sentence ("Antigravity's built-in invoke_subagent, define_subagent and swarm
     are blocked in this session.") in read-only/child sessions (printing the Deckhand-first
     sentence alongside it only when `subagent` is bridged).
+  - **Normal pi sessions**: once `agy-seen.json` or ACP `initialize` identifies `agy 1.5.25+`,
+    Deckhand launches managed sessions with `--include-default-customizations=false --agent deckhand-pi`.
+    `ensurePiAgent` installs `<profile>/config/agents/deckhand-pi.md` with the same file safeguards
+    as `deckhand-notools.md` below. The agent sets `inheritMcp: true` and lists only `read_file`,
+    `edit_file`, `write_file`, `run_command` and `manage_task`. Verified live on `agy 1.5.30`: agy
+    automatically attaches `call_mcp_tool`, `list_resources` and `read_resource`, so lazy tools on
+    the `deckhand-pi` ACP MCP server remain callable. Do not list those helpers or `mcp` in `tools:`;
+    agy rejects them. The ten overlapping built-ins (`invoke_subagent`, `define_subagent`,
+    `manage_subagents`, `send_message`, `swarm`, `schedule`, `search_web`, `ask_question`,
+    `update_steps`, `run_workflow`) and six bundled skills (`agy-customizations`, `antigravity-guide`,
+    `conversations`, `run-workflow`, `swarm_monitor`, `swarm_pane`) are absent. Workspace `AGENTS.md`
+    and `.agents/skills` still load. Older or unknown versions and failed agent installs use neither
+    flag; the `deckhand-first` hook remains a fallback on managed profiles. `inPlace` folders keep
+    their own configuration: Deckhand installs neither agent nor hook there.
   - **Atlas tool-less runs (`DECKHAND_NO_TOOLS=1`)**: on `agy 1.5.25+` (once the binary version is
     known via `agy-seen.json` or an ACP `initialize` handshake), session launches pass
     `--include-default-customizations=false` and, on Deckhand-managed profiles (`prepareProfile`

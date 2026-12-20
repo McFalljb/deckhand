@@ -90,3 +90,46 @@ transcript_stream_usage_pi_rolls_back_partial_turns_on_error :: proc(t: ^testing
 	testing.expect_value(t, turns[1].input, i64(100))
 	testing.expect_value(t, turns[1].agent_role, role_ok)
 }
+
+// Bridge check: transcript_stream_path injects live credential_fd when check_cred = true and
+// has_cred_snapshot = false, and routes its open syscall through fsio.note_io_c into frame_io.
+@(test)
+transcript_core_bridge_live_cred_and_frame_io :: proc(t: ^testing.T) {
+	dir := tk_dir(t, "tstream-bridge")
+	tk_env(t, "HOME", dir)
+	tk_env_unset(t, "PI_CODING_AGENT_DIR")
+
+	ok_path := fmt.tprintf("%s/session.jsonl", dir)
+	cred_path := fmt.tprintf("%s/.pi/agent/auth.json", dir)
+	testing.expect(t, tk_write(ok_path, "{\"ok\":1}\n"))
+	testing.expect(t, tk_write(cred_path, "{\"token\":\"secret\"}\n"))
+
+	Count_State :: struct {
+		lines: int,
+	}
+	cs: Count_State
+	on_line :: proc(ud: rawptr, line: string, line_start_offset: i64, in_head: bool, total_out: i64, line_alloc: runtime.Allocator) -> bool {
+		if len(line) > 0 do (^Count_State)(ud).lines += 1
+		return true
+	}
+
+	when TEST_HOOKS {
+		frame_io_take()
+		{
+			frame_io_scope("tstream-bridge")
+			_, res := transcript_stream_path(ok_path, {check_cred = true, has_cred_snapshot = false}, {on_line = on_line, ud = &cs})
+			testing.expect_value(t, res.err, Transcript_Stream_Err.None)
+			testing.expect_value(t, cs.lines, 1)
+		}
+		testing.expect(t, frame_io_take().calls > 0, "transcript_stream_path open is accounted by frame_io")
+	} else {
+		_, res := transcript_stream_path(ok_path, {check_cred = true, has_cred_snapshot = false}, {on_line = on_line, ud = &cs})
+		testing.expect_value(t, res.err, Transcript_Stream_Err.None)
+		testing.expect_value(t, cs.lines, 1)
+	}
+
+	cs.lines = 0
+	_, cred_res := transcript_stream_path(cred_path, {check_cred = true, has_cred_snapshot = false}, {on_line = on_line, ud = &cs})
+	testing.expect_value(t, cred_res.err, Transcript_Stream_Err.Open_Failed)
+	testing.expect_value(t, cs.lines, 0)
+}

@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -1324,16 +1325,17 @@ codex_disk_discovery_projects_and_chats :: proc(t: ^testing.T) {
 	cx_rollout(chome, "2026/11/13", cx_id(36), hlink, `"cli"`)
 	cx_cache_clear()
 	core.codex_disk_cache_at(cdata)
-	b0 := core.claude_disk_bytes_read
+	b0 := sync.atomic_load(&core.claude_disk_bytes_read)
 	core.rescan_now(claude = false)
-	testing.expect(t, core.claude_disk_bytes_read == b0 && core.project_by_cwd(pcli) == nil && core.claude_startup_rescan_due())
+	core.claude_disk_wait()
+	testing.expect(t, sync.atomic_load(&core.claude_disk_bytes_read) == b0 && core.project_by_cwd(pcli) == nil && core.claude_startup_rescan_due())
 	inl := core.codex_disk_passes_inline
 	core.rescan_now()
 	testing.expect_value(t, core.codex_disk_passes_inline, inl)
 	core.claude_disk_wait()
-	b0 = core.claude_disk_bytes_read
+	b0 = sync.atomic_load(&core.claude_disk_bytes_read)
 	cx_rescan()
-	testing.expect(t, core.claude_disk_bytes_read == b0 && core.project_by_cwd(pcli) != nil && core.project_by_cwd(pide) != nil && core.project_by_cwd(pex) == nil && core.project_by_cwd(psub) == nil && core.project_by_cwd(env.home) == nil && core.project_by_cwd(hlink) == nil)
+	testing.expect(t, sync.atomic_load(&core.claude_disk_bytes_read) == b0 && core.project_by_cwd(pcli) != nil && core.project_by_cwd(pide) != nil && core.project_by_cwd(pex) == nil && core.project_by_cwd(psub) == nil && core.project_by_cwd(env.home) == nil && core.project_by_cwd(hlink) == nil)
 	testing.expect(t, core.project_by_cwd(pcli).claude && core.project_by_cwd(pcli).dir == "")
 	cx_disk_show(core.project_by_cwd(pide).id)
 	testing.expect(t, cx_id(32) in cx_found())
@@ -1346,9 +1348,9 @@ codex_disk_discovery_projects_and_chats :: proc(t: ^testing.T) {
 	testing.expect(t, n_cli == 1 && !projs[0].claude)
 	cx_cache_clear()
 	core.codex_disk_cache_at(cdata)
-	b0 = core.claude_disk_bytes_read
+	b0 = sync.atomic_load(&core.claude_disk_bytes_read)
 	cx_rescan()
-	testing.expect(t, core.claude_disk_bytes_read == b0 && core.project_by_cwd(pide) != nil)
+	testing.expect(t, sync.atomic_load(&core.claude_disk_bytes_read) == b0 && core.project_by_cwd(pide) != nil)
 	os.remove(cli_path)
 	cx_rescan()
 	testing.expect(t, core.project_by_cwd(pcli) == nil && core.project_by_cwd(pide) != nil)

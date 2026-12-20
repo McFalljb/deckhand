@@ -602,6 +602,7 @@ frame :: proc "c" () {
 	platform_display_link_cap(display_link_cap(app_frames_live() || browser_frames_live()))
 	desk_flush()
 	if !app.redraw do return // nothing changed: keep the last frame on screen
+	app.redraw = false
 	draw_at := desk_stamp()
 	app.last_draw = time.tick_now()
 	// moved to a display with another scale, set_theme picked another look,
@@ -667,14 +668,20 @@ frame :: proc "c" () {
 	}
 	app_frames_committed() // slots this frame stopped showing go back once its GPU work is done
 	browser_frames_committed() // the same for browser tabs
-	app.redraw = font_frame_done() || md_texture_redraw // atlas changed or a Markdown texture needs alt text
-	md_texture_redraw = false
+	frame_redraw_finish()
 	images_frame_done() // closed or reloaded image tabs' textures (image_view.odin)
 	md_images_frame_done() // queued Markdown image decodes of tabs not drawn: not on a screen (markdown_view.odin)
 	if t != nil do t.changed = false
 	for x in views_on_screen() do x.changed = false // every pane's terminal was drawn
 	app.frames_drawn += 1
 	platform_frame_drawn()
+}
+
+frame_redraw_finish :: proc() {
+	// Preserve any follow-up redraw requested during layout/paint (e.g. job_panel_read,
+	// save_after_change, quick_open_step, popup reveal) alongside atlas/markdown uploads.
+	app.redraw = app.redraw || font_frame_done() || md_texture_redraw
+	md_texture_redraw = false
 }
 
 // A drag belongs to the tab it started in: when the focused tab changes (a

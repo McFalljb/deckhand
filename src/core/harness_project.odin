@@ -41,20 +41,29 @@ project_harness_check :: proc(h: Harness, x: Project_Harness) -> string {
 	return harness_args_check(h, harness_model_args(h, x.model, x.thinking, options))
 }
 
-project_harness_load :: proc() -> (f: Project_Harness_File, write: W08_Write, err: string) {
-	when ODIN_TEST {project_harness_loads += 1}
-	dir := catalog_dir()
-	if dir == "" do return {}, {}, "no data directory"
-	write.id, write.path = PROJECT_HARNESS_LEDGER, fmt.tprintf("%s/project-harnesses.json", dir)
-	write.before, write.exists, err = w08_read(write.path)
+@(private = "package")
+project_harness_load_disk :: proc(path: string, allocator := context.temp_allocator) -> (f: Project_Harness_File, text: string, exists: bool, err: string) {
+	raw: string
+	raw, exists, err = w08_read(path)
+	if allocator != context.temp_allocator {
+		text = strings.clone(raw, allocator)
+		err = strings.clone(err, allocator)
+	} else {
+		text = raw
+	}
 	f.v = 1
-	if err != "" || !write.exists do return
-	f, err = project_harness_decode(write.before)
+	if err != "" || !exists do return
+	f, err = project_harness_decode(raw, allocator)
 	return
 }
 
-project_harness_decode :: proc(text: string) -> (f: Project_Harness_File, err: string) {
-	if jg.unmarshal_string(text, &f, allocator = context.temp_allocator) != nil || f.v != 1 || len(f.choices) > CATALOG_MAX_WORKSPACES * len(Harness) {
+project_harness_load :: proc(fresh := false) -> (f: Project_Harness_File, write: W08_Write, err: string) {
+	when ODIN_TEST {project_harness_loads += 1}
+	return library_project_harness_load(fresh = fresh, allocator = context.temp_allocator)
+}
+
+project_harness_decode :: proc(text: string, allocator := context.temp_allocator) -> (f: Project_Harness_File, err: string) {
+	if jg.unmarshal_string(text, &f, allocator = allocator) != nil || f.v != 1 || len(f.choices) > CATALOG_MAX_WORKSPACES * len(Harness) {
 		return {}, "cannot read project harness settings; file left unchanged"
 	}
 	for x in f.choices {
@@ -84,31 +93,40 @@ project_harness_reset :: proc() -> (Result, bool) {
 	w08_lock()
 	defer w08_unlock()
 	// Preserve the exact old bytes for Undo, even when they cannot be decoded.
-	_, write, err := project_harness_load()
+	_, write, err := project_harness_load(fresh = true)
 	if err != "" && !write.exists do return fail(err), false
 	if !write.exists do return {ok = true, data = `{"change_id":0}`}, false
 	return project_harness_save(write, {v = 1}, "reset project harness settings")
 }
 
+claude_bypass_warning :: proc(name, value, next: string) -> string {
+	if name == "--dangerously-skip-permissions" || (name == "--permission-mode" && (value == "bypassPermissions" || next == "bypassPermissions")) do return CLAUDE_SKIP_CONFIRM
+	return ""
+}
+
+codex_bypass_warning :: proc(name, value, next: string) -> string {
+	if name == "--dangerously-bypass-approvals-and-sandbox" do return CODEX_FULL_ACCESS_CONFIRM
+	return ""
+}
+
+copilot_bypass_warning :: proc(name, value, next: string) -> string {
+	if name == "--yolo" || strings.has_prefix(name, "--allow-all") do return "Save project options that let Copilot run commands and edit files without asking you first?"
+	return ""
+}
+
+agy_bypass_warning :: proc(name, value, next: string) -> string {
+	if name == "--dangerously-skip-permissions" && value != "false" do return "Save project options that let Antigravity run commands and edit files without asking you first?"
+	return ""
+}
+
 project_harness_warning :: proc(h: Harness, flags: string) -> string {
+	warn := harness_spec(h).bypass_warning
+	if warn == nil do return "" // no bypass switch on pi's allowlist
 	args, _ := flags_split(flags) // already validated
 	for a, i in args {
 		name, eq, value := strings.partition(a, "=")
-		switch h {
-		case .Claude:
-			if name == "--dangerously-skip-permissions" do return CLAUDE_SKIP_CONFIRM
-			if name == "--permission-mode" {
-				if eq == "" && i+1 < len(args) do value = args[i+1]
-				if value == "bypassPermissions" do return CLAUDE_SKIP_CONFIRM
-			}
-		case .Codex:
-			if name == "--dangerously-bypass-approvals-and-sandbox" do return CODEX_FULL_ACCESS_CONFIRM
-		case .Copilot:
-			if name == "--yolo" || strings.has_prefix(name, "--allow-all") do return "Save project options that let Copilot run commands and edit files without asking you first?"
-		case .Agy:
-			if name == "--dangerously-skip-permissions" && value != "false" do return "Save project options that let Antigravity run commands and edit files without asking you first?"
-		case .Pi: // no bypass switch on pi's allowlist
-		}
+		next := eq == "" && i+1 < len(args) ? args[i+1] : ""
+		if why := warn(name, value, next); why != "" do return why
 	}
 	return ""
 }
@@ -119,7 +137,7 @@ project_harness_apply :: proc(c: Set_Project_Harness, caller: Caller) -> (Result
 	if ws == "" || find_project(c.project_id).group != .Projects do return fail("choose a project on this Mac"), false
 	w08_lock()
 	defer w08_unlock()
-	f, write, err := project_harness_load()
+	f, write, err := project_harness_load(fresh = true)
 	if err != "" do return fail(err), false
 	// Seed a real, empty v1 baseline so even the first choice is undoable.
 	if !write.exists do write.before, write.seed_empty = w08_encode(f), true
@@ -132,7 +150,7 @@ project_harness_apply :: proc(c: Set_Project_Harness, caller: Caller) -> (Result
 	value := strings.trim_space(c.value)
 	switch c.field {
 	case "account":
-		if c.harness == .Pi || c.harness == .Copilot do return fail("this harness manages its own account"), false
+		if !harness_spec(c.harness).accounts.supports_accounts do return fail("this harness manages its own account"), false
 		x.account, err = claude_account_resolve(value, c.harness)
 		if err != "" do return fail("choose an account listed for this harness"), false
 	case "model": x.model = value
@@ -192,7 +210,7 @@ project_harness_removal_refusal :: proc(h: Harness, dir: string) -> string {
 project_harness_forget :: proc(removed: map[string]bool) {
 	w08_lock()
 	defer w08_unlock()
-	f, write, err := project_harness_load()
+	f, write, err := project_harness_load(fresh = true)
 	if err != "" do return
 	n := len(f.choices)
 	#reverse for x, i in f.choices do if removed[x.workspace] do ordered_remove(&f.choices, i)
@@ -206,11 +224,7 @@ project_harness_forget :: proc(removed: map[string]bool) {
 }
 
 project_account_available :: proc(account: string, h: Harness) -> bool {
-	if h == .Agy {
-		a, ok := agy_account_by_dir(account)
-		return ok && !a.missing
-	}
-	return claude_account_known(account, h)
+	return account_known(account, h, available = true)
 }
 
 // A reset may undo back to unreadable bytes. For a readable snapshot, check
@@ -220,7 +234,7 @@ project_harness_undo_refusal :: proc(text: string) -> string {
 	if err != "" do return ""
 	current, _, _ := project_harness_load()
 	for x in old.choices do if x.account != "" {
-		for h in ([]Harness{.Claude, .Codex, .Agy}) do if x.harness == enum_wire_name(h) {
+		if h, ok := harness_from_id(x.harness); ok && harness_spec(h).accounts.supports_accounts {
 			if x.account != project_harness_choice(current.choices[:], x.workspace, h).account && !project_account_available(x.account, h) {
 				return "Cannot undo: a project account is no longer available. Add it again first."
 			}
@@ -246,7 +260,7 @@ project_launch_refusal :: proc(cmd: Command, caller: Caller, private_data: ^stri
 		implicit = c.account == "" && c.resume == ""
 	case: return {}, false
 	}
-	if !once && (!implicit || h == .Copilot) do return {}, false
+	if !once && (!implicit || !tab_accounts(h).supports_accounts) do return {}, false
 	local := caller.kind == .UI && !caller_from_web(caller) && !caller_from_hub(caller)
 	if once && !local do return fail("Only this Mac's user can use defaults for one start."), false
 	if session != 0 {

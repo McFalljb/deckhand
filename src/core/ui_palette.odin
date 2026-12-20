@@ -1,6 +1,6 @@
 package core
 
-// Quick switch in a browser has no window action table. These are data only:
+// Quick switch and the menu bar share action metadata. Browser rows are data only:
 // ordinary command arguments with no authority, tokens, default flags or local
 // paths. The originating link must still pass the command's normal checks.
 import "base:runtime"
@@ -11,11 +11,20 @@ import "core:strings"
 @(private = "file")
 palette_specs: map[string]^Command_Spec
 
+@(private = "file")
+ui_actions: map[string]^Ui_Action
+
 @(init)
 palette_specs_init :: proc "contextless" () {
 	context = runtime.default_context()
 	palette_specs = make(map[string]^Command_Spec, len(COMMAND_SPECS))
 	for &spec in COMMAND_SPECS do palette_specs[spec.type] = &spec
+	ui_actions = make(map[string]^Ui_Action, len(UI_ACTIONS))
+	for &a in UI_ACTIONS {
+		assert(a.id != "" && a.id not_in ui_actions)
+		assert(a.make != nil || a.device || a.reason != "")
+		ui_actions[a.id] = &a
+	}
 }
 
 ui_palette_allowed :: proc(id: string) -> bool {
@@ -49,6 +58,486 @@ ui_palette_pi_state :: proc(s: ^State) -> (running, updated: bool) {
 	return
 }
 
+// The registry is in browser presentation order. The window binds its hooks
+// by id, in menu/palette order. Only browser projection consults device/reason.
+Ui_Action :: struct {
+	id, label, keys: string,
+	make: proc(c: ^Ui_Action_Context) -> (Command, bool),
+	reason: string,
+	device: bool,
+}
+
+ui_action_by_id :: proc(id: string) -> ^Ui_Action {return ui_actions[id]}
+
+// Cheap inputs common to a single window activation and a browser projection.
+// Expensive browser-only inputs are gathered once, not per row or keystroke.
+Ui_Action_Context :: struct {
+	s: ^State,
+	cs: ^Open_Session,
+	sid, tid: u64,
+	tab: ^Tab,
+	tree: ^Pane_Tree,
+	local_session, agent, terminal, held: bool,
+	pi: string,
+	web: bool,
+	root: string,
+	cancel: u64,
+	browser, back, forward, repo, editor, file, markdown, source, symbols: bool,
+	save: Doc_Save,
+	atlas, pi_running, pi_updated, stale, updated, claude_running: bool,
+	open, strip: []u64,
+	recent, least: ^Open_Session,
+}
+
+@(private = "file")
+ui_action_context :: proc(s: ^State, cs: ^Open_Session, sid: u64, web := false) -> Ui_Action_Context {
+	// Native focused-tab helpers use the core's visible tree, including in a
+	// window drawing a replica. The web projection can use a supplied desk.
+	desk := web ? s : &state
+	c := Ui_Action_Context{s = s, cs = cs, sid = sid, web = web}
+	c.tab, c.tid = session_focused_tab(cs, desk), session_focused_id(cs, desk)
+	c.tree = visible_tree(cs, desk)
+	c.local_session = cs != nil && cs.machine == 0
+	c.agent = c.local_session && !cs.missing
+	if cs != nil && (!web || !cs.home) do c.pi = cs.pi_session_id
+	if t := c.tab; t != nil {
+		c.terminal = tab_is_terminal(t^) && (t.machine == 0 || t.has_term)
+		if web || c.local_session {
+			if ct, ok := t.kind.(Agent_Tab); ok do c.held = len(ct.held) != 0
+			if bt, ok := t.kind.(Browser_Tab); ok do c.browser, c.back, c.forward = true, bt.can_back, bt.can_forward
+		}
+	}
+	return c
+}
+
+ui_window_action :: proc(id: string, s: ^State) -> (Command, bool) {
+	cs := cur_view()
+	c := ui_action_context(s, cs, cs != nil ? cs.id : 0)
+	cmd, ok := ui_actions[id].make(&c)
+	// A disabled web row still describes its command. Native makers generally
+	// return nil, except for picker links that always carry their focus target.
+	if !ok {
+		if _, focus := cmd.(Set_Focus); !focus do return nil, false
+	}
+	return cmd, ok
+}
+
+@(private = "file")
+ui_action_bell :: proc(s: ^State, g: Bell_Group, sound: bool) -> Set_Bell {
+	cmd: Set_Bell
+	if sound do cmd.sound[g] = bell_sound_next(bell_sound_of(s.settings, g))
+	else do cmd.macos[g] = os_when_next(bell_os_when(s.settings, g))
+	return cmd
+}
+
+@(private = "file")
+ui_action_step :: proc(ids: []u64, current: u64, delta: int) -> u64 {
+	for id, i in ids do if id == current do return ids[(i + delta + len(ids)) % len(ids)]
+	return len(ids) > 0 ? ids[0] : 0
+}
+
+@(private = "file")
+ui_action_tab :: proc(c: ^Ui_Action_Context, i: int) -> (Command, bool) {
+	strip := c.strip
+	if !c.web do strip = pane_strip(c.cs, session_focused_pane(c.cs))
+	return Focus_Tab{i < len(strip) ? strip[i] : 0}, i < len(strip)
+}
+
+@(private = "file")
+ui_action_tab_step :: proc(c: ^Ui_Action_Context, delta: int) -> (Command, bool) {
+	strip := c.strip
+	if !c.web {
+		if !c.local_session do return nil, false
+		strip = pane_strip(c.cs, session_focused_pane(c.cs))
+	}
+	return Focus_Tab{ui_action_step(strip, c.tid, delta)}, len(strip) > 1
+}
+
+@(private = "file")
+ui_action_session_step :: proc(c: ^Ui_Action_Context, delta: int) -> (Command, bool) {
+	if c.web do return Focus_Session{session = ui_action_step(c.open, c.sid, delta)}, len(c.open) > 1 || (c.sid == 0 && len(c.open) > 0)
+	rows := sidebar_open()
+	current := c.s.current_session
+	if len(rows) == 0 || (len(rows) == 1 && rows[0].id == current) do return nil, false
+	for s, i in rows do if s.id == current do return Focus_Session{session = rows[(i + delta + len(rows)) % len(rows)].id}, true
+	return Focus_Session{session = rows[0].id}, true
+}
+
+@(private = "file")
+ui_action_neighbour :: proc(c: ^Ui_Action_Context, d: Pane_Dir, move: bool) -> (Command, bool) {
+	if !c.web && !c.local_session do return nil, false
+	if !c.web && !move && len(c.tree.panes) <= 1 do return nil, false
+	if !c.web && move {
+		session_panes_init(c.cs)
+		c.tree, c.tid = visible_tree(c.cs), session_focused_id(c.cs)
+		if c.tid == 0 do return nil, false
+	}
+	pane := c.tree != nil ? c.tree.focused_pane : 0
+	n := c.tree != nil && (!c.web || len(c.tree.nodes) > 0) ? pane_neighbour(c.cs, pane, d) : u64(0)
+	if !move do return Focus_Pane{direction = enum_wire_name(d)}, n != 0
+	// A native move can create a neighbour by splitting the current pane.
+	if !c.web && n == 0 && pane_tab_count(c.cs, pane) > 1 && len(c.tree.panes) < PANES_MAX {
+		return Split_Pane{pane = pane, direction = d, tab_id = c.tid}, true
+	}
+	return Move_Tab{tab_id = c.tid, pane = n, index = -1}, n != 0 && c.tid != 0
+}
+
+@(private = "file")
+ui_action_atlas :: proc(c: ^Ui_Action_Context) -> bool {return c.web ? c.atlas : atlas_offered()}
+
+@(private = "file")
+ui_action_project :: proc(s: ^State) -> bool {
+	p := find_project(s.selected_project)
+	return p != nil && p.group != .Chats
+}
+
+UI_ACTIONS := [?]Ui_Action{
+	{id = "confirm_pending", label = "Confirm pending prompt", reason = "Protected confirmation"},
+	{id = "cancel_pending", label = "Cancel pending prompt", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Cancel_Confirmation{id = c.cancel}, c.cancel != 0}},
+	{id = "new_menu", label = "New…", keys = "⌘N", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:new"}, true}},
+	{id = "new_chat", label = "New chat", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		p := chats_project()
+		if !c.web {
+			if p == nil do return nil, false
+			return New_Chat{project_id = p.id}, true
+		}
+		return Set_Focus{"picker:new_chat"}, p != nil
+	}},
+	{id = "new_session", label = "New session", keys = "⇧⌘N", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:new_session"}, true}},
+	{id = "new_session_flags", label = "New session with flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:new_session_flags"}, ui_action_project(c.s)}},
+	{id = "new_shell_tab", label = "New shell tab", keys = "⌘T", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return New_Shell_Tab{session = c.sid}, c.cs != nil}},
+	{id = "new_claude_tab", label = "New Claude tab", keys = "⌥⌘T", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return New_Claude_Tab{session = c.sid, harness = .Claude}, c.agent}},
+	{id = "new_claude_tab_flags", label = "New Claude tab with flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:new_claude_tab_flags"}, c.agent && claude_offered(c.sid)}},
+	{id = "new_codex_tab", label = "New Codex tab", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return New_Claude_Tab{session = c.sid, harness = .Codex}, c.agent}},
+	{id = "new_codex_tab_flags", label = "New Codex tab with flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:new_codex_tab_flags"}, c.agent && codex_offered(c.sid)}},
+	{id = "new_agy_tab", label = "New Antigravity tab", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return New_Claude_Tab{session = c.sid, harness = .Agy}, c.agent && agy_offered(c.sid)}},
+	{id = "new_agy_tab_flags", label = "New Antigravity tab with flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:new_agy_tab_flags"}, c.agent && agy_offered(c.sid)}},
+	{id = "new_copilot_tab", label = "New Copilot tab", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return New_Claude_Tab{session = c.sid, harness = .Copilot}, c.agent && copilot_offered(c.sid)}},
+	{id = "new_copilot_tab_flags", label = "New Copilot tab with flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:new_copilot_tab_flags"}, c.agent && copilot_offered(c.sid)}},
+	{id = "claude_default_flags", label = "Default Claude Code flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return Set_Harness_Flags{harness = .Claude, flags = c.s.settings.harness_flags[.Claude]}, true
+		return Set_Focus{"settings:claude_default_flags"}, true
+	}},
+	{id = "codex_default_flags", label = "Default Codex flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return Set_Harness_Flags{harness = .Codex, flags = c.s.settings.harness_flags[.Codex]}, true
+		return Set_Focus{"settings:codex_default_flags"}, true
+	}},
+	{id = "agy_default_flags", label = "Default Antigravity flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return Set_Harness_Flags{harness = .Agy, flags = c.s.settings.harness_flags[.Agy]}, true
+		return Set_Focus{"settings:agy_default_flags"}, true
+	}},
+	{id = "copilot_default_flags", label = "Default Copilot flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return Set_Harness_Flags{harness = .Copilot, flags = c.s.settings.harness_flags[.Copilot]}, true
+		return Set_Focus{"settings:copilot_default_flags"}, true
+	}},
+	{id = "pi_default_flags", label = "Default pi flags…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return Set_Harness_Flags{harness = .Pi, flags = c.s.settings.harness_flags[.Pi]}, true
+		return Set_Focus{"settings:pi_default_flags"}, true
+	}},
+	{id = "machine_add", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{c.web ? "settings:machine_add" : "settings"}, true}},
+	{id = "machines_settings", label = "Machines settings…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{c.web ? "settings:machines" : "settings"}, c.s.settings.remote_machines || c.s.settings.machines_reachable}},
+	{id = "claude_skip_permissions", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Claude_Default_Flags{harness = .Claude, skip_permissions = !c.s.settings.claude_skip_permissions}, true}},
+	{id = "codex_full_access", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Claude_Default_Flags{harness = .Codex, skip_permissions = !c.s.settings.codex_full_access}, true}},
+	{id = "claude_usage_statusline", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Claude_Usage{statusline = c.s.settings.claude_usage_statusline_off}, true}},
+	{id = "claude_usage_background", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Claude_Usage{background = c.s.settings.claude_usage_background_off}, true}},
+	{id = "chats_dir_default", label = "Chats folder: back to the default", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Folder{kind = .Chats, path = ""}, c.web || folder_custom(.Chats)}},
+	{id = "atlas_learns", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Atlas_Learns{on = c.web ? !c.s.settings.atlas_learns : !agent_memory_enabled()}, true}},
+	{id = "memory_cross_project", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Memory_Cross_Project{on = !c.s.settings.memory_cross_project}, true}},
+	{id = "agent_notify", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Notify{on = c.s.settings.notify_off}, true}},
+	{id = "bell_dock", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Bell{dock = c.s.settings.bell_dock_off}, true}},
+	{id = "separate_core", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Separate_Core{on = !c.s.settings.separate_core}, true}},
+	{id = "remote_machines", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Remote_Machines{on = !c.s.settings.remote_machines}, true}},
+	{id = "keep_sessions", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Keep_Sessions{on = !c.s.settings.keep_sessions}, true}},
+	{id = "tidy_projects", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Tidy_Projects{on = c.s.settings.tidy_off}, true}},
+	{id = "update_checks", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Update_Check{on = c.web ? c.s.live.update.checks_off : update_view().checks_off}, true}},
+	{id = "reduce_motion", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Reduce_Motion{on = !c.s.settings.reduce_motion}, true}},
+	{id = "dim_panes", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Dim_Panes{on = c.s.settings.dim_panes_off}, true}},
+	{id = "chats_dir", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"settings:chats_dir"}, true}},
+	{id = "home_dir", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"settings:main_folder"}, true}},
+	{id = "claude_account_add", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"settings:claude_accounts"}, true}},
+	{id = "codex_account_add", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"settings:codex_accounts"}, true}},
+	{id = "agy_account_add", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"settings:agy_accounts"}, true}},
+	{id = "chat_instructions", label = "Edit chat instructions", reason = "Local settings files"},
+	{id = "agent_prompt", label = "Atlas: edit prompt", reason = "Local settings files"},
+	{id = "edit_pi_settings", label = "Edit pi settings (settings.json)", reason = "Local settings files"},
+	{id = "edit_pi_models", label = "Edit pi models (models.json)", reason = "Local settings files"},
+	{id = "edit_pi_agents_md", label = "Edit global AGENTS.md", reason = "Local settings files"},
+	{id = "edit_project_settings", label = "Edit project pi settings (.pi/settings.json)", reason = "Create .pi/settings.json in Files first", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		path := ui_web_project_file(c.root, ".pi/settings.json")
+		if path == "" do return nil, false
+		return Show_File{path = path}, true
+	}},
+	{id = "edit_claude_settings", label = "Edit Claude settings (settings.json)", reason = "Local settings files"},
+	{id = "edit_claude_md", label = "Edit global CLAUDE.md", reason = "Local settings files"},
+	{id = "edit_claude_project_settings", label = "Edit project Claude settings", reason = "Create .claude/settings.json in Files first", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		path := ui_web_project_file(c.root, ".claude/settings.json")
+		if path == "" do return nil, false
+		return Show_File{path = path}, true
+	}},
+	{id = "settings_refresh", label = "Refresh settings files", reason = "Local settings files"},
+	{id = "claude_held_send", label = "Claude: send the waiting message now", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Claude_Held_Op{tab_id = c.tid, op = "send"}, c.held}},
+	{id = "claude_held_drop", label = "Claude: drop the waiting messages", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Claude_Held_Op{tab_id = c.tid, op = "drop"}, c.held}},
+	{id = "new_browser_tab", label = "New browser tab", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Open{session = c.sid}, c.local_session}},
+	{id = "browser_back", label = "Browser: back", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Back{c.tid}, c.back}},
+	{id = "browser_forward", label = "Browser: forward", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Forward{c.tid}, c.forward}},
+	{id = "browser_reload", label = "Browser: reload page", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Reload{c.tid}, c.browser}},
+	{id = "browser_external", label = "Browser: open in default browser", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_External{c.tid}, c.browser}},
+	{id = "browser_zoom_in", label = "Browser: zoom in", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Zoom{tab_id = c.tid, step = .In}, c.browser}},
+	{id = "browser_zoom_out", label = "Browser: zoom out", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Zoom{tab_id = c.tid, step = .Out}, c.browser}},
+	{id = "browser_zoom_reset", label = "Browser: actual size", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Zoom{tab_id = c.tid, step = .Reset}, c.browser}},
+	{id = "browser_devtools", label = "Browser: DevTools", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Devtools{tab_id = c.tid, x = -1, y = -1}, c.browser}},
+	{id = "browser_agent_takeover", label = "Browser: take over from the agent", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Agent_Take_Over{tab_id = c.tid, on = true}, c.browser}},
+	{id = "browser_agent_handback", label = "Browser: hand back to the agent", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Agent_Take_Over{tab_id = c.tid, on = false}, c.browser}},
+	{id = "browser_agent_stop", label = "Browser: stop the agent", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Agent_Stop{c.tid}, c.browser}},
+	{id = "browser_open_popup", label = "Browser: open the blocked popup", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Popup{tab_id = c.tid, open = true}, c.browser}},
+	{id = "browser_downloads", label = "Browser: show downloads folder", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Download{op = .Reveal}, c.browser}},
+	{id = "browser_find", label = "Browser: find in page", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Browser_Find{tab_id = c.tid}, c.browser}},
+	{id = "close_tab", label = "Close tab", keys = "⌘W", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Close_Tab{tab_id = c.tid}, c.tab != nil && !c.tab.pinned && c.tid != session_main_tab(c.cs)}},
+	{id = "changes_open", label = "Show changes", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Changes_Open{session = c.sid}, c.web ? c.repo : c.local_session && changes_root_of(c.cs.cwd) != ""}},
+	{id = "restart_session", label = "Restart session", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Restart_Session{session = c.sid}, restart_session_offered(c.cs)}},
+	{id = "close_session", label = "Close session", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Close_Session{session = c.sid}, c.cs != nil && !c.cs.home}},
+	{id = "reopen_closed_tab", label = "Reopen closed tab", keys = "⇧⌘T", reason = "Window closed-tab history"},
+	{id = "ask_agent", label = "Ask Atlas…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return Set_Home{open = true}, atlas_offered()
+		return Set_Focus{"atlas:chat"}, ui_action_atlas(c)
+	}},
+	{id = "atlas_tab_chat", label = "Atlas: Chat", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return Set_Home{open = true}, atlas_offered()
+		return Set_Focus{"atlas:chat"}, ui_action_atlas(c)
+	}},
+	{id = "atlas_tab_inbox", label = "Atlas: Inbox", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return nil, atlas_offered()
+		return Set_Focus{"atlas:inbox"}, ui_action_atlas(c)
+	}},
+	{id = "atlas_tab_memory", label = "Atlas: Memory", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return nil, atlas_offered()
+		return Set_Focus{"atlas:memory"}, ui_action_atlas(c)
+	}},
+	{id = "atlas_tab_history_safety", label = "Atlas: Activity & Audit", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return nil, atlas_offered()
+		return Set_Focus{"atlas:log"}, ui_action_atlas(c)
+	}},
+	{id = "atlas_tab_skills_rules", label = "Atlas: Instructions & Skills", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return nil, atlas_offered()
+		return Set_Focus{"settings_crew"}, ui_action_atlas(c)
+	}},
+	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return nil, atlas_offered()
+		return Set_Left_Tab{tab = .Mods, keep_layout = true}, ui_action_atlas(c)
+	}},
+	{id = "show_mods", label = "Show mods", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Left_Tab{tab = .Mods, keep_layout = true}, true}},
+	{id = "notifications", label = "Notifications", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"notifications"}, true}},
+	{id = "settings", label = "Settings…", keys = "⌘,", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"settings"}, true}},
+	{id = "shortcuts", keys = "⌘/", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"shortcuts"}, true}},
+	{id = "usage_page", label = "Usage", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"usage"}, true}},
+	{id = "add_project", label = "Add project…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:add_project"}, true}},
+	{id = "rename_project", label = "Rename project", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:rename_project"}, ui_action_project(c.s)}},
+	{id = "filter", label = "Filter projects and sessions", keys = "⌥⇧⌘F", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"sidebar_filter"}, true}},
+	{id = "open_file", label = "Open file…", keys = "⌘P", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"palette:open_file"}, true}},
+	{id = "peek_next_needing_you", label = "Peek at next needing you", keys = "⌃⌥⌘A", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"fleet"}, true}},
+	{id = "show_fleet", label = "Fleet", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"fleet"}, true}},
+	{id = "new_dry_dock", label = "New Dry Dock…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"dry_dock"}, true}},
+	{id = "job_new", label = "New job", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return Set_Left_Tab{tab = .Jobs}, folder_of(.Jobs) != ""
+		return Set_Focus{"jobs:new"}, folder_path(c.s.settings, .Jobs) != ""
+	}},
+	{id = "agent_model", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Agent_Model_Picker{}, ui_action_atlas(c)}},
+	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web do return nil, atlas_offered()
+		return Set_Left_Tab{tab = .All_Jobs, keep_layout = true}, ui_action_atlas(c)
+	}},
+	{id = "show_jobs", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Left_Tab{tab = .Jobs}, true}},
+	{id = "setup", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Setup_Sheet{open = true}, true}},
+	{id = "jobs_stop_all", label = "Stop all running jobs", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		for j in c.s.jobs do if j.running do return Job_Stop{}, true
+		return Job_Stop{}, false
+	}},
+	{id = "toggle_agent", label = "Toggle Atlas", keys = "⌘J", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Home{open = !c.s.home_open}, ui_action_atlas(c)}},
+	{id = "notifications_read", label = "Notifications: mark all read", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Notifications_Mark_Read{all = true}, notices_unread() > 0}},
+	{id = "notifications_clear", label = "Notifications: clear", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Notifications_Clear{}, len(c.s.notices.items) > 0}},
+	{id = "toggle_left", label = "Toggle left column", keys = "⌘B", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Layout{left_open = !c.s.layout.left_open}, true}},
+	{id = "toggle_right", label = "Toggle right panels", keys = "⌥⌘B", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Layout{right_open = !c.s.layout.right_open}, true}},
+	{id = "rescan", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Rescan{}, true}},
+	{id = "refresh_usage", label = "Refresh usage", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Refresh_Usage{}, len(c.s.usage) > 0}},
+	{id = "refresh_shell_env", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Refresh_Shell_Env{}, true}},
+	{id = "copy_control_token", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Copy_Control_Token{}, true}},
+	{id = "check_updates", label = "Check for Updates…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Update_Check{}, true}},
+	{id = "update_install", label = "Restart to update Deckhand", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Update_Install{}, (c.web ? upd.phase : update_view().phase) == .Ready}},
+	{id = "reload_all_pi", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web {
+			for &s in c.s.open_sessions do if t := session_pi_tab(&s); t != nil && t.status == .Running do return Pi_Reload_All{}, true
+			return nil, false
+		}
+		return Pi_Reload_All{}, c.pi_running
+	}},
+	{id = "restart_updated_pi", label = "Restart pi tabs on the new pi", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web {
+			for &s in c.s.open_sessions do if t := session_pi_tab(&s); t != nil && t.status == .Running && reload_outdated(t) do return Pi_Restart_Updated{}, true
+			return nil, false
+		}
+		return Pi_Restart_Updated{}, c.pi_updated
+	}},
+	{id = "restart_changed_claude", label = "Restart Claude tabs for changed settings", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web {
+			for x in running_claude() do if x.t.reload.stale do return Claude_Restart_Changed{}, true
+			return nil, false
+		}
+		return Claude_Restart_Changed{}, c.stale
+	}},
+	{id = "restart_updated_claude", label = "Restart Claude tabs on the new Claude Code", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		if !c.web {
+			for x in running_claude() do if claude_reload_outdated(x.t) do return Claude_Restart_Changed{update = true}, true
+			return nil, false
+		}
+		return Claude_Restart_Changed{update = true}, c.updated
+	}},
+	{id = "restart_all_claude", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Claude_Restart_Changed{all = true}, c.web ? c.claude_running : len(running_claude()) > 0}},
+	{id = "clear_filter", label = "Clear filter", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Filter{text = "", running = false, waiting = false, pinned = false}, sidebar_filtering()}},
+	{id = "quick_running", label = "Filter: running", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Filter{running = !c.s.sidebar.only_running}, true}},
+	{id = "quick_waiting", label = "Filter: waiting for you", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Filter{waiting = !c.s.sidebar.only_waiting}, true}},
+	{id = "quick_pinned", label = "Filter: pinned", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Filter{pinned = !c.s.sidebar.only_pinned}, true}},
+	{id = "show_hidden", label = "Show hidden projects and sessions", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Filter{show_hidden = !c.s.sidebar.show_hidden}, true}},
+	{id = "quit", label = "Quit Deckhand", keys = "⌘Q", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Quit{}, true}},
+	{id = "quit_stop_sessions", label = "Quit Deckhand and Stop All Sessions…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Quit{stop_sessions = true}, true}},
+	{id = "next_needing_you", label = "Next needing you", keys = "⌥⌘A", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Next_Needing_You{}, true}},
+	{id = "prev_needing_you", label = "Previous needing you", keys = "⌥⇧⌘A", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Next_Needing_You{back = true}, true}},
+	{id = "mark_all_read", label = "Mark all sessions as read", keys = "⌥⇧⌘U", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Mark_All_Read{}, true}},
+	{id = "show_sessions", label = "Sessions and projects", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Left_Tab{tab = .Sessions}, true}},
+	{id = "show_files", label = "Files", keys = "⇧⌘E", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Left_Tab{tab = .Files}, true}},
+	{id = "show_tools", label = "Project tools", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Left_Tab{tab = .Tools}, true}},
+	{id = "show_tool_library", label = "Tool library", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"settings_tools"}, true}},
+	{id = "show_project_settings", label = "Project settings", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Left_Tab{tab = .Project_Settings}, true}},
+	{id = "open_folder", label = "Open in IDE…", keys = "⌘O", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"picker:open_folder"}, true}},
+	{id = "files_toggle_ignored", label = "Hide ignored files", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Files_Hide_Ignored{hide = !c.s.files.hide_ignored}, true}},
+	{id = "attention_view", label = "Toggle Attention view", keys = "⌥⌘.", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		shown := c.web || c.s.layout.left_open && c.s.layout.left_tab == .Sessions
+		return Set_Sidebar_View{view = shown && c.s.sidebar.view == .Attention ? .Projects : .Attention}, true
+	}},
+	{id = "restart_without_mods", label = "Restart without mods", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Restart_Without_Mods{}, true}},
+	{id = "jobs_pause_all", label = "Pause all jobs", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Jobs_Pause{}, !c.s.settings.jobs_paused}},
+	{id = "jobs_resume_all", label = "Resume all jobs", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Jobs_Resume{}, c.s.settings.jobs_paused}},
+	{id = "look_study06", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Theme{.Study06}, true}},
+	{id = "look_graphite", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Theme{.Graphite}, true}},
+	{id = "look_warm", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Theme{.Warm}, true}},
+	{id = "look_ghostty", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Theme{.Ghostty}, true}},
+	{id = "appearance_system", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Appearance{.System}, true}},
+	{id = "appearance_light", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Appearance{.Light}, true}},
+	{id = "appearance_dark", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Appearance{.Dark}, true}},
+	{id = "text_small", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Text_Size{.Small}, true}},
+	{id = "text_medium", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Text_Size{.Medium}, true}},
+	{id = "text_default", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Text_Size{.Default}, true}},
+	{id = "text_large", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Text_Size{.Large}, true}},
+	{id = "bell_finished", label = "Finished: bell", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Bell{finished = .Finished in c.s.settings.bell_off}, true}},
+	{id = "bell_waiting", label = "Needs you: bell", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Bell{waiting = .Waiting in c.s.settings.bell_off}, true}},
+	{id = "bell_errors", label = "Errors: bell", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Bell{errors = .Errors in c.s.settings.bell_off}, true}},
+	{id = "bell_jobs", label = "Jobs: bell", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Bell{jobs = .Jobs in c.s.settings.bell_off}, true}},
+	{id = "bell_os_finished", label = "Finished: macOS notification", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_bell(c.s, .Finished, sound = false), true}},
+	{id = "bell_sound_finished", label = "Finished: sound", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_bell(c.s, .Finished, sound = true), true}},
+	{id = "bell_os_waiting", label = "Needs you: macOS notification", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_bell(c.s, .Waiting, sound = false), true}},
+	{id = "bell_sound_waiting", label = "Needs you: sound", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_bell(c.s, .Waiting, sound = true), true}},
+	{id = "bell_os_errors", label = "Errors: macOS notification", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_bell(c.s, .Errors, sound = false), true}},
+	{id = "bell_sound_errors", label = "Errors: sound", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_bell(c.s, .Errors, sound = true), true}},
+	{id = "bell_os_jobs", label = "Jobs: macOS notification", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_bell(c.s, .Jobs, sound = false), true}},
+	{id = "bell_sound_jobs", label = "Jobs: sound", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_bell(c.s, .Jobs, sound = true), true}},
+	{id = "pin_project", label = "Pin project", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		p := find_project(c.s.selected_project)
+		return Set_Pinned{project_id = c.s.selected_project, pinned = true}, p != nil && project_pinned(p^) < 0
+	}},
+	{id = "unpin_project", label = "Unpin project", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		p := find_project(c.s.selected_project)
+		return Set_Pinned{project_id = c.s.selected_project, pinned = false}, p != nil && project_pinned(p^) >= 0
+	}},
+	{id = "hide_project", label = "Hide project", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		p := find_project(c.s.selected_project)
+		return Set_Hidden{project_id = c.s.selected_project, hidden = true}, p != nil && !project_hidden(p^)
+	}},
+	{id = "pin_session", label = "Pin session", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Pinned{pi_session_id = c.pi, pinned = true}, c.local_session && session_known(c.pi) && session_pinned(c.pi) < 0}},
+	{id = "unpin_session", label = "Unpin session", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Pinned{pi_session_id = c.pi, pinned = false}, c.local_session && session_pinned(c.pi) >= 0}},
+	{id = "hide_session", label = "Hide session", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Hidden{pi_session_id = c.pi, hidden = true}, c.local_session && session_known(c.pi) && !session_hidden(c.pi)}},
+	{id = "sort_projects", label = "Sort projects (next order)", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Sort{section = .Projects, by = Sort_By((int(c.s.sidebar.sort[.Projects]) + 1) % len(Sort_By))}, true}},
+	{id = "sort_sessions", label = "Sort sessions (next order)", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Sort{section = .Sessions, by = Sort_By((int(c.s.sidebar.sort[.Sessions]) + 1) % len(Sort_By))}, true}},
+	{id = "sort_chats", label = "Sort chats (next order)", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Sort{section = .Chats, by = Sort_By((int(c.s.sidebar.sort[.Chats]) + 1) % len(Sort_By))}, true}},
+	{id = "split_right", label = "Split pane right", keys = "⌘D", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Split_Pane{direction = .Right}, c.web ? c.cs != nil : c.local_session && len(c.tree.panes) < PANES_MAX}},
+	{id = "split_down", label = "Split pane down", keys = "⇧⌘D", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Split_Pane{direction = .Down}, c.web ? c.cs != nil : c.local_session && len(c.tree.panes) < PANES_MAX}},
+	{id = "close_pane", label = "Close pane (its tabs stay)", keys = "⇧⌘W", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		pane := c.tree != nil ? c.tree.focused_pane : 0
+		return Close_Pane{pane}, (!c.web || pane != 0) && (c.web ? c.cs != nil : c.local_session) && len(c.tree.panes) > 1
+	}},
+	{id = "equalize_panes", label = "Even out panes", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Equalize_Panes{session = c.sid}, (c.web ? c.cs != nil : c.local_session) && len(c.tree.panes) > 1}},
+	{id = "zoom_pane", label = "Zoom pane", keys = "⇧⌘↩", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Zoom_Pane{pane = c.web && c.tree != nil ? c.tree.focused_pane : 0}, (c.web ? c.cs != nil : c.local_session) && len(c.tree.panes) > 1}},
+	{id = "focus_pane_left", label = "Focus pane left", keys = "⌃⌘←", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_neighbour(c, .Left, move = false)}},
+	{id = "move_tab_left", label = "Move tab to the pane left", keys = "⌃⇧⌘←", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_neighbour(c, .Left, move = true)}},
+	{id = "focus_pane_right", label = "Focus pane right", keys = "⌃⌘→", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_neighbour(c, .Right, move = false)}},
+	{id = "move_tab_right", label = "Move tab to the pane right", keys = "⌃⇧⌘→", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_neighbour(c, .Right, move = true)}},
+	{id = "focus_pane_up", label = "Focus pane up", keys = "⌃⌘↑", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_neighbour(c, .Up, move = false)}},
+	{id = "move_tab_up", label = "Move tab to the pane above", keys = "⌃⇧⌘↑", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_neighbour(c, .Up, move = true)}},
+	{id = "focus_pane_down", label = "Focus pane down", keys = "⌃⌘↓", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_neighbour(c, .Down, move = false)}},
+	{id = "move_tab_down", label = "Move tab to the pane below", keys = "⌃⇧⌘↓", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_neighbour(c, .Down, move = true)}},
+	{id = "tab_1", label = "Tab 1", keys = "⌘1", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab(c, 0)}},
+	{id = "tab_2", label = "Tab 2", keys = "⌘2", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab(c, 1)}},
+	{id = "tab_3", label = "Tab 3", keys = "⌘3", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab(c, 2)}},
+	{id = "tab_4", label = "Tab 4", keys = "⌘4", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab(c, 3)}},
+	{id = "tab_5", label = "Tab 5", keys = "⌘5", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab(c, 4)}},
+	{id = "tab_6", label = "Tab 6", keys = "⌘6", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab(c, 5)}},
+	{id = "tab_7", label = "Tab 7", keys = "⌘7", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab(c, 6)}},
+	{id = "tab_8", label = "Tab 8", keys = "⌘8", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab(c, 7)}},
+	{id = "tab_9", label = "Tab 9", keys = "⌘9", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab(c, 8)}},
+	{id = "next_tab", label = "Next tab", keys = "⇧⌘]", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab_step(c, 1)}},
+	{id = "next_session", label = "Next session", keys = "⌥⌘↓", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_session_step(c, 1)}},
+	{id = "prev_tab", label = "Previous tab", keys = "⇧⌘[", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_tab_step(c, -1)}},
+	{id = "prev_session", label = "Previous session", keys = "⌥⌘↑", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return ui_action_session_step(c, -1)}},
+	{id = "session_1", label = "Go to open session 1", keys = "⌥⌘1", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Focus_Session{session = 0 < len(c.open) ? c.open[0] : 0}, 0 < len(c.open)}},
+	{id = "session_2", label = "Go to open session 2", keys = "⌥⌘2", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Focus_Session{session = 1 < len(c.open) ? c.open[1] : 0}, 1 < len(c.open)}},
+	{id = "session_3", label = "Go to open session 3", keys = "⌥⌘3", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Focus_Session{session = 2 < len(c.open) ? c.open[2] : 0}, 2 < len(c.open)}},
+	{id = "session_4", label = "Go to open session 4", keys = "⌥⌘4", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Focus_Session{session = 3 < len(c.open) ? c.open[3] : 0}, 3 < len(c.open)}},
+	{id = "session_5", label = "Go to open session 5", keys = "⌥⌘5", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Focus_Session{session = 4 < len(c.open) ? c.open[4] : 0}, 4 < len(c.open)}},
+	{id = "session_6", label = "Go to open session 6", keys = "⌥⌘6", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Focus_Session{session = 5 < len(c.open) ? c.open[5] : 0}, 5 < len(c.open)}},
+	{id = "recent_session", label = "Recent session", keys = "⌥⌘`", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Focus_Session{session = c.recent != nil ? c.recent.id : 0}, c.recent != nil}},
+	{id = "least_recent_session", label = "Least recent session", keys = "⌥⇧⌘`", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Focus_Session{session = c.least != nil ? c.least.id : 0}, c.least != nil}},
+	{id = "mark_unread", label = "Mark as unread", keys = "⇧⌘U", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {
+		unread := Set_Unread{pi_session_id = c.pi, unread = true}
+		if c.terminal do unread = {tab_id = c.tid, unread = true}
+		return unread, c.local_session && !c.cs.home && (c.terminal || c.pi != "")
+	}},
+	{id = "deck_view", label = "Toggle Deck view", keys = "⇧⌘\\", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return deck_view_action(c.web)}},
+	{id = "markdown_preview", label = "Markdown preview", keys = "⇧⌘V", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Markdown_Set_View{tab_id = c.tid, source = !c.source}, c.markdown}},
+	{id = "inspect_ui", label = "Inspect UI", keys = "⌥⌘U", device = true},
+	{id = "app_inspect", label = "Inspect app boxes", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return App_Inspect{tab_id = c.tid, on = true}, c.tab != nil && tab_kind_name(c.tab.kind) == "app"}},
+	{id = "use_previous_core", label = "Use previous core", reason = "Window lifecycle"},
+	{id = "restart_session_holder", label = "Restart session holder", reason = "Window lifecycle"},
+	{id = "detach_window", label = "Detach window", reason = "Window lifecycle"},
+	{id = "attach_window", label = "Attach window", reason = "Window lifecycle"},
+	{id = "text_bigger", label = "Bigger text", keys = "⌘+", device = true},
+	{id = "text_smaller", label = "Smaller text", keys = "⌘−", device = true},
+	{id = "text_reset", label = "Actual text size", keys = "⌘0", device = true},
+	{id = "markdown_edit", label = "Open in editor", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Markdown_Open{tab = c.tid}, c.markdown && c.local_session}},
+	{id = "files_reveal_active", label = "Reveal active file in Files", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Files_Reveal{tab = c.tid}, c.file}},
+	{id = "files_collapse_all", label = "Collapse all folders", reason = "Native project tree"},
+	{id = "files_refresh", label = "Refresh files", device = true, make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return nil, c.root != ""}},
+	{id = "search_project", label = "Search in project…", keys = "⇧⌘F", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"project_search"}, c.web || uv_files_root(c.s) != ""}},
+	{id = "user_guide", label = "Deckhand user guide", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Markdown_Open{guide = true}, c.local_session && agent_guide_path() != ""}},
+	{id = "save_file", label = "Save", keys = "⌘S", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return c.save, c.save.doc_id != 0}},
+	{id = "find_in_file", label = "Find in file", keys = "⌘F", device = true, make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return nil, c.editor}},
+	{id = "goto_symbol", label = "Go to symbol…", keys = "⇧⌘O", device = true, make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return nil, c.editor && c.symbols}},
+	{id = "goto_line", label = "Go to line…", keys = "⌘L", device = true, make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return nil, c.editor}},
+	{id = "select_next_occurrence", label = "Select next occurrence", reason = "Not in the web editor"},
+	{id = "select_all_occurrences", label = "Select all occurrences", keys = "⇧⌘L", reason = "Not in the web editor"},
+	{id = "add_cursor_above", label = "Add cursor above", reason = "Not in the web editor"},
+	{id = "add_cursor_below", label = "Add cursor below", reason = "Not in the web editor"},
+	{id = "toggle_wrap", label = "Toggle soft wrap", device = true, make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return nil, c.editor}},
+	{id = "diff_head", label = "Diff with HEAD", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Diff_File{tab_id = c.tid, against = .Diff_Head}, c.file && c.repo}},
+	{id = "term_find", label = "Find in terminal", device = true, make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return nil, c.terminal}},
+	{id = "term_prev_prompt", label = "Previous prompt", keys = "⇧⌘↑", device = true, make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return nil, c.terminal}},
+	{id = "term_next_prompt", label = "Next prompt", keys = "⇧⌘↓", device = true, make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return nil, c.terminal}},
+	{id = "edit_ui", label = "Edit UI…", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Focus{"edit_ui"}, true}},
+	{id = "files_reveal_finder", label = "Reveal in Finder", reason = "Finder"},
+	{id = "reveal_file", label = "Reveal in Finder", reason = "Finder"},
+	{id = "atlas_inbox_approve", label = "Atlas Inbox: turn on selected", reason = "Local proposal decision"},
+	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: dismiss", reason = "Local proposal decision"},
+	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: not now", reason = "Local proposal decision"},
+	{id = "answer_action_item", label = "Answer open action item", reason = "Local answer sheet"},
+}
+
 ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbols: bool) {
 	strings.write_string(out, `{"allowed":{`)
 	// Commands with a dynamic argument supplied by the row.
@@ -60,20 +549,20 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	strings.write_string(out, `},"items":[`)
 	items := strings.builder_make(context.temp_allocator)
 	b := &items
-	row :: proc(b: ^strings.Builder, id, title: string, cmd: Command, enabled := true, keys := "", reason := "", device := false) {
+	row :: proc(b: ^strings.Builder, a: ^Ui_Action, cmd: Command, enabled: bool) {
 		if len(strings.to_string(b^)) > 0 do strings.write_byte(b, ',')
-		uv_s(b, `{"id":`, id)
-		uv_s(b, `,"title":`, title != "" ? title : setting_action_label(id))
-		if keys != "" do uv_s(b, `,"shortcut":`, keys)
-		if device {
+		uv_s(b, `{"id":`, a.id)
+		uv_s(b, `,"title":`, a.label != "" ? a.label : setting_action_label(a.id))
+		if a.keys != "" do uv_s(b, `,"shortcut":`, a.keys)
+		if a.device {
 			uv_b(b, `,"device":`, true)
 			uv_b(b, `,"enabled":`, enabled)
 			strings.write_byte(b, '}')
 			return
 		}
 		if cmd == nil {
-			assert(reason != "")
-			uv_s(b, `,"reason":`, reason)
+			assert(a.reason != "")
+			uv_s(b, `,"reason":`, a.reason)
 		} else if !ui_palette_allowed(command_type(cmd)) {
 			uv_s(b, `,"reason":`, command_type(cmd))
 		} else {
@@ -90,7 +579,6 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 		}
 		strings.write_string(b, `,"enabled":false}`)
 	}
-	st := &s.settings
 	cs: ^Open_Session
 	open := make([dynamic]u64, context.temp_allocator)
 	recent, least: ^Open_Session
@@ -103,302 +591,41 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 			if least == nil || os.shown_at < least.shown_at do least = &os
 		}
 	}
-	sid, pid := current, s.selected_project
-	tab := session_focused_tab(cs, s)
-	tid := session_focused_id(cs, s)
-	tree := visible_tree(cs, s)
-	pane := tree != nil ? tree.focused_pane : 0
-	pi := cs != nil && !cs.home ? cs.pi_session_id : ""
-	browser := tab != nil && tab_kind_name(tab.kind) == "browser"
-	local_session := cs != nil && cs.machine == 0
-	repo := local_session && ui_palette_repo(cs)
-	agent := local_session && !cs.missing
-	atlas := atlas_offered()
-	project := find_project(pid)
-	in_project := project != nil && project.group != .Chats
-	terminal := tab != nil && tab_is_terminal(tab^) && (tab.machine == 0 || tab.has_term)
-	editor := local_session && tab != nil && tab_kind_name(tab.kind) == "editor"
-	file, held, markdown, source, back, forward := false, false, false, false, false, false
-	save: Doc_Save
-	if tab != nil {
+	c := ui_action_context(s, cs, current, web = true)
+	c.open, c.recent, c.least = open[:], recent, least
+	c.strip = pane_strip(cs, cs != nil ? session_focused_pane(cs, s) : nil)
+	c.symbols, c.repo, c.atlas = symbols, c.local_session && ui_palette_repo(cs), atlas_offered()
+	if tab := c.tab; tab != nil {
+		c.editor = c.local_session && tab_kind_name(tab.kind) == "editor"
 		if et, ok := tab.kind.(Editor_Tab); ok && et.view == .File {
-			file = editor
+			c.file = c.editor
 			for &d in s.docs do if d.path == et.path && !d.readonly && !d.conflict && !d.missing {
-				save = {doc_id = u64(d.id), rev = d.rev}
+				c.save = {doc_id = u64(d.id), rev = d.rev}
 				break
 			}
 		}
-		if bt, ok := tab.kind.(Browser_Tab); ok do back, forward = bt.can_back, bt.can_forward
-		if ct, ok := tab.kind.(Agent_Tab); ok do held = len(ct.held) != 0
-		if mt, ok := tab.kind.(Markdown_Tab); ok do markdown, source = true, mt.source
+		if mt, ok := tab.kind.(Markdown_Tab); ok do c.markdown, c.source = true, mt.source
 	}
-	cancel: u64
 	for &p in s.pending_confirmations do if !confirmation_mac_only(p.command) {
-		cancel = p.id
+		c.cancel = p.id
 		break
 	}
-	row(b, "confirm_pending", "Confirm pending prompt", nil, reason = "Protected confirmation")
-	row(b, "cancel_pending", "Cancel pending prompt", Cancel_Confirmation{id = cancel}, cancel != 0)
-	row(b, "new_menu", "New…", Set_Focus{"picker:new"}, keys = "⌘N")
-	row(b, "new_chat", "New chat", Set_Focus{"picker:new_chat"}, chats_project() != nil)
-	row(b, "new_session", "New session", Set_Focus{"picker:new_session"}, keys = "⇧⌘N")
-	row(b, "new_session_flags", "New session with flags…", Set_Focus{"picker:new_session_flags"}, in_project)
-	row(b, "new_shell_tab", "New shell tab", New_Shell_Tab{session = sid}, cs != nil, keys = "⌘T")
-	row(b, "new_claude_tab", "New Claude tab", New_Claude_Tab{session = sid, harness = .Claude}, agent, keys = "⌥⌘T")
-	row(b, "new_claude_tab_flags", "New Claude tab with flags…", Set_Focus{"picker:new_claude_tab_flags"}, agent && claude_offered(sid))
-	row(b, "new_codex_tab", "New Codex tab", New_Claude_Tab{session = sid, harness = .Codex}, agent)
-	row(b, "new_codex_tab_flags", "New Codex tab with flags…", Set_Focus{"picker:new_codex_tab_flags"}, agent && codex_offered(sid))
-	row(b, "new_agy_tab", "New Antigravity tab", New_Claude_Tab{session = sid, harness = .Agy}, agent && agy_offered(sid))
-	row(b, "new_agy_tab_flags", "New Antigravity tab with flags…", Set_Focus{"picker:new_agy_tab_flags"}, agent && agy_offered(sid))
-	row(b, "new_copilot_tab", "New Copilot tab", New_Claude_Tab{session = sid, harness = .Copilot}, agent && copilot_offered(sid))
-	row(b, "new_copilot_tab_flags", "New Copilot tab with flags…", Set_Focus{"picker:new_copilot_tab_flags"}, agent && copilot_offered(sid))
-	row(b, "claude_default_flags", "Default Claude Code flags…", Set_Focus{"settings:claude_default_flags"})
-	row(b, "codex_default_flags", "Default Codex flags…", Set_Focus{"settings:codex_default_flags"})
-	row(b, "agy_default_flags", "Default Antigravity flags…", Set_Focus{"settings:agy_default_flags"})
-	row(b, "copilot_default_flags", "Default Copilot flags…", Set_Focus{"settings:copilot_default_flags"})
-	row(b, "pi_default_flags", "Default pi flags…", Set_Focus{"settings:pi_default_flags"})
-	row(b, "machine_add", "", Set_Focus{"settings:machine_add"})
-	row(b, "machines_settings", "Machines settings…", Set_Focus{"settings:machines"}, st.remote_machines || st.machines_reachable)
-	row(b, "claude_skip_permissions", "", Set_Claude_Default_Flags{harness = .Claude, skip_permissions = !st.claude_skip_permissions})
-	row(b, "codex_full_access", "", Set_Claude_Default_Flags{harness = .Codex, skip_permissions = !st.codex_full_access})
-	row(b, "claude_usage_statusline", "", Set_Claude_Usage{statusline = st.claude_usage_statusline_off})
-	row(b, "claude_usage_background", "", Set_Claude_Usage{background = st.claude_usage_background_off})
-	row(b, "chats_dir_default", "Chats folder: back to the default", Set_Folder{kind = .Chats, path = ""})
-	row(b, "atlas_learns", "", Set_Atlas_Learns{on = !st.atlas_learns})
-	row(b, "memory_cross_project", "", Set_Memory_Cross_Project{on = !st.memory_cross_project})
-	row(b, "agent_notify", "", Set_Notify{on = st.notify_off})
-	row(b, "bell_dock", "", Set_Bell{dock = st.bell_dock_off})
-	row(b, "separate_core", "", Set_Separate_Core{on = !st.separate_core})
-	row(b, "remote_machines", "", Set_Remote_Machines{on = !st.remote_machines})
-	row(b, "keep_sessions", "", Set_Keep_Sessions{on = !st.keep_sessions})
-	row(b, "tidy_projects", "", Set_Tidy_Projects{on = st.tidy_off})
-	row(b, "update_checks", "", Set_Update_Check{on = s.live.update.checks_off})
-	row(b, "reduce_motion", "", Set_Reduce_Motion{on = !st.reduce_motion})
-	row(b, "dim_panes", "", Set_Dim_Panes{on = st.dim_panes_off})
-	row(b, "chats_dir", "", Set_Focus{"settings:chats_dir"})
-	row(b, "home_dir", "", Set_Focus{"settings:main_folder"})
-	row(b, "claude_account_add", "", Set_Focus{"settings:claude_accounts"})
-	row(b, "codex_account_add", "", Set_Focus{"settings:codex_accounts"})
-	row(b, "agy_account_add", "", Set_Focus{"settings:agy_accounts"})
-	row(b, "chat_instructions", "Edit chat instructions", nil, reason = "Local settings files")
-	row(b, "agent_prompt", "Atlas: edit prompt", nil, reason = "Local settings files")
-	row(b, "edit_pi_settings", "Edit pi settings (settings.json)", nil, reason = "Local settings files")
-	row(b, "edit_pi_models", "Edit pi models (models.json)", nil, reason = "Local settings files")
-	row(b, "edit_pi_agents_md", "Edit global AGENTS.md", nil, reason = "Local settings files")
-	// Settings and Shortcuts only list the keys. Resolve file handles for an open palette only.
-	root := s == &state && ui_focus_widget(s.focus_widget) == "palette" ? ui_web_files_root() : ""
-	pi_settings := ui_web_project_file(root, ".pi/settings.json")
-	claude_settings := ui_web_project_file(root, ".claude/settings.json")
-	if pi_settings != "" do row(b, "edit_project_settings", "Edit project pi settings (.pi/settings.json)", Show_File{path = pi_settings})
-	else do row(b, "edit_project_settings", "Edit project pi settings (.pi/settings.json)", nil, reason = "Create .pi/settings.json in Files first")
-	row(b, "edit_claude_settings", "Edit Claude settings (settings.json)", nil, reason = "Local settings files")
-	row(b, "edit_claude_md", "Edit global CLAUDE.md", nil, reason = "Local settings files")
-	if claude_settings != "" do row(b, "edit_claude_project_settings", "Edit project Claude settings", Show_File{path = claude_settings})
-	else do row(b, "edit_claude_project_settings", "Edit project Claude settings", nil, reason = "Create .claude/settings.json in Files first")
-	row(b, "settings_refresh", "Refresh settings files", nil, reason = "Local settings files")
-	row(b, "claude_held_send", "Claude: send the waiting message now", Claude_Held_Op{tab_id = tid, op = "send"}, held)
-	row(b, "claude_held_drop", "Claude: drop the waiting messages", Claude_Held_Op{tab_id = tid, op = "drop"}, held)
-	row(b, "new_browser_tab", "New browser tab", Browser_Open{session = sid}, local_session)
-	row(b, "browser_back", "Browser: back", Browser_Back{tid}, back)
-	row(b, "browser_forward", "Browser: forward", Browser_Forward{tid}, forward)
-	row(b, "browser_reload", "Browser: reload page", Browser_Reload{tid}, browser)
-	row(b, "browser_external", "Browser: open in default browser", Browser_External{tid}, browser)
-	row(b, "browser_zoom_in", "Browser: zoom in", Browser_Zoom{tab_id = tid, step = .In}, browser)
-	row(b, "browser_zoom_out", "Browser: zoom out", Browser_Zoom{tab_id = tid, step = .Out}, browser)
-	row(b, "browser_zoom_reset", "Browser: actual size", Browser_Zoom{tab_id = tid, step = .Reset}, browser)
-	row(b, "browser_devtools", "Browser: DevTools", Browser_Devtools{tab_id = tid, x = -1, y = -1}, browser)
-	row(b, "browser_agent_takeover", "Browser: take over from the agent", Browser_Agent_Take_Over{tab_id = tid, on = true}, browser)
-	row(b, "browser_agent_handback", "Browser: hand back to the agent", Browser_Agent_Take_Over{tab_id = tid, on = false}, browser)
-	row(b, "browser_agent_stop", "Browser: stop the agent", Browser_Agent_Stop{tid}, browser)
-	row(b, "browser_open_popup", "Browser: open the blocked popup", Browser_Popup{tab_id = tid, open = true}, browser)
-	row(b, "browser_downloads", "Browser: show downloads folder", Browser_Download{op = .Reveal}, browser)
-	row(b, "browser_find", "Browser: find in page", Browser_Find{tab_id = tid}, browser)
-	row(b, "close_tab", "Close tab", Close_Tab{tab_id = tid}, tab != nil && !tab.pinned && tid != session_main_tab(cs), keys = "⌘W")
-	row(b, "changes_open", "Show changes", Changes_Open{session = sid}, repo)
-	row(b, "restart_session", "Restart session", Restart_Session{session = sid}, restart_session_offered(cs))
-	row(b, "close_session", "Close session", Close_Session{session = sid}, cs != nil && !cs.home)
-	row(b, "reopen_closed_tab", "Reopen closed tab", nil, keys = "⇧⌘T", reason = "Window closed-tab history")
-	row(b, "ask_agent", "Ask Atlas…", Set_Focus{"atlas:chat"}, atlas)
-	row(b, "atlas_tab_chat", "Atlas: Chat", Set_Focus{"atlas:chat"}, atlas)
-	row(b, "atlas_tab_inbox", "Atlas: Inbox", Set_Focus{"atlas:inbox"}, atlas)
-	row(b, "atlas_tab_memory", "Atlas: Memory", Set_Focus{"atlas:memory"}, atlas)
-	row(b, "atlas_tab_history_safety", "Atlas: Activity & Audit", Set_Focus{"atlas:log"}, atlas)
-	row(b, "atlas_tab_skills_rules", "Atlas: Instructions & Skills", Set_Focus{"settings_crew"}, atlas)
-	row(b, "atlas_tab_mods", "Atlas: Mods", Set_Left_Tab{tab = .Mods, keep_layout = true}, atlas)
-	row(b, "show_mods", "Show mods", Set_Left_Tab{tab = .Mods, keep_layout = true})
-	row(b, "notifications", "Notifications", Set_Focus{"notifications"})
-	row(b, "settings", "Settings…", Set_Focus{"settings"}, keys = "⌘,")
-	row(b, "shortcuts", "", Set_Focus{"shortcuts"}, keys = "⌘/")
-	row(b, "usage_page", "Usage", Set_Focus{"usage"})
-	row(b, "add_project", "Add project…", Set_Focus{"picker:add_project"})
-	row(b, "rename_project", "Rename project", Set_Focus{"picker:rename_project"}, in_project)
-	row(b, "filter", "Filter projects and sessions", Set_Focus{"sidebar_filter"}, keys = "⌥⇧⌘F")
-	row(b, "open_file", "Open file…", Set_Focus{"palette:open_file"}, keys = "⌘P")
-	row(b, "peek_next_needing_you", "Peek at next needing you", Set_Focus{"fleet"}, keys = "⌃⌥⌘A")
-	row(b, "show_fleet", "Fleet", Set_Focus{"fleet"})
-	row(b, "new_dry_dock", "New Dry Dock…", Set_Focus{"dry_dock"})
-	row(b, "job_new", "New job", Set_Focus{"jobs:new"}, folder_path(s.settings, .Jobs) != "")
-	row(b, "agent_model", "", Agent_Model_Picker{}, atlas)
-	row(b, "atlas_tab_jobs", "Atlas: Jobs", Set_Left_Tab{tab = .All_Jobs, keep_layout = true}, atlas)
-	row(b, "show_jobs", "", Set_Left_Tab{tab = .Jobs})
-	row(b, "setup", "", Setup_Sheet{open = true})
-	running := false
-	for j in s.jobs do if j.running do running = true
-	row(b, "jobs_stop_all", "Stop all running jobs", Job_Stop{}, running)
-	row(b, "toggle_agent", "Toggle Atlas", Set_Home{open = !s.home_open}, atlas, keys = "⌘J")
-	row(b, "notifications_read", "Notifications: mark all read", Notifications_Mark_Read{all = true}, notices_unread() > 0)
-	row(b, "notifications_clear", "Notifications: clear", Notifications_Clear{}, len(s.notices.items) > 0)
-	row(b, "toggle_left", "Toggle left column", Set_Layout{left_open = !s.layout.left_open}, keys = "⌘B")
-	row(b, "toggle_right", "Toggle right panels", Set_Layout{right_open = !s.layout.right_open}, keys = "⌥⌘B")
-	row(b, "rescan", "", Rescan{})
-	row(b, "refresh_usage", "Refresh usage", Refresh_Usage{}, len(s.usage) > 0)
-	row(b, "refresh_shell_env", "", Refresh_Shell_Env{})
-	row(b, "copy_control_token", "", Copy_Control_Token{})
-	row(b, "check_updates", "Check for Updates…", Update_Check{})
-	row(b, "update_install", "Restart to update Deckhand", Update_Install{}, upd.phase == .Ready)
-	pi_running, pi_updated := ui_palette_pi_state(s)
-	stale, updated := false, false
-	claude := running_claude()
-	for x in claude {
-		if x.t.reload.stale do stale = true
-		if claude_reload_outdated(x.t) do updated = true
+	// Settings and Shortcuts only list the keys. Resolve handles only for an open palette.
+	if s == &state && ui_focus_widget(s.focus_widget) == "palette" do c.root = ui_web_files_root()
+	c.pi_running, c.pi_updated = ui_palette_pi_state(s)
+	for x in running_claude() {
+		c.claude_running = true
+		if x.t.reload.stale do c.stale = true
+		if claude_reload_outdated(x.t) do c.updated = true
 	}
-	row(b, "reload_all_pi", "", Pi_Reload_All{}, pi_running)
-	row(b, "restart_updated_pi", "Restart pi tabs on the new pi", Pi_Restart_Updated{}, pi_updated)
-	row(b, "restart_changed_claude", "Restart Claude tabs for changed settings", Claude_Restart_Changed{}, stale)
-	row(b, "restart_updated_claude", "Restart Claude tabs on the new Claude Code", Claude_Restart_Changed{update = true}, updated)
-	row(b, "restart_all_claude", "", Claude_Restart_Changed{all = true}, len(claude) > 0)
-	row(b, "clear_filter", "Clear filter", Set_Filter{text = "", running = false, waiting = false, pinned = false}, sidebar_filtering())
-	row(b, "quick_running", "Filter: running", Set_Filter{running = !s.sidebar.only_running})
-	row(b, "quick_waiting", "Filter: waiting for you", Set_Filter{waiting = !s.sidebar.only_waiting})
-	row(b, "quick_pinned", "Filter: pinned", Set_Filter{pinned = !s.sidebar.only_pinned})
-	row(b, "show_hidden", "Show hidden projects and sessions", Set_Filter{show_hidden = !s.sidebar.show_hidden})
-	row(b, "quit", "Quit Deckhand", Quit{}, keys = "⌘Q")
-	row(b, "quit_stop_sessions", "Quit Deckhand and Stop All Sessions…", Quit{stop_sessions = true})
-	row(b, "next_needing_you", "Next needing you", Next_Needing_You{}, keys = "⌥⌘A")
-	row(b, "prev_needing_you", "Previous needing you", Next_Needing_You{back = true}, keys = "⌥⇧⌘A")
-	row(b, "mark_all_read", "Mark all sessions as read", Mark_All_Read{}, keys = "⌥⇧⌘U")
-	row(b, "show_sessions", "Sessions and projects", Set_Left_Tab{tab = .Sessions})
-	row(b, "show_files", "Files", Set_Left_Tab{tab = .Files}, keys = "⇧⌘E")
-	row(b, "show_tools", "Project tools", Set_Left_Tab{tab = .Tools})
-	row(b, "show_tool_library", "Tool library", Set_Focus{"settings_tools"})
-	row(b, "show_project_settings", "Project settings", Set_Left_Tab{tab = .Project_Settings})
-	row(b, "open_folder", "Open in IDE…", Set_Focus{"picker:open_folder"}, keys = "⌘O")
-	row(b, "files_toggle_ignored", "Hide ignored files", Set_Files_Hide_Ignored{hide = !s.files.hide_ignored})
-	row(b, "attention_view", "Toggle Attention view", Set_Sidebar_View{view = s.sidebar.view == .Attention ? .Projects : .Attention}, keys = "⌥⌘.")
-	row(b, "restart_without_mods", "Restart without mods", Restart_Without_Mods{})
-	row(b, "jobs_pause_all", "Pause all jobs", Jobs_Pause{}, !st.jobs_paused)
-	row(b, "jobs_resume_all", "Resume all jobs", Jobs_Resume{}, st.jobs_paused)
-	row(b, "look_study06", "", Set_Theme{.Study06})
-	row(b, "look_graphite", "", Set_Theme{.Graphite})
-	row(b, "look_warm", "", Set_Theme{.Warm})
-	row(b, "look_ghostty", "", Set_Theme{.Ghostty})
-	row(b, "appearance_system", "", Set_Appearance{.System})
-	row(b, "appearance_light", "", Set_Appearance{.Light})
-	row(b, "appearance_dark", "", Set_Appearance{.Dark})
-	row(b, "text_small", "", Set_Text_Size{.Small})
-	row(b, "text_medium", "", Set_Text_Size{.Medium})
-	row(b, "text_default", "", Set_Text_Size{.Default})
-	row(b, "text_large", "", Set_Text_Size{.Large})
-	row(b, "bell_finished", "Finished: bell", Set_Bell{finished = .Finished in st.bell_off})
-	row(b, "bell_waiting", "Needs you: bell", Set_Bell{waiting = .Waiting in st.bell_off})
-	row(b, "bell_errors", "Errors: bell", Set_Bell{errors = .Errors in st.bell_off})
-	row(b, "bell_jobs", "Jobs: bell", Set_Bell{jobs = .Jobs in st.bell_off})
-	for g in Bell_Group {
-		labels := [Bell_Group]string{.Finished = "Finished", .Waiting = "Needs you", .Errors = "Errors", .Jobs = "Jobs"}
-		os, sound: Set_Bell
-		os.macos[g] = os_when_next(bell_os_when(st^, g))
-		sound.sound[g] = bell_sound_next(bell_sound_of(st^, g))
-		row(b, fmt.tprintf("bell_os_%s", enum_wire_name(g)), fmt.tprintf("%s: macOS notification", labels[g]), os)
-		row(b, fmt.tprintf("bell_sound_%s", enum_wire_name(g)), fmt.tprintf("%s: sound", labels[g]), sound)
+	shortcuts := settings_focus(s.focus_widget) || s.focus_widget == "shortcuts"
+	for &a in UI_ACTIONS {
+		if !shortcuts && strings.has_prefix(a.id, "tab_") do continue
+		cmd: Command
+		enabled := true
+		if a.make != nil do cmd, enabled = a.make(&c)
+		row(b, &a, cmd, enabled)
 	}
-	row(b, "pin_project", "Pin project", Set_Pinned{project_id = pid, pinned = true}, project != nil && project_pinned(project^) < 0)
-	row(b, "unpin_project", "Unpin project", Set_Pinned{project_id = pid, pinned = false}, project != nil && project_pinned(project^) >= 0)
-	row(b, "hide_project", "Hide project", Set_Hidden{project_id = pid, hidden = true}, project != nil && !project_hidden(project^))
-	row(b, "pin_session", "Pin session", Set_Pinned{pi_session_id = pi, pinned = true}, local_session && session_known(pi) && session_pinned(pi) < 0)
-	row(b, "unpin_session", "Unpin session", Set_Pinned{pi_session_id = pi, pinned = false}, local_session && session_pinned(pi) >= 0)
-	row(b, "hide_session", "Hide session", Set_Hidden{pi_session_id = pi, hidden = true}, local_session && session_known(pi) && !session_hidden(pi))
-	row(b, "sort_projects", "Sort projects (next order)", Set_Sort{section = .Projects, by = Sort_By((int(s.sidebar.sort[.Projects]) + 1) % len(Sort_By))})
-	row(b, "sort_sessions", "Sort sessions (next order)", Set_Sort{section = .Sessions, by = Sort_By((int(s.sidebar.sort[.Sessions]) + 1) % len(Sort_By))})
-	row(b, "sort_chats", "Sort chats (next order)", Set_Sort{section = .Chats, by = Sort_By((int(s.sidebar.sort[.Chats]) + 1) % len(Sort_By))})
-	row(b, "split_right", "Split pane right", Split_Pane{direction = .Right}, cs != nil, keys = "⌘D")
-	row(b, "split_down", "Split pane down", Split_Pane{direction = .Down}, cs != nil, keys = "⇧⌘D")
-	row(b, "close_pane", "Close pane (its tabs stay)", Close_Pane{pane}, pane != 0 && len(tree.panes) > 1, keys = "⇧⌘W")
-	row(b, "equalize_panes", "Even out panes", Equalize_Panes{session = sid}, cs != nil && len(tree.panes) > 1)
-	row(b, "zoom_pane", "Zoom pane", Zoom_Pane{pane = pane}, cs != nil && len(tree.panes) > 1, keys = "⇧⌘↩")
-	left := cs != nil && len(tree.nodes) > 0 ? pane_neighbour(cs, pane, .Left) : u64(0)
-	row(b, "focus_pane_left", "Focus pane left", Focus_Pane{direction = "left"}, left != 0, keys = "⌃⌘←")
-	row(b, "move_tab_left", "Move tab to the pane left", Move_Tab{tab_id = tid, pane = left, index = -1}, left != 0 && tid != 0, keys = "⌃⇧⌘←")
-	right := cs != nil && len(tree.nodes) > 0 ? pane_neighbour(cs, pane, .Right) : u64(0)
-	row(b, "focus_pane_right", "Focus pane right", Focus_Pane{direction = "right"}, right != 0, keys = "⌃⌘→")
-	row(b, "move_tab_right", "Move tab to the pane right", Move_Tab{tab_id = tid, pane = right, index = -1}, right != 0 && tid != 0, keys = "⌃⇧⌘→")
-	up := cs != nil && len(tree.nodes) > 0 ? pane_neighbour(cs, pane, .Up) : u64(0)
-	row(b, "focus_pane_up", "Focus pane up", Focus_Pane{direction = "up"}, up != 0, keys = "⌃⌘↑")
-	row(b, "move_tab_up", "Move tab to the pane above", Move_Tab{tab_id = tid, pane = up, index = -1}, up != 0 && tid != 0, keys = "⌃⇧⌘↑")
-	down := cs != nil && len(tree.nodes) > 0 ? pane_neighbour(cs, pane, .Down) : u64(0)
-	row(b, "focus_pane_down", "Focus pane down", Focus_Pane{direction = "down"}, down != 0, keys = "⌃⌘↓")
-	row(b, "move_tab_down", "Move tab to the pane below", Move_Tab{tab_id = tid, pane = down, index = -1}, down != 0 && tid != 0, keys = "⌃⇧⌘↓")
-	step :: proc(ids: []u64, current: u64, delta: int) -> u64 {
-		for id, i in ids do if id == current do return ids[(i + delta + len(ids)) % len(ids)]
-		return len(ids) > 0 ? ids[0] : 0
-	}
-	strip := pane_strip(cs, cs != nil ? session_focused_pane(cs, s) : nil)
-	// The desktop browser's shortcuts sheet uses the action list, not the Mac menu bar.
-	if settings_focus(s.focus_widget) || s.focus_widget == "shortcuts" {
-		for i in 0 ..< 9 {
-			row(b, fmt.tprintf("tab_%d", i+1), fmt.tprintf("Tab %d", i+1), Focus_Tab{i < len(strip) ? strip[i] : 0}, i < len(strip), fmt.tprintf("⌘%d", i+1))
-		}
-	}
-	row(b, "next_tab", "Next tab", Focus_Tab{step(strip, tid, 1)}, len(strip) > 1, keys = "⇧⌘]")
-	row(b, "next_session", "Next session", Focus_Session{session = step(open[:], sid, 1)}, len(open) > 1 || (sid == 0 && len(open) > 0), keys = "⌥⌘↓")
-	row(b, "prev_tab", "Previous tab", Focus_Tab{step(strip, tid, -1)}, len(strip) > 1, keys = "⇧⌘[")
-	row(b, "prev_session", "Previous session", Focus_Session{session = step(open[:], sid, -1)}, len(open) > 1 || (sid == 0 && len(open) > 0), keys = "⌥⌘↑")
-	for i in 0 ..< 6 {
-		row(b, fmt.tprintf("session_%d", i+1), fmt.tprintf("Go to open session %d", i+1), Focus_Session{session = i < len(open) ? open[i] : 0}, i < len(open), fmt.tprintf("⌥⌘%d", i+1))
-	}
-	row(b, "recent_session", "Recent session", Focus_Session{session = recent != nil ? recent.id : 0}, recent != nil, keys = "⌥⌘`")
-	row(b, "least_recent_session", "Least recent session", Focus_Session{session = least != nil ? least.id : 0}, least != nil, keys = "⌥⇧⌘`")
-	unread := Set_Unread{pi_session_id = pi, unread = true}
-	if terminal do unread = {tab_id = tid, unread = true}
-	row(b, "mark_unread", "Mark as unread", unread, local_session && !cs.home && (terminal || pi != ""), keys = "⇧⌘U")
-	deck, can_toggle := deck_view_action(web = true)
-	row(b, "deck_view", "Toggle Deck view", deck, can_toggle, keys = "⇧⌘\\")
-	row(b, "markdown_preview", "Markdown preview", Markdown_Set_View{tab_id = tid, source = !source}, markdown, keys = "⇧⌘V")
-	row(b, "inspect_ui", "Inspect UI", nil, keys = "⌥⌘U", device = true)
-	row(b, "app_inspect", "Inspect app boxes", App_Inspect{tab_id = tid, on = true}, tab != nil && tab_kind_name(tab.kind) == "app")
-	row(b, "use_previous_core", "Use previous core", nil, reason = "Window lifecycle")
-	row(b, "restart_session_holder", "Restart session holder", nil, reason = "Window lifecycle")
-	row(b, "detach_window", "Detach window", nil, reason = "Window lifecycle")
-	row(b, "attach_window", "Attach window", nil, reason = "Window lifecycle")
-	row(b, "text_bigger", "Bigger text", nil, true, keys = "⌘+", device = true)
-	row(b, "text_smaller", "Smaller text", nil, true, keys = "⌘−", device = true)
-	row(b, "text_reset", "Actual text size", nil, true, keys = "⌘0", device = true)
-	row(b, "markdown_edit", "Open in editor", Markdown_Open{tab = tid}, markdown && local_session)
-	row(b, "files_reveal_active", "Reveal active file in Files", Files_Reveal{tab = tid}, file)
-	row(b, "files_collapse_all", "Collapse all folders", nil, reason = "Native project tree")
-	row(b, "files_refresh", "Refresh files", nil, root != "", device = true)
-	row(b, "search_project", "Search in project…", Set_Focus{"project_search"}, keys = "⇧⌘F")
-	row(b, "user_guide", "Deckhand user guide", Markdown_Open{guide = true}, local_session && agent_guide_path() != "")
-	row(b, "save_file", "Save", save, save.doc_id != 0, keys = "⌘S")
-	row(b, "find_in_file", "Find in file", nil, editor, keys = "⌘F", device = true)
-	row(b, "goto_symbol", "Go to symbol…", nil, editor && symbols, keys = "⇧⌘O", device = true)
-	row(b, "goto_line", "Go to line…", nil, editor, keys = "⌘L", device = true)
-	row(b, "select_next_occurrence", "Select next occurrence", nil, reason = "Not in the web editor")
-	row(b, "select_all_occurrences", "Select all occurrences", nil, keys = "⇧⌘L", reason = "Not in the web editor")
-	row(b, "add_cursor_above", "Add cursor above", nil, reason = "Not in the web editor")
-	row(b, "add_cursor_below", "Add cursor below", nil, reason = "Not in the web editor")
-	row(b, "toggle_wrap", "Toggle soft wrap", nil, editor, device = true)
-	row(b, "diff_head", "Diff with HEAD", Diff_File{tab_id = tid, against = .Diff_Head}, file && repo)
-	row(b, "term_find", "Find in terminal", nil, terminal, device = true)
-	row(b, "term_prev_prompt", "Previous prompt", nil, terminal, keys = "⇧⌘↑", device = true)
-	row(b, "term_next_prompt", "Next prompt", nil, terminal, keys = "⇧⌘↓", device = true)
-	row(b, "edit_ui", "Edit UI…", Set_Focus{"edit_ui"})
-	row(b, "files_reveal_finder", "Reveal in Finder", nil, reason = "Finder")
-	row(b, "reveal_file", "Reveal in Finder", nil, reason = "Finder")
-	row(b, "atlas_inbox_approve", "Atlas Inbox: turn on selected", nil, reason = "Local proposal decision")
-	row(b, "atlas_inbox_dismiss", "Atlas Inbox: dismiss", nil, reason = "Local proposal decision")
-	row(b, "atlas_inbox_dismiss_once", "Atlas Inbox: not now", nil, reason = "Local proposal decision")
-	row(b, "answer_action_item", "Answer open action item", nil, reason = "Local answer sheet")
 	strings.write_string(out, strings.to_string(items))
 	strings.write_string(out, "]}")
 }

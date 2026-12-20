@@ -708,10 +708,10 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/services_run.odin", "services_load", "jg.parse_string", "custom", ""}, // <data dir>/services.json (0600, a regular file of ours, SERVICES_FILE_MAX checked first), depth 8
 		{"src/core/dry_dock.odin", "dry_docks_load", "jg.unmarshal_string", "", ""}, // <data_dir>/dry_docks.json (0600, regular file, DRY_DOCKS_MAX_BYTES checked first)
 		{"src/core/dry_dock.odin", "dry_dock_resources_parse", "jg.unmarshal_string", "", ""}, // a command's resources: objects the command parser already read (a socket line, socket_line_max)
-		{"src/core/tool_catalog.odin", "catalog_load", "jg.unmarshal_string", "", ""}, // <data_dir>/tool-catalog.json (json_store_load size-capped)
-		{"src/core/tool_catalog.odin", "instruction_evidence_load", "jg.unmarshal_string", "", ""}, // <data_dir>/instruction-plans/evidence.json (json_store_load size-capped)
+		{"src/core/tool_catalog.odin", "catalog_load_disk", "jg.unmarshal_string", "", ""}, // <data_dir>/tool-catalog.json (json_store_load size-capped)
+		{"src/core/tool_catalog.odin", "instruction_evidence_load_disk", "jg.unmarshal_string", "", ""}, // <data_dir>/instruction-plans/evidence.json (json_store_load size-capped)
 		{"src/core/harness_project.odin", "project_harness_decode", "jg.unmarshal_string", "", ""}, // project-harnesses.json: w08_read or verified ledger backup (regular files, size-capped)
-		{"src/core/setup_templates.odin", "templates_load", "jg.unmarshal_string", "", ""}, // <data_dir>/setup-templates.json (json_store_load size-capped)
+		{"src/core/setup_templates.odin", "templates_load_disk", "jg.unmarshal_string", "", ""}, // <data_dir>/setup-templates.json (json_store_load size-capped)
 		{"src/core/mod_exec.odin", "mod_exec_env", "jg.parse_string", "", ""}, // mod_exec's env: an object the command parser already read (a socket line, socket_line_max)
 		{"src/core/harness_overlay.odin", "overlay_store_load_locked", "jg.parse_string", "", ""}, // <data_dir>/harness-overlays.json (0600, HARNESS_OVERLAYS_MAX_BYTES)
 		{"src/core/skills.odin", "skills_stats_load_locked", "jg.parse_string", "", ""}, // local metrics/skill-stats.json (0600, size-capped)

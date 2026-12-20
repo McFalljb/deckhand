@@ -768,107 +768,7 @@ mod_sanitize_label :: proc(s: string, max_bytes: int, allocator := context.temp_
 	return allocator == context.temp_allocator ? cut : strings.clone(cut, allocator)
 }
 
-// ---- strict zero-dependency mod.toml parser ----
-
-toml_strip_comment :: proc(line: string) -> string {
-	in_str := false
-	esc := false
-	for i in 0 ..< len(line) {
-		ch := line[i]
-		if esc {
-			esc = false
-			continue
-		}
-		if in_str {
-			if ch == '\\' do esc = true
-			else if ch == '"' do in_str = false
-			continue
-		}
-		if ch == '"' {
-			in_str = true
-		} else if ch == '#' {
-			return line[:i]
-		}
-	}
-	return line
-}
-
-toml_parse_string :: proc(raw: string, allocator := context.temp_allocator) -> (val: string, ok: bool) {
-	s := strings.trim_space(raw)
-	if len(s) < 2 || s[0] != '"' || s[len(s) - 1] != '"' do return "", false
-	b := strings.builder_make(allocator)
-	i := 1
-	end := len(s) - 1
-	for i < end {
-		ch := s[i]
-		if ch == '\\' {
-			if i + 1 >= end do return "", false
-			nxt := s[i + 1]
-			switch nxt {
-			case '"':  strings.write_byte(&b, '"')
-			case '\\': strings.write_byte(&b, '\\')
-			case 'n':  strings.write_byte(&b, '\n')
-			case 'r':  strings.write_byte(&b, '\r')
-			case 't':  strings.write_byte(&b, '\t')
-			case:      return "", false
-			}
-			i += 2
-			continue
-		}
-		if ch == '"' || ch < 0x20 do return "", false
-		strings.write_byte(&b, ch)
-		i += 1
-	}
-	return strings.to_string(b), true
-}
-
-toml_parse_string_array :: proc(raw: string, allocator := context.temp_allocator) -> (items: []string, ok: bool) {
-	s := strings.trim_space(raw)
-	if len(s) < 2 || s[0] != '[' || s[len(s) - 1] != ']' do return nil, false
-	inner := strings.trim_space(s[1:len(s) - 1])
-	out := make([dynamic]string, 0, 4, allocator)
-	if inner == "" do return out[:], true
-
-	i := 0
-	for i < len(inner) {
-		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == '\n' || inner[i] == '\r') do i += 1
-		if i >= len(inner) do break
-		if inner[i] != '"' do return nil, false
-		start := i
-		i += 1
-		esc := false
-		closed := false
-		for i < len(inner) {
-			ch := inner[i]
-			if esc {
-				esc = false
-				i += 1
-				continue
-			}
-			if ch == '\\' {
-				esc = true
-				i += 1
-				continue
-			}
-			if ch == '"' {
-				i += 1
-				closed = true
-				break
-			}
-			i += 1
-		}
-		if !closed do return nil, false
-		str_val, sok := toml_parse_string(inner[start:i], allocator)
-		if !sok do return nil, false
-		append(&out, str_val)
-		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == '\n' || inner[i] == '\r') do i += 1
-		if i < len(inner) {
-			if inner[i] != ',' do return nil, false
-			i += 1
-		}
-	}
-	return out[:], true
-}
+// ---- strict zero-dependency mod.toml parser (shared scanner in toml.odin) ----
 
 // Parses and strictly validates a mod.toml manifest.
 // Rejects unknown keys, unknown capabilities, invalid mod_id, bad api version,
@@ -887,38 +787,18 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	has_id, has_ver, has_api := false, false, false
 
-	lines := strings.split_lines(toml_src, context.temp_allocator)
-	i := 0
-	for i < len(lines) {
-		line := strings.trim_space(toml_strip_comment(lines[i]))
-		i += 1
-		if line == "" do continue
-
-		if strings.has_prefix(line, "[") {
-			if line == "[mod]" do continue
-			return {}, false, fmt.tprintf("unsupported TOML section %q", line)
+	it := toml_flat_iter_init(toml_src, strict_basic_strings = true, allocator = context.temp_allocator)
+	for entry in toml_flat_next(&it, context.temp_allocator) {
+		switch entry.kind {
+		case .Table:
+			if entry.line == "[mod]" do continue
+			return {}, false, fmt.tprintf("unsupported TOML section %q", entry.line)
+		case .Malformed:
+			return {}, false, fmt.tprintf("malformed line in mod.toml: %q", cut_utf8(entry.line, 40))
+		case .Key_Value:
 		}
 
-		eq := strings.index_byte(line, '=')
-		if eq <= 0 do return {}, false, fmt.tprintf("malformed line in mod.toml: %q", cut_utf8(line, 40))
-		key := strings.trim_space(line[:eq])
-		val_raw := strings.trim_space(line[eq + 1:])
-
-		// Allow multi-line array values `[ ... ]`
-		if strings.has_prefix(val_raw, "[") && !strings.has_suffix(val_raw, "]") {
-			ab := strings.builder_make(context.temp_allocator)
-			strings.write_string(&ab, val_raw)
-			for i < len(lines) {
-				nxt := strings.trim_space(toml_strip_comment(lines[i]))
-				i += 1
-				if nxt == "" do continue
-				strings.write_byte(&ab, ' ')
-				strings.write_string(&ab, nxt)
-				if strings.has_suffix(nxt, "]") do break
-			}
-			val_raw = strings.to_string(ab)
-		}
-
+		key, val_raw := entry.key, entry.raw
 		if key in seen do return {}, false, fmt.tprintf("duplicate key %q in mod.toml", key)
 		seen[key] = true
 
@@ -2447,7 +2327,33 @@ mod_prompt_cancel_for_mod :: proc(mod_id: string) {
 
 // ---- command handlers ----
 
-apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
+// Rounds v to match `fmt.sbprintf("%.4f", v)` + `strconv.parse_f64` bit-for-bit
+// (round-half-to-even, preserving -0.0 sign bit, zero heap allocations).
+@(private = "package")
+mod_round_metric :: proc(v: f64) -> f64 {
+	if math.is_nan(v) || math.is_inf(v, 0) || math.abs(v) >= 4.503599627370496e15 do return v
+	buf: [64]u8
+	s := fmt.bprintf(buf[:], "%.4f", v)
+	parsed, ok := strconv.parse_f64(s)
+	if !ok do return v
+	if parsed == 0 && strings.has_prefix(s, "-") && !math.sign_bit(parsed) {
+		return math.copy_sign(f64(0), f64(-1))
+	}
+	return parsed
+}
+
+@(private = "file")
+mod_caps_names :: proc(caps: Mod_Caps, allocator := context.temp_allocator) -> []string {
+	if caps == {} do return nil
+	out := make([dynamic]string, 0, card(caps), allocator)
+	for c in Mod_Cap {
+		if c in caps do append(&out, enum_wire_name(c))
+	}
+	return out[:]
+}
+
+@(private = "package")
+mod_list_collect :: proc(allocator := context.temp_allocator) -> (out: Atlas_Wire_Mod_List) {
 	mod_host_ensure_init()
 	ids := make([dynamic]string, 0, len(mod_host.mods), context.temp_allocator)
 	for id, _ in mod_host.mods do append(&ids, id)
@@ -2460,14 +2366,14 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		cmd_counts_ptr = &cmd_counts
 	}
 
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"enabled":`)
-	strings.write_string(&b, state.settings.mods_enabled ? "true" : "false")
-	strings.write_string(&b, `,"paused":`)
-	strings.write_string(&b, state.settings.mods_paused ? "true" : "false")
-	strings.write_string(&b, `,"dial":`)
-	json_quote(&b, SAFETY_DIAL_NAMES[safety_dial_of(.Mods)])
-	strings.write_string(&b, `,"mods":[`)
+	out = {
+		enabled = state.settings.mods_enabled,
+		paused  = state.settings.mods_paused,
+		dial    = SAFETY_DIAL_NAMES[safety_dial_of(.Mods)],
+	}
+	if len(ids) == 0 do return
+
+	mods := make([]Atlas_Wire_Mod, len(ids), allocator)
 	for id, idx in ids {
 		r := mod_host.mods[id]
 		dm := mod_display_manifest(r)
@@ -2483,57 +2389,117 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		pending_caps := r.has_candidate ? r.candidate.manifest.capabilities : Mod_Caps{}
 		err_txt := r.last_error != "" ? r.last_error : r.disk_error
 		cur_metric := mod_effective_current_metric(r, cmd_counts_ptr)
+		shown := r.has_approved ? &r.approved.manifest : dm
 
+		actions := make([dynamic]Atlas_Wire_Mod_Action, 0, 0, allocator)
+		for act in state.mod_actions {
+			if act.mod_id != id do continue
+			append(&actions, Atlas_Wire_Mod_Action{
+				action_id = strings.clone(act.action_id, allocator),
+				title     = strings.clone(act.title, allocator),
+				subtitle  = strings.clone(act.subtitle, allocator),
+			})
+		}
+
+		mods[idx] = {
+			id                = strings.clone(r.id, allocator),
+			name              = strings.clone(name, allocator),
+			version           = strings.clone(ver, allocator),
+			description       = strings.clone(desc, allocator),
+			created_by        = strings.clone(cby, allocator),
+			claim             = strings.clone(claim, allocator),
+			metric            = strings.clone(metric, allocator),
+			status            = enum_wire_name(st),
+			hold              = enum_wire_name(r.hold),
+			hash              = strings.clone(cur_hash, allocator),
+			approved_hash     = r.has_approved ? strings.clone(r.approved.hash, allocator) : "",
+			has_previous      = r.has_prev_backup,
+			caps              = mod_caps_names(approved_caps, allocator),
+			pending_caps      = mod_caps_names(pending_caps, allocator),
+			errors            = r.error_count,
+			use_count         = r.use_count,
+			error_count_total = r.error_count_total,
+			total_ms          = r.total_ms,
+			last_used_ts      = r.last_used_ts,
+			first_seen_ts     = r.first_seen_ts,
+			baseline_metric   = mod_round_metric(r.baseline_metric),
+			current_metric    = mod_round_metric(cur_metric),
+			archived          = r.archived,
+			last_error        = strings.clone(err_txt, allocator),
+			host_mode         = enum_wire_name(r.host_mode),
+			icon              = shown != nil && shown.icon != "" ? strings.clone(shown.icon, allocator) : MOD_ICON_DEFAULT,
+			open              = r.has_approved && r.approved.manifest.open != "" ? strings.clone(r.approved.manifest.open, allocator) : "details",
+			actions           = actions[:],
+		}
+	}
+	out.mods = mods
+	return
+}
+
+apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
+	out := mod_list_collect(context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"enabled":`)
+	strings.write_string(&b, out.enabled ? "true" : "false")
+	strings.write_string(&b, `,"paused":`)
+	strings.write_string(&b, out.paused ? "true" : "false")
+	strings.write_string(&b, `,"dial":`)
+	json_quote(&b, out.dial)
+	strings.write_string(&b, `,"mods":[`)
+	for m, idx in out.mods {
 		if idx > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"id":`)
-		json_quote(&b, r.id)
+		json_quote(&b, m.id)
 		strings.write_string(&b, `,"name":`)
-		json_quote(&b, name)
+		json_quote(&b, m.name)
 		strings.write_string(&b, `,"version":`)
-		json_quote(&b, ver)
+		json_quote(&b, m.version)
 		strings.write_string(&b, `,"description":`)
-		json_quote(&b, desc)
+		json_quote(&b, m.description)
 		strings.write_string(&b, `,"created_by":`)
-		json_quote(&b, cby)
+		json_quote(&b, m.created_by)
 		strings.write_string(&b, `,"claim":`)
-		json_quote(&b, claim)
+		json_quote(&b, m.claim)
 		strings.write_string(&b, `,"metric":`)
-		json_quote(&b, metric)
+		json_quote(&b, m.metric)
 		strings.write_string(&b, `,"status":`)
-		json_quote(&b, enum_wire_name(st))
+		json_quote(&b, m.status)
 		strings.write_string(&b, `,"hold":`)
-		json_quote(&b, enum_wire_name(r.hold))
+		json_quote(&b, m.hold)
 		strings.write_string(&b, `,"hash":`)
-		json_quote(&b, cur_hash)
+		json_quote(&b, m.hash)
 		// the approved version's own (hash is a waiting version's while one waits): what Enable
 		// sends, so re-enabling a held mod never approves what waits (apply_mod_approve)
 		strings.write_string(&b, `,"approved_hash":`)
-		json_quote(&b, r.has_approved ? r.approved.hash : "")
+		json_quote(&b, m.approved_hash)
 		// mod_revert has an earlier version to go back to (else it only turns the mod off)
-		fmt.sbprintf(&b, `,"has_previous":%v`, r.has_prev_backup)
-		strings.write_string(&b, `,"caps":`)
-		strings.write_string(&b, mod_caps_json(approved_caps, context.temp_allocator))
-		strings.write_string(&b, `,"pending_caps":`)
-		strings.write_string(&b, mod_caps_json(pending_caps, context.temp_allocator))
-		strings.write_string(&b, `,"errors":`)
-		strings.write_int(&b, r.error_count)
+		fmt.sbprintf(&b, `,"has_previous":%v`, m.has_previous)
+		strings.write_string(&b, `,"caps":[`)
+		for cap, ci in m.caps {
+			if ci > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, cap)
+		}
+		strings.write_string(&b, `],"pending_caps":[`)
+		for cap, ci in m.pending_caps {
+			if ci > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, cap)
+		}
+		strings.write_string(&b, `],"errors":`)
+		strings.write_int(&b, m.errors)
 		fmt.sbprintf(&b, `,"use_count":%d,"error_count_total":%d,"total_ms":%d,"last_used_ts":%d,"first_seen_ts":%d,"baseline_metric":%.4f,"current_metric":%.4f,"archived":%v`,
-			r.use_count, r.error_count_total, r.total_ms, r.last_used_ts, r.first_seen_ts, r.baseline_metric, cur_metric, r.archived)
+			m.use_count, m.error_count_total, m.total_ms, m.last_used_ts, m.first_seen_ts, m.baseline_metric, m.current_metric, m.archived)
 		strings.write_string(&b, `,"last_error":`)
-		json_quote(&b, err_txt)
+		json_quote(&b, m.last_error)
 		strings.write_string(&b, `,"host_mode":`)
-		json_quote(&b, enum_wire_name(r.host_mode))
+		json_quote(&b, m.host_mode)
 		// its card (mod_open.odin): the glyph, and what a click does, from the version you approved
 		// only (a pending one changes neither until you approve it)
-		shown := r.has_approved ? &r.approved.manifest : dm
 		strings.write_string(&b, `,"icon":`)
-		json_quote(&b, shown != nil && shown.icon != "" ? shown.icon : MOD_ICON_DEFAULT)
+		json_quote(&b, m.icon)
 		strings.write_string(&b, `,"open":`)
-		json_quote(&b, r.has_approved && r.approved.manifest.open != "" ? r.approved.manifest.open : "details")
+		json_quote(&b, m.open)
 		strings.write_string(&b, `,"actions":[`)
-		ac := 0
-		for act in state.mod_actions {
-			if act.mod_id != id do continue
+		for act, ac in m.actions {
 			if ac > 0 do strings.write_byte(&b, ',')
 			strings.write_string(&b, `{"action_id":`)
 			json_quote(&b, act.action_id)
@@ -2542,7 +2508,6 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 			strings.write_string(&b, `,"subtitle":`)
 			json_quote(&b, act.subtitle)
 			strings.write_byte(&b, '}')
-			ac += 1
 		}
 		strings.write_string(&b, "]}")
 	}

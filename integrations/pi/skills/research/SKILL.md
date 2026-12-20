@@ -35,7 +35,7 @@ Your agent prompt's format: Bottom line, Findings & tradeoffs, Sources, Gaps / u
 ```ts
 subagent({ agent: "deckhand.researcher", task: "<brief>", cwd: "<repo>", async: true })
 ```
-Run in parallel with other independent research angles when a question spans distinct domains. Keep working; the report arrives asynchronously.
+Run in parallel with siblings when a question spans distinct domains, assigning each sibling a distinct non-overlapping angle. Pick frontier vs fast/low-cost models based on depth vs breadth (frontier remains the default for deep research; never force flash models for deep research). Keep working; the report arrives asynchronously.
 
 ## 4. Synthesize
 Verify key claims and version compatibility against the local codebase before recommending a path to the user.

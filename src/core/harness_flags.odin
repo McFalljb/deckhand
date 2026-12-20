@@ -68,14 +68,7 @@ flags_join :: proc(args: []string) -> string {
 
 // Why these flags cannot go to a harness's tab ("" = they can): its own rule.
 harness_args_check :: proc(h: Harness, args: []string) -> string {
-	switch h {
-	case .Claude:  return claude_args_check(args)
-	case .Codex:   return codex_args_check(args)
-	case .Agy:     return agy_args_check(args)
-	case .Copilot: return copilot_args_check(args)
-	case .Pi:      return pi_args_check(args)
-	}
-	return ""
+	return harness_spec(h).args_check(args)
 }
 
 // ---- pi ----
@@ -183,12 +176,14 @@ flag_key :: proc(h: Harness, a, next: string) -> string {
 	if len(a) < 2 || a[0] != '-' do return ""
 	name, _, val := strings.partition(a, "=")
 	has_val := strings.contains(a, "=")
-	if h == .Codex && a[1] != '-' {
+	expand := harness_spec(h).short_flag
+	if expand == nil do return name
+	if a[1] != '-' {
 		name = a[:2]
 		val, has_val = strings.trim_prefix(a[2:], "="), len(a) > 2
 	}
-	if h == .Codex do name = codex_flag_long(name)
-	if h == .Codex && name == "--config" {
+	name = expand(name)
+	if name == "--config" {
 		kv := has_val ? val : next
 		key, _, _ := strings.partition(kv, "=")
 		return strings.concatenate({"--config:", strings.trim(strings.trim_space(key), `"'`)}, context.temp_allocator)
@@ -206,11 +201,11 @@ harness_flag_summary :: proc(h: Harness, args: []string) -> (count: int, model, 
 		count += 1
 		_, eq, v := strings.partition(a, "=")
 		if eq == "" do v = next
-		if h == .Codex && a[1] != '-' && len(a) > 2 do v = strings.trim_prefix(a[2:], "=")
+		if harness_spec(h).short_flag != nil && a[1] != '-' && len(a) > 2 do v = strings.trim_prefix(a[2:], "=")
 		switch key {
 		case "--model":
 			model = v
-			if h == .Pi {
+			if harness_spec(h).model_thinking {
 				// Unlike Atlas, pi's CLI accepts unqualified names too (demo:high).
 				if i := strings.last_index_byte(v, ':'); i > 0 && agent_thinking_valid(v[i+1:]) {
 					model, thinking = v[:i], strings.to_lower(v[i+1:], context.temp_allocator)
@@ -249,21 +244,22 @@ harness_options :: proc(h: Harness, args: []string) -> []string {
 			append(&out, a)
 			continue
 		}
-		if !strings.contains(a, "=") && !(h == .Codex && a[1] != '-' && len(a) > 2) && !strings.has_prefix(next, "-") do i += 1
+		if !strings.contains(a, "=") && !(harness_spec(h).short_flag != nil && a[1] != '-' && len(a) > 2) && !strings.has_prefix(next, "-") do i += 1
 	}
 	return out[:]
 }
+
+pi_thinking_flag :: proc(level: string) -> [2]string {return {"--thinking", level}}
+effort_flag :: proc(level: string) -> [2]string {return {"--effort", level}}
+codex_thinking_flag :: proc(level: string) -> [2]string {return {"-c", fmt.tprintf(`model_reasoning_effort="%s"`, level)}}
 
 harness_model_args :: proc(h: Harness, model, thinking: string, options: []string) -> []string {
 	out := make([dynamic]string, 0, len(options)+4, context.temp_allocator)
 	append(&out, ..options)
 	if model != "" do append(&out, "--model", model)
 	if thinking != "" {
-		switch h {
-		case .Pi: append(&out, "--thinking", thinking)
-		case .Codex: append(&out, "-c", fmt.tprintf(`model_reasoning_effort="%s"`, thinking))
-		case .Claude, .Agy, .Copilot: append(&out, "--effort", thinking)
-		}
+		pair := harness_spec(h).thinking_flag(thinking)
+		append(&out, pair[0], pair[1])
 	}
 	return out[:]
 }
@@ -271,7 +267,7 @@ harness_model_args :: proc(h: Harness, model, thinking: string, options: []strin
 harness_model_check :: proc(h: Harness, model, thinking: string) -> string {
 	if strings.has_prefix(model, "-") || strings.contains_any(model, " \t\r\n\x00") do return "use one model id, not a flag"
 	if thinking != "" {
-		if h == .Pi && !agent_thinking_valid(thinking) do return "unknown pi thinking level"
+		if harness_spec(h).model_thinking && !agent_thinking_valid(thinking) do return "unknown pi thinking level"
 		for c in thinking do if c < 'a' || c > 'z' do return "use a thinking level, not a flag"
 	}
 	args := harness_model_args(h, model, thinking, nil)
@@ -301,18 +297,12 @@ harness_with_defaults :: proc(h: Harness, args: []string, choice := Project_Harn
 		options := harness_options(h, defaults)
 		if choice.flags != "" {
 			options, _ = flags_split(choice.flags)
-			if !user && h != .Pi {
+			if spec := harness_spec(h); !user && !spec.all_options_safe {
 				// Only known, standalone switches. In particular do not replay
 				// permission modes, mounts, agent definitions or free-form config.
 				safe := make([dynamic]string, context.temp_allocator)
 				for a in options {
-					switch h {
-					case .Claude:  if a == "--verbose" do append(&safe, a)
-					case .Codex:   if a == "--no-alt-screen" || a == "--strict-config" do append(&safe, a)
-					case .Agy:     if a == "--sandbox" do append(&safe, a)
-					case .Copilot: if a == "--no-auto-update" do append(&safe, a)
-					case .Pi:
-					}
+					for allowed in spec.safe_options do if a == allowed do append(&safe, a)
 				}
 				options = safe[:]
 			}
@@ -322,7 +312,7 @@ harness_with_defaults :: proc(h: Harness, args: []string, choice := Project_Harn
 	if len(defaults) == 0 do return args
 	named := make(map[string]bool, context.temp_allocator)
 	for a, i in args do if k := launch_key(h, a, i + 1 < len(args) ? args[i + 1] : ""); k != "" do named[k] = true
-	if h == .Pi {
+	if harness_spec(h).model_thinking {
 		_, _, level := harness_flag_summary(h, args)
 		if level != "" do named["--thinking"] = true
 	}

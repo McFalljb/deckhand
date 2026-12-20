@@ -565,29 +565,16 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	has_name := false
 	out.restart, out.start = .On_Failure, .Deckhand
-	lines := strings.split_lines(toml_src, context.temp_allocator)
-	for i := 0; i < len(lines); {
-		line := strings.trim_space(toml_strip_comment(lines[i]))
-		i += 1
-		if line == "" do continue
-		if strings.has_prefix(line, "[") do return {}, false, fmt.tprintf("sections are not allowed in service.toml: %q", cut_utf8(line, 40))
-		eq := strings.index_byte(line, '=')
-		if eq <= 0 do return {}, false, fmt.tprintf("malformed line in service.toml: %q", cut_utf8(line, 40))
-		key := strings.trim_space(line[:eq])
-		raw := strings.trim_space(line[eq + 1:])
-		if strings.has_prefix(raw, "[") && !strings.has_suffix(raw, "]") {
-			ab := strings.builder_make(context.temp_allocator)
-			strings.write_string(&ab, raw)
-			for i < len(lines) {
-				nxt := strings.trim_space(toml_strip_comment(lines[i]))
-				i += 1
-				if nxt == "" do continue
-				strings.write_byte(&ab, ' ')
-				strings.write_string(&ab, nxt)
-				if strings.has_suffix(nxt, "]") do break
-			}
-			raw = strings.to_string(ab)
+	it := toml_flat_iter_init(toml_src, strict_basic_strings = true, allocator = context.temp_allocator)
+	for entry in toml_flat_next(&it, context.temp_allocator) {
+		switch entry.kind {
+		case .Table:
+			return {}, false, fmt.tprintf("sections are not allowed in service.toml: %q", cut_utf8(entry.line, 40))
+		case .Malformed:
+			return {}, false, fmt.tprintf("malformed line in service.toml: %q", cut_utf8(entry.line, 40))
+		case .Key_Value:
 		}
+		key, raw := entry.key, entry.raw
 		if key in seen do return {}, false, fmt.tprintf("duplicate key %q in service.toml", key)
 		seen[key] = true
 		str :: proc(raw, key: string) -> (string, bool, string) {
@@ -689,22 +676,13 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 
 // `[8787, 8788]`: at most 8 different ports from 1024 to 65535.
 service_parse_ports :: proc(raw: string) -> (ports: []int, ok: bool) {
-	s := strings.trim_space(raw)
-	if len(s) < 2 || s[0] != '[' || s[len(s) - 1] != ']' do return nil, false
-	inner := strings.trim_space(s[1:len(s) - 1])
-	out := make([dynamic]int, context.temp_allocator)
-	if inner == "" do return out[:], true
-	for part in strings.split(inner, ",", context.temp_allocator) {
-		p := strings.trim_space(part)
-		if p == "" do return nil, false
-		for c in transmute([]u8)p do if c < '0' || c > '9' do return nil, false
-		n, nok := strconv.parse_int(p, 10)
-		if !nok || n < 1024 || n > 65535 do return nil, false
-		for x in out do if x == n do return nil, false
-		append(&out, n)
+	nums, nok := toml_parse_int_array(raw, context.temp_allocator, unsigned_only = true, allow_trailing_comma = false)
+	if !nok || len(nums) > SERVICE_PORTS_MAX do return nil, false
+	for n, i in nums {
+		if n < 1024 || n > 65535 do return nil, false
+		for j in 0 ..< i do if nums[j] == n do return nil, false
 	}
-	if len(out) > SERVICE_PORTS_MAX do return nil, false
-	return out[:], true
+	return nums, true
 }
 
 service_port_listed :: proc(ports: []int, p: int) -> bool {

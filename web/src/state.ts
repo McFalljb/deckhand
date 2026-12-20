@@ -89,36 +89,6 @@ export interface MachineView {
   os?: string;
 }
 
-// The browser's sections (src/core/web_view.odin): the views the core computes for a browser,
-// keyed so a delta carries only the rows that changed.
-//   web: the small part; webo:<id> an open session's row; webm other machines; webtree the
-//   Projects tree's order [[key, depth, kids, forced]]; webp:<key> a tree row; websl:<p> a
-//   project's session ids in order, webs:<p>:<id> its rows; webcl / webc:<id> the Chats;
-//   webbars the tabs' bars as text (app/bars.ts); webst:<id> an open session's status marks
-//   {from, tabs {<tab>: [dot, mark, progress %, msg]}} (status.ts).
-export interface WebProjectRow {
-  key: string;
-  id: number; // 0: a group row (its folder in path)
-  name: string;
-  path: string;
-  depth: number;
-  kids: number; // nested folders shown
-  forced: boolean; // open whatever the page folded (the filter, waiting work)
-  pin: number;
-  hidden: boolean;
-}
-export interface WebSessionRow {
-  id: string;
-  label: string;
-  open: number;
-  pin: number;
-  hidden: boolean;
-  dot: string;
-  claude: boolean;
-  codex: boolean;
-  harness?: string;
-  modified: number;
-}
 // A Lua mod's panel for a session (0: every session): a table, Markdown or buttons (mods section).
 export interface ModPanelButton {
   action_id: string;
@@ -141,19 +111,6 @@ export interface WebAttention {
   session: number;
   group: "needs_you" | "finished" | "working" | "idle";
   tab: number;
-}
-export interface WebTitle {
-  title: string;
-  place: string;
-  chat: boolean;
-  at: number; // Unix ns, 0 "new"
-  mod_color?: string;
-  mod_icon?: string;
-}
-export interface WebMachine {
-  no: number;
-  open: number[];
-  projects: { id: number; depth: number; name: string }[];
 }
 export interface WebView {
   fleet: { waiting: number; errors: number; unseen: number; working: number };
@@ -262,7 +219,6 @@ export class Store {
   applyFull(msg: Json): boolean {
     if (!msg || typeof msg.state !== "object" || msg.state === null) return false;
     this.sections = new Map(Object.entries(msg.state));
-    this.rowsStamp++;
     this.marksStamp++;
     this.version = Number(msg.version) || 0;
     this.stale = false;
@@ -276,7 +232,6 @@ export class Store {
     if (!msg || typeof msg.sections !== "object" || msg.sections === null) return false;
     if (this.sections.size === 0) return false;
     for (const [k, v] of Object.entries(msg.sections)) {
-      if (k.startsWith("webp:")) this.rowsStamp++;
       if (k.startsWith("webst:")) this.marksStamp++;
       if (v === null) this.sections.delete(k);
       else this.sections.set(k, v);
@@ -354,44 +309,6 @@ export class Store {
   get web(): WebView | null {
     return this.sections.get("web") ?? null;
   }
-  webTitle(id: number): WebTitle | undefined {
-    return this.sections.get("webo:" + id);
-  }
-  get webMachines(): WebMachine[] {
-    return this.sections.get("webm") ?? [];
-  }
-  // The Projects tree in the core's order, every row that passes the filter (folding is the page's).
-  get webTree(): WebProjectRow[] {
-    const t = this.sections.get("webtree");
-    if (t !== this.treeOf) {
-      this.treeOf = t;
-      this.treeRowsAt = -1;
-    }
-    if (this.treeRowsAt !== this.rowsStamp) {
-      // the order or a row changed: the rows again from their sections (a key alone: depth 0)
-      this.treeRows = (Array.isArray(t) ? t : []).map((e: string | [string, number, number, number]) => {
-        const [key, depth, kids, forced] = typeof e === "string" ? [e, 0, 0, 0] : e;
-        return { key, depth, kids, forced: !!forced, id: 0, name: "", path: "", pin: -1, hidden: false, ...(this.sections.get("webp:" + key) ?? {}) };
-      });
-      this.treeRowsAt = this.rowsStamp;
-    }
-    return this.treeRows;
-  }
-  private treeOf: Json = undefined;
-  private treeRows: WebProjectRow[] = [];
-  private treeRowsAt = -1;
-  private rowsStamp = 0;
-  // A project's listed sessions (the ones the page opened: web_watch, and the selected one's).
-  webSessions(pid: number): WebSessionRow[] | null {
-    const ids = this.sections.get("websl:" + pid);
-    if (!Array.isArray(ids)) return null;
-    return ids.map((id: string) => ({ id, ...(this.sections.get(`webs:${pid}:${id}`) ?? {}) }));
-  }
-  get webChats(): WebSessionRow[] {
-    const ids = this.sections.get("webcl");
-    if (!Array.isArray(ids)) return [];
-    return ids.map((id: string) => ({ id, ...(this.sections.get("webc:" + id) ?? {}) }));
-  }
   get homeSession(): number {
     return this.sec("sessions").home ?? 0;
   }
@@ -427,10 +344,6 @@ export class Store {
       this.marksAt = this.marksStamp;
     }
     return this.marks.get(tabId);
-  }
-  // The tab an open session's row shows the mark of (0: none).
-  markFrom(sessionId: number): number {
-    return this.sections.get("webst:" + sessionId)?.from ?? 0;
   }
   private marks = new Map<number, [string, string, number, string?]>();
   private marksAt = -1;

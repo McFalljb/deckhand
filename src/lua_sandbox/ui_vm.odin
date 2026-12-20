@@ -29,10 +29,12 @@ package lua_sandbox
 // Budgets are per call (ui_budget_start): UI_DEFAULT_MAX_INSTRUCTIONS per render (§4.3: 2 M),
 // UI_DEFAULT_MAX_MEM for the VM (32 MiB; the bundled desk can grow on demand).
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:mem/virtual"
 import "core:slice"
@@ -68,6 +70,7 @@ UI_REG_VIEW_CACHE :: "__dh_ui_view_cache" // selector -> decoded Lua table (trus
 UI_REG_BACKING :: "__dh_ui_backing" // the table behind the read-only `ui` (ui.tokens)
 UI_REG_BASE :: "__dh_ui_base" // what a module's _ENV reads through: frozen stdlib, ui, deck
 UI_REG_ENV_MT :: "__dh_ui_env_mt" // every module _ENV's (protected) metatable
+UI_REG_FN_ID :: "__dh_ui_fn_id" // weak-keyed table (__mode="k"): closure -> monotonic u64 id (no ABA)
 
 // Registrations per VM: far below a u16 index (the host's component index), and each one a
 // bounded amount of host memory outside the Lua cap.
@@ -178,6 +181,7 @@ UI_VM :: struct {
 	keybindings: [dynamic]UI_Keybinding,
 	layouts:     [dynamic]UI_Named, // deck.ui.layout: modules "layout:<name>"
 	themes:      [dynamic]UI_Named, // deck.ui.theme: modules "theme:<id>"
+	next_fn_id:  u64, // monotonic closure id counter for UI_REG_FN_ID (prevents LClosure* ABA)
 	oom:         bool, // a call hit the memory cap: the VM is not used again (host calls refuse)
 }
 
@@ -192,16 +196,28 @@ UI_Component_Info :: struct {
 
 // What one render needs to know.
 UI_Render_In :: struct {
-	module:    string, // the component's module (registry key)
-	component: string, // its id (ctx.component)
-	placement: string, // the ui.use key, not the private state key
-	provider:  string,
-	trust:     uiir.Trust,
-	file:      string, // Node.src.file of what it makes
-	profile:   u8,
-	tokens:    [][2]string, // the theme's (sorted by name, unique)
-	original:  bool, // a wrapping replacement: ctx.original is offered
-	state_key: string,
+	module:      string, // the component's module (registry key)
+	component:   string, // its id (ctx.component)
+	placement:   string, // the ui.use key, not the private state key
+	provider:    string,
+	trust:       uiir.Trust,
+	file:        string, // Node.src.file of what it makes
+	profile:     u8,
+	tokens:      [][2]string, // the theme's (sorted by name, unique)
+	tokens_hash: u64, // optional precomputed hash of tokens (host passes g.theme_hash)
+	original:    bool, // a wrapping replacement: ctx.original is offered
+	state_key:   string,
+}
+
+// Props-hash memoization input/output for ui_vm_render: when has_prev is true and the canonical
+// hash of (props, st, profile, placement, original, ...) matches prev_hash, ui_vm_render sets
+// hit = true and skips render() and ui_walk_node() so the host can reuse its cached fragment.
+UI_Render_Memo :: struct {
+	has_prev:  bool, // input: caller holds a valid, non-failed fragment for prev_hash
+	prev_hash: u64,  // input: canonical hash of the cached fragment's render inputs
+	hashable:  bool, // output: current render inputs were canonically hashable
+	hash:      u64,  // output: canonical hash of current render inputs (valid when hashable)
+	hit:       bool, // output: has_prev && hashable && hash == prev_hash (render & walk skipped)
 }
 
 @(private = "file", thread_local)
@@ -1061,6 +1077,13 @@ ui_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
 	lua_createtable(L, 0, 16)
 	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_VIEW_CACHE)
+	// Weak-keyed closure -> monotonic u64 id table for ABA-free props/upvalue hashing.
+	lua_createtable(L, 0, 16)
+	lua_createtable(L, 0, 1)
+	lua_pushstring(L, "k")
+	lua_setfield(L, -2, "__mode")
+	lua_setmetatable(L, -2)
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_FN_ID)
 	pre := UI_PRELUDE
 	if luaL_loadbufferx(L, raw_data(pre), c.size_t(len(pre)), "@ui_prelude", "t") != LUA_OK do return lua_error(L)
 	lua_pcall(L, 0, 1, 0)
@@ -1654,11 +1677,354 @@ when ODIN_TEST {
 	ui_render_samples: map[string]UI_Render_Sample
 }
 
+// ---- canonical props/state hashing (props-hash memoization) ----
+
+UI_HASH_MAX_DEPTH  :: 32
+UI_HASH_MAX_VALUES :: 65536
+UI_HASH_MAX_FNS    :: 128
+
+@(private = "file")
+UI_HASH_TAG_NIL      :: u64(0x1111_1111_1111_1111)
+@(private = "file")
+UI_HASH_TAG_BOOL     :: u64(0x2222_2222_2222_2222)
+@(private = "file")
+UI_HASH_TAG_INT      :: u64(0x3333_3333_3333_3333)
+@(private = "file")
+UI_HASH_TAG_FLOAT    :: u64(0x4444_4444_4444_4444)
+@(private = "file")
+UI_HASH_TAG_STRING   :: u64(0x5555_5555_5555_5555)
+@(private = "file")
+UI_HASH_TAG_TABLE    :: u64(0x6666_6666_6666_6666)
+@(private = "file")
+UI_HASH_TAG_FN       :: u64(0x7777_7777_7777_7777)
+@(private = "file")
+UI_HASH_TAG_USERDATA :: u64(0x8888_8888_8888_8888)
+@(private = "file")
+UI_HASH_TAG_MODULE_ENV :: u64(0x9999_9999_9999_9999)
+
+@(private = "file")
+UI_Hash_Env_State :: struct {
+	vm:              ^UI_VM,
+	env_mt:          rawptr, // LUA_REGISTRYINDEX[UI_REG_ENV_MT]: module _ENV's protected metatable
+	fn_id_tbl:       c.int,  // positive stack index of LUA_REGISTRYINDEX[UI_REG_FN_ID]
+	module_env:      rawptr, // first module _ENV encountered during upvalue walk (hashed once at root)
+	module_env_slot: c.int,  // positive stack index holding module_env (nil until seen)
+	active_fns:      [UI_HASH_MAX_FNS]u64,
+	active_fn_count: int,
+	seen_fns:        [UI_HASH_MAX_FNS]u64,
+	fn_count:        int,
+	fn_acc1:         u64,
+	fn_acc2:         u64,
+	seen_tbls:       [128]struct {
+		ptr:  rawptr,
+		hash: u64,
+	},
+	tbl_count:       int,
+}
+
+@(private = "file")
+ui_fn_id_set_cb :: proc "c" (L: ^State) -> c.int {
+	// stack: 1 = UI_REG_FN_ID table, 2 = closure, 3 = integer id
+	lua_pushvalue(L, 2)
+	lua_pushvalue(L, 3)
+	lua_rawset(L, 1)
+	return 0
+}
+
+// Returns a monotonic, never-reused u64 ID for the Lua function at fn_abs using the weak-keyed
+// registry table UI_REG_FN_ID so GC + allocator pointer reuse cannot cause ABA collisions.
+@(private = "file")
+ui_fn_id_get :: proc(L: ^State, fn_abs: c.int, env: ^UI_Hash_Env_State) -> (u64, bool) {
+	if env.vm == nil || env.fn_id_tbl == 0 do return 0, false
+	if lua_checkstack(L, 5) == 0 do return 0, false
+	lua_pushvalue(L, fn_abs)
+	if lua_rawget(L, env.fn_id_tbl) == LUA_TNUMBER && lua_isinteger(L, -1) != 0 {
+		id := transmute(u64)lua_tointegerx(L, -1, nil)
+		lua_pop(L, 1)
+		return id, true
+	}
+	lua_pop(L, 1)
+	env.vm.next_fn_id += 1
+	id := env.vm.next_fn_id
+	lua_pushcfunction(L, ui_fn_id_set_cb)
+	lua_pushvalue(L, env.fn_id_tbl)
+	lua_pushvalue(L, fn_abs)
+	lua_pushinteger(L, transmute(i64)id)
+	st := lua_pcall(L, 3, 0, 0)
+	if st != LUA_OK do lua_pop(L, 1)
+	if ui_failed(env.vm, st) do return 0, false
+	return id, true
+}
+
+@(private = "file")
+ui_hash_splitmix :: proc "contextless" (x: u64) -> u64 {
+	z := x + 0x9e3779b97f4a7c15
+	z = (z ~ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ~ (z >> 27)) * 0x94d049bb133111eb
+	return z ~ (z >> 31)
+}
+
+@(private = "file")
+ui_hash_mix :: proc "contextless" (a, b: u64) -> u64 {
+	return ui_hash_splitmix(a ~ ui_hash_splitmix(b))
+}
+
+@(private = "file")
+ui_hash_str :: proc "contextless" (s: string) -> u64 {
+	b := transmute([]u8)s
+	n := len(b)
+	h := u64(0xcbf29ce484222325) ~ u64(n)
+	i := 0
+	#no_bounds_check for i + 8 <= n {
+		w := intrinsics.unaligned_load((^u64le)(&b[i]))
+		h = (h ~ u64(w)) * 0x100000001b3
+		i += 8
+	}
+	#no_bounds_check for i < n {
+		h = (h ~ u64(b[i])) * 0x100000001b3
+		i += 1
+	}
+	return ui_hash_mix(u64(n), h)
+}
+
+@(private = "file")
+ui_hash_empty_table :: proc "contextless" () -> u64 {
+	return ui_hash_mix(UI_HASH_TAG_TABLE, ui_hash_mix(0, ui_hash_mix(0, 0)))
+}
+
+@(private = "file")
+ui_hash_table :: proc(L: ^State, abs: c.int, depth: int, ancestors: ^[UI_HASH_MAX_DEPTH + 1]rawptr, visits: ^int, env: ^UI_Hash_Env_State = nil) -> (h: u64, ok: bool) {
+	if lua_checkstack(L, 4) == 0 do return 0, false
+	acc1, acc2, count: u64
+	lua_pushnil(L)
+	for lua_next(L, abs) != 0 {
+		kt := lua_type(L, -2)
+		kh: u64
+		kok := true
+		if kt == LUA_TSTRING {
+			ks, _ := lua_to_odin_string(L, -2)
+			visits^ += 1
+			if visits^ > UI_HASH_MAX_VALUES {
+				lua_pop(L, 2)
+				return 0, false
+			}
+			kh = ui_hash_mix(UI_HASH_TAG_STRING, ui_hash_str(ks))
+		} else if kt == LUA_TNUMBER && lua_isinteger(L, -2) != 0 {
+			visits^ += 1
+			if visits^ > UI_HASH_MAX_VALUES {
+				lua_pop(L, 2)
+				return 0, false
+			}
+			kh = ui_hash_mix(UI_HASH_TAG_INT, transmute(u64)lua_tointegerx(L, -2, nil))
+		} else {
+			kh, kok = ui_hash_lua_value(L, -2, depth + 1, ancestors, visits, env)
+			if !kok {
+				lua_pop(L, 2)
+				return 0, false
+			}
+		}
+		vh, vok := ui_hash_lua_value(L, -1, depth + 1, ancestors, visits, env)
+		lua_pop(L, 1) // pop value, keep key for next lua_next
+		if !vok {
+			lua_pop(L, 1) // pop key
+			return 0, false
+		}
+		eh := ui_hash_mix(kh ~ 0x9e3779b97f4a7c15, vh)
+		acc1 += eh
+		acc2 ~= ui_hash_splitmix(eh ~ 0xbf58476d1ce4e5b9)
+		count += 1
+	}
+	return ui_hash_mix(UI_HASH_TAG_TABLE, ui_hash_mix(count, ui_hash_mix(acc1, acc2))), true
+}
+
+// Canonically hashes the Lua value at idx without invoking metamethods (allocation-free for
+// env == nil; at most one UI_REG_FN_ID insert per newly seen closure for env != nil).
+// Order-independent for table keys (commutative wrapping sum + XOR of mixed entries + count),
+// distinguishes nil/bool/int/float/string/table (-0.0 == 0.0, canonical NaN), and returns
+// ok = false on cycles, metatables (including the lazy deck.view proxy), functions, userdata,
+// threads, excessive nesting, or visit overflow so those always miss cleanly.
+// When env != nil (walking the render closure's upvalues), frozen ui_proxy userdata and reachable
+// helper closures are traversed, while the module's _ENV table is recorded once (returning
+// UI_HASH_TAG_MODULE_ENV without recursing) and hashed at the root by ui_hash_render_inputs.
+@(private)
+ui_hash_lua_value :: proc(L: ^State, idx: c.int, depth: int, ancestors: ^[UI_HASH_MAX_DEPTH + 1]rawptr, visits: ^int, env: ^UI_Hash_Env_State = nil) -> (h: u64, ok: bool) {
+	visits^ += 1
+	if visits^ > UI_HASH_MAX_VALUES do return 0, false
+	abs := idx > 0 ? idx : lua_absindex(L, idx)
+	switch lua_type(L, abs) {
+	case LUA_TNIL:
+		return ui_hash_splitmix(UI_HASH_TAG_NIL), true
+	case LUA_TBOOLEAN:
+		return ui_hash_mix(UI_HASH_TAG_BOOL, lua_toboolean(L, abs) != 0 ? 1 : 0), true
+	case LUA_TNUMBER:
+		if lua_isinteger(L, abs) != 0 {
+			v := transmute(u64)lua_tointegerx(L, abs, nil)
+			return ui_hash_mix(UI_HASH_TAG_INT, v), true
+		}
+		f := lua_tonumberx(L, abs, nil)
+		bits: u64
+		if math.is_nan(f) {
+			bits = 0x7ff8_0000_0000_0000
+		} else if f == 0 {
+			bits = 0
+		} else {
+			bits = transmute(u64)f
+		}
+		return ui_hash_mix(UI_HASH_TAG_FLOAT, bits), true
+	case LUA_TSTRING:
+		s, _ := lua_to_odin_string(L, abs)
+		return ui_hash_mix(UI_HASH_TAG_STRING, ui_hash_str(s)), true
+	case LUA_TUSERDATA:
+		if env == nil do return 0, false
+		// In UI_VM, all full userdata are read-only frozen proxies created by ui_proxy.
+		return ui_hash_mix(UI_HASH_TAG_USERDATA, u64(uintptr(lua_topointer(L, abs)))), true
+	case LUA_TFUNCTION:
+		if env == nil do return 0, false
+		fn_id, id_ok := ui_fn_id_get(L, abs, env)
+		if !id_ok do return 0, false
+		id := ui_hash_mix(UI_HASH_TAG_FN, fn_id)
+		for i in 0 ..< env.active_fn_count do if env.active_fns[i] == fn_id do return 0, false
+		for i in 0 ..< env.fn_count do if env.seen_fns[i] == fn_id do return id, true
+		if env.active_fn_count >= UI_HASH_MAX_FNS || env.fn_count >= UI_HASH_MAX_FNS do return 0, false
+		if lua_checkstack(L, 4) == 0 do return 0, false
+		env.active_fns[env.active_fn_count] = fn_id
+		env.active_fn_count += 1
+		defer env.active_fn_count -= 1
+		up_h := id
+		for n := c.int(1); ; n += 1 {
+			if lua_getupvalue(L, abs, n) == nil do break
+			uh, uok := ui_hash_lua_value(L, -1, depth, ancestors, visits, env)
+			lua_pop(L, 1)
+			if !uok do return 0, false
+			up_h = ui_hash_mix(up_h, uh)
+		}
+		if env.fn_count >= UI_HASH_MAX_FNS do return 0, false
+		env.seen_fns[env.fn_count] = fn_id
+		env.fn_count += 1
+		env.fn_acc1 += up_h
+		env.fn_acc2 ~= ui_hash_splitmix(up_h ~ 0x94d049bb133111eb)
+		return id, true
+	case LUA_TTABLE:
+		if depth >= UI_HASH_MAX_DEPTH do return 0, false
+		ptr := lua_topointer(L, abs)
+		if lua_getmetatable(L, abs) != 0 {
+			mt_ptr := lua_topointer(L, -1)
+			lua_pop(L, 1)
+			if env != nil && env.env_mt != nil && mt_ptr == env.env_mt {
+				if env.module_env == nil {
+					env.module_env = ptr
+					lua_copy(L, abs, env.module_env_slot)
+				} else if ptr != env.module_env {
+					return 0, false
+				}
+				return ui_hash_splitmix(UI_HASH_TAG_MODULE_ENV), true
+			}
+			return 0, false
+		}
+		for i in 0 ..< depth do if ancestors[i] == ptr do return 0, false
+		if env != nil {
+			for i in 0 ..< env.tbl_count do if env.seen_tbls[i].ptr == ptr do return env.seen_tbls[i].hash, true
+		}
+		ancestors[depth] = ptr
+		th, tok := ui_hash_table(L, abs, depth, ancestors, visits, env)
+		if !tok do return 0, false
+		if env != nil && env.tbl_count < len(env.seen_tbls) {
+			env.seen_tbls[env.tbl_count] = {ptr, th}
+			env.tbl_count += 1
+		}
+		return th, true
+	case:
+		return 0, false
+	}
+}
+
+@(private)
+ui_hash_render_inputs :: proc(vm: ^UI_VM, props_idx, fn_idx: c.int, in_: UI_Render_In) -> (h: u64, hashable: bool) {
+	L := vm.L
+	props_abs := lua_absindex(L, props_idx)
+	fn_abs := lua_absindex(L, fn_idx)
+	ancestors: [UI_HASH_MAX_DEPTH + 1]rawptr
+	visits := 0
+	props_h, pok := ui_hash_lua_value(L, props_abs, 0, &ancestors, &visits)
+	if !pok do return 0, false
+
+	if lua_checkstack(L, 6) == 0 do return 0, false
+	st_h: u64
+	st_ok: bool
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
+	lua_push_odin_string(L, in_.state_key)
+	if lua_rawget(L, -2) == LUA_TTABLE {
+		st_h, st_ok = ui_hash_lua_value(L, -1, 0, &ancestors, &visits)
+	} else {
+		st_h, st_ok = ui_hash_empty_table(), true
+	}
+	lua_pop(L, 2)
+	if !st_ok do return 0, false
+
+	// Hash the render closure's reachable upvalues (module-level locals and module _ENV globals)
+	// so any component keeping module-scoped state (e.g. job_sheet's incoming/placed) misses
+	// whenever that state changes.
+	env_state := UI_Hash_Env_State{vm = vm}
+	if lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_ENV_MT) == LUA_TTABLE {
+		env_state.env_mt = lua_topointer(L, -1)
+	}
+	lua_pop(L, 1)
+	if lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_FN_ID) != LUA_TTABLE {
+		lua_pop(L, 1)
+		return 0, false
+	}
+	env_state.fn_id_tbl = lua_gettop(L)
+	lua_pushnil(L)
+	env_state.module_env_slot = lua_gettop(L)
+	defer lua_pop(L, 2)
+
+	fn_id, fok := ui_hash_lua_value(L, fn_abs, 0, &ancestors, &visits, &env_state)
+	if !fok do return 0, false
+	module_env_h: u64
+	if env_state.module_env != nil {
+		ancestors[0] = env_state.module_env
+		mh, mok := ui_hash_table(L, env_state.module_env_slot, 0, &ancestors, &visits, &env_state)
+		if !mok do return 0, false
+		module_env_h = mh
+	}
+	env_h := ui_hash_mix(fn_id, ui_hash_mix(module_env_h, ui_hash_mix(u64(env_state.fn_count), ui_hash_mix(env_state.fn_acc1, env_state.fn_acc2))))
+
+	tok_h := in_.tokens_hash
+	if tok_h == 0 && len(in_.tokens) > 0 {
+		tok_h = u64(0xcbf29ce484222325)
+		for t in in_.tokens {
+			tok_h = ui_hash_mix(tok_h, ui_hash_str(t[0]))
+			tok_h = ui_hash_mix(tok_h, ui_hash_str(t[1]))
+		}
+	}
+
+	h = ui_hash_str(in_.module)
+	h = ui_hash_mix(h, ui_hash_str(in_.component))
+	h = ui_hash_mix(h, ui_hash_str(in_.placement))
+	h = ui_hash_mix(h, ui_hash_str(in_.provider))
+	h = ui_hash_mix(h, ui_hash_str(in_.file))
+	flags := (u64(in_.profile) << 16) | (u64(in_.trust) << 8) | u64(in_.original ? 1 : 0)
+	h = ui_hash_mix(h, flags)
+	h = ui_hash_mix(h, tok_h)
+	h = ui_hash_mix(h, props_h)
+	h = ui_hash_mix(h, st_h)
+	h = ui_hash_mix(h, env_h)
+	return h, true
+}
+
 // Runs select(view) then render(props, st, ctx) (compact on the compact profile, when the
 // component has one) and copies the node it returns into a fragment tree (one provider, the
 // theme's tokens; ids from keys). touched: the host's view_fn records select's reads.
 // err (allocator's) names the file and line when Lua or the walker knows them.
-ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocator) -> (frag: uiir.Tree, err: string, line: u32) {
+// When memo != nil, hashes (props, st, profile, placement, original, closure upvalues, ...);
+// on match against memo.prev_hash (when memo.has_prev), sets memo.hit = true and skips
+// render() and ui_walk_node().
+ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocator, memo: ^UI_Render_Memo = nil) -> (frag: uiir.Tree, err: string, line: u32) {
+	if memo != nil {
+		memo.hashable = false
+		memo.hash = 0
+		memo.hit = false
+	}
 	if vm.oom do return {}, strings.clone(UI_OOM, allocator), 0
 	L := vm.L
 	top := lua_gettop(L)
@@ -1692,7 +2058,6 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 		lua_createtable(L, 0, 0)
 	}
 	props := lua_gettop(L)
-	when ODIN_TEST do if ui_render_samples.allocator.procedure != nil do selected = time.tick_now()
 
 	// render(props, st, ctx) -> node
 	fn: c.int = LUA_TNIL
@@ -1703,6 +2068,24 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 	if fn != LUA_TFUNCTION && ui_field(L, spec, "render") != LUA_TFUNCTION {
 		return {}, fmt.aprintf("%s: component %s has no render function", in_.file, in_.component, allocator = allocator), 0
 	}
+	fn_idx := lua_gettop(L)
+	if memo != nil {
+		memo.hash, memo.hashable = ui_hash_render_inputs(vm, props, fn_idx, in_)
+		if ui_failed(vm, LUA_OK) {
+			memo^ = {}
+			return {}, strings.clone(ui_call_error(vm, LUA_ERRMEM), allocator), 0
+		}
+		memo.hit = memo.has_prev && memo.hashable && memo.hash == memo.prev_hash
+		if memo.hit {
+			when ODIN_TEST do if ui_render_samples.allocator.procedure != nil {
+				sample := ui_render_samples[in_.component]
+				sample.select += time.tick_since(started)
+				ui_render_samples[in_.component] = sample
+			}
+			return {}, "", 0
+		}
+	}
+	when ODIN_TEST do if ui_render_samples.allocator.procedure != nil do selected = time.tick_now()
 	lua_pushvalue(L, props)
 	// st, read-only (render stays pure: the window's and the headless host's renders agree)
 	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_HELPERS)

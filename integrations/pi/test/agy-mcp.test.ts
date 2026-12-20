@@ -21,6 +21,7 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	readlinkSync,
 	renameSync as fsRenameSync,
@@ -69,8 +70,10 @@ import {
 	agyEnvFor,
 	dataRoot,
 	DECKHAND_NOTOOLS_AGENT_NAME,
+	DECKHAND_PI_AGENT_NAME,
 	ensureDeckhandFirstHook,
 	ensureNoToolsAgent,
+	ensurePiAgent,
 	prepareProfile,
 	profileOf,
 	type Account,
@@ -1485,10 +1488,10 @@ test("deferred tools, antigravity_deferred_tool proxy, hiddenDeclarations, abort
 
 // ============================================================================
 // 7. Profile layout, native plugin skill dedup, hooks.json lifecycle, and
-//    Atlas DECKHAND_NO_TOOLS=1 agent file + agyArgs
+//    managed session agent files + agyArgs
 // ============================================================================
 
-test("profile management: native plugin skill dedup, withdrawn deckhand-skills, hooks.json upgrades/opt-out/symlinks/inPlace, DECKHAND_NO_TOOLS=1 & agyArgs", async () => {
+test("profile management: native plugin skill dedup, withdrawn deckhand-skills, hooks.json upgrades/opt-out/symlinks/inPlace, session agents & agyArgs", async () => {
 	const W = createWitnesses();
 	const root = makeDir("prof-root-");
 	const fakeHome = makeDir("prof-home-");
@@ -1617,50 +1620,69 @@ test("profile management: native plugin skill dedup, withdrawn deckhand-skills, 
 	const inPlaceProf = prepareProfile(hRoot, { name: "own", method: "oauth-personal", dir: inPlaceDir }, fakeHome);
 	assert.equal(inPlaceProf.inPlace, true);
 	assert.equal(inPlaceProf.deckhandFirstHook, false);
+	assert.equal(inPlaceProf.piAgent, false);
 	assert.equal(existsSync(path.join(inPlaceDir, "config")), false);
 	W.hit("hooks_json_lifecycle");
 
-	// 7d. Atlas DECKHAND_NO_TOOLS=1 agent file + symlinks + inPlace + agyArgs matrix
+	// 7d. Each managed session installs only its own agent. Both share the same write safeguards.
+	const normalProf = prepareProfile(makeDir("normal-"), acct, fakeHome);
 	const ntRoot = makeDir("notools-");
-	const normalProf = prepareProfile(ntRoot, acct, fakeHome);
-	const agentFile = path.join(normalProf.geminiHome, "config", "agents", `${DECKHAND_NOTOOLS_AGENT_NAME}.md`);
-	assert.equal(normalProf.noToolsAgent, false);
-	assert.equal(existsSync(agentFile), false);
-
 	const ntProf = prepareProfile(ntRoot, acct, fakeHome, { noTools: true });
-	assert.equal(ntProf.noToolsAgent, true);
-	assert.equal(statSync(agentFile).mode & 0o777, 0o600);
-	assert.match(readFileSync(agentFile, "utf8"), /^---\nname: deckhand-notools\n[\s\S]*\ntools: \[\]\n---/);
-	utimesSync(agentFile, oldTime, oldTime);
-	const ntBefore = statSync(agentFile);
-	assert.equal(ensureNoToolsAgent(ntProf.geminiHome), true);
-	assert.equal(statSync(agentFile).ino, ntBefore.ino);
-	assert.equal(statSync(agentFile).mtimeMs, ntBefore.mtimeMs);
-
-	// Refuses symlinks on config/, config/agents/, and deckhand-notools.md
-	for (const kind of ["config", "agents", "file"] as const) {
-		const p = makeDir(`nt-sym-${kind}-`);
-		const tgt = kind === "file" ? path.join(TMP_ROOT, `nt-sym-file-${seq++}.md`) : makeDir(`nt-sym-${kind}-t-`);
-		if (kind === "config") symlinkSync(tgt, path.join(p, "config"));
-		else if (kind === "agents") {
-			mkdirSync(path.join(p, "config"), { mode: 0o700 });
-			symlinkSync(tgt, path.join(p, "config", "agents"));
+	assert.deepEqual([normalProf.piAgent, normalProf.noToolsAgent], [true, false]);
+	assert.deepEqual([ntProf.piAgent, ntProf.noToolsAgent], [false, true]);
+	for (const [profile, name, ensure] of [
+		[normalProf, DECKHAND_PI_AGENT_NAME, ensurePiAgent],
+		[ntProf, DECKHAND_NOTOOLS_AGENT_NAME, ensureNoToolsAgent],
+	] as const) {
+		const config = path.join(profile.geminiHome, "config");
+		const agents = path.join(config, "agents");
+		const agentFile = path.join(agents, `${name}.md`);
+		assert.deepEqual(readdirSync(agents), [`${name}.md`]);
+		for (const dir of [config, agents]) assert.equal(statSync(dir).mode & 0o777, 0o700);
+		assert.equal(statSync(agentFile).mode & 0o777, 0o600);
+		const content = readFileSync(agentFile, "utf8");
+		if (profile === normalProf) {
+			assert.match(content, /^---\nname: deckhand-pi\ndescription: .+\ninheritMcp: true\ntools: \[read_file, edit_file, write_file, run_command, manage_task\]\n---\n/);
 		} else {
-			writeFileSync(tgt, "keep-me\n", { mode: 0o600 });
-			mkdirSync(path.join(p, "config", "agents"), { recursive: true, mode: 0o700 });
-			symlinkSync(tgt, path.join(p, "config", "agents", `${DECKHAND_NOTOOLS_AGENT_NAME}.md`));
+			assert.match(content, /^---\nname: deckhand-notools\n[\s\S]*\ntools: \[\]\n---/);
 		}
-		assert.equal(ensureNoToolsAgent(p), false, `symlink ${kind} must be refused`);
-		if (kind === "file") assert.equal(readFileSync(tgt, "utf8"), "keep-me\n");
+		utimesSync(agentFile, oldTime, oldTime);
+		const before = statSync(agentFile);
+		assert.equal(ensure(profile.geminiHome), true);
+		assert.equal(statSync(agentFile).ino, before.ino);
+		assert.equal(statSync(agentFile).mtimeMs, before.mtimeMs);
+		writeFileSync(agentFile, "outdated");
+		assert.equal(ensure(profile.geminiHome), true);
+		assert.notEqual(statSync(agentFile).ino, before.ino, "replace atomically");
+		assert.equal(readFileSync(agentFile, "utf8"), content);
+
+		for (const component of ["config", "config/agents", `config/agents/${name}.md`]) {
+			const home = makeDir("agent-sym-");
+			const link = path.join(home, component);
+			const file = component.endsWith(".md");
+			const target = file ? path.join(home, "sentinel.md") : makeDir("agent-target-");
+			if (file) writeFileSync(target, "keep-me\n");
+			mkdirSync(path.dirname(link), { recursive: true });
+			symlinkSync(target, link);
+			assert.equal(ensure(home), false, `symlink ${component} must be refused`);
+			assert.equal(readlinkSync(link), target);
+			if (file) assert.equal(readFileSync(target, "utf8"), "keep-me\n");
+			else assert.deepEqual(readdirSync(target), []);
+		}
 	}
 	const inPlaceNtDir = makeDir("nt-inplace-");
 	const inPlaceNt = prepareProfile(ntRoot, { name: "own", method: "oauth-personal", dir: inPlaceNtDir }, fakeHome, { noTools: true });
 	assert.equal(inPlaceNt.noToolsAgent, false);
 	assert.equal(existsSync(path.join(inPlaceNtDir, "config")), false);
 
+	const normalArgs = ["acp", "--gemini-dir", normalProf.geminiHome, "--app-data-dir", "antigravity-acp"];
+	assert.deepEqual(agyArgs(normalProf), normalArgs);
+	assert.deepEqual(agyArgs(normalProf, false, { piAgent: true }), [...normalArgs, "--include-default-customizations=false", "--agent", "deckhand-pi"]);
+	assert.deepEqual(agyArgs(normalProf, true, { piAgent: true }), [...normalArgs, "--login"]);
+	assert.deepEqual(agyArgs(inPlaceProf, false, { piAgent: true }), agyArgs(inPlaceProf));
 	const baseArgs = ["acp", "--gemini-dir", ntProf.geminiHome, "--app-data-dir", "antigravity-acp"];
 	assert.deepEqual(agyArgs(ntProf), baseArgs);
-	assert.deepEqual(agyArgs(ntProf, false, { noTools: true, noToolsAgent: true }), [...baseArgs, "--include-default-customizations=false", "--agent", DECKHAND_NOTOOLS_AGENT_NAME]);
+	assert.deepEqual(agyArgs(ntProf, false, { noTools: true, noToolsAgent: true, piAgent: true }), [...baseArgs, "--include-default-customizations=false", "--agent", DECKHAND_NOTOOLS_AGENT_NAME]);
 	assert.deepEqual(agyArgs(inPlaceNt, false, { noTools: true, noToolsAgent: false }), ["acp", "--gemini-dir", inPlaceNt.geminiHome, "--app-data-dir", "antigravity-acp", "--include-default-customizations=false"]);
 	assert.deepEqual(agyArgs(ntProf, true, { noTools: true, noToolsAgent: true }), [...baseArgs, "--login"]);
 	W.hit("notools_and_args");

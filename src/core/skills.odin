@@ -2083,6 +2083,7 @@ skill_commit_edit_and_sync :: proc(edit: Ledger_File_Edit, sync_harnesses: bool)
 
 	// Release writer exclusion before cache, index and harness work.
 	skills_snapshot_invalidate_locked()
+	library_store_invalidate({.Watch_Dirs})
 	memory_sync_trigger()
 	if sync_harnesses {
 		_, _ = skills_sync_harnesses_locked()

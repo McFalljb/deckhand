@@ -768,7 +768,7 @@ agent_setup_sources :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(fmt.tprintf("%s/.pi/agent/prompts/native-pi.md", e.home_dir), "Native pi."))
 	testing.expect(t, tk_write(fmt.tprintf("%s/.claude/commands/native-cl.md", e.home_dir), "Native claude."))
 	state.layout.left_tab = .Tools
-	testing.expect(t, discovery_flush_for_test(), "Prompt_Create discovery settled")
+	discovery_run_sync_for_test(e.proj_dir)
 	cp := Ui_Control_Plane{has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
 	ui_cp_catalog(&cp)
 	found := 0

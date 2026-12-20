@@ -24,8 +24,9 @@ Watch :: struct {
 	pending:   [dynamic]Watch_Event, // changed paths (heap), under lock
 	any:       bool, // atomic: pending is not empty
 	folders:   [dynamic]string, // project folders to watch (owned)
-	last_set:  [dynamic]string, // what the platform watcher has (owned)
-	last_ids:  [dynamic]Watch_Root_Id, // each one's identity when it was set (watch_roots_check)
+	last_set:        [dynamic]string, // what the platform watcher has (owned)
+	inproc_lib_dirs: [dynamic]string, // single-process library watch dirs last synced (owned)
+	last_ids:        [dynamic]Watch_Root_Id, // each one's identity when it was set (watch_roots_check)
 	last_poll: time.Tick,
 	roots_at:  time.Tick, // the last watch_roots_check
 	retry_at:  time.Tick, // the watcher failed: not tried again before this
@@ -216,6 +217,7 @@ editor_tick :: proc() {
 	if !client_separate() {
 		core.reload_tick()
 		core.claude_reload_tick()
+		watch_inproc_lib_sync()
 	}
 	watch_roots_check(time.tick_now())
 	if sync.atomic_load(&watch.any) {
@@ -328,6 +330,25 @@ keep_previews_due :: proc(ids: []u64, now: time.Tick) -> []u64 {
 	return due[:]
 }
 
+// In single-process mode (!client_separate()), client_live_mirror does not run, so keep the
+// platform watcher synced when managed library watch directories (<notes_root>/{skills,instructions})
+// appear, disappear, or move (e.g. startup, Set_Home_Dir, or first Instructions_Set/Skill_Write).
+@(private = "file")
+watch_inproc_lib_sync :: proc() {
+	if watch.inproc_lib_dirs.allocator.procedure == nil do watch.inproc_lib_dirs.allocator = runtime.heap_allocator()
+	dirs := core.library_store_watch_dirs()
+	same := len(dirs) == len(watch.inproc_lib_dirs)
+	if same do for d, i in dirs do if d != watch.inproc_lib_dirs[i] {
+		same = false
+		break
+	}
+	if same && !watch_retry_due() do return
+	for d in watch.inproc_lib_dirs do delete(d, runtime.heap_allocator())
+	clear(&watch.inproc_lib_dirs)
+	for d in dirs do append(&watch.inproc_lib_dirs, strings.clone(d, runtime.heap_allocator()))
+	watch_sync()
+}
+
 // Tests: the changed paths queued and not taken yet, with their flags (temp).
 watch_pending_for_test :: proc() -> (paths: []string, flags: []u32) {
 	sync.mutex_lock(&watch.lock)
@@ -344,6 +365,8 @@ watch_folders_for_test :: proc(folder: string) -> string {
 	was := len(watch.folders) > 0 ? strings.clone(watch.folders[0], context.temp_allocator) : ""
 	for f in watch.folders do delete(f)
 	clear(&watch.folders)
+	for f in watch.inproc_lib_dirs do delete(f, runtime.heap_allocator())
+	clear(&watch.inproc_lib_dirs)
 	watch.retry_at, watch.retry_for, watch.fails, watch.fail_said, watch.fails_all = {}, 0, 0, {}, 0
 	if folder != "" do append(&watch.folders, strings.clone(folder))
 	watch_sync()

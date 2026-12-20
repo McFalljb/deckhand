@@ -2375,9 +2375,10 @@ ledger_record_undoable_removal_internal :: proc(
 		err = "cannot remove file"
 	} else {
 		// The file is unlinked on disk; invalidate the in-memory library cache immediately
-		// even if the follow-up directory fsync returns an error.
-		library_store_note_path_changed(canon, bump_cp = true)
-		if archive_path != "" do library_store_note_path_changed(archive_path, bump_cp = true)
+		// even if the follow-up directory fsync returns an error. Pass touch_skills = false
+		// because ledger_store.write_mu is held (avoids ledger_store.write_mu -> skills_mu).
+		library_store_note_path_changed(canon, bump_cp = true, touch_skills = false)
+		if archive_path != "" do library_store_note_path_changed(archive_path, bump_cp = true, touch_skills = false)
 		if !ledger_sync_directory_fd(pfd) {
 			return e.change_id, false, "file removed; directory durability uncertain, backup retained"
 		}

@@ -337,13 +337,13 @@ editor_tick_in_process_invalidates_library_store :: proc(t: ^testing.T) {
 	saved_home_dir := state.settings.home_dir
 	saved_replica := core.replica_process
 	defer {
-		watch_set_hook = saved_hook
-		watch_folders_for_test(saved_folders)
-		watch_pending_clear_for_test()
 		state.settings.home_dir = saved_home_dir
 		core.replica_process = saved_replica
 		core.library_store_reset()
 		core.skills_snapshot_invalidate()
+		watch_set_hook = saved_hook
+		watch_folders_for_test(saved_folders)
+		watch_pending_clear_for_test()
 	}
 	watch_set_hook = proc(folders: []string, cb: proc "c" (path: cstring, flags: u32)) -> bool {
 		captured_cb = cb
@@ -368,9 +368,17 @@ editor_tick_in_process_invalidates_library_store :: proc(t: ^testing.T) {
 	core.library_store_reset()
 	core.skills_snapshot_invalidate()
 
-	// Trigger watch_sync so watch_set_hook captures on_change.
-	_ = watch_folders_for_test(inst_dir)
-	testing.expect(t, captured_cb != nil, "watch_set_hook captured FSEvents callback")
+	// Single-process editor_tick() must automatically register <notes>/{instructions,skills}
+	// with FSEvents without any manual watch_folders_for_test call.
+	editor_tick()
+	testing.expect(t, captured_cb != nil, "editor_tick automatically registered FSEvents callback")
+	has_inst_watch := false
+	has_sk_watch := false
+	for wf in watched_folders() {
+		if wf == core.fs_real(inst_dir) do has_inst_watch = true
+		if wf == core.fs_real(fmt.tprintf("%s/skills", notes)) do has_sk_watch = true
+	}
+	testing.expect(t, has_inst_watch && has_sk_watch, "editor_tick automatically watched managed library dirs")
 
 	// Warm .Instructions, .Profiles_Global, .Watch_Dirs, and skills_snapshot.
 	tf1, ok1, _ := core.library_instructions_file("AGENTS.md")

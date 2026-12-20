@@ -197,7 +197,7 @@ memory_tree_scope :: proc(caller: Caller, project_id: u64, requested: string, wr
 	}
 	if scope == owner do return scope, true, ""
 	if !write && scope != "atlas" {
-		allowed, _, aerr := memory_allowed_projects_for(caller)
+		allowed, _, _, aerr := memory_allowed_projects_for(caller)
 		if aerr == "" && list_index(allowed, scope) >= 0 do return scope, false, ""
 	}
 	return "", false, "timeline out of scope"

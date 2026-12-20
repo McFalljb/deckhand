@@ -10,7 +10,7 @@ package core
 //     `text`, `kind`, `project`, and `source` (`src:` provenance).
 //   - "archive": refuses locked entries; moves entry to ARCHIVE.md WITHOUT touching FORGOTTEN.md.
 //   - "forget":  refuses locked entries; moves entry to ARCHIVE.md AND appends to FORGOTTEN.md.
-//   - "move":    moves entry to `to` ("user" | "memory" | "recall") keeping the same `id`, bumping
+//   - "move":    moves entry to `to` ("user" | "recall") keeping the same `id`, bumping
 //     `version + 1`, preserving `source`, `project`, `kind`, `locked`, and `text`; runs write
 //     security scan + FORGOTTEN.md check; refuses honestly with `{code:"capacity", cur, next, cap,
 //     over_by}` (leaving BOTH files unchanged) if destination Loaded cap would be exceeded; writes
@@ -26,7 +26,7 @@ Memory_Curate :: struct {
 	op:      string,                // "lock", "unlock", "archive", "forget", "move"
 	id:      string,                // mem_...
 	version: int    `cmd:"nonneg"`, // compare-and-swap version (> 0)
-	to:      string `cmd:"omit"`,   // required for op="move": "user", "memory", "recall"
+	to:      string `cmd:"omit"`,   // required for op="move": "user", "recall"
 }
 
 @(private = "file")
@@ -84,8 +84,9 @@ memory_curate_apply :: proc(c: Memory_Curate, caller: Caller, move: ^Memory_Prep
 
 	to_req := strings.to_lower(strings.trim_space(c.to), context.temp_allocator)
 	if op == "move" {
-		if to_req != "user" && to_req != "memory" && to_req != "recall" {
-			return fail("move requires to = user, memory, or recall"), false
+		if to_req == "memory" do return fail(MEMORY_RETIRED_TARGET), false
+		if to_req != "user" && to_req != "recall" {
+			return fail("move requires to = user or recall"), false
 		}
 	}
 

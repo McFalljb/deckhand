@@ -621,14 +621,14 @@ atlas_wire_writers_memory :: proc(t: ^testing.T) {
 	if wire_run(t, Memory_List{}, &ml) {
 		testing.expect(t, ml.total == 0 && len(ml.items) == 0 && !ml.has_more && ml.next_cursor == "" && ml.capacities.user_cap == MEMORY_USER_CAP && ml.capacities.memory_cap == MEMORY_MEMORY_CAP, "empty memory")
 	}
-	wire_write_file(t, fmt.tprintf("%s/memory/USER.md", env.notes), "# User\n- [kind:preference v:1 src:user] Prefers \"concise\" diffs & tabs\\spaces <!-- ^mem_11111111 -->\n")
-	wire_write_file(t, fmt.tprintf("%s/memory/MEMORY.md", env.notes), "- [kind:fact v:2 src:agent locked project:deckhand] Uses the Odin core <!-- ^mem_22222222 -->\n")
+	wire_write_file(t, fmt.tprintf("%s/memory/USER.md", env.notes), "# User\n- [kind:preference v:1 src:user] Prefers \"concise\" diffs & tabs\\spaces <!-- ^mem_11111111 -->\n" +
+		"- [kind:fact v:2 src:agent locked project:deckhand] Uses the Odin core <!-- ^mem_22222222 -->\n")
 	wire_write_file(t, fmt.tprintf("%s/memory/recall/fact.md", env.notes), "- [kind:fact v:1 src:agent refs:sess_0123456789abcdef] Recall fact zeta_marmot_marker <!-- ^mem_33333333 -->\n")
 	wire_write_file(t, fmt.tprintf("%s/memory/recall/lesson.md", env.notes), "- [kind:lesson v:3 src:agent] Always run the tests before a PR <!-- ^mem_44444444 -->\n")
 	memory_snapshot_invalidate()
 	if wire_run(t, Memory_List{limit = 50}, &ml) && testing.expect_value(t, len(ml.items), 4) {
 		u, m := ml.items[0], ml.items[1]
-		testing.expect(t, ml.total == 4 && !ml.has_more && !ml.stale_cursor && ml.capacities.user_used > 0 && ml.capacities.memory_used > 0, "list summary")
+		testing.expect(t, ml.total == 4 && !ml.has_more && !ml.stale_cursor && ml.capacities.user_used > 0 && ml.capacities.memory_used == 0, "list summary")
 		testing.expect(t, u.id == "mem_11111111" && u.version == 1 && u.tier == "loaded" && u.kind == "preference" && u.source == "user" && u.file == "memory/USER.md" && u.line == 2 && u.text == "Prefers \"concise\" diffs & tabs\\spaces" && !u.locked, "user entry")
 		testing.expect(t, m.id == "mem_22222222" && m.version == 2 && m.locked && m.project == "deckhand", "memory entry")
 		for it in ml.items[2:] {
@@ -651,7 +651,7 @@ atlas_wire_writers_memory :: proc(t: ^testing.T) {
 	hit += {.Memory_List_Paged}
 
 	// 2. Memory_Search (cold partial -> warm hit -> miss) & Memory_Open.
-	wire_write_file(t, fmt.tprintf("%s/memory/daily/2026-11-25.md", env.notes), "# Nov 25\nDiscussed the quartz_chronometer \"rollout\" plan.\n")
+	wire_write_file(t, fmt.tprintf("%s/memory/notes/2026-11-25.md", env.notes), "# Nov 25\nDiscussed the quartz_chronometer \"rollout\" plan.\n")
 	ms: Atlas_Wire_Memory_Search
 	if wire_run(t, Memory_Search{query = "quartz_chronometer", limit = 25}, &ms) {
 		testing.expect(t, ms.fenced && ms.note != "" && ms.indexing && ms.partial, "cold search partial")

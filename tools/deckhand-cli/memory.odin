@@ -1,7 +1,7 @@
 package deckhand_cli
 
 // `deckhand memory` CLI subcommands (Atlas A1 read-only SQLite FTS5 search):
-//   deckhand memory search <query> [--limit N] [--kind transcript|memory|skill]
+//   deckhand memory search <query> [--limit N] [--kind transcript|memory|skill|timeline]
 //                          [--project-id ID] [--account NAME] [--all-accounts]
 //                          [--since YYYY-MM-DD] [--until YYYY-MM-DD]
 //   deckhand memory open <id> [--before N] [--after N]
@@ -15,15 +15,20 @@ import "core:strconv"
 import "core:strings"
 
 MEMORY_USAGE :: `Usage:
-  deckhand memory search <query> [--limit N] [--kind transcript|memory|skill] [--harness claude|pi|codex|copilot] [--role user|assistant|tool] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+  deckhand memory note [--project-id ID] [--source SRC] <text...>
+  deckhand memory timeline [--project-id ID] [--scope SCOPE] [--block LO-HI] [--max-lines N] [--pending-only]
+  deckhand memory nap --lo N --width N --rev N [--project-id ID] [--scope SCOPE] [--source SRC] <text...>
+  deckhand memory forget-block --lo N --width N [--project-id ID] [--scope SCOPE]
+  deckhand memory pending-naps
+  deckhand memory search <query> [--limit N] [--kind transcript|memory|skill|timeline] [--harness claude|pi|codex|copilot] [--role user|assistant|tool] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
   deckhand memory sessions [--harness claude|pi|codex|copilot] [--project-id ID] [--account NAME] [--all-accounts] [--model NAME] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--min-errors N] [--limit N] [--offset N]
   deckhand memory open <id> [--before N] [--after N]
   deckhand memory read-session <session_id> [--from N] [--to M] [--include-tools] [--expect-hash HASH]
   deckhand memory query <sql> [--session SESSION_ID] [--limit N] [--project-id ID] [--account NAME] [--all-accounts]
   deckhand memory describe [--project-id ID] [--account NAME] [--all-accounts]
   deckhand memory rebuild [--full]
-  deckhand memory write --op add|update|supersede|archive [--tier loaded|recall] [--target user|memory|recall] [--id ID] [--version N] [--kind fact|preference|lesson|project] [--source SRC] [--project PROJ] [--refs REFS] [--why WHY] [--locked] [--unlock] [text...]
-  deckhand memory remember [--target user|memory|recall] [--refs REFS] [--why WHY] <text...>
+  deckhand memory write --op add|update|supersede|archive [--tier loaded|recall] [--target user|recall] [--id ID] [--version N] [--kind fact|preference|lesson|project] [--source SRC] [--project PROJ] [--refs REFS] [--why WHY] [--locked] [--unlock] [text...]
+  deckhand memory remember [--target user|recall] [--refs REFS] [--why WHY] <text...>
   deckhand memory loaded [--project-id ID]`
 
 parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
@@ -34,6 +39,43 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 	rest := args[1:]
 	w := jw_begin()
 	switch sub {
+	case "pending-naps":
+		if len(rest) > 0 do return "memory pending-naps", "", "pending-naps takes no arguments"
+		return "memory pending-naps", `{"type":"memory_timeline","pending_only":true}`, ""
+	case "note", "timeline", "nap", "forget-block":
+		name = fmt.aprintf("memory %s", sub)
+		values, bools: []string
+		switch sub {
+		case "note": values = {"project-id", "source"}
+		case "timeline": values, bools = {"project-id", "scope", "block", "max-lines"}, {"pending-only"}
+		case "nap": values = {"project-id", "scope", "source", "lo", "width", "rev"}
+		case "forget-block": values = {"project-id", "scope", "lo", "width"}
+		}
+		f, ferr := parse_flags(rest, values, bools)
+		if ferr != "" do return name, "", ferr
+		jw_str(&w, "type", sub == "forget-block" ? "memory_forget_block" : fmt.aprintf("memory_%s", sub))
+		for key in values {
+			raw, has := f.vals[key]
+			if !has && key != "lo" && key != "width" && key != "rev" do continue
+			v := strings.trim_space(raw)
+			if v == "" do return name, "", fmt.aprintf("--%s requires a value", key)
+			switch key {
+			case "scope", "source", "block": jw_str(&w, key, v)
+			case:
+				n, ok := strconv.parse_i64_of_base(v, 10)
+				if !ok || n < 0 || (key == "project-id" && n == 0) || (key == "width" && n < 2) do return name, "", fmt.aprintf("invalid --%s", key)
+				jw_int(&w, key == "project-id" ? "project_id" : key == "max-lines" ? "max_lines" : key, n)
+			}
+		}
+		if f.bools["pending-only"] do jw_bool(&w, "pending_only", true)
+		if sub == "note" || sub == "nap" {
+			text := strings.trim_space(strings.join(f.pos[:], " "))
+			if text == "" do return name, "", "TEXT is required"
+			jw_str(&w, "text", text)
+		} else if len(f.pos) != 0 {
+			return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
+		}
+		return name, jw_end(&w), ""
 	case "search":
 		name = "memory search"
 		f, ferr := parse_flags(rest, {"limit", "kind", "harness", "role", "project-id", "account", "since", "until"}, {"all-accounts"})
@@ -48,8 +90,8 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 			jw_int(&w, "limit", n)
 		}
 		if s, ok := f.vals["kind"]; ok {
-			if s != "transcript" && s != "memory" && s != "skill" {
-				return name, "", "--kind must be transcript, memory, or skill"
+			if s != "transcript" && s != "memory" && s != "skill" && s != "timeline" {
+				return name, "", "--kind must be transcript, memory, skill, or timeline"
 			}
 			jw_str(&w, "kind", s)
 		}
@@ -318,7 +360,7 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 		f, ferr := parse_flags(rest, {"target", "refs", "why"}, nil)
 		if ferr != "" do return name, "", ferr
 		text := strings.trim_space(strings.join(f.pos[:], " "))
-		if text == "" do return name, "", "TEXT is required: `deckhand memory remember [--target user|memory|recall] [--refs REFS] [--why WHY] <text>`"
+		if text == "" do return name, "", "TEXT is required: `deckhand memory remember [--target user|recall] [--refs REFS] [--why WHY] <text>`"
 		jw_str(&w, "type", "remember")
 		jw_str(&w, "text", text)
 		if s, ok := f.vals["target"]; ok {

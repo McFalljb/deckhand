@@ -43,10 +43,13 @@ outside_vars :: proc(home := "/x") -> map[string]string {
 	return env
 }
 
-// The callbacks have no receiver. CI runs these tests serially, one active Ctx at a time.
+// The callbacks have no receiver. Keep each parallel hook test's fake input isolated.
+@(thread_local)
+cur_env: map[string]string
+@(thread_local)
+cur_stdin: string
+
 test_ctx :: proc(test: ^testing.T, f: ^Fake, stdin := "", env: map[string]string = nil) -> Ctx {
-	@(static) cur_env: map[string]string
-	@(static) cur_stdin: string
 	testing.cleanup(test, proc(_: rawptr) {cur_env, cur_stdin = nil, ""}, nil)
 	cur_env, cur_stdin = env, stdin
 	if cur_env == nil do cur_env = tab_vars()
@@ -1335,16 +1338,26 @@ connect_env_auth_discovery :: proc(t: ^testing.T) {
 // not only the type or one interesting flag. The reply matrix below covers each family's errors.
 @(test)
 subcommand_wire :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
 	Case :: struct {args: []string, wire: string}
 	for tc in ([]Case{
 		{{"memory", "search", "fts5", "bm25", "--limit", "5", "--kind", "transcript", "--harness", "pi", "--role", "tool", "--since", "2026-11-01"},
 			`{"type":"memory_search","query":"fts5 bm25","limit":5,"kind":"transcript","harness":"pi","role":"tool","since":"2026-11-01"}`},
+		{{"memory", "note", "--project-id", "9", "--source", "agent", "first", "entry"},
+			`{"type":"memory_note","project_id":9,"source":"agent","text":"first entry"}`},
+		{{"memory", "search", "entry", "--kind", "timeline"}, `{"type":"memory_search","query":"entry","kind":"timeline"}`},
+		{{"memory", "timeline", "--scope", "atlas", "--block", "0-3", "--max-lines", "4"},
+			`{"type":"memory_timeline","scope":"atlas","block":"0-3","max_lines":4}`},
+		{{"memory", "timeline", "--pending-only"}, `{"type":"memory_timeline","pending_only":true}`},
+		{{"memory", "nap", "--scope", "atlas", "--source", "job", "--lo", "0", "--width", "2", "--rev", "0", "summary"},
+			`{"type":"memory_nap","scope":"atlas","source":"job","lo":0,"width":2,"rev":0,"text":"summary"}`},
+		{{"memory", "forget-block", "--lo", "0", "--width", "2"}, `{"type":"memory_forget_block","lo":0,"width":2}`},
 		{{"memory", "open", "mem_abcd1234", "--before", "2", "--after", "3"},
 			`{"type":"memory_open","id":"mem_abcd1234","before":2,"after":3}`},
 		{{"memory", "rebuild", "--full"},
 			`{"type":"memory_rebuild","full":true}`},
-		{{"memory", "write", "--op", "add", "--target", "memory", "--kind", "fact", "--source", "agent", "--why", "test", "Uses", "git", "worktrees"},
-			`{"type":"memory_write","op":"add","text":"Uses git worktrees","target":"memory","kind":"fact","source":"agent","why":"test"}`},
+		{{"memory", "write", "--op", "add", "--target", "recall", "--kind", "fact", "--source", "agent", "--why", "test", "Uses", "git", "worktrees"},
+			`{"type":"memory_write","op":"add","text":"Uses git worktrees","target":"recall","kind":"fact","source":"agent","why":"test"}`},
 		{{"memory", "write", "--op", "update", "--id", "mem_a1b2c3d4", "--version", "1", "Updated text"},
 			`{"type":"memory_write","op":"update","text":"Updated text","id":"mem_a1b2c3d4","version":1}`},
 		{{"memory", "remember", "--target", "user", "--why", "pref", "Prefers", "concise", "diffs"},
@@ -1359,8 +1372,8 @@ subcommand_wire :: proc(t: ^testing.T) {
 			`{"type":"memory_query","sql":"SELECT harness, count(*) FROM sessions GROUP BY harness","session_id":"sess_0123456789abcdef","limit":25,"account":"Work","all_accounts":true}`},
 		{{"memory", "describe", "--account", "Personal", "--all-accounts"},
 			`{"type":"memory_describe","account":"Personal","all_accounts":true}`},
-		{{"memory", "write", "--op", "add", "--target", "memory", "--kind", "fact", "--refs", "sess_0123456789abcdef#42@9f3a1c", "SQLite uses WAL mode"},
-			`{"type":"memory_write","op":"add","text":"SQLite uses WAL mode","target":"memory","kind":"fact","refs":"sess_0123456789abcdef#42@9f3a1c"}`},
+		{{"memory", "write", "--op", "add", "--target", "recall", "--kind", "fact", "--refs", "sess_0123456789abcdef#42@9f3a1c", "SQLite uses WAL mode"},
+			`{"type":"memory_write","op":"add","text":"SQLite uses WAL mode","target":"recall","kind":"fact","refs":"sess_0123456789abcdef#42@9f3a1c"}`},
 		{{"memory", "remember", "--target", "user", "--refs", "sess_0123456789abcdef#5-7", "Prefer concise diffs"},
 			`{"type":"remember","text":"Prefer concise diffs","target":"user","refs":"sess_0123456789abcdef#5-7"}`},
 		{{"skill", "list", "--status", "draft"},
@@ -1406,7 +1419,7 @@ subcommand_wire :: proc(t: ^testing.T) {
 			case "search": data = `{"total":1,"fenced":true,"hits":[{"id":"mem_abcd1234","kind":"memory","score":-1.5,"date":"2026-11-28","excerpt":"<<<MEMORY_DATA_START>>>\nhello\n<<<MEMORY_DATA_END>>>","line_or_turn_start":1,"line_or_turn_end":2}]}`
 			case "open": data = `{"id":"mem_abcd1234","kind":"memory","date":"2026-11-28","line_or_turn_start":1,"line_or_turn_end":5,"fenced":true,"content":"<<<MEMORY_DATA_START>>>\nlines\n<<<MEMORY_DATA_END>>>"}`
 			case "rebuild": data = `{"docs":4,"chunks":12,"build_ms":5,"db_bytes":8192}`
-			case "write": data = `{"id":"mem_a1b2c3d4","version":1,"tier":"loaded","target":"memory","file":"MEMORY.md","routed_to_recall":false,"archived":false,"forgotten":false,"chars":50,"change_id":3}`
+			case "write": data = `{"id":"mem_a1b2c3d4","version":1,"tier":"recall","target":"recall","file":"recall/fact.md","routed_to_recall":false,"archived":false,"forgotten":false,"chars":50,"change_id":3}`
 			case "remember": data = `{"id":"mem_deadbeef","version":1,"tier":"loaded","target":"user","file":"USER.md","routed_to_recall":false,"archived":false,"forgotten":false,"chars":32,"change_id":5}`
 			case "loaded": data = `{"user_md":"- Prefers concise diffs","memory_md":"","recent_sessions":[],"total_chars":23,"enabled":true,"context":"# Deckhand Loaded Memory\n"}`
 			}
@@ -2274,4 +2287,31 @@ socket_protocol :: proc(t: ^testing.T) {
 	testing.expect_value(t, recovered, 2)
 	testing.expect_value(t, malformed, 4)
 	testing.expect_value(t, closed, 2)
+}
+
+@(test)
+memory_pending_and_timeline_hook :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for n in 0 ..= 1 {
+		f: Fake
+		data := fmt.aprintf(`{{"total_pending":%d,"scopes":[]}}`, n)
+		f.replies["memory_timeline"] = fmt.aprintf(`{{"ok":true,"data":%s}}`, data)
+		c := test_ctx(t, &f)
+		testing.expect_value(t, run(&c, {"memory", "pending-naps"}), 0)
+		testing.expect(t, len(f.sent) == 1 && f.sent[0] == `{"type":"memory_timeline","pending_only":true}`)
+		if n == 0 {testing.expect_value(t, strings.trim_space(strings.to_string(c.out)), "[]")}
+		else {testing.expect(t, strings.contains(strings.to_string(c.out), `"total_pending":1`))}
+	}
+	for extra in 0 ..= 1 {
+		f: Fake
+		f.replies["claude.session"] = `{"ok":true,"data":{"memory_available":true}}`
+		ctx := fmt.aprintf("## Timeline\n%snewest%s", strings.repeat("🚀", 989), extra == 0 ? "" : "!")
+		f.replies["memory_loaded"] = fmt.aprintf(`{{"ok":true,"data":{{"enabled":true,"instructions_context":%s,"skills_catalog":%s,"context":%s}}}}`, quoted(strings.repeat("🚀", 3000)), quoted(strings.repeat("🚀", 1000)), quoted(ctx))
+		c := test_ctx(t, &f, stdin = `{"session_id":"abc","source":"startup"}`)
+		testing.expect_value(t, run(&c, {"hook", "session-start"}), 0)
+		out := get_text(get_obj(out_obj(&c), "hookSpecificOutput"), "additionalContext")
+		testing.expect(t, len(f.sent) >= 2 && strings.contains(f.sent[1], `"max_utf16":6144`))
+		testing.expect_value(t, js_length(out), extra == 0 ? CONTEXT_MAX : 8002)
+		testing.expect_value(t, strings.has_suffix(out, ctx), extra == 0)
+	}
 }

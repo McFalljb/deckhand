@@ -547,7 +547,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "memory_read_session", example = `{"type":"memory_read_session","session_id":"sess_0123456789abcdef","from_turn":1,"to_turn":20}`},
 	{type = "memory_query", example = `{"type":"memory_query","sql":"SELECT harness, count(*) AS sessions FROM sessions GROUP BY harness","limit":20}`},
 	{type = "memory_describe", example = `{"type":"memory_describe"}`},
-	{type = "memory_write", example = `{"type":"memory_write","op":"add","target":"memory","kind":"fact","source":"agent","text":"Uses git worktrees for isolated changes"}`},
+	{type = "memory_write", example = `{"type":"memory_write","op":"add","target":"recall","kind":"fact","source":"agent","text":"Uses git worktrees for isolated changes"}`},
 	{type = "remember", example = `{"type":"remember","target":"user","text":"Prefers concise diffs"}`},
 	{type = "memory_loaded", example = `{"type":"memory_loaded"}`},
 	{type = "memory_list", example = `{"type":"memory_list","tier":"loaded","limit":50}`},

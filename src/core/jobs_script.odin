@@ -102,8 +102,7 @@ job_script_launch :: proc(def: Job_Def, r: ^Job_Run, i: int) {
 		delete(r.first_out)
 		r.first_out = strings.clone(st.out)
 	}
-	// the job environment allowlist (§3.7, as job_agent_start gives pi; no access variables: the
-	// script is Deckhand's, not pi's), then script_env's names
+	// The job environment allowlist (§3.7), then full-access control and script_env.
 	env := make([dynamic]string, context.temp_allocator)
 	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR"}) {
 		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
@@ -116,6 +115,12 @@ job_script_launch :: proc(def: Job_Def, r: ^Job_Run, i: int) {
 	append(&env, fmt.tprintf("DECKHAND_STEPS_DIR=%s/steps", r.dir))
 	if i > 0 do append(&env, fmt.tprintf("DECKHAND_PREV=%s", r.steps[i - 1].out))
 	secrets := make([dynamic]string, h)
+	if def.access == .Full {
+		control := socket_job_env(r.ref)
+		append(&env, ..control)
+		if token, ok := env_lookup(control, "DECKHAND_CONTROL_TOKEN"); ok do append(&secrets, strings.clone(token, h))
+		if cli := harness_cli_path(); cli != "" do append(&env, fmt.tprintf("DECKHAND_CLI=%s", cli))
+	}
 	base := child_base_env()
 	for name in def.script_env {
 		taken := false

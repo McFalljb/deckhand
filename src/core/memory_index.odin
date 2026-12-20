@@ -78,8 +78,8 @@ Set_Memory_Fts_Retention :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "12"
-MEMORY_SCHEMA_VERSION_NUM :: 12
+MEMORY_SCHEMA_VERSION :: "13"
+MEMORY_SCHEMA_VERSION_NUM :: 13
 MEMORY_TURN_NUMBERING_VERSION :: "2"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
@@ -851,7 +851,7 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	}
 	if !did_work do return false, ""
 
-	// On destructive schema upgrade (e.g. v7/v8 -> v12), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
+	// On destructive schema upgrade (including v12 -> v13 to retire archive chunks), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
 	// outside the transaction. In-place additive v9 -> v10 -> v11 -> v12 keeps existing chunks & FTS live without VACUUM.
 	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != "11" && prev_ver != MEMORY_SCHEMA_VERSION {
 		memory_try_vacuum_if_needed(db)
@@ -1331,12 +1331,20 @@ memory_rel_title :: proc(real, base_real: string) -> string {
 }
 
 @(private = "file")
+memory_archived_path :: proc(path, root, kind: string) -> bool {
+	if kind != "memory" || len(path) <= len(root) do return false
+	rel := path[len(root):]
+	return rel == "/MEMORY.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/")
+}
+
+@(private = "file")
 memory_notes_match :: proc(path: string) -> (rel_title, root_real: string, ok: bool) {
 	if path == "" || memory_is_symlink(path) do return "", "", false
 	real := fs_real(path)
 	if real == "" do return "", "", false
 	for r in memory_notes_dirs() {
 		if within(real, r.dir) {
+			if memory_archived_path(real, r.dir, r.kind) do return "", "", false
 			return memory_rel_title(real, r.base), r.dir, true
 		}
 	}
@@ -1445,6 +1453,7 @@ memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_
 	for name in names {
 		if memory_sync_stopping() do return
 		full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), name)
+		if memory_archived_path(full, root_real, kind) do continue
 		sb, lok := memory_lstat(full)
 		if !lok || posix.S_ISLNK(sb.st_mode) do continue
 		if posix.S_ISDIR(sb.st_mode) {

@@ -715,3 +715,42 @@ agent_setup_job_folder :: proc(t: ^testing.T) {
 		testing.expect_value(t, strings.contains(sx_read(fmt.tprintf("%s/pi.args", fx.dir)), "/extensions/memory"), i == 1)
 	}
 }
+
+@(test)
+jobs_script_nap_drainer :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	changed, done := jobs_seed_nap_drainer()
+	testing.expect(t, changed && done && os.exists(fmt.tprintf("%s/metrics/nap-drainer-job-seeded", fx.data)))
+	path := fmt.tprintf("%s/jobs/memory-nap-drainer.md", fx.notes)
+	def := job_parse(sx_read(path), path, context.temp_allocator)
+	testing.expect(t, def.err == "" && def.enabled && def.access == .Full && !def.agent_always && def.model == "", def.err)
+	testing.expect(t, len(def.steps) == 2 && def.steps[0].kind == .Script && def.steps[1].kind == .Prompt)
+	dir, err := os.make_directory_temp("/tmp", "dknap-*", context.temp_allocator)
+	if !testing.expect(t, err == nil) do return
+	defer os.remove_all(dir)
+	if !testing.expect(t, socket_start(dir)) do return
+	defer socket_stop()
+	old := harness_cli_override
+	defer harness_cli_override = old
+	harness_cli_override = fmt.tprintf("%s/fake deckhand", fx.dir)
+	cli := "#!/bin/sh\n" + `test -n "$DECKHAND_SOCKET" && test -n "$DECKHAND_CONTROL_TOKEN" && test "$*" = 'memory pending-naps' || exit 1
+printf '[]\n'
+`
+	_ = os.write_entire_file(harness_cli_override, transmute([]u8)cli)
+	os.chmod(harness_cli_override, {.Read_User, .Write_User, .Execute_User})
+	jobs_scan(true)
+	run_command(Jobs_Sync{})
+	r := sx_run(t, def.id)
+	testing.expect_value(t, r.last_status, "quiet")
+	testing.expect_value(t, sx_pi_runs(fx), 0)
+	testing.expect_value(t, socket_job_token_count(0), 0)
+	edit := "---\nid: memory-nap-drainer\nenabled: false\n---\n# Edited\n"
+	_ = os.write_entire_file(path, transmute([]u8)edit)
+	jobs_seed_nap_drainer()
+	testing.expect_value(t, sx_read(path), edit)
+	os.remove(path)
+	jobs_seed_nap_drainer()
+	testing.expect(t, !os.exists(path))
+}

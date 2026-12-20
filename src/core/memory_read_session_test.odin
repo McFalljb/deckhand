@@ -352,6 +352,9 @@ memory_pr1_excerpt_centered_and_fts_parse :: proc(t: ^testing.T) {
 	state = {}
 	state.settings.home_dir = notes
 
+	for retired in ([]string{"MEMORY.md", "daily/nested/old.md"}) {
+		pr1_write(fmt.tprintf("%s/memory/%s", notes, retired), "retiredcanary\n")
+	}
 	pr1_write(fmt.tprintf("%s/memory/guide.md", notes), "# Notes\nRemember prc_v2 schema migration uses wal checkpoint.\n")
 	pi_path := fmt.tprintf("%s/sessions/proj/2026-12-01_s1.jsonl", pi_agent)
 	deep_turn := fmt.tprintf("%sDeep identifier prc_v2_target_8842 during schema migration check.", strings.repeat("context padding words ", 65, context.temp_allocator))
@@ -370,6 +373,12 @@ memory_pr1_excerpt_centered_and_fts_parse :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r_pref.data, "prc_v2_target_8842"), "match-centered excerpt must contain deep identifier")
 	testing.expect(t, strings.contains(r_pref.data, memory_session_id(pi_path)), "transcript search hit must include session_id")
 
+	arch := run_command(Memory_Search{query = "retiredcanary", kind = "memory"}, ui)
+	testing.expect(t, arch.ok && strings.contains(arch.data, `"total":0`))
+	for retired in ([]string{"MEMORY.md", "daily/nested/old.md"}) {
+		raw, err := os.read_entire_file(fmt.tprintf("%s/memory/%s", notes, retired), context.temp_allocator)
+		testing.expect(t, err == nil && string(raw) == "retiredcanary\n")
+	}
 	// Markdown hit must NOT carry a transcript session_id.
 	r_md := run_command(Memory_Search{query = `"wal checkpoint"`, kind = "memory"}, ui)
 	testing.expect(t, r_md.ok, r_md.error)

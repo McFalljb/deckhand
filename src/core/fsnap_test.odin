@@ -772,14 +772,14 @@ when ODIN_TEST {
 		_ = fsnap_fix(t, "fsnap-edit")
 		r := run_command(Skill_Write{op = "add", name = "fsnap-edit-skill", description = "first words", body = "1. Run `git status` in the project.\n2. Verify that it lists no changes.\n\n## Error Recovery\n\n- If `git status` fails, run `git init` first.\n"}, Caller{kind = .Script})
 		testing.expect(t, r.ok, r.error)
-		mem := fmt.tprintf("%s/MEMORY.md", memory_store_dir())
+		mem := fmt.tprintf("%s/USER.md", memory_store_dir())
 		FIRST :: "- fsnap first fact\n"
 		EDITED :: "- fsnap first fact\n- fsnap edited fact\n"
 		testing.expect(t, tk_write(mem, FIRST))
 		fsnap_view(42, .Tools)
 		testing.expect(t, fsnap_settle())
 		shows :: proc(what: string) -> bool {return strings.contains(fmt.tprintf("%v", ui_sup.cp), what)}
-		used :: proc() -> int {return ui_sup.cp.atlas.memory.capacities.memory_used} // MEMORY.md's size, as Atlas shows it
+		used :: proc() -> int {return ui_sup.cp.atlas.memory.capacities.user_used} // USER.md's size, as Atlas shows it
 		testing.expect(t, used() == len(FIRST) && shows("first words"), "both read")
 		// a live command's read stamps the 2 s throttles just before the edits
 		lr, _ := memory_list_apply(Memory_List{limit = 10}, Caller{kind = .UI}) // (as the gather's call, live)
@@ -793,7 +793,7 @@ when ODIN_TEST {
 		testing.expect(t, tk_write(mem, EDITED))
 		testing.expect(t, fsnap_after_now(), "a poked pass sees the edits") // (a command's bump: within 2 s of the live read)
 		testing.expect(t, fsnap_settle())
-		testing.expect_value(t, used(), len(EDITED)) // MEMORY.md's edit shows
+		testing.expect_value(t, used(), len(EDITED)) // USER.md's edit shows
 		testing.expect(t, shows("second words"), "SKILL.md's edit shows")
 	}
 

@@ -37,7 +37,7 @@ HOOK_ASYNC_HELLO_MS :: 1000 // the async hooks (todos, tasks, subagents): short,
 HOOK_ASYNC_CALL_MS :: 2000
 CONTEXT_MAX :: 10_000 // Claude Code's cap on additionalContext (characters)
 COMMENTS_ASK_MAX :: 9000 // what Deckhand may put in the comments block
-MEMORY_HOOK_CONTEXT_MAX :: 6144 // bounded Loaded memory snapshot attached at SessionStart (<= ~6 KiB)
+MEMORY_HOOK_CONTEXT_MAX :: 6144 // UTF-16 units for the Loaded snapshot at SessionStart
 MEMORY_INSTRUCTIONS_HOOK_MAX :: 6000 // reserved UTF-16 budget for Deckhand Managed Instructions at SessionStart
 MEMORY_SKILLS_CATALOG_HOOK_MAX :: 2000 // reserved UTF-16 budget for Codex <deckhand_skills> catalog at SessionStart
 INSTRUCTIONS_TRUNCATED_FOOTER :: "\n\n[Deckhand instructions truncated — shorten in Atlas → Instructions & Skills]"
@@ -206,11 +206,12 @@ trim_utf16_boundary :: proc(s: string, max_units: int) -> string {
 // memory only) and use a deterministic layered budget inside CONTEXT_MAX (10,000 UTF-16 chars):
 //   - up to 6,000 UTF-16 chars for instructions_context (clean trim + footer if exceeded)
 //   - up to 2,000 UTF-16 chars for skills_catalog (clean trim if exceeded)
-//   - remaining space up to CONTEXT_MAX for Loaded memory `context` (clean trim if exceeded)
+//   - remaining space up to CONTEXT_MAX for complete Loaded rows fitted by core
 @(private = "file")
 fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, harness := "", model := "", hello_ms := HOOK_HELLO_MS, call_ms := HOOK_CALL_MS) -> string {
 	w := jw_begin()
 	jw_str(&w, "type", "memory_loaded")
+	jw_int(&w, "max_utf16", MEMORY_HOOK_CONTEXT_MAX)
 	if harness != "" do jw_str(&w, "harness", harness)
 	if model != "" && len(model) <= HOOK_MODEL_MAX do jw_str(&w, "model", model)
 	r, ok := hook_call(c, event, jw_end(&w), hello_ms, call_ms)
@@ -238,18 +239,6 @@ fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, harness := "", model
 		skills_cat = trim_utf16_boundary(skills_cat, MEMORY_SKILLS_CATALOG_HOOK_MAX)
 	}
 
-	ctx := ""
-	if enabled {
-		raw_ctx := strings.trim_right_space(get_text(d, "context"))
-		if strings.trim_space(raw_ctx) != "" {
-			if len(raw_ctx) > MEMORY_HOOK_CONTEXT_MAX {
-				ctx = trim_utf16_boundary(raw_ctx, MEMORY_HOOK_CONTEXT_MAX)
-			} else {
-				ctx = raw_ctx
-			}
-		}
-	}
-
 	prefix := ""
 	if inst != "" && skills_cat != "" {
 		prefix = fmt.aprintf("%s\n\n%s", inst, skills_cat)
@@ -259,25 +248,17 @@ fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, harness := "", model
 		prefix = skills_cat
 	}
 
-	if prefix != "" && ctx != "" {
-		cand := fmt.aprintf("%s\n\n%s", prefix, ctx)
-		if js_length(cand) < CONTEXT_MAX do return cand
-		// Trim the Loaded memory suffix cleanly at a newline/UTF-8 boundary instead of dropping it.
-		avail_units := CONTEXT_MAX - js_length(prefix) - 3
-		if avail_units > 64 {
-			trimmed := trim_utf16_boundary(ctx, avail_units)
-			if trimmed != "" {
-				joined := fmt.aprintf("%s\n\n%s", prefix, trimmed)
-				if js_length(joined) < CONTEXT_MAX do return joined
-			}
-		}
-		if js_length(prefix) < CONTEXT_MAX do return prefix
-		if js_length(ctx) < CONTEXT_MAX do return ctx
-		return ""
+	if !enabled do return prefix
+	raw_ctx := strings.trim_right_space(get_text(d, "context"))
+	room := min(MEMORY_HOOK_CONTEXT_MAX, CONTEXT_MAX - js_length(prefix) - (prefix != "" ? 2 : 0))
+	if js_length(raw_ctx) > room {
+		// A mismatched core must not cause us to discard the newest end of a timeline.
+		if strings.contains(raw_ctx, "## Timeline") do return prefix
+		raw_ctx = trim_utf16_boundary(raw_ctx, room)
 	}
-	if prefix != "" do return js_length(prefix) < CONTEXT_MAX ? prefix : trim_utf16_boundary(prefix, CONTEXT_MAX - 1)
-	if ctx != "" do return js_length(ctx) < CONTEXT_MAX ? ctx : trim_utf16_boundary(ctx, CONTEXT_MAX - 1)
-	return ""
+	if raw_ctx == "" do return prefix
+	if prefix == "" do return raw_ctx
+	return fmt.aprintf("%s\n\n%s", prefix, raw_ctx)
 }
 
 // A text field cut to n bytes at a UTF-8 boundary ("" when absent or not a string). Deckhand cleans

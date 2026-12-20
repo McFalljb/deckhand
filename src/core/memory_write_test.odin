@@ -245,17 +245,17 @@ memory_write_crud_caps_rollback_and_search :: proc(t: ^testing.T) {
 	hit += {.Forgotten_Block_And_Bypass}
 
 	// Non-local agent archiving short word "use" does NOT write FORGOTTEN.md or poison later writes.
-	r_use := run_command(Memory_Write{op = "add", target = "memory", text = "use"}, ctl)
+	r_use := run_command(Memory_Write{op = "add", target = "user", text = "use"}, ctl)
 	d_use, ok_use := mw_parse_obj(t, r_use.data)
 	testing.expect(t, r_use.ok && ok_use)
 	r_ua := run_command(Memory_Write{op = "archive", id = mw_str(d_use, "id"), version = 1}, ctl)
 	d_ua, ok_ua := mw_parse_obj(t, r_ua.data)
 	testing.expect(t, r_ua.ok && ok_ua && mw_bool(d_ua, "archived") && !mw_bool(d_ua, "forgotten"))
-	testing.expect(t, run_command(Memory_Write{op = "add", target = "memory", text = "User prefers explicit error handling"}, ctl).ok)
+	testing.expect(t, run_command(Memory_Write{op = "add", target = "user", text = "User prefers explicit error handling"}, ctl).ok)
 	hit += {.Agent_Archive_No_Poison}
 
-	// 4. Path traversal via tainted kind: in MEMORY.md falls back safely to recall/fact.md.
-	mem_file := fmt.tprintf("%s/MEMORY.md", fx.mem_dir)
+	// 4. Path traversal via tainted kind: in USER.md falls back safely to recall/fact.md.
+	mem_file := fmt.tprintf("%s/USER.md", fx.mem_dir)
 	_ = os.write_entire_file(mem_file, transmute([]u8)string("- [kind:../../outside v:1 src:agent] x <!-- ^mem_deadbeef -->\n"))
 	r_trav := run_command(Memory_Write{op = "supersede", id = "mem_deadbeef", version = 1, target = "recall", text = "Safe replacement"}, ui)
 	d_trav, ok_trav := mw_parse_obj(t, r_trav.data)
@@ -263,7 +263,7 @@ memory_write_crud_caps_rollback_and_search :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/recall/fact.md", fx.mem_dir)) && !os.exists(fmt.tprintf("%s/outside.md", fx.notes)) && !os.exists(fmt.tprintf("%s/outside.md", fx.root)))
 	hit += {.Path_Traversal_Safe}
 
-	// 5. Loaded caps (USER.md 1500, MEMORY.md 4000) auto-route overflow to recall/<kind>.md.
+	// 5. Loaded caps (USER.md 1500) auto-route overflow to recall/<kind>.md.
 	chunk := strings.repeat("a", 300, context.temp_allocator)
 	routed_user := false
 	for i in 0 ..< 8 {
@@ -279,34 +279,19 @@ memory_write_crud_caps_rollback_and_search :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, routed_user, "USER.md overflow must auto-route to Recall")
 
-	big := strings.repeat("b", 800, context.temp_allocator)
-	routed_mem := false
-	for i in 0 ..< 8 {
-		rr := run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = fmt.tprintf("Project fact %d %s", i, big)}, ui)
-		testing.expectf(t, rr.ok, "mem add %d failed: %s", i, rr.error)
-		dd, ok_dd := mw_parse_obj(t, rr.data)
-		testing.expect(t, ok_dd)
-		if mw_bool(dd, "routed_to_recall") {
-			routed_mem = true
-			testing.expect(t, mw_str(dd, "tier") == "recall" && mw_str(dd, "file") == "recall/fact.md")
-			break
-		}
-	}
-	testing.expect(t, routed_mem, "MEMORY.md overflow must auto-route to Recall")
 	mw_check_file(t, fx, "USER.md", "user")
-	mw_check_file(t, fx, "MEMORY.md", "memory")
 	r_led := run_command(Ledger_List{kind = "memory"}, ui)
-	testing.expect(t, r_led.ok && strings.contains(r_led.data, "memory:USER.md") && strings.contains(r_led.data, "memory:MEMORY.md") && strings.contains(r_led.data, ".bak"))
+	testing.expect(t, r_led.ok && strings.contains(r_led.data, "memory:USER.md") && strings.contains(r_led.data, "memory:recall/preference.md") && strings.contains(r_led.data, ".bak"))
 	hit += {.Loaded_Caps_Overflow}
 
-	// 6. Cross-file supersede: recall/fact.md -> full MEMORY.md overflowing back to recall/fact.md.
+	// 6. Cross-file supersede: recall/fact.md -> full USER.md overflowing back to recall/fact.md.
 	mem_before, _ := os.read_entire_file(mem_file, context.temp_allocator)
 	r_rec := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Old recall fact before supersede"}, ui)
 	d_rec, ok_rec := mw_parse_obj(t, r_rec.data)
 	testing.expect(t, r_rec.ok && ok_rec)
 	old_id := mw_str(d_rec, "id")
 	r_ov := run_command(Memory_Write{
-		op = "supersede", id = old_id, version = 1, target = "memory", kind = "fact",
+		op = "supersede", id = old_id, version = 1, target = "user", kind = "fact",
 		text = fmt.tprintf("New replacement fact that overflows MEMORY %s", strings.repeat("y", 700, context.temp_allocator)),
 	}, ui)
 	d_ov, ok_ov := mw_parse_obj(t, r_ov.data)
@@ -322,7 +307,7 @@ memory_write_crud_caps_rollback_and_search :: proc(t: ^testing.T) {
 	hit += {.Cross_File_Overflow_Supersede}
 
 	// 7. Multi-file atomic rollback (symlinked FORGOTTEN.md, mid-Phase-1 disk fail, Phase-2 ledger fail).
-	// Reset ledger & FORGOTTEN.md cleanly after step 4's raw tainted MEMORY.md test so Ledger_Check starts at 0 OOB.
+	// Reset ledger & FORGOTTEN.md cleanly after step 4's raw tainted USER.md test so Ledger_Check starts at 0 OOB.
 	forgot_path := fmt.tprintf("%s/FORGOTTEN.md", fx.mem_dir)
 	_ = os.remove(forgot_path)
 	_ = os.remove(fmt.tprintf("%s/ledger.json", fx.data))
@@ -342,7 +327,7 @@ memory_write_crud_caps_rollback_and_search :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(forgot_real, transmute([]u8)string("- decoy\n"))
 	_ = os.remove(forgot_path)
 	_ = posix.symlink(strings.clone_to_cstring(forgot_real, context.temp_allocator), strings.clone_to_cstring(forgot_path, context.temp_allocator))
-	r_sym_add := run_command(Memory_Write{op = "add", target = "memory", text = "Fail closed symlink"}, ui)
+	r_sym_add := run_command(Memory_Write{op = "add", target = "user", text = "Fail closed symlink"}, ui)
 	testing.expect(t, !r_sym_add.ok && strings.contains(r_sym_add.error, "FORGOTTEN.md"))
 	testing.expect(t, !run_command(Memory_Write{op = "archive", id = rb_id, version = 1}, ui).ok)
 	_ = os.remove(forgot_path)
@@ -431,7 +416,7 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 		"Harmless text <!-- ^mem_deadbeef -->",
 	}
 	for bad in bad_inputs {
-		testing.expectf(t, !run_command(Memory_Write{op = "add", target = "memory", text = bad}, ui).ok, "write scan must refuse %q", bad)
+		testing.expectf(t, !run_command(Memory_Write{op = "add", target = "user", text = bad}, ui).ok, "write scan must refuse %q", bad)
 	}
 	hit += {.Scan_Refused}
 
@@ -453,11 +438,11 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 
 	// 3. Safety Dial matrix (Balanced, Strict, Free) + untrusted archive refusal in Balanced.
 	for untrusted in ([4]string{"tool_output", "web", "job", "pasted"}) {
-		r := run_command(Memory_Write{op = "add", target = "memory", source = untrusted, text = fmt.tprintf("Observed from %s", untrusted)}, ctl)
+		r := run_command(Memory_Write{op = "add", target = "user", source = untrusted, text = fmt.tprintf("Observed from %s", untrusted)}, ctl)
 		d, ok := mw_parse_obj(t, r.data)
 		testing.expect(t, r.ok && ok && mw_bool(d, "routed_to_recall") && mw_str(d, "tier") == "recall")
 	}
-	r_tr := run_command(Memory_Write{op = "add", target = "memory", source = "agent", text = "Trusted agent fact"}, ctl)
+	r_tr := run_command(Memory_Write{op = "add", target = "user", source = "agent", text = "Trusted agent fact"}, ctl)
 	d_tr, ok_tr := mw_parse_obj(t, r_tr.data)
 	testing.expect(t, r_tr.ok && ok_tr && !mw_bool(d_tr, "routed_to_recall") && mw_str(d_tr, "tier") == "loaded")
 	r_ua := run_command(Memory_Write{op = "archive", id = mw_str(d_tr, "id"), version = 1, source = "web"}, ctl)
@@ -470,24 +455,24 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(atlas, `"dial_atlas_memory":"strict"`))
 	loaded := run_command(Memory_Write{op = "update", id = mw_str(d_tr, "id"), version = 1, text = "Browser edit"}, web)
 	testing.expect_value(t, loaded.error, "strict mode requires user approval for loaded memory")
-	r_sl := run_command(Memory_Write{op = "add", target = "memory", source = "agent", text = "Strict blocked"}, ctl)
+	r_sl := run_command(Memory_Write{op = "add", target = "user", source = "agent", text = "Strict blocked"}, ctl)
 	testing.expect(t, !r_sl.ok && strings.contains(r_sl.error, "strict mode"))
 	testing.expect(t, run_command(Memory_Write{op = "add", target = "recall", source = "agent", text = "Strict recall ok"}, ctl).ok)
-	testing.expect(t, run_command(Memory_Write{op = "add", target = "memory", text = "Strict UI ok"}, ui).ok)
-	r_rs := run_command(Remember{text = "Agent remember in strict", target = "memory"}, panel)
+	testing.expect(t, run_command(Memory_Write{op = "add", target = "user", text = "Strict UI ok"}, ui).ok)
+	r_rs := run_command(Remember{text = "Agent remember in strict", target = "user"}, panel)
 	testing.expect(t, !r_rs.ok && strings.contains(r_rs.error, "strict mode"))
 	hit += {.Dial_Strict}
 
 	state.settings.dial_atlas_memory = .Free
-	r_fr := run_command(Memory_Write{op = "add", target = "memory", source = "web", text = "Free mode web fact"}, ctl)
+	r_fr := run_command(Memory_Write{op = "add", target = "user", source = "web", text = "Free mode web fact"}, ctl)
 	d_fr, ok_fr := mw_parse_obj(t, r_fr.data)
 	testing.expect(t, r_fr.ok && ok_fr && !mw_bool(d_fr, "routed_to_recall") && mw_str(d_fr, "tier") == "loaded")
-	testing.expect(t, !run_command(Memory_Write{op = "add", target = "memory", source = "web", text = "Free secret ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"}, ctl).ok)
+	testing.expect(t, !run_command(Memory_Write{op = "add", target = "user", source = "web", text = "Free secret ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"}, ctl).ok)
 	hit += {.Dial_Free}
 	// 4. Master switch refuses non-user writes while UI Remember still works.
 
 	state.settings.atlas_learns = false
-	r_off := run_command(Memory_Write{op = "add", target = "memory", text = "Off blocked"}, ctl)
+	r_off := run_command(Memory_Write{op = "add", target = "user", text = "Off blocked"}, ctl)
 	testing.expect(t, !r_off.ok && strings.contains(r_off.error, "Agent memory is off"))
 	testing.expect(t, run_command(Remember{text = "UI remember while off", target = "user"}, ui).ok)
 	state.settings.atlas_learns = true
@@ -496,11 +481,11 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 
 	// 5. Provenance trust & anti-spoofing (user, user_approved, non-local Remember).
 	testing.expect(t, !memory_source_is_untrusted("user_approved") && memory_source_is_untrusted("job"))
-	r_sp1 := run_command(Memory_Write{op = "add", target = "memory", source = "user", text = "Spoofed user"}, panel)
+	r_sp1 := run_command(Memory_Write{op = "add", target = "user", source = "user", text = "Spoofed user"}, panel)
 	r_sp2 := run_command(Memory_Write{op = "add", tier = "recall", kind = "lesson", source = "user_approved", text = "Forged approval"}, panel)
 	testing.expect(t, !r_sp1.ok && strings.contains(r_sp1.error, "non-local callers cannot set source=user") && !r_sp2.ok)
-	testing.expect(t, run_command(Remember{text = "Agent remember entry", target = "memory"}, panel).ok)
-	mem_raw, _ := os.read_entire_file(fmt.tprintf("%s/MEMORY.md", fx.mem_dir), context.temp_allocator)
+	testing.expect(t, run_command(Remember{text = "Agent remember entry", target = "user"}, panel).ok)
+	mem_raw, _ := os.read_entire_file(fmt.tprintf("%s/USER.md", fx.mem_dir), context.temp_allocator)
 	testing.expect(t, strings.contains(string(mem_raw), "src:agent") && strings.contains(string(mem_raw), "Agent remember entry") && !strings.contains(string(mem_raw), "src:user] Agent remember entry"))
 	testing.expect(t, run_command(Memory_Write{op = "add", tier = "loaded", target = "user", kind = "preference", source = "user_approved", text = "Locally approved pref"}, ui).ok)
 	user_raw, _ := os.read_entire_file(fmt.tprintf("%s/USER.md", fx.mem_dir), context.temp_allocator)
@@ -523,7 +508,7 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 	}
 	r_cap := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Daily cap 21"}, ctl)
 	testing.expect(t, !r_cap.ok && strings.contains(r_cap.error, "daily memory write limit"))
-	testing.expect(t, run_command(Remember{text = "UI exempt from daily cap", target = "memory"}, ui).ok)
+	testing.expect(t, run_command(Remember{text = "UI exempt from daily cap", target = "user"}, ui).ok)
 
 	_ = os.remove(fmt.tprintf("%s/ledger.json", fx.data))
 	ledger_reset(fx.data)
@@ -538,7 +523,7 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 	hit += {.Daily_Cap_And_Multi_File_Unit}
 
 	mw_check_file(t, fx, "USER.md", "user")
-	mw_check_file(t, fx, "MEMORY.md", "memory")
+	mw_check_file(t, fx, "USER.md", "user")
 	mw_check_file(t, fx, "recall/lesson.md", "recall")
 	mw_check_file(t, fx, "recall/fact.md", "recall")
 	for w in Witness do testing.expectf(t, w in hit, "witness %v never executed", w)
@@ -569,16 +554,37 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	tabs_a := make([dynamic]Tab, context.temp_allocator)
 	append(&tabs_a, Tab{id = 101, kind = Agent_Tab{harness = .Claude}})
 	append(&state.open_sessions, Open_Session{id = 10, project_id = 1, cwd = fx.proj_a, agent = .Claude, tabs = tabs_a})
+	panel := Caller{kind = .Panel, tab_id = 101}
+	legacy := fmt.tprintf("%s/MEMORY.md", fx.mem_dir)
+	testing.expect(t, tk_write(legacy, "- [kind:fact v:1 src:user] archivedcanary <!-- ^mem_aabb1122 -->\n"))
+	testing.expect(t, !memory_loaded_has_context(panel))
+	for cmd in ([]Command{
+		Memory_Write{op = "add", target = "memory", text = "retired"},
+		Memory_Write{op = "update", target = "memory", id = "mem_aabb1122", version = 1, text = "retired"},
+		Memory_Curate{op = "move", to = "memory", id = "mem_aabb1122", version = 1},
+	}) {
+		r := run_command(cmd, ui)
+		testing.expect(t, !r.ok && strings.contains(r.error, "memory_note"))
+	}
+	testing.expect(t, run_command(Memory_Note{project_id = 1, text = "timelinecanary"}, ui).ok)
+	testing.expect(t, memory_loaded_has_context(panel))
+	ct := Agent_Tab{harness = .Claude}
+	testing.expect(t, strings.contains(claude_rows_session(&ct, {tab_id = 101}, panel), `"memory_available":true`))
+	startup := run_command(Memory_Loaded{}, panel)
+	testing.expect(t, startup.ok && strings.contains(startup.data, "timelinecanary") && !strings.contains(startup.data, "archivedcanary"))
+	archived, _ := os.read_entire_file(legacy, context.temp_allocator)
+	testing.expect_value(t, string(archived), "- [kind:fact v:1 src:user] archivedcanary <!-- ^mem_aabb1122 -->\n")
 	append(&state.claude_history,
 		Agent_Record{id = "sess-a1", cwd = fx.proj_a, project = fx.proj_a, title = "Alpha work", used = 1700000200, harness = .Claude},
 		Agent_Record{id = "sess-b1", cwd = fx.proj_b, project = fx.proj_b, title = "Beta secret work", used = 1700000100, harness = .Codex},
 	)
-	testing.expect(t, run_command(Remember{text = "Prefers Odin", target = "user"}, ui).ok)
-	testing.expect(t, run_command(Remember{text = "Deckhand uses SQLite FTS5", target = "memory"}, ui).ok)
+	testing.expect(t, strings.contains(run_command(Memory_Write{op = "add", kind = "preference", text = "Prefers Odin"}, ui).data, `"target":"user"`))
+	testing.expect(t, strings.contains(run_command(Memory_Write{op = "add", text = "Recall only"}, ui).data, `"target":"recall"`))
+	testing.expect(t, run_command(Memory_Note{text = "Deckhand uses SQLite FTS5"}, ui).ok)
 
 	r_ctl := run_command(Memory_Loaded{}, ctl)
 	d_ctl, ok_ctl := mw_check_loaded(t, r_ctl)
-	testing.expect(t, ok_ctl && mw_bool(d_ctl, "enabled") && strings.contains(mw_str(d_ctl, "user_md"), "Prefers Odin") && strings.contains(mw_str(d_ctl, "memory_md"), "SQLite FTS5"))
+	testing.expect(t, ok_ctl && mw_bool(d_ctl, "enabled") && strings.contains(mw_str(d_ctl, "user_md"), "Prefers Odin") && mw_str(d_ctl, "memory_md") == "" && strings.contains(mw_str(d_ctl, "context"), "SQLite FTS5"))
 	testing.expect(t, strings.contains(r_ctl.data, "Alpha work") && strings.contains(r_ctl.data, "Beta secret work"))
 
 	r_pan := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 101})
@@ -650,7 +656,7 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 		"- Malformed scope hint [scope: harnesses=cursor]\n",
 		repo_a,
 	)
-	_ = os.write_entire_file(fmt.tprintf("%s/MEMORY.md", fx.mem_dir), transmute([]u8)mem_md)
+	_ = os.write_entire_file(fmt.tprintf("%s/USER.md", fx.mem_dir), transmute([]u8)mem_md)
 
 	clear(&state.projects); clear(&state.open_sessions); clear(&state.claude_history)
 	append(&state.projects, Project{id = 1, name = "app-wt", cwd = wt_a})
@@ -706,14 +712,13 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 		"- Use core:os2 (superseded core:os in 2025)\n",
 		"- Second active entry\n",
 	}, context.temp_allocator)
-	_ = os.write_entire_file(fmt.tprintf("%s/MEMORY.md", fx.mem_dir), transmute([]u8)sup_md)
-	_ = os.write_entire_file(fmt.tprintf("%s/USER.md", fx.mem_dir), transmute([]u8)strings.repeat("あ", 1000, context.temp_allocator))
+	_ = os.write_entire_file(fmt.tprintf("%s/USER.md", fx.mem_dir), transmute([]u8)fmt.tprintf("%s%s", sup_md, strings.repeat("あ", 1000, context.temp_allocator)))
 	r_sup := run_command(Memory_Loaded{}, ui)
 	d_sup, ok_sup := mw_check_loaded(t, r_sup)
 	testing.expect(t, ok_sup)
 	testing.expect(t, strings.contains(r_sup.data, "Active current memory entry") && strings.contains(r_sup.data, "Second active entry") && strings.contains(r_sup.data, "Use core:os2 (superseded core:os in 2025)"))
 	testing.expect(t, !strings.contains(r_sup.data, "Old replaced memory entry") && !strings.contains(r_sup.data, "Legacy dated bullet") && !strings.contains(r_sup.data, "Archive format bullet"))
-	testing.expect_value(t, utf8.rune_count_in_string(mw_str(d_sup, "user_md")), 1000)
+	testing.expect_value(t, utf8.rune_count_in_string(mw_str(d_sup, "user_md")), 1000 + len("- Active current memory entry\n- Use core:os2 (superseded core:os in 2025)\n- Second active entry\n"))
 	hit += {.Superseded_Suffix_Filter, .CJK_Rune_Cap}
 
 	for w in Witness do testing.expectf(t, w in hit, "witness %v never executed", w)
@@ -767,9 +772,9 @@ memory_refs_validation_budget_and_lifecycle :: proc(t: ^testing.T) {
 	hit += {.Dirty_Parse_Dedup_Cap}
 
 	// 3. Explicit write rejects malformed refs and tier-cap overflow.
-	r_bad1 := run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = "Bad ref", refs = "sess_bad#0"}, ui)
+	r_bad1 := run_command(Memory_Write{op = "add", target = "user", kind = "fact", text = "Bad ref", refs = "sess_bad#0"}, ui)
 	r_bad2 := run_command(Remember{text = "Bad remember ref", target = "user", refs = "sess_123"}, ui)
-	r_bad3 := run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = "3 loaded refs", refs = "sess_1111111111111111#1,sess_2222222222222222#2,sess_3333333333333333#3"}, ui)
+	r_bad3 := run_command(Memory_Write{op = "add", target = "user", kind = "fact", text = "3 loaded refs", refs = "sess_1111111111111111#1,sess_2222222222222222#2,sess_3333333333333333#3"}, ui)
 	r_bad4 := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "5 recall refs", refs = "sess_1111111111111111#1,sess_2222222222222222#2,sess_3333333333333333#3,sess_4444444444444444#4,sess_5555555555555555#5"}, ui)
 	testing.expect(t, !r_bad1.ok && strings.contains(r_bad1.error, "malformed ref") && !r_bad2.ok && strings.contains(r_bad2.error, "malformed ref"))
 	testing.expect(t, !r_bad3.ok && strings.contains(r_bad3.error, "too many refs") && !r_bad4.ok && strings.contains(r_bad4.error, "too many refs"))
@@ -793,6 +798,8 @@ memory_refs_validation_budget_and_lifecycle :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r_ld.data, "U5 ") && strings.contains(r_ld.data, two_refs))
 	hit += {.Zero_L0_Budget_Tax}
 
+	_ = os.remove(fmt.tprintf("%s/USER.md", fx.mem_dir))
+	ledger_reset(fx.data)
 	// 5. Preservation across list, update, lock/unlock, move (Recall 4 -> Loaded 2), replace, and supersede.
 	four_refs := "sess_1111111111111111#1,sess_2222222222222222#2@aabbcc,sess_3333333333333333#3-5,sess_4444444444444444"
 	r_add := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", project = "deckhand", text = "SQLite index uses contentless transcript_fts.", refs = four_refs}, ui)
@@ -802,7 +809,7 @@ memory_refs_validation_budget_and_lifecycle :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(run_command(Memory_List{tier = "recall"}, ui).data, `"refs":["sess_1111111111111111#1"`))
 
 	rec_file := fmt.tprintf("%s/recall/fact.md", fx.mem_dir)
-	mem_file := fmt.tprintf("%s/MEMORY.md", fx.mem_dir)
+	mem_file := fmt.tprintf("%s/USER.md", fx.mem_dir)
 	testing.expect(t, run_command(Memory_Write{op = "update", id = id_rec, version = 1, text = "SQLite index uses contentless transcript_fts v2."}, ui).ok)
 	rec_txt, _ := os.read_entire_file(rec_file, context.temp_allocator)
 	testing.expect(t, strings.contains(string(rec_txt), fmt.tprintf("refs:%s", four_refs)))
@@ -813,7 +820,7 @@ memory_refs_validation_budget_and_lifecycle :: proc(t: ^testing.T) {
 	rec_txt, _ = os.read_entire_file(rec_file, context.temp_allocator)
 	testing.expect(t, strings.contains(string(rec_txt), fmt.tprintf("refs:%s", four_refs)))
 
-	testing.expect(t, run_command(Memory_Curate{op = "move", id = id_rec, version = 4, to = "memory"}, ui).ok)
+	testing.expect(t, run_command(Memory_Curate{op = "move", id = id_rec, version = 4, to = "user"}, ui).ok)
 	mem_txt, _ := os.read_entire_file(mem_file, context.temp_allocator)
 	testing.expect(t, strings.contains(string(mem_txt), "refs:sess_1111111111111111#1,sess_2222222222222222#2@aabbcc]") && !strings.contains(string(mem_txt), "sess_3333333333333333"))
 	testing.expect(t, run_command(Memory_Write{op = "update", id = id_rec, version = 5, text = "SQLite index uses contentless transcript_fts v3.", refs = "sess_9999999999999999#7"}, ui).ok)
@@ -827,7 +834,7 @@ memory_refs_validation_budget_and_lifecycle :: proc(t: ^testing.T) {
 	arch_txt, _ := os.read_entire_file(fmt.tprintf("%s/ARCHIVE.md", fx.mem_dir), context.temp_allocator)
 	testing.expect(t, strings.contains(string(mem_txt), mw_str(d_sup, "id")) && !strings.contains(string(mem_txt), "refs:sess_9999999999999999"))
 	testing.expect(t, strings.contains(string(arch_txt), id_rec) && strings.contains(string(arch_txt), "refs:sess_9999999999999999#7"))
-	mw_check_file(t, fx, "MEMORY.md", "memory")
+	mw_check_file(t, fx, "USER.md", "user")
 	mw_check_file(t, fx, "recall/fact.md", "recall")
 	hit += {.Lifecycle_Preservation_And_Trim}
 
@@ -881,47 +888,94 @@ memory_loaded_context_caps_and_ref_overhead :: proc(t: ^testing.T) {
 
 	two_refs := "sess_a1b2c3d4e5f60708#42@9f3a1c,sess_0123456789abcdef#10@00ffaa"
 
-	// 1. Near-cap USER.md + MEMORY.md with refs + Recent Sessions all survive intact in memory_loaded context.
+	// 1. Near-cap USER.md + diary with refs + Recent Sessions all survive intact in memory_loaded context.
 	u_pad := strings.repeat("u", 180, context.temp_allocator)
 	for i in 0 ..< 6 {
 		ru := run_command(Memory_Write{op = "add", target = "user", kind = "preference", text = fmt.tprintf("UserPref%d %s", i, u_pad), refs = two_refs}, ui)
 		testing.expect(t, ru.ok && !strings.contains(ru.data, `"routed_to_recall":true`))
 	}
-	m_pad := strings.repeat("m", 95, context.temp_allocator)
 	for i in 0 ..< 25 {
-		rm := run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = fmt.tprintf("MemFact%02d %s", i, m_pad), refs = two_refs}, ui)
-		testing.expect(t, rm.ok && !strings.contains(rm.data, `"routed_to_recall":true`))
+		text := fmt.tprintf("MemFact%02d %s end%02d", i, strings.repeat("🚀", 60, context.temp_allocator), i)
+		testing.expect(t, run_command(Memory_Note{project_id = 1, text = text}, ui).ok)
 	}
 	mw_check_file(t, fx, "USER.md", "user")
-	mw_check_file(t, fx, "MEMORY.md", "memory")
 	r_ld := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 501})
 	d_ld, ok_ld := mw_check_loaded(t, r_ld)
 	if !ok_ld do return
 	ctx := mw_str(d_ld, "context")
+	short := []Memory_Tree_Line{{lo = 0, width = 1, text = "a"}, {lo = 1, width = 1, text = "b"}}
+	tiny := memory_build_loaded_context("", short, nil, 110)
+	testing.expect(t, strings.contains(tiny, "[0] a") && strings.contains(tiny, "[1] b"))
 	testing.expect(t, strings.contains(ctx, "UserPref5 ") && strings.contains(ctx, "MemFact24 ") && strings.contains(ctx, "## Recent Sessions") && strings.contains(ctx, "Recent Session Canary Must Survive Loaded Context"))
+	testing.expect(t, !strings.contains(ctx, "refs:") && strings.contains(ctx, "extractive preview"))
+	// Sweep exact consumer allowances. Every kept diary entry must be complete, ordered,
+	// and part of a suffix; sessions outrank older previews, but not pinned preferences.
+	saw_tight, saw_sessions, saw_preview := false, false, false
+	for budget in ([]int{1, 340, 620, 1800, 2190, 2450, 3200, 6144}) {
+		r := run_command(Memory_Loaded{max_utf16 = budget}, Caller{kind = .Panel, tab_id = 501})
+		o, ok := mw_check_loaded(t, r)
+		if !ok do return
+		body := mw_str(o, "context")
+		testing.expect(t, utf16_len(body) <= budget)
+		if budget < 100 {testing.expect_value(t, body, ""); continue}
+		testing.expect(t, strings.contains(body, "end24"))
+		last := -1
+		for i in 0 ..< 25 {
+			pos := strings.index(body, fmt.tprintf("MemFact%02d ", i))
+			if pos < 0 do continue
+			testing.expect(t, pos > last && strings.contains(body, fmt.tprintf("end%02d", i)))
+			last = pos
+		}
+		session := strings.contains(body, "Recent Session Canary Must Survive Loaded Context")
+		preview := strings.contains(body, "extractive preview")
+		if preview do testing.expect(t, session)
+		if budget == 620 do testing.expect(t, strings.contains(body, "UserPref0") && strings.contains(body, "[24 earlier timeline entries omitted"))
+		saw_tight = saw_tight || (!session && strings.contains(body, "UserPref0"))
+		saw_sessions = saw_sessions || (session && !preview)
+		saw_preview = saw_preview || preview
+	}
+	testing.expect(t, saw_tight && saw_sessions && saw_preview)
+	skills_snapshot_reset_for_test()
+	defer skills_snapshot_reset_for_test()
+	// Real hook-mode prefixes consume their actual UTF-16 lengths, including the footer.
+	testing.expect(t, tk_write(fmt.tprintf("%s/instructions/AGENTS.md", fx.notes), strings.repeat("🚀", 3300, context.temp_allocator)))
+	for i in 0 ..< 24 {
+		name := fmt.tprintf("startup-%d", i)
+		text := fmt.tprintf("---\nname: %s\ndescription: %s\nstatus: active\ncreated_by: user\n---\nRead the project.\n", name, strings.repeat("🚀", 30, context.temp_allocator))
+		testing.expect(t, tk_write(fmt.tprintf("%s/skills/%s/SKILL.md", fx.notes, name), text))
+	}
+	hook := run_command(Memory_Loaded{harness = "codex", max_utf16 = 6144, project_id = 1}, ui)
+	ho, ok := mw_check_loaded(t, hook)
+	if !ok do return
+	inst, catalog, diary := mw_str(ho, "instructions_context"), mw_str(ho, "skills_catalog"), mw_str(ho, "context")
+	testing.expect(t, mw_bool(ho, "instructions_truncated") && utf16_len(inst) >= 5999 && utf16_len(inst) <= 6000)
+	testing.expect(t, utf16_len(catalog) > 1700 && utf16_len(catalog) <= 2000)
+	testing.expect(t, utf16_len(inst) + utf16_len(catalog) + 4 + utf16_len(diary) <= 10_000)
+	testing.expect(t, strings.contains(diary, "end24") && strings.contains(diary, "UserPref5") && strings.contains(diary, "entries omitted"))
 	hit += {.Full_Loaded_Preserves_Tails}
 
-	// 2. Ref-spam DoS bound (80 tiny entries with 2 hashed refs overflow & cap raw size <= MEMORY_MEMORY_CAP + 2048).
-	mem_file := fmt.tprintf("%s/MEMORY.md", fx.mem_dir)
+	// 2. Ref-spam DoS bound (80 tiny entries with 2 hashed refs overflow & cap raw size <= MEMORY_USER_CAP + 1024).
+	mem_file := fmt.tprintf("%s/USER.md", fx.mem_dir)
 	_ = os.remove(mem_file)
 	ledger_reset(fx.data)
 	rerouted := 0
 	for i in 0 ..< 80 {
-		rs := run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = fmt.tprintf("t%02d", i), refs = two_refs}, ui)
+		rs := run_command(Memory_Write{op = "add", target = "user", kind = "fact", text = fmt.tprintf("t%02d", i), refs = two_refs}, ui)
 		testing.expectf(t, rs.ok, "spam write %d failed: %s", i, rs.error)
 		if strings.contains(rs.data, `"routed_to_recall":true`) do rerouted += 1
 	}
 	mem_raw, _ := os.read_entire_file(mem_file, context.temp_allocator)
-	testing.expect(t, rerouted > 0 && len(mem_raw) <= MEMORY_MEMORY_CAP + MEMORY_MEMORY_REF_OVERHEAD_MAX)
-	mw_check_file(t, fx, "MEMORY.md", "memory")
+	testing.expect(t, rerouted > 0 && len(mem_raw) <= MEMORY_USER_CAP + MEMORY_USER_REF_OVERHEAD_MAX)
+	mw_check_file(t, fx, "USER.md", "user")
 	hit += {.Ref_Spam_DoS_Bounded}
 
 	// 3. Ref tier cap checked AFTER Loaded -> Recall overflow reroute.
 	_ = os.remove(mem_file)
 	ledger_reset(fx.data)
 	three_refs := "sess_1111111111111111#1,sess_2222222222222222#2,sess_3333333333333333#3"
-	r_fit3 := run_command(Remember{text = "Tiny fact fitting in MEMORY", target = "memory", refs = three_refs}, ui)
+	r_fit3 := run_command(Remember{text = "Tiny fact fitting in USER", target = "user", refs = three_refs}, ui)
 	testing.expect(t, !r_fit3.ok && strings.contains(r_fit3.error, "too many refs"))
+	_ = os.write_entire_file(mem_file, transmute([]u8)strings.repeat("x", 1300, context.temp_allocator))
 	r_ovf3 := run_command(Remember{text = fmt.tprintf("Overflow pref 3 refs %s", strings.repeat("p", 300, context.temp_allocator)), target = "user", refs = three_refs}, ui)
 	testing.expect(t, r_ovf3.ok && strings.contains(r_ovf3.data, `"routed_to_recall":true`))
 	pref_rec, _ := os.read_entire_file(fmt.tprintf("%s/recall/preference.md", fx.mem_dir), context.temp_allocator)
@@ -929,9 +983,7 @@ memory_loaded_context_caps_and_ref_overhead :: proc(t: ^testing.T) {
 	mw_check_file(t, fx, "recall/preference.md", "recall")
 	hit += {.Ref_Cap_After_Overflow}
 
-	// 4. Multi-byte CJK MEMORY.md and worst-case ASCII + 5 Recent Sessions preserve tails & 5th session.
-	cjk_line := fmt.tprintf("- [kind:fact v:1 src:user] %s <!-- ^mem_cjk00001 -->\n", strings.repeat("漢", 120, context.temp_allocator))
-	cjk_mem := strings.concatenate({strings.repeat(cjk_line, 24, context.temp_allocator), "- [kind:fact v:1 src:user] CJK_TAIL_SURVIVES <!-- ^mem_cjk00099 -->\n"}, context.temp_allocator)
+	// 4. Multi-byte CJK USER.md and worst-case ASCII + 5 Recent Sessions preserve tails & 5th session.
 	five_sess := [5]Memory_Recent_Session{
 		{harness = "pi", title = "Session 1 title with realistic length", project = "deckhand", date = "2026-12-03", session_id = "sess_1111111111111111"},
 		{harness = "pi", title = "Session 2 title with realistic length", project = "deckhand", date = "2026-12-03", session_id = "sess_2222222222222222"},
@@ -939,13 +991,11 @@ memory_loaded_context_caps_and_ref_overhead :: proc(t: ^testing.T) {
 		{harness = "pi", title = "Session 4 title with realistic length", project = "deckhand", date = "2026-12-03", session_id = "sess_4444444444444444"},
 		{harness = "pi", title = "Session 5 tail must survive", project = "deckhand", date = "2026-12-03", session_id = "sess_5555555555555555"},
 	}
-	cjk_ctx := memory_build_loaded_context(strings.repeat("u", 1500, context.temp_allocator), cjk_mem, five_sess[:])
-	testing.expect(t, strings.has_prefix(cjk_ctx, "# Deckhand Loaded Memory") && strings.contains(cjk_ctx, "CJK_TAIL_SURVIVES") && strings.contains(cjk_ctx, "Session 5 tail must survive"))
-
-	max_u := strings.repeat("u", 2524, context.temp_allocator)
-	max_m := strings.concatenate({strings.repeat("m", 6020, context.temp_allocator), "\nASCII_TAIL_SURVIVES\n"}, context.temp_allocator)
-	ascii_ctx := memory_build_loaded_context(max_u, max_m, five_sess[:])
-	testing.expect(t, strings.contains(ascii_ctx, "ASCII_TAIL_SURVIVES") && strings.contains(ascii_ctx, "Session 5 tail must survive"))
+	for rune_text in ([]string{"漢", "a"}) {
+		u := fmt.tprintf("%sTAIL_SURVIVES", strings.repeat(rune_text, 1488, context.temp_allocator))
+		full := memory_build_loaded_context(u, nil, five_sess[:], MEMORY_LOADED_CONTEXT_MAX)
+		testing.expect(t, strings.contains(full, "TAIL_SURVIVES") && strings.contains(full, "Session 5 tail must survive"))
+	}
 	hit += {.CJK_And_Max_ASCII_Context}
 
 	for w in Witness do testing.expectf(t, w in hit, "witness %v never executed", w)
@@ -1025,11 +1075,11 @@ memory_trigger_metadata_roundtrip_and_supersede :: proc(t: ^testing.T) {
 	mw_check_file(t, fx, "recall/lesson.md", "recall")
 	hit += {.Supersede_Recall_Keeps}
 
-	r_load := run_command(Memory_Write{op = "supersede", id = new_rec_id, version = 1, target = "memory", text = "Always pass PATH=/usr/bin:$PATH before ./build.sh"}, ui)
+	r_load := run_command(Memory_Write{op = "supersede", id = new_rec_id, version = 1, target = "user", text = "Always pass PATH=/usr/bin:$PATH before ./build.sh"}, ui)
 	testing.expectf(t, r_load.ok, "supersede to loaded failed: %s", r_load.error)
-	mem_after, _ := os.read_entire_file(fmt.tprintf("%s/MEMORY.md", fx.mem_dir), context.temp_allocator)
+	mem_after, _ := os.read_entire_file(fmt.tprintf("%s/USER.md", fx.mem_dir), context.temp_allocator)
 	testing.expect(t, strings.contains(string(mem_after), "Always pass PATH=/usr/bin:$PATH") && !strings.contains(string(mem_after), "trigger:"))
-	mw_check_file(t, fx, "MEMORY.md", "memory")
+	mw_check_file(t, fx, "USER.md", "user")
 	hit += {.Supersede_Loaded_Drops}
 
 	for w in Witness do testing.expectf(t, w in hit, "witness %v never executed", w)

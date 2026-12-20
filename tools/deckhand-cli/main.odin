@@ -192,6 +192,21 @@ run_core_subcommand :: proc(c: ^Ctx, name, cmd, uerr, usage: string, timeout_ms 
 		return 1
 	}
 	data := get_obj(result, "data")
+	if name == "memory pending-naps" {
+		n, ok := get_int(data, "total_pending")
+		if !ok || n < 0 {
+			println_out(c, local_error(name, "invalid pending-naps response"))
+			return 1
+		}
+		if n == 0 {
+			println_out(c, "[]")
+			return 0
+		}
+		raw, err := json.marshal(data)
+		if err != nil do return 1
+		println_out(c, string(raw))
+		return 0
+	}
 	w := jw_begin()
 	jw_bool(&w, "ok", true)
 	jw_str(&w, "command", name)

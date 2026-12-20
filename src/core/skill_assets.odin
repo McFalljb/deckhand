@@ -1102,8 +1102,8 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 	return out[:]
 }
 
-@(private = "file")
-skills_utf16_len :: proc(s: string) -> int {
+@(private = "package")
+utf16_len :: proc(s: string) -> int {
 	n := 0
 	for r in s {
 		n += r > 0xFFFF ? 2 : 1
@@ -1185,7 +1185,7 @@ skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CAT
 
 	OPEN_TAG :: "<deckhand_skills>\n"
 	CLOSE_TAG :: "</deckhand_skills>"
-	overhead := skills_utf16_len(OPEN_TAG) + skills_utf16_len(CLOSE_TAG)
+	overhead := utf16_len(OPEN_TAG) + utf16_len(CLOSE_TAG)
 	if max_utf16_chars <= overhead do return ""
 
 	b := strings.builder_make(allocator)
@@ -1195,13 +1195,13 @@ skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CAT
 
 	for it, idx in items {
 		line := it.desc != "" ? fmt.tprintf("- %s: %s (%s)\n", it.name, it.desc, it.path) : fmt.tprintf("- %s (%s)\n", it.name, it.path)
-		line_u16 := skills_utf16_len(line)
+		line_u16 := utf16_len(line)
 		rem_after := len(items) - idx - 1
 
 		reserve_u16 := 0
 		if rem_after > 0 {
 			note_after := fmt.tprintf("- ... (+%d more skills)\n", rem_after)
-			reserve_u16 = skills_utf16_len(note_after)
+			reserve_u16 = utf16_len(note_after)
 		}
 
 		if used + line_u16 + reserve_u16 <= max_utf16_chars {
@@ -1212,7 +1212,7 @@ skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CAT
 			if included > 0 {
 				omitted := len(items) - included
 				note := fmt.tprintf("- ... (+%d more skills)\n", omitted)
-				note_u16 := skills_utf16_len(note)
+				note_u16 := utf16_len(note)
 				if used + note_u16 <= max_utf16_chars {
 					strings.write_string(&b, note)
 					used += note_u16
@@ -1297,7 +1297,7 @@ skills_agy_project_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_COD
 
 	OPEN_TAG :: "<deckhand_project_skills>\n"
 	CLOSE_TAG :: "</deckhand_project_skills>"
-	overhead := skills_utf16_len(OPEN_TAG) + skills_utf16_len(CLOSE_TAG)
+	overhead := utf16_len(OPEN_TAG) + utf16_len(CLOSE_TAG)
 	if max_utf16_chars <= overhead do return ""
 
 	b := strings.builder_make(allocator)
@@ -1307,13 +1307,13 @@ skills_agy_project_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_COD
 
 	for it, idx in items {
 		line := it.desc != "" ? fmt.tprintf("- %s: %s (%s)\n", it.name, it.desc, it.path) : fmt.tprintf("- %s (%s)\n", it.name, it.path)
-		line_u16 := skills_utf16_len(line)
+		line_u16 := utf16_len(line)
 		rem_after := len(items) - idx - 1
 
 		reserve_u16 := 0
 		if rem_after > 0 {
 			note_after := fmt.tprintf("- ... (+%d more skills)\n", rem_after)
-			reserve_u16 = skills_utf16_len(note_after)
+			reserve_u16 = utf16_len(note_after)
 		}
 
 		if used + line_u16 + reserve_u16 <= max_utf16_chars {
@@ -1324,7 +1324,7 @@ skills_agy_project_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_COD
 			if included > 0 {
 				omitted := len(items) - included
 				note := fmt.tprintf("- ... (+%d more skills)\n", omitted)
-				note_u16 := skills_utf16_len(note)
+				note_u16 := utf16_len(note)
 				if used + note_u16 <= max_utf16_chars {
 					strings.write_string(&b, note)
 					used += note_u16

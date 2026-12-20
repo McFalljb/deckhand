@@ -2,9 +2,8 @@ package core
 
 // Mtime-cached typed memory snapshot & `memory_list` command for Atlas v2.2 "What Atlas knows".
 //
-// Caches parsed typed entries across the 6 active memory files under <notes_root>/memory/:
+// Caches parsed typed entries across the 5 active memory files under <notes_root>/memory/:
 //   - memory/USER.md              (tier="loaded", target="user",   cap 1,500 chars)
-//   - memory/MEMORY.md            (tier="loaded", target="memory", cap 4,000 chars)
 //   - memory/recall/fact.md       (tier="recall", target="recall")
 //   - memory/recall/preference.md (tier="recall", target="recall")
 //   - memory/recall/lesson.md     (tier="recall", target="recall")
@@ -12,7 +11,7 @@ package core
 //
 // Concurrency & memory safety:
 //   - Protected by `memory_snapshot_mu`.
-//   - Each of the 6 file slots owns its own `virtual.Arena`, freed cleanly on slot reload so
+//   - Each of the 5 file slots owns its own `virtual.Arena`, freed cleanly on slot reload so
 //     refreshing never leaks heap memory and write-through updates to one file never re-parse
 //     the other 5 files.
 //   - All strings returned to callers are cloned into the caller's allocator (or serialized to JSON
@@ -43,7 +42,7 @@ Memory_List :: struct {
 
 // ---- constants & types ----
 
-MEMORY_SNAPSHOT_SLOTS :: 6
+MEMORY_SNAPSHOT_SLOTS :: 5
 MEMORY_SNAPSHOT_RECHECK_INTERVAL :: 2 * time.Second
 MEMORY_SNAPSHOT_INLINE_RELOAD_MAX :: 64 * 1024
 MEMORY_LIST_DEFAULT_LIMIT :: 50
@@ -56,13 +55,12 @@ Memory_Slot_Def :: struct {
 	rel_in_mem: string, // e.g. "USER.md", "recall/fact.md"
 	rel_file:   string, // e.g. "memory/USER.md", "memory/recall/fact.md" (never absolute)
 	tier:       string, // "loaded" | "recall"
-	target:     string, // "user" | "memory" | "recall"
+	target:     string, // "user" | "recall"
 }
 
 @(private = "file")
 MEMORY_SLOT_DEFS := [MEMORY_SNAPSHOT_SLOTS]Memory_Slot_Def{
 	{rel_in_mem = "USER.md",               rel_file = "memory/USER.md",               tier = "loaded", target = "user"},
-	{rel_in_mem = "MEMORY.md",             rel_file = "memory/MEMORY.md",             tier = "loaded", target = "memory"},
 	{rel_in_mem = "recall/fact.md",        rel_file = "memory/recall/fact.md",        tier = "recall", target = "recall"},
 	{rel_in_mem = "recall/preference.md",  rel_file = "memory/recall/preference.md",  tier = "recall", target = "recall"},
 	{rel_in_mem = "recall/lesson.md",      rel_file = "memory/recall/lesson.md",      tier = "recall", target = "recall"},
@@ -73,7 +71,7 @@ Memory_Snapshot_Entry :: struct {
 	id:         string,
 	version:    int,
 	tier:       string, // "loaded" | "recall"
-	target:     string, // "user" | "memory" | "recall"
+	target:     string, // "user" | "recall"
 	file:       string, // relative only: "memory/USER.md", etc.
 	line:       int,    // 1-based line number in file
 	kind:       string, // "fact" | "preference" | "lesson" | "project"
@@ -339,7 +337,7 @@ memory_snapshot_ensure_fresh_locked :: proc() {
 			memory_snapshot.last_check = time.tick_now()
 			return
 		}
-		// Throttled stat check across the 6 files; reload only slots whose (exists, mtime, size, ino) changed.
+		// Throttled stat check across the 5 files; reload only slots whose (exists, mtime, size, ino) changed.
 		for i in 0 ..< MEMORY_SNAPSHOT_SLOTS {
 			abs_path := fmt.tprintf("%s/%s", mem_dir, MEMORY_SLOT_DEFS[i].rel_in_mem)
 			cur_sig := memory_file_stat_sig(abs_path)
@@ -551,7 +549,7 @@ memory_list_collect :: proc(
 	out.capacities = Atlas_Wire_Memory_Capacities{
 		user_used   = memory_snapshot.slots[0].chars,
 		user_cap    = MEMORY_USER_CAP,
-		memory_used = memory_snapshot.slots[1].chars,
+		memory_used = 0,
 		memory_cap  = MEMORY_MEMORY_CAP,
 	}
 

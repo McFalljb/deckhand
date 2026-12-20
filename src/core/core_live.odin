@@ -131,8 +131,8 @@ core_watch_dirs :: proc() -> []string {
 }
 
 // Single core entry point for FSEvents batches from either in-process editor_watch
-// or separate-core Fs_Changed commands. Keeps reload, fs_model, and library_store
-// invalidation identical across both modes without drift.
+// or separate-core Fs_Changed commands. Keeps reload, fs_model, library_store, and
+// discovery invalidation identical across both modes without drift.
 core_note_fs_events :: proc(paths: []string, flags: []u32) {
 	if len(paths) == 0 do return
 	for p, i in paths {
@@ -140,6 +140,7 @@ core_note_fs_events :: proc(paths: []string, flags: []u32) {
 		fs_model_changed(p, i < len(flags) ? flags[i] : 0)
 	}
 	library_store_note_fs_changed(paths)
+	discovery_note_fs_changed(paths)
 }
 
 @(private = "file")

@@ -119,6 +119,8 @@ live_cred_marks :: proc() -> ^Credential_Mark_Cache {
 when ODIN_TEST {
 	@(private = "package")
 	live_cred_marks_forget :: proc() {live_marks_at = {}}
+	@(private = "package")
+	live_cred_marks_touched :: proc() -> bool {return live_marks_at != {}}
 }
 
 @(private = "file")

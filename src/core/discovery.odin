@@ -327,9 +327,11 @@ disc_clone_native_skill :: proc(src: Native_Skill_Item, a: runtime.Allocator) ->
 		also_codex           = src.also_codex,
 		account              = strings.clone(src.account, a),
 		source_path          = strings.clone(src.source_path, a),
+		real_path            = strings.clone(src.real_path, a),
 		is_symlink           = src.is_symlink,
 		has_symlink_ancestor = src.has_symlink_ancestor,
 		can_archive          = src.can_archive,
+		can_remove_cached    = src.can_remove_cached,
 		read_only            = src.read_only,
 		linked_paths         = disc_clone_strings_dyn(src.linked_paths[:], a),
 		has_writable_link    = src.has_writable_link,
@@ -566,6 +568,10 @@ disc_build_job :: proc(
 		job.adapters = dst_ad
 	}
 
+	// Refresh accounts_hash after credential_snapshot / harness_native_roots / claude_accounts
+	// in case the first-time agy_accounts file_load bumped agy_accounts_gen on this call.
+	job.accounts_hash = disc_accounts_hash()
+
 	// Under fsnap_reading, never start a worker job with incomplete credentials or account lists.
 	if !sync_mode && fsnap_reading && fsnap_misses() != misses_before {
 		disc_job_free(&job)
@@ -615,9 +621,70 @@ disc_is_deckhand_owned :: proc(path, real_path: string, owned_roots: []string) -
 	return false
 }
 
+// Worker-local pure credential matcher: uses ONLY the job-owned Credential_Snapshot (built on
+// the main thread) and the worker-stack Credential_Mark_Cache. NEVER calls settings_credential_name,
+// settings_credential, credential_path, credential_fd, or live_cred_marks.
 @(private = "file")
-disc_is_credential :: proc(path: string, creds: ^Credential_Snapshot, marks: ^Credential_Mark_Cache) -> bool {
-	return settings_credential_name(path) || fsio_cred_match_path(path, creds, marks)
+disc_cred_match_path :: proc(path: string, creds: ^Credential_Snapshot, marks: ^Credential_Mark_Cache) -> bool {
+	if path == "" do return false
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	return fsio_cred_match_path(clean, creds, marks)
+}
+
+@(private = "file")
+disc_is_copilot_home :: proc(path, real_path: string, creds: ^Credential_Snapshot) -> bool {
+	if creds == nil || len(creds.copilot_dirs) == 0 do return false
+	lp := path != "" ? strings.to_lower(strings.trim_right(path, "/"), context.temp_allocator) : ""
+	lrp := real_path != "" ? strings.to_lower(strings.trim_right(real_path, "/"), context.temp_allocator) : ""
+	for c in creds.copilot_dirs {
+		if c == "" do continue
+		if lp != "" && disc_path_under(lp, c) do return true
+		if lrp != "" && disc_path_under(lrp, c) do return true
+	}
+	return false
+}
+
+// Worker-local equivalent of native_skill_can_remove + customization_is_writable_harness_path,
+// using only job.creds, worker marks, owned_roots, and pre-resolved writable_roots.
+@(private = "file")
+disc_native_skill_can_remove :: proc(
+	sdir, real_s, harness: string,
+	read_only, can_arch: bool,
+	job: ^Discovery_Job,
+	marks: ^Credential_Mark_Cache,
+	real_home: string,
+	owned_roots, writable_roots: []string,
+) -> bool {
+	if read_only || harness == "copilot" || disc_is_copilot_home(sdir, real_s, &job.creds) {
+		return false
+	}
+	if sdir == "" || !strings.has_prefix(sdir, "/") || strings.index_byte(sdir, 0) >= 0 || customization_path_has_dotdot(sdir) {
+		return false
+	}
+	if disc_is_agy_profile_path(sdir, real_s, &job.creds) || disc_is_deckhand_owned(sdir, real_s, owned_roots) {
+		return false
+	}
+	if disc_cred_match_path(sdir, &job.creds, marks) || (real_s != "" && real_s != sdir && disc_cred_match_path(real_s, &job.creds, marks)) {
+		return false
+	}
+	if k, st := path_stat(sdir); k == .File && fsio_cred_inode_match(st.dev, st.inode, job.creds.ids[:]) {
+		return false
+	}
+	clean, _ := filepath.clean(sdir, context.temp_allocator)
+	in_writable := false
+	for root in writable_roots {
+		if root == "" do continue
+		if len(clean) > len(root) && clean[len(root)] == '/' && strings.has_prefix(clean, root) {
+			in_writable = true
+			break
+		}
+	}
+	if !in_writable do return false
+	parent := filepath.dir(sdir)
+	if disc_path_has_symlink_ancestor(parent, job.home, real_home, stop_at_home = true) {
+		return false
+	}
+	return can_arch || memory_is_symlink_path(sdir)
 }
 
 @(private = "file")
@@ -684,7 +751,7 @@ disc_read_native_bounded :: proc(
 	if disc_is_agy_profile_path(path, "", &job.creds) {
 		return "", false, false, "antigravity profile paths are refused"
 	}
-	if disc_is_credential(path, &job.creds, marks) {
+	if disc_cred_match_path(path, &job.creds, marks) {
 		return "", false, false, "credential path refused"
 	}
 	r := fsio_read(path, {
@@ -737,9 +804,8 @@ disc_probe_instruction_file :: proc(
 	if seen^[key] do return
 	seen^[key] = true
 
-	if disc_is_agy_profile_path(clean, "", &job.creds) || settings_credential_name(clean) do return
+	if disc_is_agy_profile_path(clean, "", &job.creds) || disc_cred_match_path(clean, &job.creds, marks) do return
 	if path_kind(clean) != .File do return
-	if disc_is_credential(clean, &job.creds, marks) do return
 	has_sym := disc_path_has_symlink_ancestor(clean, job.home, real_home, stop_at_home = true)
 	text, exists, is_reg, rerr := disc_read_native_bounded(clean, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = false, job = job, marks = marks, allocator = context.temp_allocator)
 	if !exists || rerr != "" || !is_reg do return
@@ -939,7 +1005,7 @@ disc_scan_workspace_instructions :: proc(
 			fpath := fmt.tprintf("%s/%s", job.workspace, rel)
 			p_owned := strings.clone(fpath, alloc)
 			src := Instruction_Source{path = p_owned}
-			if !disc_is_agy_profile_path(fpath, "", &job.creds) && !disc_is_credential(fpath, &job.creds, marks) {
+			if !disc_is_agy_profile_path(fpath, "", &job.creds) && !disc_cred_match_path(fpath, &job.creds, marks) {
 				r := fsio_read(fpath, {
 					max_bytes    = LEDGER_FILE_CAP,
 					nofollow     = true,
@@ -973,15 +1039,15 @@ disc_scan_skill_dir :: proc(
 	job: ^Discovery_Job,
 	marks: ^Credential_Mark_Cache,
 	real_home: string,
+	owned_roots, writable_roots: []string,
 	alloc: runtime.Allocator,
 ) {
 	if skills_root == "" || disc_cancelled(job) do return
 	clean_root, _ := filepath.clean(skills_root, context.temp_allocator)
 	if clean_root == "" || !strings.has_prefix(clean_root, "/") do return
-	if disc_is_agy_profile_path(clean_root, "", &job.creds) || settings_credential_name(clean_root) do return
+	if disc_is_agy_profile_path(clean_root, "", &job.creds) || disc_cred_match_path(clean_root, &job.creds, marks) do return
 	if path_kind(clean_root) != .Dir do return
-	if disc_is_credential(clean_root, &job.creds, marks) do return
-	if real_root := fs_real(clean_root); real_root != "" && disc_is_agy_profile_path(real_root, real_root, &job.creds) do return
+	if real_root := fs_real(clean_root); real_root != "" && (disc_is_agy_profile_path(real_root, real_root, &job.creds) || disc_cred_match_path(real_root, &job.creds, marks)) do return
 
 	entries, ok := disc_list_dir(clean_root, context.temp_allocator)
 	if !ok do return
@@ -1001,9 +1067,8 @@ disc_scan_skill_dir :: proc(
 		key := fmt.tprintf("%s\x00%s", sdir, account)
 		if seen^[key] do continue
 
-		if disc_is_agy_profile_path(sdir, "", &job.creds) || settings_credential_name(sdir) do continue
+		if disc_is_agy_profile_path(sdir, "", &job.creds) || disc_cred_match_path(sdir, &job.creds, marks) do continue
 		if path_kind(sdir) != .Dir do continue
-		if disc_is_credential(sdir, &job.creds, marks) do continue
 
 		skill_md := fmt.tprintf("%s/SKILL.md", sdir)
 		is_sym := memory_is_symlink_path(sdir) || memory_is_symlink_path(skill_md)
@@ -1038,11 +1103,14 @@ disc_scan_skill_dir :: proc(
 			slug = skill_name_ok(low_nm) ? low_nm : nm
 		}
 
+		// Pre-resolve canonical real_path once on the worker so UI-thread dedup never calls fs_real.
+		real_s := strings.trim_right(fs_real(sdir), "/")
+		if real_s == "" do real_s = sdir
+
 		asset_files := make([dynamic]string, 0, 4, alloc)
 		scan_dir := sdir
 		if is_sym {
-			real_s := strings.trim_right(fs_real(sdir), "/")
-			if real_s != "" && !disc_is_agy_profile_path(real_s, real_s, &job.creds) && !disc_is_credential(real_s, &job.creds, marks) {
+			if real_s != "" && !disc_is_agy_profile_path(real_s, real_s, &job.creds) && !disc_cred_match_path(real_s, &job.creds, marks) {
 				scan_dir = real_s
 			} else {
 				scan_dir = ""
@@ -1057,6 +1125,7 @@ disc_scan_skill_dir :: proc(
 		}
 
 		can_arch := !read_only && !any_sym
+		can_rm := disc_native_skill_can_remove(sdir, real_s, harness, read_only, can_arch, job, marks, real_home, owned_roots, writable_roots)
 		append(out, Native_Skill_Item {
 			name                 = strings.clone(slug, alloc),
 			description          = strings.clone(desc, alloc),
@@ -1064,9 +1133,11 @@ disc_scan_skill_dir :: proc(
 			also_codex           = also_codex,
 			account              = strings.clone(account, alloc),
 			source_path          = strings.clone(sdir, alloc),
+			real_path            = strings.clone(real_s, alloc),
 			is_symlink           = is_sym,
 			has_symlink_ancestor = has_sym_anc || is_sym,
 			can_archive          = can_arch,
+			can_remove_cached    = can_rm,
 			read_only            = read_only,
 			file_count           = len(asset_files),
 			asset_files          = asset_files,
@@ -1079,6 +1150,7 @@ disc_scan_native_skills :: proc(
 	job: ^Discovery_Job,
 	marks: ^Credential_Mark_Cache,
 	real_home: string,
+	owned_roots, writable_roots: []string,
 	alloc: runtime.Allocator,
 ) -> []Native_Skill_Item {
 	raw := make([dynamic]Native_Skill_Item, 0, 16, alloc)
@@ -1088,11 +1160,11 @@ disc_scan_native_skills :: proc(
 		if disc_cancelled(job) do return nil
 		n := harness_spec(h).native
 		for root in job.native_roots[h] {
-			disc_scan_skill_dir(&raw, &seen, fmt.tprintf("%s/%s", root.dir, n.skills), harness_id(h), false, root.label, n.read_only, job, marks, real_home, alloc)
+			disc_scan_skill_dir(&raw, &seen, fmt.tprintf("%s/%s", root.dir, n.skills), harness_id(h), false, root.label, n.read_only, job, marks, real_home, owned_roots, writable_roots, alloc)
 		}
 		if n.shared_root != "" && job.home != "" {
 			pi_n := harness_spec(.Pi).native
-			disc_scan_skill_dir(&raw, &seen, fmt.tprintf("%s/%s/%s", job.home, pi_n.shared_root, pi_n.skills), harness_id(.Pi), true, "default", false, job, marks, real_home, alloc)
+			disc_scan_skill_dir(&raw, &seen, fmt.tprintf("%s/%s/%s", job.home, pi_n.shared_root, pi_n.skills), harness_id(.Pi), true, "default", false, job, marks, real_home, owned_roots, writable_roots, alloc)
 		}
 	}
 
@@ -1101,7 +1173,7 @@ disc_scan_native_skills :: proc(
 		for h in Harness {
 			n := harness_spec(h).native
 			for rel in n.project_skills {
-				disc_scan_skill_dir(&raw, &seen, fmt.tprintf("%s/%s", p.cwd, rel), harness_id(h), false, p.label, n.read_only, job, marks, real_home, alloc)
+				disc_scan_skill_dir(&raw, &seen, fmt.tprintf("%s/%s", p.cwd, rel), harness_id(h), false, p.label, n.read_only, job, marks, real_home, owned_roots, writable_roots, alloc)
 			}
 		}
 	}
@@ -1153,7 +1225,7 @@ disc_scan_subagent_tree :: proc(
 	for ename in names {
 		if root_count^ >= SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT || len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL || disc_cancelled(job) do break
 		full := fmt.tprintf("%s/%s", clean_dir, ename)
-		if disc_is_credential(full, &job.creds, marks) do continue
+		if disc_cred_match_path(full, &job.creds, marks) do continue
 		if memory_is_symlink_path(full) || disc_path_has_symlink_ancestor(full, job.home, real_home, stop_at_home = stop_home) do continue
 
 		kind, link, _ := path_lstat(full)
@@ -1285,6 +1357,7 @@ disc_scan_native_profiles :: proc(
 @(private = "file")
 disc_scan_native_prompts :: proc(
 	job: ^Discovery_Job,
+	marks: ^Credential_Mark_Cache,
 	real_home: string,
 	alloc: runtime.Allocator,
 ) -> []Discovery_Prompt_Item {
@@ -1301,7 +1374,7 @@ disc_scan_native_prompts :: proc(
 			if entry.type != .Regular || !strings.has_suffix(entry.name, ".md") || strings.has_prefix(entry.name, ".") do continue
 			name := strings.trim_suffix(entry.name, ".md")
 			id := fmt.tprintf("prompt:%s:%s", root.harness, name)
-			if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) do continue
+			if !catalog_id_ok(id) || disc_cred_match_path(entry.fullpath, &job.creds, marks) do continue
 			append(&out, Discovery_Prompt_Item {
 				id      = strings.clone(id, alloc),
 				name    = strings.clone(name, alloc),
@@ -1371,6 +1444,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 	sync.unlock(&disc.mu)
 
 	marks := credential_mark_cache_init(virtual.arena_allocator(&scratch))
+	defer credential_mark_cache_free(&marks)
 
 	real_home := job.home != "" ? strings.trim_right(fs_real(job.home), "/") : ""
 
@@ -1387,6 +1461,25 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 		}
 	}
 	owned_roots := owned_buf[:owned_n]
+
+	// Precompute writable native harness roots (logical + real) once per job for can_remove.
+	writable_dyn := make([dynamic]string, 0, 16, context.temp_allocator)
+	add_writable :: proc(dst: ^[dynamic]string, raw_r: string) {
+		r := strings.trim_right(raw_r, "/")
+		if r == "" do return
+		if !slice.contains(dst[:], r) do append(dst, r)
+		if rr := strings.trim_right(fs_real(r), "/"); rr != "" && !slice.contains(dst[:], rr) {
+			append(dst, rr)
+		}
+	}
+	for h in ([3]Harness{.Pi, .Claude, .Codex}) {
+		for r in job.native_roots[h] do add_writable(&writable_dyn, r.dir)
+	}
+	if job.home != "" {
+		add_writable(&writable_dyn, fmt.tprintf("%s/.agents", job.home))
+		add_writable(&writable_dyn, fmt.tprintf("%s/.gemini", job.home))
+	}
+	writable_roots := writable_dyn[:]
 
 	when ODIN_TEST {
 		if discovery_test_step_hook != nil do discovery_test_step_hook(job.gen, job.workspace)
@@ -1414,7 +1507,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			sync.unlock(&disc.mu)
 			return false
 		}
-		g_skills := disc_scan_native_skills(job, &marks, real_home, ga)
+		g_skills := disc_scan_native_skills(job, &marks, real_home, owned_roots, writable_roots, ga)
 		if disc_cancelled(job) {
 			disc_arena_free(&g_arena)
 			sync.lock(&disc.mu)
@@ -1430,7 +1523,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			sync.unlock(&disc.mu)
 			return false
 		}
-		g_prompts := disc_scan_native_prompts(job, real_home, ga)
+		g_prompts := disc_scan_native_prompts(job, &marks, real_home, ga)
 		if disc_cancelled(job) {
 			disc_arena_free(&g_arena)
 			sync.lock(&disc.mu)
@@ -1587,14 +1680,17 @@ disc_worker_proc :: proc() {
 		published := disc_execute_job(job)
 		disc_job_free(&job)
 
+		// Bump control-plane input generation BEFORE marking idle and broadcasting done_cond,
+		// so any waiter (including discovery_flush_for_test) always observes the bumped generation.
+		// ui_control_plane_input_moved() is strictly lock-free and never acquires disc.mu.
+		if published {
+			ui_control_plane_input_moved()
+		}
+
 		sync.lock(&disc.mu)
 		disc.running = false
 		if disc.pending == nil do sync.cond_broadcast(&disc.done_cond)
 		sync.unlock(&disc.mu)
-
-		if published {
-			ui_control_plane_input_moved()
-		}
 	}
 }
 
@@ -1681,7 +1777,7 @@ discovery_want :: proc(workspace := "", force := false) {
 	disc.last_req_notes = strings.clone(notes_root, h)
 	disc.last_req_data = strings.clone(droot, h)
 	disc.last_req_proj_hash = proj_h
-	disc.last_req_acct_hash = acct_h
+	disc.last_req_acct_hash = job.accounts_hash
 	disc.last_req_ws = strings.clone(ws, h)
 	disc.last_req_valid = true
 
@@ -1722,6 +1818,87 @@ discovery_invalidate :: proc(retrigger := false, workspace := "") {
 		ws := workspace != "" ? workspace : discovery_focus_workspace()
 		discovery_want(ws, force = true)
 	}
+}
+
+@(private = "file")
+DISC_NATIVE_DIR_SEGS :: [7]string{"/.pi/", "/.claude/", "/.codex/", "/.gemini/", "/.copilot/", "/.github/", "/.agents/"}
+@(private = "file")
+DISC_NATIVE_DIR_ENDS :: [7]string{"/.pi", "/.claude", "/.codex", "/.gemini", "/.copilot", "/.github", "/.agents"}
+
+@(private = "file")
+disc_strip_private :: proc(p: string) -> string {
+	when ODIN_OS == .Darwin {
+		if strings.has_prefix(p, "/private/var/") || p == "/private/var" ||
+		   strings.has_prefix(p, "/private/tmp/") || p == "/private/tmp" ||
+		   strings.has_prefix(p, "/private/etc/") || p == "/private/etc" {
+			return p[len("/private"):]
+		}
+	}
+	return p
+}
+
+// Pure O(1) classifier (zero disk I/O): returns true when a changed filesystem path may
+// affect any of the 5 native discovery families.
+@(private = "file")
+disc_path_is_native_relevant :: proc(path: string, extra_roots: []string) -> bool {
+	if path == "" do return false
+	clean := strings.trim_right(path, "/")
+	if clean == "" do return false
+	norm := disc_strip_private(clean)
+
+	for r in extra_roots {
+		if r == "" do continue
+		rn := disc_strip_private(r)
+		if disc_path_under(clean, r) || disc_path_under(norm, rn) do return true
+	}
+	for seg in DISC_NATIVE_DIR_SEGS {
+		if strings.contains(norm, seg) do return true
+	}
+	for end in DISC_NATIVE_DIR_ENDS {
+		if strings.has_suffix(norm, end) do return true
+	}
+	base := filepath.base(norm)
+	switch base {
+	case "CLAUDE.md", "CLAUDE.local.md", "AGENTS.override.md", "GEMINI.md", "COPILOT.md":
+		return true
+	}
+	if strings.has_suffix(strings.to_lower(base, context.temp_allocator), ".instructions.md") do return true
+	return false
+}
+
+// Batch notification from core_note_fs_events (both in-process editor_watch and separate-core
+// Fs_Changed): invalidates warm discovery snapshots when any watched native file/folder changes,
+// and triggers a fresh background scan ONLY when a discovery view is currently open.
+discovery_note_fs_changed :: proc(paths: []string) {
+	if len(paths) == 0 do return
+	wants := ui_supervisor_wants_discovery()
+	sync.lock(&disc.mu)
+	have_state := disc.global != nil || len(disc.workspaces) > 0 || disc.running || disc.pending != nil
+	sync.unlock(&disc.mu)
+	if !have_state && !wants do return
+
+	extra := make([dynamic]string, 0, 8, context.temp_allocator)
+	for env_name in ([4]string{"PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"}) {
+		if v := strings.trim_right(os.get_env(env_name, context.temp_allocator), "/"); v != "" {
+			append(&extra, v)
+		}
+	}
+	for &a in state.settings.claude_accounts {
+		if d := strings.trim_right(a.dir, "/"); d != "" do append(&extra, d)
+	}
+	for &a in state.settings.codex_accounts {
+		if d := strings.trim_right(a.dir, "/"); d != "" do append(&extra, d)
+	}
+
+	relevant := false
+	for p in paths {
+		if disc_path_is_native_relevant(p, extra[:]) {
+			relevant = true
+			break
+		}
+	}
+	if !relevant do return
+	discovery_invalidate(retrigger = wants)
 }
 
 // Hook called from ui_control_plane_note after a successful command.

@@ -396,4 +396,201 @@ when ODIN_TEST {
 		testing.expect_value(t, len(track.allocation_map), 0)
 		testing.expect_value(t, len(track.bad_free_array), 0)
 	}
+
+	// Regression (P0): background discovery worker must NEVER call settings_credential_name /
+	// credential_path / live_cred_marks (which read mutable main-thread state and mutate the
+	// unsynchronized global live_marks cache). It must match credentials purely via job.creds
+	// and its worker-local Credential_Mark_Cache.
+	@(test)
+	discovery_worker_no_live_cred_race :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := disc_fix(t, "disc-no-cred-race")
+
+		// Add a Claude-marked directory containing a fake credential file so folder-marker
+		// checks execute on the worker thread.
+		marked_dir := fmt.tprintf("%s/marked-claude", f.home_dir)
+		testing.expect(t, tk_write(fmt.tprintf("%s/.credentials.json", marked_dir), `{"secret":"1"}`))
+		testing.expect(t, tk_write(fmt.tprintf("%s/prompts/hidden.md", f.pi_dir), "ok\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/prompts/.claude.json", f.pi_dir), `{"secret":"2"}`))
+
+		live_cred_marks_forget()
+		testing.expect(t, !live_cred_marks_touched(), "precondition: live_marks untouched")
+
+		discovery_want(f.proj_dir, force = true)
+		testing.expect(t, discovery_flush_for_test(), "worker scan settled")
+		testing.expect(t, !live_cred_marks_touched(), "worker must never touch main-thread live_cred_marks")
+
+		// Verify credentials are still refused by the worker's snapshot matcher.
+		prompts, ok := discovery_cached_prompts()
+		testing.expect(t, ok, "prompts cached")
+		for p in prompts {
+			testing.expectf(t, !strings.contains(p.origin, ".claude.json"), "credential prompt must be refused: %s", p.origin)
+		}
+		ins, _, have_ws := discovery_cached_instructions(f.proj_dir, true)
+		testing.expect(t, have_ws, "workspace instructions cached")
+		for item in ins {
+			testing.expectf(t, !strings.contains(item.info.source_path, "leak.instructions.md"), "hard-linked credential refused")
+		}
+		testing.expect_value(t, discovery_check(), "")
+	}
+
+	// Regression (P1): FS events delivered via core_note_fs_events must invalidate warm
+	// discovery snapshots when native files change, re-triggering a background scan only
+	// while a discovery view is open (never on .Sessions), and ignoring unrelated code edits.
+	@(test)
+	discovery_fs_events_refresh_native_files :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := disc_fix(t, "disc-fs-events")
+
+		state.layout.left_tab = .Tools
+		state.focus_widget = ""
+		state.selected_project = 42
+		_ = ui_window_view()
+		testing.expect(t, discovery_flush_for_test(), "initial Tools discovery settled")
+
+		// 1. Unrelated code file FS event must NOT invalidate or re-scan discovery.
+		st_before := discovery_stats()
+		core_note_fs_events([]string{fmt.tprintf("%s/src/main.odin", f.proj_dir)}, []u32{0})
+		st_after_unrel := discovery_stats()
+		testing.expect_value(t, st_after_unrel.invalidations, st_before.invalidations)
+		testing.expect_value(t, st_after_unrel.scans, st_before.scans)
+
+		// 2. Editing a watched workspace native file (CLAUDE.md) + FS event refreshes snapshot.
+		claude_md := fmt.tprintf("%s/CLAUDE.md", f.proj_dir)
+		UPDATED_CLAUDE :: "# proj a native claude UPDATED via FS event\n"
+		testing.expect(t, os.write_entire_file(claude_md, transmute([]u8)string(UPDATED_CLAUDE)) == nil)
+		inputs_before := sync.atomic_load(&ui_control_plane_inputs)
+		core_note_fs_events([]string{claude_md}, []u32{0})
+		testing.expect(t, discovery_flush_for_test(), "CLAUDE.md FS event re-scan settled")
+		testing.expect(t, sync.atomic_load(&ui_control_plane_inputs) > inputs_before, "FS event re-scan bumped inputs")
+		_, ws_files, have_ws := discovery_cached_instructions(f.proj_dir, true)
+		testing.expect(t, have_ws, "workspace instructions refreshed")
+		saw_updated := false
+		for wf in ws_files {
+			if wf.source.path == claude_md && wf.source.text == UPDATED_CLAUDE do saw_updated = true
+		}
+		testing.expect(t, saw_updated, "updated CLAUDE.md bytes reflected after core_note_fs_events")
+
+		// 3. Adding a new native prompt + FS event refreshes cached prompts.
+		new_prompt := fmt.tprintf("%s/prompts/fs-event-prompt.md", f.pi_dir)
+		testing.expect(t, os.write_entire_file(new_prompt, transmute([]u8)string("FS event prompt\n")) == nil)
+		core_note_fs_events([]string{new_prompt}, []u32{0})
+		testing.expect(t, discovery_flush_for_test(), "new native prompt FS event re-scan settled")
+		cp_after := ui_window_view()
+		has_fs_prompt := false
+		for tool in cp_after.tools do if tool.global.id == "prompt:pi:fs-event-prompt" do has_fs_prompt = true
+		testing.expect(t, has_fs_prompt, "new native prompt appears after core_note_fs_events")
+
+		// 4. On .Sessions (non-discovery view), FS event invalidates stale cache WITHOUT starting a scan.
+		state.layout.left_tab = .Sessions
+		state.focus_widget = ""
+		scans_before := discovery_stats().scans
+		invs_before := discovery_stats().invalidations
+		testing.expect(t, os.write_entire_file(claude_md, transmute([]u8)string("# third edit\n")) == nil)
+		core_note_fs_events([]string{claude_md}, []u32{0})
+		testing.expect(t, discovery_stats().invalidations > invs_before, "stale snapshot invalidated on .Sessions")
+		testing.expect_value(t, discovery_stats().scans, scans_before)
+		testing.expect(t, !discovery_busy(), "no background scan started while on .Sessions")
+		testing.expect_value(t, discovery_check(), "")
+	}
+
+	// Regression (P1): cached native skills must carry pre-resolved real_path & can_remove from
+	// the discovery worker so deduplication & inventory collection on Tools under fsnap register
+	// ZERO fsnap .Real/.Stat/.Lstat entries on native skill paths (preventing 2s fsnap polling).
+	@(test)
+	discovery_cached_skills_zero_fsnap_real_probes :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := disc_fix(t, "disc-skills-fsnap")
+
+		// Add a symlinked alias of native-global-sk under codex so deduplication exercises real_path.
+		codex_skills := fmt.tprintf("%s/skills", f.codex_dir)
+		os.make_directory_all(codex_skills)
+		global_sk := fmt.tprintf("%s/skills/native-global-sk", f.claude_dir)
+		alias_sk := fmt.tprintf("%s/native-global-sk", codex_skills)
+		proj_sk := fmt.tprintf("%s/.github/skills/native-proj-sk", f.proj_dir)
+		testing.expect(t, posix.symlink(
+			strings.clone_to_cstring(global_sk, context.temp_allocator),
+			strings.clone_to_cstring(alias_sk, context.temp_allocator),
+		) == .OK, "symlink alias for native skill dedup")
+
+		fsnap_on = true
+		defer {
+			ui_window_view_free()
+			discovery_reset()
+			fsnap_reset()
+			fsnap_on = false
+		}
+
+		state.layout.left_tab = .Tools
+		state.focus_widget = ""
+		state.selected_project = 42
+
+		// Settle both discovery worker and fsnap passes on .Tools.
+		settled := false
+		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {
+			_ = ui_window_view()
+			if !ui_sup.cp_waiting && !discovery_busy() && !ui_cp_snapshot_due() && discovery_stats().published > 0 {
+				settled = true
+				break
+			}
+			time.sleep(time.Millisecond)
+		}
+		testing.expect(t, settled, "Tools settled under fsnap + discovery")
+
+		// Verify cached native skills were deduplicated with linked_paths and accurate can_remove.
+		found_global, found_proj := false, false
+		for ns in ui_sup.cp.skills.native_skills {
+			if ns.name == "native-global-sk" {
+				found_global = true
+				testing.expect(t, len(ns.linked_paths) == 1 && ns.linked_paths[0] == alias_sk, "dedup merged symlink alias via pre-resolved real_path")
+				testing.expect(t, ns.can_remove, "writable global native skill remains removable")
+			}
+			if ns.name == "native-proj-sk" {
+				found_proj = true
+				testing.expect(t, !ns.can_remove, "copilot project native skill is read-only")
+			}
+		}
+		testing.expect(t, found_global && found_proj, "both native skills projected on Tools")
+
+		// Assert ZERO fsnap probes (especially .Real!) were registered for any native skill path.
+		for e in fsnap_entries() {
+			is_native_sk := strings.contains(e.path, "native-global-sk") || strings.contains(e.path, "native-proj-sk")
+			testing.expectf(t, !is_native_sk, "cached native skill registered fsnap %v probe on %s!", e.op, e.path)
+		}
+		testing.expect_value(t, discovery_check(), "")
+	}
+
+	// Regression (P1): ui_control_plane_input_moved() must happen BEFORE done_cond is signaled,
+	// so discovery_flush_for_test() (or any waiter) always observes the bumped input generation
+	// and platform.wake() runs while disc.running is still true.
+	@(test)
+	discovery_flush_observes_input_moved :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := disc_fix(t, "disc-flush-order")
+
+		@(static) wake_calls: int
+		@(static) wake_saw_busy: int
+		wake_calls = 0
+		wake_saw_busy = 0
+		saved_wake := platform.wake
+		platform.wake = proc() {
+			sync.atomic_add(&wake_calls, 1)
+			if discovery_busy() do sync.atomic_add(&wake_saw_busy, 1)
+		}
+		defer platform.wake = saved_wake
+
+		for i in 0 ..< 20 {
+			discovery_invalidate()
+			inputs_before := sync.atomic_load(&ui_control_plane_inputs)
+			wakes_before := sync.atomic_load(&wake_calls)
+			discovery_want(f.proj_dir, force = true)
+			testing.expect(t, discovery_flush_for_test(), "flush settled")
+			inputs_after := sync.atomic_load(&ui_control_plane_inputs)
+			wakes_after := sync.atomic_load(&wake_calls)
+			testing.expectf(t, inputs_after > inputs_before, "iter %d: ui_control_plane_inputs must be bumped before done_cond wakes waiter (%d -> %d)", i, inputs_before, inputs_after)
+			testing.expectf(t, wakes_after > wakes_before, "iter %d: platform.wake must complete before done_cond wakes waiter", i)
+		}
+		testing.expect_value(t, sync.atomic_load(&wake_saw_busy), sync.atomic_load(&wake_calls))
+		testing.expect_value(t, discovery_check(), "")
+	}
 }

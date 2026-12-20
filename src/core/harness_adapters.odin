@@ -5,6 +5,7 @@ package core
 // per-harness tab/CLI metadata used by tab_harness.odin. A new built-in Harness value must be
 // placed in HARNESS_SPECS before it compiles.
 
+import "base:runtime"
 import "core:fmt"
 
 // Which agent a session row runs: an icon on every row (ui_sidebar.odin), the New session
@@ -28,6 +29,17 @@ Harness_Mark :: struct {
 // One built-in harness's unified specification: adapter metadata, UI marks, display names,
 // wire fragment, and tab/CLI hooks.
 Harness_Spec :: struct {
+	install:            Harness_Install_Spec,
+	accounts:           Harness_Accounts,
+	native:             ^Harness_Native,
+	credential_rules:   proc(snap: ^Credential_Snapshot, allocator: runtime.Allocator),
+	credential_files:   proc() -> []string,
+	thinking_flag:      proc(level: string) -> [2]string,
+	model_thinking:     bool, // --model id:level
+	short_flag:         proc(name: string) -> string, // attached values and -c keys
+	safe_options:       []string, // standalone switches for automated starts
+	all_options_safe:   bool, // allowlist already excludes unsafe options
+	bypass_warning:     proc(name, value, next: string) -> string,
 	using adapter:      Harness_Adapter,
 	title:              string, // picker & UI name ("pi", "Claude Code", "Codex", "Antigravity", "Copilot")
 	short_name:         string, // tab & message short name ("pi", "Claude", "Codex", "Antigravity", "Copilot")
@@ -47,6 +59,43 @@ Harness_Spec :: struct {
 	command_text:       proc(text: string) -> string, // nil -> no_typing_text
 }
 
+// Unlike the tab helpers, this does NOT interpret the zero value as Claude.
+harness_spec :: proc(h: Harness) -> ^Harness_Spec {return &HARNESS_SPECS[h]}
+
+@(private = "file")
+PI_NATIVE_ROOTS := Harness_Native {
+	home = ".pi/agent", instructions = []string{"AGENTS.md"}, skills = "skills",
+	agents = "agents", project_agents = []string{".pi/agents", ".agents/agents"},
+	prompts = "prompts", project_prompts = ".pi", shared_root = ".agents", via = "agy",
+}
+
+@(private = "file")
+CLAUDE_NATIVE_ROOTS := Harness_Native {
+	home = ".claude", instructions = []string{"CLAUDE.md"}, skills = "skills",
+	agents = "agents", project_agents = []string{".claude/agents"}, account_agents = true,
+	prompts = "commands", project_prompts = ".claude",
+}
+
+@(private = "file")
+CODEX_NATIVE_ROOTS := Harness_Native {
+	home = ".codex", instructions = []string{"AGENTS.md", "AGENTS.override.md"}, skills = "skills",
+	agents = "agents", project_agents = []string{".codex/agents"}, format = .Codex_Toml, shared_skills = true,
+}
+
+@(private = "file")
+AGY_NATIVE_ROOTS := Harness_Native {
+	home = ".gemini", instructions = []string{"AGENTS.md", "GEMINI.md"}, skills = "antigravity/skills",
+	agents = "config/agents", shared_skills = true, home_only = true,
+}
+
+@(private = "file")
+COPILOT_NATIVE_ROOTS := Harness_Native {
+	home = ".copilot", instructions = []string{"copilot-instructions.md"}, skills = "skills",
+	instruction_tree = "instructions", project_instructions = ".github",
+	project_skills = []string{".github/skills", ".copilot/skills"}, shared_skills = true,
+	agents = "agents", project_agents = []string{".github/agents"}, format = .Copilot_Md, read_only = true,
+}
+
 HARNESS_SPECS := [Harness]Harness_Spec {
 	// pi reads AGENTS.md in the cwd and its ancestors itself; Deckhand's part arrives through the
 	// extension's prompt context after them.
@@ -60,6 +109,15 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			project_native    = "AGENTS.md",
 			addition_file     = "pi.md",
 		},
+		install = {
+			bin_name = "pi", min_version = PI_MIN_VERSION, version_of = pi_install_version,
+			search_dirs = []string{"/.pi/agent/bin"}, agent_bin = true, npm = true,
+			brew_update = pi_brew_update,
+		},
+		accounts = {default_home = pi_agent_dir},
+		native = &PI_NATIVE_ROOTS,
+		thinking_flag = pi_thinking_flag, model_thinking = true, all_options_safe = true,
+		credential_rules = pi_credential_rules, credential_files = pi_credential_files,
 		title      = "pi",
 		short_name = "pi",
 		logo       = .Logo_Pi,
@@ -78,6 +136,22 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			native_files      = []string{"CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"},
 			addition_file     = "CLAUDE.md",
 		},
+		install = {
+			bin_name = "claude", min_version = CLAUDE_MIN_VERSION, version_of = claude_install_version,
+			search_dirs = []string{"/.local/bin", "/.claude/local"}, bin_hook = .Claude_Bin,
+			managed_dir = "/claude/versions/", npm = true, brew_update = claude_brew_update,
+		},
+		accounts = {
+			supports_accounts = true, default_home = claude_config_dir, home_config = claude_home_config,
+			list = folder_accounts, list_dirs = folder_account_dirs, resolve = folder_account_resolve,
+			known = folder_account_known, holding_dir = claude_account_holding, marked = claude_folder_marked,
+			settings = &state.settings.claude_accounts, chosen = &state.settings.claude_account_default,
+			last = &state.settings.claude_account_last, discover = true, allow_nested = true, holding_noun = "config folder",
+			marker = "DECKHAND_CLAUDE_ACCOUNT", launch_env = "CLAUDE_CONFIG_DIR",
+		},
+		native = &CLAUDE_NATIVE_ROOTS,
+		thinking_flag = effort_flag, safe_options = []string{"--verbose"}, bypass_warning = claude_bypass_warning,
+		credential_rules = claude_credential_rules, credential_files = claude_credential_files,
 		title              = "Claude Code",
 		short_name         = "Claude",
 		logo               = .Logo_Claude if LOGO_CLAUDE_ON else .None, // logos.odin: LOGO_CLAUDE_ON
@@ -104,6 +178,22 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			native_files      = []string{"AGENTS.override.md"},
 			addition_file     = "codex.md",
 		},
+		install = {
+			bin_name = "codex", min_version = CODEX_MIN_VERSION, version_of = codex_version_of,
+			bin_hook = .Codex_Bin, test_bin_only = true, managed_dir = CODEX_STANDALONE_DIR, npm = true,
+		},
+		accounts = {
+			supports_accounts = true, default_home = codex_home, home_config = codex_home_config,
+			list = folder_accounts, list_dirs = folder_account_dirs, resolve = folder_account_resolve,
+			known = folder_account_known, holding_dir = claude_account_holding, marked = codex_folder_marked,
+			settings = &state.settings.codex_accounts, chosen = &state.settings.codex_account_default,
+			last = &state.settings.codex_account_last, too_high = codex_home_too_high, holding_noun = "home",
+			marker = "DECKHAND_CODEX_ACCOUNT", launch_env = "CODEX_HOME",
+		},
+		native = &CODEX_NATIVE_ROOTS,
+		thinking_flag = codex_thinking_flag, short_flag = codex_flag_long,
+		safe_options = []string{"--no-alt-screen", "--strict-config"}, bypass_warning = codex_bypass_warning,
+		credential_rules = codex_credential_rules, credential_files = codex_credential_files,
 		title              = "Codex",
 		short_name         = "Codex",
 		logo               = .None, // no logo of its own: a plain prompt glyph
@@ -132,6 +222,18 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			native_files      = []string{"GEMINI.md"},
 			addition_file     = "agy.md",
 		},
+		install = {
+			bin_name = "agy", min_version = AGY_MIN_VERSION, version_of = agy_install_version,
+			search_dirs = []string{"/.local/bin"}, bin_hook = .Agy_Bin, test_bin_only = true, detect = agy_install_binary,
+		},
+		accounts = {
+			supports_accounts = true, default_home = agy_default_profile, last = &state.settings.agy_account_last,
+			list = agy_tab_accounts, list_dirs = agy_tab_dirs, resolve = agy_tab_resolve,
+			known = agy_tab_known, holding_dir = agy_tab_holding, holding_noun = "profile", folder_refusal = AGY_NO_ACCOUNTS,
+		},
+		native = &AGY_NATIVE_ROOTS,
+		thinking_flag = effort_flag, safe_options = []string{"--sandbox"}, bypass_warning = agy_bypass_warning,
+		credential_rules = agy_credential_rules, credential_files = agy_credential_files,
 		title             = "Antigravity",
 		short_name        = "Antigravity",
 		logo              = .None, // no logo of its own: a plain arch glyph
@@ -157,6 +259,14 @@ HARNESS_SPECS := [Harness]Harness_Spec {
 			native_files      = []string{".github/copilot-instructions.md"},
 			addition_file     = "copilot.md",
 		},
+		install = {
+			bin_name = "copilot", min_version = COPILOT_MIN_VERSION, version_of = copilot_version_of,
+			search_dirs = []string{"/.local/bin"}, bin_hook = .Copilot_Bin, test_bin_only = true, npm = true,
+		},
+		accounts = {default_home = copilot_home, folder_refusal = COPILOT_NO_ACCOUNTS},
+		native = &COPILOT_NATIVE_ROOTS,
+		thinking_flag = effort_flag, safe_options = []string{"--no-auto-update"}, bypass_warning = copilot_bypass_warning,
+		credential_rules = copilot_credential_rules, credential_files = copilot_credential_files,
 		title             = "Copilot",
 		short_name        = "Copilot",
 		logo              = .None, // no logo of its own: a plain glyph
@@ -185,6 +295,7 @@ harness_specs_init :: proc "contextless" () {
 		HARNESSES[h] = {name = spec.title, logo = spec.logo, glyph = spec.glyph}
 		HARNESS_ADAPTERS_BUILTIN[h] = spec.adapter
 	}
+	for &row in HARNESS_MANIFEST do if row.kind == .Harness do row.min_version = HARNESS_SPECS[row.harness].install.min_version
 }
 
 // Canonical adapter / wire id for a built-in harness ("pi", "claude", "codex", "agy", "copilot").
@@ -194,7 +305,7 @@ harness_id :: proc(h: Harness) -> string {
 
 // Looks up a built-in Harness enum value from its canonical id.
 harness_from_id :: proc(id: string) -> (Harness, bool) {
-	for spec, h in HARNESS_SPECS do if spec.id == id do return h, true
+	for h in Harness do if harness_id(h) == id do return h, true
 	return .Pi, false
 }
 
@@ -221,8 +332,34 @@ harness_specs_check :: proc() -> string {
 		if HARNESS_ADAPTERS_BUILTIN[h].id != spec.id || HARNESS_ADAPTERS_BUILTIN[h].name != spec.name || HARNESS_ADAPTERS_BUILTIN[h].global_only != spec.global_only {
 			return fmt.tprintf("%v: HARNESS_ADAPTERS_BUILTIN out of sync with HARNESS_SPECS", h)
 		}
-		if spec.args_check == nil do return fmt.tprintf("%v: missing args_check", h)
+		if spec.args_check == nil || spec.thinking_flag == nil do return fmt.tprintf("%v: missing flag hooks", h)
+		if spec.all_options_safe != (len(spec.safe_options) == 0) || spec.all_options_safe != (spec.bypass_warning == nil) {
+			return fmt.tprintf("%v: inconsistent automated options and permission policy", h)
+		}
+		i := spec.install
+		row := HARNESS_MANIFEST[harness_first_row(h)]
+		if i.version_of == nil || i.bin_name != spec.id || i.min_version == "" || row.harness != h || row.min_version != i.min_version {
+			return fmt.tprintf("%v: incomplete install detection or manifest mismatch", h)
+		}
+		if spec.credential_rules == nil || spec.credential_files == nil do return fmt.tprintf("%v: missing credential hooks", h)
+		a := spec.accounts
+		if a.default_home == nil || a.supports_accounts != (a.list != nil) || a.supports_accounts != (a.list_dirs != nil) ||
+		   a.supports_accounts != (a.resolve != nil) || a.supports_accounts != (a.known != nil) || a.supports_accounts != (a.holding_dir != nil) ||
+		   a.supports_accounts != (a.holding_noun != "") || a.supports_accounts != (a.last != nil) {
+			return fmt.tprintf("%v: incomplete account hooks", h)
+		}
+		folders := a.settings != nil
+		if folders != (a.chosen != nil) || folders != (a.home_config != nil) || folders != (a.marked != nil) ||
+		   folders != (a.marker != "") || folders != (a.launch_env != "") || (folders && !a.supports_accounts) {
+			return fmt.tprintf("%v: inconsistent folder account settings", h)
+		}
+		n := spec.native
+		if n == nil || n.home == "" || n.skills == "" || n.agents == "" || len(n.instructions) == 0 || (n.prompts == "") != (n.project_prompts == "") {
+			return fmt.tprintf("%v: incomplete discovery roots", h)
+		}
 		if claude_kind_harness(h) == h {
+			if folders == (a.folder_refusal != "") do return fmt.tprintf("%v: inconsistent folder_refusal", h)
+			if i.bin_hook == .Script do return fmt.tprintf("%v: missing test binary hook", h)
 			if spec.id_ok == nil do return fmt.tprintf("%v: missing id_ok", h)
 			if spec.account_noun == "" || spec.untitled == "" do return fmt.tprintf("%v: missing account_noun or untitled", h)
 			if spec.missing_text == "" || spec.missing_note == "" || spec.missing_hint == "" do return fmt.tprintf("%v: missing install copy", h)

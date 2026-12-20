@@ -5,7 +5,7 @@ package uilua
 // (core/ui_view.odin) shape them. Requirements (Release-Plan D06-D09, D16; W00 §3.5):
 // - each renders a tree uiir_check accepts, in the desktop and the compact profile, with no
 //   diagnostic, and the compact one is never wider than a phone;
-// - Settings places every one of the registry's 73 rows (read from the registry's own source) in
+// - Settings places every one of the registry's 71 rows (read from the registry's own source) in
 //   exactly one of its grouped sections, its search finds each row by its label and each section by its
 //   name, a narrower query never finds more (monotone, a subset), and Esc unwinds one layer at a time;
 // - Settings › Instructions edits the shared AGENTS.md in the real editor: an interactive
@@ -114,7 +114,7 @@ w10_settings_json :: proc(rows: []W10_Row, over: map[string]string = nil) -> str
 	strings.write_string(&b, `"harnesses":[{"id":"pi","name":"pi","installed":true,"version":"0.70.0","accounts":[]},{"id":"claude","name":"Claude Code","installed":true,"version":"2.1.0","accounts":["default","work"],"chosen":"work","plan":"max"},{"id":"codex","name":"Codex","installed":true,"signed_out":true,"accounts":["default"]},{"id":"agy","name":"Antigravity","installed":false,"accounts":[]},{"id":"copilot","name":"GitHub Copilot","installed":false,"accounts":[]}],`)
 	strings.write_string(&b, `"machines":{"enabled":true,"items":[{"no":1,"name":"studio","status":"online","version":"0.25.0"}]},`)
 	strings.write_string(&b, `"web":{"enabled":true,"listening":true,"failed":false,"pairing":true,"devices":[{"id":"d1","name":"Phone","linked":true}]},`)
-	strings.write_string(&b, `"safety":{"dial_mods":"strict","dial_atlas_memory":"balanced","dial_atlas_skills":"free","mods_paused":true},`)
+	strings.write_string(&b, `"safety":{"permission_level":"strict","dial_mods":"strict","dial_atlas_memory":"balanced","dial_atlas_skills":"free","mods_paused":true},`)
 	strings.write_string(&b, `"updates":{"current":"0.25.0","phase":"none","latest":"0.26.0","signed":true,"cannot":""}}`)
 	return strings.to_string(b)
 }
@@ -335,7 +335,7 @@ w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
 @(test)
 w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	rows := w10_registry(t)
-	testing.expect_value(t, len(rows), 73)
+	testing.expect_value(t, len(rows), 71)
 	pkg: Package
 	h: Host
 	defer package_destroy(&pkg)

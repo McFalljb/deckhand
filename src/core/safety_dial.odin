@@ -30,6 +30,14 @@ PERMISSION_LEVEL_NAMES := [Permission_Level]string {
 	.Free     = "free",
 }
 
+PERMISSION_LEVEL_DESCRIPTIONS := [Permission_Level]string {
+	.Strict   = "Default behavior: proposals and 1-click confirmations for workspace/library edits, settings, files, restarts, and deletes. Memory cap 50/day; strict undo breakers.",
+	.Balanced = "Default behavior: direct memory & draft skills, auto-runs reversible library edits; 1-click confirm for settings/links, files, restarts, and deletes. Memory cap 200/day.",
+	.Free     = "Default behavior: interactive Atlas auto-runs reversible library/workspace edits (recorded in the ledger for 1-click Undo) and permanent deletions (skill_purge, adoption_purge, subagent_profile_purge, service_delete) without confirmation — permanent deletions cannot be undone. Unlimited daily memory writes, direct active skills, and undo breakers off (live peer concurrency caps remain 16 per owner / 32 global).",
+}
+
+PERMISSION_TRUST_ROOT_NOTE :: "Even in Free mode, Deckhand never lets agents change permissions, add SSH machines/browsers/accounts, weaken sandbox flags, approve Lua mods, or self-update."
+
 Set_Permission_Level :: struct {
 	level: Permission_Level `cmd:"names=permission_level"`,
 }
@@ -92,6 +100,34 @@ Set_Project_Memory_Link :: struct {
 
 permission_level :: proc() -> Permission_Level {
 	return state.settings.permission_level
+}
+
+safety_dial_for_permission_level :: proc(level: Permission_Level) -> Safety_Dial {
+	switch level {
+	case .Balanced: return .Balanced
+	case .Strict:   return .Strict
+	case .Free:     return .Free
+	}
+	return .Balanced
+}
+
+safety_dials_mixed :: proc(st: ^Settings) -> bool {
+	want := safety_dial_for_permission_level(st.permission_level)
+	return st.dial_mods != want || st.dial_atlas_memory != want || st.dial_atlas_skills != want
+}
+
+// Count of configurable caller/class confirmation modes differing from the active
+// permission_level's defaults.
+confirm_overrides_count :: proc(st: ^Settings) -> int {
+	n := 0
+	for caller in ([]Caller_Kind{.Script, .Control, .Panel}) {
+		for class in Command_Class {
+			if st.confirm[caller][class] != confirm_default_for(st.permission_level, caller, class) {
+				n += 1
+			}
+		}
+	}
+	return n
 }
 
 permission_level_from_dials :: proc(mods, mem, skills: Safety_Dial) -> Permission_Level {

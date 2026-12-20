@@ -545,12 +545,15 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		for k in ([]string{"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off"}) do testing.expectf(t, k in so, "settings keeps %s", k)
 		items := so["items"].(json.Array)
 		testing.expect_value(t, len(items), len(SETTINGS))
-		testing.expect_value(t, len(SETTINGS), 73)
-		testing.expect_value(t, int(so["count"].(json.Float)), 73)
+		testing.expect_value(t, len(SETTINGS), 71)
+		testing.expect_value(t, int(so["count"].(json.Float)), 71)
 		for &r, i in SETTINGS {
 			it := items[i].(json.Object)
 			if r.id == "atlas_learns" {
 				testing.expect(t, r.label == "Agent memory" && r.command == "set_atlas_learns" && setting_this_mac_only(&r))
+			}
+			if r.id == "permission_level" {
+				testing.expect(t, r.command == "set_permission_level" && setting_this_mac_only(&r) && it["value"].(json.String) == "balanced")
 			}
 			testing.expectf(t, it["id"].(json.String) == r.id && it["label"].(json.String) == r.label && it["kind"].(json.String) == enum_wire_name(r.kind) && it["section"].(json.String) == enum_wire_name(r.section),
 				"row %d is %s as the registry has it", i, r.id)
@@ -560,6 +563,25 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(so["looks"].(json.Array)), 4)
 		testing.expect_value(t, len(so["harnesses"].(json.Array)), 2)
 		for k in ([]string{"machines", "web", "safety", "updates", "shortcuts"}) do testing.expectf(t, k in so, "settings has %s", k)
+		safety := so["safety"].(json.Object)
+		testing.expect_value(t, safety["permission_level"].(json.String), "balanced")
+		testing.expect_value(t, safety["permission_summary"].(json.String), PERMISSION_LEVEL_DESCRIPTIONS[.Balanced])
+		testing.expect_value(t, safety["trust_root_note"].(json.String), PERMISSION_TRUST_ROOT_NOTE)
+		levels := safety["permission_levels"].(json.Object)
+		testing.expect_value(t, levels["strict"].(json.String), PERMISSION_LEVEL_DESCRIPTIONS[.Strict])
+		testing.expect_value(t, levels["balanced"].(json.String), PERMISSION_LEVEL_DESCRIPTIONS[.Balanced])
+		testing.expect_value(t, levels["free"].(json.String), PERMISSION_LEVEL_DESCRIPTIONS[.Free])
+		if !scope.web {
+			found_lib_write := false
+			for entry in so["confirm_policy"].(json.Array) {
+				eo := entry.(json.Object)
+				if eo["caller"].(json.String) == "control" && eo["class"].(json.String) == "library_write" {
+					found_lib_write = true
+					testing.expect_value(t, eo["mode"].(json.String), enum_wire_name(s.settings.confirm[.Control][.Library_Write]))
+				}
+			}
+			testing.expect(t, found_lib_write, "settings confirm_policy exposes library_write")
+		}
 
 		tv, terr := json.parse_string(texts["tools"], allocator = context.temp_allocator)
 		testing.expect(t, terr == nil, "tools parses")
@@ -3194,5 +3216,131 @@ ui_view_derived_rules :: proc(t: ^testing.T) {
 	for v, i in rows(t, &s, &cp, &cache, "atlas", 6) {
 		testing.expect_value(t, v.(json.Object)["waiting_approval"].(json.Boolean), json.Boolean(i == 0))
 		testing.expect_value(t, v.(json.Object)["needs_you"].(json.Boolean), json.Boolean(i != 2))
+	}
+}
+
+@(test)
+ui_view_permission_level_and_confirm_sync :: proc(t: ^testing.T) {
+	prev_settings := state.settings
+	defer state.settings = prev_settings
+	state.settings = {}
+	_ = apply_permission_level_confirm_defaults(.Balanced)
+	ui := Caller{kind = .UI}
+	cp: Ui_Control_Plane
+
+	confirm_mode :: proc(so: json.Object, caller, class: string) -> string {
+		for entry in so["confirm_policy"].(json.Array) {
+			eo := entry.(json.Object)
+			if eo["caller"].(json.String) == caller && eo["class"].(json.String) == class {
+				return eo["mode"].(json.String)
+			}
+		}
+		return ""
+	}
+	item_value :: proc(so: json.Object, id: string) -> (string, bool) {
+		for entry in so["items"].(json.Array) {
+			eo := entry.(json.Object)
+			if eo["id"].(json.String) == id {
+				v, ok := eo["value"].(json.String)
+				return v, ok
+			}
+		}
+		return "", false
+	}
+
+	Case :: struct {
+		level:        Permission_Level,
+		wire:         string,
+		lib_write:    string,
+		settings_wr:  string,
+		del_mode:     string,
+	}
+	CASES := [?]Case {
+		{.Strict, "strict", "ask", "ask", "ask"},
+		{.Balanced, "balanced", "auto", "ask", "ask"},
+		{.Free, "free", "auto", "auto", "auto"},
+	}
+	for tc in CASES {
+		testing.expect(t, run_command(Set_Permission_Level{level = tc.level}, ui).ok)
+		text, _ := ui_view_json(&state, "settings", {}, &cp)
+		v, err := json.parse_string(text, allocator = context.temp_allocator)
+		testing.expect(t, err == nil, "settings JSON parses")
+		so := v.(json.Object)
+		safety := so["safety"].(json.Object)
+		testing.expect_value(t, safety["permission_level"].(json.String), tc.wire)
+		testing.expect_value(t, safety["permission_summary"].(json.String), PERMISSION_LEVEL_DESCRIPTIONS[tc.level])
+		testing.expect(t, strings.has_prefix(safety["permission_summary"].(json.String), "Default behavior:"), "summary frames preset defaults")
+		testing.expect_value(t, safety["trust_root_note"].(json.String), PERMISSION_TRUST_ROOT_NOTE)
+		testing.expect_value(t, safety["dials_mixed"].(json.Boolean), json.Boolean(false))
+		testing.expect_value(t, safety["confirm_overrides_custom"].(json.Boolean), json.Boolean(false))
+		testing.expect_value(t, int(safety["confirm_overrides_count"].(json.Float)), 0)
+		val, ok := item_value(so, "permission_level")
+		testing.expect(t, ok && val == tc.wire, "permission_level item mirrors active level")
+		for legacy in ([]string{"dial_mods", "dial_atlas_memory", "dial_atlas_skills"}) {
+			_, has_legacy := item_value(so, legacy)
+			testing.expectf(t, !has_legacy, "legacy %s absent from settings items", legacy)
+		}
+		testing.expect_value(t, confirm_mode(so, "control", "library_write"), tc.lib_write)
+		testing.expect_value(t, confirm_mode(so, "control", "settings_write"), tc.settings_wr)
+		testing.expect_value(t, confirm_mode(so, "control", "delete"), tc.del_mode)
+	}
+
+	// Free description honestly warns about permanent deletions and peer concurrency caps.
+	free_desc := PERMISSION_LEVEL_DESCRIPTIONS[.Free]
+	for needle in ([]string{"skill_purge", "adoption_purge", "subagent_profile_purge", "service_delete", "cannot be undone", "16 per owner / 32 global"}) {
+		testing.expectf(t, strings.contains(free_desc, needle), "Free description includes %q", needle)
+	}
+	testing.expect(t, !strings.contains(strings.to_lower(free_desc, context.temp_allocator), "uncapped") || !strings.contains(strings.to_lower(free_desc, context.temp_allocator), "uncapped peers"), "Free description does not claim uncapped peers")
+
+	// Mixed legacy dials: set_safety_dial leaves other dials at Free while permission_level becomes Strict.
+	testing.expect(t, run_command(Set_Safety_Dial{area = .Mods, level = .Strict}, ui).ok)
+	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
+		text, _ := ui_view_json(&state, "settings", scope, &cp)
+		v, err := json.parse_string(text, allocator = context.temp_allocator)
+		testing.expect(t, err == nil)
+		so := v.(json.Object)
+		safety := so["safety"].(json.Object)
+		testing.expect_value(t, safety["permission_level"].(json.String), "strict")
+		testing.expect_value(t, safety["dial_mods"].(json.String), "strict")
+		testing.expect_value(t, safety["dial_atlas_memory"].(json.String), "free")
+		testing.expect_value(t, safety["dial_atlas_skills"].(json.String), "free")
+		testing.expect_value(t, safety["dials_mixed"].(json.Boolean), json.Boolean(true))
+		if !scope.web {
+			testing.expect_value(t, confirm_mode(so, "control", "library_write"), "ask")
+		}
+	}
+
+	// Normalizing mixed dials with Set_Permission_Level to the ALREADY-active level returns changed=true and syncs all 3 dials.
+	res, changed := apply_set_permission_level(Set_Permission_Level{level = .Strict})
+	testing.expect(t, res.ok && changed, "apply_set_permission_level normalizes mixed dials even when permission_level matches")
+	testing.expect(t, state.settings.dial_mods == .Strict && state.settings.dial_atlas_memory == .Strict && state.settings.dial_atlas_skills == .Strict)
+	{
+		text, _ := ui_view_json(&state, "settings", {}, &cp)
+		v, err := json.parse_string(text, allocator = context.temp_allocator)
+		testing.expect(t, err == nil)
+		safety := v.(json.Object)["safety"].(json.Object)
+		testing.expect_value(t, safety["dials_mixed"].(json.Boolean), json.Boolean(false))
+		testing.expect_value(t, safety["confirm_overrides_custom"].(json.Boolean), json.Boolean(false))
+	}
+
+	// Custom confirmation override (Strict + Control Delete = Auto) sets confirm_overrides_custom=true on both macOS and web.
+	testing.expect(t, run_command(Set_Confirm_Policy{caller = .Control, class = .Delete, mode = .Auto}, ui).ok)
+	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
+		text, _ := ui_view_json(&state, "settings", scope, &cp)
+		v, err := json.parse_string(text, allocator = context.temp_allocator)
+		testing.expect(t, err == nil)
+		safety := v.(json.Object)["safety"].(json.Object)
+		testing.expect_value(t, safety["confirm_overrides_custom"].(json.Boolean), json.Boolean(true))
+		testing.expect_value(t, int(safety["confirm_overrides_count"].(json.Float)), 1)
+	}
+	// Additional non-Control override also increments count.
+	testing.expect(t, run_command(Set_Confirm_Policy{caller = .Script, class = .Fs_Write, mode = .Auto}, ui).ok)
+	{
+		text, _ := ui_view_json(&state, "settings", {web = true}, &cp)
+		v, err := json.parse_string(text, allocator = context.temp_allocator)
+		testing.expect(t, err == nil)
+		safety := v.(json.Object)["safety"].(json.Object)
+		testing.expect_value(t, safety["confirm_overrides_custom"].(json.Boolean), json.Boolean(true))
+		testing.expect_value(t, int(safety["confirm_overrides_count"].(json.Float)), 2)
 	}
 }

@@ -2725,15 +2725,29 @@ Under **Job defaults**, **Pause all schedules** prevents future starts without s
 run in progress. **Edit limits…** opens the limits and safety stops. **Save limits** sends
 only the changed values together. **Cancel** or Esc discards those changes.
 
-Under **Safety → Policies · Safety dials**, choose Strict, Balanced or Free (`set_permission_level`
-for the unified permission level, or `set_safety_dial` per legacy area). Changing the permission
-level also sets Atlas's default confirmation policy across `library_write`, `settings_write`,
-`fs_write`, `session_restart`, and `delete`: **Strict** asks for all five in the confirmation bar,
-**Balanced** auto-runs reversible `library_write` edits while asking for settings/links, filesystem
-writes, restarts, and permanent deletes, and **Free** auto-runs all five (while keeping Trust-Root
-settings strictly Mac-only and preventing unattended job runs from auto-running deletes). You can
-still override any individual class afterwards under **Safety → Confirmations** (`set_confirm_policy`).
-A paired browser shows the levels read-only, with the selected level named beside each dial (for example, **Current: Balanced**). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
+Under **Safety → Permission level**, choose **Strict**, **Balanced**, or **Free**
+(`set_permission_level`; legacy `set_safety_dial` remains supported on the wire). Changing the
+permission level governs memory daily write caps, skill activation, undo-rate circuit breakers,
+and Atlas's default confirmation policy across `library_write` (Library writes), `settings_write`
+(Settings & links), `fs_write` (Filesystem writes), `session_restart` (Session restarts), and
+`delete` (Deletes): by default, **Strict** queues proposals and asks in the confirmation bar for
+all five classes, **Balanced** allows direct memory writes and auto-runs reversible
+`library_write` edits while asking for settings/links, filesystem writes, restarts, and permanent
+deletes, and **Free** lets interactive Atlas auto-run reversible library and workspace edits
+(recorded in the ledger for 1-click Undo) **and** permanent deletions (`skill_purge`,
+`adoption_purge`, `subagent_profile_purge`, `service_delete`) without confirmation—permanent
+deletions cannot be undone—with unlimited daily memory writes, direct active skills, and undo
+breakers off (live peer concurrency caps remain 16 per owner / 32 global). Even in Free mode,
+Deckhand keeps Trust-Root settings strictly Mac-only—agents can never change permissions, add SSH
+machines/browsers/accounts, weaken sandbox flags, approve Lua mods, or self-update, and unattended
+job runs never auto-run permanent deletes. If legacy per-area dial overrides differ from the
+selected level, Safety discloses the active per-area values (and offers **Apply `<Level>`
+uniformly** on this Mac to normalize all three dials). Expand **Fine-grained confirmation
+overrides** below Permission level—or open **Safety → Confirmations**—to override individual
+caller and class rules (`set_confirm_policy`); whenever custom overrides differ from the preset
+defaults, Deckhand flags that on both this Mac and paired browsers. A paired browser shows the
+permission level read-only, with the selected level named beside it (for example, **Current:
+Balanced**). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
 Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
 choose **Resume mods** to allow them again. Paired browsers can check mods and stop mod hosts too.
 
@@ -3896,7 +3910,7 @@ These settings apply beyond Atlas. Choose what you want to change:
   to sibling files before trusting them individually (`skill_trust_assets`) or together
   (`skills_trust_all`). [Compare projects](#assign-tools) to check exceptions.
 
-**What can change without approval?** With the **Atlas Skills** safety dial on **Free**, Atlas
+**What can change without approval?** With **Permission level** on **Free** (in **Settings → Safety**), Atlas
 and local pi tabs can make customization changes directly. **Balanced** and **Strict** queue
 `CUSTOMIZATION` proposals in **Atlas › Inbox** for approval on this Mac. Mods, remote hubs and
 paired browsers can't make these changes. Only the local Mac user can run `skill_remove`.

@@ -15,7 +15,7 @@ local PAGES = {
 	{id = "atlas", name = "Atlas", group = "Atlas & automation", icon = "file_agent", words = "memory models", scope = "Global"},
 	{id = "jobs", name = "Job defaults", icon = "clock", words = "jobs automation limits"},
 	{id = "machines", name = "Machines", group = "System", icon = "file_shell", words = "remote ssh hub"},
-	{id = "safety", name = "Safety", icon = "mark_permission", words = "policies guardrails dials prompts"},
+	{id = "safety", name = "Safety", icon = "mark_permission", words = "policies guardrails dials prompts permissions strict balanced free"},
 
 	{id = "keyboard", parent = "appearance", name = "Keyboard & Menus", words = "keys shortcuts"},
 	{id = "updates", parent = "appearance", name = "Updates", words = "version signature"},
@@ -41,19 +41,19 @@ local PURPOSE = {
 	atlas = "Choose the model for Atlas and when to use shared memory.",
 	jobs = "Control scheduled starts and set limits for future runs.",
 	machines = "Connect to remote machines or manage access to this Mac.",
-	safety = "Choose when agents and mods need your approval.",
+	safety = "Choose Deckhand’s permission level and when agents or mods need your approval.",
 	keyboard = "Find commands and their keyboard shortcuts.",
 	updates = "Review this installation and check for a newer release.",
 	learning = "Set the agent’s name and how it can search past conversations.",
 	web = "Pair browsers with this Mac and review their access.",
-	confirmations = "Choose when commands and closing tabs require confirmation.",
+	confirmations = "Fine-grained confirmation rules per caller and action class. Switching Permission level resets Atlas defaults.",
 	mods = "Review requested permissions and manage installed mods.",
 }
 local PAGE = {}
 for _, page in ipairs(PAGES) do PAGE[page.id] = page end
 local PLACE_BY_ID = {
 	update_checks = "updates", shortcuts = "keyboard", control_token = "safety",
-	dial_mods = "safety", dial_atlas_memory = "safety", dial_atlas_skills = "safety", confirm_policy = "confirmations", confirm_close = "confirmations",
+	permission_level = "safety", confirm_policy = "confirmations", confirm_close = "confirmations",
 	web_access = "web", web_listen = "web", web_pair = "web", web_devices = "web",
 	agent_name = "learning", memory_fts_retention_days = "learning",
 }
@@ -340,21 +340,152 @@ local function dropdown(st, key, label, value, options, disabled, action, w, pre
 		open and k.menu{key = "options", label = label, on_toggle = ui.intent("choose"), table.unpack(items)} or false}
 end
 
+local PERMISSION_DESC = {
+	strict = "Default behavior: proposals and 1-click confirmations for workspace/library edits, settings, files, restarts, and deletes. Memory cap 50/day; strict undo breakers.",
+	balanced = "Default behavior: direct memory & draft skills, auto-runs reversible library edits; 1-click confirm for settings/links, files, restarts, and deletes. Memory cap 200/day.",
+	free = "Default behavior: interactive Atlas auto-runs reversible library/workspace edits (recorded in the ledger for 1-click Undo) and permanent deletions (skill_purge, adoption_purge, subagent_profile_purge, service_delete) without confirmation — permanent deletions cannot be undone. Unlimited daily memory writes, direct active skills, and undo breakers off (live peer concurrency caps remain 16 per owner / 32 global).",
+}
+local TRUST_ROOT_NOTE = "Even in Free mode, Deckhand never lets agents change permissions, add SSH machines/browsers/accounts, weaken sandbox flags, approve Lua mods, or self-update."
+local CALLER_ORDER = {"control", "script", "panel"}
+local CALLER_LABEL = {control = "Atlas (Control)", script = "Scripts", panel = "Project tabs (Panel)"}
+local CLASS_LABEL = {
+	library_write = "Library writes",
+	settings_write = "Settings & links",
+	fs_write = "Filesystem writes",
+	session_restart = "Session restarts",
+	delete = "Deletes",
+	tab_close = "Close tabs",
+	app_quit = "Quit Deckhand",
+	open_link = "Open links",
+	panel_action = "Panel actions",
+}
+local PERMISSION_CONFIRM_DEFAULTS = {
+	strict = {library_write = "ask", settings_write = "ask", fs_write = "ask", session_restart = "ask", delete = "ask"},
+	balanced = {library_write = "auto", settings_write = "ask", fs_write = "ask", session_restart = "ask", delete = "ask"},
+	free = {library_write = "auto", settings_write = "auto", fs_write = "auto", session_restart = "auto", delete = "auto"},
+}
+local PERMISSION_SYNC_SUMMARY = {
+	strict = "Synced to Strict · All 5 Atlas classes ask in the confirmation bar",
+	balanced = "Synced to Balanced · Library writes auto; settings, files, restarts & deletes ask",
+	free = "Synced to Free · Library writes, settings, files, restarts & deletes auto-run",
+}
+
+local function dials_are_mixed(safety, current)
+	if safety.dials_mixed ~= nil then return safety.dials_mixed == true end
+	if not current then return false end
+	local m, mem, sk = safety.dial_mods, safety.dial_atlas_memory, safety.dial_atlas_skills
+	return (m ~= nil and m ~= current) or (mem ~= nil and mem ~= current) or (sk ~= nil and sk ~= current)
+end
+
+local function mixed_dials_text(safety, current)
+	local m = title(safety.dial_mods or current or "balanced")
+	local mem = title(safety.dial_atlas_memory or current or "balanced")
+	local sk = title(safety.dial_atlas_skills or current or "balanced")
+	return "Legacy per-area overrides active (Mods: " .. m .. ", Memory: " .. mem .. ", Skills: " .. sk .. ")."
+end
+
+local function has_custom_confirm_overrides(p, level)
+	if p.safety.confirm_overrides_custom ~= nil then
+		return p.safety.confirm_overrides_custom == true
+	end
+	local lvl = PERMISSION_CONFIRM_DEFAULTS[level] and level or "balanced"
+	local defaults = PERMISSION_CONFIRM_DEFAULTS[lvl]
+	for _, item in ipairs(p.settings.confirm_policy or {}) do
+		local want = item.caller == "control" and defaults[item.class] or "ask"
+		if item.mode ~= want then return true end
+	end
+	return false
+end
+
+local function confirm_sync_note(p, level)
+	local lvl = PERMISSION_CONFIRM_DEFAULTS[level] and level or "balanced"
+	if has_custom_confirm_overrides(p, lvl) then
+		return "Custom confirmation overrides active · switching permission level resets Atlas defaults"
+	end
+	return PERMISSION_SYNC_SUMMARY[lvl]
+end
+
 local function rules(p, close)
 	local rows = {}
 	local key = close and "close_confirm" or "confirm_policy"
-	for _, item in ipairs(p.settings[key] or {}) do
-		local id = close and item.tab_kind or item.caller .. ":" .. item.class
-		rows[#rows + 1] = ui.row{key = id, gap = 8, wrap = true, align = "center",
-			ui.text{key = "label", close and title(id) or title(item.caller) .. " · " .. title(item.class), w = "grow", wrap = true},
-			segments(id, p.choices[key], item.rule or item.mode, function(v)
-				if close then return deck.act("set_close_confirm", {tab_kind = item.tab_kind, rule = v}) end
-				return deck.act("set_confirm_policy", {caller = item.caller, class = item.class, mode = v})
-			end, p.web and not close),
-		}
+	if close then
+		for _, item in ipairs(p.settings[key] or {}) do
+			local id = item.tab_kind
+			rows[#rows + 1] = ui.row{key = id, gap = 8, wrap = true, align = "center",
+				ui.text{key = "label", title(id), w = "grow", wrap = true},
+				segments(id, p.choices[key], item.rule, function(v)
+					return deck.act("set_close_confirm", {tab_kind = item.tab_kind, rule = v})
+				end, false),
+			}
+		end
+	else
+		local by_caller, order = {}, {}
+		for _, c in ipairs(CALLER_ORDER) do order[#order + 1] = c end
+		for _, item in ipairs(p.settings[key] or {}) do
+			if not by_caller[item.caller] then
+				by_caller[item.caller] = {}
+				local known = false
+				for _, c in ipairs(order) do if c == item.caller then known = true; break end end
+				if not known then order[#order + 1] = item.caller end
+			end
+			local list = by_caller[item.caller]
+			list[#list + 1] = item
+		end
+		for _, caller in ipairs(order) do
+			local list = by_caller[caller]
+			if list and #list > 0 then
+				if #rows > 0 then rows[#rows + 1] = ui.separator{key = "sep:" .. caller} end
+				rows[#rows + 1] = ui.text{key = "caller:" .. caller, CALLER_LABEL[caller] or title(caller), size = "caption", weight = "semibold", fg = "text_secondary", wrap = true}
+				for _, item in ipairs(list) do
+					local id = item.caller .. ":" .. item.class
+					rows[#rows + 1] = ui.row{key = id, gap = 8, wrap = true, align = "center",
+						ui.text{key = "label", CLASS_LABEL[item.class] or title(item.class), w = "grow", wrap = true},
+						segments(id, p.choices[key], item.mode, function(v)
+							return deck.act("set_confirm_policy", {caller = item.caller, class = item.class, mode = v})
+						end, p.web),
+					}
+				end
+			end
+		end
 	end
 	if #rows == 0 then return k.feedback{key = key, kind = "unavailable", label = "No confirmation rules reported"} end
-	return ui.column{key = key, gap = 8, table.unpack(rows)}
+	return ui.column{key = key, gap = 8, w = "grow", table.unpack(rows)}
+end
+
+local function permission_level_control(p, st, r)
+	local id = r.id
+	local current = p.safety.permission_level or r.value
+	local choices = segments(id, p.choices.safety or {"strict", "balanced", "free"}, current,
+		function(v) return deck.act("set_permission_level", {level = v}) end, p.web)
+	local level_desc = (p.safety.permission_levels or {})[current] or p.safety.permission_summary or PERMISSION_DESC[current or "balanced"]
+	local trust_note = p.safety.trust_root_note or TRUST_ROOT_NOTE
+	local mixed_dials = dials_are_mixed(p.safety, current)
+	local custom_overrides = has_custom_confirm_overrides(p, current)
+	local has_rules = not p.web and #(p.settings.confirm_policy or {}) > 0
+	return N(ui.column, {key = "permission-level", gap = 10, w = "grow"},
+		N(ui.row, {key = "selector", gap = 8, align = "center", wrap = true},
+			choices,
+			(p.web or not current) and ui.text{key = "current", "Current: " .. (current and title(current) or "Not reported"), fg = "text_secondary"}),
+		level_desc and ui.text{key = "summary", level_desc, fg = "text_secondary", wrap = true},
+		mixed_dials and N(ui.column, {key = "mixed-dials", gap = 8, pad = {8, 12}, bg = "bg_field", border = "border", radius = "radius.md", w = "grow"},
+			ui.text{key = "note", mixed_dials_text(p.safety, current), size = "caption", tone = "waiting", wrap = true},
+			(not p.web and current) and ui.row{key = "actions", gap = 8, wrap = true,
+				k.button{key = "normalize-dials", label = "Apply " .. title(current) .. " uniformly", dense = true,
+					on_press = deck.act("set_permission_level", {level = current})}}),
+		custom_overrides and ui.column{key = "confirm-overrides-notice", gap = 4, pad = {8, 12}, bg = "bg_field", border = "border", radius = "radius.md", w = "grow",
+			ui.text{key = "note", "Custom confirmation overrides are active — effective rules differ from the preset defaults.", size = "caption", tone = "waiting", wrap = true}},
+		ui.column{key = "trust-root", gap = 4, pad = {8, 12}, bg = "bg_field", border = "border", radius = "radius.md", w = "grow",
+			ui.text{key = "title", "Always Mac-only (Trust Root)", size = "caption", weight = "semibold", wrap = true},
+			ui.text{key = "note", trust_note, size = "caption", fg = "text_secondary", wrap = true}},
+		has_rules and ui.column{key = "confirm-disclosure", gap = 8, pad = {8, 0, 0, 0}, w = "grow",
+			ui.separator{key = "line"},
+			ui.row{key = "head", gap = 8, align = "center", wrap = true, w = "grow",
+				ui.column{key = "copy", gap = 2, w = "grow",
+					ui.text{key = "label", "Fine-grained confirmation overrides", weight = "medium", wrap = true},
+					ui.text{key = "sync", confirm_sync_note(p, current), size = "caption", fg = "text_secondary", wrap = true}},
+				k.button{key = "toggle-confirm-overrides", label = st.confirm_overrides and "Hide overrides" or "Customize overrides…",
+					intent = "quiet", dense = true, on_press = ui.intent("confirm_overrides")}},
+			st.confirm_overrides and rules(p, false) or false})
 end
 
 local function notifications(p, st)
@@ -688,12 +819,8 @@ local function control(p, st, r)
 		return ui.row{key = key, gap = 8, align = "center",
 			ui.text{key = "value", value ~= "" and value or count .. (count == 1 and " option" or " options"), w = "grow", elide = "middle", fg = "text_secondary"},
 			k.button{key = "edit:" .. id, label = "Edit", disabled = locked, on_press = not locked and ui.intent("edit", {id = id}) or nil}}
-	elseif cmd == "set_safety_dial" then
-		local current = p.safety[id] or r.value
-		local choices = segments(id, p.choices.safety or {"strict", "balanced", "free"}, current,
-			function(v) return deck.act(cmd, {area = id:sub(6), level = v}) end, p.web)
-		if not p.web and current then return choices end
-		return ui.column{key = key, gap = 4, align = "end", ui.text{key = "current", "Current: " .. (current and title(current) or "Not reported"), fg = "text_secondary"}, choices}
+	elseif cmd == "set_permission_level" then
+		return permission_level_control(p, st, r)
 	elseif id == "confirm_policy" or id == "confirm_close" then
 		if p.web and id == "confirm_policy" then return local_only(p) end
 		return rules(p, id == "confirm_close")
@@ -756,7 +883,7 @@ local function scope(p, sid)
 end
 
 -- Controls too large to sit beside their label go under it (full width).
-local STACKED = {notify_grid = true, confirm_policy = true, confirm_close = true, machines = true, web_devices = true, web_pair = true,
+local STACKED = {notify_grid = true, permission_level = true, confirm_policy = true, confirm_close = true, machines = true, web_devices = true, web_pair = true,
 	claude_mcp = true, claude_plugins = true, codex_plugins = true}
 local function stacked(p, st, r)
 	if p.compact then return r.kind ~= "switch" end
@@ -884,7 +1011,7 @@ end
 local function cards(p, st, sid)
 	local order, by = {}, {}
 	for _, r in ipairs(p.items) do if place(r) == sid then
-		local c = sid == "atlas" and "" or r.command == "set_safety_dial" and "Policies · Safety dials" or r.card or ""
+		local c = sid == "atlas" and "" or r.command == "set_permission_level" and "Permission level" or r.card or ""
 		if not by[c] then by[c] = {}; order[#order + 1] = c end
 		local list = by[c]
 		if r.id == st.highlight then
@@ -893,6 +1020,14 @@ local function cards(p, st, sid)
 			table.insert(order, 1, c)
 		else list[#list + 1] = r end
 	end end
+	if sid == "safety" and not st.highlight and by["Permission level"] then
+		for i, name in ipairs(order) do
+			if name == "Permission level" then
+				if i > 1 then table.remove(order, i); table.insert(order, 1, "Permission level") end
+				break
+			end
+		end
+	end
 	local out = {}
 	for _, c in ipairs(order) do
 		local kids = {key = "card:" .. c, label = c ~= "" and sid ~= "keyboard" and c or nil}
@@ -1379,14 +1514,14 @@ local function dialog(p, st, ctx)
 end
 
 local function close_settings(st, a)
-	st.picked, st.query, st.draft, st.account, st.folders, st.harness = false, "", {}, nil, false, nil
+	st.picked, st.query, st.draft, st.account, st.folders, st.harness, st.confirm_overrides = false, "", {}, nil, false, nil, false
 	if a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true})) end
 	if not a.compare then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 end
 
 return ui.component{
 	id = "deckhand.settings",
-	state = {schema = 1, defaults = {section = "instructions", query = "", picked = false, folders = false, page_for = 0, port = "", draft = {}}, persist = {"section"}, retain = {"query", "picked", "highlight", "draft", "account", "edit", "adding", "limits", "filter", "all_accounts", "harness"}},
+	state = {schema = 1, defaults = {section = "instructions", query = "", picked = false, folders = false, confirm_overrides = false, page_for = 0, port = "", draft = {}}, persist = {"section"}, retain = {"query", "picked", "highlight", "draft", "account", "edit", "adding", "limits", "filter", "all_accounts", "harness", "confirm_overrides"}},
 	select = function(v)
 		local s, t, status = v.settings or {}, v.tools or {}, v.status or {}
 		-- Only Mods and Updates need to subscribe to the Atlas view.
@@ -1491,6 +1626,7 @@ return ui.component{
 			if a.group then deck.actions.dispatch(native("settings_files", a)) end
 		end,
 		keys = function(st) st.hide_keys = not st.hide_keys end,
+		confirm_overrides = function(st) st.confirm_overrides = not st.confirm_overrides end,
 		folders = function(st, a)
 			st.folders = not st.folders
 			if a.folder then deck.actions.dispatch(native("folder_change", {folder = a.folder})) end
@@ -1530,7 +1666,7 @@ return ui.component{
 		section = function(st, a)
 			st.account, st.restart, st.edit, st.limits, st.adding = nil, nil, nil, nil, nil
 			st.all_accounts, st.more, st.filter, st.files = nil, nil, a.filter, nil
-			st.section, st.query, st.picked, st.highlight, st.choose, st.folders = a.id, "", true, a.highlight, nil, false
+			st.section, st.query, st.picked, st.highlight, st.choose, st.folders, st.confirm_overrides = a.id, "", true, a.highlight, nil, false, false
 			if PAGE[a.id] and PAGE[a.id].parent == "harnesses" then st.harness = a.id
 			elseif PAGE[a.shown] then st.harness = a.shown end
 			-- A local link without an explicit direct flag also leaves a qualified focus.

@@ -1427,7 +1427,8 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_bool(&st, "mods_enabled", s.settings.mods_enabled)
 		kv_bool(&st, "mods_paused", s.settings.mods_paused)
 		kv_bool(&st, "prompt_recall_enabled", s.settings.prompt_recall_enabled)
-		kv_bool(&st, "memory_cross_project", s.settings.memory_cross_project)
+		key(&st, "memory_project_links")
+		memory_write_links_json(b, s.settings.memory_project_links[:])
 		kv_u64(&st, "memory_fts_retention_days", u64(memory_fts_retention_days()))
 		kv_bool(&st, "mod_allow_hide_rows", s.settings.mod_allow_hide_rows)
 		obj_end(&st)
@@ -1684,6 +1685,18 @@ write_machine_jobs :: proc(b: ^strings.Builder, rows: []Job_Row) {
 		}
 		strings.write_byte(b, ']')
 		obj_end(&w)
+	}
+	strings.write_byte(b, ']')
+}
+
+memory_write_links_json :: proc(b: ^strings.Builder, links: []Memory_Project_Link) {
+	strings.write_byte(b, '[')
+	for link, i in links {
+		if i > 0 do strings.write_byte(b, ',')
+		o := obj_begin(b)
+		kv_str(&o, "a", link.a)
+		kv_str(&o, "b", link.b)
+		obj_end(&o)
 	}
 	strings.write_byte(b, ']')
 }

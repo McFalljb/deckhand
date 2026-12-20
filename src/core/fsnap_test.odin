@@ -1007,7 +1007,7 @@ when ODIN_TEST {
 			"shrink-sk", "proj-sk", "shrink-agent", "proj-agent", "shrink-prompt", "proj-prompt",
 			"shrink-plug", "style.instructions.md", "more.instructions.md",
 		}
-		for snap in ([2][]Fsnap_Entry{sessions_entries, tools_entries}) {
+		for snap in ([2][]Fsnap_Entry_View{sessions_entries, tools_entries}) {
 			for e in snap {
 				for forbidden in forbidden_native {
 					testing.expectf(t, !strings.contains(e.path, forbidden), "fsnap must not track native discovery path: %v %s", e.op, e.path)

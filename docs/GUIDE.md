@@ -1759,7 +1759,7 @@ config). The plugin gives Claude:
   ([Files an agent shows you](#files-an-agent-shows-you)), and `deckhand memory`
   (`search`, `open`, `rebuild`) to search indexed transcripts, shared memory notes, and skills
   with local SQLite FTS5 BM25 ranking (indexed in the background — search reports when the
-  index is still building — and scoped to the tab's own project and global notes, with
+  index is still building — and scoped to the tab's own project, its direct memory links and global notes, with
   secrets/emails redacted, excerpts data-fenced, and `open` returning surrounding turns or
   overlapping Markdown chunks). `deckhand --skill` prints its manual;
 - your session's **comments** ([Comments for the agent](#comments-for-the-agent)) with your next message to
@@ -3182,11 +3182,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   with redacted tool errors and high-signal commands indexed in an isolated `tool_fts` table so
   tool output never dilutes prose BM25 scores and gated to the local user, Atlas — including local
   control and any tab opened inside Home/Atlas — or local project tabs; Atlas searches all projects
-  and all configured accounts by default while project tabs default to their own canonical project
-  and may opt in to cross-project search via `all_projects` or `project_id` — still within their
-  own account — when **Cross-project memory search in project tabs** (`memory_cross_project`, toggled
-  in **Settings → Atlas**, or via local-user `set_memory_cross_project`)
-  is enabled; `.Mod`, remote hubs, paired browsers, and scripts remain strictly restricted to active
+  and all configured accounts by default. Project tabs search their own project and its
+  [direct memory links](#atlas--jobs) within their own account. `project_id` narrows that set;
+  `all_projects` requires a link and never widens the set beyond those direct links.
+  `.Mod`, remote hubs, paired browsers, and scripts remain strictly restricted to active
   default accounts with no `all_accounts`, `all_projects`, or tool chunks;
   configurable `memory_fts_retention_days` via `set_memory_fts_retention` defaulting to 365
   days with `0` = unlimited and automatic re-indexing when widened, plus a 250,000 total transcript
@@ -3493,6 +3492,19 @@ editing, search, managed instructions and the active skill catalog available.
 
 If Agent memory was paused in an older version, it stays off after upgrading. Only the Mac
 can turn Agent memory on or off.
+
+**Linked memory projects.** Project tabs start with only their own transcripts and Recent
+Sessions. On your Mac, open **Project Settings → Linked memory projects** and switch on a
+second local project to share them both ways (`set_project_memory_link`). Linking A to B and
+B to C does not link A to C. Account restrictions still apply, and project tabs can read tool
+output only from their own project. Turning a link off also discards pending `memory_query`
+results. It cannot retract context an agent has already received.
+
+Loaded `MEMORY.md` notes follow those same links. For example, `- [kind:fact project:keel] …`
+loads for Keel and its linked projects. The tag matches the project name or folder name,
+ignoring case. Untagged notes stay global. Atlas and the local user can see all projects
+unless they request a specific `project_id`.
+Upgrading from the former global switch creates no links.
 
 **Atlas's model…** (see [Its model](#its-model)), Atlas's prompt file `ATLAS.md` and
 `HEARTBEAT.md` when there is one, **Show jobs** (the Jobs tab), and every job note in the jobs

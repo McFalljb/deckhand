@@ -242,7 +242,6 @@ UI_ACTIONS := [?]Ui_Action{
 	{id = "claude_usage_background", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Claude_Usage{background = c.s.settings.claude_usage_background_off}, true}},
 	{id = "chats_dir_default", label = "Chats folder: back to the default", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Folder{kind = .Chats, path = ""}, c.web || folder_custom(.Chats)}},
 	{id = "atlas_learns", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Atlas_Learns{on = c.web ? !c.s.settings.atlas_learns : !agent_memory_enabled()}, true}},
-	{id = "memory_cross_project", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Memory_Cross_Project{on = !c.s.settings.memory_cross_project}, true}},
 	{id = "agent_notify", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Notify{on = c.s.settings.notify_off}, true}},
 	{id = "bell_dock", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Bell{dock = c.s.settings.bell_dock_off}, true}},
 	{id = "separate_core", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Separate_Core{on = !c.s.settings.separate_core}, true}},

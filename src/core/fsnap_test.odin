@@ -977,7 +977,8 @@ when ODIN_TEST {
 		frame_io_take()
 		_ = ui_window_view() // steady warm pass under fsnap + strict frame_io
 		testing.expect_value(t, frame_io_take().calls, 0)
-		sessions_snap_n := len(fsnap_entries())
+		sessions_entries := fsnap_entries()
+		sessions_snap_n := len(sessions_entries)
 		sessions_warm_asked := fsnap_last_asked_count()
 		testing.expect_value(t, frame_io_failures, fail_before)
 
@@ -999,10 +1000,18 @@ when ODIN_TEST {
 			testing.expectf(t, strings.contains(cp_dump, want), "Tools view projects %s from discovery cache", want)
 		}
 
-		// Assert ZERO native discovery paths entered fsnap's working set.
-		for e in tools_entries {
-			for forbidden in ([]string{"shrink-sk", "proj-sk", "shrink-agent", "proj-agent", "shrink-prompt", "proj-prompt", "shrink-plug", "config.toml", "style.instructions.md", "more.instructions.md"}) {
-				testing.expectf(t, !strings.contains(e.path, forbidden), "fsnap must not track native discovery path: %v %s", e.op, e.path)
+		// Assert ZERO native discovery roots or leaf paths entered fsnap's working set on either tab.
+		forbidden_native := []string{
+			".claude/skills", ".github/skills", ".claude/agents", ".pi/agent/prompts", ".claude/commands",
+			".codex/plugins/cache", ".github/instructions", ".codex/config.toml",
+			"shrink-sk", "proj-sk", "shrink-agent", "proj-agent", "shrink-prompt", "proj-prompt",
+			"shrink-plug", "style.instructions.md", "more.instructions.md",
+		}
+		for snap in ([2][]Fsnap_Entry{sessions_entries, tools_entries}) {
+			for e in snap {
+				for forbidden in forbidden_native {
+					testing.expectf(t, !strings.contains(e.path, forbidden), "fsnap must not track native discovery path: %v %s", e.op, e.path)
+				}
 			}
 		}
 
@@ -1028,8 +1037,9 @@ when ODIN_TEST {
 				testing.expect_value(t, frame_io_failures, fail_before)
 			}
 
-			// Deliberate fault: accidental uncached disk read inside strict scope with fsnap_reading == false
-			// MUST still be caught (frame_io_failures > 0).
+			// Deliberate fault through the production supervisor gather paths with fsnap_on == false:
+			// a cold ui_supervisor_cp() / ui_window_view() read MUST be caught by their
+			// strict = frame_io_strict || fsnap_on wiring (frame_io_failures > 0).
 			err_logs := 0
 			prev_logger := context.logger
 			context.logger = log.Logger{
@@ -1039,12 +1049,25 @@ when ODIN_TEST {
 				data = &err_logs,
 			}
 			defer context.logger = prev_logger
-			{
-				frame_io_scope("strict-fault-probe", strict = true)
-				_, _ = path_stat(f.proj_dir)
-			}
-			testing.expect(t, frame_io_failures > fail_before, "strict frame_io_scope catches disk read without fsnap_reading")
-			testing.expect(t, err_logs > 0, "strict frame_io_scope logs error in ODIN_TEST")
+
+			ui_supervisor_cp_free()
+			frame_io_take()
+			_ = ui_supervisor_cp()
+			testing.expect(t, !fsnap_reading, "fsnap_reading stays false during cold strict cp gather")
+			testing.expect(t, frame_io_take().calls > 0, "sometimes: cold ui_supervisor_cp performs disk I/O")
+			testing.expect(t, frame_io_failures > fail_before, "ui_supervisor_cp strict wiring catches disk read without fsnap_reading")
+			testing.expect(t, err_logs > 0, "ui_supervisor_cp strict wiring logs error in ODIN_TEST")
+			frame_io_failures = fail_before
+			err_logs = 0
+
+			// And verify ui_window_view()'s own strict scope catches disk I/O outside ui_supervisor_cp
+			// (worktrees/uv_files_root path on a warm cp_cache).
+			frame_io_take()
+			_ = ui_window_view()
+			testing.expect(t, !fsnap_reading, "fsnap_reading stays false during ui_window_view")
+			testing.expect(t, frame_io_take().calls > 0, "sometimes: ui_window_view uv_files_root performs disk I/O with fsnap off")
+			testing.expect(t, frame_io_failures > fail_before, "ui_window_view strict wiring catches disk read without fsnap_reading")
+			testing.expect(t, err_logs > 0, "ui_window_view strict wiring logs error in ODIN_TEST")
 			frame_io_failures = fail_before
 		}
 

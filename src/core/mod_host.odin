@@ -44,6 +44,7 @@ import "core:sys/posix"
 import "core:time"
 import "core:unicode/utf8"
 import jg "../jsonguard"
+import "../parsers"
 
 MOD_MANIFEST_FILE :: "mod.toml"
 MOD_ENTRY_FILE :: "init.lua"
@@ -787,8 +788,8 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	has_id, has_ver, has_api := false, false, false
 
-	it := toml_scan_iter_init(toml_src, allocator = context.temp_allocator)
-	for ev in toml_scan_next(&it, context.temp_allocator) {
+	it := parsers.toml_scan_iter_init(toml_src, allocator = context.temp_allocator)
+	for ev in parsers.toml_scan_next(&it, context.temp_allocator) {
 		switch ev.kind {
 		case .Table:
 			if !ev.header.is_array && len(ev.header.parts) == 1 && !ev.header.parts[0].quoted && ev.header.parts[0].value == "mod" do continue
@@ -850,7 +851,7 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 			else do return {}, false, "enabled must be true or false"
 		case "capabilities":
 			if ev.is_string do return {}, false, "invalid capabilities array in mod.toml"
-			arr, aok := toml_parse_string_array(val, context.temp_allocator)
+			arr, aok := parsers.toml_parse_string_array(val, context.temp_allocator)
 			if !aok do return {}, false, "invalid capabilities array in mod.toml"
 			caps: Mod_Caps
 			for cn in arr {

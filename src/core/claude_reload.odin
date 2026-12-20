@@ -47,6 +47,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
 import jg "../jsonguard"
+import "../parsers"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -1390,7 +1391,7 @@ codex_config_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 	table := ""
 	self_table := false
 	dropping := false // the statement these continuation lines belong to is Codex's own
-	scan: Toml_Line_State // open [ and { across lines, and open multi-line string (`"""` or `'''`)
+	scan: parsers.Toml_Line_State // open [ and { across lines, and open multi-line string (`"""` or `'''`)
 	header := "" // the last header, counted with the first kept line under it (a table of Codex's keys only: none)
 	for raw in strings.split_lines_iterator(&text) {
 		line := strings.trim_space(raw)
@@ -1399,8 +1400,8 @@ codex_config_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 			if line[0] == '[' {
 				// a header: [a.b] or [[a.b]], a comment after it
 				table = ""
-				if hdr, hok := toml_parse_table_header(line, context.temp_allocator); hok {
-					table = toml_table_raw_name(hdr, context.temp_allocator)
+				if hdr, hok := parsers.toml_parse_table_header(line, context.temp_allocator); hok {
+					table = parsers.toml_table_raw_name(hdr, context.temp_allocator)
 				}
 				self_table = false
 				for t in CODEX_SELF_TABLES do if table == t || strings.has_prefix(table, strings.concatenate({t, "."}, context.temp_allocator)) do self_table = true
@@ -1413,7 +1414,7 @@ codex_config_digest :: proc(path: string) -> (digest: u64, ok: bool) {
 			if table == "" || strings.has_prefix(table, "profiles.") do for x in CODEX_SELF_KEYS do if key == x do dropping = true
 			if table == "tui" do for x in CODEX_SELF_TUI_KEYS do if key == x do dropping = true
 		}
-		scan = toml_scan_line_state(line, scan)
+		scan = parsers.toml_scan_line_state(line, scan)
 		if dropping do continue
 		if header != "" {
 			h = hash.fnv64a(transmute([]u8)strings.concatenate({header, "\n"}, context.temp_allocator), h)

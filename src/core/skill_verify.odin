@@ -49,6 +49,7 @@ import "core:sync"
 import "core:sys/posix"
 import "core:thread"
 import "core:time"
+import "../parsers"
 
 // ---- command ----
 
@@ -377,7 +378,7 @@ skill_verify_split_argv :: proc(raw: string, allocator := context.temp_allocator
 	s := strings.trim_space(raw)
 	if s == "" do return nil, false, "empty verify command"
 
-	toks, terr := shell_tokenize_texts(s, SHELL_MODE_STANDARD, allocator, strict = true)
+	toks, terr := parsers.shell_tokenize_texts(s, parsers.SHELL_MODE_STANDARD, allocator, strict = true)
 	#partial switch terr {
 	case .Trailing_Backslash:
 		return nil, false, "trailing backslash in verify command"

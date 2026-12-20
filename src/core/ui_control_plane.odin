@@ -27,6 +27,7 @@ import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
+import "../parsers"
 
 
 // Bumped after a command that changed the catalog, templates, instruction plans, grants, pi
@@ -1729,13 +1730,13 @@ codex_mcp_server_ids :: proc(raw: string, allocator := context.temp_allocator) -
 	out := make([dynamic]string, allocator)
 	seen := make(map[string]bool, context.temp_allocator)
 	rest := raw
-	scan: Toml_Line_State
+	scan: parsers.Toml_Line_State
 	for row in strings.split_lines_iterator(&rest) {
 		line := strings.trim_space(row)
 		if scan.ml == "" && scan.depth == 0 {
 			if line == "" || line[0] == '#' do continue
 			if line[0] == '[' {
-				if hdr, ok := toml_parse_table_header(line, context.temp_allocator); ok {
+				if hdr, ok := parsers.toml_parse_table_header(line, context.temp_allocator); ok {
 					if !hdr.is_array && len(hdr.parts) == 2 && !hdr.parts[0].quoted && hdr.parts[0].value == "mcp_servers" {
 						id := hdr.parts[1].value
 						if codex_profile_ok(id) && !strings.contains(id, ".") && !seen[id] {
@@ -1747,7 +1748,7 @@ codex_mcp_server_ids :: proc(raw: string, allocator := context.temp_allocator) -
 				continue
 			}
 		}
-		scan = toml_scan_line_state(line, scan)
+		scan = parsers.toml_scan_line_state(line, scan)
 	}
 	return out[:]
 }

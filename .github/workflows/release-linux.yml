@@ -21,6 +21,7 @@ on:
       - "src/ghostty/**"
       - "src/trust/**"
       - "src/jsonguard/**"
+      - "src/parsers/**"
       - "src/zstd/**"
       - "src/syntax/**"
       - "src/sqlite/**"

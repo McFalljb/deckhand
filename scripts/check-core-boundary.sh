@@ -3,11 +3,11 @@
 # compiler enforces the boundary"). Odin already refuses a core file that uses a window name (no
 # import cycles, `package main` can't be imported); this catches what it can't. Fails if a file
 # in src/core/ or src/holder/, or in the pure packages they import (src/fsio, src/ghostty, src/zstd,
-# src/sqlite, src/syntax, src/jsonguard, src/trust, src/corewire, src/updatesig, src/holderwire,
+# src/sqlite, src/syntax, src/jsonguard, src/parsers, src/trust, src/corewire, src/updatesig, src/holderwire,
 # src/uiir), tests too, and src/uilua (the Lua UI runtime, which the core never imports):
 #   - imports anything but base:*, core:* (not core:sys/darwin/Foundation, the Obj-C bindings),
 #     and the pure packages beside it: the core ../fsio, ../ghostty, ../syntax, ../zstd, ../sqlite, ../holderwire, ../updatesig,
-#     ../jsonguard, ../trust, ../corewire, ../uiir; the holder ../holderwire, ../trust and
+#     ../jsonguard, ../parsers, ../trust, ../corewire, ../uiir; the holder ../holderwire, ../trust and
 #     ../jsonguard; holderwire and uiir ../jsonguard; uilua ../uiir, ../jsonguard and ../lua_sandbox;
 #     the others none;
 #   - has a foreign import other than system: libraries (so no build/dh_*.a, the Obj-C shims;
@@ -88,12 +88,13 @@ check_dir() { # folder, allowed relative imports, allowed non-system foreign imp
 out=$(
   check_dir src/syntax "" "../../build/ts.a"
   check_dir src/fsio ""
-  check_dir src/core "../fsio ../syntax ../ghostty ../zstd ../sqlite ../holderwire ../updatesig ../jsonguard ../trust ../corewire ../uiir"
+  check_dir src/core "../fsio ../syntax ../ghostty ../zstd ../sqlite ../holderwire ../updatesig ../jsonguard ../parsers ../trust ../corewire ../uiir"
   check_dir src/holder "../holderwire ../trust ../jsonguard"
   check_dir src/ghostty "" "../../vendor/libghostty-vt/*"
   check_dir src/zstd "" "../../build/zstd/libzstddec.a"
   check_dir src/sqlite "" "../../build/sqlite/libsqlite3.a"
   check_dir src/jsonguard ""
+  check_dir src/parsers ""
   check_dir src/trust ""
   check_dir src/corewire ""
   check_dir src/updatesig ""

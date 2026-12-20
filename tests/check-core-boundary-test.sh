@@ -20,6 +20,7 @@ import gh "../ghostty"
 import "../zstd"
 import "../syntax"
 import jg "../jsonguard"
+import "../parsers"
 import "../holderwire"
 import "../uiir"
 
@@ -42,7 +43,7 @@ import "../trust"
 ODIN
 # the pure packages beside the core: their own imports are checked too (holderwire may use
 # jsonguard, uiir too, ghostty its vendored library, zstd the decoder build-zstd.sh builds)
-mkdir -p "$T/src/fsio" "$T/src/ghostty" "$T/src/zstd" "$T/src/jsonguard" "$T/src/trust" "$T/src/corewire" "$T/src/updatesig" "$T/src/holderwire" "$T/src/uiir"
+mkdir -p "$T/src/fsio" "$T/src/ghostty" "$T/src/zstd" "$T/src/jsonguard" "$T/src/parsers" "$T/src/trust" "$T/src/corewire" "$T/src/updatesig" "$T/src/holderwire" "$T/src/uiir"
 cat > "$T/src/ghostty/clean.odin" <<'ODIN'
 package ghostty
 
@@ -53,7 +54,7 @@ when ODIN_ARCH == .arm64 {
 }
 ODIN
 printf 'package zstd\n\nforeign import lib "../../build/zstd/libzstddec.a"\n' > "$T/src/zstd/clean.odin"
-for p in fsio jsonguard trust corewire updatesig; do
+for p in fsio jsonguard parsers trust corewire updatesig; do
   printf 'package %s\n\nimport "core:fmt"\nforeign import libc "system:System"\n' $p > "$T/src/$p/clean.odin"
 done
 printf 'package holderwire\n\nimport "core:fmt"\nimport jg "../jsonguard"\n' > "$T/src/holderwire/clean.odin"
@@ -108,7 +109,7 @@ plant core "a dh_ shim link_name" 'foreign libc {
 	@(link_name = "dh_frames_begin")
 	frames_begin :: proc() ---
 }'
-for p in fsio ghostty zstd jsonguard trust corewire updatesig holderwire uiir; do
+for p in fsio ghostty zstd jsonguard parsers trust corewire updatesig holderwire uiir; do
   plant $p "Foundation" 'import NS "core:sys/darwin/Foundation"'
   plant $p "sokol" 'import sapp "../../vendor/sokol-odin/sokol/app"'
   plant $p "a shim" 'foreign import dhframes "../../build/dh_frames.a"'
@@ -121,6 +122,7 @@ plant ghostty "another vendored library" 'foreign import cef "../../vendor/cef/l
 plant zstd "another library in build/" 'foreign import other "../../build/zstd/other.a"'
 plant zstd "an import" 'import "../jsonguard"'
 plant jsonguard "holderwire" 'import "../holderwire"'
+plant parsers "an import" 'import "../jsonguard"'
 plant uiir "the core" 'import "../core"'
 plant uiir "lua_sandbox" 'import "../lua_sandbox"'
 plant uiir "the window package" 'import "../"'

@@ -23,6 +23,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:time"
+import "../parsers"
 
 SCOPE_GIT_FILE_MAX :: 4096
 SCOPE_GIT_WALK_MAX :: 64
@@ -636,13 +637,13 @@ scope_append_invalid_line :: proc(scope: ^Artifact_Scope, raw_line: string, allo
 }
 
 scope_is_clear_token :: proc(raw: string) -> bool {
-	s := strings.to_lower(strings.trim_space(fm_unquote(raw)), context.temp_allocator)
+	s := strings.to_lower(strings.trim_space(parsers.fm_unquote(raw)), context.temp_allocator)
 	return s == "*" || s == "all"
 }
 
 @(private = "package")
 scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_allocator) -> (items: []string, ok: bool, err: string) {
-	val := strings.trim_space(fm_unquote(raw_val))
+	val := strings.trim_space(parsers.fm_unquote(raw_val))
 	if val == "" {
 		return nil, false, fmt.tprintf("%s must not be empty", axis)
 	}
@@ -790,7 +791,7 @@ scope_format_lines :: proc(b: ^strings.Builder, scope: Artifact_Scope) {
 			}
 		}
 		if needs_q {
-			strings.write_string(b, fm_quote_double(csv, allocator = context.temp_allocator))
+			strings.write_string(b, parsers.fm_quote_double(csv, allocator = context.temp_allocator))
 		} else {
 			strings.write_string(b, csv)
 		}

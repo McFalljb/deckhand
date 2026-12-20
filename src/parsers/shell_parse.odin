@@ -1,4 +1,4 @@
-package core
+package parsers
 
 // Shared POSIX shell syntactic helpers: heredoc stripping, segment splitting,
 // word tokenization, subshell-paren stripping, and lossless single-argument quoting.
@@ -92,7 +92,7 @@ shell_scan_backtick :: proc(s: string, i: int) -> (end_pos: int, inner_end: int)
 // Strips heredoc bodies (`<<DELIM`, `<<'DELIM'`, `<<"DELIM"`, `<<-DELIM`, NOT `<<<` here-strings)
 // before segment splitting so embedded scripts/code inside heredocs are never parsed as shell commands.
 // Returns `cmd` directly when no `<<` is present, or a temp-allocated string otherwise.
-@(private = "package")
+@(private = "file")
 shell_strip_heredocs :: proc(cmd: string) -> string {
 	if !strings.contains(cmd, "<<") do return cmd
 	b := strings.builder_make(context.temp_allocator)
@@ -202,7 +202,6 @@ shell_strip_heredocs :: proc(cmd: string) -> string {
 // In `.Standard` mode, strips heredocs, keeps `$(...)`/backtick substitutions intact, and
 // drops `#` comment segments. In `.Secret_Scan` mode, keeps heredocs and `#` comments and
 // recursively emits inner `$(...)`/backtick segments up to `SHELL_SPLIT_MAX_DEPTH`.
-@(private = "package")
 shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shell_Mode, depth := 0) {
 	if cmd == "" || depth > SHELL_SPLIT_MAX_DEPTH do return
 	is_secret := mode == .Secret_Scan
@@ -311,7 +310,6 @@ shell_split_segments_into :: proc(cmd: string, out: ^[dynamic]string, mode: Shel
 	push_seg(out, src[start:], drop_comments)
 }
 
-@(private = "package")
 shell_split_segments :: proc(cmd: string, mode: Shell_Mode, allocator := context.temp_allocator) -> [dynamic]string {
 	out := make([dynamic]string, 0, 8, allocator)
 	shell_split_segments_into(cmd, &out, mode)
@@ -325,7 +323,6 @@ shell_split_segments :: proc(cmd: string, mode: Shell_Mode, allocator := context
 // backslash escaping, and preserve empty quoted tokens (`""`, `''`).
 // When `strict` is true, fails closed on unclosed quotes or trailing backslash (freeing any
 // partially allocated tokens and returning `nil, err`).
-@(private = "package")
 shell_tokenize :: proc(seg: string, mode: Shell_Mode, allocator := context.temp_allocator, strict := false) -> (toks: [dynamic]Shell_Tok, err: Shell_Tok_Err) {
 	toks = make([dynamic]Shell_Tok, allocator)
 	cur := strings.builder_make(context.temp_allocator)
@@ -446,7 +443,6 @@ shell_tokenize :: proc(seg: string, mode: Shell_Mode, allocator := context.temp_
 
 // Tokenizes `seg` and returns only the token texts, transferring ownership of each cloned string
 // to the returned dynamic array (zero extra string copies, zero leaks on error).
-@(private = "package")
 shell_tokenize_texts :: proc(seg: string, mode: Shell_Mode, allocator := context.temp_allocator, strict := false) -> (toks: [dynamic]string, err: Shell_Tok_Err) {
 	raw, terr := shell_tokenize(seg, mode, allocator, strict)
 	if terr != .None do return nil, terr
@@ -459,7 +455,6 @@ shell_tokenize_texts :: proc(seg: string, mode: Shell_Mode, allocator := context
 
 // Extracts token texts, stripping unquoted subshell grouping parens (leading bare `(` or attached
 // `(cmd`, and trailing bare `)` or unbalanced trailing `)` on the final token).
-@(private = "package")
 shell_tok_strip_subshell_parens :: proc(toks: []Shell_Tok, allocator := context.temp_allocator) -> []string {
 	start := 0
 	for start < len(toks) && !toks[start].quoted && toks[start].text == "(" {
@@ -503,7 +498,6 @@ shell_tok_strip_subshell_parens :: proc(toks: []Shell_Tok, allocator := context.
 // verbatim regardless of spaces, quotes, empty strings, or metacharacters.
 // When `quote_tilde == true`, `~` is quoted as `'~'` (matching `flags_join`); otherwise `~`
 // stays unquoted (matching `memory_shell_*` argv re-serialization).
-@(private = "package")
 shell_quote_arg :: proc(b: ^strings.Builder, s: string, quote_tilde := false) {
 	if s == "" {
 		strings.write_string(b, "''")

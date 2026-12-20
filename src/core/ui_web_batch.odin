@@ -95,7 +95,7 @@ ui_native_batch :: proc(id, root: string, page: int, o: json.Object, w: ^Ui_Nati
 		return nil, ""
 	}
 	a, _ := o["paths"].(json.Array)
-	if len(a) < (id == "explorer_copy_paths" || id == "explorer_insert" ? 1 : 2) || len(a) > UI_VIEW_FILES_MAX do return nil, "Invalid selection"
+	if len(a) < (id == "explorer_copy_paths" || id == "explorer_insert" ? 1 : 2) || len(a) > UI_VIEW_EXPLORER_PAGE_MAX do return nil, "Invalid selection"
 	paths := make([]string, len(a), context.temp_allocator)
 	for x, i in a {
 		paths[i] = string(x.(json.String) or_else "")

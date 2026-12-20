@@ -483,11 +483,11 @@ files_undo_keep_rest :: proc(st: ^Files_Undo_Stack, done: int) {
 // A batch can use each selectable row of the displayed page at most once. The
 // two runners check authority separately, after planning and before each write.
 files_batch_paths :: proc(root: string, paths: []string, page: int, web := false) -> bool {
-	if root == "" || len(paths) == 0 || len(paths) > UI_VIEW_FILES_MAX do return false
+	if root == "" || len(paths) == 0 || len(paths) > UI_VIEW_EXPLORER_PAGE_MAX do return false
 	rows := files_rows(root, web)
-	start := clamp(page, 0, max(0, len(rows)-1) / UI_VIEW_FILES_MAX) * UI_VIEW_FILES_MAX
+	start := clamp(page, 0, max(0, len(rows)-1) / UI_VIEW_EXPLORER_PAGE_MAX) * UI_VIEW_EXPLORER_PAGE_MAX
 	shown := make(map[string]bool, context.temp_allocator)
-	for r in rows[start:min(len(rows), start + UI_VIEW_FILES_MAX)] {
+	for r in rows[start:min(len(rows), start + UI_VIEW_EXPLORER_PAGE_MAX)] {
 		if (!web || r.web_safe) && files_sel_row_ok(r) && r.path != root && within(r.path, root) do shown[r.path] = true
 	}
 	for p in paths {

@@ -16,6 +16,8 @@ package uilua
 // - every example mod in examples/mods loads and composes through uilua in both profiles.
 // host_authoring_check runs after every step.
 
+import "core:encoding/hex"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -71,6 +73,9 @@ w13_pkg :: proc(t: ^testing.T, data_dir, mods_dir, root: string) -> Package {
 @(private = "file")
 w13_host :: proc(h: ^Host, data_dir, mods_dir: string, platform := "macos") {
 	host_init(h)
+	commands := make(json.Array, 0, context.temp_allocator)
+	append(&commands, json.String("set_focus"), json.String("set_left_tab"))
+	host_set_user_commands(h, commands)
 	h.view_rev = 1
 	for v in FIXTURE_SMALL do assert(host_set_view(h, v[0], v[1]), v[0])
 	delete(h.platform)
@@ -161,22 +166,14 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	ov := host_override_path(&h, "deckhand.sidebar")
 	testing.expectf(t, strings.contains(snap, fmt.tprintf(`"path":"%s/deckhand/components/sidebar.lua"`, UI_DIR)) && strings.contains(snap, fmt.tprintf(`"override_path":"%s"`, ov)), "the source and the override path: %s", snap)
 
-	// the first edit: a copy of the stock source (and a second copy never overwrites it)
-	path, created, err := host_user_copy(&h, "deckhand.sidebar")
-	testing.expect(t, created && err == "" && path == ov, "copied")
-	stock := w13_read(UI_DIR + "/deckhand/components/sidebar.lua")
-	testing.expect_value(t, w13_read(ov), stock)
-	edited, _ := strings.replace(stock, `"Sessions"`, `"My sessions"`, 1, context.temp_allocator)
-	testing.expect(t, edited != stock, "an edit")
+	// The sidebar needs bundled privileges. A hand-written override can still replace it.
+	edited := USER_SIDEBAR
 	w13_write(ov, edited)
-	_, created, err = host_user_copy(&h, "deckhand.sidebar")
-	testing.expect(t, !created && err == "", "a second copy keeps the user's file")
-	testing.expect_value(t, w13_read(ov), edited)
 
 	// hot reload: the edit shows
 	if !w13_load(t, &h, data, mods, W13_ROOT) do return
 	tr = &h.profiles[D].tree
-	testing.expect(t, w13_text(tr, "My sessions", "nav") != 0 && w13_text(tr, "Sessions", "nav") == 0, "the edited sidebar")
+	testing.expect(t, w13_text(tr, "side from user", "nav") != 0 && w13_text(tr, "Sessions", "nav") == 0, "the edited sidebar")
 	c, _ = w13_comp(&h, "deckhand.sidebar")
 	testing.expect(t, c.status == "modified" && c.provider == USER_PROVIDER && c.overridden, "inspect: modified by the user")
 	testing.expect_value(t, uiir.uiir_check(tr), "")
@@ -186,7 +183,7 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	w13_write(fmt.tprintf("%s/modb/ui/side.lua", mods), MOD_B)
 	if !w13_load(t, &h, data, mods, W13_ROOT) do return
 	tr = &h.profiles[D].tree
-	testing.expect(t, w13_text(tr, "side from moda") == 0 && w13_text(tr, "side from modb") == 0 && w13_text(tr, "My sessions") != 0, "a conflict: neither replacement applies")
+	testing.expect(t, w13_text(tr, "side from moda") == 0 && w13_text(tr, "side from modb") == 0 && w13_text(tr, "side from user") != 0, "a conflict: neither replacement applies")
 	c, _ = w13_comp(&h, "deckhand.sidebar")
 	testing.expectf(t, c.status == "conflict" && len(c.replacers) == 2, "inspect: a conflict (%v)", c)
 	snap = inspect_snapshot_json(&h, false)
@@ -213,7 +210,7 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	// Restore default (Edit UI): the bundled sidebar, not the override, not a mod
 	w13_press(t, &h, D, w13_key(&h.profiles[D].tree, "default", "conflict:deckhand.sidebar"), "restore default")
 	tr = &h.profiles[D].tree
-	testing.expect(t, w13_text(tr, "Sessions", "nav") != 0 && w13_text(tr, "My sessions") == 0 && w13_text(tr, "side from moda") == 0 && w13_text(tr, "side from modb") == 0, "the bundled sidebar again")
+	testing.expect(t, w13_text(tr, "Sessions", "nav") != 0 && w13_text(tr, "side from user") == 0 && w13_text(tr, "side from moda") == 0 && w13_text(tr, "side from modb") == 0, "the bundled sidebar again")
 	saved := strings.clone(host_winners_json(&h, context.temp_allocator), context.temp_allocator)
 	testing.expect_value(t, saved, `{"deckhand.sidebar":"deckhand"}`)
 	testing.expect_value(t, uiir.uiir_check(tr), "")
@@ -225,13 +222,13 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	w13_host(&h2, data, mods)
 	testing.expect(t, host_winners_load(&h2, saved), "the map loads")
 	if w13_load(t, &h2, data, mods, W13_ROOT) {
-		testing.expect(t, w13_text(&h2.profiles[D].tree, "Sessions", "nav") != 0 && w13_text(&h2.profiles[D].tree, "My sessions") == 0, "the same choice")
+		testing.expect(t, w13_text(&h2.profiles[D].tree, "Sessions", "nav") != 0 && w13_text(&h2.profiles[D].tree, "side from user") == 0, "the same choice")
 	}
 	testing.expect(t, !host_winners_load(&h2, `{"x":1}`), "not a map of strings: refused")
 
 	// clearing the pin: the automatic rule again (a conflict: the override stands)
 	testing.expect(t, host_set_override_winner(&h, "deckhand.sidebar", ""), "clear")
-	testing.expect(t, w13_text(&h.profiles[D].tree, "My sessions", "nav") != 0, "back to the override")
+	testing.expect(t, w13_text(&h.profiles[D].tree, "side from user", "nav") != 0, "back to the override")
 	testing.expect_value(t, host_winners_json(&h, context.temp_allocator), `{}`)
 }
 
@@ -614,7 +611,7 @@ w13_dispatch_keeps_the_action_kind :: proc(t: ^testing.T) {
 		testing.expectf(t, ok, "%s: %s", what, err)
 	}
 	tr := &h.profiles[D].tree
-	w13_expand(t, &h, "deckhand.sidebar")
+	w13_expand(t, &h, "deckhand.navigation")
 	press(t, &h, w13_key(tr, "go", "copy"), "Edit a copy")
 	press(t, &h, w13_key(tr, "go", "reload"), "Reload UI")
 	press(t, &h, w13_key(tr, "go", "open"), "Open source")
@@ -714,17 +711,107 @@ w13_edit_a_copy_only_when_it_loads :: proc(t: ^testing.T) {
 	if !w13_load(t, &h, data, mods, W13_ROOT) do return
 	e, _ := w13_comp(&h, "deckhand.edit_ui")
 	s, _ := w13_comp(&h, "deckhand.sidebar")
-	testing.expect(t, !e.copyable && s.copyable, "copyable: the sidebar, not Edit UI")
+	n, _ := w13_comp(&h, "deckhand.navigation")
+	testing.expect(t, !e.copyable && !s.copyable && n.copyable, "only navigation can run as user code")
 	snap := inspect_snapshot_json(&h, false)
 	testing.expect(t, strings.contains(snap, `"id":"deckhand.edit_ui"`) && strings.contains(snap, `"copyable":false`) && strings.contains(snap, `"copyable":true`), "the snapshot says so")
 	tr := &h.profiles[0].tree
 	w13_expand(t, &h, "deckhand.edit_ui")
 	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.edit_ui") == 0, "no Edit a copy on Edit UI")
 	w13_expand(t, &h, "deckhand.sidebar")
-	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.sidebar") != 0, "Edit a copy on the sidebar")
+	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.sidebar") == 0, "no Edit a copy on the sidebar")
+	w13_expand(t, &h, "deckhand.navigation")
+	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.navigation") != 0, "Edit a copy on navigation")
 	path, created, err := host_user_copy(&h, "deckhand.edit_ui")
 	testing.expectf(t, !created && err != "" && path == "", "refused: %s", err)
 	testing.expect_value(t, w13_read(host_override_path(&h, "deckhand.edit_ui")), "<missing>")
+}
+
+@(test)
+w13_copy_user_dependencies :: proc(t: ^testing.T) {
+	dir := w13_dir("dependencies")
+	defer os.remove_all(dir)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, dir, "")
+	host_set_user_command_check(&h, proc(cmd: string) -> bool {return cmd == "set_focus"})
+	no_policy: Host
+	testing.expect(t, !source_copyable(&no_policy, &Package_File{source = `deck.act("set_focus")`}))
+	for source in ([]string{
+		`local shortcut = "key"`, `--[[
+		deck.timer.after(1, "go")
+		v.window ]]`, `--[=[
+		]] v.service_log ]=]`, `local text = [[deck.ui.inspect()]]`, `local text = [=[ ]] v.library ]=]`,
+		`deck.act( --[[comment]] [=[set_focus]=])`,
+	}) {
+		testing.expectf(t, source_copyable(&h, &Package_File{source = source}), "allowed: %s", source)
+	}
+	pkg := w13_pkg(t, "", "", W13_ROOT)
+	defer package_destroy(&pkg)
+	blocked := [?]string{
+		`v.window`, `v.library`, `v.service_log`, `ui.native{}`, `native("refresh")`, `{kind='native'}`,
+		`{shortcut = true}`, `{save_key=true}`, `{file_keys=true}`, `{replace_parent=true}`, `{accept_files=true}`, `{on_drag=true}`,
+		`deck.ui.choose("a", "b")`, `deck.act("set_focus"), deck.act("forbidden")`,
+		`deck.timer.after(1, "go")`, `deck.act(cmd)`, `deck.act(cond and "set_focus" or "other")`,
+		`deck.act("set_focus" .. suffix)`, `deck.act([=[forbidden]=])`, `1 --[[comment]] + v.window`,
+	}
+	for expr, i in blocked {
+		source := fmt.tprintf(`return ui.component{{id = "deckhand.blocked%d", render = function() return %s end}}`, i, expr)
+		testing.expect_value(t, package_add(&pkg, fmt.tprintf("deckhand/components/blocked%d.lua", i), BUNDLED_PROVIDER, .Bundled, source), "")
+	}
+	package_seal(&pkg)
+	if !testing.expect(t, host_load(&h, &pkg)) do return
+	for expr, i in blocked {
+		id := fmt.tprintf("deckhand.blocked%d", i)
+		c, found := w13_comp(&h, id)
+		path, created, err := host_user_copy(&h, id)
+		testing.expectf(t, found && !c.copyable && path == "" && !created && err != "", "refuse %s", expr)
+	}
+}
+
+@(test)
+w13_copy_provenance :: proc(t: ^testing.T) {
+	dir := w13_dir("provenance")
+	defer os.remove_all(dir)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, dir, "")
+	ID :: "deckhand.example"
+	SOURCE :: `-- v.window and deck.act("forbidden") are comments
+return ui.component{id = "deckhand.example", render = function() return ui.button{key = "ok", on_press = deck.act("set_focus")} end}`
+	for step in 0 ..< 3 {
+		pkg := w13_pkg(t, dir, "", W13_ROOT)
+		defer package_destroy(&pkg)
+		source := step == 2 ? SOURCE + "\n-- new release" : SOURCE
+		testing.expect_value(t, package_add(&pkg, "deckhand/components/example.lua", BUNDLED_PROVIDER, .Bundled, source), "")
+		digest := string(hex.encode(pkg.files[len(pkg.files)-1].sha256[:], context.temp_allocator))
+		package_seal(&pkg)
+		if !testing.expect(t, host_load(&h, &pkg)) do return
+		if step == 0 {
+			path, created, err := host_user_copy(&h, ID)
+			if !testing.expect(t, created && err == "" && path == host_override_path(&h, ID)) do return
+			copy := fmt.tprintf("-- deckhand:copied-from %s sha256:%s\n%s", ID, digest, SOURCE)
+			testing.expect_value(t, w13_read(path), copy)
+			other := Package_File{}
+			for header in ([]string{
+				"", fmt.tprintf("-- deckhand:copied-from deckhand.other sha256:%s", digest),
+				"-- deckhand:copied-from deckhand.example sha256:abcd",
+				fmt.tprintf("-- deckhand:copied-from deckhand.example sha256:z%s", digest[1:]),
+			}) {
+				testing.expect(t, !copy_outdated(ID, &other, &Package_File{source = header}))
+			}
+			edited := fmt.tprintf("%s\n-- local edit", copy)
+			w13_write(path, edited)
+			_, created, err = host_user_copy(&h, ID)
+			testing.expect(t, !created && err == "" && w13_read(path) == edited, "never overwrite a user's file")
+		} else {
+			c, found := w13_comp(&h, ID)
+			testing.expect(t, found && c.overridden && c.trust == .User)
+			testing.expect_value(t, c.outdated, step == 2)
+			testing.expect_value(t, strings.contains(inspect_snapshot_json(&h, false), `"outdated":true`), step == 2)
+			testing.expect_value(t, w13_key(&h.profiles[0].tree, "outdated", "comp:" + ID) != 0, step == 2)
+		}
+	}
 }
 
 // The snapshot is built only while a placed unit reads it: an unrelated update with no reader
@@ -776,13 +863,13 @@ w13_user_copy_write_failure :: proc(t: ^testing.T) {
 	w13_host(&h, data, mods)
 	if !w13_load(t, &h, data, mods, "") do return
 	user_copy_fault = true
-	path, created, err := host_user_copy(&h, "deckhand.sidebar")
+	path, created, err := host_user_copy(&h, "deckhand.location")
 	user_copy_fault = false
 	testing.expectf(t, !created && strings.contains(err, "cannot write"), "the write fails: %v %s", created, err)
 	testing.expect_value(t, w13_read(path), "<missing>")
-	path, created, err = host_user_copy(&h, "deckhand.sidebar")
+	path, created, err = host_user_copy(&h, "deckhand.location")
 	testing.expect(t, created && err == "", "the next copy is made")
-	testing.expect_value(t, w13_read(path), w13_read(UI_DIR + "/deckhand/components/sidebar.lua"))
+	testing.expect(t, strings.has_suffix(w13_read(path), w13_read(UI_DIR + "/deckhand/components/location.lua")))
 }
 
 // W14 (review_w13_r2 P2): ten mods each shipping a theme with the same explicit id. Every

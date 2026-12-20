@@ -178,6 +178,8 @@ Host :: struct {
 	numbers:      u64, // generations made
 	reloading:    int, // host_reload is running (host_update leaves the safe-mode reload to it)
 	// authoring (inspect.odin)
+	user_command_ok: proc(cmd: string) -> bool,
+	user_commands: map[string]bool, // headless equivalent supplied by the core
 	winners:      map[string]string, // component -> the provider the user pinned ("deckhand": the default)
 	excluded:     map[string]Excluded, // package path -> why host_load left that user or mod file out
 	probing:      bool, // host_load's trial reload: nothing counted or committed, the blame kept
@@ -194,6 +196,21 @@ Host :: struct {
 	no_memo:        bool, // tests: bypass props-hash memoization (unmemoized oracle)
 	on_view_miss:   proc(ud: rawptr, selector: string), // optional lazy view projector (called during render)
 	view_miss_ud:   rawptr,
+}
+
+host_set_user_command_check :: proc(h: ^Host, check: proc(cmd: string) -> bool) {
+	h.user_command_ok = check
+}
+
+// The config is read once at startup, before loading any components.
+host_set_user_commands :: proc(h: ^Host, commands: json.Array) {
+	assert(h.user_commands == nil)
+	h.user_commands = make(map[string]bool, h.allocator)
+	for entry in commands {
+		if cmd, ok := entry.(json.String); ok && string(cmd) not_in h.user_commands {
+			h.user_commands[strings.clone(string(cmd), h.allocator)] = true
+		}
+	}
 }
 
 host_init :: proc(h: ^Host, allocator := context.allocator) {
@@ -222,6 +239,8 @@ host_destroy :: proc(h: ^Host) {
 	context.allocator = h.allocator
 	if h.cur != nil do generation_destroy(h, h.cur)
 	if h.has_pkg do package_destroy(&h.pkg)
+	for cmd in h.user_commands do delete(cmd)
+	delete(h.user_commands)
 	for k, v in h.views {delete(k); delete(v.json)}
 	delete(h.views)
 	for &p in h.profiles {
@@ -436,13 +455,15 @@ host_selector_used :: proc(h: ^Host, selector: string) -> bool {
 	return false
 }
 
+BUNDLED_ONLY_SELECTORS := [?]string{"window", "library", "service_log"}
+
 @(private)
 host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {
 	h := (^Host)(ud)
 	// The local window holds private command replies and default flags. No user or mod
 	// component may read them, even when replacing or wrapping a bundled component.
 	// service_log: the Services log drawer's reads (a service's log text), bundled-only too.
-	if selector == "web_result" || (selector == "window" || selector == "library" || selector == "service_log") && !h.bundled_view do return "", false
+	if selector == "web_result" || !h.bundled_view && slice.contains(BUNDLED_ONLY_SELECTORS[:], selector) do return "", false
 	// Web never receives the native window. Its own result-only view is bundled-only too.
 	selector := selector == "window" && h.platform == "web" ? "web_result" : selector
 	if h.on_view_miss != nil && selector != "client" do h.on_view_miss(h.view_miss_ud, selector)

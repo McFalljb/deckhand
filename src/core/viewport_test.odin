@@ -1,5 +1,6 @@
 package core
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -56,13 +57,46 @@ viewport_projection :: proc(t: ^testing.T) {
 	cp := Ui_Control_Plane{explorer = true}
 	ui_view_json(&state, "files", {web = true}, &cp)
 	viewport_wait_files(t, root)
-	warm, _ := ui_view_json(&state, "files", {web = true}, &cp)
-	testing.expect(t, strings.contains(warm, "row-499.txt"))
+	for web in ([]bool{false, true}) {
+		limit := (FILES_ROWS_MAX - 1) / UI_VIEW_EXPLORER_PAGE_MAX
+		args := make(json.Object, context.temp_allocator)
+		args["page"] = json.Integer(limit)
+		page_no := 0
+		testing.expect(t, ui_native_page(args, &page_no, web) == "" && page_no == limit)
+		args["page"] = json.Integer(limit + 1)
+		testing.expect(t, ui_native_page(args, &page_no, web) != "" && page_no == limit)
+		seen := make(map[string]bool, context.temp_allocator)
+		for count, page in ([]int{200, 200, 100}) {
+			cp.explorer_page = page
+			text, _ := ui_view_json(&state, "files", {web = web}, &cp)
+			v, _ := json.parse_string(text, parse_integers = true, allocator = context.temp_allocator)
+			o := v.(json.Object)
+			testing.expect_value(t, int(o["page"].(json.Integer)), page)
+			testing.expect_value(t, int(o["pages"].(json.Integer)), 3)
+			rows := o["visible"].(json.Array)
+			testing.expect_value(t, len(rows), count)
+			testing.expect(t, len(o["entries"].(json.Array)) == 0)
+			paths := make([]string, len(rows), context.temp_allocator)
+			for row, i in rows {
+				name := string(row.(json.Object)["name"].(json.String))
+				seen[name] = true
+				paths[i] = fmt.tprintf("%s/%s", root, name)
+			}
+			testing.expect(t, files_batch_paths(root, paths, page, web))
+			testing.expect(t, !files_batch_paths(root, paths, (page+1)%3, web))
+		}
+		testing.expect(t, len(seen) == 500 && seen["row-499.txt"], "every file appears once")
+	}
+	cp.explorer_page = 0
 	builds := viewer.files.builds
 	for label in ([]string{"files", "explorer", "preview"}) {
 		if label == "preview" {
 			state.focus_widget = "palette"
 			fs_project_files(root)
+			viewport_wait_files(t, root)
+			local_view, _ := ui_view_json(&state, "files", {}, &cp)
+			v, _ := json.parse_string(local_view, allocator = context.temp_allocator)
+			testing.expect_value(t, len(v.(json.Object)["entries"].(json.Array)), UI_VIEW_FILES_MAX)
 			ui_view_json(&state, "files", {web = true}, &cp)
 		}
 		start := thread_cpu_now()

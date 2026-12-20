@@ -200,6 +200,7 @@ ui_bridge_live: ^UI_Host_Bridge
 ui_bridge_init :: proc(b: ^UI_Host_Bridge, cfg: UI_Bridge_Config) -> bool {
 	b^ = {}
 	uilua.host_init(&b.host)
+	uilua.host_set_user_command_check(&b.host, core.ui_bridge_untrusted_may)
 	b.cfg = cfg
 	b.cfg.ui_dir = strings.clone(cfg.ui_dir)
 	b.cfg.data_dir = strings.clone(cfg.data_dir)
@@ -2364,7 +2365,7 @@ ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object,
 	}
 	if id == "explorer_import" {
 		a, _ := o["paths"].(json.Array)
-		if len(a) < 2 || len(a) > core.UI_VIEW_FILES_MAX do return "Invalid selection"
+		if len(a) < 2 || len(a) > core.UI_VIEW_EXPLORER_PAGE_MAX do return "Invalid selection"
 		paths := make([]string, len(a), context.temp_allocator)
 		for x, i in a do paths[i] = string(x.(json.String) or_else "")
 		dir := string(o["dir"].(json.String) or_else "")
@@ -2933,7 +2934,7 @@ ui_bridge_drop_files :: proc(x, y: f32, paths: []string) -> bool {
 	terminal := n.kind == .Surface && n.surface.kind == .Terminal
 	tree := uiir.str_get(s.tree, a.id) == "drop_row"
 	if len(paths) == 0 do return true
-	if tree && len(paths) > core.UI_VIEW_FILES_MAX {
+	if tree && len(paths) > core.UI_VIEW_EXPLORER_PAGE_MAX {
 		toast_show("Too many items for one drop", err = true)
 		return true
 	}

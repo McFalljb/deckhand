@@ -1358,7 +1358,7 @@ ui_native_filter_submit :: proc(root: string, o: json.Object, timer: ^Files_Filt
 
 ui_native_page :: proc(o: json.Object, page: ^int, web: bool) -> string {
 	n := o["page"].(json.Integer) or_else -1
-	limit := web ? FILES_ROWS_MAX / UI_VIEW_FILES_MAX : FILES_ROWS_MAX
+	limit := (FILES_ROWS_MAX - 1) / UI_VIEW_EXPLORER_PAGE_MAX
 	if n < 0 || n > json.Integer(limit) do return web ? "Invalid page" : "invalid page"
 	page^ = int(n)
 	return ""
@@ -1827,6 +1827,15 @@ ui_supervisor_config_of :: proc(pkg, data: string) -> (cfg: string, key: u64) {
 	cb := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&cb, `{{"package":%s`, pkg)
 	if w := ui_host_winners_json(data); w != "" do fmt.sbprintf(&cb, `,"winners":%s`, w)
+	strings.write_string(&cb, `,"user_commands":[`)
+	first := true
+	for spec in COMMAND_SPECS {
+		if !ui_bridge_untrusted_may(spec.type) do continue
+		if !first do strings.write_byte(&cb, ',')
+		json_quote(&cb, spec.type)
+		first = false
+	}
+	strings.write_byte(&cb, ']')
 	key = hash.fnv64a(cb.buf[:])
 	strings.write_string(&cb, `,"look":`)
 	json_quote(&cb, look)

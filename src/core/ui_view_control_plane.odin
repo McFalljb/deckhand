@@ -867,8 +867,6 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	m := &a.memory.capacities
 	uv_u(b, `,"capacities":{"user_used":`, u64(max(m.user_used, 0)))
 	uv_u(b, `,"user_cap":`, u64(max(m.user_cap, 0)))
-	uv_u(b, `,"memory_used":`, u64(max(m.memory_used, 0)))
-	uv_u(b, `,"memory_cap":`, u64(max(m.memory_cap, 0)))
 	strings.write_string(b, `},"recent":[`)
 	uv_memory_items(b, a.memory.items, paths)
 	// the Ship's Log (Activity & Audit): the ledger's changes, newest first, and adoptions

@@ -33,10 +33,10 @@ W11_ATLAS :: `{"pending":3,"memory_indexing":false,"unread":0,"open":false,"name
  {"id":"p4","kind":"customization","retired":false,"summary":"Use the Warm look","custom":"set_theme","preview":""}]},
 "undo":{"change_id":77},
 "memory":{"indexing":false,"prompt_recall":true,"fts_retention_days":365,"error":"","total":2,
- "capacities":{"user_used":10,"user_cap":1500,"memory_used":20,"memory_cap":4000},
+ "capacities":{"user_used":10,"user_cap":1500},
  "recent":[{"id":"mem_1","version":3,"tier":"loaded","kind":"fact","preview":"The build uses odin dev-2026-09","locked":false},{"id":"mem_2","version":1,"tier":"recall","kind":"lesson","preview":"Run scenes with --changed","locked":true}]},
 "log":{"error":"","rejected":false,"items":[
- {"change_id":41,"ts":100,"actor":"atlas","kind":"memory","action":"recorded","entry":"memory:MEMORY.md","summary":"added a fact","undoable":true},
+ {"change_id":41,"ts":100,"actor":"atlas","kind":"memory","action":"recorded","entry":"memory:USER.md","summary":"added a fact","undoable":true},
  {"change_id":40,"ts":90,"actor":"user","kind":"skill","action":"approved","entry":"skill:p0","summary":"","undoable":false}],
  "adoptions_error":"","adoptions":[{"id":"a1","kind":"skill","harness":"claude","name":"review","ts":5,"restored":false}]},
 "mods":{"enabled":true,"paused":false,"dial":"balanced","error":"","items":[
@@ -319,6 +319,29 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	testing.expect(t, w11_first(&h.profiles[D].tree, "note:mem_1") != 0 && w11_first(&h.profiles[D].tree, "note:mem_2") != 0, "the newest notes")
 	w11_tap(t, &h, D, "note:mem_1", "lock")
 	w11_sent(t, &h, "memory_curate", `"op":"lock"`, `"id":"mem_1"`, `"version":3`)
+	w11_tap(t, &h, D, "note:mem_1", "expand")
+	w11_tap(t, &h, D, "note:mem_1", "move")
+	w11_sent(t, &h, "memory_curate", `"op":"move"`, `"to":"recall"`)
+	w11_tap(t, &h, D, "timelines", "pending")
+	w11_sent(t, &h, "memory_timeline", `"pending_only":true`)
+	h.view_rev += 1
+	assert(host_set_view(&h, "window", `{"last_result":{"command":"memory_timeline","seq":1,"ok":true,"data":{"total_pending":0,"scopes":[]}}}`))
+	host_update(&h)
+	w11_tap(t, &h, D, "timelines", "project:2")
+	w11_sent(t, &h, "memory_timeline", `"project_id":2`)
+	h.view_rev += 1
+	assert(host_set_view(&h, "window", `{"last_result":{"command":"memory_timeline","seq":2,"ok":true,"data":{"scope":"/harbor","lines":[{"lo":0,"hi":1,"width":2,"kind":"summary","text":"Ready"},{"lo":2,"hi":3,"width":2,"kind":"preview","text":"Preview"}]}}}`))
+	host_update(&h)
+	testing.expect(t, w11_in(tr, "block:2", "zoom") != 0 && w11_in(tr, "block:2", "forget_block") == 0, "previews can be opened but have no summary to forget")
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"allowed":{"memory_forget_block":false}}`))
+	host_update(&h)
+	testing.expect(t, w11_in(tr, "block:0", "zoom") != 0 && w11_in(tr, "block:0", "forget_block") == 0, "summary invalidation requires permission")
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"allowed":{"memory_forget_block":true}}`))
+	host_update(&h)
+	w11_tap(t, &h, D, "block:0", "forget_block")
+	w11_sent(t, &h, "memory_forget_block", `"scope":"/harbor"`, `"lo":0`, `"width":2`)
 	w11_tap(t, &h, D, "memory", "search", "change", `{"value":"scenes"}`)
 	testing.expect(t, w11_first(&h.profiles[D].tree, "note:mem_1") == 0 && w11_first(&h.profiles[D].tree, "note:mem_2") != 0, "a search narrows them")
 	w11_tap(t, &h, D, "memory", "rebuild")
@@ -348,7 +371,7 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_sent(t, &h, "set_left_tab", `"tab":"inventory"`)
 	w11_tap(t, &h, D, A, "jobs_link")
 	w11_sent(t, &h, "set_left_tab", `"tab":"all_jobs"`)
-	testing.expect(t, w11_effects_known(t, &h, cmds) == 14, "every command sent is the core's")
+	testing.expect(t, w11_effects_known(t, &h, cmds) == 18, "every command sent is the core's")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 
 	// no Atlas tab: Start Atlas
@@ -482,6 +505,7 @@ w11_atlas_in_a_browser :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "status", `{"allowed":{"memory_curate":false,"memory_list":true}}`))
 	assert(host_set_view(&h, "atlas", `{"memory":{"has_more":true,"next_cursor":"pos:1"}}`))
 	host_update(&h)
+	testing.expect(t, w11_first(tr, "timelines") == 0, "no private timeline results in the browser")
 	w11_tap(t, &h, C, "memory", "more")
 	w11_sent(t, &h, "memory_list", `"after":"pos:1"`)
 	h.view_rev += 1

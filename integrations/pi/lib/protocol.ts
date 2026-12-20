@@ -429,7 +429,7 @@ export const BROWSER_COMMANDS: ReadonlySet<string> = new Set([
 	"new_app_tab", "app_restart", "app_close", "app_declared",
 	"show_file", "changes_open",
 	"memory_search", "memory_open", "memory_sessions", "memory_read_session", "memory_query", "memory_describe", "memory_rebuild",
-	"memory_write", "remember", "memory_loaded",
+	"memory_write", "remember", "memory_loaded", "memory_note", "memory_timeline", "memory_nap",
 	"skill_list", "skill_write", "skill_lint", "skill_record_use", "memory_recall",
 	"instructions_get", "instructions_set", "instructions_adopt",
 	"skills_inventory", "skill_set_scope", "skill_adopt", "skills_adopt_all", "skill_trust_assets", "skills_trust_all",

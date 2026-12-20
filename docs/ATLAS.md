@@ -62,11 +62,11 @@ are the user's own shell and keep their profile's value.
     HEARTBEAT.md                 optional checklist you write (§3.4)
   memory/
     USER.md                      Loaded tier: who the user is, preferences (cap 1,500 chars)
-    MEMORY.md                    Loaded tier: durable facts, lessons, pointers (cap 4,000 chars)
+    MEMORY.md                    retired local archive, if present
     recall/<kind>.md             Recall tier: unbounded typed notes (searchable, never auto-loaded)
     ARCHIVE.md                   archive-never-delete log of archived and superseded entries
     FORGOTTEN.md                 things the user asked to forget; fail-closed on future writes
-    daily/YYYY-MM-DD.md          append-only daily log
+    daily/YYYY-MM-DD.md          retired local archive, if present
   skills/
     <slug>/SKILL.md              shared skills (frontmatter + body, synced when active)
   instructions/
@@ -601,25 +601,35 @@ An `NSProcessInfo` activity counters App Nap during runs. Don’t rely on it to 
 In **Atlas → Memory**, enter a note and choose **Remember**. Use **Search notes** and
 **Filters** to narrow the list by tier and kind. Choose **View** to read or edit a note.
 On the Mac, **Lock** prevents edits; unlock it before moving or archiving it. **Move to
-recall** keeps a fact searchable without loading it every time. **Load into memory** puts
+Recall** keeps a fact searchable without loading it every time. **Move to USER.md** puts
 it back within the displayed capacity. **Rebuild index** refreshes the local search cache.
 
 - **Agent memory** is off by default. Turn it on at your Mac for shared agent memory.
   **Prompt recall** also requires Agent memory. Turning memory off doesn’t remove the files,
   manual search, managed instructions or active skills. **Project Settings → Linked memory projects**
-  shares transcripts, Recent Sessions and tagged Loaded notes between two local projects.
+  allows on-demand transcript and timeline search and timeline zoom across two local projects.
   Links apply both ways, not through other projects, and never change account limits.
 - **Loaded** notes are a startup snapshot, not a live link. **Recall** notes are searchable
   but don’t go into that startup snapshot. For rules an agent should always receive, use
   **Settings → Instructions**, not memory.
 - **pi connection details** (`integrations/pi/extensions/memory/index.ts`): `memory_loaded`
   returns managed instructions independently of the memory switch. The extension can read
-  a local snapshot of `USER.md` and `MEMORY.md` for Atlas and jobs without a connection or
+  a read-only local snapshot of `USER.md` alone for Atlas and jobs without a connection or
   on a transport error. This includes `read` jobs: read-only does not mean no context.
-  When exposed, `memory_read` and `memory_note` work directly under the notes root; the
-  latter appends to `memory/daily/YYYY-MM-DD.md`, tagging jobs as `job:<slug>`. Other tools
-  such as `memory_search`, `memory_write`, `remember` and `memory_query` require the core.
-  Without a connection there is no queue for deferred writes.
+  Only `memory_read` accesses notes directly. It refuses the data directory, SQLite
+  databases and sidecars, and retired `memory/MEMORY.md` and `memory/daily/` archives,
+  even if the notes root is your home directory. Archives stay untouched and unindexed.
+  Other memory tools require a live core; there is no offline write queue.
+- **Timelines** (`src/core/memory_tree.odin`): `memory_note` appends to the owning
+  project, Atlas or Chats diary in `<data dir>/memory-timelines.db`. Only that diary
+  loads at startup. Original entries, not summaries, feed the rebuildable search index.
+  **Browse timelines** requests pending counts and **Zoom** reads children through
+  `memory_timeline`. The logarithmic view shows first … last previews until a writer
+  fills `next_nap` with `memory_nap` using its revision. **Forget summary** calls
+  `memory_forget_block` locally, invalidating the block and ancestors, never entries.
+  One bundled `memory-nap-drainer` job covers all scopes (`access: full`,
+  `run_agent: changed`, `notify: attention`); an empty queue costs no tokens and
+  sends no notification. The job can summarize under Balanced or Free, not Strict.
 
 ## 6a. Memory and customizations
 
@@ -643,8 +653,7 @@ remotely. The core rechecks the grant and target revision at commit. See `src/co
   `<data dir>/memory-index.db` indexes pi, Claude Code, Codex and Copilot transcripts (with strict
   project/account scoping and opaque chunk IDs—never raw filesystem paths on the wire) alongside
   `<notes root>/memory/` and `<notes root>/skills/`. Typed memory uses human-editable Markdown
-  bullets (`<!-- ^id -->` + CAS `v:N`) split into Loaded (`memory/USER.md` 1,500 chars,
-  `memory/MEMORY.md` 4,000 chars) and Recall (`memory/recall/<kind>.md`, unbounded, searchable via
+  bullets (`<!-- ^id -->` + CAS `v:N`) split into Loaded (`memory/USER.md` 1,500 chars) and Recall (`memory/recall/<kind>.md`, unbounded, searchable via
   `memory_search`, never auto-loaded). Every write runs secret/invisible-Unicode/instruction scans
   and a fail-closed check against `memory/FORGOTTEN.md`; removed or superseded entries are logged to
   `memory/ARCHIVE.md`. With **Agent memory** on, `memory_loaded` attaches a frozen Loaded snapshot through

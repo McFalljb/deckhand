@@ -47,7 +47,7 @@ Ui_Cp_Part :: enum {
 	Atlas_Ledger,      // Ship's Log ledger changes
 	Atlas_Mods,        // Atlas Mods list
 	Atlas_Proposals,   // Inbox proposals, managed review count, dismissed rejections, adoptions, notes_warning
-	Atlas_Memory,      // Atlas Memory items
+	Atlas_Memory,      // Typed notes only. Timeline replies stay private to the requesting window.
 }
 
 Ui_Cp_Parts :: bit_set[Ui_Cp_Part; u32]

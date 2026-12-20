@@ -3140,15 +3140,14 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   delivered batches collapse to one line in the transcript (expand to read the full answers).
 - **Shared Atlas memory** (`memory` extension on by default; [Agent memory](#atlas--jobs) off by default): exposes `memory_search`, `memory_open`,
   `memory_sessions`, `memory_read_session`, `memory_query`, `memory_describe`,
-  `memory_write`, `remember`, `memory_read`, `memory_note`,
+  `memory_write`, `remember`, `memory_read`, `memory_note`, `memory_timeline`, `memory_nap`,
   `skill_list`, `skill_write`, `instructions_get`, `instructions_set`, `instructions_adopt`,
   `skills_inventory`, `skill_set_scope`, `skill_adopt`, `skills_adopt_all`, `skill_trust_assets`,
   and `skills_trust_all`, each through Deckhand (without a Deckhand connection they refuse and
-  touch no file) except `memory_read` (reads a note) and `memory_note` (appends a line to today's
-  `daily/YYYY-MM-DD.md`), which work on the notes root directly, connected or not (with neither a
-  notes root nor a connection, none of these tools is there), over
-  `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, `MEMORY.md` 4,000-char Loaded cap,
-  unbounded `recall/<kind>.md` Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`, `daily/YYYY-MM-DD.md`,
+  touch no file) except `memory_read`, which reads a note directly. Without a notes root or
+  a connection, none of these tools is available. The shared files live under
+  `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, unbounded `recall/<kind>.md`
+  Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`,
   `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
   with deterministic no-model linting via `skill_lint`, local-user verification via `skill_verify`
   (preview-confirmed execution: default `run_checks: false` runs zero subprocesses, validates
@@ -3212,10 +3211,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   from Pi's `tool_result` error hook and Claude Code's `PostToolUseFailure` Bash hook), recall runs exact-keyed `triggered_lesson`
   (`trigger:<kind>=<key>`) lookup across `memory/recall/*.md`, matches in-scope non-archived
   skills' `## Error Recovery` bullets, and falls back to high-precision `curated_fts` hits. In the Atlas **Memory**
-  tab, **What Atlas knows** (default, alongside **Search**) shows a calm, virtualized browser over
-  `memory/USER.md` ("Every session", 1,500-char cap), `memory/MEMORY.md` ("Every session",
-  4,000-char cap), and `memory/recall/*.md` ("Only when relevant") with capacity meters and a
-  fixed-height detail pane (read-only in paired Web browsers with "Manage on your Mac"). It is
+  tab, **What Atlas knows** shows `memory/USER.md` ("Every session", 1,500-char cap)
+  and `memory/recall/*.md` ("Only when relevant"). The notes list is
   backed by an mtime-cached snapshot and two dedicated commands: `memory_list` (user-only,
   read-only, filterable by `tier` and `kind`, paginated via the `after` offset cursor `pos:<N>`
   — with legacy entry-id cursors supported and `stale_cursor: true` if an explicit id is gone —
@@ -3224,7 +3221,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `memory_curate` (local Mac only, compare-and-swap `version`; `lock` / `unlock` flips only the
   `locked` flag while preserving `src:` provenance, `archive` moves an unlocked entry to
   `ARCHIVE.md` without touching `FORGOTTEN.md`, `forget` archives and appends to `FORGOTTEN.md`,
-  and `move` transfers an entry to `user`, `memory`, or `recall` keeping the same `id` and `src:`
+  and `move` transfers an entry to `user` or `recall` keeping the same `id` and `src:`
   provenance while refusing honestly with `{code: "capacity", cur, next, cap, over_by}` if the
   destination Loaded cap would be exceeded). Skills and memory bullets
   can be scoped at runtime by `scope_projects` (absolute `/` or `~/...` paths; linked worktrees
@@ -3485,7 +3482,7 @@ Open **Settings › Sessions & files** for these controls:
 
 **Agent memory** is off by default. Turn it on at your Mac in **Settings → Atlas** or
 from the palette to let agents read and write
-shared memory and skills across sessions. This enables Loaded notes (`USER.md`, `MEMORY.md`
+shared memory and skills across sessions. This enables Loaded notes (`USER.md`, the owning timeline
 and recent sessions), recall and skill usage tracking. **Only-when-relevant notes** also
 needs to be on for prompt-time recall. Both that control and **Prompt recall** in Atlas are disabled until **Agent memory** is on. Turning Agent memory off leaves manual memory
 editing, search, managed instructions and the active skill catalog available.
@@ -3500,11 +3497,24 @@ B to C does not link A to C. Account restrictions still apply, and project tabs 
 output only from their own project. Turning a link off also discards pending `memory_query`
 results. It cannot retract context an agent has already received.
 
-Loaded `MEMORY.md` notes follow those same links. For example, `- [kind:fact project:keel] …`
-loads for Keel and its linked projects. The tag matches the project name or folder name,
-ignoring case. Untagged notes stay global. Atlas and the local user can see all projects
-unless they request a specific `project_id`.
-Upgrading from the former global switch creates no links.
+**Timelines.** Each local project, Atlas and Chats has its own diary. Harnesses and
+accounts in the same project share diary entries, not unrestricted transcript access.
+Startup loads only the owning diary. A direct link lets a project search another diary
+on demand (`memory_search` with `kind: "timeline"`), open an entry and its neighbors
+(`memory_open`), or zoom in with `memory_timeline` and the linked `project_id`. It does
+not grant write access. Upgrading from the former global switch creates no links.
+
+`memory_note` appends one line (up to 280 UTF-8 bytes). `memory_timeline` shows recent
+entries in detail and older history in progressively larger blocks, so the number of
+rows grows logarithmically. Pass `block: "0-3"`, for example, to see its two halves.
+Until a summary is ready, a preview shows the first and last entries. An agent can use
+`next_nap` to summarize two children with `memory_nap` at the supplied revision. Only
+original entries are indexed. All three timeline tools require a live Deckhand connection.
+
+Deckhand leaves existing `memory/MEMORY.md` and `memory/daily/` untouched as local
+archives. They are not loaded, indexed, migrated or available through `memory_read`.
+Re-enter useful history with `memory_note`; use `memory_write` or `remember` with
+`user` or `recall` for durable preferences and facts.
 
 **Atlas's model…** (see [Its model](#its-model)), Atlas's prompt file `ATLAS.md` and
 `HEARTBEAT.md` when there is one, **Show jobs** (the Jobs tab), and every job note in the jobs
@@ -3784,7 +3794,7 @@ when the build session finishes").
   front: if Atlas never started since Deckhand opened, that starts it (nothing is sent to it).
   Atlas has no IDE, so nothing opened in it is kept there; a workspace saved by an older Deckhand
   with Atlas files in its IDE brings them back in this strip.
-- **Files opened from Atlas**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
+- **Files opened from Atlas**: clicking `USER.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
@@ -3843,17 +3853,20 @@ Make decisions on the Mac.
 Use **Search notes** and expand **Filters** to combine a memory tier and kind. **Clear filters**
 resets the search and both selections when nothing matches.
 
-**What Atlas knows** lists notes with capacity meters for `USER.md` and `MEMORY.md`.
-Select an entry to see its details.
+**What Atlas knows** shows the note count and space used in `USER.md`. Select **View**
+for details. **Lock** protects a note from editing. Unlock it before choosing **Move to
+USER.md**, **Move to Recall**, **Archive** or **Forget**.
 
-- **+ Remember** adds a note (`memory_write`, `op = "add"`). Choose a **Target** (User,
-  Long-term or Recall), **Kind** (Fact, Preference, Lesson or Project), and optionally a
-  **Project** and **Why**. Wait for **Save** to finish. If the core refuses, your text stays.
+- **Timelines → Browse timelines** on your Mac shows pending counts. Choose Atlas, Chats
+  or a project to read its diary. **Zoom** opens a block. **Forget summary**
+  (`memory_forget_block`, local user only) invalidates that summary and its ancestors
+  for recomputation. It does not erase the original entries.
+- **Remember** saves a fact or preference. Use the timeline for diary entries.
 - **Edit** updates the version you opened (`op = "update"`). If someone changed it meanwhile,
   Deckhand refuses the save and keeps your edit so you can retry.
 - **Search** covers local Claude Code, pi, Codex and Copilot transcripts, memory notes and
   skills. Narrow by **Kind**, **Harness**, **Role**, **Project** or account. Expand a hit for
-  context or open `USER.md`, `MEMORY.md` or `FORGOTTEN.md` in Atlas's editor.
+  context or open `USER.md` or `FORGOTTEN.md` in Atlas's editor.
 - **Rebuild Index** picks up changes. **Full rebuild** (`memory_rebuild` with `full: true`)
   rebuilds from scratch. You can keep working while **Indexing…** appears.
 
@@ -4522,10 +4535,16 @@ or limits, and can write memory, skills or job notes with their own tools, like 
 Memory: a full run reads and writes memory as Atlas does (its prompt's memory snapshot from
 Deckhand, writes through Deckhand under the Safety Dial and daily caps, recorded as the job's).
 Read and workspace runs have no connection. Their prompt starts with a frozen snapshot of
-`USER.md` and `MEMORY.md`, read from the notes folder. A read run has no memory tools at all
-(only `read`, `grep`, `find` and `ls`). In a workspace run, `memory_note` appends to today's daily note
-(as `job:<id>`) and `memory_read` reads notes; its other memory tools refuse ("requires a live
-Deckhand connection") and write nothing.
+`USER.md` only, read from the notes folder. A read run has no memory tools at all
+(only `read`, `grep`, `find` and `ls`). In a workspace run, `memory_read` reads notes;
+other memory tools refuse ("requires a live Deckhand connection") and write nothing.
+
+The bundled **memory-nap-drainer** job checks for pending summaries every four hours
+across all projects, Atlas and Chats. Its script calls `deckhand memory pending-naps`
+(`memory_timeline` with `pending_only: true`). With `run_agent: changed`, an empty
+queue costs **0 tokens** and sends no notification. When work is pending, the job
+uses `access: full` to call `memory_nap` until each queue is empty. `notify: attention`
+keeps routine runs silent and alerts you to failures.
 
 ## Notifications
 

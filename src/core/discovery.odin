@@ -108,10 +108,12 @@ Discovery_Job :: struct {
 	gen:            u64,
 	inv_gen:        u64,
 	sync_mode:      bool,
+	view_driven:    bool,
 	scan_global:    bool,
 	scan_workspace: bool,
 	workspace:      string,
 	home:           string,
+	env_home:       string,
 	notes_root:     string,
 	data_root:      string,
 	home_root_dir:  string,
@@ -124,6 +126,13 @@ Discovery_Job :: struct {
 	prompt_roots:   []Discovery_Prompt_Root,
 	codex_accounts: []Discovery_Codex_Account,
 	adapters:       []Discovery_Adapter_Native_Files,
+}
+
+@(private = "file")
+Discovery_Deps :: struct {
+	exact_files: []string, // sorted, deduplicated, disc_norm_path'd exact candidate files
+	trees:       []string, // sorted, deduplicated, disc_norm_path'd recursive candidate dirs + physical symlink targets
+	watch_dirs:  []string, // sorted, deduplicated, prefix-collapsed physical watch dirs (computed on worker; zero main-thread stat I/O)
 }
 
 @(private = "file")
@@ -142,6 +151,7 @@ Discovery_Global_Snap :: struct {
 	prompts:       []Discovery_Prompt_Item,
 	codex_plugins: []Discovery_Codex_Account_Plugins,
 	codex_mcp:     []Ui_Cp_Mcp,
+	deps:          Discovery_Deps,
 }
 
 @(private = "file")
@@ -153,6 +163,7 @@ Discovery_Workspace_Snap :: struct {
 	home:         string,
 	instructions: []Discovery_Native_Instruction,
 	native_files: []Discovery_Workspace_Native_File,
+	deps:         Discovery_Deps,
 }
 
 @(private = "file")
@@ -162,6 +173,9 @@ disc: struct {
 	done_cond:           sync.Cond,
 	worker:              ^thread.Thread,
 	running:             bool,
+	running_view_driven: bool,
+	view_open:           bool,
+	stale_on_reopen:     bool,
 	stop:                bool, // atomic-read by worker, written under mu
 	inv_gen:             u64, // atomic invalidation generation
 	req_gen:             u64, // atomic request generation (cancellation)
@@ -469,6 +483,7 @@ disc_build_job :: proc(
 	inv_gen: u64,
 	gen: u64,
 	sync_mode: bool,
+	view_driven: bool,
 	home: string,
 	notes_root: string,
 	data_root: string,
@@ -479,16 +494,19 @@ disc_build_job :: proc(
 	arena := disc_arena_new()
 	if arena == nil do return nil
 	ca := virtual.arena_allocator(arena)
+	env_home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
 	job := new(Discovery_Job, disc_heap_alloc())
 	job^ = Discovery_Job {
 		arena          = arena,
 		gen            = gen,
 		inv_gen        = inv_gen,
 		sync_mode      = sync_mode,
+		view_driven    = view_driven,
 		scan_global    = scan_global,
 		scan_workspace = scan_workspace,
 		workspace      = strings.clone(workspace, ca),
 		home           = strings.clone(home, ca),
+		env_home       = strings.clone(env_home, ca),
 		notes_root     = strings.clone(notes_root, ca),
 		data_root      = strings.clone(data_root, ca),
 		home_root_dir  = strings.clone(strings.trim_right(home_root, "/"), ca),
@@ -785,12 +803,250 @@ disc_read_native_bounded :: proc(
 	return "", true, true, "cannot read file"
 }
 
+// ---- Exact dependency recording & watch-dir derivation (single source of truth) ----
+
+@(private = "file")
+Discovery_Dep_Entry :: struct {
+	path:  string,
+	floor: string,
+}
+
+@(private = "file")
+Discovery_Dep_Builder :: struct {
+	exact_files: [dynamic]Discovery_Dep_Entry,
+	trees:       [dynamic]Discovery_Dep_Entry,
+}
+
+@(private = "file")
+disc_deps_builder_init :: proc(a := context.temp_allocator) -> Discovery_Dep_Builder {
+	return Discovery_Dep_Builder {
+		exact_files = make([dynamic]Discovery_Dep_Entry, 0, 16, a),
+		trees       = make([dynamic]Discovery_Dep_Entry, 0, 16, a),
+	}
+}
+
+@(private = "file")
+disc_strip_private :: proc(p: string) -> string {
+	when ODIN_OS == .Darwin {
+		if strings.has_prefix(p, "/private/var/") || p == "/private/var" ||
+		   strings.has_prefix(p, "/private/tmp/") || p == "/private/tmp" ||
+		   strings.has_prefix(p, "/private/etc/") || p == "/private/etc" {
+			return p[len("/private"):]
+		}
+	}
+	return p
+}
+
+@(private = "file")
+disc_norm_path :: proc(p: string) -> string {
+	if p == "" do return ""
+	c := p
+	if len(c) > 1 do c = strings.trim_right(c, "/")
+	return disc_strip_private(c)
+}
+
+@(private = "file")
+disc_deps_add_file :: proc(b: ^Discovery_Dep_Builder, path: string, floor := "") {
+	if b == nil || path == "" || !strings.has_prefix(path, "/") do return
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	if len(clean) > 1 do clean = strings.trim_right(clean, "/")
+	if clean == "" || clean == "/" do return
+	fl := floor
+	if len(fl) > 1 do fl = strings.trim_right(fl, "/")
+	append(&b.exact_files, Discovery_Dep_Entry{path = clean, floor = fl})
+}
+
+@(private = "file")
+disc_deps_add_tree :: proc(b: ^Discovery_Dep_Builder, path: string, floor := "") {
+	if b == nil || path == "" || !strings.has_prefix(path, "/") do return
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	if len(clean) > 1 do clean = strings.trim_right(clean, "/")
+	if clean == "" || clean == "/" do return
+	fl := floor
+	if len(fl) > 1 do fl = strings.trim_right(fl, "/")
+	append(&b.trees, Discovery_Dep_Entry{path = clean, floor = fl})
+}
+
+// Floor for a global native root: for standard dotdir roots under $HOME (e.g. ~/.pi/agent),
+// allow walking up to the top dotdir (~/.pi) without ever widening to $HOME; for custom
+// directories (e.g. ~/work/my-claude or /opt/claude), never widen above the root itself.
+@(private = "file")
+disc_global_root_floor :: proc(root_dir, home: string) -> string {
+	r := strings.trim_right(root_dir, "/")
+	h := strings.trim_right(home, "/")
+	if h != "" && len(r) > len(h) + 1 && r[len(h)] == '/' && strings.has_prefix(r, h) {
+		rel := r[len(h) + 1:]
+		first, _, _ := strings.partition(rel, "/")
+		if strings.has_prefix(first, ".") {
+			return fmt.tprintf("%s/%s", h, first)
+		}
+	}
+	return r
+}
+
+// Floor for an unfocused project's harness subdir (e.g. <proj>/.github/skills -> <proj>/.github)
+// so missing harness dirs do not widen watches onto every unfocused project's whole source tree.
+@(private = "file")
+disc_project_dot_floor :: proc(cwd, rel: string) -> string {
+	c := strings.trim_right(cwd, "/")
+	r := strings.trim_left(rel, "/")
+	first, _, _ := strings.partition(r, "/")
+	if c != "" && first != "" do return fmt.tprintf("%s/%s", c, first)
+	return c
+}
+
+@(private = "file")
+disc_dir_too_wide :: proc(dir, home, real_home, env_home, real_env_home: string) -> bool {
+	if dir == "" || dir == "/" do return true
+	switch dir {
+	case "/tmp", "/private/tmp", "/var", "/private/var", "/private", "/Users", "/home", "/etc", "/private/etc":
+		return true
+	}
+	for h in ([4]string{home, real_home, env_home, real_env_home}) {
+		if h == "" do continue
+		if dir == h || disc_path_under(h, dir) do return true
+	}
+	return false
+}
+
+@(private = "file")
+disc_watch_dir_for_dep :: proc(
+	path: string,
+	is_tree: bool,
+	floor: string,
+	home, real_home, env_home, real_env_home: string,
+) -> string {
+	if path == "" || !strings.has_prefix(path, "/") do return ""
+	cand := is_tree ? path : filepath.dir(path)
+	if len(cand) > 1 do cand = strings.trim_right(cand, "/")
+	if disc_dir_too_wide(cand, home, real_home, env_home, real_env_home) do return ""
+
+	fl := len(floor) > 1 ? strings.trim_right(floor, "/") : floor
+	cur := cand
+	for path_kind(cur) != .Dir {
+		if fl != "" && (cur == fl || !disc_path_under(cur, fl)) do break
+		parent := filepath.dir(cur)
+		if len(parent) > 1 do parent = strings.trim_right(parent, "/")
+		if parent == cur || disc_dir_too_wide(parent, home, real_home, env_home, real_env_home) do break
+		if fl != "" && !disc_path_under(parent, fl) do break
+		cur = parent
+	}
+
+	real := strings.trim_right(fs_real(cur), "/")
+	if real == "" || disc_dir_too_wide(real, home, real_home, env_home, real_env_home) do return ""
+	if path_kind(real) == .Dir do return real
+	// Allow watching a direct child of an existing directory (e.g. ~/.pi when ~/.pi doesn't exist
+	// yet, or <proj>/.github when <proj> exists) without widening to $HOME or <proj>.
+	pdir := filepath.dir(real)
+	if len(pdir) > 1 do pdir = strings.trim_right(pdir, "/")
+	if pdir != "" && path_kind(pdir) == .Dir do return real
+	return ""
+}
+
+@(private = "file")
+disc_collapse_watch_dirs :: proc(raw: []string, alloc: runtime.Allocator) -> []string {
+	if len(raw) == 0 do return nil
+	tmp := make([dynamic]string, 0, len(raw), context.temp_allocator)
+	for d in raw {
+		if d != "" do append(&tmp, d)
+	}
+	if len(tmp) == 0 do return nil
+	slice.sort(tmp[:])
+	kept := make([dynamic]string, 0, len(tmp), alloc)
+	outer: for d in tmp {
+		for prev in kept {
+			if d == prev || disc_path_under(d, prev) do continue outer
+		}
+		append(&kept, strings.clone(d, alloc))
+	}
+	return kept[:]
+}
+
+@(private = "file")
+disc_sort_dedup_norm :: proc(
+	entries: []Discovery_Dep_Entry,
+	job: ^Discovery_Job,
+	marks: ^Credential_Mark_Cache,
+	alloc: runtime.Allocator,
+) -> []string {
+	if len(entries) == 0 do return nil
+	tmp := make([dynamic]string, 0, len(entries) * 2, context.temp_allocator)
+	for e in entries {
+		norm := disc_norm_path(e.path)
+		if norm != "" && norm != "/" do append(&tmp, norm)
+		// Also include canonical physical path so symlinked workspaces/homes match FSEvents
+		// even for candidate files/dirs that did not exist during the initial scan.
+		if real := strings.trim_right(fs_real(e.path), "/"); real != "" {
+			rnorm := disc_norm_path(real)
+			if rnorm != "" && rnorm != "/" && rnorm != norm &&
+				!disc_is_agy_profile_path(real, real, &job.creds) &&
+				!disc_cred_match_path(real, &job.creds, marks) {
+				append(&tmp, rnorm)
+			}
+		}
+	}
+	if len(tmp) == 0 do return nil
+	slice.sort(tmp[:])
+	out := make([dynamic]string, 0, len(tmp), alloc)
+	for s in tmp {
+		if len(out) > 0 && out[len(out) - 1] == s do continue
+		append(&out, strings.clone(s, alloc))
+	}
+	return out[:]
+}
+
+@(private = "file")
+disc_deps_finalize :: proc(
+	b: ^Discovery_Dep_Builder,
+	job: ^Discovery_Job,
+	marks: ^Credential_Mark_Cache,
+	home, real_home, env_home, real_env_home: string,
+	alloc: runtime.Allocator,
+) -> Discovery_Deps {
+	raw_watch := make([dynamic]string, 0, len(b.exact_files) + len(b.trees), context.temp_allocator)
+	for e in b.exact_files {
+		if wd := disc_watch_dir_for_dep(e.path, false, e.floor, home, real_home, env_home, real_env_home); wd != "" {
+			if !disc_is_agy_profile_path(wd, wd, &job.creds) && !disc_cred_match_path(wd, &job.creds, marks) {
+				append(&raw_watch, wd)
+			}
+		}
+	}
+	for e in b.trees {
+		if wd := disc_watch_dir_for_dep(e.path, true, e.floor, home, real_home, env_home, real_env_home); wd != "" {
+			if !disc_is_agy_profile_path(wd, wd, &job.creds) && !disc_cred_match_path(wd, &job.creds, marks) {
+				append(&raw_watch, wd)
+			}
+		}
+	}
+	return Discovery_Deps {
+		exact_files = disc_sort_dedup_norm(b.exact_files[:], job, marks, alloc),
+		trees       = disc_sort_dedup_norm(b.trees[:], job, marks, alloc),
+		watch_dirs  = disc_collapse_watch_dirs(raw_watch[:], alloc),
+	}
+}
+
+@(private = "file")
+disc_deps_match_event :: proc(deps: ^Discovery_Deps, norm: string, ancestor_event: bool) -> bool {
+	if norm == "" do return false
+	for f in deps.exact_files {
+		if norm == f do return true
+		if ancestor_event && (norm == "/" || disc_path_under(f, norm)) do return true
+	}
+	for tr in deps.trees {
+		if disc_path_under(norm, tr) do return true
+		if ancestor_event && (norm == "/" || disc_path_under(tr, norm)) do return true
+	}
+	return false
+}
+
 // ---- Family 1: Native instructions + workspace a.native_files ----
 
 @(private = "file")
 disc_probe_instruction_file :: proc(
 	out: ^[dynamic]Discovery_Native_Instruction,
 	seen: ^map[string]bool,
+	deps: ^Discovery_Dep_Builder,
+	dep_floor: string,
 	harness, account, source_path: string,
 	read_only: bool,
 	job: ^Discovery_Job,
@@ -800,12 +1056,20 @@ disc_probe_instruction_file :: proc(
 ) {
 	if source_path == "" do return
 	clean, _ := filepath.clean(source_path, context.temp_allocator)
+	// Record exact candidate BEFORE existence checks so missing files created later are tracked.
+	disc_deps_add_file(deps, clean, dep_floor)
+
 	key := fmt.tprintf("%s\x00%s", clean, account)
 	if seen^[key] do return
 	seen^[key] = true
 
 	if disc_is_agy_profile_path(clean, "", &job.creds) || disc_cred_match_path(clean, &job.creds, marks) do return
 	if path_kind(clean) != .File do return
+	if real := strings.trim_right(fs_real(clean), "/"); real != "" && disc_norm_path(real) != disc_norm_path(clean) {
+		if !disc_is_agy_profile_path(real, real, &job.creds) && !disc_cred_match_path(real, &job.creds, marks) {
+			disc_deps_add_file(deps, real)
+		}
+	}
 	has_sym := disc_path_has_symlink_ancestor(clean, job.home, real_home, stop_at_home = true)
 	text, exists, is_reg, rerr := disc_read_native_bounded(clean, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = false, job = job, marks = marks, allocator = context.temp_allocator)
 	if !exists || rerr != "" || !is_reg do return
@@ -854,6 +1118,8 @@ disc_probe_instruction_file :: proc(
 disc_scan_copilot_instructions_dir :: proc(
 	out: ^[dynamic]Discovery_Native_Instruction,
 	seen: ^map[string]bool,
+	deps: ^Discovery_Dep_Builder,
+	dep_floor: string,
 	dir, account: string,
 	depth: int,
 	remaining: ^int,
@@ -862,7 +1128,17 @@ disc_scan_copilot_instructions_dir :: proc(
 	real_home: string,
 	alloc: runtime.Allocator,
 ) {
-	if dir == "" || depth > 4 || remaining^ <= 0 || path_kind(dir) != .Dir do return
+	if dir == "" || depth > 4 || remaining^ <= 0 do return
+	if depth == 0 {
+		// Record recursive tree candidate BEFORE existence check.
+		disc_deps_add_tree(deps, dir, dep_floor)
+	}
+	if path_kind(dir) != .Dir do return
+	if real_dir := strings.trim_right(fs_real(dir), "/"); real_dir != "" && disc_norm_path(real_dir) != disc_norm_path(dir) {
+		if !disc_is_agy_profile_path(real_dir, real_dir, &job.creds) && !disc_cred_match_path(real_dir, &job.creds, marks) {
+			disc_deps_add_tree(deps, real_dir)
+		}
+	}
 	ents, ok := disc_list_dir(dir, context.temp_allocator)
 	if !ok do return
 	slice.sort_by(ents, proc(a, b: os.File_Info) -> bool {
@@ -873,10 +1149,10 @@ disc_scan_copilot_instructions_dir :: proc(
 		if e.name == "" || e.name == "." || e.name == ".." do continue
 		full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), e.name)
 		if e.type == .Directory {
-			disc_scan_copilot_instructions_dir(out, seen, full, account, depth + 1, remaining, job, marks, real_home, alloc)
+			disc_scan_copilot_instructions_dir(out, seen, deps, dep_floor, full, account, depth + 1, remaining, job, marks, real_home, alloc)
 		} else if strings.has_suffix(strings.to_lower(e.name, context.temp_allocator), ".instructions.md") {
 			remaining^ -= 1
-			disc_probe_instruction_file(out, seen, "copilot", account, full, true, job, marks, real_home, alloc)
+			disc_probe_instruction_file(out, seen, deps, dep_floor, "copilot", account, full, true, job, marks, real_home, alloc)
 		}
 	}
 }
@@ -936,6 +1212,7 @@ disc_dedup_instructions :: proc(raw: []Discovery_Native_Instruction, alloc: runt
 @(private = "file")
 disc_scan_global_instructions :: proc(
 	job: ^Discovery_Job,
+	deps: ^Discovery_Dep_Builder,
 	marks: ^Credential_Mark_Cache,
 	real_home: string,
 	alloc: runtime.Allocator,
@@ -947,12 +1224,13 @@ disc_scan_global_instructions :: proc(
 		n := harness_spec(h).native
 		for root in job.native_roots[h] {
 			if disc_cancelled(job) do return nil
+			fl := disc_global_root_floor(root.dir, job.home)
 			for file in n.instructions {
-				disc_probe_instruction_file(&raw, &seen, harness_id(h), root.label, fmt.tprintf("%s/%s", root.dir, file), n.read_only, job, marks, real_home, alloc)
+				disc_probe_instruction_file(&raw, &seen, deps, fl, harness_id(h), root.label, fmt.tprintf("%s/%s", root.dir, file), n.read_only, job, marks, real_home, alloc)
 			}
 			if n.instruction_tree != "" {
 				rem := 64
-				disc_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/%s", root.dir, n.instruction_tree), root.label, 0, &rem, job, marks, real_home, alloc)
+				disc_scan_copilot_instructions_dir(&raw, &seen, deps, fl, fmt.tprintf("%s/%s", root.dir, n.instruction_tree), root.label, 0, &rem, job, marks, real_home, alloc)
 			}
 		}
 	}
@@ -962,6 +1240,7 @@ disc_scan_global_instructions :: proc(
 @(private = "file")
 disc_scan_workspace_instructions :: proc(
 	job: ^Discovery_Job,
+	deps: ^Discovery_Dep_Builder,
 	global_instructions: []Discovery_Native_Instruction,
 	marks: ^Credential_Mark_Cache,
 	real_home: string,
@@ -984,13 +1263,20 @@ disc_scan_workspace_instructions :: proc(
 			n := harness_spec(h).native
 			if n.project_instructions == "" do continue
 			dir := fmt.tprintf("%s/%s", p.cwd, n.project_instructions)
+			// Record missing project instruction candidates BEFORE checking if dir exists!
+			for file in n.instructions {
+				disc_deps_add_file(deps, fmt.tprintf("%s/%s", dir, file), p.cwd)
+			}
+			if n.instruction_tree != "" {
+				disc_deps_add_tree(deps, fmt.tprintf("%s/%s", dir, n.instruction_tree), p.cwd)
+			}
 			if path_kind(dir) != .Dir do continue
 			for file in n.instructions {
-				disc_probe_instruction_file(&raw, &seen, harness_id(h), p.label, fmt.tprintf("%s/%s", dir, file), n.read_only, job, marks, real_home, alloc)
+				disc_probe_instruction_file(&raw, &seen, deps, p.cwd, harness_id(h), p.label, fmt.tprintf("%s/%s", dir, file), n.read_only, job, marks, real_home, alloc)
 			}
 			if n.instruction_tree != "" {
 				rem := 64
-				disc_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/%s", dir, n.instruction_tree), p.label, 0, &rem, job, marks, real_home, alloc)
+				disc_scan_copilot_instructions_dir(&raw, &seen, deps, p.cwd, fmt.tprintf("%s/%s", dir, n.instruction_tree), p.label, 0, &rem, job, marks, real_home, alloc)
 			}
 		}
 	}
@@ -1003,6 +1289,7 @@ disc_scan_workspace_instructions :: proc(
 		if disc_cancelled(job) do return nil, nil
 		for rel in a.native_files {
 			fpath := fmt.tprintf("%s/%s", job.workspace, rel)
+			disc_deps_add_file(deps, fpath, job.workspace)
 			p_owned := strings.clone(fpath, alloc)
 			src := Instruction_Source{path = p_owned}
 			if !disc_is_agy_profile_path(fpath, "", &job.creds) && !disc_cred_match_path(fpath, &job.creds, marks) {
@@ -1032,6 +1319,8 @@ disc_scan_workspace_instructions :: proc(
 disc_scan_skill_dir :: proc(
 	out: ^[dynamic]Native_Skill_Item,
 	seen: ^map[string]bool,
+	deps: ^Discovery_Dep_Builder,
+	dep_floor: string,
 	skills_root, harness: string,
 	also_codex: bool,
 	account: string,
@@ -1045,9 +1334,17 @@ disc_scan_skill_dir :: proc(
 	if skills_root == "" || disc_cancelled(job) do return
 	clean_root, _ := filepath.clean(skills_root, context.temp_allocator)
 	if clean_root == "" || !strings.has_prefix(clean_root, "/") do return
+	// Record skills tree candidate BEFORE existence checks.
+	disc_deps_add_tree(deps, clean_root, dep_floor)
+
 	if disc_is_agy_profile_path(clean_root, "", &job.creds) || disc_cred_match_path(clean_root, &job.creds, marks) do return
 	if path_kind(clean_root) != .Dir do return
-	if real_root := fs_real(clean_root); real_root != "" && (disc_is_agy_profile_path(real_root, real_root, &job.creds) || disc_cred_match_path(real_root, &job.creds, marks)) do return
+	if real_root := strings.trim_right(fs_real(clean_root), "/"); real_root != "" {
+		if disc_is_agy_profile_path(real_root, real_root, &job.creds) || disc_cred_match_path(real_root, &job.creds, marks) do return
+		if disc_norm_path(real_root) != disc_norm_path(clean_root) {
+			disc_deps_add_tree(deps, real_root)
+		}
+	}
 
 	entries, ok := disc_list_dir(clean_root, context.temp_allocator)
 	if !ok do return
@@ -1070,7 +1367,23 @@ disc_scan_skill_dir :: proc(
 		if disc_is_agy_profile_path(sdir, "", &job.creds) || disc_cred_match_path(sdir, &job.creds, marks) do continue
 		if path_kind(sdir) != .Dir do continue
 
+		// Record physical target directory of symlinked skills BEFORE reading SKILL.md so external
+		// edits to /opt/shared/foo/SKILL.md or new assets invalidate and refresh discovery.
+		real_s := strings.trim_right(fs_real(sdir), "/")
+		if real_s == "" do real_s = sdir
+		real_s_safe := !disc_is_agy_profile_path(real_s, real_s, &job.creds) && !disc_cred_match_path(real_s, &job.creds, marks)
+		if real_s_safe && disc_norm_path(real_s) != disc_norm_path(sdir) {
+			disc_deps_add_tree(deps, real_s)
+		}
+
 		skill_md := fmt.tprintf("%s/SKILL.md", sdir)
+		if memory_is_symlink_path(skill_md) {
+			if real_md := strings.trim_right(fs_real(skill_md), "/"); real_md != "" &&
+				!disc_is_agy_profile_path(real_md, real_md, &job.creds) && !disc_cred_match_path(real_md, &job.creds, marks) &&
+				!disc_path_under(disc_norm_path(real_md), disc_norm_path(real_s)) {
+				disc_deps_add_file(deps, real_md)
+			}
+		}
 		is_sym := memory_is_symlink_path(sdir) || memory_is_symlink_path(skill_md)
 		has_sym_anc := disc_path_has_symlink_ancestor(sdir, job.home, real_home, stop_at_home = true) ||
 			disc_path_has_symlink_ancestor(skill_md, job.home, real_home, stop_at_home = true)
@@ -1103,14 +1416,10 @@ disc_scan_skill_dir :: proc(
 			slug = skill_name_ok(low_nm) ? low_nm : nm
 		}
 
-		// Pre-resolve canonical real_path once on the worker so UI-thread dedup never calls fs_real.
-		real_s := strings.trim_right(fs_real(sdir), "/")
-		if real_s == "" do real_s = sdir
-
 		asset_files := make([dynamic]string, 0, 4, alloc)
 		scan_dir := sdir
 		if is_sym {
-			if real_s != "" && !disc_is_agy_profile_path(real_s, real_s, &job.creds) && !disc_cred_match_path(real_s, &job.creds, marks) {
+			if real_s != "" && real_s_safe {
 				scan_dir = real_s
 			} else {
 				scan_dir = ""
@@ -1148,6 +1457,7 @@ disc_scan_skill_dir :: proc(
 @(private = "file")
 disc_scan_native_skills :: proc(
 	job: ^Discovery_Job,
+	deps: ^Discovery_Dep_Builder,
 	marks: ^Credential_Mark_Cache,
 	real_home: string,
 	owned_roots, writable_roots: []string,
@@ -1160,11 +1470,13 @@ disc_scan_native_skills :: proc(
 		if disc_cancelled(job) do return nil
 		n := harness_spec(h).native
 		for root in job.native_roots[h] {
-			disc_scan_skill_dir(&raw, &seen, fmt.tprintf("%s/%s", root.dir, n.skills), harness_id(h), false, root.label, n.read_only, job, marks, real_home, owned_roots, writable_roots, alloc)
+			fl := disc_global_root_floor(root.dir, job.home)
+			disc_scan_skill_dir(&raw, &seen, deps, fl, fmt.tprintf("%s/%s", root.dir, n.skills), harness_id(h), false, root.label, n.read_only, job, marks, real_home, owned_roots, writable_roots, alloc)
 		}
 		if n.shared_root != "" && job.home != "" {
 			pi_n := harness_spec(.Pi).native
-			disc_scan_skill_dir(&raw, &seen, fmt.tprintf("%s/%s/%s", job.home, pi_n.shared_root, pi_n.skills), harness_id(.Pi), true, "default", false, job, marks, real_home, owned_roots, writable_roots, alloc)
+			shared_fl := fmt.tprintf("%s/%s", job.home, pi_n.shared_root)
+			disc_scan_skill_dir(&raw, &seen, deps, shared_fl, fmt.tprintf("%s/%s/%s", job.home, pi_n.shared_root, pi_n.skills), harness_id(.Pi), true, "default", false, job, marks, real_home, owned_roots, writable_roots, alloc)
 		}
 	}
 
@@ -1173,7 +1485,8 @@ disc_scan_native_skills :: proc(
 		for h in Harness {
 			n := harness_spec(h).native
 			for rel in n.project_skills {
-				disc_scan_skill_dir(&raw, &seen, fmt.tprintf("%s/%s", p.cwd, rel), harness_id(h), false, p.label, n.read_only, job, marks, real_home, owned_roots, writable_roots, alloc)
+				fl := disc_project_dot_floor(p.cwd, rel)
+				disc_scan_skill_dir(&raw, &seen, deps, fl, fmt.tprintf("%s/%s", p.cwd, rel), harness_id(h), false, p.label, n.read_only, job, marks, real_home, owned_roots, writable_roots, alloc)
 			}
 		}
 	}
@@ -1298,6 +1611,7 @@ disc_scan_subagent_tree :: proc(
 @(private = "file")
 disc_scan_native_profiles :: proc(
 	job: ^Discovery_Job,
+	deps: ^Discovery_Dep_Builder,
 	marks: ^Credential_Mark_Cache,
 	real_home: string,
 	owned_roots: []string,
@@ -1313,19 +1627,28 @@ disc_scan_native_profiles :: proc(
 		for root in job.agent_roots[h] {
 			rc := 0
 			dir := fmt.tprintf("%s/%s", root.dir, n.agents)
+			disc_deps_add_tree(deps, dir, disc_global_root_floor(root.dir, job.home))
 			disc_scan_subagent_tree(&out, &seen, &rc, harness_id(h), dir, root.label, "global", "", n.format, !n.read_only, 0, job, marks, real_home, owned_roots, alloc)
 		}
 		if job.home != "" && n.shared_root != "" {
 			rc := 0
 			dir := fmt.tprintf("%s/%s", job.home, n.shared_root)
+			disc_deps_add_tree(deps, dir, dir)
 			disc_scan_subagent_tree(&out, &seen, &rc, harness_id(h), dir, "default", "global", "", n.format, !n.read_only, 0, job, marks, real_home, owned_roots, alloc)
 		}
 	}
 
 	seen_projs := make(map[string]bool, 8, context.temp_allocator)
 	for p in job.projects {
-		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL || disc_cancelled(job) do break
+		if disc_cancelled(job) do break
 		if p.temp do continue
+		for h in order {
+			n := harness_spec(h).native
+			for rel in n.project_agents {
+				disc_deps_add_tree(deps, fmt.tprintf("%s/%s", p.cwd, rel), disc_project_dot_floor(p.cwd, rel))
+			}
+		}
+		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do continue
 		if path_kind(p.cwd) != .Dir do continue
 		real_cwd := strings.trim_right(fs_real(p.cwd), "/")
 		if real_cwd == "" || memory_is_symlink_path(real_cwd) do continue
@@ -1338,6 +1661,9 @@ disc_scan_native_profiles :: proc(
 			for rel in n.project_agents {
 				rc := 0
 				dir := fmt.tprintf("%s/%s", real_cwd, rel)
+				if disc_norm_path(real_cwd) != disc_norm_path(p.cwd) {
+					disc_deps_add_tree(deps, dir, disc_project_dot_floor(real_cwd, rel))
+				}
 				disc_scan_subagent_tree(&out, &seen, &rc, harness_id(h), dir, plbl, "project", real_cwd, n.format, !n.read_only, 0, job, marks, real_home, owned_roots, alloc)
 			}
 		}
@@ -1357,6 +1683,7 @@ disc_scan_native_profiles :: proc(
 @(private = "file")
 disc_scan_native_prompts :: proc(
 	job: ^Discovery_Job,
+	deps: ^Discovery_Dep_Builder,
 	marks: ^Credential_Mark_Cache,
 	real_home: string,
 	alloc: runtime.Allocator,
@@ -1365,6 +1692,20 @@ disc_scan_native_prompts :: proc(
 	for root in job.prompt_roots {
 		if disc_cancelled(job) do return nil
 		if root.dir == "" do continue
+		// Record prompt folder BEFORE existence checks so newly created prompt folders/files match.
+		fl := ""
+		if root.ws != "" {
+			ws_c := strings.trim_right(root.ws, "/")
+			if len(root.dir) > len(ws_c) + 1 && root.dir[len(ws_c)] == '/' && strings.has_prefix(root.dir, ws_c) {
+				fl = disc_project_dot_floor(ws_c, root.dir[len(ws_c) + 1:])
+			} else {
+				fl = ws_c
+			}
+		} else {
+			fl = disc_global_root_floor(root.dir, job.home)
+		}
+		disc_deps_add_tree(deps, root.dir, fl)
+
 		if disc_path_has_symlink_ancestor(root.dir, job.home, real_home, stop_at_home = true) do continue
 		real_dir := fs_real(root.dir)
 		if disc_is_agy_profile_path(root.dir, real_dir, &job.creds) do continue
@@ -1393,6 +1734,7 @@ disc_scan_native_prompts :: proc(
 @(private = "file")
 disc_scan_codex :: proc(
 	job: ^Discovery_Job,
+	deps: ^Discovery_Dep_Builder,
 	marks: ^Credential_Mark_Cache,
 	alloc: runtime.Allocator,
 ) -> (plugins_out: []Discovery_Codex_Account_Plugins, mcp_out: []Ui_Cp_Mcp) {
@@ -1402,6 +1744,8 @@ disc_scan_codex :: proc(
 
 	for a in job.codex_accounts {
 		if disc_cancelled(job) do return nil, nil
+		fl := disc_global_root_floor(a.dir, job.home)
+		disc_deps_add_tree(deps, fmt.tprintf("%s/plugins/cache", strings.trim_right(a.dir, "/")), fl)
 		scanned := codex_plugins_scan_dir(a.dir, alloc)
 		append(&p_list, Discovery_Codex_Account_Plugins {
 			dir     = strings.clone(a.dir, alloc),
@@ -1409,6 +1753,7 @@ disc_scan_codex :: proc(
 			plugins = scanned,
 		})
 		path, _ := filepath.join({a.dir, "config.toml"}, context.temp_allocator)
+		disc_deps_add_file(deps, path, fl)
 		if !disc_is_agy_profile_path(path, "", &job.creds) {
 			r := fsio_read(path, {
 				max_bytes    = 1 << 20,
@@ -1447,6 +1792,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 	defer credential_mark_cache_free(&marks)
 
 	real_home := job.home != "" ? strings.trim_right(fs_real(job.home), "/") : ""
+	real_env_home := job.env_home != "" ? strings.trim_right(fs_real(job.env_home), "/") : ""
 
 	// Precompute deckhand-owned roots (logical + real) once per job without touching globals.
 	owned_buf: [6]string
@@ -1498,8 +1844,9 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 		g_arena := disc_arena_new()
 		if g_arena == nil do return false
 		ga := virtual.arena_allocator(g_arena)
+		g_deps_b := disc_deps_builder_init(context.temp_allocator)
 
-		g_ins := disc_scan_global_instructions(job, &marks, real_home, ga)
+		g_ins := disc_scan_global_instructions(job, &g_deps_b, &marks, real_home, ga)
 		if disc_cancelled(job) {
 			disc_arena_free(&g_arena)
 			sync.lock(&disc.mu)
@@ -1507,7 +1854,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			sync.unlock(&disc.mu)
 			return false
 		}
-		g_skills := disc_scan_native_skills(job, &marks, real_home, owned_roots, writable_roots, ga)
+		g_skills := disc_scan_native_skills(job, &g_deps_b, &marks, real_home, owned_roots, writable_roots, ga)
 		if disc_cancelled(job) {
 			disc_arena_free(&g_arena)
 			sync.lock(&disc.mu)
@@ -1515,7 +1862,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			sync.unlock(&disc.mu)
 			return false
 		}
-		g_profiles := disc_scan_native_profiles(job, &marks, real_home, owned_roots, ga)
+		g_profiles := disc_scan_native_profiles(job, &g_deps_b, &marks, real_home, owned_roots, ga)
 		if disc_cancelled(job) {
 			disc_arena_free(&g_arena)
 			sync.lock(&disc.mu)
@@ -1523,7 +1870,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			sync.unlock(&disc.mu)
 			return false
 		}
-		g_prompts := disc_scan_native_prompts(job, &marks, real_home, ga)
+		g_prompts := disc_scan_native_prompts(job, &g_deps_b, &marks, real_home, ga)
 		if disc_cancelled(job) {
 			disc_arena_free(&g_arena)
 			sync.lock(&disc.mu)
@@ -1531,7 +1878,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			sync.unlock(&disc.mu)
 			return false
 		}
-		g_codex_plugins, g_codex_mcp := disc_scan_codex(job, &marks, ga)
+		g_codex_plugins, g_codex_mcp := disc_scan_codex(job, &g_deps_b, &marks, ga)
 		if disc_cancelled(job) {
 			disc_arena_free(&g_arena)
 			sync.lock(&disc.mu)
@@ -1540,6 +1887,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			return false
 		}
 
+		g_deps := disc_deps_finalize(&g_deps_b, job, &marks, job.home, real_home, job.env_home, real_env_home, ga)
 		next_global = new(Discovery_Global_Snap, disc_heap_alloc())
 		next_global^ = Discovery_Global_Snap {
 			arena         = g_arena,
@@ -1555,6 +1903,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			prompts       = g_prompts,
 			codex_plugins = g_codex_plugins,
 			codex_mcp     = g_codex_mcp,
+			deps          = g_deps,
 		}
 		global_ins_for_ws = g_ins
 	} else if job.scan_workspace && job.workspace != "" {
@@ -1576,7 +1925,8 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			return false
 		}
 		wa := virtual.arena_allocator(w_arena)
-		w_ins, w_nf := disc_scan_workspace_instructions(job, global_ins_for_ws, &marks, real_home, wa)
+		w_deps_b := disc_deps_builder_init(context.temp_allocator)
+		w_ins, w_nf := disc_scan_workspace_instructions(job, &w_deps_b, global_ins_for_ws, &marks, real_home, wa)
 		if disc_cancelled(job) {
 			disc_arena_free(&w_arena)
 			disc_global_free(&next_global)
@@ -1585,6 +1935,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			sync.unlock(&disc.mu)
 			return false
 		}
+		w_deps := disc_deps_finalize(&w_deps_b, job, &marks, job.home, real_home, job.env_home, real_env_home, wa)
 		next_ws = new(Discovery_Workspace_Snap, disc_heap_alloc())
 		next_ws^ = Discovery_Workspace_Snap {
 			arena        = w_arena,
@@ -1593,6 +1944,7 @@ disc_execute_job :: proc(job: ^Discovery_Job) -> (published: bool) {
 			home         = strings.clone(job.home, wa),
 			instructions = w_ins,
 			native_files = w_nf,
+			deps         = w_deps,
 		}
 	}
 
@@ -1675,6 +2027,7 @@ disc_worker_proc :: proc() {
 		job := disc.pending
 		disc.pending = nil
 		disc.running = true
+		disc.running_view_driven = job.view_driven
 		sync.unlock(&disc.mu)
 
 		published := disc_execute_job(job)
@@ -1689,6 +2042,7 @@ disc_worker_proc :: proc() {
 
 		sync.lock(&disc.mu)
 		disc.running = false
+		disc.running_view_driven = false
 		if disc.pending == nil do sync.cond_broadcast(&disc.done_cond)
 		sync.unlock(&disc.mu)
 	}
@@ -1699,12 +2053,11 @@ disc_worker_proc :: proc() {
 // Requests on-demand native discovery for (global, workspace) on the background worker.
 // Main thread only. O(1) no-op (zero allocations, zero disk I/O) when already warm or queued
 // for the exact same (inv_gen, home, projects, accounts, workspace).
-discovery_want :: proc(workspace := "", force := false) {
+discovery_want :: proc(workspace := "", force := false, view_driven := false) {
 	ws := disc_clean_ws(workspace, context.temp_allocator)
 	home := strings.trim_right(customization_home_dir(context.temp_allocator), "/")
 	notes_root := strings.trim_right(memory_notes_root_dir(context.temp_allocator), "/")
 	droot := strings.trim_right(data_dir(context.temp_allocator), "/")
-	inv := sync.atomic_load(&disc.inv_gen)
 	proj_h := disc_projects_hash()
 	acct_h := disc_accounts_hash()
 
@@ -1716,6 +2069,17 @@ discovery_want :: proc(workspace := "", force := false) {
 		sync.unlock(&disc.mu)
 		return
 	}
+	if view_driven {
+		if !disc.view_open {
+			disc.view_open = true
+			if disc.stale_on_reopen {
+				disc.stale_on_reopen = false
+				sync.atomic_add(&disc.inv_gen, 1)
+				disc_clear_last_req_locked()
+			}
+		}
+	}
+	inv := sync.atomic_load(&disc.inv_gen)
 	if !force {
 		global_warm := disc.global != nil &&
 			disc.global.inv_gen == inv &&
@@ -1753,7 +2117,7 @@ discovery_want :: proc(workspace := "", force := false) {
 	sync.unlock(&disc.mu)
 
 	gen := sync.atomic_add(&disc.req_gen, 1) + 1
-	job := disc_build_job(ws, need_global, need_ws, inv, gen, false, home, notes_root, droot, proj_h, acct_h)
+	job := disc_build_job(ws, need_global, need_ws, inv, gen, false, view_driven, home, notes_root, droot, proj_h, acct_h)
 	if job == nil do return
 
 	superseded: ^Discovery_Job
@@ -1793,20 +2157,57 @@ discovery_want :: proc(workspace := "", force := false) {
 	disc_job_free(&superseded)
 }
 
+// Handles discovery view open -> close transition (leaving Tools/Settings/Instructions/Setup to
+// .Sessions/.Files/.Jobs/Atlas): cancels view-driven pending/in-flight work and marks warm
+// snapshots stale WITHOUT discarding cached rows (so UI stays warm/zero-flash on reopen and
+// asynchronously revalidates). Active watch dirs drop immediately via discovery_watch_dirs().
+discovery_note_closed :: proc() {
+	old_pending: ^Discovery_Job
+	sync.lock(&disc.mu)
+	if !disc.view_open {
+		sync.unlock(&disc.mu)
+		return
+	}
+	disc.view_open = false
+	if disc.pending != nil && disc.pending.view_driven {
+		old_pending = disc.pending
+		disc.pending = nil
+		disc.stats.cancelled += 1
+	}
+	if disc.running && disc.running_view_driven {
+		sync.atomic_add(&disc.req_gen, 1)
+	}
+	has_mutation_job := (disc.running && !disc.running_view_driven) || (disc.pending != nil && !disc.pending.view_driven)
+	has_warm := disc.global != nil || len(disc.workspaces) > 0
+	if has_mutation_job {
+		// Let an explicit mutation-driven scan finish, but mark stale on reopen since we are not watching while closed.
+		disc.stale_on_reopen = true
+	} else if has_warm || old_pending != nil || disc.last_req_valid {
+		sync.atomic_add(&disc.inv_gen, 1)
+		disc_clear_last_req_locked()
+	}
+	sync.unlock(&disc.mu)
+	disc_job_free(&old_pending)
+}
+
 // Invalidates cached native discovery snapshots and cancels any in-flight scan.
+// When keep_warm is true, cached snapshots stay readable (marked stale via inv_gen) so UI rows
+// stay warm without flashing and discovery_watch_dirs() retains coverage during an in-flight refresh.
 // If retrigger is true, schedules a fresh discovery scan immediately.
-discovery_invalidate :: proc(retrigger := false, workspace := "") {
+discovery_invalidate :: proc(retrigger := false, workspace := "", keep_warm := false, view_driven := false) {
 	sync.atomic_add(&disc.inv_gen, 1)
 	sync.atomic_add(&disc.req_gen, 1)
 
 	old_global: ^Discovery_Global_Snap
 	old_pending: ^Discovery_Job
 	sync.lock(&disc.mu)
-	old_global = disc.global
-	disc.global = nil
+	if !keep_warm {
+		old_global = disc.global
+		disc.global = nil
+		disc_clear_workspaces_locked(free_map = false)
+	}
 	old_pending = disc.pending
 	disc.pending = nil
-	disc_clear_workspaces_locked(free_map = false)
 	disc_clear_last_req_locked()
 	disc.stats.invalidations += 1
 	sync.unlock(&disc.mu)
@@ -1816,95 +2217,88 @@ discovery_invalidate :: proc(retrigger := false, workspace := "") {
 
 	if retrigger {
 		ws := workspace != "" ? workspace : discovery_focus_workspace()
-		discovery_want(ws, force = true)
+		discovery_want(ws, force = true, view_driven = view_driven)
 	}
 }
 
-@(private = "file")
-DISC_NATIVE_DIR_SEGS :: [7]string{"/.pi/", "/.claude/", "/.codex/", "/.gemini/", "/.copilot/", "/.github/", "/.agents/"}
-@(private = "file")
-DISC_NATIVE_DIR_ENDS :: [7]string{"/.pi", "/.claude", "/.codex", "/.gemini", "/.copilot", "/.github", "/.agents"}
-
-@(private = "file")
-disc_strip_private :: proc(p: string) -> string {
-	when ODIN_OS == .Darwin {
-		if strings.has_prefix(p, "/private/var/") || p == "/private/var" ||
-		   strings.has_prefix(p, "/private/tmp/") || p == "/private/tmp" ||
-		   strings.has_prefix(p, "/private/etc/") || p == "/private/etc" {
-			return p[len("/private"):]
+// Returns the sorted, deduplicated physical watch directories derived from the active
+// discovery snapshot's exact dependencies ONLY while a discovery view is open.
+// Returns nil when closed (zero watch_roots_check stat I/O on .Sessions).
+// Retains active watch coverage during an in-flight refresh while open so watches do not flap.
+discovery_watch_dirs :: proc(allocator := context.temp_allocator) -> []string {
+	if !ui_supervisor_wants_discovery() {
+		discovery_note_closed()
+		return nil
+	}
+	ws := discovery_focus_workspace(context.temp_allocator)
+	raw := make([dynamic]string, 0, 16, context.temp_allocator)
+	sync.lock(&disc.mu)
+	if disc.global != nil {
+		for d in disc.global.deps.watch_dirs do append(&raw, d)
+	}
+	if ws != "" {
+		if w, ok := disc.workspaces[ws]; ok {
+			for d in w.deps.watch_dirs do append(&raw, d)
 		}
 	}
-	return p
-}
-
-// Pure O(1) classifier (zero disk I/O): returns true when a changed filesystem path may
-// affect any of the 5 native discovery families.
-@(private = "file")
-disc_path_is_native_relevant :: proc(path: string, extra_roots: []string) -> bool {
-	if path == "" do return false
-	clean := strings.trim_right(path, "/")
-	if clean == "" do return false
-	norm := disc_strip_private(clean)
-
-	for r in extra_roots {
-		if r == "" do continue
-		rn := disc_strip_private(r)
-		if disc_path_under(clean, r) || disc_path_under(norm, rn) do return true
-	}
-	for seg in DISC_NATIVE_DIR_SEGS {
-		if strings.contains(norm, seg) do return true
-	}
-	for end in DISC_NATIVE_DIR_ENDS {
-		if strings.has_suffix(norm, end) do return true
-	}
-	base := filepath.base(norm)
-	switch base {
-	case "CLAUDE.md", "CLAUDE.local.md", "AGENTS.override.md", "GEMINI.md", "COPILOT.md":
-		return true
-	}
-	if strings.has_suffix(strings.to_lower(base, context.temp_allocator), ".instructions.md") do return true
-	return false
+	out := disc_collapse_watch_dirs(raw[:], allocator)
+	sync.unlock(&disc.mu)
+	return out
 }
 
 // Batch notification from core_note_fs_events (both in-process editor_watch and separate-core
-// Fs_Changed): invalidates warm discovery snapshots when any watched native file/folder changes,
-// and triggers a fresh background scan ONLY when a discovery view is currently open.
-discovery_note_fs_changed :: proc(paths: []string) {
+// Fs_Changed): matches incoming paths ONLY against the published exact-file and recursive-tree
+// dependency sets recorded at scan sites (parent watch coverage is NEVER matching authority).
+// Handles dropped/rescan flags (FSE_USER_DROPPED/FSE_KERNEL_DROPPED/FSE_MUST_SCAN_SUBDIRS/
+// FSE_ROOT_CHANGED) and watch-install reconciliation (FSE_WATCH_INSTALLED while open).
+discovery_note_fs_changed :: proc(paths: []string, flags: []u32 = nil) {
 	if len(paths) == 0 do return
 	wants := ui_supervisor_wants_discovery()
+
 	sync.lock(&disc.mu)
 	have_state := disc.global != nil || len(disc.workspaces) > 0 || disc.running || disc.pending != nil
-	sync.unlock(&disc.mu)
-	if !have_state && !wants do return
-
-	extra := make([dynamic]string, 0, 8, context.temp_allocator)
-	for env_name in ([4]string{"PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"}) {
-		if v := strings.trim_right(os.get_env(env_name, context.temp_allocator), "/"); v != "" {
-			append(&extra, v)
-		}
-	}
-	for &a in state.settings.claude_accounts {
-		if d := strings.trim_right(a.dir, "/"); d != "" do append(&extra, d)
-	}
-	for &a in state.settings.codex_accounts {
-		if d := strings.trim_right(a.dir, "/"); d != "" do append(&extra, d)
+	if !have_state && !wants {
+		sync.unlock(&disc.mu)
+		return
 	}
 
-	relevant := false
-	for p in paths {
-		if disc_path_is_native_relevant(p, extra[:]) {
-			relevant = true
+	matched := false
+	for p, i in paths {
+		fl := i < len(flags) ? flags[i] : 0
+		is_install := (fl & FSE_WATCH_INSTALLED) != 0
+		if is_install && !wants do continue
+		if (fl & (FSE_USER_DROPPED | FSE_KERNEL_DROPPED)) != 0 {
+			matched = true
 			break
 		}
+		norm := disc_norm_path(p)
+		if norm == "" do continue
+		ancestor_event := is_install ||
+			(fl & (FSE_MUST_SCAN_SUBDIRS | FSE_ROOT_CHANGED | FSE_MOUNT | FSE_UNMOUNT | FSE_ITEM_REMOVED | FSE_ITEM_RENAMED)) != 0 ||
+			((fl & FSE_ITEM_CREATED) != 0 && (fl & FSE_ITEM_IS_SYMLINK) != 0)
+		if disc.global != nil && disc_deps_match_event(&disc.global.deps, norm, ancestor_event) {
+			matched = true
+			break
+		}
+		for _, ws in disc.workspaces {
+			if disc_deps_match_event(&ws.deps, norm, ancestor_event) {
+				matched = true
+				break
+			}
+		}
+		if matched do break
 	}
-	if !relevant do return
-	discovery_invalidate(retrigger = wants)
+	sync.unlock(&disc.mu)
+
+	if !matched do return
+	discovery_invalidate(retrigger = wants, keep_warm = true, view_driven = wants)
 }
 
 // Hook called from ui_control_plane_note after a successful command.
 // Retriggers discovery on Rescan and native-file mutations; otherwise only invalidates
 // (and retriggers ONLY when a discovery view is currently open — never on .Sessions!).
 discovery_note_command :: proc(cmd: Command) {
+	wants := ui_supervisor_wants_discovery()
 	#partial switch _ in cmd {
 	case Rescan, Rescan_Done,
 	     Instructions_Adopt,
@@ -1912,13 +2306,16 @@ discovery_note_command :: proc(cmd: Command) {
 	     Subagent_Adopt, Subagents_Adopt_All, Subagent_Profile_Archive, Subagent_Profile_Delete, Subagent_Profile_Purge,
 	     Adoption_Restore, Adoption_Purge,
 	     Prompt_Create:
-		discovery_invalidate(retrigger = true)
+		discovery_invalidate(retrigger = true, keep_warm = wants)
 	case Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account,
 	     Add_Antigravity_Account, Rename_Antigravity_Account, Remove_Antigravity_Account,
 	     Ledger_Undo, Proposal_Approve,
 	     Set_Home_Dir, Set_Folder,
 	     Add_Project, Forget_Workspace, Projects_Forget_Missing:
-		discovery_invalidate(retrigger = ui_supervisor_wants_discovery())
+		discovery_invalidate(retrigger = wants, keep_warm = wants, view_driven = wants)
+	}
+	if !wants {
+		discovery_note_closed()
 	}
 }
 
@@ -1953,6 +2350,9 @@ discovery_stop :: proc() {
 	disc_clear_workspaces_locked(free_map = true)
 	disc_clear_last_req_locked()
 	disc.running = false
+	disc.running_view_driven = false
+	disc.view_open = false
+	disc.stale_on_reopen = false
 	sync.atomic_store(&disc.stop, false)
 	sync.cond_broadcast(&disc.done_cond)
 	sync.unlock(&disc.mu)
@@ -1985,6 +2385,23 @@ discovery_live_arenas :: proc() -> int {
 	return sync.atomic_load(&disc.live_arenas)
 }
 
+@(private = "file")
+disc_deps_check :: proc(deps: ^Discovery_Deps) -> string {
+	for s, i in deps.exact_files {
+		if s == "" || s == "/" do return "exact_files contains empty or root path"
+		if i > 0 && deps.exact_files[i - 1] >= s do return "exact_files not strictly sorted/deduplicated"
+	}
+	for s, i in deps.trees {
+		if s == "" || s == "/" do return "trees contains empty or root path"
+		if i > 0 && deps.trees[i - 1] >= s do return "trees not strictly sorted/deduplicated"
+	}
+	for s, i in deps.watch_dirs {
+		if s == "" || s == "/" do return "watch_dirs contains empty or root path"
+		if i > 0 && deps.watch_dirs[i - 1] >= s do return "watch_dirs not strictly sorted/deduplicated"
+	}
+	return ""
+}
+
 // Structural invariant verifier for tests and assertions. Returns "" when all invariants hold.
 discovery_check :: proc() -> string {
 	sync.guard(&disc.mu)
@@ -1999,6 +2416,7 @@ discovery_check :: proc() -> string {
 		if disc.global.arena == nil do return "global snapshot has nil arena"
 		if disc.global.gen == 0 do return "global snapshot has zero gen"
 		if disc.global.inv_gen > cur_inv do return "global snapshot inv_gen ahead of store"
+		if err := disc_deps_check(&disc.global.deps); err != "" do return err
 		expected_arenas += 1
 	}
 	if len(disc.workspaces) > DISCOVERY_MAX_WORKSPACES do return "workspaces cache exceeds max"
@@ -2007,6 +2425,7 @@ discovery_check :: proc() -> string {
 		if ws.workspace != k do return "workspace snapshot key mismatch"
 		if ws.gen == 0 do return "workspace snapshot has zero gen"
 		if ws.inv_gen > cur_inv do return "workspace snapshot inv_gen ahead of store"
+		if err := disc_deps_check(&ws.deps); err != "" do return err
 		expected_arenas += 1
 	}
 	if sync.atomic_load(&disc.stop) && (disc.worker != nil || disc.pending != nil) {
@@ -2143,7 +2562,7 @@ discovery_run_sync_for_test :: proc(workspace := "") {
 	proj_h := disc_projects_hash()
 	acct_h := disc_accounts_hash()
 
-	job := disc_build_job(ws, true, ws != "", inv, gen, true, home, notes_root, droot, proj_h, acct_h)
+	job := disc_build_job(ws, true, ws != "", inv, gen, true, false, home, notes_root, droot, proj_h, acct_h)
 	if job == nil do return
 	published := disc_execute_job(job)
 	disc_job_free(&job)

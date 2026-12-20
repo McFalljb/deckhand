@@ -705,6 +705,9 @@ reload_watch_dirs :: proc() -> []string {
 	for d in library_store_watch_dirs(context.temp_allocator) {
 		if !slice.contains(out[:], d) do append(&out, d)
 	}
+	for d in discovery_watch_dirs(context.temp_allocator) {
+		if !slice.contains(out[:], d) do append(&out, d)
+	}
 	return out[:]
 }
 

@@ -139,6 +139,21 @@ watch_sync :: proc(at: time.Tick = {}) {
 	}
 	// a watcher that failed waits out its backoff: never a tight loop of failing streams
 	if watch.retry_at != {} && time.tick_diff(now, watch.retry_at) > 0 do return
+	// Track newly covered watch roots (or all roots after retry backoff recovery) so discovery
+	// can reconcile any edits that raced between initial scan and FSEvents starting SinceNow.
+	recovered := watch.fails_all > 0
+	prev_covered :: proc(f: string, prev: []string) -> bool {
+		for old in prev {
+			if old == f || (len(f) > len(old) && f[len(old)] == '/' && strings.has_prefix(f, old)) {
+				return true
+			}
+		}
+		return false
+	}
+	reconcile := make([dynamic]string, 0, len(keep), context.temp_allocator)
+	for f in keep {
+		if recovered || !prev_covered(f, watch.last_set[:]) do append(&reconcile, f)
+	}
 	for f in watch.last_set do delete(f, runtime.heap_allocator())
 	clear(&watch.last_set)
 	clear(&watch.last_ids)
@@ -160,6 +175,14 @@ watch_sync :: proc(at: time.Tick = {}) {
 	for f in keep {
 		append(&watch.last_set, strings.clone(f, runtime.heap_allocator()))
 		append(&watch.last_ids, watch_root_id(f))
+	}
+	if len(reconcile) > 0 {
+		sync.mutex_lock(&watch.lock)
+		for f in reconcile {
+			append(&watch.pending, Watch_Event{strings.clone(f, runtime.heap_allocator()), core.FSE_WATCH_INSTALLED})
+		}
+		sync.mutex_unlock(&watch.lock)
+		sync.atomic_store(&watch.any, true)
 	}
 }
 
@@ -245,12 +268,16 @@ editor_tick :: proc() {
 		} else {
 			core.core_note_fs_events(ev_paths, ev_flags)
 		}
+		has_real_event := false
 		for p in paths {
-			editor_path_changed(p.path, p.flags, update_fs_model = client_separate())
+			if p.flags & core.FSE_WATCH_INSTALLED == 0 {
+				has_real_event = true
+				editor_path_changed(p.path, p.flags, update_fs_model = client_separate())
+			}
 			delete(p.path, runtime.heap_allocator())
 		}
 		delete(paths)
-		app.redraw = true
+		if has_real_event do app.redraw = true
 	}
 	explorer := state.layout.left_tab == .Files
 	if (explorer || len(editors) > 0) && time.tick_since(watch.last_poll) > core.EDITOR_POLL {

@@ -529,3 +529,124 @@ watch_unified_core_fs_events_inproc_and_separate :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, core.library_store_check(), "")
 }
+
+// Watch-install & retry-backoff reconciliation for discovery (Step 3 PR 3.2 pivot):
+// 1. Real macOS fs_watch_set succeeds when watching a nonexistent harness subdir whose parent exists.
+// 2. Newly installed discovery watch roots in watch_sync() emit FSE_WATCH_INSTALLED, reconciling
+//    edits made during the dh_fsw_set SinceNow install window in one pass (no infinite rescan loop).
+// 3. Recovery from watch_sync() retry backoff reconciles edits missed during the outage.
+// 4. Separate-core Fs_Changed command with FSE_WATCH_INSTALLED behaves identically.
+@(test)
+watch_sync_reconciles_discovery_install_and_retry :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	@(static) allow_watch: bool
+	allow_watch = true
+	saved_hook := watch_set_hook
+	saved_folders := watch_folders_for_test("")
+	saved_replica := core.replica_process
+	saved_home := os.get_env("HOME", runtime.heap_allocator())
+	saved_left_tab := state.layout.left_tab
+	saved_focus := state.focus_widget
+	saved_sel_proj := state.selected_project
+	saved_projects := state.projects
+	state.projects = {}
+	client_live_watch_reset()
+	core.discovery_reset()
+	defer {
+		delete(state.projects)
+		state.projects = saved_projects
+		state.layout.left_tab = saved_left_tab
+		state.focus_widget = saved_focus
+		state.selected_project = saved_sel_proj
+		if saved_home != "" do os.set_env("HOME", saved_home)
+		delete(saved_home, runtime.heap_allocator())
+		core.replica_process = saved_replica
+		core.discovery_reset()
+		watch_set_hook = saved_hook
+		client_live_watch_reset()
+		watch_folders_for_test(saved_folders)
+		watch_pending_clear_for_test()
+	}
+
+	base := test_dir("watch-disc-reconcile")
+	defer delete(base)
+	home := fmt.tprintf("%s/home", base)
+	proj := fmt.tprintf("%s/proj", base)
+	os.make_directory_all(home)
+	os.make_directory_all(proj)
+
+	// 1. Verify real macOS fs_watch_set accepts a nonexistent harness subdir (e.g. ~/.copilot) whose parent exists.
+	missing_copilot := fmt.tprintf("%s/.copilot", core.fs_real(home))
+	testing.expect(t, fs_watch_set([]string{core.fs_real(proj), missing_copilot}, proc "c" (path: cstring, flags: u32) {}), "fs_watch_set accepts nonexistent harness subdir")
+	fs_watch_set(nil, nil)
+
+	watch_set_hook = proc(folders: []string, cb: proc "c" (path: cstring, flags: u32)) -> bool {
+		return allow_watch
+	}
+	core.replica_process = false
+	os.set_env("HOME", home)
+	append(&state.projects, core.Project{id = 42, name = "proj", cwd = proj})
+	claude_md := fmt.tprintf("%s/CLAUDE.md", proj)
+	testing.expect_value(t, os.write_entire_file(claude_md, transmute([]u8)string("# v1 initial\n")), nil)
+
+	// Open .Tools and let initial discovery scan finish BEFORE watch_sync() runs.
+	state.layout.left_tab = .Tools
+	state.focus_widget = ""
+	state.selected_project = 42
+	core.discovery_want(proj, view_driven = true)
+	testing.expect(t, core.discovery_flush_for_test(), "initial scan settled")
+
+	// 2. Simulate an edit racing BEFORE watch_sync() installs FSEvents (SinceNow window!).
+	V2_RACED :: "# v2 raced before watch_sync\n"
+	testing.expect_value(t, os.write_entire_file(claude_md, transmute([]u8)string(V2_RACED)), nil)
+
+	// editor_tick() runs watch_sync() -> installs discovery watch dirs -> queues FSE_WATCH_INSTALLED
+	// -> drains through core_note_fs_events -> triggers ONE reconcile rescan!
+	editor_tick()
+	testing.expect(t, core.discovery_flush_for_test(), "install reconcile scan settled")
+	_, ws_files, have_ws := core.discovery_cached_instructions(proj, true)
+	testing.expect(t, have_ws, "workspace cached after install reconcile")
+	saw_v2 := false
+	for wf in ws_files do if wf.source.path == claude_md && wf.source.text == V2_RACED do saw_v2 = true
+	testing.expect(t, saw_v2, "watch_sync FSE_WATCH_INSTALLED reconciled raced edit")
+
+	// Subsequent idle editor_tick() frames MUST NOT re-trigger discovery (zero infinite rescan loop!).
+	scans_settled := core.discovery_stats().scans
+	for _ in 0 ..< 5 do editor_tick()
+	testing.expect_value(t, core.discovery_stats().scans, scans_settled)
+
+	// 3. Retry-backoff recovery: fail a watch_sync, edit CLAUDE.md during the outage, then recover.
+	allow_watch = false
+	extra_dir := fmt.tprintf("%s/extra", base)
+	os.make_directory_all(extra_dir)
+	t0 := time.tick_now()
+	watch_folder(extra_dir) // fails -> enters backoff, watch.last_set cleared
+	testing.expect(t, watch_retry_for_test() > 0, "watch entered retry backoff")
+
+	V3_OUTAGE :: "# v3 edited during watch retry outage\n"
+	testing.expect_value(t, os.write_entire_file(claude_md, transmute([]u8)string(V3_OUTAGE)), nil)
+	allow_watch = true
+	watch_sync(time.tick_add(t0, WATCH_RETRY_FIRST + 50 * time.Millisecond)) // recovers -> queues FSE_WATCH_INSTALLED
+	testing.expect_value(t, watch_retry_for_test(), time.Duration(0))
+	editor_tick()
+	testing.expect(t, core.discovery_flush_for_test(), "retry recovery reconcile settled")
+	_, ws_rec, _ := core.discovery_cached_instructions(proj, true)
+	saw_v3 := false
+	for wf in ws_rec do if wf.source.path == claude_md && wf.source.text == V3_OUTAGE do saw_v3 = true
+	testing.expect(t, saw_v3, "watch retry recovery reconciled outage edit")
+
+	// 4. Separate-core Fs_Changed command with FSE_WATCH_INSTALLED reconciles identically.
+	V4_SEP :: "# v4 separate-core Fs_Changed watch install\n"
+	testing.expect_value(t, os.write_entire_file(claude_md, transmute([]u8)string(V4_SEP)), nil)
+	r_fc := core.run_command(core.Fs_Changed{
+		paths = []string{core.fs_real(proj)},
+		flags = []u32{core.FSE_WATCH_INSTALLED},
+	}, {kind = .Internal})
+	testing.expect(t, r_fc.ok, r_fc.error)
+	testing.expect(t, core.discovery_flush_for_test(), "separate-core Fs_Changed reconcile settled")
+	_, ws_sep, _ := core.discovery_cached_instructions(proj, true)
+	saw_v4 := false
+	for wf in ws_sep do if wf.source.path == claude_md && wf.source.text == V4_SEP do saw_v4 = true
+	testing.expect(t, saw_v4, "separate-core Fs_Changed FSE_WATCH_INSTALLED reconciled edit")
+	testing.expect_value(t, core.discovery_check(), "")
+}

@@ -64,6 +64,10 @@ when ODIN_TEST {
 		ui_window_view_free()
 		discovery_reset()
 		testing.cleanup(t, proc(_: rawptr) {
+			for start := time.tick_now(); scan_thread != nil && time.tick_since(start) < 5 * time.Second; {
+				inbox_drain()
+				if scan_thread != nil do time.sleep(time.Millisecond)
+			}
 			discovery_test_step_hook = nil
 			ui_window_view_free()
 			discovery_reset()
@@ -407,11 +411,12 @@ when ODIN_TEST {
 		f := disc_fix(t, "disc-no-cred-race")
 
 		// Add a Claude-marked directory containing a fake credential file so folder-marker
-		// checks execute on the worker thread.
+		// checks execute on the worker thread, plus a credential-named .md prompt (id_rsa.md)
+		// that passes the .md/non-dot/catalog_id_ok checks and is refused ONLY by disc_cred_match_path.
 		marked_dir := fmt.tprintf("%s/marked-claude", f.home_dir)
 		testing.expect(t, tk_write(fmt.tprintf("%s/.credentials.json", marked_dir), `{"secret":"1"}`))
 		testing.expect(t, tk_write(fmt.tprintf("%s/prompts/hidden.md", f.pi_dir), "ok\n"))
-		testing.expect(t, tk_write(fmt.tprintf("%s/prompts/.claude.json", f.pi_dir), `{"secret":"2"}`))
+		testing.expect(t, tk_write(fmt.tprintf("%s/prompts/id_rsa.md", f.pi_dir), "secret key prompt\n"))
 
 		live_cred_marks_forget()
 		testing.expect(t, !live_cred_marks_touched(), "precondition: live_marks untouched")
@@ -420,12 +425,15 @@ when ODIN_TEST {
 		testing.expect(t, discovery_flush_for_test(), "worker scan settled")
 		testing.expect(t, !live_cred_marks_touched(), "worker must never touch main-thread live_cred_marks")
 
-		// Verify credentials are still refused by the worker's snapshot matcher.
+		// Verify normal prompt was discovered while credential-named .md prompt was refused by the worker's snapshot matcher.
 		prompts, ok := discovery_cached_prompts()
 		testing.expect(t, ok, "prompts cached")
+		saw_normal := false
 		for p in prompts {
-			testing.expectf(t, !strings.contains(p.origin, ".claude.json"), "credential prompt must be refused: %s", p.origin)
+			if p.name == "hidden" do saw_normal = true
+			testing.expectf(t, !strings.contains(p.origin, "id_rsa.md"), "credential .md prompt must be refused: %s", p.origin)
 		}
+		testing.expect(t, saw_normal, "non-credential prompt hidden.md was scanned")
 		ins, _, have_ws := discovery_cached_instructions(f.proj_dir, true)
 		testing.expect(t, have_ws, "workspace instructions cached")
 		for item in ins {
@@ -592,5 +600,311 @@ when ODIN_TEST {
 		}
 		testing.expect_value(t, sync.atomic_load(&wake_saw_busy), sync.atomic_load(&wake_calls))
 		testing.expect_value(t, discovery_check(), "")
+	}
+
+	@(private = "file")
+	disc_test_path_under :: proc(cand, root: string) -> bool {
+		c := strings.trim_right(cand, "/")
+		r := strings.trim_right(root, "/")
+		if c == "" || r == "" do return false
+		return c == r || (len(c) > len(r) && c[len(r)] == '/' && strings.has_prefix(c, r))
+	}
+
+	// Unified exact-dependency pivot (Round 2 P1s):
+	// 1. reload_watch_dirs() / core_watch_dirs() registers discovery watch dirs ONLY while open
+	//    and returns empty discovery dirs on .Sessions (zero 2s watch_roots_check I/O).
+	// 2. Never widens watch dirs to $HOME or "/" even when a workspace sits at $HOME or a harness
+	//    subdir does not exist yet.
+	// 3. Retains active watch coverage during an in-flight refresh while open (no watch flapping).
+	@(test)
+	discovery_exact_deps_watch_dirs_and_never_home :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := disc_fix(t, "disc-watch-dirs")
+
+		// Register $HOME itself as a project to verify we NEVER widen watch dirs to $HOME.
+		append(&state.projects, Project{id = 99, name = "home-proj", cwd = f.home_dir})
+
+		real_home := strings.trim_right(fs_real(f.home_dir), "/")
+		real_proj := strings.trim_right(fs_real(f.proj_dir), "/")
+		real_pi := strings.trim_right(fs_real(f.pi_dir), "/")
+		real_claude := strings.trim_right(fs_real(f.claude_dir), "/")
+		real_codex := strings.trim_right(fs_real(f.codex_dir), "/")
+
+		// Closed on .Sessions before any scan: zero discovery watch dirs.
+		state.layout.left_tab = .Sessions
+		state.focus_widget = ""
+		state.selected_project = 42
+		testing.expect_value(t, len(discovery_watch_dirs()), 0)
+
+		// Open .Tools on project 42 -> real reload_watch_dirs() / core_watch_dirs() includes exact discovery watch roots.
+		state.layout.left_tab = .Tools
+		_ = ui_window_view()
+		testing.expect(t, discovery_flush_for_test(), "initial Tools scan settled")
+
+		dw := discovery_watch_dirs()
+		rw_dirs := reload_watch_dirs()
+		cw_dirs := core_watch_dirs()
+		testing.expect(t, len(dw) > 0, "discovery_watch_dirs non-empty while open")
+
+		has_dir :: proc(list: []string, target: string) -> bool {
+			for d in list {
+				if d == target || disc_test_path_under(target, d) do return true
+			}
+			return false
+		}
+		for want in ([]string{real_proj, real_pi, real_claude, real_codex}) {
+			testing.expectf(t, has_dir(dw, want), "discovery_watch_dirs missing %s (got %v)", want, dw)
+			testing.expectf(t, has_dir(rw_dirs, want), "reload_watch_dirs missing %s (got %v)", want, rw_dirs)
+			testing.expectf(t, has_dir(cw_dirs, want), "core_watch_dirs missing %s (got %v)", want, cw_dirs)
+		}
+		for d in dw {
+			testing.expectf(t, d != "/" && d != f.home_dir && d != real_home, "watch dir must NEVER widen to $HOME or '/': %s", d)
+			testing.expectf(t, !disc_test_path_under(real_home, d), "watch dir must NEVER be an ancestor of $HOME: %s", d)
+		}
+
+		// Switch focus to $HOME project while .Tools stays open: still NEVER watches $HOME!
+		state.selected_project = 99
+		_ = ui_window_view()
+		testing.expect(t, discovery_flush_for_test(), "home-proj scan settled")
+		dw_home := discovery_watch_dirs()
+		for d in dw_home {
+			testing.expectf(t, d != "/" && d != f.home_dir && d != real_home && !disc_test_path_under(real_home, d), "home-proj must NEVER widen watch dir to $HOME: %s", d)
+		}
+
+		// Switch back to project 42 and trigger an in-flight refresh: watch dirs MUST stay non-empty mid-rescan!
+		state.selected_project = 42
+		_ = ui_window_view()
+		testing.expect(t, discovery_flush_for_test(), "proj 42 scan settled")
+		@(static) saw_watch_mid_scan: bool
+		saw_watch_mid_scan = false
+		discovery_test_step_hook = proc(job_gen: u64, workspace: string) {
+			time.sleep(20 * time.Millisecond)
+		}
+		claude_md := fmt.tprintf("%s/CLAUDE.md", f.proj_dir)
+		core_note_fs_events([]string{claude_md}, []u32{0})
+		// While refresh is in-flight, discovery_watch_dirs() retains active coverage (no flapping).
+		mid_dw := discovery_watch_dirs()
+		testing.expect(t, has_dir(mid_dw, real_proj) && has_dir(mid_dw, real_pi), "watch coverage retained mid-rescan")
+		testing.expect(t, discovery_flush_for_test(), "mid-scan refresh settled")
+		discovery_test_step_hook = nil
+
+		// Close to .Sessions: discovery_watch_dirs() drops to empty immediately.
+		state.layout.left_tab = .Sessions
+		state.focus_widget = ""
+		testing.expect_value(t, len(discovery_watch_dirs()), 0)
+		for d in core_watch_dirs() {
+			testing.expectf(t, d != real_proj && d != real_pi && d != real_claude && d != real_codex, "closed .Sessions must not export discovery watch dir: %s", d)
+		}
+		testing.expect_value(t, discovery_check(), "")
+	}
+
+	// Unified exact-dependency pivot (Round 2 P1s):
+	// 1. External edit to a symlinked skill's physical target (/opt-shared/foo/SKILL.md linked
+	//    from ~/.pi/agent/skills/foo) is watched and invalidates/refreshes discovery.
+	// 2. Creation of previously missing candidates (<ws>/.github/copilot-instructions.md when
+	//    .github did not exist, and ~/.pi/agent/prompts/born-later.md when prompts/ did not exist)
+	//    invalidates and refreshes discovery.
+	// 3. Parent watch coverage is NOT matching authority: editing <ws>/.github/workflows/ci.yml
+	//    causes ZERO discovery invalidations and ZERO scans.
+	@(test)
+	discovery_symlink_target_missing_candidates_and_no_github_noise :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := disc_fix(t, "disc-exact-match")
+
+		// Create an external shared skill outside $HOME and <ws>, symlinked into ~/.pi/agent/skills/ext-shared.
+		ext_dir := fmt.tprintf("%s/opt-shared/foo", f.root)
+		ext_skill_md := fmt.tprintf("%s/SKILL.md", ext_dir)
+		testing.expect(t, tk_write(ext_skill_md, "---\nname: ext-shared\ndescription: v1 external symlink target\n---\nBody.\n"))
+		pi_skills := fmt.tprintf("%s/skills", f.pi_dir)
+		os.make_directory_all(pi_skills)
+		testing.expect(t, posix.symlink(
+			strings.clone_to_cstring(ext_dir, context.temp_allocator),
+			strings.clone_to_cstring(fmt.tprintf("%s/ext-shared", pi_skills), context.temp_allocator),
+		) == .OK, "symlink skill to external shared dir")
+
+		// Create a fresh workspace WITHOUT .github/ at all (so copilot-instructions.md is initially missing),
+		// and remove ~/.pi/agent/prompts so the prompts folder is initially missing too!
+		clean_ws := fmt.tprintf("%s/clean-ws", f.root)
+		os.make_directory_all(clean_ws)
+		append(&state.projects, Project{id = 77, name = "clean-ws", cwd = clean_ws})
+		os.remove_all(fmt.tprintf("%s/prompts", f.pi_dir))
+
+		state.layout.left_tab = .Tools
+		state.focus_widget = ""
+		state.selected_project = 77
+		_ = ui_window_view()
+		testing.expect(t, discovery_flush_for_test(), "initial scan settled")
+
+		// Verify physical symlink target dir IS registered in reload_watch_dirs().
+		real_ext := strings.trim_right(fs_real(ext_dir), "/")
+		found_ext_watch := false
+		for d in reload_watch_dirs() {
+			if d == real_ext || disc_test_path_under(real_ext, d) do found_ext_watch = true
+		}
+		testing.expectf(t, found_ext_watch, "symlinked skill target %s must be in reload_watch_dirs()", real_ext)
+
+		// 1. Edit symlinked skill's physical target -> invalidates & refreshes updated description!
+		testing.expect(t, tk_write(ext_skill_md, "---\nname: ext-shared\ndescription: v2 updated external target\n---\nBody.\n"))
+		core_note_fs_events([]string{fmt.tprintf("%s/SKILL.md", real_ext)}, []u32{0})
+		testing.expect(t, discovery_flush_for_test(), "symlink target FS event settled")
+		skills, sk_ok := discovery_cached_skills()
+		testing.expect(t, sk_ok, "skills cached")
+		saw_v2_skill := false
+		for s in skills {
+			if s.name == "ext-shared" && s.description == "v2 updated external target" do saw_v2_skill = true
+		}
+		testing.expect(t, saw_v2_skill, "external edit to symlinked skill physical target refreshed discovery")
+
+		// 2. Unrelated <ws>/.github/workflows/ci.yml edit causes ZERO discovery invalidations!
+		ci_yml := fmt.tprintf("%s/.github/workflows/ci.yml", clean_ws)
+		testing.expect(t, tk_write(ci_yml, "name: CI\n"))
+		st_before_ci := discovery_stats()
+		core_note_fs_events([]string{ci_yml}, []u32{0})
+		core_note_fs_events([]string{ci_yml}, []u32{FSE_ITEM_CREATED | 0x10000})
+		core_note_fs_events([]string{ci_yml}, []u32{FSE_ITEM_REMOVED | 0x10000})
+		st_after_ci := discovery_stats()
+		testing.expect_value(t, st_after_ci.invalidations, st_before_ci.invalidations)
+		testing.expect_value(t, st_after_ci.scans, st_before_ci.scans)
+
+		// 3. Creating previously missing <ws>/.github/copilot-instructions.md invalidates & discovers it!
+		copilot_md := fmt.tprintf("%s/.github/copilot-instructions.md", clean_ws)
+		testing.expect(t, tk_write(copilot_md, "# newly created copilot instructions\n"))
+		core_note_fs_events([]string{copilot_md}, []u32{FSE_ITEM_CREATED})
+		testing.expect(t, discovery_flush_for_test(), "missing copilot-instructions.md creation settled")
+		_, ws_files, have_ws := discovery_cached_instructions(clean_ws, true)
+		testing.expect(t, have_ws, "clean_ws cached")
+		saw_copilot := false
+		for wf in ws_files {
+			if wf.source.path == copilot_md && wf.source.exists && strings.contains(wf.source.text, "newly created copilot instructions") {
+				saw_copilot = true
+			}
+		}
+		testing.expect(t, saw_copilot, "previously missing .github/copilot-instructions.md discovered on creation")
+
+		// 4. Creating previously missing ~/.pi/agent/prompts/born-later.md invalidates & discovers it!
+		born_prompt := fmt.tprintf("%s/prompts/born-later.md", f.pi_dir)
+		testing.expect(t, tk_write(born_prompt, "Prompt created after initial scan.\n"))
+		core_note_fs_events([]string{born_prompt}, []u32{FSE_ITEM_CREATED})
+		testing.expect(t, discovery_flush_for_test(), "previously missing prompts/ creation settled")
+		prompts, p_ok := discovery_cached_prompts()
+		testing.expect(t, p_ok, "prompts cached")
+		saw_born := false
+		for p in prompts do if p.name == "born-later" do saw_born = true
+		testing.expect(t, saw_born, "previously missing ~/.pi/agent/prompts/born-later.md discovered on creation")
+		testing.expect_value(t, discovery_check(), "")
+	}
+
+	// Unified exact-dependency pivot (Round 2 P1s):
+	// 1. Close -> .Sessions drops active watch dirs and marks warm snapshots stale WITHOUT
+	//    discarding cached rows; warm reopen serves cached rows immediately and asynchronously
+	//    revalidates (picking up edits made while closed).
+	// 2. Dropped-event flags (FSE_USER_DROPPED, FSE_MUST_SCAN_SUBDIRS, FSE_ROOT_CHANGED) and
+	//    watch-install reconciliation (FSE_WATCH_INSTALLED) refresh edits made during the install
+	//    window, while FSE_WATCH_INSTALLED on .Sessions is a strict no-op.
+	@(test)
+	discovery_close_warm_reopen_and_dropped_install_reconcile :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		f := disc_fix(t, "disc-reopen-reconcile")
+
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, runtime.heap_allocator())
+		defer mem.tracking_allocator_destroy(&track)
+		discovery_reset()
+		discovery_test_allocator = mem.tracking_allocator(&track)
+		defer {
+			discovery_test_step_hook = nil
+			discovery_reset()
+			discovery_test_allocator = {}
+		}
+
+		claude_md := fmt.tprintf("%s/CLAUDE.md", f.proj_dir)
+		real_proj := strings.trim_right(fs_real(f.proj_dir), "/")
+		real_pi := strings.trim_right(fs_real(f.pi_dir), "/")
+
+		// Open .Tools -> initial scan populates warm cache and watch dirs.
+		state.layout.left_tab = .Tools
+		state.focus_widget = ""
+		state.selected_project = 42
+		_ = ui_window_view()
+		testing.expect(t, discovery_flush_for_test(), "initial Tools scan settled")
+		testing.expect(t, len(discovery_watch_dirs()) > 0, "watch dirs active while open")
+
+		// Close to .Sessions: watch dirs drop immediately, cached rows stay warm!
+		state.layout.left_tab = .Sessions
+		_ = ui_window_view()
+		testing.expect_value(t, len(discovery_watch_dirs()), 0)
+		_, ws_still_warm, have_warm := discovery_cached_instructions(f.proj_dir, true)
+		testing.expect(t, have_warm && len(ws_still_warm) > 0, "closing to .Sessions preserves cached rows")
+
+		// Edit CLAUDE.md while closed (no FS event, no watch dirs active, zero scans).
+		WHILE_CLOSED :: "# edited while closed on .Sessions\n"
+		testing.expect(t, os.write_entire_file(claude_md, transmute([]u8)string(WHILE_CLOSED)) == nil)
+		scans_closed := discovery_stats().scans
+		invs_closed := discovery_stats().invalidations
+		// FSE_WATCH_INSTALLED while closed on .Sessions must be a strict no-op.
+		core_note_fs_events([]string{real_proj}, []u32{FSE_WATCH_INSTALLED})
+		testing.expect_value(t, discovery_stats().scans, scans_closed)
+		testing.expect_value(t, discovery_stats().invalidations, invs_closed)
+
+		// Reopen .Tools: slow the worker slightly so we verify warm rows are served IMMEDIATELY
+		// on the reopen frame while async revalidation runs in the background!
+		discovery_test_step_hook = proc(job_gen: u64, workspace: string) {
+			time.sleep(20 * time.Millisecond)
+		}
+		state.layout.left_tab = .Tools
+		_ = ui_window_view()
+		_, ws_immediate, have_imm := discovery_cached_instructions(f.proj_dir, true)
+		testing.expect(t, have_imm && len(ws_immediate) > 0, "warm reopen serves cached rows immediately with zero flash")
+		testing.expect(t, discovery_flush_for_test(), "async revalidation on reopen settled")
+		discovery_test_step_hook = nil
+		testing.expect(t, discovery_stats().scans > scans_closed, "reopen asynchronously revalidated stale snapshot")
+		_, ws_reval, _ := discovery_cached_instructions(f.proj_dir, true)
+		saw_closed_edit := false
+		for wf in ws_reval {
+			if wf.source.path == claude_md && wf.source.text == WHILE_CLOSED do saw_closed_edit = true
+		}
+		testing.expect(t, saw_closed_edit, "reopen async revalidation picked up edit made while closed")
+
+		// Watch-install reconciliation (FSE_WATCH_INSTALLED) while open refreshes raced edits!
+		RACED_EDIT :: "# raced edit during dh_fsw_set SinceNow install window\n"
+		testing.expect(t, os.write_entire_file(claude_md, transmute([]u8)string(RACED_EDIT)) == nil)
+		core_note_fs_events([]string{real_proj}, []u32{FSE_WATCH_INSTALLED})
+		testing.expect(t, discovery_flush_for_test(), "FSE_WATCH_INSTALLED reconcile settled")
+		_, ws_rec, _ := discovery_cached_instructions(f.proj_dir, true)
+		saw_raced := false
+		for wf in ws_rec {
+			if wf.source.path == claude_md && wf.source.text == RACED_EDIT do saw_raced = true
+		}
+		testing.expect(t, saw_raced, "FSE_WATCH_INSTALLED reconciled edit made during install window")
+
+		// Dropped-event flag (FSE_USER_DROPPED) forces global invalidation & rescan while open.
+		DROPPED_EDIT :: "# edit missed before FSE_USER_DROPPED\n"
+		testing.expect(t, os.write_entire_file(claude_md, transmute([]u8)string(DROPPED_EDIT)) == nil)
+		core_note_fs_events([]string{"/"}, []u32{FSE_USER_DROPPED})
+		testing.expect(t, discovery_flush_for_test(), "FSE_USER_DROPPED rescan settled")
+		_, ws_drop, _ := discovery_cached_instructions(f.proj_dir, true)
+		saw_drop := false
+		for wf in ws_drop {
+			if wf.source.path == claude_md && wf.source.text == DROPPED_EDIT do saw_drop = true
+		}
+		testing.expect(t, saw_drop, "FSE_USER_DROPPED refreshed discovery")
+
+		// FSE_MUST_SCAN_SUBDIRS on watched root (~/.pi/agent) invalidates & rescans prompts.
+		drop_prompt := fmt.tprintf("%s/prompts/after-must-scan.md", f.pi_dir)
+		testing.expect(t, tk_write(drop_prompt, "After must scan.\n"))
+		core_note_fs_events([]string{real_pi}, []u32{FSE_MUST_SCAN_SUBDIRS})
+		testing.expect(t, discovery_flush_for_test(), "FSE_MUST_SCAN_SUBDIRS rescan settled")
+		prompts, p_ok := discovery_cached_prompts()
+		testing.expect(t, p_ok, "prompts cached")
+		saw_must := false
+		for p in prompts do if p.name == "after-must-scan" do saw_must = true
+		testing.expect(t, saw_must, "FSE_MUST_SCAN_SUBDIRS refreshed prompt tree")
+
+		// Clean stop: zero leaks!
+		discovery_stop()
+		testing.expect_value(t, discovery_live_arenas(), 0)
+		testing.expect_value(t, discovery_check(), "")
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
 	}
 }

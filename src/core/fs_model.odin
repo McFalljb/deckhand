@@ -51,10 +51,27 @@ FS_STATUS_GAP :: 1500 * time.Millisecond // between git status runs of one repos
 FS_LIST_GAP :: time.Second // between refreshes of one project file list
 FS_IGNORED_MAX :: 4096 // ignored paths remembered (the set starts over past it)
 
+// FSEvents flags (macOS CoreServices FSEventStreamEventFlags).
+FSE_MUST_SCAN_SUBDIRS :: u32(0x0000_0001)
+FSE_USER_DROPPED      :: u32(0x0000_0002)
+FSE_KERNEL_DROPPED    :: u32(0x0000_0004)
+FSE_ROOT_CHANGED      :: u32(0x0000_0020)
+FSE_MOUNT             :: u32(0x0000_0040)
+FSE_UNMOUNT           :: u32(0x0000_0080)
+FSE_ITEM_CREATED      :: u32(0x0000_0100)
+FSE_ITEM_REMOVED      :: u32(0x0000_0200)
+FSE_ITEM_RENAMED      :: u32(0x0000_0800)
+FSE_ITEM_IS_SYMLINK   :: u32(0x0004_0000)
+
+// Synthetic internal flag carried over Fs_Changed / core_note_fs_events when the window
+// newly installs or recovers a watch root (closing the FSEvents SinceNow race window).
+// Ignored by reload_fs_event, fs_model_changed, editor_path_changed, and library_store.
+FSE_WATCH_INSTALLED   :: u32(0x8000_0000)
+
 // FSEvents flags that mean a folder's entries changed (created, removed,
 // renamed, or events dropped / a rescan asked for); a content-only change
 // (modified, metadata) does not change a listing or the file list.
-FSE_STRUCTURE :: u32(0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x200 | 0x800)
+FSE_STRUCTURE :: FSE_MUST_SCAN_SUBDIRS | FSE_USER_DROPPED | FSE_KERNEL_DROPPED | FSE_ROOT_CHANGED | FSE_ITEM_CREATED | FSE_ITEM_REMOVED | FSE_ITEM_RENAMED
 
 // A project's file list (⌘P, the Files filter). After a change it is kept
 // (stale) and refreshed on a worker, at most once per FS_LIST_GAP.

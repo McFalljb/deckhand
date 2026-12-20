@@ -739,13 +739,15 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	fsnap_scope()
 	project, harness := ui_control_plane_focus(&state)
 	// Trigger on-demand background discovery ONLY while a view showing native discovery is open.
-	// Zero discovery I/O on .Sessions, .Files, .Jobs, or Atlas.
+	// Zero discovery I/O or active discovery watch roots on .Sessions, .Files, .Jobs, or Atlas.
 	if ui_supervisor_wants_discovery() {
 		ws := ""
 		if project != 0 {
 			if w, werr := catalog_workspace_key(project); werr == "" do ws = w
 		}
-		discovery_want(ws)
+		discovery_want(ws, view_driven = true)
+	} else {
+		discovery_note_closed()
 	}
 	key := ui_cp_key()
 	stores, atlas := ui_supervisor_cp_stale(key, project, harness)

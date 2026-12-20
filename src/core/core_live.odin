@@ -135,12 +135,18 @@ core_watch_dirs :: proc() -> []string {
 // discovery invalidation identical across both modes without drift.
 core_note_fs_events :: proc(paths: []string, flags: []u32) {
 	if len(paths) == 0 do return
+	lib_paths := make([dynamic]string, 0, len(paths), context.temp_allocator)
 	for p, i in paths {
+		fl := i < len(flags) ? flags[i] : 0
+		if fl & FSE_WATCH_INSTALLED != 0 do continue
 		reload_fs_event(p)
-		fs_model_changed(p, i < len(flags) ? flags[i] : 0)
+		fs_model_changed(p, fl)
+		append(&lib_paths, p)
 	}
-	library_store_note_fs_changed(paths)
-	discovery_note_fs_changed(paths)
+	if len(lib_paths) > 0 {
+		library_store_note_fs_changed(lib_paths[:])
+	}
+	discovery_note_fs_changed(paths, flags)
 }
 
 @(private = "file")

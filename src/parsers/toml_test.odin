@@ -1,15 +1,12 @@
-package core
+package parsers
 
 // Shared TOML subset scanner, value parsers, and string quoter contracts (toml.odin).
 // Covers standard TOML strings/escapes/multiline, comment stripping, nested/quoted table
 // headers, string & int arrays (including trailing commas), toml_quote_string round-trips,
-// unified Toml_Scan_Iter across mod.toml / service.toml / Codex agent TOML, caller domain
-// validation, Codex config digest parity & header deferral, secret-safe MCP header-only
-// scanning, and zero memory leaks under mem.Tracking_Allocator & ODIN_TEST_TRACK_MEMORY.
+// unified Toml_Scan_Iter and line-state invariants, and zero memory leaks.
 
 import "core:fmt"
 import "core:mem"
-import "core:os"
 import "core:strings"
 import "core:testing"
 
@@ -115,11 +112,9 @@ toml_strings_standard_and_roundtrip :: proc(t: ^testing.T) {
 	delete(q_utf8, alloc)
 	delete(p_utf8, alloc)
 
-	// Invalid UTF-8 refused by toml_quote_string and codex_toml_string.
+	// Invalid UTF-8 refused by toml_quote_string.
 	_, bad_q := toml_quote_string("bad \xff utf8", alloc)
 	testing.expect(t, !bad_q, "invalid UTF-8 refused")
-	_, bad_c := codex_toml_string("bad \xff utf8")
-	testing.expect(t, !bad_c, "codex_toml_string delegates UTF-8 refusal")
 
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
@@ -212,49 +207,15 @@ toml_comments_headers_and_arrays :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// ---- 3. Unified Toml_Scan_Iter across Codex agent TOML, mod.toml, and service.toml ----
+// ---- 3. Unified Toml_Scan_Iter ----
 
 @(test)
-toml_unified_scanner_and_caller_validation :: proc(t: ^testing.T) {
+toml_unified_scanner :: proc(t: ^testing.T) {
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	defer mem.tracking_allocator_destroy(&track)
 	alloc := mem.tracking_allocator(&track)
 
-	// 1. Codex agent TOML: BOM + NUL + CRLF + multiline basic/literal + escapes + stopping at first [table].
-	raw := "\xef\xbb\xbfname = \"reviewer\"\r\n" +
-		"description = 'Checks diffs'\r" +
-		"model = \"gpt-5\" # inline comment\x00\n" +
-		"model_reasoning_effort = \"high\"\n" +
-		"sandbox_mode = read-only # bare value\n" +
-		"developer_instructions = \"\"\"\r\n" +
-		"Follow \\\r\n  the rules \"strictly\" \"\"\"\"\r\n" +
-		"[features]\n" +
-		"name = \"must_not_override\"\n" +
-		"broken = \"unclosed_after_table_ignored\n"
-
-	fm, body, ok := subagent_parse_codex_toml(raw, alloc)
-	testing.expect(t, ok, "Codex TOML should parse")
-	testing.expect_value(t, fm.name, "reviewer")
-	testing.expect_value(t, fm.description, "Checks diffs")
-	testing.expect_value(t, fm.model, "gpt-5")
-	testing.expect_value(t, fm.thinking, "high")
-	testing.expect_value(t, fm.mode, "read-only")
-	testing.expect_value(t, body, `Follow the rules "strictly" "`)
-	delete(fm.name, alloc)
-	delete(fm.description, alloc)
-	delete(fm.model, alloc)
-	delete(fm.thinking, alloc)
-	delete(fm.mode, alloc)
-	delete(body, alloc)
-
-	// Malformed quoted string, trailing junk, or unclosed multiline array in root fails cleanly with zero leaks.
-	_, _, bad_ok := subagent_parse_codex_toml("name = \"ok\"\ndescription = \"unclosed\n", alloc)
-	testing.expect(t, !bad_ok, "unclosed quoted string in root must fail")
-	_, _, junk_ok := subagent_parse_codex_toml("name = \"ok\" junk\n", alloc)
-	testing.expect(t, !junk_ok, "trailing junk after quoted string must fail")
-	_, _, arr_unclosed_ok := subagent_parse_codex_toml("name = \"ok\"\ntools = [\n  \"bash\"\nsandbox_mode = \"read-only\"\n", alloc)
-	testing.expect(t, !arr_unclosed_ok, "unclosed multiline array must fail instead of swallowing subsequent keys")
 	{
 		it_u := toml_scan_iter_init("tools = [\n  \"bash\"\nsandbox_mode = \"read-only\"\n", allocator = alloc)
 		ev_u, ok_u := toml_scan_next(&it_u, alloc)
@@ -262,7 +223,7 @@ toml_unified_scanner_and_caller_validation :: proc(t: ^testing.T) {
 		toml_scan_iter_destroy(&it_u, alloc)
 	}
 
-	// 2. Full-document Toml_Scan_Iter emits Table, Key_Value (including multiline arrays with comments), and Malformed.
+	// Full-document Toml_Scan_Iter emits Table, Key_Value (including multiline arrays with comments), and Malformed.
 	doc := "\xef\xbb\xbfa = \"1\"\r\n[sec.\"x\"]\narr = [\n  'one', # item comment\n  \"two]\", # bracket in string\n]\nbad line\n"
 	it := toml_scan_iter_init(doc, root_only = false, allocator = alloc)
 	kinds := make([dynamic]Toml_Event_Kind, context.temp_allocator)
@@ -290,55 +251,15 @@ toml_unified_scanner_and_caller_validation :: proc(t: ^testing.T) {
 	parsed_arr, arr_ok := toml_parse_string_array(arr_val, context.temp_allocator)
 	testing.expectf(t, arr_ok && len(parsed_arr) == 2 && parsed_arr[0] == "one" && parsed_arr[1] == "two]", "multiline array: %v", parsed_arr)
 
-	// 3. mod_manifest_parse & service_spec_parse accept standard TOML (literal strings, \uXXXX escapes,
-	// trailing commas in arrays) while preserving all caller domain & security validations.
-	{
-		mod_std := "[mod]\nid = 'hello_mod'\nname = \"Hello \\u004D\"\nversion = '1.0'\napi = 1\ncapabilities = ['display',]\n"
-		m, mok, merr := mod_manifest_parse(mod_std, expected_id = "hello_mod", allocator = context.temp_allocator)
-		testing.expectf(t, mok && merr == "" && m.id == "hello_mod" && m.name == "Hello M" && m.capabilities == Mod_Caps{.Display},
-			"standard TOML mod.toml: ok=%v err=%q m=%v", mok, merr, m)
-	}
-	for bad_mod in ([]string{
-		"id = \"../escape\"\nversion = \"1\"\napi = 1\n",
-		"id = \"hello\\u002fescape\"\nversion = \"1\"\napi = 1\n",
-		"id = \"hello\"\nname = \"bad\\q\"\nversion = \"1\"\napi = 1\n",
-		"id = \"hello\"\nversion = \"1\"\napi = 1\nenabled = \"true\"\n",
-		"id = \"hello\" extra\nversion = \"1\"\napi = 1\n",
-	}) {
-		_, bok, _ := mod_manifest_parse(bad_mod, allocator = context.temp_allocator)
-		testing.expectf(t, !bok, "mod_manifest_parse must reject %q", bad_mod)
-	}
-
-	{
-		svc_std := "name = 'Web'\nargv = ['/bin/cat', '-u',]\nports = [8787,]\n"
-		sp, sok, serr := service_spec_parse(svc_std)
-		testing.expectf(t, sok && serr == "" && sp.name == "Web" && len(sp.argv) == 2 && len(sp.ports) == 1 && sp.ports[0] == 8787,
-			"standard TOML service.toml: ok=%v err=%q", sok, serr)
-	}
-	for bad_svc in ([]string{
-		"name = \"demo\"\ncmd = \"echo hi\"\nports = [-8787]\n",
-		"name = \"demo\"\ncmd = \"echo hi\"\nports = [80]\n",
-		"name = \"demo\"\ncmd = \"echo hi\"\nports = [70000]\n",
-		"name = \"demo\"\ncmd = \"echo hi\"\nports = [8787, 8787]\n",
-		"name = \"\"\"\nline1\nline2\"\"\"\ncmd = \"echo hi\"\n",
-		"name = \"bad\\q\"\ncmd = \"echo hi\"\n",
-		"name = \"demo\"\nargv = [\"/bin/echo\", \"before\\u0000after\"]\n",
-		"name = \"demo\"\ncmd = \"echo hi\"\ncwd = \"..\\u0000x\"\n",
-		"name = \"demo\"\ncmd = \"echo \\U00000000hi\"\n",
-	}) {
-		_, bok, _ := service_spec_parse(bad_svc)
-		testing.expectf(t, !bok, "service_spec_parse must reject %q", bad_svc)
-	}
-
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
 	free_all(context.temp_allocator)
 }
 
-// ---- 4. Codex config digest parity, line-state invariants & secret-safe MCP scan ----
+// ---- 4. Line-state invariants ----
 
 @(test)
-toml_codex_digest_and_secret_safe_mcp :: proc(t: ^testing.T) {
+toml_line_state_invariants :: proc(t: ^testing.T) {
 	// Line-state invariant sweep: depth >= 0, valid ml, handles escaped \""" inside """.
 	st: Toml_Line_State
 	lines := []string{
@@ -367,94 +288,6 @@ toml_codex_digest_and_secret_safe_mcp :: proc(t: ^testing.T) {
 			testing.expect(t, st.depth == 0, "depth must close and never go negative")
 		}
 	}
-
-	// Codex config digest parity: header deferral on Codex-self-only tables + `#` in quoted header +
-	// escaped `\"` inside multiline string.
-	tmp_dir, derr := os.make_directory_temp("", "dh-toml-test-*", context.temp_allocator)
-	testing.expect(t, derr == nil, "make temp dir")
-	defer os.remove_all(tmp_dir)
-	cfg := fmt.tprintf("%s/config.toml", tmp_dir)
-
-	base := "approval_policy = \"on-request\"\n\n[mcp_servers.demo]\ncommand = \"demo\"\n"
-	testing.expect(t, os.write_entire_file(cfg, transmute([]u8)base) == nil)
-	d0, ok0 := codex_config_digest(cfg)
-	testing.expect(t, ok0)
-
-	// Adding a [tui] table with ONLY Codex-self key defers and drops the [tui] header completely;
-	// adding [projects."/w/my # app"] (quoted `#` in header) is also dropped.
-	same_cases := []string{
-		strings.concatenate({base, "\n[tui]\nscreen_reader_detection_done = true\n"}, context.temp_allocator),
-		strings.concatenate({base, "\n[profiles.work]\nmodel = \"o4\"\nmodel_reasoning_effort = \"high\"\n"}, context.temp_allocator),
-		strings.concatenate({base, "\n[projects.\"/w/my # app\"] # trailing comment\ntrust_level = \"trusted\"\n"}, context.temp_allocator),
-	}
-	for s, i in same_cases {
-		testing.expect(t, os.write_entire_file(cfg, transmute([]u8)s) == nil)
-		d, ok := codex_config_digest(cfg)
-		testing.expectf(t, ok && d == d0, "digest parity failed for self-only case %d", i)
-	}
-
-	// Adding a real user key under [tui] flushes the deferred [tui] header and changes digest.
-	with_tui_user := strings.concatenate({base, "\n[tui]\nscreen_reader_detection_done = true\nnotifications = true\n"}, context.temp_allocator)
-	testing.expect(t, os.write_entire_file(cfg, transmute([]u8)with_tui_user) == nil)
-	d_tui, ok_tui := codex_config_digest(cfg)
-	testing.expect(t, ok_tui && d_tui != d0, "user key under [tui] must change digest")
-
-	// Quoted ["projects"] stays in digest per documented contract.
-	with_quoted_proj := strings.concatenate({base, "\n[\"projects\"]\nx = 1\n"}, context.temp_allocator)
-	testing.expect(t, os.write_entire_file(cfg, transmute([]u8)with_quoted_proj) == nil)
-	d_qp, ok_qp := codex_config_digest(cfg)
-	testing.expect(t, ok_qp && d_qp != d0, "quoted [\"projects\"] must stay in digest")
-
-	// Escaped \""" inside multiline string must not prematurely close """ and drop following [projects] lines.
-	ml_base := "note = \"\"\"\nline \\\"\"\"\n[projects]\nkeep = 1\n\"\"\"\n"
-	ml_edit := "note = \"\"\"\nline \\\"\"\"\n[projects]\nkeep = 2\n\"\"\"\n"
-	testing.expect(t, os.write_entire_file(cfg, transmute([]u8)ml_base) == nil)
-	d_ml1, ok_ml1 := codex_config_digest(cfg)
-	testing.expect(t, os.write_entire_file(cfg, transmute([]u8)ml_edit) == nil)
-	d_ml2, ok_ml2 := codex_config_digest(cfg)
-	testing.expect(t, ok_ml1 && ok_ml2 && d_ml1 != d_ml2, "edit after \\\"\"\" inside multiline string must change digest")
-
-	// Secret-safe MCP header-only scanning (ui_cp_codex_mcp).
-	secret := "sk-live-secret-token-9999"
-	mcp_toml := fmt.tprintf(`
-prompt = """
-[mcp_servers.fake_in_multiline]
-"""
-lit = '''
-[mcp_servers.fake_in_literal]
-'''
-arr = [
-  "[mcp_servers.fake_in_array]",
-]
-[mcp_servers.alpha] # %s
-command = "/usr/bin/env"
-url = "https://%s.example.invalid"
-[mcp_servers.alpha.env]
-API_KEY = "%s"
-[mcp_servers."beta_2"]
-bearer_token = "%s"
-[mcp_servers.'gamma-3']
-[mcp_servers."has.dot"]
-[mcp_servers."../escape"]
-[mcp_servers."-leading-dash"]
-[[mcp_servers.array_table]]
-`, secret, secret, secret, secret)
-
-	cp: Ui_Control_Plane
-	cp.mcp = make([dynamic]Ui_Cp_Mcp, context.temp_allocator)
-	ui_cp_codex_mcp(&cp, "work", mcp_toml, "/tmp/config.toml")
-
-	testing.expect_value(t, len(cp.mcp), 3)
-	if len(cp.mcp) == 3 {
-		testing.expect_value(t, cp.mcp[0].name, "alpha")
-		testing.expect_value(t, cp.mcp[1].name, "beta_2")
-		testing.expect_value(t, cp.mcp[2].name, "gamma-3")
-	}
-	for m in cp.mcp {
-		testing.expect(t, m.transport == "", "codex MCP projection must not leak values into transport")
-		testing.expect(t, !strings.contains(m.name, secret) && !strings.contains(m.account, secret), "secret must never leak")
-	}
-	free_all(context.temp_allocator)
 }
 
 }

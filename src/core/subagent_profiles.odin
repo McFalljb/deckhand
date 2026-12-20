@@ -19,6 +19,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:time"
+import "../parsers"
 
 // ---- commands ----
 
@@ -403,7 +404,7 @@ subagent_role_meta :: proc(role: string) -> (meta: Subagent_Role_Meta, ok: bool)
 // either an empty frontmatter block (`---\n---`) or a non-blank first line with at least one `key:` line.
 @(private = "package")
 subagent_strip_yaml_frontmatter :: proc(text: string) -> string {
-	sp := frontmatter_split(text, reject_horizontal_rule = true)
+	sp := parsers.frontmatter_split(text, reject_horizontal_rule = true)
 	if sp.closed && (sp.is_empty_block || sp.has_key) {
 		return sp.body
 	}
@@ -1774,7 +1775,7 @@ SUBAGENT_PROFILE_HASH_ABSENT :: "absent"
 @(private = "package")
 subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
 	if text == "" do return false
-	s := fm_normalize_text(text, strip_nul = true, allocator = context.temp_allocator)
+	s := parsers.fm_normalize_text(text, strip_nul = true, allocator = context.temp_allocator)
 	for strings.has_prefix(s, "\xef\xbb\xbf") do s = s[3:]
 	trimmed := strings.trim_left_space(s)
 	if strings.has_prefix(trimmed, "---") {
@@ -1790,7 +1791,7 @@ subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
 // (if present) and remaining body text without re-serializing or dropping unknown keys/comments.
 @(private = "package")
 subagent_split_raw_frontmatter :: proc(raw: string) -> (fm_prefix, body: string, has_fm: bool) {
-	sp := frontmatter_split(raw, reject_horizontal_rule = true)
+	sp := parsers.frontmatter_split(raw, reject_horizontal_rule = true)
 	if sp.closed && (sp.is_empty_block || sp.has_key) {
 		return sp.header, sp.body, true
 	}
@@ -2621,13 +2622,13 @@ subagent_convert_native_to_canonical :: proc(cf: Subagent_Custom_File, raw, targ
 					k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
 					v := strings.trim_space(lt[colon + 1:])
 					if k == "disallowedtools" && len(fm.exclude_tools) == 0 {
-						dis := fm_parse_inline_list(fm_unquote(v, allocator = context.temp_allocator), context.temp_allocator)
+						dis := parsers.fm_parse_inline_list(parsers.fm_unquote(v, allocator = context.temp_allocator), context.temp_allocator)
 						if len(dis) > 0 {
 							fm.exclude_tools = dis
 							continue
 						}
 					} else if k == "effort" && fm.thinking == "" {
-						ev := strings.to_lower(fm_unquote(v, allocator = context.temp_allocator), context.temp_allocator)
+						ev := strings.to_lower(parsers.fm_unquote(v, allocator = context.temp_allocator), context.temp_allocator)
 						if norm, ok := subagent_thinking_valid(ev); ok && norm != "" {
 							fm.thinking = norm
 							continue

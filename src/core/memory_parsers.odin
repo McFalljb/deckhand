@@ -29,6 +29,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
+import "../parsers"
 
 // Per-session directly observable counters stored in memory-index.db's session_stats table.
 // Zero prompt or tool output text is ever stored here.
@@ -160,13 +161,13 @@ memory_tool_path_is_secret :: proc(raw_tok, home, real_home: string) -> bool {
 // and also extracts inner `$(...)` and backtick subshell commands (even inside double quotes).
 @(private = "package")
 memory_shell_extract_segments :: proc(cmd: string, out: ^[dynamic]string, depth := 0) {
-	shell_split_segments_into(cmd, out, SHELL_MODE_SECRET_SCAN, depth)
+	parsers.shell_split_segments_into(cmd, out, parsers.SHELL_MODE_SECRET_SCAN, depth)
 }
 
 // Quote-aware tokenizer for a single shell segment (secret-detection mode).
 @(private = "package")
 memory_shell_tokenize :: proc(seg: string) -> [dynamic]string {
-	toks, _ := shell_tokenize_texts(seg, SHELL_MODE_SECRET_SCAN)
+	toks, _ := parsers.shell_tokenize_texts(seg, parsers.SHELL_MODE_SECRET_SCAN)
 	return toks
 }
 
@@ -497,7 +498,7 @@ memory_shell_walk_commands :: proc(
 						strings.write_string(&sb, split_str)
 						for rem in toks[fi:] {
 							strings.write_byte(&sb, ' ')
-							shell_quote_arg(&sb, rem)
+							parsers.shell_quote_arg(&sb, rem)
 						}
 						if memory_shell_walk_commands(strings.to_string(sb), visit, ud, on_max_depth, depth + 1) do return true
 						fi = len(toks)
@@ -1002,7 +1003,7 @@ memory_tool_extract_shell_cmd_with_key :: proc(v: json.Value) -> (cmd: string, k
 			for el in x {
 				if sv, sok := el.(json.String); sok {
 					if strings.builder_len(sb) > 0 do strings.write_byte(&sb, ' ')
-					shell_quote_arg(&sb, string(sv))
+					parsers.shell_quote_arg(&sb, string(sv))
 				}
 			}
 			return strings.to_string(sb)
@@ -3133,7 +3134,7 @@ codex_shell_seg_readonly_args :: proc(seg: string) -> (paths: []string, ok: bool
 		at_word_start = false
 	}
 
-	toks, terr := shell_tokenize_texts(s, SHELL_MODE_STANDARD, strict = true)
+	toks, terr := parsers.shell_tokenize_texts(s, parsers.SHELL_MODE_STANDARD, strict = true)
 	if terr != .None || len(toks) < 2 do return nil, false
 
 	fi := 0
@@ -3185,7 +3186,7 @@ codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
 @(private = "package")
 codex_extract_shell_readonly_skill_reads :: proc(cmd: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
 	if cmd == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
-	segs := shell_split_segments(cmd, SHELL_MODE_STANDARD)
+	segs := parsers.shell_split_segments(cmd, parsers.SHELL_MODE_STANDARD)
 	for seg in segs {
 		if paths, ok := codex_shell_seg_readonly_args(seg); ok {
 			for p in paths {

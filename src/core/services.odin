@@ -22,6 +22,7 @@ import "core:encoding/hex"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
+import "../parsers"
 
 SERVICES_MAX :: 32 // persistent services per machine (§4.2)
 SERVICE_SPEC_MAX :: 64 * 1024
@@ -565,8 +566,8 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	has_name := false
 	out.restart, out.start = .On_Failure, .Deckhand
-	it := toml_scan_iter_init(toml_src, allocator = context.temp_allocator)
-	for ev in toml_scan_next(&it, context.temp_allocator) {
+	it := parsers.toml_scan_iter_init(toml_src, allocator = context.temp_allocator)
+	for ev in parsers.toml_scan_next(&it, context.temp_allocator) {
 		switch ev.kind {
 		case .Table:
 			return {}, false, fmt.tprintf("sections are not allowed in service.toml: %q", cut_utf8(ev.raw, 40))
@@ -577,7 +578,7 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 		key, val := ev.key, ev.value
 		if key in seen do return {}, false, fmt.tprintf("duplicate key %q in service.toml", key)
 		seen[key] = true
-		str :: proc(ev: Toml_Event) -> (string, bool, string) {
+		str :: proc(ev: parsers.Toml_Event) -> (string, bool, string) {
 			if !ev.is_string do return "", false, fmt.tprintf("%s must be a string", ev.key)
 			if strings.index_byte(ev.value, 0) >= 0 do return "", false, fmt.tprintf("%s holds a NUL byte", ev.key)
 			return ev.value, true, ""
@@ -597,7 +598,7 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 			out.description = mod_sanitize_label(v, SERVICE_DESC_MAX, context.temp_allocator)
 		case "argv":
 			if ev.is_string do return {}, false, "argv must be an array of strings"
-			arr, aok := toml_parse_string_array(val, context.temp_allocator)
+			arr, aok := parsers.toml_parse_string_array(val, context.temp_allocator)
 			if !aok do return {}, false, "argv must be an array of strings"
 			if len(arr) == 0 || arr[0] == "" do return {}, false, "argv is empty"
 			if len(arr) > SERVICE_ARGV_MAX do return {}, false, "argv has more than 64 items"
@@ -623,7 +624,7 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 			out.cwd = v
 		case "pass_env":
 			if ev.is_string do return {}, false, "pass_env must be an array of names"
-			arr, aok := toml_parse_string_array(val, context.temp_allocator)
+			arr, aok := parsers.toml_parse_string_array(val, context.temp_allocator)
 			if !aok do return {}, false, "pass_env must be an array of names"
 			if len(arr) > SERVICE_PASS_ENV_MAX do return {}, false, "pass_env has more than 32 names"
 			for x in arr {
@@ -683,7 +684,7 @@ service_spec_parse :: proc(toml_src: string) -> (out: Service_Spec, ok: bool, er
 
 // `[8787, 8788]`: at most 8 different ports from 1024 to 65535.
 service_parse_ports :: proc(raw: string) -> (ports: []int, ok: bool) {
-	nums, nok := toml_parse_int_array(raw, context.temp_allocator)
+	nums, nok := parsers.toml_parse_int_array(raw, context.temp_allocator)
 	if !nok || len(nums) > SERVICE_PORTS_MAX do return nil, false
 	for n, i in nums {
 		if n < 1024 || n > 65535 do return nil, false

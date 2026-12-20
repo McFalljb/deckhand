@@ -32,6 +32,7 @@ import "core:hash"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "../parsers"
 
 // ---- constants ----
 // The version on sources gates re-normalization of older session error signatures.
@@ -939,7 +940,7 @@ tc_seg_is_search_check :: proc(toks: []string) -> bool {
 
 // Detects polling across already-tokenized top-level segments.
 @(private = "file")
-tc_detect_polling_toks :: proc(seg_toks: [][dynamic]Shell_Tok) -> bool {
+tc_detect_polling_toks :: proc(seg_toks: [][dynamic]parsers.Shell_Tok) -> bool {
 	has_loop := false
 	has_sleep := false
 	sleep_ge_2 := false
@@ -951,7 +952,7 @@ tc_detect_polling_toks :: proc(seg_toks: [][dynamic]Shell_Tok) -> bool {
 				if lt == "while" || lt == "until" do has_loop = true
 			}
 		}
-		texts := shell_tok_strip_subshell_parens(toks[:])
+		texts := parsers.shell_tok_strip_subshell_parens(toks[:])
 		fi := tc_shell_effective_idx(texts)
 		if fi >= len(texts) do continue
 		raw_exe := texts[fi]
@@ -990,12 +991,12 @@ tc_detect_polling_toks :: proc(seg_toks: [][dynamic]Shell_Tok) -> bool {
 tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, is_polling: bool, is_search_cmd: bool) {
 	if depth > 4 || strings.trim_space(cmd) == "" do return "bash", false, false
 
-	segs := shell_split_segments(cmd, SHELL_MODE_STANDARD)
+	segs := parsers.shell_split_segments(cmd, parsers.SHELL_MODE_STANDARD)
 	if len(segs) == 0 do return "bash", false, false
 
-	seg_toks := make([dynamic][dynamic]Shell_Tok, 0, len(segs), context.temp_allocator)
+	seg_toks := make([dynamic][dynamic]parsers.Shell_Tok, 0, len(segs), context.temp_allocator)
 	for seg in segs {
-		toks, _ := shell_tokenize(seg, SHELL_MODE_STANDARD)
+		toks, _ := parsers.shell_tokenize(seg, parsers.SHELL_MODE_STANDARD)
 		append(&seg_toks, toks)
 	}
 
@@ -1010,7 +1011,7 @@ tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, i
 
 	for toks in seg_toks {
 		if len(toks) == 0 do continue
-		texts := shell_tok_strip_subshell_parens(toks[:])
+		texts := parsers.shell_tok_strip_subshell_parens(toks[:])
 
 		// Skip `for <var> in ...` header segments and closing `done`/`fi`/`esac` keywords.
 		if len(texts) > 0 {

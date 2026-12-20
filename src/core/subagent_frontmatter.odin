@@ -12,6 +12,7 @@ import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "../parsers"
 
 SUBAGENT_SLUG_MAX :: 64
 
@@ -83,16 +84,16 @@ subagent_harness_valid :: proc(raw: string) -> (norm: string, ok: bool) {
 
 @(private = "package")
 subagent_fm_write_scalar :: proc(b: ^strings.Builder, s: string) {
-	fm_write_scalar(b, s)
+	parsers.fm_write_scalar(b, s)
 }
 
 @(private = "file")
 subagent_fm_parse_list_field :: proc(v: string, fm_lines: []string, idx: int, allocator: runtime.Allocator) -> (items: []string, next_idx: int) {
-	vc := fm_strip_inline_comment(v)
+	vc := parsers.fm_strip_inline_comment(v)
 	if vc == "" {
-		return fm_parse_block_list(fm_lines, idx + 1, allocator)
+		return parsers.fm_parse_block_list(fm_lines, idx + 1, allocator)
 	}
-	return fm_parse_inline_list(vc, allocator), idx + 1
+	return parsers.fm_parse_inline_list(vc, allocator), idx + 1
 }
 
 @(private = "file")
@@ -104,9 +105,9 @@ subagent_scan_md :: proc(
 	want_fm: bool,
 ) -> (fm: Subagent_Frontmatter, body: string, has_fm: bool) {
 	if header != nil do header^ = ""
-	s := fm_normalize_text(raw, strip_nul = true, allocator = context.temp_allocator)
+	s := parsers.fm_normalize_text(raw, strip_nul = true, allocator = context.temp_allocator)
 
-	sp := frontmatter_split(s, reject_horizontal_rule = true)
+	sp := parsers.frontmatter_split(s, reject_horizontal_rule = true)
 	plain := s[sp.bom_len:]
 	if !sp.found {
 		if want_fm do return {}, strings.clone(strings.trim_space(plain), allocator), false
@@ -142,7 +143,7 @@ subagent_scan_md :: proc(
 		return {}, "", false
 	}
 
-	fm_lines := fm_split_lines(sp.front, context.temp_allocator)
+	fm_lines := parsers.fm_split_lines(sp.front, context.temp_allocator)
 	extra: [dynamic]string
 	if want_fm {
 		extra = make([dynamic]string, 0, 0, allocator)
@@ -182,8 +183,8 @@ subagent_scan_md :: proc(
 		val_alloc := want_fm ? allocator : context.temp_allocator
 
 		advance_scalar :: proc(lines: []string, next_i: int, val: string, lint_only: bool) -> int {
-			if lint_only && fm_strip_inline_comment(val) == "" {
-				_, j := fm_parse_block_list(lines, next_i, context.temp_allocator)
+			if lint_only && parsers.fm_strip_inline_comment(val) == "" {
+				_, j := parsers.fm_parse_block_list(lines, next_i, context.temp_allocator)
 				return j
 			}
 			return next_i
@@ -192,17 +193,17 @@ subagent_scan_md :: proc(
 
 		switch k {
 		case "name":
-			fm.name = fm_unquote(v, allocator = val_alloc)
+			fm.name = parsers.fm_unquote(v, allocator = val_alloc)
 			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "description":
-			if folded, exp_ind, is_blk := frontmatter_block_scalar_header(v); is_blk {
-				fm.description, i = frontmatter_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, val_alloc)
+			if folded, exp_ind, is_blk := parsers.frontmatter_block_scalar_header(v); is_blk {
+				fm.description, i = parsers.frontmatter_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, val_alloc)
 			} else {
-				fm.description = fm_unquote(v, allocator = val_alloc)
+				fm.description = parsers.fm_unquote(v, allocator = val_alloc)
 				i = advance_scalar(fm_lines, i + 1, v, lint_only)
 			}
 		case "mode":
-			val := fm_unquote(v, allocator = context.temp_allocator)
+			val := parsers.fm_unquote(v, allocator = context.temp_allocator)
 			if norm, ok := subagent_mode_normalize(val); ok {
 				fm.mode = strings.clone(norm, val_alloc)
 			} else if issues != nil {
@@ -214,10 +215,10 @@ subagent_scan_md :: proc(
 			}
 			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "model":
-			fm.model = fm_unquote(v, allocator = val_alloc)
+			fm.model = parsers.fm_unquote(v, allocator = val_alloc)
 			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "thinking":
-			val := fm_unquote(v, allocator = context.temp_allocator)
+			val := parsers.fm_unquote(v, allocator = context.temp_allocator)
 			if norm, ok := subagent_thinking_valid(val); ok {
 				fm.thinking = strings.clone(norm, val_alloc)
 			} else if issues != nil {
@@ -231,7 +232,7 @@ subagent_scan_md :: proc(
 		case "fallbackmodels", "fallback_models":
 			fm.fallback_models, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 		case "crossprovider", "cross_provider":
-			if bv, ok := fm_parse_bool(v); ok {
+			if bv, ok := parsers.fm_parse_bool(v); ok {
 				fm.cross_provider = bv
 				fm.has_cross_provider = true
 			}
@@ -272,27 +273,27 @@ subagent_scan_md :: proc(
 		case "projects":
 			fm.projects, i = subagent_fm_parse_list_field(v, fm_lines, i, val_alloc)
 		case "async":
-			if bv, ok := fm_parse_bool(v); ok {
+			if bv, ok := parsers.fm_parse_bool(v); ok {
 				fm.async = bv
 				fm.has_async = true
 			}
 			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case "timeoutms", "timeout_ms":
-			if n, ok := strconv.parse_int(fm_unquote(v, allocator = context.temp_allocator)); ok && n >= 0 {
+			if n, ok := strconv.parse_int(parsers.fm_unquote(v, allocator = context.temp_allocator)); ok && n >= 0 {
 				fm.timeout_ms = n
 			}
 			i = advance_scalar(fm_lines, i + 1, v, lint_only)
 		case:
 			if lint_only {
-				if _, _, is_blk := frontmatter_block_scalar_header(v); is_blk {
-					_, i = frontmatter_parse_block_scalar(fm_lines, i + 1, false, 0, context.temp_allocator)
-				} else if fm_strip_inline_comment(v) == "" {
-					_, i = fm_parse_block_list(fm_lines, i + 1, context.temp_allocator)
+				if _, _, is_blk := parsers.frontmatter_block_scalar_header(v); is_blk {
+					_, i = parsers.frontmatter_parse_block_scalar(fm_lines, i + 1, false, 0, context.temp_allocator)
+				} else if parsers.fm_strip_inline_comment(v) == "" {
+					_, i = parsers.fm_parse_block_list(fm_lines, i + 1, context.temp_allocator)
 				} else {
 					i += 1
 				}
 			} else {
-				entry, next := frontmatter_extra_entry(fm_lines, i, v, val_alloc)
+				entry, next := parsers.frontmatter_extra_entry(fm_lines, i, v, val_alloc)
 				if want_fm do append(&extra, entry)
 				i = next
 			}
@@ -370,7 +371,7 @@ subagent_serialize_md :: proc(fm: Subagent_Frontmatter, body: string, allocator 
 	}
 	if fm.description != "" {
 		if strings.index_byte(fm.description, '\n') >= 0 {
-			fm_write_block_scalar(&b, "description", fm.description)
+			parsers.fm_write_block_scalar(&b, "description", fm.description)
 		} else {
 			strings.write_string(&b, "description: ")
 			subagent_fm_write_scalar(&b, fm.description)
@@ -617,9 +618,9 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 // `model`, `model_reasoning_effort`, `sandbox_mode`) into canonical Subagent_Frontmatter + body.
 @(private = "package")
 subagent_parse_codex_toml :: proc(raw: string, allocator := context.temp_allocator) -> (fm: Subagent_Frontmatter, body: string, ok: bool) {
-	it := toml_scan_iter_init(raw, root_only = true, allocator = context.temp_allocator)
+	it := parsers.toml_scan_iter_init(raw, root_only = true, allocator = context.temp_allocator)
 	parsed_any := false
-	for ev in toml_scan_next(&it, context.temp_allocator) {
+	for ev in parsers.toml_scan_next(&it, context.temp_allocator) {
 		if ev.kind != .Key_Value do continue
 		key := strings.to_lower(ev.key, context.temp_allocator)
 		val := ev.value

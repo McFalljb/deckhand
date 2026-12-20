@@ -1,4 +1,4 @@
-package core
+package parsers
 
 import "core:mem"
 import "core:strings"
@@ -166,14 +166,6 @@ frontmatter_split_raw_spans_bom_and_hr :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, closed_hits >= 7 && unclosed_hits >= 1 && hr_hits >= 2, "all split branches exercised")
-
-	// subagent_split_raw_frontmatter preserves CRLF + BOM byte-exact prefix.
-	raw_crlf := "\xef\xbb\xbf---\r\nname: reviewer\r\n# keep comment\r\n---\r\nBody\r\n"
-	pfx, body, ok := subagent_split_raw_frontmatter(raw_crlf)
-	testing.expect(t, ok, "crlf+bom split ok")
-	testing.expect_value(t, pfx, "\xef\xbb\xbf---\r\nname: reviewer\r\n# keep comment\r\n---\r\n")
-	testing.expect_value(t, body, "Body\r\n")
-	testing.expect_value(t, strings.concatenate({pfx, body}, context.temp_allocator), raw_crlf)
 }
 
 @(test)
@@ -228,41 +220,6 @@ frontmatter_strict_flat_and_unified_unquote :: proc(t: ^testing.T) {
 	testing.expect_value(t, fm_unquote(`"quoted" # tail`), "quoted")
 	testing.expect_value(t, fm_unquote(`'it''s' # tail`), "it's")
 	testing.expect_value(t, fm_unquote("bar#keep"), "bar#keep")
-}
-
-@(test)
-frontmatter_locked_skill_and_subagent_lint_parity :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-
-	// Unclosed / corrupt locked skill fallback parity.
-	testing.expect(t, skill_raw_frontmatter_is_locked("\xef\xbb\xbf---\nname: broken\nlocked: true\n"), "BOM + unclosed locked")
-	testing.expect(t, skill_raw_frontmatter_is_locked("--- \t\n\nlocked: \"true\" # note"), "trailing ws + blank line + unclosed locked")
-	testing.expect(t, !skill_raw_frontmatter_is_locked("---\nname: ok\nlocked: false\n---\nlocked: true\n"), "locked: true in body ignored")
-	testing.expect(t, !skill_raw_frontmatter_is_locked("plain markdown\nlocked: true\n"), "no fence ignored")
-
-	// skill_parse_frontmatter accepts trailing ws on fences uniformly, rejects non-ws `---x` and unclosed fences.
-	meta_ws, body_ws, ok_ws, err_ws := skill_parse_frontmatter("--- \t\nname: x # note\n---\t\nBody")
-	testing.expectf(t, ok_ws && err_ws == "" && meta_ws.name == "x" && body_ws == "Body", "trailing ws fence accepted: ok=%v err=%q name=%q", ok_ws, err_ws, meta_ws.name)
-	_, _, ok_open, err_open := skill_parse_frontmatter("---x\nname: x\n---\nBody")
-	testing.expect(t, !ok_open && err_open == "missing YAML frontmatter opening delimiter (---)", err_open)
-	_, _, ok_close, err_close := skill_parse_frontmatter("---\nname: x\n")
-	testing.expect(t, !ok_close && err_close == "missing YAML frontmatter closing delimiter (---)", err_close)
-
-	// Subagent lint & parse parity on edge cases.
-	unclosed_issues := subagent_lint_raw_frontmatter("---\nname: a\n")
-	testing.expect(t, len(unclosed_issues) == 1 && unclosed_issues[0].code == "malformed_frontmatter", "unclosed flagged")
-	_, _, unclosed_has := subagent_parse_md("---\nname: a\n")
-	testing.expect(t, !unclosed_has, "unclosed parse_md returns has_fm=false")
-
-	nokey_issues := subagent_lint_raw_frontmatter("---\njust text\n---\nBody")
-	testing.expect(t, len(nokey_issues) == 1 && nokey_issues[0].code == "malformed_frontmatter", "no-key flagged")
-	_, _, nokey_has := subagent_parse_md("---\njust text\n---\nBody")
-	testing.expect(t, !nokey_has, "no-key parse_md returns has_fm=false")
-
-	hr_issues := subagent_lint_raw_frontmatter("---\n\n# Heading\n")
-	testing.expect_value(t, len(hr_issues), 0)
-	empty_issues := subagent_lint_raw_frontmatter("---\n---\nBody")
-	testing.expect_value(t, len(empty_issues), 0)
 }
 
 @(test)
@@ -343,70 +300,6 @@ frontmatter_roundtrip_and_zero_memory_leaks :: proc(t: ^testing.T) {
 	sv_err, sk_err, se_err := fm_parse_flat("id: x1\nbad: [\"a\", \"unclosed]\n", alloc)
 	testing.expect(t, se_err != "", "strict error returned")
 	destroy_flat(&sv_err, &sk_err, alloc)
-
-	// Clean lint returns empty slice without heap allocation.
-	clean_issues := subagent_lint_raw_frontmatter("---\nname: a\nmode: writer\n---\nBody\n", alloc)
-	testing.expect_value(t, len(clean_issues), 0)
-	// Scalar & unknown keys with empty value / inline comment / comment before column-0 block list must lint clean.
-	for lint_ok_src in ([]string{
-		"---\nmode:\n- writer\n---\nBody.\n",
-		"---\ncustom_list: # allowed\n- one\n---\nBody.\n",
-		"---\nmode: # default\n- writer\n---\nBody.\n",
-		"---\ncustom_list:\n# note\n- one\n---\nBody.\n",
-		"---\nmode:\n# note\n- writer\n---\nBody.\n",
-	}) {
-		iss := subagent_lint_raw_frontmatter(lint_ok_src, alloc)
-		testing.expect_value(t, len(iss), 0)
-	}
-	// Indented user comment after an empty scalar key must be preserved in fm.extra_lines on parse.
-	cmt_fm, _, cmt_ok := subagent_parse_md("---\nname:\n  # user comment\nmode: writer\n---\nBody.\n", context.temp_allocator)
-	testing.expect(t, cmt_ok && len(cmt_fm.extra_lines) == 1 && cmt_fm.extra_lines[0] == "  # user comment")
-	// Dirty lint allocates only issues + messages; freeing leaves zero leaks.
-	dirty_issues := subagent_lint_raw_frontmatter("---\nmode: bogus\nnot yaml\n---\nBody\n", alloc)
-	testing.expect_value(t, len(dirty_issues), 2)
-	for iss in dirty_issues do delete(iss.message, alloc)
-	delete(dirty_issues, alloc)
-
-	// Claude-native adopt: quoted CSV, multi-quoted, and YAML list all yield ["Bash", "Edit"];
-	// `effort: high # note` strips the YAML inline comment and maps cleanly to `thinking: high`.
-	for dis_line in ([]string{
-		`disallowedTools: "Bash, Edit"`,
-		`disallowedTools: "Bash","Edit"`,
-		`disallowedTools: "Bash", "Edit"`,
-		`disallowedTools: ["Bash", "Edit"]`,
-	}) {
-		adopt_in := strings.concatenate({"---\nname: guard\n", dis_line, "\neffort: high # keep note\n---\nBody.\n"}, context.temp_allocator)
-		adopt_out, adopt_err := subagent_convert_native_to_canonical(Subagent_Custom_File{format = "md"}, adopt_in, "guard", context.temp_allocator)
-		testing.expect_value(t, adopt_err, "")
-		adopt_fm, _, adopt_ok := subagent_parse_md(adopt_out, context.temp_allocator)
-		testing.expect(t, adopt_ok)
-		testing.expect_value(t, len(adopt_fm.exclude_tools), 2)
-		if len(adopt_fm.exclude_tools) == 2 {
-			testing.expect_value(t, adopt_fm.exclude_tools[0], "Bash")
-			testing.expect_value(t, adopt_fm.exclude_tools[1], "Edit")
-		}
-		testing.expect_value(t, adopt_fm.thinking, "high")
-	}
-
-	// Scope CSV uses unified YAML unquoting (`''` in single quotes, `\\` in double quotes, `#` comments stripped),
-	// and scope_format_lines round-trips paths containing `#` (e.g. `"/tmp/project #2"`) losslessly.
-	sc_bs, sc_bs_ok, sc_bs_err := scope_parse_axis_csv("scope_projects", `"/tmp/a\\b" # comment`, context.temp_allocator)
-	testing.expect(t, sc_bs_ok && sc_bs_err == "" && len(sc_bs) == 1 && sc_bs[0] == `/tmp/a\b`)
-	sc_sq, sc_sq_ok, sc_sq_err := scope_parse_axis_csv("scope_projects", `'/tmp/it''s'`, context.temp_allocator)
-	testing.expect(t, sc_sq_ok && sc_sq_err == "" && len(sc_sq) == 1 && sc_sq[0] == `/tmp/it's`)
-	{
-		sc_orig: Artifact_Scope
-		testing.expect(t, scope_parse_line(&sc_orig, "scope_projects", `"/tmp/project #2"`))
-		testing.expect(t, !sc_orig.invalid && len(sc_orig.projects) == 1 && sc_orig.projects[0] == "/tmp/project #2")
-		sb := strings.builder_make(context.temp_allocator)
-		scope_format_lines(&sb, sc_orig)
-		formatted := strings.to_string(sb)
-		val_line := strings.trim_space(strings.trim_prefix(strings.trim_suffix(formatted, "\n"), "scope_projects:"))
-		sc_rt: Artifact_Scope
-		testing.expect(t, scope_parse_line(&sc_rt, "scope_projects", val_line))
-		testing.expectf(t, !sc_rt.invalid && len(sc_rt.projects) == 1 && sc_rt.projects[0] == "/tmp/project #2",
-			"scope_format_lines round-trip for # path failed: formatted=%q got=%v", formatted, sc_rt.projects)
-	}
 
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)

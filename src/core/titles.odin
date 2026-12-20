@@ -22,7 +22,6 @@ package core
 // (session-titles.tsv) so a launch reads only what is new.
 
 import "base:runtime"
-import "core:bytes"
 import "core:encoding/json"
 import jg "../jsonguard"
 import "core:fmt"
@@ -32,6 +31,7 @@ import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
@@ -39,8 +39,6 @@ import "core:unicode/utf8"
 TITLE_MAX :: 200 // bytes kept of a title (the rows clip far shorter)
 TITLE_INLINE :: 1 << 20 // at most this much new data in one file is read on the main thread...
 TITLE_INLINE_BUDGET :: 8 << 20 // ...and this much per listing; the rest goes to the worker
-@(private = "file")
-SCAN_BUF :: 1 << 20
 @(private = "file")
 LINE_HEAD :: 1024 // bytes of a line looked at to decide whether to keep it
 @(private = "file")
@@ -309,46 +307,29 @@ title_scan_file :: proc(path: string, sc: ^Title_Scan, size: i64) {
 	if sc.offset > 0 {
 		if h, ok := head_hash(f, sc.head_len); !ok || h != sc.head_hash do scan_free(sc)
 	}
-	heap := runtime.heap_allocator()
-	buf := make([]u8, SCAN_BUF, heap)
-	defer delete(buf, heap)
-	line := make([dynamic]u8, heap)
-	defer delete(line)
-	Mode :: enum {
-		Head, // deciding (first LINE_HEAD bytes)
-		Keep, // wanted: collect to the end
-		Skip, // not wanted: drop to the end
-	}
-	mode := Mode.Head
-	pos := sc.offset
-	line_start := pos
-	for pos < size {
-		n, _ := os.read_at(f, buf[:min(i64(SCAN_BUF), size - pos)], pos)
-		if n <= 0 do break
-		sync.atomic_add(&title_bytes_read, i64(n))
-		chunk := buf[:n]
-		i := 0
-		for i < n {
-			nl := bytes.index_byte(chunk[i:], '\n')
-			seg := nl < 0 ? chunk[i:] : chunk[i:i + nl]
-			if mode != .Skip {
-				append(&line, ..seg)
-				if mode == .Head && (len(line) >= LINE_HEAD || nl >= 0) {
-					mode = line_wanted(string(line[:min(len(line), LINE_HEAD)]), sc^) ? .Keep : .Skip
-				}
-				if mode == .Keep && len(line) > LINE_MAX do mode = .Skip
-				if mode == .Skip do clear(&line)
-			}
-			if nl < 0 do break
-			if mode == .Keep do title_line(line[:], sc)
-			clear(&line)
-			mode = .Head
-			i += nl + 1
-			line_start = pos + i64(i)
+	if sc.offset < size {
+		want_cb :: proc(head: string, ud: rawptr) -> bool {
+			return line_wanted(head, (^Title_Scan)(ud)^)
 		}
-		pos += i64(n)
+		line_cb :: proc(ud: rawptr, ln: string, _: i64, _: bool, _: i64, line_alloc: runtime.Allocator) -> bool {
+			title_line(ln, (^Title_Scan)(ud), line_alloc)
+			return true
+		}
+		res := transcript_stream_fd(posix.FD(os.fd(f)), {
+			start_offset         = sc.offset,
+			file_size            = size,
+			max_read_bytes       = size - sc.offset,
+			max_line_bytes       = LINE_MAX,
+			require_newline      = true,
+			per_line_arena       = true,
+			want_line_head_bytes = LINE_HEAD,
+			want_line            = want_cb,
+			bytes_read_counter   = &title_bytes_read,
+			on_line              = line_cb,
+			ud                   = sc,
+		})
+		sc.offset = res.next_offset
 	}
-	sc.offset = line_start
 	if sc.head_len < min(sc.offset, HEAD_CHECK) {
 		sc.head_len = min(sc.offset, HEAD_CHECK)
 		sc.head_hash, _ = head_hash(f, sc.head_len)
@@ -374,47 +355,22 @@ line_wanted :: proc(head: string, sc: Title_Scan) -> bool {
 }
 
 @(private = "file")
-title_line :: proc(line: []u8, sc: ^Title_Scan) {
+title_line :: proc(line: string, sc: ^Title_Scan, a: runtime.Allocator) {
 	heap := runtime.heap_allocator()
-	arena: runtime.Arena
-	defer runtime.arena_destroy(&arena)
-	a := runtime.arena_allocator(&arena)
-	v, err := jg.parse(line, .JSON, allocator = a, max_depth = jg.MAX_DEPTH_TRANSCRIPT, fix_utf8 = true) // a title is worth reading lossily
+	v, err := jg.parse(transmute([]u8)line, .JSON, allocator = a, max_depth = jg.MAX_DEPTH_TRANSCRIPT, fix_utf8 = true) // a title is worth reading lossily
 	if err != nil do return // not JSON (cut off, garbage): skipped, as pi does
 	obj, _ := v.(json.Object)
-	typ, _ := obj["type"].(json.String)
-	switch typ {
-	case "session_info":
-		name, _ := obj["name"].(json.String)
+	ev := pi_transcript_decode_line(obj, a, decode_tools = false, text_sep = ' ')
+	#partial switch ev.kind {
+	case .Session_Info:
 		delete(sc.name, heap)
-		sc.name = clean_title(name, heap)
-	case "message":
-		if sc.first_user != "" do return
-		msg, _ := obj["message"].(json.Object)
-		if role, _ := msg["role"].(json.String); role != "user" do return
-		text: string
-		#partial switch c in msg["content"] {
-		case json.String:
-			text = c
-		case json.Array:
-			b := strings.builder_make(a)
-			for part in c {
-				po, _ := part.(json.Object)
-				if pt, _ := po["type"].(json.String); pt != "text" do continue
-				t, _ := po["text"].(json.String)
-				if strings.builder_len(b) > 0 do strings.write_byte(&b, ' ')
-				strings.write_string(&b, t)
-			}
-			text = strings.to_string(b)
-		}
-		sc.first_user = clean_title(text, heap)
-	case "custom":
-		if sc.goal != "" do return
-		if ct, _ := obj["customType"].(json.String); ct != "pi-goal" do return
-		data, _ := obj["data"].(json.Object)
-		goal, _ := data["goal"].(json.Object)
-		objective, _ := goal["objective"].(json.String)
-		sc.goal = clean_title(objective, heap)
+		sc.name = clean_title(ev.name, heap)
+	case .Message:
+		if sc.first_user != "" || ev.role != "user" do return
+		sc.first_user = clean_title(ev.text, heap)
+	case .Custom:
+		if sc.goal != "" || ev.custom_type != "pi-goal" do return
+		sc.goal = clean_title(ev.goal_objective, heap)
 	}
 }
 

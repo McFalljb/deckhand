@@ -39,6 +39,7 @@ import "core:sync"
 import "core:sys/posix"
 import "core:thread"
 import "core:time"
+import "../parsers"
 
 CODEX_MIN_VERSION :: "0.163.0" // OSC 7501 program status (and --no-daemon, 0.157)
 // The oldest Codex a tab starts at all (--no-daemon): from it up to CODEX_MIN_VERSION, as a plain tab
@@ -114,7 +115,7 @@ agent_tab_id_ok :: proc(ct: ^Agent_Tab, id: string) -> bool {
 // s as a TOML basic string, quotes included (temp): `"` and `\` escaped, control characters as
 // \b \t \n \f \r or \uXXXX. ok false: s is not valid UTF-8 (TOML needs it; nothing goes then).
 codex_toml_string :: proc(s: string) -> (out: string, ok: bool) {
-	return toml_quote_string(s, context.temp_allocator)
+	return parsers.toml_quote_string(s, context.temp_allocator)
 }
 
 // s as JSON, the way Codex's hash input writes it (serde_json, compact): `"` and `\` escaped,

@@ -1,4 +1,4 @@
-package core
+package parsers
 
 // Shared zero-dependency TOML subset scanner, value parsers, and string quoter.
 // Leaf module: no references to State, Settings, or harness globals.
@@ -422,7 +422,7 @@ toml_line_state_check :: proc(st: Toml_Line_State) -> bool {
 // multi-line strings (`"""` with backslash escape awareness, or `'''`).
 toml_scan_line_state :: proc(line: string, st_in: Toml_Line_State) -> (st: Toml_Line_State) {
 	st = st_in
-	when TEST_HOOKS do defer if !toml_line_state_check(st) do panic("toml: invalid line state")
+	when #config(DECKHAND_TEST_HOOKS, true) do defer if !toml_line_state_check(st) do panic("toml: invalid line state")
 	i, n := 0, len(line)
 	for i < n {
 		if st.ml != "" {

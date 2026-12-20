@@ -1,4 +1,4 @@
-package core
+package parsers
 
 // Unified Markdown YAML frontmatter fence splitter, strict flat parser,
 // block-scalar / list helpers, and scalar quote/unquote utilities.
@@ -41,7 +41,7 @@ Fm_Value :: struct {
 
 // ---- Line & Text Helpers ----
 
-@(private = "package")
+@(private = "file")
 fm_is_horiz_ws :: proc(s: string) -> bool {
 	for i in 0 ..< len(s) {
 		if s[i] != ' ' && s[i] != '\t' do return false
@@ -49,14 +49,14 @@ fm_is_horiz_ws :: proc(s: string) -> bool {
 	return true
 }
 
-@(private = "package")
+@(private = "file")
 fm_is_fence :: proc(line: string) -> bool {
 	clean := strings.trim_right(line, "\r")
 	if len(clean) < 3 || clean[:3] != "---" do return false
 	return fm_is_horiz_ws(clean[3:])
 }
 
-@(private = "package")
+@(private = "file")
 fm_is_key_line :: proc(line: string) -> bool {
 	if len(line) == 0 do return false
 	c0 := line[0]
@@ -78,7 +78,6 @@ fm_is_key_line :: proc(line: string) -> bool {
 
 // Normalizes raw markdown line endings (`\r\n` and `\r` -> `\n`) and optionally strips NUL bytes.
 // Single leading UTF-8 BOM stripping is handled uniformly by `frontmatter_split`.
-@(private = "package")
 fm_normalize_text :: proc(raw: string, strip_nul := false, allocator := context.temp_allocator) -> string {
 	s := raw
 	if strip_nul {
@@ -91,7 +90,6 @@ fm_normalize_text :: proc(raw: string, strip_nul := false, allocator := context.
 
 // Splits a `frontmatter_split` `.front` slice into lines, trimming the single
 // trailing `\n` (or `\r\n`) that separates the last frontmatter line from the closing fence.
-@(private = "package")
 fm_split_lines :: proc(front: string, allocator := context.temp_allocator) -> []string {
 	if front == "" do return nil
 	trimmed := strings.trim_suffix(front, "\n")
@@ -182,7 +180,6 @@ frontmatter_split :: proc(raw: string, reject_horizontal_rule := false) -> (res:
 
 // ---- Scalar Unquoting, Quoting & Formatting ----
 
-@(private = "package")
 fm_strip_inline_comment :: proc(raw: string) -> string {
 	s := strings.trim_space(raw)
 	if len(s) == 0 do return ""
@@ -197,7 +194,7 @@ fm_strip_inline_comment :: proc(raw: string) -> string {
 }
 
 // After a strict value: nothing, or a ` # comment` (whitespace required before `#`).
-@(private = "package")
+@(private = "file")
 fm_tail_ok :: proc(s: string) -> bool {
 	t := strings.trim_left(s, " \t")
 	return t == "" || (strings.has_prefix(t, "#") && len(t) < len(s))
@@ -207,7 +204,7 @@ fm_tail_ok :: proc(s: string) -> bool {
 // Supports standard YAML escapes (`\"`, `\\`, `\n`, `\r`, `\t`) in double quotes and `''` in single quotes.
 // Returns the decoded value, the unparsed suffix `rest`, whether closing quotes matched, and an
 // error string (non-empty only when `strict = true`).
-@(private = "package")
+@(private = "file")
 fm_parse_quoted :: proc(
 	s: string,
 	strict := false,
@@ -304,7 +301,7 @@ fm_quote_double :: proc(s: string, allocator := context.temp_allocator) -> strin
 	return strings.to_string(b)
 }
 
-@(private = "package")
+@(private = "file")
 fm_needs_quote :: proc(s: string) -> bool {
 	if len(s) == 0 do return true
 	if s[0] == ' ' || s[0] == '\t' || s[len(s) - 1] == ' ' || s[len(s) - 1] == '\t' do return true
@@ -332,7 +329,6 @@ fm_needs_quote :: proc(s: string) -> bool {
 	return false
 }
 
-@(private = "package")
 fm_write_scalar :: proc(b: ^strings.Builder, s: string) {
 	if fm_needs_quote(s) {
 		strings.write_string(b, fm_quote_double(s, allocator = context.temp_allocator))
@@ -343,7 +339,6 @@ fm_write_scalar :: proc(b: ^strings.Builder, s: string) {
 
 // Emits `<key>: |-2\n` with 2-space indentation so leading spaces on line 1 round-trip
 // losslessly and indented `---` lines cannot close frontmatter early.
-@(private = "package")
 fm_write_block_scalar :: proc(b: ^strings.Builder, key, val: string) {
 	strings.write_string(b, key)
 	strings.write_string(b, ": |-2\n")
@@ -358,7 +353,6 @@ fm_write_block_scalar :: proc(b: ^strings.Builder, key, val: string) {
 
 // ---- Booleans, Lists, Block Scalars & Extra Entries ----
 
-@(private = "package")
 fm_parse_bool :: proc(raw: string) -> (val: bool, ok: bool) {
 	s := strings.to_lower(fm_unquote(raw, allocator = context.temp_allocator), context.temp_allocator)
 	switch s {
@@ -370,7 +364,6 @@ fm_parse_bool :: proc(raw: string) -> (val: bool, ok: bool) {
 	return false, false
 }
 
-@(private = "package")
 fm_parse_inline_list :: proc(raw: string, allocator := context.temp_allocator) -> []string {
 	s := fm_strip_inline_comment(raw)
 	if s == "" do return nil
@@ -415,7 +408,6 @@ fm_parse_inline_list :: proc(raw: string, allocator := context.temp_allocator) -
 	return out[:]
 }
 
-@(private = "package")
 fm_parse_block_list :: proc(lines: []string, start_idx: int, allocator := context.temp_allocator) -> (items: []string, next_idx: int) {
 	out := make([dynamic]string, 0, 4, allocator)
 	j := start_idx
@@ -443,7 +435,6 @@ fm_parse_block_list :: proc(lines: []string, start_idx: int, allocator := contex
 
 // Shared by skill and subagent descriptions. Accepts chomp indicators but
 // always discards trailing blank lines, regardless of the indicator.
-@(private = "package")
 frontmatter_block_scalar_header :: proc(v: string) -> (folded: bool, explicit_indent: int, ok: bool) {
 	if len(v) == 0 do return false, 0, false
 	if v[0] != '>' && v[0] != '|' do return false, 0, false
@@ -470,7 +461,6 @@ frontmatter_block_scalar_header :: proc(v: string) -> (folded: bool, explicit_in
 	return folded, explicit_indent, true
 }
 
-@(private = "package")
 frontmatter_parse_block_scalar :: proc(lines: []string, start_idx: int, folded: bool, explicit_indent: int, allocator: runtime.Allocator) -> (val: string, next_idx: int) {
 	j := start_idx
 	for j < len(lines) {
@@ -546,7 +536,6 @@ frontmatter_parse_block_scalar :: proc(lines: []string, start_idx: int, folded: 
 
 // Preserves an unknown key and its continuation lines verbatim, including
 // unindented list items only when the key has no inline value.
-@(private = "package")
 frontmatter_extra_entry :: proc(fm_lines: []string, i: int, v: string, allocator: runtime.Allocator) -> (entry: string, next_idx: int) {
 	j := i + 1
 	allow_zero_list := v == ""

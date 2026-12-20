@@ -23,6 +23,7 @@ package core
 
 import "core:fmt"
 import "core:strings"
+import "../parsers"
 
 // Settings › Harnesses & Accounts › <harness> › Default flags (this Mac's user's only).
 Set_Harness_Flags :: struct {
@@ -43,7 +44,7 @@ FLAGS_TEXT_MAX :: 4096
 // escapes the next character. $, `, globs, ~ and ; are plain characters. err: an open quote or a
 // trailing backslash. ''/"" make an empty word (the harness's rule refuses it).
 flags_split :: proc(line: string, allocator := context.temp_allocator) -> (args: []string, err: string) {
-	toks, terr := shell_tokenize_texts(line, SHELL_MODE_STANDARD, allocator, strict = true)
+	toks, terr := parsers.shell_tokenize_texts(line, parsers.SHELL_MODE_STANDARD, allocator, strict = true)
 	#partial switch terr {
 	case .Trailing_Backslash:
 		return nil, "a backslash at the end of the flags"
@@ -61,7 +62,7 @@ flags_join :: proc(args: []string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for a, i in args {
 		if i > 0 do strings.write_byte(&b, ' ')
-		shell_quote_arg(&b, a, quote_tilde = true)
+		parsers.shell_quote_arg(&b, a, quote_tilde = true)
 	}
 	return strings.to_string(b)
 }

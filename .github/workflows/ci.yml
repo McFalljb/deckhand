@@ -294,14 +294,14 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
         with: { cef: "false", web: "true", submodules: "true" }
-      - name: The other test and compiler checks (bindings, wires and holder, targets, link, CLI, guards)
+      - name: The other test and compiler checks (bindings, wires, parsers and holder, targets, link, CLI, guards)
         run: ./build.sh test checks
       # DECKHAND_CI_MAC_UNIT=1 leaves out build.sh's uilua job; src/uiir runs in its wires job above
       - name: The Lua UI runtime and the headless UI host (src/uilua, tools/deckhand-ui-host)
         run: odin build tools/deckhand-ui-host -out:build/deckhand-ui-host && odin test src/uilua -out:build/uilua-tests
 
   # The core on Linux, without the session holder (docs/plans/background-core.md §10.4 M6-L1):
-  # it builds, its wires', trust rules' and portable unit tests pass, and it serves
+  # it builds, its wire, trust, parser and portable unit tests pass, and it serves
   # (tests/linux-core-smoke.py). ./build.sh test type-checks the same packages on a Mac.
   linux:
     needs: paths
@@ -347,6 +347,7 @@ jobs:
           job holderwire-tests odin build src/holderwire -build-mode:test -out:build/holderwire-tests
           job corewire-tests odin build src/corewire -build-mode:test -out:build/corewire-tests
           job trust-tests odin build src/trust -build-mode:test -out:build/trust-tests
+          job parsers-tests odin build src/parsers -build-mode:test -out:build/parsers-tests
           job lua-sandbox-tests odin build src/lua_sandbox -build-mode:test -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
           job holder-tests odin build src/holder -build-mode:test -out:build/holder-tests
           fail=0
@@ -356,12 +357,13 @@ jobs:
             if [ $st = FAILED ]; then echo "::error::${names[$i]} failed"; cat "build/logs/${names[$i]}.log"; fi
           done
           exit $fail
-      - name: Wire, UI IR, trust and lua_sandbox tests
+      - name: Wire, UI IR, trust, parser and lua_sandbox tests
         run: |
           build/holderwire-tests
           build/corewire-tests
           build/uiir-tests
           build/trust-tests
+          build/parsers-tests
           build/lua-sandbox-tests
       - name: The session holder's tests (spawn, offsets, tails, re-exec under load, the keeper)
         run: TMPDIR="$RUNNER_TEMP" build/holder-tests

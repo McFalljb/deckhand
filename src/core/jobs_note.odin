@@ -23,6 +23,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:text/regex"
+import "../parsers"
 
 Job_Access :: enum u8 {
 	Read, // PI_KIT_READONLY=1
@@ -107,7 +108,7 @@ JOB_KEYS := [?]string{"type", "project", "date", "status", "summary", "tags", "a
 // Splits a note into its frontmatter lines and its body (after the closing
 // ---). ok = false when there is no frontmatter.
 note_split :: proc(text: string) -> (front: string, body: string, front_end: int, ok: bool) {
-	sp := frontmatter_split(text)
+	sp := parsers.frontmatter_split(text)
 	if !sp.closed do return "", text, 0, false
 	return sp.front, sp.body, sp.header_end, true
 }
@@ -376,12 +377,12 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		bad(&d, "no frontmatter (the note must start with ---)")
 		return
 	}
-	vals, keys, ferr := fm_parse_flat(front)
+	vals, keys, ferr := parsers.fm_parse_flat(front)
 	if ferr != "" {
 		bad(&d, ferr)
 		return
 	}
-	str :: proc(vals: map[string]Fm_Value, k: string) -> (string, bool) {
+	str :: proc(vals: map[string]parsers.Fm_Value, k: string) -> (string, bool) {
 		v, has := vals[k]
 		if !has || v.is_list do return "", has && !v.is_list
 		return v.s, true
@@ -607,7 +608,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 }
 
 @(private = "file")
-st_set :: proc(vals: map[string]Fm_Value, k: string) -> bool {
+st_set :: proc(vals: map[string]parsers.Fm_Value, k: string) -> bool {
 	v, has := vals[k]
 	return has && (v.is_list ? len(v.list) > 0 : v.s != "")
 }
@@ -741,7 +742,7 @@ yaml_quote :: proc(s: string) -> string {
 	// "- x", "? x": a list item or a key to YAML; quoted
 	plain := s != "" && strings.index_any(s, "#:\"'[]{}|>&*!%@`,\\") < 0 && s == strings.trim_space(s) && s[0] != '-' && s[0] != '?'
 	if plain do return s
-	return fm_quote_double(s, allocator = context.temp_allocator)
+	return parsers.fm_quote_double(s, allocator = context.temp_allocator)
 }
 
 // ---- the report (§7) ----
@@ -961,7 +962,7 @@ note_front_values :: proc(text: string) -> (vals: map[string]string, err: string
 	front, _, _, has := note_split(text)
 	vals = make(map[string]string, context.temp_allocator)
 	if !has do return vals, "no frontmatter (the note must start with ---)", false
-	fm, _, ferr := fm_parse_flat(front)
+	fm, _, ferr := parsers.fm_parse_flat(front)
 	if ferr != "" do return vals, ferr, false
 	for k, v in fm do if !v.is_list do vals[k] = v.s
 	return vals, "", true
@@ -971,7 +972,7 @@ note_front_values :: proc(text: string) -> (vals: map[string]string, err: string
 note_front_list_values :: proc(text, key: string) -> (items: []string, ok: bool) {
 	front, _, _, has := note_split(text)
 	if !has do return nil, false
-	fm, _, ferr := fm_parse_flat(front)
+	fm, _, ferr := parsers.fm_parse_flat(front)
 	if ferr != "" do return nil, false
 	v, found := fm[key]
 	if !found do return nil, false

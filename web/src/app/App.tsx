@@ -89,7 +89,10 @@ function Root() {
             case "term_copy":
             case "term_select":
             case "term_interrupt":
-            case "term_paste": return phoneTermAction(id, tab);
+            case "term_paste": {
+              const epoch = guard.epoch;
+              return phoneTermAction(id, tab, () => guard.current(epoch) && ui.controlled);
+            }
             case "term_find": {
               const text = window.prompt("Find in terminal");
               if (text && !termFor(tab)?.findText(text)) toast("No matching terminal text");

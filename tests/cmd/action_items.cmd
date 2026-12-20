@@ -20,7 +20,7 @@ set tab:101.status exited
 as panel:101
 > {"type":"action_items.set","tab_id":101,"items":[{"id":"ai-1","title":"x","mode":"open"}]}
 
-# -- answer: the user at this Mac only; validated; forwarded to the bridge
+# -- answer: local and paired users only; validated; forwarded to the bridge
 fixture session id=11 tabs=201:pi.working
 as panel:201
 > {"type":"action_items.set","tab_id":201,"items":[{"id":"ai-1","title":"Pick DB","mode":"single","options":[{"label":"Postgres"},{"label":"SQLite"}],"status":"open"},{"id":"ai-2","title":"Open question","mode":"open","allow_free_text":true,"status":"open"},{"id":"ai-3","title":"Multi choice","mode":"multi","options":[{"label":"A"},{"label":"B"},{"label":"C"}],"allow_free_text":true,"status":"answered_pending","answer_selected":[0],"answer_text":"old note"}]}
@@ -59,5 +59,5 @@ as panel:401
 > {"type":"action_items.set","tab_id":401,"items":[{"id":"ai-1","rev":1,"title":"API compatibility","mode":"single","options":[{"label":"Keep v1"},{"label":"Drop v1"}]}]}
 > {"type":"action_items.set","tab_id":401,"items":[{"id":"ai-1","rev":2,"title":"API compatibility","mode":"single","options":[{"label":"Drop v1"},{"label":"Keep v1"}]}]}
 as ui
-> {"type":"action_item_answer","tab_id":401,"item_id":"ai-1","selected":[0],"rev":1}
+each ui:web ui > {"type":"action_item_answer","tab_id":401,"item_id":"ai-1","selected":[0],"rev":1}
 each ui:web ui > {"type":"action_item_answer","tab_id":401,"item_id":"ai-1","selected":[1],"rev":2}

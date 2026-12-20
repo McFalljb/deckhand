@@ -1331,7 +1331,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false
 	#partial switch _ in cmd {
-	case Search_Chats, Reset_Project_Harnesses:
+	case Search_Chats, Reset_Project_Harnesses, Action_Item_Answer:
 		return caller.kind == .UI && !caller_from_hub(caller)
 	case Open_Workspace, Forget_Workspace:
 		return fs_user_here(caller)

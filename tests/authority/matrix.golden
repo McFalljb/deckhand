@@ -434,7 +434,7 @@ pi_tab_status                                own_session   Y  Y   Y   Y   Y     
 pi_tab_send                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
 pi_tab_close                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
 action_items.set                             bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .    .
-action_item_answer                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+action_item_answer                           user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 panel.action                                 user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 subagent_profiles_get                        query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 subagent_profile_set                         user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .

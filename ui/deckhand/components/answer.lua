@@ -14,7 +14,7 @@ local function question(a, q, st, p, compact)
 		for _, index in ipairs(answer.selected or {}) do picked[tostring(index + 1)] = true end
 	end
 	local multi, free = q.mode == "multi", q.free_text or q.mode == "open"
-	local off = p.local_only or (not queued and q.status ~= "open")
+	local off = p.local_only or answer.redacted or (not queued and q.status ~= "open")
 	local requested = p.request ~= st.seen and p.first == key
 	local replied = not requested and st.seq and p.reply.seq > st.seq
 	local open = not off and (requested or (st.open == key and not (replied and p.reply.ok)))
@@ -45,7 +45,7 @@ local function question(a, q, st, p, compact)
 	local text = free and draft:find("%S") and draft or nil
 	local ready = not off and #draft <= 4096 and (#selected > 0 or text ~= nil)
 	local args = {tab_id = a.tab, item_id = q.id, rev = q.rev, selected = #selected > 0 and selected or nil, text = text}
-	local submit = ready and (requested or not st.seq or replied) and ui.intent("submit", {args = args, seq = p.seq, id = key, seen = p.request}) or nil
+	local submit = ready and (requested or not st.seq or replied) and ui.intent("submit", {args = args, seq = p.seq, id = key, seen = p.request, web_result = "action_item_answer"}) or nil
 	local change = not off and ui.intent("draft", {id = id}) or nil
 	local close = ui.intent("open", {seen = p.request})
 	return k.card{key = "q:" .. key, w = "grow", border = "question",
@@ -63,7 +63,7 @@ local function question(a, q, st, p, compact)
 		inline and free and k.field{key = "draft", label = "Quick reply", value = draft, disabled = off, on_change = change} or false,
 		inline and (multi or free) and k.button{key = "send", label = multi and "Submit" or "Send reply", disabled = not ready,
 			on_press = ready and deck.act("action_item_answer", args) or nil} or false,
-		queued and ui.text{key = "pending", "The agent hasn’t received this answer yet.", fg = "text_secondary", wrap = true} or false,
+		queued and ui.text{key = "pending", answer.redacted and "This answer contains hidden text. Edit it on the host Mac." or "The agent hasn’t received this answer yet.", fg = "text_secondary", wrap = true} or false,
 		open and k.dialog{key = "answer_dialog", label = "Action item" .. (p.project ~= "" and " · " .. p.project or ""),
 			w = compact and "grow" or 680, on_toggle = close, gap = 12,
 			header = ui.row{key = "source", align = "center", gap = 8,
@@ -108,6 +108,8 @@ return ui.component{
 		for _, x in ipairs((v.workspaces or {}).items or {}) do
 			if x.id == status.session_project then project = (x.name or "") ~= "" and x.name or x.label or "" end
 		end
+		local allowed = (status.allowed or {}).action_item_answer
+		if allowed == nil then allowed = v.client.caps.local_window end
 		local r, first = (v.window or {}).request or {}, nil
 		if r.id == "answer_action_item" and r.target == status.current_session then
 			for _, a in ipairs((v.agents or {}).items or {}) do if a.tab == r.tab then
@@ -116,11 +118,11 @@ return ui.component{
 				end
 			end end
 		end
-		return {request = ((v.window or {}).boot or "") .. ":" .. (r.serial or 0), first = first, answers = (v.window or {}).queued_answers or {},
+		return {request = ((v.window or {}).boot or "") .. ":" .. (r.serial or 0), first = first, answers = (v.window or {}).queued_answers or v.queued_answers or {},
 			session = status.current_session, project = status.home_open and "Atlas" or project, title = (v.tabs or {}).session_title or "Session",
 			seq = result.seq or reply.seq, reply = reply,
 			agents = (v.agents or {}).items or {}, host = status.host_name or "Deckhand host",
-			local_only = not ((status.allowed or {}).action_item_answer or v.client.caps.local_window)}
+			local_only = not allowed}
 	end,
 	render = function(p, st, ctx)
 		local rows = {}

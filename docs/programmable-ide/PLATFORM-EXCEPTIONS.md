@@ -5,13 +5,15 @@ Desktop web is meant to be almost identical to native, and the phone is a trimme
 with a note naming the machine that hosts it. An exception is **agreed** only when the user has
 approved it.
 
+Answering an action item or editing a queued answer (`action_item_answer`) is not an exception:
+the local user and paired browsers, including phones, can do both. Hubs cannot.
+
 ## Agreed (user, 2026-12-14)
 
 | Control | Command(s) | Why |
 |---|---|---|
 | Edit and save a job (full job sheet) | `job_save`, `job_form_save` | Writes the job note on the host. Web shows every field read-only, with Open note. |
 | Approve, dismiss or defer an Atlas Inbox proposal (A/D/X) | `proposal_approve`, `proposal_dismiss` | Changes how agents behave. Approval stays at the Mac. |
-| Answer an agent's action item; edit a queued answer | `action_item_answer` | Kept Mac-only by the user. |
 | Change the main folder or the Chats folder | `set_home_dir`, `set_folder` | Host filesystem location. |
 | Add an account folder; set the default account | `*_account_add`, default-account commands | Host folders and credentials. |
 

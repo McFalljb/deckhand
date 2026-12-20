@@ -424,6 +424,16 @@ function DialogLayer(props: { settings: boolean; modal: boolean; trusted: boolea
       }
     };
   }, [props.modal]);
+  // A sheet can replace its focused row without remounting the modal. Do
+  // not steal focus from a nested popup or a protected host control.
+  useLayoutEffect(() => {
+    const layer = ref.current!;
+    const active = layer.ownerDocument.activeElement;
+    if (!props.modal || (active && active !== layer.ownerDocument.body && active.isConnected !== false)) return;
+    const root = layer.closest(".uit-root");
+    const dialog = layer.querySelector<HTMLElement>(".uit-k-dialog")!;
+    if (root && frontPopup(root) === dialog) (navItems(dialog)[0] ?? dialog).focus({ preventScroll: true });
+  });
   return (
     <div ref={ref} data-uit-group="" class={"uit-dialog-layer" + (props.modal ? " uit-modal" : props.trusted ? "" : " uit-dialog-mod")}
       onFocusIn={(e: FocusEvent) => e.stopPropagation()} onKeyDown={(e: KeyboardEvent) => e.stopPropagation()}>

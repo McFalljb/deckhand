@@ -26,6 +26,7 @@ uv_view_agents :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp:
 		uv_s(b, `,"model":`, uv_tab_model(t))
 		rank := t.waiting ? 1 : t.agent == .Error ? 2 : t.question || tab_open_action_items_count(t) > 0 ? 3 : t.unseen ? 4 : 9
 		uv_u(b, `,"fleet_rank":`, u64(rank))
+		if t.prog.msg != "" do uv_s(b, `,"last_message":`, uv_red(t.prog.msg, paths))
 		uv_agent_side(b, &t, paths)
 		strings.write_byte(b, '}')
 	}
@@ -403,4 +404,31 @@ uv_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bo
 		strings.write_byte(b, '}')
 	}
 	strings.write_byte(b, ']')
+}
+
+// Private to the bundled answer component. Never put a user's draft in
+// the agents selector shared with user overrides and mods.
+ui_queued_answers :: proc(b: ^strings.Builder, s: ^State, paths: bool) {
+	strings.write_byte(b, '{')
+	has_reply := false
+	for &session in s.open_sessions do if session.id == s.current_session && session.machine == 0 {
+		for &tab in session.tabs do if tab.machine == 0 {
+			for &q in tab.action_items do if q.status == .Answered_Pending {
+				if has_reply do strings.write_byte(b, ',')
+				has_reply = true
+				json_quote(b, fmt.tprintf("%d:%s:%d", tab.id, q.id, q.rev))
+				strings.write_string(b, `:{"text":`)
+				text := paths ? q.answer_text : uv_red(q.answer_text, false)
+				json_quote(b, text)
+				if text != q.answer_text do uv_b(b, `,"redacted":`, true)
+				strings.write_string(b, `,"selected":[`)
+				for idx, j in q.answer_selected {
+					if j > 0 do strings.write_byte(b, ',')
+					fmt.sbprintf(b, "%d", idx)
+				}
+				strings.write_string(b, "]}")
+			}
+		}
+	}
+	strings.write_byte(b, '}')
 }

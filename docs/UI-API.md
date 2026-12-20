@@ -436,6 +436,8 @@ tree is refused unless that node's action is unchanged.
   in `workspaces.machines[].harnesses` (`pi`, `claude`, `codex`) describe each machine's launch
   options. Web omits dock roots, sources and mount paths. Live resources in both
   `workspaces.docks` and `workspaces.dock_recipes` carry a mode-specific `live_write_warning`.
+  - `tabs.session_comments` contains comments without a tab (including Inspect UI). Together with
+    the current session’s `tabs.items[].comment_list`, unresolved entries make up `tabs.pending_comments`.
   - `tabs.items[].set` is `"ide"` for local `editor`, `markdown` and `changes`, `"session"` otherwise.
     `panes.sessions[]` describes Session; its `ide` object describes IDE. Both expose `active`
     (tab ID, 0 if empty), `active_kind`, `focused`, `zoomed`, `panes`, and, where applicable,
@@ -546,10 +548,15 @@ tree is refused unless that node's action is unchanged.
     (`scope`, `lo`, `width`).
   - `status.allowed` exposes command permissions for `mod_check`, `restart_without_mods`,
     `set_atlas_learns`, `set_prompt_recall`, `set_project_memory_link`, `memory_timeline`,
-    `memory_forget_block` and `panel.action` in every scope.
+    `memory_forget_block`, `action_item_answer` and `panel.action` in every scope.
+    `status.allowed.action_item_answer` enables the local or paired web user, never a hub,
+    to answer open questions and edit queued answers with the question's current `rev`.
+    Queued text and choices are private to the bundled answer controls. Paired browsers cannot
+    edit a queued answer whose text was redacted. `agents.items[].last_message`
+    is an optional redacted program status summary, not a terminal transcript.
     `status.allowed["panel.action"]` enables Inspector row buttons and prompt fields for the
     local user and paired browsers, not hubs. A row’s `asks` still requires confirmation.
-    On web it also covers `job_save`, `proposal_approve`, `proposal_dismiss`, `action_item_answer`,
+    On web it also covers `job_save`, `proposal_approve`, `proposal_dismiss`,
     `set_home_dir`, `set_folder`, `add_claude_account`, `add_antigravity_account`,
     `set_claude_account_default`, `set_antigravity_account_default`, `machine_connect`,
     `reveal_in_finder`, `add_project`, `worktree_cleanup`, `worktree_session`, `files_set_root`,

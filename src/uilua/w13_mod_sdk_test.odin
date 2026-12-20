@@ -764,7 +764,7 @@ w13_copy_user_dependencies :: proc(t: ^testing.T) {
 	pkg := w13_pkg(t, "", "", W13_ROOT)
 	defer package_destroy(&pkg)
 	blocked := [?]string{
-		`v.window`, `v.library`, `v.service_log`, `ui.native{}`, `native("refresh")`, `{kind='native'}`,
+		`v.window`, `v.library`, `v.service_log`, `v.queued_answers`, `ui.native{}`, `native("refresh")`, `{kind='native'}`,
 		`{shortcut = true}`, `{save_key=true}`, `{file_keys=true}`, `{replace_parent=true}`, `{accept_files=true}`, `{on_drag=true}`,
 		`deck.ui.choose("a", "b")`, `deck.act("set_focus"), deck.act("forbidden")`,
 		`deck.timer.after(1, "go")`, `deck.act(cmd)`, `deck.act(cond and "set_focus" or "other")`,

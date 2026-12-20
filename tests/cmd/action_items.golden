@@ -43,7 +43,7 @@ as panel:101
 > {"type":"action_items.set","tab_id":101,"items":[{"id":"ai-1","title":"x","mode":"open"}]}
   [panel:101] {"ok":false,"error":"the tab's process has exited"}
 
-# -- answer: the user at this Mac only; validated; forwarded to the bridge
+# -- answer: local and paired users only; validated; forwarded to the bridge
 fixture session id=11 tabs=201:pi.working
 as panel:201
 > {"type":"action_items.set","tab_id":201,"items":[{"id":"ai-1","title":"Pick DB","mode":"single","options":[{"label":"Postgres"},{"label":"SQLite"}],"status":"open"},{"id":"ai-2","title":"Open question","mode":"open","allow_free_text":true,"status":"open"},{"id":"ai-3","title":"Multi choice","mode":"multi","options":[{"label":"A"},{"label":"B"},{"label":"C"}],"allow_free_text":true,"status":"answered_pending","answer_selected":[0],"answer_text":"old note"}]}
@@ -138,9 +138,11 @@ as panel:401
   ~ action_items:401[0].options[1].label = "Keep v1"
   ~ action_items:401[0].rev = 2
 as ui
-> {"type":"action_item_answer","tab_id":401,"item_id":"ai-1","selected":[0],"rev":1}
+each ui:web ui > {"type":"action_item_answer","tab_id":401,"item_id":"ai-1","selected":[0],"rev":1}
+  [ui:web] {"ok":false,"error":"The agent changed this question. Review it and answer again."}
   [ui] {"ok":false,"error":"The agent changed this question. Review it and answer again."}
 each ui:web ui > {"type":"action_item_answer","tab_id":401,"item_id":"ai-1","selected":[1],"rev":2}
-  [ui:web] {"ok":false,"error":"not allowed for this caller"}
   ! bridge tab=401 req=38 up=true {"pi.action_item_answer","item_id":"ai-1","selected":[1],"text":"","rev":2}
+  [ui:web] {"ok":true,"pending":true}
+  ! bridge tab=401 req=39 up=true {"pi.action_item_answer","item_id":"ai-1","selected":[1],"text":"","rev":2}
   [ui] {"ok":true,"pending":true}

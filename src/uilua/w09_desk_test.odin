@@ -21,7 +21,7 @@ import "core:strings"
 import "core:testing"
 import "../uiir"
 
-@(private = "file")
+@(private)
 W9_VIEWS := [?][2]string {
 	{"workspaces", `{"selected":1,"items":[{"id":1,"label":"deckhand","name":"Deckhand","machine":0,"missing":false,"pinned":true},` +
 		`{"id":2,"label":"harbor","name":"Harbor","machine":0,"missing":false},{"id":3,"label":"harbor","name":"Harbor","machine":2,"missing":false}],` +
@@ -131,7 +131,7 @@ w9_under :: proc(t: ^uiir.Tree, i: u32, key: string) -> u32 {
 	return 0
 }
 
-@(private = "file")
+@(private)
 w9_path :: proc(t: ^uiir.Tree, path: ..string) -> u32 {
 	i := t.root
 	for k in path do i = w9_under(t, i, k)
@@ -146,7 +146,7 @@ w9_count :: proc(t: ^uiir.Tree, i: u32, key: string) -> int {
 	return n
 }
 
-@(private = "file")
+@(private)
 w9_texts :: proc(t: ^uiir.Tree, i: u32) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	walk :: proc(t: ^uiir.Tree, i: u32, b: ^strings.Builder) {
@@ -159,7 +159,7 @@ w9_texts :: proc(t: ^uiir.Tree, i: u32) -> string {
 }
 
 // Fires event on the node at path; the effects it made (cleared first).
-@(private = "file")
+@(private)
 w9_fire :: proc(t: ^testing.T, h: ^Host, p: u8, event: string, args: string, path: ..string) -> []Effect {
 	host_effects_clear(h)
 	tree := &h.profiles[p].tree
@@ -171,7 +171,7 @@ w9_fire :: proc(t: ^testing.T, h: ^Host, p: u8, event: string, args: string, pat
 	return h.effects[:]
 }
 
-@(private = "file")
+@(private)
 w9_effect :: proc(effects: []Effect, want: ..string) -> bool {
 	for e in effects {
 		all := true
@@ -1123,7 +1123,7 @@ w09_inspector_rows_and_answers :: proc(t: ^testing.T) {
 }
 
 // Panel controls follow the projected capability in either profile, independently
-// of the Mac-only action item answers and the protected approval bar.
+// of action item permission and the protected approval bar.
 @(test)
 w09_inspector_panel_capability :: proc(t: ^testing.T) {
 	pkg := w9_pkg(t)
@@ -1135,7 +1135,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 		if web {delete(h.platform); h.platform = strings.clone("web")}
 		h.view_rev = 1
 		for v in W9_VIEWS do host_set_view(&h, v[0], v[1])
-		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"machine":0,"allowed":{{"panel.action":%v}}}}`, allowed))
+		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"machine":0,"allowed":{{"panel.action":%v,"action_item_answer":%v}}}}`, allowed, !allowed))
 		ok := host_reload(&h, &pkg)
 		testing.expectf(t, ok, "loads: %v", h.diags[:])
 		host_activate(&h, PROFILE_COMPACT)
@@ -1150,13 +1150,13 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 			for k, j in ([][]string{{"deckhand.inspector", "section:questions", "opt:1"}, {"deckhand.inspector", "section:crew", "row:w1", "act:stop"}}) {
 				i := w9_path(tree, ..k)
 				testing.expectf(t, i != 0, "%s: %v shown", what, k)
-				if i != 0 do testing.expectf(t, (.Disabled in tree.nodes[i].flags) == (j == 0 ? web : !allowed), "%s: %v respects its own permission", what, k)
+				if i != 0 do testing.expectf(t, (.Disabled in tree.nodes[i].flags) == (j == 0 ? allowed : !allowed), "%s: %v respects its own permission", what, k)
 			}
 			testing.expectf(t, w9_under(tree, ins, "at_mac") == 0, "%s: no Mac-only note on panel actions", what)
 			testing.expectf(t, w9_under(tree, ins, "confirm:7") != 0, "%s: the native approval stays", what)
 			answers := 0
 			for a in tree.actions[1:] do if uiir.str_get(tree, a.id) == "action_item_answer" do answers += 1
-			testing.expectf(t, (answers > 0) == !web, "%s: %d answers", what, answers)
+			testing.expectf(t, (answers > 0) == !allowed, "%s: %d answers", what, answers)
 			if allowed {
 				eff := w9_fire(t, &h, p, "press", "", "section:crew", "row:w1", "act:stop")
 				testing.expectf(t, w9_effect(eff, `"action":"panel.action"`, `"action":"stop"`, `"row":"w1"`, `"tab_id":10`), "%s: %v", what, eff)
@@ -1172,13 +1172,13 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 			testing.expect_value(t, uiir.uiir_check(ct), "")
 			testing.expect(t, w9_path(ct, "deckhand.compact_home") != 0, "compact no-tab mounts compact_home")
 			if web do testing.expect(t, w9_path(ct, "approvals", "approve:7") != 0, "compact web keeps native approval bar")
-			host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":10,"machine":0,"allowed":{{"panel.action":%v}}}}`, allowed))
+			host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":10,"machine":0,"allowed":{{"panel.action":%v,"action_item_answer":%v}}}}`, allowed, !allowed))
 			host_update(&h)
 			testing.expect_value(t, uiir.uiir_check(ct), "")
 			testing.expect(t, w9_path(ct, "session_head") != 0, "compact active session mounts session_head")
 			if web do testing.expect(t, w9_path(ct, "approvals", "approve:7") != 0, "compact session web keeps native approval bar")
 		}
-		if web {
+		if web && allowed {
 			dt := &h.profiles[PROFILE_DESKTOP].tree
 			testing.expect(t, strings.contains(w9_texts(dt, w9_path(dt, "deckhand.inspector")), "at your Mac"), "says why")
 		}
@@ -1703,27 +1703,27 @@ compact_session_shell :: proc(t: ^testing.T) {
 			host_update(&h)
 		}
 		if key == "actions" {
-			for action in ([]string{"text_smaller", "text_bigger", "term_copy", "term_select", "term_paste", "term_interrupt", "inspect_ui"}) do testing.expectf(t, w9_path(ct, "session_sheet", action) != 0, "actions: %s", action)
+			for action in ([]string{"smaller", "larger", "term_copy", "term_select", "term_paste", "term_interrupt", "inspect"}) do testing.expectf(t, w9_path(ct, "sheet", action) != 0, "actions: %s", action)
 		}
-		testing.expect(t, w9_path(ct, "session_sheet", "close") != 0)
-		if key != "tabs" do w9_fire(t, &h, C, "press", "", "session_sheet", "close")
+		testing.expect(t, w9_path(ct, "sheet", "close") != 0)
+		if key != "tabs" do w9_fire(t, &h, C, "press", "", "sheet", "close")
 	}
-	testing.expect(t, w9_effect(w9_fire(t, &h, C, "press", "", "session_sheet", "tab:10"), `"action":"focus_tab"`, `"tab_id":10`))
-	testing.expect(t, w9_path(ct, "session_sheet") == 0)
+	testing.expect(t, w9_effect(w9_fire(t, &h, C, "press", "", "sheet", "agent:10"), `"action":"focus_tab"`, `"tab_id":10`))
+	testing.expect(t, w9_path(ct, "sheet") == 0)
 	host_set_view(&h, "tabs", `{"items":[{"id":11,"session":5,"kind":"shell","title":""}]}`)
 	host_update(&h)
 	w9_fire(t, &h, C, "press", "", "session_head", "read")
-	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "session_sheet", "output")), "shell"), "untitled output uses the tab kind")
+	testing.expect(t, strings.contains(w9_texts(ct, w9_path(ct, "sheet", "output")), "shell"), "untitled output uses the tab kind")
 	for widget in ([]string{"settings", "palette"}) {
 		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":11,"focus_widget":%q}}`, widget))
 		host_update(&h)
 		testing.expectf(t, w9_path(ct, "session_head") != 0 && w9_path(ct, "terminal") != 0 && w9_path(ct, "inspector") == 0, "%s keeps the compact shell", widget)
-		testing.expect(t, w9_path(ct, "session_sheet") == 0, "only the core overlay is visible")
+		testing.expect(t, w9_path(ct, "sheet") == 0, "only the core overlay is visible")
 	}
 	host_set_view(&h, "status", W9_VIEWS[2][1])
 	host_update(&h)
-	testing.expect(t, w9_path(ct, "session_sheet") != 0)
+	testing.expect(t, w9_path(ct, "sheet") != 0)
 	testing.expect(t, w9_effect(w9_fire(t, &h, C, "press", "", "session_head", "back"), `"action":"show_no_session"`))
-	testing.expect(t, w9_path(ct, "session_sheet") == 0, "Back clears the sheet before leaving")
+	testing.expect(t, w9_path(ct, "sheet") == 0, "Back clears the sheet before leaving")
 	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 }

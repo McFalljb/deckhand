@@ -81,19 +81,8 @@ agent_tab_harness_check :: proc(h: Harness, loc := #caller_location) {
 	when TEST_HOOKS do assert(h != .Pi, "a Claude tab's harness is .Claude or .Codex, never .Pi", loc)
 }
 
-// The harness a Claude tab's, record's or command's harness field runs: Codex, else Claude Code
-// (.Pi too, as above). The one place that decides it, over every Harness value: a new value must be
-// placed here before it builds, never fall silently into the Claude Code or Codex branch of an
-// equality somewhere (#160). Every such field is read through these two.
-agent_tab_harness :: proc(h: Harness) -> Harness {
-	switch h {
-	case .Codex:       return .Codex
-	case .Agy:         return .Agy
-	case .Copilot:     return .Copilot
-	case .Claude, .Pi: return .Claude
-	}
-	return .Claude
-}
+// Legacy zero-valued Agent_Tab and Agent_Record fields mean Claude, not pi.
+agent_tab_harness :: proc(h: Harness) -> Harness {return h == .Pi ? .Claude : h}
 claude_kind_harness :: agent_tab_harness // alias kept so tab_harness.odin merges cleanly alongside PR 2.1
 harness_is_codex :: proc(h: Harness) -> bool {return agent_tab_harness(h) == .Codex}
 
@@ -272,57 +261,20 @@ agent_tab_wait_of :: proc(tab: ^Tab, ct: ^Agent_Tab) -> Claude_Wait {
 	if tab.status != .Running do return .Not_Running
 	rt := claude_rt[tab.id]
 	if rt.enter_due != {} do return .Sending
-	switch ct.harness {
-	case .Agy: return .Starting // nothing is typed into it (agy.odin): never ready
-	case .Copilot:
-		// Copilot (copilot.odin): never auto-send Enter while a trust or login dialog might be
-		// open! Stay .Starting until hooks have reported claude.session for this run.
-		if !claude_status_has_heard(tab.id) do return .Starting
-		v := tab_status_view(tab^)
-		if v.source == .Osc7501 {
-			#partial switch v.state {
-			case .Blocked: return .Waiting
-			case .Working: return .Working
-			}
-		}
-		#partial switch ct.turn {
-		case .Working: return .Working
-		case .Waiting: return .Waiting
-		}
-		if rt.typed do return .Typing
-		t := term_of(tab.id)
-		if t == nil || !t.running do return .Not_Running
-		if !mode_on(t, 2004) do return .No_Paste
-		return .None
-	case .Codex:
-		// Codex (codex.odin) starts its session, and so its hooks, at the first prompt: before that
-		// its own OSC 7501 alone says it is idle. It must always say so (it reports nothing while a
-		// login or trust dialog is up), and the hooks, once they report, must agree: Enter during a
-		// turn would steer it.
-		v := tab_status_view(tab^)
-		if v.source != .Osc7501 do return .Starting
-		#partial switch v.state {
-		case .Blocked: return .Waiting
-		case .Working: return .Working
-		}
-		#partial switch ct.turn {
-		case .Working: return .Working
-		case .Waiting: return .Waiting
-		}
-		if rt.typed do return .Typing
-		t := term_of(tab.id)
-		if t == nil || !t.running do return .Not_Running
-		if !mode_on(t, 2004) do return .No_Paste
-		return .None
-	case .Claude, .Pi: // Claude Code's rule, below
-	}
-	// Claude's own OSC 7501 working first: after a permission dialog is answered the hooks still
-	// say waiting until the Stop (no hook says it works again)
+	spec := harness_spec(agent_tab_harness(ct.harness))
+	if spec.no_typing_text != "" do return .Starting
 	v := tab_status_view(tab^)
 	osc := v.source == .Osc7501
+	if spec.guard_enter {
+		// Codex hooks only start on the first prompt, so require its OSC.
+		// Copilot's session hook must have reported before we type.
+		if harness_is_codex(ct.harness) ? !osc : !claude_status_has_heard(tab.id) do return .Starting
+		if osc && v.state == .Blocked do return .Waiting
+	}
+	// Claude's OSC working takes priority over a stale waiting hook.
 	if osc && v.state == .Working do return .Working
 	switch ct.turn {
-	case .Unknown: return .Starting
+	case .Unknown: if !spec.guard_enter do return .Starting
 	case .Working: return .Working
 	case .Waiting: return .Waiting
 	case .Idle:
@@ -404,11 +356,9 @@ claude_tick :: proc() {
 				// Codex working or blocked since the paste (its OSC 7501, or its hooks' permission): an
 				// Enter now would steer the turn or answer a dialog; dropped (the text stays typed)
 				enter := true
-				switch ct.harness {
-				case .Codex, .Copilot:
+				if harness_spec(agent_tab_harness(ct.harness)).guard_enter {
 					v := tab_status_view(tab)
 					if (v.source == .Osc7501 && (v.state == .Working || v.state == .Blocked)) || ct.turn == .Waiting do enter = false
-				case .Claude, .Pi, .Agy: // its Enter goes (an Antigravity tab never has one: agy.odin)
 				}
 				if t := term_of(tab.id); enter && t != nil && t.running do pty_write(&t.pty, transmute([]u8)string("\r"))
 				window_state_changed()
@@ -493,74 +443,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Agent_Tab, cw
 	choice := project_harness_for(workspace, ct.harness, t)
 	args := harness_tab_defaults(ct.harness, flags ? ct.args : nil, choice, defaults)
 	claude_mode_started(tab_id, ct, args)
-	switch ct.harness {
-	case .Codex:       return codex_start(s, t, tab_id, ct, cwd, args) // codex.odin: its own flags' rule and account; no plugin
-	case .Agy:         return agy_start(s, t, tab_id, ct, cwd, args) // agy.odin: a plain tab on agy's own sign-in
-	case .Copilot:     return copilot_start(s, t, tab_id, ct, cwd, args) // copilot.odin: plugin + MCP + --session-id
-	case .Claude, .Pi: // claude, below (.Pi: never, agent_tab_harness_check)
-	}
-	plugin := claude_plugin_dir()
-	if plugin == "" {
-		why = "Deckhand's Claude Code plugin is missing from this build (integrations/claude-code): rebuild Deckhand."
-		term_note(t, why)
-		return false, why
-	}
-	tools := catalog_launch("claude", cwd, s)
-	staged_plugin := claude_staged_plugin_dir(plugin, tab_id, context.temp_allocator, cwd, &tools)
-	if staged_plugin == "" do staged_plugin = plugin
-	cli := harness_cli_path()
-	// its account (claude_accounts.odin): only a configured one starts
-	if ct.account != "" && !claude_account_known(ct.account, .Claude) {
-		why = fmt.tprintf("This Claude tab's account (%s) is no longer in Settings → Claude accounts: add it again, then Restart.", path_tilde(ct.account))
-		term_note(t, why)
-		return false, why
-	}
-	// the claude found now (harness_path, as the version bar reads it) is the one the tab starts;
-	// the account and the notes root again after the login profile
-	cmd := strings.concatenate({CLAUDE_ACCOUNT_SH, NOTES_DIR_SH, claude_tab_cmd(harness_path(.Claude))}, context.temp_allocator)
-	fallback := ""
-	argv := shell_script_argv(login_shell(), cmd, "claude") // fish and co.: /bin/sh (commands.odin)
-	append(&argv, "--plugin-dir", staged_plugin)
-	for sdir in skills_launch_dirs_for("claude", cwd, tools = &tools, tab_id = tab_id) {
-		append(&argv, "--plugin-dir", sdir)
-	}
-	if agents_json := claude_agents_arg_for_launch(args, cwd, context.temp_allocator, &tools); agents_json != "" {
-		append(&argv, "--agents", agents_json)
-	}
-	// Deckhand's status line (usage_claude.odin): --settings naming `deckhand statusline` here, or
-	// merged into the user's own --settings; never saved into the tab's flags
-	{
-		dir := claude_account_dir(ct.account, .Claude)
-		insert, wrapped, wrap := usage_claude_inject(args, cli, dir, cwd)
-		append(&argv, ..insert)
-		sources, _ := usage_claude_sources(args)
-		usage_claude_tab_started(tab_id, dir, cwd, wrap, sources)
-		fallback = usage_claude_fallback_env(dir, cwd, sources, wrap) // its own status line when Deckhand does not answer
-		args = wrapped
-	}
-	if ct.session_id != "" {
-		// a transcript found on disk resumes by its path while it is still that conversation's file
-		// under its account's projects/ (claude_disk.odin); else by id
-		rp := ct.resume_path != "" ? claude_transcript_ok(ct.resume_path) : ""
-		if rp != "" && strings.has_suffix(rp, strings.concatenate({"/", ct.session_id, ".jsonl"}, context.temp_allocator)) && path_kind(rp) == .File do append(&argv, "--resume", rp)
-		else do append(&argv, "--resume", ct.session_id)
-	}
-	append(&argv, ..args)
-	env := make([dynamic]string, context.temp_allocator)
-	append(&env, ..pi_extra_env(socket_claude_env(tab_id, cli))) // + PI_KIT_NOTES_DIR, as pi tabs get it (folders.odin)
-	append(&env, ..claude_account_env(ct.account, .Claude)) // its account: CLAUDE_CONFIG_DIR (none for the default)
-	if fallback != "" do append(&env, fallback)
-	claude_shots_tidy()
-	// every DECKHAND_ name with its PI_DESK_ twin (env_names.odin)
-	if !term_start(t, argv[:], cwd, env_with_legacy(env[:]), {kind = .Claude}) {
-		skills_assignment_forget(tab_id)
-		claude_staged_forget(tab_id)
-		socket_forget_tab(tab_id)
-		return false, ""
-	}
-	agent_tab_run_started(tab_id, t, ct)
-	catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab_id)
-	return true, ""
+	return harness_launch(agent_tab_harness(ct.harness), {s = s, t = t, tab_id = tab_id, ct = ct, cwd = cwd, args = args})
 }
 
 // A Claude or Codex tab's process started (its pid in t): its token's hellos must come from below
@@ -576,7 +459,7 @@ agent_tab_run_started :: proc(tab_id: u64, t: ^Term, ct: ^Agent_Tab) {
 }
 
 // Comment crops copied for Claude (comments_claude_take) that are over a day old go.
-@(private = "file")
+@(private = "package")
 claude_shots_tidy :: proc() {
 	dir := app_shots_dir(context.temp_allocator)
 	files, err := os.read_all_directory_by_path(dir, context.temp_allocator)
@@ -1003,6 +886,7 @@ tab_free_kind :: proc(tab: ^Tab) {
 		delete(h.who)
 	}
 	delete(ct.held)
+	subagent_staged_forget(agent_tab_harness(ct.harness), tab.id)
 	ct^ = {}
 	delete_key(&claude_rt, tab.id)
 	if len(claude_rt) == 0 {
@@ -1012,10 +896,6 @@ tab_free_kind :: proc(tab: ^Tab) {
 	subagent_excerpt_cleanup_tab(tab.id)
 	claude_work_reset(tab.id) // its todos and subagents (claude_panels.odin)
 	skills_assignment_forget(tab.id)
-	claude_staged_forget(tab.id)
-	agy_staged_forget(tab.id)
-	copilot_staged_forget(tab.id)
-	codex_staged_forget(tab.id)
 }
 
 @(private = "file")
@@ -1043,10 +923,7 @@ agent_tab_gone :: proc(tab: ^Tab) {
 	codex_plain_forget(tab.id) // an old Codex's plain mark (codex.odin)
 	agy_started_forget(tab.id) // agy.odin
 	if tab_held_away(tab) == 0 do skills_assignment_forget(tab.id)
-	claude_staged_forget(tab.id) // subagent_profiles.odin
-	agy_staged_forget(tab.id) // subagent_export.odin
-	copilot_staged_forget(tab.id) // subagent_export.odin
-	codex_staged_forget(tab.id) // subagent_export.odin
+	subagent_staged_forget(agent_tab_harness(ct.harness), tab.id)
 	claude_work_reset(tab.id) // its panels went with the exit (Tab_Exited)
 	if r, _ := agent_record(ct.session_id); r != nil do r.used = time.now()._nsec / 1e9
 }
@@ -1074,7 +951,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			if s == nil do return fail(serr), false
 			if why := files_only_refusal(s, harness_title(agent_tab_harness(c.harness))); why != "" do return fail(why), false
 		}
-		if mr, missing := harness_missing(c.harness, caller); missing do return mr, false
+		if mr, missing := harness_tab_missing(c.harness, caller); missing do return mr, false
 		if s == nil {
 			if c.project_id != 0 {
 				p := find_project(c.project_id)
@@ -1153,7 +1030,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			if !within(at, fs_real(p.cwd)) && wt_checkout_err(p.cwd, at, listed = true) != "" do return fail("cwd must be inside the project or one of its repository's checkouts"), false
 			cwd = at
 		}
-		if mr, missing := harness_missing(c.harness, caller); missing do return mr, false
+		if mr, missing := harness_tab_missing(c.harness, caller); missing do return mr, false
 		account, aerr := claude_account_resolve(c.account, c.harness)
 		if aerr != "" do return fail(aerr), false
 		if account == "" do account = claude_account_pick(p, c.harness)
@@ -1187,54 +1064,27 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			if !r.ok do return r, ch
 			return {ok = true, created_id = find_session(r.created_id).tabs[0].id}, true
 		}
-		switch rec.harness {
-		case .Codex:
-			// a Codex conversation (codex.odin): `codex resume <id>`, the user's saved flags on the
-			// user's own resume only (as Claude's below), under the account it ran in while that
-			// is configured
-			if !codex_id_ok(rec.id) do return fail("not a Codex session id"), false
-			if mr, missing := codex_missing(caller); missing do return mr, false
-			if !claude_account_known(rec.account, harness = .Codex) do return fail(fmt.tprintf("its Codex account (%s) is no longer in Settings → Codex accounts", path_tilde(claude_account_dir(rec.account, harness = .Codex)))), false
-			account := strings.clone(claude_account_dir(rec.account, harness = .Codex), context.temp_allocator)
-			id := strings.clone(rec.id, context.temp_allocator)
-			args: []string
-			if caller.kind == .UI {
-				args = make([]string, len(rec.args), context.temp_allocator)
-				for x, i in rec.args do args[i] = strings.clone(x, context.temp_allocator)
-			}
-			cwd := strings.clone(claude_resume_cwd(rec, p), context.temp_allocator)
-			if codex_chat_cwd(p, .Codex, cwd) && !os.is_dir(cwd) do return fail(CODEX_CHAT_GONE), false
-			r, ch := claude_open_session(p, cwd, id, args, caller, account, harness = .Codex)
-			if !r.ok do return r, ch
-			return {ok = true, created_id = find_session(r.created_id).tabs[0].id}, true
-		case .Copilot:
-			if !copilot_id_ok(rec.id) do return fail("not a Copilot session id"), false
-			if mr, missing := copilot_missing(caller); missing do return mr, false
-			id := strings.clone(rec.id, context.temp_allocator)
-			args: []string
-			if caller.kind == .UI {
-				args = make([]string, len(rec.args), context.temp_allocator)
-				for x, i in rec.args do args[i] = strings.clone(x, context.temp_allocator)
-			}
-			cwd := strings.clone(claude_resume_cwd(rec, p), context.temp_allocator)
-			r, ch := claude_open_session(p, cwd, id, args, caller, "", harness = .Copilot)
-			if !r.ok do return r, ch
-			return {ok = true, created_id = find_session(r.created_id).tabs[0].id}, true
-		case .Agy: return fail("an Antigravity conversation is not resumed from its row yet"), false // no records yet (agy.odin)
-		case .Claude, .Pi: // Claude Code's, below
+		h := agent_tab_harness(rec.harness)
+		spec := harness_spec(h)
+		if spec.history_refusal != "" do return fail(spec.history_refusal), false
+		if !harness_is_claude(h) && !spec.id_ok(rec.id) do return fail(fmt.tprintf("not a %s session id", spec.short_name)), false
+		if mr, missing := harness_tab_missing(h, caller); missing do return mr, false
+		account := ""
+		if spec.accounts.supports_accounts {
+			dir := claude_account_dir(rec.account, h)
+			if !claude_account_known(rec.account, h) do return fail(fmt.tprintf("its %s account (%s) is no longer in Settings → %s accounts", spec.short_name, path_tilde(dir), spec.short_name)), false
+			account = strings.clone(dir, context.temp_allocator)
 		}
-		if mr, missing := claude_missing(caller); missing do return mr, false
-		// under the account it ran in, while that is configured (never another account's folder)
-		if !claude_account_known(rec.account, .Claude) do return fail(fmt.tprintf("its Claude account (%s) is no longer in Settings → Claude accounts", path_tilde(claude_account_dir(rec.account, .Claude)))), false
-		account := strings.clone(claude_account_dir(rec.account, .Claude), context.temp_allocator)
 		cwd := strings.clone(claude_resume_cwd(rec, p), context.temp_allocator)
+		if codex_chat_cwd(p, h, cwd) && !os.is_dir(cwd) do return fail(CODEX_CHAT_GONE), false
 		id := strings.clone(rec.id, context.temp_allocator)
-		args := make([]string, len(rec.args), context.temp_allocator)
-		for a, i in rec.args do args[i] = strings.clone(a, context.temp_allocator)
-		// the saved flags are the user's to replay: anyone else's resume (Atlas, a script) starts
-		// claude with only the plugin and --resume (a flag denylist would always miss one)
-		if caller.kind != .UI do args = nil
-		r, ch := claude_open_session(p, cwd, id, args, caller, account, harness = .Claude)
+		// A saved flag is the user's to replay, never an agent's or script's.
+		args: []string
+		if caller.kind == .UI {
+			args = make([]string, len(rec.args), context.temp_allocator)
+			for a, i in rec.args do args[i] = strings.clone(a, context.temp_allocator)
+		}
+		r, ch := claude_open_session(p, cwd, id, args, caller, account, harness = h)
 		if !r.ok do return r, ch
 		return {ok = true, created_id = find_session(r.created_id).tabs[0].id}, true
 	case Claude_Session_Report:
@@ -1360,17 +1210,12 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		case "send":
 			if len(ct.held) == 0 do return fail("nothing waits"), false
 			if tab.status != .Running do return fail("Claude is not running in this tab"), false
-			switch ct.harness {
-			case .Codex:
-				// Codex: only at an idle composer per OSC 7501 and the hooks (never into a running
-				// turn: Enter would steer it); Send now skips just the wait for what the user typed
-				if w := agent_tab_wait_of(tab, ct); w != .None && w != .Typing do return fail(CODEX_WAIT_WHY[w]), false
+			spec := harness_spec(agent_tab_harness(ct.harness))
+			if spec.no_typing_text != "" do return fail(spec.no_typing_text), false
+			if spec.guard_enter {
+				// Send now skips only the wait for what the user typed.
+				if w := agent_tab_wait_of(tab, ct); w != .None && w != .Typing do return fail(spec.wait_why[w]), false
 				return claude_apply(Claude_Deliver{tab_id = c.tab_id, force = true}, caller, request_id)
-			case .Copilot:
-				if w := agent_tab_wait_of(tab, ct); w != .None && w != .Typing do return fail(COPILOT_WAIT_WHY[w]), false
-				return claude_apply(Claude_Deliver{tab_id = c.tab_id, force = true}, caller, request_id)
-			case .Agy: return fail(AGY_NO_TYPING), false
-			case .Claude, .Pi: // Claude Code's rule, below
 			}
 			// the user's call goes into whatever they typed, never into a dialog (its Enter would
 			// pick the highlighted answer) nor before Claude is up

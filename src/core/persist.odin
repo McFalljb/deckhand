@@ -311,12 +311,7 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 		// a Codex tab (codex.odin) is "codex": an older Deckhand drops it rather than start claude on its id
 		kind := enum_wire_name(tab_kind_id(tab.kind))
 		if ct, is_cl := tab.kind.(Agent_Tab); is_cl {
-			switch ct.harness {
-			case .Codex:       kind = "codex"
-			case .Agy:         kind = "agy" // an older Deckhand drops it too (never claude on its id)
-			case .Copilot:     kind = "copilot" // an older Deckhand drops it too (never claude on its id)
-			case .Claude, .Pi:
-			}
+			kind = harness_word(ct.harness)
 		}
 		ks(w, "kind", kind)
 		if held := tab_held(tab.id); held != 0 {
@@ -566,10 +561,7 @@ workspace_json :: proc() -> string {
 			if r.transcript != "" do ks(&w, "transcript", r.transcript)
 			if r.model != "" do ks(&w, "model", r.model)
 			if r.account != "" do ks(&w, "account", r.account)
-			switch r.harness {
-			case .Codex:                 kb(&w, "codex", true) // a Codex conversation (codex.odin)
-			case .Claude, .Pi, .Agy, .Copilot: // .Agy / .Copilot: never here (above)
-			}
+			if harness_is_codex(r.harness) do kb(&w, "codex", true)
 			if len(r.args) > 0 {
 				k(&w, "args")
 				write_strings(&w.b, r.args)

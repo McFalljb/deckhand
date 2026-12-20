@@ -14,6 +14,17 @@ harness_specs_invariants_and_round_trip :: proc(t: ^testing.T) {
 	for h in Harness {
 		spec := HARNESS_SPECS[h]
 		id := harness_id(h)
+		// The startup check must actually reject an absent launch hook on
+		// every row, not merely validate the derived identity tables.
+		HARNESS_SPECS[h].materialize = nil
+		problem := harness_specs_check()
+		HARNESS_SPECS[h] = spec
+		testing.expectf(t, problem != "" && spec.materialize != nil, "%v: missing materializer not detected", h)
+		testing.expect_value(t, HELD_KIND_NAMES[spec.held_kind], id)
+		if h != .Pi {
+			testing.expect(t, spec.export_subagent != nil && spec.mode_of_args != nil && spec.reload_sources != nil)
+			testing.expect_value(t, spec.started != nil, h != .Claude)
+		}
 		testing.expectf(t, id != "" && id == spec.id, "%v: id mismatch", h)
 		testing.expect_value(t, id, enum_wire_name(h))
 		testing.expectf(t, spec.name != "" && spec.title != "" && spec.short_name != "", "%v: empty names", h)
@@ -283,6 +294,6 @@ harness_adapter_methods :: proc(t: ^testing.T) {
 		for item in instructions do if item.harness == harness_id(h) do found_instruction = item.read_only == (h == .Copilot)
 		for item in agents do if item.harness == harness_id(h) do found_agent = item.can_archive == (h != .Copilot)
 		testing.expectf(t, found_instruction && found_agent, "%v: instruction %v, agent %v", h, found_instruction, found_agent)
-		testing.expect_value(t, prompt_dir(harness_id(h), fx.ir.proj_dir) != "", h == .Pi || h == .Claude)
+		testing.expect_value(t, prompt_native_dir(harness_id(h), fx.ir.proj_dir) != "", h == .Pi || h == .Claude)
 	}
 }

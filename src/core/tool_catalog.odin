@@ -103,7 +103,8 @@ Tool_Def :: struct {
 	locked:          bool,
 	default_on:      bool,
 	invalid:         bool, // restriction data that could not be read: blocked everywhere
-	shadows_bundled: bool `json:"-"`, // runtime-only: native prompt shadows a same-id bundled ("deckhand") prompt
+	shadows_bundled:   bool   `json:"-"`, // runtime-only: native/global prompt shadows a bundled ("deckhand") prompt
+	managed_shadow_id: string `json:"-"`, // runtime-only: managed prompt id ("prompt:<name>") that shadows this bundled prompt when active
 }
 
 // One stored workspace choice. origin: "user" or "template:<template id>".
@@ -238,7 +239,7 @@ catalog_note_applied :: proc(workspace, harness, digest: string, tab_id: u64 = 0
 		if catalog_store.observed == nil do catalog_store.observed = make(map[u64]Catalog_Observation, h)
 		catalog_store.observed[tab_id] = {fmt.aprintf("%s\x00%s", workspace, harness, allocator = h), strings.clone(digest, h)}
 	}
-	ui_control_plane_bump({.Stores})
+	ui_control_plane_bump({.Catalog})
 }
 
 @(private)
@@ -409,6 +410,7 @@ catalog_def_find :: proc(defs: []Tool_Def, id: string, workspace := "") -> (^Too
 catalog_workspace :: proc(f: ^Catalog_File, key: string, create := false) -> ^Catalog_Workspace {
 	for &w in f.workspaces do if w.key == key do return &w
 	if !create do return nil
+	if f.workspaces.allocator.procedure == nil do f.workspaces.allocator = context.temp_allocator
 	append(&f.workspaces, Catalog_Workspace{key = key, tools = make([dynamic]Catalog_Entry, context.temp_allocator)})
 	return &f.workspaces[len(f.workspaces) - 1]
 }
@@ -426,6 +428,7 @@ catalog_put :: proc(list: ^[dynamic]Catalog_Entry, id: string, mode: Activation_
 		return
 	}
 	if e == nil {
+		if list.allocator.procedure == nil do list.allocator = context.temp_allocator
 		append(list, Catalog_Entry{id = id})
 		e = &list[len(list) - 1]
 	}
@@ -554,6 +557,15 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 		step(&r, "restriction", "review required")
 		stop(&r, .Restricted, d.review == "rejected" ? "rejected in review" : "needs review")
 		return
+	}
+	if d.managed_shadow_id != "" && d.managed_shadow_id != id {
+		if sd, present := catalog_def_find(defs, d.managed_shadow_id, ctx.workspace); present && sd.managed_shadow_id == "" {
+			if catalog_resolve(f, defs, ctx, d.managed_shadow_id, explain = false, roots = roots).on {
+				step(&r, "restriction", fmt.tprintf("shadowed by %s", d.managed_shadow_id))
+				stop(&r, .Restricted, fmt.tprintf("shadowed by active managed prompt %s", d.managed_shadow_id))
+				return
+			}
+		}
 	}
 	step(&r, "restriction", "none")
 	global_on, global_mode := catalog_global_on(f, d)

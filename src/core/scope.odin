@@ -83,13 +83,7 @@ Caller_Runtime_Scope :: struct {
 
 scope_normalize_harness :: proc(raw: string) -> string {
 	s := strings.trim_space(raw)
-	switch {
-	case strings.equal_fold(s, "pi"):      return "pi"
-	case strings.equal_fold(s, "claude"):  return "claude"
-	case strings.equal_fold(s, "codex"):   return "codex"
-	case strings.equal_fold(s, "agy"):     return "agy"
-	case strings.equal_fold(s, "copilot"): return "copilot"
-	}
+	for h in Harness do if strings.equal_fold(s, harness_id(h)) do return harness_id(h)
 	return ""
 }
 

@@ -679,9 +679,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/reload.odin", "pkg_name", "jg.parse", "", ""},
 		{"src/core/reload.odin", "add_settings_paths", "jg.parse", "", ""},
 		{"src/core/reload.odin", "add_local", "jg.parse", "", ""},
-		{"src/core/session_info.odin", "session_facts_read", "jg.parse_string", "", ""},
-		{"src/core/sessions.odin", "header_cwd", "jg.parse", "", ""},
-		{"src/core/pi_handoff.odin", "handoff_header_fd", "jg.parse", "", ""}, // a transcript sent or taken: its first line, at most PI_HANDOFF_HEADER_MAX
+		{"src/core/transcript_pi.odin", "pi_transcript_decode_header_line", "jg.parse", "", ""}, // pi session header line (sessions.odin, session_info.odin, pi_handoff.odin; bounded by caller)
 		{"src/core/settings_files.odin", "settings_packages", "jg.parse", "", "JSON5"}, // pi's settings.json: a person edits it
 		{"src/core/pi_models.odin", "pi_settings_models", "jg.parse", "", "JSON5"}, // pi's settings.json: defaultProvider, defaultModel, enabledModels only (4 MB cap checked first)
 		{"src/core/snapshot.odin", "snapshot_unpack", "json.parse", "json_shape_ok", ""},

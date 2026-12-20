@@ -219,7 +219,7 @@ project_harness_forget :: proc(removed: map[string]bool) {
 	if !r.ok do log_fln("Deckhand: could not prune forgotten projects' harness settings")
 	if changed {
 		if ui_control_plane_undo.area == "harnesses" do ui_control_plane_undo = {}
-		ui_control_plane_bump({.Stores})
+		ui_control_plane_bump({.Harnesses})
 	}
 }
 

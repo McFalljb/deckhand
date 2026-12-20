@@ -1,6 +1,7 @@
 package lua_sandbox
 
 import "core:c"
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -217,6 +218,101 @@ ui_hash_lua_value_canonical_and_unhashable :: proc(t: ^testing.T) {
 	for expr in unhashable_exprs {
 		_, ok := eval_hash(t, vm, expr)
 		testing.expectf(t, !ok, "%s must be unhashable", expr)
+	}
+}
+
+// Every insertion order must render like explicit, already-resolved props. Include
+// array keys and irrelevant fields: neither may change the named prop walk.
+@(test)
+ui_walk_prop_order :: proc(t: ^testing.T) {
+	vm, why := ui_vm_create({trusted = true, max_mem_bytes = 512 * 1024}, context.temp_allocator)
+	if !testing.expect(t, vm != nil, why) do return
+	defer ui_vm_destroy(vm)
+	kinds := strings.builder_make(context.temp_allocator)
+	for k in uiir.Node_Kind do if k != .None do fmt.sbprintf(&kinds, "%q,", uiir.NODE_KIND_NAMES[k])
+	src := strings.concatenate({"local kinds = {", strings.to_string(kinds), `}
+	return ui.component{render = function(_, _, ctx)
+		local order = ctx.placement
+		if order == "bad" then return {t="row", _line=7, w=false, h={}, reveal=true} end
+		if order == "oom" then return ui.virtual_list{items={1}, render=function()
+			return ui.text{("x"):rep(1024*1024)}
+		end} end
+		local root = ui.column{grow=2, w=10, max_h=50}
+		if order ~= "" then for j=1,300 do root[-j] = false end end
+		for i, k in ipairs(kinds) do
+			local p = {t=k, key=k, focusable=false, dismiss=false, disabled=true}
+			if k == "surface" then p.kind, p.view = "editor", "doc:5" end
+			if k == "native" then p.kind = "approval" end
+			if k == "virtual_list" then p.items, p.render = {1}, function() return ui.text{key="ignored", "item"} end end
+			if k == "slot" then p.slot, p.fallback = "s", ui.text{"fallback"} end
+			if order == "" then
+				p.w, p.h, p.min_w, p.pad = 12, "fit", 3, {2,4,2,4}
+				p.text, p.modal = "first", true
+				if k == "text" then p.label, p.elide = "first", "middle" end
+				p.on_press, p.on_context = ui.intent("press"), ui.intent("menu")
+			else
+				for j=1,4 do
+					local op = order:sub(j,j)
+					if op == "1" then p.grow, p.text, p.on_context = 2, "second", ui.intent("menu")
+					elseif op == "2" then p.w, p[1], p.elide = 12, "first", "middle"
+					elseif op == "3" then p.h, p.on_press = "fit", ui.intent("press")
+					else p.min_w, p.pad, p.wrap = 3, {2,4}, k == "text" end
+				end
+				p[false], p[{}], p[-2], p.unknown = "ignored", true, 17, {w=false}
+				p.title, p.value, p.src, p.ref = "third", "third", "third", "third"
+			end
+			root[i] = p
+		end
+		return root
+	end}`}, context.temp_allocator)
+	if !testing.expect_value(t, ui_vm_load(vm, "m", src, "deckhand", "m.lua", context.temp_allocator), "") do return
+	input := UI_Render_In{module = "m", provider = "deckhand", trust = .Bundled, file = "m.lua"}
+	top := lua_gettop(vm.L)
+	input.placement = "bad"
+	_, err, line := ui_vm_render(vm, input, context.temp_allocator)
+	testing.expect_value(t, line, 7)
+	testing.expect(t, strings.contains(err, "w: want a number or a string"), err) // first error, not hash order
+	testing.expect_value(t, lua_gettop(vm.L), top)
+	input.placement = ""
+	want, why_render, _ := ui_vm_render(vm, input, context.temp_allocator)
+	defer uiir.tree_destroy(&want)
+	if !testing.expect(t, why_render == "", why_render) do return
+	root := want.nodes[want.root]
+	testing.expect_value(t, root.layout.w, uiir.Size{kind = .Fixed, v = 10})
+	testing.expect_value(t, root.layout.h, uiir.Size{kind = .Grow, v = 2, max = 50})
+	child := root.first_child
+	for k in uiir.Node_Kind do if k != .None {
+		n := want.nodes[child]
+		testing.expect_value(t, n.kind, k)
+		testing.expect_value(t, uiir.str_get(&want, n.text), k == .Slot ? "s" : "first")
+		testing.expect(t, !n.focus.focusable && .Disabled in n.flags)
+		testing.expect(t, n.events[.Press] != 0 && n.events[.Context] > n.events[.Press])
+		testing.expect_value(t, .No_Dismiss in n.flags, k == .Dialog || k == .Field)
+		testing.expect_value(t, .Modal in n.flags, k == .Dialog)
+		child = n.next_sibling
+	}
+	testing.expect_value(t, child, 0)
+	orders := 0
+	for a in 1 ..= 4 do for b in 1 ..= 4 do for c in 1 ..= 4 {
+		if a == b || b == c || a == c do continue
+		input.placement = fmt.tprintf("%d%d%d%d", a, b, c, 10-a-b-c)
+		got, e, _ := ui_vm_render(vm, input, context.temp_allocator)
+		defer uiir.tree_destroy(&got)
+		testing.expect_value(t, lua_gettop(vm.L), top)
+		if !testing.expect(t, e == "", e) do return
+		equal, diff := uiir.tree_equal(&want, &got)
+		if !testing.expectf(t, equal, "order %s: %s", input.placement, diff) do return
+		orders += 1
+	}
+	testing.expect_value(t, orders, 24)
+	// Exhaust memory inside the walker's item callback. Subsequent calls refuse the poisoned VM.
+	for order, i in ([]string{"oom", ""}) {
+		input.placement = order
+		failed, e, _ := ui_vm_render(vm, input, context.temp_allocator)
+		defer uiir.tree_destroy(&failed)
+		testing.expect_value(t, e, i == 0 ? "memory limit exceeded" : UI_OOM)
+		testing.expect_value(t, len(failed.nodes), 0)
+		testing.expect_value(t, lua_gettop(vm.L), top)
 	}
 }
 

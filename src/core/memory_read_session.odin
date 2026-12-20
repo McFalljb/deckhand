@@ -24,7 +24,6 @@ import "base:runtime"
 import "core:crypto/sha2"
 import "core:encoding/json"
 import "core:fmt"
-import "core:hash"
 import "core:mem/virtual"
 import "core:strings"
 import "core:sync"
@@ -32,7 +31,6 @@ import "core:sys/posix"
 import "core:thread"
 import "core:time"
 import sq "../sqlite"
-import "../zstd"
 
 // ---- commands ----
 
@@ -565,11 +563,9 @@ memory_read_transcript_turn_window :: proc(
 	start_prov: Claude_Session_Provenance
 	if !is_zst && from_turn > 1 {
 		if cp, found := memory_turn_cache_lookup(cache_key, from_turn); found && cp.offset > 0 && cp.offset < stamp.size {
-			if posix.lseek(fd, posix.off_t(cp.offset), .SET) >= 0 {
-				start_turn = cp.turn
-				start_offset = cp.offset
-				start_prov = cp.prov
-			}
+			start_turn = cp.turn
+			start_offset = cp.offset
+			start_prov = cp.prov
 		}
 	}
 
@@ -585,11 +581,7 @@ memory_read_transcript_turn_window :: proc(
 		prov:                    Claude_Session_Provenance,
 		prov_before_line:        Claude_Session_Provenance,
 		codex_subagent:          bool,
-		codex_last_role:         string,
-		codex_last_hash:         u64,
-		codex_last_len:          int,
-		codex_last_from_event:   bool,
-		codex_last_paired:       bool,
+		codex_dedup:             Codex_Turn_Dedup,
 		turns:                   ^[dynamic]Memory_Window_Turn,
 		pending_pre_tools:       [dynamic]string,
 		new_checkpoints:         [dynamic]Memory_Turn_Checkpoint,
@@ -665,557 +657,148 @@ memory_read_transcript_turn_window :: proc(
 		return true
 	}
 
-	process_line :: proc(c: ^Scan_Ctx, line: string, line_start_offset: i64, line_alloc: runtime.Allocator) -> bool {
+	process_line :: proc(ud: rawptr, line: string, line_start_offset: i64, _: bool, _: i64, line_alloc: runtime.Allocator) -> bool {
+		c := (^Scan_Ctx)(ud)
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
 		if !o_ok do return true
+		format_call :: proc(name: string, args_val: json.Value, alloc: runtime.Allocator) -> string {
+			args := memory_compact_tool_args(args_val, alloc)
+			return args != "" ? fmt.aprintf("[tool_call: %s] %s", name, args, allocator = alloc) : fmt.aprintf("[tool_call: %s]", name, allocator = alloc)
+		}
+		format_result :: proc(label, out_txt: string, alloc: runtime.Allocator) -> string {
+			comp := memory_compact_tool_output(out_txt, alloc)
+			return comp != "" ? fmt.aprintf("[tool_result: %s] %s", label, comp, allocator = alloc) : fmt.aprintf("[tool_result: %s]", label, allocator = alloc)
+		}
+
 		switch c.harness {
 		case "claude":
 			c.prov_before_line = c.prov
 			stop_sess, skip_ln := claude_session_check_provenance(&c.prov, o)
 			if stop_sess do return false
 			if skip_ln do return true
-			typ, _ := o["type"].(json.String)
-			if typ != "user" && typ != "assistant" do return true
-			if m, _ := o["isMeta"].(json.Boolean); m do return true
-			if m, _ := o["isCompactSummary"].(json.Boolean); m do return true
-			msg, msg_ok := o["message"].(json.Object)
-			if !msg_ok do return true
-			role, _ := msg["role"].(json.String)
-			if role != "user" && role != "assistant" do return true
+			ev := claude_transcript_decode_line(o, line_alloc, decode_tools = c.include_tools)
+			if ev.kind != .Message do return true
 
-			tb := strings.builder_make(line_alloc)
-			line_tools := make([dynamic]string, 0, 2, line_alloc)
-			#partial switch content in msg["content"] {
-			case json.String:
-				strings.write_string(&tb, string(content))
-			case json.Array:
-				for part in content {
-					po, pok := part.(json.Object)
-					if !pok do continue
-					pt, _ := po["type"].(json.String)
-					switch pt {
-					case "text":
-						if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
-							if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
-							strings.write_string(&tb, string(txt))
-						}
-					case "tool_use":
-						if c.include_tools {
-							tname, _ := po["name"].(json.String)
-							args := memory_compact_tool_args(po["input"], c.alloc)
-							note := args != "" ? fmt.aprintf("[tool_call: %s] %s", string(tname), args, allocator = c.alloc) : fmt.aprintf("[tool_call: %s]", string(tname), allocator = c.alloc)
-							append(&line_tools, note)
-						}
-					case "tool_result":
-						if c.include_tools {
-							is_err, _ := po["is_error"].(json.Boolean)
-							out_txt := ""
-							#partial switch rc in po["content"] {
-							case json.String:
-								out_txt = string(rc)
-							case json.Array:
-								rb := strings.builder_make(line_alloc)
-								for rp in rc {
-									if rpo, rpok := rp.(json.Object); rpok {
-										if rpt, rptok := rpo["text"].(json.String); rptok {
-											if strings.builder_len(rb) > 0 do strings.write_byte(&rb, '\n')
-											strings.write_string(&rb, string(rpt))
-										}
-									}
-								}
-								out_txt = strings.to_string(rb)
-							}
-							status := is_err ? "error" : "ok"
-							comp := memory_compact_tool_output(out_txt, c.alloc)
-							note := comp != "" ? fmt.aprintf("[tool_result: %s] %s", status, comp, allocator = c.alloc) : fmt.aprintf("[tool_result: %s]", status, allocator = c.alloc)
-							append(&line_tools, note)
-						}
-					}
-				}
-			}
-
-			txt := strings.trim_space(strings.to_string(tb))
 			keep := true
-			if txt != "" {
-				skip_prose := false
-				if role == "user" {
-					if stats_is_interrupt_text(txt) || transcript_is_automated_notice(txt) {
-						skip_prose = true
-					}
-				}
-				if !skip_prose {
-					keep = record_prose_turn(c, string(role), txt, line_start_offset)
+			if ev.text != "" {
+				if !(ev.role == "user" && (stats_is_interrupt_text(ev.text) || transcript_is_automated_notice(ev.text))) {
+					keep = record_prose_turn(c, ev.role, ev.text, line_start_offset)
 				}
 			}
-			if keep && len(line_tools) > 0 {
-				for tn in line_tools do attach_tool(c, tn)
+			if keep && c.include_tools {
+				for tu in ev.tool_uses do attach_tool(c, format_call(tu.name, tu.input, c.alloc))
+				for tr in ev.tool_results do attach_tool(c, format_result(tr.is_error ? "error" : "ok", tr.text, c.alloc))
 			}
 			return keep
 
 		case "pi":
-			typ, _ := o["type"].(json.String)
-			if typ != "message" do return true
-			msg, msg_ok := o["message"].(json.Object)
-			if !msg_ok do return true
-			role, _ := msg["role"].(json.String)
-			switch role {
+			ev := pi_transcript_decode_line(o, line_alloc, decode_tools = c.include_tools)
+			if ev.kind != .Message do return true
+			switch ev.role {
 			case "user", "assistant":
-				tb := strings.builder_make(line_alloc)
-				line_tools := make([dynamic]string, 0, 2, line_alloc)
-				#partial switch content in msg["content"] {
-				case json.String:
-					strings.write_string(&tb, string(content))
-				case json.Array:
-					for part in content {
-						po, pok := part.(json.Object)
-						if !pok do continue
-						pt, _ := po["type"].(json.String)
-						switch pt {
-						case "text":
-							if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
-								if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
-								strings.write_string(&tb, string(txt))
-							}
-						case "toolCall", "tool_use":
-							if c.include_tools && role == "assistant" {
-								tname, _ := po["name"].(json.String)
-								inp := po["arguments"]
-								if inp == nil do inp = po["input"]
-								args := memory_compact_tool_args(inp, c.alloc)
-								note := args != "" ? fmt.aprintf("[tool_call: %s] %s", string(tname), args, allocator = c.alloc) : fmt.aprintf("[tool_call: %s]", string(tname), allocator = c.alloc)
-								append(&line_tools, note)
-							}
-						}
-					}
-				}
-				txt := strings.trim_space(strings.to_string(tb))
+				txt := strings.trim_space(ev.text)
 				keep := true
 				if txt != "" {
-					skip_prose := false
-					if role == "user" && (stats_is_interrupt_text(txt) || transcript_is_automated_notice(txt)) {
-						skip_prose = true
-					}
-					if !skip_prose {
-						keep = record_prose_turn(c, string(role), txt, line_start_offset)
+					if !(ev.role == "user" && (stats_is_interrupt_text(txt) || transcript_is_automated_notice(txt))) {
+						keep = record_prose_turn(c, ev.role, txt, line_start_offset)
 					}
 				}
-				if keep && len(line_tools) > 0 {
-					for tn in line_tools do attach_tool(c, tn)
+				if keep && c.include_tools {
+					for tc in ev.tool_calls do attach_tool(c, format_call(tc.name, tc.args, c.alloc))
 				}
 				return keep
 
 			case "toolResult":
 				if c.include_tools {
-					tname, _ := msg["toolName"].(json.String)
-					is_err, _ := msg["isError"].(json.Boolean)
-					out_txt := ""
-					#partial switch rc in msg["content"] {
-					case json.String:
-						out_txt = string(rc)
-					case json.Array:
-						rb := strings.builder_make(line_alloc)
-						for rp in rc {
-							if rpo, rpok := rp.(json.Object); rpok {
-								if rpt, rptok := rpo["text"].(json.String); rptok {
-									if strings.builder_len(rb) > 0 do strings.write_byte(&rb, '\n')
-									strings.write_string(&rb, string(rpt))
-								}
-							}
-						}
-						out_txt = strings.to_string(rb)
-					}
-					status := is_err ? "error" : "ok"
-					comp := memory_compact_tool_output(out_txt, c.alloc)
-					label := string(tname) != "" ? fmt.tprintf("%s %s", string(tname), status) : status
-					note := comp != "" ? fmt.aprintf("[tool_result: %s] %s", label, comp, allocator = c.alloc) : fmt.aprintf("[tool_result: %s]", label, allocator = c.alloc)
-					attach_tool(c, note)
+					status := ev.is_error ? "error" : "ok"
+					label := ev.tool_name != "" ? fmt.tprintf("%s %s", ev.tool_name, status) : status
+					attach_tool(c, format_result(label, ev.tool_output, c.alloc))
 				}
 			}
 			return true
 
 		case "codex":
-			typ, _ := o["type"].(json.String)
-			pl, pl_ok := o["payload"].(json.Object)
-			if !pl_ok do return true
-
-			add_codex_turn :: proc(c: ^Scan_Ctx, role, txt: string, from_event: bool, line_start_offset: i64) -> bool {
-				h := hash.fnv64a(transmute([]u8)txt)
-				if c.codex_last_role != "" && c.codex_last_role == role && c.codex_last_len == len(txt) &&
-				   c.codex_last_hash == h && !c.codex_last_paired && c.codex_last_from_event != from_event {
-					c.codex_last_paired = true
-					return true
+			ev := codex_transcript_decode_line(o, line_alloc)
+			if !ev.has_payload do return true
+			#partial switch ev.kind {
+			case .Session_Meta:
+				if ev.is_subagent {
+					c.codex_subagent = true
+					return false
 				}
-				c.codex_last_role = role == "user" ? "user" : "assistant"
-				c.codex_last_hash = h
-				c.codex_last_len = len(txt)
-				c.codex_last_from_event = from_event
-				c.codex_last_paired = false
-				return record_prose_turn(c, c.codex_last_role, txt, line_start_offset)
-			}
-
-			switch typ {
-			case "session_meta":
-				if src_val, has_src := pl["source"]; has_src {
-					if _, is_str := src_val.(json.String); !is_str {
-						c.codex_subagent = true
-						return false
-					}
+			case .Message:
+				if ev.text == "" do return true
+				if ev.role == "user" && (stats_is_interrupt_text(ev.text) || transcript_is_automated_notice(ev.text)) do return true
+				if codex_turn_dedup_is_dup(&c.codex_dedup, ev.role, ev.text, ev.from_event) do return true
+				return record_prose_turn(c, ev.role, ev.text, line_start_offset)
+			case .Tool_Call:
+				if c.include_tools do attach_tool(c, format_call(ev.tool_name, ev.tool_args, c.alloc))
+			case .Tool_Output:
+				if c.include_tools {
+					status := stats_codex_output_looks_error(ev.tool_output) ? "error" : "ok"
+					attach_tool(c, format_result(status, ev.tool_output, c.alloc))
 				}
-			case "response_item":
-				pt, _ := pl["type"].(json.String)
-				switch pt {
-				case "message":
-					role, _ := pl["role"].(json.String)
-					if role != "user" && role != "assistant" do return true
-					tb := strings.builder_make(line_alloc)
-					#partial switch content in pl["content"] {
-					case json.String:
-						strings.write_string(&tb, string(content))
-					case json.Array:
-						for part in content {
-							po, pok := part.(json.Object)
-							if !pok do continue
-							part_type, _ := po["type"].(json.String)
-							if part_type != "input_text" && part_type != "output_text" && part_type != "text" do continue
-							if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
-								if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
-								strings.write_string(&tb, string(txt))
-							}
-						}
-					}
-					txt := strings.trim_space(strings.to_string(tb))
-					if txt == "" do return true
-					if role == "user" && (stats_is_interrupt_text(txt) || transcript_is_automated_notice(txt)) do return true
-					return add_codex_turn(c, string(role), txt, from_event = false, line_start_offset = line_start_offset)
-
-				case "function_call", "custom_tool_call":
-					if c.include_tools {
-						fname, _ := pl["name"].(json.String)
-						inp := pl["arguments"]
-						if inp == nil do inp = pl["input"]
-						args := memory_compact_tool_args(inp, c.alloc)
-						note := args != "" ? fmt.aprintf("[tool_call: %s] %s", string(fname), args, allocator = c.alloc) : fmt.aprintf("[tool_call: %s]", string(fname), allocator = c.alloc)
-						attach_tool(c, note)
-					}
-
-				case "function_call_output", "custom_tool_call_output":
-					if c.include_tools {
-						out_s, _ := pl["output"].(json.String)
-						is_err := stats_codex_output_looks_error(string(out_s))
-						status := is_err ? "error" : "ok"
-						comp := memory_compact_tool_output(string(out_s), c.alloc)
-						note := comp != "" ? fmt.aprintf("[tool_result: %s] %s", status, comp, allocator = c.alloc) : fmt.aprintf("[tool_result: %s]", status, allocator = c.alloc)
-						attach_tool(c, note)
-					}
-				}
-			case "event_msg":
-				pt, _ := pl["type"].(json.String)
-				role := ""
-				if pt == "user_message" do role = "user"
-				else if pt == "agent_message" do role = "assistant"
-				else do return true
-				msg_str, mok := pl["message"].(json.String)
-				if !mok do return true
-				txt := strings.trim_space(string(msg_str))
-				if txt == "" do return true
-				if role == "user" && (stats_is_interrupt_text(txt) || transcript_is_automated_notice(txt)) do return true
-				return add_codex_turn(c, role, txt, from_event = true, line_start_offset = line_start_offset)
 			}
 			return true
 
 		case "copilot":
 			// Same turn numbering as memory_chunk_copilot_transcript: user.message and top-level
 			// assistant.message (a subagent's reply, with a parentToolCallId, is skipped).
-			typ, _ := o["type"].(json.String)
-			data, data_ok := o["data"].(json.Object)
-			if typ == "" || !data_ok do return true
-			switch typ {
-			case "user.message", "assistant.message":
-				if typ == "assistant.message" {
-					if p, ok := data["parentToolCallId"].(json.String); ok && p != "" do return true
-				}
-				s, ok := data["content"].(json.String)
-				if !ok do return true
-				txt := strings.trim_space(string(s))
-				if txt == "" do return true
-				role := typ == "user.message" ? "user" : "assistant"
-				if role == "user" && (stats_is_interrupt_text(txt) || transcript_is_automated_notice(txt)) do return true
-				return record_prose_turn(c, role, txt, line_start_offset)
-
-			case "tool.execution_start":
-				if c.include_tools {
-					tname, _ := data["toolName"].(json.String)
-					if tname == "" do tname, _ = data["name"].(json.String)
-					args := memory_compact_tool_args(data["arguments"], c.alloc)
-					note := args != "" ? fmt.aprintf("[tool_call: %s] %s", string(tname), args, allocator = c.alloc) : fmt.aprintf("[tool_call: %s]", string(tname), allocator = c.alloc)
-					attach_tool(c, note)
-				}
-
-			case "tool.execution_complete":
-				if c.include_tools {
-					is_err := false
-					if ok_v, has := data["success"].(json.Boolean); has do is_err = !bool(ok_v)
-					out_txt := ""
-					if res, ok := data["result"].(json.Object); ok {
-						if s, sok := res["content"].(json.String); sok do out_txt = string(s)
-					} else if s, sok := data["result"].(json.String); sok {
-						out_txt = string(s)
-					}
-					if eo, ok := data["error"].(json.Object); ok {
-						is_err = true
-						if m, mok := eo["message"].(json.String); mok && m != "" do out_txt = string(m)
-					} else if es, ok := data["error"].(json.String); ok && es != "" {
-						is_err = true
-						out_txt = string(es)
-					}
-					status := is_err ? "error" : "ok"
-					comp := memory_compact_tool_output(out_txt, c.alloc)
-					note := comp != "" ? fmt.aprintf("[tool_result: %s] %s", status, comp, allocator = c.alloc) : fmt.aprintf("[tool_result: %s]", status, allocator = c.alloc)
-					attach_tool(c, note)
-				}
+			ev, ev_ok := copilot_transcript_decode_line(o)
+			if !ev_ok do return true
+			#partial switch ev.kind {
+			case .User_Message, .Assistant_Message:
+				if ev.text == "" do return true
+				role := ev.kind == .User_Message ? "user" : "assistant"
+				if role == "user" && (stats_is_interrupt_text(ev.text) || transcript_is_automated_notice(ev.text)) do return true
+				return record_prose_turn(c, role, ev.text, line_start_offset)
+			case .Tool_Execution_Start:
+				if c.include_tools do attach_tool(c, format_call(ev.tool_name, ev.tool_args, c.alloc))
+			case .Tool_Execution_Complete:
+				if c.include_tools do attach_tool(c, format_result(ev.tool_is_error ? "error" : "ok", ev.tool_output, c.alloc))
 			}
 			return true
 		}
 		return true
 	}
 
-	line_arena: virtual.Arena
-	_ = virtual.arena_init_growing(&line_arena)
-	defer virtual.arena_destroy(&line_arena)
-	line_alloc := virtual.arena_allocator(&line_arena)
-
-	line_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
-	defer delete(line_buf)
-	line_overflow := false
-	line_start_off := start_offset
-
-	dispatch :: proc(
-		sctx: ^Scan_Ctx,
-		line_buf: ^[dynamic]u8,
-		line_overflow: ^bool,
-		line_start_off: i64,
-		line_arena: ^virtual.Arena,
-		line_alloc: runtime.Allocator,
-	) -> bool {
-		defer {
-			clear(line_buf)
-			line_overflow^ = false
-			virtual.arena_free_all(line_arena)
-		}
-		if line_overflow^ {
-			sctx.skipped_oversized_lines += 1
-			return true
-		}
-		if len(line_buf^) == 0 do return true
-		s := strings.trim_right(string(line_buf^[:]), "\r")
-		if len(s) == 0 do return true
-		prev_temp := context.temp_allocator
-		context.temp_allocator = line_alloc
-		defer context.temp_allocator = prev_temp
-		return process_line(sctx, s, line_start_off, line_alloc)
+	on_overflow :: proc(ud: rawptr, _: bool) {
+		(^Scan_Ctx)(ud).skipped_oversized_lines += 1
 	}
 
-	is_cancelled :: proc(flag: ^bool) -> bool {
-		if flag == nil do return false
-		return sync.atomic_load(flag)
+	sres := transcript_stream_fd(fd, {
+		is_zst         = is_zst,
+		start_offset   = is_zst ? 0 : start_offset,
+		file_size      = stamp.size,
+		max_read_bytes = is_zst ? 0 : memory_read_scan_max_bytes,
+		max_out_bytes  = is_zst ? memory_read_zst_max_out_bytes : 0,
+		max_line_bytes = CLAUDE_DISK_CHUNK,
+		trim_cr        = true,
+		skip_empty     = true,
+		per_line_arena = true,
+		cancel_flag    = cancel_flag,
+		on_line        = process_line,
+		on_overflow    = on_overflow,
+		ud             = &sctx,
+	})
+
+	switch sres.err {
+	case .None:
+	case .Cancelled:         res.err = "cancelled"; return res
+	case .Zstd_Init:         res.err = "failed to initialize zstd decompressor"; return res
+	case .Zstd_Window_Limit: res.err = "failed to configure zstd window limit"; return res
+	case .Zstd_Corrupt:      res.err = "corrupt compressed transcript"; return res
+	case .Zstd_Stalled:      res.err = "stalled decompressing transcript"; return res
+	case .Zstd_Truncated:    res.err = "truncated compressed transcript"; return res
+	case .Io_Error, .Open_Failed, .Not_Regular, .Too_Large:
+		res.err = is_zst ? "failed reading compressed transcript" : "failed reading transcript"
+		return res
 	}
-
-	keep_going := true
-	if is_zst {
-		d := zstd.dctx_create()
-		if d == nil {
-			res.err = "failed to initialize zstd decompressor"
-			return res
-		}
-		defer zstd.dctx_free(d)
-		if zstd.is_error(zstd.dctx_set_parameter(d, zstd.D_WINDOW_LOG_MAX, CODEX_ZST_WINDOW_LOG_MAX)) != 0 {
-			res.err = "failed to configure zstd window limit"
-			return res
-		}
-		in_buf: [CODEX_ZST_READ]u8
-		out_chunk: [32 * 1024]u8
-		max_out := memory_read_zst_max_out_bytes
-		total_out: i64 = 0
-		last_r: uint = 0
-		saw_any := false
-		cap_reached := false
-
-		for keep_going {
-			if is_cancelled(cancel_flag) {
-				res.err = "cancelled"
-				return res
-			}
-			n := posix.read(fd, raw_data(in_buf[:]), len(in_buf))
-			if n < 0 {
-				if posix.errno() == .EINTR do continue
-				res.err = "failed reading compressed transcript"
-				return res
-			}
-			if n == 0 do break
-			saw_any = true
-
-			input := zstd.In_Buffer{raw_data(in_buf[:]), uint(n), 0}
-			for input.pos < input.size && keep_going {
-				if is_cancelled(cancel_flag) {
-					res.err = "cancelled"
-					return res
-				}
-				output := zstd.Out_Buffer{raw_data(out_chunk[:]), len(out_chunk), 0}
-				before_in, before_out := input.pos, output.pos
-				r := zstd.decompress_stream(d, &output, &input)
-				if zstd.is_error(r) != 0 {
-					res.err = "corrupt compressed transcript"
-					return res
-				}
-				last_r = r
-				if output.pos > 0 {
-					rem := max_out - total_out
-					if rem <= 0 {
-						cap_reached = true
-						keep_going = false
-						break
-					}
-					take := int(min(i64(output.pos), rem))
-					hit_cap_now := i64(output.pos) > rem
-					total_out += i64(take)
-
-					data := out_chunk[:take]
-					off := 0
-					for off < len(data) && keep_going {
-						nl := -1
-						for i in off ..< len(data) {
-							if data[i] == '\n' {
-								nl = i
-								break
-							}
-						}
-						if nl < 0 {
-							if !line_overflow {
-								if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
-									line_overflow = true
-									clear(&line_buf)
-								} else {
-									append(&line_buf, ..data[off:])
-								}
-							}
-							break
-						}
-						if !line_overflow {
-							seg := data[off:nl]
-							if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
-								line_overflow = true
-								clear(&line_buf)
-							} else {
-								append(&line_buf, ..seg)
-							}
-						}
-						keep_going = dispatch(&sctx, &line_buf, &line_overflow, 0, &line_arena, line_alloc)
-						off = nl + 1
-					}
-					if hit_cap_now && keep_going {
-						cap_reached = true
-						keep_going = false
-						clear(&line_buf)
-						break
-					}
-				}
-				if input.pos == before_in && output.pos == before_out {
-					res.err = "stalled decompressing transcript"
-					return res
-				}
-			}
-		}
-		if keep_going && !cap_reached && saw_any && last_r != 0 {
-			res.err = "truncated compressed transcript"
-			return res
-		}
-		if keep_going && !cap_reached && (len(line_buf) > 0 || line_overflow) {
-			_ = dispatch(&sctx, &line_buf, &line_overflow, 0, &line_arena, line_alloc)
-		}
-		if cap_reached {
-			res.scan_capped = true
-		}
-	} else {
-		chunk: [32 * 1024]u8
-		cur_off := start_offset
-		max_scan := memory_read_scan_max_bytes
-		total_read: i64 = 0
-		cap_reached := false
-		for keep_going {
-			if is_cancelled(cancel_flag) {
-				res.err = "cancelled"
-				return res
-			}
-			n := posix.read(fd, raw_data(chunk[:]), len(chunk))
-			if n < 0 {
-				if posix.errno() == .EINTR do continue
-				res.err = "failed reading transcript"
-				return res
-			}
-			if n == 0 do break
-			rem := max_scan - total_read
-			if rem <= 0 {
-				cap_reached = true
-				keep_going = false
-				clear(&line_buf)
-				break
-			}
-			take := int(min(i64(n), rem))
-			hit_cap_now := i64(n) > rem
-			total_read += i64(take)
-			chunk_base := cur_off
-			cur_off += i64(take)
-
-			data := chunk[:take]
-			off := 0
-			for off < len(data) && keep_going {
-				nl := -1
-				for i in off ..< len(data) {
-					if data[i] == '\n' {
-						nl = i
-						break
-					}
-				}
-				if nl < 0 {
-					if !line_overflow {
-						if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
-							line_overflow = true
-							clear(&line_buf)
-						} else {
-							append(&line_buf, ..data[off:])
-						}
-					}
-					break
-				}
-				if !line_overflow {
-					seg := data[off:nl]
-					if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
-						line_overflow = true
-						clear(&line_buf)
-					} else {
-						append(&line_buf, ..seg)
-					}
-				}
-				keep_going = dispatch(&sctx, &line_buf, &line_overflow, line_start_off, &line_arena, line_alloc)
-				off = nl + 1
-				line_start_off = chunk_base + i64(off)
-			}
-			if hit_cap_now && keep_going {
-				cap_reached = true
-				keep_going = false
-				clear(&line_buf)
-				break
-			}
-		}
-		if keep_going && !cap_reached && (len(line_buf) > 0 || line_overflow) {
-			_ = dispatch(&sctx, &line_buf, &line_overflow, line_start_off, &line_arena, line_alloc)
-		}
-		if cap_reached {
-			res.scan_capped = true
-		}
-		if len(sctx.new_checkpoints) > 0 {
-			memory_turn_cache_store(cache_key, sctx.new_checkpoints[:])
-		}
+	if sres.cap_reached {
+		res.scan_capped = true
+	}
+	if !is_zst && len(sctx.new_checkpoints) > 0 {
+		memory_turn_cache_store(cache_key, sctx.new_checkpoints[:])
 	}
 
 	if sctx.codex_subagent || claude_session_is_non_human(sctx.prov) {

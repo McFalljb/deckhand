@@ -659,12 +659,12 @@ memory_index_edits_scratch_and_codex_hardening :: proc(t: ^testing.T) {
 				mem_pi_user(proj, fmt.tprintf("cap-%d", i), fmt.tprintf("Bounded walk cap_enum_canary_6666 item %d", i))))
 		}
 
-		// Corrupt/bomb zstd fixtures rejected.
+		// Corrupt/bomb zstd fixtures rejected by shared transcript_stream_path.
 		for bad_fx in ([][]u8{#load("../../tests/codex-zst/huge-window.jsonl.zst"), #load("../../tests/codex-zst/garbage.jsonl.zst"), #load("../../tests/codex-zst/truncated.jsonl.zst")}) {
 			bp := fmt.tprintf("%s/bad.jsonl.zst", h.root)
 			_ = os.write_entire_file(bp, bad_fx)
-			_, _, ok := memory_read_codex_zst_bounded(bp, 1024*1024, 1024*1024, check_cred = false)
-			testing.expect(t, !ok)
+			_, sres := transcript_stream_path(bp, {nofollow = true}, {is_zst = true, max_read_bytes = 1024 * 1024, max_out_bytes = 1024 * 1024})
+			testing.expect(t, sres.err != .None)
 			_ = os.remove(bp)
 		}
 

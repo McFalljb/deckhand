@@ -119,7 +119,7 @@ core_live_tick :: proc() {
 	virtual.arena_destroy(&live_arena)
 	live_arena = fresh
 	state.live = live_make(virtual.arena_allocator(&live_arena))
-	ui_control_plane_input_moved() // the checklist its harness rows show
+	ui_control_plane_input_moved({.Harnesses}) // the checklist its harness rows show
 	window_state_changed()
 }
 

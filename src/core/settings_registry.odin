@@ -314,13 +314,7 @@ setting_for_row :: proc(path: string) -> ^Setting {
 	if strings.has_prefix(path, HARNESS_SETTINGS_ROW) {
 		id := "pi_status"
 		if it := harness_item(path[len(HARNESS_SETTINGS_ROW):]); it != nil {
-			switch HARNESS_MANIFEST[it.row].harness {
-			case .Pi:      id = "pi_status"
-			case .Claude:  id = "claude_status"
-			case .Codex:   id = "codex_status"
-			case .Agy:     id = "agy_status"
-			case .Copilot: id = "copilot_status"
-			}
+			id = fmt.tprintf("%s_status", harness_id(HARNESS_MANIFEST[it.row].harness))
 		}
 		return setting_by_id(id)
 	}

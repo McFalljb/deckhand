@@ -12,10 +12,12 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import jg "../jsonguard"
 
@@ -179,7 +181,7 @@ when ODIN_TEST {
 
 	@(private = "file")
 	fsnap_layer_digest :: proc(cp: ^Ui_Control_Plane, harness: string, kind: Instruction_Layer_Kind) -> (digest: string, found: bool) {
-		for p in cp.plans do if p.plan.harness == harness do for l in p.plan.layers do if l.kind == kind do return l.digest, true
+		for p in cp.plans do if p.plan.harness == harness do for l in p.plan.layers do if l.kind == kind do return strings.clone(l.digest, context.temp_allocator), true
 		return "", false
 	}
 
@@ -194,7 +196,7 @@ when ODIN_TEST {
 		for home in ([]string{f.home_dir, ""}) {
 			customization_home_override = home
 			claude_marks_forget()
-			ui_control_plane_bump({.Stores}) // what the gather reads moved
+			ui_control_plane_bump(UI_CP_STORES_PARTS) // what the gather reads moved
 			for v in FSNAP_VIEWS {
 				fsnap_view(v.focus, v.tab)
 				testing.expectf(t, fsnap_settle(), "%s (home %q): the gather completes", v.name, home) // first: every cache cold
@@ -371,7 +373,7 @@ when ODIN_TEST {
 		state.selected_project = 42
 		testing.expect(t, fsnap_settle())
 		frame_io_stall_set(f.root, 200 * time.Millisecond) // the thread's next pass is held
-		ui_control_plane_bump({.Stores}) // a command: the gather waits for the pass after it
+		ui_control_plane_bump(UI_CP_STORES_PARTS) // a command: the gather waits for the pass after it
 		ui_window_view() // the stores wait for the pass that answers the poke
 		due := 0
 		for _ in 0 ..< 5 do if ui_cp_snapshot_due() do due += 1
@@ -577,7 +579,7 @@ when ODIN_TEST {
 			id, _, err = pending_proposals_stage({kind = "customization", signature = fmt.tprintf("fsnap_%d", i), summary = "a card"})
 			testing.expect(t, err == "", err)
 		}
-		ui_control_plane_bump({.Atlas}) // a new proposal (atlas_live_state_sync)
+		ui_control_plane_bump({.Atlas_Proposals}) // a new proposal (atlas_live_state_sync)
 		fsnap_view(0, .Sessions)
 		testing.expect(t, fsnap_settle())
 		listed :: proc(id: string) -> bool {
@@ -585,18 +587,18 @@ when ODIN_TEST {
 			return false
 		}
 		testing.expect(t, ui_sup.cp.atlas.proposals.count == 2 && listed(ids[0]), "both listed")
-		before := ui_sup.atlas_key
+		before := ui_sup.cp_cache.atlas_proposals.gen
 		testing.expect(t, run_command(Proposal_Dismiss{id = ids[0]}, Caller{kind = .UI}).ok)
 		gathers := 0
 		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {
 			ui_window_view()
-			if ui_sup.atlas_key != before {
-				before = ui_sup.atlas_key
+			if ui_sup.cp_cache.atlas_proposals.gen != before {
+				before = ui_sup.cp_cache.atlas_proposals.gen
 				gathers += 1
 				testing.expectf(t, !listed(ids[0]) && ui_sup.cp.atlas.proposals.count == 1, "always: Atlas gather %d after the dismiss shows it gone (count %d)", gathers, ui_sup.cp.atlas.proposals.count)
 				if gathers == 1 do testing.expect(t, fsnap_after_now(), "and another pass after it") // bytes from before never come back
 				else if gathers >= 2 do break
-				ui_control_plane_bump({.Atlas})
+				ui_control_plane_bump({.Atlas_Proposals})
 			}
 			time.sleep(time.Millisecond)
 		}
@@ -799,8 +801,137 @@ when ODIN_TEST {
 			testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", f.proj_dir), "# project a, rewritten\n"))
 			testing.expect(t, fsnap_next_pass())
 			testing.expect_value(t, fsnap_moved(), read) // in the scope: the snapshot it holds
-			testing.expect_value(t, ui_cp_key().moved, read)
+			testing.expect_value(t, ui_cp_keys(0, "", false).moved, read)
 		}
 		testing.expect(t, ui_cp_snapshot_due(), "after it: the newer snapshot is due")
+	}
+
+	// Regression (P1): a concurrent pass that observes an external edit while a newly interested
+	// part B reads the cached entry from snapshot G0 must not lose B's first invalidation when B is
+	// merged into e.parts on the following pass (and steady-state merging with no edit must not
+	// spuriously advance B).
+	@(test)
+	fsnap_concurrent_pass_does_not_lose_new_part_invalidation :: proc(t: ^testing.T) {
+		context.allocator = tk_atlas_lock(t)
+		root := fmt.tprintf("/tmp/deckhand-fsnap-race-%d", posix.getpid())
+		os.remove_all(root)
+		defer os.remove_all(root)
+		testing.expect(t, os.make_directory_all(root) == nil)
+		f_steady := fmt.tprintf("%s/steady.txt", root)
+		f_race := fmt.tprintf("%s/race.txt", root)
+		testing.expect(t, tk_write(f_steady, "v1"))
+		testing.expect(t, tk_write(f_race, "v1"))
+
+		old_on := fsnap_on
+		fsnap_reset()
+		fsnap_on = true
+		defer {
+			fsnap_reset()
+			fsnap_on = old_on
+		}
+
+		// Run one fsnap_pass on a separate worker thread so thread-local fsnap_reading stays isolated.
+		run_pass_on_worker :: proc() {
+			th := thread.create_and_start(proc() {
+				a: virtual.Arena
+				if virtual.arena_init_growing(&a) != nil do return
+				defer virtual.arena_destroy(&a)
+				context.allocator = runtime.heap_allocator()
+				context.temp_allocator = virtual.arena_allocator(&a)
+				fsnap_pass()
+			})
+			thread.join(th)
+			thread.destroy(th)
+		}
+
+		// 1. Seed both entries under part .Catalog only (pass G1).
+		{
+			fsnap_scope()
+			fsnap_part_scope(.Catalog)
+			_, _ = path_stat(f_steady)
+			_, _ = path_stat(f_race)
+		}
+		run_pass_on_worker()
+		testing.expect_value(t, fsnap_check(), "")
+
+		// 2. Steady state: part .Instructions hits f_steady in G1 with no external edit.
+		// Merging .Instructions into e.parts on G2 must NOT spuriously advance .Instructions.
+		ins_before_steady := fsnap_part_moved(.Instructions)
+		{
+			fsnap_scope()
+			fsnap_part_scope(.Instructions)
+			_, _ = path_stat(f_steady)
+			testing.expect_value(t, fsnap_misses(), 0)
+		}
+		run_pass_on_worker()
+		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_before_steady)
+		testing.expect_value(t, fsnap_check(), "")
+
+		// 3. Concurrent race on f_race:
+		//    - Part .Instructions pins snapshot G2 and hits f_race (seen_gen = G2, 0 misses).
+		//    - Before .Instructions's scope ends, f_race changes on disk and worker pass G3 runs:
+		//      G3 advances .Catalog (changed_gen = G3) and does NOT know about .Instructions yet.
+		//    - .Instructions's scope ends (merges seen_gen = G2 into fsnap.asked) and pass G4 runs:
+		//      G4 sees moved == false on disk, yet seen_gen[.Instructions] (G2) < prev.changed_gen (G3),
+		//      so it MUST advance fsnap_part_moved(.Instructions) to G4!
+		ins_before_race := fsnap_part_moved(.Instructions)
+		cat_before_race := fsnap_part_moved(.Catalog)
+		{
+			fsnap_scope()
+			{
+				fsnap_part_scope(.Instructions)
+				k, st := path_stat(f_race)
+				testing.expect(t, k == .File && st.size == 2, "part B observed G2's pre-edit entry")
+				testing.expect_value(t, fsnap_misses(), 0)
+			}
+			// Concurrent external edit + pass G3 while part B's scope still holds G2.
+			testing.expect(t, tk_write(f_race, "v2-external-edit"))
+			run_pass_on_worker()
+			// Inside the scope, fsnap_part_moved still sees pinned G2.
+			testing.expect_value(t, fsnap_part_moved(.Catalog), cat_before_race)
+			testing.expect_value(t, fsnap_part_moved(.Instructions), ins_before_race)
+		}
+		// After scope ends (before pass G4): G3 advanced .Catalog only, not .Instructions yet,
+		// AND fsnap_scope_end MUST have set fsnap.woken = true because the entry changed after G2!
+		testing.expect(t, fsnap_part_moved(.Catalog) > cat_before_race, "pass G3 advanced .Catalog")
+		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_before_race)
+		testing.expect(t, fsnap_woken_for_test(), "fsnap_scope_end must wake worker on stale first-interest hit")
+		// Pass G4 merges .Instructions (seen_gen=G2 < changed_gen=G3) and MUST advance .Instructions.
+		run_pass_on_worker()
+		ins_after_g4 := fsnap_part_moved(.Instructions)
+		testing.expect(t, ins_after_g4 > ins_before_race, "pass G4 must advance newly interested part .Instructions")
+		testing.expect_value(t, fsnap_check(), "")
+
+		// 3b. Opposite wakeup ordering: a new part (.Settings_Skills) reads f_race from G4 and
+		//     closes its scope DURING pass G5 (after G5 drained fsnap.asked, BEFORE G5 publishes
+		//     the external edit). Pass G5's post-publish check MUST set fsnap.woken = true!
+		@(static)
+		race_file_for_hook: string
+		race_file_for_hook = f_race
+		fsnap_pass_before_publish_hook = proc() {
+			fsnap_scope()
+			fsnap_part_scope(.Settings_Skills)
+			_, _ = path_stat(race_file_for_hook)
+		}
+		defer {
+			fsnap_pass_before_publish_hook = nil
+			race_file_for_hook = ""
+		}
+		sk_before := fsnap_part_moved(.Settings_Skills)
+		testing.expect(t, tk_write(f_race, "v3-during-pass-edit"))
+		run_pass_on_worker() // G5: hook runs before publish, so fsnap.woken starts false and G5's post-publish loop must set it true
+		fsnap_pass_before_publish_hook = nil
+		testing.expect(t, fsnap_woken_for_test(), "fsnap_pass post-publish check must wake worker when a scope ended during the pass")
+		run_pass_on_worker() // G6 merges .Settings_Skills and advances it
+		sk_after_g6 := fsnap_part_moved(.Settings_Skills)
+		ins_after_g6 := fsnap_part_moved(.Instructions)
+		testing.expect(t, sk_after_g6 > sk_before, "pass G6 must advance .Settings_Skills")
+		testing.expect_value(t, fsnap_check(), "")
+
+		// 4. Subsequent idle pass G7 must NOT re-advance .Instructions or .Settings_Skills.
+		run_pass_on_worker()
+		testing.expect_value(t, fsnap_part_moved(.Instructions), ins_after_g6)
+		testing.expect_value(t, fsnap_part_moved(.Settings_Skills), sk_after_g6)
+		testing.expect_value(t, fsnap_check(), "")
 	}
 }

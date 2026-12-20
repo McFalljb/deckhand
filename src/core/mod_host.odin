@@ -1871,7 +1871,7 @@ mod_check_circuit_breaker :: proc(apply_pause := true, now_ts: i64 = 0) -> (st: 
 		if apply_pause {
 			was_paused := state.settings.mods_paused
 			state.settings.mods_paused = true
-			ui_control_plane_input_moved() // Atlas's mod list
+			ui_control_plane_input_moved({.Atlas_Mods}) // Atlas's mod list
 			mod_host_pause_all()
 			if !was_paused {
 				persist.gen += 1
@@ -2049,7 +2049,7 @@ mod_refresh :: proc(id: string, persisted_approved_hash := "", record_ledger := 
 mod_host_apply_crash_pause :: proc() {
 	mod_host_ensure_init()
 	state.settings.mods_paused = true
-	ui_control_plane_input_moved() // Atlas's mod list
+	ui_control_plane_input_moved({.Atlas_Mods}) // Atlas's mod list
 	mod_host_pause_all()
 	notify_failed("Mods", "Deckhand recovered from a crash — mods are paused. Re-enable in Atlas → Safety when ready.")
 }
@@ -2153,7 +2153,7 @@ mod_host_tick :: proc() {
 	//    mod's every call would gather it again)
 	if mod_host.uses_moved && time.tick_since(mod_host.uses_shown) >= time.Second {
 		mod_host.uses_moved, mod_host.uses_shown = false, time.tick_now()
-		ui_control_plane_bump({.Atlas})
+		ui_control_plane_bump({.Atlas_Mods})
 	}
 	// 4. Flush debounced mod metrics writes every 5 seconds.
 	if mod_host.metrics_dirty && (mod_host.last_metrics_save == {} || time.diff(mod_host.last_metrics_save, time.now()) >= MOD_METRICS_SAVE_INTERVAL) {
@@ -2182,7 +2182,7 @@ mod_record_error :: proc(mod_id, err_msg: string) -> (disabled: bool) {
 	now := time.now()._nsec / 1_000_000_000
 	r.error_count += 1
 	r.error_count_total += 1
-	ui_control_plane_input_moved() // Atlas's mod list: its errors, a blamed hold
+	ui_control_plane_input_moved({.Atlas_Mods}) // Atlas's mod list: its errors, a blamed hold
 	if now > r.last_used_ts do r.last_used_ts = now
 	if r.first_seen_ts == 0 && now > 0 do r.first_seen_ts = now
 	delete(r.last_error, a)
@@ -2197,6 +2197,7 @@ mod_record_error :: proc(mod_id, err_msg: string) -> (disabled: bool) {
 		mod_actions_remove_for_mod(mod_id)
 		mod_host_stop_mod_host(mod_id)
 		harness_overlays_deactivate_for_mod(mod_id)
+		ui_control_plane_input_moved({.Catalog, .Settings_Overlays}) // catalog_native_defs derives default_on from r.hold == .None; mod overlays deactivated
 		notify_failed(fmt.tprintf("Mod %s disabled", mod_id), fmt.tprintf("Disabled after %d errors: %s", r.error_count, r.last_error))
 		return true
 	}
@@ -3089,6 +3090,7 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 	harness_overlays_deactivate_for_mod(c.id)
 	if revert_err != "" {
 		mod_state_save()
+		ui_control_plane_input_moved({.Atlas_Mods, .Catalog, .Settings_Overlays})
 		return fail(fmt.tprintf("mod disabled; revert failed: %s", revert_err)), false
 	}
 
@@ -3233,7 +3235,7 @@ apply_mod_ui_prompt_reply :: proc(c: Mod_UI_Prompt_Reply) -> (Result, bool) {
 apply_restart_without_mods :: proc() -> (Result, bool) {
 	mod_host_ensure_init()
 	state.settings.mods_paused = true
-	ui_control_plane_input_moved() // Atlas's mod list
+	ui_control_plane_input_moved({.Atlas_Mods}) // Atlas's mod list
 	mod_host_pause_all()
 	harness_overlays_deactivate_all_mod_owned()
 	notify_failed("Mods paused", "Restarted without mods — all Lua mods are paused. Re-enable in Atlas → Safety when ready.")

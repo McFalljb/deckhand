@@ -112,11 +112,11 @@ replica_apply :: proc(r: ^State, text: string, allocator := context.allocator, b
 		if v, has := sections[SECTION_CONTROL_PLANE]; has || full do replica_cp_take(v, allocator) // a full without it: none
 	}
 	// what the control plane's gather reads in memory here: the core's checklist (live), its
-	// settings (mods paused), pi's version (reload); the projects are in its key (ui_cp_key)
-	for name in ([]string{"live", "settings", "reload"}) do if name in sections {
-		ui_control_plane_input_moved()
-		break
-	}
+	// settings (mods paused, harness defaults), pi's version (reload); projects are in per-part keys
+	cp_parts: Ui_Cp_Parts
+	if "live" in sections || "reload" in sections do cp_parts += {.Harnesses}
+	if "settings" in sections do cp_parts += {.Harnesses, .Atlas_Mods}
+	if cp_parts != {} do ui_control_plane_input_moved(cp_parts)
 	if track && (changed || before != replica_mirror_rows(r, sections)) do machines_gen^ += 1
 	return ""
 }

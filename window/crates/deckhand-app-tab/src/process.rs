@@ -31,8 +31,11 @@ pub enum Signal {
 /// Dropping it kills the group, whether the child it began with still runs or not.
 pub struct Process {
     pid: i32,
-    reaped: bool,
-    /// nothing of the group is left: its number may be another's
+    /// The leader has exited and its exit code has been read via `WNOWAIT`.
+    exited: bool,
+    /// The leader zombie has been reaped (only after no other process remains in its group, or on Drop after SIGKILL).
+    reaped: Cell<bool>,
+    /// Nothing of the group is left: its number may be another's and no further signal may go to it.
     over: Cell<bool>,
     pub events: Receiver<ProcessEvent>,
 }
@@ -61,7 +64,7 @@ mod unix {
             let pid = launch::start(program, argv, cwd, env, &theirs)?;
             drop(theirs); // the output ends with the child's ends
             let (tx, events) = async_channel::unbounded();
-            let process = Self { pid, reaped: false, over: Cell::new(false), events };
+            let process = Self { pid, exited: false, reaped: Cell::new(false), over: Cell::new(false), events };
             register(pid);
             let exited = tx.clone();
             thread::Builder::new().name(format!("app {pid} output")).spawn(move || {
@@ -88,39 +91,52 @@ mod unix {
         pub fn signal(&self, signal: Signal) {
             if !self.over.get() {
                 let signal = if signal == Signal::Term { libc::SIGTERM } else { libc::SIGKILL };
-                // SAFETY: the child is not reaped, or others of its group run: the number is its.
+                // SAFETY: `!self.over` implies `!self.reaped` (the leader is alive or an unreaped zombie),
+                // so POSIX guarantees `self.pid` cannot be reused as another process group's PGID.
                 unsafe { libc::killpg(self.pid, signal) };
             }
         }
 
-        /// Whether the child was reaped and nothing else of its group runs.
+        /// Whether the child has exited and nothing else of its group runs (reaping the leader zombie once clear).
         pub fn over(&self) -> bool {
-            if self.reaped && !self.over.get() {
-                // SAFETY: signal 0 only asks. (An error: none, or none that is ours to signal.)
-                self.over.set(unsafe { libc::killpg(self.pid, 0) } != 0);
+            if self.over.get() {
+                return true;
+            }
+            if self.exited && !group_has_others(self.pid) {
+                self.over.set(true);
+                if !self.reaped.replace(true) {
+                    // SAFETY: our own exited child, reaped once no descendants remain.
+                    unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), libc::WNOHANG) };
+                }
             }
             self.over.get()
         }
 
         /// Its exit code (128+N: signal N), once: after [`ProcessEvent::Exited`]. None: it runs.
+        /// Keeps the leader unreaped (`WNOWAIT`) until [`Self::over`] confirms no descendants remain,
+        /// preventing OS PGID reuse before group signals finish.
         pub fn reap(&mut self) -> Option<i32> {
-            if self.reaped {
+            if self.exited {
                 return None;
             }
-            let mut status = 0;
-            // SAFETY: our own child; status is a valid out value.
-            let pid = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
-            if pid == 0 {
+            // SAFETY: zeroed siginfo_t is a valid out value; `self.pid` is our unreaped child.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: as above; `WNOWAIT` inspects exit status without releasing the PID.
+            let r = unsafe { libc::waitid(libc::P_PID, self.pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+            if r != 0 {
+                // ECHILD or error: mark exited/reaped so we don't spin.
+                self.exited = true;
+                self.reaped.set(true);
+                self.over.set(true);
+                return Some(-1);
+            }
+            if info.si_pid != self.pid || ![libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&info.si_code) {
                 return None;
             }
-            self.reaped = true;
-            self.over(); // now: a free number is soon another's
-            Some(match status {
-                _ if pid != self.pid => -1,
-                s if libc::WIFEXITED(s) => libc::WEXITSTATUS(s),
-                s if libc::WIFSIGNALED(s) => 128 + libc::WTERMSIG(s),
-                _ => -1,
-            })
+            self.exited = true;
+            let code = if info.si_code == libc::CLD_EXITED { info.si_status } else { 128 + info.si_status };
+            self.over(); // reaps immediately when no descendants survived
+            Some(code)
         }
 
         /// Waits for the group to end; what is left at the deadline gets SIGKILL. For quitting,
@@ -151,10 +167,45 @@ mod unix {
         }
     }
 
+    /// True if any process other than the leader `pgid` itself still belongs to process group `pgid`.
+    #[cfg(target_os = "macos")]
+    fn group_has_others(pgid: i32) -> bool {
+        unsafe extern "C" {
+            fn proc_listpgrppids(pgrpid: libc::pid_t, buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
+        }
+        let mut pids = [0 as libc::pid_t; 8];
+        // SAFETY: `pids` is a valid writable buffer of `size_of_val(&pids)` bytes.
+        // Note: unlike `proc_listpids`, `proc_listpgrppids` returns the count of PIDs (not bytes).
+        let count = unsafe { proc_listpgrppids(pgid, pids.as_mut_ptr().cast(), std::mem::size_of_val(&pids) as libc::c_int) };
+        if count <= 0 {
+            return false;
+        }
+        let count = (count as usize).min(pids.len());
+        count > 1 || pids[0] != pgid
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn group_has_others(pgid: i32) -> bool {
+        let Ok(entries) = std::fs::read_dir("/proc") else { return false };
+        for entry in entries.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
+            if pid == pgid {
+                continue;
+            }
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+            let Some((_, after)) = stat.rsplit_once(") ") else { continue };
+            if after.split_whitespace().nth(2).and_then(|s| s.parse::<i32>().ok()) == Some(pgid) {
+                return true;
+            }
+        }
+        false
+    }
+
     impl Drop for Process {
         fn drop(&mut self) {
             self.signal(Signal::Kill);
-            if self.reaped {
+            self.over.set(true);
+            if self.reaped.replace(true) {
                 return;
             }
             let pid = self.pid;
@@ -296,7 +347,8 @@ mod other {
             true
         }
         pub fn reap(&mut self) -> Option<i32> {
-            (!std::mem::replace(&mut self.reaped, true)).then_some(-1)
+            self.reaped.set(true);
+            (!std::mem::replace(&mut self.exited, true)).then_some(-1)
         }
         pub fn stop_by(self, _: std::time::Instant) {}
     }

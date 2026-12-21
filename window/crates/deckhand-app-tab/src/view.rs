@@ -1279,23 +1279,39 @@ impl Render for AppTabView {
             let on_layout = move |_: SurfaceLayout, _: &mut Window, cx: &mut App| tab.update(cx, |tab, cx| tab.turn(cx));
             slot.element().dim(dim).on_layout(on_layout).size_full()
         });
-        let tab = cx.entity();
-        let mouse = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |_, over, window, _| listen(tab, over, window));
+        let mouse = self.visible.then(|| {
+            let tab = cx.entity();
+            canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |_, over, window, _| listen(tab, over, window))
+                .absolute()
+                .inset_0()
+        });
         div().size_full().flex().flex_col().bg(cx.kit().palette().bg.base.hsla()).child(self.bar(cx)).child(
             div()
                 .id(("app-tab", self.launch.tab_id))
                 .key_context(KEY_CONTEXT)
                 .track_focus(&self.focus)
-                .on_key_down(cx.listener(|tab, e, _, cx| tab.key_down(e, cx)))
-                .on_key_up(cx.listener(|tab, e, _, _| tab.key_up(e)))
-                .on_modifiers_changed(cx.listener(|tab, e: &ModifiersChangedEvent, _, _| tab.modifiers_changed(e.modifiers)))
+                .on_key_down(cx.listener(|tab, e, _, cx| {
+                    if tab.visible {
+                        tab.key_down(e, cx);
+                    }
+                }))
+                .on_key_up(cx.listener(|tab, e, _, _| {
+                    if tab.visible {
+                        tab.key_up(e);
+                    }
+                }))
+                .on_modifiers_changed(cx.listener(|tab, e: &ModifiersChangedEvent, _, _| {
+                    if tab.visible {
+                        tab.modifiers_changed(e.modifiers);
+                    }
+                }))
                 .relative()
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
                 .children(surface)
                 .children(self.overlay(cx))
-                .child(mouse.absolute().inset_0())
+                .children(mouse)
                 .children(self.last_words(cx)),
         )
     }

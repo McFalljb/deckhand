@@ -474,7 +474,12 @@ impl Drop for FrameRing {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+
+    /// Serializes tests that touch the main-thread-only native globals in `frames_macos.m`.
+    static NATIVE_LOCK: Mutex<()> = Mutex::new(());
 
     fn open(tab_id: u64) -> FrameRing {
         assert!(sys::test_local_open(tab_id));
@@ -499,6 +504,7 @@ mod tests {
     // No memory for a new ring: the old one's frames go on, whatever was held of it stays held.
     #[test]
     fn a_ring_the_system_refuses_leaves_the_old_one() {
+        let _lock = NATIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut ring = open(2);
         frame(&mut ring, 1);
         assert!(ring.present().is_some());
@@ -519,6 +525,7 @@ mod tests {
     // A slot whose surface cannot be drawn goes back, or three of them would end the tab.
     #[test]
     fn a_frame_that_cannot_be_drawn_gives_its_slot_back() {
+        let _lock = NATIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut ring = open(1);
         frame(&mut ring, 1);
         assert_eq!(ring.present().map(|(_, f)| f.seq), Some(1));

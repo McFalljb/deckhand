@@ -104,7 +104,8 @@ export function Answers({ session }: { session: number }) {
           Answer in its terminal
         </Button>
       ) : items.length ? null : (
-        <Reply agent={agent} />
+        // another agent leads now: what was typed was for the first
+        <Reply key={agent.tab} agent={agent} />
       )}
     </>
   );

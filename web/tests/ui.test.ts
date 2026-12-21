@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeEvent, flush, wait, withDom, type FakeElement } from "./fakedom.ts";
-import { browserMethods, openPage, pageBundle, views, type Page } from "./page.ts";
+import { browserMethods, openPage, pageBundle, pairAs, views, type Page } from "./page.ts";
 import { Kind } from "../src/wire.ts";
 
 const METHODS = browserMethods();
@@ -512,6 +512,43 @@ test("the editor: the link drops while the core moved on: the new text, with wha
   }
 });
 
+test("the editor: unpaired and paired again as another device: an edit whose answer was lost never goes again", async () => {
+  const b = await pageBundle();
+  const away = { kind: "displaced", by: "Phone" }, unpaired = { kind: "unpaired" };
+  type Step = (p: Page, root: FakeElement) => unknown;
+  const says = (s: any): Step => (p) => p.status(s);
+  const ways: [string, any, Step[]][] = [
+    ["revoked with the editor open", unpaired, []],
+    ["revoked once the view had gone", away, [says(unpaired)]],
+    // the page hears nothing of it: another tab of this browser unpaired and paired again
+    ["paired again elsewhere, the editor gone", away, []],
+    ["paired again elsewhere, the editor still shown", away, [(_, root) => tap(root, "Keep it there")]],
+  ];
+  for (const [way, first, then] of ways) {
+    for (const forgets of [true, false]) { // link.ts forgets the key, or whoami says so and it stays until the next
+      await withDom(b, async ({ root }) => {
+        const { core, p, lose, back } = await editing(b, root);
+        core.elsewhere("one\ntwo!"); // the core took it, as the first device: mine stays 0 for the next
+        if (forgets && first === unpaired) pairAs(null);
+        lose(first);
+        await flush();
+        for (const step of then) await step(p, root);
+        if (forgets) pairAs(null);
+        await flush();
+        if (p.store.getState().connection.phase === "unpaired") assert.equal(p.client.docs.parked.size, 0, `${way}: nothing kept`);
+        pairAs(2);
+        p.client.paired();
+        await back();
+        assert.equal(area(root).value, "one\ntwo!", way);
+        assert.equal(core.text, "one\ntwo!", way);
+        assert.equal(p.runs.filter((c) => c.type === "doc_edit").length, 1, `${way}: sent once, by the first device`);
+        await type(root, "one\ntwo!.");
+        assert.equal(core.text, "one\ntwo!.", `${way}: and typing goes on`);
+      });
+    }
+  }
+});
+
 test("a core that offers no document commands is sent none; one that offers no doc_edit gives a read-only editor", async () => {
   const b = await pageBundle();
   const doc = (p: Page) => [...new Set(p.runs.map((c) => c.type).filter((t) => t.startsWith("doc_")))];
@@ -596,6 +633,32 @@ test("a question asked again under its id: what was typed for the first is not t
     assert.equal(byLabel(root, "Your answer to Say more")!.value, "");
     await enter(root, "Your answer to Say more", "for the second");
     assert.deepEqual(p.runs.at(-1), { type: "action_item_answer", tab_id: 30, item_id: "q2", rev: 2, selected: [], text: "for the second" });
+  });
+});
+
+test("another agent leads the session: the reply typed for the first is not there to send", async () => {
+  const b = await pageBundle();
+  await withDom(b, async ({ root }) => {
+    const v = views();
+    const pi = { session: 3, tab: 30, harness: "pi", state: "idle", question: true }, claude = { session: 3, tab: 31, harness: "claude", state: "idle" };
+    v.agents.items = [pi, claude];
+    const p = await openPage(b, root, { profile: "compact", views: v });
+    const lead = async (rev: number, items: any[]) => (p.emit({ type: "view.delta", rev, views: { agents: { items } } }), await flush());
+    byLabel(root, "Reply")!.typeIn("for pi");
+    await flush();
+    await lead(2, [{ ...pi, model: "m2" }, claude]);
+    assert.equal(byLabel(root, "Reply")!.value, "for pi", "the same one keeps it");
+    await lead(3, [{ ...pi, question: false }, { ...claude, question: true }]);
+    assert.equal(byLabel(root, "Reply")!.value, "");
+    const sent = p.runs.length;
+    byLabel(root, "Send reply")!.click();
+    let form: any = byLabel(root, "Reply");
+    while (form.localName !== "form") form = form.parentNode;
+    form.dispatchEvent(new FakeEvent("submit", { bubbles: true }));
+    await flush();
+    assert.equal(p.runs.length, sent, "nothing to send");
+    await enter(root, "Reply", "for Claude");
+    assert.deepEqual(p.runs.at(-1), { type: "claude_prompt", tab_id: 31, text: "for Claude" });
   });
 });
 

@@ -4,6 +4,7 @@
 // command does shows at once where that is certain (a focus), its button is busy until the answer,
 // and a refusal is a toast.
 
+import { pairKey } from "../api.ts";
 import { Link, type LinkHooks, type LinkStatus, type Result, type WindowRequest } from "../link.ts";
 import { canAct, connectionNext, stillMine, type ConnectionEvent } from "../store/connection.ts";
 import { clearViews, patch, share, type AppStore } from "../store/store.ts";
@@ -55,6 +56,8 @@ export class Client {
       store: this.link.store,
       can: (type) => this.can(type),
       live: () => canAct(this.state.connection),
+      pairing: () => (this.state.connection.phase === "unpaired" ? null : pairKey()),
+      parked: new Map(),
     };
     this.offs.push(this.link.store.subscribe(() => this.syncReplica()));
   }
@@ -84,7 +87,10 @@ export class Client {
       return;
     }
     this.stream.stop();
-    if (s.kind === "unpaired") clearViews(this.store);
+    if (s.kind === "unpaired") {
+      clearViews(this.store);
+      this.docs.parked?.clear();
+    }
   }
 
   // The user's own Take view here: the only way it comes back from another window.

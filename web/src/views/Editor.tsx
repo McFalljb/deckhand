@@ -44,16 +44,12 @@ function chord(e: KeyboardEvent): string {
 }
 
 // An editor that went because the view did (the page shows who has it instead): its document, with
-// what the core has not confirmed, for the editor drawn when the view is back.
-const parked = new WeakMap<EditorLink, Map<string, DocClient>>();
+// what the core has not confirmed, is in link.parked for the editor drawn when the view is back.
+// One of another pairing is dropped.
 function docFor(link: EditorLink, target: DocTarget, key: string): DocClient {
-  const kept = parked.get(link)?.get(key);
-  parked.get(link)?.delete(key);
-  return kept ?? new DocClient(link, target, { interactive: true });
-}
-function park(link: EditorLink, key: string, client: DocClient): void {
-  if (!parked.has(link)) parked.set(link, new Map());
-  parked.get(link)!.set(key, client);
+  const kept = link.parked?.get(key);
+  link.parked?.delete(key);
+  return kept && kept.pairing === link.pairing?.() ? kept : new DocClient(link, target, { interactive: true });
 }
 
 // live: the socket commands go on, 0 none (Doc.tsx useLive): the document is opened on each.
@@ -137,7 +133,8 @@ export function Editor(props: { link: EditorLink; target: DocTarget; title?: str
       off();
       offStore?.();
       client.dispose();
-      if (link.live?.() === false) park(link, docKey, client);
+      // unpaired: this goes after the client emptied parked, so nothing is put back
+      if (link.live?.() === false && link.pairing?.() !== null) link.parked?.set(docKey, client);
     };
   }, [client]);
   useEffect(() => {

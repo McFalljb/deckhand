@@ -32,6 +32,8 @@ export interface DocLink {
   store?: { sections: Map<string, any>; subscribe(fn: () => void): () => void };
   can?(type: string): boolean; // the core takes this command from here (left out: every one)
   live?(): boolean; // commands go now (left out: always)
+  pairing?(): string | null; // which pairing (device) commands go as; null: unpaired
+  parked?: Map<string, DocClient>; // Editor.tsx: documents whose editor went with the view
 }
 
 export const FLUSH_MS = 16; // a burst of typing goes as one batch at most this often
@@ -366,12 +368,14 @@ export class DocClient {
   private needsResnap = false; // a re-snap failed: nothing goes on the stale base until one succeeds
   private domView: string | null = null; // while an IME composes: the text area's text (it is not rewritten meanwhile)
   private openArgs: OpenArgs | null = null; // what doc_open took: a re-snap opens the same
+  pairing: string | null | undefined; // the link's, that the typing here was made as
   private readonly link: DocLink;
   private readonly target: DocTarget;
   private readonly interactive: boolean;
 
   constructor(link: DocLink, target: DocTarget, opts: DocOptions = {}) {
     this.link = link;
+    this.pairing = link.pairing?.();
     this.target = target;
     this.interactive = !!opts.interactive;
     this.serial = serialOf(opts.serial) ?? WEB_DEFAULT_SERIAL;
@@ -626,6 +630,14 @@ export class DocClient {
   // failed one (rev and confirmed may not agree): the next flush tries again first.
   private resnap(): Promise<void> {
     this.counts.resnaps++;
+    // paired again as another device: mine_rev is that one's, so it cannot say what the core took
+    // of ours, and none of it goes again
+    const pairing = this.link.pairing?.();
+    if (pairing !== this.pairing) {
+      this.pairing = pairing;
+      this.saveAfterAck = null;
+      this.dropTyping();
+    }
     // a batch still in flight may be in the snapshot's text: mine_rev says (as a lost reply's)
     if (this.sent !== null && this.pending !== null && this.unsure === null) this.unsure = { ops: this.pending, rev: this.rev };
     this.sent = null;
@@ -825,13 +837,7 @@ export class DocClient {
       this.reloadConfirm = null;
       this.error = "";
       // the disk's text replaces our typing: none of it goes again
-      this.local = this.confirmed;
-      this.projected = undefined;
-      this.unsure = null;
-      this.sent = null;
-      this.pending = null;
-      if (this.flushTimer) clearTimeout(this.flushTimer);
-      this.flushTimer = null;
+      this.dropTyping();
       await this.resnap();
       return;
     }
@@ -842,6 +848,16 @@ export class DocClient {
       else this.error = `${summary} Confirm it in Deckhand's confirmation bar.`;
     } else this.error = r.error || "Could not reload";
     this.changed();
+  }
+
+  private dropTyping(): void {
+    this.local = this.confirmed;
+    this.projected = undefined;
+    this.unsure = null;
+    this.sent = null;
+    this.pending = null;
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
   }
 
   cancelReload(): void {

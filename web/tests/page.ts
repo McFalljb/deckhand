@@ -148,6 +148,12 @@ export const STATE = {
   confirmations: { pending_confirmations: [] as any[] },
 };
 
+// The page's key is this pairing's (api.ts): each one gives another. null: the browser unpaired.
+export function pairAs(n: number | null): void {
+  if (n === null) localStorage.removeItem("deckhand.key");
+  else localStorage.setItem("deckhand.key", String(n).repeat(64));
+}
+
 export interface Page {
   client: any;
   link: any;
@@ -166,6 +172,7 @@ export interface Page {
 // The page up and drawn, at a width, with those views. onRun answers a command (default: ok).
 export async function openPage(b: Bundle, root: FakeElement, opts: { profile?: "compact" | "desktop"; views?: any; state?: any; methods?: Iterable<string>; onRun?: (c: any) => any } = {}): Promise<Page> {
   b.store.setState(b.initialState(), true);
+  pairAs(1);
   const json: any[] = [], frames: any[] = [], runs: any[] = [];
   const handlers = new Map<string, Set<(m: any) => void>>();
   const channels = new Map<number, (f: any) => void>();

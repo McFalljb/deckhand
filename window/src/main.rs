@@ -7,8 +7,12 @@
 //! - `deckhand [--fresh] [--claude] [DIR]`: native GPUI window attached to `deckhand-core-serve`.
 
 mod app;
+#[cfg(feature = "test-hooks")]
+mod autotest;
+mod menubar;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
+mod protected;
 
 use deckhand_core_client::args::{self, Invocation};
 

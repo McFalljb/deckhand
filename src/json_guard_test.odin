@@ -643,6 +643,8 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/harness_manifest.odin", "pi_settings_sources", "jg.parse", "", "JSON5"}, // pi's settings.json: a person edits it
 		{"src/core/jobs.odin", "job_load", "jg.parse", "", ""},
 		{"src/core/jobs.odin", "job_load", "jg.parse", "", ""},
+		{"src/core/jobs.odin", "job_run_report_json", "jg.parse", "", ""},
+		{"src/core/jobs.odin", "job_follow_up_prompt", "jg.parse", "", ""},
 		{"src/core/jobs.odin", "ledger_ready", "jg.parse", "", ""},
 		{"src/core/jobs_handoff.odin", "job_handoff_thread", "jg.parse", "", ""}, // a handoff's items (at most HANDOFF_JSON_MAX)
 		{"src/core/jobs_run.odin", "run_event", "jg.parse_string", "transcript", ""}, // pi's JSON events

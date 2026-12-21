@@ -71,6 +71,7 @@ import {
 	riderReason,
 	seenAgyVersion,
 	signInHint,
+	supportsAutoCompactOverride,
 	supportsNoToolsFlags,
 	updateAccounts,
 	signInCommand,
@@ -157,6 +158,8 @@ export default function antigravity(pi: ExtensionAPI) {
 	let cutting = false;
 	let cutTip: string | undefined;
 	let cutFloor: number | undefined;
+	/** Set when manual /compact falls back to pi-side compaction because agy does not advertise /compact; consumed on session_compact. */
+	let pendingDetach: { ag: ReturnType<typeof createAntigravity>; sessionId: string; agySessionId?: string } | undefined;
 	const live = new Map<string, { account: Account; ag: ReturnType<typeof createAntigravity> }>();
 
 	/** The accounts as accounts.json has them now (Deckhand may have changed it), `default` first. */
@@ -168,7 +171,7 @@ export default function antigravity(pi: ExtensionAPI) {
 	 * same environment as the account's sessions, so it stores where they read: the keychain account
 	 * in the keychain, every other one in its profile (lib/agy-accounts.ts agyEnvFor).
 	 */
-	const launchOf = (a: Account, key: string | undefined, login = false, opts?: { denyListPath?: string; session?: boolean; noTools?: boolean; piAgent?: boolean }) => {
+	const launchOf = (a: Account, key: string | undefined, login = false, opts?: { denyListPath?: string; session?: boolean; noTools?: boolean; piAgent?: boolean; autoCompactThreshold?: number }) => {
 		// a Google account with no sign-in of its own would run as the keychain account's: refused
 		// (its own sign-in, `login`, is what fixes it)
 		const knownVersion = version || (agyPath ? seenAgyVersion(root, agyPath) : undefined);
@@ -176,6 +179,11 @@ export default function antigravity(pi: ExtensionAPI) {
 		const noTools = agentFlags && (opts.noTools === true || noToolsSession());
 		// Only provider sessions can mount the deckhand-pi MCP bridge, not the standalone delegate.
 		const piAgent = agentFlags && !noTools && opts.piAgent === true;
+		const autoCompactThreshold =
+			!login && opts?.session === true && supportsAutoCompactOverride(knownVersion) &&
+			typeof opts.autoCompactThreshold === "number" && Number.isSafeInteger(opts.autoCompactThreshold) && opts.autoCompactThreshold > 0
+				? opts.autoCompactThreshold
+				: undefined;
 		const managedOnly = deckhandEnv("DECKHAND_AGY_MANAGED_ONLY") === "1";
 		const p = prepareProfile(root, a, undefined, { noTools, piAgent, managedOnly }); // a folder used in place that is gone: said first
 		const rider = login ? undefined : riderReason(root, a);
@@ -183,7 +191,7 @@ export default function antigravity(pi: ExtensionAPI) {
 		// the process's own TMPDIR is made only when agy starts (and removed when it ends)
 		return {
 			args: agyArgs(p, login, { noTools, noToolsAgent: p.noToolsAgent, piAgent: p.piAgent }),
-			env: agyEnvFor(a, p, key, undefined, p.tmpDir, opts),
+			env: agyEnvFor(a, p, key, undefined, p.tmpDir, { denyListPath: opts?.denyListPath, autoCompactThreshold }),
 			makeRunDir: () => runDir(p),
 			authMethod: a.method,
 			signInHint: notSignedIn(a),
@@ -380,6 +388,7 @@ export default function antigravity(pi: ExtensionAPI) {
 
 		pi.on("session_start", async (_e: unknown, ctx: ExtensionContext) => {
 			pendingAgy = cutTip = cutFloor = undefined;
+			pendingDetach = undefined;
 			cutting = false;
 			cwd = ctx.cwd || cwd;
 			uiCtx = ctx;
@@ -395,6 +404,7 @@ export default function antigravity(pi: ExtensionAPI) {
 		pi.on("session_shutdown", async () => {
 			clearTimeout(refreshTimer);
 			stopped = true;
+			pendingDetach = undefined;
 			probeKill?.();
 			KILLERS.delete(kill);
 			try {
@@ -422,6 +432,7 @@ export default function antigravity(pi: ExtensionAPI) {
 		//   preparation has no messages to summarize (a summary of a turn's start alone).
 		// Each attempt uses up the pending agy compaction (proceed).
 		pi.on("session_before_compact", async (event, ctx) => {
+			pendingDetach = undefined;
 			const sm = ctx.sessionManager;
 			const proceed = () => {
 				pendingAgy = undefined;
@@ -444,11 +455,31 @@ export default function antigravity(pi: ExtensionAPI) {
 			const at = entry ? branch.findIndex((e: any) => e.id === entry.id) : -1;
 			if (at >= 0 && branch.findIndex((e: any) => e.id === event.preparation?.firstKeptEntryId) > at) return proceed();
 			const { r } = await compactActive(ag, ctx, event.signal);
+			if (r.status === "unsupported") {
+				if (event.preparation && !event.preparation.messagesToSummarize?.length) {
+					if (ctx.hasUI) ctx.ui.notify(compactionNotice(r), "warning");
+					return cancel;
+				}
+				const answer = entry?.type === "message" && entry.message.role === "assistant" ? entry.message : undefined;
+				pendingDetach = {
+					ag,
+					sessionId: sm.getSessionId?.() ?? "default",
+					agySessionId: typeof answer?.responseId === "string" ? answer.responseId : undefined,
+				};
+				return proceed();
+			}
 			if (r.status !== "compacted" && r.status !== "unverified" && r.status !== "no-session") {
 				if (ctx.hasUI) ctx.ui.notify(compactionNotice(r), "warning");
 				return cancel;
 			}
 			return proceed();
+		});
+		pi.on("session_compact", (_event, ctx) => {
+			if (!pendingDetach) return;
+			const sid = ctx.sessionManager.getSessionId?.() ?? "default";
+			const d = pendingDetach;
+			pendingDetach = undefined;
+			if (d.sessionId === sid) d.ag.detachSession(d.sessionId, d.agySessionId);
 		});
 		// The end of a run: pi's compaction (ctx.compact) when an agy compaction on this branch is
 		// pending (mid-turn, below the threshold after the turn, /antigravity compact), or when pi's

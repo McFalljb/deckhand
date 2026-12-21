@@ -94,6 +94,10 @@ export class AgySession {
 	/** Latest context-window occupancy and capacity from ACP `usage_update` notifications. */
 	contextUsed?: number;
 	contextSize?: number;
+	/** Slash command names last advertised by ACP `available_commands_update`, or undefined if never sent. */
+	availableCommands?: Set<string>;
+	private earlyCommands?: Map<string, Set<string>>;
+	private commandsWaiters: (() => void)[] = [];
 	private signInSeen = false;
 	private signInWaiters: ((url: string) => void)[] = [];
 	private readonly closeTimes?: CloseTimes;
@@ -207,16 +211,63 @@ export class AgySession {
 			}
 		}
 		this.sessionId = created.sessionId;
+		if (this.earlyCommands?.has(this.sessionId)) this.availableCommands = this.earlyCommands.get(this.sessionId);
+		this.earlyCommands = undefined;
 		this.configOptions = Array.isArray(created.configOptions) ? created.configOptions : [];
 		this.modes = created.modes;
 		this.models = modelsOf(created);
 		await this.setMode("default");
 	}
 
-	/** agy's session/update for this session: config_option_update, current_mode_update, usage_update. */
+	/** Whether `/compact` is available: true unless ACP advertised available commands without `"compact"`. */
+	get supportsCompactCommand(): boolean {
+		return this.availableCommands === undefined || this.availableCommands.has("compact");
+	}
+
+	/** Waits briefly for the initial ACP `available_commands_update` (e.g. right after `session/resume`). */
+	waitForAvailableCommands(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+		if (this.availableCommands !== undefined || !this.conn.alive || this.closed || signal?.aborted || timeoutMs <= 0) {
+			return Promise.resolve();
+		}
+		return new Promise<void>((resolve) => {
+			let settled = false;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", done);
+				const i = this.commandsWaiters.indexOf(done);
+				if (i >= 0) this.commandsWaiters.splice(i, 1);
+				resolve();
+			};
+			const timer = setTimeout(done, timeoutMs);
+			signal?.addEventListener("abort", done, { once: true });
+			this.commandsWaiters.push(done);
+			void this.conn.exited.then(done);
+		});
+	}
+
+	/** agy's session/update for this session: config_option_update, current_mode_update, usage_update, available_commands_update. */
 	track(p: any) {
+		const u = p?.update;
+		if (u?.sessionUpdate === "available_commands_update" && Array.isArray(u.availableCommands)) {
+			const names = new Set<string>();
+			for (const c of u.availableCommands) {
+				if (typeof c?.name === "string" && c.name.trim()) names.add(c.name.trim());
+			}
+			if (!this.sessionId) {
+				if (typeof p?.sessionId === "string" && p.sessionId) {
+					this.earlyCommands ??= new Map();
+					this.earlyCommands.set(p.sessionId, names);
+				}
+				return;
+			}
+			if (p?.sessionId !== this.sessionId) return;
+			this.availableCommands = names;
+			for (const w of this.commandsWaiters.splice(0)) w();
+			return;
+		}
 		if (!this.sessionId || p?.sessionId !== this.sessionId) return;
-		const u = p.update;
 		if (u?.sessionUpdate === "config_option_update" && Array.isArray(u.configOptions)) this.configOptions = u.configOptions;
 		else if (u?.sessionUpdate === "current_mode_update" && typeof u.currentModeId === "string" && u.currentModeId) {
 			const id = u.currentModeId;
@@ -274,7 +325,10 @@ export class AgySession {
 		const opt = configOption(this.configOptions, "model");
 		if (!opt) throw new AcpError(`This Antigravity session offers no model choice, so it cannot run '${modelId}': pick Antigravity (agy's default model) in /model`);
 		if (!selectValues(opt).some((v) => v.value === modelId)) throw new AcpError(`Antigravity model '${modelId}' is not available for this account: pick another in /model`);
-		if (opt.currentValue !== modelId) await this.setConfig(opt.id, modelId);
+		if (opt.currentValue !== modelId) {
+			await this.setConfig(opt.id, modelId);
+			this.contextSize = undefined;
+		}
 	}
 
 	/** Thinking: pi's level when agy's `thought_level` option has a value of that name (or "off" when pi turns thinking off and agy offers "off"). */

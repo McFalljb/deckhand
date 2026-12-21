@@ -379,6 +379,8 @@ actions_init :: proc "contextless" () {
 	bind("look_graphite", {detail = proc() -> string {return state.settings.theme == .Graphite ? "current" : ""}})
 	bind("look_warm", {detail = proc() -> string {return state.settings.theme == .Warm ? "current" : ""}})
 	bind("look_ghostty", {detail = proc() -> string {return state.settings.theme == .Ghostty ? "current" : ""}})
+	bind("look_standard", {detail = proc() -> string {return state.settings.theme == .Standard ? "current" : ""}})
+	bind("look_deckhand", {detail = proc() -> string {return state.settings.theme == .Deckhand ? "current" : ""}})
 	bind("appearance_system", {detail = proc() -> string {return state.settings.appearance == .System ? (state.system_light ? "current (light)" : "current (dark)") : ""}})
 	bind("appearance_light", {detail = proc() -> string {return state.settings.appearance == .Light ? "current" : ""}})
 	bind("appearance_dark", {detail = proc() -> string {return state.settings.appearance == .Dark ? "current" : ""}})

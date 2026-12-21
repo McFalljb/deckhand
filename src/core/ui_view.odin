@@ -136,10 +136,11 @@ uv_selector :: proc(name: string) -> (Ui_View_Selector, bool) {
 }
 
 // May this caller read the selector? A bundled_only one (the library: session history across
-// every account) never reaches a mod's context (view_stream.odin; the window's mod contexts get
+// every account; queued_answers, the user's drafted replies) never reaches a mod's context (view_stream.odin; the window's mod contexts get
 // the same rule from view.full's bundled_only list); an unknown selector nobody reads. Everything
 // else follows the scope's own redaction (web, hub).
 ui_view_selector_for :: proc(selector: string, caller: Caller) -> bool {
+	if selector == "queued_answers" do return caller.kind != .Mod // the bundled answer component's drafts
 	id, known := uv_selector(selector)
 	if !known do return false
 	return caller.kind != .Mod || !UI_VIEW_SELECTOR_DECLS[id].bundled_only

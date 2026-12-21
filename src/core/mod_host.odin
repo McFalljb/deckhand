@@ -359,16 +359,22 @@ mods_running_ui :: proc() -> []Mod_UI {
 	return out[:]
 }
 
-// What mods_ui_bundle_json can give moves only when this does: each known mod's id, whether it
-// runs undrifted (mod_should_run, drift) and its approved hash. In memory only (no disk read): an
-// attached window's bundle is built again only when it moved (view_stream.odin) — approve,
-// disable, reload, revert, a drift check's finding.
+// Moves at every mod_check, mod_reload, mod_approve, mod_disable and mod_revert (never reset, not
+// even by mod_host_reset): each may change what mods_running_ui finds on disk without moving a
+// record's approved hash or drift (a folder restored before a check, a candidate parked).
+mods_ui_gen: u64
+
+// What mods_ui_bundle_json can give moves only when this does: mods_ui_gen, and each known mod's
+// id, whether it runs undrifted (mod_should_run, drift) with its approved hash, whether a candidate
+// waits and its disk error. In memory only (no disk read): an attached window's bundle is built
+// again only when it moved, and sent only when its bytes differ from the last sent (view_stream.odin).
 mods_ui_bundle_stamp :: proc() -> u64 {
 	h := u64(0xcbf29ce484222325)
 	mix :: proc(h: ^u64, s: string) {
 		for i in 0 ..< len(s) do h^ = (h^ ~ u64(s[i])) * 0x100000001b3
 		h^ = (h^ ~ 0xff) * 0x100000001b3
 	}
+	mix(&h, fmt.tprint(mods_ui_gen))
 	if !mod_host.init do return h
 	mix(&h, mods_active() ? "on" : "off")
 	mix(&h, mod_mods_dir(context.temp_allocator))
@@ -379,6 +385,8 @@ mods_ui_bundle_stamp :: proc() -> u64 {
 		r := mod_host.mods[id]
 		mix(&h, id)
 		mix(&h, mod_should_run(r) && !r.drift ? r.approved.hash : "-")
+		mix(&h, r.has_candidate ? r.candidate.hash : "-")
+		mix(&h, r.disk_error)
 	}
 	return h
 }
@@ -2633,6 +2641,7 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 // gating, holds, or running bytes.
 apply_mod_check :: proc(c: Mod_Check) -> (Result, bool) {
 	mod_host_ensure_init()
+	mods_ui_gen += 1 // the window's mods.ui_bundle is looked at again (mods_ui_bundle_stamp)
 	res, ch := apply_ledger_check(Ledger_Check{kind = "mod"})
 	root := mod_mods_dir(context.temp_allocator)
 	for id, r in mod_host.mods {
@@ -2667,6 +2676,7 @@ apply_mod_check :: proc(c: Mod_Check) -> (Result, bool) {
 
 apply_mod_reload :: proc(c: Mod_Reload) -> (Result, bool) {
 	mod_host_ensure_init()
+	mods_ui_gen += 1 // the window's mods.ui_bundle is looked at again (mods_ui_bundle_stamp)
 	root := mod_mods_dir(context.temp_allocator)
 	if root == "" do return fail("no mods directory"), false
 
@@ -3044,6 +3054,7 @@ mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, wh
 
 apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 	mod_host_ensure_init()
+	mods_ui_gen += 1 // the window's mods.ui_bundle is looked at again (mods_ui_bundle_stamp)
 	if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
 	r, has := mod_host.mods[c.id]
 	if !has do return fail("unknown mod"), false
@@ -3125,6 +3136,7 @@ mod_record_disable :: proc(r: ^Mod_Record, why: string) -> bool {
 
 apply_mod_disable :: proc(c: Mod_Disable) -> (Result, bool) {
 	mod_host_ensure_init()
+	mods_ui_gen += 1 // the window's mods.ui_bundle is looked at again (mods_ui_bundle_stamp)
 	if !c.all {
 		if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
 		if c.id not_in mod_host.mods do return fail("unknown mod"), false
@@ -3175,6 +3187,7 @@ apply_mod_disable :: proc(c: Mod_Disable) -> (Result, bool) {
 
 apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 	mod_host_ensure_init()
+	mods_ui_gen += 1 // the window's mods.ui_bundle is looked at again (mods_ui_bundle_stamp)
 	if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
 	r, has := mod_host.mods[c.id]
 	if !has do return fail("unknown mod"), false

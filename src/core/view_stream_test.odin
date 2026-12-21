@@ -107,9 +107,13 @@ vst_twin :: proc(t: ^testing.T, views: map[string]string, loc := #caller_locatio
 		testing.expectf(t, views[sel] == want, "%s: the client holds %s, State projects %s", sel, views[sel], want, loc = loc)
 		n += 1
 	}
-	answers := strings.builder_make(context.temp_allocator)
-	ui_queued_answers(&answers, &state, !vs.web && !vs.hub)
-	testing.expect_value(t, views["queued_answers"], strings.to_string(answers), loc = loc)
+	if vs.caller.kind == .Mod {
+		testing.expect(t, "queued_answers" not_in views, "a mod's stream never holds the user's drafted answers", loc = loc)
+	} else {
+		answers := strings.builder_make(context.temp_allocator)
+		ui_queued_answers(&answers, &state, !vs.web && !vs.hub)
+		testing.expect_value(t, views["queued_answers"], strings.to_string(answers), loc = loc)
+	}
 	testing.expect(t, n > 10, "the twin compared the selectors", loc = loc)
 }
 
@@ -137,7 +141,7 @@ view_stream_full_then_deltas_before_results :: proc(t: ^testing.T) {
 	for sel in UI_VIEW_SELECTORS do testing.expectf(t, sel in views, "view.full has %s", sel)
 	v, _ := json.parse_string(full, allocator = context.temp_allocator)
 	bundled := v.(json.Object)["bundled_only"].(json.Array)
-	testing.expect(t, len(bundled) == 1 && bundled[0].(json.String) == "library", "view.full names the bundled_only selectors")
+	testing.expectf(t, len(bundled) == 2 && bundled[0].(json.String) == "library" && bundled[1].(json.String) == "queued_answers", "view.full names the bundled_only selectors: %v", bundled)
 	vst_twin(t, views)
 
 	// a command (queued, then at once): its view.delta first, with only what moved
@@ -202,15 +206,17 @@ view_stream_redaction_follows_the_link :: proc(t: ^testing.T) {
 	Case :: struct {
 		web, hub: bool,
 		subscribe: string,
-		paths, bundle, library: bool,
+		paths, bundle, library, local_window: bool,
 		platform: string,
 	}
 	cases := []Case{
-		{false, false, `{"type":"view.subscribe","platform":"macos"}`, true, true, true, "macos"},
-		{true, false, `{"type":"view.subscribe","platform":"macos"}`, false, false, true, "web"},
-		{false, true, `{"type":"view.subscribe","platform":"linux"}`, false, false, true, "linux"},
-		{false, false, `{"type":"view.subscribe","platform":"macos","trust":"mod"}`, true, false, false, "macos"},
-		{true, false, `{"type":"view.subscribe","trust":"mod"}`, false, false, false, "web"},
+		{false, false, `{"type":"view.subscribe","platform":"macos"}`, true, true, true, true, "macos"},
+		{true, false, `{"type":"view.subscribe","platform":"macos"}`, false, false, true, false, "web"},
+		{false, true, `{"type":"view.subscribe","platform":"linux"}`, false, false, true, false, "linux"},
+		{false, true, `{"type":"view.subscribe","platform":"macos"}`, false, false, true, false, "macos"},
+		{false, false, `{"type":"view.subscribe","platform":"macos","trust":"mod"}`, true, false, false, true, "macos"},
+		{true, false, `{"type":"view.subscribe","trust":"mod"}`, false, false, false, false, "web"},
+		{false, true, `{"type":"view.subscribe","platform":"macos","trust":"mod"}`, false, false, false, false, "macos"},
 	}
 	for c in cases {
 		l.web, l.hub = c.web, c.hub
@@ -225,6 +231,8 @@ view_stream_redaction_follows_the_link :: proc(t: ^testing.T) {
 		views := make(map[string]string, context.temp_allocator)
 		vst_apply(&views, text)
 		testing.expectf(t, ("library" in views) == c.library, "%v: the library selector", c)
+		testing.expectf(t, ("queued_answers" in views) == c.library, "%v: the drafted answers (bundled_only)", c)
+		testing.expectf(t, strings.contains(views["client"], fmt.tprintf(`"local_window":%t`, c.local_window)), "%v: %s", c, views["client"])
 		testing.expectf(t, view_stream.caller.kind == (c.library ? .UI : .Mod), "%v: the stream's caller", c)
 		vst_twin(t, views)
 	}
@@ -232,6 +240,7 @@ view_stream_redaction_follows_the_link :: proc(t: ^testing.T) {
 	// the rule itself: a mod never reads a bundled_only selector; the user does; unknown: nobody
 	testing.expect(t, !ui_view_selector_for("library", {kind = .Mod}) && ui_view_selector_for("library", {kind = .UI}))
 	testing.expect(t, ui_view_selector_for("jobs", {kind = .Mod}) && !ui_view_selector_for("nope", {kind = .UI}))
+	testing.expect(t, !ui_view_selector_for("queued_answers", {kind = .Mod}) && ui_view_selector_for("queued_answers", {kind = .UI}))
 }
 
 // mods.ui_bundle: only what mods_running_ui gives (the approved bytes, hashed), sent after the
@@ -321,4 +330,127 @@ view_stream_mods_bundle_is_approved_bytes_only :: proc(t: ^testing.T) {
 	b, n = bundle()
 	testing.expectf(t, n == 1 && json_path(b, "mods.#") == "0", "disabled: left out (%s)", b)
 	no_unapproved(t)
+}
+
+// A view.subscribe-only link (no state.subscribe): what moved without a command or a version bump
+// (window_state_changed, as a worker's result or a notification does) goes out as a view.delta at
+// the next flush, and its queued commands' delivered replies are freed (link_free_replies).
+@(test)
+view_stream_without_state_subscribe :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !vst_begin(t) do return
+	defer vst_finish(t)
+	views := make(map[string]string, context.temp_allocator)
+	l := window_link_for_test()
+	vst_send(`{"type":"view.subscribe"}`)
+	vst_apply(&views, vst_frames[0])
+	testing.expect(t, !l.subscribed, "no state stream")
+
+	// queued commands: each replied, then freed at the next flush
+	for by, i in ([]Sort_By{.Name, .Created, .Recent}) do vst_send(window_msg_command(Set_Sort{section = .Projects, by = by}, fmt.tprintf("q%d", i)))
+	inbox_drain()
+	window_link_flush()
+	testing.expect_value(t, len(l.replies), 0)
+
+	// settled: nothing more to send
+	vst_clear()
+	window_link_flush()
+	testing.expectf(t, len(vst_frames) == 0, "settled: %v", vst_types())
+	// a change with no version bump, told through window_state_changed
+	vst_clear()
+	version := state.version
+	// (the left column: none of the control plane's keys)
+	state.layout.left_open = !state.layout.left_open
+	window_state_changed()
+	testing.expect_value(t, state.version, version)
+	window_link_flush()
+	d := vst_index("view.delta")
+	if !testing.expectf(t, d >= 0, "a delta for what moved: %v", vst_types()) do return
+	moved := vst_apply(&views, vst_frames[d])
+	testing.expectf(t, strings.contains(views["desk"], fmt.tprintf(`"left_open":%t`, state.layout.left_open)), "the desk moved: %v", moved)
+	vst_twin(t, views)
+	// told once: the next flush sends nothing
+	vst_clear()
+	window_link_flush()
+	testing.expectf(t, len(vst_frames) == 0, "nothing moved since: %v", vst_types())
+}
+
+// The window's bundle is always what mods_ui_bundle_json gives after a mod command, also when no
+// record's approved hash or drift moved: a folder edited before the subscribe and restored before
+// a check, and a reload that parks a candidate (Strict) or keeps the last good after a load error
+// (the syntax check needs the mod host binary: a manifest that does not parse here). A check that changes nothing sends no second bundle.
+@(test)
+view_stream_mods_bundle_follows_checks_and_reloads :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := tk_dir(t, "vs-mods2")
+	data, home := fmt.tprintf("%s/data", root), fmt.tprintf("%s/home", root)
+	for d in ([]string{data, home}) do os.make_directory_all(d)
+	tk_env(t, "DECKHAND_DATA_DIR", data)
+	tk_env(t, "HOME", home)
+	tk_home(t, data)
+	if !vst_begin(t) do return
+	defer vst_finish(t)
+	ledger_reset(data)
+	mod_host_reset(data, no_spawn = true)
+	defer {
+		mod_host_reset()
+		ledger_reset()
+		for &n in state.notices.items do notice_free(&n)
+		delete(state.notices.items)
+		state.notices = {}
+	}
+	state.settings.mods_enabled = true
+	state.settings.dial_mods = .Strict
+	PANEL :: `return ui.component{id="vsmod.panel",render=function() return ui.text{"approved"} end}`
+	dir := fmt.tprintf("%s/mods/vsmod", data)
+	os.make_directory_all(fmt.tprintf("%s/ui", dir))
+	manifest := fmt.tprintf("%s/%s", dir, MOD_MANIFEST_FILE)
+	testing.expect(t, tk_write(manifest, "id = \"vsmod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"))
+	entry := fmt.tprintf("%s/%s", dir, MOD_ENTRY_FILE)
+	testing.expect(t, tk_write(entry, "deck.log('hi')\n"))
+	panel_path := fmt.tprintf("%s/ui/panel.lua", dir)
+	testing.expect(t, tk_write(panel_path, PANEL))
+	mod_host_on_startup()
+	testing.expect(t, run_command(Mod_Approve{id = "vsmod"}, {kind = .UI}).ok)
+	r := mod_host.mods["vsmod"]
+	if !testing.expect(t, r != nil && r.has_approved, "approved") do return
+
+	held: string // the client's bundle: the last one sent
+	bundles := 0
+	step :: proc(t: ^testing.T, held: ^string, bundles: ^int, cmd: Command, what: string, loc := #caller_location) {
+		vst_clear()
+		vst_send(window_msg_command(cmd, "m", now = true))
+		for f in vst_frames do if json_path(f, "type") == "mods.ui_bundle" {
+			held^ = strings.clone(f, context.temp_allocator)
+			bundles^ += 1
+		}
+		testing.expectf(t, held^ == mods_ui_bundle_json(), "%s: the window holds %s, the mods give %s", what, held^, mods_ui_bundle_json(), loc = loc)
+	}
+	// edited before the subscribe: the first bundle leaves it out
+	testing.expect(t, tk_write(panel_path, `return nil`))
+	vst_send(`{"type":"view.subscribe"}`)
+	for f in vst_frames do if json_path(f, "type") == "mods.ui_bundle" do held, bundles = strings.clone(f, context.temp_allocator), 1
+	testing.expectf(t, bundles == 1 && json_path(held, "mods.#") == "0", "edited on disk: left out (%s)", held)
+	// restored, then a check that finds no drift: the approved bytes go
+	testing.expect(t, tk_write(panel_path, PANEL))
+	step(t, &held, &bundles, Mod_Check{}, "restored")
+	testing.expect_value(t, json_path(held, "mods.0.files.0.source"), PANEL)
+	testing.expect_value(t, bundles, 2)
+	// nothing moved: no second bundle
+	step(t, &held, &bundles, Mod_Check{}, "unchanged")
+	testing.expect_value(t, bundles, 2)
+	// a new version reloaded under Strict: parked as a candidate, the approved one unchanged
+	approved := strings.clone(r.approved.hash, context.temp_allocator)
+	testing.expect(t, tk_write(entry, "deck.log('v2')\n"))
+	step(t, &held, &bundles, Mod_Reload{id = "vsmod"}, "candidate")
+	testing.expectf(t, r.has_candidate && r.approved.hash == approved, "Strict parks it: candidate %v", r.has_candidate)
+	testing.expect_value(t, json_path(held, "mods.#"), "0")
+	// back, then a manifest that does not parse reloaded: the last good kept, the error recorded
+	testing.expect(t, tk_write(entry, "deck.log('hi')\n"))
+	step(t, &held, &bundles, Mod_Reload{id = "vsmod"}, "back")
+	testing.expect_value(t, json_path(held, "mods.0.hash"), approved)
+	testing.expect(t, tk_write(manifest, "not valid toml"))
+	step(t, &held, &bundles, Mod_Reload{id = "vsmod"}, "load error")
+	testing.expectf(t, r.disk_error != "" && r.approved.hash == approved, "the error recorded: %q", r.disk_error)
+	testing.expect_value(t, json_path(held, "mods.#"), "0")
 }

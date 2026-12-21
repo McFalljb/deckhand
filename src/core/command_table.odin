@@ -127,7 +127,7 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "claude_restart_anyway", args = "tab_id, confirm?", does = "restart a Claude tab whose restart waits only for subagents that have reported nothing for 2 hours (their SubagentStop lost, or one long step: they may still work), with --resume <its conversation>; never done automatically; user and local non-job control (confirms under session_restart)", who = .User_Control, confirm = .Session_Restart},
 	{type = "claude_reload_later", args = "update?, harness?", does = "hide the Claude Code settings bar (update: the Claude Code update bar; harness \"codex\": the Codex settings bar) until the next change (version) and drop the restarts still waiting for idle; the user's", who = .User},
 	{type = "pi_reload_later", args = "restart?", does = "hide the hot-reload bar (restart: the pi-update bar) until the next change and drop the reloads (restarts) still waiting for idle; the user's", who = .User},
-	{type = "set_theme", args = "name", does = "the look: graphite, warm, ghostty or study06", who = .Anyone},
+	{type = "set_theme", args = "name", does = "the look: graphite, warm, ghostty, study06, standard or deckhand (Deckhand Signature)", who = .Anyone},
 	{type = "set_appearance", args = "mode", does = "light or dark: system (follows the OS), light or dark; independent of the look", who = .Anyone},
 	{type = "set_reduce_motion", args = "on", does = "no fades, slides, pulsing dots, turning marks, status flashes or copy shines", who = .Anyone},
 	{type = "set_dim_panes", args = "on", does = "split panes: the ones without the keyboard dim slightly (default on)", who = .Anyone},

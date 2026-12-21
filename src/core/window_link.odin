@@ -287,6 +287,7 @@ window_link_drain_starts :: proc() {if link != nil && link.on_drain != nil do li
 
 // Something the window shows changed (window_state_changed): the next flush looks.
 window_link_dirty :: proc() {
+	view_stream_mark_dirty() // the view stream's next flush projects again (view_stream.odin)
 	if link == nil do return
 	link.dirty = true
 }
@@ -343,11 +344,13 @@ window_link_flush :: proc(sweep := false) {
 	if link != nil && link.overflowed do link_close_overflowed()
 	// the view stream's delta goes after the state delta, on every path: before each result too
 	defer view_stream_flush(sweep)
-	if link == nil || !link.subscribed do return
+	// a view.subscribe-only client too: its delivered replies freed, the runtime synced before its delta
+	if link == nil || (!link.subscribed && !view_stream_active()) do return
 	tab_term_facts_tick(time.tick_now()) // a terminal made or gone this tick goes with this delta
 	core_live_tick() // over core.sock: what a command did to the runtime goes with its delta (core_live.odin)
 	tab_live_tick() // ...and to each tab's (core_loop.odin)
 	link_free_replies()
+	if !link.subscribed do return // the state stream only for its subscriber
 	// an over-limit state.full is built again only once State changed (not on every frame's sweep)
 	if link.need_full && link.too_large && !link.dirty && state.version == link.too_large_version do return
 	triggered := link.dirty || link.sent.version != state.version

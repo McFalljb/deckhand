@@ -21,9 +21,12 @@ package core
 //   command's view.delta always reaches the client before its result.
 // - Redaction by the link, never by what the client says: a browser's link projects with the web
 //   scope (platform "web" whatever it claimed), a hub's with the hub scope; a window's has paths.
-// - bundled_only selectors (UI_VIEW_SELECTOR_DECLS: the library's session history across accounts)
-//   never go to a mod's stream ("trust":"mod", a downgrade only: ui_view_selector_for); view.full
-//   names them so a window that feeds a mod's context from its own stream strips them too.
+// - bundled_only selectors (UI_VIEW_SELECTOR_DECLS: the library's session history across accounts;
+//   and queued_answers, the user's drafted replies) never go to a mod's stream ("trust":"mod", a
+//   downgrade only: view_stream_bundled_only); view.full names them so a window that feeds a mod's
+//   context from its own stream strips them too.
+// - What moved without a command (window_state_changed, a tick's work) marks the stream dirty
+//   (window_link_dirty -> view_stream_mark_dirty): the next flush, a tick's, sends its delta.
 // - One stream per link (a link is one client): a link that went, or another one now, drops it.
 //
 // The per-client state both this stream and the headless Lua host (ui_supervisor.odin) read lives
@@ -68,12 +71,13 @@ View_Stream :: struct {
 	sent:         [VIEW_STREAM_SLOTS]u64,
 	full_sent:    bool, // view.full went (else the next flush sends one)
 	lib_moved:    bool, // the library snapshot moved since the last projection
+	dirty:        bool, // something it shows moved without a version bump (view_stream_mark_dirty)
 	sent_version: u64,
 	sent_centre:  Pane_Centre,
 	sent_cp_rev:  u64,
 	sent_ledger:  u64,
-	mods_stamp:   u64, // mods_ui_bundle_stamp when the bundle last went
-	mods_sent:    bool,
+	mods_stamp:   u64, // mods_ui_bundle_stamp when the bundle was last looked at
+	mods_hash:    u64, // ui_view_hash of the bundle last sent (0: none)
 	fulls, deltas, bundles: int, // messages sent (tests)
 }
 
@@ -104,6 +108,25 @@ view_stream_subscribe :: proc(obj: json.Object, web, hub: bool) -> string {
 	vs.web, vs.hub = web, hub
 	vs.caller = {kind = trust == "mod" ? .Mod : .UI, web = web, hub = hub}
 	return ""
+}
+
+// The selectors' slot of queued_answers (the last): the bundled answer component's own drafts.
+VIEW_QUEUED_ANSWERS_SLOT :: len(Ui_View_Selector)
+
+// The selectors no mod stream ever gets (named in view.full): the bundled_only declarations and
+// queued_answers (the user's drafted replies: ui_queued_answers; the Lua host's BUNDLED_ONLY too).
+view_stream_bundled_only :: proc(slot: int) -> bool {
+	if slot == VIEW_QUEUED_ANSWERS_SLOT do return true
+	return UI_VIEW_SELECTOR_DECLS[Ui_View_Selector(slot)].bundled_only
+}
+
+// A stream belongs to the attached link now.
+view_stream_active :: proc() -> bool {return view_stream.serial != 0 && view_stream.serial == window_link_serial()}
+
+// Something a selector shows moved without a version bump (window_state_changed through
+// window_link_dirty, a document's highlights arriving): the next flush projects again.
+view_stream_mark_dirty :: proc() {
+	if view_stream.serial != 0 do view_stream.dirty = true
 }
 
 // The stream goes (view.unsubscribe, its link gone, a new subscribe): what it holds is freed.
@@ -177,7 +200,9 @@ view_compose_window :: proc(view: ^Ui_Control_Plane, library: ^Ui_Library) {
 view_stream_cp :: proc(vs: ^View_Stream) -> Ui_Control_Plane {
 	view := ui_supervisor_cp()^
 	frame_io_part("library, worktrees, changes")
-	if vs.web || vs.hub do view_compose_web(&view, &vs.library)
+	// a hub reads the gathered stores only: no browser checkout, Changes or library of this Mac's
+	if vs.hub do return view
+	if vs.web do view_compose_web(&view, &vs.library)
 	else do view_compose_window(&view, &vs.library)
 	return view
 }
@@ -192,9 +217,9 @@ view_stream_message :: proc(vs: ^View_Stream, scope: Ui_View_Scope, cp: ^Ui_Cont
 		uv_s(&b, `,"platform":`, vs.platform)
 		strings.write_string(&b, `,"bundled_only":[`)
 		k := 0
-		for decl in UI_VIEW_SELECTOR_DECLS do if decl.bundled_only {
+		for slot in 0 ..< VIEW_STREAM_SLOTS do if view_stream_bundled_only(slot) {
 			if k > 0 do strings.write_byte(&b, ',')
-			json_quote(&b, decl.name)
+			json_quote(&b, slot == VIEW_QUEUED_ANSWERS_SLOT ? "queued_answers" : UI_VIEW_SELECTORS[slot])
 			k += 1
 		}
 		strings.write_byte(&b, ']')
@@ -202,14 +227,14 @@ view_stream_message :: proc(vs: ^View_Stream, scope: Ui_View_Scope, cp: ^Ui_Cont
 	strings.write_string(&b, `,"views":{`)
 	for i in 0 ..< VIEW_STREAM_SLOTS {
 		sel, text, hash := "queued_answers", "", u64(0)
-		if i == len(Ui_View_Selector) {
+		if vs.caller.kind == .Mod && view_stream_bundled_only(i) do continue // never projected for a mod
+		if i == VIEW_QUEUED_ANSWERS_SLOT {
 			answers := strings.builder_make(context.temp_allocator)
 			ui_queued_answers(&answers, &state, !vs.web && !vs.hub)
 			text = strings.to_string(answers)
 			hash = ui_view_hash(text)
 		} else {
 			sel = UI_VIEW_SELECTORS[i]
-			if !ui_view_selector_for(sel, vs.caller) do continue
 			text, hash = ui_view_json(&state, sel, scope, cp)
 		}
 		assert(hash != 0, "a selector's hash is never 0 (ui_view_hash)")
@@ -237,7 +262,7 @@ view_stream_flush :: proc(sweep := false) {
 		return
 	}
 	if ui_library_poll(&vs.library) do vs.lib_moved = true
-	due := sweep || !vs.full_sent || vs.lib_moved || vs.sent_version != state.version || vs.sent_centre != pane_centre ||
+	due := sweep || !vs.full_sent || vs.lib_moved || vs.dirty || vs.sent_version != state.version || vs.sent_centre != pane_centre ||
 		vs.sent_cp_rev != ui_control_plane_rev || vs.sent_ledger != ledger_generation() || ui_cp_snapshot_due()
 	if due {
 		frame_io_scope("the core's tick") // never the disk (#635; frame_io.odin)
@@ -245,7 +270,7 @@ view_stream_flush :: proc(sweep := false) {
 		cp := view_stream_cp(vs)
 		full := !vs.full_sent
 		text, n := view_stream_message(vs, scope, &cp, full)
-		vs.lib_moved = false
+		vs.lib_moved, vs.dirty = false, false
 		vs.sent_version, vs.sent_centre, vs.sent_cp_rev, vs.sent_ledger = state.version, pane_centre, ui_control_plane_rev, ledger_generation()
 		if full || n > 0 {
 			if !window_link_send(text) {
@@ -270,10 +295,16 @@ view_stream_flush :: proc(sweep := false) {
 view_stream_mods :: proc(vs: ^View_Stream) {
 	if vs.web || vs.hub || vs.caller.kind != .UI || !vs.full_sent do return
 	stamp := mods_ui_bundle_stamp()
-	if vs.mods_sent && stamp == vs.mods_stamp do return
-	if !window_link_send(mods_ui_bundle_json()) do return // tried again at the next flush
-	vs.mods_stamp, vs.mods_sent = stamp, true
-	vs.bundles += 1
+	if vs.mods_hash != 0 && stamp == vs.mods_stamp do return
+	// what could give another bundle moved: built again, sent only when its bytes differ
+	text := mods_ui_bundle_json()
+	hash := ui_view_hash(text)
+	if hash != vs.mods_hash {
+		if !window_link_send(text) do return // tried again at the next flush
+		vs.mods_hash = hash
+		vs.bundles += 1
+	}
+	vs.mods_stamp = stamp
 }
 
 // The core's tick (ui_supervisor_tick): what moved without a command (a run's progress, a snapshot
@@ -295,6 +326,7 @@ view_stream_check :: proc(vs: ^View_Stream) {
 	assert(known(VIEW_PROFILES[:], vs.profile) && known(VIEW_PLATFORMS[:], vs.platform), "a view stream's profile or platform is unknown")
 	assert(!vs.web || vs.platform == "web", "a browser's view stream projects as the web")
 	assert(vs.caller.web == vs.web && vs.caller.hub == vs.hub, "a view stream's caller is its link's")
-	if vs.caller.kind == .Mod do for decl, id in UI_VIEW_SELECTOR_DECLS do if decl.bundled_only do assert(vs.sent[int(id)] == 0, "a mod's view stream holds a bundled_only selector")
+	if vs.caller.kind == .Mod do for slot in 0 ..< VIEW_STREAM_SLOTS do if view_stream_bundled_only(slot) do assert(vs.sent[slot] == 0, "a mod's view stream holds a bundled_only selector")
+	assert(vs.mods_hash == 0 || (!vs.web && !vs.hub && vs.caller.kind == .UI), "only the native window's stream gets mods.ui_bundle")
 	if !vs.full_sent do for h in vs.sent do assert(h == 0, "a view stream holds selectors before its view.full")
 }

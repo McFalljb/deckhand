@@ -185,6 +185,7 @@ doc_syntax_tick :: proc(docs: []^Doc, shutdown := false) {
 				d.code = {client = client, link = link, rev = d.rev}
 			}
 			ui_sup.sent_version = ~state.version
+			view_stream_mark_dirty() // its outline goes to a view.subscribe client too (view_stream.odin)
 		} else if attached && j.result.rev != d.rev {
 			// Still the same reader: its next splice uses the last delivery.
 			d.code, j.prev = j.prev, {}

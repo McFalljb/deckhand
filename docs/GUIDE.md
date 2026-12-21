@@ -5643,7 +5643,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Edit global CLAUDE.md |  | Claude Code's instructions for every project |
 | Edit project Claude settings |  | the project's `.claude/settings.json` |
 | Keyboard shortcuts | ⌘/ | the shortcuts sheet |
-| Look: Study 06, Look: Graphite, Look: Warm, Look: Ghostty |  | the look |
+| Look: Study 06, Look: Graphite, Look: Warm, Look: Ghostty, Look: Standard, Look: Deckhand Signature |  | the look (Standard and Deckhand Signature, Deckhand 2.0's looks, have Graphite's and Study 06's colours for now) |
 | Appearance: System, Appearance: Light, Appearance: Dark |  | light or dark |
 | Text size: Small, Text size: Medium, Text size: Default, Text size: Large |  | the chrome's text size |
 | Reduce motion |  | |

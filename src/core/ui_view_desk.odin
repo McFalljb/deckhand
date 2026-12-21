@@ -641,7 +641,7 @@ uv_view_client :: proc(b: ^strings.Builder, scope: Ui_View_Scope) {
 	platform := scope.platform != "" ? scope.platform : scope.web ? "web" : ODIN_OS == .Darwin ? "macos" : "linux"
 	uv_s(b, `,"platform":`, platform)
 	uv_s(b, `,"width_class":`, scope.profile == "compact" ? "narrow" : ui_view_width_class(scope.width))
-	uv_b(b, `,"caps":{"surfaces":true,"local_window":`, !scope.web && platform == "macos")
+	uv_b(b, `,"caps":{"surfaces":true,"local_window":`, !scope.web && !scope.hub && platform == "macos") // a hub views another Mac
 	strings.write_string(b, `}}`)
 }
 

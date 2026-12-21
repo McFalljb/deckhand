@@ -682,6 +682,9 @@ ui_view_client_platform :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(text, fmt.tprintf(`"width_class":"%s"`, x.class)) && strings.contains(text, `"platform":"windows"`), "%d: %s", x.width, text)
 		testing.expect(t, strings.contains(text, `"local_window":false`), "a Windows window is not this Mac's")
 	}
+	// a hub's view of another Mac is never this Mac's window, whatever platform it names
+	hub, _ := ui_view_json(&s, "client", {hub = true, platform = "macos"})
+	testing.expectf(t, strings.contains(hub, `"local_window":false`), "a hub's: %s", hub)
 }
 
 // Every look is in Settings' looks with its palette action (ui_palette.odin), and a placeholder

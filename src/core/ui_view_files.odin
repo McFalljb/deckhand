@@ -544,7 +544,8 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 			uv_b(b, `,"selected":`, true)
 			uv_b(b, `,"diff_loading":`, view.diff_loading)
 			uv_b(b, `,"showing_staged":`, changes_view_showing_staged(view, &f))
-			if browser && !view.diff_loading && view.diff_gen != 0 && !f.binary {
+			// the viewer's own diff: a browser's, or the window's view stream's
+			if view == &viewer.changes && !view.diff_loading && view.diff_gen != 0 && !f.binary {
 				uv_u(b, `,"diff_gen":`, view.diff_gen)
 				uv_s(b, `,"diff":`, view.diff)
 				uv_s(b, `,"diff_notice":`, view.notice)

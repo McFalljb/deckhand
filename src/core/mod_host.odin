@@ -217,8 +217,9 @@ Mod_Register_Action :: struct {
 }
 
 Mod_Report_Error :: struct {
-	error: string,
-	kind:  string `cmd:"omit"`,
+	error:  string,
+	kind:   string `cmd:"omit"`,
+	mod_id: string `cmd:"omit"`, // the caller's own or none (caller_may refuses another's)
 }
 
 Mod_UI_Prompt :: struct {

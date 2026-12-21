@@ -2021,8 +2021,9 @@ mod_host_out_of_memory_reload_or_removal :: proc(t: ^testing.T) {
 	}
 }
 
-// Core refuses mod_report_error from a mod without display, so it never counts that mod's errors: the
-// host's own count stops it at the third in a row, whether or not they cost it its VM.
+// A core that refuses a mod's reports (one before every mod could report its own errors: it asked for
+// display) never counts them: the host's own count stops the mod at the third in a row, whether or not
+// they cost it its VM.
 @(test)
 mod_host_stops_a_mod_whose_reports_are_refused :: proc(t: ^testing.T) {
 	bin, bin_ok := mod_test_require_host_bin(t)

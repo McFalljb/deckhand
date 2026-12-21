@@ -157,6 +157,11 @@ Changes_List.path
 Changes_List.tab_id
 Changes_Open.path
 Changes_Open.session
+Changes_Select.path
+Changes_Select.scope
+Changes_Select.staged
+Changes_Select.status
+Changes_Select.tab_id
 Changes_Stage.path
 Changes_Stage.status
 Changes_Stage.tab_id
@@ -324,6 +329,7 @@ Dry_Dock_Remove_Resource.confirm
 Dry_Dock_Remove_Resource.dock_id
 Editor_State.tab_id
 Equalize_Panes.session
+Explorer_Page.page
 Files_Collapse_All.root
 Files_Expand.expanded
 Files_Expand.path
@@ -625,6 +631,7 @@ Mod_Register_Action.title
 Mod_Reload.id
 Mod_Report_Error.error
 Mod_Report_Error.kind
+Mod_Report_Error.mod_id
 Mod_Revert.id
 Mod_Style_Clear.target_id
 Mod_Style_Clear.target_kind
@@ -826,6 +833,7 @@ Save_File.tab_id
 Search_Chats.project_id
 Search_Chats.query
 Search_Chats.serial
+Search_Project.text
 Select_Project.project_id
 Send_Text.generated
 Send_Text.tab_id

@@ -137,7 +137,9 @@ sock_free_out :: proc(t: ^Sock_Transport) {
 	t.cur, t.cur_off, t.queued = {}, 0, 0
 }
 
-sock_send :: proc(t: ^Sock_Transport, channel: u32, kind: Kind, payload: []u8) -> Send_Error {
+// dropped: the payload bytes of the queued DATA a snapshot replaced (never delivered, so the peer
+// will never credit them: the caller gives their credit back).
+sock_send :: proc(t: ^Sock_Transport, channel: u32, kind: Kind, payload: []u8, dropped: ^int = nil) -> Send_Error {
 	sync.guard(&t.mu)
 	if t.closed do return .Closed
 	if len(payload) > MAX_PAYLOAD do return .Too_Large
@@ -167,6 +169,7 @@ sock_send :: proc(t: ^Sock_Transport, channel: u32, kind: Kind, payload: []u8) -
 		for x in t.data {
 			if x.channel == channel && (x.kind == u8(Kind.Data) || x.kind == u8(Kind.Resize)) {
 				t.queued -= len(x.bytes)
+				if dropped != nil && x.kind == u8(Kind.Data) do dropped^ += len(x.bytes) - HEADER_SIZE
 				delete(x.bytes, t.allocator)
 				continue
 			}

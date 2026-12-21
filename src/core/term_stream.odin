@@ -22,7 +22,9 @@ package core
 //
 // Flow control (§5.6): DATA waits for credit; more than STREAM_BEHIND_MAX waiting, and the window
 // gets a fresh snapshot instead (snapshots are exempt from credit). A terminal replaced under a
-// stream (term_start's new terminal, a holder adopt) is sent as a snapshot too.
+// stream (term_start's new terminal, a holder adopt) is sent as a snapshot too. DATA still queued in
+// the transport when a snapshot replaces it never reaches the window: its credit comes back at once
+// (term_stream_undelivered).
 //
 // The window's copy gets no callbacks: it never answers queries (the core does, from its own
 // terminal) and never writes to the PTY itself; its input comes here as DATA.
@@ -61,7 +63,7 @@ Term_Stream :: struct {
 	from:      u64, // the stream offset pending[head] is at
 	resizes:   [dynamic]Stream_Resize, // not sent yet, in offset order
 	sent:      u64, // DATA bytes sent
-	credited:  u64, // DATA bytes the window took (CREDIT)
+	credited:  u64, // DATA bytes the window took (CREDIT), or that a snapshot replaced on their way (term_stream_undelivered)
 	need_snap: bool, // send a snapshot at the next flush (attach, a new terminal, too far behind)
 	history:   int, // history_lines asked at attach (0: all)
 	snap_max:  int, // its snapshots' bytes at most (0: a frame)
@@ -206,6 +208,15 @@ term_stream_message :: proc(type: string, obj: json.Object, id: string) {
 		if t == nil || cols < 2 || rows < 2 || cols > u64(MAX_TERM_COLS) || rows > u64(MAX_TERM_ROWS) || cw_ <= 0 || ch_ <= 0 || cw_ > 1000 || ch_ > 1000 do return
 		term_resize(t, u16(cols), u16(rows), cw_, ch_)
 	}
+}
+
+// n DATA bytes sent on channel never reach the window (a snapshot replaced them in the transport:
+// window_link_send_frame), so it never credits them: taken as its CREDIT, for a stream of ours and
+// for a relayed one (whose core counts them too). Main thread.
+term_stream_undelivered :: proc(channel: u32, n: int) {
+	credit: [4]u8
+	endian.put_u32(credit[:], .Little, u32(n))
+	term_stream_frame({channel = channel, kind = u8(cw.Kind.Credit), payload = credit[:]})
 }
 
 // A frame on a terminal channel from the window (window_link_pump). Main thread.

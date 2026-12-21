@@ -39,6 +39,9 @@ Changes_List.path
 Changes_Op_Done.what
 Changes_Open.path
 Changes_Scan_Done.root
+Changes_Select.path
+Changes_Select.scope
+Changes_Select.status
 Changes_Stage.path
 Changes_Stage.status
 Changes_Stage_Hunk.path
@@ -204,6 +207,7 @@ Mod_Register_Action.title
 Mod_Reload.id
 Mod_Report_Error.error
 Mod_Report_Error.kind
+Mod_Report_Error.mod_id
 Mod_Revert.id
 Mod_Style_Clear.target_id
 Mod_Style_Clear.target_kind

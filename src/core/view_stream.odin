@@ -34,6 +34,7 @@ package core
 // follow-ups (web_results, web_cleanup), its timers and find stepping. Ui_Supervisor embeds it
 // (`using`) until the host goes (Wave 5).
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
@@ -76,6 +77,7 @@ View_Stream :: struct {
 	sent_centre:  Pane_Centre,
 	sent_cp_rev:  u64,
 	sent_ledger:  u64,
+	filter_key:   u64, // ui_view_hash of the explorer filter last projected (a changed one: page 0)
 	mods_stamp:   u64, // mods_ui_bundle_stamp when the bundle was last looked at
 	mods_hash:    u64, // ui_view_hash of the bundle last sent (0: none)
 	fulls, deltas, bundles: int, // messages sent (tests)
@@ -159,41 +161,145 @@ view_compose_web :: proc(view: ^Ui_Control_Plane, library: ^Ui_Library) {
 	}
 	ui_library_request(library, &state, view, true)
 	root := ui_web_files_root()
-	if key := ui_view_hash(root); key != viewer.explorer_hash do viewer.explorer_hash, viewer.explorer_page = key, 0
-	view.explorer, view.explorer_page = root != "", viewer.explorer_page
+	viewer_explorer_compose(view, root)
 	if root != "" && wt_switchable_base(root) do view.worktrees = wt_repo_for(root)
 	if t := active_tab(); t != nil && t.machine == 0 do if c, ok := t.kind.(Changes_Tab); ok {
-		if web_changes_root_allowed(c.root) {
-			view.changes = changes_repo(c.root)
-			if view.changes != nil {
-				changes_ask(view.changes)
-				v := &viewer.changes
-				if v.tab_id == t.id && v.root == c.root && v.diff_gen == 0 {
-					_, f := changes_selected(v)
-					if !web_change_allowed(c.root, f) do web_changes_clear(v)
-					else do changes_diff_start(v)
-				}
-			}
-		}
+		if web_changes_root_allowed(c.root) do viewer_changes_compose(view, t.id, c.root, web = true)
 	}
 	view.jobs = jobs_view() // in memory: every send (a run going now moves every second)
 }
 
 // The window's control plane for one projection: the gathered stores, with what the window used to
-// add itself (ui_window_view): its editor outline, the library, the explorer, the checkout's
-// worktrees, a Changes tab's model and view, the jobs.
+// add itself (ui_window_view): its editor outline, the library, the explorer's page, the project
+// search, the checkout's worktrees, a Changes tab's model and this viewer's selection, the jobs.
 view_compose_window :: proc(view: ^Ui_Control_Plane, library: ^Ui_Library) {
 	if t := active_tab(); t != nil && t.machine == 0 && tab_kind_name(t.kind) == "editor" do view.outline = doc_syntax_outline(t.id)
 	ui_library_request(library, &state, view, false)
 	root := uv_files_root(&state)
-	view.explorer, view.explorer_page = root != "" && state.layout.left_tab == .Files, 0
+	viewer_explorer_compose(view, root)
+	view.explorer &&= state.layout.left_tab == .Files
+	if root != "" && viewer.search.root == root do view.search = viewer.search.hits[:]
 	if root != "" do view.worktrees = wt_repo_for(root)
 	if t := active_tab(); t != nil && t.machine == 0 do if c, ok := t.kind.(Changes_Tab); ok {
-		view.changes = changes_repo(c.root)
-		changes_ask(view.changes)
-		view.changes_view = changes_view(t.id)
+		viewer_changes_compose(view, t.id, c.root, web = false)
+		view.changes_view = &viewer.changes
 	}
 	view.jobs = jobs_view()
+}
+
+// ---- the viewer's own state (Viewer_Runtime, viewport.odin): what this window or browser looks
+// at, never saved and never another viewer's. The commands that move it (changes_select,
+// explorer_page, search_project) and its share of each projection. ----
+
+// Selects a listed change of the active Changes tab: files.changes.files[] marks it selected and
+// streams its diff once read. (path, scope, status) names the row, as the projection lists it.
+Changes_Select :: struct {
+	tab_id: u64,
+	path:   string,
+	scope:  string, // "uncommitted" | "committed"
+	status: string, // "M" "A" "D" "R" "U" "untracked"
+	staged: bool `cmd:"omit"`, // a partly staged file: its staged hunks (else the unstaged ones)
+}
+// The page of files.visible to show (0-based; past the last: the last).
+Explorer_Page :: struct {
+	page: int,
+}
+// Literal text search in the explorer's checkout: files.search_results fills as it goes. "": none.
+Search_Project :: struct {
+	text: string `cmd:"red=len"`,
+}
+
+EXPLORER_PAGE_LAST :: (FILES_ROWS_MAX - 1) / UI_VIEW_EXPLORER_PAGE_MAX
+SEARCH_PROJECT_MAX :: 4096
+// The most of one diff a direct client gets (about CHANGES_LINES_STEP lines): the whole files
+// selector goes again whenever it moves.
+VIEW_DIFF_MAX :: 256 * 1024
+
+// The attached window's or browser's own user only (caller_may): nobody else has a view here.
+viewer_apply :: proc(cmd: Command, caller: Caller) -> Result {
+	if caller.web_device != viewport_live do return fail("the view changed")
+	why := ""
+	#partial switch c in cmd {
+	case Changes_Select:
+		why = viewer_changes_select(c, caller.web)
+	case Explorer_Page:
+		if c.page < 0 || c.page > EXPLORER_PAGE_LAST do return fail("invalid page")
+		viewer.explorer_page = c.page
+	case Search_Project:
+		if len(c.text) > SEARCH_PROJECT_MAX do return fail("search text too long (max 4096 bytes)")
+		// a browser's results show while its search has the focus (uv_ide)
+		if caller.web && state.focus_widget != "project_search" do return fail("open project search first (set_focus project_search)")
+		why = ui_search_start(&viewer.search, caller.web ? ui_web_files_root() : uv_files_root(&state), c.text, runtime.heap_allocator())
+	}
+	if why != "" do return fail(why)
+	view_stream_mark_dirty()
+	return {ok = true}
+}
+
+// changes_select for this viewer: "" or why not. A browser's checkout and paths are authorized
+// afresh; a credential or binary file is only a browser's refusal (the window lists it, no diff).
+viewer_changes_select :: proc(c: Changes_Select, web: bool) -> string {
+	tab := active_tab()
+	if tab == nil || tab.id != c.tab_id || tab.machine != 0 do return "Not the active local tab"
+	ct, ok := tab.kind.(Changes_Tab)
+	if !ok || web && !web_changes_root_allowed(ct.root) do return "Checkout changed"
+	status := change_status_of_wire(c.status)
+	if status == 0 || (c.scope != "committed" && c.scope != "uncommitted") do return "Invalid change"
+	f := changes_find(changes_repo(ct.root), c.path, c.scope == "committed" ? .Committed : .Uncommitted, status)
+	if f == nil || web && !web_change_allowed(ct.root, f) do return "Change unavailable"
+	v := &viewer.changes
+	if v.tab_id != tab.id || v.root != ct.root {
+		web_changes_clear(v)
+		v.tab_id, v.root = tab.id, strings.clone(ct.root, runtime.heap_allocator())
+	}
+	changes_select(v, f.path, f.scope, f.status, c.staged && f.staged == .Partly)
+	return ""
+}
+
+// The Changes tab's model and this viewer's selection in it, read again after a scan (diff_gen 0:
+// changes_scan_done). A path that is listed under another status now (staged, unstaged) stays
+// selected; one that went, or that a browser may no longer read, is let go.
+@(private = "file")
+viewer_changes_compose :: proc(view: ^Ui_Control_Plane, tab_id: u64, root: string, web: bool) {
+	view.changes = changes_repo(root)
+	if view.changes == nil do return
+	changes_ask(view.changes)
+	v := &viewer.changes
+	if v.tab_id != tab_id || v.root != root || v.sel_path == "" || v.diff_gen != 0 do return
+	_, f := changes_selected(v)
+	if f == nil do f = changes_find(view.changes, v.sel_path, v.sel_scope)
+	if f == nil || web && !web_change_allowed(root, f) do web_changes_clear(v)
+	else do changes_select(v, f.path, f.scope, f.status)
+}
+
+// The explorer's page: the first again when its checkout is another one.
+@(private = "file")
+viewer_explorer_compose :: proc(view: ^Ui_Control_Plane, root: string) {
+	if key := ui_view_hash(root); key != viewer.explorer_hash do viewer.explorer_hash, viewer.explorer_page = key, 0
+	view.explorer, view.explorer_page = root != "", viewer.explorer_page
+}
+
+// The explorer filter's ranking goes on a slice (≤ 1 ms, cached names only), and a changed filter
+// shows its first page. True: the rows moved.
+@(private = "file")
+view_stream_filter_step :: proc(vs: ^View_Stream) -> bool {
+	if vs.hub do return false
+	if key := ui_view_hash(state.files.filter); key != vs.filter_key {
+		if vs.filter_key != 0 do viewer.explorer_page = 0
+		vs.filter_key = key
+	}
+	files := vs.web ? &viewer.files : &files_ui
+	if state.layout.left_tab != .Files || (state.files.filter == "" && files.filter.query == "") do return false
+	return files_filter_step(files, vs.web ? ui_web_files_root() : uv_files_root(&state), state.files.filter)
+}
+
+// The project search goes on a slice (3 ms), a browser's while its search has the focus.
+@(private = "file")
+view_stream_search_step :: proc(vs: ^View_Stream) {
+	s := &viewer.search
+	if vs.hub || s.root == "" || s.next < 0 || vs.web && state.focus_widget != "project_search" do return
+	// web: the cached list and no links, the window's too (the core's tick never waits for git)
+	if ui_search_step(s, vs.web ? ui_web_files_root() : uv_files_root(&state), web = true) do vs.dirty = true
 }
 
 // The stream's control plane now (temp: its pointers live in the gather's arenas).
@@ -262,6 +368,7 @@ view_stream_flush :: proc(sweep := false) {
 		return
 	}
 	if ui_library_poll(&vs.library) do vs.lib_moved = true
+	if view_stream_filter_step(vs) do vs.dirty = true
 	due := sweep || !vs.full_sent || vs.lib_moved || vs.dirty || vs.sent_version != state.version || vs.sent_centre != pane_centre ||
 		vs.sent_cp_rev != ui_control_plane_rev || vs.sent_ledger != ledger_generation() || ui_cp_snapshot_due()
 	if due {
@@ -310,7 +417,9 @@ view_stream_mods :: proc(vs: ^View_Stream) {
 // The core's tick (ui_supervisor_tick): what moved without a command (a run's progress, a snapshot
 // that became ready, the library's worker) goes out now.
 view_stream_tick :: proc() {
-	if view_stream.serial != 0 do view_stream_flush()
+	if view_stream.serial == 0 do return
+	if view_stream_active() do view_stream_search_step(&view_stream)
+	view_stream_flush()
 }
 
 // The stream's invariants (tests run it at every flush): a stream belongs to the attached link,

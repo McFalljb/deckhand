@@ -574,8 +574,10 @@ window_link_send_text :: proc(text: string) -> bool {
 window_link_send_frame :: proc(channel: u32, kind: cw.Kind, payload: []u8) -> cw.Send_Error {
 	if link == nil || link.overflowed do return .Closed
 	if link.sock != nil {
-		e := cw.sock_send(link.sock, channel, kind, payload)
+		dropped := 0
+		e := cw.sock_send(link.sock, channel, kind, payload, &dropped)
 		if e == .None do cw.sock_flush(link.sock)
+		if dropped > 0 do term_stream_undelivered(channel, dropped)
 		return e // its CREDITs come back on the socket: the pump reads them
 	}
 	if e := cw.mem_send(link.core_end, channel, kind, payload); e != .None do return e
@@ -1141,7 +1143,10 @@ link_message :: proc(text: string) -> (command: bool) {
 				return
 			}
 		}
-		cmd, err := link_parse_command(raw, caller)
+		err: string
+		if caller.web do raw, err = link_web_handles(raw, obj["command"])
+		cmd: Command
+		if err == "" do cmd, err = link_parse_command(raw, caller)
 		if err != "" {
 			if caller.web {
 				data, _ := obj["command"].(json.Object)
@@ -1304,6 +1309,28 @@ link_parse_command :: proc(raw: string, caller: Caller, user_file := false) -> (
 	else do cmd, err = parse_command(raw, context.temp_allocator)
 	if err == "" do web_note_harness(cmd, caller)
 	return
+}
+
+// A browser never sees this Mac's paths: its views name checkouts and files by handle
+// ("@<32 hex>/rel", ui_web_root_id). A command that names one gets the path it stands for, checked
+// against the checkout on its screen (ui_web_file_args), or why not; one that names none is as sent.
+@(private = "file")
+link_web_handles :: proc(raw: string, command: json.Value) -> (out, err: string) {
+	handle :: proc(v: json.Value) -> bool {
+		s := string(v.(json.String) or_else "")
+		if len(s) < 33 || s[0] != '@' || (len(s) > 33 && s[33] != '/') do return false
+		for c in transmute([]u8)s[1:33] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do return false
+		return true
+	}
+	args, _ := command.(json.Object)
+	named := false
+	for k in ([]string{"path", "from", "to", "cwd"}) do named ||= handle(args[k])
+	if paths, ok := args["paths"].(json.Array); ok do for v in paths do named ||= handle(v)
+	if !named do return raw, ""
+	if !ui_web_file_args(string(args["type"].(json.String) or_else ""), args) do return "", "File unavailable or checkout changed. Refresh and try again."
+	text, merr := json.marshal(args, {}, context.temp_allocator)
+	if merr != nil do return "", "invalid command"
+	return string(text), ""
 }
 
 // The supervisor supplies only a command, never caller fields, menu, watch or reply id.

@@ -3672,13 +3672,13 @@ Mod_Register_Action.b	var	{"mod_register_action":{"action_id":"user:pw@bare1104.
 Mod_Register_Action.c	log	{"type":"mod_register_action","action_id":"https://user:pass@host1104.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1104#frag","title":"https://user:pass@host1105.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1105#frag","subtitle":"https://user:pass@host1106.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1106#frag"}
 Mod_Register_Action.c	var	{"mod_register_action":{"action_id":"https://user:pass@host1104.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1104#frag","title":"https://user:pass@host1105.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1105#frag","subtitle":"https://user:pass@host1106.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1106#frag"}}
 Mod_Report_Error.zero	log	{"type":"mod_report_error","error":""}
-Mod_Report_Error.zero	var	{"mod_report_error":{"error":"","kind":""}}
-Mod_Report_Error.a	log	{"type":"mod_report_error","error":"s1107 \"q\\\" \n\t ✓","kind":"s1108 \"q\\\" \n\t ✓"}
-Mod_Report_Error.a	var	{"mod_report_error":{"error":"s1107 \"q\\\" \n\t ✓","kind":"s1108 \"q\\\" \n\t ✓"}}
-Mod_Report_Error.b	log	{"type":"mod_report_error","error":"subagent","kind":"timer wk1108: wait"}
-Mod_Report_Error.b	var	{"mod_report_error":{"error":"subagent","kind":"timer wk1108: wait"}}
-Mod_Report_Error.c	log	{"type":"mod_report_error","error":"https://user:pass@host1107.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1107#frag","kind":"https://user:pass@host1108.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1108#frag"}
-Mod_Report_Error.c	var	{"mod_report_error":{"error":"https://user:pass@host1107.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1107#frag","kind":"https://user:pass@host1108.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1108#frag"}}
+Mod_Report_Error.zero	var	{"mod_report_error":{"error":"","kind":"","mod_id":""}}
+Mod_Report_Error.a	log	{"type":"mod_report_error","error":"s1107 \"q\\\" \n\t ✓","kind":"s1108 \"q\\\" \n\t ✓","mod_id":"s1109 \"q\\\" \n\t ✓"}
+Mod_Report_Error.a	var	{"mod_report_error":{"error":"s1107 \"q\\\" \n\t ✓","kind":"s1108 \"q\\\" \n\t ✓","mod_id":"s1109 \"q\\\" \n\t ✓"}}
+Mod_Report_Error.b	log	{"type":"mod_report_error","error":"subagent","kind":"timer wk1108: wait","mod_id":"user:pw@bare1109.example/x"}
+Mod_Report_Error.b	var	{"mod_report_error":{"error":"subagent","kind":"timer wk1108: wait","mod_id":"user:pw@bare1109.example/x"}}
+Mod_Report_Error.c	log	{"type":"mod_report_error","error":"https://user:pass@host1107.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1107#frag","kind":"https://user:pass@host1108.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1108#frag","mod_id":"https://user:pass@host1109.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1109#frag"}
+Mod_Report_Error.c	var	{"mod_report_error":{"error":"https://user:pass@host1107.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1107#frag","kind":"https://user:pass@host1108.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1108#frag","mod_id":"https://user:pass@host1109.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1109#frag"}}
 Mod_UI_Prompt.zero	log	{"type":"mod_ui_prompt","kind":"none","prompt":""}
 Mod_UI_Prompt.zero	var	{"mod_ui_prompt":{"kind":"none","prompt":"","placeholder":"","items":[],"timeout_ms":0}}
 Mod_UI_Prompt.a	log	{"type":"mod_ui_prompt","kind":"input","prompt":"s1112 \"q\\\" \n\t ✓","placeholder":"s1113 \"q\\\" \n\t ✓","items":["s1115 \"q\\\" \n\t ✓","s1116 \"q\\\" \n\t ✓"],"timeout_ms":18}
@@ -4689,6 +4689,34 @@ Peer_Set_Mute.a	log	{"type":"peer_set_mute","tab_id":46,"muted":true}
 Peer_Set_Mute.a	var	{"peer_set_mute":{"tab_id":46,"muted":true}}
 Peer_Set_Mute.b	log	{"type":"peer_set_mute","tab_id":5000001395,"muted":false}
 Peer_Set_Mute.b	var	{"peer_set_mute":{"tab_id":5000001395,"muted":false}}
+Changes_Select.zero	log	{"type":"changes_select","tab_id":0,"path":"","scope":"","status":""}
+Changes_Select.zero	var	{"changes_select":{"tab_id":0,"path":"","scope":"","status":"","staged":false}}
+Changes_Select.a	log	{"type":"changes_select","tab_id":49,"path":"s1399 \"q\\\" \n\t ✓","scope":"s1400 \"q\\\" \n\t ✓","status":"s1401 \"q\\\" \n\t ✓","staged":true}
+Changes_Select.a	var	{"changes_select":{"tab_id":49,"path":"s1399 \"q\\\" \n\t ✓","scope":"s1400 \"q\\\" \n\t ✓","status":"s1401 \"q\\\" \n\t ✓","staged":true}}
+Changes_Select.b	log	{"type":"changes_select","tab_id":5000001398,"path":"user:pw@bare1399.example/x","scope":"shell sh1400: run it","status":"https://user:pw@host1401.example/p?q=1#f"}
+Changes_Select.b	var	{"changes_select":{"tab_id":5000001398,"path":"user:pw@bare1399.example/x","scope":"shell sh1400: run it","status":"https://user:pw@host1401.example/p?q=1#f","staged":false}}
+Changes_Select.c	log	{"type":"changes_select","tab_id":5000001398,"path":"https://user:pass@host1399.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1399#frag","scope":"https://user:pass@host1400.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1400#frag","status":"https://user:pass@host1401.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1401#frag"}
+Changes_Select.c	var	{"changes_select":{"tab_id":5000001398,"path":"https://user:pass@host1399.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1399#frag","scope":"https://user:pass@host1400.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1400#frag","status":"https://user:pass@host1401.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1401#frag","staged":false}}
+Explorer_Page.zero	log	{"type":"explorer_page","page":0}
+Explorer_Page.zero	var	{"explorer_page":{"page":0}}
+Explorer_Page.a	log	{"type":"explorer_page","page":2}
+Explorer_Page.a	var	{"explorer_page":{"page":2}}
+Explorer_Page.b	log	{"type":"explorer_page","page":18446744073709551613}
+Explorer_Page.b	var	{"explorer_page":{"page":-3}}
+Explorer_Page.b	dump	Explorer_Page{page=-3}
+Explorer_Page.b	p.wire	err page must be a non-negative integer
+Search_Project.zero	log	{"type":"search_project","text":""}
+Search_Project.zero	red	{"type":"search_project","text":0}
+Search_Project.zero	var	{"search_project":{"text":""}}
+Search_Project.a	log	{"type":"search_project","text":"s1404 \"q\\\" \n\t ✓"}
+Search_Project.a	red	{"type":"search_project","text":17}
+Search_Project.a	var	{"search_project":{"text":"s1404 \"q\\\" \n\t ✓"}}
+Search_Project.b	log	{"type":"search_project","text":"user:pw@bare1404.example/x"}
+Search_Project.b	red	{"type":"search_project","text":26}
+Search_Project.b	var	{"search_project":{"text":"user:pw@bare1404.example/x"}}
+Search_Project.c	log	{"type":"search_project","text":"https://user:pass@host1404.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1404#frag"}
+Search_Project.c	red	{"type":"search_project","text":119}
+Search_Project.c	var	{"search_project":{"text":"https://user:pass@host1404.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1404#frag"}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	1c76144affd21861 21
@@ -4852,6 +4880,8 @@ worktree_cleanup	parse.digest	397e9a4eae7a3daf 31
 worktree_cleanup_done	parse.digest	8b92edb106a19aa0 31
 worktree_session	parse.digest	198ea4f7bd6562e9 41
 worktrees_done	parse.digest	eb824f2d89d57806 21
+explorer_page	parse.digest	5fdfc5ba1782048d 21
+search_project	parse.digest	7dabdea6874faa86 21
 set_files_filter	parse.digest	79c249701e2a6e5b 21
 set_files_hide_ignored	parse.digest	c4e809f42cea947f 21
 job_list	parse.digest	469f21f9a2dcfb6c 21
@@ -4911,6 +4941,7 @@ set_notifications	parse.digest	e60da4e4e0c2d9f1 91
 notify_post	parse.digest	df2b196c05801127 61
 changes_open	parse.digest	906bdb2ad4fe7ecd 31
 changes_list	parse.digest	4477e133155a8c9e 31
+changes_select	parse.digest	fae51fa0d8bdcabe 61
 changes_stage	parse.digest	e4946a159123c9be 41
 changes_unstage	parse.digest	b1ec1a43b7fa7a3b 41
 changes_stage_hunk	parse.digest	c643ee6cbda209e6 61
@@ -5086,7 +5117,7 @@ mod_approve	parse.digest	631e1a01665b2d63 31
 mod_disable	parse.digest	e7ec53e4c604469d 31
 mod_revert	parse.digest	8b72a2bebb9daff1 21
 mod_register_action	parse.digest	2ccb834e5e398b00 41
-mod_report_error	parse.digest	79abcc6a9395aa68 31
+mod_report_error	parse.digest	c090a83322904ba4 41
 mod_ui_prompt	parse.digest	20b77a376c91183d 61
 mod_ui_prompt_reply	parse.digest	3c67ab1f2c7c4983 41
 restart_without_mods	parse.digest	7d725701602cea37 11

@@ -1356,8 +1356,7 @@ ui_native_filter_submit :: proc(root: string, o: json.Object, timer: ^Files_Filt
 
 ui_native_page :: proc(o: json.Object, page: ^int, web: bool) -> string {
 	n := o["page"].(json.Integer) or_else -1
-	limit := (FILES_ROWS_MAX - 1) / UI_VIEW_EXPLORER_PAGE_MAX
-	if n < 0 || n > json.Integer(limit) do return web ? "Invalid page" : "invalid page"
+	if n < 0 || n > EXPLORER_PAGE_LAST do return web ? "Invalid page" : "invalid page"
 	page^ = int(n)
 	return ""
 }
@@ -2061,6 +2060,12 @@ web_changes_root_allowed :: proc(root: string) -> bool {
 // checkout authorization and only the window can supply an editor cursor.
 ui_native_change :: proc(id: string, o: json.Object, w: ^Ui_Native_Window = nil, cursor: proc(tab: u64) -> int = nil) -> string {
 	web := w == nil
+	if web && id == "changes_select" { // the wire command's (view_stream.odin)
+		str :: proc(o: json.Object, k: string) -> string {return string(o[k].(json.String) or_else "")}
+		why := viewer_changes_select({u64(o["tab_id"].(json.Integer) or_else 0), str(o, "path"), str(o, "scope"), str(o, "status"), bool(o["staged"].(json.Boolean) or_else false)}, web = true)
+		if why == "" do ui_sup.sent_version = ~state.version
+		return why
+	}
 	tab := active_tab()
 	if tab == nil || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) || web && (viewport_live == 0 || tab.machine != 0) {
 		return web ? "Not the active local tab" : "not the active local tab"
@@ -2087,14 +2092,9 @@ ui_native_change :: proc(id: string, o: json.Object, w: ^Ui_Native_Window = nil,
 	if web && !web_change_allowed(root, f) do return "Change unavailable"
 	if f == nil do return "change no longer listed"
 	if id == "changes_select" {
-		if web && (v.tab_id != tab.id || v.root != root) {
-			web_changes_clear(v)
-			v.tab_id, v.root = tab.id, strings.clone(root)
-		}
 		staged := bool(o["staged"].(json.Boolean) or_else false)
 		changes_select(v, f.path, f.scope, f.status, staged && f.staged == .Partly)
-		if web do ui_sup.sent_version = ~state.version
-		else do w.generation^ += 1
+		w.generation^ += 1
 		return ""
 	}
 	if web && (v.tab_id != tab.id || v.root != root || v.diff_gen == 0) do return "Cannot open this change"
@@ -2138,14 +2138,20 @@ web_diff_done :: proc(c: Changes_Diff_Done) {
 	delete(v.diff)
 	delete(v.notice)
 	v.diff, v.notice = "", ""
-	if rt == viewer do ui_sup.sent_version = ~state.version
+	if rt == viewer {
+		ui_sup.sent_version = ~state.version
+		view_stream_mark_dirty()
+	}
 	_, f := changes_selected(v)
-	if !web_change_allowed(v.root, f) || looks_binary(transmute([]u8)c.text) do return
+	window := rt == &mac_runtime // the native window's stream: its own paths
+	allowed := window ? f != nil && !f.credential && !f.binary : web_change_allowed(v.root, f)
+	if !allowed || looks_binary(transmute([]u8)c.text) do return
 	if c.err != "" {
-		v.notice = strings.clone(uv_red(cut_utf8(c.err, 1024), false))
+		v.notice = strings.clone(uv_red(cut_utf8(c.err, 1024), window))
 		return
 	}
-	limit :: uiir.MAX_TEXT - 512
-	v.diff = strings.clone(cut_utf8(uv_red(cut_utf8(c.text, limit), false), limit))
+	// a Lua tree's text is bounded (uiir); a view.subscribe client's by the stream
+	limit := rt == viewer && view_stream_active() ? VIEW_DIFF_MAX : uiir.MAX_TEXT - 512
+	v.diff = strings.clone(cut_utf8(uv_red(cut_utf8(c.text, limit), window), limit))
 	if len(c.text) > limit do v.notice = strings.clone("Diff truncated. Open the file to see more.")
 }

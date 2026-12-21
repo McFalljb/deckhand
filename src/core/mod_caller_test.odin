@@ -3,6 +3,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:reflect"
 import "core:strings"
 import "core:testing"
@@ -304,4 +305,47 @@ mod_confirm_gate_dedupe_and_limit_across_cap_changes :: proc(t: ^testing.T) {
 	}
 	rover, pover, _ := confirm_gate(Close_Tab{tab_id = 9999}, .Tab_Close, mc1, "", "close 9999")
 	testing.expect(t, !pover && strings.contains(rover.error, "too many confirmations"), rover.error)
+}
+
+// Every mod reports its own errors, whatever it holds: a read_state mod's third in a row disables it
+// in core. A report naming another mod is refused and counts for neither.
+@(test)
+mod_reports_its_own_errors_without_display :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "mod-report")
+	data, home := fmt.tprintf("%s/data", root), fmt.tprintf("%s/home", root)
+	for d in ([]string{data, home}) do os.make_directory_all(d)
+	tk_env(t, "DECKHAND_DATA_DIR", data)
+	tk_env(t, "HOME", home)
+	tk_home(t, data)
+	ledger_reset(data)
+	mod_host_reset(data, no_spawn = true)
+	defer {
+		mod_host_reset()
+		ledger_reset()
+	}
+	state.settings.mods_enabled = true
+	state.settings.dial_mods = .Free
+	for id in ([]string{"reader", "other"}) {
+		toml := fmt.tprintf("id = %q\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"read_state\"]\n", id)
+		r := run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "return 1\n"}, {kind = .UI})
+		if !testing.expect(t, r.ok, r.error) do return
+	}
+	me := Caller{kind = .Mod, mod_id = "reader", mod_caps = {.Read_State}}
+	spec := command_spec("mod_report_error")^
+	testing.expect(t, caller_may_list(me, spec), "listed for it")
+	// the exemption is this command alone, and only for a live mod
+	testing.expect(t, !caller_may(me, Mod_Register_Action{action_id = "a", title = "A"}), "the rest still asks for display")
+	testing.expect(t, !caller_may({kind = .Mod, mod_caps = MOD_CAPS_ALL}, Mod_Report_Error{error = "x"}), "no mod id: nothing")
+
+	for i in 1 ..= MOD_BLAME_LIMIT {
+		r := run_command(Mod_Report_Error{error = "theirs", mod_id = "other"}, me)
+		testing.expect(t, !r.ok, "another mod's: refused")
+		testing.expect_value(t, mod_host.mods["other"].error_count, 0)
+		testing.expect_value(t, mod_host.mods["reader"].error_count, i - 1)
+		r = run_command(Mod_Report_Error{error = "mine", kind = "handler", mod_id = i % 2 == 0 ? "reader" : ""}, me)
+		testing.expectf(t, r.ok && strings.contains(r.data, `"mod_id":"reader"`), "its own: %s %s", r.error, r.data)
+	}
+	testing.expect_value(t, mod_status(mod_host.mods["reader"]), Mod_Status.Disabled_Blame)
+	testing.expect_value(t, mod_status(mod_host.mods["other"]), Mod_Status.Loaded)
 }

@@ -282,24 +282,60 @@ impl Room {
     }
 }
 
-/// The bytes of attributes and text under `node` once every `<use>` and `url(#...)` reference has
-/// its copy, which usvg parses again for each. None: more than [`SVG_TEXT_MAX`], or deeper than
-/// usvg goes. `known`: the elements done, and at 0 those begun (cycles are not copied).
-fn copied<'a>(node: roxmltree::Node<'a, 'a>, ids: &HashMap<&str, roxmltree::Node<'a, 'a>>, depth: u32, known: &mut HashMap<roxmltree::NodeId, usize>) -> Option<usize> {
-    if let Some(n) = known.get(&node.id()) {
-        return Some(*n);
+/// Extracts the byte length of any `stroke-dasharray` value on `node` (attribute or inline `style`).
+fn node_dash_bytes(node: roxmltree::Node<'_, '_>) -> usize {
+    let mut best = 0;
+    for a in node.attributes() {
+        if a.name() == "stroke-dasharray" {
+            best = best.max(a.value().len());
+        } else if a.name() == "style" {
+            best = best.max(css_dash_bytes(a.value()));
+        }
+    }
+    best
+}
+
+/// Largest `stroke-dasharray` declaration byte length inside a CSS block or inline `style` string.
+fn css_dash_bytes(css: &str) -> usize {
+    let lower = css.to_ascii_lowercase();
+    let mut best = 0;
+    let mut rest = lower.as_str();
+    while let Some((_, after)) = rest.split_once("stroke-dasharray") {
+        let Some((_, val)) = after.split_once(':') else { break };
+        let end = val.find([';', '}']).unwrap_or(val.len());
+        best = best.max(val[..end].trim().len());
+        rest = &val[end..];
+    }
+    best
+}
+
+/// True for SVG elements that `usvg` may stroke with an inherited `stroke-dasharray`.
+fn is_strokable(tag: &str) -> bool {
+    matches!(tag, "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "tspan" | "textPath")
+}
+
+/// The bytes of attributes and text under `node`, plus the count of strokable descendant shapes,
+/// once every `<use>` and `url(#...)` reference has its copy. Returns `None` if expanded bytes
+/// exceed [`SVG_TEXT_MAX`] or nesting exceeds 1024. `known` memoizes completed nodes (and stores
+/// `(0, 0)` for in-progress nodes so cycles terminate cleanly).
+fn copied<'a>(node: roxmltree::Node<'a, 'a>, ids: &HashMap<&str, roxmltree::Node<'a, 'a>>, depth: u32, known: &mut HashMap<roxmltree::NodeId, (usize, usize)>) -> Option<(usize, usize)> {
+    if let Some(done) = known.get(&node.id()) {
+        return Some(*done);
     }
     if depth > 1024 {
         return None;
     }
-    known.insert(node.id(), 0);
+    known.insert(node.id(), (0, 0));
     let mut sum = if node.is_text() { node.text().map_or(0, str::len) } else { 0 };
+    let mut shapes = usize::from(node.is_element() && is_strokable(node.tag_name().name()));
     let is_use = node.tag_name().name() == "use";
     let is_image = node.tag_name().name() == "image";
     for a in node.attributes() {
         if is_use && a.name() == "href" {
             if let Some(used) = a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)) {
-                sum = sum.checked_add(copied(*used, ids, depth + 1, known)?)?;
+                let (b, s) = copied(*used, ids, depth + 1, known)?;
+                sum = sum.checked_add(b)?;
+                shapes = shapes.checked_add(s)?;
             }
         } else if !(is_image && a.name() == "href" && a.value().trim_start().starts_with("data:")) {
             // Count every attribute (d, points, stroke-dasharray, style, etc.); <image href="data:...">
@@ -312,16 +348,25 @@ fn copied<'a>(node: roxmltree::Node<'a, 'a>, ids: &HashMap<&str, roxmltree::Node
             if let Some(id) = raw.trim().trim_matches(|c| c == '\'' || c == '"').trim().strip_prefix('#')
                 && let Some(target) = ids.get(id)
             {
-                sum = sum.checked_add(copied(*target, ids, depth + 1, known)?)?;
+                let (b, s) = copied(*target, ids, depth + 1, known)?;
+                sum = sum.checked_add(b)?;
+                shapes = shapes.checked_add(s)?;
             }
             rest = tail;
         }
     }
     for child in node.children() {
-        sum = sum.checked_add(copied(child, ids, depth + 1, known)?)?;
+        let (b, s) = copied(child, ids, depth + 1, known)?;
+        sum = sum.checked_add(b)?;
+        shapes = shapes.checked_add(s)?;
     }
-    known.insert(node.id(), sum);
-    (sum <= SVG_TEXT_MAX).then_some(sum)
+    // Account for an ancestor's `stroke-dasharray` (or inline style) inherited by every descendant shape.
+    let dash = node_dash_bytes(node);
+    if dash > 0 && shapes > 0 {
+        sum = sum.checked_add(dash.checked_mul(shapes)?)?;
+    }
+    known.insert(node.id(), (sum, shapes));
+    (sum <= SVG_TEXT_MAX).then_some((sum, shapes))
 }
 
 /// An SVG with nothing in it from outside its own text. No entities: they only make a small file
@@ -344,12 +389,23 @@ fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
     let fails = |why: usvg::Error| format!("Can't display this image: {why}");
     let doc = roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|why| fails(why.into()))?;
     let mut ids = HashMap::new();
+    let mut style_dash = 0usize;
     for node in doc.descendants() {
         if let Some(id) = node.attribute("id") {
             ids.entry(id).or_insert(node);
         }
+        if node.is_element() && node.tag_name().name() == "style" {
+            for child in node.children().filter(|c| c.is_text()) {
+                if let Some(css) = child.text() {
+                    style_dash = style_dash.max(css_dash_bytes(css));
+                }
+            }
+        }
     }
-    copied(doc.root(), &ids, 0, &mut HashMap::new()).ok_or(SVG_TOO_LARGE)?;
+    let (total_bytes, total_shapes) = copied(doc.root(), &ids, 0, &mut HashMap::new()).ok_or(SVG_TOO_LARGE)?;
+    if style_dash > 0 && total_bytes.checked_add(style_dash.checked_mul(total_shapes).ok_or(SVG_TOO_LARGE)?).is_none_or(|n| n > SVG_TEXT_MAX) {
+        return Err(SVG_TOO_LARGE.into());
+    }
     usvg::Tree::from_xmltree(&doc, &options).map_err(fails)
 }
 
@@ -451,6 +507,8 @@ mod tests {
         refused("use", format!(r##"<path id="a" {long}/>{}"##, r##"<use href="#a"/>"##.repeat(3000)));
         let dashes = "1 2 ".repeat(25_000); // 100 KB stroke-dasharray repeated 3000x via <use>
         refused("use stroke-dasharray", format!(r##"<path id="a" d="M0 0h9" stroke="red" stroke-dasharray="{dashes}"/>{}"##, r##"<use href="#a"/>"##.repeat(3000)));
+        refused("inherited stroke-dasharray", format!(r##"<g stroke="red" stroke-dasharray="{dashes}">{}</g>"##, r##"<path d="M0 0h9"/>"##.repeat(3000)));
+        refused("css stroke-dasharray", format!(r##"<style>path{{stroke:red;stroke-dasharray:{dashes}}}</style>{}"##, r##"<path d="M0 0h9"/>"##.repeat(3000)));
         refused(
             "clipPath objectBoundingBox",
             format!(r##"<clipPath id="c" clipPathUnits="objectBoundingBox"><path {long}/></clipPath>{}"##, r##"<rect width="9" height="9" clip-path="url(#c)"/>"##.repeat(1000)),

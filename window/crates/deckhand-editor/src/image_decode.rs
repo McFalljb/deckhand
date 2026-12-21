@@ -314,59 +314,110 @@ fn is_strokable(tag: &str) -> bool {
     matches!(tag, "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "tspan" | "textPath")
 }
 
-/// The bytes of attributes and text under `node`, plus the count of strokable descendant shapes,
-/// once every `<use>` and `url(#...)` reference has its copy. Returns `None` if expanded bytes
-/// exceed [`SVG_TEXT_MAX`] or nesting exceeds 1024. `known` memoizes completed nodes (and stores
-/// `(0, 0)` for in-progress nodes so cycles terminate cleanly).
-fn copied<'a>(node: roxmltree::Node<'a, 'a>, ids: &HashMap<&str, roxmltree::Node<'a, 'a>>, depth: u32, known: &mut HashMap<roxmltree::NodeId, (usize, usize)>) -> Option<(usize, usize)> {
+/// Strict upper bound on vertex count of a path/polyline/polygon/line for marker amplification.
+/// Every SVG path command or coordinate pair takes at least 2 bytes (e.g. `h1` or `0,0`).
+fn node_max_vertices(node: roxmltree::Node<'_, '_>) -> usize {
+    let mut verts = 2usize; // line / start+end
+    for a in node.attributes() {
+        if matches!(a.name(), "d" | "points") {
+            verts = verts.saturating_add(a.value().len() / 2 + 2);
+        }
+    }
+    verts
+}
+
+/// Calls `f` with each `#id` referenced via `url(#id)` inside `val`.
+fn for_each_url_ref(val: &str, mut f: impl FnMut(&str)) {
+    let mut rest = val;
+    while let Some((_, after)) = rest.split_once("url(") {
+        let Some((raw, tail)) = after.split_once(')') else { break };
+        if let Some(id) = raw.trim().trim_matches(|c| c == '\'' || c == '"').trim().strip_prefix('#') {
+            f(id);
+        }
+        rest = tail;
+    }
+}
+
+/// The bytes of attributes and text under `node`, plus the count of strokable descendant shapes and
+/// total vertex upper bound, once every `href="#..."` (`<use>`, `<feImage>`, `<textPath>`) and
+/// `url(#...)` reference (including per-vertex `<marker>` amplification, whether on the path or
+/// inherited from an ancestor `<g>`) has its copy. Returns `None` if expanded bytes exceed
+/// [`SVG_TEXT_MAX`] or nesting exceeds 1024. `known` memoizes completed nodes (and stores `(0, 0, 0)`
+/// for in-progress nodes so cycles terminate cleanly).
+fn copied<'a>(node: roxmltree::Node<'a, 'a>, ids: &HashMap<&str, roxmltree::Node<'a, 'a>>, depth: u32, known: &mut HashMap<roxmltree::NodeId, (usize, usize, usize)>) -> Option<(usize, usize, usize)> {
     if let Some(done) = known.get(&node.id()) {
         return Some(*done);
     }
     if depth > 1024 {
         return None;
     }
-    known.insert(node.id(), (0, 0));
+    known.insert(node.id(), (0, 0, 0));
     let mut sum = if node.is_text() { node.text().map_or(0, str::len) } else { 0 };
-    let mut shapes = usize::from(node.is_element() && is_strokable(node.tag_name().name()));
-    let is_use = node.tag_name().name() == "use";
+    let strokable = node.is_element() && is_strokable(node.tag_name().name());
+    let mut shapes = usize::from(strokable);
+    let mut verts = if strokable { node_max_vertices(node) } else { 0 };
     let is_image = node.tag_name().name() == "image";
+    for child in node.children() {
+        let (b, s, v) = copied(child, ids, depth + 1, known)?;
+        sum = sum.checked_add(b)?;
+        shapes = shapes.checked_add(s)?;
+        verts = verts.checked_add(v)?;
+    }
     for a in node.attributes() {
-        if is_use && a.name() == "href" {
+        if !is_image && a.name() == "href" {
             if let Some(used) = a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)) {
-                let (b, s) = copied(*used, ids, depth + 1, known)?;
+                let (b, s, v) = copied(*used, ids, depth + 1, known)?;
                 sum = sum.checked_add(b)?;
                 shapes = shapes.checked_add(s)?;
+                verts = verts.checked_add(v)?;
             }
         } else if !(is_image && a.name() == "href" && a.value().trim_start().starts_with("data:")) {
             // Count every attribute (d, points, stroke-dasharray, style, etc.); <image href="data:...">
             // is bounded separately by SVG_IMAGES_MAX inside inline_image().
             sum = sum.checked_add(a.value().len())?;
         }
-        let mut rest = a.value();
-        while let Some((_, after)) = rest.split_once("url(") {
-            let Some((raw, tail)) = after.split_once(')') else { break };
-            if let Some(id) = raw.trim().trim_matches(|c| c == '\'' || c == '"').trim().strip_prefix('#')
-                && let Some(target) = ids.get(id)
-            {
-                let (b, s) = copied(*target, ids, depth + 1, known)?;
-                sum = sum.checked_add(b)?;
-                shapes = shapes.checked_add(s)?;
-            }
-            rest = tail;
-        }
     }
-    for child in node.children() {
-        let (b, s) = copied(child, ids, depth + 1, known)?;
-        sum = sum.checked_add(b)?;
-        shapes = shapes.checked_add(s)?;
+    // Process `url(#...)` after children & `href` so inherited `marker-*` on `<g>` sees all descendant vertices.
+    let marker_mult = verts.max(2);
+    for a in node.attributes() {
+        let mut ok = Some(());
+        for_each_url_ref(a.value(), |id| {
+            if ok.is_none() {
+                return;
+            }
+            if let Some(target) = ids.get(id) {
+                let Some((b, s, v)) = copied(*target, ids, depth + 1, known) else {
+                    ok = None;
+                    return;
+                };
+                // `<marker>` is instantiated once per vertex on every referencing/descendant path/shape.
+                let mult = if target.tag_name().name() == "marker" { marker_mult } else { 1 };
+                let Some(mb) = b.checked_mul(mult).and_then(|x| sum.checked_add(x)) else {
+                    ok = None;
+                    return;
+                };
+                let Some(ms) = s.checked_mul(mult).and_then(|x| shapes.checked_add(x)) else {
+                    ok = None;
+                    return;
+                };
+                let Some(mv) = v.checked_mul(mult).and_then(|x| verts.checked_add(x)) else {
+                    ok = None;
+                    return;
+                };
+                sum = mb;
+                shapes = ms;
+                verts = mv;
+            }
+        });
+        ok?;
     }
     // Account for an ancestor's `stroke-dasharray` (or inline style) inherited by every descendant shape.
     let dash = node_dash_bytes(node);
     if dash > 0 && shapes > 0 {
         sum = sum.checked_add(dash.checked_mul(shapes)?)?;
     }
-    known.insert(node.id(), (sum, shapes));
-    (sum <= SVG_TEXT_MAX).then_some((sum, shapes))
+    known.insert(node.id(), (sum, shapes, verts));
+    (sum <= SVG_TEXT_MAX).then_some((sum, shapes, verts))
 }
 
 /// An SVG with nothing in it from outside its own text. No entities: they only make a small file
@@ -390,19 +441,41 @@ fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
     let doc = roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|why| fails(why.into()))?;
     let mut ids = HashMap::new();
     let mut style_dash = 0usize;
+    let mut style_refs: Vec<String> = Vec::new();
+    let mut doc_elements = 0usize;
+    let mut doc_vertices = 0usize;
     for node in doc.descendants() {
         if let Some(id) = node.attribute("id") {
             ids.entry(id).or_insert(node);
         }
-        if node.is_element() && node.tag_name().name() == "style" {
-            for child in node.children().filter(|c| c.is_text()) {
-                if let Some(css) = child.text() {
-                    style_dash = style_dash.max(css_dash_bytes(css));
+        if node.is_element() {
+            doc_elements = doc_elements.saturating_add(1);
+            if is_strokable(node.tag_name().name()) {
+                doc_vertices = doc_vertices.saturating_add(node_max_vertices(node));
+            }
+            if node.tag_name().name() == "style" {
+                for child in node.children().filter(|c| c.is_text()) {
+                    if let Some(css) = child.text() {
+                        style_dash = style_dash.max(css_dash_bytes(css));
+                        for_each_url_ref(css, |id| style_refs.push(id.to_owned()));
+                    }
                 }
             }
         }
     }
-    let (total_bytes, total_shapes) = copied(doc.root(), &ids, 0, &mut HashMap::new()).ok_or(SVG_TOO_LARGE)?;
+    let mut known = HashMap::new();
+    let (mut total_bytes, mut total_shapes, total_verts) = copied(doc.root(), &ids, 0, &mut known).ok_or(SVG_TOO_LARGE)?;
+    for id in &style_refs {
+        if let Some(target) = ids.get(id.as_str()) {
+            let (b, s, _) = copied(*target, &ids, 0, &mut known).ok_or(SVG_TOO_LARGE)?;
+            let mult = if target.tag_name().name() == "marker" { total_verts.max(doc_vertices) } else { doc_elements };
+            total_bytes = b.checked_mul(mult).and_then(|x| total_bytes.checked_add(x)).ok_or(SVG_TOO_LARGE)?;
+            total_shapes = s.checked_mul(mult).and_then(|x| total_shapes.checked_add(x)).ok_or(SVG_TOO_LARGE)?;
+            if total_bytes > SVG_TEXT_MAX {
+                return Err(SVG_TOO_LARGE.into());
+            }
+        }
+    }
     if style_dash > 0 && total_bytes.checked_add(style_dash.checked_mul(total_shapes).ok_or(SVG_TOO_LARGE)?).is_none_or(|n| n > SVG_TEXT_MAX) {
         return Err(SVG_TOO_LARGE.into());
     }
@@ -509,6 +582,12 @@ mod tests {
         refused("use stroke-dasharray", format!(r##"<path id="a" d="M0 0h9" stroke="red" stroke-dasharray="{dashes}"/>{}"##, r##"<use href="#a"/>"##.repeat(3000)));
         refused("inherited stroke-dasharray", format!(r##"<g stroke="red" stroke-dasharray="{dashes}">{}</g>"##, r##"<path d="M0 0h9"/>"##.repeat(3000)));
         refused("css stroke-dasharray", format!(r##"<style>path{{stroke:red;stroke-dasharray:{dashes}}}</style>{}"##, r##"<path d="M0 0h9"/>"##.repeat(3000)));
+        let many_verts = format!(r#"d="M0 0{}""#, "h1".repeat(5_000));
+        refused("marker-mid stroke-dasharray", format!(r##"<defs><marker id="m"><path d="M0 0h1" stroke="red" stroke-dasharray="{dashes}"/></marker></defs><path {many_verts} marker-mid="url(#m)"/>"##));
+        refused("marker-mid inherited dash", format!(r##"<defs><marker id="m"><path d="M0 0h1"/></marker></defs><g stroke="red" stroke-dasharray="{dashes}"><path {many_verts} marker-mid="url(#m)"/></g>"##));
+        refused("marker-mid geometry", format!(r##"<defs><marker id="m"><path {long}/></marker></defs><path {many_verts} marker-mid="url(#m)"/>"##));
+        refused("inherited marker-mid", format!(r##"<defs><marker id="m"><path {long}/></marker></defs><g marker-mid="url(#m)"><path {many_verts}/></g>"##));
+        refused("css marker-mid", format!(r##"<style>path{{marker-mid:url(#m)}}</style><defs><marker id="m"><path {long}/></marker></defs><path {many_verts}/>"##));
         refused(
             "clipPath objectBoundingBox",
             format!(r##"<clipPath id="c" clipPathUnits="objectBoundingBox"><path {long}/></clipPath>{}"##, r##"<rect width="9" height="9" clip-path="url(#c)"/>"##.repeat(1000)),

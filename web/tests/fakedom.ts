@@ -5,8 +5,6 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
-import { Store } from "../src/state.ts";
-import { NO_OVERLAY, type App } from "../src/app/ctx.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appDir = join(here, "..", "src", "app");
@@ -386,7 +384,6 @@ export interface Bundle {
   h: typeof import("preact").h;
   render: typeof import("preact").render;
   options: typeof import("preact").options;
-  AppCtx: any;
   [name: string]: any;
 }
 const bundles = new Map<string, Promise<Bundle>>();
@@ -406,7 +403,7 @@ export function loadBundle(exports: string, term = NO_TERM): Promise<Bundle> {
   if (!b) {
     b = (async () => {
       const res = await build({
-        stdin: { contents: `export { h, render, options } from "preact";\nexport { AppCtx } from "./ctx.ts";\n${exports}`, resolveDir: appDir, loader: "ts" },
+        stdin: { contents: `export { h, render, options } from "preact";\n${exports}`, resolveDir: appDir, loader: "ts" },
         bundle: true,
         loader: { ".svg": "dataurl" },
         write: false,
@@ -494,34 +491,4 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
     g.ResizeObserver = saved.ResizeObserver;
     g.getComputedStyle = saved.getComputedStyle;
   }
-}
-
-// An app over a replica holding these sections: its commands recorded, answered by onRun (ok by
-// default); setOverlay changes what a re-render reads.
-export function makeApp(opts: { phone?: boolean; sections?: Record<string, any>; onRun?: (cmd: any) => any } = {}) {
-  const store = new Store();
-  store.applyFull({ version: 1, state: { projects: { projects: [{ id: 1, machine: 0, group: "projects", name: "app", cwd: "/Users/me/code/app", label: "~/code/app" }] }, sessions: { open_sessions: [], current_session: 0, home: 0 }, ...(opts.sections ?? {}) } });
-  const commands: any[] = [];
-  const toasts: string[] = [];
-  const run = async (cmd: any) => {
-    commands.push(cmd);
-    return (await opts.onRun?.(cmd)) ?? { ok: true, data: {} };
-  };
-  const link: any = { up: true, serial: 1, store, run, status: { kind: "up" } };
-  const app: App = {
-    link,
-    store,
-    phone: !!opts.phone,
-    run,
-    toast: (t: string) => void toasts.push(t),
-    overlay: { ...NO_OVERLAY },
-    setOverlay(o) {
-      Object.assign(app.overlay, o);
-    },
-    fit: () => null,
-    async unpair() {
-      return true;
-    },
-  };
-  return { app, store, commands, toasts };
 }

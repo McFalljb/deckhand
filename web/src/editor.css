@@ -1,0 +1,56 @@
+/* The code editor (views/Editor.tsx): a text area over a mirror of its text that carries the
+   syntax colours and, wrapped, the line numbers. The two must lay out alike to the pixel. */
+
+.ed-editor { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; font-size: 0.8125rem; }
+.ed-grow { flex: 1; min-width: 0; }
+.ed-muted { color: var(--dh-text-muted); }
+.ed-empty { color: var(--dh-text-muted); padding: 12px; }
+.ed-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 10px; border: 1px solid var(--dh-border-default); border-radius: var(--dh-radius-md); background: var(--dh-bg-elevated); color: var(--dh-text-primary); cursor: pointer; }
+.ed-btn:hover { background: var(--dh-bg-subtle); }
+.ed-btn[aria-pressed="true"] { background: var(--dh-bg-selected); }
+.ed-btn.primary { background: var(--dh-accent-primary); border-color: transparent; color: var(--dh-text-on-accent); }
+.ed-btn.danger { color: var(--dh-status-danger); }
+.ed-btn:disabled { opacity: 0.5; cursor: default; }
+.ed-editor-bar, .ed-conflict, .ed-find { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--dh-border-subtle); }
+.ed-editor-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-dirty { color: var(--dh-status-warning); font-size: 0.625rem; }
+.ed-badge-ro { padding: 0 6px; border: 1px solid var(--dh-border-default); border-radius: 999px; font-size: 0.6875rem; color: var(--dh-text-muted); }
+.ed-conflict { background: var(--dh-status-warning-subtle); }
+.ed-find-input { flex: 1; min-width: 0; min-height: 44px; padding: 0 8px; border: 1px solid var(--dh-border-default); border-radius: var(--dh-radius-md); background: var(--dh-bg-input); font-size: 16px; }
+.ed-compare { max-height: 45%; overflow: auto; border-bottom: 1px solid var(--dh-border-subtle); }
+.ed-editor-error { max-height: 25%; overflow: auto; padding: 8px 12px; overflow-wrap: anywhere; color: var(--dh-status-danger); }
+.ed-editor-status { padding: 3px 10px; border-top: 1px solid var(--dh-border-subtle); color: var(--dh-text-muted); text-align: right; font-size: 0.6875rem; }
+@media (min-width: 768px) and (pointer: fine) {
+  .ed-btn { min-width: 28px; min-height: 26px; }
+  .ed-find-input { min-height: 26px; font-size: inherit; }
+}
+
+.ed-editor-body { position: relative; flex: 1; display: flex; min-height: 0; font: 13px/20px var(--font-mono); }
+.ed-code-stack { position: relative; flex: 1; display: flex; min-width: 0; }
+.ed-gutter { box-sizing: border-box; width: calc(var(--digits) + 15px); flex: none; overflow: hidden; padding: 6px 8px 6px 6px; color: var(--dh-text-muted); text-align: right; user-select: none; border-right: 1px solid var(--dh-border-subtle); }
+.ed-ln { height: 20px; }
+.ed-code { flex: 1; min-width: 0; margin: 0; padding: 6px 8px; border: 0; outline: 0; resize: none; background: transparent; color: inherit; font: inherit; tab-size: 4; white-space: pre; overflow: auto; }
+.ed-code[wrap="soft"] { overflow-wrap: anywhere; }
+.ed-code-mirror { position: absolute; inset: 0; pointer-events: none; user-select: none; visibility: hidden; tab-size: 4; white-space: pre; overflow: auto; }
+.ed-code-sheet { box-sizing: border-box; min-width: 100%; padding: 6px 8px; }
+.ed-wrap-lines, .ed-code[wrap="soft"] { padding: 6px 8px 6px calc(22px + var(--digits)); overflow-y: scroll; }
+.ed-wrap-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ed-wrap-number { position: absolute; visibility: visible; left: 6px; width: var(--digits); color: var(--dh-text-muted); text-align: right; }
+
+/* coloured: the mirror shows, the text area over it keeps the caret and the selection */
+.ed-code-mirror.ed-painted { visibility: visible; }
+.ed-painted + .ed-code { position: relative; color: transparent; caret-color: var(--dh-text-primary); }
+.ed-painted + .ed-code::selection { color: var(--dh-text-primary); background: var(--dh-selection-background); }
+@media (forced-colors: active) {
+  .ed-code-mirror.ed-painted { visibility: hidden; }
+  .ed-painted + .ed-code { color: CanvasText; caret-color: auto; }
+}
+.syn-comment { color: var(--dh-text-muted); }
+.syn-keyword, .syn-attribute { color: var(--dh-syntax-keyword); }
+.syn-string, .syn-escape { color: var(--dh-syntax-string); }
+.syn-number, .syn-constant { color: var(--dh-syntax-constant); }
+.syn-function, .syn-heading { color: var(--dh-syntax-function); }
+.syn-type { color: var(--dh-syntax-type); }
+.syn-tag { color: var(--dh-syntax-tag); }
+.syn-property, .syn-operator, .syn-punctuation { color: var(--dh-text-secondary); }
+.syn-link { color: var(--dh-text-link); }

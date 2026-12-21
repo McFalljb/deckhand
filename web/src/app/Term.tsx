@@ -1,18 +1,23 @@
 // A terminal in a pane: one xterm.js copy (term.ts) and its stream (termstream.ts), attached to the
 // tab the pane shows. Only shown tabs are attached; the core alone answers queries and sizes it.
-// A phone's terminal surface adds one context-aware key bar (PhoneTerm); a mirror (a view another pane holds) is
-// a read-only live preview that never types, focuses or resizes (TermMirror).
+// On a touch screen a key bar and a text box stand under it (TouchTerm).
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
 import { createTerm, type Fit, type TermView } from "../term.ts";
 import { TermStream } from "../termstream.ts";
-import { agentTabKind, ReopenGuard } from "../state.ts";
-import { tabView } from "../status.ts";
-import { covering, useApp } from "./ctx.ts";
+import { ReopenGuard } from "../state.ts";
+import { tabRow } from "../store/select.ts";
+import { useApp } from "../store/hooks.ts";
+import { FIELD } from "../ui/kit.tsx";
+import { covering, useClient } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import {
   AT_BOTTOM,
   arrowSeq,
+  composeSend,
+  composerHeight,
+  isComposerSendKey,
   keybarKeys,
   type KeybarKey,
   newestButtonLabel,
@@ -20,15 +25,17 @@ import {
   readClipboardForPaste,
   SHIFT_TAB,
   type ScrollBackState,
+  TabMemo,
 } from "../termkeys.ts";
 import { applyMods } from "../phoneinput.ts";
+import { stillMine } from "../store/connection.ts";
 import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { storageGet, storageSet } from "../ui/dom.ts";
+import type { Client } from "../net/client.ts";
 
 export interface TermHandle {
   view: TermView;
   stream: TermStream;
-  phoneAction?: (id: string, current?: () => boolean) => void;
 }
 
 // The pane that has the keyboard registers here (window.request term_fit, the key bar).
@@ -38,12 +45,13 @@ export function focusedFit(): Fit | null {
 }
 // Each shown terminal by its tab: a new terminal's grid is the one its pane fits (term_fit).
 const byTab = new Map<number, TermHandle>();
-export function termFor(tabId: number): TermView | undefined {
-  return byTab.get(tabId)?.view;
-}
 export function fitFor(tabId: number): Fit | null {
   const h = byTab.get(tabId) ?? focusedHandle;
   return h?.view.fit() ?? null;
+}
+// Every terminal in the page's look now (theme.ts applyLook).
+export function rethemeTerms(): void {
+  for (const t of allViews) t.view.retheme();
 }
 
 // A phone's own keyboard (its primary pointer a finger): typing goes through the terminal's field
@@ -53,7 +61,7 @@ export function fitFor(tabId: number): Fit | null {
 export function touchTyping(): boolean {
   return window.matchMedia("(pointer: coarse)").matches;
 }
-function useTouchTyping(): boolean {
+export function useTouchTyping(): boolean {
   const [on, set] = useState(touchTyping);
   useEffect(() => {
     const qs = ["(pointer: coarse)", "(any-pointer: fine)"].map((q) => window.matchMedia(q));
@@ -96,15 +104,13 @@ export function TermPane(props: {
   onScrollBack?: (s: ScrollBackState) => void;
   handleRef?: (h: TermHandle | null) => void;
 }) {
-  const app = useApp();
+  const client = useClient();
   const touch = useTouchTyping();
   const box = useRef<HTMLDivElement>(null);
   const h = useRef<Held | null>(null);
   const [note, setNote] = useState("");
   const latest = useRef(props);
   latest.current = props;
-  const light = document.documentElement.dataset.light === "1";
-  const look = document.documentElement.dataset.look ?? "";
 
   // into this pane: a kept one (no snapshot: what it had is still there), else a new copy
   const show = (held: Held) => {
@@ -126,7 +132,6 @@ export function TermPane(props: {
       held.view.mount(held.el); // xterm.js measures its cells in the page
       held.mounted = true;
     }
-    held.view.setLight(document.documentElement.dataset.light === "1");
     props.handleRef?.(held);
   };
   // out of this pane: kept attached while it fits the few kept, else let go
@@ -136,7 +141,6 @@ export function TermPane(props: {
     h.current = null;
     for (const [k, v] of byTab) if (v === held) byTab.delete(k);
     if (focusedHandle === held) focusedHandle = null;
-    held.phoneAction = undefined;
     held.onNote = () => {};
     held.onClosed = () => {};
     held.onScrollBack = () => {};
@@ -147,7 +151,7 @@ export function TermPane(props: {
     held.el.remove();
     latest.current.onScrollBack?.(AT_BOTTOM);
     props.handleRef?.(null);
-    if (keep && held.stream.attached && held.stream.tabId) keepTerm(held, app.phone);
+    if (keep && held.stream.attached && held.stream.tabId) keepTerm(held, touch);
     else dropTerm(held);
   };
 
@@ -165,12 +169,12 @@ export function TermPane(props: {
 
   // the tab's process ran again (Restart) after the core closed its stream: the new terminal
   // (ReopenGuard: bounded, and never stuck); the status change and the close come in either order
-  const status = app.store.tab(props.tabId)?.tab.status;
+  const status = useApp((s) => tabRow(props.tabId)(s)?.status);
   const latestStatus = useRef(status);
   latestStatus.current = status;
   const reopen = () => {
     const t = h.current;
-    if (!t || t.stream.attached || t.stream.tabId !== latest.current.tabId || !app.link.up) return;
+    if (!t || t.stream.attached || t.stream.tabId !== latest.current.tabId || !client.link.up) return;
     if (t.guard.want(latestStatus.current, latest.current.attachable)) t.stream.reattach();
   };
   useEffect(() => {
@@ -179,8 +183,8 @@ export function TermPane(props: {
   }, [status]);
 
   // the tab it shows; again after the link came back (a fresh channel and snapshot)
-  const linkUp = app.link.up;
-  const linkSerial = app.link.serial;
+  const linkUp = useApp((s) => s.connection.phase === "up");
+  const linkSerial = client.link.serial;
   useEffect(() => {
     if (!linkUp) dropKept(); // their channels went with the link
     let t = h.current;
@@ -190,7 +194,7 @@ export function TermPane(props: {
     }
     if (!t) {
       const kept = takeKept(props.tabId);
-      show(kept ?? newHeld(app, app.phone));
+      show(kept ?? newHeld(client));
       t = h.current!;
       if (kept) {
         // shown again as it was: its grid is this pane's, it has the keyboard back
@@ -214,51 +218,48 @@ export function TermPane(props: {
     const t = h.current;
     if (!t) return;
     if (props.focused) focusedHandle = t;
-    // a phone types through the terminal's own field (termfield.ts), the desktop through xterm.js
-    t.view.setKeyboard(props.focused && props.keyboard, app.phone && touch);
-  }, [props.focused, props.keyboard, props.tabId, app.phone, touch]);
+    // a touch screen types through the terminal's own field (termfield.ts), the desktop through xterm.js
+    t.view.setKeyboard(props.focused && props.keyboard, touch);
+  }, [props.focused, props.keyboard, props.tabId, touch]);
 
   // a touch scroll in a TUI sends what the wheel would only into the pane typed into, and not
   // while one of the page's sheets is over it (a coast stops). setCovered blocks stdin & blurs when
   // covered and re-enables stdin on uncover without stealing focus from newly opened inputs.
-  const covered = covering(app.overlay);
+  const covered = useApp((s) => covering(s.ui));
   const reports = props.focused && !covered;
   useEffect(() => {
     h.current?.view.setCovered(covered);
     h.current?.view.setScrollReports(reports);
-    h.current?.view.setPinch(app.phone && reports);
-  }, [covered, reports, props.tabId, app.phone]);
-
-  useEffect(() => {
-    h.current?.view.setLight(light);
-  }, [light, look]);
+    h.current?.view.setPinch(touch && reports);
+  }, [covered, reports, props.tabId, touch]);
 
   return (
-    <div class="term-host" onMouseDown={() => latest.current.onFocus?.()}>
+    <div class="absolute inset-0 bg-base" onMouseDown={() => latest.current.onFocus?.()}>
       <div class="term" ref={box} />
-      {note ? <div class="term-note">{note}</div> : null}
+      {note ? <div class="absolute inset-0 grid place-items-center bg-base p-6 text-center text-secondary">{note}</div> : null}
     </div>
   );
 }
 
-// Bundled Actions sheet intents target the displayed tab, never a kept terminal.
-export function phoneTermAction(id: string, tabId: number, current?: () => boolean): void {
-  const handle = byTab.get(tabId);
-  if (handle && handle === focusedHandle && (!current || current())) handle.phoneAction?.(id, current);
-}
-
+// ---- a touch screen's terminal ----
+// Its keys are always in reach: a row that scrolls sideways, each key 44 px, with the keyboard and
+// the text box pinned at its end. A waiting agent's quick replies take the row's place.
 const enc = new TextEncoder();
 const SELECT_ROWS = 5000;
-export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: boolean; onFocus?: () => void }) {
-  const app = useApp();
+const KEY = "inline-flex h-11 min-h-11 min-w-11 shrink-0 cursor-pointer select-none touch-manipulation items-center justify-center rounded-md px-3 text-md active:bg-active";
+const hold = (e: Event) => e.preventDefault(); // the terminal keeps the keyboard
+const drafts = new TabMemo<string>(); // unsent text per tab
+
+export function TouchTerm(props: { tabId: number; attachable: boolean }) {
+  const client = useClient();
   const term = useRef<TermHandle | null>(null);
   const [keyboard, setKeyboard] = useState(false);
   const [mods, setModsState] = useState({ ctrl: false, alt: false });
   const modsRef = useRef(mods);
   const [scrollBack, setScrollBack] = useState<ScrollBackState>(AT_BOTTOM);
-  const tab = app.store.tab(props.tabId)?.tab;
-  const harness = agentTabKind(tab);
-  const waiting = !!tab && (tab.waiting || tabView(app.store, tab).dot === "waiting");
+  const [composing, setComposing] = useState(false);
+  const harness = useApp((s) => tabRow(props.tabId)(s)?.harness);
+  const waiting = useApp((s) => !!tabRow(props.tabId)(s)?.waiting);
   const setMods = (m: { ctrl: boolean; alt: boolean }) => {
     modsRef.current = m;
     setModsState(m);
@@ -283,32 +284,24 @@ export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: 
     clearMods();
     input(enc.encode(arrowSeq(d, m, !!term.current?.view.appCursor())));
   };
-  const paste = async (current?: () => boolean) => {
+  const paste = async () => {
     const target = term.current;
-    const serial = app.link.serial;
-    const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    const { epoch } = client.state.connection;
+    const serial = client.link.serial;
+    const clip = navigator.clipboard;
     const res = await readClipboardForPaste({
       readText: clip?.readText ? () => clip.readText() : null,
       secureContext: !!window.isSecureContext,
-      attached: !!term.current?.stream.attached,
+      attached: !!target?.stream.attached,
     });
-    if (res.kind !== "pasted") return app.toast(res.message);
-    // Clipboard permission may outlive both the terminal and control of the view.
-    if (!target || target !== term.current || serial !== app.link.serial || !target.stream.attached || (current && !current())) return;
+    if (res.kind !== "pasted") return client.toast(res.message);
+    // the clipboard's permission question may outlive the terminal, and this page's hold of the view
+    if (!target || target !== term.current || serial !== client.link.serial || !target.stream.attached || !stillMine(client.state.connection, epoch)) return;
     clearMods();
     target.view.resetField();
     target.view.paste(res.text); // bracketed when the program asked; out through onInput
   };
-
   useEffect(clearMods, [props.tabId, waiting]);
-  const action = (id: string, current?: () => boolean) => {
-    switch (id) {
-      case "term_copy": return app.setOverlay({ copy: term.current?.view.screenText() ?? "" });
-      case "term_select": return app.setOverlay({ select: term.current?.view.allText(SELECT_ROWS) ?? "" });
-      case "term_interrupt": return plain("\x03");
-      case "term_paste": return void paste(current);
-    }
-  };
   const press = (k: KeybarKey) => {
     switch (k.kind) {
       case "modifier": return setMods({ ...modsRef.current, [k.mod]: !modsRef.current[k.mod] });
@@ -323,31 +316,40 @@ export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: 
     else term.current?.view.showKeyboard();
     setKeyboard(!keyboard);
   };
+  // text goes once as a paste, then Enter apart
+  const send = (text: string): boolean => {
+    const t = term.current;
+    const plan = composeSend(text, !!t?.stream.attached);
+    if ("error" in plan) client.toast(plan.error, true);
+    if (!("paste" in plan)) return false;
+    clearMods();
+    t!.view.paste(plan.paste);
+    t!.stream.input(enc.encode("\r"));
+    return true;
+  };
   return (
-    <div class="phone-term-wrap">
-      <div class="phone-term" onFocusIn={() => setKeyboard(true)} onFocusOut={() => setKeyboard(false)}>
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div class="phone-term relative min-h-0 flex-1" onFocusIn={() => setKeyboard(true)} onFocusOut={() => setKeyboard(false)}>
         <TermPane
           tabId={props.tabId}
           attachable={props.attachable}
-          focused={props.focused}
-          keyboard={true}
-          onFocus={props.onFocus}
+          focused
+          keyboard
           armed={() => modsRef.current.ctrl || modsRef.current.alt}
           disarm={clearMods}
           onInput={withMods}
           onScrollBack={setScrollBack}
           handleRef={(h) => {
             term.current = h;
-            if (h) h.phoneAction = action;
-            else setKeyboard(false);
+            if (!h) setKeyboard(false);
           }}
         />
         {scrollBack.scrolledUp ? (
           <button
             type="button"
-            class={"term-newest" + (scrollBack.newOutput > 0 ? " has-new" : "")}
+            class={"absolute bottom-3 right-3 z-4 inline-flex min-h-11 min-w-11 animate-rise cursor-pointer touch-manipulation items-center rounded-full border bg-elevated px-4 text-md font-semibold shadow-medium " + (scrollBack.newOutput > 0 ? "border-focus text-accent-text" : "border-default text-primary")}
             aria-label="Jump to newest output"
-            onPointerDown={(e) => e.preventDefault()}
+            onPointerDown={hold}
             onClick={() => {
               term.current?.view.stopScroll();
               term.current?.view.scrollToBottom();
@@ -357,59 +359,69 @@ export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: 
           </button>
         ) : null}
       </div>
-      <div class="keybar" role="toolbar" aria-label={waiting ? "Quick replies" : "Terminal keys"}>
-        {keybarKeys({ waiting, harness }).map((k) => {
-          const on = k.kind === "modifier" ? mods[k.mod] : undefined;
-          const style = k.kind === "ctrl_c" ? "error" : k.kind === "arrow" || k.label === "↵" ? "arrow-key"
-            : waiting && "123yn".includes(k.label) ? "waiting" : k.label.length > 3 ? "wide" : "";
-          return <button key={k.label} type="button" class={`key ${style}${on ? " on" : ""}`} aria-label={k.aria ?? k.label}
-            aria-pressed={on} onPointerDown={(e) => e.preventDefault()} onClick={() => press(k)}>{k.label}</button>;
-        })}
-        <button type="button" class={"key toggle" + (keyboard ? " hide" : "")} aria-label={keyboard ? "Hide keyboard" : "Show keyboard"}
-          onPointerDown={(e) => e.preventDefault()} onClick={toggle}>
-          {keyboard ? "Hide" : null}<Icon name="keyboard" size={17} />
+      {composing ? <Composer key={props.tabId} tabId={props.tabId} send={send} /> : null}
+      <div class="flex shrink-0 items-center gap-1 border-t border-default bg-panel px-1 py-1">
+        <div class="flex min-w-0 flex-1 gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none]" role="toolbar" aria-label={waiting ? "Quick replies" : "Terminal keys"}>
+          {keybarKeys({ waiting, harness: harness ?? null }).map((k) => {
+            const on = k.kind === "modifier" ? mods[k.mod] : undefined;
+            const ink = on ? "bg-accent-primary text-on-accent" : k.kind === "ctrl_c" ? "bg-subtle text-danger" : waiting ? "bg-warning-subtle text-warning" : "bg-subtle text-primary";
+            return <button key={k.label} type="button" class={`${KEY} ${ink}`} aria-label={k.aria ?? k.label} aria-pressed={on} onPointerDown={hold} onClick={() => press(k)}>{k.label}</button>;
+          })}
+          <TermKey label="Text smaller" onClick={() => setTermFont(termFontSize() - 1)}>A−</TermKey>
+          <TermKey label="Text larger" onClick={() => setTermFont(termFontSize() + 1)}>A+</TermKey>
+          <TermKey label="Select text" onClick={() => client.overlay({ select: term.current?.view.allText(SELECT_ROWS) ?? "" })}>Select</TermKey>
+          <TermKey label="Reconnect this terminal" onClick={() => term.current?.stream.reattach()}><Icon name="reload" /></TermKey>
+          <TermKey label="Scroll to the newest output" onClick={() => term.current?.view.scrollToBottom()}><Icon name="down" /></TermKey>
+        </div>
+        <button type="button" class={`${KEY} ${composing ? "bg-selected text-primary" : "bg-subtle text-secondary"}`} aria-label="Write a message" aria-pressed={composing} onClick={() => setComposing(!composing)}>
+          <Icon name="compose" />
+        </button>
+        <button type="button" class={`${KEY} ${keyboard ? "bg-selected text-primary" : "bg-subtle text-secondary"}`} aria-label={keyboard ? "Hide keyboard" : "Show keyboard"} onPointerDown={hold} onClick={toggle}>
+          <Icon name="keyboard" />
         </button>
       </div>
     </div>
   );
 }
 
-// ---- a mirror: a read-only live preview ----
-// A view another pane holds (Fleet Peek on another session's agent): its own stream on its own
-// channel, read-only (termstream.ts): output shows, nothing goes back. No key, paste, wheel
-// report or focus report is sent and it never asks for term.resize (the holding pane sizes the
-// terminal); it never takes the keyboard and is never kept for later.
-export function TermMirror(props: { tabId: number }) {
-  const app = useApp();
-  const box = useRef<HTMLDivElement>(null);
-  const [note, setNote] = useState("");
-  const linkUp = app.link.up;
-  const linkSerial = app.link.serial;
-  useEffect(() => {
-    if (!props.tabId || !linkUp) return;
-    const el = document.createElement("div");
-    el.className = "term-fill";
-    const view = createTerm({ light: document.documentElement.dataset.light === "1", fontSize: termFontSize() });
-    const stream = new TermStream(app.link, view, true);
-    box.current!.appendChild(el);
-    view.mount(el);
-    view.setKeyboard(false);
-    view.setScrollReports(false);
-    view.setPinch(false);
-    view.onLink((url) => app.setOverlay({ link: url }));
-    stream.events((e) => setNote(e.kind === "error" ? "No terminal for this tab yet." : e.kind === "closed" ? "This tab's terminal closed." : ""));
-    stream.attach(props.tabId);
-    return () => {
-      stream.dispose();
-      view.dispose();
-      el.remove();
-    };
-  }, [props.tabId, linkUp, linkSerial]);
+function TermKey(props: { label: string; onClick: () => void; children: ComponentChildren }) {
+  return <button type="button" class={`${KEY} bg-subtle text-secondary`} aria-label={props.label} onPointerDown={hold} onClick={props.onClick}>{props.children}</button>;
+}
+
+// A box the phone's own dictation and autocorrect work in.
+function Composer({ tabId, send }: { tabId: number; send: (text: string) => boolean }) {
+  const [text, setText] = useState(drafts.get(tabId) ?? "");
+  const area = useRef<HTMLTextAreaElement>(null);
+  const write = (t: string) => {
+    drafts.set(tabId, t);
+    setText(t);
+  };
+  const go = () => {
+    if (send(text)) write("");
+  };
+  useEffect(() => area.current?.focus(), []);
+  useLayoutEffect(() => {
+    const el = area.current!;
+    el.style.height = "auto";
+    const { height, overflowY } = composerHeight(el.scrollHeight);
+    el.style.height = `${height}px`;
+    el.style.overflowY = overflowY;
+  }, [text]);
   return (
-    <div class="term-host term-mirror" role="region" aria-label="Read-only preview of another pane's terminal">
-      <div class="term" ref={box} />
-      <span class="term-mirror-badge">Read-only preview</span>
-      {note ? <div class="term-note">{note}</div> : null}
+    <div class="flex shrink-0 items-end gap-1 border-t border-default bg-panel p-1">
+      <textarea
+        ref={area}
+        class={FIELD + " resize-none"}
+        rows={1}
+        aria-label="Message"
+        placeholder="Message…"
+        value={text}
+        onInput={(e) => write(e.currentTarget.value)}
+        onKeyDown={(e) => isComposerSendKey(e) && (e.preventDefault(), go())}
+      />
+      <button type="button" class={`${KEY} bg-accent-primary text-on-accent disabled:opacity-50`} aria-label="Send" disabled={!text.trim()} onPointerDown={hold} onClick={go}>
+        <Icon name="send" />
+      </button>
     </div>
   );
 }
@@ -435,14 +447,14 @@ interface Held extends TermHandle {
 }
 
 const KEEP_DESKTOP = 6;
-const KEEP_PHONE = 3;
+const KEEP_TOUCH = 3;
 const kept = new Map<number, Held>(); // tab id → its terminal, oldest first
 
-function newHeld(app: ReturnType<typeof useApp>, phone: boolean): Held {
+function newHeld(client: Client): Held {
   const el = document.createElement("div");
   el.className = "term-fill";
-  const view = createTerm({ light: document.documentElement.dataset.light === "1", fontSize: termFontSize() });
-  const stream = new TermStream(app.link, view);
+  const view = createTerm({ fontSize: termFontSize() });
+  const stream = new TermStream(client.link, view);
   const held: Held = {
     view,
     stream,
@@ -479,7 +491,7 @@ function newHeld(app: ReturnType<typeof useApp>, phone: boolean): Held {
     }
   });
   view.onPinch((px) => setTermFont(px));
-  view.onLink((url) => app.setOverlay({ link: url }));
+  view.onLink((url) => client.overlay({ link: url }));
   stream.events((e) => {
     held.note = e.kind === "error" ? "No terminal for this tab yet." : e.kind === "closed" ? "This tab's terminal closed." : "";
     held.onNote(held.note);
@@ -490,7 +502,7 @@ function newHeld(app: ReturnType<typeof useApp>, phone: boolean): Held {
   return held;
 }
 
-function keepTerm(held: Held, phone: boolean): void {
+function keepTerm(held: Held, touch: boolean): void {
   held.view.setKeyboard(false);
   held.view.setScrollReports(false);
   held.view.setPinch(false);
@@ -500,7 +512,7 @@ function keepTerm(held: Held, phone: boolean): void {
   if (old && old !== held) dropTerm(old);
   kept.delete(tab);
   kept.set(tab, held);
-  const max = phone ? KEEP_PHONE : KEEP_DESKTOP;
+  const max = touch ? KEEP_TOUCH : KEEP_DESKTOP;
   for (const [k, v] of kept) {
     if (kept.size <= max) break;
     kept.delete(k);

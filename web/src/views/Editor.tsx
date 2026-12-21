@@ -1,4 +1,4 @@
-// The web code editor (DR-11/DR-14): a text area over the core's document (doc.ts DocClient), so
+// The code editor: a text area over the core's document (doc.ts DocClient), so
 // it works with the Mac's window closed and against a Linux-only core. Typing, the caret,
 // selection, scroll and IME composition are the page's; committed text goes as doc_edit batches.
 // Line numbers, find (⌘F / Ctrl+F), save (⌘S / Ctrl+S), undo and redo through the core, a dirty
@@ -6,13 +6,12 @@
 // Overwrite.
 
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
-import { DocClient, docRows, type DiffLine, type DocLink, type DocTarget } from "./doc.ts";
-import { DiffView } from "./Surfaces.tsx";
+import { DocClient, docRows, type DiffLine, type DocLink, type DocTarget } from "../net/doc.ts";
+import { DiffView } from "./Diff.tsx";
 
 export type EditorLink = DocLink;
 
-// doc.syntax ordinals (src/syntax/syntax.odin). The generated CSS variables
-// are checked against the light and dark Lua palettes by tools/theme.mjs.
+// doc.syntax ordinals (src/syntax/syntax.odin); editor.css inks them from the theme.
 const TOKEN = ["plain", "comment", "keyword", "string", "escape", "number", "constant", "function", "type", "property", "attribute", "tag", "operator", "punctuation", "heading", "link"];
 
 function paint(text: string, start: number, tokens: Uint8Array) {
@@ -22,8 +21,7 @@ function paint(text: string, start: number, tokens: Uint8Array) {
     let end = i + 1;
     while (end < text.length && tokens[start + end] === kind) end++;
     const value = text.slice(i, end);
-    const name = `syn-${TOKEN[kind]}`;
-    parts.push(kind ? <span class={name} style={{ color: `var(--ui-editor-syntax-${TOKEN[kind]}, var(--${name}))` }}>{value}</span> : value);
+    parts.push(kind ? <span class={`syn-${TOKEN[kind]}`}>{value}</span> : value);
     i = end;
   }
   return parts;
@@ -45,10 +43,23 @@ function chord(e: KeyboardEvent): string {
   return e.shiftKey ? k.toUpperCase() : k;
 }
 
+// An editor that went because the view did (the page shows who has it instead): its document, with
+// what the core has not confirmed, is in link.parked for the editor drawn when the view is back.
+// One of another pairing is dropped.
+function docFor(link: EditorLink, target: DocTarget, key: string): DocClient {
+  const kept = link.parked?.get(key);
+  link.parked?.delete(key);
+  return kept && kept.pairing === link.pairing?.() ? kept : new DocClient(link, target, { interactive: true });
+}
+
+// live: the socket commands go on, 0 none (Doc.tsx useLive): the document is opened on each.
 // The text area holds client.view (every line end "\n", as a <textarea> reads and writes it); its
 // edits go back through editView, which keeps the file's own line ends ("\r\n" stays "\r\n").
-export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: string; tabTitle?: boolean; onClient?: (c: DocClient) => void }) {
-  const client = useMemo(() => new DocClient(props.link, props.target, { interactive: true }), [props.target.tabId, props.target.docId, props.target.path]);
+export function Editor(props: { link: EditorLink; target: DocTarget; title?: string; tabTitle?: boolean; onClient?: (c: DocClient) => void; onSymbols?: () => void; live?: number }) {
+  const { link, target, live = 1 } = props;
+  const docKey = `${target.tabId ?? ""}:${target.docId ?? ""}:${target.path ?? ""}`;
+  const client = useMemo(() => docFor(link, target, docKey), [link, docKey]);
+  const can = (type: string) => link.can?.(type) !== false;
   const [, tick] = useReducer((x: number) => x + 1, 0);
   const bump = () => tick(0);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -115,23 +126,28 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   useEffect(() => {
     props.onClient?.(client);
     const off = client.subscribe(bump);
-    void client.open();
-    const store = props.link.store;
+    const store = link.store;
     const row = () => client.setRow(docRows(store?.sections.get("docs")).find((r) => r.id === client.docId));
     const offStore = store?.subscribe(row);
     return () => {
       off();
       offStore?.();
       client.dispose();
+      // unpaired: this goes after the client emptied parked, so nothing is put back
+      if (link.live?.() === false && link.pairing?.() !== null) link.parked?.set(docKey, client);
     };
   }, [client]);
+  useEffect(() => {
+    if (live) void client.open();
+  }, [client, live]);
+  const ready = !client.loading && client.docId !== 0; // there is a text to show
 
   // the core's text into the area when it differs (a snap, another client's batch): the caret
   // where the client mapped it, the scroll kept; never while an IME composes
   useLayoutEffect(() => {
     const el = area.current;
     const view = client.view;
-    if (!el || client.loading || client.composing || el.value === view) return;
+    if (!el || !ready || client.composing || el.value === view) return;
     const top = el.scrollTop;
     el.value = view;
     const [a, b] = client.viewSelection;
@@ -160,7 +176,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
       el.removeEventListener("compositionstart", start);
       el.removeEventListener("compositionend", end);
     };
-  }, [client, client.loading]);
+  }, [client, ready]);
 
   const view = client.view;
   const lines = useMemo(() => view.split("\n"), [view]);
@@ -179,11 +195,11 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
       const i = wrap ? index : first + index;
       const content = tokens && text && i >= first && i < last ? paint(text, start, tokens) : text || " ";
       start += text.length + 1;
-      return <div key={i}>{wrap && <span class="uit-wrap-number">{i + 1}</span>}{content}</div>;
+      return <div key={i}>{wrap && <span class="ed-wrap-number">{i + 1}</span>}{content}</div>;
     });
   }, [lines, tokens, wrap, first, last]);
   const numbers = useMemo(() => Array.from({ length: last - first }, (_, i) =>
-    <div key={first + i} class="uit-ln">{first + i + 1}</div>), [first, last]);
+    <div key={first + i} class="ed-ln">{first + i + 1}</div>), [first, last]);
   // Palette callbacks and the long-lived ResizeObserver need the latest range.
   syncScroll.current = () => {
     const el = area.current;
@@ -214,13 +230,13 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
     const end = row + Math.ceil(height / 20);
     if ((row < range[0] + 16 && range[0] > 0) || end > range[1] - 16) setRange([Math.max(0, row - 64), end + 64]);
   };
-  useLayoutEffect(() => syncScroll.current(), [client.loading, wrap, lines]);
+  useLayoutEffect(() => syncScroll.current(), [ready, wrap, lines]);
   useLayoutEffect(() => {
     if (!area.current) return;
     const observer = new ResizeObserver(() => syncScroll.current());
     observer.observe(area.current);
     return () => observer.disconnect();
-  }, [client.loading]);
+  }, [ready]);
   const caret = client.viewSelection[1];
   const line = view.slice(0, caret).split("\n").length;
   const column = Array.from(view.slice(view.lastIndexOf("\n", caret - 1) + 1, caret)).length + 1;
@@ -244,7 +260,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
     switch (chord(e)) {
       case "O":
         e.preventDefault();
-        if (!e.repeat) void props.link.run({ type: "set_focus", widget: "palette:goto_symbol" });
+        if (!e.repeat) props.onSymbols?.();
         return;
       case "s":
         e.preventDefault();
@@ -270,37 +286,37 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   const name = props.title || props.target.path || (client.docId ? `Document ${client.docId}` : "Document");
   const markdown = /\.(md|markdown|mdx)$/i.test(name);
   return (
-    <div class="uit-editor" ref={editor} onKeyDown={onKey}>
-      <div class="uit-editor-bar" role="toolbar" aria-label={`Edit ${name}`}>
-        {!props.tabTitle && <span class="uit-editor-name" title={name}>{name}</span>}
-        {client.dirty ? <span class="uit-dirty" role="status" aria-label="Unsaved changes" title="Unsaved changes">●</span> : null}
-        {client.readonly ? <span class="uit-badge-ro">Read only</span> : null}
-        <span class="uit-grow" />
-        <button type="button" class="uit-btn" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>Wrap</button>
-        <button type="button" class="uit-btn" aria-label="Find" onClick={() => (setFind(find ?? ""), queueMicrotask(() => findBox.current?.focus()))}>Find</button>
-        <button type="button" class="uit-btn primary" disabled={!client.dirty || client.readonly} onClick={() => void client.save()}>Save</button>
+    <div class="ed-editor" ref={editor} onKeyDown={onKey}>
+      <div class="ed-editor-bar" role="toolbar" aria-label={`Edit ${name}`}>
+        {!props.tabTitle && <span class="ed-editor-name" title={name}>{name}</span>}
+        {client.dirty ? <span class="ed-dirty" role="status" aria-label="Unsaved changes" title="Unsaved changes">●</span> : null}
+        {client.readonly ? <span class="ed-badge-ro">Read only</span> : null}
+        <span class="ed-grow" />
+        <button type="button" class="ed-btn" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>Wrap</button>
+        <button type="button" class="ed-btn" aria-label="Find" onClick={() => (setFind(find ?? ""), queueMicrotask(() => findBox.current?.focus()))}>Find</button>
+        <button type="button" class="ed-btn primary" disabled={!client.dirty || client.readonly || !can("doc_save")} onClick={() => void client.save()}>Save</button>
       </div>
       {client.conflict ? (
-        <div class="uit-conflict" role="alert">
-          <span class="uit-grow">The file changed on disk while you have unsaved edits.</span>
-          <button type="button" class="uit-btn" onClick={async () => setCompare(await client.compare())}>Compare</button>
-          <button type="button" class="uit-btn" onClick={() => void client.reload()}>Reload</button>
-          <button type="button" class="uit-btn" onClick={() => void client.keep()}>Keep mine</button>
-          <button type="button" class="uit-btn danger" onClick={() => void client.overwrite()}>Overwrite</button>
+        <div class="ed-conflict" role="alert">
+          <span class="ed-grow">The file changed on disk while you have unsaved edits.</span>
+          {can("doc_compare") && <button type="button" class="ed-btn" onClick={async () => setCompare(await client.compare())}>Compare</button>}
+          {can("doc_reload") && <button type="button" class="ed-btn" onClick={() => void client.reload()}>Reload</button>}
+          {can("doc_keep") && <button type="button" class="ed-btn" onClick={() => void client.keep()}>Keep mine</button>}
+          {can("doc_save") && <button type="button" class="ed-btn danger" onClick={() => void client.overwrite()}>Overwrite</button>}
         </div>
       ) : null}
       {client.reloadConfirm ? (
-        <div class="uit-conflict uit-reload-confirm" role="alertdialog" aria-label="Confirm reload">
-          <span class="uit-grow">{client.reloadConfirm.summary}</span>
-          <button type="button" class="uit-btn danger" onClick={() => void client.reload(client.reloadConfirm?.token)}>Discard and reload</button>
-          <button type="button" class="uit-btn" onClick={() => client.cancelReload()}>Cancel</button>
+        <div class="ed-conflict ed-reload-confirm" role="alertdialog" aria-label="Confirm reload">
+          <span class="ed-grow">{client.reloadConfirm.summary}</span>
+          <button type="button" class="ed-btn danger" onClick={() => void client.reload(client.reloadConfirm?.token)}>Discard and reload</button>
+          <button type="button" class="ed-btn" onClick={() => client.cancelReload()}>Cancel</button>
         </div>
       ) : null}
       {find !== null ? (
-        <div class="uit-find" role="search">
+        <div class="ed-find" role="search">
           <input
             ref={findBox}
-            class="uit-find-input"
+            class="ed-find-input"
             aria-label="Find in document"
             value={find}
             onInput={(e) => setFind((e.currentTarget as HTMLInputElement).value)}
@@ -309,38 +325,38 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
               else if (e.key === "Escape") (e.preventDefault(), setFind(null), area.current?.focus());
             }}
           />
-          <span class="uit-muted" aria-live="polite">{find ? `${matches} found` : ""}</span>
-          <button type="button" class="uit-btn" onClick={() => findNext(true)}>Previous</button>
-          <button type="button" class="uit-btn" onClick={() => findNext()}>Next</button>
-          <button type="button" class="uit-btn" aria-label="Close find" onClick={() => setFind(null)}>×</button>
+          <span class="ed-muted" aria-live="polite">{find ? `${matches} found` : ""}</span>
+          <button type="button" class="ed-btn" onClick={() => findNext(true)}>Previous</button>
+          <button type="button" class="ed-btn" onClick={() => findNext()}>Next</button>
+          <button type="button" class="ed-btn" aria-label="Close find" onClick={() => setFind(null)}>×</button>
         </div>
       ) : null}
       {compare ? (
-        <div class="uit-compare">
-          <div class="uit-editor-bar">
-            <span class="uit-grow">Disk (left) and your version</span>
-            <button type="button" class="uit-btn" onClick={() => setCompare(null)}>Close compare</button>
+        <div class="ed-compare">
+          <div class="ed-editor-bar">
+            <span class="ed-grow">Disk (left) and your version</span>
+            <button type="button" class="ed-btn" onClick={() => setCompare(null)}>Close compare</button>
           </div>
           <DiffView files={[{ path: name, lines: compare }]} />
         </div>
       ) : null}
-      {client.error ? <div class="uit-editor-error" role="alert">{client.error}</div> : null}
+      {client.error ? <div class="ed-editor-error" role="alert">{client.error}</div> : null}
       {client.loading ? (
-        <p class="uit-empty">Opening…</p>
-      ) : (
-        <div class="uit-editor-body" style={{ "--digits": `${String(lines.length).length}ch` }}>
-          {!wrap && <div class="uit-gutter" ref={gutter} aria-hidden="true">
+        <p class="ed-empty">Opening…</p>
+      ) : !ready ? null : (
+        <div class="ed-editor-body" style={{ "--digits": `${String(lines.length).length}ch` }}>
+          {!wrap && <div class="ed-gutter" ref={gutter} aria-hidden="true">
             <div style={padding}>{numbers}</div>
           </div>}
-          <div class="uit-code-stack">
+          <div class="ed-code-stack">
             {/* Mirror at the textarea's exact width. Only the textarea edits,
                 selects, handles IME and exposes its value to screen readers. */}
-            <div class={`uit-code-mirror${wrap ? " uit-wrap-lines" : ""}${tokens ? " uit-painted" : ""}`} ref={mirror} aria-hidden="true">
-              {wrap ? painted : <div class="uit-code-sheet" ref={sheet}><div style={padding}>{painted}</div></div>}
+            <div class={`ed-code-mirror${wrap ? " ed-wrap-lines" : ""}${tokens ? " ed-painted" : ""}`} ref={mirror} aria-hidden="true">
+              {wrap ? painted : <div class="ed-code-sheet" ref={sheet}><div style={padding}>{painted}</div></div>}
             </div>
             <textarea
               ref={area}
-              class="uit-code"
+              class="ed-code"
               spellcheck={false}
               aria-label={name}
               readOnly={client.readonly}
@@ -361,7 +377,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
           </div>
         </div>
       )}
-      {!client.loading && <div class="uit-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}{markdown && " · Markdown"} · UTF-8{client.syntaxOff && view.length > 0 && (client.syntaxOff === "large" ? " · Large file · colours off" : " · Colours off")}</div>}
+      {ready && <div class="ed-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}{markdown && " · Markdown"} · UTF-8{client.syntaxOff && view.length > 0 && (client.syntaxOff === "large" ? " · Large file · colours off" : " · Colours off")}</div>}
     </div>
   );
 }

@@ -30,6 +30,10 @@ export interface DocLink {
   onJson(type: string, fn: (m: any) => void): () => void;
   // State's sections: "docs" (Doc_Row: id, path, tabs, …) resolves a doc id to what doc_open takes
   store?: { sections: Map<string, any>; subscribe(fn: () => void): () => void };
+  can?(type: string): boolean; // the core takes this command from here (left out: every one)
+  live?(): boolean; // commands go now (left out: always)
+  pairing?(): string | null; // which pairing (device) commands go as; null: unpaired
+  parked?: Map<string, DocClient>; // Editor.tsx: documents whose editor went with the view
 }
 
 export const FLUSH_MS = 16; // a burst of typing goes as one batch at most this often
@@ -43,7 +47,10 @@ export const isConflict = (e: string | undefined) => !!e && (e === DOC_CONFLICT 
 // The link's answers when a command's reply never came (link.ts): the core may have run it.
 export const DOC_LINK_DROPPED = "the connection to Deckhand dropped";
 export const DOC_NO_ANSWER = "no answer from Deckhand";
+export const DOC_OFFLINE = "not connected"; // it never went
 const replyLost = (e: string | undefined) => e === DOC_LINK_DROPPED || e === DOC_NO_ANSWER;
+// The link is away: nothing to tell the user of the document; open() again when it is back.
+const away = (e: string | undefined) => e === DOC_LINK_DROPPED || e === DOC_OFFLINE;
 
 // ---- link serials (doc_client_of) ----
 
@@ -342,7 +349,7 @@ export class DocClient {
   private unsure: { ops: DocOp[]; rev: number } | null = null;
   local = ""; // what the page holds: sent (or confirmed) + typing not sent yet (the file's own line ends)
   eol = "\n";
-  readonly = false;
+  private fileReadonly = false;
   loading = true;
   composing = false;
   conflict: DocConflict | null = null;
@@ -361,21 +368,34 @@ export class DocClient {
   private needsResnap = false; // a re-snap failed: nothing goes on the stale base until one succeeds
   private domView: string | null = null; // while an IME composes: the text area's text (it is not rewritten meanwhile)
   private openArgs: OpenArgs | null = null; // what doc_open took: a re-snap opens the same
+  pairing: string | null | undefined; // the link's, that the typing here was made as
   private readonly link: DocLink;
   private readonly target: DocTarget;
   private readonly interactive: boolean;
 
   constructor(link: DocLink, target: DocTarget, opts: DocOptions = {}) {
     this.link = link;
+    this.pairing = link.pairing?.();
     this.target = target;
     this.interactive = !!opts.interactive;
     this.serial = serialOf(opts.serial) ?? WEB_DEFAULT_SERIAL;
+  }
+
+  // From open() to dispose(): one never opened holds nothing of the link's.
+  private listen(): void {
+    if (this.offs.length) return;
+    this.setComposing(false); // the text area an IME composed in went with the last dispose()
     this.offs.push(
-      link.onJson("doc.snap", (m) => this.onSnap(m)),
-      link.onJson("doc.patch", (m) => this.onPatch(m)),
-      link.onJson("doc.ack", (m) => this.onAck(m)),
-      link.onJson("doc.syntax", (m) => this.onSyntax(m)),
+      this.link.onJson("doc.snap", (m) => this.onSnap(m)),
+      this.link.onJson("doc.patch", (m) => this.onPatch(m)),
+      this.link.onJson("doc.ack", (m) => this.onAck(m)),
+      this.link.onJson("doc.syntax", (m) => this.onSyntax(m)),
     );
+  }
+
+  // The file is, or this page may not edit any.
+  get readonly(): boolean {
+    return this.fileReadonly || this.link.can?.("doc_edit") === false;
   }
 
   subscribe(fn: () => void): () => void {
@@ -386,6 +406,7 @@ export class DocClient {
     for (const fn of this.listeners) fn();
   }
 
+  // open() takes it up again, with what the core has not confirmed.
   dispose(): void {
     this.flushNow(); // unsent typing goes before the page lets go
     if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -513,11 +534,20 @@ export class DocClient {
     return this.link.run({ type: "doc_open", ...where, attach: true, interactive: this.interactive });
   }
 
+  // The first time, and again on each new socket (the core's side of it went with the old one):
+  // then the text as it is now, with our unconfirmed typing on top.
   async open(): Promise<boolean> {
+    this.listen();
+    this.error = "";
+    if (this.docId) {
+      if (!this.resnapping) await this.resnap();
+      return !this.needsResnap;
+    }
     this.loading = true;
     const r = await this.snapshot();
     if (!r.ok || typeof r.data?.text !== "string") {
       if (!this.loading) return r.ok; // a doc.snap came first
+      if (away(r.error)) return false; // still opening
       this.error = r.ok ? "The document's text did not come" : r.error || "Could not open the document";
       this.loading = false;
       this.changed();
@@ -577,7 +607,7 @@ export class DocClient {
     else if (d.dirty === false || (wasLoading && d.dirty !== true)) this.savedRev = this.rev;
     else if (d.dirty === true && this.savedRev >= this.rev) this.savedRev = -1;
     if (typeof d.eol === "string") this.eol = d.eol;
-    if (typeof d.readonly === "boolean") this.readonly = d.readonly;
+    if (typeof d.readonly === "boolean") this.fileReadonly = d.readonly;
     this.sent = null;
     this.pending = null;
     this.resnapping = false;
@@ -600,6 +630,14 @@ export class DocClient {
   // failed one (rev and confirmed may not agree): the next flush tries again first.
   private resnap(): Promise<void> {
     this.counts.resnaps++;
+    // paired again as another device: mine_rev is that one's, so it cannot say what the core took
+    // of ours, and none of it goes again
+    const pairing = this.link.pairing?.();
+    if (pairing !== this.pairing) {
+      this.pairing = pairing;
+      this.saveAfterAck = null;
+      this.dropTyping();
+    }
     // a batch still in flight may be in the snapshot's text: mine_rev says (as a lost reply's)
     if (this.sent !== null && this.pending !== null && this.unsure === null) this.unsure = { ops: this.pending, rev: this.rev };
     this.sent = null;
@@ -609,7 +647,7 @@ export class DocClient {
     return this.snapshot().then((r) => {
       if (r.ok && typeof r.data?.text === "string") return this.takeSnap(r.data);
       this.resnapping = false;
-      this.error = r.error || "Could not get the document again";
+      if (!away(r.error)) this.error = r.error || "Could not get the document again";
       this.changed();
     });
   }
@@ -732,6 +770,11 @@ export class DocClient {
         // re-snap asks (mine_rev), and until one succeeds nothing goes
         this.unsure = { ops: this.pending, rev: base };
         void this.resnap();
+      } else if (r.error === DOC_OFFLINE && this.counts.sent === batch) {
+        // it never went: it stays typed, and goes on the text open() gets
+        this.sent = null;
+        this.pending = null;
+        this.needsResnap = true;
       } else if (this.sent !== null && this.rev === base) {
         // refused (readonly, too large): the text stays as typed, nothing is confirmed
         this.error = r.error || "The edit was not taken";
@@ -794,13 +837,7 @@ export class DocClient {
       this.reloadConfirm = null;
       this.error = "";
       // the disk's text replaces our typing: none of it goes again
-      this.local = this.confirmed;
-      this.projected = undefined;
-      this.unsure = null;
-      this.sent = null;
-      this.pending = null;
-      if (this.flushTimer) clearTimeout(this.flushTimer);
-      this.flushTimer = null;
+      this.dropTyping();
       await this.resnap();
       return;
     }
@@ -811,6 +848,16 @@ export class DocClient {
       else this.error = `${summary} Confirm it in Deckhand's confirmation bar.`;
     } else this.error = r.error || "Could not reload";
     this.changed();
+  }
+
+  private dropTyping(): void {
+    this.local = this.confirmed;
+    this.projected = undefined;
+    this.unsure = null;
+    this.sent = null;
+    this.pending = null;
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
   }
 
   cancelReload(): void {
@@ -855,7 +902,7 @@ export class DocClient {
     if (row.conflict && !this.conflict) (this.conflict = { disk: row.missing ? "missing" : "" }), (changed = true);
     if (row.conflict === false && this.conflict && this.conflict.disk === "") (this.conflict = null), (changed = true);
     if (typeof row.saved_rev === "number" && row.saved_rev > this.savedRev && row.saved_rev <= this.rev) (this.savedRev = row.saved_rev), (changed = true);
-    if (typeof row.readonly === "boolean" && row.readonly !== this.readonly) (this.readonly = row.readonly), (changed = true);
+    if (typeof row.readonly === "boolean" && row.readonly !== this.fileReadonly) (this.fileReadonly = row.readonly), (changed = true);
     if (changed) this.changed();
   }
 }

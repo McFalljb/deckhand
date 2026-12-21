@@ -8,16 +8,11 @@
 import { bufferText, scrollBackOutputLines } from "./termtext.ts";
 import { Terminal, type IDisposable, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { TERM_LOOKS, type TermColors } from "./theme.gen.ts";
+import { termColors } from "./theme.ts";
+import type { TermColors } from "./theme.gen.ts";
 import { installTouchScroll, type TouchScrolling } from "./termtouch.ts";
 import { routeCoasts, touchRoute, WheelWindow } from "./touchroute.ts";
 import { createTermField, type TermField } from "./termfield.ts";
-
-// The terminal colours of the page's look (data-look on <html>, set from the user's setting).
-function colors(light: boolean): TermColors {
-  const look = TERM_LOOKS[document.documentElement.dataset.look ?? ""] ?? TERM_LOOKS.graphite;
-  return light ? look.light : look.dark;
-}
 
 export interface Fit {
   cols: number;
@@ -60,7 +55,7 @@ export interface TermView {
   // pasted text, bracketed when the program asked for it, out through onInput
   paste(text: string): void;
   appCursor(): boolean;
-  setLight(light: boolean): void;
+  retheme(): void; // the page's look changed (theme.ts)
   setFontSize(px: number): void;
   onInput(fn: (bytes: Uint8Array) => void): void;
   // a touch scroll's wheel reports (not typing: no sticky modifiers)
@@ -112,7 +107,7 @@ export function applyTermCovered(term: TermCoveredTarget, keyboardOn: boolean, c
   if (covered) term.blur();
 }
 
-export function createTerm(opts: { light: boolean; fontSize: number }): TermView {
+export function createTerm(opts: { fontSize: number }): TermView {
   installCspStyleShim();
   const term = new Terminal({
     allowProposedApi: true,
@@ -122,7 +117,7 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     fontFamily: 'Menlo, "SF Mono", ui-monospace, "JetBrains Mono", Consolas, monospace',
     fontSize: opts.fontSize,
     scrollback: 5000,
-    theme: xtermTheme(colors(opts.light)),
+    theme: xtermTheme(termColors()),
     windowOptions: {},
     linkHandler: {
       activate: (_e, uri) => linkFn?.(uri),
@@ -516,8 +511,8 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     appCursor() {
       return term.modes.applicationCursorKeysMode;
     },
-    setLight(light) {
-      term.options.theme = xtermTheme(colors(light));
+    retheme() {
+      term.options.theme = xtermTheme(termColors());
     },
     setFontSize(px) {
       term.options.fontSize = px;

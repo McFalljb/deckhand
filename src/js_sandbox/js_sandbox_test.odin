@@ -438,6 +438,38 @@ stack_trace_limit_is_freed :: proc(t: ^testing.T) {
 	testing.expect(t, r.ok && r.result_json == "100", r.error)
 }
 
+// Making the error a refused call throws runs script code (Error.stackTraceLimit's valueOf), which may
+// call the host again: a host's error text lives only until its next call, as the CLI's does.
+@(test)
+error_text_outlives_a_reentrant_call :: proc(t: ^testing.T) {
+	Refuser :: struct {
+		calls: int,
+		text:  [16]u8,
+	}
+	h: Refuser
+	r := run_js(t, `
+		let inside = false, nested = 0;
+		Error.stackTraceLimit = {valueOf() {
+			if (!inside) {
+				inside = true;
+				deck.call({type: "again"}).catch(() => {});
+				nested++;
+				inside = false;
+			}
+			return 10;
+		}};
+		let message = "";
+		try { await deck.call({type: "outer"}) } catch (e) { message = e.message }
+		return [message, nested > 0]`, {call_ud = &h, call_fn = proc(ud: rawptr, cmd: string) -> (reply, err: string) {
+		h := (^Refuser)(ud)
+		h.calls += 1
+		for &ch in h.text do ch = h.calls == 1 ? 'a' : 'z'
+		return "", string(h.text[:])
+	}})
+	testing.expect(t, r.ok && r.result_json == `["outer: aaaaaaaaaaaaaaaa",true]`, fmt.tprint(r.error, r.result_json))
+	testing.expect(t, h.calls > 1, "the call inside valueOf reached the host")
+}
+
 // What the sandbox copies out of the VM has the size of its limits, not of the script's strings, and
 // is not kept until the run ends.
 @(test)

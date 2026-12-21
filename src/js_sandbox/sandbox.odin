@@ -245,8 +245,10 @@ host_call_cb :: proc "c" (js: ^Context, this: Value, argc: c.int, argv: [^]Value
 	vm := (^VM)(JS_GetContextOpaque(js))
 	context = call_context(vm)
 	throw :: proc(vm: ^VM, why: string) -> Value {
+		// copied first: JS_NewError reads Error.stackTraceLimit, whose valueOf may call the host again
+		message := string_value(vm, why)
 		e := JS_NewError(vm.js)
-		JS_SetPropertyStr(vm.js, e, "message", string_value(vm, why))
+		JS_SetPropertyStr(vm.js, e, "message", message)
 		return JS_Throw(vm.js, e)
 	}
 	if argc < 1 || !is_string(argv[0]) do return throw(vm, "expected a command's JSON")

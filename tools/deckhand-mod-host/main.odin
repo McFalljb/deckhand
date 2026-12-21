@@ -12,7 +12,8 @@ package deckhand_mod_host
 // - `deck.on` and `deck.action` are load-time only; handler errors are reported to core via
 //   `mod_report_error` so core enforces the 3-error auto-disable rule. A VM that ran out of memory is
 //   replaced by a new one from the same approved source: that mod's state starts over. When core
-//   disabled the mod, or the source no longer loads, the mod leaves this process instead.
+//   disabled the mod, or the source no longer loads, the mod leaves this process instead. So it does
+//   at MAX_STRIKES errors in a row counted here: core refuses the report of a mod without display.
 // - Only the events mod.toml declares are dispatched (js.event_declared), whatever the worker does.
 // - An exec mod hears mod.exec.done for its own execs without subscribing (core delivers it to
 //   its token's connection only), so `deck.exec` callbacks run without read_state.
@@ -33,6 +34,7 @@ import lua "../../src/lua_sandbox" // LEGACY-LUA (W5-B: delete)
 PROTOCOL_VERSION :: 1
 CONFIG_MAX_BYTES :: 8 * 1024 * 1024
 SCRIPT_MAX_BYTES :: 256 * 1024
+MAX_STRIKES      :: 3 // core's MOD_BLAME_LIMIT (src/core/mod_host.odin)
 LINE_MAX_BYTES   :: 16 * 1024 * 1024 // a mod.exec.done line: 1 MiB of stdout and of stderr, JSON-escaped
 
 Mod_Entry :: struct {
@@ -48,6 +50,7 @@ Mod_Entry :: struct {
 	dropped_at_seq:    u64,
 	had_dropped:       bool,
 	report_ok_pending: bool,
+	strikes:           int, // handler errors since a handler last worked
 	source:            string,
 	events:            Maybe([]string), // mod.toml's [[events]]; nil: none declared
 	vm:                ^js.Mod_VM,
@@ -421,7 +424,7 @@ mod_unload :: proc(m: ^Mod_Entry) {
 	m.lua_vm = nil
 }
 
-// The mod is done in this process: main's loop removes an entry that is not open.
+// The mod is done in this process: main's loop removes an entry that is not open (mods_remove).
 @(private = "file")
 mod_close :: proc(m: ^Mod_Entry) {
 	mod_unload(m)
@@ -430,16 +433,30 @@ mod_close :: proc(m: ^Mod_Entry) {
 	for ev in m.pending_events do delete(ev, runtime.heap_allocator())
 	clear(&m.pending_events)
 	clear(&m.buf)
+	delete(m.reply, runtime.heap_allocator())
+	m.reply = ""
 }
 
-// After an error: a VM that ran out of memory is replaced, unless the mod is not to run any more.
 @(private = "file")
-mod_replace_dead_vm :: proc(m: ^Mod_Entry, disabled, answered: bool) {
+mods_remove :: proc(mods: ^[dynamic]^Mod_Entry, i: int) {
+	m := mods[i]
+	assert(!m.open && m.vm == nil && m.lua_vm == nil && m.reply == "", "a mod leaves only through mod_close")
+	ordered_remove(mods, i)
+}
+
+// After a handler's error: the mod leaves when it is not to run any more; else a VM that ran out of
+// memory is replaced.
+@(private = "file")
+mod_after_error :: proc(m: ^Mod_Entry, disabled, answered: bool) {
+	if disabled || m.strikes >= MAX_STRIKES {
+		mod_close(m)
+		return
+	}
 	if m.vm == nil || !js.mod_vm_dead(m.vm) do return
 	mod_unload(m)
 	// Disabling a mod revokes its token, which may close the connection before the answer: then a new
 	// hello tells whether the token still holds.
-	if disabled || !answered && !mod_connect_and_hello(m, m.sock_path) {
+	if !answered && !mod_connect_and_hello(m, m.sock_path) {
 		mod_close(m)
 		return
 	}
@@ -487,10 +504,14 @@ mod_dispatch_event_line :: proc(m: ^Mod_Entry, line: string) {
 	ok, ran, derr := mod_dispatch(m, string(ev_name), line, action_id)
 	if !ok {
 		m.report_ok_pending = true
-		mod_replace_dead_vm(m, mod_report_error_to_core(m, "handler", derr))
-	} else if ran && m.report_ok_pending {
-		m.report_ok_pending = false
-		mod_report_error_to_core(m, "ok", "")
+		m.strikes += 1
+		mod_after_error(m, mod_report_error_to_core(m, "handler", derr))
+	} else if ran {
+		m.strikes = 0
+		if m.report_ok_pending {
+			m.report_ok_pending = false
+			mod_report_error_to_core(m, "ok", "")
+		}
 	}
 }
 
@@ -671,7 +692,7 @@ main :: proc() {
 		if len(m.source) > 0 && len(m.source) <= SCRIPT_MAX_BYTES do verr = mod_load(m, string(lang) != "js")
 		if verr != "" {
 			mod_report_error_to_core(m, "load", verr)
-			posix.close(m.fd)
+			mod_close(m)
 			continue
 		}
 		append(&mods, m)
@@ -691,7 +712,7 @@ main :: proc() {
 		for i := 0; i < len(mods); {
 			mod_drain_queued(mods[i], a)
 			if mods[i].open do i += 1
-			else do ordered_remove(&mods, i)
+			else do mods_remove(&mods, i)
 		}
 		if len(mods) == 0 do break
 
@@ -732,7 +753,7 @@ main :: proc() {
 					append(&m.buf, ..chunk[:n])
 					mod_drain_queued(m, a)
 					if !m.open {
-						ordered_remove(&mods, i)
+						mods_remove(&mods, i)
 						break
 					}
 				} else if n == 0 || (n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EWOULDBLOCK && posix.errno() != .EINTR) {
@@ -741,8 +762,8 @@ main :: proc() {
 						os.exit(0)
 					}
 					if !mod_connect_and_hello(m, sock_path) {
-						mod_unload(m)
-						ordered_remove(&mods, i)
+						mod_close(m)
+						mods_remove(&mods, i)
 						break
 					}
 				}

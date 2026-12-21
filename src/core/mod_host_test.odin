@@ -1896,7 +1896,7 @@ Mh_Peer :: struct {
 
 // Starts it with one JS mod and answers its hello and subscribe.
 @(private = "file")
-mh_peer_start :: proc(t: ^testing.T, fx: Mh_Fx, bin, id, source, events: string) -> (p: Mh_Peer, ok: bool) {
+mh_peer_start :: proc(t: ^testing.T, fx: Mh_Fx, bin, id, source, events: string, caps := `"display","read_state"`) -> (p: Mh_Peer, ok: bool) {
 	p.lfd, p.cfd, p.keepalive = -1, -1, -1
 	p.buf.allocator = context.temp_allocator
 	sock := fmt.tprintf("%s/%s.sock", fx.sock_dir, id)
@@ -1911,7 +1911,7 @@ mh_peer_start :: proc(t: ^testing.T, fx: Mh_Fx, bin, id, source, events: string)
 	json_quote(&b, sock)
 	fmt.sbprintf(&b, `,"keepalive_fd":%d,"mods":[{{"id":"%s","lang":"js","events":%s,"source":`, int(ka[0]), id, events)
 	json_quote(&b, source)
-	strings.write_string(&b, `,"token":"t","caps":["display","read_state"]}]}`)
+	fmt.sbprintf(&b, `,"token":"t","caps":[%s]}}]}}`, caps)
 	cfg := mod_create_mem_file_fd(strings.to_string(b)) or_return
 	defer posix.close(cfg)
 	posix.fcntl(cfg, .SETFD, 0)
@@ -2007,6 +2007,46 @@ mod_host_out_of_memory_reload_or_removal :: proc(t: ^testing.T) {
 		}
 		report := mh_peer_command(&p, OK)
 		testing.expect(t, strings.contains(report, `"kind":"load"`), report)
+		testing.expect(t, mh_peer_ended(&p), "the mod left the host")
+	}
+	{ // core is gone (or the token is): the mod leaves, holding nothing (mods_remove asserts it)
+		p, ok := mh_peer_start(t, fx, bin, "oom-gone", WORKER, "[]")
+		defer mh_peer_stop(&p)
+		if !testing.expect(t, ok, "the host connects") do return
+		testing.expect(t, strings.contains(mh_peer_command(&p, `{"ok":true}`), "mod_register_action"))
+		posix.close(p.lfd)
+		posix.close(p.cfd)
+		p.lfd, p.cfd = -1, -1
+		testing.expect(t, mh_peer_ended(&p), "the mod left the host")
+	}
+}
+
+// Core refuses mod_report_error from a mod without display, so it never counts that mod's errors: the
+// host's own count stops it at the third in a row, whether or not they cost it its VM.
+@(test)
+mod_host_stops_a_mod_whose_reports_are_refused :: proc(t: ^testing.T) {
+	bin, bin_ok := mod_test_require_host_bin(t)
+	if !bin_ok do return
+	needs, _ := mod_cap_for_command("mod_report_error", .Own_Session)
+	testing.expect_value(t, needs, Mod_Cap.Display)
+	fx, alloc := mh_fx_init(t, "refused")
+	context.allocator = alloc
+	for tc in ([][3]string{
+		{"ref-oom", `const a = []; for (;;) a.push(new Array(1000).fill(a))`, "memory limit exceeded"},
+		{"ref-throw", `throw new Error("boom")`, "boom"},
+	}) {
+		p, ok := mh_peer_start(t, fx, bin, tc[0], fmt.tprintf(`deck.on("tab.opened", () => {{ %s }});`, tc[1]), `["tab.opened"]`, caps = `"read_state"`)
+		defer mh_peer_stop(&p)
+		if !testing.expect(t, ok, "the host connects") do return
+		for seq in 2 ..= 6 do mh_peer_send(&p, fmt.tprintf(`{{"type":"event","seq":%d,"event":"tab.opened"}}`, seq))
+		reports := 0
+		for reports < 6 {
+			report := mh_peer_command(&p, `{"ok":false,"error":"this mod does not have the display capability"}`)
+			if report == "" do break
+			reports += 1
+			testing.expect(t, strings.contains(report, "mod_report_error") && strings.contains(report, tc[2]), report)
+		}
+		testing.expectf(t, reports == 3, "%s: %d reports", tc[0], reports)
 		testing.expect(t, mh_peer_ended(&p), "the mod left the host")
 	}
 }

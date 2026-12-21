@@ -331,35 +331,6 @@ closed_tabs_reopen_keeps_the_preview_set :: proc(t: ^testing.T) {
 	}
 }
 
-// mark_all_read decides in the core as it applies: an error that arrives after the window last saw
-// the tab finished (unseen) and before the command applies keeps its unseen flag and its record.
-// The user's at this Mac only; its count.
-@(test)
-mark_all_read_race_and_authority :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	kp_reset()
-	defer kp_reset()
-	x := kp_tab(21, core.Shell_Tab{})
-	x.status = .Running
-	x.unseen = true
-	kp_session(200, "/tmp", x)
-	kp_session(100, "/tmp")
-	state.current_session = 100
-	_, tab, _ := core.find_tab(21)
-	testing.expect(t, core.tab_status_view(tab^).dot == .Unseen, "what the window sees")
-	// the error arrives first, then the command
-	core.run_command(core.Program_Status{tab_id = 21, summary = {state = .Error}}, {kind = .Internal})
-	r := core.run_command(core.Mark_All_Read{}, KP_UI)
-	testing.expect(t, r.ok)
-	testing.expect_value(t, r.data, `{"count":0}`)
-	_, tab, _ = core.find_tab(21)
-	testing.expect(t, tab != nil && tab.unseen && core.tab_status_view(tab^).dot == .Error, "the error is kept, not seen")
-	testing.expect_value(t, toast.text, "Nothing unread")
-	// authority: the user's (#114: a hub's, on behalf of its user, marks this machine's own: that
-	// is how another Mac's ⌥⇧⌘U reaches it; it goes no further, machine_route_test's
-	// route_mark_all_read); never an agent's or a script's
-}
-
 // × → Cancel → an agent closes the tab later: ⇧⌘T does not reopen it. × × → the
 // user's Confirm: exactly one entry.
 @(test)

@@ -110,8 +110,8 @@ ALONE = [
 # (-tests:NAME). The tests are dealt out by TEST_COSTS, the costliest first, each to the part with
 # the least so far (deterministic: every shard agrees), and run in file order within a part.
 SPLIT = {
-    "changes_test": 2,
-    "holder_client_test": 2,
+    "core/changes_test": 2,
+    "core/holder_client_test": 2,
     "term_view_stream_test": 2,
 }
 # Files whose every test runs in a process of its own, however many there are: the transcript

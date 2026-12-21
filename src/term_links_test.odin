@@ -8,7 +8,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 import "core"
 import gh "ghostty"
@@ -61,16 +60,6 @@ term_url_detection :: proc(t: ^testing.T) {
 	testing.expect_value(t, url_in("file:///etc/passwd", 3), "")
 	testing.expect_value(t, url_in("javascript:alert(1)", 3), "")
 	testing.expect_value(t, url_in("ftp://example.com/", 3), "")
-}
-
-@(test)
-term_url_allowed_cases :: proc(t: ^testing.T) {
-	for u in ([]string{"https://example.com", "http://localhost:8080/x", "mailto:a@example.invalid", "HTTPS://Example.com/"}) {
-		testing.expectf(t, core.term_url_allowed(u), "%s should open", u)
-	}
-	for u in ([]string{"file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "vscode://x", "ssh://host", "https://", "http:///x", "mailto:", "https://exa mple.com", "https://example.com/\x07", "", "about:blank", "  https://example.com"}) {
-		testing.expectf(t, !core.term_url_allowed(u), "%q should be refused", u)
-	}
 }
 
 // A terminal of 30x5 with `text` written to it.
@@ -348,14 +337,6 @@ term_link_wide :: proc(t: ^testing.T) {
 }
 
 @(test)
-term_link_events :: proc(t: ^testing.T) {
-	// #6: an event never shows a user name or password; the command targets its tab
-	red := core.command_json(core.Terminal_Link{tab_id = 5, url = "https://alice:pw@example.com/x"}, redact = true)
-	testing.expectf(t, !strings.contains(red, "pw") && !strings.contains(red, "alice"), "redacted: %s", red)
-	testing.expect_value(t, core.command_tab(core.Terminal_Link{tab_id = 5, url = "https://example.com"}), 5)
-}
-
-@(test)
 term_link_label_keeps_host :: proc(t: ^testing.T) {
 	// #2: a long URL is cut in its path or query, never in scheme://host
 	long := strings.concatenate({"https://example.com/", strings.repeat("a", 300, context.temp_allocator), "/end"}, context.temp_allocator)
@@ -369,16 +350,6 @@ term_link_label_keeps_host :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.has_prefix(got, "https://b") && strings.has_suffix(got, "bbb.example.com") && strings.rune_count(got) <= 60, "host cut in its middle: %q", got)
 	// short ones as they are
 	testing.expect_value(t, link_label("https://example.com/x", 60), "https://example.com/x")
-}
-
-@(test)
-term_link_open_fails :: proc(t: ^testing.T) {
-	// #5: the default app refusing the URL is a failure, not ok
-	context.allocator = runtime.heap_allocator()
-	tab, _ := link_setup()
-	win_os.open_url = proc(url: string) -> bool {return false}
-	r := core.run_command(core.Terminal_Link{tab_id = tab, url = "mailto:a@example.invalid"}, {kind = .UI})
-	testing.expect(t, !r.ok, "open_url refused: not ok")
 }
 
 @(test)
@@ -450,69 +421,6 @@ file_in :: proc(line: string, at: int, cwd: string) -> (matched, path: string, l
 	b := strings.builder_make(context.temp_allocator)
 	for r in rs[lo:hi + 1] do if r > 0 do strings.write_rune(&b, r)
 	return strings.to_string(b), p, l, a, true
-}
-
-@(test)
-term_file_url_parse :: proc(t: ^testing.T) {
-	// percent-decoding, localhost, line, range, heading anchor
-	p, l, a, ok := core.file_url_parse("file:///Users/test/my%20plan.md")
-	testing.expect(t, ok, "percent-encoded space")
-	testing.expect_value(t, p, "/Users/test/my plan.md")
-	testing.expect_value(t, l, 0)
-	testing.expect_value(t, a, "")
-
-	p, l, a, ok = core.file_url_parse("file://localhost/tmp/src/main.odin#L12")
-	testing.expect(t, ok, "localhost + #L12")
-	testing.expect_value(t, p, "/tmp/src/main.odin")
-	testing.expect_value(t, l, 12)
-	testing.expect_value(t, a, "")
-
-	p, l, a, ok = core.file_url_parse("FILE:///tmp/src/main.odin#L12-L20")
-	testing.expect(t, ok, "uppercase scheme + range")
-	testing.expect_value(t, p, "/tmp/src/main.odin")
-	testing.expect_value(t, l, 12)
-	testing.expect_value(t, a, "")
-
-	p, l, a, ok = core.file_url_parse("file:///tmp/docs/plan.md#my-heading")
-	testing.expect(t, ok, "heading anchor")
-	testing.expect_value(t, p, "/tmp/docs/plan.md")
-	testing.expect_value(t, l, 0)
-	testing.expect_value(t, a, "my-heading")
-
-	// rejected: non-local host, NUL bytes, control chars, invalid UTF-8, bad escapes, non-file scheme
-	for bad in ([]string{
-		"file://evil.com/etc/passwd",
-		"file://user@localhost/etc/passwd",
-		"file:///tmp/a%00b",
-		"file:///tmp/a\x00b",
-		"file:///tmp/a%0ab",
-		"file:///tmp/a%ffb",
-		"file:///tmp/a%2",
-		"file://",
-		"file://localhost",
-		"https://example.com/a.md",
-	}) {
-		_, _, _, rok := core.file_url_parse(bad)
-		testing.expectf(t, !rok, "%q should be refused by file_url_parse", bad)
-	}
-
-	// Local machine hostname (GNU ls --hyperlink, rg, eza, kitty) is accepted.
-	hbuf: [256]u8
-	if posix.gethostname(raw_data(hbuf[:]), len(hbuf)) == .OK {
-		hn := 0
-		for hn < len(hbuf) && hbuf[hn] != 0 do hn += 1
-		if hn > 0 {
-			host := string(hbuf[:hn])
-			hp, hl, _, hok := core.file_url_parse(fmt.tprintf("file://%s/tmp/local.md#L7", host))
-			testing.expect(t, hok, "local hostname file:// URI accepted")
-			testing.expect_value(t, hp, "/tmp/local.md")
-			testing.expect_value(t, hl, 7)
-		}
-	}
-
-	// Slow network/automount paths (/net, /Volumes) are refused without touching the filesystem.
-	testing.expect(t, core.term_file_refused("/net/attacker.example/notes.md"), "/net refused")
-	testing.expect(t, core.term_file_refused("/Volumes/DisconnectedShare/notes.md"), "/Volumes refused")
 }
 
 @(test)

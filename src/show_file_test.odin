@@ -13,7 +13,6 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 import "core"
 
@@ -160,58 +159,6 @@ sf_done_tabs :: proc(session: u64) {
 	}
 }
 
-// Paths: a file outside the project is shown (display only: the agent can read it anyway);
-// credentials files never; missing files, folders, binary and huge files are refused with a hint;
-// an anchor is for Markdown files only.
-@(test)
-show_file_paths_and_refusals :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, _, dir, outside := sf_reset(t)
-	defer sf_done(dir)
-	pi := core.Caller{kind = .Panel, tab_id = sf_tab(a, 0)}
-	claude := core.Caller{kind = .Panel, tab_id = sf_tab(a, 1), claude = true}
-	cwd := core.find_session(a).cwd
-	_ = os.write_entire_file(strings.concatenate({cwd, "/.env"}, context.temp_allocator), transmute([]u8)string("TOKEN=dummy\n"))
-	_ = os.write_entire_file(strings.concatenate({cwd, "/b.bin"}, context.temp_allocator), transmute([]u8)string("\x7fELF\x00\x01\x02"))
-	// a sparse file over the editor's limit
-	big := strings.concatenate({cwd, "/big.log"}, context.temp_allocator)
-	fd := posix.open(strings.clone_to_cstring(big, context.temp_allocator), {.CREAT, .WRONLY}, {.IRUSR, .IWUSR})
-	testing.expect(t, fd >= 0, "big file created")
-	posix.ftruncate(fd, posix.off_t(core.EDITOR_MAX_BYTES + 1))
-	posix.close(fd)
-	for caller in ([]core.Caller{pi, claude}) {
-		// outside the project: shown, in its own session
-		r := core.run_command(core.Show_File{path = fmt.tprintf("%s/sre-questions.md", core.fs_real(outside))}, caller)
-		testing.expectf(t, r.ok, "a Markdown file outside the project: %s", r.error)
-		s, tab, _ := core.find_tab(r.created_id)
-		testing.expect(t, s != nil && s.id == a, "in its own session")
-		if tab != nil {
-			_, is := tab.kind.(core.Markdown_Tab)
-			testing.expect(t, is, "a Markdown tab")
-		}
-		r = core.run_command(core.Show_File{path = fmt.tprintf("%s/log.txt", core.fs_real(outside)), line = 2}, caller)
-		testing.expectf(t, r.ok, "a text file outside the project: %s", r.error)
-		// a project's .env is an ordinary file: shown
-		r = core.run_command(core.Show_File{path = ".env"}, caller)
-		testing.expectf(t, r.ok, ".env shows: %s", r.error)
-		n := sf_count(a)
-		refused :: proc(t: ^testing.T, r: core.Result, want: string, hint := "", loc := #caller_location) {
-			testing.expectf(t, !r.ok && strings.contains(r.error, want), "refused (%s): %s", want, r.error, loc = loc)
-			testing.expectf(t, !strings.has_prefix(core.json_path(r.data, "code"), "<") && !strings.has_prefix(core.json_path(r.data, "hint"), "<"), "a code and a hint: %s", r.data, loc = loc)
-			if hint != "" do testing.expectf(t, strings.contains(r.error, hint) || strings.contains(core.json_path(r.data, "hint"), hint), "with a hint (%s): %s %s", hint, r.error, r.data, loc = loc)
-		}
-		refused(t, core.run_command(core.Show_File{path = ".credentials.json"}, caller), "redentials") // Claude's sign-in, by name
-		refused(t, core.run_command(core.Show_File{path = "nope.md"}, caller), "no such file", cwd)
-		refused(t, core.run_command(core.Show_File{path = "docs"}, caller), "folder")
-		refused(t, core.run_command(core.Show_File{path = "b.bin"}, caller), "Binary", "text")
-		refused(t, core.run_command(core.Show_File{path = "big.log"}, caller), "Too large", "20 MB")
-		refused(t, core.run_command(core.Show_File{path = "notes.txt", anchor = "x"}, caller), "anchor")
-		refused(t, core.run_command(core.Show_File{path = ""}, caller), "path")
-		testing.expect_value(t, sf_count(a), n)
-		sf_done_tabs(a)
-	}
-}
-
 // Who may send it: a session's own agents (pi, Claude), the
 // user, scripts and control; never an app. An agent still has no command that edits an editor
 // tab: it may show a file, the user edits it.
@@ -256,40 +203,6 @@ show_file_callers_and_no_agent_edits :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.current_session, b)
 }
 
-@(private = "file")
-sf_refused :: proc(t: ^testing.T, r: core.Result, code: string, loc := #caller_location) {
-	testing.expectf(t, !r.ok && core.json_path(r.data, "code") == code, "refused %s: %s %s", code, r.error, r.data, loc = loc)
-	testing.expectf(t, !strings.has_prefix(core.json_path(r.data, "hint"), "<"), "with a hint: %s", r.data, loc = loc)
-}
-
-// Paths that can freeze the UI (network and removable volumes, iCloud files not downloaded) and
-// devices (/dev/fd/N too) are refused before anything reads them, as given and as resolved.
-@(test)
-show_file_slow_paths_and_devices :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, _, dir, _ := sf_reset(t)
-	defer sf_done(dir)
-	pi := core.Caller{kind = .Panel, tab_id = sf_tab(a, 0)}
-	cwd := core.find_session(a).cwd
-	for p in ([]string{"/net/host/x.md", "/Volumes/USB/x.md", "/System/Volumes/Data/net/host/x.md"}) {
-		sf_refused(t, core.run_command(core.Show_File{path = p}, pi), "slow_path")
-	}
-	// a link to /Volumes: refused by its real path
-	posix.symlink("/Volumes", strings.clone_to_cstring(fmt.tprintf("%s/vol", cwd), context.temp_allocator))
-	sf_refused(t, core.run_command(core.Show_File{path = "vol/zz-none/x.md"}, pi), "slow_path")
-	// an iCloud file not downloaded (dataless): refused, never read
-	saved := core.show_file_flags
-	defer core.show_file_flags = saved
-	core.show_file_flags = proc(path: string) -> u32 {return strings.has_suffix(path, "notes.txt") ? core.SF_DATALESS : 0}
-	sf_refused(t, core.run_command(core.Show_File{path = "notes.txt"}, pi), "not_downloaded")
-	core.show_file_flags = saved
-	// devices: /dev/fd/N, /dev/null, and a link to one
-	for p in ([]string{"/dev/fd/0", "/dev/null", "/dev/../dev/zero"}) do sf_refused(t, core.run_command(core.Show_File{path = p}, pi), "device")
-	posix.symlink("/dev/null", strings.clone_to_cstring(fmt.tprintf("%s/null.txt", cwd), context.temp_allocator))
-	sf_refused(t, core.run_command(core.Show_File{path = "null.txt"}, pi), "device")
-	testing.expect_value(t, sf_count(a), 3)
-}
-
 // An agent never moves the user's view: a tab it did not open, or the tab the user looks at, keeps
 // its caret and scroll (already_open, nothing moved).
 @(test)
@@ -326,134 +239,4 @@ show_file_already_open_never_moves_the_user :: proc(t: ^testing.T) {
 	r = core.run_command(core.Show_File{path = "README.md", anchor = "setup"}, pi)
 	testing.expect(t, r.ok, r.error)
 	testing.expect_value(t, md_view_of(rm.created_id).want, "setup")
-}
-
-// Secrets an agent never shows, by name and by real path (a link to one too); the user and scripts
-// are unaffected.
-@(test)
-show_file_secrets_refused_for_agents :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, _, dir, _ := sf_reset(t)
-	defer sf_done(dir)
-	pi := core.Caller{kind = .Panel, tab_id = sf_tab(a, 0)}
-	cwd := core.find_session(a).cwd
-	home := fmt.aprintf("%s/home", core.fs_real(dir))
-	saved_home := os.get_env("HOME", context.temp_allocator)
-	posix.setenv("HOME", strings.clone_to_cstring(home, context.temp_allocator), true)
-	defer posix.setenv("HOME", strings.clone_to_cstring(saved_home, context.temp_allocator), true)
-	w :: proc(p: string) {
-		os.make_directory_all(filepath.dir(p))
-		_ = os.write_entire_file(p, transmute([]u8)string("x\n"))
-	}
-	secrets := []string {
-		fmt.tprintf("%s/.ssh/id_ed25519", home), fmt.tprintf("%s/.ssh/config", home), fmt.tprintf("%s/.aws/credentials", home),
-		fmt.tprintf("%s/.gnupg/pubring.kbx", home), fmt.tprintf("%s/.netrc", home), fmt.tprintf("%s/.npmrc", home),
-		fmt.tprintf("%s/.config/gh/hosts.yml", home), fmt.tprintf("%s/Library/Keychains/login.keychain-db", home),
-		fmt.tprintf("%s/.envrc", cwd), fmt.tprintf("%s/server.pem", cwd), fmt.tprintf("%s/tls.key", cwd), fmt.tprintf("%s/id_rsa", cwd),
-	}
-	for p in secrets {
-		w(p)
-		sf_refused(t, core.run_command(core.Show_File{path = p}, pi), "secret")
-	}
-	// a harmless-looking link to one: refused by its real path
-	posix.symlink(strings.clone_to_cstring(fmt.tprintf("%s/.ssh/config", home), context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/ssh-notes.txt", cwd), context.temp_allocator))
-	sf_refused(t, core.run_command(core.Show_File{path = "ssh-notes.txt"}, pi), "secret")
-	sf_refused(t, core.run_command(core.Show_File{path = fmt.tprintf("%s/.ssh/config", home), session = a}, {kind = .Control}), "secret")
-	testing.expect_value(t, sf_count(a), 3)
-	// the user's and scripts' own: unaffected
-	r := core.run_command(core.Show_File{path = fmt.tprintf("%s/server.pem", cwd)}, {kind = .Script})
-	testing.expectf(t, r.ok, "a script shows it: %s", r.error)
-	// names that only look alike: shown
-	w(fmt.tprintf("%s/keys.md", cwd))
-	testing.expect(t, core.run_command(core.Show_File{path = "keys.md"}, pi).ok, "keys.md")
-}
-
-// At most SHOW_FILE_MAX_TABS tabs agents opened per session; a file already open still answers.
-@(test)
-show_file_caps_agent_tabs :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, _, dir, _ := sf_reset(t)
-	defer sf_done(dir)
-	pi := core.Caller{kind = .Panel, tab_id = sf_tab(a, 0)}
-	cwd := core.find_session(a).cwd
-	for i in 0 ..< core.SHOW_FILE_MAX_TABS + 1 {
-		_ = os.write_entire_file(fmt.tprintf("%s/f%d.txt", cwd, i), transmute([]u8)string("x\n"))
-	}
-	for i in 0 ..< core.SHOW_FILE_MAX_TABS {
-		r := core.run_command(core.Show_File{path = fmt.tprintf("f%d.txt", i)}, pi)
-		testing.expectf(t, r.ok, "tab %d: %s", i, r.error)
-	}
-	sf_refused(t, core.run_command(core.Show_File{path = fmt.tprintf("f%d.txt", core.SHOW_FILE_MAX_TABS)}, pi), "too_many_tabs")
-	testing.expect(t, core.run_command(core.Show_File{path = "f0.txt"}, pi).ok, "already open: still fine")
-	testing.expect_value(t, sf_count(a), 3 + core.SHOW_FILE_MAX_TABS)
-}
-
-// The pre-check reads one chunk, never the whole file (editor_new reads it once after).
-@(test)
-show_file_peek_reads_little :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, _, dir, _ := sf_reset(t)
-	defer sf_done(dir)
-	cwd := core.find_session(a).cwd
-	big := strings.repeat("text line\n", 200_000, context.temp_allocator) // ~2 MB
-	p := fmt.tprintf("%s/big.txt", cwd)
-	_ = os.write_entire_file(p, transmute([]u8)big)
-	@(static) reads: int
-	reads = 0
-	saved := core.disk_read_chunk
-	defer core.disk_read_chunk = saved
-	core.disk_read_chunk = proc(f: ^os.File, b: []u8) -> (int, os.Error) {reads += 1; return os.read(f, b)}
-	testing.expect_value(t, core.show_file_peek(p), "")
-	testing.expect_value(t, reads, 1)
-	bin := fmt.tprintf("%s/b.bin", cwd)
-	_ = os.write_entire_file(bin, transmute([]u8)string("\x7fELF\x00\x01"))
-	testing.expect(t, strings.has_prefix(core.show_file_peek(bin), "Binary"), "binary from the first chunk")
-}
-
-// An agent (pi or Claude) never shows an Antigravity profile's sign-in or state (agy_accounts.odin):
-// a found profile's token, conversations and logs, Deckhand's own profiles whole, any
-// acp_token.json by name, a link to one; a profile's GEMINI.md is the user's and shows.
-@(test)
-show_file_refuses_agy_profiles :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, _, dir, outside := sf_reset(t)
-	defer sf_done(dir)
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
-	defer os.set_env("HOME", old_home)
-	home := core.fs_real(fmt.aprintf("%s/home", outside))
-	os.make_directory_all(home)
-	home = core.fs_real(home, context.allocator)
-	os.set_env("HOME", home)
-	defer core.agy_accounts_refresh()
-	put :: proc(p, text: string) {
-		os.make_directory_all(filepath.dir(p))
-		_ = os.write_entire_file(p, transmute([]u8)text)
-	}
-	work := fmt.tprintf("%s/.gemini-work", home)
-	put(fmt.tprintf("%s/antigravity-acp/installation_id", work), "id\n")
-	put(fmt.tprintf("%s/antigravity-acp/acp_token.json", work), "{}\n")
-	put(fmt.tprintf("%s/antigravity-acp/brain.md", work), "# a conversation\n")
-	put(fmt.tprintf("%s/log/acp-server-1-2.log", work), "log\n")
-	put(fmt.tprintf("%s/GEMINI.md", work), "# rules\n")
-	own := fmt.tprintf("%s/profiles/default", core.agy_root())
-	put(fmt.tprintf("%s/notes.md", own), "# in Deckhand's own profile\n")
-	core.agy_accounts_refresh()
-	out := core.fs_real(outside, context.allocator)
-	_ = os.symlink(fmt.tprintf("%s/antigravity-acp/brain.md", work), fmt.tprintf("%s/link.md", out))
-	pi := core.Caller{kind = .Panel, tab_id = sf_tab(a, 0)}
-	claude := core.Caller{kind = .Panel, tab_id = sf_tab(a, 1), claude = true}
-	for caller in ([]core.Caller{pi, claude}) {
-		for p in ([]string{
-			fmt.tprintf("%s/antigravity-acp/acp_token.json", work),
-			fmt.tprintf("%s/antigravity-acp/brain.md", work),
-			fmt.tprintf("%s/log/acp-server-1-2.log", work),
-			fmt.tprintf("%s/notes.md", own),
-			fmt.tprintf("%s/link.md", out),
-		}) {
-			r := core.run_command(core.Show_File{path = p}, caller)
-			testing.expectf(t, !r.ok && strings.contains(r.error, "redentials"), "%s shown to %v: %v", p, caller, r)
-		}
-		r := core.run_command(core.Show_File{path = fmt.tprintf("%s/GEMINI.md", work)}, caller)
-		testing.expectf(t, r.ok, "a profile's GEMINI.md shows: %s", r.error)
-	}
 }

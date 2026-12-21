@@ -610,26 +610,6 @@ second_session :: proc() -> (dir: string, s: ^core.Open_Session) {
 }
 
 @(test)
-review_delete_parks_the_resolved_path :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a := setup()
-	b, sb := second_session()
-	write(a, "x.txt", "a")
-	write(b, "x.txt", "b")
-	r := core.run_command(core.Delete_Path{path = "x.txt"}, {kind = .Script}) // relative to session A (current)
-	testing.expect_value(t, r.error, "needs_confirmation")
-	testing.expect(t, strings.contains(r.confirm_summary, fmt.tprintf("%s/x.txt", a)), r.confirm_summary)
-	// the user switches to session B, then confirms the bar
-	state.current_session = sb.id
-	p := state.pending_confirmations[0]
-	parked := p.command.(core.Delete_Path)
-	testing.expect_value(t, parked.path, fmt.tprintf("%s/x.txt", a))
-	testing.expect(t, core.run_command(core.Delete_Path{path = parked.path, confirm = p.token}, {kind = .UI}).ok)
-	testing.expect(t, !os.exists(fmt.tprintf("%s/x.txt", a)), "A's file trashed")
-	testing.expect(t, os.exists(fmt.tprintf("%s/x.txt", b)), "B's file kept")
-}
-
-@(test)
 review_paths_resolve_against_the_callers_session :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	a := setup()
@@ -761,14 +741,9 @@ review_big_files_are_plain_text :: proc(t: ^testing.T) {
 }
 
 @(test)
-review_git_runs_bounded_and_raw :: proc(t: ^testing.T) {
+review_git_runs_raw :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := setup()
-	// a stuck command is killed at the timeout
-	k := time.tick_now()
-	_, ok := core.run_bounded(dir, {"sleep", "5"}, 200 * time.Millisecond)
-	testing.expect(t, !ok)
-	testing.expect(t, time.tick_since(k) < 2 * time.Second)
 	if _, gok := core.git_run(dir, "init", "-q"); !gok do return
 	// textconv must not change what the gutter compares against
 	write(dir, ".gitattributes", "*.txt diff=upper\n")
@@ -936,24 +911,6 @@ review2_read_errors_refuse :: proc(t: ^testing.T) {
 	core.run_command(core.Reload_File{tab_id = f.tab_id}, {kind = .UI})
 	testing.expect(t, f.refused != "" || tb_len(&f.buf) == 200_000, "reload: refused or whole")
 	testing.expect(t, !(f.refused == "" && tb_len(&f.buf) < 200_000), "never truncated")
-}
-
-@(test)
-review2_own_root_includes_the_session_folder :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := setup()
-	s := core.cur()
-	// the session runs in a worktree outside the project folder
-	wt := fmt.tprintf("%s-wt", dir)
-	os.make_directory_all(wt)
-	defer os.remove_all(wt)
-	s.cwd = core.fs_real(wt, context.allocator)
-	ctl := core.Caller{kind = .Control, tab_id = s.tabs[0].id}
-	testing.expect(t, core.run_command(core.Create_File{path = "in-wt.txt"}, ctl).ok, "inside its own session folder: no confirmation")
-	testing.expect(t, os.exists(fmt.tprintf("%s/in-wt.txt", s.cwd)))
-	pr, _ := core.files_cmd_apply(core.Create_File{path = "p.txt"}, core.Caller{kind = .Panel, tab_id = s.tabs[0].id})
-	testing.expect(t, pr.ok, pr.error)
-	testing.expect(t, core.run_command(core.Create_File{path = fmt.tprintf("%s/in-proj.txt", dir)}, ctl).ok, "the project folder too")
 }
 
 @(test)

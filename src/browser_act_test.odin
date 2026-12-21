@@ -382,21 +382,15 @@ browser_act_not_a_gesture :: proc(t: ^testing.T) {
 	testing.expect_value(t, download_take(page_extra(ta), time.tick_now(), 0), Download_Decision.Ask)
 }
 
-// What an agent typed and which files it uploads never reach the command log or other
-// subscribers (only their size and count); the strip says what it does.
+// The strip says what an agent does. (What it typed never reaches the command log:
+// src/core/browser_act_test.odin.)
 @(test)
-browser_act_log_and_strip :: proc(t: ^testing.T) {
+browser_act_strip :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	_, _, pa, _, ta, _ := act_reset()
 	defer act_done()
 	pi := core.Caller{kind = .Panel, tab_id = pa}
-	typed := core.Browser_Type{tab_id = ta, selector = "#name", text = "s3cret words"}
-	logged := core.command_json(typed, redact = true)
-	testing.expect(t, !strings.contains(logged, "s3cret") && strings.contains(logged, `"text_bytes":12`), logged)
-	up := core.Browser_Upload{tab_id = ta, selector = "#file", paths = []string{"/Users/someone/private/tax.pdf"}}
-	logged = core.command_json(up, redact = true)
-	testing.expect(t, !strings.contains(logged, "private") && strings.contains(logged, `"files":1`), logged)
-	core.run_command(typed, pi)
+	core.run_command(core.Browser_Type{tab_id = ta, selector = "#name", text = "s3cret words"}, pi)
 	b := strings.builder_make(context.temp_allocator)
 	test_facts_json(&b, ta, agent = true)
 	testing.expectf(t, strings.contains(strings.to_string(b), `"doing":"typing into"`), "%s", strings.to_string(b))

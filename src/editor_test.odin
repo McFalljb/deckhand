@@ -741,14 +741,9 @@ review_big_files_are_plain_text :: proc(t: ^testing.T) {
 }
 
 @(test)
-review_git_runs_bounded_and_raw :: proc(t: ^testing.T) {
+review_git_runs_raw :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := setup()
-	// a stuck command is killed at the timeout
-	k := time.tick_now()
-	_, ok := core.run_bounded(dir, {"sleep", "5"}, 200 * time.Millisecond)
-	testing.expect(t, !ok)
-	testing.expect(t, time.tick_since(k) < 2 * time.Second)
 	if _, gok := core.git_run(dir, "init", "-q"); !gok do return
 	// textconv must not change what the gutter compares against
 	write(dir, ".gitattributes", "*.txt diff=upper\n")

@@ -8,13 +8,18 @@ import "base:runtime"
 import "core:testing"
 import gh "../ghostty"
 
-@(private = "file")
-TIOCGWINSZ_TEST :: 0x40087468 // macOS
+when ODIN_OS == .Darwin {
+	@(private = "file")
+	TIOCGWINSZ_TEST :: 0x40087468
+} else when ODIN_OS == .Linux {
+	@(private = "file")
+	TIOCGWINSZ_TEST :: 0x5413
+}
 
 @(private = "file")
 rz_winsize :: proc(t: ^Term) -> Winsize {
 	ws: Winsize
-	ioctl(t.pty.fd, TIOCGWINSZ_TEST, &ws)
+	assert(ioctl(t.pty.fd, TIOCGWINSZ_TEST, &ws) == 0, "TIOCGWINSZ")
 	return ws
 }
 

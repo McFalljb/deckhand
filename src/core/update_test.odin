@@ -327,7 +327,8 @@ update_extract_check :: proc(t: ^testing.T) {
 	testing.expect_value(t, extract_check(root2), "the app in the zip is not a folder")
 }
 
-// A minimal bundle with an Info.plist, signed ad hoc (codesign, PlistBuddy: local tools only).
+// A minimal bundle with an Info.plist, signed ad hoc (codesign, PlistBuddy: local tools only,
+// macOS's: elsewhere every bundle is refused).
 @(private = "file")
 u_bundle :: proc(root, id, version: string) -> string {
 	app := u_mkapp(root)
@@ -350,8 +351,19 @@ u_bundle :: proc(root, id, version: string) -> string {
 
 @(test)
 update_bundle_check :: proc(t: ^testing.T) {
+	// the flip: this build is dev.deckhand.app, and a pre-flip release (dev.pi-desk.app: a
+	// rollback) is Deckhand too
+	testing.expect_value(t, UPDATE_BUNDLE_ID, "dev.deckhand.app")
+	testing.expect_value(t, UPDATE_BUNDLE_ID_PREV, "dev.pi-desk.app")
+	testing.expect(t, update_bundle_id_ok("dev.pi-desk.app") && update_bundle_id_ok("dev.deckhand.app"))
+	for id in ([]string{"", "dev.deckhand.core", "dev.deckhand.app.helper", "DEV.DECKHAND.APP", "dev.pi-desk.app "}) do testing.expectf(t, !update_bundle_id_ok(id), "%q refused", id)
 	root := u_tmp("bundle")
 	defer {os.remove_all(root); delete(root, runtime.heap_allocator())}
+	when ODIN_OS != .Darwin {
+		unread := bundle_check(u_mkapp(root), "0.1.1", strings.repeat("ab", 20, context.temp_allocator))
+		testing.expect(t, strings.contains(unread, "not Deckhand"), unread)
+		return
+	}
 	app := u_bundle(root, UPDATE_BUNDLE_ID, "0.1.1")
 	cd := codesign_cdhash(app)
 	testing.expect(t, sig.cdhash_valid(cd), cd)
@@ -364,16 +376,11 @@ update_bundle_check :: proc(t: ^testing.T) {
 	defer {os.remove_all(root2); delete(root2, runtime.heap_allocator())}
 	other := u_bundle(root2, "com.example.other", "0.1.1")
 	testing.expect(t, strings.contains(bundle_check(other, "0.1.1", codesign_cdhash(other)), "not Deckhand"), "another bundle id")
-	// the flip: this build is dev.deckhand.app, and a pre-flip release (dev.pi-desk.app: a
-	// rollback) is Deckhand too
-	testing.expect_value(t, UPDATE_BUNDLE_ID, "dev.deckhand.app")
-	testing.expect_value(t, UPDATE_BUNDLE_ID_PREV, "dev.pi-desk.app")
+	// a pre-flip release
 	root3 := u_tmp("bundle3")
 	defer {os.remove_all(root3); delete(root3, runtime.heap_allocator())}
 	prev := u_bundle(root3, UPDATE_BUNDLE_ID_PREV, "0.1.1")
 	testing.expect_value(t, bundle_check(prev, "0.1.1", codesign_cdhash(prev)), "")
-	testing.expect(t, update_bundle_id_ok("dev.pi-desk.app") && update_bundle_id_ok("dev.deckhand.app"))
-	for id in ([]string{"", "dev.deckhand.core", "dev.deckhand.app.helper", "DEV.DECKHAND.APP", "dev.pi-desk.app "}) do testing.expectf(t, !update_bundle_id_ok(id), "%q refused", id)
 }
 
 @(test)
@@ -485,11 +492,12 @@ update_swap_is_atomic :: proc(t: ^testing.T) {
 	os.make_directory_all(b)
 	_ = os.write_entire_file(upath(a, "v"), transmute([]byte)string("new"))
 	_ = os.write_entire_file(upath(b, "v"), transmute([]byte)string("old"))
-	testing.expect(t, swap_paths(a, b), "APFS swaps")
+	SWAPS :: ODIN_OS == .Darwin // elsewhere never, and nothing moves
+	testing.expect_value(t, swap_paths(a, b), SWAPS)
 	got, _ := os.read_entire_file(upath(b, "v"), context.temp_allocator)
-	testing.expect_value(t, string(got), "new")
+	testing.expect_value(t, string(got), SWAPS ? "new" : "old")
 	got, _ = os.read_entire_file(upath(a, "v"), context.temp_allocator)
-	testing.expect_value(t, string(got), "old")
+	testing.expect_value(t, string(got), SWAPS ? "old" : "new")
 	testing.expect(t, !swap_paths(upath(root, "missing"), b), "nothing to swap with")
 }
 
@@ -519,6 +527,15 @@ update_sig_file_format :: proc(t: ^testing.T) {
 update_install_check_staged :: proc(t: ^testing.T) {
 	root := u_tmp("stagecheck")
 	defer {os.remove_all(root); delete(root, runtime.heap_allocator())}
+	link := upath(root, "link.app")
+	os.symlink(upath(root, UPDATE_APP), link)
+	when ODIN_OS != .Darwin {
+		cd := strings.repeat("ab", 20, context.temp_allocator)
+		unread := install_check(u_mkapp(root), "0.1.1", cd)
+		testing.expect(t, strings.contains(unread, "not Deckhand"), unread)
+		testing.expect(t, strings.contains(install_check(link, "0.1.1", cd), "not a folder of yours"), "a link")
+		return
+	}
 	app := u_bundle(root, UPDATE_BUNDLE_ID, "0.1.1")
 	signed := strings.clone(codesign_cdhash(app), context.temp_allocator)
 	testing.expect_value(t, install_check(app, "0.1.1", signed), "")
@@ -529,8 +546,6 @@ update_install_check_staged :: proc(t: ^testing.T) {
 	testing.expect_value(t, install_check(app, "0.1.1", codesign_cdhash(app)), "") // re-sealed: only the signed CDHash tells
 	testing.expect(t, install_check(app, "0.1.2", codesign_cdhash(app)) != "", "the version")
 	testing.expect(t, install_check(app, "0.1.1", "") != "", "no signed cdhash")
-	link := upath(root, "link.app")
-	os.symlink(app, link)
 	testing.expect(t, strings.contains(install_check(link, "0.1.1", codesign_cdhash(app)), "not a folder of yours"), "a link")
 }
 
@@ -543,11 +558,13 @@ update_under_applications :: proc(t: ^testing.T) {
 	for p in ([]string{"/Users/me/Applications/Deckhand.app", "/tmp/Applications-x/Deckhand.app", "/ApplicationsX/Deckhand.app"}) {
 		testing.expectf(t, !under_applications(p), "%q is not", p)
 	}
-	// a link to /Applications
-	root := u_tmp("applink")
-	defer {os.remove_all(root); delete(root, runtime.heap_allocator())}
-	os.symlink("/Applications", upath(root, "apps"))
-	testing.expect(t, under_applications(upath(root, "apps", "Deckhand.app")), "through a link")
+	// a link to /Applications (followed only where that folder is)
+	when ODIN_OS == .Darwin {
+		root := u_tmp("applink")
+		defer {os.remove_all(root); delete(root, runtime.heap_allocator())}
+		os.symlink("/Applications", upath(root, "apps"))
+		testing.expect(t, under_applications(upath(root, "apps", "Deckhand.app")), "through a link")
+	}
 	when DECKHAND_UPDATE_TEST {
 		upd.test = true
 		testing.expect_value(t, update_key(), UPDATE_TEST_PUBLIC_KEY)
@@ -678,7 +695,7 @@ update_install_check_writable :: proc(t: ^testing.T) {
 	defer {os.remove_all(root); delete(root, runtime.heap_allocator())}
 	app := u_bundle(root, UPDATE_BUNDLE_ID, "0.1.1")
 	signed := strings.clone(codesign_cdhash(app), context.temp_allocator)
-	testing.expect_value(t, install_check(app, "0.1.1", signed), "")
+	when ODIN_OS == .Darwin do testing.expect_value(t, install_check(app, "0.1.1", signed), "")
 	posix.chmod(strings.clone_to_cstring(upath(app, "Contents", "MacOS"), context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP})
 	testing.expect(t, strings.contains(install_check(app, "0.1.1", signed), "writable by others"), install_check(app, "0.1.1", signed))
 }

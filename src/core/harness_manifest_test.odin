@@ -14,7 +14,7 @@ import "core:testing"
 import "core:time"
 
 @(private = "file")
-hm_write :: proc(path, text: string, mode: u16 = 0o644) {
+hm_write :: proc(path, text: string, mode: posix._mode_t = 0o644) {
 	os.make_directory_all(path[:strings.last_index_byte(path, '/')])
 	_ = os.write_entire_file(path, transmute([]u8)text)
 	posix.chmod(strings.clone_to_cstring(path, context.temp_allocator), transmute(posix.mode_t)mode)
@@ -203,8 +203,8 @@ harness_plans_aim_at_the_detected_copy :: proc(t: ^testing.T) {
 	// an npm prefix that needs sudo: shown only
 	ro := tk_dir(t, "deckhand-hm-plans-ro")
 	nr := fake_install(ro, .Npm)
-	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/lib/node_modules", nr.prefix), context.temp_allocator), transmute(posix.mode_t)u16(0o555))
-	defer posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/lib/node_modules", nr.prefix), context.temp_allocator), transmute(posix.mode_t)u16(0o755))
+	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/lib/node_modules", nr.prefix), context.temp_allocator), transmute(posix.mode_t)posix._mode_t(0o555))
+	defer posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/lib/node_modules", nr.prefix), context.temp_allocator), transmute(posix.mode_t)posix._mode_t(0o755))
 	p = harness_plan(claude, .Update, .Npm, nr.bin, nr.real)
 	testing.expect(t, !p.runnable && strings.contains(p.note, "sudo"), p.note)
 	// pi: the detected pi updates itself; nix, mise, yarn, unknown are shown only
@@ -732,7 +732,7 @@ harness_no_sudo_folder :: proc(t: ^testing.T) {
 	d := harness_no_sudo_dir("x")
 	testing.expect(t, d != "")
 	st: posix.stat_t
-	testing.expect(t, posix.stat(strings.clone_to_cstring(fmt.tprintf("%s/sudo", d), context.temp_allocator), &st) == .OK && (u32(transmute(u16)st.st_mode) & 0o111) == 0o111, "the shim is executable")
+	testing.expect(t, posix.stat(strings.clone_to_cstring(fmt.tprintf("%s/sudo", d), context.temp_allocator), &st) == .OK && (u32(transmute(posix._mode_t)st.st_mode) & 0o111) == 0o111, "the shim is executable")
 	// leftovers: a dead process's goes at start; ours at quit
 	dead := fmt.tprintf("%s/deckhand-no-sudo-999999-1", root)
 	os.make_directory(dead)

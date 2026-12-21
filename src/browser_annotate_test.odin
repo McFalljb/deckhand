@@ -115,18 +115,10 @@ annot_what_stays_in_its_cap :: proc(t: ^testing.T) {
 	testing.expect_value(t, annot_quote("  plain  ", 50), `"plain"`)
 }
 
-// Invisible format characters (zero-width, BOM, tag characters) are dropped from labels: they could
-// hide text from the user while the model reads it.
+// Invisible format characters (one_line's: src/core/browser_annotate_test.odin) are dropped from labels.
 @(test)
-one_line_drops_format_characters :: proc(t: ^testing.T) {
+annot_what_drops_format_characters :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	s := "a\u200bb\u200cc\u200dd\u200ee\u200ff\ufeffg\U000E0041\U000E007Fh"
-	testing.expect_value(t, core.one_line(s, context.temp_allocator), "abcdefgh")
-	testing.expect_value(t, core.one_line("plain é ✓", context.temp_allocator), "plain é ✓")
-	// Arabic letter mark, soft hyphen, Mongolian vowel separator, deprecated format controls,
-	// interlinear annotation, Hangul fillers, variation selectors
-	more := "1\u061c2\u00ad3\u180e4\u206a\u206f5\ufff9\ufffb6\u115f\u1160\u3164\uffa07\ufe00\ufe0f\U000E0100\U000E01EF8"
-	testing.expect_value(t, core.one_line(more, context.temp_allocator), "12345678")
 	p := Annot_Pick{kind = .Element, tag = "div", name = "Sa\u200bve", selector = "div", url = "u", title = "T\U000E0049"}
 	testing.expect(t, strings.has_prefix(annot_pick_what(&p), `div "Save"`), annot_pick_what(&p))
 }

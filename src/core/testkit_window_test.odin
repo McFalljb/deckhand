@@ -205,7 +205,8 @@ tk_window_call :: proc(c: Tab_Host_Call) -> Result {
 	case App_Restart:
 		return fail("could not start the app")
 	case Markdown_Open:
-		run_command(Doc_Open{path = x.path, tab_id = c.tab_id, attach = true, interactive = true}, {kind = .UI}) // its view reads the document
+		r := run_command(Doc_Open{path = x.path, tab_id = c.tab_id, attach = true, interactive = true}, {kind = .UI}) // its view reads the document
+		delete(r.data)
 	case Markdown_Follow:
 		// what the link is (its documents hold no links to other files)
 		if !strings.has_prefix(x.url, "#") do return {ok = true, data = `{"follow":"external"}`}

@@ -90,3 +90,53 @@ core_fs_events_inproc_and_separate :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, library_store_check(), "")
 }
+
+// A folder's watch was just installed (FSE_WATCH_INSTALLED): what changed in it before that has no
+// event of its own, so discovery reads it again, told by a window in the core's process or, with
+// Fs_Changed, by one apart from it. The flag is what says so: the same path without it is nothing.
+@(test)
+core_fs_events_watch_installed_reconciles :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved := state
+	defer {
+		discovery_reset()
+		state = saved
+	}
+	base := tk_dir(t, "fsev-install")
+	tk_env(t, "HOME", fmt.tprintf("%s/home", base))
+	proj := fmt.tprintf("%s/proj", base)
+	claude_md := fmt.tprintf("%s/CLAUDE.md", proj)
+	testing.expect(t, tk_write(claude_md, "# v1\n") && os.make_directory_all(fmt.tprintf("%s/home", base)) == nil)
+	discovery_reset()
+	state = State{}
+	defer delete(state.projects)
+	append(&state.projects, Project{id = 42, name = "proj", cwd = proj})
+	state.layout.left_tab = .Tools
+	state.selected_project = 42
+	discovery_want(proj, view_driven = true)
+	testing.expect(t, discovery_flush_for_test(), "the first scan settled")
+
+	cached :: proc(proj, path: string) -> string {
+		_, files, _ := discovery_cached_instructions(proj, true)
+		for f in files do if f.source.path == path do return f.source.text
+		return ""
+	}
+	testing.expect_value(t, cached(proj, claude_md), "# v1\n")
+	for mode in ([]string{"inproc", "separate_cmd"}) {
+		want := fmt.tprintf("# %s: edited before the watch was there\n", mode)
+		before := cached(proj, claude_md)
+		testing.expect_value(t, os.write_entire_file(claude_md, transmute([]u8)want), nil)
+		for flag in ([]u32{0, FSE_WATCH_INSTALLED}) {
+			paths, flags := []string{proj}, []u32{flag}
+			if mode == "inproc" do core_note_fs_events(paths, flags)
+			else {
+				r := run_command(Fs_Changed{paths = paths, flags = flags}, {kind = .Internal})
+				testing.expect(t, r.ok, r.error)
+			}
+			testing.expectf(t, discovery_flush_for_test(), "%s: settled", mode)
+			got := cached(proj, claude_md)
+			testing.expectf(t, got == (flag == 0 ? before : want), "%s, flags %x: %q", mode, flag, got)
+		}
+	}
+	testing.expect_value(t, discovery_check(), "")
+}

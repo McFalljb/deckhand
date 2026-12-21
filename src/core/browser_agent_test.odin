@@ -9,6 +9,7 @@ package core
 import "base:runtime"
 import "core:c"
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 // Two sessions (alpha on screen, beta), each with its pi tab and a browser tab.
@@ -31,8 +32,6 @@ ba_reset :: proc() -> (a, b, pa, pb, ta, tb: u64) {
 	tb = run_command(Browser_Open{session = b, url = "https://b.example"}, {kind = .UI}).created_id
 	return
 }
-
-
 
 @(test)
 browser_agent_session_scope :: proc(t: ^testing.T) {
@@ -74,4 +73,31 @@ browser_agent_session_scope :: proc(t: ^testing.T) {
 	// not a browser tab
 	r = run_command(Browser_Read{tab_id = pa}, pi_a)
 	testing.expect_value(t, r.error, "not a browser tab")
+}
+
+// The wire: browser_wait's "for", browser_screenshot's rect. A waited-for text (it may be what the
+// user typed) is never in events or the log.
+@(test)
+browser_agent_parse_and_redact :: proc(t: ^testing.T) {
+	c, err := parse_command(`{"type":"browser_wait","tab_id":7,"for":"text","value":"Done","timeout_ms":500}`, context.temp_allocator)
+	testing.expect_value(t, err, "")
+	w, is_wait := c.(Browser_Page_Wait)
+	testing.expect(t, is_wait && w.tab_id == 7 && w.what == "text" && w.value == "Done" && w.timeout_ms == 500)
+	ev := command_json(c, redact = true)
+	testing.expect(t, !strings.contains(ev, "Done") && strings.contains(ev, `"value_bytes":4`), ev)
+	c, err = parse_command(`{"type":"browser_screenshot","tab_id":7,"rect":{"x":1,"y":2,"w":30,"h":40}}`, context.temp_allocator)
+	testing.expect_value(t, err, "")
+	s, is_shot := c.(Browser_Screenshot)
+	testing.expect(t, is_shot && s.has_rect && s.rect == {1, 2, 30, 40})
+}
+
+// A read's text is the page's: its requester gets it, the log and other subscribers its size.
+@(test)
+browser_agent_page_text_stays_private :: proc(t: ^testing.T) {
+	ev := Finished_Event{request_id = 9, result = {ok = true, data = `{"text":"secret page text"}`}, private = true}
+	logged, full := event_json(ev), event_json(ev, full = true)
+	testing.expect(t, !strings.contains(logged, "secret") && strings.contains(logged, `"private_bytes":27`), logged)
+	testing.expect(t, strings.contains(full, "secret page text"), full)
+	plain := event_json(Finished_Event{request_id = 9, result = {ok = true, data = `{"path":"/x.png"}`}})
+	testing.expect(t, strings.contains(plain, "/x.png"), plain)
 }

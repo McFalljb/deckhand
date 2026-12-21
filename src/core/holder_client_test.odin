@@ -290,6 +290,12 @@ Hc_Backlog :: struct {
 	filled: [dynamic]Sock_Fd,
 }
 
+// A connect to a full backlog is refused on macOS and blocks on Linux: there the socket does not
+// listen yet instead (refused too), and the drain below starts with the listen.
+@(private = "file")
+HC_FULL_LISTENS :: ODIN_OS == .Darwin
+
+// A live holder's socket that refuses every connect.
 @(private = "file")
 hc_backlog_full :: proc(t: ^testing.T, dir: string) -> (b: Hc_Backlog) {
 	b.path = fmt.tprintf("%s/holder-0000b10c.sock", dir)
@@ -297,7 +303,7 @@ hc_backlog_full :: proc(t: ^testing.T, dir: string) -> (b: Hc_Backlog) {
 	addr := posix.sockaddr_un{sun_family = .UNIX}
 	for i in 0 ..< len(b.path) do addr.sun_path[i] = c.char(b.path[i])
 	testing.expect(t, posix.bind(b.lfd, (^posix.sockaddr)(&addr), size_of(addr)) == .OK)
-	testing.expect(t, posix.listen(b.lfd, 1) == .OK)
+	when HC_FULL_LISTENS do testing.expect(t, posix.listen(b.lfd, 1) == .OK)
 	b.filled = make([dynamic]Sock_Fd, context.temp_allocator)
 	for _ in 0 ..< 8 {
 		fd, ok, refused := sock_connect_why(b.path)
@@ -729,6 +735,7 @@ holder_socket_liveness_and_backlog :: proc(t: ^testing.T) {
 	drain := thread.create_and_start_with_poly_data(&dr, proc(dr: ^Drain) {
 		time.sleep(150 * time.Millisecond)
 		posix.fcntl(dr.lfd, .SETFL, posix.O_Flags{.NONBLOCK})
+		when !HC_FULL_LISTENS do posix.listen(dr.lfd, 8)
 		for !sync.atomic_load(&dr.done) {
 			for {
 				cfd := posix.accept(dr.lfd, nil, nil)

@@ -319,7 +319,7 @@ claude_detection :: proc(t: ^testing.T) {
 	os.make_directory_all(fmt.tprintf("%s/.local/bin", home))
 	os.make_directory_all(fmt.tprintf("%s/.claude/local", home))
 	testing.expect(t, harness_find(.Claude, fmt.tprintf("/nonexistent:%s", bin), home, "") == "", "nothing there")
-	write :: proc(path: string, mode: u16) {
+	write :: proc(path: string, mode: posix._mode_t) {
 		_ = os.write_entire_file(path, transmute([]u8)string("#!/bin/sh\nexit 1\n"))
 		posix.chmod(strings.clone_to_cstring(path, context.temp_allocator), transmute(posix.mode_t)mode)
 	}

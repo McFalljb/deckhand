@@ -1,10 +1,11 @@
 package core
 
-// Agents act on pages (tabhost_route.odin): who may act on which tab. The rest is the window's.
+// Agents act on pages (tabhost_route.odin): who may act on which tab, and what the log
+// keeps of what they did. The rest is the window's.
 
 import "base:runtime"
 import "core:fmt"
-import "core:os"
+import "core:strings"
 import "core:testing"
 
 // Two sessions (alpha on screen, beta), each with its pi tab and a browser tab.
@@ -28,16 +29,6 @@ act_reset :: proc() -> (a, b, pa, pb, ta, tb: u64) {
 	return
 }
 
-@(private = "file")
-tmp_file :: proc(name: string) -> string {
-	dir := fmt.tprintf("build/test-data/act-%d-%d", os.get_pid(), new_id())
-	os.make_directory_all(dir)
-	p := fmt.tprintf("%s/%s", dir, name)
-	_ = os.write_entire_file(p, transmute([]u8)string("x"))
-	abs, _ := os.get_absolute_path(p, context.temp_allocator)
-	return abs
-}
-
 // A pi tab acts only on its own session's browser tabs; its own: accepted, pending.
 @(test)
 browser_act_session_scope :: proc(t: ^testing.T) {
@@ -46,7 +37,8 @@ browser_act_session_scope :: proc(t: ^testing.T) {
 	_, _, pa, _, ta, tb := act_reset()
 	pi_a := Caller{kind = .Panel, tab_id = pa}
 	OWN :: "a pi tab drives only its own session's browser tabs"
-	f := tmp_file("a.txt")
+	f := fmt.tprintf("%s/a.txt", tk_dir(t, "act")) // gone when the test ends
+	testing.expect(t, tk_write(f))
 	paths := []string{f}
 	for tab in ([]u64{tb, ta}) {
 		cmds := []Command {
@@ -65,4 +57,14 @@ browser_act_session_scope :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, len(tk_win.ops), 7)
+}
+
+// What an agent typed and which files it uploads never reach the command log or other
+// subscribers: only their size and count.
+@(test)
+browser_act_log_redacts :: proc(t: ^testing.T) {
+	typed := command_json(Browser_Type{tab_id = 7, selector = "#name", text = "s3cret words"}, redact = true)
+	testing.expect(t, !strings.contains(typed, "s3cret") && strings.contains(typed, `"text_bytes":12`), typed)
+	up := command_json(Browser_Upload{tab_id = 7, selector = "#file", paths = {"/Users/someone/private/tax.pdf"}}, redact = true)
+	testing.expect(t, !strings.contains(up, "private") && strings.contains(up, `"files":1`), up)
 }

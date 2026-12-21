@@ -35,6 +35,7 @@ Tv :: struct {
 	closed:    bool, // CLOSE: its terminal went
 	scrolls:   int, // term.scroll messages
 	error:     bool, // term.attached said there is no such terminal
+	strays:    int, // term.attached for another tab, or while attached: not taken
 	no_credit: bool, // it has stopped reading: takes DATA, never sends CREDIT
 }
 @(private = "file")
@@ -50,7 +51,9 @@ tv_on_frames :: proc() {
 			obj, _ := v.(json.Object)
 			ch := u32(obj["channel"].(json.Integer) or_else 0)
 			switch obj["type"].(json.String) or_else "" {
-			case "term.attached": tv.channel, tv.error = ch, "error" in obj
+			case "term.attached": // as the window's (term_view_json): its own tab's, while it has no channel
+				if u64(obj["tab_id"].(json.Integer) or_else 0) != TV_TAB || tv.channel != 0 do tv.strays += 1
+				else do tv.channel, tv.error = ch, "error" in obj
 			case "term.scroll":   if ch == tv.channel do tv.scrolls += 1
 			}
 			continue
@@ -98,7 +101,7 @@ tv_json :: proc(text: string) {
 	window_link_pump()
 }
 @(private = "file")
-tv_attach :: proc() {tv_json(fmt.tprintf(`{{"v":1,"type":"term.attach","id":"t","tab_id":%d,"history_lines":0}}`, TV_TAB))}
+tv_attach :: proc(tab_id := TV_TAB) {tv_json(fmt.tprintf(`{{"v":1,"type":"term.attach","id":"t","tab_id":%d,"history_lines":0}}`, tab_id))}
 @(private = "file")
 tv_detach :: proc() {
 	if tv.channel != 0 do tv_json(fmt.tprintf(`{{"v":1,"type":"term.detach","channel":%d}}`, tv.channel))
@@ -257,6 +260,66 @@ term_stream_detach_reattach :: proc(t: ^testing.T) {
 	tv_attach()
 	testing.expect(t, tv.error && len(term_streams()) == 0, "no such terminal")
 	terms[TV_TAB] = tm
+}
+
+// The answer to an attach names the tab asked for: one for another tab, its terminal there or not,
+// is not this copy's, and neither are its frames.
+@(test)
+term_stream_attached_names_its_tab :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tm := tv_begin(40, 10)
+	defer tv_end(tm)
+	other := new(Term)
+	testing.expect(t, term_init(other, 40, 10))
+	terms[TV_TAB + 1] = other
+	defer {
+		term_free(other) // its stream goes with it
+		delete_key(&terms, TV_TAB + 1)
+		free(other)
+	}
+	tv_write(tm, "mine\r\n")
+	tv_write(other, "another tab's\r\n")
+	tv_attach(TV_TAB + 1)
+	testing.expect_value(t, len(term_streams()), 1)
+	testing.expect(t, tv.strays == 1 && tv.channel == 0 && tv.gt == nil, "another tab's channel is not taken")
+	tv_attach(TV_TAB + 2)
+	testing.expect(t, tv.strays == 2 && !tv.error, "nor another tab's error")
+	tv_attach()
+	testing.expect_value(t, tv.strays, 2)
+	tv_write(other, "more of another tab's\r\n")
+	tv_same(t, tm, "its own tab")
+	for s in term_streams() do testing.expect_value(t, s.tab_id == TV_TAB, s.channel == tv.channel)
+}
+
+// The window goes while its terminal streams (its link is lost: no term.detach came), and another
+// one attaches: the old stream ended with the link, and a new one brings the copy up to date.
+@(test)
+term_stream_window_lost_then_attach :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tm := tv_begin(60, 10)
+	defer tv_end(tm)
+	tv_write(tm, "before the loss\r\n")
+	tv_attach()
+	tv_same(t, tm, "attached")
+	testing.expect_value(t, len(term_streams()), 1)
+	old := tv.channel
+	core_detach_window()
+	testing.expect_value(t, len(term_streams()), 0)
+	gh.terminal_free(tv.gt) // the copy goes with its window
+	tv = {}
+	tv_write(tm, "while no window is there\r\n")
+	term_resize(tm, 50, 12, 8, 16)
+	ok: bool
+	tv.end, ok = core_attach_window(tv_on_frames)
+	if !testing.expect(t, ok, "attached again") do return
+	tv_attach()
+	testing.expect(t, tv.channel != 0 && tv.channel != old, "a channel of its own")
+	tv_same(t, tm, "reattached")
+	tv_write(tm, "live after the attach\r\n") // streamed on the new channel, not frozen
+	tv_same(t, tm, "live")
+	testing.expect_value(t, len(term_streams()), 1)
+	testing.expect_value(t, term_streams()[0].snapshots, 1) // the live output came as DATA
+	testing.expect(t, strings.contains(tk_screen_text(tv.gt), "live after the attach"))
 }
 
 // Scrollback of 20,000 coloured rows.

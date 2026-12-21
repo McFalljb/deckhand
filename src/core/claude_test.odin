@@ -241,6 +241,8 @@ claude_comments_once :: proc(t: ^testing.T) {
 	pane_add_tab(s, br) // in its pane (panes.odin)
 	id := run_command(New_Claude_Tab{session = sess, harness = .Claude}, CL_UI).created_id
 	// a crop as a source writes one
+	tk_home(t, tk_dir(t, "crops")) // the copies for Claude go under it
+	os.make_directory_all(comments_crop_dir()) // made only by a process's first crop
 	crop := comments_crop_path()
 	png := []u8{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3}
 	_ = os.write_entire_file(crop, png)
@@ -512,6 +514,8 @@ claude_comment_images_numbered :: proc(t: ^testing.T) {
 	pane_add_tab(s, br) // in its pane (panes.odin)
 	id := run_command(New_Claude_Tab{session = sess, harness = .Claude}, CL_UI).created_id
 	png := []u8{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1}
+	tk_home(t, tk_dir(t, "crops")) // the copies for Claude go under it
+	os.make_directory_all(comments_crop_dir()) // made only by a process's first crop
 	crop1 := comments_crop_path()
 	_ = os.write_entire_file(crop1, png)
 	run_command(Comment_Add{source = .Browser, tab_id = br.id, what = "a", text = "one", crop = strings.clone(crop1)})
@@ -526,7 +530,7 @@ claude_comment_images_numbered :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(path, "-1.png"), path)
 	st: posix.stat_t
 	testing.expect(t, posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &st) == .OK)
-	testing.expect_value(t, u32(transmute(u16)st.st_mode) & 0o777, 0o600)
+	testing.expect_value(t, u32(transmute(posix._mode_t)st.st_mode) & 0o777, 0o600)
 	// the image lines count toward the limit
 	run_command(Comments_Clear{session = sess}, CL_UI)
 	for _ in 0 ..< 4 {

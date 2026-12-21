@@ -377,7 +377,7 @@ pi_too_old_before_the_probe :: proc(t: ^testing.T) {
 	bin := fmt.tprintf("%s/.pi/agent/bin", home)
 	os.make_directory_all(bin)
 	_ = os.write_entire_file(fmt.tprintf("%s/pi", bin), transmute([]u8)string("#!/bin/sh\nexit 1\n"))
-	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/pi", bin), context.temp_allocator), transmute(posix.mode_t)u16(0o755))
+	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/pi", bin), context.temp_allocator), transmute(posix.mode_t)posix._mode_t(0o755))
 	pkg := fmt.tprintf("%s/package.json", bin)
 	_ = os.write_entire_file(pkg, transmute([]u8)string(`{"name":"@earendil-works/pi-coding-agent","version":"1.3.0"}`))
 	// only this HOME's managed pi: no PATH, pi not replaced

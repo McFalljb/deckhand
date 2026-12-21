@@ -545,7 +545,9 @@ jobs_control_jobs_folder_any_spelling :: proc(t: ^testing.T) {
 		testing.expectf(t, r.error == JOB_CALLER_WRITE_REFUSED, "%s: %q", what, r.error)
 	}
 	refused(t, run_command(Rename_Path{from = upper, to = fmt.tprintf("%s/old", fx.notes)}, JC), "rename JOBS")
-	refused(t, run_command(Create_File{path = fmt.tprintf("%s/evil.md", upper)}, JC), "a file in JOBS")
+	// where case counts (Linux) JOBS is no folder: refused before the jobs rule is asked
+	when ODIN_OS == .Darwin do refused(t, run_command(Create_File{path = fmt.tprintf("%s/evil.md", upper)}, JC), "a file in JOBS")
+	else do testing.expect(t, !run_command(Create_File{path = fmt.tprintf("%s/evil.md", upper)}, JC).ok, "a file in JOBS")
 	refused(t, run_command(Delete_Path{path = upper}, JC), "trash JOBS")
 	refused(t, run_command(Delete_Path{path = fx.notes}, JC), "trash the folder it is in")
 	refused(t, run_command(Rename_Path{from = fx.notes, to = fmt.tprintf("%s/notes2", fx.dir)}, JC), "rename the folder it is in")

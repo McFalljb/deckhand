@@ -576,6 +576,16 @@ while :; do touch "$GIT_INDEX_FILE.lock" '%s/.git/index.lock' 2>/dev/null; sleep
 	os.remove(lock)
 }
 
+// A command that never ends is killed at its timeout, and is not ok.
+@(test)
+changes_run_bounded_stops_at_timeout :: proc(t: ^testing.T) {
+	start := time.tick_now()
+	out, ok := run_bounded("", {"sleep", "5"}, 200 * time.Millisecond)
+	took := time.tick_since(start)
+	testing.expect(t, !ok && out == "")
+	testing.expectf(t, took >= 200 * time.Millisecond && took < 2 * time.Second, "killed at the timeout: %v", took)
+}
+
 // Output past a cap stops the reading and the process.
 @(test)
 changes_run_group_caps_output :: proc(t: ^testing.T) {

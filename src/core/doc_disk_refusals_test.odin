@@ -36,11 +36,13 @@ dr_env :: proc(t: ^testing.T) -> (dir: string, a: runtime.Allocator) {
 @(private = "file")
 dr_edited :: proc(t: ^testing.T, path, ins: string) -> u64 {
 	r := run_command(Doc_Open{path = path, attach = true}, DR_UI)
+	defer delete(r.data)
 	testing.expect(t, r.ok, r.error)
 	op := fmt.tprintf(`{{"at":0,"del":0,"ins":"%s"}}`, ins)
 	d := doc_at(path)
 	if !testing.expect(t, d != nil, "a document") do return 0
 	e := run_command(Doc_Edit{doc_id = u64(d.id), base_rev = d.rev, ops = {op}}, DR_UI)
+	defer delete(e.data)
 	testing.expect(t, e.ok, e.error)
 	return u64(d.id)
 }
@@ -70,6 +72,7 @@ doc_save_is_atomic :: proc(t: ^testing.T) {
 	before, _ := os.stat(p, context.temp_allocator)
 	id := dr_edited(t, link, "# mine ")
 	r := run_command(Doc_Save{doc_id = id}, DR_UI)
+	defer delete(r.data)
 	testing.expect(t, r.ok, r.error)
 	after, _ := os.stat(p, context.temp_allocator)
 	testing.expect_value(t, dr_read(p), "# mine echo hi\n")

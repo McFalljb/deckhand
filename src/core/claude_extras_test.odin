@@ -490,6 +490,8 @@ x_comment_setup :: proc(t: ^testing.T, tag: string) -> (sess, br, id: u64, got: 
 	br = b.id
 	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf("exec cat > %s", got))
 	id = run_command(New_Claude_Tab{session = sess, harness = .Claude}, X_UI).created_id
+	tk_home(t, tk_dir(t, "crops")) // the copies for Claude go under it
+	os.make_directory_all(comments_crop_dir()) // made only by a process's first crop
 	crop := comments_crop_path()
 	png := []u8{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3}
 	_ = os.write_entire_file(crop, png)

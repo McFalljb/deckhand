@@ -1,8 +1,8 @@
 package main
 
 // Agents read pages (browser_agent.odin; `./build.sh test`): a pi tab reads only its own session's
-// browser tabs, the caps, console and network recording off until asked for, a read's text kept
-// out of the log and other subscribers, the strip's state. No CEF here (the tabs have no page):
+// browser tabs, the caps, console and network recording off until asked for, the strip's state
+// (the commands' wire and what the log keeps of them: src/core/browser_agent_test.odin). No CEF here (the tabs have no page):
 // the page itself (text, outline, hidden values, waits, screenshots, recording) is the scene
 // tests/scripts/browser-agent.txt.
 
@@ -129,16 +129,6 @@ browser_agent_args_and_caps :: proc(t: ^testing.T) {
 	testing.expect(t, !r.ok)
 	r = core.run_command(core.Browser_Screenshot{tab_id = ta, has_rect = true, rect = {0, 0, 0, 10}}, pi_a)
 	testing.expect(t, !r.ok)
-	// the wire: browser_wait's "for"
-	c, err := core.parse_command(`{"type":"browser_wait","tab_id":7,"for":"text","value":"Done","timeout_ms":500}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	w := c.(core.Browser_Page_Wait)
-	testing.expect(t, w.what == "text" && w.value == "Done" && w.timeout_ms == 500)
-	// a waited-for text (it may be what the user typed) is never in events or the log
-	ev := core.command_json(c, redact = true)
-	testing.expect(t, !strings.contains(ev, "Done") && strings.contains(ev, `"value_bytes":4`), ev)
-	c, err = core.parse_command(`{"type":"browser_screenshot","tab_id":7,"rect":{"x":1,"y":2,"w":30,"h":40}}`, context.temp_allocator)
-	testing.expect(t, err == "" && c.(core.Browser_Screenshot).has_rect && c.(core.Browser_Screenshot).rect.w == 30)
 }
 
 // Runtime, Log and Network stay off until an agent asks for console or network on that tab; Stop,
@@ -189,21 +179,6 @@ browser_agent_recording_off_by_default :: proc(t: ^testing.T) {
 	testing.expect_value(t, agent_origin("https://u:p@example.com/x"), "https://example.com")
 	testing.expect_value(t, agent_origin("file:///tmp/a.html"), "file://")
 	testing.expect_value(t, agent_origin("about:blank"), "about:")
-}
-
-// A read's text is the page's: its requester gets it, the log and other subscribers its size.
-@(test)
-browser_agent_page_text_stays_private :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	_, _, pa, _, ta, _ := ba_reset()
-	defer ba_done()
-	ev := core.Finished_Event{request_id = 9, result = {ok = true, data = `{"text":"secret page text"}`}, private = true}
-	logged := core.event_json(ev)
-	testing.expect(t, !strings.contains(logged, "secret") && strings.contains(logged, `"private_bytes":`), logged)
-	testing.expect(t, strings.contains(core.event_json(ev, full = true), "secret page text"))
-	plain := core.Finished_Event{request_id = 9, result = {ok = true, data = `{"path":"/x.png"}`}}
-	testing.expect(t, strings.contains(core.event_json(plain), "/x.png"))
-	_, _ = pa, ta
 }
 
 // The strip: an agent's command shows it on the tab (who, what), the user's and a script's do not.

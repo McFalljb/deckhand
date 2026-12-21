@@ -8,6 +8,7 @@ import { Link, type LinkHooks, type LinkStatus, type Result, type WindowRequest 
 import { canAct, connectionNext, stillMine, type ConnectionEvent } from "../store/connection.ts";
 import { clearViews, patch, share, type AppStore } from "../store/store.ts";
 import type { Drawer, Overlay, Page, PendingConfirmationRow, State } from "../store/types.ts";
+import type { DocLink } from "./doc.ts";
 import { ViewStream } from "./view.ts";
 
 export interface Command {
@@ -27,6 +28,8 @@ export const MAC_ONLY = "Only available in Deckhand's own window";
 export class Client {
   readonly link: Link;
   readonly stream: ViewStream;
+  // the documents' way to the core (net/doc.ts), past the same checks as run()
+  readonly docs: DocLink;
   private toastId = 0;
   private offs: (() => void)[] = [];
 
@@ -43,6 +46,16 @@ export class Client {
       up: () => this.stream.start(),
     });
     this.stream = new ViewStream(this.link, store);
+    this.docs = {
+      run: async (c) => {
+        const error = this.refusal((c as Command).type);
+        return error ? { ok: false, error } : this.link.run(c);
+      },
+      onJson: (type, fn) => this.link.onJson(type, fn),
+      store: this.link.store,
+      can: (type) => this.can(type),
+      live: () => canAct(this.state.connection),
+    };
     this.offs.push(this.link.store.subscribe(() => this.syncReplica()));
   }
 
@@ -100,11 +113,16 @@ export class Client {
     return this.state.connection.methods.has(type);
   }
 
+  // Why a command does not go ("": it does).
+  private refusal(type: string): string {
+    return !canAct(this.state.connection) ? "not connected" : this.can(type) ? "" : MAC_ONLY;
+  }
+
   async run(command: Command, o: RunOptions = {}): Promise<Result> {
-    if (!canAct(this.state.connection)) return { ok: false, error: "not connected" };
-    if (!this.can(command.type)) {
-      if (!o.quiet) this.toast(MAC_ONLY, true);
-      return { ok: false, error: MAC_ONLY };
+    const refused = this.refusal(command.type);
+    if (refused) {
+      if (refused === MAC_ONLY && !o.quiet) this.toast(MAC_ONLY, true);
+      return { ok: false, error: refused };
     }
     const key = o.key ?? command.type;
     const focus = o.focus ?? null;
@@ -116,8 +134,10 @@ export class Client {
     if (focus && this.state.ui.focus === focus) patch(this.store, "ui", { focus: null });
     const error = r.ok ? "" : r.error || "That did not work";
     this.store.setState((s) => ({ web_result: { seq: s.web_result.seq + 1, command: command.type, ok: r.ok, error } }));
+    // a close with comments not sent yet: the user says what becomes of them (Sheets.tsx)
+    if (error === "pending_comments") this.overlay({ closing: command });
     // needs_confirmation: it waits in the confirmation bar
-    if (error && !o.quiet && error !== "needs_confirmation" && error !== "not connected") this.toast(error, true);
+    else if (error && !o.quiet && error !== "needs_confirmation" && error !== "not connected") this.toast(error, true);
     return r;
   }
 
@@ -158,10 +178,10 @@ export class Client {
     patch(this.store, "ui", { page, session: false, drawer: "", project: 0, job: "" });
   }
   space(project: number): void {
-    patch(this.store, "ui", { page: "spaces", session: false, project });
+    patch(this.store, "ui", { page: "spaces", session: false, drawer: "", project });
   }
   job(job: string): void {
-    patch(this.store, "ui", { page: "jobs", session: false, job });
+    patch(this.store, "ui", { page: "jobs", session: false, drawer: "", job });
   }
   // The open session on screen.
   show(): void {
@@ -211,7 +231,7 @@ export class Client {
 
   private syncReplica(): void {
     const s = this.link.store, cur = this.state.replica;
-    const next = share(cur, { confirmations: s.confirmations, projects: s.projects, choices: s.choices });
+    const next = share(cur, { confirmations: s.confirmations, projects: s.projects, choices: s.choices, sessions: s.sessions, checkouts: s.checkouts });
     if (next !== cur) this.store.setState({ replica: next });
   }
 }

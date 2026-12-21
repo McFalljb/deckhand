@@ -43,10 +43,27 @@ function chord(e: KeyboardEvent): string {
   return e.shiftKey ? k.toUpperCase() : k;
 }
 
+// An editor that went because the view did (the page shows who has it instead): its document, with
+// what the core has not confirmed, for the editor drawn when the view is back.
+const parked = new WeakMap<EditorLink, Map<string, DocClient>>();
+function docFor(link: EditorLink, target: DocTarget, key: string): DocClient {
+  const kept = parked.get(link)?.get(key);
+  parked.get(link)?.delete(key);
+  return kept ?? new DocClient(link, target, { interactive: true });
+}
+function park(link: EditorLink, key: string, client: DocClient): void {
+  if (!parked.has(link)) parked.set(link, new Map());
+  parked.get(link)!.set(key, client);
+}
+
+// live: the socket commands go on, 0 none (Doc.tsx useLive): the document is opened on each.
 // The text area holds client.view (every line end "\n", as a <textarea> reads and writes it); its
 // edits go back through editView, which keeps the file's own line ends ("\r\n" stays "\r\n").
-export function Editor(props: { link: EditorLink; target: DocTarget; title?: string; tabTitle?: boolean; onClient?: (c: DocClient) => void; onSymbols?: () => void }) {
-  const client = useMemo(() => new DocClient(props.link, props.target, { interactive: true }), [props.target.tabId, props.target.docId, props.target.path]);
+export function Editor(props: { link: EditorLink; target: DocTarget; title?: string; tabTitle?: boolean; onClient?: (c: DocClient) => void; onSymbols?: () => void; live?: number }) {
+  const { link, target, live = 1 } = props;
+  const docKey = `${target.tabId ?? ""}:${target.docId ?? ""}:${target.path ?? ""}`;
+  const client = useMemo(() => docFor(link, target, docKey), [link, docKey]);
+  const can = (type: string) => link.can?.(type) !== false;
   const [, tick] = useReducer((x: number) => x + 1, 0);
   const bump = () => tick(0);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -113,23 +130,27 @@ export function Editor(props: { link: EditorLink; target: DocTarget; title?: str
   useEffect(() => {
     props.onClient?.(client);
     const off = client.subscribe(bump);
-    void client.open();
-    const store = props.link.store;
+    const store = link.store;
     const row = () => client.setRow(docRows(store?.sections.get("docs")).find((r) => r.id === client.docId));
     const offStore = store?.subscribe(row);
     return () => {
       off();
       offStore?.();
       client.dispose();
+      if (link.live?.() === false) park(link, docKey, client);
     };
   }, [client]);
+  useEffect(() => {
+    if (live) void client.open();
+  }, [client, live]);
+  const ready = !client.loading && client.docId !== 0; // there is a text to show
 
   // the core's text into the area when it differs (a snap, another client's batch): the caret
   // where the client mapped it, the scroll kept; never while an IME composes
   useLayoutEffect(() => {
     const el = area.current;
     const view = client.view;
-    if (!el || client.loading || client.composing || el.value === view) return;
+    if (!el || !ready || client.composing || el.value === view) return;
     const top = el.scrollTop;
     el.value = view;
     const [a, b] = client.viewSelection;
@@ -158,7 +179,7 @@ export function Editor(props: { link: EditorLink; target: DocTarget; title?: str
       el.removeEventListener("compositionstart", start);
       el.removeEventListener("compositionend", end);
     };
-  }, [client, client.loading]);
+  }, [client, ready]);
 
   const view = client.view;
   const lines = useMemo(() => view.split("\n"), [view]);
@@ -212,13 +233,13 @@ export function Editor(props: { link: EditorLink; target: DocTarget; title?: str
     const end = row + Math.ceil(height / 20);
     if ((row < range[0] + 16 && range[0] > 0) || end > range[1] - 16) setRange([Math.max(0, row - 64), end + 64]);
   };
-  useLayoutEffect(() => syncScroll.current(), [client.loading, wrap, lines]);
+  useLayoutEffect(() => syncScroll.current(), [ready, wrap, lines]);
   useLayoutEffect(() => {
     if (!area.current) return;
     const observer = new ResizeObserver(() => syncScroll.current());
     observer.observe(area.current);
     return () => observer.disconnect();
-  }, [client.loading]);
+  }, [ready]);
   const caret = client.viewSelection[1];
   const line = view.slice(0, caret).split("\n").length;
   const column = Array.from(view.slice(view.lastIndexOf("\n", caret - 1) + 1, caret)).length + 1;
@@ -276,15 +297,15 @@ export function Editor(props: { link: EditorLink; target: DocTarget; title?: str
         <span class="ed-grow" />
         <button type="button" class="ed-btn" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>Wrap</button>
         <button type="button" class="ed-btn" aria-label="Find" onClick={() => (setFind(find ?? ""), queueMicrotask(() => findBox.current?.focus()))}>Find</button>
-        <button type="button" class="ed-btn primary" disabled={!client.dirty || client.readonly} onClick={() => void client.save()}>Save</button>
+        <button type="button" class="ed-btn primary" disabled={!client.dirty || client.readonly || !can("doc_save")} onClick={() => void client.save()}>Save</button>
       </div>
       {client.conflict ? (
         <div class="ed-conflict" role="alert">
           <span class="ed-grow">The file changed on disk while you have unsaved edits.</span>
-          <button type="button" class="ed-btn" onClick={async () => setCompare(await client.compare())}>Compare</button>
-          <button type="button" class="ed-btn" onClick={() => void client.reload()}>Reload</button>
-          <button type="button" class="ed-btn" onClick={() => void client.keep()}>Keep mine</button>
-          <button type="button" class="ed-btn danger" onClick={() => void client.overwrite()}>Overwrite</button>
+          {can("doc_compare") && <button type="button" class="ed-btn" onClick={async () => setCompare(await client.compare())}>Compare</button>}
+          {can("doc_reload") && <button type="button" class="ed-btn" onClick={() => void client.reload()}>Reload</button>}
+          {can("doc_keep") && <button type="button" class="ed-btn" onClick={() => void client.keep()}>Keep mine</button>}
+          {can("doc_save") && <button type="button" class="ed-btn danger" onClick={() => void client.overwrite()}>Overwrite</button>}
         </div>
       ) : null}
       {client.reloadConfirm ? (
@@ -325,7 +346,7 @@ export function Editor(props: { link: EditorLink; target: DocTarget; title?: str
       {client.error ? <div class="ed-editor-error" role="alert">{client.error}</div> : null}
       {client.loading ? (
         <p class="ed-empty">Opening…</p>
-      ) : (
+      ) : !ready ? null : (
         <div class="ed-editor-body" style={{ "--digits": `${String(lines.length).length}ch` }}>
           {!wrap && <div class="ed-gutter" ref={gutter} aria-hidden="true">
             <div style={padding}>{numbers}</div>
@@ -359,7 +380,7 @@ export function Editor(props: { link: EditorLink; target: DocTarget; title?: str
           </div>
         </div>
       )}
-      {!client.loading && <div class="ed-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}{markdown && " · Markdown"} · UTF-8{client.syntaxOff && view.length > 0 && (client.syntaxOff === "large" ? " · Large file · colours off" : " · Colours off")}</div>}
+      {ready && <div class="ed-editor-status">Ln {line}, Col {column} · {client.eol === "\r\n" ? "CRLF" : "LF"}{markdown && " · Markdown"} · UTF-8{client.syntaxOff && view.length > 0 && (client.syntaxOff === "large" ? " · Large file · colours off" : " · Colours off")}</div>}
     </div>
   );
 }

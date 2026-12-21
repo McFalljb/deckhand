@@ -9,7 +9,11 @@ import { leadAgent } from "../store/select.ts";
 import type { ActionItem, AgentRow } from "../store/types.ts";
 import { Badge, Button, cx, FIELD, TAP } from "../ui/kit.tsx";
 
-export function ActionItemForm({ item, tab }: { item: ActionItem; tab: number }) {
+// A question asked again under its id (its rev moves) starts blank: what was picked and typed was
+// for the other one.
+export const ActionItemForm = (p: { item: ActionItem; tab: number }) => <ItemForm key={`${p.tab}:${p.item.id}:${p.item.rev}`} {...p} />;
+
+function ItemForm({ item, tab }: { item: ActionItem; tab: number }) {
   const client = useClient();
   const [picked, setPicked] = useState<number[]>([]);
   const [text, setText] = useState("");
@@ -96,7 +100,7 @@ export function Answers({ session }: { session: number }) {
       {agent.last_message ? <p class="line-clamp-4 whitespace-pre-wrap text-sm text-secondary">{agent.last_message}</p> : null}
       {client.can("action_item_answer") ? items.map((x) => <ActionItemForm key={x.id} item={x} tab={agent.tab} />) : null}
       {agent.waiting ? (
-        <Button intent="primary" icon="terminal" onClick={() => client.focusSession(session)}>
+        <Button intent="primary" icon="terminal" onClick={() => (agent.tab ? client.focusTab(agent.tab, session) : client.focusSession(session))}>
           Answer in its terminal
         </Button>
       ) : items.length ? null : (

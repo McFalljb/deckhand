@@ -6,17 +6,18 @@ import { useClient } from "../app/ctx.ts";
 import { TermPane, TouchTerm, useTouchTyping } from "../app/Term.tsx";
 import { Icon, type IconName } from "../app/icons.tsx";
 import { shallow, useApp } from "../store/hooks.ts";
-import { currentSession, currentTab, machineName, projectCwd, sessionRow, tabRow, tabsOf } from "../store/select.ts";
-import type { State, TabRow } from "../store/types.ts";
+import { currentSession, currentTab, filesRoot, machineName, mainTab, sessionRow, tabRow, tabsOf } from "../store/select.ts";
+import type { TabRow } from "../store/types.ts";
 import { Badge, Button, cx, Dot, Empty, harnessName, Row, stateOf, tabState, TAP } from "../ui/kit.tsx";
 import { Changes } from "./Changes.tsx";
-import { DocView } from "./Doc.tsx";
+import { DocView, useLive } from "./Doc.tsx";
 import { Editor } from "./Editor.tsx";
 import { Files } from "./Files.tsx";
 import { Atlas } from "./Atlas.tsx";
 
 const KIND_ICON: Partial<Record<TabRow["kind"], IconName>> = { shell: "terminal", editor: "file", markdown: "file", changes: "changes", atlas_view: "atlas" };
 const TERMINAL = new Set<TabRow["kind"]>(["pi", "claude", "shell"]);
+const closable = (t: TabRow, main: number) => !t.pinned && t.id !== main;
 export const tabTitle = (t: TabRow) => t.title || harnessName(t.harness) || t.kind;
 
 export function TabMark({ t }: { t: TabRow }) {
@@ -30,6 +31,7 @@ export function TabStrip() {
   const session = useApp(currentSession);
   const active = useApp(currentTab);
   const tabs = useApp(tabsOf(session), shallow);
+  const main = useApp(mainTab(session));
   const files = useApp((s) => s.ui.files);
   return (
     <div class="flex shrink-0 items-center gap-1 border-b border-default bg-panel px-1">
@@ -44,13 +46,13 @@ export function TabStrip() {
                 aria-selected={on}
                 class={cx(TAP, "flex max-w-56 cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-hover", on ? "text-primary" : "text-secondary")}
                 onClick={() => client.focusTab(t.id, session)}
-                onAuxClick={(e) => e.button === 1 && !t.pinned && void client.run({ type: "close_tab", tab_id: t.id })}
+                onAuxClick={(e) => e.button === 1 && closable(t, main) && void client.run({ type: "close_tab", tab_id: t.id })}
               >
                 <TabMark t={t} />
                 <span class="truncate text-md">{tabTitle(t)}</span>
                 {t.dirty ? <span class="size-2 rounded-full bg-warning" role="img" aria-label="Unsaved changes" /> : null}
               </button>
-              {t.pinned ? null : <Button intent="ghost" icon="close" label={`Close ${tabTitle(t)}`} class={on ? "" : "fine:opacity-0 fine:group-hover:opacity-100 fine:focus-visible:opacity-100"} busy={`close:${t.id}`} onClick={() => void client.run({ type: "close_tab", tab_id: t.id }, { key: `close:${t.id}` })} />}
+              {closable(t, main) ? <Button intent="ghost" icon="close" label={`Close ${tabTitle(t)}`} class={on ? "" : "fine:opacity-0 fine:group-hover:opacity-100 fine:focus-visible:opacity-100"} busy={`close:${t.id}`} onClick={() => void client.run({ type: "close_tab", tab_id: t.id }, { key: `close:${t.id}` })} /> : null}
             </div>
           );
         })}
@@ -81,6 +83,7 @@ export function TabList() {
   const session = useApp(currentSession);
   const active = useApp(currentTab);
   const tabs = useApp(tabsOf(session), shallow);
+  const main = useApp(mainTab(session));
   const local = useApp((s) => sessionRow(session)(s)?.machine === 0);
   return (
     <>
@@ -90,7 +93,7 @@ export function TabList() {
             <div class="min-w-0 flex-1">
               <Row lead={<TabMark t={t} />} title={tabTitle(t)} sub={tabState(t)?.word ?? (t.status === "exited" ? "Exited" : harnessName(t.harness))} on={t.id === active} onClick={() => client.focusTab(t.id, session)} />
             </div>
-            {t.pinned ? null : <Button intent="ghost" icon="close" label={`Close ${tabTitle(t)}`} busy={`close:${t.id}`} onClick={() => void client.run({ type: "close_tab", tab_id: t.id }, { key: `close:${t.id}` })} />}
+            {closable(t, main) ? <Button intent="ghost" icon="close" label={`Close ${tabTitle(t)}`} busy={`close:${t.id}`} onClick={() => void client.run({ type: "close_tab", tab_id: t.id }, { key: `close:${t.id}` })} /> : null}
           </div>
         ))}
       </div>
@@ -125,16 +128,11 @@ export function SessionActions() {
   );
 }
 
-const sessionCwd = (id: number) => (s: State) => {
-  const row = sessionRow(id)(s);
-  return row && row.machine === 0 ? projectCwd(row.project)(s) : "";
-};
-
 export function Work() {
   const session = useApp(currentSession);
   const tab = useApp((s) => tabRow(currentTab(s))(s));
   const files = useApp((s) => s.ui.files);
-  const cwd = useApp(sessionCwd(session));
+  const cwd = useApp(filesRoot);
   const atMac = useApp((s) => !!s.desk.workspace_at_mac);
   const host = useApp((s) => s.connection.host || "the Mac");
   if (atMac) return <Elsewhere title={`A folder is open on ${host}`} text="Files opened there outside a project show only in that window. Choose a session to see it here." />;
@@ -147,6 +145,7 @@ function TabBody({ t }: { t: TabRow }) {
   const client = useClient();
   const touch = useTouchTyping();
   const compact = useApp((s) => s.ui.profile === "compact");
+  const live = useLive();
   const host = useApp((s) => machineName(t.machine)(s) || s.connection.host || "the Mac");
   if (TERMINAL.has(t.kind)) {
     const attachable = t.status === "running";
@@ -159,7 +158,7 @@ function TabBody({ t }: { t: TabRow }) {
   }
   switch (t.kind) {
     case "editor":
-      return compact ? <DocView target={{ tabId: t.id }} name={t.title} /> : <Editor link={client.link} target={{ tabId: t.id }} title={t.title} tabTitle onSymbols={() => client.palette("@")} />;
+      return compact ? <DocView target={{ tabId: t.id }} name={t.title} /> : <Editor link={client.docs} live={live} target={{ tabId: t.id }} title={t.title} tabTitle onSymbols={() => client.palette("@")} />;
     case "markdown": {
       // the view names no path to a browser; the state stream does
       const tabs: any[] = client.link.store.sections.get(`tabs:${t.session}`) ?? [];
@@ -178,11 +177,12 @@ function TabBody({ t }: { t: TabRow }) {
 function Exited({ t }: { t: TabRow }) {
   const client = useClient();
   const agent = t.kind !== "shell";
+  const main = useApp(mainTab(t.session));
   return (
     <div class="flex shrink-0 flex-wrap items-center gap-2 border-t border-default bg-panel p-2">
       <span class="min-w-0 flex-1 text-md text-secondary">{t.exit_message || (t.status === "not_started" ? "Not started yet." : "This tab's program ended.")}</span>
       {agent ? <Button intent="primary" icon="reload" busy={`restart:${t.id}`} onClick={() => void client.run({ type: "restart_session", session: t.session, tab_id: t.id }, { key: `restart:${t.id}` })}>Start again</Button> : null}
-      {t.pinned ? null : <Button busy={`close:${t.id}`} onClick={() => void client.run({ type: "close_tab", tab_id: t.id }, { key: `close:${t.id}` })}>Close tab</Button>}
+      {closable(t, main) ? <Button busy={`close:${t.id}`} onClick={() => void client.run({ type: "close_tab", tab_id: t.id }, { key: `close:${t.id}` })}>Close tab</Button> : null}
     </div>
   );
 }

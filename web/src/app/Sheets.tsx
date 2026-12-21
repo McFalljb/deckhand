@@ -1,8 +1,10 @@
-// What stands over the page whatever it shows: the confirmation bar, a link or text the core or a
-// terminal hands over, and toasts.
+// What stands over the page whatever it shows: the confirmation bar, a close that asks about its
+// comments, a link or text the core or a terminal hands over, and toasts.
 
 import { useEffect, useRef } from "preact/hooks";
 import { useApp } from "../store/hooks.ts";
+import { tabRow } from "../store/select.ts";
+import type { Overlay } from "../store/types.ts";
 import { Button, cx, FIELD, Sheet, TAP } from "../ui/kit.tsx";
 import { useClient } from "./ctx.ts";
 
@@ -114,8 +116,36 @@ function SelectSheet({ text }: { text: string }) {
   );
 }
 
+// The core kept a tab (or a session) whose comments its agent has not got (comments.odin
+// comments_close_check): the same close again, with the user's choice. A session's agent stops with
+// it, so there is nobody to send them to.
+function ClosingSheet({ command }: { command: NonNullable<Overlay["closing"]> }) {
+  const client = useClient();
+  const tab = command.type === "close_tab";
+  const title = useApp((s) => tabRow(Number(command.tab_id))(s)?.title);
+  const close = (comments: "send" | "drop") => {
+    client.overlay({ closing: null });
+    void client.run({ ...command, comments });
+  };
+  const cancel = () => {
+    client.overlay({ closing: null });
+    void client.run({ type: "comments_ask_cancel" }, { quiet: true });
+  };
+  return (
+    <Sheet title="Unsent comments" onClose={cancel}>
+      <p class="break-words text-md">{tab ? `Send the comments made on ${title || "this tab"} before closing it, or drop them?` : "This session has comments its agent has not got. Closing it drops them."}</p>
+      <div class="flex flex-wrap justify-end gap-2">
+        <Button onClick={cancel}>Cancel</Button>
+        <Button intent="danger" onClick={() => close("drop")}>Drop and close</Button>
+        {tab ? <Button intent="primary" onClick={() => close("send")}>Send and close</Button> : null}
+      </div>
+    </Sheet>
+  );
+}
+
 export function Sheets() {
   const o = useApp((s) => s.ui.overlay);
+  if (o.closing !== null) return <ClosingSheet command={o.closing} />;
   if (o.copy !== null) return <CopySheet text={o.copy} />;
   if (o.link !== null) return <LinkSheet url={o.link} />;
   if (o.select !== null) return <SelectSheet text={o.select} />;

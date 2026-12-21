@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { useClient } from "../app/ctx.ts";
+import { canAct } from "../store/connection.ts";
 import { useApp } from "../store/hooks.ts";
 import { DocClient, docRows, type DocTarget } from "../net/doc.ts";
 import { parseMarkdown, type Block, type Inline } from "../ui/markdown.ts";
@@ -44,24 +45,31 @@ export function Markdown({ src }: { src: string }) {
   return <div class="prose-dh">{blocks(parsed)}</div>;
 }
 
+// The socket this page has the view on; 0: none, nothing goes. A document is opened on each.
+export function useLive(): number {
+  const { link } = useClient();
+  return useApp((s) => canAct(s.connection)) ? link.serial : 0;
+}
+
 // A document's client for as long as something shows it, opened again when the link comes back.
 export function useDoc(target: DocTarget): DocClient {
-  const { link } = useClient();
-  const up = useApp((s) => s.connection.phase === "up");
-  const doc = useMemo(() => new DocClient(link, target), [link, target.tabId, target.docId, target.path, up ? link.serial : 0]);
+  const { docs } = useClient();
+  const live = useLive();
+  const doc = useMemo(() => new DocClient(docs, target), [docs, target.tabId, target.docId, target.path]);
   const [, tick] = useReducer((x: number) => x + 1, 0);
   useEffect(() => {
-    if (!up) return;
     const off = doc.subscribe(() => tick(0));
-    void doc.open();
     return () => {
       off();
       doc.dispose();
       // a file only read here: the core lets its document go, unless a tab shows it too
-      const row = docRows(link.store.sections.get("docs")).find((d) => d.id === doc.docId);
-      if (target.path && doc.docId && !row?.tabs?.length) void link.run({ type: "doc_close", doc_id: doc.docId });
+      const row = docRows(docs.store?.sections.get("docs")).find((d) => d.id === doc.docId);
+      if (target.path && doc.docId && !row?.tabs?.length) void docs.run({ type: "doc_close", doc_id: doc.docId });
     };
-  }, [doc, up]);
+  }, [doc]);
+  useEffect(() => {
+    if (live) void doc.open();
+  }, [doc, live]);
   return doc;
 }
 

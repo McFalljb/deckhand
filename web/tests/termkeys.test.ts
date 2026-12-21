@@ -77,9 +77,9 @@ test("key bar Paste: the clipboard's text, or why not (not connected, no secure 
 });
 
 test("covering: any of the page's sheets, drawers or the palette is over the terminal; none, nothing", () => {
-  const none = { overlay: { link: null, copy: null, select: null }, drawer: "" as const, palette: null };
+  const none = { overlay: { link: null, copy: null, select: null, closing: null }, drawer: "" as const, palette: null };
   assert.equal(covering(none), false);
-  for (const o of [{ link: "https://x" }, { copy: "" }, { copy: "t" }, { select: "" }, { select: "all" }]) assert.equal(covering({ ...none, overlay: { ...none.overlay, ...o } }), true, JSON.stringify(o));
+  for (const o of [{ link: "https://x" }, { copy: "" }, { copy: "t" }, { select: "" }, { select: "all" }, { closing: { type: "close_tab", tab_id: 1 } }]) assert.equal(covering({ ...none, overlay: { ...none.overlay, ...o } }), true, JSON.stringify(o));
   assert.equal(covering({ ...none, drawer: "tabs" }), true);
   assert.equal(covering({ ...none, palette: "" }), true);
 });

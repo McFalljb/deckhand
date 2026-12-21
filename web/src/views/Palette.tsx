@@ -1,11 +1,11 @@
-// The command palette (⌘K): sessions, workspaces, jobs, what the page can do, and the open project's
+// The command palette (⌘K): sessions, workspaces, jobs, what the page can do, and the open session's
 // files. A query starting with @ lists the symbols of the file on screen.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "../app/ctx.ts";
 import type { Client } from "../net/client.ts";
 import { useApp } from "../store/hooks.ts";
-import { currentSession, currentTab, projectCwd, projectName, sessionRow } from "../store/select.ts";
+import { currentSession, currentTab, filesRoot, machineName, pickable, projectName, sessionRow } from "../store/select.ts";
 import type { Drawer, Page, State } from "../store/types.ts";
 import { THEMES } from "../theme.gen.ts";
 import { cx, Empty, FIELD } from "../ui/kit.tsx";
@@ -52,7 +52,7 @@ export function paletteItems(s: State, client: Client): Item[] {
   }
   for (const [page, title] of [["now", "Now"], ["spaces", "Spaces"], ["atlas", "Atlas"], ["jobs", "Jobs"]] as [Page, string][]) add(`p${page}`, title, "Go", () => client.page(page));
   for (const [d, title] of [["settings", "Settings"], ["notices", "Notifications"]] as [Drawer, string][]) add(`d${d}`, title, "Go", () => client.drawer(d));
-  for (const p of s.workspaces.items ?? []) if (p.listed !== false) add(`w${p.id}`, p.display, "Workspace", () => client.space(p.id));
+  for (const p of s.workspaces.items ?? []) if (pickable(p)) add(`w${p.id}`, p.display, machineName(p.machine)(s) || "Workspace", () => client.space(p.id));
   for (const j of s.jobs.items ?? []) add(`j${j.id}`, j.name, "Job", () => client.job(j.id));
   for (const [name, t] of Object.entries(THEMES)) add(`t${name}`, `Theme: ${t.label}`, "Appearance", () => void client.run({ type: "set_theme", name }), "set_theme");
   for (const mode of ["light", "dark", "system"]) add(`m${mode}`, `Appearance: ${mode}`, "Appearance", () => void client.run({ type: "set_appearance", mode }), "set_appearance");
@@ -65,21 +65,20 @@ export function Palette() {
   const state = useApp((s) => s);
   const [query, setQuery] = useState(state.ui.palette ?? "");
   const [at, setAt] = useState(0);
-  const [files, setFiles] = useState<{ query: string; root: string; paths: string[] }>({ query: "", root: "", paths: [] });
+  const [files, setFiles] = useState<{ query: string; of: string; root: string; paths: string[] }>({ query: "", of: "", root: "", paths: [] });
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const close = () => client.palette(null);
   const symbols = query.startsWith("@");
   const text = symbols ? query.slice(1) : query;
-  const row = sessionRow(currentSession(state))(state);
-  const root = row?.machine === 0 ? projectCwd(row.project)(state) : "";
+  const root = filesRoot(state);
 
   useEffect(() => {
     const had = document.activeElement as HTMLElement | null;
     input.current?.focus();
     return () => had?.focus?.();
   }, []);
-  // the project's files, once typing rests; a list still being made is asked for again
+  // the session's files, once typing rests; a list still being made is asked for again
   useEffect(() => {
     if (symbols || !root || text.trim().length < 2) return;
     let live = true;
@@ -88,7 +87,7 @@ export function Palette() {
       const r = await client.run({ type: "find_files", root, query: text.trim(), limit: 30 }, { quiet: true });
       if (!live) return;
       if (r.data?.loading && tries > 0) timer = setTimeout(() => void ask(tries - 1), 400);
-      else setFiles({ query: text, root: String(r.data?.root ?? root), paths: r.data?.paths ?? [] });
+      else setFiles({ query: text, of: root, root: String(r.data?.root ?? root), paths: r.data?.paths ?? [] });
     };
     timer = setTimeout(() => void ask(10), 120);
     return () => {
@@ -102,12 +101,12 @@ export function Palette() {
       const tab = currentTab(state);
       return (state.files.outline_symbols ?? []).map((x, i) => ({ id: `y${i}`, title: x.name, hint: `${x.kind} · ${x.line}`, run: () => void editorPalette("goto_symbol", tab, 0, x.line) }));
     }
-    const found = files.query === text ? files.paths : [];
+    const found = files.query === text && files.of === root ? files.paths : [];
     return [
       ...paletteItems(state, client),
       ...found.map((p) => ({ id: `f${p}`, title: p, hint: "File", run: () => void client.open({ type: "show_file", path: `${files.root}/${p}` }) })),
     ];
-  }, [state, files, symbols, text]);
+  }, [state, files, symbols, text, root]);
   const shown = useMemo(
     () => items.map((x) => [match(text, `${x.title} ${x.hint}`), x] as const).filter(([n]) => n >= 0).sort((a, b) => (text ? a[0] - b[0] : 0)).slice(0, SHOWN).map(([, x]) => x),
     [items, text],

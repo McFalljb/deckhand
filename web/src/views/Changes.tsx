@@ -1,7 +1,7 @@
 // A Changes tab: its checkout's changed files (the files selector's changes) and the diff of the
 // one tapped. The core sends a diff's text only for the file its own view has selected
 // (files.changes.files[].diff). changes_select asks for one: a core whose hello does not offer it
-// yet still sends a new file's text (drawn whole, as added) and opens any file that is there.
+// yet still sends a file git does not have (drawn whole, as added) and opens any file that is there.
 
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "../app/ctx.ts";
@@ -83,7 +83,8 @@ export function Changes({ tab }: { tab: number }) {
 function Change({ f, path, onBack }: { f: ChangeRow; path: string; onBack: () => void }) {
   const client = useClient();
   const gone = f.status === "D";
-  const added = !f.binary && (f.untracked || f.status === "A");
+  // only where the file on disk is all there is: a staged or committed one may have changed since
+  const untracked = !!f.untracked && !f.staged && f.scope === "uncommitted";
   return (
     <div class="flex min-h-0 min-w-0 flex-1 flex-col">
       <div class="flex items-center gap-1 border-b border-subtle p-1">
@@ -95,7 +96,7 @@ function Change({ f, path, onBack }: { f: ChangeRow; path: string; onBack: () =>
         {f.binary ? <Empty>A binary file: there is no text to compare.</Empty>
           : f.selected && f.diff_loading ? <Empty>Reading the diff…</Empty>
           : f.selected && f.diff !== undefined ? <>{f.diff_notice ? <Empty>{f.diff_notice}</Empty> : null}<DiffView text={f.diff} /></>
-          : added && path ? <Added path={path} name={f.path} />
+          : untracked && path ? <Added path={path} name={f.path} />
           : <Empty>{gone ? "This file was deleted. Its old text shows in Deckhand's own window." : "This Deckhand does not send this file's diff to a browser yet. Open the file to read it as it is now."}</Empty>}
       </div>
     </div>

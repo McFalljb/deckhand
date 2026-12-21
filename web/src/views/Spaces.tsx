@@ -3,7 +3,7 @@
 
 import { useClient } from "../app/ctx.ts";
 import { shallow, useApp } from "../store/hooks.ts";
-import { machineName, openSessions, projectCwd } from "../store/select.ts";
+import { machineName, openSessions, pickable, projectCwd } from "../store/select.ts";
 import type { MachineRow, ProjectRow } from "../store/types.ts";
 import { ago, Badge, Button, Empty, harnessName, Row, Section } from "../ui/kit.tsx";
 import { Icon } from "../app/icons.tsx";
@@ -19,7 +19,7 @@ function SpaceList() {
   const items = useApp((s) => s.workspaces.items) ?? [];
   const machines = useApp((s) => s.workspaces.machines) ?? [];
   const rank = (p: ProjectRow) => (p.pinned ? p.pin_index ?? 0 : 1e6);
-  const of = (machine: number) => items.filter((p) => p.machine === machine && p.listed !== false).sort((a, b) => rank(a) - rank(b));
+  const of = (machine: number) => items.filter((p) => p.machine === machine && pickable(p)).sort((a, b) => rank(a) - rank(b));
   const host = useApp((s) => s.connection.host);
   return (
     <div class="flex flex-col gap-5 p-2">

@@ -2,7 +2,7 @@
 // name, with the fields this client reads: any may be missing (before the first view.full, or
 // where the core leaves it out for a browser). Ids are numbers; times are Unix seconds.
 
-import type { PendingConfirmation, Project, WebNewChoices } from "../state.ts";
+import type { Checkout, PendingConfirmation, Project, SessionFolder, WebNewChoices } from "../state.ts";
 
 export type PendingConfirmationRow = PendingConfirmation;
 
@@ -21,7 +21,8 @@ export interface ProjectRow {
   repo?: boolean;
   pinned?: boolean;
   pin_index?: number;
-  listed?: boolean;
+  listed?: boolean; // false for Chats too: a kind of its own, not a hidden project (select.ts pickable)
+  launch_revision?: string; // another machine's: its core run and folder, for new_chat and new_claude_session
 }
 export interface Workspaces {
   selected?: number;
@@ -309,11 +310,13 @@ export type ViewName = keyof Views;
 // ---- the page's own slices ----
 
 // What the state stream alone carries (state.ts): a waiting confirmation's token and command, a
-// project's folder, and the New session picker's harnesses.
+// project's or session's folder, the checkouts picked for them, and the New session picker's harnesses.
 export interface Replica {
   confirmations: PendingConfirmation[];
   projects: Project[];
   choices: WebNewChoices[];
+  sessions: SessionFolder[];
+  checkouts: Checkout[];
 }
 
 // The last command that came back: a toast says a failure, a button its own state.
@@ -350,6 +353,7 @@ export interface Overlay {
   link: string | null; // a URL waiting for a tap
   copy: string | null; // text to copy by hand (no async clipboard here)
   select: string | null; // a terminal's text to select from
+  closing: { type: string; [arg: string]: unknown } | null; // a close waiting for what becomes of its comments
 }
 export interface Ui {
   profile: Profile;

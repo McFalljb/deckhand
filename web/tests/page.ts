@@ -79,7 +79,7 @@ export function views(): Record<string, any> {
   return {
     workspaces: {
       selected: 1,
-      items: [{ id: 1, display: "app", machine: 0, listed: true }, { id: 2, display: "Chats", group: "chats", machine: 0, listed: true }, { id: 3, display: "far", machine: 2, listed: true }],
+      items: [{ id: 1, display: "app", machine: 0, listed: true }, { id: 2, display: "Chats", group: "chats", machine: 0, listed: false }, { id: 3, display: "far", machine: 2, listed: true, launch_revision: "run1-far" }],
       machines: [{ no: 2, name: "Linux box", status: "offline", action: "Connect", label: "Offline" }, { no: 3, name: "New box", status: "not_installed", action: "Install…", label: "Deckhand is not installed" }],
     },
     sessions: {
@@ -142,6 +142,8 @@ export function views(): Record<string, any> {
 
 export const STATE = {
   projects: { projects: [{ id: 1, machine: 0, group: "none", name: "app", cwd: "/w/app", label: "app" }, { id: 2, machine: 0, group: "chats", name: "Chats", cwd: "/w/chats", label: "Chats" }] },
+  sessions: { open_sessions: [1, 2, 3, 4].map((id) => ({ id, cwd: "/w/app" })).concat({ id: 9, cwd: "/w/atlas" }) },
+  view: { files: { checkouts: [] as { base: string; path: string }[] } },
   web: { new: [{ machine: 0, projects: [{ harness: "pi", label: "pi" }, { harness: "claude", label: "Claude Code", account: "" }], chats: [{ harness: "pi", label: "pi" }], note: "" }] },
   confirmations: { pending_confirmations: [] as any[] },
 };
@@ -156,6 +158,8 @@ export interface Page {
   channels: Map<number, (f: any) => void>;
   emit(m: any): void; // a message from the core
   status(s: any): void; // the link's own status, as link.ts reports it
+  back(): void; // the link up again: a new socket, then the core's first view.full on it
+  listeners(): number; // on the link's messages of any type
   draw(): Promise<void>;
 }
 
@@ -184,12 +188,20 @@ export async function openPage(b: Bundle, root: FakeElement, opts: { profile?: "
   link.store.applyFull({ version: 1, state: { ...STATE, ...opts.state } });
   hooks.status({ kind: "up" });
   hooks.up();
-  emit({ type: "view.full", rev: 1, profile: opts.profile ?? "desktop", views: opts.views ?? views() });
+  const full = () => emit({ type: "view.full", rev: 1, profile: opts.profile ?? "desktop", views: opts.views ?? views() });
+  full();
+  const back = () => {
+    link.serial++;
+    hooks.status({ kind: "up" });
+    hooks.up();
+    full();
+  };
+  const listeners = () => [...handlers.values()].reduce((n, s) => n + s.size, 0);
   const draw = async () => {
     b.render(b.h(b.ClientCtx.Provider, { value: client }, b.h(b.Shell, null)), root as any);
     await flush();
   };
   await draw();
   await flush();
-  return { client, link, store: b.store, json, frames, runs, channels, emit, status: (s) => hooks.status(s), draw };
+  return { client, link, store: b.store, json, frames, runs, channels, emit, status: (s) => hooks.status(s), back, listeners, draw };
 }

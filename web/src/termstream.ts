@@ -67,10 +67,12 @@ export class TermStream {
     this.sendAttach();
   }
 
-  // The link came up again: a fresh channel and snapshot.
+  // A fresh channel and snapshot: the link came up again (the old channel went with its socket),
+  // or the user asked (the core lets go of the one it still streams).
   reattach(): void {
     if (!this.tabId) return;
     this.abandonPending();
+    if (this.attached) this.link.sendJson({ type: "term.detach", channel: this.channel });
     this.dropChannel();
     this.sentFit = null;
     this.sendAttach();

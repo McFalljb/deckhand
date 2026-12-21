@@ -11,7 +11,7 @@ export const useClient = () => useContext(ClientCtx);
 // Something of the page's is over the terminal: nothing types into or scrolls its program.
 export function covering(ui: Pick<Ui, "overlay" | "drawer" | "palette">): boolean {
   const o = ui.overlay;
-  return o.link !== null || o.copy !== null || o.select !== null || ui.drawer !== "" || ui.palette !== null;
+  return o.link !== null || o.copy !== null || o.select !== null || o.closing !== null || ui.drawer !== "" || ui.palette !== null;
 }
 
 export const IS_MAC = /Mac|iPhone|iPad/.test(typeof navigator === "undefined" ? "" : navigator.platform);

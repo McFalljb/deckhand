@@ -1,8 +1,8 @@
 // The replica of the core's State (src/core/state_wire.odin): state.full{version, state} gives
 // every section, state.delta{version, sections} the sections that changed (null: it went). The page
 // draws from the view stream (net/view.ts); this keeps what only State carries: a waiting
-// confirmation's token and command, the projects' folders, open documents (net/doc.ts) and the
-// New session picker's harnesses.
+// confirmation's token and command, the projects' and sessions' folders, open documents
+// (net/doc.ts) and the New session picker's harnesses.
 
 export type Json = any;
 
@@ -14,6 +14,16 @@ export interface Project {
   cwd: string;
   label: string;
   missing?: boolean;
+}
+
+export interface SessionFolder {
+  id: number;
+  cwd: string;
+}
+// The checkout whose files are shown for a folder (files_set_root).
+export interface Checkout {
+  base: string;
+  path: string;
 }
 
 export interface PendingConfirmation {
@@ -95,6 +105,12 @@ export class Store {
 
   get projects(): Project[] {
     return this.sections.get("projects")?.projects ?? [];
+  }
+  get sessions(): SessionFolder[] {
+    return (this.sections.get("sessions")?.open_sessions ?? []).map((x: Json) => ({ id: x.id, cwd: x.cwd ?? "" }));
+  }
+  get checkouts(): Checkout[] {
+    return this.sections.get("view")?.files?.checkouts ?? [];
   }
   get confirmations(): PendingConfirmation[] {
     return this.sections.get("confirmations")?.pending_confirmations ?? [];

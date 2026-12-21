@@ -4,7 +4,7 @@
 // selected changed.
 
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { State, ViewName, Views } from "./types.ts";
+import type { Replica, State, ViewName, Views } from "./types.ts";
 
 export const VIEW_NAMES = [
   "workspaces", "sessions", "tabs", "agents", "files", "desk", "navigation", "status", "settings", "jobs", "atlas", "notifications", "attention", "usage",
@@ -16,15 +16,16 @@ void complete;
 
 const EMPTY = Object.freeze({});
 const emptyViews = () => Object.fromEntries(VIEW_NAMES.map((n) => [n, EMPTY])) as unknown as Views;
+const emptyReplica = (): Replica => ({ confirmations: [], projects: [], choices: [], sessions: [], checkouts: [] });
 
 export function initialState(): State {
   return {
     rev: null,
     ...emptyViews(),
-    replica: { confirmations: [], projects: [], choices: [] },
+    replica: emptyReplica(),
     web_result: { seq: 0, command: "", ok: true, error: "" },
     connection: { phase: "connecting", by: "", why: "", owner: true, taking: false, waiting: false, epoch: 0, host: "", methods: new Set(), viewError: "" },
-    ui: { profile: "desktop", page: "now", session: false, drawer: "", palette: null, sidebar: true, inspector: true, files: false, project: 0, job: "", pending: {}, toasts: [], overlay: { link: null, copy: null, select: null }, focus: null },
+    ui: { profile: "desktop", page: "now", session: false, drawer: "", palette: null, sidebar: true, inspector: true, files: false, project: 0, job: "", pending: {}, toasts: [], overlay: { link: null, copy: null, select: null, closing: null }, focus: null },
   };
 }
 
@@ -42,7 +43,7 @@ export function applyViewFull(store: AppStore, m: { rev?: unknown; views?: unkno
 
 // Nothing of the core's is kept (unpaired: what it showed goes with the pairing).
 export function clearViews(store: AppStore): void {
-  store.setState({ rev: null, ...emptyViews(), replica: { confirmations: [], projects: [], choices: [] } });
+  store.setState({ rev: null, ...emptyViews(), replica: emptyReplica() });
 }
 
 // The selectors that moved, each whole. False: malformed, or before any view.full (nothing

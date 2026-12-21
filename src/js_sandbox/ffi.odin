@@ -96,7 +96,6 @@ foreign quickjs {
 	JS_NewStringLen :: proc(ctx: ^Context, s: [^]u8, len: c.size_t) -> Value ---
 	JS_ToCStringLen2 :: proc(ctx: ^Context, len: ^c.size_t, v: Value, cesu8: bool) -> [^]u8 ---
 	JS_FreeCString :: proc(ctx: ^Context, s: [^]u8) ---
-	JS_ToBool :: proc(ctx: ^Context, v: Value) -> c.int ---
 	JS_ToInt32 :: proc(ctx: ^Context, out: ^i32, v: Value) -> c.int ---
 	JS_ParseJSON :: proc(ctx: ^Context, buf: cstring, len: c.size_t, filename: cstring) -> Value ---
 	JS_JSONStringify :: proc(ctx: ^Context, v, replacer, space: Value) -> Value ---

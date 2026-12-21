@@ -1518,6 +1518,7 @@ do_cli_arg_parsing_and_execution :: proc(t: ^testing.T) {
 	// and exit 1, not a usage error.
 	for tc in ([][2]string{
 		{"\nthrow new Error('boom from js')", "boom from js\n    at <anonymous> ("},
+		{"throw ''", "(empty exception)"},
 		{"return (", "SyntaxError"},
 		{"\xff\xfe\x00\x01", "SyntaxError"},
 		{"while (true) {}", "instruction budget exceeded"},

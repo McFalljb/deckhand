@@ -610,6 +610,10 @@ ledger_hash_dir :: proc(
 			posix.close(cfd)
 			return false, "credential or secret path refused"
 		}
+		if len(inside) > 0 && !posix.S_ISDIR(cst.st_mode) {
+			posix.close(cfd)
+			return false, fmt.tprintf("%s is not a folder", name)
+		}
 		exec_byte: u8 = (.IXUSR in cst.st_mode) ? 'x' : '-'
 
 		if posix.S_ISDIR(cst.st_mode) {

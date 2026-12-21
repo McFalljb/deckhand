@@ -528,6 +528,29 @@ ledger_hashing_domain_security_and_memory_bounds :: proc(t: ^testing.T) {
 
 // ---- 4. OOB redaction, dedup, zero-UAF check & Active/Pending pre_oob_status restore ----
 
+// A file planned inside a folder ("worker/main.js") that is not one: refused, never a digest without it.
+@(test)
+ledger_nested_replacement_needs_a_folder :: proc(t: ^testing.T) {
+	dir := lt_home(t, "nested")
+	testing.expect(t, tk_write(fmt.tprintf("%s/mod/mod.toml", dir), "x"))
+	mod := fs_real_resolve(fmt.tprintf("%s/mod", dir))
+	files := make(map[string]string, 1, context.temp_allocator)
+	files["worker/main.js"] = "1;\n"
+	planned, _, ok, why := ledger_hash_path(mod, expect_canon = mod, replacements = files)
+	testing.expect(t, ok, why) // no folder yet: the one the install makes
+
+	worker := fmt.tprintf("%s/worker", mod)
+	testing.expect(t, tk_write(worker, "a file"))
+	_, _, ok, why = ledger_hash_path(mod, expect_canon = mod, replacements = files)
+	testing.expect(t, !ok && why == "worker is not a folder", why)
+
+	os.remove(worker)
+	testing.expect(t, tk_write(fmt.tprintf("%s/main.js", worker), files["worker/main.js"]))
+	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/main.js", worker), context.temp_allocator), {.IRUSR, .IWUSR})
+	installed, _, iok, iwhy := ledger_hash_path(mod, expect_canon = mod)
+	testing.expect(t, iok && installed == planned, iwhy)
+}
+
 @(test)
 ledger_oob_redaction_dedup_and_reconcile :: proc(t: ^testing.T) {
 	dir := lt_home(t, "oob")

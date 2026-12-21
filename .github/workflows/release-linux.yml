@@ -26,6 +26,7 @@ on:
       - "src/zstd/**"
       - "src/syntax/**"
       - "src/sqlite/**"
+      - "src/js_sandbox/**"
       - "src/lua_sandbox/**"
       - "src/updatesig/**"
       - "src/theme.odin"

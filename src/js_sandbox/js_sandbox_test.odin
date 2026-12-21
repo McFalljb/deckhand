@@ -136,6 +136,9 @@ script_results_and_errors :: proc(t: ^testing.T) {
 		{"\n\nthrow new RangeError('boom')", "RangeError: boom\n    at <anonymous> (test.js:3:"},
 		{`throw "text"`, "text"},
 		{`throw null`, "null"},
+		{`throw ""`, "(empty exception)"},
+		{`Promise.reject(""); return 1`, "(empty exception)"},
+		{`Promise.reject(new Error("first")); throw ""`, "(empty exception)"},
 		{`throw {toString() { throw 1 }}`, "uncaught exception"},
 		{`return (`, "SyntaxError"},
 		{`Promise.reject(new Error("floating")); return 1`, "Error: floating"},
@@ -157,6 +160,11 @@ script_results_and_errors :: proc(t: ^testing.T) {
 	// a rejection handled in the same run is not an error
 	r := run_js(t, `const p = Promise.reject(1); await null; p.catch(() => {}); return 2`)
 	testing.expect(t, r.ok && r.result_json == "2", r.error)
+	// however many wait for their handler at once; one left out of many is still found
+	r = run_js(t, `const all = Array.from({length: 500}, (_, i) => Promise.reject(i)); return (await Promise.allSettled(all)).length`)
+	testing.expect(t, r.ok && r.result_json == "500", r.error)
+	r = run_js(t, `Array.from({length: 500}, (_, i) => Promise.reject(i)).filter((_, i) => i !== 57 && i !== 90).forEach((p) => p.catch(() => {}))`)
+	testing.expect_value(t, r.error, "57")
 }
 
 @(test)
@@ -353,4 +361,149 @@ mod_load_failures :: proc(t: ^testing.T) {
 	testing.expect(t, !ok && err != "")
 	ok, err = check_syntax(`while (true) {} deck.nothing()`, "f", context.temp_allocator)
 	testing.expect(t, ok, err) // parsed, never run
+}
+
+// `throw ""` is a failure for a mod as for a script, at the load and in a handler.
+@(test)
+empty_exceptions_are_errors :: proc(t: ^testing.T) {
+	_, cfg := host_make()
+	m, err := mod_vm_create(`throw ""`, "m", cfg, context.temp_allocator)
+	testing.expect(t, m == nil && err == "(empty exception)", err)
+	m = load(t, `deck.on("throws", () => { throw "" }); deck.on("rejects", async () => { throw "" }); deck.on("fine", () => {})`, cfg)
+	if m == nil do return
+	defer destroy(t, m)
+	for name in ([]string{"throws", "rejects"}) {
+		ok, why := mod_vm_dispatch(m, name, `{}`, "", context.temp_allocator)
+		testing.expect(t, !ok && why == "(empty exception)", why)
+	}
+	ok, why := mod_vm_dispatch(m, "fine", `{}`, "", context.temp_allocator)
+	testing.expect(t, ok && why == "", why)
+}
+
+// A script never gets hold of the functions on the stack: with the host's own callback it could send
+// a host any text as a command. And a host callback refuses such text all the same.
+@(test)
+host_callback_stays_private :: proc(t: ^testing.T) {
+	h, cfg := host_make()
+	r := run_js(t, `
+		const taken = [];
+		Error.stackTraceLimit = 50;
+		Error.prepareStackTrace = (_, s) => { const f = s.map((f) => f.getFunction()); taken.push(...f); return f };
+		const keep = (e) => { if (typeof e.stack !== "string") taken.push(e.stack) };
+		for (const type of ["unreachable", "nope"]) await deck.call({type}).catch(keep); // thrown inside host.call
+		deck.log({toJSON() { keep(new Error("in deck.log")); const o = {}; Error.captureStackTrace(o); keep(o); return 1 }});
+		for (const f of taken) if (typeof f === "function") try { f('{"type":"get_state"}\n{"type":"forged"}', true) } catch {}
+		return taken.length`, cfg)
+	testing.expect(t, r.ok && r.result_json == "0", fmt.tprint(r.error, r.result_json))
+	testing.expect_value(t, len(h.commands), 2)
+
+	for tc in ([]struct {cmd: string, waits, ok: bool}{
+		{`{"type":"get_state"}`, false, true},
+		{`{"type":"mod_ui_prompt","kind":"input","prompt":"?"}`, true, true},
+		{`{"type":"mod_ui_prompt","kind":"pick","prompt":"?"}`, true, true},
+		{`{"type":"mod_ui_prompt","kind":"other"}`, false, true},
+		{`{"type":"mod_exec","kind":"pick","cmd":"mod_ui_prompt"}`, false, true},
+		{`{"type":"get_state"},"id":"other"`, false, false}, // closes the frame's command and goes on
+		{`{"type":"get_state"} {"type":"x"}`, false, false},
+		{`{"type":"get_state"}}`, false, false},
+		{"{\"type\":\"get_state\"}\n", false, false}, // ends the line
+		{"{\n\"type\":\"get_state\"}", false, false},
+		{`{"type":1}`, false, false},
+		{`{}`, false, false},
+		{`[{"type":"get_state"}]`, false, false},
+		{`{"type":"get_state"`, false, false},
+		{`"get_state"`, false, false},
+		{``, false, false},
+	}) {
+		context.allocator = context.temp_allocator
+		waits, ok := command_check(tc.cmd)
+		testing.expectf(t, waits == tc.waits && ok == tc.ok, "%s: waits %v, ok %v", tc.cmd, waits, ok)
+	}
+}
+
+// Error.stackTraceLimit owns the value it is set to: each one is freed, and not while its own
+// valueOf runs. (A leak or a double free ends the process in JS_FreeRuntime.)
+@(test)
+stack_trace_limit_is_freed :: proc(t: ^testing.T) {
+	r := run_js(t, `Error.stackTraceLimit = {}; Error.stackTraceLimit = 10; return Error.stackTraceLimit`)
+	testing.expect(t, r.ok && r.result_json == "10", r.error)
+	r = run_js(t, `
+		let calls = 0;
+		for (let i = 0; i < 100; i++) {
+			Error.stackTraceLimit = {big: new Array(100).fill(i), valueOf() { calls++; Error.stackTraceLimit = 5; return this.big.length }};
+			new Error("reads it");
+		}
+		Error.stackTraceLimit = {left: "in place"};
+		return calls`)
+	testing.expect(t, r.ok && r.result_json == "100", r.error)
+}
+
+// What the sandbox copies out of the VM has the size of its limits, not of the script's strings, and
+// is not kept until the run ends.
+@(test)
+host_memory_is_bounded :: proc(t: ^testing.T) {
+	h, cfg := host_make()
+	r := run_js(t, `const s = "x".repeat(4 << 20); for (let i = 0; i < 64; i++) console.log(s); return s.length`, cfg)
+	testing.expect(t, r.ok, r.error)
+	total := 0
+	for l in h.logs {
+		testing.expect(t, len(l) <= MAX_LOG_LINE)
+		total += len(l) + 1
+	}
+	testing.expect(t, len(h.logs) > 0 && total <= MAX_LOG_TOTAL)
+	testing.expectf(t, r.host_bytes < 128 * 1024, "%d bytes for logs", r.host_bytes)
+
+	r = run_js(t, `const s = "x".repeat(200 * 1024); for (let i = 0; i < 100; i++) await deck.call({type: "echo", s})`, cfg)
+	testing.expect(t, r.ok, r.error)
+	testing.expectf(t, r.host_bytes < 2 * 1024 * 1024, "%d bytes for commands", r.host_bytes)
+	r = run_js(t, `const s = "x".repeat(4 << 20); for (let i = 0; i < 20; i++) Promise.reject(s); throw new Error(s)`, cfg)
+	testing.expect(t, !r.ok && len(r.error) == MAX_ERROR_BYTES)
+	testing.expectf(t, r.host_bytes < 256 * 1024, "%d bytes for errors", r.host_bytes)
+}
+
+// mod.toml's [[events]] hold against a worker that rewrites what the language gives everyone: deck.on
+// does not use it, and an event not declared does not enter the VM whatever listens there.
+@(test)
+undeclared_events_never_reach_the_worker :: proc(t: ^testing.T) {
+	h, cfg := host_make()
+	cfg.events = []string{"tab.*"}
+	m := load(t, `
+		const on = deck.on, taken = [];
+		const yes = () => true;
+		const take = function (...a) { taken.push(this, a); return this };
+		const push = Array.prototype.push;
+		taken.push = push;
+		for (const name of ["includes", "some", "every", "indexOf", "push", "map", "filter", "forEach", "concat"]) Array.prototype[name] = take;
+		for (const name of ["startsWith", "endsWith", "includes", "slice"]) String.prototype[name] = yes;
+		Set.prototype.has = Map.prototype.has = yes;
+		Map.prototype.set = Map.prototype.get = Promise.prototype.then = take;
+		Function.prototype.call = Function.prototype.apply = Function.prototype.bind = take;
+		Object.defineProperty(Array.prototype, "0", {configurable: true, set() { taken.push(this) }});
+		for (const name of ["matcher", "handler", "job.finished"]) Object.defineProperty(Object.prototype, name, {configurable: true, set() { taken.push(this) }});
+		Array.isArray = yes;
+		JSON.parse = JSON.stringify = take;
+		globalThis.TypeError = globalThis.String = globalThis.Promise = globalThis.Array = globalThis.Object = take;
+		let refused = 0;
+		for (const name of ["job.finished", "*", "tab", "t*"]) try { on(name, () => deck.log("leaked")) } catch { refused++ }
+		on("tab.*", (event) => deck.log("tab " + event.n));
+		if (refused !== 4 || taken.length !== 0) throw new Error("refused " + refused + ", taken " + taken.length);
+	`, cfg)
+	if m == nil do return
+	defer destroy(t, m)
+	for name in ([]string{"job.finished", "tab", "session.idle", "xtab.opened"}) {
+		ok, err := mod_vm_dispatch(m, name, `{}`, "", context.temp_allocator)
+		testing.expect(t, ok && !m.last_ran, err)
+	}
+	ok, err := mod_vm_dispatch(m, "tab.opened", `{"n":1}`, "", context.temp_allocator)
+	testing.expect(t, ok && m.last_ran, err)
+	if testing.expect_value(t, len(h.logs), 1) do testing.expect_value(t, h.logs[0], "tab 1")
+
+	// the host's own filter, with a handler that would match
+	m.vm.cfg.events = []string{"session.idle"}
+	ok, err = mod_vm_dispatch(m, "tab.opened", `{"n":2}`, "", context.temp_allocator)
+	testing.expect(t, ok && !m.last_ran && len(h.logs) == 1, err)
+
+	testing.expect(t, event_declared(nil, "job.finished"), "a mod that declares none: nothing is filtered")
+	testing.expect(t, !event_declared([]string{}, "job.finished") && event_declared([]string{}, "mod.action") && event_declared([]string{}, "mod.exec.done"))
+	testing.expect(t, event_declared([]string{"tab.opened"}, "tab.opened") && !event_declared([]string{"tab.opened"}, "tab.opened2") && event_declared([]string{"*"}, "x"))
 }

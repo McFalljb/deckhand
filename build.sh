@@ -482,7 +482,7 @@ test_targets() {
     # the core and the holder on Linux (docs/plans/background-core.md §10.4 M6-L1, L3): type-checked here, built and
     # unit-tested by CI's linux job (docs/DEVELOPING.md "Building the Linux core"); about a second
     odin check src/coremain -target:linux_amd64
-    for p in fsio transcript core trust corewire holderwire uiir parsers lua_sandbox uilua; do odin check src/$p -no-entry-point -target:linux_amd64; done
+    for p in fsio transcript core trust corewire holderwire uiir parsers js_sandbox lua_sandbox uilua; do odin check src/$p -no-entry-point -target:linux_amd64; done
     odin check src/holder -target:linux_amd64
     odin check tools/deckhand-mod-host -target:linux_amd64
     odin check tools/deckhand-ui-host -target:linux_amd64
@@ -537,6 +537,8 @@ test_runner_tests() {
   python3 -B tests/memory_bench_test.py -q
   # the unit test runner's per-process timeout and process-group kill
   python3 -B tests/unit_test.py -q
+  # every package and vendored archive is named where it is tested, cached and released
+  python3 -B tests/build_wiring_test.py -q
 }
 # the window's own compile, beside the installed one: installed once every job passed, check_link_minos too
 build_app() {
@@ -647,7 +649,8 @@ case "$MODE" in
       # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
       test_start cli odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false $ODIN_MODULE_PER_FILE
       test_start bindings test_bindings
-      # sandboxed Lua 5.4 runtime (`deckhand do`): kept on macOS CI too so Darwin regressions are caught before release
+      # sandboxed JavaScript (`deckhand do`, mods), and sandboxed Lua 5.4 (init.lua mods, the Lua UI): kept on macOS CI too so Darwin regressions are caught before release
+      test_start js-sandbox odin test src/js_sandbox -out:build/js-sandbox-tests
       test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
       if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
         test_start fake-app build_fake_app

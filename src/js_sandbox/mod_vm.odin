@@ -52,7 +52,8 @@ mod_vm_create :: proc(source, name: string, cfg := Config{}, allocator := contex
 		return nil, strings.clone(why, allocator)
 	}
 	module := Module{source, name, true}
-	if err = vm_enter(&m.vm, &module, load_module, allocator); err != "" {
+	ok: bool
+	if err, ok = vm_enter(&m.vm, &module, load_module, allocator); !ok {
 		mod_vm_destroy(m)
 		return nil, err
 	}
@@ -65,11 +66,25 @@ Dispatch :: struct {
 	ran:                               i32,
 }
 
+// Whether a mod's worker gets the event: mod.toml's [[events]] match it (nil: it declares none, and
+// nothing is filtered), or it is one sent to its mod alone. prelude.js refuses a deck.on for any
+// other; this is what holds whatever the worker did to the VM.
+event_declared :: proc(events: Maybe([]string), name: string) -> bool {
+	matchers, declared := events.?
+	if !declared || name == "mod.action" || name == "mod.exec.done" do return true
+	for m in matchers {
+		if m == name || strings.has_suffix(m, "*") && strings.has_prefix(name, m[:len(m) - 1]) do return true
+	}
+	return false
+}
+
 // Runs the handlers of one event (its JSON object); for mod.action, action_id's too. False with the
-// first error: a handler that threw or rejected, or a limit.
+// first error: a handler that threw or rejected, or a limit. An event not declared runs nothing.
 mod_vm_dispatch :: proc(m: ^Mod_VM, event_name, event_json: string, action_id := "", allocator := context.allocator) -> (ok: bool, err: string) {
+	m.last_ran = false
+	if !event_declared(m.vm.cfg.events, event_name) do return true, ""
 	d := Dispatch{event_name = event_name, event_json = event_json, action_id = action_id}
-	err = vm_enter(&m.vm, &d, proc(vm: ^VM, data: rawptr) {
+	err, ok = vm_enter(&m.vm, &d, proc(vm: ^VM, data: rawptr) {
 		d := (^Dispatch)(data)
 		js := vm.js
 		event := JS_ParseJSON(js, strings.clone_to_cstring(d.event_json), c.size_t(len(d.event_json)), "event")
@@ -88,7 +103,7 @@ mod_vm_dispatch :: proc(m: ^Mod_VM, event_name, event_json: string, action_id :=
 		JS_FreeValue(js, ran)
 	}, allocator)
 	m.last_ran = d.ran > 0
-	return err == "", err
+	return
 }
 
 mod_vm_dead :: proc(m: ^Mod_VM) -> bool {
@@ -109,6 +124,6 @@ check_syntax :: proc(source, name: string, allocator := context.allocator) -> (o
 	if why := vm_open(&vm, {}); why != "" do return false, strings.clone(why, allocator)
 	defer vm_close(&vm)
 	module := Module{source, name, false}
-	err = vm_enter(&vm, &module, load_module, allocator)
-	return err == "", err
+	err, ok = vm_enter(&vm, &module, load_module, allocator)
+	return
 }

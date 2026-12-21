@@ -26,7 +26,7 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
        [ "$(command -v xcrun)" = /usr/bin/xcrun ]; then
     root=${SDKROOT:-} includes=${CPATH:-}
     case "$out" in
-      build/ts.a|build/zstd/libzstddec.a|build/sqlite/libsqlite3.a|build/lua/liblua.a)
+      build/ts.a|build/zstd/libzstddec.a|build/sqlite/libsqlite3.a|build/lua/liblua.a|build/libquickjs.a)
         # /usr/bin/python3 exports xcrun's defaults to tests/unit.py. In a clean shell
         # /usr/bin/clang gets them implicitly. Ask for the actual SDK spelling, not --sdk macosx's.
         if [ -z "${SDKROOT+x}${CPATH+x}" ]; then

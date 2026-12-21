@@ -11,7 +11,9 @@ package deckhand_mod_host
 // - Each mod runs in its own isolated `js_sandbox.Mod_VM` with its own `.Mod` socket connection.
 // - `deck.on` and `deck.action` are load-time only; handler errors are reported to core via
 //   `mod_report_error` so core enforces the 3-error auto-disable rule. A VM that ran out of memory is
-//   replaced by a new one from the same approved source: that mod's state starts over.
+//   replaced by a new one from the same approved source: that mod's state starts over. When core
+//   disabled the mod, or the source no longer loads, the mod leaves this process instead.
+// - Only the events mod.toml declares are dispatched (js.event_declared), whatever the worker does.
 // - An exec mod hears mod.exec.done for its own execs without subscribing (core delivers it to
 //   its token's connection only), so `deck.exec` callbacks run without read_state.
 
@@ -51,6 +53,8 @@ Mod_Entry :: struct {
 	vm:                ^js.Mod_VM,
 	lua_vm:            ^lua.Mod_VM, // LEGACY-LUA (W5-B: delete)
 	pending_events:    [dynamic]string, // events arrived while waiting for a synchronous reply
+	sock_path:         string,
+	reply:             string, // the last deck.call's, until the next one (heap)
 }
 
 @(private = "file")
@@ -346,6 +350,7 @@ mod_send_command :: proc(m: ^Mod_Entry, cmd_json: string, timeout_ms := 35_000) 
 @(private = "file")
 mod_call_bridge :: proc(ud: rawptr, cmd_json: string) -> (reply_json: string, err: string) {
 	m := (^Mod_Entry)(ud)
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // a run may make many calls before the loop frees temp
 	timeout_ms := 35_000
 	if strings.contains(cmd_json, `"mod_ui_prompt"`) {
 		if o, ok := parse_json_obj(cmd_json); ok {
@@ -358,7 +363,10 @@ mod_call_bridge :: proc(ud: rawptr, cmd_json: string) -> (reply_json: string, er
 			}
 		}
 	}
-	return mod_send_command(m, cmd_json, timeout_ms)
+	reply_json, err = mod_send_command(m, cmd_json, timeout_ms)
+	delete(m.reply, runtime.heap_allocator())
+	m.reply = strings.clone(reply_json, runtime.heap_allocator())
+	return m.reply, err // err: always a literal
 }
 
 @(private = "file")
@@ -367,15 +375,21 @@ mod_log_bridge :: proc(ud: rawptr, line: string) {
 	fmt.eprintfln("[mod:%s] %s", m.id, line)
 }
 
+// disabled: core turned the mod off for it (the third error in a row). answered: core said which.
 @(private = "file")
-mod_report_error_to_core :: proc(m: ^Mod_Entry, kind, err_msg: string) {
+mod_report_error_to_core :: proc(m: ^Mod_Entry, kind, err_msg: string) -> (disabled, answered: bool) {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"type":"mod_report_error","kind":`)
 	write_json_quoted(&b, kind)
 	strings.write_string(&b, `,"error":`)
 	write_json_quoted(&b, err_msg)
 	strings.write_byte(&b, '}')
-	_, _ = mod_send_command(m, strings.to_string(b), 5000)
+	reply, err := mod_send_command(m, strings.to_string(b), 5000)
+	if err != "" do return false, false
+	o, _ := parse_json_obj(reply)
+	data, _ := o["data"].(json.Object)
+	off, _ := data["disabled"].(json.Boolean)
+	return bool(off), true
 }
 
 // Runs the mod's source in a new VM; "" when it loaded.
@@ -395,7 +409,6 @@ mod_dispatch :: proc(m: ^Mod_Entry, event, line, action_id: string) -> (ok, ran:
 		ok, err = lua.mod_vm_dispatch(m.lua_vm, event, line, action_id, context.temp_allocator)
 		return ok, m.lua_vm.last_ran, err
 	}
-	if m.vm == nil do return true, false, "" // a reload after running out of memory failed, and was reported
 	ok, err = js.mod_vm_dispatch(m.vm, event, line, action_id, context.temp_allocator)
 	return ok, m.vm.last_ran, err
 }
@@ -406,6 +419,34 @@ mod_unload :: proc(m: ^Mod_Entry) {
 	m.vm = nil
 	if m.lua_vm != nil do lua.mod_vm_destroy(m.lua_vm) // LEGACY-LUA (W5-B: delete)
 	m.lua_vm = nil
+}
+
+// The mod is done in this process: main's loop removes an entry that is not open.
+@(private = "file")
+mod_close :: proc(m: ^Mod_Entry) {
+	mod_unload(m)
+	if m.open do posix.close(m.fd)
+	m.fd, m.open = -1, false
+	for ev in m.pending_events do delete(ev, runtime.heap_allocator())
+	clear(&m.pending_events)
+	clear(&m.buf)
+}
+
+// After an error: a VM that ran out of memory is replaced, unless the mod is not to run any more.
+@(private = "file")
+mod_replace_dead_vm :: proc(m: ^Mod_Entry, disabled, answered: bool) {
+	if m.vm == nil || !js.mod_vm_dead(m.vm) do return
+	mod_unload(m)
+	// Disabling a mod revokes its token, which may close the connection before the answer: then a new
+	// hello tells whether the token still holds.
+	if disabled || !answered && !mod_connect_and_hello(m, m.sock_path) {
+		mod_close(m)
+		return
+	}
+	if why := mod_load(m, false); why != "" {
+		mod_report_error_to_core(m, "load", why)
+		mod_close(m)
+	}
 }
 
 @(private = "file")
@@ -442,14 +483,11 @@ mod_dispatch_event_line :: proc(m: ^Mod_Entry, line: string) {
 		action_id = string(aid)
 	}
 
+	if !js.event_declared(m.events, string(ev_name)) do return
 	ok, ran, derr := mod_dispatch(m, string(ev_name), line, action_id)
 	if !ok {
 		m.report_ok_pending = true
-		mod_report_error_to_core(m, "handler", derr)
-		if m.vm != nil && js.mod_vm_dead(m.vm) {
-			mod_unload(m)
-			if why := mod_load(m, false); why != "" do mod_report_error_to_core(m, "load", why)
-		}
+		mod_replace_dead_vm(m, mod_report_error_to_core(m, "handler", derr))
 	} else if ran && m.report_ok_pending {
 		m.report_ok_pending = false
 		mod_report_error_to_core(m, "ok", "")
@@ -458,10 +496,10 @@ mod_dispatch_event_line :: proc(m: ^Mod_Entry, line: string) {
 
 // Dispatches every event already queued in m.pending_events and every complete newline-terminated
 // line already buffered in m.buf (e.g. events read into m.buf behind a synchronous reply in
-// sock_next_line) in FIFO order before blocking in poll().
+// sock_next_line) in FIFO order before blocking in poll(). Stops when the mod was closed (mod_close).
 @(private = "file")
 mod_drain_queued :: proc(m: ^Mod_Entry, a: runtime.Allocator) {
-	for {
+	for m.open {
 		progressed := false
 		for len(m.pending_events) > 0 {
 			ev := m.pending_events[0]
@@ -608,6 +646,7 @@ main :: proc() {
 		m := new(Mod_Entry, a)
 		m.id = strings.clone(string(id_s), a)
 		m.token = strings.clone(string(tok_s), a)
+		m.sock_path = sock_path
 		m.has_read_state = has_rs
 		m.fd = -1
 		m.report_ok_pending = true
@@ -649,9 +688,12 @@ main :: proc() {
 
 		// Drain events queued during synchronous deck.call replies and any complete lines already
 		// buffered in m.buf before blocking in poll().
-		for m in mods {
-			mod_drain_queued(m, a)
+		for i := 0; i < len(mods); {
+			mod_drain_queued(mods[i], a)
+			if mods[i].open do i += 1
+			else do ordered_remove(&mods, i)
 		}
+		if len(mods) == 0 do break
 
 		pfds := make([dynamic]posix.pollfd, 0, len(mods) + 1, context.temp_allocator)
 		if keepalive_fd >= 0 {
@@ -689,6 +731,10 @@ main :: proc() {
 				if n > 0 {
 					append(&m.buf, ..chunk[:n])
 					mod_drain_queued(m, a)
+					if !m.open {
+						ordered_remove(&mods, i)
+						break
+					}
 				} else if n == 0 || (n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EWOULDBLOCK && posix.errno() != .EINTR) {
 					// Disconnected: try reconnecting once with since=<last_seq>; if token revoked, drop mod.
 					if keepalive_closed(keepalive_fd) {

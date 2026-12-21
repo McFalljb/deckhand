@@ -5744,7 +5744,7 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   name, the id by default); `[[events]]` (`match`: the only events the worker may listen to, such as
   `tab.*`; needs `read_state`); `[[panes]]` (`id`, `title`, `placement`: `split`, `tab` or `modal`,
   and `kind`: `gpui` with `entry = "ui/…js"`, which needs `display`, or `command` with `command`,
-  `args`? and `cwd`?, which needs `run_process`); `[[link_handlers]]` (`id`, `pattern`: a regular
+  `args`? and `cwd`?, which needs `exec`, as it can run anything); `[[link_handlers]]` (`id`, `pattern`: a regular
   expression without look-around or backreferences, and the `action` or `pane` of this mod it opens).
 - **Hard ceiling:** user-only and internal commands (such as safety settings, permission modes,
   web access, pairing, control tokens, remote machines, and model selection) are never grantable

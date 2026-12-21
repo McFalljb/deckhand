@@ -131,7 +131,7 @@ Mod_Manifest_Action :: struct {
 
 Mod_Pane_Kind :: enum u8 {
 	Gpui, // entry: a ui/ script the window draws (needs display)
-	Command, // command, args, cwd: a program in a terminal (needs run_process)
+	Command, // command, args, cwd: a program in a terminal (needs exec)
 }
 
 Mod_Pane_Placement :: enum u8 {
@@ -643,7 +643,7 @@ mod_contributes_check :: proc(m: Mod_Manifest) -> string {
 			if !text_ok(p.command, MOD_PANE_TEXT_MAX) || (p.cwd != "" && !text_ok(p.cwd, MOD_PANE_TEXT_MAX)) do return fmt.tprintf("[[panes]] %s: invalid command or cwd", p.id)
 			if len(p.args) > MOD_PANE_ARGS_MAX do return fmt.tprintf("[[panes]] %s: too many args", p.id)
 			for a in p.args do if a != "" && !text_ok(a, MOD_PANE_TEXT_MAX) do return fmt.tprintf("[[panes]] %s: invalid args", p.id)
-			if .Run_Process not_in m.capabilities do return fmt.tprintf("[[panes]] %s runs a command: it needs the run_process capability", p.id)
+			if .Exec not_in m.capabilities do return fmt.tprintf("[[panes]] %s runs a command: it needs the exec capability", p.id)
 		}
 	}
 	for h, i in m.link_handlers {
@@ -3328,8 +3328,10 @@ mod_user_owned :: proc(r: ^Mod_Record) -> bool {
 // Writes a validated snapshot's files but ui/ (ledger first, rolled back on failure), then offers it
 // to the record and reloads. Takes ownership of snap. active: its ledger entry is active (else
 // pending); local: may overwrite a user-owned mod (the user, their agent access, their undo).
+// drop_worker: snap has no worker and the folder's goes too (an undo to before there was one).
 @(private = "file")
-mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, active, local: bool, expect_hash := "") -> (r: ^Mod_Record, err: string) {
+mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, active, local: bool, expect_hash := "", drop_worker := false) -> (r: ^Mod_Record, err: string) {
+	assert(!drop_worker || snap.js_src == "" && snap.lua_src == "" && expect_hash != "")
 	snap := snap
 	root := mod_mods_dir(context.temp_allocator)
 	if root == "" {
@@ -3348,6 +3350,16 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 			mod_snapshot_free(&snap)
 			return nil, aerr
 		}
+		expect := expect_hash
+		dropped: Mod_Files
+		if drop_worker {
+			dropped, expect, aerr = mod_worker_drop(root, id, expect_hash)
+			if aerr != "" {
+				mod_snapshot_free(&snap)
+				return nil, aerr
+			}
+		}
+		defer if drop_worker && err != "" do if perr := mod_worker_put_back(root, id, dropped); perr != "" do err = fmt.tprintf("%s; could not put back the worker: %s", err, perr)
 		item := Ledger_Record_Item{
 			id = fmt.tprintf("mod:%s", id), kind = .Mod, path = fmt.tprintf("%s/%s", root, id), who = who, why = why,
 			status = active ? .Active : .Pending,
@@ -3360,11 +3372,12 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 		}
 		canon_dir = plan.entries[0].path
 		ierr: string
-		prev, had_prev, ierr = mod_install_files(plan, id, new, local, expect_hash)
+		prev, had_prev, ierr = mod_install_files(plan, id, new, local, expect)
 		if ierr != "" {
 			mod_snapshot_free(&snap)
 			return nil, ierr
 		}
+		if drop_worker do prev.js, prev.lua = dropped.js, dropped.lua
 	}
 
 	r = mod_record_get_or_create(id)
@@ -3373,10 +3386,46 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 	delete(r.disk_error, a)
 	r.disk_error = ""
 	// kept only while a revert can write it back: a mod that just got its first worker has none
-	if had_prev || r.has_prev_backup && (r.prev_worker_js != "") != (new.js != "") do mod_backup_set(r, prev, had_prev)
+	if had_prev || r.has_prev_backup && ((r.prev_worker_js != "") != (new.js != "") || (r.prev_init_lua != "") != (new.lua != "")) do mod_backup_set(r, prev, had_prev)
 	if ook, oerr := mod_offer(r, snap, origin, who, why, record_ledger = false); !ook do return nil, oerr
 	if mod_should_run(r) do mod_host_reconcile()
 	return r, ""
+}
+
+// Removes the worker of the mod whose folder is still expect_hash, and its worker/ folder when that
+// is then empty. dropped: what it was; rest: the folder's hash without it.
+@(private = "file")
+mod_worker_drop :: proc(root, id, expect_hash: string) -> (dropped: Mod_Files, rest, err: string) {
+	disk, dir, ok, derr := mod_snapshot_read(root, id, false, context.temp_allocator)
+	if !ok do return {}, "", derr
+	if disk.hash != expect_hash do return {}, "", "mod changed on disk"
+	dropped = {js = disk.js_src, lua = disk.lua_src}
+	name, body := mod_files_worker(dropped)
+	if name == "" do return {}, "", "this mod has no worker"
+	path := fmt.tprintf("%s/%s", dir, name)
+	t: Ledger_Target
+	if t, err = ledger_capture_target(path); err != "" do return {}, "", err
+	if t.digest != ledger_payload_hash(LEDGER_FILE_DOMAIN, body, context.temp_allocator) do return {}, "", "mod changed on disk"
+	if err = ledger_rollback(t, {path = t.path, parent = t.parent, digest = "missing"}, ""); err != "" {
+		_ = mod_worker_put_back(root, id, dropped) // removed, but not confirmed; else it is still there
+		return {}, "", err
+	}
+	if name == MOD_WORKER_FILE do posix.rmdir(strings.clone_to_cstring(fmt.tprintf("%s/%s", dir, MOD_WORKER_DIR), context.temp_allocator)) // kept when it holds more
+	return dropped, mod_snapshot_hash(disk.toml_src, "", ui_src = disk.ui_src), ""
+}
+
+@(private = "file")
+mod_worker_put_back :: proc(root, id: string, dropped: Mod_Files) -> string {
+	fd, dir, ok, why := mod_open_dir_checked(root, id)
+	if !ok do return why
+	defer posix.close(fd)
+	name, body := mod_files_worker(dropped)
+	if name == MOD_WORKER_FILE do posix.mkdirat(fd, MOD_WORKER_DIR, {.IRUSR, .IWUSR, .IXUSR}) // there: fine
+	t: Ledger_Target
+	if t, why = ledger_capture_target(fmt.tprintf("%s/%s", dir, name)); why != "" do return why
+	if t.digest != "missing" do return "another one is there"
+	_, why = ledger_install(t, body)
+	return why
 }
 
 // The version a revert goes back to (has: false forgets it).
@@ -3402,13 +3451,16 @@ MOD_CAPS_RUN_CODE :: Mod_Caps{.Exec, .Send_Text, .Run_Process, .File_Write, .Net
 
 // What makes an edit to a user's mod material even inside a grant (Release-Plan §04 step 4):
 // new execution powers. The code of a mod that can run code is its executable payload, so any
-// change to it waits for the user's approval (hash-pinned, W01 §2.2); added capabilities need
-// one decision.
+// change to it waits for the user's approval (hash-pinned, W01 §2.2); a first worker and added
+// capabilities need one decision.
 @(private = "file")
 mod_grant_material :: proc(r: ^Mod_Record, disk: Mod_Snapshot, cand: ^Mod_Snapshot) -> string {
 	base := r.has_approved ? r.approved.manifest.capabilities : disk.manifest.capabilities
 	if (cand.manifest.capabilities | base) & MOD_CAPS_RUN_CODE != {} && cand.hash != disk.hash {
 		return "this mod can run commands, type into tabs, write files or use the network: a new version of it needs your approval"
+	}
+	if disk.js_src == "" && disk.lua_src == "" && (cand.js_src != "" || cand.lua_src != "") {
+		return "this change gives the mod its first worker, code that runs without a window: it needs your approval"
 	}
 	if added := cand.manifest.capabilities - base; added != {} {
 		return fmt.tprintf("this change adds capabilities %s: it needs your decision", mod_caps_json(added, context.temp_allocator))
@@ -3497,7 +3549,8 @@ mod_grant_base_sources :: proc(files: []Grant_Group_File) -> (toml, lua, js: str
 // while the mod on disk is still the agent's last write (expect_hash); otherwise reports the
 // current revision as a conflict and writes nothing. The base loads by itself only within what
 // is approved now (mod_policy_accepts, .Granted); more capabilities, or code-running ones that
-// are not the approved bytes, wait for the user's approval like any other new version.
+// are not the approved bytes, wait for the user's approval like any other new version. A base without
+// a worker takes away the one the folder has now.
 mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, why: string) -> (current: string, conflict: bool, err: string) {
 	mod_host_ensure_init()
 	if !mod_id_ok(id) do return "", false, "invalid mod_id"
@@ -3515,7 +3568,8 @@ mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, wh
 	}
 	r := mod_host.mods[id]
 	accepted := mod_policy_accepts(&snap, r != nil && r.has_approved ? &r.approved : nil, .Granted)
-	if _, ierr := mod_install_snapshot(id, snap, .Granted, "user", why, accepted, true, expect_hash = expect_hash); ierr != "" do return "", false, ierr
+	drop := js == "" && lua == "" && (disk.js_src != "" || disk.lua_src != "")
+	if _, ierr := mod_install_snapshot(id, snap, .Granted, "user", why, accepted, true, expect_hash = expect_hash, drop_worker = drop); ierr != "" do return "", false, ierr
 	return disk.hash, false, ""
 }
 

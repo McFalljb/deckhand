@@ -125,12 +125,10 @@
      }
  }
  
-@@ -1975,6 +1987,22 @@
-         init_list_head(&s->arena_list[i]);
-         init_list_head(&s->free_arena_list[i]);
+@@ -1977,6 +1989,22 @@
      }
-+}
-+
+ }
+ 
 +/* DECKHAND: with a handler set, a failed allocation never returns: the handler jumps out of the
 +   engine and the whole runtime is thrown away. The recovery paths below it are not memory safe
 +   (resolve_labels patches jumps through a buffer that did not grow). */
@@ -145,9 +143,11 @@
 +    if (rt->oom_handler)
 +        rt->oom_handler(rt->oom_opaque);
 +    return NULL;
- }
- 
++}
++
  void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
+ {
+     void *ptr;
 @@ -1987,16 +2015,16 @@
  
      if (size > 0)
@@ -196,7 +196,28 @@
  
      s->malloc_size += js_arena_usable_size(rt, ptr) - old_size;
      return ptr;
-@@ -8676,6 +8704,13 @@
+@@ -8193,7 +8221,7 @@
+                             int line_num, int col_num, int backtrace_flags)
+ {
+     JSStackFrame *sf, *sf_start;
+-    JSValue stack, prepare, saved_exception, error_obj;
++    JSValue stack, prepare, saved_exception, error_obj, limit;
+     DynBuf dbuf;
+     const char *func_name_str;
+     const char *str1;
+@@ -8218,7 +8246,10 @@
+     // Extract stack trace limit.
+     // Ignore error since it sets d to NAN anyway.
+     // coverity[check_return]
+-    JS_ToFloat64(ctx, &d, ctx->error_stack_trace_limit);
++    /* DECKHAND: held here: its valueOf may set Error.stackTraceLimit, which frees it */
++    limit = js_dup(ctx->error_stack_trace_limit);
++    JS_ToFloat64(ctx, &d, limit);
++    JS_FreeValue(ctx, limit);
+     if (isnan(d) || d < 0.0)
+         stack_trace_limit = 0;
+     else if (d > INT32_MAX)
+@@ -8676,6 +8707,13 @@
      } else {
          return 0;
      }
@@ -210,7 +231,7 @@
  }
  
  /* return -1 (exception) or true/false */
-@@ -10091,6 +10126,11 @@
+@@ -10091,6 +10129,11 @@
      JSAtom prop;
      int present;
  
@@ -222,7 +243,7 @@
      if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
                 (uint64_t)idx <= INT32_MAX)) {
          /* fast path for array and typed array access */
-@@ -10121,6 +10161,8 @@
+@@ -10121,6 +10164,8 @@
      JSAtom prop;
      JSValue val;
  
@@ -231,7 +252,7 @@
      if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
                 (uint64_t)idx <= INT32_MAX)) {
          /* fast path for array and typed array access */
-@@ -10997,6 +11039,10 @@
+@@ -10997,6 +11042,10 @@
      JSAtom prop;
      int res;
  
@@ -242,7 +263,7 @@
      if ((uint64_t)idx <= INT32_MAX) {
          /* fast path for fast arrays */
          return JS_SetPropertyValue(ctx, this_obj, js_int32(idx), val,
-@@ -11960,6 +12006,8 @@
+@@ -11960,6 +12009,8 @@
      JSAtom prop;
      int res;
  
@@ -251,7 +272,7 @@
      if ((uint64_t)idx <= JS_ATOM_MAX_INT) {
          /* fast path for fast arrays */
          return JS_DeleteProperty(ctx, obj, __JS_AtomFromUInt32(idx), flags);
-@@ -17014,6 +17062,11 @@
+@@ -17014,6 +17065,11 @@
              JSCFunctionType func;
              JSValueConst args[1];
  
@@ -263,7 +284,7 @@
              /* in case the function expects one argument */
              if (argc == 0) {
                  args[0] = JS_UNDEFINED;
-@@ -17880,6 +17933,9 @@
+@@ -17880,6 +17936,9 @@
      if (js_check_stack_overflow(rt, sizeof(arg_buf[0]) * arg_count))
          return JS_ThrowStackOverflow(ctx);
  
@@ -273,7 +294,7 @@
      prev_sf = rt->current_stack_frame;
      sf->prev_frame = prev_sf;
      rt->current_stack_frame = sf;
-@@ -23110,6 +23166,15 @@
+@@ -23110,6 +23169,15 @@
          JS_ThrowStackOverflow(s->ctx);
          return -1;
      }
@@ -289,7 +310,7 @@
  
      free_token(s, &s->token);
  
-@@ -24161,8 +24226,10 @@
+@@ -24161,8 +24229,10 @@
      JSFunctionDef *fd = s->cur_func;
  
      if (js_resize_array(s->ctx, (void *)&fd->cpool, sizeof(fd->cpool[0]),
@@ -301,7 +322,7 @@
      fd->cpool[fd->cpool_count++] = val;
      return fd->cpool_count - 1;
  }
-@@ -35229,6 +35296,9 @@
+@@ -35229,6 +35299,9 @@
      line_num = 0; /* avoid warning */
      col_num = 0;
      for (pos = 0; pos < bc_len; pos = pos_next) {
@@ -311,20 +332,59 @@
          op = bc_buf[pos];
          len = opcode_info[op].size;
          pos_next = pos + len;
-@@ -37068,6 +37138,12 @@
+@@ -37066,6 +37139,12 @@
+     if (fd->module) {
+         if (add_module_variables(ctx, fd))
              goto fail;
-     }
- 
++    }
++
 +    /* DECKHAND: out of memory while parsing: its code and constant pool are not complete */
 +    if (dbuf_error(&fd->byte_code)) {
 +        JS_ThrowOutOfMemory(ctx);
 +        goto fail;
-+    }
-+
+     }
+ 
      /* first create all the child functions */
-     list_for_each_safe(el, el1, &fd->child_list) {
-         JSFunctionDef *fd1;
-@@ -43892,6 +43968,8 @@
+@@ -43004,27 +43083,8 @@
+ {
+     if (JS_IsUndefined(this_val) || JS_IsNull(this_val))
+         return JS_ThrowTypeErrorNotAnObject(ctx);
++    JS_FreeValue(ctx, ctx->error_stack_trace_limit); /* DECKHAND: it leaked */
+     ctx->error_stack_trace_limit = js_dup(value);
+-    return JS_UNDEFINED;
+-}
+-
+-static JSValue js_error_get_prepareStackTrace(JSContext *ctx, JSValueConst this_val)
+-{
+-    JSValue val;
+-
+-    val = JS_ToObject(ctx, this_val);
+-    if (JS_IsException(val))
+-        return val;
+-    JS_FreeValue(ctx, val);
+-    return js_dup(ctx->error_prepare_stack);
+-}
+-
+-static JSValue js_error_set_prepareStackTrace(JSContext *ctx, JSValueConst this_val, JSValueConst value)
+-{
+-    if (JS_IsUndefined(this_val) || JS_IsNull(this_val))
+-        return JS_ThrowTypeErrorNotAnObject(ctx);
+-    JS_FreeValue(ctx, ctx->error_prepare_stack);
+-    ctx->error_prepare_stack = js_dup(value);
+     return JS_UNDEFINED;
+ }
+ 
+@@ -43042,7 +43102,8 @@
+     JS_CFUNC_DEF("isError", 1, js_error_isError ),
+     JS_CFUNC_DEF("captureStackTrace", 2, js_error_capture_stack_trace),
+     JS_CGETSET_DEF("stackTraceLimit", js_error_get_stackTraceLimit, js_error_set_stackTraceLimit ),
+-    JS_CGETSET_DEF("prepareStackTrace", js_error_get_prepareStackTrace, js_error_set_prepareStackTrace ),
++    /* DECKHAND: no prepareStackTrace: its CallSites hand a script every function on the stack, the
++       embedder's private ones included */
+ };
+ 
+ /* AggregateError */
+@@ -43892,6 +43953,8 @@
          }
          if (js_get_fast_array(ctx, obj, &arrp, &count)) {
              for (; n < count; n++) {
@@ -333,7 +393,7 @@
                  if (js_strict_eq2(ctx, argv[0], arrp[n],
                                    JS_EQ_SAME_VALUE_ZERO)) {
                      goto done;
-@@ -43941,6 +44019,8 @@
+@@ -43941,6 +44004,8 @@
          }
          if (js_get_fast_array(ctx, obj, &arrp, &count)) {
              for (; n < count; n++) {
@@ -342,7 +402,7 @@
                  if (js_strict_eq2(ctx, argv[0], arrp[n], JS_EQ_STRICT)) {
                      goto done;
                  }
-@@ -43992,6 +44072,8 @@
+@@ -43992,6 +44057,8 @@
          }
          if (js_get_fast_array(ctx, obj, &arrp, &count) && count == len) {
              for (; n >= 0; n--) {
@@ -351,7 +411,7 @@
                  if (js_strict_eq2(ctx, argv[0], arrp[n],
                                    JS_EQ_STRICT)) {
                      goto done;
-@@ -44804,6 +44886,9 @@
+@@ -44804,6 +44871,9 @@
                  goto exception;
              bp->str = JS_VALUE_GET_STRING(str);
          }
@@ -361,7 +421,7 @@
          cmp = js_string_compare(ap->str, bp->str);
      }
      if (cmp != 0)
-@@ -47348,7 +47433,8 @@
+@@ -47348,7 +47418,8 @@
      return -1;
  }
  
@@ -371,7 +431,7 @@
  {
      /* assuming 0 <= from <= p1->len */
      int c, i, j, len1 = p1->len, len2 = p2->len;
-@@ -47358,6 +47444,8 @@
+@@ -47358,6 +47429,8 @@
          j = string_indexof_char(p1, c, i);
          if (j < 0 || j + len2 > len1)
              break;
@@ -380,7 +440,7 @@
          if (!string_cmp(p1, p2, j + 1, 1, len2 - 1))
              return j;
      }
-@@ -47498,6 +47586,8 @@
+@@ -47498,6 +47571,8 @@
      ret = -1;
      if (len >= v_len && inc * (stop - start) >= 0) {
          for (i = start;; i += inc) {
@@ -389,7 +449,7 @@
              if (!string_cmp(p, p1, i, 0, v_len)) {
                  ret = i;
                  break;
-@@ -47564,6 +47654,8 @@
+@@ -47564,6 +47639,8 @@
      }
      if (start >= 0 && start <= stop) {
          for (i = start;; i++) {
@@ -398,7 +458,7 @@
              if (!string_cmp(p, p1, i, 0, v_len)) {
                  ret = 1;
                  break;
-@@ -47833,7 +47925,9 @@
+@@ -47833,7 +47910,9 @@
              else
                  pos = endOfLastMatch + 1;
          } else {
@@ -409,7 +469,7 @@
          }
          if (pos < 0) {
              if (is_first) {
-@@ -47944,7 +48038,9 @@
+@@ -47944,7 +48023,9 @@
      }
      q = p;
      for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {
@@ -420,6 +480,15 @@
          if (e < 0)
              break;
          T = js_sub_string(ctx, sp, p, e);
+@@ -63692,7 +63773,7 @@
+     JS_CFUNC_DEF("isNative", 0, js_callsite_isnative),
+     JS_CFUNC_DEF("isConstructor", 0, js_callsite_isconstructor),
+     JS_CFUNC_MAGIC_DEF("getFileName", 0, js_callsite_getfield, offsetof(JSCallSiteData, filename)),
+-    JS_CFUNC_MAGIC_DEF("getFunction", 0, js_callsite_getfield, offsetof(JSCallSiteData, func)),
++    /* DECKHAND: no getFunction: see js_error_funcs */
+     JS_CFUNC_MAGIC_DEF("getFunctionName", 0, js_callsite_getfield, offsetof(JSCallSiteData, func_name)),
+     JS_CFUNC_MAGIC_DEF("getColumnNumber", 0, js_callsite_getnumber, offsetof(JSCallSiteData, col_num)),
+     JS_CFUNC_MAGIC_DEF("getLineNumber", 0, js_callsite_getnumber, offsetof(JSCallSiteData, line_num)),
 --- a/quickjs.h
 +++ b/quickjs.h
 @@ -513,6 +513,9 @@

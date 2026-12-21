@@ -12,18 +12,24 @@ package js_sandbox
 //   built-ins, the parser and queued jobs alike. Neither can be caught: a run that passed one fails
 //   even if the script finished. Time spent waiting for the user's answer to a prompt is not counted.
 // - console.log goes where deck.log goes; the caller's standard output never sees script text.
+// - What a script hands the host is cut to its limit before it is copied out of the VM, and one call's
+//   copies are gone at the next call: a run cannot make the host hold more than a few of them.
+// - call_fn gets one JSON command object on one line (command_check), never other script text.
 //
 // Host callbacks run on the caller's thread with the caller's context. A callback into the engine can
-// end by jumping out of it (guard.c), so everything Odin allocates while the engine runs is in the
-// VM's scratch arena, emptied by the frame that entered it.
+// end by jumping out of it (guard.c), so everything Odin allocates while the engine runs is in one of
+// the VM's arenas: scratch, emptied by the frame that entered the engine, or call, a host callback's
+// own, emptied as the next one starts.
 
 import "base:runtime"
 import "core:c"
+import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
+import jg "../jsonguard"
 
 DEFAULT_MAX_MEM_BYTES :: 16 * 1024 * 1024
 DEFAULT_MAX_STEPS :: i64(100_000_000)
@@ -34,6 +40,7 @@ MAX_JSON_BYTES :: 256 * 1024 // a command out, a result back
 MAX_LOG_LINE :: 4096
 MAX_LOG_TOTAL :: 256 * 1024 // per run or event
 MAX_ERROR_BYTES :: 2048
+MAX_STACK_TEXT :: 16 * 1024 // of an error's stack, before its frames are filtered
 
 STEPS_PER_POLL :: 100 // JS_INTERRUPT_COUNTER_INIT (quickjs.c)
 
@@ -58,9 +65,10 @@ Config :: struct {
 Run_Result :: struct {
 	ok:           bool,
 	result_json:  string,
-	error:        string,
+	error:        string, // never empty when ok is false
 	steps_used:   i64,
 	peak_bytes:   int,
+	host_bytes:   int, // the most the sandbox held outside the VM at once
 	leaked_bytes: int, // what the engine did not free by itself (0 unless memory ran out)
 }
 
@@ -82,7 +90,8 @@ STOP_TEXT := [Stop]string {
 
 @(private)
 Rejection :: struct {
-	promise, reason: Value,
+	promise, reason: Value, // held: what bounds the table is the VM's memory
+	seq:             int,
 }
 
 @(private)
@@ -92,16 +101,17 @@ VM :: struct {
 	rt:            ^Runtime,
 	cfg:           Config,
 	odin:          runtime.Context, // the caller's, for its callbacks
-	scratch:       virtual.Arena,
+	scratch, call: virtual.Arena, // see the top
+	host_peak:     int, // bytes, of both
 	driver:        Value, // prelude.js's {loaded, dispatch}
 	started:       time.Tick,
 	steps:         i64,
 	stop:          Stop, // sticky for the rest of the run
 	log_bytes:     int,
-	rejected:      [16]Rejection, // promises rejected with no handler yet
-	rejected_n:    int,
-	rejected_more: int, // beyond the table
-	error:         string, // the run's first error (scratch)
+	rejected:      map[u64]Rejection, // promises rejected with no handler yet, by address (heap)
+	rejected_seq:  int,
+	failed:        bool,
+	error:         string, // the run's first error, never empty when failed (scratch)
 }
 
 @(private)
@@ -123,35 +133,39 @@ check_deadline :: proc "contextless" (vm: ^VM) {
 @(private)
 rejection_cb :: proc "c" (js: ^Context, promise, reason: Value, is_handled: bool, ud: rawptr) {
 	vm := (^VM)(ud)
+	context = vm.odin
 	if !is_handled {
-		if vm.rejected_n == len(vm.rejected) {
-			vm.rejected_more += 1
-			return
-		}
-		vm.rejected[vm.rejected_n] = {JS_DupValue(js, promise), JS_DupValue(js, reason)}
-		vm.rejected_n += 1
-		return
-	}
-	for i in 0 ..< vm.rejected_n do if vm.rejected[i].promise == promise {
-		JS_FreeValue(js, promise)
-		JS_FreeValue(js, vm.rejected[i].reason)
-		vm.rejected_n -= 1
-		vm.rejected[i] = vm.rejected[vm.rejected_n]
-		return
+		vm.rejected_seq += 1
+		vm.rejected[promise.u] = {JS_DupValue(js, promise), JS_DupValue(js, reason), vm.rejected_seq}
+	} else if r, waiting := vm.rejected[promise.u]; waiting {
+		delete_key(&vm.rejected, promise.u)
+		JS_FreeValue(js, r.promise)
+		JS_FreeValue(js, r.reason)
 	}
 }
 
-// v as UTF-8 (scratch); ok = false when it has no string form (the exception is dropped).
+// At most limit bytes of s, ending between two characters.
 @(private)
-text_of :: proc(vm: ^VM, v: Value) -> (s: string, ok: bool) {
+clip :: proc(s: string, limit: int) -> string {
+	if len(s) <= limit do return s
+	n := limit
+	for n > 0 && !utf8.rune_start(s[n]) do n -= 1
+	return s[:n]
+}
+
+// v as UTF-8 (context.allocator), its first limit bytes: no more is ever copied. whole: that is all
+// of it. ok = false when it has no string form (the exception is dropped).
+@(private)
+text_of :: proc(vm: ^VM, v: Value, limit: int) -> (s: string, whole, ok: bool) {
 	n: c.size_t
 	p := JS_ToCStringLen2(vm.js, &n, v, false)
 	if p == nil {
 		JS_FreeValue(vm.js, JS_GetException(vm.js))
-		return "", false
+		return "", false, false
 	}
 	defer JS_FreeCString(vm.js, p)
-	return strings.to_valid_utf8(string(p[:n]), "\uFFFD"), true // a lone surrogate has no UTF-8
+	s = strings.to_valid_utf8(clip(string(p[:n]), limit), "\uFFFD") // a lone surrogate has no UTF-8
+	return clip(s, limit), int(n) <= limit && len(s) <= limit, true
 }
 
 @(private)
@@ -162,19 +176,22 @@ string_value :: proc(vm: ^VM, s: string) -> Value {
 @(private)
 is_exception :: proc(v: Value) -> bool {return v.tag == TAG_EXCEPTION}
 
+@(private)
+is_string :: proc(v: Value) -> bool {return v.tag == TAG_STRING || v.tag == TAG_STRING_ROPE}
+
 // What was thrown, as "TypeError: message" and the script's own stack frames (scratch). Takes e.
 @(private)
 error_text :: proc(vm: ^VM, e: Value) -> string {
 	defer JS_FreeValue(vm.js, e)
 	b := strings.builder_make()
-	head, ok := text_of(vm, e)
+	head, _, ok := text_of(vm, e, MAX_ERROR_BYTES)
 	strings.write_string(&b, ok ? head : "uncaught exception")
 	if JS_IsError(e) {
 		stack := JS_GetPropertyStr(vm.js, e, "stack")
 		defer JS_FreeValue(vm.js, stack)
 		if is_exception(stack) do JS_FreeValue(vm.js, JS_GetException(vm.js))
-		if stack.tag == TAG_STRING || stack.tag == TAG_STRING_ROPE {
-			lines, _ := text_of(vm, stack)
+		if is_string(stack) {
+			lines, _, _ := text_of(vm, stack, MAX_STACK_TEXT)
 			for line in strings.split_lines_iterator(&lines) {
 				frame := strings.trim_space(line)
 				if frame == "" || strings.contains(frame, PRELUDE_NAME) || strings.contains(frame, "(native)") do continue
@@ -183,37 +200,60 @@ error_text :: proc(vm: ^VM, e: Value) -> string {
 			}
 		}
 	}
-	out := strings.to_string(b)
-	if len(out) <= MAX_ERROR_BYTES do return out
-	cut := MAX_ERROR_BYTES
-	for cut > 0 && !utf8.rune_start(out[cut]) do cut -= 1
-	return out[:cut]
+	return clip(strings.to_string(b), MAX_ERROR_BYTES)
 }
 
 // Records a pending exception as the run's error, unless it has one already.
 @(private)
 take_exception :: proc(vm: ^VM) {
-	fail(vm, error_text(vm, JS_GetException(vm.js)))
+	fail_with(vm, JS_GetException(vm.js))
+}
+
+// Records what was thrown as the run's error, unless it has one already. Takes e.
+@(private)
+fail_with :: proc(vm: ^VM, e: Value) {
+	if vm.failed do JS_FreeValue(vm.js, e)
+	else do fail(vm, error_text(vm, e))
 }
 
 @(private)
 fail :: proc(vm: ^VM, why: string) {
-	if vm.error == "" do vm.error = why
+	if vm.failed do return
+	vm.failed = true
+	vm.error = why == "" ? "(empty exception)" : why // `throw ""`
 }
 
-// host.call(json, waitsForUser)
+// Whether cmd is exactly one command object, {"type": ..., ...}, on one line: what a host may put in
+// a wire frame as it is. waits: it is deck.ui.input or deck.ui.pick, whose wait is the user's time,
+// not the script's: read from the command, so a script cannot claim it for another one.
+@(private)
+command_check :: proc(cmd: string) -> (waits, ok: bool) {
+	for i in 0 ..< len(cmd) do if cmd[i] < 0x20 do return // JSON.stringify writes none
+	if jg.check(cmd) != .None do return
+	p := json.make_parser(cmd, .JSON, true)
+	v, err := json.parse_value(&p)
+	if err != nil || p.curr_token.kind != .EOF do return // .EOF: nothing after the object
+	o := v.(json.Object) or_return
+	type := o["type"].(json.String) or_return
+	kind, _ := o["kind"].(json.String)
+	return type == "mod_ui_prompt" && (kind == "input" || kind == "pick"), true
+}
+
+// host.call(json)
 @(private = "file")
 host_call_cb :: proc "c" (js: ^Context, this: Value, argc: c.int, argv: [^]Value) -> Value {
 	vm := (^VM)(JS_GetContextOpaque(js))
-	context = scratch_context(vm)
+	context = call_context(vm)
 	throw :: proc(vm: ^VM, why: string) -> Value {
 		e := JS_NewError(vm.js)
 		JS_SetPropertyStr(vm.js, e, "message", string_value(vm, why))
 		return JS_Throw(vm.js, e)
 	}
-	if argc < 2 do return throw(vm, "expected (json, waitsForUser)")
-	cmd, ok := text_of(vm, argv[0])
-	if !ok || len(cmd) > MAX_JSON_BYTES do return throw(vm, "the command exceeds 256 KiB")
+	if argc < 1 || !is_string(argv[0]) do return throw(vm, "expected a command's JSON")
+	cmd, whole, _ := text_of(vm, argv[0], MAX_JSON_BYTES)
+	if !whole do return throw(vm, "the command exceeds 256 KiB")
+	waits, valid := command_check(cmd)
+	if !valid do return throw(vm, "expected a command's JSON")
 	if vm.cfg.call_fn == nil do return throw(vm, "not available")
 	check_deadline(vm)
 	if vm.stop != .None do return throw(vm, STOP_TEXT[vm.stop])
@@ -223,7 +263,7 @@ host_call_cb :: proc "c" (js: ^Context, this: Value, argc: c.int, argv: [^]Value
 		context = vm.odin
 		reply, err = vm.cfg.call_fn(vm.cfg.call_ud, cmd)
 	}
-	if JS_ToBool(js, argv[1]) == 1 do vm.started = time.tick_add(vm.started, time.tick_since(before))
+	if waits do vm.started = time.tick_add(vm.started, time.tick_since(before))
 	check_deadline(vm)
 	if err != "" do return throw(vm, err)
 	return string_value(vm, reply)
@@ -233,12 +273,10 @@ host_call_cb :: proc "c" (js: ^Context, this: Value, argc: c.int, argv: [^]Value
 @(private = "file")
 host_log_cb :: proc "c" (js: ^Context, this: Value, argc: c.int, argv: [^]Value) -> Value {
 	vm := (^VM)(JS_GetContextOpaque(js))
-	context = scratch_context(vm)
-	if argc < 1 || vm.cfg.log_fn == nil || vm.log_bytes >= MAX_LOG_TOTAL do return UNDEFINED
-	raw, _ := text_of(vm, argv[0])
-	n := min(len(raw), MAX_LOG_LINE)
-	for n > 0 && n < len(raw) && !utf8.rune_start(raw[n]) do n -= 1
-	line := transmute([]u8)strings.clone(raw[:n])
+	context = call_context(vm)
+	if argc < 1 || !is_string(argv[0]) || vm.cfg.log_fn == nil || vm.log_bytes >= MAX_LOG_TOTAL do return UNDEFINED
+	text, _, _ := text_of(vm, argv[0], MAX_LOG_LINE)
+	line := transmute([]u8)strings.clone(text)
 	for &ch in line do if ch != '\t' && (ch < 0x20 || ch == 0x7f) do ch = ' '
 	vm.log_bytes += len(line) + 1
 	if vm.log_bytes <= MAX_LOG_TOTAL {
@@ -249,11 +287,26 @@ host_log_cb :: proc "c" (js: ^Context, this: Value, argc: c.int, argv: [^]Value)
 }
 
 @(private)
-scratch_context :: proc "contextless" (vm: ^VM) -> runtime.Context {
+arena_context :: proc "contextless" (vm: ^VM, arena: ^virtual.Arena) -> runtime.Context {
 	ctx := vm.odin
-	ctx.allocator = {virtual.arena_allocator_proc, &vm.scratch}
+	ctx.allocator = {virtual.arena_allocator_proc, arena}
 	ctx.temp_allocator = ctx.allocator
 	return ctx
+}
+
+// A host callback's context. Its arguments are strings already, so no script code runs inside one
+// while it uses what it copied: the last callback's copies can go.
+@(private)
+call_context :: proc "contextless" (vm: ^VM) -> runtime.Context {
+	context = vm.odin
+	note_host_bytes(vm)
+	virtual.arena_free_all(&vm.call)
+	return arena_context(vm, &vm.call)
+}
+
+@(private)
+note_host_bytes :: proc(vm: ^VM) {
+	vm.host_peak = max(vm.host_peak, int(vm.scratch.total_used + vm.call.total_used))
 }
 
 @(private)
@@ -264,11 +317,17 @@ vm_open :: proc(vm: ^VM, cfg: Config) -> (err: string) {
 	if vm.cfg.deadline <= 0 do vm.cfg.deadline = DEFAULT_DEADLINE
 	vm.driver = UNDEFINED
 	if virtual.arena_init_growing(&vm.scratch, 64 * 1024) != nil do return "out of host memory"
+	if virtual.arena_init_growing(&vm.call, 64 * 1024) != nil {
+		virtual.arena_destroy(&vm.scratch)
+		return "out of host memory"
+	}
 	vm.guard = dh_js_new(c.size_t(vm.cfg.max_mem_bytes), STACK_BYTES, interrupt_cb, vm)
 	if vm.guard == nil {
 		virtual.arena_destroy(&vm.scratch)
+		virtual.arena_destroy(&vm.call)
 		return STOP_TEXT[.Memory]
 	}
+	vm.rejected = make(map[u64]Rejection, runtime.heap_allocator())
 	vm.js, vm.rt = dh_js_context(vm.guard), dh_js_runtime(vm.guard)
 	JS_SetContextOpaque(vm.js, vm)
 	JS_SetHostPromiseRejectionTracker(vm.rt, rejection_cb, vm)
@@ -285,29 +344,31 @@ vm_close :: proc(vm: ^VM) -> (leaked: int) {
 	}
 	leaked = int(dh_js_free(vm.guard))
 	vm.guard = nil
+	delete(vm.rejected)
 	virtual.arena_destroy(&vm.scratch)
+	virtual.arena_destroy(&vm.call)
 	return
 }
 
 // One entry into the engine under a fresh budget: body, then the queued jobs, then what is left
-// unhandled. Returns the error text ("" when it went well) in allocator. body's own allocations
+// unhandled. ok, or the error text (never empty) in allocator. body's own allocations
 // (context.allocator) are gone when this returns, so what it hands back goes through keep.
 @(private)
-vm_enter :: proc(vm: ^VM, data: rawptr, body: proc(vm: ^VM, data: rawptr), allocator: runtime.Allocator) -> (err: string) {
-	if vm.stop == .Memory do return strings.clone(STOP_TEXT[.Memory], allocator)
+vm_enter :: proc(vm: ^VM, data: rawptr, body: proc(vm: ^VM, data: rawptr), allocator: runtime.Allocator) -> (err: string, ok: bool) {
+	if vm.stop == .Memory do return strings.clone(STOP_TEXT[.Memory], allocator), false
 	Entry :: struct {
 		vm:   ^VM,
 		data: rawptr,
 		body: proc(vm: ^VM, data: rawptr),
 	}
 	vm.odin = context
-	vm.stop, vm.steps, vm.log_bytes, vm.error = .None, 0, 0, ""
+	vm.stop, vm.steps, vm.log_bytes, vm.failed, vm.error = .None, 0, 0, false, ""
 	vm.started = time.tick_now()
 	JS_UpdateStackTop(vm.rt)
 	entry := Entry{vm, data, body}
 	alive := dh_js_run(vm.guard, proc "c" (ud: rawptr) {
 		e := (^Entry)(ud)
-		context = scratch_context(e.vm)
+		context = arena_context(e.vm, &e.vm.scratch)
 		e.body(e.vm, e.data)
 		drain_jobs(e.vm)
 		report_rejections(e.vm)
@@ -320,8 +381,11 @@ vm_enter :: proc(vm: ^VM, data: rawptr, body: proc(vm: ^VM, data: rawptr), alloc
 		at := strings.index_byte(vm.error, '\n')
 		why = strings.concatenate({STOP_TEXT[vm.stop], alive && at >= 0 ? vm.error[at:] : ""}, context.temp_allocator)
 	}
-	err = why == "" ? "" : strings.clone(why, allocator)
+	ok = !vm.failed && vm.stop == .None
+	if !ok do err = strings.clone(why, allocator)
+	note_host_bytes(vm)
 	virtual.arena_free_all(&vm.scratch)
+	virtual.arena_free_all(&vm.call)
 	vm.error = ""
 	return
 }
@@ -340,18 +404,21 @@ drain_jobs :: proc(vm: ^VM) {
 
 @(private)
 report_rejections :: proc(vm: ^VM) {
-	if vm.stop == .None && vm.rejected_n > 0 do fail(vm, error_text(vm, JS_DupValue(vm.js, vm.rejected[0].reason)))
-	if vm.rejected_more > 0 do fail(vm, "too many unhandled promise rejections")
+	if vm.stop == .None && len(vm.rejected) > 0 {
+		first := Rejection{seq = max(int)}
+		for _, r in vm.rejected do if r.seq < first.seq do first = r
+		fail_with(vm, JS_DupValue(vm.js, first.reason))
+	}
 	drop_rejections(vm)
 }
 
 @(private)
 drop_rejections :: proc(vm: ^VM) {
-	for r in vm.rejected[:vm.rejected_n] {
+	for _, r in vm.rejected {
 		JS_FreeValue(vm.js, r.promise)
 		JS_FreeValue(vm.js, r.reason)
 	}
-	vm.rejected_n, vm.rejected_more = 0, 0
+	clear(&vm.rejected)
 }
 
 @(private)
@@ -386,7 +453,7 @@ install_prelude :: proc(vm: ^VM, is_mod: bool) -> bool {
 		take_exception(vm)
 	}
 	vm.steps = 0 // the budget is the script's
-	return vm.error == ""
+	return !vm.failed
 }
 
 @(private)
@@ -425,7 +492,7 @@ run :: proc(source: string, name := "script.js", cfg := Config{}, allocator := c
 		return
 	}
 	s := Script_Run{source = source, name = name, allocator = allocator}
-	res.error = vm_enter(&vm, &s, proc(vm: ^VM, data: rawptr) {
+	res.error, res.ok = vm_enter(&vm, &s, proc(vm: ^VM, data: rawptr) {
 		s := (^Script_Run)(data)
 		if !install_prelude(vm, false) do return
 		// on the first line, so that line numbers are the file's
@@ -445,7 +512,8 @@ run :: proc(source: string, name := "script.js", cfg := Config{}, allocator := c
 		drain_jobs(vm)
 		if vm.stop != .None do return
 		switch JS_PromiseState(vm.js, promise) {
-		case .Not_A_Promise, .Rejected: // rejected: reported with the other unhandled ones
+		case .Not_A_Promise, .Rejected:
+			fail_with(vm, JS_PromiseResult(vm.js, promise))
 		case .Pending:
 			fail(vm, "the script waits for a promise that nothing will settle")
 		case .Fulfilled:
@@ -457,24 +525,21 @@ run :: proc(source: string, name := "script.js", cfg := Config{}, allocator := c
 				take_exception(vm)
 				return
 			}
-			out := "null"
+			out, whole := "null", true
 			if json.tag == TAG_UNDEFINED {
 				if v.tag != TAG_UNDEFINED do fail(vm, "the script's result has no JSON form")
 			} else {
-				out, _ = text_of(vm, json)
+				out, whole, _ = text_of(vm, json, MAX_JSON_BYTES)
 			}
-			if len(out) > MAX_JSON_BYTES do fail(vm, "the script's result exceeds 256 KiB")
+			if !whole do fail(vm, "the script's result exceeds 256 KiB")
 			else do s.result = strings.clone(out, s.allocator)
 		}
 	}, allocator)
 	res.steps_used = vm.steps
 	res.peak_bytes = int(dh_js_peak(vm.guard))
+	res.host_bytes = vm.host_peak
 	res.leaked_bytes = vm_close(&vm)
-	if res.error == "" {
-		res.ok = true
-		res.result_json = s.result
-	} else {
-		delete(s.result, allocator)
-	}
+	if res.ok do res.result_json = s.result
+	else do delete(s.result, allocator)
 	return
 }

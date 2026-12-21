@@ -1060,6 +1060,10 @@ Command :: union {
 	Peer_Approve,
 	Peer_Drop,
 	Peer_Set_Mute,
+	// What one window or browser looks at (view_stream.odin)
+	Changes_Select,
+	Explorer_Page,
+	Search_Project,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1419,6 +1423,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 			mid, _, ok := mod_command_parse_type(mc.cmd_type)
 			if !ok || mid != caller.mod_id do return false
 		}
+		if re, is_re := cmd.(Mod_Report_Error); is_re && (re.has_mod_id || re.mod_id != "") && re.mod_id != caller.mod_id do return false
 	}
 	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
@@ -1426,7 +1431,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false
 	if peer_agent_rpc_type(spec.type) do return peer_caller_may(caller)
 	#partial switch _ in cmd {
-	case Search_Chats, Reset_Project_Harnesses, Action_Item_Answer:
+	case Search_Chats, Reset_Project_Harnesses, Action_Item_Answer, Changes_Select, Explorer_Page, Search_Project:
 		return caller.kind == .UI && !caller_from_hub(caller)
 	case Open_Workspace, Forget_Workspace:
 		return fs_user_here(caller)
@@ -2855,6 +2860,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return files_apply(cmd, caller)
 	case List_Worktrees, Files_Set_Root, Worktree_Cleanup, Worktree_Cleanup_Done, Worktrees_Done:
 		return worktrees_apply(cmd, caller, request_id)
+	case Changes_Select, Explorer_Page, Search_Project:
+		return viewer_apply(cmd, caller), false // what this viewer looks at: never saved, no version (view_stream.odin)
 	case Changes_Open, Changes_List, Changes_Stage, Changes_Unstage, Changes_Stage_Hunk, Changes_Discard, Changes_Commit, Changes_Scan_Done, Changes_Diff_Done, Changes_Op_Done:
 		return changes_apply(cmd, caller, request_id)
 	case Markdown_Open, Markdown_Set_View, Markdown_Scroll, Markdown_Follow:

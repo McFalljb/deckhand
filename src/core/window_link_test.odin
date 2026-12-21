@@ -6,12 +6,16 @@ package core
 // state stream.
 
 import "base:runtime"
+import "core:encoding/endian"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import cw "../corewire"
+import "../trust"
 
 // What the window received, in order (the test plays the window).
 @(private = "file")
@@ -587,4 +591,77 @@ window_link_queue_histories :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, detached > 0 && mixed_drains > 0 && deltas > 0, "orphan drains=%d, mixed=%d, deltas=%d", detached, mixed_drains, deltas)
+}
+
+// Bursts at a window over a socket that reads nothing, each followed by a snapshot (a terminal
+// replaced under the stream): what the snapshot replaced in the transport gives its credit back, so
+// the credit still out is exactly what the window goes on to read, and the stream never stalls.
+@(test)
+window_link_snapshots_reclaim_credit :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	fds: [2]posix.FD
+	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK) do return
+	testing.expect(t, core_attach_window_sock(fds[0], nil, trust.peer_read(fds[0])))
+	win: cw.Sock_Transport
+	cw.sock_open(&win, fds[1])
+	defer cw.sock_destroy(&win)
+	defer core_detach_window()
+	// small kernel buffers: the credit's bytes wait in the transport, where a snapshot replaces them
+	small := i32(8 * 1024)
+	for fd in fds do for opt in ([]posix.Sock_Option{.SNDBUF, .RCVBUF}) do posix.setsockopt(fd, posix.SOL_SOCKET, opt, &small, size_of(small))
+	TAB :: u64(77002)
+	tm := new(Term)
+	term_init(tm, 80, 24)
+	terms[TAB] = tm
+	defer {
+		delete_key(&terms, TAB)
+		term_free(tm)
+		free(tm)
+	}
+	obj := make(json.Object, context.temp_allocator)
+	obj["tab_id"] = json.Integer(TAB)
+	term_stream_message("term.attach", obj, "a")
+	if !testing.expect_value(t, len(term_streams()), 1) do return
+	s := term_streams()[0]
+
+	// The window reads everything there is: its DATA bytes, and the offset it is at.
+	read :: proc(win: ^cw.Sock_Transport, channel: u32) -> (data: u64, snaps: int) {
+		for {
+			window_link_io()
+			_, left := window_link_fd()
+			f, err := cw.sock_recv(win)
+			if err == .Empty {
+				if !left do return // all sent, all read (a socketpair: written is readable)
+				continue
+			}
+			assert(err == .None)
+			if f.channel != channel do continue
+			if f.kind == u8(cw.Kind.Data) do data += u64(len(f.payload))
+			if f.kind == u8(cw.Kind.Snapshot) do snaps += 1
+		}
+	}
+	line := strings.repeat("x", 1022, context.temp_allocator)
+	burst := strings.concatenate({line, "\r\n"}, context.temp_allocator)
+	for round in 0 ..< 3 {
+		before := s.credited
+		for _ in 0 ..< 12 {
+			sent := s.sent
+			for _ in 0 ..< 400 do term_vt_write(tm, transmute([]u8)burst)
+			term_streams_flush()
+			testing.expectf(t, s.sent > sent, "round %d: the stream goes on without the window's CREDIT", round)
+			testing.expect(t, s.sent - s.credited <= STREAM_CREDIT)
+			term_stream_reset(tm)
+			term_streams_flush()
+		}
+		testing.expectf(t, s.credited > before, "round %d: a snapshot replaced queued DATA", round)
+		got, snaps := read(&win, s.channel)
+		testing.expect(t, snaps >= 1, "a snapshot came")
+		if !testing.expect_value(t, s.sent - s.credited, got) do return // exact: no byte lost, none given twice
+		credit: [4]u8
+		endian.put_u32(credit[:], .Little, u32(got))
+		testing.expect(t, cw.sock_send(&win, s.channel, .Credit, credit[:]) == .None)
+		cw.sock_flush(&win)
+		window_link_pump()
+		testing.expect_value(t, s.credited, s.sent)
+	}
 }

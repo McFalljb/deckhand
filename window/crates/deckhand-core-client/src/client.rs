@@ -479,7 +479,7 @@ mod tests {
         tok
     }
 
-    const READY: &str = r#"{"id":"w","v":1,"result":{"ok":true,"data":{"framed":true,"generation":1,"version":"0.4.0","features":["control_plane_v4"],"core":"c0"}}}"#;
+    const READY: &str = r#"{"id":"w","v":1,"result":{"ok":true,"data":{"framed":true,"generation":1,"version":"0.4.0","features":["control_plane_v5"],"core":"c0"}}}"#;
 
     /// A fake core on run/core.sock: takes the hello, answers `reply`, runs `then`, and keeps its
     /// end open until the window's closes (a peer that is gone fails the window's peer check).

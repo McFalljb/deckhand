@@ -38,6 +38,8 @@ Ui_View_Scope :: struct {
 	width:    int, // logical points after text scaling
 	platform: string, // "macos" | "linux" | "windows" | "web"
 	usage_as_of: i64, // window snapshot time for ages and expired windows; not a clock subscription
+	mod:      bool, // a mod's view stream: never the user's selected change, its diff or search hits
+	diff_max: int, // bytes of the selected change's diff at most (0: what a Lua tree's text holds, UI_LUA_DIFF_MAX)
 }
 
 Ui_Outline_Symbol :: struct {name, kind: string, line, end_line, depth: int}

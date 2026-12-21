@@ -1467,7 +1467,7 @@ check_viewport_changes :: proc(t: ^testing.T, sibling: bool) {
 	viewport_test_device("A")
 	s := view(r)
 	testing.expect(t, strings.contains(s, "+new line") && strings.contains(s, `"selected":true`) && !strings.contains(s, root) && !strings.contains(s, "private.pem"), s)
-	testing.expect(t, len(viewer.changes.diff) < uiir.MAX_TEXT && strings.contains(s, "truncated"), "bounded preview")
+	testing.expect(t, len(s) < uiir.MAX_TEXT + 512 && strings.contains(s, "truncated"), "bounded preview")
 	testing.expect(t, !strings.contains(s, `"open_at_mac"`))
 	comment :: proc(gen: u64, trust: uiir.Trust) -> string {
 		v, _ := jg.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"comment_add","args":{{"tab_id":11,"scope":"uncommitted","status":"untracked","path":"new.txt","row":1,"diff_gen":%d,"text":"check"}}}}}}`, gen), .JSON, true, context.temp_allocator)
@@ -1901,4 +1901,75 @@ ui_supervisor_effect_flushes_delta_and_eof_stops :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui_sup.last_reset, "host_restart")
 	pfds: [4]posix.pollfd
 	testing.expect_value(t, ui_supervisor_poll_fds(pfds[:]), 0)
+}
+
+// One browser reads its views both ways: the diff it selected goes whole to its view.subscribe, and
+// cut to what a string of a Lua tree holds, saying so, to the UI host.
+@(test)
+ui_supervisor_diff_fits_a_lua_tree :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	end, attached := core_attach_window(proc() {})
+	if !testing.expect(t, attached) do return
+	defer core_detach_window()
+	root := fs_real(tk_dir(t, "lua-diff"))
+	LINE :: "0123456789 é line\n"
+	LAST :: "the last line"
+	assert(rd_git(root, "init", "-q"))
+	assert(tk_write(fmt.tprintf("%s/new.txt", root), strings.concatenate({strings.repeat(LINE, 30*1024/len(LINE), context.temp_allocator), LAST, "\n"}, context.temp_allocator)))
+	tk_shell_session(root)
+	state.open_sessions[0].tabs[0].kind = Changes_Tab{root = root}
+	append(&changes_repo(root).files, Change_File{path = strings.clone("new.txt"), status = '?', unstaged = true})
+	viewport_test_device("phone")
+	saved := ui_sup
+	defer ui_sup = saved
+	defer uist_free()
+	out := fmt.tprintf("/tmp/deckhand-uisup-%d-diff.txt", posix.getpid())
+	defer os.remove(out)
+	bin := uist_fake(fmt.tprintf("exec cat > '%s'", out))
+	defer os.remove(bin)
+	if !uist_start(t, bin) do return
+	defer ui_supervisor_stop()
+	uist_send(t, end, `{"type":"view.subscribe"}`)
+	uist_send(t, end, `{"type":"ui.subscribe","root":"deckhand.bridge","profile":"desktop"}`)
+	uist_send(t, end, `{"type":"command","id":"c","now":true,"command":{"type":"changes_select","tab_id":11,"path":"new.txt","scope":"uncommitted","status":"untracked"}}`)
+	for _ in 0 ..< 1000 {
+		inbox_drain()
+		if !viewer.changes.diff_loading do break
+		time.sleep(time.Millisecond)
+	}
+	window_link_flush()
+	ui_supervisor_after_link_io()
+
+	// the last files each was sent that carries a diff
+	diff_of :: proc(text: string) -> (diff, notice: string) {
+		v, err := jg.parse_string(text, .JSON, true, context.temp_allocator)
+		if err != nil do return
+		o, _ := v.(json.Object)
+		views, _ := o["views"].(json.Object)
+		files, _ := views["files"].(json.Object)
+		changes, _ := files["changes"].(json.Object)
+		list, _ := changes["files"].(json.Array)
+		for x in list {
+			f, _ := x.(json.Object)
+			if d, ok := f["diff"].(json.String); ok do return string(d), string(f["diff_notice"].(json.String) or_else "")
+		}
+		return
+	}
+	direct, direct_notice: string
+	for {
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		if err != .None do break
+		if d, n := diff_of(string(f.payload)); d != "" do direct, direct_notice = d, n
+	}
+	testing.expectf(t, len(direct) > 30*1024 && strings.contains(direct, LAST) && direct_notice == "", "whole to the stream: %d bytes, %q", len(direct), direct_notice)
+	lua, lua_notice: string
+	for i := 0; i < 5000 && len(ui_sup.wbuf) > 0; i += 1 { // the pipe holds less than a full
+		time.sleep(time.Millisecond)
+		ui_supervisor_flush()
+	}
+	for line in strings.split_lines(uist_input(out, `"diff_notice":"Diff truncated`), context.temp_allocator) {
+		if d, n := diff_of(line); d != "" do lua, lua_notice = d, n
+	}
+	testing.expectf(t, len(lua) > uiir.MAX_TEXT/2 && len(lua) <= uiir.MAX_TEXT && strings.has_prefix(direct, lua), "a tree's string holds the host's: %d bytes", len(lua))
+	testing.expect_value(t, lua_notice, "Diff truncated. Open the file to see more.")
 }

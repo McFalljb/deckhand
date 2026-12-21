@@ -217,8 +217,10 @@ Mod_Register_Action :: struct {
 }
 
 Mod_Report_Error :: struct {
-	error: string,
-	kind:  string `cmd:"omit"`,
+	error:      string,
+	kind:       string `cmd:"omit"`,
+	mod_id:     string `cmd:"codec=has"`, // the caller's own, or left out (caller_may refuses another's, and "")
+	has_mod_id: bool `cmd:"log=-,noparse"`,
 }
 
 Mod_UI_Prompt :: struct {

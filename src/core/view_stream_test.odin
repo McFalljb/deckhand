@@ -12,6 +12,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import cw "../corewire"
 
 @(private = "file")
@@ -453,4 +454,292 @@ view_stream_mods_bundle_follows_checks_and_reloads :: proc(t: ^testing.T) {
 	step(t, &held, &bundles, Mod_Reload{id = "vsmod"}, "load error")
 	testing.expectf(t, r.disk_error != "" && r.approved.hash == approved, "the error recorded: %q", r.disk_error)
 	testing.expect_value(t, json_path(held, "mods.#"), "0")
+}
+
+// Runs the core (its inbox, scans, slices and flushes) until ready says so, applying every
+// view.delta to views as a client does.
+@(private = "file")
+vst_until :: proc(t: ^testing.T, views: ^map[string]string, what: string, ready: proc(files: string) -> bool, loc := #caller_location) -> bool {
+	for _ in 0 ..< 1000 {
+		changes_tick()
+		inbox_drain()
+		view_stream_tick()
+		window_link_flush()
+		for f in vst_frames do if json_path(f, "type") == "view.delta" do vst_apply(views, f)
+		vst_clear()
+		if ready(views["files"]) do return true
+		time.sleep(5 * time.Millisecond)
+	}
+	return testing.expectf(t, false, "%s: %s", what, views["files"], loc = loc)
+}
+
+// A command as the link's client sends it: its result, after the view.delta of what it moved
+// (moved: there must be one, and it carries the files selector).
+@(private = "file")
+vst_command :: proc(t: ^testing.T, views: ^map[string]string, command: string, moved := true, loc := #caller_location) -> (error: string) {
+	vst_clear()
+	vst_send(fmt.tprintf(`{{"v":1,"type":"command","id":"vc","now":true,"command":%s}}`, command))
+	d, r := vst_index("view.delta"), vst_index("result")
+	if !testing.expectf(t, r >= 0, "%s: no result: %v", command, vst_types(), loc = loc) do return "no result"
+	error = json_path(vst_frames[r], "result.ok") == "true" ? "" : json_path(vst_frames[r], "result.error")
+	files := false
+	if d >= 0 do for name in vst_apply(views, vst_frames[d]) do files ||= name == "files"
+	if moved do testing.expectf(t, error == "" && files && d < r, "%s: the files delta before the result: %v %s", command, vst_types(), error, loc = loc)
+	return
+}
+
+@(private = "file")
+vst_viewer :: proc(web: bool) {
+	if web do viewport_test_device("A")
+	state.layout.left_tab = .Files
+}
+
+// changes_select over the wire, for the window and a browser: the selection is in the view.delta
+// before its result, the diff follows once read and again after the file moved, a refusal leaves
+// the selection, and a browser's stream never holds the checkout's path or a credential's name.
+@(test)
+view_stream_changes_select :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	for web in ([]bool{false, true}) {
+		root := fs_real(tk_dir(t, web ? "vs-changes-web" : "vs-changes"))
+		assert(rd_git(root, "init", "-q"))
+		assert(tk_write(fmt.tprintf("%s/new.txt", root), "first line\n") && tk_write(fmt.tprintf("%s/private.pem", root), "key\n"))
+		if !vst_begin(t) do return
+		defer vst_finish(t)
+		tk_shell_session(root)
+		vst_viewer(web)
+		views := make(map[string]string, context.temp_allocator)
+		vst_send(`{"type":"view.subscribe"}`)
+		vst_apply(&views, vst_frames[vst_index("view.full")])
+		testing.expect_value(t, vst_command(t, &views, `{"type":"changes_open"}`, moved = false), "")
+		if !vst_until(t, &views, "the change is listed", proc(files: string) -> bool {return strings.contains(files, `"path":"new.txt"`)}) do return
+		tab := json_path(views["files"], "changes.selected")
+		testing.expect(t, !strings.contains(views["files"], `"diff"`), "nothing selected yet")
+
+		pick :: proc(tab, path: string, status := "untracked") -> string {
+			return fmt.tprintf(`{{"type":"changes_select","tab_id":%s,"path":%q,"scope":"uncommitted","status":%q}}`, tab, path, status)
+		}
+		vst_command(t, &views, pick(tab, "new.txt"))
+		testing.expect(t, strings.contains(views["files"], `"selected":true`), views["files"])
+		if !vst_until(t, &views, "the diff streams", proc(files: string) -> bool {return strings.contains(files, "+first line")}) do return
+		vst_twin(t, views)
+
+		// refused: not listed, another tab, no such status, and for a browser the credential
+		for bad in ([]string{
+			pick(tab, "gone.txt"), pick("11", "new.txt"), pick(tab, "new.txt", "X"),
+		}) {
+			testing.expectf(t, vst_command(t, &views, bad, moved = false) != "", "refused: %s", bad)
+		}
+		if web {
+			testing.expect(t, vst_command(t, &views, pick(tab, "private.pem"), moved = false) != "", "a browser never selects a credential")
+			testing.expect(t, !strings.contains(views["files"], root) && !strings.contains(views["files"], "private.pem"), views["files"])
+		}
+		testing.expect(t, strings.contains(views["files"], "+first line"), "a refusal leaves the selection")
+
+		// the file moved: its diff is read again, still selected
+		assert(tk_write(fmt.tprintf("%s/new.txt", root), "second line\n"))
+		r := changes_repo(root)
+		r.stale, r.now = true, true
+		if !vst_until(t, &views, "the new diff", proc(files: string) -> bool {return strings.contains(files, "+second line")}) do return
+		if !web { 	// the window may select a credential's row: listed, its content never read
+			vst_command(t, &views, pick(tab, "private.pem"))
+			for _ in 0 ..< 20 {
+				inbox_drain()
+				window_link_flush()
+				time.sleep(5 * time.Millisecond)
+			}
+			for f in vst_frames do testing.expect(t, !strings.contains(f, "+key"), "a credential's content never streams")
+		}
+	}
+}
+
+// The explorer's page, its filter and the project search over the wire, for the window and a
+// browser: each moves files before its result (or as its slices run), a changed filter shows its
+// first page, a bad page is refused. A browser names files by the handles its view gave it.
+@(test)
+view_stream_explorer_controls :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	defer files_test_cleanup()
+	for web in ([]bool{false, true}) {
+		root := fs_real(tk_dir(t, web ? "vs-explorer-web" : "vs-explorer"))
+		for i in 0 ..< 2 * UI_VIEW_EXPLORER_PAGE_MAX do assert(tk_write(fmt.tprintf("%s/row-%03d.txt", root, i), i == 7 ? "one\nneedle here" : "x"))
+		assert(tk_write(fmt.tprintf("%s/adir/inner.txt", root)))
+		if !vst_begin(t) do return
+		defer vst_finish(t)
+		tk_shell_session(root)
+		vst_viewer(web)
+		views := make(map[string]string, context.temp_allocator)
+		vst_send(`{"type":"view.subscribe"}`)
+		vst_apply(&views, vst_frames[vst_index("view.full")])
+		if !vst_until(t, &views, "three pages", proc(files: string) -> bool {return json_path(files, "pages") == "3"}) do return
+		testing.expect_value(t, json_path(views["files"], "page"), "0")
+		first := json_path(views["files"], "visible.0.path")
+
+		vst_command(t, &views, `{"type":"explorer_page","page":1}`)
+		testing.expect_value(t, json_path(views["files"], "page"), "1")
+		testing.expect(t, json_path(views["files"], "visible.0.path") != first, "other rows")
+		for bad in ([]string{`{"type":"explorer_page","page":-1}`, `{"type":"explorer_page","page":1000000}`, `{"type":"explorer_page"}`}) {
+			testing.expectf(t, vst_command(t, &views, bad, moved = false) != "", "refused: %s", bad)
+		}
+		testing.expect_value(t, json_path(views["files"], "page"), "1")
+
+		// a folder by the path its view shows: a browser's is a handle
+		dir := web ? fmt.tprintf("%s/adir", ui_web_root_id(root)) : fmt.tprintf("%s/adir", root)
+		testing.expect_value(t, vst_command(t, &views, fmt.tprintf(`{{"type":"files_expand","path":%q,"expanded":true}}`, dir), moved = false), "")
+		testing.expect_value(t, vst_command(t, &views, `{"type":"explorer_page","page":0}`, moved = false), "")
+		if !vst_until(t, &views, "the folder opens", proc(files: string) -> bool {return strings.contains(files, "adir/inner.txt")}) do return
+		if web {
+			stale := fmt.tprintf(`{{"type":"files_expand","path":"@%s/adir","expanded":false}}`, strings.repeat("0", 32, context.temp_allocator))
+			testing.expect(t, vst_command(t, &views, stale, moved = false) != "", "another checkout's handle is refused")
+		}
+
+		// the filter: its ranking goes on in the stream, from the first page
+		testing.expect_value(t, vst_command(t, &views, `{"type":"explorer_page","page":1}`, moved = false), "")
+		testing.expect_value(t, vst_command(t, &views, `{"type":"set_files_filter","text":"row-399"}`, moved = false), "")
+		ranked := proc(files: string) -> bool {return json_path(files, "page") == "0" && json_path(files, "visible.#") == "1" && strings.contains(files, "row-399.txt")}
+		if !vst_until(t, &views, "the filter ranks", ranked) do return
+		testing.expect_value(t, vst_command(t, &views, `{"type":"set_files_filter","text":""}`, moved = false), "")
+		if !vst_until(t, &views, "the tree again, from its first page", proc(files: string) -> bool {return json_path(files, "pages") == "3" && json_path(files, "page") == "0"}) do return
+
+		// the project search: a browser's shows while its search has the focus
+		SEARCH :: `{"type":"search_project","text":"needle"}`
+		if web {
+			testing.expect(t, vst_command(t, &views, SEARCH, moved = false) != "", "a browser opens project search first")
+			testing.expect_value(t, vst_command(t, &views, `{"type":"set_focus","widget":"project_search"}`, moved = false), "")
+		}
+		testing.expect_value(t, vst_command(t, &views, SEARCH, moved = false), "")
+		if !vst_until(t, &views, "the hit streams", proc(files: string) -> bool {return strings.contains(files, "needle here")}) do return
+		testing.expect_value(t, json_path(views["files"], "search_results.#"), "1")
+		testing.expect_value(t, json_path(views["files"], "search_results.0.line"), "2")
+		testing.expect(t, !web || !strings.contains(views["files"], root), "no host path for a browser")
+		vst_twin(t, views)
+		vst_command(t, &views, `{"type":"search_project","text":""}`)
+		testing.expect_value(t, json_path(views["files"], "search_results.#"), "0")
+	}
+}
+
+// The viewer's commands are its own user's: every other caller is refused, whatever its link.
+@(test)
+view_stream_controls_are_the_viewers :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	if !vst_begin(t) do return
+	defer vst_finish(t)
+	for cmd in ([]Command{Changes_Select{tab_id = 11, path = "a", scope = "uncommitted", status = "M"}, Explorer_Page{page = 1}, Search_Project{text = "x"}}) {
+		for c in ([]Caller{{kind = .Script}, {kind = .Control}, {kind = .Panel, tab_id = 11}, {kind = .Mod, mod_id = "m", mod_caps = MOD_CAPS_ALL}, {kind = .UI, hub = true}}) {
+			testing.expectf(t, !caller_may(c, cmd), "%v may not run %v", c.kind, cmd)
+		}
+		testing.expect(t, caller_may({kind = .UI}, cmd) && caller_may({kind = .UI, web = true}, cmd), "the window and a browser may")
+	}
+	// another device's (one that went): refused where it applies
+	testing.expect(t, !run_command(Explorer_Page{page = 1}, {kind = .UI, web = true, web_device = 99}).ok)
+	testing.expect_value(t, viewer.explorer_page, 0)
+}
+
+// A stream asked for as a mod's after the user selected a change and searched the project (both
+// outlive a subscribe): neither its full nor a later delta holds the selection, the diff or a hit,
+// and the user's next stream has them again.
+@(test)
+view_stream_mod_never_gets_the_users_diff_or_search :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	defer files_test_cleanup()
+	for web in ([]bool{false, true}) {
+		root := fs_real(tk_dir(t, web ? "vs-mod-diff-web" : "vs-mod-diff"))
+		assert(rd_git(root, "init", "-q"))
+		assert(tk_write(fmt.tprintf("%s/new.txt", root), "vst-needle one\n"))
+		if !vst_begin(t) do return
+		defer vst_finish(t)
+		tk_shell_session(root)
+		vst_viewer(web)
+		views := make(map[string]string, context.temp_allocator)
+		subscribe :: proc(views: ^map[string]string, msg: string) {
+			vst_clear()
+			clear(views)
+			vst_send(msg)
+			vst_apply(views, vst_frames[vst_index("view.full")])
+		}
+		held :: proc(files: string) -> bool {
+			return strings.contains(files, "+vst-needle one") && json_path(files, "search_results.#") == "1"
+		}
+		subscribe(&views, `{"type":"view.subscribe"}`)
+		testing.expect_value(t, vst_command(t, &views, `{"type":"changes_open"}`, moved = false), "")
+		if !vst_until(t, &views, "the change is listed", proc(files: string) -> bool {return strings.contains(files, `"path":"new.txt"`)}) do return
+		vst_command(t, &views, fmt.tprintf(`{{"type":"changes_select","tab_id":%s,"path":"new.txt","scope":"uncommitted","status":"untracked"}}`, json_path(views["files"], "changes.selected")))
+		testing.expect_value(t, vst_command(t, &views, `{"type":"set_focus","widget":"project_search"}`, moved = false), "")
+		testing.expect_value(t, vst_command(t, &views, `{"type":"search_project","text":"vst-needle"}`, moved = false), "")
+		if !vst_until(t, &views, "the diff and the hit stream", held) do return
+
+		withheld :: proc(t: ^testing.T, files, what: string) {
+			testing.expect_value(t, json_path(files, "search_results.#"), "0")
+			testing.expectf(t, strings.contains(files, `"path":"new.txt"`), "%s: the change is still listed", what)
+			for x in ([]string{"vst-needle", `"diff"`, `"diff_gen"`, `"diff_loading"`, `"selected":true`}) {
+				testing.expectf(t, !strings.contains(files, x), "%s: a mod's stream holds %s: %s", what, x, files)
+			}
+		}
+		subscribe(&views, `{"type":"view.subscribe","trust":"mod"}`)
+		withheld(t, views["files"], "view.full")
+		vst_twin(t, views)
+		// the user goes on: searched again, the file's diff read again
+		assert(tk_write(fmt.tprintf("%s/new.txt", root), "vst-needle one\nvst-needle two\n"))
+		r := changes_repo(root)
+		r.stale, r.now = true, true
+		testing.expect_value(t, vst_command(t, &views, `{"type":"search_project","text":"vst-needle o"}`, moved = false), "")
+		moved := proc(files: string) -> bool {
+			return strings.contains(files, `"additions":2`) && strings.contains(viewer.changes.diff, "+vst-needle two") && len(viewer.search.hits) == 1
+		}
+		if !vst_until(t, &views, "the scan's new line count", moved) do return
+		withheld(t, views["files"], "view.delta")
+
+		subscribe(&views, `{"type":"view.subscribe"}`)
+		testing.expectf(t, held(views["files"]), "the user's own stream again: %s", views["files"])
+	}
+}
+
+// A browser's handle is resolved or refused, never read as a relative path: not by a command that
+// takes none, not beside one it takes, not nested. The decoys are real files, so a fall-through
+// would succeed. Text that looks like a handle is text.
+@(test)
+view_stream_handles_never_relative :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	defer files_test_cleanup()
+	root := fs_real(tk_dir(t, "vs-handles"))
+	FORGED :: "@0123456789abcdef0123456789abcdef"
+	own := ui_web_root_id(root)
+	for h in ([]string{FORGED, own}) do assert(tk_write(fmt.tprintf("%s/%s/file", root, h)))
+	assert(tk_write(fmt.tprintf("%s/file", root)))
+	if !vst_begin(t) do return
+	defer vst_finish(t)
+	tk_shell_session(root)
+	vst_viewer(web = true)
+	views := make(map[string]string, context.temp_allocator)
+	vst_send(`{"type":"view.subscribe"}`)
+	vst_apply(&views, vst_frames[vst_index("view.full")])
+	testing.expect_value(t, vst_command(t, &views, `{"type":"files_reveal","path":"file"}`, moved = false), "") // it runs for a browser
+	for h in ([]string{FORGED, own}) {
+		for c in ([]string{
+			fmt.tprintf(`{{"type":"files_reveal","path":"%s/file"}}`, h),
+			fmt.tprintf(`{{"type":"files_reveal","path":"%s"}}`, h),
+			fmt.tprintf(`{{"type":"list_dir","path":"%s"}}`, h),
+			fmt.tprintf(`{{"type":"find_files","root":"%s","query":"file"}}`, h),
+			fmt.tprintf(`{{"type":"files_expand","path":"%s/file","cwd":"%s","expanded":true}}`, own, h),
+		}) {
+			why := vst_command(t, &views, c, moved = false)
+			testing.expectf(t, strings.contains(why, "takes no file handle"), "%s: %q", c, why)
+		}
+	}
+	testing.expect_value(t, vst_command(t, &views, fmt.tprintf(`{{"type":"set_files_filter","text":"%s/file"}}`, FORGED), moved = false), "")
+	testing.expect_value(t, state.files.filter, FORGED + "/file")
+
+	obj :: proc(text: string) -> json.Value {
+		v, err := json.parse_string(text, .JSON, true, context.temp_allocator)
+		assert(err == nil)
+		return v
+	}
+	for x in ([]string{`{"path":"H"}`, `{"cwds":["/a","H/b"]}`, `{"resources":[{"source_path":"H/b"}]}`, `{"project_cwd":"H"}`}) {
+		s, _ := strings.replace_all(x, "H", FORGED, context.temp_allocator)
+		testing.expectf(t, ui_web_names_handle(obj(s)), "a handle: %s", s)
+	}
+	for x in ([]string{`{"text":"H"}`, `{"path":"Hx"}`, `{"path":"./H"}`, `{"path":"@0123/file"}`, `{"path":"/a/H"}`, `{}`}) {
+		s, _ := strings.replace_all(x, "H", FORGED, context.temp_allocator)
+		testing.expectf(t, !ui_web_names_handle(obj(s)), "no handle: %s", s)
+	}
 }

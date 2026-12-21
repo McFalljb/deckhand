@@ -270,6 +270,9 @@ mod_caller_effective_caps :: proc(caller: Caller) -> (caps: Mod_Caps, alive: boo
 mod_caller_allows_spec :: proc(caller: Caller, spec: Command_Spec) -> bool {
 	caps, alive := mod_caller_effective_caps(caller)
 	if !alive do return false
+	// every mod reports its own errors, whatever it holds: core's 3 strikes count them all
+	// (caller_may refuses a report naming another mod)
+	if spec.type == "mod_report_error" do return true
 	cap, ok := mod_cap_for_command(spec.type, spec.who)
 	if !ok do return false
 	return cap in caps

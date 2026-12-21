@@ -5738,7 +5738,7 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   it loads), `deck.exec`, `deck.call({type: …})`, `deck.state()`, `deck.ui.input` and `deck.ui.pick`
   (the answer, or `null`), `deck.toast` and `deck.log`; those that ask Deckhand return promises. A
   load or an event may use 16 MiB of memory and 5 seconds, waiting for your answer aside; more is
-  an error, and three errors in a row turn the mod off.
+  an error, and three errors in a row turn the mod off, whatever capabilities it has.
 - **What `mod.toml` can add**, each shown with the version you approve:
   `[[actions]]` (`id`, `label`, `shortcut`?, `description`?, `handler`?: the worker's `deck.action`
   name, the id by default); `[[events]]` (`match`: the only events the worker may listen to, such as

@@ -13,11 +13,14 @@
 //! - [`login_env`]: the login shell's environment for a GUI launch.
 
 pub mod args;
-pub mod ctl;
 pub mod env;
 
+// core.sock, launchd/systemd and the login shell are Unix's: elsewhere only the arguments and the
+// environment build (the window's callers of the rest are cfg(unix) too).
 #[cfg(unix)]
 pub mod client;
+#[cfg(unix)]
+pub mod ctl;
 #[cfg(unix)]
 pub mod launch;
 #[cfg(unix)]

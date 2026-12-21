@@ -187,7 +187,7 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 	if !mod_who_allowed(who) do return {}, false
 	switch type {
 	// .Read_State: read-only queries
-	case "get_state", "list_commands", "describe", "list_worktrees", "job_list", "job_runs",
+	case "get_state", "list_commands", "describe", "list_worktrees", "job_list", "job_runs", "job_run_report",
 	     "memory_search", "memory_open",
 	     "editor_state", "list_dir", "find_files", "changes_list", "notifications_list",
 	     "session_info", "app_declared", "app_events", "app_screenshot",

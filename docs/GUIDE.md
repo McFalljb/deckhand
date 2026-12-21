@@ -4087,11 +4087,16 @@ and owner. Search by job, owner, host or folder, use **Running**, **Attention** 
 or choose **Filter by owner** beside the search box. **Attention** includes broken notes,
 failed runs and jobs waiting for you. Select a local job to see its name, status and schedule
 in plain words (*Daily at 09:00*), with **Run now** or **Stop run**, **Pause job** or **Resume
-job** and, on the Mac, **Edit** beside it, then its **Overview**, **Runs** and **Note**. **Overview**
+job** and, on the Mac, **Edit** beside it, then its **Overview**, **Runs** and **Note**. When a
+run finishes with **Needs you**, a **Needs you** callout appears at the top with the flagged items
+and three actions: **Ask Atlas** (opens Atlas with the run's context prefilled so you can discuss
+or act on it), **View output** (renders the run's report inline on the Jobs page) and **Mark
+handled** (clears the waiting status while keeping the run history). **Overview**
 shows the steps, then the schedule (with **Enabled**), the workspace, the run settings and the
-latest run. **Runs** lists each run's time, result, duration, cost (when the run had one) and
-headline. A schedule the words can't describe exactly stays as written. The job's **⋯** menu has
-**Open in IDE** (the note in an editor tab; **Open note** on web, with **View job…**), **Reassign
+latest run (with **View output**). **Runs** lists each run's time, result, duration, cost (when the run had one) and
+headline; click any run (or **View last output**) to read its markdown output right inside the Jobs
+page without leaving to an editor tab. A schedule the words can't describe exactly stays as written. The job's **⋯** menu has
+**Edit as note…** (opens the raw note inline in the Jobs editor; **View job…** on web), **Reassign
 owner…** and **Delete job…**.
 
 On the Mac you edit a job right there: **Edit**, or **Edit note** on the **Note** tab, turns that
@@ -4126,17 +4131,17 @@ A job belongs to:
 The group is only for showing: it never changes where or how a job runs (`folder:` does).
 
 **Running** describes the current run. **Paused** describes future starts; both can appear
-beside the name. In a project, click the name to reveal details, **Enabled**, **Edit job…**,
-**Open in IDE** (**Open note** on web), **Reassign owner…**, **Delete job…** and run history.
+beside the name. In a project, click the name to reveal details, **Needs you** actions when waiting, **Enabled**, **Edit job…**,
+**Edit as note…**, **Reassign owner…**, **Delete job…** and run history.
 **Delete job…** is disabled during a run (its tooltip says why). Stop the run before deleting this job.
-Use **Open last report** to read the report. **Clear filters** returns to all jobs.
+Use **View last output** (or click a run) to read the report inline. **Clear filters** returns to all jobs.
 
 ### The job sheet
 
 On the Mac, **New job…** (including from **⌘K**) opens the job form directly. To change a job,
 choose **Edit** in its details in All jobs (the form opens in place) or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
 job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
-complete note. Use **Open note** to open the note in an editor tab. The full form, note preview
+complete note. The full form, note preview
 and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
 
 - Enter a **Name** and describe the task under **Steps**. The default **Manual** schedule

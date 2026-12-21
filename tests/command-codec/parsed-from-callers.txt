@@ -409,7 +409,10 @@ Job_Create.prompt
 Job_Create.schedule
 Job_Delete.confirm
 Job_Delete.job
+Job_Follow_Up.job
+Job_Follow_Up.run
 Job_List.unread
+Job_Mark_Read.dismiss
 Job_Mark_Read.job
 Job_Mark_Read.run
 Job_Open.job
@@ -419,6 +422,8 @@ Job_Owner_Reassign.job
 Job_Owner_Reassign.owner
 Job_Owner_Reassign.project_id
 Job_Run_Now.job
+Job_Run_Report.job
+Job_Run_Report.run
 Job_Runs.job
 Job_Runs.limit
 Job_Save.based_on

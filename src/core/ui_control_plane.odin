@@ -324,7 +324,7 @@ ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind 
 		ui_control_plane_bump({.Catalog, .Instructions, .Settings_Skills, .Settings_Profiles, .Atlas_Proposals})
 	case Set_Mods_Paused, Restart_Without_Mods, Set_Mods_Enabled:
 		ui_control_plane_bump({.Atlas_Mods})
-	case Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read, Job_Set_Enabled, Job_Delete,
+	case Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read, Job_Follow_Up, Job_Set_Enabled, Job_Delete,
 	     Job_Owner_Reassign, Job_Run_Done:
 		ui_control_plane_bump({})
 	// the native catalog sources' and the harnesses' stores: pi extensions, mods (also Atlas's Mods), accounts

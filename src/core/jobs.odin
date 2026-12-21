@@ -115,9 +115,10 @@ Job_Row :: struct {
 	last_headline: string,
 	last_run:      string, // the last run's folder name
 	unread:        int,
-	recent:        [dynamic]string, // the note's run lines, newest first
-	needs_you:     [dynamic]string, // the last run's
-	opened:        [dynamic]Job_Opened_Link, // the sessions the last run that opened any opened (its row's "Opened N sessions"; this Mac's only)
+	recent:            [dynamic]string, // the note's run lines, newest first
+	needs_you:         [dynamic]string, // the last run's
+	needs_you_handled: bool, // user marked the last run's Needs you handled
+	opened:            [dynamic]Job_Opened_Link, // the sessions the last run that opened any opened (its row's "Opened N sessions"; this Mac's only)
 	machine:       u64, // another machine's (State.machine_jobs, machine_mirror.odin: read-only, its strings cleaned; 0 = this Mac's)
 	// whose it is, as its own machine's Jobs tab groups it (jobs_owners_refresh): display only. Another
 	// machine's: as that machine sent them, cleaned; owner_name "" = an older core that sends none
@@ -158,9 +159,10 @@ Job :: struct {
 	recent:        [dynamic]string,
 	last_status:   string,
 	last_headline: string,
-	last_run:      string,
-	needs_you:     [dynamic]string,
-	last_opened:   [dynamic]Job_Opened_Link, // the sessions of the last run that opened any (Job_Row.opened)
+	last_run:          string,
+	needs_you:         [dynamic]string,
+	needs_you_handled: bool,
+	last_opened:       [dynamic]Job_Opened_Link, // the sessions of the last run that opened any (Job_Row.opened)
 	skip_reason:   string, // recent[0] is this skip, skip_count times
 	skip_count:    int,
 	script_hash:   string, // sha256 of the script output the last delivered run saw (jobs_script.odin)
@@ -262,6 +264,14 @@ Job_Runs :: struct {
 	job:   string,
 	limit: int `cmd:"omit,nonneg,max=1000"`,
 }
+Job_Run_Report :: struct {
+	job: string,
+	run: string `cmd:"omit"`, // "" = last run
+}
+Job_Follow_Up :: struct {
+	job: string,
+	run: string `cmd:"omit"`, // "" = last run
+}
 Job_Run_Now :: struct {
 	job: string,
 }
@@ -291,8 +301,9 @@ Job_Save :: struct {
 	confirm:  string `cmd:"omit,red=token"`,
 }
 Job_Mark_Read :: struct {
-	job: string `cmd:"omit"`, // "" = every job
-	run: string `cmd:"omit"`, // "" = all its runs
+	job:     string `cmd:"omit"`, // "" = every job
+	run:     string `cmd:"omit"`, // "" = all its runs
+	dismiss: bool   `cmd:"omit"`, // also mark active Needs you handled
 }
 Job_Set_Enabled :: struct {
 	job:     string,
@@ -356,6 +367,26 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		j := job_by_id(c.job)
 		if j == nil do return fail("no such job"), false
 		return {ok = true, data = job_runs_json(j, c.limit > 0 ? min(c.limit, RUNS_KEEP) : 10)}, false
+	case Job_Run_Report:
+		j := job_by_id(c.job)
+		if j == nil do return fail("no such job"), false
+		run := c.run != "" ? c.run : j.last_run
+		if run == "" do return fail("no run yet"), false
+		if !job_run_name_valid(run) do return fail("invalid run"), false
+		data, err := job_run_report_json(j, run)
+		if err != "" do return fail(err), false
+		return {ok = true, data = data}, false
+	case Job_Follow_Up:
+		j := job_by_id(c.job)
+		if j == nil do return fail("no such job"), false
+		run := c.run != "" ? c.run : j.last_run
+		if run == "" do return fail("no run yet"), false
+		if !job_run_name_valid(run) do return fail("invalid run"), false
+		prompt, err := job_follow_up_prompt(j, run, !caller.web)
+		if err != "" do return fail(err), false
+		read_n := job_mark_read(j, run)
+		sr := agent_send(prompt, caller)
+		return sr, sr.ok || read_n > 0
 	case Job_Run_Now:
 		j := job_by_id(c.job)
 		if j == nil do return fail("no such job"), false
@@ -423,8 +454,6 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		path, err := job_create(c.name, c.schedule, c.prompt, c.folder, owner)
 		if err != "" do return fail(err), false
 		jobs_scan(true)
-		// the user's New job: the draft opens in an editor tab to fill in
-		if caller.kind == .UI && cur() != nil do run_command(Open_File{path = path}, caller)
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, `{"path":`)
 		json_quote(&b, path)
@@ -432,10 +461,10 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		return {ok = true, data = strings.to_string(b)}, true
 	case Job_Save:
 		path, err := job_note_save(c.path, c.text, c.based_on)
-		// the sheet closes (the Jobs tab shows, its row open), or says why
+		// the sheet closes (the Jobs view stays where the user was), or says why
 		if caller.kind == .UI && window_job_sheet_saved(path, err) {
 			state.layout.left_open = true
-			state.layout.left_tab = .Jobs
+			if state.layout.left_tab != .All_Jobs do state.layout.left_tab = .Jobs
 			mirror_sync(cur())
 		}
 		if err != "" do return fail(err), false
@@ -447,7 +476,10 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		return {ok = true, data = strings.to_string(b)}, true
 	case Job_Mark_Read:
 		n := 0
-		for j in sched.jobs do if c.job == "" || j.def.id == c.job do n += job_mark_read(j, c.run)
+		for j in sched.jobs do if c.job == "" || j.def.id == c.job {
+			n += job_mark_read(j, c.run)
+			if c.dismiss && job_dismiss_needs_you(j) do n += 1
+		}
 		if c.job != "" && job_by_id(c.job) == nil do return fail("no such job"), false
 		return {ok = true}, n > 0
 	case Job_Set_Enabled:
@@ -775,6 +807,7 @@ job_clear_state :: proc(j: ^Job) {
 	job_opened_links_free(&j.last_opened)
 	j.paused_why, j.last_status, j.last_headline, j.last_run, j.skip_reason, j.script_hash = "", "", "", "", "", ""
 	j.recent, j.needs_you = {}, {}
+	j.needs_you_handled = false
 	j.next_due, j.last_end, j.last_at, j.failures, j.paused, j.skip_count = 0, 0, 0, 0, false, 0
 }
 
@@ -811,6 +844,7 @@ job_load :: proc(j: ^Job) {
 			j.script_hash = s(o, "script_hash")
 			if a, ok := o["recent"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.recent) < RECENT_MAX do append(&j.recent, strings.clone(string(str)))
 			if a, ok := o["needs_you"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.needs_you) < 50 do append(&j.needs_you, strings.clone(string(str)))
+			if h, ok := o["needs_you_handled"].(json.Boolean); ok do j.needs_you_handled = bool(h)
 			if a, ok := o["opened"].(json.Array); ok do for x in a {
 				ob, _ := x.(json.Object)
 				sid, _ := ob["pi_session_id"].(json.String)
@@ -842,6 +876,7 @@ job_save :: proc(j: ^Job) {
 	mkdir_private(dir)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":3,"next_due":%d,"last_end":%d,"last_at":%d,"failures":%d,"paused":%v,"skip_count":%d`, j.next_due, j.last_end, j.last_at, j.failures, j.paused, j.skip_count)
+	if j.needs_you_handled do strings.write_string(&b, `,"needs_you_handled":true`)
 	pairs := [?][2]string{{"paused_why", j.paused_why}, {"last_status", j.last_status}, {"last_headline", j.last_headline}, {"last_run", j.last_run}, {"skip_reason", j.skip_reason}, {"script_hash", j.script_hash}}
 	for p in pairs {
 		strings.write_string(&b, ",")
@@ -1967,6 +2002,7 @@ job_finish :: proc(r: ^Job_Run) {
 	for n in j.needs_you do delete(n)
 	clear(&j.needs_you)
 	for n in needs do append(&j.needs_you, strings.clone(n))
+	j.needs_you_handled = false
 	// the row's "Opened N sessions" (jobs_control.odin): a run that opened none (quiet, or every
 	// item still open) keeps the last list
 	for o in r.opened do if !o.project {
@@ -2133,6 +2169,145 @@ job_mark_read :: proc(j: ^Job, run: string) -> int {
 	}
 	if n > 0 do sched.dirty = true
 	return n
+}
+
+// Clears active Needs you items and marks the last Needs you state handled (persisted).
+@(private = "file")
+job_dismiss_needs_you :: proc(j: ^Job) -> bool {
+	if j.needs_you_handled && len(j.needs_you) == 0 do return false
+	if len(j.needs_you) == 0 && j.last_status != "needs_you" do return false
+	for l in j.needs_you do delete(l)
+	clear(&j.needs_you)
+	j.needs_you_handled = true
+	job_save(j)
+	sched.dirty = true
+	return true
+}
+
+@(private = "file")
+job_run_name_valid :: proc(run: string) -> bool {
+	if len(run) == 0 || len(run) > 128 || run[0] == '.' do return false
+	for i := 0; i < len(run); i += 1 {
+		c := run[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+		if !ok do return false
+		if c == '.' && i + 1 < len(run) && run[i + 1] == '.' do return false
+	}
+	return true
+}
+
+JOB_REPORT_MAX_BYTES :: 14 * 1024 // safely under uiir.MAX_TEXT (16 KiB)
+
+@(private = "file")
+job_run_report_json :: proc(j: ^Job, run: string) -> (string, string) {
+	dir := fmt.tprintf("%s/runs/%s", job_data_dir(j.def.id), run)
+	sum_bytes, sum_err := fsio_read_bytes(fmt.tprintf("%s/summary.md", dir), {max_bytes = 256 * 1024, use_fsnap = false})
+	meta_bytes, meta_err := fsio_read_bytes(fmt.tprintf("%s/meta.json", dir), {max_bytes = 1 << 20, use_fsnap = false})
+	if sum_err != .None && meta_err != .None do return "", "no such run"
+
+	status, headline := "", ""
+	turns := 0
+	cost := f64(0)
+	read := true
+	needs := make([dynamic]string, context.temp_allocator)
+	if meta_err == .None {
+		if v, perr := jg.parse(meta_bytes, .JSON, true, context.temp_allocator); perr == nil {
+			if o, ok := v.(json.Object); ok {
+				if x, sok := o["status"].(json.String); sok do status = string(x)
+				if x, sok := o["headline"].(json.String); sok do headline = string(x)
+				#partial switch n in o["turns"] {
+				case json.Integer: turns = int(n)
+				case json.Float:   turns = int(n)
+				}
+				#partial switch n in o["cost"] {
+				case json.Integer: cost = f64(n)
+				case json.Float:   cost = f64(n)
+				}
+				if b, bok := o["read"].(json.Boolean); bok do read = bool(b)
+				if a, aok := o["needs_you"].(json.Array); aok {
+					for item in a do if s, sok := item.(json.String); sok do append(&needs, redact_secrets(string(s)))
+				}
+			}
+		}
+	}
+
+	raw_sum := sum_err == .None ? redact_secrets(string(sum_bytes)) : ""
+	truncated := len(raw_sum) > JOB_REPORT_MAX_BYTES
+	summary := truncated ? cut_utf8(raw_sum, JOB_REPORT_MAX_BYTES) : raw_sum
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"job":`)
+	json_quote(&b, j.def.id)
+	strings.write_string(&b, `,"run":`)
+	json_quote(&b, run)
+	strings.write_string(&b, `,"status":`)
+	json_quote(&b, status)
+	strings.write_string(&b, `,"headline":`)
+	json_quote(&b, redact_secrets(headline))
+	fmt.sbprintf(&b, `,"turns":%d,"cost":%.4f,"read":%v,"truncated":%v,"summary":`, turns, cost, read, truncated)
+	json_quote(&b, summary)
+	strings.write_string(&b, `,"needs_you":[`)
+	for x, i in needs {
+		if i > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, x)
+	}
+	strings.write_string(&b, "]}")
+	return strings.to_string(b), ""
+}
+
+@(private = "file")
+job_follow_up_prompt :: proc(j: ^Job, run: string, include_path: bool) -> (string, string) {
+	dir := fmt.tprintf("%s/runs/%s", job_data_dir(j.def.id), run)
+	sum_path := fmt.tprintf("%s/summary.md", dir)
+	sum_bytes, sum_err := fsio_read_bytes(sum_path, {max_bytes = 256 * 1024, use_fsnap = false})
+	meta_bytes, meta_err := fsio_read_bytes(fmt.tprintf("%s/meta.json", dir), {max_bytes = 1 << 20, use_fsnap = false})
+	if sum_err != .None && meta_err != .None do return "", "no such run"
+
+	status, headline := "", ""
+	needs := make([dynamic]string, context.temp_allocator)
+	if meta_err == .None {
+		if v, perr := jg.parse(meta_bytes, .JSON, true, context.temp_allocator); perr == nil {
+			if o, ok := v.(json.Object); ok {
+				if x, sok := o["status"].(json.String); sok do status = string(x)
+				if x, sok := o["headline"].(json.String); sok do headline = string(x)
+				if a, aok := o["needs_you"].(json.Array); aok {
+					for item in a do if s, sok := item.(json.String); sok do append(&needs, redact_secrets(string(s)))
+				}
+			}
+		}
+	}
+	if len(needs) == 0 && run == j.last_run {
+		for x in j.needs_you do append(&needs, redact_secrets(x))
+	}
+	if status == "" && run == j.last_run do status = j.last_status
+	if headline == "" && run == j.last_run do headline = j.last_headline
+
+	b := strings.builder_make(context.temp_allocator)
+	title := j.def.name != "" ? j.def.name : j.def.id
+	fmt.sbprintf(&b, "Follow up on job %q (run %s", title, run)
+	if status != "" do fmt.sbprintf(&b, ", status: %s", status)
+	strings.write_string(&b, "):\n")
+	if headline != "" do fmt.sbprintf(&b, "Headline: %s\n", redact_secrets(headline))
+	if include_path && sum_err == .None do fmt.sbprintf(&b, "Report: %s\n", sum_path)
+	if len(needs) > 0 {
+		strings.write_string(&b, "\nNeeds you:\n")
+		for x in needs do fmt.sbprintf(&b, "- %s\n", x)
+	}
+	if sum_err == .None {
+		excerpt := strings.trim_space(redact_secrets(string(sum_bytes)))
+		if excerpt != "" {
+			strings.write_string(&b, "\nRun summary:\n")
+			if len(excerpt) > 1800 {
+				strings.write_string(&b, cut_utf8(excerpt, 1800))
+				strings.write_string(&b, "\n…(truncated)\n")
+			} else {
+				strings.write_string(&b, excerpt)
+				strings.write_byte(&b, '\n')
+			}
+		}
+	}
+	strings.write_string(&b, "\nLet's review this and decide how to handle it.\n")
+	return strings.to_string(b), ""
 }
 
 // A macOS notification while Deckhand is in the background: attention
@@ -2331,9 +2506,10 @@ jobs_rows_build :: proc() -> bool {
 			last_at       = j.last_end,
 			last_status   = strings.clone(j.last_status),
 			last_headline = strings.clone(j.last_headline),
-			last_run      = strings.clone(j.last_run),
-			unread        = len(j.unread),
-			progress      = strings.clone(job_run_progress(j.run)),
+			last_run          = strings.clone(j.last_run),
+			unread            = len(j.unread),
+			needs_you_handled = j.needs_you_handled,
+			progress          = strings.clone(job_run_progress(j.run)),
 		}
 		for w in d.warnings do append(&row.warnings, strings.clone(w))
 		for l in j.recent do append(&row.recent, strings.clone(l))
@@ -2478,6 +2654,7 @@ write_job_rows :: proc(b: ^strings.Builder, rows: []Job_Row, only_unread: bool, 
 		l(b, "warnings", r.warnings[:])
 		l(b, "recent", r.recent[:])
 		l(b, "needs_you", r.needs_you[:])
+		if r.needs_you_handled do strings.write_string(b, `,"needs_you_handled":true`)
 		strings.write_byte(b, '}')
 	}
 	strings.write_byte(b, ']')

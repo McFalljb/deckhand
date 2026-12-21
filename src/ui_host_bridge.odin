@@ -2141,10 +2141,31 @@ job_sheet_result :: proc(b: ^UI_Host_Bridge, action: string, args: json.Object) 
 	note, raw := args["note"].(json.String)
 	if action == "job_form_load" || action == "job_form_parse" {
 		if action == "job_form_parse" do base = string(note)
+		want_raw := false
+		if action == "job_form_load" {
+			if rb, ok := args["raw"].(json.Boolean); ok do want_raw = bool(rb)
+		}
 		form, why := job_form_from_note(base)
-		if why != "" do return core.fail(fmt.tprintf("%s: use Open in IDE", why))
-		form = core.job_form_steps(form, base)
-		for step in form.steps[:form.n_steps] do if len(step.text) > uiir.MAX_TEXT do return core.fail("This step is too long for the form. Use Open in IDE.")
+		long_step := false
+		if why == "" {
+			form = core.job_form_steps(form, base)
+			for step in form.steps[:form.n_steps] do if len(step.text) > uiir.MAX_TEXT do long_step = true
+		}
+		if action == "job_form_load" && (want_raw || why != "" || long_step) {
+			if len(base) > uiir.MAX_TEXT do return core.fail("This job note is too long to edit inline (over 16 KiB).")
+			if why == "" && !long_step {
+				form.prompt, form.check, form.handoff = "", "", ""
+				data, merr := json.marshal(struct {job, based_on, note: string, form: Job_Form}{job, hash, base, form}, allocator = context.temp_allocator)
+				if merr != nil do return core.fail("Cannot open this job note")
+				return {ok = true, data = string(data)}
+			}
+			perr := why != "" ? why : "A step is too long for the structured form; editing as raw note."
+			data, merr := json.marshal(struct {job, based_on, note, parse_error: string, raw_only: bool}{job, hash, base, perr, true}, allocator = context.temp_allocator)
+			if merr != nil do return core.fail("Cannot open this job note")
+			return {ok = true, data = string(data)}
+		}
+		if why != "" do return core.fail(why)
+		if long_step do return core.fail("This step is too long for the structured form.")
 		form.prompt, form.check, form.handoff = "", "", ""
 		data, merr := json.marshal(struct {job, based_on: string, form: Job_Form}{job, hash, form}, allocator = context.temp_allocator)
 		if merr != nil do return core.fail("Cannot open this job as a form")

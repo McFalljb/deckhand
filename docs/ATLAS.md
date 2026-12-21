@@ -258,12 +258,14 @@ Normal run retention still applies.
   Only the user can resume or call `job_set_enabled`. Unlike a pause, `enabled: false` can be
   reversed by editing the note. `job_run_now` refuses a global pause or an already running job;
   only the user can run an individually paused or disabled job. Limits still apply.
-- **Inspect:** `job_list`, `job_runs`, `job_mark_read`, `job_open` (`note`, `report`,
-  `run_folder`). `job_owner_reassign` changes only `for_project` and is user-only.
+- **Inspect & follow up:** `job_list`, `job_runs`, `job_run_report`, `job_mark_read` (with optional
+  `dismiss: true` to mark active `Needs you` handled), `job_follow_up` (user-only: opens Atlas with
+  the run's `Needs you` items and summary), `job_open` (`note`, `report`, `run_folder`).
+  `job_owner_reassign` changes only `for_project` and is user-only.
 - **Restrictions on a run’s own connection:** `read` runs get no Deckhand socket. A full run’s
   connection (§3.7) is refused every command that creates, edits, deletes, runs, stops or pauses
   jobs (`job_create`, `job_save`, `job_delete`, `job_set_enabled`, `job_owner_reassign`, `job_run_now`, `job_stop`,
-  `jobs_pause`, `jobs_resume`, `job_mark_read`, `job_sheet`, `set_pi_path`, `set_job_limits`;
+  `jobs_pause`, `jobs_resume`, `job_mark_read`, `job_follow_up`, `job_sheet`, `set_pi_path`, `set_job_limits`;
   `list_commands` leaves them out) and every file write that is, is inside or holds the notes
   folder's `jobs/` (`create_file`, `create_dir`, `rename_path`'s from and to, `delete_path`, a
   restore, `fs_copy`'s target, `save_file`; by name case-insensitively and by device and inode, so

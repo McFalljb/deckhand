@@ -524,7 +524,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "window", `{"last_result":{"seq":3,"save_serial":3,"ok":true,"command":"job_form_save","data":{"path":"/notes/check.md"}}}`))
 	host_update(&h)
 	testing.expect(t, work_node(tr, J, "form") == 0, "close after creation")
-	work_expect(t, work_event(t, &h, "job_details", "edit"), `"action":"job_open","args":{"job":"a","what":"note"}`)
+	work_expect(t, work_event(t, &h, "job_details", "edit"), `"action":"job_form_load","args":{"job":"a","raw":true}`)
 	assert(host_set_view(&h, "window", `{"last_result":{"seq":4,"ok":true,"command":"changes_commit"}}`))
 	host_update(&h)
 	testing.expect(t, work_node(tr, J, "form") == 0, "an unrelated reply cannot resurrect a submitted draft")
@@ -538,7 +538,8 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "window", `{"last_result":{"seq":6,"ok":true,"command":"job_form_load","data":{"job":"a","based_on":"abc","form":{"name":"Review","folder":"~/src/repo","schedule":"manual","model":"foo/bar:high","max_turns":"10","access":"read","notify":"always","n_steps":1,"steps":[{"kind":1,"name":"one","text":"Read it","from":1},{"kind":0}]}}}}`))
 	host_update(&h)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "max_turns")].text), "10")
-	for k in ([]string{"open_editor", "history", "edit_note", "hint"}) do testing.expectf(t, work_node(tr, "form", k) != 0, "restored job feature: %s", k)
+	for k in ([]string{"history", "edit_note", "hint"}) do testing.expectf(t, work_node(tr, "form", k) != 0, "restored job feature: %s", k)
+	testing.expect(t, work_node(tr, "form", "open_editor") == 0, "editing stays inside the job sheet")
 	work_event(t, &h, "select:owner", "pick")
 	work_event(t, &h, "form", "for:atlas")
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "folder")].text), "~/src/repo")
@@ -622,10 +623,10 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, J, "job:a") != 0 && work_node(tr, J, "job:b") != 0 && work_node(tr, "deckhand.work", "modes") == 0)
 	work_event(t, &h, "job:b", "name")
 	testing.expect(t, len(h.effects) == 0, "selecting a job stays on the page")
-	// Edit (the header) and the Note tab's Edit note edit in place; the ⋯ menu opens the note in the IDE.
+	// Edit (the header), Edit note (Note tab), and the ⋯ menu's Edit as note all stay inline on the Jobs page.
 	work_expect(t, work_event(t, &h, "details", "edit_form"), `"action":"job_form_load","args":{"job":"b"}`)
 	work_event(t, &h, "details", "more")
-	work_expect(t, work_event(t, &h, "job_menu", "edit"), `"action":"job_open","args":{"job":"b","what":"note"}`)
+	work_expect(t, work_event(t, &h, "job_menu", "edit"), `"action":"job_form_load","args":{"job":"b","raw":true}`)
 	work_event(t, &h, "detail", "Note")
 	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_form_load","args":{"job":"b"}`)
 	work_event(t, &h, J, "search", "change", `{"value":"harbor"}`)
@@ -846,7 +847,7 @@ waveb_work_web :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, "deckhand.jobs", "form") == 0)
 	work_event(t, &h, "job:a", "name")
 	work_expect(t, work_event(t, &h, "job:a", "edit_form"), `"action":"job_runs"`)
-	work_expect(t, work_event(t, &h, "job:a", "edit"), `"action":"job_open"`)
+	testing.expect(t, work_node(tr, "job:a", "edit") == 0, "web stays in the Jobs sheet instead of jumping to an editor tab")
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "form", "create")].flags && .Disabled in tr.nodes[work_node(tr, "form", "name")].flags, "no editing a redacted note")
 	work_event(t, &h, "form", "history")
 	testing.expect(t, work_node(tr, "history_body", "run:1") != 0)
@@ -1169,4 +1170,57 @@ tab_strip_restart_button :: proc(t: ^testing.T) {
 		compact := &h.profiles[PROFILE_COMPACT].tree
 		for n in compact.nodes do testing.expectf(t, !strings.has_prefix(uiir.str_get(compact, n.key), "restart:"), "%s phone: no %s", platform, uiir.str_get(compact, n.key))
 	}
+}
+
+@(test)
+waveb_jobs_needs_you_inline_output_and_raw_edit :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	h.view_rev = 1
+	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"all_jobs","right_open":false}`))
+	assert(host_set_view(&h, "jobs", `{"items":[{"id":"cur","name":"Daily Vault Curator","owner_kind":"atlas","schedule":"0 7 * * *","enabled":true,"last_status":"needs_you","last_headline":"One playbook over cap","last_run":"20261221T120023Z-4","unread":1,"needs_you":["Trim visual-artifacts-and-lookdev.md"],"history":["- 2026-12-21 07:00 🙋 needs_you 24s $0.05 — One playbook over cap"]}]}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	host_activate(&h, PROFILE_COMPACT)
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	J :: "deckhand.jobs"
+
+	// Needs you card shows the flagged item + Ask Atlas, View output, Mark handled.
+	testing.expect(t, work_node(tr, "needs_you_card", "item:1") != 0, "needs_you item rendered on local job")
+	work_expect(t, work_event(t, &h, "needs_you_card", "ask_atlas"), `"action":"job_follow_up","args":{"job":"cur"}`)
+	work_expect(t, work_event(t, &h, "needs_you_card", "dismiss"), `"action":"job_mark_read","args":{"dismiss":true,"job":"cur"}`)
+
+	// View output stays inline in the Jobs page and marks the run read (never job_open).
+	work_event(t, &h, "needs_you_card", "view_output")
+	saw_report, saw_read, saw_open := false, false, false
+	for e in h.effects {
+		if strings.contains(e.json, `"action":"job_run_report"`) do saw_report = true
+		if strings.contains(e.json, `"action":"job_mark_read"`) do saw_read = true
+		if strings.contains(e.json, `"action":"job_open"`) do saw_open = true
+	}
+	testing.expect(t, saw_report && saw_read && !saw_open, "View output fetches inline report + marks read without job_open")
+	testing.expect(t, work_node(tr, J, "report_view") != 0, "inline report panel opens on Jobs page")
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"ok":true,"command":"job_run_report","data":{"job":"cur","run":"20261221T120023Z-4","status":"needs_you","headline":"One playbook over cap","turns":3,"cost":0.05,"read":true,"truncated":false,"summary":"## Summary\n\nTrimmed playbook report."}}}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, "report_view", "markdown") != 0, "inline markdown output rendered")
+	work_event(t, &h, "report_view", "close")
+	testing.expect(t, work_node(tr, J, "report_view") == 0, "back to runs list closes inline output")
+
+	// Marking Needs you handled hides the banner, switches badge to Handled, and clears Attention filter.
+	assert(host_set_view(&h, "jobs", `{"items":[{"id":"cur","name":"Daily Vault Curator","owner_kind":"atlas","schedule":"0 7 * * *","enabled":true,"last_status":"needs_you","needs_you_handled":true,"last_headline":"One playbook over cap","last_run":"20261221T120023Z-4","unread":0,"needs_you":[],"history":["- 2026-12-21 07:00 🙋 needs_you 24s $0.05 — One playbook over cap"]}]}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, J, "needs_you_card") == 0, "dismissed Needs you banner hides")
+	work_event(t, &h, "activity", "attention")
+	testing.expect(t, work_node(tr, J, "job:cur") == 0, "handled job drops out of Attention filter")
+	work_event(t, &h, "activity", "all")
+
+	// Raw-only job_form_load opens inline raw markdown editor right in the Jobs page.
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":2,"ok":true,"command":"job_form_load","data":{"job":"cur","based_on":"abc","note":"---\nid: cur\n---\n# Broken\n","raw_only":true,"parse_error":"invalid schedule"}}}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, "form", "source") != 0, "raw note opens directly in inline editor")
+	testing.expect(t, work_node(tr, "form", "error") != 0, "parse warning shown inline")
 }

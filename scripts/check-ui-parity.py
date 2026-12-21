@@ -28,6 +28,9 @@ ALLOWED: dict[str, str] = {
     "components/atlas.lua: agent_model": "Removed Model button from Atlas top tab bar; Atlas model selection remains in Settings › Atlas › Identity & Models and via ⌃L / command palette.",
     "components/atlas.lua: agent_model_picker": "Removed Model button from Atlas top tab bar; Atlas model selection remains in Settings › Atlas › Identity & Models and via ⌃L / command palette.",
     "components/atlas.lua: set_memory_cross_project": "Replaced by explicit set_project_memory_link in Project Settings.",
+    "components/jobs.lua: job_open": "User-approved: editing job notes and viewing run output stay inline on the Jobs page (job_form_load raw mode + job_run_report) instead of leaving to an IDE tab.",
+    "components/job_sheet.lua: job_open": "User-approved: editing job notes stays inline inside job_sheet raw note mode instead of leaving to an editor tab.",
+    "components/inspector.lua: job_open": "User-approved: editing job notes and viewing run output stay inline (job_form_load + job_run_report) instead of leaving to an editor tab.",
 }
 
 

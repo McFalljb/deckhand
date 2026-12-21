@@ -189,7 +189,7 @@ w11_effects_known :: proc(t: ^testing.T, h: ^Host, cmds: map[string][]string) ->
 		rest := e.json[j + len(`"action":"`):]
 		action := rest[:strings.index_byte(rest, '"')]
 		if action == "set_focus" do continue // a window action
-		if action == "job_schedule" || action == "job_form_validate" || action == "job_form_save" {
+		if action == "job_schedule" || action == "job_form_validate" || action == "job_form_save" || action == "job_form_load" {
 			testing.expectf(t, strings.contains(e.json, `"kind":"native"`), "local form operation: %s", e.json)
 			n += 1
 			continue
@@ -670,7 +670,7 @@ w11_jobs :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, "job:nightly", "pause_one")
 	w11_sent(t, &h, "jobs_pause", `"job":"nightly"`)
 	w11_tap(t, &h, D, "job:nightly", "edit")
-	w11_sent(t, &h, "job_open", `"what":"note"`)
+	w11_sent(t, &h, "job_form_load", `"raw":true`)
 	// Owners come from the same available, local projects as the desk. Older
 	// windows can still send missing entries; neither owner picker may offer them.
 	h.view_rev += 1

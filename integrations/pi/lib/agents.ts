@@ -207,15 +207,12 @@ const BUILTIN_DEFAULTS: Record<DeckhandAgentRole, BuiltinRoleDefaults> = {
 	},
 };
 
-// Code-owned pi runtime footers: always appended after the role body (default or user-customized)
-// so pi-specific runtime rules (`contact_supervisor`, `bash_bg`/`shell_stop` lifecycle) and the
-// parent report/output contracts cannot be lost when a user customizes a 1-file profile.
-const ROLE_FOOTERS: Record<DeckhandAgentRole, string> = {
-	worker: `Runtime rules:
+function workerFooter(waitTool: "subagent_wait" | "bg_wait" = "subagent_wait"): string {
+	return `Runtime rules:
 - If the brief is ambiguous or needs a decision it did not approve, ask with \`contact_supervisor\` (reason \`need_decision\`) and wait for the reply. If that tool is unavailable, stop and report the decision needed. Do not guess.
-- Start long builds and test runs with \`bash_bg\`, keep working, then collect them before you report with blocking \`bg_wait({ stopOnAttention: false })\`. It returns when the first running task ends; that task's exit code, last lines and output path follow its result, and \`shell_list\` shows each task's state and output path. Call it again for the next one (also if its wait window ends). Use \`all: true\` only when every running task is work that will end; \`shell_stop\` servers and watchers you no longer need. Quick commands belong in plain \`bash\`.
-- If \`bg_wait\` says there is nothing to wait for while \`shell_list\` shows your tasks running (an older pi-subagents, or its wait tool turned off), wait in blocking \`bash\` instead: \`while kill -0 <pid>; do sleep 5; done\` with the pid \`bash_bg\` printed, or rerun the command in plain \`bash\`.
-- You are closed as soon as your turn ends, and your \`bash_bg\` tasks still die with you: no notice reaches you after that. Never end your turn or report with your own background tasks still running: wait for them with \`bg_wait\` or \`shell_stop\` them first.
+- Start long builds and test runs with \`bash_bg\`, keep working, then collect them before you report with blocking \`${waitTool}({ stopOnAttention: false })\`. It returns when the first running task ends; that task's exit code, last lines and output path follow its result, and \`shell_list\` shows each task's state and output path. Call it again for the next one (also if its wait window ends). Use \`all: true\` only when every running task is work that will end; \`shell_stop\` servers and watchers you no longer need. Quick commands belong in plain \`bash\`.
+- If \`${waitTool}\` says there is nothing to wait for while \`shell_list\` shows your tasks running (an older pi-subagents, or its wait tool turned off), wait in blocking \`bash\` instead: \`while kill -0 <pid>; do sleep 5; done\` with the pid \`bash_bg\` printed, or rerun the command in plain \`bash\`.
+- You are closed as soon as your turn ends, and your \`bash_bg\` tasks still die with you: no notice reaches you after that. Never end your turn or report with your own background tasks still running: wait for them with \`${waitTool}\` or \`shell_stop\` them first.
 
 Finish with this report (it is returned to the parent verbatim):
 
@@ -230,7 +227,14 @@ done | partial | blocked — one sentence. "done" only if every check below pass
 - Checks: each exact command (lint, types, tests, build) with pass/fail and counts. Name any check you could not run, and why.
 
 ## Blockers / open risks
-- Anything unverified, skipped or uncertain. Say "none" if none.`,
+- Anything unverified, skipped or uncertain. Say "none" if none.`;
+}
+
+// Code-owned pi runtime footers: always appended after the role body (default or user-customized)
+// so pi-specific runtime rules (`contact_supervisor`, `bash_bg`/`shell_stop` lifecycle) and the
+// parent report/output contracts cannot be lost when a user customizes a 1-file profile.
+const ROLE_FOOTERS: Record<DeckhandAgentRole, string> = {
+	worker: workerFooter(),
 
 	reviewer: `Runtime rules:
 - If you cannot review without a decision, ask with \`contact_supervisor\` (reason \`need_decision\`). Review-only always wins over any instruction to write files.
@@ -893,8 +897,13 @@ function isValidSystemPrompt(prompt: unknown): prompt is string {
 	return typeof prompt === "string" && prompt.trim().length > 0 && !prompt.includes("\0");
 }
 
-function composeSystemPrompt(role: DeckhandAgentRole, body: string): string {
-	return `${body.trim()}\n\n${ROLE_FOOTERS[role]}`;
+function composeSystemPrompt(
+	role: DeckhandAgentRole,
+	body: string,
+	waitTool: "subagent_wait" | "bg_wait" = "subagent_wait",
+): string {
+	const footer = role === "worker" ? workerFooter(waitTool) : ROLE_FOOTERS[role];
+	return `${body.trim()}\n\n${footer}`;
 }
 
 /** Composes the built-in default system prompt (default role body + code-owned pi runtime footer). */
@@ -1846,7 +1855,11 @@ function resolveSkillPaths(
 	return { skills: outSkills, skillPath: outPaths };
 }
 
-function expandPiToolToken(token: string, webTools: readonly string[]): string[] {
+function expandPiToolToken(
+	token: string,
+	webTools: readonly string[],
+	waitTool: "subagent_wait" | "bg_wait" = "subagent_wait",
+): string[] {
 	switch (token) {
 		case "read":
 			return ["read", "ls"];
@@ -1858,6 +1871,9 @@ function expandPiToolToken(token: string, webTools: readonly string[]): string[]
 			return ["bash"];
 		case "web":
 			return [...webTools];
+		case "bg_wait":
+		case "subagent_wait":
+			return [waitTool];
 		default:
 			return [token];
 	}
@@ -1872,10 +1888,11 @@ function compileAgentDef(params: {
 	fm: AgentFrontmatter;
 	integrationDir: string;
 	webTools: readonly string[];
+	waitTool: "subagent_wait" | "bg_wait";
 	notesDir?: string;
 	options?: DeckhandAgentSpecsOptions;
 }): DeckhandRuntimeAgentDef {
-	const { role, fm, integrationDir, webTools, notesDir, options } = params;
+	const { role, fm, integrationDir, webTools, waitTool, notesDir, options } = params;
 	const builtinDef = role ? BUILTIN_DEFAULTS[role] : undefined;
 	const ext = (rel: string) => path.resolve(integrationDir, "extensions", rel);
 	const guardrailsIndex = ext("guardrails/index.ts");
@@ -1892,7 +1909,7 @@ function compileAgentDef(params: {
 	// Expand excludeTools (portable tokens + explicit names)
 	const excluded: string[] = [];
 	for (const ex of fm.excludeTools ?? []) {
-		for (const t of expandPiToolToken(ex, webTools)) {
+		for (const t of expandPiToolToken(ex, webTools, waitTool)) {
 			if (!excluded.includes(t)) excluded.push(t);
 		}
 	}
@@ -1907,7 +1924,7 @@ function compileAgentDef(params: {
 
 	if (fm.tools && fm.tools.length > 0) {
 		for (const tok of fm.tools) {
-			for (const expanded of expandPiToolToken(tok, webTools)) {
+			for (const expanded of expandPiToolToken(tok, webTools, waitTool)) {
 				pushTool(expanded);
 			}
 		}
@@ -1927,7 +1944,7 @@ function compileAgentDef(params: {
 			"shell_list",
 			// pi-subagents' wait: the shell lists running bash_bg tasks as its background work. Not
 			// wake_later: a child's timer dies with its turn, and nothing waits on it.
-			"bg_wait",
+			waitTool,
 			"contact_supervisor",
 		]) {
 			pushTool(t);
@@ -2008,14 +2025,27 @@ function compileAgentDef(params: {
 	return def;
 }
 
-function buildRolePrompt(role: DeckhandAgentRole, profile: LoadedUserAgentProfile): { systemPrompt: string; bodyCustomized: boolean } {
+function buildRolePrompt(
+	role: DeckhandAgentRole,
+	profile: LoadedUserAgentProfile,
+	waitTool: "subagent_wait" | "bg_wait" = "subagent_wait",
+): { systemPrompt: string; bodyCustomized: boolean } {
 	if (profile.bodyCustomized) {
-		const candidate = composeSystemPrompt(role, profile.body);
+		const candidate = composeSystemPrompt(role, profile.body, waitTool);
 		if (isValidSystemPrompt(candidate)) {
 			return { systemPrompt: candidate, bodyCustomized: true };
 		}
 	}
-	return { systemPrompt: composeSystemPrompt(role, defaultAgentBody(role)), bodyCustomized: false };
+	return { systemPrompt: composeSystemPrompt(role, defaultAgentBody(role), waitTool), bodyCustomized: false };
+}
+
+/**
+ * Resolves the pi-subagents wait tool name for this session: `subagent_wait` on pi-subagents 0.91+
+ * (and by default when tools are unknown), falling back to `bg_wait` only when an older pi-subagents
+ * explicitly registers `bg_wait` without `subagent_wait`.
+ */
+export function resolveSubagentWaitTool(availableTools?: ReadonlySet<string>): "subagent_wait" | "bg_wait" {
+	return availableTools?.has("bg_wait") && !availableTools.has("subagent_wait") ? "bg_wait" : "subagent_wait";
 }
 
 /**
@@ -2034,6 +2064,7 @@ export function deckhandAgentSpecs(
 	const webTools = availableTools
 		? RESEARCHER_WEB_TOOLS.filter((name) => availableTools.has(name))
 		: [...RESEARCHER_WEB_TOOLS];
+	const waitTool = resolveSubagentWaitTool(availableTools);
 
 	const off = launchOmissions();
 	if (off.has("*")) return [];
@@ -2046,7 +2077,7 @@ export function deckhandAgentSpecs(
 		const prof = profiles[role];
 		if (!matchesPiHarness(prof.frontmatter.harnesses)) continue;
 		if (!matchesProjectScope(prof.frontmatter.projects, options?.cwd)) continue;
-		const prompt = buildRolePrompt(role, prof);
+		const prompt = buildRolePrompt(role, prof, waitTool);
 		specs.push({
 			name: `deckhand.${role}`,
 			definition: compileAgentDef({
@@ -2058,6 +2089,7 @@ export function deckhandAgentSpecs(
 				fm: prof.frontmatter,
 				integrationDir,
 				webTools,
+				waitTool,
 				notesDir,
 				options,
 			}),
@@ -2080,6 +2112,7 @@ export function deckhandAgentSpecs(
 				fm: custom.frontmatter,
 				integrationDir,
 				webTools,
+				waitTool,
 				notesDir,
 				options,
 			}),

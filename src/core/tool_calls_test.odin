@@ -695,9 +695,11 @@ tool_call_facts_observable_not_intent :: proc(t: ^testing.T) {
 		return tr.rows[1].facts
 	}
 	poll := pair(t, "shell_list", "ok")
-	watch := pair(t, "bg_wait", "ok")
+	watch := pair(t, "subagent_wait", "ok")
+	legacy_watch := pair(t, "bg_wait", "ok")
 	testing.expect(t, poll.execution_mode == .Foreground && poll.mechanism == .Repeated_Foreground_Poll)
 	testing.expect(t, watch.execution_mode == .Foreground && watch.mechanism == .Explicit_Watch_Wait)
+	testing.expect(t, legacy_watch.execution_mode == .Foreground && legacy_watch.mechanism == .Explicit_Watch_Wait)
 	testing.expect(t, pair(t, "monitor", "ok").mechanism == .Explicit_Watch_Wait)
 	testing.expect(t, pair(t, "bash_bg", "ok").execution_mode == .Background)
 	// A command, status message or diagnostic cannot establish why the caller waited or failed.

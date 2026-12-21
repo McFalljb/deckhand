@@ -21,7 +21,7 @@ git -C <wt> rev-parse HEAD                 # HEAD: the review covers this commit
 ```
 
 ## 3. Pick the reviewer model
-A different model from the author's, ideally a different provider. `deckhand.reviewer` defaults to `crossProvider: true`, automatically preferring a different subscription provider (`claude-bridge/*`, `antigravity/*`, `openai-codex/*`) from the parent when no explicit model is set (never silently selecting a direct paid API key). Narrow-lens fast/low-cost reviewers (e.g., `opencode-go/*`, Gemini Helium) are also an option alongside cross-provider frontier reviewers when a focused lens fits — choose by depth vs breadth without forcing them. List options with `subagent({ action: "models" })` or `pi --list-models`. Pass `model: "provider/id:high"` to override for one run, or pin `model`, `thinking`, `fallbackModels`, and `crossProvider` in `<main folder>/instructions/agents/reviewer.md` (YAML frontmatter, editable in **Atlas → Instructions & Skills → Subagent Profiles**).
+A different model from the author's, ideally a different provider. `deckhand.reviewer` defaults to `crossProvider: true`, automatically preferring a different subscription provider (`claude-bridge/*`, `antigravity/*`, `openai-codex/*`) from the parent when no explicit model is set (never silently selecting a direct paid API key). Narrow-lens fast/low-cost reviewers (e.g., `opencode-go/*`, Gemini Helium) are also an option alongside cross-provider frontier reviewers when a focused lens fits — choose by depth vs breadth without forcing them. List options with `/subagents-models` or `pi --list-models`. Pass `model: "provider/id:high"` to override for one run, or pin `model`, `thinking`, `fallbackModels`, and `crossProvider` in `<main folder>/instructions/agents/reviewer.md` (YAML frontmatter, editable in **Atlas → Instructions & Skills → Subagent Profiles**).
 If no other provider is configured, say so instead of quietly using the author's model.
 
 ## 4. Brief
@@ -58,7 +58,7 @@ Read the code yourself and mark each finding **confirmed**, **plausible** (needs
 
 ## 7. Fix, re-review (cap: 2 rounds), and automatic simplification
 - Send accepted fixes to the **original** worker (with a failing test first for each accepted behavioral bug):
-  `subagent({ action: "resume", id: "<worker run id>", message: "<accepted findings and fix>" })`.
-- Round 2 covers only the fix diff and still-open findings (fresh `deckhand.reviewer` or `resume` with the new HEAD and round-1 resolutions).
+  `subagent_resume({ id: "<worker run id>", message: "<accepted findings and fix>" })`.
+- Round 2 covers only the fix diff and still-open findings (fresh `deckhand.reviewer` or `subagent_resume` with the new HEAD and round-1 resolutions).
 - **Automatic Simplifier trigger:** If round 2 still surfaces **multiple confirmed P0/P1 issues** or **structural/recurring issues** (or earlier if fixes are layering patches onto patches instead of converging), **do not start a round 3 patch cycle**. Instead, load skill `simplify` and run `deckhand.simplifier` against the original goal, full diff, and review history. Present its simplification/pivot proposal (or `keep-current` verdict) alongside the open findings to the user before writing more patches.
 - Otherwise stop after round 2, list leftover P2 polish, wait for CI to go green, and ask the user before merging.

@@ -150,13 +150,19 @@ test("bundled agent specs, default bodies, pi footers, web-tool filtering, and r
 
 	// Writer vs read-only roles & tools.
 	assert.equal(byName["deckhand.worker"].acceptanceRole, "writer");
-	for (const t of ["edit", "write", "bash_bg", "monitor", "shell_stop", "shell_list", "bg_wait"]) assert.ok(byName["deckhand.worker"].tools?.includes(t), t);
+	for (const t of ["edit", "write", "bash_bg", "monitor", "shell_stop", "shell_list", "subagent_wait"]) assert.ok(byName["deckhand.worker"].tools?.includes(t), t);
+	assert.ok(!byName["deckhand.worker"].tools?.includes("bg_wait"));
 	assert.ok(!byName["deckhand.worker"].tools?.includes("wake_later"));
 	assert.ok(byName["deckhand.worker"].skills?.includes("worktree-discipline"));
 
+	// Legacy pi-subagents (<=0.90) fallback: when bg_wait is registered without subagent_wait, worker uses bg_wait.
+	const legacyWorker = deckhandAgentSpecs(ROOT, new Set(["read", "bash", "bg_wait"])).find((s) => s.name === "deckhand.worker")!.definition;
+	assert.ok(legacyWorker.tools?.includes("bg_wait") && !legacyWorker.tools?.includes("subagent_wait"));
+	assert.match(legacyWorker.systemPrompt, /blocking `bg_wait\(\{ stopOnAttention: false \}\)`/);
+
 	for (const ro of ["deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]) {
 		assert.equal(byName[ro].acceptanceRole, "read-only", ro);
-		for (const forbid of ["edit", "write", "bash_bg", "bg_wait"]) assert.ok(!byName[ro].tools?.includes(forbid), `${ro} !${forbid}`);
+		for (const forbid of ["edit", "write", "bash_bg", "subagent_wait", "bg_wait"]) assert.ok(!byName[ro].tools?.includes(forbid), `${ro} !${forbid}`);
 		assert.equal(byName[ro].thinking, "high");
 		assert.equal(byName[ro].defaultContext, "fresh");
 		assert.ok(byName[ro].subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
@@ -196,12 +202,12 @@ test("bundled agent specs, default bodies, pi footers, web-tool filtering, and r
 	const wp = byName["deckhand.worker"].systemPrompt;
 	for (const re of [
 		/contact_supervisor/, /bash_bg/, /shell_stop/, /## Result/,
-		/Start long builds and test runs with `bash_bg`, keep working, then collect them before you report with blocking `bg_wait\(\{ stopOnAttention: false \}\)`\. It returns when the first running task ends/,
+		/Start long builds and test runs with `bash_bg`, keep working, then collect them before you report with blocking `subagent_wait\(\{ stopOnAttention: false \}\)`\. It returns when the first running task ends/,
 		/Call it again for the next one/,
 		/Use `all: true` only when every running task is work that will end; `shell_stop` servers and watchers you no longer need\./,
-		/If `bg_wait` says there is nothing to wait for while `shell_list` shows your tasks running .*wait in blocking `bash` instead: `while kill -0 <pid>; do sleep 5; done`/,
+		/If `subagent_wait` says there is nothing to wait for while `shell_list` shows your tasks running .*wait in blocking `bash` instead: `while kill -0 <pid>; do sleep 5; done`/,
 		/your `bash_bg` tasks still die with you/,
-		/wait for them with `bg_wait` or `shell_stop` them first/,
+		/wait for them with `subagent_wait` or `shell_stop` them first/,
 	]) assert.match(wp, re);
 	assert.doesNotMatch(wp, /`all: true` for every task|Run long builds and test runs in plain `bash`|belongs in plain `bash`, not `bash_bg`/);
 	for (const ro of ["deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]) assert.match(byName[ro].systemPrompt, /Scratch files only under `\$DECKHAND_SCRATCH`\./, ro);

@@ -3538,7 +3538,7 @@ test("agy 1.5.32+ native AGY_CLI_AUTO_COMPACT_OVERRIDE, available_commands_updat
 	{
 		const fMan = fake();
 		const aMan = signedInAccountsEnv({ FAKE_AGY_LOG: fMan.log, FAKE_AGY_VERSION: "1.6.1", FAKE_AGY_COMMANDS: "plan,learn,usage" });
-		noteAgySeen(aMan.root, FAKE_AGY, "1.6.1");
+		noteAgySeen(aMan.root, AGY, "1.6.1");
 		await withEnv(aMan.env, async () => {
 			const pi = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: 600_000 } }));
 			await pi.start();
@@ -3607,14 +3607,20 @@ test("agy 1.5.32+ native AGY_CLI_AUTO_COMPACT_OVERRIDE, available_commands_updat
 				assert.equal(fNat.read().filter((m) => Array.isArray(m.argv)).length, 2, "no redundant recycle when threshold unchanged");
 				// Turn 4 with changed threshold (500k reserve -> 500k threshold): recycles via session/resume with 500000
 				reserve = 500_000;
-				const a4 = await turn("nativecompact");
-				assert.equal(a4.responseId, a1.responseId, "threshold-change recycle preserves session via session/resume");
+				// Sub-threshold thoughtTokens swing (62k -> 40k) must NOT false-trigger native compaction
+				const a4a = await turn("nativecompact:62000,40000");
+				assert.equal(a4a.responseId, a1.responseId, "threshold-change recycle preserves session via session/resume");
 				const starts4 = fNat.read().filter((m) => Array.isArray(m.argv));
 				assert.equal(starts4.length, 3);
 				assert.equal(starts4[2].env?.AGY_CLI_AUTO_COMPACT_OVERRIDE, "500000");
+				const thoughts4a = a4a.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
+				assert.doesNotMatch(thoughts4a, /auto-compacted context/, "sub-threshold drop never false-triggers native compaction");
+				assert.equal(emitted.length, 0, "sub-threshold drop never emits AGY_COMPACTED_EVENT");
+				// Real near-threshold native compaction drop (515k -> 95k) triggers note + deferred onCompacted
+				const a4 = await turn("nativecompact:515000,95000");
 				assert.equal(compactPrompts(fNat).length, 0, "no /compact prompt sent during native auto-compaction");
 				const thoughts = a4.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
-				assert.match(thoughts, /Antigravity auto-compacted context \(415,000 → 95,000 tokens\)/);
+				assert.match(thoughts, /Antigravity auto-compacted context \(515,000 → 95,000 tokens\)/);
 				assert.ok(emitted.some((e) => e?.deferred === true), "native compaction drop emits deferred AGY_COMPACTED_EVENT");
 			} finally {
 				await pi.fire("session_shutdown");
@@ -3623,5 +3629,127 @@ test("agy 1.5.32+ native AGY_CLI_AUTO_COMPACT_OVERRIDE, available_commands_updat
 		W.hit("native_override_recycle_and_drop");
 	}
 
-	W.assertAll(["env_override_scrub_and_set", "unadvertised_compact_guarded", "manual_compact_detach_fallback", "native_override_recycle_and_drop"]);
+	// 5. Review fixes:
+	//    - Model switch from 200k model to 1M model uses new model's window (never stale previous model's contextSize)
+	//    - Native compaction during a turn with changed system prompt sections preserves the section-hash reset (next turn re-sends delta)
+	//    - DECKHAND_NO_TOOLS=1 on agy 1.6.1 receives AGY_CLI_AUTO_COMPACT_OVERRIDE on turn 1 (no wasteful recycle on turn 2)
+	//    - unverified slash /compact clears observedContextUsed so next turn's smaller usage_update does not double-fire native compaction
+	{
+		// 5a. Model switch 200k -> 1M computes 400k immediately without stale 200k contextSize
+		const fSw = fake();
+		const aSw = signedInAccountsEnv({ FAKE_AGY_LOG: fSw.log, FAKE_AGY_VERSION: "1.6.1", FAKE_AGY_COMMANDS: "plan,learn,usage" });
+		noteAgySeen(aSw.root, AGY, "1.6.1");
+		await withEnv(aSw.env, async () => {
+			const pi = await loadExtension(() => ({
+				compaction: {
+					enabled: true,
+					reserveTokens: 16_384,
+					modelOverrides: { "antigravity/gemini-3.8-pro": { reserveTokens: 600_000 } },
+				},
+			}));
+			await pi.start();
+			try {
+				const p = prov(pi, "antigravity");
+				const smallModel = { ...MODEL, id: "gemini-3.8-flash", contextWindow: 200_000 };
+				const bigModel = { ...MODEL, id: "gemini-3.8-pro", contextWindow: 1_000_000 };
+				const m1 = user("occupancy:170000/200000");
+				const r1 = await drive(p.streamSimple(smallModel, { messages: [SYS, m1] }, { sessionId: "sw-1" }));
+				assert.equal(r1.msg.stopReason, "stop");
+				const starts1 = fSw.read().filter((m) => Array.isArray(m.argv));
+				assert.equal(starts1.length, 1);
+				assert.equal(starts1[0].env?.AGY_CLI_AUTO_COMPACT_OVERRIDE, String(200_000 - 16_384));
+				// Switch to 1M model: must immediately recycle with 400000, NOT stale 200k-derived value
+				const m2 = user("switched to 1M");
+				const r2 = await drive(p.streamSimple(bigModel, { messages: [SYS, m1, r1.msg, m2] }, { sessionId: "sw-1" }));
+				assert.equal(r2.msg.stopReason, "stop");
+				assert.equal(r2.msg.responseId, r1.msg.responseId);
+				const starts2 = fSw.read().filter((m) => Array.isArray(m.argv));
+				assert.equal(starts2.length, 2);
+				assert.equal(starts2[1].env?.AGY_CLI_AUTO_COMPACT_OVERRIDE, "400000");
+			} finally {
+				await pi.fire("session_shutdown");
+			}
+		});
+
+		// 5b. Native compaction on a turn carrying changed system-prompt sections preserves reset (next turn re-sends delta)
+		const ledSec = makeDir("sec-nat-");
+		const rSec = rig(
+			{ FAKE_AGY_VERSION: "1.6.1", FAKE_AGY_COMMANDS: "plan,learn,usage" },
+			{
+				ledgerDir: ledSec,
+				compactionThreshold: () => 400_000,
+				launch: (_k, opts) => ({
+					env: {
+						...rSecEnv,
+						...(opts?.autoCompactThreshold ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: String(opts.autoCompactThreshold) } : {}),
+					},
+				}),
+			},
+		);
+		const rSecEnv = rSec.f.env;
+		try {
+			const sysV1 = "Base instructions.\n\n<available_skills>\n<skill><name>a</name><description>v1</description></skill>\n</available_skills>";
+			const sysV2 = "Base instructions.\n\n<available_skills>\n<skill><name>a</name><description>v2</description></skill>\n</available_skills>";
+			const msgs: any[] = [];
+			const runWithSys = async (text: string, systemPrompt: string) => {
+				msgs.push(user(text));
+				const res = await drive(rSec.ag.provider.streamSimple(MODEL, { systemPrompt, messages: [...msgs] }, { sessionId: "pi-1" }));
+				assertStreamContract(res.events, res.msg, { allowToolCalls: false });
+				msgs.push(res.msg);
+				return res;
+			};
+			await runWithSys("turn 1", sysV1);
+			// Turn 2 sends changed section v2 AND triggers native compaction drop during the same turn
+			await runWithSys("nativecompact:415000,95000", sysV2);
+			// Turn 3 with same sysV2 must re-send the v2 delta because native compaction reset section hashes to base (v1)
+			await runWithSys("turn 3 after native compact", sysV2);
+			const prompts = rSec.f.read().filter((m) => m.method === "session/prompt");
+			const p3Text = prompts.at(-1).params.prompt.map((b: any) => b.text).join("\n");
+			assert.match(p3Text, /<description>v2<\/description>/, "turn after native compaction re-sends changed section delta");
+		} finally {
+			await rSec.ag.closeAll();
+		}
+
+		// 5c. DECKHAND_NO_TOOLS=1 on agy 1.6.1 receives AGY_CLI_AUTO_COMPACT_OVERRIDE on turn 1 with no wasteful recycle
+		const fNt = fake();
+		const aNt = signedInAccountsEnv({ FAKE_AGY_LOG: fNt.log, FAKE_AGY_VERSION: "1.6.1", FAKE_AGY_COMMANDS: "plan,learn,usage", DECKHAND_NO_TOOLS: "1" });
+		noteAgySeen(aNt.root, AGY, "1.6.1");
+		await withEnv(aNt.env, async () => {
+			const pi = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: 600_000 } }));
+			await pi.start();
+			try {
+				const { turn } = extensionConversation(pi);
+				await turn("notools turn 1");
+				await turn("notools turn 2");
+				const starts = fNt.read().filter((m) => Array.isArray(m.argv));
+				assert.equal(starts.length, 1, "DECKHAND_NO_TOOLS=1 does not wastefully recycle on turn 2");
+				assert.equal(starts[0].env?.AGY_CLI_AUTO_COMPACT_OVERRIDE, "400000");
+			} finally {
+				await pi.fire("session_shutdown");
+			}
+		});
+
+		// 5d. unverified slash /compact clears observedContextUsed so next turn's smaller usage_update does not double-fire
+		const unvEvents: any[] = [];
+		const rUnv = rig(
+			{ FAKE_AGY_COMPACT: "no-usage" },
+			{ compactionThreshold: () => 400_000, onCompacted: (ev) => unvEvents.push(ev) },
+		);
+		try {
+			const t1 = await rUnv.turn("occupancy:410000");
+			assert.equal(unvEvents.length, 0);
+			const man = await rUnv.ag.compact("pi-1", MODEL.id, t1.msg);
+			assert.equal(man.status, "unverified");
+			const t2 = await rUnv.turn("occupancy:95000");
+			const thoughts2 = t2.msg.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
+			assert.doesNotMatch(thoughts2, /auto-compacted context/, "unverified /compact does not trigger spurious native drop on next turn");
+			assert.equal(unvEvents.length, 0);
+		} finally {
+			await rUnv.ag.closeAll();
+		}
+
+		W.hit("review_fixes_all_five");
+	}
+
+	W.assertAll(["env_override_scrub_and_set", "unadvertised_compact_guarded", "manual_compact_detach_fallback", "native_override_recycle_and_drop", "review_fixes_all_five"]);
 });

@@ -999,9 +999,21 @@ export function createAntigravity(o: AntigravityOptions) {
 	const canAutoCompactViaSlash = (st: SessionState, agy: AgySession, threshold: number | undefined): boolean =>
 		agy.supportsCompactCommand && !hasMatchingNativeAutoCompact(st, agy, threshold);
 
-	const isNativeCompactDrop = (prev: number | undefined, used: number, threshold: number | undefined): boolean => {
+	const isNativeCompactDrop = (
+		prev: number | undefined,
+		used: number,
+		threshold: number | undefined,
+		window: number,
+		nativeOverrideActive: boolean,
+	): boolean => {
 		if (prev === undefined || prev <= 0 || used <= 0 || used >= prev) return false;
-		const minPrev = threshold !== undefined ? Math.min(50_000, Math.max(10_000, Math.floor(threshold * 0.8))) : 50_000;
+		const defaultCeiling = Math.max(50_000, Math.floor(window * 0.45));
+		const minPrev =
+			threshold !== undefined && nativeOverrideActive
+				? Math.max(10_000, Math.floor(threshold * 0.85))
+				: threshold !== undefined
+					? Math.min(defaultCeiling, Math.max(10_000, Math.floor(threshold * 0.85)))
+					: defaultCeiling;
 		if (prev < minPrev) return false;
 		const minDrop = Math.min(20_000, Math.floor(minPrev * 0.4));
 		return prev - used >= minDrop && used <= prev * 0.7;
@@ -1133,7 +1145,7 @@ export function createAntigravity(o: AntigravityOptions) {
 
 		if (status === "compacted" || status === "unverified") {
 			resetSectionHashesOnCompact(st, agy.sessionId);
-			st.observedContextUsed = afterUsed;
+			st.observedContextUsed = status === "compacted" ? afterUsed : undefined;
 		}
 		if (status === "compacted" && afterUsed !== undefined) {
 			const threshold = o.compactionThreshold?.(modelId, effectiveContextWindow(modelId, agy.contextSize, contextWindow));
@@ -1895,7 +1907,8 @@ export function createAntigravity(o: AntigravityOptions) {
 			let gotLost = false;
 			let sessionSystemPrompt: string | undefined;
 			try {
-				const desiredCompact = desiredAutoCompactThreshold(model.id, st.agy?.contextSize, model.contextWindow);
+				const sameModel = st.agy?.currentModel === model.id;
+				const desiredCompact = desiredAutoCompactThreshold(model.id, sameModel ? st.agy?.contextSize : undefined, model.contextWindow);
 				const got = await ensureSession(st, plan, typeof options.apiKey === "string" ? options.apiKey : undefined, buildSystemPrompt, desiredCompact);
 				agy = got.agy;
 				gotLost = got.lost;
@@ -2075,8 +2088,11 @@ export function createAntigravity(o: AntigravityOptions) {
 							if (hasUsage && agy.contextUsed !== undefined) {
 								const prevUsed = st!.observedContextUsed;
 								st!.observedContextUsed = agy.contextUsed;
-								const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
-								if (isNativeCompactDrop(prevUsed, agy.contextUsed, threshold)) {
+								const win = effectiveContextWindow(model.id, agy.contextSize, model.contextWindow);
+								const threshold = o.compactionThreshold?.(model.id, win);
+								const nativeActive = hasMatchingNativeAutoCompact(st!, agy, threshold);
+								if (isNativeCompactDrop(prevUsed, agy.contextUsed, threshold, win, nativeActive)) {
+									shouldRecordSections = false;
 									st!.compactHighWater = undefined;
 									resetSectionHashesOnCompact(st!, agy.sessionId);
 									ans?.note(`↻ Antigravity auto-compacted context (${prevUsed!.toLocaleString("en-US")} → ${agy.contextUsed.toLocaleString("en-US")} tokens)`);

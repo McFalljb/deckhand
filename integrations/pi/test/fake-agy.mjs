@@ -1195,8 +1195,11 @@ function serve() {
 		update(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "completed", content: [{ type: "content", content: { type: "text", text: "# readme" } }] });
 		update(sid, { sessionUpdate: "plan", entries: [{ content: "Answer", priority: "medium", status: "in_progress" }] });
 		update(sid, { sessionUpdate: "available_commands_update", availableCommands: availableCommandsList() });
-		if (/nativecompact/.test(said)) {
-			const [fromUsed, toUsed] = (env.FAKE_AGY_NATIVE_COMPACT_DROP ?? "415000,95000").split(",").map((x) => Number(x.trim()));
+		const ncMatch = /nativecompact(?::(\d+),(\d+))?/.exec(said);
+		if (ncMatch) {
+			const fallback = (env.FAKE_AGY_NATIVE_COMPACT_DROP ?? "515000,95000").split(",").map((x) => Number(x.trim()));
+			const fromUsed = ncMatch[1] ? Number(ncMatch[1]) : fallback[0];
+			const toUsed = ncMatch[2] ? Number(ncMatch[2]) : fallback[1];
 			update(sid, { sessionUpdate: "usage_update", used: fromUsed, size: 1_000_000 });
 			update(sid, { sessionUpdate: "usage_update", used: toUsed, size: 1_000_000 });
 		}

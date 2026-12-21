@@ -325,7 +325,10 @@ export class AgySession {
 		const opt = configOption(this.configOptions, "model");
 		if (!opt) throw new AcpError(`This Antigravity session offers no model choice, so it cannot run '${modelId}': pick Antigravity (agy's default model) in /model`);
 		if (!selectValues(opt).some((v) => v.value === modelId)) throw new AcpError(`Antigravity model '${modelId}' is not available for this account: pick another in /model`);
-		if (opt.currentValue !== modelId) await this.setConfig(opt.id, modelId);
+		if (opt.currentValue !== modelId) {
+			await this.setConfig(opt.id, modelId);
+			this.contextSize = undefined;
+		}
 	}
 
 	/** Thinking: pi's level when agy's `thought_level` option has a value of that name (or "off" when pi turns thinking off and agy offers "off"). */

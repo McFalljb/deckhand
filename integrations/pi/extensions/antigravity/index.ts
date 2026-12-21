@@ -180,7 +180,7 @@ export default function antigravity(pi: ExtensionAPI) {
 		// Only provider sessions can mount the deckhand-pi MCP bridge, not the standalone delegate.
 		const piAgent = agentFlags && !noTools && opts.piAgent === true;
 		const autoCompactThreshold =
-			!login && opts?.session === true && !noTools && supportsAutoCompactOverride(knownVersion) &&
+			!login && opts?.session === true && supportsAutoCompactOverride(knownVersion) &&
 			typeof opts.autoCompactThreshold === "number" && Number.isSafeInteger(opts.autoCompactThreshold) && opts.autoCompactThreshold > 0
 				? opts.autoCompactThreshold
 				: undefined;

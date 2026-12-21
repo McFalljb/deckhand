@@ -29,7 +29,8 @@ use objc2_metal::{
     MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction, MTLCreateSystemDefaultDevice,
     MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLGPUFamily,
     MTLLibrary, MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLRenderPassDescriptor, MTLRenderPipelineColorAttachmentDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState,
     MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
     MTLTextureUsage, MTLViewport,
 };
@@ -361,7 +362,8 @@ impl MetalRenderer {
             MTLPixelFormat::BGRA8Unorm,
             true,
         )?;
-        // DECKHAND: Zero-copy BGRA8 surface pipeline (IOSurface -> CVPixelBuffer).
+        // DECKHAND: Zero-copy BGRA8 surface pipeline (IOSurface -> CVPixelBuffer), premultiplied
+        // alpha (configure_bgra_surface_blend).
         let bgra_surfaces_pipeline_state = build_pipeline_state(
             &device,
             &library,
@@ -536,13 +538,13 @@ impl MetalRenderer {
 
         if self.presents_with_transaction {
             command_buffer.commit();
-            crate::deckhand_metal::notify_post_commit(&self.command_queue); // DECKHAND:
+            crate::deckhand_metal::notify_post_commit(&self.command_queue, &command_buffer); // DECKHAND:
             command_buffer.waitUntilScheduled();
             drawable.present();
         } else {
             command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
             command_buffer.commit();
-            crate::deckhand_metal::notify_post_commit(&self.command_queue); // DECKHAND:
+            crate::deckhand_metal::notify_post_commit(&self.command_queue, &command_buffer); // DECKHAND:
         }
     }
 
@@ -680,7 +682,7 @@ impl MetalRenderer {
         }
 
         command_buffer.commit();
-        crate::deckhand_metal::notify_post_commit(&self.command_queue); // DECKHAND:
+        crate::deckhand_metal::notify_post_commit(&self.command_queue, &command_buffer); // DECKHAND:
         command_buffer.waitUntilCompleted();
 
         read_texture_to_image(&target_texture)
@@ -732,7 +734,7 @@ impl MetalRenderer {
             // Commit without waiting, mirroring presentation to a real window where
             // the CPU doesn't block on the GPU.
             command_buffer.commit();
-            crate::deckhand_metal::notify_post_commit(&self.command_queue); // DECKHAND:
+            crate::deckhand_metal::notify_post_commit(&self.command_queue, &command_buffer); // DECKHAND:
             Ok(command_buffer)
         })
     }
@@ -1478,11 +1480,25 @@ fn build_pipeline_state(
     color_attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
     color_attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
     crate::fast::rounded_clip::configure_native_hole_blend(label, &color_attachment);
+    configure_bgra_surface_blend(label, &color_attachment); // DECKHAND:
     descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
 
     device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
         .with_context(|| format!("creating {label} render pipeline"))
+}
+
+/// DECKHAND: BGRA8 surfaces hold premultiplied alpha, as macOS IOSurfaces do (CEF's off-screen
+/// frames, an engine's frame ring), while every other GPUI fragment returns straight alpha. So
+/// their color is added as it is, never multiplied by its alpha again; the other three factors
+/// are the ones build_pipeline_state sets (One, OneMinusSourceAlpha, OneMinusSourceAlpha).
+fn configure_bgra_surface_blend(
+    label: &str,
+    attachment: &MTLRenderPipelineColorAttachmentDescriptor,
+) {
+    if label == "bgra_surfaces" {
+        attachment.setSourceRGBBlendFactor(MTLBlendFactor::One);
+    }
 }
 
 fn build_depth_stencil_state(

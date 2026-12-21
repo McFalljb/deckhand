@@ -980,6 +980,9 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
 }
 
 // DECKHAND: Direct zero-copy BGRA8 surface fragment shader (IOSurface -> CVPixelBuffer).
+// The texture holds premultiplied alpha and so does the returned color, unlike every other
+// fragment here (straight alpha): the "bgra_surfaces" pipeline blends it with a source factor of
+// One, and the rounded clip scales rgb with alpha (fast/rounded_clip_shader.rs).
 fragment float4 surface_bgra_fragment(SurfaceFragmentInput input [[stage_in]],
                                       texture2d<float> bgra_texture
                                       [[texture(SurfaceInputIndex_YTexture)]]) {

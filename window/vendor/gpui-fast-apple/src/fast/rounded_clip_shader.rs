@@ -1,6 +1,7 @@
 // Modified by Longbridge for gpui-fast.
 //! Build-time injection keeps the upstream Metal shader source unchanged.
 //! Path tiles apply clip coverage directly to their straight-alpha output.
+//! DECKHAND: BGRA8 surfaces return premultiplied alpha, so coverage scales their rgb too.
 
 pub fn source(source: &str) -> String {
     let mut source = source.to_owned();
@@ -34,7 +35,7 @@ pub fn source(source: &str) -> String {
             }
         }
         let body = &source[body_start + 1..body_end];
-        let body = mask_returns(body);
+        let body = mask_returns(body, name == "surface_bgra_fragment"); // DECKHAND: premultiplied
         source.replace_range(body_start + 1..body_end, &body);
         source.insert_str(signature_end, ", constant FastRoundedClip *fast_clip_shapes [[buffer(28)]], constant uint &fast_clip_enabled [[buffer(29)]]");
     }
@@ -84,7 +85,7 @@ pub fn stage(input: impl AsRef<std::path::Path>, output: impl AsRef<std::path::P
     std::fs::write(output, source(&std::fs::read_to_string(input).unwrap())).unwrap();
 }
 
-fn mask_returns(body: &str) -> String {
+fn mask_returns(body: &str, premultiplied: bool) -> String {
     let mut result = String::new();
     let mut remaining = body;
     while let Some(start) = remaining.find("return ") {
@@ -93,7 +94,7 @@ fn mask_returns(body: &str) -> String {
                 .find(';')
                 .expect("fragment return semicolon");
         result.push_str(&remaining[..start]);
-        result.push_str(&format!("return fast_rounded_clip_color({}, input.position.xy, fast_clip_shapes, fast_clip_enabled, false);", &remaining[start + 7..end]));
+        result.push_str(&format!("return fast_rounded_clip_color({}, input.position.xy, fast_clip_shapes, fast_clip_enabled, {premultiplied});", &remaining[start + 7..end]));
         remaining = &remaining[end + 1..];
     }
     result.push_str(remaining);

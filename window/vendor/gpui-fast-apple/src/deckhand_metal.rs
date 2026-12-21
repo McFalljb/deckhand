@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLCommandQueue, MTLDevice};
+use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue, MTLDevice};
 use parking_lot::RwLock;
 
 /// Raw Objective-C Metal handles (`id<MTLDevice>`, its `registryID`, and the shared
@@ -94,6 +94,15 @@ pub fn metal_handles() -> Option<MetalHandles> {
     RETAINED_HANDLES.read().as_ref().map(|h| h.raw)
 }
 
+/// Installs `next` and hands back the list it replaces. The caller drops that one with the lock
+/// released: a hook's closure may own another hook's [`PostCommitGuard`], whose drop locks again.
+#[must_use]
+fn replace_hooks(guard: &mut Option<HookList>, next: Vec<(u64, PostCommitHook)>) -> Option<HookList> {
+    HOOK_COUNT.store(next.len(), Ordering::Release);
+    let next = (!next.is_empty()).then(|| Arc::from(next));
+    std::mem::replace(guard, next)
+}
+
 /// Registers a callback invoked immediately after every GPUI Metal frame `commit()`.
 /// Dropping the returned [`PostCommitGuard`] unregisters the callback.
 pub fn register_post_commit_hook(
@@ -107,9 +116,9 @@ pub fn register_post_commit_hook(
         .map(|list| list.iter().cloned().collect())
         .unwrap_or_default();
     next.push((id, hook));
-    let len = next.len();
-    *guard = Some(Arc::from(next));
-    HOOK_COUNT.store(len, Ordering::Release);
+    let old = replace_hooks(&mut guard, next);
+    drop(guard);
+    drop(old);
     PostCommitGuard { id }
 }
 
@@ -123,18 +132,23 @@ fn unregister_post_commit_hook(id: u64) {
         .filter(|(existing_id, _)| *existing_id != id)
         .cloned()
         .collect();
-    let len = next.len();
-    *guard = if len == 0 {
-        None
-    } else {
-        Some(Arc::from(next))
-    };
-    HOOK_COUNT.store(len, Ordering::Release);
+    let old = replace_hooks(&mut guard, next);
+    drop(guard);
+    drop(old);
 }
 
-/// Invoked by `MetalRenderer` strictly after `command_buffer.commit()`.
+/// Invoked by `MetalRenderer` strictly after `command_buffer.commit()`: a hook's own command
+/// buffer on the queue then completes after this frame's.
 #[inline]
-pub(crate) fn notify_post_commit(command_queue: &ProtocolObject<dyn MTLCommandQueue>) {
+pub(crate) fn notify_post_commit(
+    command_queue: &ProtocolObject<dyn MTLCommandQueue>,
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+) {
+    debug_assert!(
+        command_buffer.status().0 >= MTLCommandBufferStatus::Committed.0,
+        "notify_post_commit before the frame's commit(): {:?}",
+        command_buffer.status()
+    );
     // Fast path: 1 atomic load when no hook is installed (zero lock, zero allocation).
     if HOOK_COUNT.load(Ordering::Acquire) == 0 {
         return;

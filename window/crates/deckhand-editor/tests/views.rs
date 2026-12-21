@@ -368,7 +368,9 @@ fn a_file_opened_by_two_paths_is_one_document() {
     assert_eq!(desk.core.attached, [1, 2]);
     assert_eq!((desk.shown(&a), desk.shown(&b)), ("1text\n".into(), "1text\n".into()));
     let one = desk.document("/p/a.txt", 1);
-    assert_eq!(desk.document("/p/link.txt", 2), one, "one document under both paths from now on");
+    // asked for again by the other path: the core says once more that it is this file
+    let again = desk.document("/p/link.txt", 2);
+    desk.settle();
     // typed in either, at once and before any reply: both have it, and the core has it once
     desk.on(first, |w, cx| w.input("2", cx));
     let editor = desk.cx.update(|cx| b.read(cx).editor().clone());
@@ -378,8 +380,8 @@ fn a_file_opened_by_two_paths_is_one_document() {
         w.input("3", cx);
     });
     assert_eq!((desk.shown(&a), desk.shown(&b)), ("12text\n3".into(), "12text\n3".into()));
-    let states = desk.cx.update(|cx| [&one, &link].map(|d| (d.read(cx).sync().text().to_string(), d.read(cx).sync().dirty(), d.read(cx).sync().rev())));
-    assert_eq!(states[0], states[1]);
+    let states = desk.cx.update(|cx| [&one, &link, &again].map(|d| (d.read(cx).sync().text().to_string(), d.read(cx).sync().dirty(), d.read(cx).sync().rev())));
+    assert!(states[0] == states[1] && states[0] == states[2], "{states:?}");
     desk.settle();
     assert_eq!(desk.core.text, "12text\n3");
     assert_eq!(desk.unsaved().len(), 1);
@@ -397,6 +399,84 @@ fn a_file_opened_by_two_paths_is_one_document() {
     assert_eq!(desk.core.attached, [2]);
     desk.agent(AGENT, vec![Op::new(0, 2, "")]);
     assert_eq!(desk.shown(&b), "12text\n3");
+}
+
+/// A save makes the file anew under its own name: a hard link still has the old one, and is another
+/// document when it is opened again.
+#[test]
+fn a_hard_link_opened_after_a_save_is_a_document_of_its_own() {
+    let mut desk = Desk::new(Core::new("text\n"));
+    desk.links = vec!["/p/link.txt"];
+    let (window, view) = desk.editor("/p/a.txt");
+    let link = desk.document("/p/link.txt", 2);
+    desk.settle();
+    assert_eq!(desk.core.attached, [1, 2], "one document so far");
+    desk.cx.update(|cx| link.update(cx, |d, cx| d.act(cx, |s| s.close_tab(2, false))));
+    desk.on(window, |w, cx| {
+        w.input("new ", cx);
+        w.press("cmd-s", cx);
+    });
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("new text\n"));
+
+    let shown = desk.document("/p/link.txt", 2);
+    let (window, other) = desk.window(move |window, cx| CodeEditorView::new(shown, window, cx));
+    desk.settle();
+    assert_eq!((desk.shown(&other), desk.shown(&view)), ("text\n".into(), "new text\n".into()));
+    let editor = desk.cx.update(|cx| other.read(cx).editor().clone());
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        w.input("old ", cx);
+        w.press("cmd-s", cx);
+    });
+    desk.settle();
+    assert_eq!((desk.shown(&other), desk.shown(&view)), ("old text\n".into(), "new text\n".into()));
+    assert_eq!((desk.core.disk.as_deref(), desk.apart[0].1.disk.as_deref()), (Some("new text\n"), Some("old text\n")));
+}
+
+/// Two files with unsaved text that are one when the core is back. One had changed for that, so the
+/// text of both waits for the user, though an edit of the other was on its way.
+#[test]
+fn two_documents_that_became_one_file_wait_for_the_user_together() {
+    let mut desk = Desk::new(Core::new("text\n"));
+    desk.apart = vec![("/p/link.txt", Core::new("old\n"))];
+    desk.apart[0].1.id = 100;
+    let (first, a) = desk.editor("/p/a.txt");
+    desk.on(first, |w, cx| w.input("1", cx));
+    let (second, b) = {
+        let doc = desk.document("/p/link.txt", 2);
+        desk.window(move |window, cx| CodeEditorView::new(doc, window, cx))
+    };
+    desk.settle();
+    let editor = desk.cx.update(|cx| b.read(cx).editor().clone());
+    desk.on(second, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        w.input("2", cx);
+    });
+    desk.settle();
+    assert_eq!((desk.shown(&a), desk.shown(&b)), ("1text\n".into(), "2old\n".into()));
+
+    let store = desk.store.clone();
+    desk.cx.update(|cx| store.update(cx, |s, cx| s.link_lost(cx)));
+    desk.core.restart(false);
+    desk.apart.clear();
+    desk.cx.update(|cx| store.update(cx, |s, cx| s.link_up(false, cx)));
+    desk.core_step(); // a.txt is as it was: its edit goes out
+    assert!(matches!(desk.sent.borrow().back(), Some((_, DocCommand::DocEdit { .. }))));
+    desk.settle();
+    let text = desk.shown(&a);
+    assert!(text.contains('1') && text.contains('2') && text == desk.shown(&b), "{text:?} {:?}", desk.shown(&b));
+    for view in [&a, &b] {
+        desk.cx.update(|cx| {
+            let sync = view.read(cx).document().read(cx).sync();
+            sync.check().unwrap();
+            assert!(sync.conflict() && sync.dirty());
+        });
+    }
+    desk.on(first, |w, cx| w.click("keep", cx));
+    desk.settle();
+    assert_eq!((desk.shown(&b), &desk.core.text), (text.clone(), &text));
+    assert!(!desk.cx.update(|cx| b.read(cx).document().read(cx).sync().conflict()));
 }
 
 /// The core took both tabs' views away with the close of tab 0, before it was known that they are

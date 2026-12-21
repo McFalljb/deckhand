@@ -14,6 +14,10 @@
 //! rule (the lower link_serial's insert first at one place), then over what each view has not
 //! taken yet. A revision gap, a batch that does not fit, a stale base or a lost reply opens the
 //! document again and puts the unsent edits back on its text.
+//!
+//! When a core that has nothing of the unsaved text opened a file that had changed, the document is
+//! *held*: `conf` goes on following the core, but `text` is the user's alone, tied to it by nothing,
+//! and no edit or save waits or goes, until the user keeps the text, reloads, or closes the last tab.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -186,6 +190,13 @@ enum Item {
     Close { tab: u64, discard: bool },
 }
 
+impl Item {
+    /// It may go while the document is held: it neither needs our text in the core nor changes it.
+    fn passes_hold(&self) -> bool {
+        matches!(self, Item::Compare(_) | Item::Close { .. })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sent {
     Open {
@@ -224,8 +235,6 @@ pub struct Counts {
 
 pub struct DocSync {
     path: String,
-    /// Other paths of the same file that were opened too (a link's: [`Self::adopt`]).
-    aliases: Vec<String>,
     /// Each tab showing the document, and whether the core has its attachment.
     tabs: Vec<(u64, bool)>,
     /// The core still has an attachment for tab 0, whose view closed before the others: a doc_close
@@ -240,9 +249,9 @@ pub struct DocSync {
     readonly: bool,
     conflict: bool,
     missing: bool,
-    /// The file had changed when a core that knows nothing of our unsaved text opened it: that text
-    /// is held here, and no save goes, until the user decides.
-    disk_moved: bool,
+    /// The file had changed when a core that knows nothing of our unsaved text opened it: `text` is
+    /// that text, apart from `conf`, and the queue has only items that [`Item::passes_hold`].
+    held: bool,
     /// The file's text as last known (None: not known).
     disk: Option<Rope>,
     /// State's row, of a revision or a snapshot still on its way here.
@@ -292,7 +301,6 @@ impl DocSync {
     pub fn new(path: impl Into<String>, tab: u64) -> Self {
         Self {
             path: path.into(),
-            aliases: Vec::new(),
             tabs: vec![(tab, false)],
             stray_zero: false,
             online: true,
@@ -304,7 +312,7 @@ impl DocSync {
             readonly: false,
             conflict: false,
             missing: false,
-            disk_moved: false,
+            held: false,
             disk: None,
             row: None,
             eol: "\n".into(),
@@ -331,10 +339,6 @@ impl DocSync {
 
     pub fn path(&self) -> &str {
         &self.path
-    }
-    /// `path` names this document's file, as far as is known.
-    pub fn is_at(&self, path: &str) -> bool {
-        self.path == path || self.aliases.iter().any(|a| a == path)
     }
     /// 0 until the first snapshot.
     pub fn doc_id(&self) -> u64 {
@@ -366,7 +370,7 @@ impl DocSync {
     }
     /// The file changed on disk under unsaved edits.
     pub fn conflict(&self) -> bool {
-        self.conflict || self.disk_moved
+        self.conflict || self.held
     }
     /// The file is gone from disk; a save makes it again.
     pub fn missing(&self) -> bool {
@@ -378,17 +382,48 @@ impl DocSync {
     }
     /// Unsaved changes: the core's, or edits it has not got yet.
     pub fn dirty(&self) -> bool {
-        self.core_dirty || self.has_edits()
+        self.core_dirty || self.held || self.has_edits()
     }
     /// Everything the user did has reached the core.
     pub fn settled(&self) -> bool {
-        self.queue.is_empty() && self.sent.is_none() && !self.need_open
+        !self.held && self.queue.is_empty() && self.sent.is_none() && !self.need_open
     }
     pub fn tabs(&self) -> impl Iterator<Item = u64> + '_ {
         self.tabs.iter().map(|t| t.0)
     }
     fn has_edits(&self) -> bool {
         self.queue.iter().any(|i| matches!(i, Item::Edit { .. }))
+    }
+    fn front_out(&self) -> bool {
+        matches!(self.sent, Some((_, Sent::Front { .. })))
+    }
+
+    // ---- held ----
+
+    /// From now on `text` is the user's to decide about.
+    fn hold(&mut self) {
+        if self.front_out() && !self.queue.front().is_some_and(Item::passes_hold) {
+            self.lose_reply(); // whatever the core made of it, the next snapshot has it
+        }
+        self.unsure = false;
+        self.refused_edit = false;
+        self.burst = None;
+        self.queue.retain(Item::passes_hold);
+        if !std::mem::replace(&mut self.held, true) {
+            self.events.push(SyncEvent::Conflict);
+        }
+    }
+
+    /// The text is to be the document's: it goes as one edit of the core's, before anything that is
+    /// not out yet (a close must not go without it).
+    fn release_hold(&mut self) {
+        self.held = false;
+        let mine = ops::changes(&self.conf, &self.text);
+        if !mine.is_empty() {
+            self.last_group += 1;
+            self.queue.insert(usize::from(self.front_out()), Item::Edit { ops: mine, group: self.last_group });
+        }
+        self.assert_len();
     }
 
     // ---- views ----
@@ -433,11 +468,14 @@ impl DocSync {
         if mine.is_empty() {
             return true;
         }
-        let group = self.undo_group(&mine, now);
         ops::apply(&mut self.text, &mine);
         self.deliver(&mine, Some(view), false);
+        if self.held {
+            return true;
+        }
+        let group = self.undo_group(&mine, now);
         self.refused_edit = false;
-        let front_out = matches!(self.sent, Some((_, Sent::Front { .. }))) || self.unsure;
+        let front_out = self.front_out() || self.unsure;
         let joins = self.queue.len() > usize::from(front_out);
         match self.queue.back_mut() {
             Some(Item::Edit { ops, group: g }) if joins && *g == group => *ops = ops::compose(ops, &mine),
@@ -490,14 +528,20 @@ impl DocSync {
         self.queue.push_back(item);
     }
     /// Undoes this window's last step; other clients' edits stay. The text comes back as a patch.
+    /// Nothing while held: the core's steps are not of this text.
     pub fn undo(&mut self) {
-        self.ask(Item::Undo);
+        if !self.held {
+            self.ask(Item::Undo);
+        }
     }
+    /// As [`Self::undo`].
     pub fn redo(&mut self) {
-        self.ask(Item::Redo);
+        if !self.held {
+            self.ask(Item::Redo);
+        }
     }
     pub fn save(&mut self) {
-        if self.disk_moved {
+        if self.held {
             return self.events.push(SyncEvent::Conflict); // as the core answers one
         }
         self.refused_edit = false;
@@ -505,14 +549,23 @@ impl DocSync {
     }
     /// The file's text replaces the document's; the user chose it.
     pub fn reload(&mut self) {
+        if std::mem::take(&mut self.held) {
+            // given up now, not when the reply comes: what is typed from here on is on the core's text
+            let back = ops::changes(&self.text, &self.conf);
+            self.text = self.conf.clone();
+            self.deliver(&back, None, false);
+        }
         self.ask(Item::Reload);
     }
     /// The conflict goes and the text stays, unsaved: the next save writes over the file.
     pub fn keep_mine(&mut self) {
-        // one found here is not the core's: it has read the file as it is now
-        if !std::mem::take(&mut self.disk_moved) || self.conflict {
-            self.ask(Item::Keep);
+        if self.held {
+            self.release_hold();
+            if !self.conflict {
+                return; // one found here is not the core's: it has read the file as it is now
+            }
         }
+        self.ask(Item::Keep);
     }
     /// `against`: "disk" or "recovery"; the text comes as [`SyncEvent::Compared`].
     pub fn compare(&mut self, against: &str) {
@@ -625,20 +678,11 @@ impl DocSync {
         let doc_id = self.doc_id;
         loop {
             self.drop_empty_edits(); // one refused after another's batch left nothing of it
-            if self.refused_edit || self.disk_moved {
-                // an edit the core will not take, or that waits for the user: what may pass it
-                let last = self.tabs.len() == 1;
-                let passes = |i: &Item| match i {
-                    Item::Close { discard, .. } => *discard || self.disk_moved && !last,
-                    Item::Reload | Item::Compare(_) => self.disk_moved,
-                    _ => false,
-                };
-                match self.queue.iter().position(passes).and_then(|ix| self.queue.remove(ix)) {
-                    Some(item) => self.queue.push_front(item),
-                    // closed without a decision: the text goes to the core, which keeps it, unsaved
-                    None if self.disk_moved && !self.refused_edit && self.closing() => {}
-                    None => return None,
-                }
+            if self.refused_edit {
+                // only a close that gives the edit up may pass it
+                let ix = self.queue.iter().position(|i| matches!(i, Item::Close { discard: true, .. }))?;
+                let close = self.queue.remove(ix)?;
+                self.queue.push_front(close);
             }
             if self.tabs.len() == 1 || !matches!(self.queue.front(), Some(Item::Close { tab: 0, .. })) {
                 break;
@@ -646,6 +690,9 @@ impl DocSync {
             self.queue.pop_front();
             self.stray_zero = true;
             self.tab_closed(0);
+        }
+        if self.held && self.tabs.len() == 1 && !self.discarding() && matches!(self.queue.front(), Some(Item::Close { discard: false, .. })) {
+            self.release_hold(); // closed with no decision: the core keeps the text, unsaved
         }
         if let Some(Item::Edit { ops, group }) = self.queue.front_mut() {
             let group = *group;
@@ -729,7 +776,6 @@ impl DocSync {
                 // as it is now: moved over the patches that came before this reply, as the core did
                 ops::apply(&mut self.conf, &ops);
                 self.core_dirty = true;
-                self.disk_moved &= self.has_edits(); // sent only by a close with no decision
                 self.counts.acks += 1;
                 if ack.rev == self.rev + 1 { self.rev = ack.rev } else { self.need_open = true }
             }
@@ -777,9 +823,6 @@ impl DocSync {
                 self.need_open |= ack.rev > self.rev;
                 (self.saved_rev, self.core_dirty, self.conflict) = (ack.rev, false, false);
                 self.disk = (self.rev == ack.rev).then(|| self.conf.clone());
-                if self.disk_moved {
-                    self.drop_edits();
-                }
             }
             Item::Keep => (self.conflict, self.core_dirty, self.disk) = (false, true, None),
             Item::Compare(against) => self.events.push(SyncEvent::Compared { against, text: ack.text }),
@@ -810,9 +853,11 @@ impl DocSync {
             self.disk = Some(self.conf.clone());
         }
         self.counts.patches += 1;
-        // the core's order: a batch goes after an earlier one at one place unless its serial is
-        // lower, and ours are all later than this one
-        self.rebase_queue(theirs, p.origin_serial > self.serial, p.origin_serial == self.serial);
+        if !self.held {
+            // the core's order: a batch goes after an earlier one at one place unless its serial is
+            // lower, and ours are all later than this one
+            self.rebase_queue(theirs, p.origin_serial > self.serial, p.origin_serial == self.serial);
+        }
         self.take_row();
     }
 
@@ -832,37 +877,30 @@ impl DocSync {
 
     /// Edits with nothing left in them (never the one that is out).
     fn drop_empty_edits(&mut self) {
-        let keep = usize::from(matches!(self.sent, Some((_, Sent::Front { .. }))) || self.unsure);
+        let keep = usize::from(self.front_out() || self.unsure);
         let mut i = 0;
         self.queue.retain(|item| {
             i += 1;
             i <= keep || !matches!(item, Item::Edit { ops, .. } if ops.is_empty())
         });
-        self.disk_moved &= self.has_edits(); // nothing of ours is left to lose
-    }
-
-    /// The text is the core's again, without the edits it has not got: the user gave them up.
-    fn drop_edits(&mut self) {
-        self.queue.retain(|i| matches!(i, Item::Reload | Item::Compare(_) | Item::Close { .. }));
-        self.disk_moved = false;
-        self.burst = None;
-        let back = ops::changes(&self.text, &self.conf);
-        self.text = self.conf.clone();
-        self.deliver(&back, None, false);
     }
 
     /// Takes over `other`, which turned out to be of the same document under another path: its
-    /// tabs, its views and what was done in them. The core has one replica of ours to keep up.
+    /// tabs, its views and what was done in them. The core has one replica of ours to keep up. What
+    /// waits for the user in either waits in both.
     pub(crate) fn adopt(&mut self, mut other: DocSync) {
         let ours = ops::changes(&other.conf, &self.text);
-        let mine = other.queued_ops().fold(Vec::new(), |all, o| ops::compose(&all, o));
+        let held = self.held || other.held;
+        let mine = if other.held { ops::changes(&other.conf, &other.text) } else { other.queued_ops().fold(Vec::new(), |all, o| ops::compose(&all, o)) };
         let mine = ops::transform(&mine, &ours, true);
         if !mine.is_empty() {
             ops::apply(&mut self.text, &mine);
             self.deliver(&mine, None, false);
             self.last_group = self.last_group.max(other.last_group) + 1;
-            self.queue.push_back(Item::Edit { ops: mine, group: self.last_group });
             self.burst = None;
+            if !held {
+                self.queue.push_back(Item::Edit { ops: mine, group: self.last_group });
+            }
         }
         let ahead = ops::changes(&other.text, &self.text);
         for (view, mut outbox) in std::mem::take(&mut other.outboxes) {
@@ -871,10 +909,10 @@ impl DocSync {
             }
             self.outboxes.insert(view, outbox);
         }
-        self.disk_moved |= other.disk_moved && self.has_edits();
-        let held = self.disk_moved;
         self.queue.extend(other.queue.into_iter().filter(|i| !matches!(i, Item::Edit { .. })));
-        self.queue.retain(|i| !(held && matches!(i, Item::Save { .. })));
+        if held {
+            self.hold();
+        }
         for tab in other.tabs {
             match self.tabs.iter_mut().find(|t| t.0 == tab.0) {
                 Some(have) => have.1 |= tab.1,
@@ -882,8 +920,6 @@ impl DocSync {
             }
         }
         self.stray_zero |= other.stray_zero;
-        self.aliases.push(other.path);
-        self.aliases.append(&mut other.aliases);
         self.assert_len();
     }
 
@@ -923,33 +959,27 @@ impl DocSync {
             t.1 = true;
         }
         let unsaved = self.dirty();
-        let ours_whole = !known && !first && unsaved;
-        if known {
+        if self.held {
+            self.conf = new;
+        } else if known {
             let theirs = ops::changes(&self.conf, &new);
             self.conf = new;
             if !theirs.is_empty() {
                 self.rebase_queue(theirs, false, false);
             }
-        } else if ours_whole {
+        } else if !first && unsaved {
             // another core, or a batch nobody can say was taken: what the user sees wins whole …
-            let mine = ops::changes(&new, &self.text);
             // … unless the file is not as we knew it, so that a save would write over a change
             // nobody has seen (the core has read it: it knows of no conflict)
             let as_known = new == self.conf || self.disk.as_ref() == Some(&new);
-            let was = self.disk_moved;
-            self.disk_moved = fresh && !mine.is_empty() && (was || !as_known);
-            if self.disk_moved && !was {
-                self.events.push(SyncEvent::Conflict);
-            }
-            let held = self.disk_moved;
             self.conf = new;
-            self.queue.retain(|i| matches!(i, Item::Close { .. }) || !held && matches!(i, Item::Save { .. }));
-            if !mine.is_empty() {
-                let group = self.last_group + 1;
-                self.last_group = group;
-                self.queue.push_front(Item::Edit { ops: mine, group });
+            if fresh && !as_known && self.conf != self.text {
+                self.hold();
+            } else {
+                self.burst = None;
+                self.queue.retain(|i| matches!(i, Item::Close { .. } | Item::Save { .. }));
+                self.release_hold(); // as text that was held and is kept
             }
-            self.burst = None;
         } else {
             let theirs = ops::changes(&self.text, &new);
             self.conf = new;
@@ -1001,14 +1031,25 @@ impl DocSync {
         self.queue.iter().filter_map(|i| if let Item::Edit { ops, .. } = i { Some(ops) } else { None })
     }
 
-    /// After every change: the lengths add up.
+    /// After every change: the lengths add up (held, the text is apart).
     fn assert_len(&self) {
+        if self.held {
+            return;
+        }
         let want = self.queued_ops().fold(self.conf.len() as isize, |n, o| n + ops::delta(o));
         assert_eq!(self.text.len() as isize, want, "{}: the text is not the core's with the queued edits", self.path);
     }
 
     /// Every invariant, on the texts themselves (tests, after each step).
     pub fn check(&self) -> Result<(), String> {
+        if self.held {
+            if let Some(item) = self.queue.iter().find(|i| !i.passes_hold()) {
+                return Err(format!("held for the user to decide, with this to go: {item:?}"));
+            }
+            if self.unsure || self.refused_edit {
+                return Err("held, and waiting for an edit".into());
+            }
+        }
         let mut text = self.conf.clone();
         for ops in self.queued_ops() {
             if !ops::shape(ops, text.len()) {
@@ -1016,17 +1057,14 @@ impl DocSync {
             }
             ops::apply(&mut text, ops);
         }
-        if text != self.text {
+        if !self.held && text != self.text {
             return Err("the text is not the core's with the queued edits".into());
         }
-        if matches!(self.sent, Some((_, Sent::Front { .. }))) && self.queue.is_empty() {
+        if self.front_out() && self.queue.is_empty() {
             return Err("a command is out, but the queue is empty".into());
         }
         if self.unsure && !(self.need_open && matches!(self.queue.front(), Some(Item::Edit { .. }))) {
             return Err("unsure of an edit that is not the front, or with no snapshot asked for".into());
-        }
-        if self.disk_moved && (!self.has_edits() || self.queue.iter().any(|i| matches!(i, Item::Save { .. }))) {
-            return Err("held for the user to decide, with nothing to lose or with a save that would go".into());
         }
         if self.saved_rev > self.rev && !self.need_open {
             return Err(format!("saved_rev {} is past rev {}", self.saved_rev, self.rev));

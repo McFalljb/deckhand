@@ -14,11 +14,15 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, App, Bounds, Context, Entity, HeadlessAppContext, Window, WindowBounds, WindowOptions, px, size};
 use gpui_platform_apple::AppleTextSystem;
 
-use super::Core;
+use super::{Core, doc_id};
 
 pub struct Desk {
     pub cx: HeadlessAppContext,
     pub core: Core,
+    /// Hard links of the core's file. A save makes the file anew under its own name (atomic rename),
+    /// so from then on each of these is a file, and a document, of its own: in `apart`.
+    pub links: Vec<&'static str>,
+    pub apart: Vec<(&'static str, Core)>,
     pub sent: Rc<RefCell<VecDeque<(String, DocCommand)>>>,
     pub store: Entity<DocStore>,
 }
@@ -49,7 +53,7 @@ impl Desk {
             })
         });
         cx.update(|cx| store.update(cx, |s, cx| s.link_up(true, cx)));
-        Self { cx, core, sent, store }
+        Self { cx, core, links: Vec::new(), apart: Vec::new(), sent, store }
     }
 
     pub fn document(&mut self, path: &str, tab: u64) -> Entity<Document> {
@@ -99,7 +103,19 @@ impl Desk {
     pub fn core_step(&mut self) -> bool {
         let asked = self.sent.borrow_mut().pop_front();
         let Some((id, command)) = asked else { return false };
-        let result = self.core.run(&command);
+        let on = |core: &Core| doc_id(&command) == Some(core.id);
+        let core = match &command {
+            DocCommand::DocOpen { path, .. } => self.apart.iter_mut().find(|(link, _)| link == path).map(|(_, core)| core),
+            _ => self.apart.iter_mut().map(|(_, core)| core).find(|core| on(core)),
+        };
+        let was = self.core.disk.clone();
+        let result = core.unwrap_or(&mut self.core).run(&command);
+        if result.ok && matches!(command, DocCommand::DocSave { .. }) && on(&self.core) {
+            for link in std::mem::take(&mut self.links) {
+                let id = 100 + self.apart.len() as u64;
+                self.apart.push((link, Core { id, ..Core::new(was.as_deref().unwrap_or_default()) }));
+            }
+        }
         self.patches();
         let store = self.store.clone();
         assert!(self.cx.update(|cx| store.update(cx, |s, cx| s.on_result(&id, &result, cx))));
@@ -108,7 +124,7 @@ impl Desk {
     }
 
     pub fn patches(&mut self) {
-        for patch in std::mem::take(&mut self.core.patches) {
+        for patch in std::iter::once(&mut self.core).chain(self.apart.iter_mut().map(|(_, core)| core)).flat_map(|core| std::mem::take(&mut core.patches)).collect::<Vec<_>>() {
             let store = self.store.clone();
             self.cx.update(|cx| store.update(cx, |s, cx| s.on_patch(&patch, cx)));
             self.cx.run_until_parked();

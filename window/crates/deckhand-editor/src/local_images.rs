@@ -32,6 +32,11 @@ pub struct Places {
     agents: Vec<(PathBuf, &'static [&'static str])>,
 }
 
+/// pi's folders that are the user's own; secrets in them are looked for all the same.
+const PI_OWN: &[&str] = &["extensions", "prompts", "skills", "themes"];
+const CLAUDE_OWN: &[&str] = &["agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows"];
+const AGY_OWN: &[&str] = &["config/skills", "antigravity-cli/skills"];
+
 impl Places {
     pub fn of_this_user() -> Self {
         let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
@@ -47,13 +52,7 @@ impl Places {
     /// Those of a home folder where nothing is set.
     pub fn under(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
-        let agents = [
-            (".pi/agent", &["extensions", "prompts", "skills", "themes"][..]),
-            (".claude", &["agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows"]),
-            (".codex", &["prompts", "skills", "rules", "hooks"]),
-            (".copilot", &["instructions", "skills", "agents"]),
-            (".gemini", &["config/skills", "antigravity-cli/skills"]),
-        ];
+        let agents = [(".pi/agent", PI_OWN), (".claude", CLAUDE_OWN), (".codex", &["prompts", "skills", "rules", "hooks"]), (".copilot", &["instructions", "skills", "agents"]), (".gemini", AGY_OWN)];
         Self { agents: agents.map(|(dir, own)| (home.join(dir), own)).into(), home }
     }
 }
@@ -65,8 +64,9 @@ pub fn refused(path: &Path, places: &Places) -> bool {
     const FILES: [&str; 9] = [".env", ".envrc", ".netrc", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials", ".pgpass", ".credentials.json"];
     const STARTS: [&str; 6] = [".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".claude.json"];
     const ENDS: [&str; 8] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".keychain", ".keychain-db"];
-    // a folder that holds a sign-in is an agent's, wherever it is
-    const MARKS: [&str; 5] = [".credentials.json", ".claude.json", "antigravity-acp/acp_token.json", "antigravity-acp/installation_id", "antigravity-cli/installation_id"];
+    // a folder that holds one of these is an agent's, wherever it is (claude_dir_marked, AGY_GUARD_MARKS)
+    const CLAUDE_MARKS: &[&str] = &[".credentials.json", ".claude.json"];
+    const AGY_MARKS: &[&str] = &["antigravity-acp/acp_token.json", "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity/installation_id"];
 
     let lower = |p: &Path| p.to_string_lossy().to_lowercase();
     let whole = lower(path);
@@ -76,16 +76,32 @@ pub fn refused(path: &Path, places: &Places) -> bool {
     }
     let state = |dir: &Path, own: &[&str]| {
         let inside = whole.strip_prefix(&lower(dir)).and_then(|rest| rest.strip_prefix('/'));
-        inside.is_some_and(|rest| !own.iter().any(|own| rest.strip_prefix(own).is_some_and(|r| r.starts_with('/'))))
+        inside.is_some_and(|rest| !own.iter().any(|own| rest.strip_prefix(own).is_some_and(|r| r.starts_with('/'))) || own == PI_OWN && names_a_secret(rest))
     };
     let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
     if places.agents.iter().any(|(dir, own)| state(dir, own) || state(&real(dir), own)) {
         return true;
     }
     let homes = [places.home.clone(), real(&places.home)];
-    let own = ["agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows", "config/skills", "antigravity-cli/skills"];
     let mut folders = path.ancestors().skip(1).take_while(|dir| !homes.iter().any(|home| home.starts_with(dir)));
-    folders.any(|dir| MARKS.iter().any(|mark| dir.join(mark).is_file()) && state(dir, &own))
+    folders.any(|dir| [(CLAUDE_MARKS, CLAUDE_OWN), (AGY_MARKS, AGY_OWN)].iter().any(|(marks, own)| marks.iter().any(|mark| dir.join(mark).is_file()) && state(dir, own)))
+}
+
+/// A folder in `path` (lower case, inside pi's folder) is named for secrets, or its file looks like
+/// one: secret_folder and secret_looking_name, as cred_match_path has them for pi.
+fn names_a_secret(path: &str) -> bool {
+    const FOLDERS: [&str; 16] =
+        ["credential", "credentials", "secret", "secrets", "token", "tokens", ".secret", ".secrets", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".git", ".password-store"];
+    const DOTFILES: [&str; 9] = [".npmrc", ".netrc", ".pypirc", ".git-credentials", ".pgpass", ".htpasswd", ".dockercfg", ".s3cfg", ".boto"];
+    const DATA: [&str; 10] = ["json", "jsonl", "txt", "yaml", "yml", "toml", "ini", "env", "conf", "cfg"];
+    let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let data = || name.rsplit_once('.').is_none_or(|(stem, ext)| stem.is_empty() || DATA.contains(&ext));
+    folders.split('/').any(|f| FOLDERS.contains(&f))
+        || name == ".env"
+        || DOTFILES.contains(&name)
+        || [".env.", "id_"].iter().any(|s| name.starts_with(s))
+        || [".key", ".pem", ".p12"].iter().any(|e| name.ends_with(e))
+        || ["token", "secret", "credential"].iter().any(|w| name.contains(w)) && data()
 }
 
 /// The bytes of the image file at `path`, or why not. The name asked for and the file it leads to
@@ -296,6 +312,7 @@ mod tests {
     fn secrets_are_refused_by_name_and_by_place() {
         let mut places = Places::under("/Users/me");
         places.agents.push(("/set/codex".into(), places.agents[2].1));
+        places.agents.push(("/set/pi".into(), PI_OWN));
         for secret in [
             "/Users/me/.ssh/a.png",
             "/Users/me/.SSH/a.png",
@@ -315,12 +332,50 @@ mod tests {
             "/Users/me/.codex/a.png",
             "/Users/me/.gemini/a.png",
             "/set/codex/sessions/a.png",
+            "/Users/me/.pi/agent/skills/secrets/diagram.png",
+            "/Users/me/.pi/agent/skills/x/Tokens/deep/a.png",
+            "/Users/me/.pi/agent/skills/x/.git/a.png",
+            "/Users/me/.pi/agent/skills/x/id_card.png",
+            "/Users/me/.pi/agent/skills/x/token",
+            "/Users/me/.pi/agent/skills/x/my-secret.txt",
+            "/set/pi/skills/secrets/a.png",
         ] {
             assert!(refused(Path::new(secret), &places), "{secret}");
         }
-        for fine in ["/p/docs/a.png", "/p/ssh/a.png", "/Users/me/.claude/skills/x/a.png", "/Users/me/.config/ghostty/a.png", "/set/codex/skills/a.png", "/Users/me/.claudette/a.png", "/p/env.png"] {
+        for fine in [
+            "/p/docs/a.png",
+            "/p/ssh/a.png",
+            "/Users/me/.claude/skills/x/a.png",
+            "/Users/me/.pi/agent/skills/x/secrets.png",
+            "/Users/me/.pi/agent/skills/x/secretary/a.png",
+            "/p/secrets/a.png",
+            "/Users/me/.config/ghostty/a.png",
+            "/set/codex/skills/a.png",
+            "/Users/me/.claudette/a.png",
+            "/p/env.png",
+        ] {
             assert!(!refused(Path::new(fine), &places), "{fine}");
         }
+    }
+
+    /// The folder of an agent's profile is known by a file in it, wherever the folder is.
+    #[test]
+    fn a_folder_with_an_agents_mark_is_its_profile() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("deckhand-marks-{}", std::process::id()));
+        for mark in ["antigravity/installation_id", "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity-acp/acp_token.json", ".credentials.json", ".claude.json"] {
+            let profile = dir.join(mark.replace('/', "-"));
+            let file = profile.join(mark);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "x").unwrap();
+            let is_refused = |name: &str| refused(&profile.join(name), &Places::under("/Users/me"));
+            for secret in [mark, "a.png", "brain/shots/a.png"] {
+                assert!(is_refused(secret), "{mark}: {secret}");
+            }
+            // each agent's own folders, not another's
+            let claude = !mark.contains("antigravity");
+            assert_eq!((is_refused("skills/x/a.png"), is_refused("config/skills/x/a.png")), (!claude, claude), "{mark}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

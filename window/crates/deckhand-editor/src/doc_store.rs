@@ -140,9 +140,11 @@ impl DocStore {
         doc
     }
 
-    /// The open document of `path`. One whose last tab is closing is not it: that one goes.
+    /// The document opened by this very `path`; only the core knows whether another path is the same
+    /// file, and that may change with any save ([`Document::join`]). One whose last tab is closing is
+    /// not it: that one goes.
     pub fn get(&self, path: &str, cx: &App) -> Option<Entity<Document>> {
-        let is_it = |s: Ref<DocSync>| s.is_at(path) && !s.closing();
+        let is_it = |s: Ref<DocSync>| s.path() == path && !s.closing();
         self.docs.iter().find(|d| is_it(d.read(cx).sync())).cloned()
     }
 
@@ -175,7 +177,7 @@ impl DocStore {
             doc.update(cx, |d, cx| d.pump(cx));
             return true;
         }
-        false
+        true // one nobody waits for any more
     }
 
     pub fn on_patch(&mut self, patch: &DocPatch, cx: &mut Context<Self>) {

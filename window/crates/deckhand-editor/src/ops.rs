@@ -3,16 +3,15 @@
 //! with `ins`; a batch's ops are sorted, do not overlap, and are all offsets into the one text the
 //! batch applies to.
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use deckhand_wire::doc::DocOp;
 use gpui_kit::component::input::Rope;
 use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 
-/// [`changes`] gives up looking for smaller changes after this long …
+/// [`changes`] gives up looking for smaller changes after this long.
 const DIFF_TIME: Duration = Duration::from_millis(100);
-/// … and looks at the characters of a change of no more bytes than this, old and new.
-const DIFF_CHARS_MAX: usize = 20_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Op {
@@ -266,54 +265,55 @@ pub fn diff(a: &Rope, b: &Rope) -> Vec<Op> {
     vec![Op::new(pre, a.len() - pre - suf, b.slice(pre..b.len() - suf).to_string())]
 }
 
-/// What turns `a` into `b`, each change an op of its own (lines, then the characters of those that
+/// What turns `a` into `b`, each change an op of its own (lines, then the bytes of those that
 /// changed), so that an edit between two of them keeps its place when it is moved over them.
 pub fn changes(a: &Rope, b: &Rope) -> Vec<Op> {
     let until = Instant::now() + DIFF_TIME;
-    let mut out: Vec<Op> = Vec::new();
-    for whole in diff(a, b) {
-        let old = a.slice(whole.at..whole.end()).to_string();
-        for line in hunks(&old.split_inclusive('\n').collect::<Vec<_>>(), &whole.ins.split_inclusive('\n').collect::<Vec<_>>(), whole.at, until) {
-            let was = &old[line.at - whole.at..line.end() - whole.at];
-            let parts = if was.len() + line.ins.len() <= DIFF_CHARS_MAX { hunks(&characters(was), &characters(&line.ins), line.at, until) } else { vec![line] };
-            for op in parts {
-                match out.last_mut() {
-                    Some(last) if last.end() == op.at => {
-                        last.del += op.del;
-                        last.ins.push_str(&op.ins);
-                    }
-                    _ => out.push(op),
-                }
-            }
-        }
-    }
-    out
-}
-
-/// The text's characters, a "\r\n" as one.
-fn characters(text: &str) -> Vec<&str> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let one;
-        (one, rest) = rest.split_at(if rest.starts_with("\r\n") { 2 } else { c.len_utf8() });
-        out.push(one);
-    }
-    out
-}
-
-/// The pieces that differ between `old`, which starts at byte `at`, and `new`.
-fn hunks(old: &[&str], new: &[&str], mut at: usize, until: Instant) -> Vec<Op> {
     let mut out = Vec::new();
-    for part in capture_diff_slices_deadline(Algorithm::Myers, old, new, Some(until)) {
-        let (tag, was, now) = part.as_tag_tuple();
-        let del = old[was].iter().map(|s| s.len()).sum();
-        if tag != DiffTag::Equal {
-            out.push(Op::new(at, del, new[now].concat()));
+    for whole in diff(a, b) {
+        let (old, new) = (a.slice(whole.at..whole.end()).to_string(), whole.ins);
+        let (was, now): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+        let (mut i, mut j) = (0, 0);
+        for part in capture_diff_slices_deadline(Algorithm::Myers, &was, &now, Some(until)) {
+            let (tag, was, now) = (part.tag(), &was[part.old_range()], &now[part.new_range()]);
+            let (i2, j2) = (i + was.iter().map(|l| l.len()).sum::<usize>(), j + now.iter().map(|l| l.len()).sum::<usize>());
+            if tag != DiffTag::Equal {
+                byte_changes(&old[i..i2], &new[j..j2], whole.at + i, until, &mut out);
+            }
+            (i, j) = (i2, j2);
         }
-        at += del;
     }
     out
+}
+
+/// What turns `old`, which starts at byte `at`, into `new`: all but the bytes they share, of which
+/// only whole characters and line ends count.
+fn byte_changes(old: &str, new: &str, at: usize, until: Instant, out: &mut Vec<Op>) {
+    let edge = |s: &str, i: usize| s.is_char_boundary(i) && !(s.as_bytes()[..i].ends_with(b"\r") && s.as_bytes()[i..].starts_with(b"\n"));
+    let (mut i, mut j) = (0, 0); // told up to here
+    let mut tell = |old: Range<usize>, new: &str| {
+        if !old.is_empty() || !new.is_empty() {
+            out.push(Op::new(at + old.start, old.len(), new));
+        }
+    };
+    for part in capture_diff_slices_deadline(Algorithm::Myers, old.as_bytes(), new.as_bytes(), Some(until)) {
+        if part.tag() != DiffTag::Equal {
+            continue;
+        }
+        let (mut same, shift) = (part.old_range(), part.new_range().start as isize - part.old_range().start as isize);
+        let both = |k: usize| edge(old, k) && edge(new, k.saturating_add_signed(shift));
+        while !same.is_empty() && !both(same.start) {
+            same.start += 1;
+        }
+        while !same.is_empty() && !both(same.end) {
+            same.end -= 1;
+        }
+        if !same.is_empty() {
+            tell(i..same.start, &new[j..same.start.saturating_add_signed(shift)]);
+            (i, j) = (same.end, same.end.saturating_add_signed(shift));
+        }
+    }
+    tell(i..old.len(), &new[j..]);
 }
 
 /// The same edit of `text`, no op writing again what it has at either end (an input method commits

@@ -12,8 +12,11 @@ use image::{DynamicImage, Frame, ImageDecoder, ImageReader, Limits, Rgba, imageo
 
 /// What a decoder may take, its output and its own buffers.
 const DECODE_BYTES_MAX: u64 = 512 << 20;
-/// All the images inside one SVG.
+/// All the images inside one SVG, each as often as it is shown: their pixels, and their files' bytes.
 const SVG_PIXELS_MAX: u64 = 16_000_000;
+const SVG_IMAGES_MAX: u64 = 32 << 20;
+/// An SVG as it is written out for GPUI.
+const SVG_TEXT_MAX: usize = 64 << 20;
 
 /// How large a picture may be.
 #[derive(Clone, Copy)]
@@ -110,7 +113,7 @@ fn still_svg(bytes: &[u8], svg: &SvgRenderer, caps: Caps) -> Result<Arc<RenderIm
     let tree = svg_tree(bytes)?;
     let (w, h) = (tree.size().width(), tree.size().height());
     // GPUI draws what was parsed here, written out again: shapes and inline images, no path
-    let parsed = svg.parse_svg(tree.to_string(&usvg::WriteOptions::default()).as_bytes()).map_err(fails)?;
+    let parsed = svg.parse_svg(svg_text(&tree)?.as_bytes()).map_err(fails)?;
     // drawn larger than its own size, to be sharp; GPUI draws no side over 8192
     let scale = SMOOTH_SVG_SCALE_FACTOR.min(caps.width as f32 / w);
     if scale < SMOOTH_SVG_SCALE_FACTOR {
@@ -120,6 +123,12 @@ fn still_svg(bytes: &[u8], svg: &SvgRenderer, caps: Caps) -> Result<Arc<RenderIm
     }
 }
 
+/// The SVG written out, unless what it repeats makes it too large.
+fn svg_text(tree: &usvg::Tree) -> Result<String, String> {
+    let text = tree.to_string(&usvg::WriteOptions::default());
+    if text.len() > SVG_TEXT_MAX { Err("This image is too large to show.".into()) } else { Ok(text) }
+}
+
 /// An SVG with nothing in it from outside its own text. No entities: they only make a small file
 /// a large one. Gzip is not opened either (it is not UTF-8), for the same reason.
 fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
@@ -127,12 +136,12 @@ fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
     if text.contains("<!ENTITY") {
         return Err("Can't display this image: it defines entities.".into());
     }
-    let left = AtomicU64::new(SVG_PIXELS_MAX);
+    let (pixels, bytes) = (AtomicU64::new(SVG_PIXELS_MAX), AtomicU64::new(SVG_IMAGES_MAX));
     let options = usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver {
             // a path or an address: never opened
             resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(move |_, data, options| inline_image(data, options, &left)),
+            resolve_data: Box::new(move |_, data, _| inline_image(data, &pixels, &bytes)),
         },
         font_resolver: system_fonts(),
         ..Default::default()
@@ -140,23 +149,21 @@ fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
     usvg::Tree::from_str(text, &options).map_err(|why| format!("Can't display this image: {why}"))
 }
 
-/// A `data:` image inside an SVG, while there are pixels `left` for it.
-fn inline_image(data: Arc<Vec<u8>>, options: &usvg::Options, left: &AtomicU64) -> Option<usvg::ImageKind> {
-    let format = image_format("", &data);
-    let (kind, reads): (fn(_) -> _, _) = match format {
+/// A `data:` image inside an SVG, while there are `pixels` and `bytes` left for it. By its bytes a
+/// picture, whatever type it is said to be: never another SVG, which could show others in turn, each
+/// many times over.
+fn inline_image(data: Arc<Vec<u8>>, pixels: &AtomicU64, bytes: &AtomicU64) -> Option<usvg::ImageKind> {
+    let take = |left: &AtomicU64, n: u64| left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(n)).ok();
+    let (kind, reads): (fn(_) -> _, _) = match image_format("", &data) {
         Some(ImageFormat::Png) => (usvg::ImageKind::PNG, image::ImageFormat::Png),
         Some(ImageFormat::Jpeg) => (usvg::ImageKind::JPEG, image::ImageFormat::Jpeg),
         Some(ImageFormat::Gif) => (usvg::ImageKind::GIF, image::ImageFormat::Gif),
         Some(ImageFormat::Webp) => (usvg::ImageKind::WEBP, image::ImageFormat::WebP),
-        // an SVG in the SVG, under the same rules
-        _ => {
-            let text = std::str::from_utf8(&data).ok().filter(|t| !t.contains("<!ENTITY"))?;
-            return usvg::Tree::from_data_nested(text.as_bytes(), options).ok().map(usvg::ImageKind::SVG);
-        }
+        _ => return None,
     };
     let (w, h) = ImageReader::with_format(Cursor::new(&data[..]), reads).into_dimensions().ok()?;
-    let pixels = u64::from(w) * u64::from(h);
-    left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(pixels)).ok()?;
+    take(pixels, u64::from(w) * u64::from(h))?;
+    take(bytes, data.len() as u64)?;
     Some(kind(data))
 }
 
@@ -179,5 +186,47 @@ fn system_fonts() -> usvg::FontResolver<'static> {
                 .or_else(|| fonts.faces().next().map(|face| face.id))
         }),
         select_fallback: usvg::FontResolver::default_fallback_selector(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const HEAD: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">"#;
+
+    /// Each SVG shows the one in it eight times over: a few kilobytes that would be 8^7 shapes.
+    #[test]
+    fn an_svg_in_an_svg_is_not_opened() {
+        for mime in ["image/svg+xml", "IMAGE/SVG+XML", "image/svg%2Bxml", "image/svg+xml;charset=utf-8", "text/plain", "image/png", ""] {
+            let mut svg = format!(r##"{HEAD}<rect width="9" height="9" fill="#f00"/></svg>"##);
+            for _ in 0..7 {
+                let inside: String = svg.chars().map(|c| if "%<>#\"".contains(c) { format!("%{:02x}", c as u32) } else { c.into() }).collect();
+                let again = r##"<use href="#a"/>"##.repeat(7);
+                svg = format!(r##"{HEAD}<image id="a" href="data:{mime},{inside}" width="9" height="9"/>{again}</svg>"##);
+            }
+            let start = Instant::now();
+            let written = svg_text(&svg_tree(svg.as_bytes()).unwrap()).unwrap();
+            assert!(written.len() < 1000 && !written.contains("image"), "{mime}: {} bytes from {}", written.len(), svg.len());
+            assert!(start.elapsed() < Duration::from_secs(2), "{mime}: {:?}", start.elapsed());
+        }
+    }
+
+    /// What `<use>` repeats is written out each time.
+    #[test]
+    fn an_svg_that_grows_too_large_is_refused() {
+        // one pixel, and a megabyte after it that no decoder looks at
+        let mut png = Vec::new();
+        image::GrayImage::new(1, 1).write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let mut data: String = png.iter().map(|b| format!("%{b:02x}")).collect();
+        data.push_str(&"x".repeat(1 << 20));
+        let image = format!(r##"{HEAD}<image id="a" href="data:image/png,{data}"/>{}</svg>"##, r##"<use href="#a"/>"##.repeat(100));
+        let written = svg_text(&svg_tree(image.as_bytes()).unwrap()).unwrap();
+        assert!((1 << 20..SVG_TEXT_MAX).contains(&written.len()), "{}", written.len());
+
+        let path = format!(r##"{HEAD}<path id="a" d="M0 0{}"/>{}</svg>"##, "h1v1".repeat(40_000), r##"<use href="#a"/>"##.repeat(100));
+        assert!(svg_text(&svg_tree(path.as_bytes()).unwrap()).unwrap_err().contains("too large"));
     }
 }

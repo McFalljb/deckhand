@@ -135,6 +135,11 @@ fn changes_are_each_their_own() {
     assert_eq!(find("abc", "XabcY"), [Op::new(0, 0, "X"), Op::new(3, 0, "Y")]);
     assert_eq!(find("one\r\ntwo\r\nthree", "One\r\ntwo\r\nThree"), [Op::new(0, 1, "O"), Op::new(10, 1, "T")]);
     assert_eq!(find("a", "a"), []);
+    // characters that share a byte are still whole ones: first, last and middle bytes
+    for (was, now) in [("é", "è"), ("é", "©"), ("日", "本"), ("😀", "😁"), ("é", "é\u{301}é")] {
+        let ops = find(&format!("<{was}-{was}>"), &format!("<{now}-{now}>"));
+        assert!(ops::valid(&Rope::from_str(&format!("<{was}-{was}>")), &ops) && ops.len() == 2, "{was} {now} {ops:?}");
+    }
     let mut rng = Rng(12);
     for _ in 0..20_000 {
         let (a, b) = (random_text(&mut rng, 8), random_text(&mut rng, 8));
@@ -711,6 +716,17 @@ fn a_snapshot_with_changes_at_both_ends_keeps_a_pending_deletion() {
     assert_eq!(s.core.text, "XacY");
 }
 
+#[test]
+fn a_snapshot_keeps_a_pending_deletion_in_a_long_line() {
+    let (a, c) = ("a".repeat(5000), "c".repeat(5000));
+    let mut s = opened(&format!("{a}b{c}"));
+    s.drop_link();
+    s.edit(0, vec![Op::new(5000, 1, "")]);
+    s.agent(AGENT_HIGH, vec![Op::new(0, 0, "X"), Op::new(10_001, 0, "Y")]);
+    s.settle();
+    assert!(s.core.text == format!("X{a}{c}Y"), "{} bytes, b {:?}", s.core.text.len(), s.core.text.find('b'));
+}
+
 /// With every character in the text once: what either side deletes is gone, whatever is inserted
 /// is there, and in the other side's order.
 #[test]
@@ -824,11 +840,140 @@ fn a_file_that_changed_is_reloaded_or_the_text_kept_by_a_close() {
     s.steps();
     assert_eq!((s.core.text.as_str(), s.core.disk.as_deref(), s.core.live), ("mine base\n", Some("theirs\n"), true));
     assert!(s.sync.take_events().contains(&SyncEvent::Closed));
+    // closed with no link, and kept before the close could go: the text goes first
+    let mut s = moved_on();
+    s.drop_link();
+    s.sync.close_tab(1, false);
+    s.sync.keep_mine();
+    s.link(true);
+    s.steps();
+    assert_eq!((s.core.text.as_str(), s.core.live), ("mine base\n", true));
     // given up: gone
     let mut s = moved_on();
     s.sync.close_tab(1, true);
     s.steps();
     assert_eq!((s.core.text.as_str(), s.core.live), ("theirs\n", false));
+}
+
+#[test]
+fn what_is_typed_after_a_reload_stays() {
+    let mut s = moved_on();
+    s.sync.reload();
+    s.take(0);
+    let end = s.views[0].1.len();
+    type_at(&mut s, end, "after"); // no reply yet
+    s.steps();
+    assert_eq!((s.sync.text().to_string().as_str(), s.core.text.as_str(), s.views[0].1.as_str()), ("theirs\nafter", "theirs\nafter", "theirs\nafter"));
+    assert!(s.sync.dirty() && s.sync.settled() && !s.sync.conflict());
+}
+
+#[test]
+fn a_file_that_changes_again_leaves_the_text_that_waits() {
+    let mut s = opened("abc");
+    s.drop_link();
+    s.edit(0, vec![Op::new(1, 1, "")]);
+    s.core.restart(false);
+    s.core.write_disk("abcd");
+    s.link(false);
+    s.steps();
+    assert!(s.sync.conflict() && s.sync.text() == "ac");
+    s.core.write_disk("XabcdY"); // the core has nothing unsaved: it takes the file, whole
+    s.flush_patches();
+    s.steps();
+    assert_eq!((s.core.text.as_str(), s.sync.text().to_string().as_str(), s.views[0].1.as_str()), ("XabcdY", "ac", "ac"));
+    assert!(s.sync.conflict() && s.sync.dirty(), "still the user's to decide");
+    s.sync.keep_mine();
+    s.sync.save();
+    s.settle();
+    assert_eq!(s.core.disk.as_deref(), Some("ac"));
+}
+
+/// From the conflict to the user's decision nothing but the user changes the text, whatever the
+/// core, the file and the link do; then each decision does what it says, and typing after it stays.
+#[test]
+fn text_that_waits_for_the_user_is_the_users_alone() {
+    let mut ends = [0; 4];
+    let (mut moved, mut asked_again) = (0, 0);
+    for seed in 0..1000u64 {
+        let mut rng = Rng(seed);
+        let mut s = moved_on();
+        let mut mine = s.views[0].1.clone();
+        for _ in 0..25 {
+            match rng.below(100) {
+                0..25 => {
+                    let ops = random_ops(&mut rng, &mine, false, None);
+                    s.edit(0, ops);
+                    mine = s.views[0].1.clone();
+                }
+                25..35 => {
+                    let ops = random_ops(&mut rng, &s.core.text.clone(), true, None);
+                    s.agent(if rng.chance(50) { AGENT_LOW } else { AGENT_HIGH }, ops);
+                }
+                35..45 => {
+                    s.core.write_disk(&random_text(&mut rng, 4));
+                    s.flush_patches();
+                }
+                45..50 => s.sync.save(),
+                50..55 => s.sync.undo(),
+                55..60 => s.sync.redo(),
+                60..65 => s.sync.compare("disk"),
+                65..70 if s.linked => s.drop_link(),
+                65..75 if !s.linked => {
+                    let restarted = rng.chance(50);
+                    if restarted {
+                        s.core.restart(rng.chance(50));
+                    }
+                    s.link(!restarted);
+                }
+                70..85 => s.core_step(),
+                _ => s.window_step(),
+            }
+            s.now += Duration::from_secs(6);
+            s.poll();
+            s.check();
+            s.take(0);
+            assert_eq!((s.sync.text().to_string(), &s.views[0].1), (mine.clone(), &mine), "seed {seed}");
+            assert!(s.sync.conflict() && s.sync.dirty() && !s.sync.settled(), "seed {seed}");
+        }
+        moved += usize::from(s.core.text != "theirs\n");
+        let end = rng.below(4);
+        ends[end] += 1;
+        if !s.linked {
+            s.link(true);
+        }
+        if end != 1 || rng.chance(50) {
+            s.steps(); // else a batch on its way comes after the decision, and is merged as any other
+        }
+        match end {
+            0 => {
+                s.sync.keep_mine();
+                s.settle();
+                assert_eq!((&s.core.text, s.held), (&mine, 0), "seed {seed}");
+            }
+            1 => {
+                s.sync.reload();
+                s.take(0);
+                type_at(&mut s, 0, "\u{E000}");
+                s.settle();
+                // a core that restarted once more had not said so yet: the user is asked again
+                asked_again += usize::from(s.held > 0);
+                if s.held == 0 {
+                    assert_eq!(s.core.text.replace('\u{E000}', ""), s.core.disk.clone().unwrap(), "seed {seed}");
+                }
+                assert_eq!(s.core.text.matches('\u{E000}').count(), 1, "seed {seed}");
+            }
+            _ => {
+                let discard = end == 3;
+                s.sync.close_tab(1, discard);
+                s.steps();
+                assert!(s.sync.take_events().contains(&SyncEvent::Closed), "seed {seed}");
+                if !discard {
+                    assert_eq!(s.core.text, mine, "seed {seed}");
+                }
+            }
+        }
+    }
+    assert!(moved > 500 && ends.iter().all(|n| *n > 100) && (1..ends[1] / 4).contains(&asked_again), "{moved} {ends:?} {asked_again}");
 }
 
 #[test]

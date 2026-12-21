@@ -81,6 +81,16 @@ pub fn slow_transform(len: usize, a: &[Op], b: &[Op], a_after: bool) -> Vec<Op> 
     out.into_iter().map(|(_, o)| o).collect()
 }
 
+/// The document a command is for (None: an open names a file).
+pub fn doc_id(cmd: &DocCommand) -> Option<u64> {
+    use DocCommand::*;
+    match cmd {
+        DocOpen { .. } => None,
+        DocEdit { doc_id, .. } | DocSave { doc_id, .. } | DocReload { doc_id } | DocKeep { doc_id } => Some(*doc_id),
+        DocUndo { doc_id } | DocRedo { doc_id } | DocCompare { doc_id, .. } | DocClose { doc_id, .. } => Some(*doc_id),
+    }
+}
+
 struct Batch {
     rev: u64,
     origin: u64,
@@ -326,12 +336,7 @@ impl Core {
                 "readonly": self.readonly, "dirty": self.dirty(), "link_serial": WINDOW.to_string(), "mine_rev": mine, "history_rev": oldest, "text": self.text,
             }));
         }
-        let id = match cmd {
-            DocOpen { .. } => unreachable!(),
-            DocEdit { doc_id, .. } | DocSave { doc_id, .. } | DocReload { doc_id } | DocKeep { doc_id } => *doc_id,
-            DocUndo { doc_id } | DocRedo { doc_id } | DocCompare { doc_id, .. } | DocClose { doc_id, .. } => *doc_id,
-        };
-        if id != self.id || !self.live {
+        if doc_id(cmd) != Some(self.id) || !self.live {
             return fail("no such document");
         }
         let rev = |r: Result<u64, String>| r.map_or_else(|e| fail(&e), |rev| done(serde_json::json!({ "rev": rev })));

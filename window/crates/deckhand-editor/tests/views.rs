@@ -1,0 +1,1175 @@
+//! The views in a window without a screen, driven by keys and clicks, against a reference core.
+#![cfg(target_os = "macos")]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::desk::Desk;
+use common::{Core, Rng};
+use deckhand_editor::code_editor::CodeEditorView;
+use deckhand_editor::diff_view::{DiffView, HunkAction};
+use deckhand_editor::doc_sync::DocCommand;
+use deckhand_editor::git_marks::{GitMark, GitMarkKind};
+use deckhand_editor::image_view::{ImagePlace, ImageView, Picture, Zoom, size_text};
+use deckhand_editor::local_images::{self, IMAGES_MAX, LocalImages, Places};
+use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
+use deckhand_editor::ops::Op;
+use deckhand_editor::palette::EditorPalette;
+use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffSide};
+use gpui_kit::prelude::*;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{App, Context, Entity, EntityInputHandler as _, Focusable as _, Rgba, SvgRenderer, Window, canvas, point, px, size};
+
+const AGENT: u64 = 3 << 56;
+
+fn selections(desk: &mut Desk, view: &Entity<CodeEditorView>) -> Vec<(std::ops::Range<usize>, bool)> {
+    desk.cx.update(|cx| view.read(cx).editor().read(cx).selections())
+}
+
+#[test]
+fn keys_type_undo_redo_and_save_through_the_core() {
+    let mut desk = Desk::new(Core::new("fn main() {\r\n}\r\n"));
+    let (window, view) = desk.editor("/p/main.rs");
+    assert_eq!(desk.shown(&view), "fn main() {\r\n}\r\n");
+    desk.on(window, |w, cx| {
+        w.press("cmd-right", cx);
+        w.press("enter", cx);
+        w.input("é()", cx);
+    });
+    desk.settle();
+    assert_eq!(desk.core.text, "fn main() {\r\n    é()\r\n}\r\n", "the file's own line ends, and its indent");
+    assert_eq!(desk.shown(&view), desk.core.text);
+    assert_eq!(desk.unsaved(), ["/p/main.rs"]);
+    // an undo is the core's: what an agent wrote meanwhile stays
+    desk.agent(AGENT, vec![Op::new(0, 0, "// hi\r\n")]);
+    desk.on(window, |w, cx| {
+        w.press("cmd-z", cx);
+        w.press("cmd-z", cx);
+    });
+    desk.settle();
+    assert_eq!(desk.core.text, "// hi\r\nfn main() {\r\n}\r\n");
+    assert_eq!(desk.shown(&view), desk.core.text);
+    desk.on(window, |w, cx| {
+        w.press("cmd-shift-z", cx);
+        w.press("cmd-shift-z", cx);
+        w.press("cmd-s", cx);
+    });
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("// hi\r\nfn main() {\r\n    é()\r\n}\r\n"));
+    assert_eq!(desk.shown(&view), desk.core.text);
+    assert!(desk.unsaved().is_empty());
+}
+
+#[test]
+fn another_clients_edits_leave_the_caret_and_the_lines_in_view_where_they_are() {
+    let text: String = (0..12_000).map(|i| format!("line {i}\n")).collect();
+    let mut desk = Desk::new(Core::new(&text));
+    let (window, view) = desk.editor("/p/long.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(6000, 3, cx)));
+    desk.on(window, |_, _| {});
+    let rows = desk.cx.update(|cx| editor.read(cx).visible_row_range()).unwrap();
+    assert!(rows.contains(&5999) && rows.len() < 100, "only the lines in view are laid out: {rows:?}");
+    assert_eq!(desk.cx.update(|cx| view.read(cx).cursor(cx)), (6000, 3));
+    // lines above go in; then the caret's own line changes before it
+    desk.agent(AGENT, vec![Op::new(0, 0, "x\ny\n"), Op::new(7, 7, "")]);
+    desk.on(window, |_, _| {});
+    let now = desk.cx.update(|cx| editor.read(cx).visible_row_range()).unwrap();
+    assert_eq!((now.start, now.end), (rows.start + 1, rows.end + 1));
+    assert_eq!(desk.cx.update(|cx| view.read(cx).cursor(cx)), (6001, 3));
+    assert_eq!(desk.shown(&view), desk.core.text);
+    // the user reads elsewhere: an edit does not scroll back to the caret
+    desk.on(window, |_, cx| editor.update(cx, |e, cx| e.set_scroll_offset(Default::default(), cx)));
+    desk.agent(AGENT, vec![Op::new(desk.core.text.len(), 0, "end")]);
+    desk.on(window, |_, _| {});
+    assert_eq!(desk.cx.update(|cx| editor.read(cx).visible_row_range()).unwrap().start, 0);
+}
+
+/// Edits as the component makes them, in two views of one document, among an agent's, undo and
+/// slow replies: everyone ends with the core's bytes.
+#[test]
+fn two_views_and_an_agent_end_with_the_cores_text() {
+    const PIECES: [&str; 8] = ["a", "\n", "é", "😀", "xyz\n", "", "日本", "\r\n"];
+    for seed in 0..40u64 {
+        let mut rng = Rng(seed);
+        let eol = if seed % 2 == 0 { "\n" } else { "\r\n" };
+        let mut desk = Desk::new(Core::new(&format!("one{eol}twé{eol}three{eol}")));
+        let (first, a) = desk.editor("/p/a.txt");
+        let doc = desk.document("/p/a.txt", 2);
+        let (second, b) = desk.window(move |window, cx| CodeEditorView::new(doc, window, cx));
+        desk.settle();
+        for _ in 0..40 {
+            let (window, view) = if rng.chance(50) { (first, &a) } else { (second, &b) };
+            match rng.below(10) {
+                0..5 => {
+                    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+                    // up to three in one go: their events come after the last
+                    let edits: Vec<_> = (0..1 + rng.below(3)).map(|_| (rng.next() as usize, rng.below(4), PIECES[rng.below(8)])).collect();
+                    desk.on(window, |window, cx| {
+                        editor.update(cx, |e, cx| {
+                            for (from, to, piece) in edits {
+                                let at = from % (e.text().len() + 1);
+                                e.set_selected_range(at..(at + to).min(e.text().len()), cx);
+                                e.replace(piece, window, cx);
+                            }
+                        });
+                    });
+                }
+                5 => {
+                    let text = desk.core.text.clone();
+                    let at = (0..=rng.below(text.len() + 1)).rev().find(|&i| common::str_boundary(&text, i)).unwrap();
+                    desk.agent(if rng.chance(50) { 5 } else { AGENT }, vec![Op::new(at, 0, "+é")]);
+                }
+                6 => desk.cx.update(|cx| view.update(cx, |v, cx| v.undo(cx))),
+                _ => {
+                    desk.core_step();
+                }
+            }
+            desk.cx.run_until_parked();
+        }
+        desk.settle();
+        assert_eq!(desk.shown(&a), desk.core.text, "seed {seed}");
+        assert_eq!(desk.shown(&b), desk.core.text, "seed {seed}");
+        if eol == "\r\n" {
+            assert_eq!(desk.core.text.matches('\n').count(), desk.core.text.matches("\r\n").count(), "seed {seed}: a lone line feed");
+        }
+    }
+}
+
+#[test]
+fn unsaved_text_outlives_the_view_and_the_window() {
+    let mut desk = Desk::new(Core::new("saved\n"));
+    let (window, view) = desk.editor("/p/a.md");
+    desk.on(window, |w, cx| w.input("né😀w ", cx)); // not sent yet
+    drop(view);
+    desk.cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    desk.cx.run_until_parked();
+    // the view alone went: the document still has it, and a new view shows it
+    let (_, view) = desk.editor("/p/a.md");
+    assert_eq!(desk.shown(&view), "né😀w saved\n");
+    assert_eq!(desk.unsaved(), ["/p/a.md"]);
+    // the whole process goes: the core has it
+    let core = desk.core;
+    drop(desk.cx);
+    let mut desk = Desk::new(core);
+    let (window, view) = desk.editor("/p/a.md");
+    assert_eq!(desk.shown(&view), "né😀w saved\n");
+    assert_eq!(desk.unsaved(), ["/p/a.md"]);
+    desk.on(window, |w, cx| w.press("cmd-s", cx));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("né😀w saved\n"));
+    assert!(desk.unsaved().is_empty());
+}
+
+#[test]
+fn a_composition_is_not_disturbed_and_goes_as_what_it_became() {
+    let mut desk = Desk::new(Core::new("ab"));
+    let (window, view) = desk.editor("/p/a.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    let compose = |desk: &mut Desk, text: &'static str| {
+        desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, text, None, window, cx)));
+    };
+    desk.on(window, |w, cx| w.press("right", cx));
+    compose(&mut desk, "に");
+    compose(&mut desk, "にほ");
+    desk.agent(AGENT, vec![Op::new(0, 0, "> "), Op::new(2, 0, "!")]);
+    assert_eq!(desk.shown(&view), "aにほb", "the agent's edit waits");
+    assert_eq!(desk.core.text, "> ab!", "and nothing half-composed goes out");
+    desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_text_in_range(None, "日本", window, cx)));
+    desk.settle();
+    assert_eq!(desk.core.text, "> a日本b!");
+    assert_eq!(desk.shown(&view), desk.core.text);
+    // one given up leaves nothing, and what waited comes
+    compose(&mut desk, "x");
+    desk.agent(AGENT, vec![Op::new(0, 2, "")]);
+    desk.on(window, |window, cx| {
+        editor.update(cx, |e, cx| {
+            e.replace_and_mark_text_in_range(None, "", None, window, cx);
+            e.unmark_text(window, cx);
+        })
+    });
+    desk.settle();
+    assert_eq!(desk.core.text, "a日本b!");
+    assert_eq!(desk.shown(&view), desk.core.text);
+}
+
+#[test]
+fn many_carets_find_and_go_to_line() {
+    let mut desk = Desk::new(Core::new("foo bar\nfoo\nbar foo\n"));
+    let (window, view) = desk.editor("/p/a.txt");
+    desk.on(window, |w, cx| {
+        for _ in 0..3 {
+            w.press("cmd-d", cx); // the word, then each next one
+        }
+        w.input("q", cx);
+    });
+    desk.settle();
+    assert_eq!(desk.core.text, "q bar\nq\nbar q\n");
+    assert_eq!(desk.core.edits, 1, "one batch");
+    assert_eq!(selections(&mut desk, &view).len(), 3);
+    desk.on(window, |w, cx| w.press("cmd-z", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "foo bar\nfoo\nbar foo\n");
+    // each caret's edit is its own: what an agent writes between them stays between them
+    desk.on(window, |w, cx| w.press("cmd-shift-z", cx));
+    desk.settle();
+    desk.on(window, |w, cx| {
+        w.press("cmd-a", cx);
+        w.press("left", cx);
+        w.press("cmd-alt-down", cx);
+        w.press("cmd-alt-down", cx);
+    });
+    desk.settle();
+    desk.on(window, |w, cx| w.input("-", cx));
+    let rev = desk.core.rev;
+    desk.core.edit(AGENT, rev, &[Op::new(5, 0, " (agent)")], 0).unwrap();
+    desk.patches();
+    desk.settle();
+    assert_eq!(desk.core.text, "-q bar (agent)\n-q\n-bar q\n");
+    assert_eq!(desk.shown(&view), desk.core.text);
+    // find: the match count, and a step
+    desk.on(window, |w, cx| {
+        w.press("escape", cx);
+        w.press("cmd-f", cx);
+    });
+    desk.on(window, |w, cx| {
+        w.press("cmd-a", cx);
+        w.input("bar", cx);
+    });
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    assert_eq!(desk.cx.update(|cx| editor.read(cx).search_session().matcher.len()), 2);
+    let at = |desk: &mut Desk| desk.cx.update(|cx| editor.read(cx).search_session().matcher.current_match_index());
+    let before = at(&mut desk);
+    desk.on(window, |w, cx| w.press("cmd-g", cx));
+    assert_ne!(at(&mut desk), before);
+    // an undo in the find field is the field's own
+    desk.on(window, |w, cx| w.press("cmd-z", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "-q bar (agent)\n-q\n-bar q\n");
+    desk.on(window, |w, cx| w.press("escape", cx));
+    // go to line
+    desk.on(window, |w, cx| w.press("cmd-l", cx));
+    desk.on(window, |w, cx| {
+        w.input("3:5", cx);
+        w.press("enter", cx);
+    });
+    assert_eq!(desk.cx.update(|cx| view.read(cx).cursor(cx)), (3, 5));
+    desk.on(window, |w, cx| w.input("_", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "-q bar (agent)\n-q\n-bar_ q\n");
+}
+
+#[test]
+fn git_marks_follow_the_text_and_are_drawn() {
+    let palette = EditorPalette::default();
+    let mut desk = Desk::new(Core::new("one\n2\nthree\nfour\nfive\n"));
+    desk.cx.update(|cx| palette.install(cx));
+    let (window, view) = desk.editor("/p/a.txt");
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_head(Some("one\r\ntwo\r\nthree\r\nfive\r\nsix\r\n".into()), cx)));
+    desk.wait(Duration::from_millis(300));
+    let mark = |kind, lines| GitMark { kind, lines };
+    let marks = desk.cx.update(|cx| view.read(cx).marks().to_vec());
+    assert_eq!(marks, [mark(GitMarkKind::Modified, 1..2), mark(GitMarkKind::Added, 3..4), mark(GitMarkKind::Removed, 5..5)]);
+    desk.on(window, |_, _| {});
+    let shot = desk.cx.capture_screenshot(window).unwrap();
+    for (name, color) in [("added", palette.added), ("modified", palette.modified), ("removed", palette.removed)] {
+        let c = Rgba::from(color);
+        let want = [c.r, c.g, c.b].map(|v| (v * 255.).round() as i32);
+        let near = |p: &image::Rgba<u8>| (0..3).all(|i| (p[i] as i32 - want[i]).abs() <= 6);
+        // the bars are in the strip left of the line numbers
+        assert!(shot.enumerate_pixels().any(|(x, _, p)| x < 40 && near(p)), "no {name} mark drawn");
+    }
+}
+
+#[test]
+fn a_conflict_asks_and_keep_mine_saves_over_it() {
+    let mut desk = Desk::new(Core::new("mine\n"));
+    let (window, view) = desk.editor("/p/a.txt");
+    desk.on(window, |w, cx| w.input("x", cx));
+    desk.settle();
+    desk.core.write_disk("theirs\n");
+    desk.on(window, |w, cx| w.press("cmd-s", cx));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("theirs\n"));
+    desk.on(window, |w, cx| w.click("keep", cx));
+    desk.settle();
+    desk.on(window, |w, cx| {
+        assert!(w.try_find("keep").is_none(), "the question goes");
+        w.press("cmd-s", cx);
+    });
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("xmine\n"));
+    assert_eq!(desk.shown(&view), "xmine\n");
+}
+
+#[test]
+fn a_composition_replaces_nothing_an_agent_changed_meanwhile() {
+    let mut desk = Desk::new(Core::new("abcd"));
+    let (window, view) = desk.editor("/p/a.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    desk.on(window, |w, cx| w.press("right", cx));
+    desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "にほん", None, window, cx)));
+    desk.agent(AGENT, vec![Op::new(3, 1, "D")]);
+    desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_text_in_range(None, "日本", window, cx)));
+    let edit = desk.sent.borrow().back().map(|(_, command)| command.clone());
+    let Some(DocCommand::DocEdit { ops, .. }) = edit else { panic!("{edit:?}") };
+    assert_eq!(ops.iter().map(|o| (o.at, o.del, o.ins.as_str())).collect::<Vec<_>>(), [(1, 0, "日本")]);
+    desk.settle();
+    assert_eq!(desk.core.text, "a日本bcD");
+    assert_eq!(desk.shown(&view), desk.core.text);
+}
+
+#[test]
+fn a_save_waits_for_the_composition_to_end() {
+    let mut desk = Desk::new(Core::new("ab"));
+    let (window, view) = desk.editor("/p/a.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    let mark = |desk: &mut Desk, text: &'static str| desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, text, None, window, cx)));
+    desk.on(window, |w, cx| w.input("x", cx));
+    mark(&mut desk, "にほ");
+    desk.on(window, |window, cx| view.update(cx, |v, cx| v.save(window, cx)));
+    desk.settle();
+    assert_eq!((desk.core.text.as_str(), desk.core.disk.as_deref()), ("xab", Some("ab")), "nothing unfinished goes out, nor to disk");
+    desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_text_in_range(None, "日本", window, cx)));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("x日本ab"), "saved when it is over");
+    // given up: saved without it, and once
+    desk.on(window, |w, cx| w.input("y", cx));
+    mark(&mut desk, "z");
+    desk.on(window, |window, cx| view.update(cx, |v, cx| v.save(window, cx)));
+    desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "", None, window, cx)));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("x日本yab"));
+    desk.on(window, |w, cx| w.input("q", cx));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("x日本yab"));
+    assert_eq!(desk.unsaved(), ["/p/a.txt"]);
+    // the view goes in the middle of one
+    mark(&mut desk, "z");
+    desk.on(window, |window, cx| view.update(cx, |v, cx| v.save(window, cx)));
+    drop((view, editor));
+    desk.cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("x日本yqab"));
+}
+
+/// "/p/link.txt" leads to "/p/a.txt": the core answers both with one document.
+#[test]
+fn a_file_opened_by_two_paths_is_one_document() {
+    let mut desk = Desk::new(Core::new("text\n"));
+    let (first, a) = desk.editor("/p/a.txt");
+    desk.on(first, |w, cx| w.input("1", cx)); // not sent yet
+    let link = desk.document("/p/link.txt", 2);
+    let shown = link.clone();
+    let (second, b) = desk.window(move |window, cx| CodeEditorView::new(shown, window, cx));
+    desk.settle();
+    assert_eq!(desk.core.attached, [1, 2]);
+    assert_eq!((desk.shown(&a), desk.shown(&b)), ("1text\n".into(), "1text\n".into()));
+    let one = desk.document("/p/a.txt", 1);
+    // asked for again by the other path: the core says once more that it is this file
+    let again = desk.document("/p/link.txt", 2);
+    desk.settle();
+    // typed in either, at once and before any reply: both have it, and the core has it once
+    desk.on(first, |w, cx| w.input("2", cx));
+    let editor = desk.cx.update(|cx| b.read(cx).editor().clone());
+    desk.on(second, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        w.press("cmd-down", cx);
+        w.input("3", cx);
+    });
+    assert_eq!((desk.shown(&a), desk.shown(&b)), ("12text\n3".into(), "12text\n3".into()));
+    let states = desk.cx.update(|cx| [&one, &link, &again].map(|d| (d.read(cx).sync().text().to_string(), d.read(cx).sync().dirty(), d.read(cx).sync().rev())));
+    assert!(states[0] == states[1] && states[0] == states[2], "{states:?}");
+    desk.settle();
+    assert_eq!(desk.core.text, "12text\n3");
+    assert_eq!(desk.unsaved().len(), 1);
+    // an agent's edit, a save and an undo from the second
+    desk.agent(AGENT, vec![Op::new(0, 0, "> ")]);
+    assert_eq!((desk.shown(&a), desk.shown(&b)), ("> 12text\n3".into(), "> 12text\n3".into()));
+    desk.on(second, |w, cx| w.press("cmd-s", cx));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("> 12text\n3"));
+    assert!(desk.unsaved().is_empty());
+    assert!(!desk.cx.update(|cx| link.read(cx).sync().dirty()));
+    // the first tab goes: the second goes on
+    desk.cx.update(|cx| one.update(cx, |d, cx| d.act(cx, |s| s.close_tab(1, false))));
+    desk.settle();
+    assert_eq!(desk.core.attached, [2]);
+    desk.agent(AGENT, vec![Op::new(0, 2, "")]);
+    assert_eq!(desk.shown(&b), "12text\n3");
+}
+
+/// A save makes the file anew under its own name: a hard link still has the old one, and is another
+/// document when it is opened again.
+#[test]
+fn a_hard_link_opened_after_a_save_is_a_document_of_its_own() {
+    let mut desk = Desk::new(Core::new("text\n"));
+    desk.links = vec!["/p/link.txt"];
+    let (window, view) = desk.editor("/p/a.txt");
+    let link = desk.document("/p/link.txt", 2);
+    desk.settle();
+    assert_eq!(desk.core.attached, [1, 2], "one document so far");
+    desk.cx.update(|cx| link.update(cx, |d, cx| d.act(cx, |s| s.close_tab(2, false))));
+    desk.on(window, |w, cx| {
+        w.input("new ", cx);
+        w.press("cmd-s", cx);
+    });
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("new text\n"));
+
+    let shown = desk.document("/p/link.txt", 2);
+    let (window, other) = desk.window(move |window, cx| CodeEditorView::new(shown, window, cx));
+    desk.settle();
+    assert_eq!((desk.shown(&other), desk.shown(&view)), ("text\n".into(), "new text\n".into()));
+    let editor = desk.cx.update(|cx| other.read(cx).editor().clone());
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        w.input("old ", cx);
+        w.press("cmd-s", cx);
+    });
+    desk.settle();
+    assert_eq!((desk.shown(&other), desk.shown(&view)), ("old text\n".into(), "new text\n".into()));
+    assert_eq!((desk.core.disk.as_deref(), desk.apart[0].1.disk.as_deref()), (Some("new text\n"), Some("old text\n")));
+}
+
+/// Two files with unsaved text that are one when the core is back. One had changed for that, so the
+/// text of both waits for the user, though an edit of the other was on its way.
+#[test]
+fn two_documents_that_became_one_file_wait_for_the_user_together() {
+    let mut desk = Desk::new(Core::new("text\n"));
+    desk.apart = vec![("/p/link.txt", Core::new("old\n"))];
+    desk.apart[0].1.id = 100;
+    let (first, a) = desk.editor("/p/a.txt");
+    desk.on(first, |w, cx| w.input("1", cx));
+    let (second, b) = {
+        let doc = desk.document("/p/link.txt", 2);
+        desk.window(move |window, cx| CodeEditorView::new(doc, window, cx))
+    };
+    desk.settle();
+    let editor = desk.cx.update(|cx| b.read(cx).editor().clone());
+    desk.on(second, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        w.input("2", cx);
+    });
+    desk.settle();
+    assert_eq!((desk.shown(&a), desk.shown(&b)), ("1text\n".into(), "2old\n".into()));
+
+    let store = desk.store.clone();
+    desk.cx.update(|cx| store.update(cx, |s, cx| s.link_lost(cx)));
+    desk.core.restart(false);
+    desk.apart.clear();
+    desk.cx.update(|cx| store.update(cx, |s, cx| s.link_up(false, cx)));
+    desk.core_step(); // a.txt is as it was: its edit goes out
+    assert!(matches!(desk.sent.borrow().back(), Some((_, DocCommand::DocEdit { .. }))));
+    desk.settle();
+    let text = desk.shown(&a);
+    assert!(text.contains('1') && text.contains('2') && text == desk.shown(&b), "{text:?} {:?}", desk.shown(&b));
+    for view in [&a, &b] {
+        desk.cx.update(|cx| {
+            let sync = view.read(cx).document().read(cx).sync();
+            sync.check().unwrap();
+            assert!(sync.conflict() && sync.dirty());
+        });
+    }
+    desk.on(first, |w, cx| w.click("keep", cx));
+    desk.settle();
+    assert_eq!((desk.shown(&b), &desk.core.text), (text.clone(), &text));
+    assert!(!desk.cx.update(|cx| b.read(cx).document().read(cx).sync().conflict()));
+}
+
+/// The core took both tabs' views away with the close of tab 0, before it was known that they are
+/// of one document.
+#[test]
+fn a_file_opened_by_another_path_while_its_last_view_closes_is_attached() {
+    let mut desk = Desk::new(Core::new("text\n"));
+    let first = desk.document("/p/a.txt", 0);
+    desk.settle();
+    let link = desk.document("/p/link.txt", 2);
+    desk.cx.update(|cx| first.update(cx, |d, cx| d.act(cx, |s| s.close_tab(0, false))));
+    assert_eq!(desk.sent.borrow().len(), 2, "the open, then the close");
+    desk.settle();
+    assert_eq!((desk.core.attached.as_slice(), desk.core.live), (&[2][..], true));
+    desk.agent(AGENT, vec![Op::new(0, 0, "> ")]);
+    assert_eq!(desk.cx.update(|cx| link.read(cx).sync().text().to_string()), "> text\n");
+}
+
+#[test]
+fn a_conflict_told_before_the_document_opens_is_shown() {
+    let mut core = Core::new("a\n");
+    let rev = core.rev;
+    core.edit(AGENT, rev, &[Op::new(0, 0, "x")], 0).unwrap();
+    core.write_disk("theirs\n");
+    let mut desk = Desk::new(core);
+    let doc = desk.document("/p/a.txt", 1);
+    desk.rows(); // State first, then doc_open's result
+    let (window, _view) = desk.window(move |window, cx| CodeEditorView::new(doc, window, cx));
+    desk.settle();
+    desk.on(window, |w, _| assert!(w.try_find("keep").is_some(), "the conflict's buttons"));
+}
+
+// ---- diffs ----
+
+/// `git diff` of: a changed file with two hunks far apart, an added, a deleted, an empty and a
+/// binary one, and one renamed.
+const PATCH: &str = "\
+diff --git a/src/one.rs b/src/one.rs
+index 1..2 100644
+--- a/src/one.rs
++++ b/src/one.rs
+@@ -1,4 +1,4 @@ fn top()
+ fn one() {
+-    let x = 1;
++    let x = 22;
+ }
+ // é
+@@ -40,3 +40,4 @@
+ a
++--- not a header
+ b
+ c
+diff --git a/new.txt b/new.txt
+new file mode 100644
+index 0..1
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1,2 @@
++first
++second
+\\ No newline at end of file
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 1..0
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+diff --git a/empty.txt b/empty.txt
+new file mode 100644
+index 0..0
+diff --git a/pic.png b/pic.png
+index 1..2 100644
+Binary files a/pic.png and b/pic.png differ
+diff --git a/a.txt b/b.txt
+similarity index 100%
+rename from a.txt
+rename to b.txt
+";
+
+fn diff(desk: &mut Desk, patch: &'static str) -> (gpui_kit::AnyWindowHandle, Entity<DiffView>) {
+    desk.window(move |_, cx| DiffView::new(patch, cx))
+}
+
+#[test]
+fn a_diff_has_its_files_and_hunks_in_either_mode() {
+    let mut desk = Desk::new(Core::new(""));
+    let (window, view) = diff(&mut desk, PATCH);
+    let state = desk.cx.update(|cx| view.read(cx).state().clone());
+    for mode in [DiffMode::Unified, DiffMode::Split] {
+        desk.on(window, |w, cx| w.click(if mode == DiffMode::Split { "split" } else { "unified" }, cx));
+        assert_eq!(desk.cx.update(|cx| view.read(cx).mode(cx)), mode);
+        desk.cx.capture_screenshot(window).unwrap();
+    }
+    desk.cx.update(|cx| {
+        let files = state.read(cx).files();
+        let about: Vec<_> = files.iter().map(|f| (f.path().as_ref(), f.status(), f.additions(), f.deletions(), f.is_binary())).collect();
+        use DiffFileStatus::{Added, Deleted, Modified, Renamed};
+        assert_eq!(
+            about,
+            [
+                ("src/one.rs", Modified, 2, 1, false),
+                ("new.txt", Added, 2, 0, false),
+                ("gone.txt", Deleted, 0, 1, false),
+                ("empty.txt", Added, 0, 0, false),
+                ("pic.png", Modified, 0, 0, true),
+                ("b.txt", Renamed, 0, 0, false)
+            ]
+        );
+        let hunks = view.read(cx).hunks();
+        let headers: Vec<_> = hunks.iter().map(|h| (h.path.as_ref(), h.header.as_str())).collect();
+        assert_eq!(headers, [("src/one.rs", "@@ -1,4 +1,4 @@ fn top()"), ("src/one.rs", "@@ -40,3 +40,4 @@"), ("new.txt", "@@ -0,0 +1,2 @@"), ("gone.txt", "@@ -1 +0,0 @@")]);
+        assert_eq!((hunks[0].first.side(), hunks[0].first.line(), hunks[0].last.side(), hunks[0].last.line()), (DiffSide::Original, 2, DiffSide::Modified, 2));
+        assert_eq!((hunks[1].first.line(), hunks[1].last.line()), (41, 41));
+        // each stands alone as a patch
+        for h in hunks {
+            let alone = DiffFile::parse(&h.patch).unwrap_or_else(|e| panic!("{e}:\n{}", h.patch));
+            assert_eq!((alone.len(), alone[0].path()), (1, &h.path));
+            assert!(state.read(cx).has_line(&h.first) && state.read(cx).has_line(&h.last));
+        }
+        let whole: usize = hunks.iter().map(|h| DiffFile::parse(&h.patch).unwrap()[0].additions()).sum();
+        assert_eq!(whole, files.iter().map(|f| f.additions()).sum::<usize>());
+    });
+}
+
+#[test]
+fn hunks_are_gone_to_in_turn_and_acted_on() {
+    let mut desk = Desk::new(Core::new(""));
+    let (window, view) = diff(&mut desk, PATCH);
+    let done = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let act = |name: &'static str| {
+        let done = done.clone();
+        HunkAction::new(name, move |h, _, _| done.borrow_mut().push((name, h.path.to_string(), h.header.clone())))
+    };
+    let actions = vec![act("Stage"), act("Revert")];
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_hunk_actions(actions, cx)));
+    let at = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).current_hunk().map(|h| h.header.clone()));
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        desk.on(window, |w, cx| w.click("next-hunk", cx));
+        seen.push(at(&mut desk).unwrap());
+    }
+    assert_eq!(seen[0], "@@ -1,4 +1,4 @@ fn top()");
+    assert_eq!(seen[0], seen[4], "round past the end");
+    assert_eq!(seen.iter().collect::<std::collections::HashSet<_>>().len(), 4);
+    desk.on(window, |w, cx| w.click("previous-hunk", cx));
+    assert_eq!(at(&mut desk).as_deref(), Some("@@ -1 +0,0 @@"));
+    desk.on(window, |w, cx| {
+        let focus = view.focus_handle(cx);
+        w.focus(&focus, cx);
+        w.press("f7", cx);
+        w.render_frame(cx);
+        w.click("hunk-0-0", cx);
+        w.click("hunk-1-1", cx);
+    });
+    assert_eq!(*done.borrow(), [("Stage", "src/one.rs".to_owned(), "@@ -1,4 +1,4 @@ fn top()".to_owned()), ("Revert", "src/one.rs".to_owned(), "@@ -40,3 +40,4 @@".to_owned())]);
+}
+
+/// The core sends a file's hunks alone, and its path apart (changes_diff_read).
+#[test]
+fn hunks_with_no_file_header_are_shown_and_acted_on() {
+    let tracked = &PATCH[PATCH.find("@@ -1,4").unwrap()..PATCH.find("diff --git a/new.txt").unwrap()];
+    let untracked = "@@ -0,0 +1,2 @@ new file\n+first\n+--- second\n";
+    let removed = "@@ -1,2 +0,0 @@\n-a\n-b\n";
+    let mut desk = Desk::new(Core::new(""));
+    let (window, view) = diff(&mut desk, "");
+    let done = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let act = |name: &'static str| {
+        let done = done.clone();
+        HunkAction::new(name, move |h, _, _| done.borrow_mut().push((name, h.path.to_string(), h.header.clone(), h.patch.clone())))
+    };
+    let actions = vec![act("Stage"), act("Revert")];
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_hunk_actions(actions, cx)));
+    let odd = "a dir/\"q\"\tü.rs";
+    for (path, patch, status, counts, headers) in [
+        ("src/one.rs", tracked, DiffFileStatus::Modified, (2, 1), &["@@ -1,4 +1,4 @@ fn top()", "@@ -40,3 +40,4 @@"][..]),
+        ("two words.txt", untracked, DiffFileStatus::Added, (2, 0), &["@@ -0,0 +1,2 @@ new file"]),
+        ("emptied.txt", removed, DiffFileStatus::Modified, (0, 2), &["@@ -1,2 +0,0 @@"]),
+        (odd, tracked, DiffFileStatus::Modified, (2, 1), &["@@ -1,4 +1,4 @@ fn top()", "@@ -40,3 +40,4 @@"]),
+    ] {
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch_for_path(path, patch, cx)));
+        desk.on(window, |w, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.error(), None, "{path}");
+            let files = v.state().read(cx).files();
+            assert_eq!((files.len(), files[0].path().as_ref(), files[0].status()), (1, path, status));
+            assert_eq!((files[0].additions(), files[0].deletions()), counts);
+            assert_eq!(v.hunks().iter().map(|h| h.header.as_str()).collect::<Vec<_>>(), headers);
+            for h in v.hunks() {
+                let alone = DiffFile::parse(&h.patch).unwrap_or_else(|e| panic!("{e}:\n{}", h.patch));
+                assert_eq!((alone.len(), alone[0].path().as_ref()), (1, path));
+                assert!(v.state().read(cx).has_line(&h.first) && v.state().read(cx).has_line(&h.last));
+            }
+            // as `git apply` takes it (tried by hand: a space, a quote and a new file)
+            let head = match path {
+                "two words.txt" => "--- /dev/null\n+++ b/two words.txt\t\n@@ ",
+                "src/one.rs" => "--- a/src/one.rs\n+++ b/src/one.rs\n@@ ",
+                "emptied.txt" => "--- a/emptied.txt\n+++ b/emptied.txt\n@@ ",
+                _ => "--- \"a/a dir/\\042q\\042\\011\\303\\274.rs\"\n+++ \"b/a dir/\\042q\\042\\011\\303\\274.rs\"\n@@ ",
+            };
+            assert!(v.hunks().iter().all(|h| h.patch.starts_with(head)), "{}", v.hunks()[0].patch);
+            w.click("hunk-0-0", cx);
+            w.click("hunk-0-1", cx);
+        });
+        desk.cx.capture_screenshot(window).unwrap();
+        let (header, patch) = desk.cx.update(|cx| (view.read(cx).hunks()[0].header.clone(), view.read(cx).hunks()[0].patch.clone()));
+        assert_eq!(std::mem::take(&mut *done.borrow_mut()), ["Stage", "Revert"].map(|name| (name, path.to_owned(), header.clone(), patch.clone())));
+    }
+    // no path given: shown all the same; and a whole diff keeps its own
+    let paths = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).hunks().iter().map(|h| h.path.to_string()).collect::<Vec<_>>());
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch(tracked, cx)));
+    assert_eq!(paths(&mut desk), ["changes", "changes"]);
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch_for_path("other", PATCH, cx)));
+    assert_eq!(paths(&mut desk), ["src/one.rs", "src/one.rs", "new.txt", "gone.txt"]);
+}
+
+#[test]
+fn nothing_a_cut_and_a_wrong_patch_are_shown_as_such() {
+    let mut desk = Desk::new(Core::new(""));
+    let (window, view) = diff(&mut desk, "");
+    let state = |desk: &mut Desk| {
+        desk.on(window, |w, cx| {
+            w.press("f7", cx); // nowhere to go
+            let v = view.read(cx);
+            (v.hunks().len(), v.state().read(cx).files().len(), v.error().map(str::to_owned))
+        })
+    };
+    assert_eq!(state(&mut desk), (0, 0, None));
+    let cut = &PATCH[..PATCH.find(" b\n c\n").unwrap()];
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch(cut, cx)));
+    assert_eq!(state(&mut desk), (2, 1, None), "cut at the core's limit: what there is");
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch("not a diff", cx)));
+    let (hunks, files, error) = state(&mut desk);
+    assert!((hunks, files) == (0, 0) && error.is_some());
+    // Windows line ends, and no Git header
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch("--- a/x\r\n+++ b/x\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n--- a/y\r\n+++ b/y\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n", cx)));
+    assert_eq!(state(&mut desk), (2, 2, None));
+    assert_eq!(desk.cx.update(|cx| view.read(cx).hunks()[1].path.to_string()), "y");
+}
+
+#[test]
+fn a_fold_opens_and_closes_and_far_hunks_scroll_in() {
+    let mut body = String::new();
+    for i in 1..=400 {
+        body += &if i == 5 || i == 390 { format!("-old {i}\n+new {i}\n") } else { format!(" line {i}\n") };
+    }
+    let patch: &'static str = format!("--- a/l.txt\n+++ b/l.txt\n@@ -1,400 +1,400 @@\n{body}").leak();
+    let mut desk = Desk::new(Core::new(""));
+    let (window, view) = diff(&mut desk, patch);
+    let state = desk.cx.update(|cx| view.read(cx).state().clone());
+    let top = |desk: &mut Desk| desk.on(window, |_, cx| state.read(cx).top_visible_line(DiffSide::Modified).map(|p| p.line()));
+    let far = gpui_kit::component::diff::DiffLinePosition::new("l.txt", DiffSide::Modified, 390);
+    let go = |desk: &mut Desk| desk.cx.update(|cx| state.update(cx, |s, cx| s.scroll_to_line(far.clone(), cx)));
+    go(&mut desk);
+    let folded = top(&mut desk).unwrap();
+    assert!(folded <= 387, "folded, all of it nearly fits: {folded}");
+    desk.on(window, |w, cx| w.click("expand", cx));
+    go(&mut desk);
+    let open = top(&mut desk).unwrap();
+    desk.on(window, |w, cx| w.click("collapse", cx));
+    assert!(open > 300, "{folded} {open}");
+}
+
+// ---- Markdown ----
+
+#[test]
+fn the_preview_follows_the_live_text_and_its_links_go_out() {
+    let text = "# Title\n\nSome **bold** `code` and [a link](docs/other.md#part).\n\n- one\n- two\n\n> quoted\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n";
+    let mut desk = Desk::new(Core::new(text));
+    let doc = desk.document("/p/readme.md", 1);
+    let (window, view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
+    desk.settle();
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = events.clone();
+    desk.cx.update(|cx| cx.subscribe(&view, move |_, event: &MarkdownEvent, _| out.borrow_mut().push(event.clone())).detach());
+    let rendered = |desk: &mut Desk| desk.on(window, |_, cx| view.read(cx).preview().read(cx).rendered_text().as_str().to_owned());
+    let shown = rendered(&mut desk);
+    for part in ["Title", "Some bold code and a link", "one", "quoted", "1", "fn main() {}"] {
+        assert!(shown.contains(part), "{part:?} in {shown:?}");
+    }
+    assert!(!shown.contains("**") && !shown.contains("```"));
+
+    // the source is the same document: typed there, seen in the preview, unsaved
+    desk.on(window, |w, cx| w.click("source", cx));
+    desk.on(window, |w, cx| w.input("X", cx));
+    desk.settle();
+    assert!(desk.core.text.starts_with("X# Title"));
+    desk.on(window, |w, cx| w.press("cmd-shift-v", cx));
+    assert!(rendered(&mut desk).contains("X# Title"), "no heading any more");
+    assert_eq!(desk.unsaved(), ["/p/readme.md"]);
+    // and an agent's edit, with the preview up
+    desk.agent(AGENT, vec![Op::new(0, 1, "")]);
+    assert!(rendered(&mut desk).starts_with("Title"));
+    assert_eq!(*events.borrow(), [MarkdownEvent::ModeChanged(MarkdownMode::Source), MarkdownEvent::ModeChanged(MarkdownMode::Preview)]);
+    events.borrow_mut().clear();
+
+    // a real click on the link: where the pointer finds it
+    'found: for y in (60..240).step_by(10) {
+        for x in (180..300).step_by(20) {
+            let at = point(px(x as f32), px(y as f32));
+            desk.on(window, |w, cx| w.drag(at, at, cx));
+            if !events.borrow().is_empty() {
+                break 'found;
+            }
+        }
+    }
+    assert_eq!(*events.borrow(), [MarkdownEvent::LinkClicked("docs/other.md#part".into())]);
+}
+
+#[test]
+fn a_section_link_scrolls_the_preview() {
+    let text: &'static str = format!("[down](#far-away)\n\n{}## Far away\n\nend\n", "filler\n\n".repeat(300)).leak();
+    let mut desk = Desk::new(Core::new(text));
+    let doc = desk.document("/p/a.md", 1);
+    let (window, view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
+    desk.settle();
+    desk.on(window, |_, _| {});
+    let top = |desk: &mut Desk| desk.on(window, |_, cx| view.read(cx).preview().read(cx).list_state().logical_scroll_top().item_ix);
+    assert_eq!(top(&mut desk), 0);
+    desk.cx.update(|cx| view.update(cx, |v, cx| assert!(!v.scroll_to_heading("nowhere", cx))));
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.follow("#far%2Daway", cx)));
+    for _ in 0..5 {
+        desk.on(window, |_, _| {});
+    }
+    assert!(top(&mut desk) > 200, "{}", top(&mut desk));
+}
+
+#[test]
+fn a_local_image_shows_in_the_preview() {
+    let dir = scratch("md");
+    std::fs::write(dir.join("a.png"), png(200, 200)).unwrap();
+    let mut desk = Desk::new(Core::new("![here](a.png)\n"));
+    let doc = desk.document(&dir.join("a.md").to_string_lossy(), 1);
+    let (window, _view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
+    desk.settle();
+    let red = drawn(&mut desk, window, RED);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(red > 1000, "{red}");
+}
+
+#[test]
+fn a_preview_shows_no_secret_and_opens_no_file_an_svg_names() {
+    let dir = scratch("md-hostile");
+    std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+    std::fs::write(dir.join(".ssh/key.png"), png(200, 200)).unwrap();
+    std::fs::write(dir.join("red.png"), png(200, 200)).unwrap();
+    std::os::unix::fs::symlink(dir.join(".ssh/key.png"), dir.join("innocent.png")).unwrap();
+    let svg = hostile_svg(&dir.join("red.png"));
+    std::fs::write(dir.join("a.svg"), &svg).unwrap();
+    std::fs::write(dir.join("a.png"), &svg).unwrap(); // GPUI's loader would take it for an SVG
+    let mut desk = Desk::new(Core::new("![1](.ssh/key.png) ![2](innocent.png)\n\n![3](a.png)\n\n![4](a.svg)\n"));
+    let doc = desk.document(&dir.join("a.md").to_string_lossy(), 1);
+    let (window, _view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
+    desk.settle();
+    assert!(drawn(&mut desk, window, GREEN) > 100, "the SVG's own shapes, once");
+    let shot = desk.cx.capture_screenshot(window).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(shot.pixels().filter(|p| p.0 == RED).count(), 0, "a file the document may not show");
+}
+
+/// The images asked for in a draw, as the preview's text asks for them.
+struct Shown {
+    images: Entity<LocalImages>,
+    paths: Vec<PathBuf>,
+    got: std::rc::Rc<std::cell::RefCell<Vec<Option<bool>>>>,
+}
+
+impl Render for Shown {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.got.borrow_mut().clear();
+        let (images, paths, got) = (self.images.clone(), self.paths.clone(), self.got.clone());
+        let ask = move |_, window: &mut Window, cx: &mut App| {
+            for path in &paths {
+                let image = images.update(cx, |i, cx| i.get(path, window, cx));
+                got.borrow_mut().push(image.map(|i| i.is_ok()));
+            }
+        };
+        canvas(ask, |_, _, _, _| {}).size_full()
+    }
+}
+
+#[test]
+fn a_document_holds_so_many_images_and_so_many_bytes() {
+    let dir = scratch("md-budget");
+    let paths: Vec<PathBuf> = (0..4).map(|i| dir.join(format!("{i}.png"))).collect();
+    paths.iter().for_each(|p| std::fs::write(p, png(10, 10)).unwrap());
+    const ONE: usize = 10 * 10 * 4;
+    let mut desk = Desk::new(Core::new(""));
+    let images = desk.cx.update(|cx| cx.new(|cx| LocalImages::new(Places::under("/nobody"), ONE * 2 + 1, cx)));
+    let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let view = Shown { images: images.clone(), paths: paths[..3].to_vec(), got: got.clone() };
+    let (window, view) = desk.window(move |_, _| view);
+    let show = |desk: &mut Desk, some: Vec<PathBuf>| {
+        desk.cx.update(|cx| view.update(cx, |v, cx| (v.paths, _) = (some, cx.notify())));
+        for frame in 0..500 {
+            desk.on(window, |w, cx| w.simulate_next_frame(cx));
+            assert!(desk.cx.update(|cx| images.read(cx).held()) <= ONE * 2 + 1);
+            if frame > 2 && got.borrow().iter().all(Option::is_some) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        got.borrow().iter().map(|i| i.expect("loaded")).collect::<Vec<_>>()
+    };
+    assert_eq!(show(&mut desk, paths[..3].to_vec()), [true, true, false], "two fit");
+    // off the screen they make room, and what had none gets it when it is back
+    assert_eq!(show(&mut desk, paths[3..].to_vec()), [true]);
+    assert_eq!(show(&mut desk, paths[2..].to_vec()), [true, true]);
+    assert_eq!(show(&mut desk, paths[..2].to_vec()), [true, true]);
+    // distinct images: so many, whatever they are
+    let many: Vec<PathBuf> = (0..IMAGES_MAX + 10).map(|i| dir.join(format!("no-{i}.png"))).chain([paths[0].clone(), paths[2].clone()]).collect();
+    let shown = show(&mut desk, many);
+    assert_eq!((shown[IMAGES_MAX + 10], shown[IMAGES_MAX + 11]), (true, false), "one there already, one too many");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- images ----
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+
+/// A new folder of this test's own.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("deckhand-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// How many pixels of `color` the window shows, once it shows any.
+fn drawn(desk: &mut Desk, window: gpui_kit::AnyWindowHandle, color: [u8; 4]) -> usize {
+    for _ in 0..300 {
+        desk.on(window, |_, _| {});
+        let shot = desk.cx.capture_screenshot(window).unwrap();
+        let n = shot.pixels().filter(|p| p.0 == color).count();
+        if n > 0 {
+            return n;
+        }
+        std::thread::sleep(Duration::from_millis(10)); // the file is read on a real thread
+    }
+    0
+}
+
+/// A green corner, and over the rest a picture from `path` in every way an SVG can name one.
+fn hostile_svg(path: &Path) -> String {
+    let path = path.display();
+    let nested = format!("%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='90'%3E%3Cimage href='{path}' width='90' height='90'/%3E%3C/svg%3E");
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100">
+<filter id="f"><feImage href="{path}"/></filter>
+<image href="/etc/passwd" width="90" height="90"/>
+<image href="{path}" width="90" height="90"/>
+<image xlink:href="{path}" width="90" height="90"/>
+<image href="file://{path}" width="90" height="90"/>
+<image href="data:image/svg+xml,{nested}" width="90" height="90"/>
+<rect width="90" height="90" fill="none" filter="url(#f)"/>
+<rect x="90" y="90" width="10" height="10" fill="#0f0"/>
+</svg>"##
+    )
+}
+
+fn encoded(color: [u8; 3], format: image::ImageFormat) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(7, 5, image::Rgb(color)).write_to(&mut out, format).unwrap();
+    out.into_inner()
+}
+
+/// Red, then green, then blue.
+fn animated_gif() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut gif = image::codecs::gif::GifEncoder::new(&mut out);
+    for color in [RED, GREEN, [0, 0, 255, 255]] {
+        gif.encode_frame(image::Frame::new(image::RgbaImage::from_pixel(7, 5, image::Rgba(color)))).unwrap();
+    }
+    drop(gif);
+    out
+}
+
+/// The same, from still ones: no encoder here writes an animated WebP.
+fn animated_webp() -> Vec<u8> {
+    let chunk = |name: &[u8], data: &[u8]| [name, &(data.len() as u32).to_le_bytes(), data, &vec![0; data.len() % 2]].concat();
+    let mut body = [&b"WEBP"[..], &chunk(b"VP8X", &[2, 0, 0, 0, 6, 0, 0, 4, 0, 0]), &chunk(b"ANIM", &[0; 6])].concat();
+    for color in [[255, 0, 0], [0, 255, 0], [0, 0, 255]] {
+        let still = encoded(color, image::ImageFormat::WebP);
+        assert_eq!(&still[12..16], b"VP8L");
+        body.extend(chunk(b"ANMF", &[&[0, 0, 0, 0, 0, 0, 6, 0, 0, 4, 0, 0, 100, 0, 0, 0][..], &still[12..]].concat()));
+    }
+    chunk(b"RIFF", &body)
+}
+
+fn svg_renderer() -> SvgRenderer {
+    SvgRenderer::new(std::sync::Arc::new(()))
+}
+
+#[test]
+fn an_animation_is_its_first_frame() {
+    // the files are what they are said to be
+    use image::AnimationDecoder as _;
+    let gif = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(animated_gif())).unwrap();
+    let webp = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(animated_webp())).unwrap();
+    assert_eq!((gif.into_frames().count(), webp.into_frames().count()), (3, 3));
+
+    let dir = scratch("frames");
+    for (name, bytes) in [("a.gif", animated_gif()), ("a.webp", animated_webp())] {
+        std::fs::write(dir.join(name), &bytes).unwrap();
+        let picture = Picture::decode(name, bytes.clone(), svg_renderer()).unwrap();
+        let embedded = local_images::load(&dir.join(name), &Places::under("/nobody"), &svg_renderer()).unwrap();
+        for image in [&picture.image, &embedded] {
+            assert_eq!(image.frame_count(), 1, "{name}");
+            assert_eq!(image.as_bytes(0).unwrap(), [0, 0, 255, 255].repeat(7 * 5), "{name}: red, as GPUI has it");
+        }
+        // the frames after the first are not even read
+        let cut = bytes[..bytes.len() * 2 / 3].to_vec();
+        assert_eq!(Picture::decode(name, cut, svg_renderer()).unwrap().image.frame_count(), 1, "{name}, cut");
+    }
+    // a small file with a large screen
+    let mut wide = animated_gif();
+    wide[6..10].copy_from_slice(&[0xff; 4]);
+    assert!(Picture::decode("a.gif", wide, svg_renderer()).unwrap_err().contains("too large"));
+    let mut wide = animated_webp();
+    wide[24..30].copy_from_slice(&[0xff, 0x3f, 0, 0xff, 0x3f, 0]); // 16384 x 16384
+    assert!(Picture::decode("a.webp", wide, svg_renderer()).unwrap_err().contains("too large"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_svg_reaches_nothing_outside_itself() {
+    let dir = scratch("svg");
+    let secret = dir.join("red.png");
+    std::fs::write(&secret, encoded([255, 0, 0], image::ImageFormat::Png)).unwrap();
+    let svg = hostile_svg(&secret);
+    let has = |image: &gpui_kit::RenderImage, bgra: [u8; 4]| image.as_bytes(0).unwrap().as_chunks::<4>().0.contains(&bgra);
+    const RED_BGRA: [u8; 4] = [0, 0, 255, 255];
+    // the test's own proof: GPUI's renderer does open it
+    let theirs = svg_renderer().render_single_frame(svg.as_bytes(), 1.).unwrap();
+    assert!(has(&theirs, RED_BGRA));
+
+    let ours = Picture::decode("a.svg", svg.clone().into_bytes(), svg_renderer()).unwrap();
+    assert_eq!((ours.width, ours.height), (100, 100));
+    assert!(has(&ours.image, GREEN) && !has(&ours.image, RED_BGRA));
+    std::fs::write(dir.join("a.svg"), &svg).unwrap();
+    std::fs::write(dir.join("a.png"), &svg).unwrap();
+    let load = |name: &str| local_images::load(&dir.join(name), &Places::under("/nobody"), &svg_renderer());
+    let embedded = load("a.svg").unwrap();
+    assert!(has(&embedded, GREEN) && !has(&embedded, RED_BGRA));
+    // an SVG by another name is none
+    assert_eq!(load("a.png").unwrap_err(), "not an image");
+    assert!(Picture::decode("a.png", svg.into_bytes(), svg_renderer()).unwrap_err().contains("not an image"));
+    // a file from its own text stays, up to a size; entities and gzip do not
+    let inline = |bytes: &[u8]| {
+        let percent: String = bytes.iter().map(|b| format!("%{b:02x}")).collect();
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><image href="data:image/png,{percent}" width="9" height="9"/></svg>"#);
+        Picture::decode("a.svg", svg.into_bytes(), svg_renderer()).unwrap()
+    };
+    assert!(has(&inline(&std::fs::read(&secret).unwrap()).image, RED_BGRA));
+    let mut bomb = Vec::new();
+    image::GrayImage::from_pixel(5000, 5000, image::Luma([255])).write_to(&mut std::io::Cursor::new(&mut bomb), image::ImageFormat::Png).unwrap();
+    assert!(!has(&inline(&bomb).image, [255; 4]));
+    let entity = r#"<!DOCTYPE svg [<!ENTITY a SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text>&a;</text></svg>"#;
+    for refused in [entity.as_bytes(), &[0x1f, 0x8b, 8, 0]] {
+        assert!(Picture::decode("a.svg", refused.to_vec(), svg_renderer()).is_err());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_svgs_text_is_drawn() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30"><text x="2" y="24" font-family="system-ui" font-size="24" fill="#0f0">HI</text></svg>"##;
+    let picture = Picture::decode("a.svg", svg.as_bytes().to_vec(), svg_renderer()).unwrap();
+    assert!(picture.image.as_bytes(0).unwrap().as_chunks::<4>().0.iter().filter(|p| **p == GREEN).count() > 50);
+}
+
+/// `w` x `h`: the left half red, the right half clear.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 0, 0]) });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn an_image_is_decoded_fitted_and_zoomed() {
+    let mut desk = Desk::new(Core::new(""));
+    let bytes = png(1600, 400);
+    let len = bytes.len() as u64;
+    let (window, view) = desk.window(move |_, cx| ImageView::from_bytes("a.png", bytes, cx));
+    desk.settle();
+    desk.on(window, |_, _| {});
+    let (caption, scale) = desk.on(window, |_, cx| (view.read(cx).caption().unwrap(), view.read(cx).scale()));
+    assert_eq!(caption, format!("PNG · 1600 × 400 px · {}", size_text(len)));
+    assert_eq!(scale, 0.5, "fitted to 800 points");
+    let shot = desk.cx.capture_screenshot(window).unwrap();
+    let (w, h) = (shot.width(), shot.height());
+    assert_eq!(shot.get_pixel(w / 4, h / 2).0, [255, 0, 0, 255]);
+    let clear: std::collections::HashSet<_> = (0..60).map(|i| shot.get_pixel(w * 3 / 4 + i, h / 2).0).collect();
+    assert!(clear.len() >= 2 && clear.iter().all(|p| p[0] == p[1] || p[0].abs_diff(p[1]) < 12), "the checkerboard shows through: {clear:?}");
+
+    desk.on(window, |w, cx| w.click("zoom-actual", cx));
+    assert_eq!(desk.on(window, |_, cx| view.read(cx).place().zoom), Zoom::Scale(1.));
+    desk.on(window, |w, cx| w.drag(point(px(400.), px(200.)), point(px(300.), px(260.)), cx));
+    // wider than the pane: moved; not as high: stays in the middle
+    assert_eq!(desk.on(window, |_, cx| view.read(cx).place().pan), point(px(-100.), px(0.)));
+    desk.on(window, |w, cx| w.drag(point(px(700.), px(200.)), point(px(10.), px(200.)), cx));
+    assert_eq!(desk.on(window, |_, cx| view.read(cx).place().pan.x), px(-400.), "no gap at the edge");
+    desk.on(window, |w, cx| w.click("zoom-in", cx));
+    assert_eq!(desk.on(window, |_, cx| view.read(cx).scale()), 1.25);
+    desk.on(window, |w, cx| {
+        w.click("zoom-out", cx);
+        w.click("zoom-out", cx);
+    });
+    assert!((desk.on(window, |_, cx| view.read(cx).scale()) - 0.8).abs() < 0.001);
+    desk.on(window, |w, cx| w.click("zoom-fit", cx));
+    assert_eq!(desk.on(window, |_, cx| view.read(cx).place()), ImagePlace::default());
+}
+
+#[test]
+fn every_format_and_what_is_none() {
+    let mut desk = Desk::new(Core::new(""));
+    let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;".to_vec();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="red"/></svg>"#.to_vec();
+    let red = |format| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(7, 5, image::Rgb([255, 0, 0])).write_to(&mut out, format).unwrap();
+        out.into_inner()
+    };
+    let mut huge = png(2, 2);
+    huge[16..24].copy_from_slice(&[0, 1, 0, 0, 0, 1, 0, 0]); // 65536 x 65536
+    let small = png(3, 2);
+    let cases = [
+        ("a.png", small.clone(), Ok((3, 2))),
+        ("really-a-png.jpg", small.clone(), Ok((3, 2))),
+        ("a.jpg", red(image::ImageFormat::Jpeg), Ok((7, 5))),
+        ("a.webp", red(image::ImageFormat::WebP), Ok((7, 5))),
+        ("a.gif", gif, Ok((1, 1))),
+        ("a.svg", svg, Ok((30, 20))),
+        ("huge.png", huge, Err("too large")),
+        ("cut.png", small[..small.len() / 2].to_vec(), Err("Can't display")),
+        ("text.png", b"hello".to_vec(), Err("not an image")),
+        ("empty.png", vec![], Err("not an image")),
+    ];
+    for (name, bytes, want) in cases {
+        let (window, view) = desk.window(move |_, cx| ImageView::from_bytes(name, bytes, cx));
+        desk.settle();
+        desk.on(window, |w, cx| {
+            let view = view.read(cx);
+            match want {
+                Ok(side) => assert_eq!(view.picture().map(|p| (p.width, p.height)), Some(side), "{name}: {:?}", view.error()),
+                Err(why) => assert!(view.error().is_some_and(|e| e.contains(why)), "{name}: {:?}", view.error()),
+            }
+            w.remove_window();
+        });
+    }
+    let dir = std::env::temp_dir();
+    let (_, view) = desk.window(move |_, cx| ImageView::open(dir, cx));
+    desk.settle();
+    assert_eq!(desk.cx.update(|cx| view.read(cx).error().map(str::to_owned)).as_deref(), Some("This is not a file."));
+}
+
+/// The point under the pointer stays there, and no gap opens at an edge, whatever is done.
+#[test]
+fn zooming_keeps_the_point_under_the_pointer() {
+    let mut rng = Rng(3);
+    let mut kept = 0;
+    for _ in 0..5000 {
+        let side = |rng: &mut Rng| px(1. + rng.below(3000) as f32);
+        let (image, pane) = (size(side(&mut rng), side(&mut rng)), size(side(&mut rng), side(&mut rng)));
+        let mut place = ImagePlace::default();
+        let fit = place.bounds(image, pane);
+        assert!(fit.size.width <= pane.width + px(0.1) && fit.size.height <= pane.height + px(0.1) && place.scale(image, pane) <= 1.);
+        for _ in 0..6 {
+            let at = point(pane.width * (rng.below(100) as f32 / 100.), pane.height * (rng.below(100) as f32 / 100.));
+            let was = place.bounds(image, pane);
+            if rng.chance(30) {
+                place.pan_by(point(px(rng.below(400) as f32 - 200.), px(rng.below(400) as f32 - 200.)), image, pane);
+            } else {
+                place.zoom_by(0.5 + rng.below(20) as f32 / 10., at, image, pane);
+                let now = place.bounds(image, pane);
+                let fills = |b: gpui_kit::Bounds<gpui_kit::Pixels>| b.origin.x < px(-1.) && b.right() > pane.width + px(1.);
+                if fills(was) && fills(now) {
+                    let part = |b: gpui_kit::Bounds<gpui_kit::Pixels>| (at.x - b.origin.x) / b.size.width;
+                    assert!((part(was) - part(now)).abs() < 0.002, "{was:?} {now:?} {at:?}");
+                    kept += 1;
+                }
+            }
+            let now = place.bounds(image, pane);
+            for (origin, shown, pane) in [(now.origin.x, now.size.width, pane.width), (now.origin.y, now.size.height, pane.height)] {
+                let slack = px(0.02) + shown * 0.0001;
+                if shown <= pane {
+                    assert!((origin - (pane - shown) / 2.).abs() <= slack, "one that fits is centred");
+                } else {
+                    assert!(origin <= slack && origin + shown >= pane - slack, "no gap");
+                }
+            }
+        }
+    }
+    assert!(kept > 500, "{kept}");
+}

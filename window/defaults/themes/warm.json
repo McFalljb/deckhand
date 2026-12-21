@@ -1,0 +1,162 @@
+{
+  "name": "warm",
+  "label": "Warm",
+  "description": "Espresso and paper stone with terracotta and amber, tuned for low glare.",
+  "spacing": {
+    "xxs": 2,
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "xxl": 32
+  },
+  "radius": {
+    "sm": 4,
+    "md": 8,
+    "lg": 14
+  },
+  "typography": {
+    "ui_family": ".SystemUIFont",
+    "mono_family": "Menlo",
+    "xs": 11,
+    "sm": 12,
+    "md": 13,
+    "lg": 15,
+    "xl": 18,
+    "mono": 13,
+    "line_height": 1.45
+  },
+  "dark": {
+    "bg": {
+      "base": "#1b1815",
+      "panel": "#211d19",
+      "elevated": "#2a2520",
+      "subtle": "#332d27",
+      "input": "#231f1b",
+      "hover": "#ffeeda0d",
+      "active": "#ffeeda17",
+      "selected": "#e0895f2e",
+      "overlay": "#0c08058c"
+    },
+    "text": {
+      "primary": "#f0e7db",
+      "secondary": "#d0c4b5",
+      "muted": "#bcaf9f",
+      "link": "#edb48f",
+      "on_accent": "#241108"
+    },
+    "border": {
+      "subtle": "#2e2822",
+      "default": "#40382f",
+      "strong": "#9c8d7d",
+      "focus": "#e39a70"
+    },
+    "accent": {
+      "primary": "#e0895f",
+      "hover": "#e8986f",
+      "active": "#cf7a51",
+      "subtle": "#e0895f33",
+      "text": "#efad87",
+      "secondary": "#e3b341"
+    },
+    "status": {
+      "success": "#b3c77e",
+      "success_subtle": "#b3c77e1f",
+      "warning": "#e8bd5a",
+      "warning_subtle": "#e8bd5a1f",
+      "danger": "#f5a091",
+      "danger_subtle": "#f5a0911f",
+      "info": "#9cc0dc",
+      "info_subtle": "#9cc0dc1f",
+      "danger_solid": "#b8432f",
+      "danger_solid_hover": "#a83b28",
+      "danger_solid_active": "#953321",
+      "on_danger": "#ffffff"
+    },
+    "selection": {
+      "background": "#e0895f45"
+    },
+    "elevation": {
+      "low": { "y": 1, "blur": 2, "color": "#0a060352" },
+      "medium": { "y": 4, "blur": 12, "color": "#0a060375" },
+      "high": { "y": 16, "blur": 40, "color": "#0a06039e" }
+    },
+    "terminal": {
+      "fg": "#e0d6c8",
+      "bg": "#1b1815",
+      "cursor": "#ede4d8",
+      "selection": "#e0895f25",
+      "ansi": [
+        "#2a2520", "#d9705f", "#a3b86c", "#e3b341", "#7fa7c9", "#c6919f", "#86b8a6", "#d9cfc2",
+        "#6b6056", "#ea8a78", "#b8cc83", "#f0c766", "#9bbcd8", "#d7a9b5", "#a0cbbb", "#f2eadf"
+      ]
+    }
+  },
+  "light": {
+    "bg": {
+      "base": "#fbf8f3",
+      "panel": "#f4eee5",
+      "elevated": "#fffdfa",
+      "subtle": "#ebe3d7",
+      "input": "#fffdfa",
+      "hover": "#2f26200d",
+      "active": "#2f262017",
+      "selected": "#a3472a1f",
+      "overlay": "#2f262052"
+    },
+    "text": {
+      "primary": "#2a221b",
+      "secondary": "#54483d",
+      "muted": "#5b4f45",
+      "link": "#8a3a20",
+      "on_accent": "#fffaf5"
+    },
+    "border": {
+      "subtle": "#e9e0d4",
+      "default": "#d8ccbc",
+      "strong": "#7a6b5b",
+      "focus": "#a3472a"
+    },
+    "accent": {
+      "primary": "#a3472a",
+      "hover": "#933e24",
+      "active": "#80351d",
+      "subtle": "#a3472a33",
+      "text": "#8a3a20",
+      "secondary": "#6f4c00"
+    },
+    "status": {
+      "success": "#435c18",
+      "success_subtle": "#435c181f",
+      "warning": "#6f4c00",
+      "warning_subtle": "#6f4c001f",
+      "danger": "#992c20",
+      "danger_subtle": "#992c201f",
+      "info": "#28566d",
+      "info_subtle": "#28566d1f",
+      "danger_solid": "#b23a28",
+      "danger_solid_hover": "#9f3221",
+      "danger_solid_active": "#8a2a1b",
+      "on_danger": "#fffaf5"
+    },
+    "selection": {
+      "background": "#a3472a33"
+    },
+    "elevation": {
+      "low": { "y": 1, "blur": 2, "color": "#2f26200f" },
+      "medium": { "y": 4, "blur": 12, "color": "#2f26201a" },
+      "high": { "y": 16, "blur": 40, "color": "#2f26202e" }
+    },
+    "terminal": {
+      "fg": "#3a3028",
+      "bg": "#fbf8f3",
+      "cursor": "#2a221b",
+      "selection": "#9d45241b",
+      "ansi": [
+        "#3a3028", "#b3372a", "#4c7520", "#8a5f00", "#2f6a85", "#94496a", "#2d7565", "#ddd3c6",
+        "#857869", "#bb3a29", "#547823", "#976600", "#396f91", "#a55275", "#287565", "#f3ede4"
+      ]
+    }
+  }
+}

@@ -1,0 +1,162 @@
+{
+  "name": "standard",
+  "label": "Standard",
+  "description": "Neutral graphite and slate with a sharp blue accent.",
+  "spacing": {
+    "xxs": 2,
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "xxl": 32
+  },
+  "radius": {
+    "sm": 4,
+    "md": 6,
+    "lg": 10
+  },
+  "typography": {
+    "ui_family": ".SystemUIFont",
+    "mono_family": "Menlo",
+    "xs": 11,
+    "sm": 12,
+    "md": 13,
+    "lg": 15,
+    "xl": 18,
+    "mono": 13,
+    "line_height": 1.45
+  },
+  "dark": {
+    "bg": {
+      "base": "#141415",
+      "panel": "#1a1a1c",
+      "elevated": "#222225",
+      "subtle": "#2a2a2e",
+      "input": "#1c1c1f",
+      "hover": "#ffffff0d",
+      "active": "#ffffff17",
+      "selected": "#4d8dff33",
+      "overlay": "#0000008c"
+    },
+    "text": {
+      "primary": "#ededf0",
+      "secondary": "#c4c4cb",
+      "muted": "#a9a9b2",
+      "link": "#8db6ff",
+      "on_accent": "#ffffff"
+    },
+    "border": {
+      "subtle": "#28282c",
+      "default": "#38383e",
+      "strong": "#8d8d97",
+      "focus": "#6ea3ff"
+    },
+    "accent": {
+      "primary": "#2f6be6",
+      "hover": "#2a62d6",
+      "active": "#2457c2",
+      "subtle": "#2f6be633",
+      "text": "#8db6ff",
+      "secondary": "#a9a9b2"
+    },
+    "status": {
+      "success": "#86cf86",
+      "success_subtle": "#86cf861f",
+      "warning": "#e6c07b",
+      "warning_subtle": "#e6c07b1f",
+      "danger": "#ff9a9e",
+      "danger_subtle": "#ff9a9e1f",
+      "info": "#7fcbe0",
+      "info_subtle": "#7fcbe01f",
+      "danger_solid": "#c93a43",
+      "danger_solid_hover": "#bb333c",
+      "danger_solid_active": "#a92c35",
+      "on_danger": "#ffffff"
+    },
+    "selection": {
+      "background": "#4d8dff52"
+    },
+    "elevation": {
+      "low": { "y": 1, "blur": 2, "color": "#0000004c" },
+      "medium": { "y": 4, "blur": 12, "color": "#0000006b" },
+      "high": { "y": 16, "blur": 40, "color": "#00000099" }
+    },
+    "terminal": {
+      "fg": "#d4d4d8",
+      "bg": "#141415",
+      "cursor": "#e4e4e7",
+      "selection": "#7aa2f723",
+      "ansi": [
+        "#27272a", "#e5737a", "#8fc48a", "#e3c07b", "#7aa2f7", "#c29be0", "#6fc2c8", "#c8c8ce",
+        "#5a5a63", "#f08a90", "#a6d6a0", "#eed49a", "#96b6f8", "#d3b3ec", "#8dd3d8", "#ededf0"
+      ]
+    }
+  },
+  "light": {
+    "bg": {
+      "base": "#ffffff",
+      "panel": "#f6f6f7",
+      "elevated": "#ffffff",
+      "subtle": "#ededf0",
+      "input": "#ffffff",
+      "hover": "#18181b0d",
+      "active": "#18181b17",
+      "selected": "#2563eb1f",
+      "overlay": "#18181b52"
+    },
+    "text": {
+      "primary": "#18181b",
+      "secondary": "#46464f",
+      "muted": "#555560",
+      "link": "#1d4fc4",
+      "on_accent": "#ffffff"
+    },
+    "border": {
+      "subtle": "#e8e8eb",
+      "default": "#d6d6db",
+      "strong": "#6f6f7a",
+      "focus": "#2563eb"
+    },
+    "accent": {
+      "primary": "#2563eb",
+      "hover": "#1f58d6",
+      "active": "#1a4bba",
+      "subtle": "#2563eb33",
+      "text": "#1d4fc4",
+      "secondary": "#46464f"
+    },
+    "status": {
+      "success": "#1f6427",
+      "success_subtle": "#1f64271f",
+      "warning": "#734f00",
+      "warning_subtle": "#734f001f",
+      "danger": "#a81f28",
+      "danger_subtle": "#a81f281f",
+      "info": "#0b5c74",
+      "info_subtle": "#0b5c741f",
+      "danger_solid": "#c42b35",
+      "danger_solid_hover": "#b0242e",
+      "danger_solid_active": "#991d26",
+      "on_danger": "#ffffff"
+    },
+    "selection": {
+      "background": "#2563eb38"
+    },
+    "elevation": {
+      "low": { "y": 1, "blur": 2, "color": "#18181b0f" },
+      "medium": { "y": 4, "blur": 12, "color": "#18181b1a" },
+      "high": { "y": 16, "blur": 40, "color": "#18181b2e" }
+    },
+    "terminal": {
+      "fg": "#27272a",
+      "bg": "#ffffff",
+      "cursor": "#18181b",
+      "selection": "#255ec61d",
+      "ansi": [
+        "#27272a", "#c42b2b", "#2d7a2f", "#8f6400", "#2563eb", "#9035c0", "#0e7490", "#d4d4d8",
+        "#71717a", "#c33131", "#2d782e", "#936700", "#3464ca", "#9246c0", "#087489", "#f4f4f5"
+      ]
+    }
+  }
+}

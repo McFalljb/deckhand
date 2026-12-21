@@ -16,7 +16,7 @@
 //! document again and puts the unsent edits back on its text.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deckhand_wire::WindowCommand;
@@ -191,9 +191,10 @@ enum Sent {
     Open {
         tab: u64,
     },
-    /// The queue's front, sent on this revision.
+    /// The queue's front, sent on this revision. `all`: a close of every view the core has of ours.
     Front {
         rev: u64,
+        all: bool,
     },
 }
 
@@ -223,8 +224,13 @@ pub struct Counts {
 
 pub struct DocSync {
     path: String,
+    /// Other paths of the same file that were opened too (a link's: [`Self::adopt`]).
+    aliases: Vec<String>,
     /// Each tab showing the document, and whether the core has its attachment.
     tabs: Vec<(u64, bool)>,
+    /// The core still has an attachment for tab 0, whose view closed before the others: a doc_close
+    /// with no tab takes every one of ours, so it goes with the last (doc_detach).
+    stray_zero: bool,
     online: bool,
     doc_id: u64,
     serial: u64,
@@ -234,12 +240,18 @@ pub struct DocSync {
     readonly: bool,
     conflict: bool,
     missing: bool,
+    /// The file had changed when a core that knows nothing of our unsaved text opened it: that text
+    /// is held here, and no save goes, until the user decides.
+    disk_moved: bool,
+    /// The file's text as last known (None: not known).
+    disk: Option<Rope>,
+    /// State's row, of a revision or a snapshot still on its way here.
+    row: Option<DocRow>,
     eol: String,
     conf: Rope,
     queue: VecDeque<Item>,
     text: Rope,
     outboxes: BTreeMap<ViewId, Vec<Batch>>,
-    next_view: u32,
     sent: Option<(u64, Sent)>,
     /// The front edit's reply was lost: the next snapshot says whether the core took it.
     unsure: bool,
@@ -272,13 +284,17 @@ impl<F: Fn(&str, &DocCommand) -> bool> DocSink for F {
 }
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+/// Views' ids: no two the same in any document, so that [`DocSync::adopt`] can take them over.
+static NEXT_VIEW: AtomicU32 = AtomicU32::new(1);
 
 impl DocSync {
     /// The document of the file at `path`, shown in editor tab `tab` (0: not a tab's).
     pub fn new(path: impl Into<String>, tab: u64) -> Self {
         Self {
             path: path.into(),
+            aliases: Vec::new(),
             tabs: vec![(tab, false)],
+            stray_zero: false,
             online: true,
             doc_id: 0,
             serial: 0,
@@ -288,12 +304,14 @@ impl DocSync {
             readonly: false,
             conflict: false,
             missing: false,
+            disk_moved: false,
+            disk: None,
+            row: None,
             eol: "\n".into(),
             conf: Rope::new(),
             queue: VecDeque::new(),
             text: Rope::new(),
             outboxes: BTreeMap::new(),
-            next_view: 0,
             sent: None,
             unsure: false,
             need_open: true,
@@ -314,9 +332,17 @@ impl DocSync {
     pub fn path(&self) -> &str {
         &self.path
     }
+    /// `path` names this document's file, as far as is known.
+    pub fn is_at(&self, path: &str) -> bool {
+        self.path == path || self.aliases.iter().any(|a| a == path)
+    }
     /// 0 until the first snapshot.
     pub fn doc_id(&self) -> u64 {
         self.doc_id
+    }
+    /// The id the core that runs now has for it (0: not known yet).
+    pub(crate) fn live_id(&self) -> u64 {
+        if self.same_core { self.doc_id } else { 0 }
     }
     pub fn rev(&self) -> u64 {
         self.rev
@@ -340,7 +366,7 @@ impl DocSync {
     }
     /// The file changed on disk under unsaved edits.
     pub fn conflict(&self) -> bool {
-        self.conflict
+        self.conflict || self.disk_moved
     }
     /// The file is gone from disk; a save makes it again.
     pub fn missing(&self) -> bool {
@@ -369,8 +395,7 @@ impl DocSync {
 
     /// Another view of the text as it is now; its later changes come through [`Self::take_remote`].
     pub fn add_view(&mut self) -> ViewId {
-        self.next_view += 1;
-        let id = ViewId(self.next_view);
+        let id = ViewId(NEXT_VIEW.fetch_add(1, Ordering::Relaxed));
         self.outboxes.insert(id, Vec::new());
         id
     }
@@ -472,6 +497,9 @@ impl DocSync {
         self.ask(Item::Redo);
     }
     pub fn save(&mut self) {
+        if self.disk_moved {
+            return self.events.push(SyncEvent::Conflict); // as the core answers one
+        }
         self.refused_edit = false;
         self.ask(Item::Save { overwrite: "" });
     }
@@ -481,7 +509,10 @@ impl DocSync {
     }
     /// The conflict goes and the text stays, unsaved: the next save writes over the file.
     pub fn keep_mine(&mut self) {
-        self.ask(Item::Keep);
+        // one found here is not the core's: it has read the file as it is now
+        if !std::mem::take(&mut self.disk_moved) || self.conflict {
+            self.ask(Item::Keep);
+        }
     }
     /// `against`: "disk" or "recovery"; the text comes as [`SyncEvent::Compared`].
     pub fn compare(&mut self, against: &str) {
@@ -527,9 +558,16 @@ impl DocSync {
         self.open_fails = 0;
         self.retry_at = None;
         if !same_core {
-            for t in &mut self.tabs {
-                t.1 = false;
-            }
+            self.detached();
+            self.row = None;
+        }
+    }
+
+    /// The core has none of our attachments.
+    fn detached(&mut self) {
+        self.stray_zero = false;
+        for t in &mut self.tabs {
+            t.1 = false;
         }
     }
 
@@ -575,7 +613,8 @@ impl DocSync {
             let tab = fresh.unwrap_or(first);
             (Sent::Open { tab }, DocCommand::DocOpen { path: self.path.clone(), tab_id: tab, attach: true, interactive: true })
         } else {
-            (Sent::Front { rev: self.rev }, self.front_command()?)
+            let cmd = self.front_command()?;
+            (Sent::Front { rev: self.rev, all: matches!(cmd, DocCommand::DocClose { tab_id: 0, .. }) }, cmd)
         };
         let id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
         self.sent = Some((id, sent));
@@ -584,12 +623,29 @@ impl DocSync {
 
     fn front_command(&mut self) -> Option<DocCommand> {
         let doc_id = self.doc_id;
-        self.drop_empty_edits(); // one refused after another's batch left nothing of it
-        if self.refused_edit {
-            // only a close that gives the text up may pass the edit the core will not take
-            let close = self.queue.iter().position(|i| matches!(i, Item::Close { discard: true, .. }))?;
-            let close = self.queue.remove(close)?;
-            self.queue.push_front(close);
+        loop {
+            self.drop_empty_edits(); // one refused after another's batch left nothing of it
+            if self.refused_edit || self.disk_moved {
+                // an edit the core will not take, or that waits for the user: what may pass it
+                let last = self.tabs.len() == 1;
+                let passes = |i: &Item| match i {
+                    Item::Close { discard, .. } => *discard || self.disk_moved && !last,
+                    Item::Reload | Item::Compare(_) => self.disk_moved,
+                    _ => false,
+                };
+                match self.queue.iter().position(passes).and_then(|ix| self.queue.remove(ix)) {
+                    Some(item) => self.queue.push_front(item),
+                    // closed without a decision: the text goes to the core, which keeps it, unsaved
+                    None if self.disk_moved && !self.refused_edit && self.closing() => {}
+                    None => return None,
+                }
+            }
+            if self.tabs.len() == 1 || !matches!(self.queue.front(), Some(Item::Close { tab: 0, .. })) {
+                break;
+            }
+            self.queue.pop_front();
+            self.stray_zero = true;
+            self.tab_closed(0);
         }
         if let Some(Item::Edit { ops, group }) = self.queue.front_mut() {
             let group = *group;
@@ -610,7 +666,10 @@ impl DocSync {
             Item::Reload => DocCommand::DocReload { doc_id },
             Item::Keep => DocCommand::DocKeep { doc_id },
             Item::Compare(against) => DocCommand::DocCompare { doc_id, against: against.clone() },
-            Item::Close { tab, discard } => DocCommand::DocClose { doc_id, tab_id: *tab, discard: *discard && self.tabs.len() == 1 },
+            Item::Close { tab, discard } => {
+                let last = self.tabs.len() == 1;
+                DocCommand::DocClose { doc_id, tab_id: if last && self.stray_zero { 0 } else { *tab }, discard: *discard && last }
+            }
         })
     }
 
@@ -640,8 +699,9 @@ impl DocSync {
                 }
                 _ => self.open_failed(if r.ok { "the document did not open" } else { &r.error }, now),
             },
-            Sent::Front { rev } => self.on_front(rev, r),
+            Sent::Front { rev, all } => self.on_front(rev, all, r),
         }
+        self.take_row();
         self.assert_len();
         true
     }
@@ -655,7 +715,7 @@ impl DocSync {
         }
     }
 
-    fn on_front(&mut self, sent_rev: u64, r: &CommandResult) {
+    fn on_front(&mut self, sent_rev: u64, all: bool, r: &CommandResult) {
         let ack: Ack = serde_json::from_str(r.data_text()).unwrap_or_default();
         let front = self.queue.pop_front().expect("the front is out");
         if !r.ok && r.error == "no such document" && !matches!(front, Item::Close { .. }) {
@@ -669,6 +729,7 @@ impl DocSync {
                 // as it is now: moved over the patches that came before this reply, as the core did
                 ops::apply(&mut self.conf, &ops);
                 self.core_dirty = true;
+                self.disk_moved &= self.has_edits(); // sent only by a close with no decision
                 self.counts.acks += 1;
                 if ack.rev == self.rev + 1 { self.rev = ack.rev } else { self.need_open = true }
             }
@@ -685,12 +746,18 @@ impl DocSync {
                     self.events.push(SyncEvent::Failed(r.error.clone()));
                 }
             }
-            Item::Close { tab, .. } => self.tab_closed(tab),
+            Item::Close { tab, .. } => {
+                if all {
+                    self.detached(); // a tab opened meanwhile attaches again
+                }
+                self.tab_closed(tab);
+            }
             Item::Save { .. } if r.ok => {
                 self.saved_rev = ack.saved_rev;
                 self.core_dirty = self.rev != ack.saved_rev;
                 self.need_open |= ack.saved_rev > self.rev; // it saved a batch we never got
                 (self.conflict, self.missing) = (false, false);
+                self.disk = (self.rev == ack.saved_rev).then(|| self.conf.clone());
                 self.events.push(SyncEvent::Saved);
             }
             Item::Save { overwrite: "" } if r.error.starts_with(MISSING) => self.queue.push_front(Item::Save { overwrite: "missing" }),
@@ -709,8 +776,12 @@ impl DocSync {
             Item::Reload => {
                 self.need_open |= ack.rev > self.rev;
                 (self.saved_rev, self.core_dirty, self.conflict) = (ack.rev, false, false);
+                self.disk = (self.rev == ack.rev).then(|| self.conf.clone());
+                if self.disk_moved {
+                    self.drop_edits();
+                }
             }
-            Item::Keep => (self.conflict, self.core_dirty) = (false, true),
+            Item::Keep => (self.conflict, self.core_dirty, self.disk) = (false, true, None),
             Item::Compare(against) => self.events.push(SyncEvent::Compared { against, text: ack.text }),
             Item::Save { .. } => unreachable!("every save is above"),
         }
@@ -735,10 +806,14 @@ impl DocSync {
         };
         ops::apply(&mut self.conf, &theirs);
         (self.rev, self.saved_rev, self.core_dirty) = (p.rev, p.saved_rev, p.dirty);
+        if !p.dirty {
+            self.disk = Some(self.conf.clone());
+        }
         self.counts.patches += 1;
         // the core's order: a batch goes after an earlier one at one place unless its serial is
         // lower, and ours are all later than this one
         self.rebase_queue(theirs, p.origin_serial > self.serial, p.origin_serial == self.serial);
+        self.take_row();
     }
 
     /// `theirs` (on the text before the queue) moved over the queue, and every queued edit over it.
@@ -763,6 +838,53 @@ impl DocSync {
             i += 1;
             i <= keep || !matches!(item, Item::Edit { ops, .. } if ops.is_empty())
         });
+        self.disk_moved &= self.has_edits(); // nothing of ours is left to lose
+    }
+
+    /// The text is the core's again, without the edits it has not got: the user gave them up.
+    fn drop_edits(&mut self) {
+        self.queue.retain(|i| matches!(i, Item::Reload | Item::Compare(_) | Item::Close { .. }));
+        self.disk_moved = false;
+        self.burst = None;
+        let back = ops::changes(&self.text, &self.conf);
+        self.text = self.conf.clone();
+        self.deliver(&back, None, false);
+    }
+
+    /// Takes over `other`, which turned out to be of the same document under another path: its
+    /// tabs, its views and what was done in them. The core has one replica of ours to keep up.
+    pub(crate) fn adopt(&mut self, mut other: DocSync) {
+        let ours = ops::changes(&other.conf, &self.text);
+        let mine = other.queued_ops().fold(Vec::new(), |all, o| ops::compose(&all, o));
+        let mine = ops::transform(&mine, &ours, true);
+        if !mine.is_empty() {
+            ops::apply(&mut self.text, &mine);
+            self.deliver(&mine, None, false);
+            self.last_group = self.last_group.max(other.last_group) + 1;
+            self.queue.push_back(Item::Edit { ops: mine, group: self.last_group });
+            self.burst = None;
+        }
+        let ahead = ops::changes(&other.text, &self.text);
+        for (view, mut outbox) in std::mem::take(&mut other.outboxes) {
+            if !ahead.is_empty() {
+                outbox.push(Batch { ops: ahead.clone(), own: false });
+            }
+            self.outboxes.insert(view, outbox);
+        }
+        self.disk_moved |= other.disk_moved && self.has_edits();
+        let held = self.disk_moved;
+        self.queue.extend(other.queue.into_iter().filter(|i| !matches!(i, Item::Edit { .. })));
+        self.queue.retain(|i| !(held && matches!(i, Item::Save { .. })));
+        for tab in other.tabs {
+            match self.tabs.iter_mut().find(|t| t.0 == tab.0) {
+                Some(have) => have.1 |= tab.1,
+                None => self.tabs.push(tab),
+            }
+        }
+        self.stray_zero |= other.stray_zero;
+        self.aliases.push(other.path);
+        self.aliases.append(&mut other.aliases);
+        self.assert_len();
     }
 
     fn deliver(&mut self, ops: &[Op], from: Option<ViewId>, own: bool) {
@@ -780,7 +902,9 @@ impl DocSync {
     fn on_snapshot(&mut self, tab: u64, s: Snapshot) {
         let new = Rope::from_str(&s.text);
         let first = !self.is_open();
-        let mut known = self.same_core && s.doc_id == self.doc_id;
+        // opened from the file, by a core that has nothing of our text
+        let fresh = !self.same_core || s.doc_id != self.doc_id;
+        let mut known = !fresh;
         if std::mem::take(&mut self.unsure) {
             if known && s.mine_rev > self.rev {
                 // the core took it
@@ -791,10 +915,9 @@ impl DocSync {
                 known = false; // not known either way
             }
         }
-        if s.doc_id != self.doc_id {
-            for t in &mut self.tabs {
-                t.1 = false;
-            }
+        if fresh {
+            self.detached();
+            (self.conflict, self.missing) = (false, false);
         }
         if let Some(t) = self.tabs.iter_mut().find(|t| t.0 == tab) {
             t.1 = true;
@@ -802,16 +925,25 @@ impl DocSync {
         let unsaved = self.dirty();
         let ours_whole = !known && !first && unsaved;
         if known {
-            let theirs = ops::diff(&self.conf, &new);
+            let theirs = ops::changes(&self.conf, &new);
             self.conf = new;
             if !theirs.is_empty() {
                 self.rebase_queue(theirs, false, false);
             }
         } else if ours_whole {
-            // another core, or a batch nobody can say was taken: what the user sees wins whole
-            let mine = ops::diff(&new, &self.text);
+            // another core, or a batch nobody can say was taken: what the user sees wins whole …
+            let mine = ops::changes(&new, &self.text);
+            // … unless the file is not as we knew it, so that a save would write over a change
+            // nobody has seen (the core has read it: it knows of no conflict)
+            let as_known = new == self.conf || self.disk.as_ref() == Some(&new);
+            let was = self.disk_moved;
+            self.disk_moved = fresh && !mine.is_empty() && (was || !as_known);
+            if self.disk_moved && !was {
+                self.events.push(SyncEvent::Conflict);
+            }
+            let held = self.disk_moved;
             self.conf = new;
-            self.queue.retain(|i| matches!(i, Item::Close { .. } | Item::Save { .. }));
+            self.queue.retain(|i| matches!(i, Item::Close { .. }) || !held && matches!(i, Item::Save { .. }));
             if !mine.is_empty() {
                 let group = self.last_group + 1;
                 self.last_group = group;
@@ -819,11 +951,16 @@ impl DocSync {
             }
             self.burst = None;
         } else {
-            let theirs = ops::diff(&self.text, &new);
+            let theirs = ops::changes(&self.text, &new);
             self.conf = new;
             self.rebase_queue(theirs, false, false); // no edits queued: nothing of ours to keep
         }
         (self.doc_id, self.rev, self.saved_rev, self.core_dirty) = (s.doc_id, s.rev, s.saved_rev, s.dirty);
+        if !s.dirty {
+            self.disk = Some(self.conf.clone());
+        } else if fresh {
+            self.disk = None;
+        }
         self.readonly = s.readonly;
         self.serial = doc_serial_parse(&s.link_serial).unwrap_or(0);
         if !s.eol.is_empty() {
@@ -838,13 +975,23 @@ impl DocSync {
         }
     }
 
-    /// State.docs' row: a save, a conflict or a "keep" that made no batch.
+    /// State.docs' row: a save, a conflict or a "keep" that made no batch. One that is ahead of the
+    /// text here (a snapshot, a patch or a reply is on its way) waits for it.
     pub fn on_row(&mut self, row: &DocRow) {
-        if row.id != self.doc_id || self.need_open || row.rev != self.rev {
+        self.row = Some(row.clone());
+        self.take_row();
+    }
+
+    fn take_row(&mut self) {
+        if self.need_open || self.row.as_ref().is_some_and(|r| r.id == self.doc_id && r.rev > self.rev) {
             return;
         }
+        let Some(row) = self.row.take().filter(|r| r.id == self.doc_id && r.rev == self.rev) else { return };
         let was = self.conflict;
         (self.saved_rev, self.core_dirty, self.conflict, self.missing) = (row.saved_rev, row.dirty, row.conflict, row.missing);
+        if !row.dirty {
+            self.disk = Some(self.conf.clone());
+        }
         if self.conflict && !was {
             self.events.push(SyncEvent::Conflict);
         }
@@ -877,6 +1024,9 @@ impl DocSync {
         }
         if self.unsure && !(self.need_open && matches!(self.queue.front(), Some(Item::Edit { .. }))) {
             return Err("unsure of an edit that is not the front, or with no snapshot asked for".into());
+        }
+        if self.disk_moved && (!self.has_edits() || self.queue.iter().any(|i| matches!(i, Item::Save { .. }))) {
+            return Err("held for the user to decide, with nothing to lose or with a save that would go".into());
         }
         if self.saved_rev > self.rev && !self.need_open {
             return Err(format!("saved_rev {} is past rev {}", self.saved_rev, self.rev));

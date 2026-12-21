@@ -3,8 +3,16 @@
 //! with `ins`; a batch's ops are sorted, do not overlap, and are all offsets into the one text the
 //! batch applies to.
 
+use std::time::{Duration, Instant};
+
 use deckhand_wire::doc::DocOp;
 use gpui_kit::component::input::Rope;
+use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
+
+/// [`changes`] gives up looking for smaller changes after this long …
+const DIFF_TIME: Duration = Duration::from_millis(100);
+/// … and looks at the characters of a change of no more bytes than this, old and new.
+const DIFF_CHARS_MAX: usize = 20_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Op {
@@ -256,6 +264,71 @@ pub fn diff(a: &Rope, b: &Rope) -> Vec<Op> {
         suf -= 1;
     }
     vec![Op::new(pre, a.len() - pre - suf, b.slice(pre..b.len() - suf).to_string())]
+}
+
+/// What turns `a` into `b`, each change an op of its own (lines, then the characters of those that
+/// changed), so that an edit between two of them keeps its place when it is moved over them.
+pub fn changes(a: &Rope, b: &Rope) -> Vec<Op> {
+    let until = Instant::now() + DIFF_TIME;
+    let mut out: Vec<Op> = Vec::new();
+    for whole in diff(a, b) {
+        let old = a.slice(whole.at..whole.end()).to_string();
+        for line in hunks(&old.split_inclusive('\n').collect::<Vec<_>>(), &whole.ins.split_inclusive('\n').collect::<Vec<_>>(), whole.at, until) {
+            let was = &old[line.at - whole.at..line.end() - whole.at];
+            let parts = if was.len() + line.ins.len() <= DIFF_CHARS_MAX { hunks(&characters(was), &characters(&line.ins), line.at, until) } else { vec![line] };
+            for op in parts {
+                match out.last_mut() {
+                    Some(last) if last.end() == op.at => {
+                        last.del += op.del;
+                        last.ins.push_str(&op.ins);
+                    }
+                    _ => out.push(op),
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The text's characters, a "\r\n" as one.
+fn characters(text: &str) -> Vec<&str> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let one;
+        (one, rest) = rest.split_at(if rest.starts_with("\r\n") { 2 } else { c.len_utf8() });
+        out.push(one);
+    }
+    out
+}
+
+/// The pieces that differ between `old`, which starts at byte `at`, and `new`.
+fn hunks(old: &[&str], new: &[&str], mut at: usize, until: Instant) -> Vec<Op> {
+    let mut out = Vec::new();
+    for part in capture_diff_slices_deadline(Algorithm::Myers, old, new, Some(until)) {
+        let (tag, was, now) = part.as_tag_tuple();
+        let del = old[was].iter().map(|s| s.len()).sum();
+        if tag != DiffTag::Equal {
+            out.push(Op::new(at, del, new[now].concat()));
+        }
+        at += del;
+    }
+    out
+}
+
+/// The same edit of `text`, no op writing again what it has at either end (an input method commits
+/// a word as a replacement of the whole text).
+pub fn narrow(text: &Rope, ops: Vec<Op>) -> Vec<Op> {
+    let mut out = Vec::with_capacity(ops.len());
+    for o in ops {
+        if o.del == 0 || o.ins.is_empty() {
+            out.push(o);
+            continue;
+        }
+        let was = Rope::from_str(&text.slice(o.at..o.end()).to_string());
+        out.extend(diff(&was, &Rope::from_str(&o.ins)).into_iter().map(|d| Op { at: o.at + d.at, ..d }));
+    }
+    out
 }
 
 /// The same edit with no op's edge inside a "\r\n" of `text` (the core refuses one there).

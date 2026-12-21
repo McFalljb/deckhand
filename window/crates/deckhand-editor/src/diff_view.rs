@@ -2,6 +2,7 @@
 //! gpui-component's Diff (syntax and intra-line emphasis on a worker, one virtual list). What is
 //! ours: the hunks as things to go to and to act on.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -15,6 +16,8 @@ actions!(deckhand_diff, [NextHunk, PreviousHunk]);
 const CONTEXT: &str = "DeckhandDiff";
 /// Unchanged lines kept around a change; the rest folds.
 const CONTEXT_LINES: usize = 3;
+/// The file of a patch that names none, when the caller does not either.
+const NO_PATH: &str = "changes";
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("f7", NextHunk, Some(CONTEXT)), KeyBinding::new("shift-f7", PreviousHunk, Some(CONTEXT))]);
@@ -95,6 +98,26 @@ fn hunks_of(patch: &str, files: &[DiffFile]) -> Vec<DiffHunk> {
     out
 }
 
+/// `patch` with its file's header. The core's text of one file is its hunks alone, from the first
+/// "@@ " (changes_diff_read); the parser, and a hunk's own patch, need the lines that name it.
+fn with_header<'a>(path: Option<&str>, patch: &'a str) -> Cow<'a, str> {
+    let Some(first) = patch.lines().next().filter(|l| hunk_header(l).is_some()) else { return patch.into() };
+    let path = path.filter(|p| !p.is_empty()).unwrap_or(NO_PATH);
+    let side = |prefix: &str| {
+        // as Git writes a name that would not read back as it is
+        if path.contains(|c: char| c.is_control() || matches!(c, '"' | '\\')) {
+            let quoted: String = path.bytes().map(|b| if (b' '..0x7f).contains(&b) && !matches!(b, b'"' | b'\\') { char::from(b).to_string() } else { format!("\\{b:03o}") }).collect();
+            format!("\"{prefix}/{quoted}\"")
+        } else {
+            // a tab ends a name with a space in it
+            format!("{prefix}/{path}{}", if path.contains(' ') { "\t" } else { "" })
+        }
+    };
+    // the core's own hunk of an untracked file; Git never writes a section for an empty side
+    let old = if first.starts_with("@@ -0,0 ") && first.ends_with("@@ new file") { "/dev/null".into() } else { side("a") };
+    format!("--- {old}\n+++ {}\n{patch}", side("b")).into()
+}
+
 type RunHunk = Rc<dyn Fn(&DiffHunk, &mut Window, &mut App)>;
 
 /// A button on every hunk: Stage, Unstage, Revert …
@@ -137,6 +160,16 @@ impl DiffView {
     /// Another patch, or the same one read again. One cut short at the core's limit is shown as far
     /// as it goes; one that is no diff says so.
     pub fn set_patch(&mut self, patch: &str, cx: &mut Context<Self>) {
+        self.show(None, patch, cx);
+    }
+
+    /// The core's diff of the file at `path`: its hunks, with no lines that name it.
+    pub fn set_patch_for_path(&mut self, path: &str, patch: &str, cx: &mut Context<Self>) {
+        self.show(Some(path), patch, cx);
+    }
+
+    fn show(&mut self, path: Option<&str>, patch: &str, cx: &mut Context<Self>) {
+        let patch = &*with_header(path, patch);
         let (files, error) = match DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true)) {
             Ok(files) => (files, None),
             Err(why) => (Vec::new(), Some(format!("This diff cannot be shown: {why}").into())),

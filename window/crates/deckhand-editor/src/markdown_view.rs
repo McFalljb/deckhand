@@ -1,17 +1,20 @@
 //! A Markdown file: its preview or its source, both of the one live document (the source is the
 //! code editor). Links go to the caller, who has the core open them; `#section` scrolls here.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Rope;
 use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageCacheError, ImageSource, KeyBinding, SharedString, Subscription, Window, actions, div, px};
+use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageCacheError, ImageSource, KeyBinding, SharedString, Subscription, WeakEntity, Window, actions, div, px};
 
 use crate::code_editor::CodeEditorView;
 use crate::doc_store::Document;
+use crate::local_images::{HELD_BYTES_MAX, LocalImages, Places};
 
 actions!(deckhand_markdown, [TogglePreview]);
 
@@ -45,6 +48,9 @@ pub struct MarkdownView {
     doc: Entity<Document>,
     source: Entity<CodeEditorView>,
     preview: Entity<TextViewState>,
+    /// The text the preview has.
+    previewed: Rope,
+    images: Entity<LocalImages>,
     mode: MarkdownMode,
     focus: FocusHandle,
     _changed: Subscription,
@@ -55,10 +61,11 @@ impl EventEmitter<MarkdownEvent> for MarkdownView {}
 impl MarkdownView {
     pub fn new(doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let source = cx.new(|cx| CodeEditorView::new(doc.clone(), window, cx));
-        let text = doc.read(cx).sync().text().to_string();
-        let preview = cx.new(|cx| TextViewState::markdown(&text, cx));
+        let previewed = doc.read(cx).sync().text().clone();
+        let preview = cx.new(|cx| TextViewState::markdown(&previewed.to_string(), cx));
+        let images = cx.new(|cx| LocalImages::new(Places::of_this_user(), HELD_BYTES_MAX, cx));
         let changed = cx.observe(&doc, |this, _, cx| this.refresh(cx));
-        Self { doc, source, preview, mode: MarkdownMode::default(), focus: cx.focus_handle(), _changed: changed }
+        Self { doc, source, preview, previewed, images, mode: MarkdownMode::default(), focus: cx.focus_handle(), _changed: changed }
     }
 
     pub fn mode(&self) -> MarkdownMode {
@@ -72,6 +79,11 @@ impl MarkdownView {
 
     pub fn preview(&self) -> &Entity<TextViewState> {
         &self.preview
+    }
+
+    /// The images the preview shows.
+    pub fn images(&self) -> &Entity<LocalImages> {
+        &self.images
     }
 
     pub fn set_mode(&mut self, mode: MarkdownMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -93,8 +105,12 @@ impl MarkdownView {
     /// The preview follows the live text, unsaved edits and all; not while nobody sees it.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.mode == MarkdownMode::Preview {
-            let text = self.doc.read(cx).sync().text().to_string();
-            self.preview.update(cx, |p, cx| p.set_text(&text, cx));
+            let text = self.doc.read(cx).sync().text().clone();
+            if text != self.previewed {
+                self.images.update(cx, |i, cx| i.document_changed(cx));
+                self.preview.update(cx, |p, cx| p.set_text(&text.to_string(), cx));
+                self.previewed = text;
+            }
             cx.notify();
         }
     }
@@ -150,8 +166,8 @@ impl Render for MarkdownView {
         }
         let this = cx.entity().downgrade();
         let style = TextViewStyle { highlight_theme: cx.theme().highlight_theme.clone(), is_dark: cx.theme().is_dark(), ..Default::default() };
-        let file = PathBuf::from(self.doc.read(cx).sync().path());
-        let text = TextView::new(&self.preview).scrollable(true).selectable(true).style(style).image_source(move |url| image_source(&file, url)).on_link_click(move |url, _, _, cx| {
+        let (file, images) = (PathBuf::from(self.doc.read(cx).sync().path()), self.images.downgrade());
+        let text = TextView::new(&self.preview).scrollable(true).selectable(true).style(style).image_source(move |url| image_source(&file, url, &images)).on_link_click(move |url, _, _, cx| {
             let _ = this.update(cx, |this, cx| this.follow(url, cx));
         });
         root.child(body.track_focus(&self.focus).flex().justify_center().child(div().h_full().w_full().max_w(px(COLUMN)).px_8().py_4().child(text)))
@@ -159,11 +175,13 @@ impl Render for MarkdownView {
 }
 
 /// A local image shows; of any other only its alt text, so that no document reaches the network.
-fn image_source(document: &Path, url: &str) -> ImageSource {
-    match image_path(document, url) {
-        Some(path) => path.into(),
-        None => ImageSource::from(|_: &mut Window, _: &mut App| Some(Err(ImageCacheError::Asset("not a local image".into())))),
-    }
+/// GPUI's own loader never gets its path: it reads any file, and all of it.
+fn image_source(document: &Path, url: &str, images: &WeakEntity<LocalImages>) -> ImageSource {
+    let (path, images) = (image_path(document, url), images.clone());
+    ImageSource::from(move |window: &mut Window, cx: &mut App| {
+        let shown = path.as_ref().and_then(|path| images.update(cx, |images, cx| images.get(path, window, cx)).ok());
+        shown.unwrap_or_else(|| Some(Err(ImageCacheError::Asset("not a local image".into()))))
+    })
 }
 
 /// The image file `url` names, relative to the document or absolute (md_embed_path).
@@ -181,6 +199,8 @@ fn image_path(document: &Path, url: &str) -> Option<PathBuf> {
 /// Each heading's id (GitHub's: a link's `#section`) and where its line is in `source`.
 fn headings(source: &str) -> Vec<(String, Range<usize>)> {
     let mut out: Vec<(String, Range<usize>)> = Vec::new();
+    // each id taken, and the last number given to a heading that would have had it
+    let mut taken: HashMap<String, usize> = HashMap::new();
     let mut fence: Option<&str> = None;
     let mut above: Option<Range<usize>> = None; // the paragraph line an underline makes a heading of
     let mut at = 0;
@@ -215,11 +235,17 @@ fn headings(source: &str) -> Vec<(String, Range<usize>)> {
             let title = source[range.clone()].trim().trim_end_matches('#').trim();
             let inner = range.start + source[range.clone()].find(title).unwrap_or(0);
             let base = slug(title);
-            let (mut id, mut n) = (base.clone(), 0);
-            while out.iter().any(|(known, _)| *known == id) {
-                n += 1;
+            let mut id = base.clone();
+            if let Some(last) = taken.get(&base) {
+                let mut n = last + 1;
                 id = format!("{base}-{n}");
+                while taken.contains_key(&id) {
+                    n += 1;
+                    id = format!("{base}-{n}");
+                }
+                taken.insert(base, n);
             }
+            taken.insert(id.clone(), 0);
             out.push((id, inner..inner + title.len()));
         } else if !text.is_empty() && !indented && !text.starts_with(['>', '#', '|']) {
             above = Some(begin..start + line.len());
@@ -276,6 +302,21 @@ mod tests {
         assert_eq!(&text[found[4].1.clone()], "Été_1");
         assert!(headings("").is_empty() && headings("---\n").is_empty());
         assert_eq!(percent_decode("a%20b%C3%A9%2"), "a bé%2");
+    }
+
+    #[test]
+    fn thousands_of_the_same_heading_have_ids_at_once() {
+        const N: usize = 20_000;
+        let text = "# Same\n".repeat(N) + "# Same 5\n# Same-20000\n# Same\n# Same 5\n";
+        let start = std::time::Instant::now();
+        let found = headings(&text);
+        let took = start.elapsed();
+        let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!((ids[0], ids[1], ids[N - 1]), ("same", "same-1", "same-19999"));
+        assert_eq!(ids[N..], ["same-5-1", "same-20000", "same-20001", "same-5-2"]);
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len());
+        // minutes when each looks through all before it, for every number
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     }
 
     #[test]

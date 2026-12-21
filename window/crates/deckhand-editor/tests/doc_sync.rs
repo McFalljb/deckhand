@@ -129,6 +129,44 @@ fn snap_diff_and_split_keep_the_text_on_random_unicode_and_crlf() {
     assert!(snapped > 100, "{snapped}");
 }
 
+#[test]
+fn changes_are_each_their_own() {
+    let find = |a: &str, b: &str| ops::changes(&Rope::from_str(a), &Rope::from_str(b));
+    assert_eq!(find("abc", "XabcY"), [Op::new(0, 0, "X"), Op::new(3, 0, "Y")]);
+    assert_eq!(find("one\r\ntwo\r\nthree", "One\r\ntwo\r\nThree"), [Op::new(0, 1, "O"), Op::new(10, 1, "T")]);
+    assert_eq!(find("a", "a"), []);
+    let mut rng = Rng(12);
+    for _ in 0..20_000 {
+        let (a, b) = (random_text(&mut rng, 8), random_text(&mut rng, 8));
+        let ops = find(&a, &b);
+        assert!(ops::valid(&Rope::from_str(&a), &ops), "{a:?} {b:?} {ops:?}");
+        assert_eq!(str_apply(&a, &ops), b, "{a:?} {ops:?}");
+    }
+    // a large text with a change at each end is still two changes
+    let large = "a line of some length\n".repeat(20_000);
+    assert_eq!(find(&large, &format!("X{large}Y")).len(), 2);
+    // a huge one may be told more coarsely when time is up, but is right and soon done
+    let huge = large.repeat(10);
+    let (start, to) = (Instant::now(), format!("X{huge}Y"));
+    assert_eq!(str_apply(&huge, &find(&huge, &to)), to);
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+#[test]
+fn narrow_leaves_only_what_is_new() {
+    let text = Rope::from_str("abcd\r\n");
+    assert_eq!(ops::narrow(&text, vec![Op::new(0, 6, "a日本bcd\r\n")]), [Op::new(1, 0, "日本")]);
+    assert_eq!(ops::narrow(&text, vec![Op::new(0, 1, "a"), Op::new(1, 2, "bX"), Op::new(3, 0, "d")]), [Op::new(2, 1, "X"), Op::new(3, 0, "d")]);
+    let mut rng = Rng(13);
+    for _ in 0..5_000 {
+        let s = random_text(&mut rng, 8);
+        let ops = random_ops(&mut rng, &s, false, None);
+        let less = ops::narrow(&Rope::from_str(&s), ops.clone());
+        assert!(ops::shape(&less, s.len()));
+        assert_eq!(str_apply(&s, &less), str_apply(&s, &ops), "{s:?} {ops:?} {less:?}");
+    }
+}
+
 // ---- the simulation ----
 
 enum Down {
@@ -146,6 +184,7 @@ struct Sim {
     linked: bool,
     lost_replies: usize,
     lost_patches: usize,
+    held: usize,
 }
 
 const AGENT_LOW: u64 = 5; // orders before the window's inserts
@@ -155,7 +194,7 @@ impl Sim {
     fn new(text: &str, views: usize) -> Self {
         let mut sync = DocSync::new("/p/a.txt", 1);
         let views = (0..views).map(|_| (sync.add_view(), String::new())).collect();
-        Self { core: Core::new(text), sync, views, up: VecDeque::new(), down: VecDeque::new(), now: Instant::now(), linked: true, lost_replies: 0, lost_patches: 0 }
+        Self { core: Core::new(text), sync, views, up: VecDeque::new(), down: VecDeque::new(), now: Instant::now(), linked: true, lost_replies: 0, lost_patches: 0, held: 0 }
     }
 
     fn poll(&mut self) {
@@ -257,7 +296,12 @@ impl Sim {
             self.now += Duration::from_secs(6);
             self.poll();
             if self.up.is_empty() && self.down.is_empty() {
-                break;
+                if self.sync.settled() || !self.sync.conflict() {
+                    break;
+                }
+                self.sync.keep_mine(); // held until the user decides
+                self.held += 1;
+                continue;
             }
             self.core_step();
             self.window_step();
@@ -285,7 +329,7 @@ fn add(total: &mut Counts, c: Counts) {
 
 #[test]
 fn any_interleaving_ends_with_the_cores_bytes() {
-    let (mut total, mut stale, mut refusals, mut lost, mut lost_patches, mut conflicts) = (Counts::default(), 0, 0, 0, 0, 0);
+    let (mut total, mut stale, mut refusals, mut lost, mut lost_patches, mut conflicts, mut held) = (Counts::default(), 0, 0, 0, 0, 0, 0);
     for seed in 0..3000u64 {
         let mut rng = Rng(seed);
         let text = random_text(&mut rng, 6);
@@ -343,13 +387,14 @@ fn any_interleaving_ends_with_the_cores_bytes() {
         stale += usize::from(s.core.history_max == 2 && s.sync.counts.snapshots > 1);
         s.settle();
         lost_patches += s.lost_patches;
+        held += s.held;
         add(&mut total, s.sync.counts);
         refusals += s.core.refusals;
         lost += s.lost_replies;
     }
     // sometimes: every path ran
     assert!(total.acks > 5000 && total.patches > 5000 && total.snapshots > 3500 && total.retries > 0, "{total:?}");
-    assert!(stale > 0 && refusals > 0 && lost > 0 && lost_patches > 0 && conflicts > 0, "{stale} {refusals} {lost} {lost_patches} {conflicts}");
+    assert!(stale > 0 && refusals > 0 && lost > 0 && lost_patches > 0 && conflicts > 0 && held > 0, "{stale} {refusals} {lost} {lost_patches} {conflicts} {held}");
 }
 
 /// Exactly once: with inserts only, each one typed (here or by an agent) is in the text once, over
@@ -644,4 +689,244 @@ fn commands_as_the_core_reads_them() {
     assert_eq!(save.frame("e3"), r#"{"v":1,"type":"command","id":"e3","now":true,"command":{"type":"doc_save","doc_id":5,"rev":3}}"#);
     // the user chose the reload: the window's own command, which the core does not ask about again
     assert_eq!(DocCommand::DocReload { doc_id: 5 }.frame("e4"), r#"{"v":1,"type":"window.command","id":"e4","now":true,"command":{"doc_reload":{"doc_id":5,"confirm":""}}}"#);
+}
+
+// ---- a snapshot over what is not sent ----
+
+#[test]
+fn a_snapshot_with_changes_at_both_ends_keeps_a_pending_deletion() {
+    let mut s = opened("abc");
+    s.drop_link();
+    s.edit(0, vec![Op::new(1, 1, "")]);
+    s.agent(AGENT_HIGH, vec![Op::new(0, 0, "X"), Op::new(3, 0, "Y")]);
+    s.settle();
+    assert_eq!(s.core.text, "XacY");
+
+    // the same when a patch was too large to send
+    let mut s = opened("abc");
+    s.edit(0, vec![Op::new(1, 1, "")]);
+    s.core.resnap_next = true;
+    s.agent(AGENT_LOW, vec![Op::new(0, 0, "X"), Op::new(3, 0, "Y")]);
+    s.settle();
+    assert_eq!(s.core.text, "XacY");
+}
+
+/// With every character in the text once: what either side deletes is gone, whatever is inserted
+/// is there, and in the other side's order.
+#[test]
+fn a_snapshot_merges_with_pending_deletions_as_patches_do() {
+    let base = "abcdefghijklmnop";
+    let mut both = 0;
+    for seed in 0..2000u64 {
+        let mut rng = Rng(seed);
+        let mut batch = |tags: &[&str]| {
+            let mut at = 0;
+            let mut ops = Vec::new();
+            for tag in tags {
+                at += rng.below(5);
+                let del = rng.below(4).min(base.len().saturating_sub(at));
+                if at <= base.len() && (del > 0 || !tag.is_empty()) {
+                    ops.push(Op::new(at, del, *tag));
+                }
+                at += del + 1;
+            }
+            ops
+        };
+        let (mine, theirs) = (batch(&["", "", ""]), batch(&["X", "", "YZ", "W"]));
+        let gone: Vec<char> = mine.iter().flat_map(|o| base[o.at..o.end()].chars()).collect();
+        let want: String = str_apply(base, &theirs).chars().filter(|c| !gone.contains(c)).collect();
+        let mut s = opened(base);
+        s.drop_link();
+        s.edit(0, mine);
+        s.agent(AGENT_HIGH, theirs);
+        s.settle();
+        assert_eq!(s.core.text, want, "seed {seed}");
+        both += usize::from(!gone.is_empty() && want.contains(['X', 'Y', 'W']));
+    }
+    assert!(both > 1000, "{both}");
+}
+
+// ---- a core that restarted, and a file that changed meanwhile ----
+
+/// Unsaved "mine", a save asked for with no core, and a file another program wrote before the new
+/// core opened it.
+fn moved_on() -> Sim {
+    let mut s = opened("base\n");
+    type_at(&mut s, 0, "mine ");
+    s.settle();
+    s.drop_link();
+    s.sync.save();
+    s.core.restart(false);
+    s.core.write_disk("theirs\n");
+    s.sync.take_events();
+    s.link(false);
+    s.steps();
+    s
+}
+
+impl Sim {
+    /// All there is to send and to take, with no decision made for the user.
+    fn steps(&mut self) {
+        for _ in 0..100 {
+            self.now += Duration::from_secs(6);
+            self.poll();
+            self.core_step();
+            self.window_step();
+            self.check();
+        }
+        for v in 0..self.views.len() {
+            self.take(v);
+        }
+    }
+}
+
+#[test]
+fn a_restarted_core_never_saves_over_a_file_that_changed() {
+    let mut s = moved_on();
+    let as_it_was = |s: &mut Sim| {
+        assert_eq!((s.core.disk.as_deref(), s.core.text.as_str()), (Some("theirs\n"), "theirs\n"));
+        assert_eq!(s.sync.text(), "mine base\n", "the unsaved text stays");
+        assert!(s.sync.conflict() && s.sync.dirty());
+        assert!(s.sync.take_events().contains(&SyncEvent::Conflict));
+    };
+    as_it_was(&mut s);
+    // asked again, or over another lost link: still the user's to decide
+    s.sync.save();
+    s.steps();
+    as_it_was(&mut s);
+    s.drop_link();
+    s.core.restart(false);
+    s.link(false);
+    s.steps();
+    s.sync.save();
+    as_it_was(&mut s);
+    s.sync.compare("disk");
+    s.steps();
+    assert!(s.sync.take_events().contains(&SyncEvent::Compared { against: "disk".into(), text: "theirs\n".into() }));
+    // mine
+    s.sync.keep_mine();
+    assert!(!s.sync.conflict());
+    s.sync.save();
+    s.settle();
+    assert_eq!((s.core.disk.as_deref(), s.sync.dirty(), s.held), (Some("mine base\n"), false, 0));
+}
+
+#[test]
+fn a_file_that_changed_is_reloaded_or_the_text_kept_by_a_close() {
+    let mut s = moved_on();
+    s.sync.reload();
+    s.settle();
+    assert_eq!((s.sync.text().to_string().as_str(), s.sync.dirty(), s.sync.conflict(), s.held), ("theirs\n", false, false, 0));
+    assert_eq!(s.views[0].1, "theirs\n");
+    // closed undecided: the core keeps the text, unsaved, and the file is as it is
+    let mut s = moved_on();
+    s.sync.close_tab(1, false);
+    s.steps();
+    assert_eq!((s.core.text.as_str(), s.core.disk.as_deref(), s.core.live), ("mine base\n", Some("theirs\n"), true));
+    assert!(s.sync.take_events().contains(&SyncEvent::Closed));
+    // given up: gone
+    let mut s = moved_on();
+    s.sync.close_tab(1, true);
+    s.steps();
+    assert_eq!((s.core.text.as_str(), s.core.live), ("theirs\n", false));
+}
+
+#[test]
+fn a_file_that_did_not_change_is_saved_by_the_restarted_core() {
+    let mut s = opened("base\n");
+    type_at(&mut s, 0, "mine ");
+    s.settle();
+    s.drop_link();
+    s.sync.save();
+    s.core.restart(false);
+    s.link(false);
+    s.settle();
+    assert_eq!((s.core.disk.as_deref(), s.held), (Some("mine base\n"), 0));
+}
+
+// ---- State's rows, and tabs ----
+
+#[test]
+fn a_row_that_comes_before_the_snapshot_is_not_lost() {
+    for gone in [false, true] {
+        let mut s = opened("a\n");
+        type_at(&mut s, 0, "x");
+        s.settle();
+        s.drop_link();
+        if gone {
+            s.core.disk = None
+        } else {
+            s.core.write_disk("theirs\n")
+        }
+        let row = s.core.row();
+        // the link back, and another window that attaches for the first time
+        let core = std::mem::replace(&mut s.core, Core::new(""));
+        let mut again = Sim::new("", 1);
+        s.core = core;
+        s.link(true);
+        s.sync.on_row(&row);
+        s.steps();
+        assert_eq!((s.sync.conflict(), s.sync.missing()), (!gone, gone), "the link back");
+        assert_eq!(s.sync.take_events().contains(&SyncEvent::Conflict), !gone);
+        again.core = s.core;
+        again.sync.on_row(&row);
+        again.steps();
+        assert_eq!((again.sync.conflict(), again.sync.missing(), again.sync.dirty()), (!gone, gone, true), "a first attach");
+    }
+}
+
+#[test]
+fn a_row_ahead_of_its_patch_waits_for_it() {
+    let mut s = opened("a\n");
+    s.agent(AGENT_HIGH, vec![Op::new(0, 0, "x")]);
+    s.core.write_disk("theirs\n");
+    s.sync.on_row(&s.core.row());
+    assert!(!s.sync.conflict());
+    s.steps();
+    assert!(s.sync.conflict());
+}
+
+#[test]
+fn closing_the_view_of_no_tab_leaves_the_tabs_attached() {
+    let mut s = opened("a");
+    s.sync.open_tab(0);
+    s.settle();
+    assert_eq!(s.core.attached, [1, 0]);
+    s.sync.close_tab(0, false);
+    let id = s.core.id;
+    for _ in 0..10 {
+        s.poll();
+        s.core_step();
+        // not for a moment: the core lets go of a saved document, and its undo, with its last view
+        assert!(s.core.live && s.core.attached.contains(&1), "tab 1's view is still the core's: {:?}", s.core.attached);
+        s.window_step();
+    }
+    assert_eq!((s.core.id, s.sync.doc_id()), (id, id));
+    assert_eq!(s.sync.tabs().collect::<Vec<_>>(), [1]);
+    let taken = s.sync.counts.patches;
+    s.agent(AGENT_HIGH, vec![Op::new(1, 0, "!")]);
+    s.settle();
+    assert_eq!((s.sync.text().to_string().as_str(), s.sync.counts.patches), ("a!", taken + 1));
+    // the last one takes what is left of ours
+    s.sync.save();
+    s.sync.close_tab(1, false);
+    s.steps();
+    assert!(s.core.attached.is_empty() && !s.core.live);
+    assert!(s.sync.take_events().contains(&SyncEvent::Closed));
+}
+
+#[test]
+fn a_tab_opened_while_the_last_view_closes_is_attached() {
+    let mut s = Sim::new("a", 1);
+    s.sync = DocSync::new("/p/a.txt", 0);
+    s.views[0] = (s.sync.add_view(), String::new());
+    s.settle();
+    s.sync.close_tab(0, false);
+    s.poll(); // a close of every view of ours
+    s.sync.open_tab(2);
+    s.steps();
+    assert_eq!((s.core.attached.as_slice(), s.core.live), (&[2][..], true));
+    s.agent(AGENT_HIGH, vec![Op::new(1, 0, "!")]);
+    s.settle();
+    assert_eq!(s.sync.text(), "a!");
 }

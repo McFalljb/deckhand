@@ -138,6 +138,13 @@ impl Desk {
         self.cx.update(|cx| view.read(cx).editor().read(cx).text().to_string())
     }
 
+    /// State.docs as the core has it now.
+    pub fn rows(&mut self) {
+        let (store, rows) = (self.store.clone(), [self.core.row()]);
+        self.cx.update(|cx| store.update(cx, |s, cx| s.on_rows(&rows, cx)));
+        self.cx.run_until_parked();
+    }
+
     pub fn unsaved(&mut self) -> Vec<String> {
         let store = self.store.clone();
         self.cx.update(|cx| store.read(cx).unsaved().to_vec())

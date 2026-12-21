@@ -5,7 +5,7 @@
 #[cfg(target_os = "macos")]
 pub mod desk;
 
-use deckhand_editor::doc_sync::DocCommand;
+use deckhand_editor::doc_sync::{DocCommand, DocRow};
 use deckhand_editor::ops::Op;
 use deckhand_wire::doc::{DocOp, DocPatch};
 use deckhand_wire::result::CommandResult;
@@ -157,6 +157,11 @@ impl Core {
             edits: 0,
             refusals: 0,
         }
+    }
+
+    /// Its row in State.docs.
+    pub fn row(&self) -> DocRow {
+        DocRow { id: self.id, rev: self.rev, saved_rev: self.saved_rev, dirty: self.dirty(), conflict: self.conflict, missing: self.disk.is_none() }
     }
 
     pub fn dirty(&self) -> bool {
@@ -368,7 +373,7 @@ impl Core {
             }
             DocCompare { against, .. } => done(serde_json::json!({ "against": against, "text": self.disk.clone().unwrap_or_default() })),
             DocClose { tab_id, discard, .. } => {
-                self.attached.retain(|t| t != tab_id);
+                self.attached.retain(|t| *tab_id != 0 && t != tab_id); // doc_detach: no tab is every one
                 let closed = self.attached.is_empty() && (!self.dirty() || *discard);
                 self.live = !closed;
                 done(serde_json::json!({ "closed": closed }))

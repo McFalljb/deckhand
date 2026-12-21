@@ -61,6 +61,8 @@ pub struct CodeEditorView {
     /// A place to go once the text is here and laid out.
     pending_goto: Option<(usize, usize)>,
     goto_bar: Option<(Entity<InputState>, Subscription)>,
+    /// A save was asked for while an input method composed: it goes when that is over.
+    save_after: bool,
     /// Why the last command failed, until the next one works.
     note: Option<SharedString>,
     head: Option<String>,
@@ -88,8 +90,15 @@ impl CodeEditorView {
             cx.observe(&doc, |_, _, cx| cx.notify()),
             cx.observe_global::<Theme>(|this, cx| this.show_marks(cx)),
             cx.on_release(|this, cx| {
-                let view = this.view;
-                this.doc.update(cx, |d, cx| d.act(cx, |s| s.remove_view(view)));
+                let (view, save) = (this.view, this.save_after);
+                this.doc.update(cx, |d, cx| {
+                    d.act(cx, |s| {
+                        s.remove_view(view);
+                        if save {
+                            s.save(); // what was typed before the composition
+                        }
+                    })
+                });
             }),
         ];
         let view = doc.update(cx, |d, cx| d.act(cx, |s| s.add_view()));
@@ -100,6 +109,7 @@ impl CodeEditorView {
             shown: Rope::new(),
             pending_goto: None,
             goto_bar: None,
+            save_after: false,
             note: None,
             head: None,
             marks: Vec::new(),
@@ -142,7 +152,7 @@ impl CodeEditorView {
             return;
         }
         let exact = event.map(event_ops).filter(|ops| ops::shape(ops, self.shown.len()) && applied(&self.shown, ops) == text);
-        let ops = exact.unwrap_or_else(|| ops::diff(&self.shown, &text));
+        let ops = exact.map_or_else(|| ops::changes(&self.shown, &text), |ops| ops::narrow(&self.shown, ops));
         self.shown = text;
         self.note = None;
         // a line typed or pasted ends as the file's lines do
@@ -168,13 +178,15 @@ impl CodeEditorView {
         self.absorb(None, window, cx);
         let view = self.view;
         let batches = self.doc.update(cx, |d, _| d.take_remote(view));
-        if batches.is_empty() {
-            return;
+        if !batches.is_empty() {
+            for batch in batches {
+                self.apply(&batch.ops, batch.own, window, cx);
+            }
+            self.marks_later(cx);
         }
-        for batch in batches {
-            self.apply(&batch.ops, batch.own, window, cx);
+        if std::mem::take(&mut self.save_after) {
+            self.save(window, cx);
         }
-        self.marks_later(cx);
     }
 
     /// Changes the component's text by `ops`, which the document has. The carets, the selections
@@ -292,7 +304,12 @@ impl CodeEditorView {
 
     // ---- commands ----
 
+    /// While an input method composes, its text is not the user's yet: the save waits for the end.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.read(cx).is_composing() {
+            self.save_after = true;
+            return;
+        }
         self.absorb(None, window, cx);
         self.doc.update(cx, |d, cx| d.act(cx, |s| s.save()));
     }
@@ -437,8 +454,10 @@ impl Render for CodeEditorView {
         if self.pending_goto.is_some() {
             cx.on_next_frame(window, |this, _, cx| this.goto_now(cx));
         }
-        let sync = self.doc.read(cx).sync();
-        let (readonly, refused) = (sync.readonly() || !sync.is_open(), sync.refused().map(|why| SharedString::from(why.to_owned())));
+        let (readonly, refused) = {
+            let sync = self.doc.read(cx).sync();
+            (sync.readonly() || !sync.is_open(), sync.refused().map(|why| SharedString::from(why.to_owned())))
+        };
         let root = v_flex().size_full().bg(cx.theme().background).key_context(CONTEXT);
         if let Some(why) = refused {
             return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).child(why);

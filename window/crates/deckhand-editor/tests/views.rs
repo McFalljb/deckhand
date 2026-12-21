@@ -3,20 +3,24 @@
 
 mod common;
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::desk::Desk;
 use common::{Core, Rng};
 use deckhand_editor::code_editor::CodeEditorView;
 use deckhand_editor::diff_view::{DiffView, HunkAction};
+use deckhand_editor::doc_sync::DocCommand;
 use deckhand_editor::git_marks::{GitMark, GitMarkKind};
-use deckhand_editor::image_view::{ImagePlace, ImageView, Zoom, size_text};
+use deckhand_editor::image_view::{ImagePlace, ImageView, Picture, Zoom, size_text};
+use deckhand_editor::local_images::{self, IMAGES_MAX, LocalImages, Places};
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_editor::ops::Op;
 use deckhand_editor::palette::EditorPalette;
 use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffSide};
+use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Entity, EntityInputHandler as _, Focusable as _, Rgba, point, px, size};
+use gpui_kit::{App, Context, Entity, EntityInputHandler as _, Focusable as _, Rgba, SvgRenderer, Window, canvas, point, px, size};
 
 const AGENT: u64 = 3 << 56;
 
@@ -300,6 +304,131 @@ fn a_conflict_asks_and_keep_mine_saves_over_it() {
     assert_eq!(desk.shown(&view), "xmine\n");
 }
 
+#[test]
+fn a_composition_replaces_nothing_an_agent_changed_meanwhile() {
+    let mut desk = Desk::new(Core::new("abcd"));
+    let (window, view) = desk.editor("/p/a.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    desk.on(window, |w, cx| w.press("right", cx));
+    desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "にほん", None, window, cx)));
+    desk.agent(AGENT, vec![Op::new(3, 1, "D")]);
+    desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_text_in_range(None, "日本", window, cx)));
+    let edit = desk.sent.borrow().back().map(|(_, command)| command.clone());
+    let Some(DocCommand::DocEdit { ops, .. }) = edit else { panic!("{edit:?}") };
+    assert_eq!(ops.iter().map(|o| (o.at, o.del, o.ins.as_str())).collect::<Vec<_>>(), [(1, 0, "日本")]);
+    desk.settle();
+    assert_eq!(desk.core.text, "a日本bcD");
+    assert_eq!(desk.shown(&view), desk.core.text);
+}
+
+#[test]
+fn a_save_waits_for_the_composition_to_end() {
+    let mut desk = Desk::new(Core::new("ab"));
+    let (window, view) = desk.editor("/p/a.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    let mark = |desk: &mut Desk, text: &'static str| desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, text, None, window, cx)));
+    desk.on(window, |w, cx| w.input("x", cx));
+    mark(&mut desk, "にほ");
+    desk.on(window, |window, cx| view.update(cx, |v, cx| v.save(window, cx)));
+    desk.settle();
+    assert_eq!((desk.core.text.as_str(), desk.core.disk.as_deref()), ("xab", Some("ab")), "nothing unfinished goes out, nor to disk");
+    desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_text_in_range(None, "日本", window, cx)));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("x日本ab"), "saved when it is over");
+    // given up: saved without it, and once
+    desk.on(window, |w, cx| w.input("y", cx));
+    mark(&mut desk, "z");
+    desk.on(window, |window, cx| view.update(cx, |v, cx| v.save(window, cx)));
+    desk.on(window, |window, cx| editor.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "", None, window, cx)));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("x日本yab"));
+    desk.on(window, |w, cx| w.input("q", cx));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("x日本yab"));
+    assert_eq!(desk.unsaved(), ["/p/a.txt"]);
+    // the view goes in the middle of one
+    mark(&mut desk, "z");
+    desk.on(window, |window, cx| view.update(cx, |v, cx| v.save(window, cx)));
+    drop((view, editor));
+    desk.cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("x日本yqab"));
+}
+
+/// "/p/link.txt" leads to "/p/a.txt": the core answers both with one document.
+#[test]
+fn a_file_opened_by_two_paths_is_one_document() {
+    let mut desk = Desk::new(Core::new("text\n"));
+    let (first, a) = desk.editor("/p/a.txt");
+    desk.on(first, |w, cx| w.input("1", cx)); // not sent yet
+    let link = desk.document("/p/link.txt", 2);
+    let shown = link.clone();
+    let (second, b) = desk.window(move |window, cx| CodeEditorView::new(shown, window, cx));
+    desk.settle();
+    assert_eq!(desk.core.attached, [1, 2]);
+    assert_eq!((desk.shown(&a), desk.shown(&b)), ("1text\n".into(), "1text\n".into()));
+    let one = desk.document("/p/a.txt", 1);
+    assert_eq!(desk.document("/p/link.txt", 2), one, "one document under both paths from now on");
+    // typed in either, at once and before any reply: both have it, and the core has it once
+    desk.on(first, |w, cx| w.input("2", cx));
+    let editor = desk.cx.update(|cx| b.read(cx).editor().clone());
+    desk.on(second, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        w.press("cmd-down", cx);
+        w.input("3", cx);
+    });
+    assert_eq!((desk.shown(&a), desk.shown(&b)), ("12text\n3".into(), "12text\n3".into()));
+    let states = desk.cx.update(|cx| [&one, &link].map(|d| (d.read(cx).sync().text().to_string(), d.read(cx).sync().dirty(), d.read(cx).sync().rev())));
+    assert_eq!(states[0], states[1]);
+    desk.settle();
+    assert_eq!(desk.core.text, "12text\n3");
+    assert_eq!(desk.unsaved().len(), 1);
+    // an agent's edit, a save and an undo from the second
+    desk.agent(AGENT, vec![Op::new(0, 0, "> ")]);
+    assert_eq!((desk.shown(&a), desk.shown(&b)), ("> 12text\n3".into(), "> 12text\n3".into()));
+    desk.on(second, |w, cx| w.press("cmd-s", cx));
+    desk.settle();
+    assert_eq!(desk.core.disk.as_deref(), Some("> 12text\n3"));
+    assert!(desk.unsaved().is_empty());
+    assert!(!desk.cx.update(|cx| link.read(cx).sync().dirty()));
+    // the first tab goes: the second goes on
+    desk.cx.update(|cx| one.update(cx, |d, cx| d.act(cx, |s| s.close_tab(1, false))));
+    desk.settle();
+    assert_eq!(desk.core.attached, [2]);
+    desk.agent(AGENT, vec![Op::new(0, 2, "")]);
+    assert_eq!(desk.shown(&b), "12text\n3");
+}
+
+/// The core took both tabs' views away with the close of tab 0, before it was known that they are
+/// of one document.
+#[test]
+fn a_file_opened_by_another_path_while_its_last_view_closes_is_attached() {
+    let mut desk = Desk::new(Core::new("text\n"));
+    let first = desk.document("/p/a.txt", 0);
+    desk.settle();
+    let link = desk.document("/p/link.txt", 2);
+    desk.cx.update(|cx| first.update(cx, |d, cx| d.act(cx, |s| s.close_tab(0, false))));
+    assert_eq!(desk.sent.borrow().len(), 2, "the open, then the close");
+    desk.settle();
+    assert_eq!((desk.core.attached.as_slice(), desk.core.live), (&[2][..], true));
+    desk.agent(AGENT, vec![Op::new(0, 0, "> ")]);
+    assert_eq!(desk.cx.update(|cx| link.read(cx).sync().text().to_string()), "> text\n");
+}
+
+#[test]
+fn a_conflict_told_before_the_document_opens_is_shown() {
+    let mut core = Core::new("a\n");
+    let rev = core.rev;
+    core.edit(AGENT, rev, &[Op::new(0, 0, "x")], 0).unwrap();
+    core.write_disk("theirs\n");
+    let mut desk = Desk::new(core);
+    let doc = desk.document("/p/a.txt", 1);
+    desk.rows(); // State first, then doc_open's result
+    let (window, _view) = desk.window(move |window, cx| CodeEditorView::new(doc, window, cx));
+    desk.settle();
+    desk.on(window, |w, _| assert!(w.try_find("keep").is_some(), "the conflict's buttons"));
+}
+
 // ---- diffs ----
 
 /// `git diff` of: a changed file with two hunks far apart, an added, a deleted, an empty and a
@@ -426,6 +555,64 @@ fn hunks_are_gone_to_in_turn_and_acted_on() {
     assert_eq!(*done.borrow(), [("Stage", "src/one.rs".to_owned(), "@@ -1,4 +1,4 @@ fn top()".to_owned()), ("Revert", "src/one.rs".to_owned(), "@@ -40,3 +40,4 @@".to_owned())]);
 }
 
+/// The core sends a file's hunks alone, and its path apart (changes_diff_read).
+#[test]
+fn hunks_with_no_file_header_are_shown_and_acted_on() {
+    let tracked = &PATCH[PATCH.find("@@ -1,4").unwrap()..PATCH.find("diff --git a/new.txt").unwrap()];
+    let untracked = "@@ -0,0 +1,2 @@ new file\n+first\n+--- second\n";
+    let removed = "@@ -1,2 +0,0 @@\n-a\n-b\n";
+    let mut desk = Desk::new(Core::new(""));
+    let (window, view) = diff(&mut desk, "");
+    let done = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let act = |name: &'static str| {
+        let done = done.clone();
+        HunkAction::new(name, move |h, _, _| done.borrow_mut().push((name, h.path.to_string(), h.header.clone(), h.patch.clone())))
+    };
+    let actions = vec![act("Stage"), act("Revert")];
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_hunk_actions(actions, cx)));
+    let odd = "a dir/\"q\"\tü.rs";
+    for (path, patch, status, counts, headers) in [
+        ("src/one.rs", tracked, DiffFileStatus::Modified, (2, 1), &["@@ -1,4 +1,4 @@ fn top()", "@@ -40,3 +40,4 @@"][..]),
+        ("two words.txt", untracked, DiffFileStatus::Added, (2, 0), &["@@ -0,0 +1,2 @@ new file"]),
+        ("emptied.txt", removed, DiffFileStatus::Modified, (0, 2), &["@@ -1,2 +0,0 @@"]),
+        (odd, tracked, DiffFileStatus::Modified, (2, 1), &["@@ -1,4 +1,4 @@ fn top()", "@@ -40,3 +40,4 @@"]),
+    ] {
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch_for_path(path, patch, cx)));
+        desk.on(window, |w, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.error(), None, "{path}");
+            let files = v.state().read(cx).files();
+            assert_eq!((files.len(), files[0].path().as_ref(), files[0].status()), (1, path, status));
+            assert_eq!((files[0].additions(), files[0].deletions()), counts);
+            assert_eq!(v.hunks().iter().map(|h| h.header.as_str()).collect::<Vec<_>>(), headers);
+            for h in v.hunks() {
+                let alone = DiffFile::parse(&h.patch).unwrap_or_else(|e| panic!("{e}:\n{}", h.patch));
+                assert_eq!((alone.len(), alone[0].path().as_ref()), (1, path));
+                assert!(v.state().read(cx).has_line(&h.first) && v.state().read(cx).has_line(&h.last));
+            }
+            // as `git apply` takes it (tried by hand: a space, a quote and a new file)
+            let head = match path {
+                "two words.txt" => "--- /dev/null\n+++ b/two words.txt\t\n@@ ",
+                "src/one.rs" => "--- a/src/one.rs\n+++ b/src/one.rs\n@@ ",
+                "emptied.txt" => "--- a/emptied.txt\n+++ b/emptied.txt\n@@ ",
+                _ => "--- \"a/a dir/\\042q\\042\\011\\303\\274.rs\"\n+++ \"b/a dir/\\042q\\042\\011\\303\\274.rs\"\n@@ ",
+            };
+            assert!(v.hunks().iter().all(|h| h.patch.starts_with(head)), "{}", v.hunks()[0].patch);
+            w.click("hunk-0-0", cx);
+            w.click("hunk-0-1", cx);
+        });
+        desk.cx.capture_screenshot(window).unwrap();
+        let (header, patch) = desk.cx.update(|cx| (view.read(cx).hunks()[0].header.clone(), view.read(cx).hunks()[0].patch.clone()));
+        assert_eq!(std::mem::take(&mut *done.borrow_mut()), ["Stage", "Revert"].map(|name| (name, path.to_owned(), header.clone(), patch.clone())));
+    }
+    // no path given: shown all the same; and a whole diff keeps its own
+    let paths = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).hunks().iter().map(|h| h.path.to_string()).collect::<Vec<_>>());
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch(tracked, cx)));
+    assert_eq!(paths(&mut desk), ["changes", "changes"]);
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch_for_path("other", PATCH, cx)));
+    assert_eq!(paths(&mut desk), ["src/one.rs", "src/one.rs", "new.txt", "gone.txt"]);
+}
+
 #[test]
 fn nothing_a_cut_and_a_wrong_patch_are_shown_as_such() {
     let mut desk = Desk::new(Core::new(""));
@@ -539,28 +726,247 @@ fn a_section_link_scrolls_the_preview() {
 
 #[test]
 fn a_local_image_shows_in_the_preview() {
-    let dir = std::env::temp_dir().join(format!("deckhand-md-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch("md");
     std::fs::write(dir.join("a.png"), png(200, 200)).unwrap();
     let mut desk = Desk::new(Core::new("![here](a.png)\n"));
     let doc = desk.document(&dir.join("a.md").to_string_lossy(), 1);
     let (window, _view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
     desk.settle();
-    let mut red = 0;
-    for _ in 0..200 {
-        desk.on(window, |_, _| {});
-        let shot = desk.cx.capture_screenshot(window).unwrap();
-        red = shot.pixels().filter(|p| p.0 == [255, 0, 0, 255]).count();
-        if red > 0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10)); // the file is read on a real thread
-    }
+    let red = drawn(&mut desk, window, RED);
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(red > 1000, "{red}");
 }
 
+#[test]
+fn a_preview_shows_no_secret_and_opens_no_file_an_svg_names() {
+    let dir = scratch("md-hostile");
+    std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+    std::fs::write(dir.join(".ssh/key.png"), png(200, 200)).unwrap();
+    std::fs::write(dir.join("red.png"), png(200, 200)).unwrap();
+    std::os::unix::fs::symlink(dir.join(".ssh/key.png"), dir.join("innocent.png")).unwrap();
+    let svg = hostile_svg(&dir.join("red.png"));
+    std::fs::write(dir.join("a.svg"), &svg).unwrap();
+    std::fs::write(dir.join("a.png"), &svg).unwrap(); // GPUI's loader would take it for an SVG
+    let mut desk = Desk::new(Core::new("![1](.ssh/key.png) ![2](innocent.png)\n\n![3](a.png)\n\n![4](a.svg)\n"));
+    let doc = desk.document(&dir.join("a.md").to_string_lossy(), 1);
+    let (window, _view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
+    desk.settle();
+    assert!(drawn(&mut desk, window, GREEN) > 100, "the SVG's own shapes, once");
+    let shot = desk.cx.capture_screenshot(window).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(shot.pixels().filter(|p| p.0 == RED).count(), 0, "a file the document may not show");
+}
+
+/// The images asked for in a draw, as the preview's text asks for them.
+struct Shown {
+    images: Entity<LocalImages>,
+    paths: Vec<PathBuf>,
+    got: std::rc::Rc<std::cell::RefCell<Vec<Option<bool>>>>,
+}
+
+impl Render for Shown {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.got.borrow_mut().clear();
+        let (images, paths, got) = (self.images.clone(), self.paths.clone(), self.got.clone());
+        let ask = move |_, window: &mut Window, cx: &mut App| {
+            for path in &paths {
+                let image = images.update(cx, |i, cx| i.get(path, window, cx));
+                got.borrow_mut().push(image.map(|i| i.is_ok()));
+            }
+        };
+        canvas(ask, |_, _, _, _| {}).size_full()
+    }
+}
+
+#[test]
+fn a_document_holds_so_many_images_and_so_many_bytes() {
+    let dir = scratch("md-budget");
+    let paths: Vec<PathBuf> = (0..4).map(|i| dir.join(format!("{i}.png"))).collect();
+    paths.iter().for_each(|p| std::fs::write(p, png(10, 10)).unwrap());
+    const ONE: usize = 10 * 10 * 4;
+    let mut desk = Desk::new(Core::new(""));
+    let images = desk.cx.update(|cx| cx.new(|cx| LocalImages::new(Places::under("/nobody"), ONE * 2 + 1, cx)));
+    let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let view = Shown { images: images.clone(), paths: paths[..3].to_vec(), got: got.clone() };
+    let (window, view) = desk.window(move |_, _| view);
+    let show = |desk: &mut Desk, some: Vec<PathBuf>| {
+        desk.cx.update(|cx| view.update(cx, |v, cx| (v.paths, _) = (some, cx.notify())));
+        for frame in 0..500 {
+            desk.on(window, |w, cx| w.simulate_next_frame(cx));
+            assert!(desk.cx.update(|cx| images.read(cx).held()) <= ONE * 2 + 1);
+            if frame > 2 && got.borrow().iter().all(Option::is_some) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        got.borrow().iter().map(|i| i.expect("loaded")).collect::<Vec<_>>()
+    };
+    assert_eq!(show(&mut desk, paths[..3].to_vec()), [true, true, false], "two fit");
+    // off the screen they make room, and what had none gets it when it is back
+    assert_eq!(show(&mut desk, paths[3..].to_vec()), [true]);
+    assert_eq!(show(&mut desk, paths[2..].to_vec()), [true, true]);
+    assert_eq!(show(&mut desk, paths[..2].to_vec()), [true, true]);
+    // distinct images: so many, whatever they are
+    let many: Vec<PathBuf> = (0..IMAGES_MAX + 10).map(|i| dir.join(format!("no-{i}.png"))).chain([paths[0].clone(), paths[2].clone()]).collect();
+    let shown = show(&mut desk, many);
+    assert_eq!((shown[IMAGES_MAX + 10], shown[IMAGES_MAX + 11]), (true, false), "one there already, one too many");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // ---- images ----
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+
+/// A new folder of this test's own.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("deckhand-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// How many pixels of `color` the window shows, once it shows any.
+fn drawn(desk: &mut Desk, window: gpui_kit::AnyWindowHandle, color: [u8; 4]) -> usize {
+    for _ in 0..300 {
+        desk.on(window, |_, _| {});
+        let shot = desk.cx.capture_screenshot(window).unwrap();
+        let n = shot.pixels().filter(|p| p.0 == color).count();
+        if n > 0 {
+            return n;
+        }
+        std::thread::sleep(Duration::from_millis(10)); // the file is read on a real thread
+    }
+    0
+}
+
+/// A green corner, and over the rest a picture from `path` in every way an SVG can name one.
+fn hostile_svg(path: &Path) -> String {
+    let path = path.display();
+    let nested = format!("%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='90'%3E%3Cimage href='{path}' width='90' height='90'/%3E%3C/svg%3E");
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="100">
+<filter id="f"><feImage href="{path}"/></filter>
+<image href="/etc/passwd" width="90" height="90"/>
+<image href="{path}" width="90" height="90"/>
+<image xlink:href="{path}" width="90" height="90"/>
+<image href="file://{path}" width="90" height="90"/>
+<image href="data:image/svg+xml,{nested}" width="90" height="90"/>
+<rect width="90" height="90" fill="none" filter="url(#f)"/>
+<rect x="90" y="90" width="10" height="10" fill="#0f0"/>
+</svg>"##
+    )
+}
+
+fn encoded(color: [u8; 3], format: image::ImageFormat) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(7, 5, image::Rgb(color)).write_to(&mut out, format).unwrap();
+    out.into_inner()
+}
+
+/// Red, then green, then blue.
+fn animated_gif() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut gif = image::codecs::gif::GifEncoder::new(&mut out);
+    for color in [RED, GREEN, [0, 0, 255, 255]] {
+        gif.encode_frame(image::Frame::new(image::RgbaImage::from_pixel(7, 5, image::Rgba(color)))).unwrap();
+    }
+    drop(gif);
+    out
+}
+
+/// The same, from still ones: no encoder here writes an animated WebP.
+fn animated_webp() -> Vec<u8> {
+    let chunk = |name: &[u8], data: &[u8]| [name, &(data.len() as u32).to_le_bytes(), data, &vec![0; data.len() % 2]].concat();
+    let mut body = [&b"WEBP"[..], &chunk(b"VP8X", &[2, 0, 0, 0, 6, 0, 0, 4, 0, 0]), &chunk(b"ANIM", &[0; 6])].concat();
+    for color in [[255, 0, 0], [0, 255, 0], [0, 0, 255]] {
+        let still = encoded(color, image::ImageFormat::WebP);
+        assert_eq!(&still[12..16], b"VP8L");
+        body.extend(chunk(b"ANMF", &[&[0, 0, 0, 0, 0, 0, 6, 0, 0, 4, 0, 0, 100, 0, 0, 0][..], &still[12..]].concat()));
+    }
+    chunk(b"RIFF", &body)
+}
+
+fn svg_renderer() -> SvgRenderer {
+    SvgRenderer::new(std::sync::Arc::new(()))
+}
+
+#[test]
+fn an_animation_is_its_first_frame() {
+    // the files are what they are said to be
+    use image::AnimationDecoder as _;
+    let gif = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(animated_gif())).unwrap();
+    let webp = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(animated_webp())).unwrap();
+    assert_eq!((gif.into_frames().count(), webp.into_frames().count()), (3, 3));
+
+    let dir = scratch("frames");
+    for (name, bytes) in [("a.gif", animated_gif()), ("a.webp", animated_webp())] {
+        std::fs::write(dir.join(name), &bytes).unwrap();
+        let picture = Picture::decode(name, bytes.clone(), svg_renderer()).unwrap();
+        let embedded = local_images::load(&dir.join(name), &Places::under("/nobody"), &svg_renderer()).unwrap();
+        for image in [&picture.image, &embedded] {
+            assert_eq!(image.frame_count(), 1, "{name}");
+            assert_eq!(image.as_bytes(0).unwrap(), [0, 0, 255, 255].repeat(7 * 5), "{name}: red, as GPUI has it");
+        }
+        // the frames after the first are not even read
+        let cut = bytes[..bytes.len() * 2 / 3].to_vec();
+        assert_eq!(Picture::decode(name, cut, svg_renderer()).unwrap().image.frame_count(), 1, "{name}, cut");
+    }
+    // a small file with a large screen
+    let mut wide = animated_gif();
+    wide[6..10].copy_from_slice(&[0xff; 4]);
+    assert!(Picture::decode("a.gif", wide, svg_renderer()).unwrap_err().contains("too large"));
+    let mut wide = animated_webp();
+    wide[24..30].copy_from_slice(&[0xff, 0x3f, 0, 0xff, 0x3f, 0]); // 16384 x 16384
+    assert!(Picture::decode("a.webp", wide, svg_renderer()).unwrap_err().contains("too large"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_svg_reaches_nothing_outside_itself() {
+    let dir = scratch("svg");
+    let secret = dir.join("red.png");
+    std::fs::write(&secret, encoded([255, 0, 0], image::ImageFormat::Png)).unwrap();
+    let svg = hostile_svg(&secret);
+    let has = |image: &gpui_kit::RenderImage, bgra: [u8; 4]| image.as_bytes(0).unwrap().as_chunks::<4>().0.contains(&bgra);
+    const RED_BGRA: [u8; 4] = [0, 0, 255, 255];
+    // the test's own proof: GPUI's renderer does open it
+    let theirs = svg_renderer().render_single_frame(svg.as_bytes(), 1.).unwrap();
+    assert!(has(&theirs, RED_BGRA));
+
+    let ours = Picture::decode("a.svg", svg.clone().into_bytes(), svg_renderer()).unwrap();
+    assert_eq!((ours.width, ours.height), (100, 100));
+    assert!(has(&ours.image, GREEN) && !has(&ours.image, RED_BGRA));
+    std::fs::write(dir.join("a.svg"), &svg).unwrap();
+    std::fs::write(dir.join("a.png"), &svg).unwrap();
+    let load = |name: &str| local_images::load(&dir.join(name), &Places::under("/nobody"), &svg_renderer());
+    let embedded = load("a.svg").unwrap();
+    assert!(has(&embedded, GREEN) && !has(&embedded, RED_BGRA));
+    // an SVG by another name is none
+    assert_eq!(load("a.png").unwrap_err(), "not an image");
+    assert!(Picture::decode("a.png", svg.into_bytes(), svg_renderer()).unwrap_err().contains("not an image"));
+    // a file from its own text stays, up to a size; entities and gzip do not
+    let inline = |bytes: &[u8]| {
+        let percent: String = bytes.iter().map(|b| format!("%{b:02x}")).collect();
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><image href="data:image/png,{percent}" width="9" height="9"/></svg>"#);
+        Picture::decode("a.svg", svg.into_bytes(), svg_renderer()).unwrap()
+    };
+    assert!(has(&inline(&std::fs::read(&secret).unwrap()).image, RED_BGRA));
+    let mut bomb = Vec::new();
+    image::GrayImage::from_pixel(5000, 5000, image::Luma([255])).write_to(&mut std::io::Cursor::new(&mut bomb), image::ImageFormat::Png).unwrap();
+    assert!(!has(&inline(&bomb).image, [255; 4]));
+    let entity = r#"<!DOCTYPE svg [<!ENTITY a SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text>&a;</text></svg>"#;
+    for refused in [entity.as_bytes(), &[0x1f, 0x8b, 8, 0]] {
+        assert!(Picture::decode("a.svg", refused.to_vec(), svg_renderer()).is_err());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_svgs_text_is_drawn() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30"><text x="2" y="24" font-family="system-ui" font-size="24" fill="#0f0">HI</text></svg>"##;
+    let picture = Picture::decode("a.svg", svg.as_bytes().to_vec(), svg_renderer()).unwrap();
+    assert!(picture.image.as_bytes(0).unwrap().as_chunks::<4>().0.iter().filter(|p| **p == GREEN).count() > 50);
+}
 
 /// `w` x `h`: the left half red, the right half clear.
 fn png(w: u32, h: u32) -> Vec<u8> {

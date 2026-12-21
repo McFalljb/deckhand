@@ -1,6 +1,6 @@
-//! An image file: decoded on a worker (PNG, JPEG, GIF, WebP, BMP, SVG), over a checkerboard, fitted
-//! to the pane or at a zoom, dragged about, with its size under it (src/image_view.odin is the Odin
-//! window's).
+//! An image file: decoded on a worker (PNG, JPEG, GIF, WebP, BMP, SVG; an animation's first frame),
+//! over a checkerboard, fitted to the pane or at a zoom, dragged about, with its size under it
+//! (src/image_view.odin is the Odin window's).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,12 +9,15 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Context, DevicePixels, FocusHandle, Focusable, Image, ImageFormat, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PinchEvent, Pixels, Point, RenderImage,
-    SMOOTH_SVG_SCALE_FACTOR, ScrollEvent, SharedString, Size, SvgRenderer, Task, Window, canvas, checkerboard, div, img, point, px, size,
+    App, Bounds, Context, DevicePixels, FocusHandle, Focusable, ImageFormat, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PinchEvent, Pixels, Point, RenderImage, SMOOTH_SVG_SCALE_FACTOR,
+    ScrollEvent, SharedString, Size, SvgRenderer, Task, Window, canvas, checkerboard, div, img, point, px, size,
 };
 
+pub use crate::image_decode::image_format;
+use crate::image_decode::{Caps, still};
+
 /// src/core/image_file.odin's caps.
-const FILE_MAX: u64 = 64 << 20;
+pub(crate) const FILE_MAX: u64 = 64 << 20;
 const PIXELS_MAX: u64 = 100_000_000;
 const ZOOM_MIN: f32 = 0.05;
 const ZOOM_MAX: f32 = 32.;
@@ -82,19 +85,6 @@ impl ImagePlace {
     }
 }
 
-/// What the first bytes are; an SVG has none to go by, so its name says.
-pub fn image_format(name: &str, bytes: &[u8]) -> Option<ImageFormat> {
-    match bytes {
-        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some(ImageFormat::Png),
-        [0xff, 0xd8, 0xff, ..] => Some(ImageFormat::Jpeg),
-        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some(ImageFormat::Gif),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some(ImageFormat::Webp),
-        [b'B', b'M', ..] if bytes.len() >= 14 => Some(ImageFormat::Bmp),
-        _ if name.to_ascii_lowercase().ends_with(".svg") => Some(ImageFormat::Svg),
-        _ => None,
-    }
-}
-
 fn format_name(format: ImageFormat) -> &'static str {
     match format {
         ImageFormat::Png => "PNG",
@@ -136,12 +126,7 @@ impl Picture {
             return Err(format!("This image is too large to show ({}).", size_text(len)));
         }
         let format = image_format(name, &bytes).ok_or("This file is not an image that can be shown.")?;
-        if let Some((w, h)) = header_size(format, &bytes)
-            && u64::from(w) * u64::from(h) > PIXELS_MAX
-        {
-            return Err(format!("This image is too large to show ({w} × {h} px)."));
-        }
-        let image = Image::from_bytes(format, bytes).to_image_data(svg).map_err(|why| format!("Can't display this image: {why}"))?;
+        let image = still(format, &bytes, &svg, Caps { pixels: PIXELS_MAX, width: u32::MAX })?;
         let drawn = image.size(0);
         // an SVG is drawn larger than its own size, to be sharp
         let sharp = if format == ImageFormat::Svg { SMOOTH_SVG_SCALE_FACTOR } else { 1. };
@@ -155,22 +140,6 @@ impl Picture {
 
     fn side(&self) -> Size<Pixels> {
         size(px(self.width as f32), px(self.height as f32))
-    }
-}
-
-/// The size in a PNG's, GIF's or BMP's header, before anything is decoded. The rest is bounded by
-/// the decoder (512 MiB of pixels).
-fn header_size(format: ImageFormat, b: &[u8]) -> Option<(u32, u32)> {
-    let be = |at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
-    let le = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
-    match format {
-        ImageFormat::Png => Some((be(16)?, be(20)?)),
-        ImageFormat::Gif => {
-            let both = le(6)?;
-            Some((both & 0xffff, both >> 16))
-        }
-        ImageFormat::Bmp => Some((le(18)?, le(22)?.cast_signed().unsigned_abs())),
-        _ => None,
     }
 }
 

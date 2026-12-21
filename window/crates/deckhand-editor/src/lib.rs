@@ -1,4 +1,20 @@
-//! The native code editor, diff, Markdown and image views over core documents.
-//!
-//! A stub declared in Wave 0 (W0-B) so `window/Cargo.toml` never changes shape; W1-B fills it in
-//! (docs/plans/gpui-frontend-rewrite.md).
+//! The native code editor, diff, Markdown and image views over core documents
+//! (docs/plans/gpui-frontend-rewrite.md, W1-B). [`doc_sync`] has the protocol, [`doc_store`] the
+//! window's open documents; the views draw them.
+
+pub mod code_editor;
+pub mod diff_view;
+pub mod doc_store;
+pub mod doc_sync;
+pub mod git_marks;
+pub mod image_view;
+pub mod markdown_view;
+pub mod ops;
+pub mod palette;
+
+/// The views' keys. Once, after `gpui_kit::init`.
+pub fn init(cx: &mut gpui_kit::App) {
+    code_editor::init(cx);
+    diff_view::init(cx);
+    markdown_view::init(cx);
+}

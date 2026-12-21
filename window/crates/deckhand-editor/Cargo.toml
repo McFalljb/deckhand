@@ -7,5 +7,39 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# A stub declared in Wave 0 (W0-B) so the workspace never changes shape; W1-B fills it in.
 [dependencies]
+deckhand-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# the line diff behind the git marks: the one gpui-component already uses
+similar = "2.7"
+
+# The grammars of src/syntax/syntax.odin that gpui-component ships.
+[dependencies.gpui-kit]
+workspace = true
+features = [
+  "tree-sitter-bash",
+  "tree-sitter-c",
+  "tree-sitter-cpp",
+  "tree-sitter-css",
+  "tree-sitter-go",
+  "tree-sitter-html",
+  "tree-sitter-javascript",
+  "tree-sitter-lua",
+  "tree-sitter-make",
+  "tree-sitter-markdown",
+  "tree-sitter-python",
+  "tree-sitter-rust",
+  "tree-sitter-toml",
+  "tree-sitter-tsx",
+  "tree-sitter-typescript",
+  "tree-sitter-yaml",
+  "tree-sitter-zig",
+]
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+image.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui-fast-apple.workspace = true

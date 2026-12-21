@@ -1410,6 +1410,18 @@ version = "0.1.0"
 [[package]]
 name = "deckhand-terminal"
 version = "0.1.0"
+dependencies = [
+ "deckhand-wire",
+ "ghostty-sys",
+ "gpui-fast-apple",
+ "gpui-kit",
+ "image",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "deckhand-wire"

@@ -1,4 +1,22 @@
 //! The native libghostty-vt terminal surface.
 //!
-//! A stub declared in Wave 0 (W0-B) so `window/Cargo.toml` never changes shape; W1-A fills it in
-//! (docs/plans/gpui-frontend-rewrite.md).
+//! - [`TermStream`]: one terminal's stream from the core, as this window's own copy of it.
+//! - [`TerminalView`]: that copy on screen, with its input (see its docs for how to wire one up).
+//! - [`TermPalette`]: the look.
+
+pub mod grid;
+pub mod keys;
+pub mod links;
+pub mod palette;
+pub mod search;
+pub mod selection;
+pub mod snapshot;
+pub mod sprites;
+pub mod stream;
+pub mod view;
+
+pub use grid::TermFont;
+pub use links::{FileLink, LinkContext, LinkTarget, TermLink};
+pub use palette::{Look, TermPalette};
+pub use stream::{Outgoing, Pumped, StreamState, TermStream};
+pub use view::{TerminalEvent, TerminalOptions, TerminalView};

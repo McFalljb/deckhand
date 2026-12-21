@@ -2,6 +2,8 @@
 //! WebP, and an SVG that reaches no file. GPUI's own loaders keep every frame, and their SVG
 //! parser opens the paths an `<image>` names.
 
+use std::collections::HashMap;
+use std::fmt::{self, Write as _};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -9,14 +11,16 @@ use std::sync::{Arc, LazyLock};
 use gpui_kit::{DevicePixels, ImageFormat, RenderImage, SMOOTH_SVG_SCALE_FACTOR, SvgRenderer, SvgSize, size};
 use image::codecs::webp::WebPDecoder;
 use image::{DynamicImage, Frame, ImageDecoder, ImageReader, Limits, Rgba, imageops};
+use usvg::roxmltree;
 
 /// What a decoder may take, its output and its own buffers.
 const DECODE_BYTES_MAX: u64 = 512 << 20;
 /// All the images inside one SVG, each as often as it is shown: their pixels, and their files' bytes.
 const SVG_PIXELS_MAX: u64 = 16_000_000;
 const SVG_IMAGES_MAX: u64 = 32 << 20;
-/// An SVG as it is written out for GPUI.
+/// An SVG as it is written out for GPUI, and the paths and text its `<use>`s copy before that.
 const SVG_TEXT_MAX: usize = 64 << 20;
+const SVG_TOO_LARGE: &str = "This image is too large to show.";
 
 /// How large a picture may be.
 #[derive(Clone, Copy)]
@@ -123,10 +127,189 @@ fn still_svg(bytes: &[u8], svg: &SvgRenderer, caps: Caps) -> Result<Arc<RenderIm
     }
 }
 
-/// The SVG written out, unless what it repeats makes it too large.
+/// The SVG written out, unless what it repeats makes it too large: found out before it is written,
+/// as a small tree can be gigabytes of text.
 fn svg_text(tree: &usvg::Tree) -> Result<String, String> {
-    let text = tree.to_string(&usvg::WriteOptions::default());
-    if text.len() > SVG_TEXT_MAX { Err("This image is too large to show.".into()) } else { Ok(text) }
+    Room::default().tree(tree).map_err(|_| SVG_TOO_LARGE)?;
+    // no indent: in deep groups that alone is most of the text
+    let text = tree.to_string(&usvg::WriteOptions { indent: usvg::Indent::None, ..Default::default() });
+    if text.len() > SVG_TEXT_MAX { Err(SVG_TOO_LARGE.into()) } else { Ok(text) }
+}
+
+/// The bytes there is still room for, while a tree is gone over as usvg's writer does it, with
+/// nothing written. An error: no room. What the tree holds once and the writer repeats (path data,
+/// images, ids) is counted to the byte, the attributes of a fixed size at about the least they take.
+struct Room {
+    left: usize,
+    /// What each path takes: many nodes can have one.
+    paths: HashMap<*const usvg::tiny_skia_path::Path, usize>,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self { left: SVG_TEXT_MAX, paths: HashMap::new() }
+    }
+}
+
+impl fmt::Write for Room {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.take(s.len())
+    }
+}
+
+impl Room {
+    fn take(&mut self, n: usize) -> fmt::Result {
+        self.left = self.left.checked_sub(n).ok_or(fmt::Error)?;
+        Ok(())
+    }
+
+    fn tree(&mut self, tree: &usvg::Tree) -> fmt::Result {
+        self.group(tree.root())?;
+        self.text_paths(tree.root())?;
+        // each of these is written once, whatever number of nodes name it
+        for g in tree.linear_gradients() {
+            self.take(g.id().len() + g.stops().len() * 40)?;
+        }
+        for g in tree.radial_gradients() {
+            self.take(g.id().len() + g.stops().len() * 40)?;
+        }
+        for pattern in tree.patterns() {
+            self.write_str(pattern.id())?;
+            self.group(pattern.root())?;
+        }
+        for clip in tree.clip_paths() {
+            self.write_str(clip.id())?;
+            self.group(clip.root())?;
+        }
+        for mask in tree.masks() {
+            self.write_str(mask.id())?;
+            self.group(mask.root())?;
+        }
+        for filter in tree.filters() {
+            self.write_str(filter.id())?;
+            for primitive in filter.primitives() {
+                self.take(40 + primitive.result().len())?;
+                if let usvg::filter::Kind::Image(image) = primitive.kind() {
+                    self.group(image.root())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn group(&mut self, group: &usvg::Group) -> fmt::Result {
+        self.take(group.id().len())?;
+        self.take(group.clip_path().map_or(0, |c| c.id().len()) + group.mask().map_or(0, |m| m.id().len()))?;
+        for filter in group.filters() {
+            self.take("url(#) ".len() + filter.id().len())?;
+        }
+        for node in group.children() {
+            self.take(40)?;
+            match node {
+                usvg::Node::Group(group) => self.group(group)?,
+                usvg::Node::Path(path) => self.path(path)?,
+                usvg::Node::Text(text) => self.group(text.flattened())?,
+                usvg::Node::Image(image) => {
+                    self.write_str(image.id())?;
+                    match image.kind() {
+                        usvg::ImageKind::PNG(data) | usvg::ImageKind::JPEG(data) | usvg::ImageKind::GIF(data) | usvg::ImageKind::WEBP(data) => {
+                            self.take(data.len().div_ceil(3) * 4)?; // base64
+                        }
+                        usvg::ImageKind::SVG(tree) => self.tree(tree)?,
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn path(&mut self, path: &usvg::Path) -> fmt::Result {
+        self.write_str(path.id())?;
+        for paint in [path.fill().map(|f| f.paint()), path.stroke().map(|s| s.paint())].into_iter().flatten() {
+            self.write_str(match paint {
+                usvg::Paint::Color(_) => "",
+                usvg::Paint::LinearGradient(g) => g.id(),
+                usvg::Paint::RadialGradient(g) => g.id(),
+                usvg::Paint::Pattern(p) => p.id(),
+            })?;
+        }
+        for n in path.stroke().and_then(|s| s.dasharray()).unwrap_or_default() {
+            write!(self, "{n} ")?;
+        }
+        self.path_data(path.data())
+    }
+
+    fn path_data(&mut self, data: &usvg::tiny_skia_path::Path) -> fmt::Result {
+        if let Some(n) = self.paths.get(&std::ptr::from_ref(data)) {
+            return self.take(*n);
+        }
+        let before = self.left;
+        self.take(data.verbs().len() * 2)?; // a letter and a space
+        for n in data.points().iter().flat_map(|p| [p.x, p.y]) {
+            // as the writer has them: eight decimals at most
+            if n.fract() == 0. { write!(self, "{} ", n as i32)? } else { write!(self, "{} ", (n * 1e8).round() / 1e8)? }
+        }
+        self.paths.insert(data, before - self.left);
+        Ok(())
+    }
+
+    /// The paths that text runs along: the writer goes into a pattern, a mask … again each time one
+    /// is named, and writes them again.
+    fn text_paths(&mut self, group: &usvg::Group) -> fmt::Result {
+        for node in group.children() {
+            self.take(1)?; // no text, but a step
+            match node {
+                usvg::Node::Group(group) => self.text_paths(group)?,
+                usvg::Node::Text(text) => {
+                    for chunk in text.chunks() {
+                        if let usvg::TextFlow::Path(along) = chunk.text_flow() {
+                            self.write_str(along.id())?;
+                            self.path_data(along.path())?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let mut fits = Ok(());
+            node.subroots(|root| {
+                if fits.is_ok() {
+                    fits = self.text_paths(root);
+                }
+            });
+            fits?;
+        }
+        Ok(())
+    }
+}
+
+/// The bytes of path data and text under `node` once every `<use>` has its copy, which usvg makes,
+/// and reads again, for each. None: more than [`SVG_TEXT_MAX`], or deeper than usvg goes. `known`:
+/// the elements done, and at 0 those begun (one that uses itself is not copied).
+fn copied<'a>(node: roxmltree::Node<'a, 'a>, ids: &HashMap<&str, roxmltree::Node<'a, 'a>>, depth: u32, known: &mut HashMap<roxmltree::NodeId, usize>) -> Option<usize> {
+    if let Some(n) = known.get(&node.id()) {
+        return Some(*n);
+    }
+    if depth > 1024 {
+        return None;
+    }
+    known.insert(node.id(), 0);
+    let mut sum = if node.is_text() { node.text().map_or(0, str::len) } else { 0 };
+    for a in node.attributes() {
+        match a.name() {
+            "d" | "points" => sum += a.value().len(),
+            "href" if node.tag_name().name() == "use" => {
+                if let Some(used) = a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)) {
+                    sum += copied(*used, ids, depth + 1, known)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    for child in node.children() {
+        sum += copied(child, ids, depth + 1, known)?;
+    }
+    known.insert(node.id(), sum);
+    (sum <= SVG_TEXT_MAX).then_some(sum)
 }
 
 /// An SVG with nothing in it from outside its own text. No entities: they only make a small file
@@ -146,7 +329,16 @@ fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
         font_resolver: system_fonts(),
         ..Default::default()
     };
-    usvg::Tree::from_str(text, &options).map_err(|why| format!("Can't display this image: {why}"))
+    let fails = |why: usvg::Error| format!("Can't display this image: {why}");
+    let doc = roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|why| fails(why.into()))?;
+    let mut ids = HashMap::new();
+    for node in doc.descendants() {
+        if let Some(id) = node.attribute("id") {
+            ids.entry(id).or_insert(node);
+        }
+    }
+    copied(doc.root(), &ids, 0, &mut HashMap::new()).ok_or(SVG_TOO_LARGE)?;
+    usvg::Tree::from_xmltree(&doc, &options).map_err(fails)
 }
 
 /// A `data:` image inside an SVG, while there are `pixels` and `bytes` left for it. By its bytes a
@@ -228,5 +420,66 @@ mod tests {
 
         let path = format!(r##"{HEAD}<path id="a" d="M0 0{}"/>{}</svg>"##, "h1v1".repeat(40_000), r##"<use href="#a"/>"##.repeat(100));
         assert!(svg_text(&svg_tree(path.as_bytes()).unwrap()).unwrap_err().contains("too large"));
+    }
+
+    /// Small files, small trees too when what repeats is shared, and gigabytes as text: refused
+    /// before any of that is made.
+    #[test]
+    fn an_svg_that_would_be_gigabytes_is_refused_at_once() {
+        let long = format!(r#"d="M0 0{}""#, "h1v1".repeat(20_000)); // 40,000 segments, over 400 KB written
+        let refused = |what: &str, body: String| {
+            let svg = format!("{HEAD}{body}</svg>");
+            assert!(svg.len() < 1 << 20, "{what}: {} bytes", svg.len());
+            let start = Instant::now();
+            let why = svg_tree(svg.as_bytes()).and_then(|tree| svg_text(&tree)).map(|text| text.len()).unwrap_err();
+            assert!(why.contains("too large"), "{what}: {why}");
+            assert!(start.elapsed() < Duration::from_secs(1), "{what}: {:?}", start.elapsed());
+        };
+        // each <use> is a path of its own to usvg: flat, and as ten times ten times ten …
+        refused("use", format!(r##"<path id="a" {long}/>{}"##, r##"<use href="#a"/>"##.repeat(3000)));
+        let nested: String = (1..=8).map(|i| format!(r##"<g id="g{i}">{}</g>"##, format!(r##"<use xlink:href="#g{}"/>"##, i - 1).repeat(10))).collect();
+        refused("nested use", format!(r##"<g id="g0" xmlns:xlink="http://www.w3.org/1999/xlink"><path {long}/></g><g xmlns:xlink="http://www.w3.org/1999/xlink">{nested}</g>"##));
+        // a pattern in the units of each box is a pattern for each, all with the one path
+        let boxes = |n: usize| r##"<rect width="9" height="9" fill="url(#p)"/>"##.repeat(n);
+        refused("pattern", format!(r##"<pattern id="p" width="1" height="1"><path {long}/></pattern>{}"##, boxes(3000)));
+        // the same with the path in what the pattern's own parts name
+        let within = |defs: &str, by: &str| format!(r##"{defs}<pattern id="p" width="1" height="1"><rect width="5" height="5" {by}/></pattern>{}"##, boxes(3000));
+        let id = "i".repeat(300_000);
+        refused("clip path's id", within(&format!(r##"<clipPath id="{id}"><rect width="5" height="5"/></clipPath>"##), &format!(r##"clip-path="url(#{id})""##)));
+        refused(
+            "gradient's id",
+            within(&format!(r##"<linearGradient id="{id}" gradientUnits="userSpaceOnUse"><stop/><stop offset="1" stop-color="red"/></linearGradient>"##), &format!(r##"fill="url(#{id})""##)),
+        );
+    }
+
+    /// The tree is counted as it is written: all of it where it is one path, and never as more
+    /// than it is, wherever a path may be.
+    #[test]
+    fn the_room_an_svg_takes_is_known_before_it_is_written() {
+        let path = r#"<path d="M0 0.12345678L-1e7 3.5Q1 2 3 4C1 2 3 4 5.25 -6Z M1 1h1v1z" stroke="red" stroke-dasharray="1 2.5"/>"#;
+        let parts = [
+            path.to_string(),
+            format!(r##"<pattern id="p" width="1" height="1">{path}</pattern><rect width="9" height="9" fill="url(#p)"/><rect width="8" height="8" stroke="url(#p)"/>"##),
+            format!(r##"<clipPath id="c">{path}</clipPath><rect width="9" height="9" clip-path="url(#c)"/>"##),
+            format!(r##"<mask id="m">{path}</mask><rect width="9" height="9" mask="url(#m)"/>"##),
+            format!(r##"<filter id="f"><feImage href="#a"/></filter><g id="a">{path}</g><rect width="9" height="9" filter="url(#f)"/>"##),
+            r##"<defs><path id="t" d="M0 5h9M1 1h1v1z"/></defs><text font-size="5"><textPath href="#t">along</textPath></text>"##.to_string(),
+        ];
+        for body in parts {
+            // long enough that what is counted roughly is little of it
+            let body = body.replace("M1 1h1v1z", &format!("M1 1{}", "h1v1.5".repeat(5000)));
+            let tree = svg_tree(format!("{HEAD}{body}</svg>").as_bytes()).unwrap();
+            let mut room = Room::default();
+            room.tree(&tree).unwrap();
+            let (counted, written) = (SVG_TEXT_MAX - room.left, svg_text(&tree).unwrap().len());
+            assert!(counted <= written + 100 && counted * 10 >= written * 9 - 10_000, "{counted} counted, {written} written: {}", &body[..60]);
+        }
+    }
+
+    #[test]
+    fn deep_groups_are_not_written_as_spaces() {
+        let (open, close) = (r#"<g opacity="0.5">"#.repeat(200), "</g>".repeat(200));
+        let svg = format!("{HEAD}{open}{}{close}</svg>", r#"<path d="M0 0h1v1"/>"#.repeat(20_000));
+        assert!(svg_text(&svg_tree(svg.as_bytes()).unwrap()).unwrap().len() < 4 << 20);
     }
 }

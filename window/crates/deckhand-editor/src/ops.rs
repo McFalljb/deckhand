@@ -3,15 +3,18 @@
 //! with `ins`; a batch's ops are sorted, do not overlap, and are all offsets into the one text the
 //! batch applies to.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use deckhand_wire::doc::DocOp;
 use gpui_kit::component::input::Rope;
-use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
+use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices_deadline};
 
 /// [`changes`] gives up looking for smaller changes after this long.
 const DIFF_TIME: Duration = Duration::from_millis(100);
+/// Texts longer than this together are matched by their words before their bytes.
+const WORDS_FROM: usize = 4 << 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Op {
@@ -268,27 +271,129 @@ pub fn diff(a: &Rope, b: &Rope) -> Vec<Op> {
 /// What turns `a` into `b`, each change an op of its own (lines, then the bytes of those that
 /// changed), so that an edit between two of them keeps its place when it is moved over them.
 pub fn changes(a: &Rope, b: &Rope) -> Vec<Op> {
-    let until = Instant::now() + DIFF_TIME;
-    let mut out = Vec::new();
+    changes_checked(a, b).0
+}
+
+/// [`changes`], and whether they are all there is to find. False: time was up, and an op may
+/// replace text that did not change, so that an edit moved over it can be lost.
+pub fn changes_checked(a: &Rope, b: &Rope) -> (Vec<Op>, bool) {
+    changes_within(a, b, DIFF_TIME)
+}
+
+fn changes_within(a: &Rope, b: &Rope, time: Duration) -> (Vec<Op>, bool) {
+    let (mut out, mut exact) = (Vec::new(), true);
     for whole in diff(a, b) {
-        let (old, new) = (a.slice(whole.at..whole.end()).to_string(), whole.ins);
+        // whole lines: where one was changed at both ends, what it was is still in one piece
+        let start = whole.at - a.bytes_at(whole.at).reversed().take_while(|c| *c != b'\n').count();
+        let rest = a.len() - whole.end();
+        let after = rest.min(a.bytes_at(whole.end()).take_while(|c| *c != b'\n').count() + 1);
+        let (old, new) = (a.slice(start..whole.end() + after).to_string(), b.slice(start..b.len() - rest + after).to_string());
         let (was, now): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+        let mut look = Look { left: time, exact: true };
         let (mut i, mut j) = (0, 0);
-        for part in capture_diff_slices_deadline(Algorithm::Myers, &was, &now, Some(until)) {
+        for part in look.diff(&was, &now) {
             let (tag, was, now) = (part.tag(), &was[part.old_range()], &now[part.new_range()]);
             let (i2, j2) = (i + was.iter().map(|l| l.len()).sum::<usize>(), j + now.iter().map(|l| l.len()).sum::<usize>());
             if tag != DiffTag::Equal {
-                byte_changes(&old[i..i2], &new[j..j2], whole.at + i, until, &mut out);
+                byte_changes(&old[i..i2], &new[j..j2], start + i, &mut look, &mut out);
             }
             (i, j) = (i2, j2);
         }
+        exact = look.exact;
     }
-    out
+    (out, exact)
+}
+
+/// A search for what two texts share.
+struct Look {
+    /// The time there is for searches (what else is done is linear).
+    left: Duration,
+    /// No search ran out of time.
+    exact: bool,
+}
+
+/// A run both texts have: where in the old one, where in the new one, how long.
+type Run = (usize, usize, usize);
+
+impl Look {
+    fn diff<T: std::hash::Hash + Eq + Ord>(&mut self, old: &[T], new: &[T]) -> Vec<DiffOp> {
+        let start = Instant::now();
+        let parts = capture_diff_slices_deadline(Algorithm::Myers, old, new, Some(start + self.left));
+        self.left = self.left.saturating_sub(start.elapsed());
+        self.exact &= !self.left.is_zero(); // it gives up only when none is left
+        parts
+    }
+
+    fn bytes(&mut self, old: &str, new: &str, i: usize, j: usize, out: &mut Vec<Run>) {
+        if old.is_empty() || new.is_empty() {
+            return;
+        }
+        for part in self.diff(old.as_bytes(), new.as_bytes()) {
+            if part.tag() == DiffTag::Equal {
+                push_run(out, (i + part.old_range().start, j + part.new_range().start, part.old_range().len()));
+            }
+        }
+    }
+
+    /// What `old` and `new` share, in order.
+    fn shared(&mut self, old: &str, new: &str) -> Vec<Run> {
+        // one is in the other, whole but for its line end: no search can do better, and none is
+        // as fast when what is around it is large
+        let line = |s: &str| s.trim_end_matches(['\r', '\n']).len();
+        let (o, n) = (line(old), line(new));
+        if old[o..] == new[n..] {
+            let inside = if o <= n { new[..n].find(&old[..o]).map(|at| (0, at, o)) } else { old[..o].find(&new[..n]).map(|at| (at, 0, n)) };
+            if let Some(run) = inside {
+                return vec![run, (o, n, old.len() - o)];
+            }
+        }
+        let mut out = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        if old.len() + new.len() > WORDS_FROM {
+            // the words each has once keep their places, and the bytes between two of them are few
+            let (was, now) = words_once(old, new);
+            for part in self.diff(&was.iter().map(|w| w.1).collect::<Vec<_>>(), &now.iter().map(|w| w.1).collect::<Vec<_>>()) {
+                if part.tag() != DiffTag::Equal {
+                    continue;
+                }
+                for ((i2, word), (j2, _)) in was[part.old_range()].iter().zip(&now[part.new_range()]) {
+                    self.bytes(&old[i..*i2], &new[j..*j2], i, j, &mut out);
+                    push_run(&mut out, (*i2, *j2, word.len()));
+                    (i, j) = (i2 + word.len(), j2 + word.len());
+                }
+            }
+        }
+        self.bytes(&old[i..], &new[j..], i, j, &mut out);
+        out
+    }
+}
+
+/// Runs that touch are one: no edge between them has to be a character's or a line end's.
+fn push_run(out: &mut Vec<Run>, (i, j, len): Run) {
+    match out.last_mut() {
+        Some(last) if (last.0 + last.2, last.1 + last.2) == (i, j) => last.2 += len,
+        _ => out.push((i, j, len)),
+    }
+}
+
+/// A word and where it is.
+type Word<'a> = (usize, &'a str);
+
+/// The words that are in both texts, and once in each: where, in the order of each.
+fn words_once<'a>(old: &'a str, new: &'a str) -> (Vec<Word<'a>>, Vec<Word<'a>>) {
+    fn words(s: &str) -> impl Iterator<Item = Word<'_>> {
+        s.split_inclusive(|c: char| !c.is_alphanumeric()).map(|w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
+    }
+    let mut times: HashMap<&str, (u32, u32)> = HashMap::new();
+    words(old).for_each(|(_, w)| times.entry(w).or_default().0 += 1);
+    words(new).for_each(|(_, w)| times.entry(w).or_default().1 += 1);
+    let once = |s: &'a str| words(s).filter(|(_, w)| times[w] == (1, 1)).collect();
+    (once(old), once(new))
 }
 
 /// What turns `old`, which starts at byte `at`, into `new`: all but the bytes they share, of which
 /// only whole characters and line ends count.
-fn byte_changes(old: &str, new: &str, at: usize, until: Instant, out: &mut Vec<Op>) {
+fn byte_changes(old: &str, new: &str, at: usize, look: &mut Look, out: &mut Vec<Op>) {
     let edge = |s: &str, i: usize| s.is_char_boundary(i) && !(s.as_bytes()[..i].ends_with(b"\r") && s.as_bytes()[i..].starts_with(b"\n"));
     let (mut i, mut j) = (0, 0); // told up to here
     let mut tell = |old: Range<usize>, new: &str| {
@@ -296,11 +401,8 @@ fn byte_changes(old: &str, new: &str, at: usize, until: Instant, out: &mut Vec<O
             out.push(Op::new(at + old.start, old.len(), new));
         }
     };
-    for part in capture_diff_slices_deadline(Algorithm::Myers, old.as_bytes(), new.as_bytes(), Some(until)) {
-        if part.tag() != DiffTag::Equal {
-            continue;
-        }
-        let (mut same, shift) = (part.old_range(), part.new_range().start as isize - part.old_range().start as isize);
+    for (was, now, len) in look.shared(old, new) {
+        let (mut same, shift) = (was..was + len, now as isize - was as isize);
         let both = |k: usize| edge(old, k) && edge(new, k.saturating_add_signed(shift));
         while !same.is_empty() && !both(same.start) {
             same.start += 1;
@@ -386,4 +488,25 @@ pub fn split(mut ops: Vec<Op>, max_ops: usize, max_bytes: usize) -> (Vec<Op>, Ve
         o.at = o.at.saturating_add_signed(shift);
     }
     (ops, rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_that_runs_out_of_time_says_so() {
+        let find = |a: &str, b: &str, time| {
+            let (from, to) = (Rope::from_str(a), Rope::from_str(b));
+            let (ops, exact) = changes_within(&from, &to, time);
+            let mut text = from.clone();
+            apply(&mut text, &ops);
+            assert!(valid(&from, &ops) && text == to, "right in any case: {ops:?}");
+            (ops, exact)
+        };
+        let changes = vec![Op::new(1, 1, "1"), Op::new(4, 0, "2")];
+        assert_eq!(find("abcde", "a1cd2e", DIFF_TIME), (changes, true));
+        assert_eq!(find("abcde", "a1cd2e", Duration::ZERO), (vec![Op::new(1, 3, "1cd2")], false));
+        assert!(find("abc", "abc", Duration::ZERO).1, "nothing to look for");
+    }
 }

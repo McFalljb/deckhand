@@ -18,6 +18,7 @@
 //! When a core that has nothing of the unsaved text opened a file that had changed, the document is
 //! *held*: `conf` goes on following the core, but `text` is the user's alone, tied to it by nothing,
 //! and no edit or save waits or goes, until the user keeps the text, reloads, or closes the last tab.
+//! So it is too when a snapshot is so different that where our unsent edits go cannot be told.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -180,20 +181,32 @@ pub struct Batch {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
-    Edit { ops: Vec<Op>, group: u64 },
+    Edit {
+        ops: Vec<Op>,
+        group: u64,
+    },
     Undo,
     Redo,
-    Save { overwrite: &'static str },
-    Reload,
+    Save {
+        overwrite: &'static str,
+    },
+    /// `over`: the text it gives up, when it was asked for while the document was held.
+    Reload {
+        over: Option<Rope>,
+    },
     Keep,
     Compare(String),
-    Close { tab: u64, discard: bool },
+    Close {
+        tab: u64,
+        discard: bool,
+    },
 }
 
 impl Item {
-    /// It may go while the document is held: it neither needs our text in the core nor changes it.
+    /// It may go while the document is held: it neither needs our text in the core nor changes it,
+    /// or it is the user's word to give that text up.
     fn passes_hold(&self) -> bool {
-        matches!(self, Item::Compare(_) | Item::Close { .. })
+        matches!(self, Item::Compare(_) | Item::Close { .. } | Item::Reload { over: Some(_) })
     }
 }
 
@@ -249,8 +262,9 @@ pub struct DocSync {
     readonly: bool,
     conflict: bool,
     missing: bool,
-    /// The file had changed when a core that knows nothing of our unsaved text opened it: `text` is
-    /// that text, apart from `conf`, and the queue has only items that [`Item::passes_hold`].
+    /// The file had changed when a core that knows nothing of our unsaved text opened it, or a
+    /// snapshot was too different to move our edits over: `text` is that text, apart from `conf`,
+    /// and the queue has only items that [`Item::passes_hold`].
     held: bool,
     /// The file's text as last known (None: not known).
     disk: Option<Rope>,
@@ -400,15 +414,17 @@ impl DocSync {
 
     // ---- held ----
 
-    /// From now on `text` is the user's to decide about.
+    /// From now on `text` is the user's to decide about. A reload asked for before gave up another
+    /// text, not this one.
     fn hold(&mut self) {
-        if self.front_out() && !self.queue.front().is_some_and(Item::passes_hold) {
+        let stays = |i: &Item| i.passes_hold() && !matches!(i, Item::Reload { .. });
+        if self.front_out() && !self.queue.front().is_some_and(stays) {
             self.lose_reply(); // whatever the core made of it, the next snapshot has it
         }
         self.unsure = false;
         self.refused_edit = false;
         self.burst = None;
-        self.queue.retain(Item::passes_hold);
+        self.queue.retain(stays);
         if !std::mem::replace(&mut self.held, true) {
             self.events.push(SyncEvent::Conflict);
         }
@@ -547,19 +563,32 @@ impl DocSync {
         self.refused_edit = false;
         self.ask(Item::Save { overwrite: "" });
     }
-    /// The file's text replaces the document's; the user chose it.
+    /// The file's text replaces the document's; the user chose it. Text that is held stays until the
+    /// core has done it: it may refuse, or never answer.
     pub fn reload(&mut self) {
-        if std::mem::take(&mut self.held) {
-            // given up now, not when the reply comes: what is typed from here on is on the core's text
-            let back = ops::changes(&self.text, &self.conf);
-            self.text = self.conf.clone();
-            self.deliver(&back, None, false);
+        let item = Item::Reload { over: self.held.then(|| self.text.clone()) };
+        match self.queue.iter_mut().find(|i| self.held && matches!(i, Item::Reload { .. })) {
+            Some(asked) => *asked = item, // asked for twice: what was typed between goes too
+            None => self.ask(item),
         }
-        self.ask(Item::Reload);
+    }
+    /// The core reloaded the file, and `over` was held: `conf` is the text, with what was typed
+    /// since the reload was asked for.
+    fn give_up(&mut self, over: &Rope) {
+        let back = ops::changes(over, &self.conf);
+        let typed = ops::transform(&ops::changes(over, &self.text), &back, true);
+        let mut text = self.conf.clone();
+        ops::apply(&mut text, &typed);
+        self.deliver(&ops::changes(&self.text, &text), None, false);
+        self.text = text;
+        self.release_hold();
     }
     /// The conflict goes and the text stays, unsaved: the next save writes over the file.
     pub fn keep_mine(&mut self) {
         if self.held {
+            let out = usize::from(self.front_out());
+            let unsent = self.queue.split_off(out);
+            self.queue.extend(unsent.into_iter().filter(|i| !matches!(i, Item::Reload { .. })));
             self.release_hold();
             if !self.conflict {
                 return; // one found here is not the core's: it has read the file as it is now
@@ -710,7 +739,7 @@ impl DocSync {
             Item::Undo => DocCommand::DocUndo { doc_id },
             Item::Redo => DocCommand::DocRedo { doc_id },
             Item::Save { overwrite } => DocCommand::DocSave { doc_id, rev: self.rev, overwrite_disk: (*overwrite).into() },
-            Item::Reload => DocCommand::DocReload { doc_id },
+            Item::Reload { .. } => DocCommand::DocReload { doc_id },
             Item::Keep => DocCommand::DocKeep { doc_id },
             Item::Compare(against) => DocCommand::DocCompare { doc_id, against: against.clone() },
             Item::Close { tab, discard } => {
@@ -819,7 +848,10 @@ impl DocSync {
             Item::Undo | Item::Redo if r.error.starts_with("nothing to ") => {}
             _ if !r.ok => self.events.push(SyncEvent::Failed(r.error.clone())),
             Item::Undo | Item::Redo => self.need_open |= ack.rev > self.rev, // its patch came before this
-            Item::Reload => {
+            Item::Reload { over } => {
+                if let Some(over) = over.filter(|_| self.held) {
+                    self.give_up(&over);
+                }
                 self.need_open |= ack.rev > self.rev;
                 (self.saved_rev, self.core_dirty, self.conflict) = (ack.rev, false, false);
                 self.disk = (self.rev == ack.rev).then(|| self.conf.clone());
@@ -962,9 +994,11 @@ impl DocSync {
         if self.held {
             self.conf = new;
         } else if known {
-            let theirs = ops::changes(&self.conf, &new);
+            let (theirs, exact) = ops::changes_checked(&self.conf, &new);
             self.conf = new;
-            if !theirs.is_empty() {
+            if !exact && self.has_edits() {
+                self.hold(); // moved over these, an edit could be lost with nobody told
+            } else if !theirs.is_empty() {
                 self.rebase_queue(theirs, false, false);
             }
         } else if !first && unsaved {

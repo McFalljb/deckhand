@@ -727,6 +727,69 @@ fn a_snapshot_keeps_a_pending_deletion_in_a_long_line() {
     assert!(s.core.text == format!("X{a}{c}Y"), "{} bytes, b {:?}", s.core.text.len(), s.core.text.find('b'));
 }
 
+/// Far too much around the line to find it byte by byte in time.
+#[test]
+fn a_snapshot_keeps_a_pending_deletion_in_a_line_that_became_huge() {
+    let words = |tag: &str| (0..200 << 10).step_by(8).map(|i| format!("{tag}{i:06} ")).collect::<String>();
+    // (the line, what is deleted here, what the other client has made of it, and both)
+    let (x, (front, back)) = ("x".repeat(200 << 10), (words("f"), words("b")));
+    let cases = [
+        ("abc".to_string(), 1, format!("{x}abc{x}"), format!("{x}ac{x}")),
+        ("abc".to_string(), 1, format!("{front}abc{back}"), format!("{front}ac{back}")),
+        // a line among others, that starts and ends as what is put around it does
+        ("one\r\nxabcx\r\ntwo".to_string(), 7, format!("one\r\n{x}xabcx{x}\r\ntwo"), format!("one\r\n{x}xacx{x}\r\ntwo")),
+        // the other client changed the line as well
+        ("the quick brown fox jumps".to_string(), 5, format!("{front}the quick red fox jumps{back}"), format!("{front}the qick red fox jumps{back}")),
+    ];
+    for (line, at, theirs, want) in cases {
+        let mut s = opened(&line);
+        s.drop_link();
+        s.edit(0, vec![Op::new(at, 1, "")]);
+        s.agent(AGENT_HIGH, vec![Op::new(0, line.len(), theirs)]);
+        s.link(true);
+        s.poll();
+        s.core_step();
+        let start = Instant::now();
+        s.window_step();
+        assert!(start.elapsed() < Duration::from_secs(1), "{line:?}: {:?}", start.elapsed());
+        s.check();
+        s.settle();
+        assert!(s.core.text == want && s.held == 0, "{line:?}: {} bytes for {}, held {}", s.core.text.len(), want.len(), s.held);
+    }
+}
+
+/// When it cannot be told in time where the unsent edits go, they are not dropped: the user decides.
+#[test]
+fn a_snapshot_too_different_to_merge_leaves_unsent_text_to_the_user() {
+    let mut rng = Rng(14);
+    let mut noise = || (0..200_000).map(|_| ["a", "b", "c", "d"][rng.below(4)]).collect::<String>();
+    let (ours, theirs) = (noise(), noise());
+    let (from, to) = (Rope::from_str(&ours), Rope::from_str(&theirs));
+    let (ops, exact) = ops::changes_checked(&from, &to);
+    assert!(!exact && str_apply(&ours, &ops) == theirs);
+    for typed in [false, true] {
+        let mut s = opened(&ours);
+        s.sync.take_events();
+        s.drop_link();
+        let mine = format!("{}{}", &ours[..100_000], &ours[100_001..]);
+        if typed {
+            s.edit(0, vec![Op::new(100_000, 1, "")]);
+        }
+        s.agent(AGENT_HIGH, vec![Op::new(0, ours.len(), theirs.clone())]);
+        s.link(true);
+        s.steps();
+        // with nothing unsent there is nothing to ask
+        assert_eq!((s.sync.conflict(), s.sync.take_events().contains(&SyncEvent::Conflict)), (typed, typed));
+        assert!(s.sync.text() == if typed { mine.as_str() } else { theirs.as_str() });
+        assert!(s.core.text == theirs && s.sync.text() == s.views[0].1.as_str());
+        if typed {
+            s.sync.keep_mine();
+            s.settle();
+            assert!(s.core.text == mine && s.held == 0);
+        }
+    }
+}
+
 /// With every character in the text once: what either side deletes is gone, whatever is inserted
 /// is there, and in the other side's order.
 #[test]
@@ -867,6 +930,149 @@ fn what_is_typed_after_a_reload_stays() {
     assert!(s.sync.dirty() && s.sync.settled() && !s.sync.conflict());
 }
 
+/// Until the core has reloaded the file, the text that was held is there, with what is typed into it.
+#[test]
+fn a_reload_that_does_not_happen_loses_nothing() {
+    let waits = |s: &mut Sim, text: &str| {
+        s.take(0);
+        assert_eq!((s.sync.text().to_string().as_str(), s.views[0].1.as_str()), (text, text));
+        assert!(s.sync.conflict() && s.sync.dirty() && !s.sync.settled());
+        s.check();
+    };
+    // refused: the file is gone
+    let mut s = moved_on();
+    s.sync.take_events();
+    s.core.disk = None;
+    s.sync.reload();
+    waits(&mut s, "mine base\n");
+    type_at(&mut s, 0, "all ");
+    s.steps();
+    waits(&mut s, "all mine base\n");
+    assert!(s.sync.take_events().iter().any(|e| matches!(e, SyncEvent::Failed(why) if why.contains("no such file"))));
+    assert_eq!(s.core.text, "theirs\n", "nothing is sent before the user decides");
+    // … and can still be saved, which makes the file again
+    s.sync.keep_mine();
+    s.sync.save();
+    s.settle();
+    assert_eq!((s.core.disk.as_deref(), s.held), (Some("all mine base\n"), 0));
+
+    // the link goes before the reply, whether the core had the command or not; the core may be another
+    for (had, same_core) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut s = moved_on();
+        s.sync.reload();
+        s.poll();
+        if had {
+            s.core_step();
+        }
+        s.drop_link();
+        waits(&mut s, "mine base\n");
+        if !same_core {
+            s.core.restart(false);
+        }
+        s.link(same_core);
+        s.steps();
+        waits(&mut s, "mine base\n");
+        s.sync.reload();
+        s.settle();
+        assert_eq!((s.sync.text().to_string().as_str(), s.sync.dirty(), s.held), ("theirs\n", false, 0));
+    }
+}
+
+#[test]
+fn a_reload_gives_up_what_was_held_and_nothing_typed_since() {
+    // the core still has the text it had, or takes the file's as a patch, or as one too large to send
+    for (disk, resnap) in [("theirs\n", false), ("newer\n", false), ("newer\n", true)] {
+        for typed in 0..3 {
+            let mut s = moved_on();
+            if disk != "theirs\n" {
+                s.agent(AGENT_HIGH, vec![Op::new(0, 0, "agent ")]); // unsaved, so the core leaves the file alone
+                s.core.write_disk(disk);
+                s.steps();
+                s.core.resnap_next = resnap;
+            }
+            let snapshots = s.sync.counts.snapshots;
+            s.sync.reload();
+            if typed == 1 {
+                type_at(&mut s, 10, "+"); // before the core has it
+            }
+            s.poll();
+            s.core_step();
+            while !s.down.is_empty() {
+                s.window_step();
+                s.check();
+            }
+            assert!(!s.sync.conflict());
+            s.take(0);
+            if typed == 2 {
+                let end = s.views[0].1.len();
+                type_at(&mut s, end, "+"); // the reply is here, the snapshot may not be
+            }
+            s.settle();
+            let want = format!("{disk}{}", if typed > 0 { "+" } else { "" });
+            assert_eq!((s.core.text.as_str(), s.sync.dirty(), s.held), (want.as_str(), typed > 0, 0), "resnap {resnap}, typed {typed}");
+            assert_eq!(s.sync.counts.snapshots > snapshots, resnap);
+        }
+    }
+    // asked for twice: what was typed in between goes, what is typed after stays, and so with a close
+    let mut s = moved_on();
+    s.sync.reload();
+    s.poll();
+    type_at(&mut s, 0, "between ");
+    s.sync.reload();
+    type_at(&mut s, 0, "after ");
+    s.sync.close_tab(1, false);
+    s.steps();
+    assert_eq!((s.core.text.as_str(), s.core.live), ("after theirs\n", true));
+}
+
+#[test]
+fn the_text_kept_after_a_reload_was_asked_for_is_kept() {
+    for sent in [false, true] {
+        let mut s = moved_on();
+        s.sync.reload();
+        if sent {
+            s.poll();
+        }
+        s.sync.keep_mine();
+        s.check();
+        s.settle();
+        assert_eq!((s.core.text.as_str(), s.sync.dirty(), s.held), ("mine base\n", true, 0), "sent {sent}");
+    }
+}
+
+#[test]
+fn what_is_typed_after_a_reload_of_text_the_core_has_stays() {
+    for refused in [false, true] {
+        let mut s = opened("abc\n");
+        type_at(&mut s, 0, "x");
+        s.settle();
+        s.core.write_disk("theirs\n");
+        if refused {
+            s.core.disk = None;
+        }
+        s.sync.reload();
+        type_at(&mut s, 5, "after");
+        s.settle();
+        assert_eq!(s.core.text, if refused { "xabc\nafter" } else { "theirs\nafter" });
+    }
+}
+
+/// A reload asked for with no core there was of the text as it was then, on the file as it was then.
+#[test]
+fn a_reload_asked_for_before_the_conflict_does_not_decide_it() {
+    let mut s = opened("base\n");
+    type_at(&mut s, 0, "mine ");
+    s.settle();
+    s.drop_link();
+    s.sync.reload();
+    type_at(&mut s, 0, "all ");
+    s.core.restart(false);
+    s.core.write_disk("theirs\n");
+    s.link(false);
+    s.steps();
+    assert!(s.sync.conflict() && s.sync.text() == "all mine base\n");
+}
+
 #[test]
 fn a_file_that_changes_again_leaves_the_text_that_waits() {
     let mut s = opened("abc");
@@ -893,7 +1099,7 @@ fn a_file_that_changes_again_leaves_the_text_that_waits() {
 #[test]
 fn text_that_waits_for_the_user_is_the_users_alone() {
     let mut ends = [0; 4];
-    let (mut moved, mut asked_again) = (0, 0);
+    let mut moved = 0;
     for seed in 0..1000u64 {
         let mut rng = Rng(seed);
         let mut s = moved_on();
@@ -955,11 +1161,8 @@ fn text_that_waits_for_the_user_is_the_users_alone() {
                 s.take(0);
                 type_at(&mut s, 0, "\u{E000}");
                 s.settle();
-                // a core that restarted once more had not said so yet: the user is asked again
-                asked_again += usize::from(s.held > 0);
-                if s.held == 0 {
-                    assert_eq!(s.core.text.replace('\u{E000}', ""), s.core.disk.clone().unwrap(), "seed {seed}");
-                }
+                // even of a core that restarted once more and had not said so yet
+                assert_eq!((s.core.text.replace('\u{E000}', ""), s.held), (s.core.disk.clone().unwrap(), 0), "seed {seed}");
                 assert_eq!(s.core.text.matches('\u{E000}').count(), 1, "seed {seed}");
             }
             _ => {
@@ -973,7 +1176,7 @@ fn text_that_waits_for_the_user_is_the_users_alone() {
             }
         }
     }
-    assert!(moved > 500 && ends.iter().all(|n| *n > 100) && (1..ends[1] / 4).contains(&asked_again), "{moved} {ends:?} {asked_again}");
+    assert!(moved > 500 && ends.iter().all(|n| *n > 100), "{moved} {ends:?}");
 }
 
 #[test]

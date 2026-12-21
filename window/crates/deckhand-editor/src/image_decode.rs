@@ -489,12 +489,17 @@ fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
     for id in &style_refs {
         if let Some(target) = ids.get(id.as_str()) {
             let (b, s, v, e) = copied(*target, &ids, 0, &mut known).ok_or(SVG_TOO_LARGE)?;
-            let is_marker = target.tag_name().name() == "marker";
-            if is_marker {
+            let tag = target.tag_name().name();
+            let is_marker = tag == "marker";
+            // Only container resources whose children can recursively reference other CSS rules
+            // (markers, patterns, clipPaths, masks, filters — never leaf paint servers like gradients)
+            // amplify element/vertex counts in Pass 1.
+            let can_nest = matches!(tag, "marker" | "pattern" | "clipPath" | "mask" | "filter") && (s > 0 || v > 0);
+            if is_marker && can_nest {
                 let prev_v = amp_verts;
                 amp_verts = prev_v.checked_mul(v.checked_add(1).ok_or(SVG_TOO_LARGE)?).ok_or(SVG_TOO_LARGE)?;
                 amp_elems = prev_v.checked_mul(e).and_then(|x| amp_elems.checked_add(x)).ok_or(SVG_TOO_LARGE)?;
-            } else {
+            } else if can_nest {
                 let prev_e = amp_elems;
                 amp_elems = prev_e.checked_mul(e.checked_add(1).ok_or(SVG_TOO_LARGE)?).ok_or(SVG_TOO_LARGE)?;
                 amp_verts = prev_e.checked_mul(v).and_then(|x| amp_verts.checked_add(x)).ok_or(SVG_TOO_LARGE)?;
@@ -679,6 +684,16 @@ mod tests {
             let (counted, written) = (SVG_TEXT_MAX - room.left, svg_text(&tree).unwrap().len());
             assert!(counted <= written + 100 && counted * 10 >= written * 9 - 10_000, "{counted} counted, {written} written: {}", &body[..60]);
         }
+    }
+
+    #[test]
+    fn many_css_gradients_are_not_refused() {
+        let style: String = (0..16).map(|i| format!(".r{i}{{fill:url(#g{i})}}")).collect();
+        let defs: String = (0..16).map(|i| format!(r#"<linearGradient id="g{i}"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>"#)).collect();
+        let rects: String = (0..16).map(|i| format!(r#"<rect class="r{i}" width="9" height="9"/>"#)).collect();
+        let svg = format!("{HEAD}<style>{style}</style><defs>{defs}</defs>{rects}</svg>");
+        let written = svg_text(&svg_tree(svg.as_bytes()).unwrap()).unwrap();
+        assert!(!written.is_empty());
     }
 
     #[test]

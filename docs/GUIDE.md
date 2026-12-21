@@ -5092,8 +5092,9 @@ overrides of where data and sockets live, and no token printed at start. To driv
 terminal, take a token with **Copy a control token** (Settings › Safety, or the palette): it puts `export
 DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard (only at this Mac's own window: never another machine's nor a browser's) for `deckhand --ctl`, `deckhand api`
 (`deckhand api list`, `deckhand api describe <command>`, `deckhand api call <command> ...`, backed
-by the `list_commands` and `describe` queries), or `deckhand do <file.lua>` (sandboxed Lua 5.4
-scripts running as a capability-bounded `mod` caller with `deck.call`, `deck.args`, and `deck.log`),
+by the `list_commands` and `describe` queries), or `deckhand do <file.js>` (a sandboxed
+JavaScript file running as a capability-bounded `mod` caller with `await deck.call({type: …})`,
+`deck.args` and `deck.log`; what it returns is printed as JSON),
 which starts Deckhand Core if it isn't running.
 
 **Settings › Appearance › Updates** shows the version and where
@@ -5727,6 +5728,24 @@ with ephemeral, in-memory per-mod tokens (never written to `tokens.json`) and an
 capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`,
 `network`, `harness_overlay`, `exec`).
 
+- **What a mod is:** a folder `<data dir>/mods/<id>/` with `mod.toml`, and any of: `worker/main.js`,
+  JavaScript that runs without a window; `ui/main.js` and other `ui/**/*.js` files, for Deckhand's
+  window; and panes in `mod.toml`. (A mod may still have a Lua `init.lua` instead of a worker, not
+  both.) The version you approve is all of these files: a change to any of them on disk stops the
+  mod's window parts at once and asks again, and the worker goes on running what you approved.
+- **What a worker can do:** the JavaScript language and `deck.*`, nothing else: no files, no
+  network, no `import`, no `eval`. `deck.on(event, handler)` and `deck.action(name, handler)` (while
+  it loads), `deck.exec`, `deck.call({type: …})`, `deck.state()`, `deck.ui.input` and `deck.ui.pick`
+  (the answer, or `null`), `deck.toast` and `deck.log`; those that ask Deckhand return promises. A
+  load or an event may use 16 MiB of memory and 5 seconds, waiting for your answer aside; more is
+  an error, and three errors in a row turn the mod off.
+- **What `mod.toml` can add**, each shown with the version you approve:
+  `[[actions]]` (`id`, `label`, `shortcut`?, `description`?, `handler`?: the worker's `deck.action`
+  name, the id by default); `[[events]]` (`match`: the only events the worker may listen to, such as
+  `tab.*`; needs `read_state`); `[[panes]]` (`id`, `title`, `placement`: `split`, `tab` or `modal`,
+  and `kind`: `gpui` with `entry = "ui/…js"`, which needs `display`, or `command` with `command`,
+  `args`? and `cwd`?, which needs `exec`, as it can run anything); `[[link_handlers]]` (`id`, `pattern`: a regular
+  expression without look-around or backreferences, and the `action` or `pane` of this mod it opens).
 - **Hard ceiling:** user-only and internal commands (such as safety settings, permission modes,
   web access, pairing, control tokens, remote machines, and model selection) are never grantable
   to a `mod` caller, even with every capability enabled.
@@ -5741,14 +5760,15 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   `mod.<mod_id>.<action>` (`mod.command`, isolated to the calling mod's own `mod_id`) with
   default redaction of `args` to `args_bytes` in logs and events.
 - **Running commands (`exec`):** an approved mod with `exec` can run any command on this Mac,
-  with no list of allowed programs: approving it is trusting it. `deck.exec({argv = {...}} or
-  {cmd = "..."}, cwd?, stdin?, env?, timeout_s?}, function(done) ... end)` returns an exec id at
-  once (`mod_exec`); `argv` runs the program directly, `cmd` through your login shell, in `cwd`
-  (default: your home folder) with the PATH jobs use plus the mod's `env`. The function runs when
-  the command ends, with `code`, `signal`, `timed_out`, `cancelled`, `truncated`, `stdout`,
+  with no list of allowed programs: approving it is trusting it. `await deck.exec("git",
+  ["fetch"], {cwd, stdin, env, timeout_s})` runs the program directly and `deck.exec("git fetch |
+  tail -1", {…})` a line through your login shell (`mod_exec`), in `cwd` (default: your home folder)
+  with the PATH jobs use plus the mod's `env`. (In a Lua mod: `deck.exec({argv = {...}} or
+  {cmd = "..."}, function(done) ... end)`.) The promise resolves when
+  the command ends, whatever its exit code, with `code`, `signal`, `timed_out`, `cancelled`, `truncated`, `stdout`,
   `stderr` and `duration_ms` (the `mod.exec.done` event, which only that mod receives; it needs no
-  `read_state`); `mod_exec_status` and `mod_exec_cancel` look at or stop one. There is no waiting
-  inside a handler (handlers stop after 5 seconds). The limits exist only so a stuck command
+  `read_state`); `mod_exec_status` and `mod_exec_cancel` look at or stop one. The wait
+  is not counted in a handler's 5 seconds; a worker cannot wait for a command while it loads. The limits exist only so a stuck command
   cannot hold Deckhand up: at most 4 run at once per mod (more wait their turn), a command is
   stopped after `timeout_s` (10 minutes unless the mod says otherwise, at most 24 hours), its
   output is kept up to 1 MiB per stream, and it is stopped with its mod (disabled, unloaded, any

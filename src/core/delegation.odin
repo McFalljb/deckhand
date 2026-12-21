@@ -396,9 +396,11 @@ delegation_path :: proc(s: ^Delegation_Store, allocator := context.temp_allocato
 
 // ---- group bases: <data_dir>/grant-bases/<group>/<name> ----
 
+GRANT_BASE_WORKER :: "worker-main.js" // a mod's worker/main.js: a base folder is flat
+
 @(private = "file")
 grant_base_name_ok :: proc(name: string) -> bool {
-	return name == MOD_MANIFEST_FILE || name == MOD_ENTRY_FILE
+	return name == MOD_MANIFEST_FILE || name == MOD_ENTRY_FILE || name == GRANT_BASE_WORKER
 }
 
 // The bases folder (made 0700, never a symlink); "" with why when it cannot be used.
@@ -1282,13 +1284,7 @@ apply_grant_undo_group :: proc(c: Grant_Undo_Group, caller: Caller) -> (Result, 
 	if grp.target.kind != .Mod do return fail_locked(s, "undo for this kind of target is not available yet")
 	files, ferr := delegation_bases_read(s, grp)
 	if ferr != "" do return fail_locked(s, ferr)
-	toml, lua := "", ""
-	for f in files {
-		switch f.name {
-		case MOD_MANIFEST_FILE: toml = f.base
-		case MOD_ENTRY_FILE:    lua = f.base
-		}
-	}
+	toml, lua, js := mod_grant_base_sources(files[:])
 	// the base's hash covers the mod's ui/ files, which a granted edit never writes: the ones on
 	// disk while the folder is still the agent's last write; changed since (ui/ too), a comparison
 	disk, _, dok, derr := mod_snapshot_read(mod_mods_dir(context.temp_allocator), grp.target.id, false, context.temp_allocator)
@@ -1297,7 +1293,7 @@ apply_grant_undo_group :: proc(c: Grant_Undo_Group, caller: Caller) -> (Result, 
 		sync.unlock(&s.mu)
 		return delegation_undo_conflict(grp, disk.hash), false
 	}
-	if mod_snapshot_hash(toml, lua, ui_src = disk.ui_src) != grp.base_hash do return fail_locked(s, "this history group's saved base was changed: it cannot be undone")
+	if mod_snapshot_hash(toml, lua, ui_src = disk.ui_src, js_src = js) != grp.base_hash do return fail_locked(s, "this history group's saved base was changed: it cannot be undone")
 
 	// Record the undo (and its breaker count) first: when that cannot be saved, nothing is written.
 	grant_before: Grant

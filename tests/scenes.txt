@@ -112,6 +112,7 @@
 @unit | | | | src/holder/*
 @unit | | | | src/holderwire/*
 @unit | | | | src/inspect_ui.odin
+@unit | | | | src/js_sandbox/*
 @unit | | | | src/jsonguard/*
 @unit | | | | src/logos.odin
 @unit | | | | src/lua_sandbox/*

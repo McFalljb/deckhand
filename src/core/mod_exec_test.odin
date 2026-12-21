@@ -510,7 +510,7 @@ mod_exec_done_is_only_the_issuing_tokens :: proc(t: ^testing.T) {
 }
 
 // The real mod host: a mod with exec and no read_state runs deck.exec from an action (after load),
-// hears its mod.exec.done without subscribing, and its callback runs with the output.
+// hears its mod.exec.done without subscribing, and its promise resolves with the output.
 @(test)
 mod_exec_e2e_real_host :: proc(t: ^testing.T) {
 	bin, bin_ok := mod_test_require_host_bin(t)
@@ -529,28 +529,26 @@ mod_exec_e2e_real_host :: proc(t: ^testing.T) {
 	testing.expect(t, socket_start(rdir), "socket_start")
 
 	toml := "id = \"e2e_exec\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\", \"exec\"]\n"
-	lua_src := `
+	worker := `
 deck.action({
-  id = "run",
-  title = "Run",
-  handler = function(ev)
-    deck.exec({ argv = { "/bin/sh", "-c", "echo e2e-out; exit 4" } }, function(done)
-      deck.call("mod.e2e_exec.got", { args = { out = done.stdout, code = done.code } })
-    end)
-  end
-})
+	id: "run",
+	title: "Run",
+	async handler() {
+		const done = await deck.exec("/bin/sh", ["-c", "echo e2e-out; exit 4"]);
+		await deck.call({ type: "mod.e2e_exec.got", args: { out: done.stdout, code: done.code } });
+	},
+});
 deck.action({
-  id = "big",
-  title = "Big",
-  handler = function(ev)
-    -- 1 MiB on each stream, stderr as control bytes (\u0001 escapes): a done line of about 8 MiB
-    deck.exec({ argv = { "/bin/sh", "-c", "head -c 1048576 /dev/zero | tr '\\000' a; head -c 1048576 /dev/zero | tr '\\000' '\\001' >&2" } }, function(done)
-      deck.call("mod.e2e_exec.got", { args = { big = #done.stdout + #done.stderr, a = done.stdout:sub(-1), ctl = done.stderr:byte(-1) } })
-    end)
-  end
-})
+	id: "big",
+	title: "Big",
+	async handler() {
+		// 1 MiB on each stream, stderr as control bytes (\u0001 escapes): a done line of about 8 MiB
+		const done = await deck.exec("/bin/sh", ["-c", "head -c 1048576 /dev/zero | tr '\\000' a; head -c 1048576 /dev/zero | tr '\\000' '\\001' >&2"]);
+		await deck.call({ type: "mod.e2e_exec.got", args: { big: done.stdout.length + done.stderr.length, a: done.stdout.at(-1), ctl: done.stderr.charCodeAt(1048575) } });
+	},
+});
 `
-	r := run_command(Mod_Propose{id = "e2e_exec", manifest_toml = toml, init_lua = lua_src}, {kind = .UI})
+	r := run_command(Mod_Propose{id = "e2e_exec", manifest_toml = toml, worker_js = worker}, {kind = .UI})
 	testing.expectf(t, r.ok && strings.contains(r.data, `"host_mode":"isolated"`), "an exec mod runs in its own host: %s %s", r.error, r.data)
 	deadline := time.tick_add(time.tick_now(), 5 * time.Second)
 	for time.tick_diff(time.tick_now(), deadline) > 0 && len(state.mod_actions) < 2 {

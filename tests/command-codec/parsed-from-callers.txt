@@ -618,6 +618,7 @@ Mod_Propose.id
 Mod_Propose.init_lua
 Mod_Propose.manifest_toml
 Mod_Propose.why
+Mod_Propose.worker_js
 Mod_Register_Action.action_id
 Mod_Register_Action.subtitle
 Mod_Register_Action.title

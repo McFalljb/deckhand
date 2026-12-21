@@ -1,12 +1,12 @@
 package deckhand_cli
 
-// `deckhand mod <subcommand>`: manage supervised Lua mods (#191 items 5, 7, 8).
+// `deckhand mod <subcommand>`: manage supervised mods (#191 items 5, 7, 8).
 //
 // Subcommands:
 //   deckhand mod list
 //   deckhand mod check
 //   deckhand mod reload [ID]
-//   deckhand mod propose ID --manifest FILE --lua FILE [--why TEXT]
+//   deckhand mod propose ID --manifest FILE [--worker FILE] [--why TEXT]
 //   deckhand mod approve ID
 //   deckhand mod disable ID | --all
 //   deckhand mod revert ID
@@ -20,11 +20,14 @@ MOD_USAGE :: `Usage:
   deckhand mod list
   deckhand mod check
   deckhand mod reload [ID]
-  deckhand mod propose ID --manifest FILE --lua FILE [--why TEXT]
+  deckhand mod propose ID --manifest FILE [--worker FILE] [--why TEXT]
   deckhand mod approve ID
   deckhand mod disable ID | --all
   deckhand mod revert ID
-  deckhand mod pause`
+  deckhand mod pause
+
+--manifest is the mod.toml, --worker its worker/main.js (none: the mod only adds panes). A proposal never
+carries ui/ files: they stay as they are in the mod's folder.`
 
 @(private = "file")
 mod_cli_err :: proc(c: ^Ctx, msg: string, code: int) -> int {
@@ -64,15 +67,18 @@ run_mod :: proc(c: ^Ctx, args: []string) -> int {
 		if len(rest) > 0 && rest[0] != "" do jw_str(&w, "id", rest[0])
 		return mod_call_cmd(c, jw_end(&w))
 	case "propose":
-		if len(rest) < 1 do return mod_cli_err(c, "mod propose requires ID --manifest FILE --lua FILE", 2)
+		if len(rest) < 1 do return mod_cli_err(c, "mod propose requires ID --manifest FILE [--worker FILE]", 2)
 		id := rest[0]
-		manifest_path, lua_path, why := "", "", ""
+		manifest_path, worker_path, lua_path, why := "", "", "", ""
 		for i := 1; i < len(rest); i += 1 {
 			switch rest[i] {
 			case "--manifest":
 				if i + 1 >= len(rest) do return mod_cli_err(c, "--manifest requires a file path", 2)
 				i += 1; manifest_path = rest[i]
-			case "--lua":
+			case "--worker":
+				if i + 1 >= len(rest) do return mod_cli_err(c, "--worker requires a file path", 2)
+				i += 1; worker_path = rest[i]
+			case "--lua": // LEGACY-LUA (W5-B: delete): an init.lua
 				if i + 1 >= len(rest) do return mod_cli_err(c, "--lua requires a file path", 2)
 				i += 1; lua_path = rest[i]
 			case "--why":
@@ -82,18 +88,21 @@ run_mod :: proc(c: ^Ctx, args: []string) -> int {
 				return mod_cli_err(c, fmt.tprintf("unknown flag %q", rest[i]), 2)
 			}
 		}
-		if manifest_path == "" || lua_path == "" {
-			return mod_cli_err(c, "mod propose requires --manifest FILE and --lua FILE", 2)
-		}
+		if manifest_path == "" do return mod_cli_err(c, "mod propose requires --manifest FILE", 2)
+		if worker_path != "" && lua_path != "" do return mod_cli_err(c, "--worker or --lua, not both", 2)
 		mdata, merr := os.read_entire_file(manifest_path, context.allocator)
 		if merr != nil do return mod_cli_err(c, fmt.tprintf("cannot read %s", manifest_path), 2)
-		ldata, lerr := os.read_entire_file(lua_path, context.allocator)
-		if lerr != nil do return mod_cli_err(c, fmt.tprintf("cannot read %s", lua_path), 2)
 		w := jw_begin()
 		jw_str(&w, "type", "mod_propose")
 		jw_str(&w, "id", id)
 		jw_str(&w, "manifest_toml", string(mdata))
-		jw_str(&w, "init_lua", string(ldata))
+		for source in ([2][2]string{{"worker_js", worker_path}, {"init_lua", lua_path}}) {
+			if source[1] == "" do continue
+			data, rerr := os.read_entire_file(source[1], context.allocator)
+			if rerr != nil do return mod_cli_err(c, fmt.tprintf("cannot read %s", source[1]), 2)
+			if len(data) == 0 do return mod_cli_err(c, fmt.tprintf("%s is empty", source[1]), 2)
+			jw_str(&w, source[0], string(data))
+		}
 		if why != "" do jw_str(&w, "why", why)
 		return mod_call_cmd(c, jw_end(&w))
 	case "approve":

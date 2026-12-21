@@ -100,7 +100,7 @@ Pending page/app comments arrive automatically with the user's next message (wit
 
 ## API & Mods
 
-`deckhand api list|describe CMD|call CMD [JSON|--stdin|k=v...]` (untrusted-data commands refused: use subcommands above). `deckhand do FILE.lua [--cap C...] [--timeout S] [-- ARGS...]` runs Lua 5.4 as `mod`. `deckhand mod list|check|reload|propose|approve|disable|revert|pause` manages mods.
+`deckhand api list|describe CMD|call CMD [JSON|--stdin|k=v...]` (untrusted-data commands refused: use subcommands above). `deckhand do FILE.js [--cap C...] [--timeout S] [-- ARGS...]` runs JavaScript as `mod`. `deckhand mod list|check|reload|propose|approve|disable|revert|pause` manages mods.
 
 ## Output and errors
 

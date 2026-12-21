@@ -283,6 +283,7 @@ scripts/build-web.sh >/dev/null
 scripts/build-zstd.sh >/dev/null
 scripts/build-sqlite.sh >/dev/null
 scripts/build-lua.sh >/dev/null
+scripts/build-quickjs.sh >/dev/null
 scripts/build-tree-sitter.sh >/dev/null
 if [ ! -f "$ROOT/build/dh_coremain.a" ] || [ "$ROOT/src/coremain/core_macos.m" -nt "$ROOT/build/dh_coremain.a" ]; then
   clang -c -O2 -Wall -fobjc-arc -mmacosx-version-min=14.0 "$ROOT/src/coremain/core_macos.m" -o "$W/dh_coremain.o"

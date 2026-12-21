@@ -935,6 +935,63 @@ delegation_undo_after_a_ui_change_is_a_conflict :: proc(t: ^testing.T) {
 	dg_check(t)
 }
 
+// A mod of ui/ files alone: a grant to edit it does not let an agent give it a worker, of either
+// kind; the user decides. A group whose base has no worker while the folder has one (the store may
+// hold one) is undone by taking the worker away, or not at all.
+@(test)
+delegation_first_worker_is_material_and_undone :: proc(t: ^testing.T) {
+	fx, alloc := dg_fx(t, "firstworker")
+	context.allocator = alloc
+	s := delegation_store()
+	agent := dg_agent(501, 42)
+	WORKER :: "deck.log(1);\n"
+	for kind in ([]string{"js", "lua"}) {
+		id := fmt.tprintf("gain-%s", kind)
+		dir := fmt.tprintf("%s/mods/%s", fx.data, id)
+		os.make_directory_all(fmt.tprintf("%s/ui", dir))
+		testing.expect(t, tk_write(fmt.tprintf("%s/ui/main.js", dir), "export default 1;\n"))
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id)}, DG_UI).ok)
+		m := mod_host.mods[id]
+		base := strings.clone(m.approved.hash)
+		dg_grant(t, {fmt.tprintf("mod:%s", id)})
+		worker := fmt.tprintf("%s/%s", dir, kind == "js" ? MOD_WORKER_FILE : MOD_ENTRY_FILE)
+
+		edit := Mod_Propose{id = id, manifest_toml = dg_toml(id, ver = "2.0"), base_hash = dg_disk_hash(id)}
+		if kind == "js" do edit.worker_js = WORKER
+		else do edit.init_lua = "return 1\n"
+		r := run_command(edit, agent)
+		testing.expectf(t, r.ok && strings.contains(r.data, `"decision":"ask_material"`) && strings.contains(r.data, `"applied":false`), "%s: %s %s", kind, r.error, r.data)
+		testing.expect(t, !os.exists(worker) && m.approved.hash == base && dg_disk_hash(id) == base, "nothing written")
+
+		// an edit without one is still the agent's to make
+		r = run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id, ver = "2.0"), base_hash = base}, agent)
+		testing.expectf(t, r.ok && strings.contains(r.data, `"applied":true`), "%s: %s %s", kind, r.error, r.data)
+		group := &s.data.groups[len(s.data.groups) - 1]
+
+		// that group, had the edit brought the worker
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = edit.manifest_toml, worker_js = edit.worker_js, init_lua = edit.init_lua}, DG_UI).ok)
+		with_worker := strings.clone(dg_disk_hash(id))
+		group.last_hash = with_worker
+		ledger_write_fail_hook = proc() -> bool {return true}
+		r = run_command(Grant_Undo_Group{group = group.id}, DG_UI)
+		ledger_write_fail_hook = nil
+		testing.expectf(t, !r.ok && dg_disk_hash(id) == with_worker, "%s: a failed undo puts the worker back: %s", kind, r.error)
+		r = run_command(Grant_Undo_Group{group = group.id}, DG_UI)
+		testing.expectf(t, r.ok && strings.contains(r.data, `"undone":true`), "%s: %s %s", kind, r.error, r.data)
+		testing.expect(t, !os.exists(worker) && !os.exists(fmt.tprintf("%s/%s", dir, MOD_WORKER_DIR)))
+		testing.expect(t, dg_disk_hash(id) == base && m.approved.hash == base, "exactly the base, approved")
+		digest, _, dok, dwhy := ledger_hash_path(dir)
+		testing.expectf(t, dok && strings.contains(run_command(Ledger_List{}, DG_UI).data, digest), "the ledger's hash is the folder's %s", dwhy)
+		run_command(Mod_Check{}, DG_UI)
+		testing.expect(t, !m.drift)
+
+		// and the undo itself can be reverted: the worker is back
+		r = run_command(Mod_Revert{id = id}, DG_UI)
+		testing.expectf(t, r.ok && strings.contains(r.data, `"reverted":true`) && dg_disk_hash(id) == with_worker, "%s: %s %s", kind, r.error, r.data)
+	}
+	dg_check(t)
+}
+
 @(private = "file")
 dg_ui_blob :: proc(id: string) -> string {
 	snap, _, ok, _ := mod_snapshot_read(mod_mods_dir(context.temp_allocator), id, false, context.temp_allocator)

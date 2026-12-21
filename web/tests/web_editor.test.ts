@@ -1,4 +1,4 @@
-// The web editor over the core's document (web/src/uitree/doc.ts, WebEditor.tsx): UTF-8 offsets
+// The web editor over the core's document (web/src/net/doc.ts, views/Editor.tsx): UTF-8 offsets
 // and {at, del, ins} ops on the wire, the transform's convergence (generated), clients and a
 // reference sequencer converging under any delivery order with the core's link_serial tie-break,
 // "\r\n" files kept "\r\n", and the proof: an optimistic local edit, a server patch rebased under
@@ -17,7 +17,7 @@ import fc from "fast-check";
 import {
   applyOps, byteOffset, DOC_LINK_DROPPED, DOC_NO_ANSWER, bufIndex, charIndex, clamp, diffOp, DOC_CONFLICT, DOC_MISSING, DocClient, fromWire, lfView, mapPos, toWire, transform, viewIndex,
   type DocLink, type DocOp,
-} from "../src/uitree/doc.ts";
+} from "../src/net/doc.ts";
 import { FakeEvent, flush, loadBundle, withDom } from "./fakedom.ts";
 
 test("offsets: UTF-16 indices and UTF-8 bytes agree both ways, never inside a character; ops are {at, del, ins}", () => {
@@ -844,50 +844,50 @@ test("a lone \\r in an LF file: Enter after it is a new line, never merged into 
 
 // ---- the component ----
 
-test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banner's four choices, find", async () => {
-  const b = await loadBundle(`export { WebEditor, editorPalette } from "../uitree/WebEditor.tsx";`);
+test("Editor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banner's four choices, find", async () => {
+  const b = await loadBundle(`export { Editor, editorPalette } from "../views/Editor.tsx";`);
   await withDom(b, async ({ root }) => {
     const mod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? { metaKey: true } : { ctrlKey: true }; // ⌘ on a Mac, Ctrl elsewhere
     const server = new Server("alpha\nbeta\ngamma");
     const a = connect(server, 1);
     let client: any = null;
-    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, title: "notes.md", tabTitle: true, onClient: (c: any) => (client = c) }), root as any);
+    b.render(b.h(b.Editor, { link: a.link, target: { tabId: 9 }, title: "notes.md", tabTitle: true, onClient: (c: any) => (client = c) }), root as any);
     await flush();
     await settle(a.deliver);
     await flush();
-    const area = root.one("uit-code")!;
+    const area = root.one("ed-code")!;
     assert.equal(area.value, "alpha\nbeta\ngamma");
     assert.equal(area.getAttribute("aria-label"), "notes.md");
-    assert.equal(root.one("uit-editor-name"), null, "the tab already shows the filename");
+    assert.equal(root.one("ed-editor-name"), null, "the tab already shows the filename");
     assert.equal(root.findAll((e) => e.localName === "button" && e.textContent === "Save").length, 1);
-    assert.deepEqual(root.all("uit-ln").map((e) => e.textContent), ["1", "2", "3"]);
+    assert.deepEqual(root.all("ed-ln").map((e) => e.textContent), ["1", "2", "3"]);
     assert.equal(b.editorPalette("goto_line", 8, 0, 2), false, "never move a different editor");
     assert.ok(b.editorPalette("goto_line", 9, 0, 2));
     assert.equal(area.selectionStart, 6);
     assert.ok(b.editorPalette("toggle_wrap", 9, 0));
     await flush();
-    assert.equal(root.one("uit-gutter"), null, "a fixed-height gutter cannot match soft wraps");
-    assert.deepEqual(root.all("uit-wrap-number").map((e) => e.textContent), ["1", "2", "3"]);
-    assert.match(root.one("uit-editor-status")!.textContent, /Ln 2, Col 1.*LF.*Markdown · UTF-8/);
+    assert.equal(root.one("ed-gutter"), null, "a fixed-height gutter cannot match soft wraps");
+    assert.deepEqual(root.all("ed-wrap-number").map((e) => e.textContent), ["1", "2", "3"]);
+    assert.match(root.one("ed-editor-status")!.textContent, /Ln 2, Col 1.*LF.*Markdown · UTF-8/);
     assert.ok(b.editorPalette("toggle_wrap", 9, 0));
     assert.ok(b.editorPalette("find_in_file", 9, 0));
     await flush();
-    assert.ok(root.one("uit-find-input"));
-    assert.equal(root.one("uit-dirty"), null);
+    assert.ok(root.one("ed-find-input"));
+    assert.equal(root.one("ed-dirty"), null);
     area.value = "alpha\nbeta\ngamma\ndelta";
     area.selectionStart = area.selectionEnd = area.value.length;
     area.dispatchEvent(new FakeEvent("input", { bubbles: true }));
     await flush();
-    assert.ok(root.one("uit-dirty"), "dirty at once");
-    assert.equal(root.all("uit-ln").length, 4);
-    assert.match(root.one("uit-editor-status")!.textContent, /Ln 4, Col 6/);
+    assert.ok(root.one("ed-dirty"), "dirty at once");
+    assert.equal(root.all("ed-ln").length, 4);
+    assert.match(root.one("ed-editor-status")!.textContent, /Ln 4, Col 6/);
     const save = new FakeEvent("keydown", { key: "s", ...mod, bubbles: true });
     area.dispatchEvent(save);
     assert.ok(save.defaultPrevented);
     await settle(a.deliver);
     await flush();
     assert.equal(server.disk, "alpha\nbeta\ngamma\ndelta");
-    assert.equal(root.one("uit-dirty"), null);
+    assert.equal(root.one("ed-dirty"), null);
     // a remote batch lands while the caret is mid-text: the caret moves with its text
     area.value = "alpha\nbeta\ngamma\ndelta!";
     area.selectionStart = area.selectionEnd = 8;
@@ -904,41 +904,41 @@ test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banne
     area.dispatchEvent(new FakeEvent("keydown", { key: "s", ...mod, bubbles: true }));
     await settle(a.deliver);
     await flush();
-    const banner = root.one("uit-conflict")!;
+    const banner = root.one("ed-conflict")!;
     assert.equal(banner.getAttribute("role"), "alert");
     assert.deepEqual(banner.findAll((e) => e.localName === "button").map((e) => e.textContent), ["Compare", "Reload", "Keep mine", "Overwrite"]);
     root.button("Compare")!.click();
     await flush();
     await flush();
-    assert.ok(root.one("uit-compare"));
+    assert.ok(root.one("ed-compare"));
     root.button("Overwrite")!.click();
     await flush();
     await flush();
-    assert.equal(root.one("uit-conflict"), null);
+    assert.equal(root.one("ed-conflict"), null);
     assert.equal(server.disk, ">> alpha\nbeta\ngamma\ndelta!");
     // find
     area.dispatchEvent(new FakeEvent("keydown", { key: "f", ...mod, bubbles: true }));
     await flush();
-    const box = root.one("uit-find-input")!;
+    const box = root.one("ed-find-input")!;
     box.typeIn("a");
     await flush();
-    assert.match(root.one("uit-find")!.textContent, /6 found/);
+    assert.match(root.one("ed-find")!.textContent, /6 found/);
     box.dispatchEvent(new FakeEvent("keydown", { key: "Enter", bubbles: true }));
     assert.equal(area.selectionEnd - area.selectionStart, 1);
   });
 });
 
-test("WebEditor: a \\r\\n file shows \\n in its text area and every edit keeps \\r\\n; a dirty reload asks first", async () => {
-  const b = await loadBundle(`export { WebEditor } from "../uitree/WebEditor.tsx";`);
+test("Editor: a \\r\\n file shows \\n in its text area and every edit keeps \\r\\n; a dirty reload asks first", async () => {
+  const b = await loadBundle(`export { Editor } from "../views/Editor.tsx";`);
   await withDom(b, async ({ root }) => {
     const server = new Server("a\r\nb\r\n");
     const a = connect(server, 1);
     let client: any = null;
-    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, onClient: (c: any) => (client = c) }), root as any);
+    b.render(b.h(b.Editor, { link: a.link, target: { tabId: 9 }, onClient: (c: any) => (client = c) }), root as any);
     await settle(a.deliver);
     await flush();
     assert.deepEqual(a.runs[0], { type: "doc_open", tab_id: 9, attach: true, interactive: true });
-    const area = root.one("uit-code")!;
+    const area = root.one("ed-code")!;
     assert.equal(area.value, "a\nb\n", "a <textarea> holds \\n only");
     area.value = "a\nX\nb\n";
     area.selectionStart = area.selectionEnd = 3;
@@ -952,47 +952,47 @@ test("WebEditor: a \\r\\n file shows \\n in its text area and every edit keeps \
     assert.deepEqual(client.viewSelection, [3, 3]);
     await client.reload();
     await flush();
-    const ask = root.one("uit-reload-confirm")!;
+    const ask = root.one("ed-reload-confirm")!;
     assert.equal(ask.getAttribute("role"), "alertdialog");
     root.button("Discard and reload")!.click();
     await settle(a.deliver);
     await flush();
     assert.equal(server.text, "a\r\nb\r\n");
     assert.equal(area.value, "a\nb\n");
-    assert.equal(root.one("uit-reload-confirm"), null);
+    assert.equal(root.one("ed-reload-confirm"), null);
   });
 });
 
 
-test("WebEditor: State's docs section ({docs, docs_recoverable}) reaches the editor: a conflict from the row shows the banner", async () => {
-  const b = await loadBundle(`export { WebEditor } from "../uitree/WebEditor.tsx";`);
+test("Editor: State's docs section ({docs, docs_recoverable}) reaches the editor: a conflict from the row shows the banner", async () => {
+  const b = await loadBundle(`export { Editor } from "../views/Editor.tsx";`);
   await withDom(b, async ({ root }) => {
     const server = new Server("x\n");
     const a = connect(server, 1);
-    b.render(b.h(b.WebEditor, { link: a.link, target: { docId: 7 } }), root as any);
+    b.render(b.h(b.Editor, { link: a.link, target: { docId: 7 } }), root as any);
     await settle(a.deliver);
     await flush();
     assert.deepEqual(a.runs[0], { type: "doc_open", path: "/work/notes.md", attach: true, interactive: true });
     assert.ok(root.button("Find") && root.button("Wrap") && root.button("Save"));
-    assert.match(root.one("uit-editor-status")!.textContent, /Ln 1, Col 1.*UTF-8/);
-    assert.equal(root.one("uit-conflict"), null);
+    assert.match(root.one("ed-editor-status")!.textContent, /Ln 1, Col 1.*UTF-8/);
+    assert.equal(root.one("ed-conflict"), null);
     a.sections.set("docs", { docs: [{ id: 7, path: server.path, tabs: [9], conflict: true }], docs_recoverable: [] });
     a.notify();
     await flush();
-    assert.ok(root.one("uit-conflict"), "the row's conflict flag reached the editor");
+    assert.ok(root.one("ed-conflict"), "the row's conflict flag reached the editor");
   });
 });
 
-test("WebEditor IME: another client's edit arriving mid-composition is kept when the composition commits", async () => {
-  const b = await loadBundle(`export { WebEditor } from "../uitree/WebEditor.tsx";`);
+test("Editor IME: another client's edit arriving mid-composition is kept when the composition commits", async () => {
+  const b = await loadBundle(`export { Editor } from "../views/Editor.tsx";`);
   await withDom(b, async ({ root }) => {
     const server = new Server("ab");
     const a = connect(server, 1);
     let client: any = null;
-    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, onClient: (c: any) => (client = c) }), root as any);
+    b.render(b.h(b.Editor, { link: a.link, target: { tabId: 9 }, onClient: (c: any) => (client = c) }), root as any);
     await settle(a.deliver);
     await flush();
-    const area = root.one("uit-code")!;
+    const area = root.one("ed-code")!;
     assert.equal(area.value, "ab");
     const type = (v: string, at: number) => {
       area.value = v;
@@ -1054,15 +1054,16 @@ test("pending typing splices only the edited UTF-16 units; never the delivered b
 });
 
 test("browser code: versioned colours, CRLF and emoji, symbol selection jumps in the named editor", async () => {
-  const b = await loadBundle(`export { WebEditor, editorPalette } from "../uitree/WebEditor.tsx";`);
+  const b = await loadBundle(`export { Editor, editorPalette } from "../views/Editor.tsx";`);
   await withDom(b, async ({ root }) => {
     const server = new Server("# 😀\r\ndef hello():\r\n    return 1");
     const a = connect(server, 1);
     let client: any = null;
-    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, onClient: (c: any) => (client = c) }), root as any);
+    let symbols = 0;
+    b.render(b.h(b.Editor, { link: a.link, target: { tabId: 9 }, onClient: (c: any) => (client = c), onSymbols: () => symbols++ }), root as any);
     await flush();
     await settle(a.deliver);
-    const area = root.one("uit-code")!;
+    const area = root.one("ed-code")!;
     const send = async (data: object) => {
       a.entry.queue.push({ type: "doc.syntax", doc_id: 7, rev: 1, ...data });
       await settle(a.deliver);
@@ -1070,7 +1071,7 @@ test("browser code: versioned colours, CRLF and emoji, symbol selection jumps in
     };
     const mod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? { metaKey: true } : { ctrlKey: true };
     area.dispatchEvent(new FakeEvent("keydown", { key: "o", shiftKey: true, bubbles: true, ...mod }));
-    assert.deepEqual(a.runs.at(-1), { type: "set_focus", widget: "palette:goto_symbol" });
+    assert.equal(symbols, 1, "the page's own list of symbols opens");
     const runs = [65, 16, 50, 16, 87, 128, 98, 16, 21];
     await send({ doc_id: 8, runs });
     assert.equal(root.one("syn-keyword"), null);
@@ -1095,44 +1096,44 @@ test("browser code: versioned colours, CRLF and emoji, symbol selection jumps in
     await send({ rev: 1, off: true });
     assert.ok(root.one("syn-function"));
     await send({ rev: 2, off: true }); // older hosts have no reason
-    assert.match(root.one("uit-editor-status")!.textContent, /Large file · colours off/);
+    assert.match(root.one("ed-editor-status")!.textContent, /Large file · colours off/);
     await send({ rev: 2, off: true, reason: "unavailable" });
-    assert.match(root.one("uit-editor-status")!.textContent, /Colours off/);
-    assert.doesNotMatch(root.one("uit-editor-status")!.textContent, /Large file/);
+    assert.match(root.one("ed-editor-status")!.textContent, /Colours off/);
+    assert.doesNotMatch(root.one("ed-editor-status")!.textContent, /Large file/);
     await send({ rev: 2, off: true, reason: "large" });
-    assert.match(root.one("uit-editor-status")!.textContent, /Large file · colours off/);
+    assert.match(root.one("ed-editor-status")!.textContent, /Large file · colours off/);
     assert.equal(root.one("syn-keyword"), null);
     assert.equal(area.value, "# 😀\ndef world():\n    return 1");
     area.typeIn(area.value + "2");
     await flush();
-    assert.match(root.one("uit-editor-status")!.textContent, /Large file · colours off/);
+    assert.match(root.one("ed-editor-status")!.textContent, /Large file · colours off/);
   });
 });
 
 test("5k editor lines: only visible lines plus overscan need coloured spans", async () => {
-  const b = await loadBundle(`export { WebEditor, editorPalette } from "../uitree/WebEditor.tsx";`);
+  const b = await loadBundle(`export { Editor, editorPalette } from "../views/Editor.tsx";`);
   await withDom(b, async ({ root }) => {
     const lines = Array.from({ length: 5000 }, (_, i) => `let n = ${i};\n`);
     const a = connect(new Server(lines.join("")), 1);
-    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 } }), root as any);
+    b.render(b.h(b.Editor, { link: a.link, target: { tabId: 9 } }), root as any);
     await flush();
     await settle(a.deliver);
     a.entry.queue.push({ type: "doc.syntax", doc_id: 7, rev: 1, runs: lines.flatMap((_, i) => [50, 80, String(i).length * 16 + 5, 32]) });
     await settle(a.deliver);
     await flush();
-    const area = root.one("uit-code")!;
+    const area = root.one("ed-code")!;
     assert.ok(root.all("syn-number").length < 500);
     assert.equal(root.one("syn-number")!.textContent, "0");
-    const mirror = root.one("uit-code-mirror")!;
-    assert.ok(mirror.findAll(() => true).length < 1000 && root.all("uit-ln").length < 500);
+    const mirror = root.one("ed-code-mirror")!;
+    assert.ok(mirror.findAll(() => true).length < 1000 && root.all("ed-ln").length < 500);
     area.typeIn("x" + area.value);
     await flush();
-    assert.equal(root.one("uit-code-mirror"), mirror);
+    assert.equal(root.one("ed-code-mirror"), mirror);
     assert.equal(root.one("syn-keyword")?.textContent, "let");
     assert.ok(b.editorPalette("goto_symbol", 9, 0, 4980));
     assert.ok(area.scrollTop > 90000);
     assert.equal(mirror.scrollTop, area.scrollTop);
-    assert.equal(root.one("uit-gutter")!.scrollTop, area.scrollTop);
+    assert.equal(root.one("ed-gutter")!.scrollTop, area.scrollTop);
     area.scrollTop = 4980 * 20;
     area.dispatchEvent(new FakeEvent("scroll"));
     await flush();

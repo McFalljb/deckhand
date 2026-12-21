@@ -4,20 +4,24 @@
 // serves index.html at /, manifest.webmanifest and apple-touch-icon.png at root (no-cache, an
 // ETag), and the hashed assets at /assets/<name> (immutable, gzip when taken).
 // Nothing comes from a CDN; xterm.js is bundled from node_modules (pinned in package-lock.json).
+// Vite bundles and Tailwind v4 writes the styles; naming and hashing are done here, so the same
+// sources give the same bytes.
 //
 //   npm ci && npm run build        (from web/)
 
-import { build } from "esbuild";
+import tailwindcss from "@tailwindcss/vite";
+import { build } from "vite";
 import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT, readThemes, write } from "./tools/theme.mjs";
 
 const web = dirname(fileURLToPath(import.meta.url));
 const dist = join(web, "dist");
 
-await import("./tools/theme.mjs"); // src/theme.gen.css and .ts from the Odin tokens
+write(); // src/theme.gen.css and .ts from window/defaults/themes/*.json
 
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
@@ -25,21 +29,34 @@ mkdirSync(dist, { recursive: true });
 const pkg = (name) => JSON.parse(readFileSync(join(web, "node_modules", name, "package.json"), "utf8")).version;
 
 await build({
-  entryPoints: { app: join(web, "src/main.ts") },
-  outdir: dist,
-  bundle: true,
-  loader: { ".svg": "dataurl" },
-  format: "esm",
-  target: ["es2020", "safari15", "chrome100", "firefox100"],
-  minify: true,
-  sourcemap: false,
-  legalComments: "none",
-  charset: "utf8",
-  logLevel: "warning",
-  jsx: "automatic",
-  jsxImportSource: "preact",
-  banner: {
-    js: `/*! Deckhand browser client. Bundles xterm.js ${pkg("@xterm/xterm")} and @xterm/addon-fit ${pkg("@xterm/addon-fit")} (MIT, the xterm.js authors) and Preact ${pkg("preact")} (MIT, Jason Miller): see THIRD_PARTY_NOTICES.md */`,
+  root: web,
+  configFile: false,
+  envDir: false,
+  publicDir: false,
+  logLevel: "warn",
+  mode: "production",
+  plugins: [tailwindcss()],
+  oxc: { jsx: { runtime: "automatic", importSource: "preact" } },
+  build: {
+    outDir: dist,
+    emptyOutDir: false,
+    target: ["es2020", "safari15", "chrome100", "firefox100"],
+    cssCodeSplit: false,
+    assetsInlineLimit: 1 << 20, // the drawn icons go in the bundle
+    modulePreload: false,
+    sourcemap: false,
+    reportCompressedSize: false,
+    chunkSizeWarningLimit: 1024,
+    rolldownOptions: {
+      input: { app: join(web, "src/main.ts") },
+      output: {
+        format: "es",
+        entryFileNames: "app.js",
+        assetFileNames: "app.[ext]",
+        codeSplitting: false,
+        banner: `/*! Deckhand browser client. Bundles xterm.js ${pkg("@xterm/xterm")} and @xterm/addon-fit ${pkg("@xterm/addon-fit")} (MIT, the xterm.js authors), Preact ${pkg("preact")} (MIT, Jason Miller) and Zustand ${pkg("zustand")} (MIT, Paul Henschel): see THIRD_PARTY_NOTICES.md */`,
+      },
+    },
   },
 });
 
@@ -80,14 +97,15 @@ writeFileSync(join(dist, "index.html"), html);
 const icon192 = hashAsset("icon-192.png");
 copyFileSync(join(web, "public", "icon-192.png"), join(dist, "icon-192.png")); // stable root path for sw.js notification icon/badge
 const icon512 = hashAsset("icon-512.png");
+const splash = readThemes()[DEFAULT].dark.bg.base; // a fresh install's look
 const manifest = {
   name: "Deckhand",
   short_name: "Deckhand",
   start_url: "/",
   scope: "/",
   display: "standalone",
-  background_color: "#17171a",
-  theme_color: "#17171a",
+  background_color: splash,
+  theme_color: splash,
   icons: [
     { src: `/assets/${icon192}`, sizes: "192x192", type: "image/png", purpose: "any maskable" },
     { src: `/assets/${icon512}`, sizes: "512x512", type: "image/png", purpose: "any maskable" },

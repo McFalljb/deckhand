@@ -1,14 +1,15 @@
 // A notification's destination (src/app/nav.ts): the hash a push tap opens (a link, a hashchange,
 // the service worker's message for the URL already showing) becomes the core command that shows it
-// in the UI tree, run once and only while this page has the view (HandoffGuard): a reconnect or a
-// wake alone never moves control. And the replica those commands change (state.ts).
+// run once and only while this page has the view (store/connection.ts): a reconnect or a wake alone
+// never moves control. And the replica those commands change (state.ts).
 
 import fc from "fast-check";
 import { Store } from "../src/state.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { listenRoutes, PendingRoute, routeCommand, SW_NAVIGATE, takeRoute } from "../src/app/nav.ts";
-import { HandoffGuard } from "../src/uitree/handoff.ts";
+import { canAct, connectionNext } from "../src/store/connection.ts";
+import { initialState } from "../src/store/store.ts";
 
 // A window and service worker whose events the test sends.
 function page(hash = "") {
@@ -55,9 +56,9 @@ test("every way a push tap reaches the page: a hashchange, the service worker's 
   assert.equal(got.length, 2, "unlistened");
 });
 
-// The page's rule (App.tsx Root): a destination runs when the page has the view, which the guard
-// gives back only after the user's own take. Every sequence of offers, losses, reconnects and user
-// takes: a command goes only while the guard owns the view, at most once per offer, the latest one.
+// The page's rule (App.tsx usePage): a destination runs when the page has the view, which comes
+// back only after the user's own take. Every sequence of offers, losses, reconnects and user
+// takes: a command goes only while this page has the view, at most once per offer, the latest one.
 test("a destination waits for the view: never sent by a reconnect alone, once after the user's take", () => {
   const sometimes = { sentNow: 0, heldWithoutView: 0, reconnectNoSend: 0, sentAfterTake: 0 };
   const op = fc.oneof(
@@ -68,14 +69,12 @@ test("a destination waits for the view: never sent by a reconnect alone, once af
   );
   fc.assert(
     fc.property(fc.array(op, { maxLength: 12 }), (ops) => {
-      const guard = new HandoffGuard(true);
+      let conn = connectionNext(initialState().connection, { kind: "up" });
       const route = new PendingRoute();
-      let controlled = true;
       let want: object | null = null; // the reference: the latest offered destination not yet sent
       const sent: object[] = [];
       const step = () => {
-        guard.follow(controlled);
-        const has = controlled && guard.owner;
+        const has = canAct(conn);
         const cmd = route.take(has);
         if (cmd) sent.push(cmd);
         // always: a send only with the view, and it is the latest destination
@@ -94,21 +93,20 @@ test("a destination waits for the view: never sent by a reconnect alone, once af
           want = routeCommand(o.hash);
           if (step()) sometimes.sentNow++;
         } else if (o.k === "lose") {
-          controlled = false;
+          conn = connectionNext(conn, { kind: "displaced", by: "" });
           step();
         } else if (o.k === "reconnect") {
-          // the link has the view again on its own: the guard keeps it lost
-          const wasOwner = guard.owner;
-          controlled = true;
+          // the link came up again on its own: the view stays lost
+          const wasOwner = conn.owner;
+          conn = connectionNext(connectionNext(conn, { kind: "reconnecting", why: "" }), { kind: "up" });
           const cmd = step();
           if (!wasOwner) {
             assert.equal(cmd, null, "a reconnect alone sends nothing");
-            assert.equal(guard.owner, false);
+            assert.equal(conn.owner, false);
             if (want) sometimes.reconnectNoSend++;
           }
         } else {
-          guard.requestTakeBack();
-          controlled = true;
+          conn = connectionNext(connectionNext(conn, { kind: "take" }), { kind: "up" });
           if (step()) sometimes.sentAfterTake++;
         }
       }
@@ -165,15 +163,14 @@ test("replica: tab edits and focus survive deltas and reconnects", () => {
   function validateState(m: Model, p: Replica) {
     const s = p.store;
     assert.deepEqual([s.version, s.stale, s.ready], [m.version, m.stale, true]);
-    assert.equal(s.currentSession, m.current);
+    assert.equal(s.sections.get("sessions").current_session, m.current);
     assert.equal(s.sections.get("projects")?.selected_project, m.current);
-    assert.deepEqual(s.openSessions.map((x) => x.id), [1, 2]);
+    const open: { id: number; active_tab: number }[] = s.sections.get("sessions").open_sessions;
+    assert.deepEqual(open.map((x) => x.id), [1, 2]);
     for (const id of [1, 2]) {
-      const ids = s.tabs(id).map((t) => t.id);
+      const ids = s.sections.get(`tabs:${id}`).map((t: { id: number }) => t.id);
       assert.deepEqual(ids, m.extra.has(id) ? [10 * id, 10 * id + 1] : [10 * id]);
-      assert.equal(s.session(id)?.active_tab, m.focus[id]);
-      assert.equal(s.tab(m.focus[id])?.session.id, id);
-      assert.equal(s.tab(id * 10 + 1)?.session.id, m.extra.has(id) ? id : undefined);
+      assert.equal(open.find((x) => x.id === id)?.active_tab, m.focus[id]);
       assert.deepEqual((s.sections.get(`panels:${id * 10 + 1}`) ?? []).map((x: { id: string }) => x.id), m.extra.has(id) ? ["tasks"] : []);
     }
   }

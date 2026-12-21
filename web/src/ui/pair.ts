@@ -3,13 +3,14 @@
 
 import tile from "../../../assets/icon/deckhand.svg";
 import { defaultBrowserName, pair } from "../api.ts";
+import { cx, FIELD, TAP } from "./kit.tsx";
 import { h, storageGet, storageSet } from "./dom.ts";
 
 const CODE_LEN = 8;
 
 export function pairScreen(onPaired: () => void): HTMLElement {
   const code = h("input", {
-    class: "field code",
+    class: cx(FIELD, "font-mono uppercase tracking-[0.2em]"),
     type: "text",
     inputMode: "text",
     autocomplete: "one-time-code",
@@ -20,15 +21,15 @@ export function pairScreen(onPaired: () => void): HTMLElement {
     "aria-label": "Pairing code",
   });
   const name = h("input", {
-    class: "field",
+    class: FIELD,
     type: "text",
     maxLength: 64,
     autocomplete: "off",
     "aria-label": "Name for this browser",
   });
   name.value = storageGet("deckhand.browserName") ?? defaultBrowserName();
-  const msg = h("p", { class: "pair-msg", role: "status" });
-  const submit = h("button", { class: "btn primary wide", type: "submit" }, "Pair");
+  const msg = h("p", { class: "min-h-12 text-md text-secondary", role: "status" });
+  const submit = h("button", { class: cx(TAP, "rounded-md bg-accent-primary px-4 font-semibold text-on-accent disabled:opacity-50"), type: "submit" }, "Pair");
 
   const clean = (s: string) => s.toUpperCase().replace(/[^0-9A-Z]/g, "");
   code.addEventListener("input", () => {
@@ -40,7 +41,7 @@ export function pairScreen(onPaired: () => void): HTMLElement {
   const form = h(
     "form",
     {
-      class: "pair",
+      class: "m-auto flex w-full max-w-sm flex-col gap-4 p-6",
       on: {
         submit: async (e: Event) => {
           e.preventDefault();
@@ -68,13 +69,13 @@ export function pairScreen(onPaired: () => void): HTMLElement {
         },
       },
     },
-    h("h1", null, h("img", { src: tile, width: 64, height: 64, alt: "" }), "Deckhand"),
-    h("p", { class: "muted" }, "At the Mac, open Settings › Machines › Pair a browser…, then type the code it shows."),
-    h("label", { class: "label" }, "Code", code),
-    h("label", { class: "label" }, "This browser's name", name),
+    h("h1", { class: "flex items-center gap-3 text-xl font-semibold" }, h("img", { src: tile, width: 64, height: 64, alt: "" }), "Deckhand"),
+    h("p", { class: "text-md text-secondary" }, "At the Mac, open Settings › Machines › Pair a browser…, then type the code it shows."),
+    h("label", { class: "flex flex-col gap-1 text-sm text-secondary" }, "Code", code),
+    h("label", { class: "flex flex-col gap-1 text-sm text-secondary" }, "This browser's name", name),
     submit,
     msg,
   );
   window.setTimeout(() => code.focus(), 0);
-  return h("div", { class: "screen pair-screen" }, form);
+  return form;
 }

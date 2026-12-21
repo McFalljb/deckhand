@@ -23,13 +23,13 @@ command -v node >/dev/null 2>&1 || skip "no node"
 node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=18)?0:1)' ||
   skip "node $(node --version) is older than 22.18"
 command -v npm >/dev/null 2>&1 || skip "no npm"
-# The generated theme files are outputs; hash the two Odin token files that produce them.
+# The generated theme files are outputs; hash the theme files that produce them.
 # Hash the bundle too: a manual npm build, partial restore, or edit must not use a stale stamp.
 web_key() {
   {
     node --version
     shasum -a 256 package.json package-lock.json index.html build.mjs ../scripts/build-web.sh \
-      ../src/theme.odin ../src/core/term_palette.odin ../assets/icon/Mark.svg ../assets/icon/deckhand.svg
+      ../window/defaults/themes/*.json ../assets/icon/Mark.svg ../assets/icon/deckhand.svg
     find src tools public -type f ! -name 'theme.gen.*' -exec shasum -a 256 {} + | LC_ALL=C sort
     shasum -a 256 dist/*
   } | shasum -a 256

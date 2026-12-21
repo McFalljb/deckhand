@@ -14,12 +14,16 @@
     "check": "npm run typecheck && npm test && npm run build"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
     "@types/node": "24.19.2",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "esbuild": "0.28.2",
     "fast-check": "4.11.0",
     "preact": "10.27.3",
-    "typescript": "5.9.3"
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "8.4.5",
+    "zustand": "5.1.0"
   }
 }

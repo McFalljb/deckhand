@@ -24,7 +24,7 @@ import {
   SHIFT_TAB,
   TabMemo,
 } from "../src/termkeys.ts";
-import { covering, NO_OVERLAY } from "../src/app/ctx.ts";
+import { covering, paletteKey } from "../src/app/ctx.ts";
 import { REOPEN_TRIES, ReopenGuard } from "../src/state.ts";
 import { scrollBackOutputLines } from "../src/termtext.ts";
 import { sha256Hex } from "../src/sha256.ts";
@@ -76,9 +76,22 @@ test("key bar Paste: the clipboard's text, or why not (not connected, no secure 
   }
 });
 
-test("covering: any of the page's sheets is over the terminal; none, nothing", () => {
-  assert.equal(covering(NO_OVERLAY), false);
-  for (const o of [{ link: "https://x" }, { copy: "" }, { copy: "t" }, { select: "" }, { select: "all" }, { device: true }]) assert.equal(covering({ ...NO_OVERLAY, ...o }), true, JSON.stringify(o));
+test("covering: any of the page's sheets, drawers or the palette is over the terminal; none, nothing", () => {
+  const none = { overlay: { link: null, copy: null, select: null }, drawer: "" as const, palette: null };
+  assert.equal(covering(none), false);
+  for (const o of [{ link: "https://x" }, { copy: "" }, { copy: "t" }, { select: "" }, { select: "all" }]) assert.equal(covering({ ...none, overlay: { ...none.overlay, ...o } }), true, JSON.stringify(o));
+  assert.equal(covering({ ...none, drawer: "tabs" }), true);
+  assert.equal(covering({ ...none, palette: "" }), true);
+});
+
+test("the palette's keys: \u2318K on a Mac; elsewhere Ctrl+K, but Ctrl+Shift+K in a terminal (Ctrl+K is the shell's)", () => {
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const k = (o: object = {}) => ({ code: "KeyK", metaKey: mac, ctrlKey: !mac, shiftKey: false, altKey: false, ...o }) as KeyboardEvent;
+  assert.equal(paletteKey(k(), false), true);
+  assert.equal(paletteKey(k(), true), mac);
+  if (!mac) assert.equal(paletteKey(k({ shiftKey: true }), true), true);
+  assert.equal(paletteKey(k({ code: "KeyJ" }), false), false);
+  assert.equal(paletteKey(k({ metaKey: false, ctrlKey: false }), false), false, "typing a k");
 });
 
 test("ReopenGuard: a restarted tab reattaches, capped (no loop); exited resets the cap", () => {

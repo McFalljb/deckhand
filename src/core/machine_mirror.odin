@@ -394,8 +394,9 @@ mirror_merge :: proc(no: u64, r: ^State, m: ^Machine_Mirror) {
 			last_at       = max(j.last_at, 0),
 			last_status   = strings.clone(remote_status(text_clean_remote(j.last_status, 32)), a),
 			last_headline = remote_text(j.last_headline, MIRROR_LINE_MAX, a),
-			last_run      = remote_text(j.last_run, 64, a),
-			unread        = clamp(j.unread, 0, 999),
+			last_run          = remote_text(j.last_run, 64, a),
+			unread            = clamp(j.unread, 0, 999),
+			needs_you_handled = j.needs_you_handled,
 		}
 		// whose it is, as that machine's own Jobs tab groups it (jobs_owners_refresh there): a kind
 		// of the fixed set, else Other; its name cleaned. None from an older core: a flat list here

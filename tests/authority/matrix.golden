@@ -208,6 +208,8 @@ update_checked                               internal      .  .   .   .   .     
 update_prepared                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 job_list                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
 job_runs                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+job_run_report                               query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+job_follow_up                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 job_run_now                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
 job_stop                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
 jobs_pause                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process

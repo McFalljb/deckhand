@@ -334,7 +334,8 @@ jobs_sheet_local_form :: proc(t: ^testing.T) {
 	testing.expect_value(t, job_sheet_result(&b, "job_form_save", args).error, core.JOB_NOTE_STALE)
 	malformed := "not a job note"
 	_ = os.write_entire_file(path, malformed)
-	testing.expect(t, !job_sheet_result(&b, "job_form_load", args).ok)
+	raw_res := job_sheet_result(&b, "job_form_load", args)
+	testing.expectf(t, raw_res.ok && strings.contains(raw_res.data, `"raw_only":true`) && strings.contains(raw_res.data, "not a job note"), "malformed note opens inline in raw mode: %s %s", raw_res.error, raw_res.data)
 	unchanged, _ := os.read_entire_file(path, context.temp_allocator)
 	testing.expect_value(t, string(unchanged), malformed)
 	b.pending = make([dynamic]UI_Bridge_Event)

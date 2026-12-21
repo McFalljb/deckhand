@@ -18,6 +18,7 @@ local PANEL_SECTION = {subagents = "crew", crew = "crew", todos = "todos", todo 
 local BRAND = {pi = "running", claude = "warm", codex = "green", agy = "question", copilot = "purple"}
 local HARNESS_NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 local TONE = {accent = "accent", muted = "muted", dim = "muted", warning = "waiting", success = "done", error = "error"}
+local inspector_job_report = {}
 
 -- A section: a quiet label (it folds) and its rows. Space separates sections, not boxes or rules.
 local function fold(st, id, kids, extra, request)
@@ -624,19 +625,37 @@ local function header(p, compact)
 	}
 end
 
-local function job_details(p, compact)
+local function job_details(p, st, compact)
 	local k, j = ui.kit, p.job
 	if not j then return k.feedback{key = "none", kind = "empty", label = "No jobs yet"} end
 	local args = {job = j.id}
 	local stopped = (j.last_status or ""):match("^stopped") or j.last_status == "failed" and j.last_headline == "stopped by the user"
-	local status = j.running and "Running" or (stopped and "Stopped") or ({needs_you = "Needs you", ok = "Passed"})[j.last_status]
+	local needs_active = not j.needs_you_handled and (j.last_status == "needs_you" or #(j.needs_you or {}) > 0)
+	local status = j.running and "Running" or (stopped and "Stopped") or (needs_active and "Needs you")
+		or (j.last_status == "needs_you" and j.needs_you_handled and "Handled")
+		or ({ok = "Passed"})[j.last_status]
 		or ((j.last_status or "") ~= "" and (j.last_status:gsub("_", " "):gsub("^%l", string.upper))) or (not j.paused and (j.enabled and "Ready" or "Disabled"))
+	local needs_items = {}
+	if needs_active then
+		for i, line in ipairs(j.needs_you or {}) do needs_items[#needs_items + 1] = ui.text{key = "need:" .. i, "• " .. line, wrap = true} end
+	end
+	local showing_report = st.job_report == j.id and (j.last_run or "") ~= ""
+	local rep = p.job_report or {}
+	local rd = rep.data or {}
+	local rep_ready = rep.command == "job_run_report" and (not rep.ok or (rd.job == j.id and rd.run == j.last_run))
+	local rep_src = rep_ready and rep.ok and (rd.summary or "") or ""
+	if #rep_src > 14500 then rep_src = rep_src:sub(1, 14500) .. "\n\n…(truncated)" end
 	return ui.column{key = "job_details", w = "100%", pad = {12, 0}, gap = 12,
 		ui.text{key = "host", p.host, size = "caption", fg = "text_secondary", wrap = true},
 		ui.row{key = "head", gap = 8, align = "center", wrap = true,
 			k.title{key = "name", label = j.name},
-			status and k.status{key = "state", label = status, state = ({Running = "working", ["Needs you"] = "waiting", Passed = "success", Stopped = "stopped", Ready = "ready", Disabled = "idle", Quiet = "idle", Unchanged = "idle"})[status] or "error"} or false,
+			status and k.status{key = "state", label = status, state = ({Running = "working", ["Needs you"] = "waiting", Handled = "idle", Passed = "success", Stopped = "stopped", Ready = "ready", Disabled = "idle", Quiet = "idle", Unchanged = "idle"})[status] or "error"} or false,
 			j.paused and k.status{key = "paused", label = "Paused", state = "idle", icon = "pause"} or false},
+		needs_active and ui.column{key = "needs_you", w = "grow", gap = 6, pad = {10, 12}, bg = "bg_panel", border = "border", radius = "radius.md",
+			#needs_items > 0 and ui.column{key = "items", gap = 4, w = "grow", table.unpack(needs_items)} or false,
+			k.toolbar{key = "needs_actions", label = "Needs you actions", gap = 6,
+				k.button{key = "ask_atlas", label = "Ask Atlas", icon = "compose", intent = "primary", dense = true, on_press = deck.act("job_follow_up", args)},
+				k.button{key = "dismiss", label = "Mark handled", intent = "quiet", dense = true, on_press = deck.act("job_mark_read", {job = j.id, dismiss = true})}}} or false,
 		k.toolbar{key = "actions", label = "Run actions",
 			j.running and k.button{key = "stop", label = "Stop run", icon = "stop", intent = "danger", on_press = deck.act("job_stop", args)}
 				or k.button{key = "run", label = "Run now", icon = "play", intent = "primary", disabled = p.paused, on_press = deck.act("job_run_now", args)},
@@ -652,12 +671,17 @@ local function job_details(p, compact)
 			compact and ui.text{key = "edit_hint", "Edit jobs at your Mac · " .. p.host, tone = "secondary", wrap = true} or
 				p.web and k.button{key = "edit_form", label = "View job…", intent = "quiet", on_press = ui.intent("view_job", {id = j.id})} or
 				k.button{key = "edit_form", label = "Edit job…", intent = "quiet", on_press = {kind = "native", action = "job_form_load", args = args}},
-			not compact and k.button{key = "edit", label = p.web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
+			not compact and not p.web and k.button{key = "edit", label = "Edit as note…", intent = "quiet", on_press = {kind = "native", action = "job_form_load", args = {job = j.id, raw = true}}} or false,
 			k.button{key = "delete", label = "Delete job…", intent = "danger", disabled = j.running, on_press = deck.act("job_delete", args)}},
 		j.running and ui.text{key = "delete_help", "Stop the run before deleting this job.", tone = "secondary", wrap = true} or false,
 		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"} or false,
 		(j.last_headline or "") ~= "" and ui.text{key = "last", j.last_headline, wrap = true} or false,
-		(j.last_run or "") ~= "" and not compact and k.button{key = "report", label = "Open last report", intent = "quiet", justify = "start", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,
+		(j.last_run or "") ~= "" and not compact and k.button{key = "report", label = showing_report and "Hide last output" or "View last output", intent = "quiet", justify = "start",
+			on_press = ui.intent("toggle_job_report", {job = j.id, run = j.last_run})} or false,
+		showing_report and ui.column{key = "report_box", w = "grow", gap = 6, pad = {10, 12}, bg = "bg_panel", border = "border", radius = "radius.md",
+			not rep_ready and ui.text{key = "loading", "Loading output…", tone = "secondary"} or false,
+			rep_ready and not rep.ok and ui.text{key = "error", rep.error or "Could not load output.", tone = "error", wrap = true} or false,
+			rep_ready and rep.ok and (rep_src ~= "" and ui.markdown{key = "markdown", src = rep_src} or ui.text{key = "empty", "No output recorded.", tone = "secondary"}) or false} or false,
 	}
 end
 
@@ -733,7 +757,7 @@ local function sections(p, st, s, counts, compact)
 			ui.text{key = "reason", "Reconnect to see current activity and use session controls.", tone = "secondary", wrap = true}}}
 	end
 	if p.mode == "jobs" then
-		return {job_details(p, compact), st.view_job and ui.use("deckhand.job_sheet", {key = st.view_job}) or false}
+		return {job_details(p, st, compact), st.view_job and ui.use("deckhand.job_sheet", {key = st.view_job}) or false}
 	end
 	if p.mode == "files" or p.mode == "tools" then return {workspace_details(p)} end
 	local request = p.answer and p.answer ~= st.seen_answer and p.answer
@@ -862,16 +886,21 @@ local function pick(v)
 		end
 	elseif mode == "jobs" then
 		for _, j in ipairs(jobs.items or {}) do
-			if not job or (j.last_status == "needs_you" and job.last_status ~= "needs_you") then job = j end
+			local j_needs = not j.needs_you_handled and (j.last_status == "needs_you" or #(j.needs_you or {}) > 0)
+			local cur_needs = job and not job.needs_you_handled and (job.last_status == "needs_you" or #(job.needs_you or {}) > 0)
+			if not job or (j_needs and not cur_needs) then job = j end
 			if j.running then job = j; break end
 		end
 		if job and (job.machine or 0) ~= 0 then host = "Machine " .. job.machine end
 	end
 	local titles = {jobs = "Job details", atlas = "Atlas status", files = "Document", tools = "Workspace details"}
 	if doc and doc.kind == "changes" then titles.files = "Changes" end
-	local r = (v.window or {}).request or {}
-	answer_request = r.id == "answer_action_item" and r.target == cur and (((v.window or {}).boot or "") .. ":" .. r.serial) or nil
-	return {answer = answer_request, sheet = (v.client.width_class or "wide") ~= "wide", offline = offline, agent = agent, tab = tab, peer_tab = peer_tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
+	local win = v.window or {}
+	local r = win.request or {}
+	local last_res = win.last_result or {}
+	if last_res.command == "job_run_report" then inspector_job_report = last_res end
+	answer_request = r.id == "answer_action_item" and r.target == cur and ((win.boot or "") .. ":" .. r.serial) or nil
+	return {answer = answer_request, sheet = (v.client.width_class or "wide") ~= "wide", offline = offline, agent = agent, tab = tab, peer_tab = peer_tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, job_report = inspector_job_report, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, items = n.items or {},
 		panel_actions = (st.allowed or {})["panel.action"] == true,
@@ -932,6 +961,13 @@ return ui.component{
 			st.view_seq = (st.view_seq or 0) + 1
 			st.view_job = "view:" .. a.id .. ":" .. st.view_seq
 			deck.actions.dispatch(deck.act("job_runs", {job = a.id, limit = 30}))
+		end,
+		toggle_job_report = function(st, a)
+			if st.job_report == a.job then st.job_report = nil; return end
+			inspector_job_report = {}
+			st.job_report = a.job
+			deck.actions.dispatch(deck.act("job_run_report", {job = a.job, run = a.run}))
+			deck.actions.dispatch(deck.act("job_mark_read", {job = a.job, run = a.run}))
 		end,
 		completed = function(st, a) st.completed = st.completed ~= a.session and a.session or nil end,
 		crew_menu = function(st, a) st.crew_menu = a.row end,

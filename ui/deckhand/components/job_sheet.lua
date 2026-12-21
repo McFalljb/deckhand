@@ -24,6 +24,7 @@ local function start(data)
 	local job = data.job ~= "" and data.job or nil
 	incoming = {form = f, job = job, based_on = job and data.based_on, seq = last_seq, advanced = job ~= nil,
 		owner = data.owner, place = data.place, readonly = data.readonly, dirty = data.dirty, base_note = data.base_note,
+		note = data.note, raw_only = data.raw_only == true, error = data.parse_error,
 		request = data.request, loaded = not data.request and not data.place and loaded or nil}
 	validation, preview = {}, {}
 end
@@ -55,7 +56,6 @@ local function leave(st, action)
 	local d = edit(st)
 	if not d then return end
 	if d.dirty and d.confirm ~= action then d.confirm = action; return end
-	if action == "editor" then deck.actions.dispatch(deck.act("job_open", {job = d.job, what = "note"})) end
 	if action == "reload" then
 		d.confirm = nil
 		native("job_form_load", {job = d.job})
@@ -404,7 +404,6 @@ return ui.component{
 					k.button{key = "discard", label = "Discard", intent = "danger", on_press = ui.intent("leave", {action = d.confirm})}} or
 				k.toolbar{key = "actions", label = "Job form actions", w = "grow", pad = {10, 0}, gap = 6,
 					ui.text{key = "state", state, fg = "text_secondary"},
-					d.job and not inline and k.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", intent = "quiet", dense = true, on_press = ui.intent("leave", {action = "editor"})} or false,
 					d.job and not p.web and k.button{key = "reload", label = "Reload", intent = "quiet", dense = true, on_press = ui.intent("leave", {action = "reload"})} or false,
 					ui.spacer{key = "space", grow = 1}, k.button{key = "cancel", label = "Cancel", on_press = close},
 					k.button{key = "create", label = d.job and "Save" or "Create", save_key = true, intent = "primary", disabled = not ready or d.saving ~= nil,

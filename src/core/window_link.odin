@@ -1331,7 +1331,7 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 	if name == "search_chats" && (!attached || state.focus_widget != "picker:chats") do return
 	switch name {
 	case "rename_claude_account", "rename_antigravity_account",
-	     "memory_list", "session_info", "instruction_plan", "worktree_cleanup", "search_chats", "action_item_answer", "comment_add", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
+	     "memory_list", "session_info", "instruction_plan", "worktree_cleanup", "search_chats", "action_item_answer", "comment_add", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "job_run_report", "find_files":
 	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
 		if r.ok {
 			switch name {
@@ -1408,6 +1408,27 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 				row.meta.headline = uv_red(cut_utf8(row.meta.headline, 2048), false)
 			}
 			if data, err := json.marshal(history, allocator = context.temp_allocator); err == nil {
+				strings.write_string(&b, `,"data":`)
+				strings.write_string(&b, string(data))
+			}
+		}
+	}
+	if name == "job_run_report" && r.ok {
+		report: struct {
+			job, run, status, headline, summary: string,
+			turns:                               int,
+			cost:                                f64,
+			read, truncated:                     bool,
+			needs_you:                           []string,
+		}
+		if decoded, _ := atlas_wire_decode(r.data, &report); decoded {
+			report.job = uv_red(report.job, false)
+			report.run = uv_red(report.run, false)
+			report.status = uv_red(report.status, false)
+			report.headline = uv_red(cut_utf8(report.headline, 2048), false)
+			report.summary = uv_red(cut_utf8(report.summary, JOB_REPORT_MAX_BYTES), false)
+			for &item in report.needs_you do item = uv_red(cut_utf8(item, 512), false)
+			if data, err := json.marshal(report, allocator = context.temp_allocator); err == nil {
 				strings.write_string(&b, `,"data":`)
 				strings.write_string(&b, string(data))
 			}

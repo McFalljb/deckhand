@@ -745,6 +745,8 @@ Command :: union {
 	// jobs (jobs.odin)
 	Job_List,
 	Job_Runs,
+	Job_Run_Report,
+	Job_Follow_Up,
 	Job_Run_Now,
 	Job_Stop,
 	Jobs_Pause,
@@ -1345,7 +1347,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Notifications_List:   q3 = true
 	case Jobs_Sync, Jobs_Tick: q3 = !changed
 	case Claude_Wait_Tick:     q3 = true // the timer's: what it does says itself
-	case Job_List, Job_Runs:   q3 = true
+	case Job_List, Job_Runs, Job_Run_Report: q3 = true
 	case Job_Owner_Reassign:   q3 = true // a note's owner line: the job rows say it
 	case Job_Run_Done:         q3 = true // job.finished says it (the run is freed by now)
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
@@ -2952,7 +2954,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return mod_style_clear_apply(c, caller)
 	case Set_Mod_Allow_Hide_Rows:
 		return set_mod_allow_hide_rows_apply(c)
-	case Job_List, Job_Runs, Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read, Job_Set_Enabled, Job_Delete, Job_Owner_Reassign, Job_Open, Set_Pi_Path, Set_Job_Limits, Jobs_Sync, Jobs_Tick, Job_Run_Done, Jobs_Env:
+	case Job_List, Job_Runs, Job_Run_Report, Job_Follow_Up, Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read, Job_Set_Enabled, Job_Delete, Job_Owner_Reassign, Job_Open, Set_Pi_Path, Set_Job_Limits, Jobs_Sync, Jobs_Tick, Job_Run_Done, Jobs_Env:
 		return jobs_apply(cmd, caller)
 	case Pi_Reload_All, Pi_Restart_Updated, Pi_Reload_Later, Reload_Watch, Reload_Kick:
 		return reload_apply(cmd, caller, request_id)

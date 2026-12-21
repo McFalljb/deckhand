@@ -767,3 +767,65 @@ jobs_sync_moves_the_control_plane :: proc(t: ^testing.T) {
 	run_command(Jobs_Sync{})
 	testing.expect_value(t, ui_control_plane_rev, before) // nothing changed: nothing moves
 }
+
+@(test)
+jobs_report_dismiss_and_follow_up :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup(t)
+	ui := Caller{kind = .UI}
+	work := fmt.tprintf("%s/work", fx.dir)
+	os.make_directory_all(work)
+	cr := run_command(Job_Create{name = "Vault Curator", schedule = "manual", prompt = "Audit vault.", folder = work, for_project = "atlas"}, ui)
+	testing.expect(t, cr.ok, cr.error)
+	run_command(Jobs_Sync{})
+	if !testing.expect_value(t, len(state.jobs), 1) do return
+	id := strings.clone(state.jobs[0].id, context.temp_allocator)
+
+	// Plant a completed needs_you run with summary.md + meta.json + state.json.
+	run_name := "20261221T120023Z-4"
+	rdir := fmt.tprintf("%s/runs/%s", job_data_dir(id), run_name)
+	os.make_directory_all(rdir)
+	sum_md := "## Summary\nChecked vault with key sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaa.\n\n## Needs you\n- Trim visual-artifacts-and-lookdev.md\n"
+	meta_json := `{"status":"needs_you","headline":"One playbook over cap","turns":2,"cost":0.05,"read":false,"needs_you":["Trim visual-artifacts-and-lookdev.md"]}`
+	state_json := fmt.tprintf(`{{"v":3,"next_due":0,"last_end":1700000000,"last_at":1700000000,"failures":0,"paused":false,"skip_count":0,"paused_why":"","last_status":"needs_you","last_headline":"One playbook over cap","last_run":"%s","skip_reason":"","script_hash":"","recent":[],"needs_you":["Trim visual-artifacts-and-lookdev.md"],"opened":[],"handoff_open":{{}}}}`, run_name)
+	write_atomic(fmt.tprintf("%s/summary.md", rdir), sum_md)
+	write_atomic(fmt.tprintf("%s/meta.json", rdir), meta_json)
+	write_atomic(fmt.tprintf("%s/state.json", job_data_dir(id)), state_json)
+	jobs_reset()
+	jobs_scan(true)
+	run_command(Jobs_Sync{})
+	if !testing.expect_value(t, len(state.jobs), 1) do return
+	testing.expect_value(t, state.jobs[0].unread, 1)
+	testing.expect_value(t, state.jobs[0].needs_you_handled, false)
+	testing.expect_value(t, len(state.jobs[0].needs_you), 1)
+
+	// Job_Run_Report returns redacted markdown + metadata and rejects path traversal.
+	rep := run_command(Job_Run_Report{job = id}, ui)
+	testing.expect(t, rep.ok, rep.error)
+	testing.expect(t, strings.contains(rep.data, "Trim visual-artifacts-and-lookdev.md"), rep.data)
+	testing.expect(t, !strings.contains(rep.data, "sk-ant-api03-aaaa"), "secrets redacted in inline report")
+	testing.expect(t, !run_command(Job_Run_Report{job = id, run = "../escape"}, ui).ok, "traversal refused")
+	testing.expect(t, !run_command(Job_Run_Report{job = id, run = ".hidden"}, ui).ok, "leading dot refused")
+	testing.expect(t, !run_command(Job_Run_Report{job = id, run = "missing-run"}, ui).ok, "missing run refused")
+
+	// Job_Follow_Up: refused for non-user callers; allowed for UI, rejects traversal, marks run read.
+	testing.expect(t, !run_command(Job_Follow_Up{job = id}, Caller{kind = .Control}).ok, "user only")
+	testing.expect(t, !run_command(Job_Follow_Up{job = id, run = "../escape"}, ui).ok, "follow-up traversal refused")
+	fu := run_command(Job_Follow_Up{job = id}, ui)
+	testing.expect(t, !strings.contains(fu.error, "no such"), fu.error)
+	run_command(Jobs_Sync{})
+	testing.expect_value(t, state.jobs[0].unread, 0)
+
+	// Job_Mark_Read with dismiss: true clears Needs you, marks handled, and persists across restart.
+	mr := run_command(Job_Mark_Read{job = id, dismiss = true}, ui)
+	testing.expect(t, mr.ok, mr.error)
+	run_command(Jobs_Sync{})
+	testing.expect_value(t, len(state.jobs[0].needs_you), 0)
+	testing.expect_value(t, state.jobs[0].needs_you_handled, true)
+	testing.expect_value(t, state.jobs[0].last_status, "needs_you") // historical status preserved
+	jobs_reset()
+	jobs_scan(true)
+	run_command(Jobs_Sync{})
+	testing.expect_value(t, state.jobs[0].needs_you_handled, true)
+	testing.expect_value(t, len(state.jobs[0].needs_you), 0)
+}

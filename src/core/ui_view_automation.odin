@@ -77,6 +77,7 @@ uv_view_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, path
 		uv_b(b, `,"running":`, j.running)
 		uv_s(b, `,"last_status":`, j.last_status)
 		uv_s(b, `,"last_headline":`, j.last_headline)
+		uv_b(b, `,"needs_you_handled":`, j.needs_you_handled)
 		strings.write_string(b, `,"needs_you":[`)
 		for why, k in j.needs_you {
 			if k > 0 do strings.write_byte(b, ',')
@@ -353,7 +354,8 @@ uv_job :: proc(b: ^strings.Builder, s: ^State, j: ^Job_Row, cp: ^Ui_Control_Plan
 		if i > 0 do strings.write_byte(b, ',')
 		json_quote(b, uv_red(w, paths))
 	}
-	strings.write_string(b, `],"history":[`)
+	uv_b(b, `],"needs_you_handled":`, j.needs_you_handled)
+	strings.write_string(b, `,"history":[`)
 	for w, i in j.recent {
 		if i > 0 do strings.write_byte(b, ',')
 		json_quote(b, uv_red(w, paths))

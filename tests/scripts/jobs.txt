@@ -167,13 +167,17 @@ clicknode job:ok1/head/name
 eventually
 assert_no_node job:ok1/history/none
 shot jobs/row-dark
-# Open last report opens the summary and marks it read
+# View last output opens the summary inline on the Jobs page and marks it read
 clicknode job:ok1/history/report
 waitstate 3000 jobs.8.unread 0
-# Opening the report switches to the editor. Return to the project list.
-clicknode modes/mode:jobs
 eventually
-clicknode scope/project
+assert_in_window job:ok1/history/report_view/markdown
+assert_state layout.left_tab jobs
+shot jobs/inline-output-dark
+clicknode job:ok1/history/report_view/head/close
+eventually
+assert_no_node job:ok1/history/report_view
+clicknode job:ok1/head/name
 eventually
 assert_no_node job:ok1/history
 # ---- schedules: late tick → one skipped line (asleep)
@@ -358,15 +362,18 @@ clicknode jobs/address/back
 eventually
 clicknode modes/mode:jobs
 eventually
-# Edit opens the note itself (an editor tab); the Project scope lists it (proj's)
+# Edit as note opens the raw note inline in the job sheet (never leaving Jobs for an IDE tab)
 clicknode scope/project
 eventually
 clicknode job:$job14/head/name
 eventually
 clicknode job:$job14/manage/edit
 eventually
-# (tab 1: the last report Open last report opened above)
-assert_state open_sessions.0.tabs.2.title zz-sheet-job.md
+assert_in_window form/source
+assert_state layout.left_tab jobs
+clicknode form/actions/cancel
+eventually
+assert_no_node form/actions/create
 # The job deleted while its form is open (from elsewhere: here a ui_command and its confirmation):
 # Save says why and keeps the form, Cancel asks and Discard closes, and New job opens after.
 clicknode deckhand.navigation/jobs

@@ -26,7 +26,8 @@ pub fn poll(_: u64) -> Option<Poll> {
 }
 pub fn release_now(_: u64, _: u32, _: u32) {}
 pub fn retire(_: u64, _: u32, _: u32) {}
-pub fn shown(_: u64, _: f64) {}
+pub fn drawn(_: u64, _: &PixelBuffer, _: Option<f64>) {}
+pub fn undrawn(_: u64) {}
 pub fn flush() {}
 pub fn commits() -> u64 {
     0
@@ -49,6 +50,9 @@ pub fn local_open(_: u64) -> Option<bool> {
 pub fn local_acquire(_: u64, _: u32, _: u32) -> Acquired {
     Acquired::NoChannel
 }
+pub fn local_writing(_: u64, _: u32, _: u32) -> bool {
+    false
+}
 pub fn local_unacquire(_: u64, _: u32, _: u32) {}
 pub fn local_frame(_: u64, _: u32, _: u32, _: u64, _: u32, _: u32) -> bool {
     false
@@ -63,7 +67,7 @@ pub fn inflight_writes() -> u64 {
 pub enum PixelBuffer {}
 
 impl PixelBuffer {
-    pub fn of_slot(_: u64, _: u32, _: u32) -> Option<Self> {
+    pub(crate) fn of_slot(_: u64, _: u32, _: u32) -> Option<Self> {
         None
     }
     pub fn surface_id(&self) -> u32 {

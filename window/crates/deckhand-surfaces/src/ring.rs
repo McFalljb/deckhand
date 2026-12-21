@@ -6,7 +6,8 @@
 //! - *waiting*, until the next draw takes it. A newer frame before that sends it straight back: it
 //!   was never drawn.
 //! - *shown*, once a draw took it ([`FrameRing::present`]). The next one retires it: RELEASE goes
-//!   out after the window's next commit, when the GPU is done with every frame before it.
+//!   out after the window's next commit, when the GPU is done with every frame before it. If
+//!   nothing was committed since it was first drawn, no GPU frame has it: it goes straight back.
 //!
 //! So at most two slots are held and one is always the producer's or on its way there.
 
@@ -20,6 +21,8 @@ use crate::sys::{self, Acquired, PixelBuffer};
 pub const SLOTS: usize = 3;
 /// Generations the native side keeps per tab (PDF_RINGS).
 const GENERATIONS: usize = 4;
+/// Metal's largest 2D texture, either way: it ends the process over a larger one.
+const SIDE_MAX: u32 = 16384;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceError {
@@ -113,6 +116,8 @@ struct Generation {
 pub struct FrameRing {
     tab_id: u64,
     local: bool,
+    /// the channel's key, hex, as long as the channel has it
+    key: String,
     generations: Vec<Generation>,
     /// the one the producer renders into now; 0: none, or no app
     current: u32,
@@ -122,15 +127,40 @@ pub struct FrameRing {
     drawn: u32,
     shown: Option<Frame>,
     waiting: Option<Frame>,
+    /// frames committed when the shown slot became that
+    shown_at: u64,
     presented: u64,
-    /// frames committed when a slot was last retired
-    retired_at: Option<u64>,
+    #[cfg(test)]
+    no_buffers: bool,
+    #[cfg(test)]
+    no_rings: bool,
     _ui_thread: PhantomData<Rc<()>>,
+}
+
+fn key_hex(tab_id: u64) -> String {
+    sys::chan_key(tab_id).map(|key| key.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default()
 }
 
 impl FrameRing {
     fn new(tab_id: u64, local: bool) -> Self {
-        Self { tab_id, local, generations: Vec::new(), current: 0, done: 0, drawn: 0, shown: None, waiting: None, presented: 0, retired_at: None, _ui_thread: PhantomData }
+        Self {
+            tab_id,
+            local,
+            key: key_hex(tab_id),
+            generations: Vec::new(),
+            current: 0,
+            done: 0,
+            drawn: 0,
+            shown: None,
+            waiting: None,
+            shown_at: 0,
+            presented: 0,
+            #[cfg(test)]
+            no_buffers: false,
+            #[cfg(test)]
+            no_rings: false,
+            _ui_thread: PhantomData,
+        }
     }
 
     /// A ring for another process: it connects over Mach with [`FrameRing::key_hex`].
@@ -165,8 +195,8 @@ impl FrameRing {
     // ---- the app ----
 
     /// The channel's key, for the app's hello reply only (window.tab_facts' frames_key). Never log it.
-    pub fn key_hex(&self) -> String {
-        sys::chan_key(self.tab_id).map(|key| key.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default()
+    pub fn key_hex(&self) -> &str {
+        &self.key
     }
 
     /// The process the frames come from: the leader of its own session and process group.
@@ -177,6 +207,7 @@ impl FrameRing {
     /// The app is gone. Its last frame stays, everything else is freed.
     pub fn app_gone(&mut self) {
         sys::chan_stop(self.tab_id);
+        self.key = key_hex(self.tab_id);
         self.current = 0;
         if self.waiting.is_some() {
             self.shown = self.waiting.take(); // no RELEASE: nobody is there to take it
@@ -198,25 +229,35 @@ impl FrameRing {
     /// The channel for a new process, with a new key. The last one's frame stays until its first.
     pub fn restart(&mut self) -> bool {
         self.app_gone();
-        sys::chan_open(self.tab_id)
+        let opened = sys::chan_open(self.tab_id);
+        self.key = key_hex(self.tab_id);
+        opened
     }
 
     // ---- rings ----
 
-    /// A new ring of this size (device px); the producer moves to it at its next frame. False: no
-    /// room until the app gives one back.
+    /// A new ring of this size (device px); the producer moves to it at its next frame. False, and
+    /// the ring there is goes on as it was: no room until the app gives one back, a size there can
+    /// be no surface of, or a local producer that is writing a slot ([`FrameRing::acquire`]), whose
+    /// surface must not go from under it.
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> bool {
-        if self.local && width > 0 && height > 0 {
-            self.current = 0; // its producer is on this thread and is through with it: no RING_DONE
-            self.collect();
+        let writing = self.local && (0..SLOTS as u32).any(|slot| sys::local_writing(self.tab_id, self.current, slot));
+        if width == 0 || height == 0 || width.max(height) > SIDE_MAX || writing {
+            return false;
         }
-        let id = if width == 0 || height == 0 { 0 } else { sys::ring_new(self.tab_id, width, height, scale) };
+        let tab_id = self.tab_id;
+        #[cfg(test)]
+        let tab_id = if self.no_rings { u64::MAX } else { tab_id }; // a tab the native side refuses
+        let id = sys::ring_new(tab_id, width, height, scale);
         if id == 0 {
             return false;
         }
         self.generations.push(Generation { id, width, height, scale, buffers: [const { None }; SLOTS], partial: false });
-        self.current = id;
-        self.check();
+        let old = std::mem::replace(&mut self.current, id);
+        if self.local {
+            self.done = self.done.max(old); // its producer is on this thread and through with it: no RING_DONE
+        }
+        self.collect();
         true
     }
 
@@ -290,44 +331,64 @@ impl FrameRing {
         {
             sys::release_now(self.tab_id, w.generation, w.slot);
         }
+        self.collect();
     }
 
-    /// The frame to draw now, for the window's paint: the waiting one becomes the shown one, and
-    /// the slot it replaces goes back once the GPU is done with the frames that sampled it.
-    pub fn present(&mut self) -> Option<(&PixelBuffer, Frame)> {
-        if let Some(w) = self.waiting.take()
-            && self.buffer(&w).is_some()
-        {
-            if let Some(old) = self.shown.replace(w)
-                && !old.same_slot(&w)
-            {
-                sys::retire(self.tab_id, old.generation, old.slot);
-                // Two retired and no commit between: the window draws scenes it does not show (it is
-                // covered, or gets no drawable). Waiting for one would hold all three slots, and an
-                // app without a slot sends nothing that would draw again. No scene yet to be
-                // committed has either slot, so they need only the frames committed before.
-                let commits = sys::commits();
-                if self.retired_at.replace(commits) == Some(commits) {
-                    sys::flush();
-                }
-            }
-            sys::shown(self.tab_id, w.recv_ms);
-            self.presented += 1;
-            self.collect();
+    /// The waiting frame becomes the shown one, and the slot that replaces goes back. When it
+    /// arrived; None: there was none, or its surface cannot be drawn (then its slot goes back).
+    fn take(&mut self) -> Option<f64> {
+        let w = self.waiting?;
+        if self.buffer(&w).is_none() {
+            self.discard();
+            return None;
         }
-        let shown = self.shown?;
-        self.buffer(&shown).map(|b| (b, shown))
+        self.waiting = None;
+        sys::undrawn(self.tab_id);
+        let old = self.shown.replace(w);
+        if !old.is_some_and(|old| old.same_slot(&w)) {
+            let commits = sys::commits();
+            let since = std::mem::replace(&mut self.shown_at, commits);
+            match old {
+                // No frame was committed since it was first drawn, so the GPU never had it, and the
+                // scene that did is the one being replaced. Were it retired too, a window that draws
+                // and does not commit (it is covered, or gets no drawable) would hold all three
+                // slots, and an app without a slot sends nothing that would draw again.
+                Some(old) if since == commits => sys::release_now(self.tab_id, old.generation, old.slot),
+                Some(old) => sys::retire(self.tab_id, old.generation, old.slot),
+                None => {}
+            }
+        }
+        self.presented += 1;
+        self.collect();
+        Some(w.recv_ms)
     }
 
-    /// [`FrameRing::present`] for a tab no window draws: what it replaces goes back behind the
-    /// frames committed so far.
+    /// The frame to draw now, for the window's paint and nothing else: the waiting one becomes the
+    /// shown one, and the slot it replaces goes back once the GPU is done with the frames that
+    /// sampled it.
+    pub fn present(&mut self) -> Option<(&PixelBuffer, Frame)> {
+        let arrived = self.take();
+        let (tab_id, shown) = (self.tab_id, self.shown?);
+        let buffer = self.buffer(&shown)?;
+        sys::drawn(tab_id, buffer, arrived);
+        Some((buffer, shown))
+    }
+
+    /// Takes the waiting frame for a tab no window draws: what it replaces goes back behind the
+    /// frames committed so far. Whoever drew the tab last must draw without it before the next
+    /// commit (`cx.notify()`): the scene may still have the slot that goes back.
     pub fn present_hidden(&mut self) {
-        self.present();
-        sys::flush();
+        if self.take().is_some() {
+            sys::flush();
+        }
     }
 
     /// The frame's surface as Core Video sees it, made once per slot.
     fn buffer(&mut self, frame: &Frame) -> Option<&PixelBuffer> {
+        #[cfg(test)]
+        if self.no_buffers {
+            return None;
+        }
         let tab_id = self.tab_id;
         let slot = self.generations.iter_mut().find(|g| g.id == frame.generation)?.buffers.get_mut(frame.slot as usize)?;
         if slot.is_none() {
@@ -372,7 +433,8 @@ impl FrameRing {
 
     // ---- a local ring's producer ----
 
-    /// A slot to write a `width` x `height` px frame into, at its top left.
+    /// A slot to write a `width` x `height` px frame into, at its top left. Its surface and texture
+    /// are borrowed: until [`FrameRing::submit`] or [`FrameRing::abandon`], and while this ring lives.
     pub fn acquire(&mut self, width: u32, height: u32) -> Acquired {
         // it may take the slot of a frame nobody drew; one this ring holds is not offered
         sys::local_acquire(self.tab_id, width, height)
@@ -407,5 +469,67 @@ impl Drop for FrameRing {
     fn drop(&mut self) {
         self.generations.clear();
         sys::chan_close(self.tab_id);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    fn open(tab_id: u64) -> FrameRing {
+        assert!(sys::test_local_open(tab_id));
+        let mut ring = FrameRing::new(tab_id, true);
+        assert!(ring.resize(8, 8, 1.0));
+        ring
+    }
+
+    /// The ring's producer gives a frame, and the ring takes it.
+    fn frame(ring: &mut FrameRing, seq: u64) {
+        // (what goes back does so on the Mach queue)
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Acquired::Slot { generation, slot, .. } = ring.acquire(8, 8) {
+                assert!(ring.submit(generation, slot, seq, 8, 8) && ring.poll().frame);
+                return;
+            }
+            assert!(std::time::Instant::now() < end, "frame {seq}: no slot came back");
+        }
+    }
+
+    // No memory for a new ring: the old one's frames go on, whatever was held of it stays held.
+    #[test]
+    fn a_ring_the_system_refuses_leaves_the_old_one() {
+        let mut ring = open(2);
+        frame(&mut ring, 1);
+        assert!(ring.present().is_some());
+        frame(&mut ring, 2);
+        let (size, current) = (ring.size(), ring.current());
+        ring.no_rings = true;
+        for _ in 0..5 {
+            assert!(!ring.resize(16, 16, 1.0));
+            assert_eq!((ring.size(), ring.current(), ring.surface_count(), ring.newest().map(|f| f.seq)), (size, current, 3, Some(2)));
+        }
+        frame(&mut ring, 3);
+        assert_eq!(ring.present().map(|(_, f)| f.seq), Some(3));
+        ring.no_rings = false;
+        assert!(ring.resize(16, 16, 1.0));
+        assert_eq!(ring.surface_count(), 6, "the shown frame's ring, and the new one");
+    }
+
+    // A slot whose surface cannot be drawn goes back, or three of them would end the tab.
+    #[test]
+    fn a_frame_that_cannot_be_drawn_gives_its_slot_back() {
+        let mut ring = open(1);
+        frame(&mut ring, 1);
+        assert_eq!(ring.present().map(|(_, f)| f.seq), Some(1));
+        ring.no_buffers = true;
+        for seq in 2..=8 {
+            frame(&mut ring, seq);
+            assert!(ring.present().is_none());
+            assert_eq!((ring.presented(), ring.newest().map(|f| f.seq)), (1, Some(1)), "the last good one stays");
+        }
+        ring.no_buffers = false;
+        frame(&mut ring, 9);
+        assert_eq!(ring.present().map(|(_, f)| f.seq), Some(9));
     }
 }

@@ -113,9 +113,14 @@ fn rect_of(v: &Value) -> Option<Rect> {
     Some([n("x")?, n("y")?, n("w")?, n("h")?])
 }
 
-/// app_screenshot's rect; None: the whole frame.
-pub fn shot_rect(command: &Value) -> Option<Rect> {
-    if command["has_rect"] == true { rect_of(&command["rect"]) } else { None }
+/// app_screenshot's rect; None: none was given, the whole frame. One that is given and no rect is
+/// an error, never the whole frame. (What lies outside the frame is [`crop`]'s to cut off.)
+pub fn shot_rect(command: &Value) -> Result<Option<Rect>, &'static str> {
+    if command["has_rect"] != true {
+        return Ok(None);
+    }
+    let rect = rect_of(&command["rect"]).filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
+    rect.map(Some).ok_or("rect must be {x, y, w, h}: numbers, w and h above 0")
 }
 
 /// The crop in frame px: rect times the ring's scale, clamped to the frame. None: nothing is left.
@@ -221,6 +226,22 @@ mod tests {
         assert_eq!((err.error.as_str(), err.data_text()), ("gone", r#"{"code":"gone"}"#));
         let more = reply_result(&json!({"ok": false, "error": "x", "code": "no_path", "data": r#"{"code":"no_path","at":"hpp"}"#}));
         assert_eq!(more.data_text(), r#"{"code":"no_path","at":"hpp"}"#);
+    }
+
+    #[test]
+    fn a_bad_rect_is_not_the_whole_frame() {
+        let ask = |rect: Value| shot_rect(&json!({"tab_id": 1, "rect": rect, "has_rect": true}));
+        assert_eq!(ask(json!({"x": -5, "y": 0.5, "w": 10, "h": 20})), Ok(Some([-5.0, 0.5, 10.0, 20.0])), "cut off at the frame's edge");
+        for (k, bad) in ["x", "y", "w", "h"].into_iter().flat_map(|k| [json!(null), json!("1"), json!(1e300), json!([])].map(|bad| (k, bad))) {
+            let mut rect = json!({"x": 1, "y": 1, "w": 1, "h": 1});
+            rect[k] = bad.clone();
+            assert!(ask(rect).is_err(), "{k}: {bad}");
+        }
+        for bad in [json!(null), json!({}), json!([1, 1, 1, 1]), json!({"x": 0, "y": 0, "w": -1, "h": 1}), json!({"x": 0, "y": 0, "w": 1, "h": 0})] {
+            assert!(ask(bad.clone()).is_err(), "{bad}");
+        }
+        assert_eq!(shot_rect(&json!({"rect": null, "has_rect": false})), Ok(None));
+        assert_eq!(shot_rect(&json!({})), Ok(None));
     }
 
     // Whatever is asked, a crop is inside the frame and not empty.

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::OnceLock;
@@ -43,6 +44,7 @@ mod ffi {
         pub fn dh_frames_local_open(tab_id: u64, mtl_device: *mut c_void) -> c_int;
         pub fn dh_frames_local_acquire(tab_id: u64, w: c_int, h: c_int, generation: *mut u32, slot: *mut c_int, texture: *mut *mut c_void, surface: *mut *mut c_void) -> c_int;
         pub fn dh_frames_local_unacquire(tab_id: u64, generation: u32, slot: c_int);
+        pub fn dh_frames_local_slot_state(tab_id: u64, generation: u32, slot: c_int) -> c_int;
         pub fn dh_frames_local_frame(tab_id: u64, generation: u32, slot: c_int, seq: u64, w: c_int, h: c_int) -> c_int;
         pub fn dh_frames_test_track(on: c_int, lag_ms: c_int);
         pub fn dh_frames_sampled(tex: *mut c_void);
@@ -67,6 +69,14 @@ fn metal() -> Option<MetalHandles> {
         // draws, which is the one that queues what to release (dh_frames_retire).
         register_post_commit_hook(|queue| unsafe {
             COMMITS.fetch_add(1, Ordering::Relaxed);
+            DRAWN.with_borrow_mut(|drawn| {
+                for d in drawn.drain(..) {
+                    ffi::dh_frames_sampled(d.texture);
+                    if let Some(recv_ms) = d.arrived {
+                        ffi::dh_frames_shown(d.tab_id, recv_ms);
+                    }
+                }
+            });
             ffi::dh_frames_committed(queue)
         })
     });
@@ -74,6 +84,34 @@ fn metal() -> Option<MetalHandles> {
 }
 
 static COMMITS: AtomicU64 = AtomicU64::new(0);
+
+struct Drawn {
+    tab_id: u64,
+    /// only its address, for [`test_track`]
+    texture: *mut c_void,
+    /// when its frame arrived, if this is the first scene that has it
+    arrived: Option<f64>,
+}
+
+thread_local! {
+    /// What the scenes drawn since the last commit show, a slot per tab. The native side hears of
+    /// it at the commit only: a draw nothing commits puts nothing on the GPU or on screen.
+    static DRAWN: RefCell<Vec<Drawn>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The scene being built samples the tab's slot.
+pub fn drawn(tab_id: u64, buffer: &PixelBuffer, arrived: Option<f64>) {
+    DRAWN.with_borrow_mut(|drawn| {
+        if !drawn.iter().any(|d| d.tab_id == tab_id) {
+            drawn.push(Drawn { tab_id, texture: buffer.texture, arrived });
+        }
+    });
+}
+
+/// The slot drawn for the tab since the last commit is replaced: no scene has it any more.
+pub fn undrawn(tab_id: u64) {
+    DRAWN.with_borrow_mut(|drawn| drawn.retain(|d| d.tab_id != tab_id));
+}
 
 /// Frames committed so far, by any window.
 pub fn commits() -> u64 {
@@ -150,13 +188,8 @@ pub fn retire(tab_id: u64, generation: u32, slot: u32) {
     unsafe { ffi::dh_frames_retire(tab_id, generation, slot) }
 }
 
-pub fn shown(tab_id: u64, recv_ms: f64) {
-    // SAFETY: plain values.
-    unsafe { ffi::dh_frames_shown(tab_id, recv_ms) }
-}
-
 /// Posts the RELEASEs of what was retired behind every frame committed so far, with no frame of the
-/// window's own to do it.
+/// window's own to do it. Never while a window draws.
 pub fn flush() {
     if let Some(handles) = metal() {
         // SAFETY: the id<MTLCommandQueue> is retained for the life of the process.
@@ -199,6 +232,16 @@ pub fn local_open(tab_id: u64) -> Option<bool> {
     Some(unsafe { ffi::dh_frames_local_open(tab_id, handles.device) } == 1)
 }
 
+/// [`local_open`] on the default GPU, for tests without a window.
+#[cfg(test)]
+pub fn test_local_open(tab_id: u64) -> bool {
+    unsafe extern "C" {
+        fn dh_frames_device_for(registry_id: u64) -> *mut c_void;
+    }
+    // SAFETY: a retained id<MTLDevice>, never released.
+    unsafe { ffi::dh_frames_local_open(tab_id, dh_frames_device_for(0)) == 1 }
+}
+
 pub fn local_acquire(tab_id: u64, w: u32, h: u32) -> Acquired {
     let (mut generation, mut slot, mut texture, mut surface) = (0, 0, ptr::null_mut(), ptr::null_mut());
     // SAFETY: four out-pointers, written only when it answers 1.
@@ -208,6 +251,13 @@ pub fn local_acquire(tab_id: u64, w: u32, h: u32) -> Acquired {
         -1 => Acquired::Busy,
         _ => Acquired::NoChannel,
     }
+}
+
+/// Whether the producer holds the slot: acquired, neither given nor put back.
+pub fn local_writing(tab_id: u64, generation: u32, slot: u32) -> bool {
+    const WRITING: c_int = 1; // PDF_SLOT_WRITING
+    // SAFETY: plain values.
+    unsafe { ffi::dh_frames_local_slot_state(tab_id, generation, int(slot)) == WRITING }
 }
 
 pub fn local_unacquire(tab_id: u64, generation: u32, slot: u32) {
@@ -237,14 +287,16 @@ pub fn inflight_writes() -> u64 {
 #[derive(Clone)]
 pub struct PixelBuffer {
     buffer: CFRetained<CVPixelBuffer>,
-    /// the native ring's own texture of the slot: only its address, for [`test_track`]
+    /// the native ring's own texture of the slot: only its address
     texture: *mut c_void,
     surface_id: u32,
     size: (u32, u32),
 }
 
 impl PixelBuffer {
-    pub fn of_slot(tab_id: u64, generation: u32, slot: u32) -> Option<Self> {
+    /// For [`crate::FrameRing`] alone, which owns the channel and frees its rings: anyone else's
+    /// slot may be freed meanwhile.
+    pub(crate) fn of_slot(tab_id: u64, generation: u32, slot: u32) -> Option<Self> {
         // SAFETY: borrowed from the ring, which only this thread frees; retained here at once.
         let texture = unsafe { ffi::dh_frames_slot_texture(tab_id, generation, int(slot)) };
         let surface = {
@@ -280,8 +332,6 @@ impl PixelBuffer {
     }
 
     pub(crate) fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
-        // SAFETY: only its address is kept, and only in test mode.
-        unsafe { ffi::dh_frames_sampled(self.texture) };
         window.paint_surface(bounds, self.buffer.clone());
     }
 }

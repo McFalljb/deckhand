@@ -1,6 +1,7 @@
 //! One app tab: its program, its frames, its input and what the pane shows of them.
 
 use std::collections::VecDeque;
+use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -18,11 +19,12 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use crate::keys;
 use crate::output::Output;
 use crate::process::{Process, ProcessEvent, Signal};
+use crate::shot::{self, Shot};
 use crate::tabs::{Launch, Shared, report};
 use crate::wire::{self, AppBox, Rect, done, refused};
-use crate::{keys, shot};
 
 const STALL_AFTER: Duration = Duration::from_secs(2);
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
@@ -35,6 +37,8 @@ const RING_SETTLE: Duration = Duration::from_millis(100);
 const SOCKET_GRACE: Duration = Duration::from_secs(2);
 /// How long a hidden tab's screenshot waits for a fresh frame (then: the last one, or no_frame).
 const PEEK_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long writing a screenshot may take.
+const SHOT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The core hears of the frame count at most this often.
 const FACTS_EVERY: Duration = Duration::from_secs(1);
 /// Exit code 75: "restart me", three times in this.
@@ -122,7 +126,10 @@ struct Held {
     buttons: Vec<&'static str>,
     modifiers: Modifiers,
     pointer: (f32, f32),
+    /// the pointer is over the frame
     inside: bool,
+    /// ...and the app was told so (`enter`), and not since that it left
+    entered: bool,
 }
 
 pub struct AppTabView {
@@ -156,7 +163,8 @@ pub struct AppTabView {
     silent: bool,
     /// it gave a frame that was taken
     framed: bool,
-    last_frame: Option<Instant>,
+    /// since when it gave no frame: its last one, or the HELLO before the first
+    quiet_since: Option<Instant>,
     ping: Option<Ping>,
     /// the pane's size since when, while the ring is not that size
     settling: Option<((u32, u32, f32), Instant)>,
@@ -165,6 +173,7 @@ pub struct AppTabView {
     told_display: Option<(u32, f32)>,
     facts: Option<(TabFacts, Instant)>,
     shots: u64,
+    shots_writing: Vec<Shot>,
     shot_waits: Vec<ShotWait>,
 
     // the user
@@ -226,7 +235,7 @@ impl AppTabView {
             hung: false,
             silent: false,
             framed: false,
-            last_frame: None,
+            quiet_since: None,
             ping: None,
             settling: None,
             visible: false,
@@ -234,6 +243,7 @@ impl AppTabView {
             told_display: None,
             facts: None,
             shots: 0,
+            shots_writing: Vec::new(),
             shot_waits: Vec::new(),
             keys_here: false,
             held: Held::default(),
@@ -268,7 +278,7 @@ impl AppTabView {
 
     pub(crate) fn live(&self, cx: &App) -> bool {
         let recent = |t: Instant| cx.background_executor().now() < t + Duration::from_secs(1);
-        self.visible && self.process.is_some() && (self.channel || self.last_frame.is_some_and(recent))
+        self.visible && self.process.is_some() && (self.channel || self.quiet_since.is_some_and(recent))
     }
 
     /// Its ring on screen: sizes, frame counts, the shown IOSurface.
@@ -309,7 +319,7 @@ impl AppTabView {
         self.started_at = now;
         self.socket = Socket { told: self.socket.told, ..Socket::default() };
         (self.channel, self.hung, self.silent, self.framed) = (false, false, false, false);
-        (self.last_frame, self.ping, self.settling) = (None, None, None);
+        (self.quiet_since, self.ping, self.settling) = (None, None, None);
         (self.told_visible, self.told_display) = (None, None);
         self.held = Held { pointer: self.held.pointer, ..Held::default() };
         let log = self.log_path();
@@ -367,13 +377,12 @@ impl AppTabView {
 
     fn spawn(&mut self, minted: &[String], cx: &mut Context<Self>) {
         let env = wire::child_env(&self.shared.options.borrow().env, minted);
-        let process = match Process::spawn(&self.launch.argv, &self.launch.cwd, env, self.output.clone().unwrap_or_default()) {
+        // the frame channel knows it before it runs: its HELLO may be the first thing it does
+        let register = |pid| self.slot.iter().for_each(|slot| slot.ring_mut().set_process(pid));
+        let process = match Process::spawn(&self.launch.argv, &self.launch.cwd, &env, self.output.clone().unwrap_or_default(), register) {
             Ok(process) => process,
             Err(e) => return self.not_started(&format!("could not start {} ({e})", self.launch.argv[0]), cx),
         };
-        if let Some(slot) = &self.slot {
-            slot.ring_mut().set_process(process.pid());
-        }
         let events = process.events.clone();
         self.events = Some(cx.spawn(async move |tab, cx| {
             while let Ok(event) = events.recv().await {
@@ -453,6 +462,9 @@ impl AppTabView {
         self.fail_pending("the tab closed");
         for wait in std::mem::take(&mut self.shot_waits) {
             self.shared.finish(wait.request_id, &refused("the tab closed", "tab_gone"));
+        }
+        for shot in std::mem::take(&mut self.shots_writing) {
+            self.shared.finish(shot.request_id, &refused("the tab closed", "tab_gone"));
         }
         self.send_line(&wire::call_line("quit", "tab.quit", ""));
         (self.events, self.watch, self.timer, self.minting) = (None, None, None, None);
@@ -540,12 +552,15 @@ impl AppTabView {
 
     // ---- its frames ----
 
-    /// Shown in a pane of the session on screen. A hidden tab draws nothing.
+    /// Shown in a pane of the session on screen. A hidden tab draws nothing, wherever its view is.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
-            if visible && self.last_frame.is_some() {
-                self.last_frame = Some(cx.background_executor().now()); // its silence while hidden is no stall
+            if visible {
+                self.quiet_since = self.quiet_since.map(|_| cx.background_executor().now()); // its silence while hidden is no stall
+            } else {
+                self.held.inside = false;
+                self.update_hover(cx);
             }
             self.turn(cx);
             cx.notify();
@@ -556,6 +571,7 @@ impl AppTabView {
     fn arrived(&mut self, polled: Polled, cx: &mut Context<Self>) {
         if polled.connected {
             self.channel = true;
+            self.quiet_since = Some(cx.background_executor().now());
             self.note("frame channel connected");
         }
         if polled.rejected {
@@ -572,13 +588,14 @@ impl AppTabView {
         if polled.frame
             && let Some(slot) = &self.slot
         {
-            self.last_frame = Some(cx.background_executor().now());
+            self.quiet_since = Some(cx.background_executor().now());
             if self.visible {
                 self.framed = true;
                 cx.notify();
             } else if self.peeking() {
                 self.framed = true;
                 slot.ring_mut().present_hidden();
+                cx.notify(); // the window's last scene may still have the slot that goes back
             } else {
                 slot.ring_mut().discard();
             }
@@ -695,7 +712,7 @@ impl AppTabView {
 
     /// A visible app that gives no frames is asked whether it is there.
     fn watch_silence(&mut self, clock: &mut Clock, cx: &mut Context<Self>) {
-        let silent_at = self.last_frame.filter(|_| self.visible).map(|t| t + STALL_AFTER);
+        let silent_at = self.quiet_since.filter(|_| self.visible).map(|t| t + STALL_AFTER);
         let status = if self.silent {
             AppStatus::NotResponding
         } else if !self.channel {
@@ -708,16 +725,14 @@ impl AppTabView {
             let status = self.silence(clock);
             if status == AppStatus::Stalled {
                 // the bar counts the seconds
-                let secs = (clock.now - self.last_frame.unwrap_or(clock.now)).as_secs();
-                clock.due(self.last_frame.unwrap_or(clock.now) + Duration::from_secs(secs + 1));
+                let since = self.quiet_since.unwrap_or(clock.now);
+                clock.due(since + Duration::from_secs((clock.now - since).as_secs() + 1));
                 cx.notify();
             }
             status
-        } else if self.last_frame.is_some() {
-            self.ping = None;
-            AppStatus::Running
         } else {
-            self.status
+            self.ping = None;
+            if self.framed { AppStatus::Running } else { AppStatus::Starting }
         };
         if status != self.status {
             self.status = status;
@@ -730,6 +745,7 @@ impl AppTabView {
         let Some(ping) = &self.ping else { return self.status };
         let late = clock.due(ping.at + PING_TIMEOUT);
         match self.status {
+            _ if ping.answered && !self.framed => AppStatus::Starting, // it takes its time
             _ if ping.answered => AppStatus::Stalled,
             _ if late => AppStatus::NotResponding,
             status => status,
@@ -753,6 +769,11 @@ impl AppTabView {
                 self.shot_waits.push(wait);
             }
         }
+        let (late, writing): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shots_writing).into_iter().partition(|s| clock.due(s.deadline));
+        self.shots_writing = writing;
+        for shot in late {
+            self.shared.finish(shot.request_id, &refused("the screenshot was not written in time", "timeout"));
+        }
         if self.shot_waits.is_empty() && self.process.is_some() {
             self.tell(clock); // hidden again
         }
@@ -760,26 +781,22 @@ impl AppTabView {
 
     /// window.tab_facts, when they changed.
     fn send_facts(&mut self, clock: &mut Clock) {
-        let mut facts = TabFacts { app: Some(AppView { inspect: self.inspect, ..Default::default() }), ..Default::default() };
-        if let (Some(slot), Some(app)) = (&self.slot, &mut facts.app) {
-            let ring = slot.ring();
-            facts.frames_key = ring.key_hex();
-            app.frames = ring.presented();
-            if let Some((w, h, _)) = ring.size() {
-                (app.has_ring, app.ring_gen, app.ring_w, app.ring_h) = (true, ring.current(), w.into(), h.into());
-            }
+        let ring = self.slot.as_ref().map(|slot| slot.ring());
+        let mut app = AppView { inspect: self.inspect, frames: ring.as_ref().map_or(0, |r| r.presented()), ..Default::default() };
+        if let Some((ring, (w, h, _))) = ring.as_ref().and_then(|r| Some((r, r.size()?))) {
+            (app.has_ring, app.ring_gen, app.ring_w, app.ring_h) = (true, ring.current(), w.into(), h.into());
         }
-        if let Some((sent, at)) = &self.facts {
-            if *sent == facts {
-                return;
-            }
-            let frames = |f: &TabFacts| f.app.as_ref().map_or(0, |a| a.frames);
-            let mut counted = facts.clone();
-            counted.app.iter_mut().for_each(|a| a.frames = frames(sent));
-            if counted == *sent && !clock.due(*at + FACTS_EVERY) {
-                return;
-            }
+        let key = ring.as_ref().map_or("", |r| r.key_hex());
+        // (every frame comes here: nothing is copied until it is sent)
+        if let Some((TabFacts { app: Some(sent), frames_key, .. }, at)) = &self.facts
+            && frames_key == key
+            && *sent == (AppView { frames: sent.frames, ..app.clone() })
+            && (sent.frames == app.frames || !clock.due(*at + FACTS_EVERY))
+        {
+            return;
         }
+        let facts = TabFacts { app: Some(app), frames_key: key.into(), ..Default::default() };
+        drop(ring);
         self.shared.send(out::tab_facts(self.launch.tab_id, Some(&facts)));
         self.facts = Some((facts, clock.now));
     }
@@ -789,7 +806,9 @@ impl AppTabView {
     /// app_screenshot: the frame on show as a PNG; a hidden app draws one for it first.
     pub(crate) fn screenshot(&mut self, rect: Option<Rect>, request_id: u64, cx: &mut Context<Self>) -> CommandResult {
         if self.visible || self.process.is_none() || self.slot.is_none() || request_id == 0 {
-            return self.shot_now(rect, request_id, cx);
+            let result = self.shot_now(rect, request_id, cx);
+            self.turn(cx);
+            return result;
         }
         if self.shot_waits.len() >= SHOTS_IN_FLIGHT {
             return refused("screenshots are still being taken; try again", "busy");
@@ -808,7 +827,8 @@ impl AppTabView {
     }
 
     /// Copies the frame held now (the slot is Deckhand's until a newer one replaces it); the PNG is
-    /// made off this thread, and ends the request.
+    /// made off this thread, and ends the request, unless the tab closed or its time was up before.
+    /// The caller turns the tab: there is a new deadline.
     fn shot_now(&mut self, rect: Option<Rect>, request_id: u64, cx: &mut Context<Self>) -> CommandResult {
         if self.shared.shots_running.get() >= SHOTS_IN_FLIGHT {
             return refused("screenshots are still being written; try again", "busy");
@@ -825,25 +845,36 @@ impl AppTabView {
         let [x, y, w, h] = crop;
         self.shots += 1;
         let (dir, tab_id, n) = (shot::dir(&self.shared.options.borrow().data_dir), self.launch.tab_id, self.shots);
-        let mut reply =
-            json!({ "path": "", "w": w, "h": h, "bytes": 0, "seq": frame.seq, "tick": frame.tick, "scale": frame.scale, "rect": { "x": x, "y": y, "w": w, "h": h }, "visible": self.visible });
+        let reply = json!({ "path": "", "w": w, "h": h, "bytes": 0, "seq": frame.seq, "tick": frame.tick, "scale": frame.scale, "rect": { "x": x, "y": y, "w": w, "h": h }, "visible": self.visible });
+        let shot = Shot::new(&dir, tab_id, n, request_id, cx.background_executor().now() + SHOT_TIMEOUT);
+        let off = shot.off.clone();
+        self.shots_writing.push(shot);
         let shared = self.shared.clone();
         shared.shots_running.update(|n| n + 1);
-        let written = cx.background_spawn(async move { shot::write(&dir, tab_id, n, pixels, w, h) });
-        cx.spawn(async move |_, _| {
+        let written = cx.background_spawn(async move { shot::write(&dir, tab_id, n, pixels, (w, h), &off) });
+        cx.spawn(async move |tab, cx| {
             let written = written.await;
             shared.shots_running.update(|n| n - 1);
-            let result = match written {
-                Ok((path, bytes)) => {
-                    (reply["path"], reply["bytes"]) = (path.to_string_lossy().into(), bytes.into());
-                    done(reply)
-                }
-                Err(e) => refused(format!("the screenshot could not be written: {e}"), "write_failed"),
-            };
-            shared.finish(request_id, &result);
+            let _ = tab.update(cx, |tab, cx| tab.shot_written(n, written, reply, cx));
         })
         .detach();
         CommandResult { pending: true, ..CommandResult::ok() }
+    }
+
+    fn shot_written(&mut self, n: u64, written: io::Result<(PathBuf, usize)>, mut reply: Value, cx: &mut Context<Self>) {
+        self.turn(cx); // its time may be up
+        let Some(i) = self.shots_writing.iter().position(|s| s.n == n) else { return }; // it was, or the tab closed
+        let shot = self.shots_writing.swap_remove(i);
+        let request_id = shot.request_id;
+        let result = match written {
+            Ok((path, bytes)) => {
+                shot.done();
+                (reply["path"], reply["bytes"]) = (path.to_string_lossy().into(), bytes.into());
+                done(reply)
+            }
+            Err(e) => refused(format!("the screenshot could not be written: {e}"), "write_failed"),
+        };
+        self.shared.finish(request_id, &result);
     }
 
     // ---- inspecting ----
@@ -852,6 +883,7 @@ impl AppTabView {
     pub(crate) fn set_inspect(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
         let changed = std::mem::replace(&mut self.inspect, on) != on;
         if changed {
+            self.leave();
             self.update_hover(cx);
             self.turn(cx);
             cx.notify();
@@ -908,6 +940,7 @@ impl AppTabView {
         if std::mem::take(&mut self.held.focused) {
             self.input(json!({ "event": "focus", "focused": false }));
         }
+        self.leave();
     }
 
     fn focus_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -972,9 +1005,27 @@ impl AppTabView {
         }
     }
 
+    /// The app hears `enter` and `leave` in turn.
+    fn enter(&mut self) {
+        if !std::mem::replace(&mut self.held.entered, true) {
+            let (x, y) = self.held.pointer;
+            self.input(json!({ "event": "enter", "x": tenth(x), "y": tenth(y) }));
+        }
+    }
+
+    /// `leave`, once the pointer is not over the frame, or is Deckhand's, and no press keeps it.
+    fn leave(&mut self) {
+        if self.held.entered && self.held.buttons.is_empty() && (self.inspect || !self.held.inside) {
+            self.held.entered = false;
+            self.input(json!({ "event": "leave" }));
+        }
+    }
+
+    /// A press over the frame (no move need have come before it).
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.point(e.position);
+        self.held.inside = true;
         if self.inspect && self.held.buttons.is_empty() {
             self.update_hover(cx);
             if let Some(picked) = self.hovered_box().filter(|_| e.button == MouseButton::Left).cloned() {
@@ -985,6 +1036,7 @@ impl AppTabView {
         if self.process.is_some()
             && let Some(button) = button_name(e.button)
         {
+            self.enter();
             if !self.held.buttons.contains(&button) {
                 self.held.buttons.push(button);
             }
@@ -993,17 +1045,20 @@ impl AppTabView {
     }
 
     /// A press keeps its release, wherever that is.
-    fn mouse_up(&mut self, e: &MouseUpEvent) {
+    fn mouse_up(&mut self, e: &MouseUpEvent, inside: bool, cx: &mut Context<Self>) {
         let held = button_name(e.button).and_then(|b| self.held.buttons.iter().position(|h| *h == b));
         if let Some(i) = held {
             let button = self.held.buttons.swap_remove(i);
             self.point(e.position);
             self.button_input("up", button, e.click_count, e.modifiers);
+            self.held.inside = inside;
+            self.leave();
+            self.update_hover(cx);
         }
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, inside: bool, cx: &mut Context<Self>) {
-        let (captured, entered) = (!self.held.buttons.is_empty(), inside && !self.held.inside);
+        let captured = !self.held.buttons.is_empty();
         if !inside && !captured {
             return self.mouse_leave(cx);
         }
@@ -1014,19 +1069,14 @@ impl AppTabView {
             return self.update_hover(cx);
         }
         let (x, y) = self.held.pointer;
-        if entered {
-            self.input(json!({ "event": "enter", "x": tenth(x), "y": tenth(y) }));
-        }
+        self.enter();
         self.input(json!({ "event": "move", "x": tenth(x), "y": tenth(y), "dx": tenth(x - x0), "dy": tenth(y - y0) }));
     }
 
     fn mouse_leave(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.held.inside) {
-            if !self.inspect {
-                self.input(json!({ "event": "leave" }));
-            }
-            self.update_hover(cx);
-        }
+        self.held.inside = false;
+        self.leave();
+        self.update_hover(cx);
     }
 
     fn wheel(&mut self, e: &ScrollEvent) {
@@ -1066,7 +1116,7 @@ impl AppTabView {
     fn wait(&mut self, cx: &mut Context<Self>) {
         self.silent = false;
         self.ping = None;
-        self.last_frame = self.last_frame.map(|_| cx.background_executor().now());
+        self.quiet_since = self.quiet_since.map(|_| cx.background_executor().now());
         self.turn(cx);
         cx.notify();
     }
@@ -1078,13 +1128,13 @@ impl AppTabView {
             AppStatus::Exited => Some(format!("{title} exited (code {})", self.exit_code)),
             AppStatus::NotResponding => Some(format!("{title} is not responding")),
             AppStatus::Stalled => {
-                let since = self.last_frame.map_or(0, |t| (cx.background_executor().now() - t).as_secs());
+                let since = self.quiet_since.map_or(0, |t| (cx.background_executor().now() - t).as_secs());
                 Some(format!("No frames for {since}s"))
             }
             AppStatus::Starting | AppStatus::Running => None,
         };
         let restart = matches!(self.status, AppStatus::Exited | AppStatus::NotResponding);
-        let (tab_id, inspect, log) = (self.launch.tab_id, self.inspect, self.log_path());
+        let (tab_id, inspect) = (self.launch.tab_id, self.inspect);
         let kit = cx.kit();
         let (palette, spacing, typography) = (kit.palette(), kit.spacing(), kit.typography());
         let dot = if self.status == AppStatus::Stalled { palette.status.warning } else { palette.status.danger };
@@ -1110,7 +1160,7 @@ impl AppTabView {
                     .on_click(cx.listener(move |tab, _, _, _| tab.command(json!({ "type": "app_inspect", "tab_id": tab_id, "on": !tab.inspect })))),
             )
             .when(self.status == AppStatus::NotResponding, |bar| bar.child(Button::new("app-wait").label("Wait").on_click(cx.listener(|tab, _, _, cx| tab.wait(cx)))))
-            .when(text.is_some(), |bar| bar.child(Button::new("app-log").label("Log").on_click(cx.listener(move |_, _, _, cx| cx.emit(AppTabEvent::OpenLog(log.clone()))))))
+            .when(text.is_some(), |bar| bar.child(Button::new("app-log").label("Log").on_click(cx.listener(|tab, _, _, cx| cx.emit(AppTabEvent::OpenLog(tab.log_path()))))))
             .when(restart, |bar| {
                 bar.child(Button::new("app-restart").label("Restart").primary().on_click(cx.listener(move |tab, _, _, _| tab.command(json!({ "type": "app_restart", "tab_id": tab_id })))))
             })
@@ -1221,10 +1271,13 @@ impl Render for AppTabView {
             ];
             cx.defer_in(window, |tab, window, cx| tab.focus_changed(window, cx));
         }
-        let surface = self.slot.as_ref().map(|slot| {
+        // the last frame stays, dimmed, from when its program ended until the next one draws
+        let dim = if self.running() && self.framed { 0.0 } else { 0.57 };
+        // hidden, its frames come and go with no draw to say so: no scene may have them
+        let surface = self.slot.as_ref().filter(|_| self.visible).map(|slot| {
             let tab = cx.entity();
             let on_layout = move |_: SurfaceLayout, _: &mut Window, cx: &mut App| tab.update(cx, |tab, cx| tab.turn(cx));
-            slot.element().dim(if self.running() { 0.0 } else { 0.57 }).on_layout(on_layout).size_full()
+            slot.element().dim(dim).on_layout(on_layout).size_full()
         });
         let tab = cx.entity();
         let mouse = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |_, over, window, _| listen(tab, over, window));
@@ -1256,10 +1309,11 @@ fn listen(tab: gpui_kit::Entity<AppTabView>, over: Hitbox, window: &mut Window) 
             view.update(cx, |tab, cx| tab.mouse_down(e, window, cx));
         }
     });
-    let view = tab.clone();
-    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+    let (view, hit) = (tab.clone(), over.clone());
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
         if phase.bubble() {
-            view.update(cx, |tab, _| tab.mouse_up(e));
+            let inside = hit.is_hovered(window);
+            view.update(cx, |tab, cx| tab.mouse_up(e, inside, cx));
         }
     });
     let (view, hit) = (tab.clone(), over.clone());

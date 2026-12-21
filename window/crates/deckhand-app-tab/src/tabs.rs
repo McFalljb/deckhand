@@ -24,6 +24,8 @@ const AGENT_MAX: usize = 8;
 /// A closed tab's program: tab.quit, then SIGTERM after this long, SIGKILL after that long.
 const QUIT_TERM: Duration = Duration::from_secs(2);
 const QUIT_KILL: Duration = Duration::from_secs(5);
+/// How often a closed tab whose program ended looks whether what that started did too.
+const GROUP_LOOK: Duration = Duration::from_millis(20);
 /// Quitting: how long programs have between SIGTERM and SIGKILL.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(300);
 
@@ -255,7 +257,10 @@ impl AppTabs {
                 tab.call_done(args, cx);
                 (CommandResult::ok(), false)
             }
-            "app_screenshot" => (tab.screenshot(wire::shot_rect(args), request_id, cx), false),
+            "app_screenshot" => match wire::shot_rect(args) {
+                Ok(rect) => (tab.screenshot(rect, request_id, cx), false),
+                Err(why) => (wire::refused(why, "bad_args"), false),
+            },
             _ => {
                 let changed = tab.set_inspect(args["on"] == true, cx);
                 (CommandResult::ok(), changed)
@@ -301,12 +306,21 @@ impl AppTabs {
     }
 }
 
-/// Waits for a program that was asked to quit, then makes it.
+/// Waits for a program that was asked to quit, and for all it started, then makes them.
 async fn stop(process: &RefCell<Option<Process>>, cx: &mut AsyncApp) {
     let Some(events) = process.borrow().as_ref().map(|p| p.events.clone()) else { return };
     let timer = |after: Duration| cx.background_executor().timer(after);
     let signal = |signal| process.borrow().iter().for_each(|p| p.signal(signal));
-    let exited = async { while events.recv().await.is_ok_and(|e| e != ProcessEvent::Exited) {} };
+    let exited = async {
+        while events.recv().await.is_ok_and(|e| e != ProcessEvent::Exited) {}
+        if let Some(p) = &mut *process.borrow_mut() {
+            p.reap();
+        }
+        signal(Signal::Term); // what it left behind was not asked
+        while process.borrow().as_ref().is_some_and(|p| !p.over()) {
+            timer(GROUP_LOOK).await;
+        }
+    };
     let escalate = async {
         timer(QUIT_TERM).await;
         signal(Signal::Term);
@@ -316,9 +330,7 @@ async fn stop(process: &RefCell<Option<Process>>, cx: &mut AsyncApp) {
     };
     let (mut exited, mut escalate) = (std::pin::pin!(exited), std::pin::pin!(escalate));
     std::future::poll_fn(|cx| if exited.as_mut().poll(cx).is_ready() { std::task::Poll::Ready(()) } else { escalate.as_mut().poll(cx) }).await;
-    if let Some(mut p) = process.borrow_mut().take() {
-        p.reap();
-    }
+    process.borrow_mut().take();
 }
 
 /// `{"<command>":{…}}` for the core (tab_host.event).

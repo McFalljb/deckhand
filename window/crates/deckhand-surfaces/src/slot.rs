@@ -94,11 +94,13 @@ impl SurfaceSlot {
         self.slot.borrow().layout
     }
 
-    /// Runs `on_event` whenever something arrived for the ring, and at no other time. It decides
-    /// what becomes of a frame: `cx.notify()` to draw it, or [`FrameRing::discard`].
+    /// Runs `on_event` whenever something arrived for the ring, and at no other time; what arrived
+    /// before this counts too. It decides what becomes of a frame: `cx.notify()` to draw it, or
+    /// [`FrameRing::discard`].
     #[must_use = "dropping the task stops it"]
     pub fn watch<V: 'static>(&self, cx: &mut Context<V>, on_event: impl Fn(&mut V, Polled, &mut Context<V>) + 'static) -> Task<()> {
         let (slot, wake) = (Rc::downgrade(&self.slot), self.wake.clone());
+        wake.look();
         cx.spawn(async move |view, cx| {
             let mut last = Polled::default();
             loop {

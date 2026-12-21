@@ -17,6 +17,9 @@ struct State {
 #[derive(Clone, Default)]
 pub(crate) struct Wake(Arc<Mutex<State>>);
 
+/// Bells rung at once.
+const WAKERS: usize = 8;
+
 static WAKES: Mutex<Vec<Weak<Mutex<State>>>> = Mutex::new(Vec::new());
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -26,10 +29,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Wake {
     pub fn new() -> Self {
         let wake = Self::default();
-        let mut wakes = lock(&WAKES);
-        wakes.retain(|w| w.strong_count() > 0);
-        wakes.push(Arc::downgrade(&wake.0));
+        lock(&WAKES).push(Arc::downgrade(&wake.0));
         wake
+    }
+
+    /// The next wait is over at once: something may have arrived before this bell was hung.
+    pub fn look(&self) {
+        lock(&self.0).arrived = true;
     }
 
     /// Waits until something arrived since the last time. One waiter.
@@ -50,17 +56,25 @@ impl Wake {
 #[cfg_attr(target_os = "macos", unsafe(no_mangle))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 extern "C" fn dh_surfaces_wake() {
-    let wakers: Vec<Waker> = lock(&WAKES)
-        .iter()
-        .filter_map(Weak::upgrade)
-        .filter_map(|state| {
+    // every frame of every tab comes here: the wakers go on the stack, a few at a time
+    loop {
+        let (mut wakers, mut n) = ([const { None::<Waker> }; WAKERS], 0);
+        lock(&WAKES).retain(|state| {
+            let Some(state) = state.upgrade() else { return false };
             let mut state = lock(&state);
             state.arrived = true;
-            state.waker.take()
-        })
-        .collect();
-    // outside the locks: a waker runs the executor's code
-    wakers.into_iter().for_each(Waker::wake);
+            if n < WAKERS && state.waker.is_some() {
+                wakers[n] = state.waker.take();
+                n += 1;
+            }
+            true
+        });
+        // outside the locks: a waker runs the executor's code
+        wakers.into_iter().flatten().for_each(Waker::wake);
+        if n < WAKERS {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -96,5 +110,25 @@ mod tests {
             assert!(next.as_mut().poll(&mut cx).is_ready());
         }
         count.clone().wake();
+    }
+
+    // However many wait, one ring wakes them all, and bells that are gone are taken down.
+    #[test]
+    fn a_ring_wakes_everyone_and_forgets_the_dead() {
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        let wakes: Vec<Wake> = (0..WAKERS * 2 + 3).map(|_| Wake::new()).collect();
+        // (another test's ring may come between: then a wait is over at once, and starts again)
+        for wake in &wakes {
+            while pin!(wake.arrived()).poll(&mut cx).is_ready() {}
+        }
+        let first = Arc::downgrade(&wakes[0].0);
+        dh_surfaces_wake();
+        assert!(count.0.load(Ordering::SeqCst) >= wakes.len());
+        assert!(wakes.iter().all(|w| lock(&w.0).arrived));
+        drop(wakes);
+        dh_surfaces_wake();
+        assert!(!lock(&WAKES).iter().any(|w| w.ptr_eq(&first)));
     }
 }

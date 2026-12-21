@@ -23,7 +23,7 @@ use gpui_kit::{
     AnyWindowHandle, Bounds, Context, Entity, HeadlessAppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
-use gpui_platform_apple::deckhand_metal::take_bgra_surface_iosurface_id;
+use gpui_platform_apple::deckhand_metal::{metal_handles, take_bgra_surface_iosurface_id};
 use image::RgbaImage;
 use serde_json::{Value, json};
 
@@ -353,6 +353,11 @@ impl Desk {
         self.view().map(|_| self.read(|v| v.output_tail(60)).join("\n")).unwrap_or_default()
     }
 
+    /// Screenshots there are, whole or not.
+    fn shots(&self) -> usize {
+        std::fs::read_dir(self.dir.path().join("data/apps/shots")).map_or(0, |d| d.count())
+    }
+
     /// The input the app got, without the envelope.
     fn inputs(&mut self) -> Vec<Value> {
         let lines = self.read(|v| v.output_tail(2000));
@@ -426,6 +431,12 @@ impl Desk {
     }
 }
 
+unsafe extern "C" {
+    // src/native/frames_macos.m, which deckhand-surfaces links
+    fn dh_frames_chan_set_proc(tab_id: u64, pgid: i32, sid: i32);
+    fn dh_frames_connect(service: *const std::ffi::c_char, key: *const u8, tab_id: u64, device: *mut std::ffi::c_void, err: *mut std::ffi::c_char, cap: i32) -> *mut std::ffi::c_void;
+}
+
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only asks.
     unsafe { libc::kill(pid, 0) == 0 }
@@ -449,6 +460,7 @@ fn the_app_is_on_screen_and_answers() {
     desk.fix_square(100, 60);
     assert_eq!(desk.status(), AppStatus::Running);
     assert_eq!(desk.reported, [("running".to_string(), -1)]);
+    assert!(!desk.log().contains("HELLO was refused"));
 
     take_bgra_surface_iosurface_id();
     let img = desk.shot();
@@ -497,6 +509,44 @@ fn the_app_is_on_screen_and_answers() {
     assert_eq!((part.dimensions(), &part.get_pixel(9, 9).0[..3], &part.get_pixel(10, 10).0[..3]), ((20, 20), &SQUARE[..], &GROUND[..]));
     let outside = desk.result(json!({"app_screenshot":{"tab_id":TAB,"rect":{"x":900.0,"y":0.0,"w":5.0,"h":5.0},"has_rect":true}}));
     assert_eq!(outside["data"]["code"], "bad_args");
+    let files = desk.shots();
+    for rect in [json!({"x":null,"y":0.0,"w":20.0,"h":20.0}), json!({"x":0.0,"y":0.0,"w":1e300,"h":20.0}), json!({"x":0.0,"y":0.0,"w":-20.0,"h":20.0}), json!(null)] {
+        let bad = desk.result(json!({"app_screenshot":{"tab_id":TAB,"rect":rect,"has_rect":true}}));
+        assert_eq!((bad["ok"].as_bool(), bad["data"]["code"].as_str()), (Some(false), Some("bad_args")), "{rect}");
+    }
+    assert_eq!(desk.shots(), files, "no picture of the whole frame instead");
+    desk.close();
+}
+
+// Every slot the window drew comes back to the app only behind the GPU frame that replaced it: with
+// that held back, no surface the window went on from is drawn into again any sooner.
+#[test]
+fn the_app_gets_no_slot_back_before_the_gpu_is_done() {
+    const LAG: Duration = Duration::from_millis(200);
+    let mut desk = Desk::open();
+    desk.start(&[]);
+    testing::test_track(true, LAG.as_millis() as u32);
+    // (surface, since when another is on screen); a frame committed before the lag may be there once
+    let (mut on_screen, mut left, mut again) = (0, HashMap::new(), 0);
+    let started = Instant::now();
+    while started.elapsed() < LAG * 8 {
+        desk.pump();
+        take_bgra_surface_iosurface_id();
+        let before = Instant::now();
+        desk.shot();
+        let id = take_bgra_surface_iosurface_id();
+        if id == on_screen {
+            continue;
+        }
+        if let Some(since) = left.remove(&id).filter(|since| *since > started + LAG) {
+            assert!(before.elapsed() + (before - since) >= LAG, "surface {id} has a new frame {:?} after the window left it", before - since);
+            again += 1;
+        }
+        left.insert(on_screen, before);
+        on_screen = id;
+    }
+    assert!(again >= 2, "slots do come back: {again}");
+    testing::test_track(true, 0);
     desk.close();
 }
 
@@ -563,9 +613,13 @@ fn input_reaches_the_app() {
         moved(12.5, 20.0),
         PlatformInput::MouseDown(MouseDownEvent { button: left, position: at(12.5, 20.0), click_count: 2, modifiers: shift, ..Default::default() }),
         moved(650.0, 21.0), // outside: the press goes on there
+        moved(600.0, 21.0),
+        PlatformInput::MouseExited(MouseExitEvent { position: at(705.0, 21.0), pressed_button: Some(left), modifiers: Modifiers::default() }),
+        moved(30.0, 21.0), // and back, with no word of either
+        moved(650.0, 21.0),
         PlatformInput::MouseUp(MouseUpEvent { button: left, position: at(650.0, 21.0), click_count: 2, ..Default::default() }),
-        moved(651.0, 21.0), // no longer
         PlatformInput::Scroll(ScrollEvent { position: at(5.0, 6.0), delta: ScrollDelta::Pixels(point(px(0.0), px(-30.0))), ..Default::default() }),
+        moved(651.0, 21.0), // the press is over: not the app's
         down(key("w", Some("w")), false),
         down(key("w", Some("w")), true),
         mods(shift),
@@ -595,7 +649,11 @@ fn input_reaches_the_app() {
         json!({"event":"mouse","action":"down","button":"left","x":12.5,"y":20.0,"clicks":2,"mods":["shift"]}),
         json!({"event":"focus","focused":true}),
         json!({"event":"move","x":650.0,"y":21.0,"dx":637.5,"dy":1.0}),
+        json!({"event":"move","x":600.0,"y":21.0,"dx":-50.0,"dy":0.0}),
+        json!({"event":"move","x":30.0,"y":21.0,"dx":-570.0,"dy":0.0}),
+        json!({"event":"move","x":650.0,"y":21.0,"dx":620.0,"dy":0.0}),
         json!({"event":"mouse","action":"up","button":"left","x":650.0,"y":21.0,"clicks":2,"mods":[]}),
+        json!({"event":"leave"}),
         json!({"event":"scroll","dx":0.0,"dy":-3.0,"x":5.0,"y":6.0}),
         press("down", "w", false, &[]),
         json!({"event":"char","text":"w"}),
@@ -647,6 +705,13 @@ fn inspecting_draws_the_apps_boxes() {
     {
         assert_px(&img, x, y + BAR, want, "one pixel around each box");
     }
+    // the first thing the mouse does here is a press: nothing told of its coming
+    let (button, position) = (MouseButton::Left, point(px(305.0), px(205.0 + BAR as f32)));
+    desk.dispatch([
+        PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }),
+        PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }),
+    ]);
+    assert!(matches!(&desk.events.take()[..], [AppTabEvent::BoxPicked(b)] if b.label == "coin"));
     let position = point(px(110.0), px(70.0 + BAR as f32));
     desk.dispatch([PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() })]);
     assert_eq!(desk.read(|v| v.hovered_box().map(|b| b.label.clone())).as_deref(), Some("square"));
@@ -693,10 +758,16 @@ fn a_crash_shows_the_bar_and_restart_runs_it_again() {
     // the bar's last button
     let restart = point(px(400.0 - 40.0), px(BAR as f32 / 2.0));
     desk.click(restart);
+    let (last, mut starting) = (desk.frames(), 0);
     desk.until("the app again", |desk| {
-        desk.shot();
+        let img = desk.shot();
+        if desk.frames() == last && desk.pids.len() == 2 {
+            assert_px(&img, 390, 20 + BAR, dimmed, "the old frame stays dimmed until there is a new one");
+            starting += 1;
+        }
         desk.status() == AppStatus::Running
     });
+    assert!(starting > 0);
     assert_eq!(desk.pids.len(), 2);
     desk.fix_square(100, 60);
     assert_px(&desk.shot(), 390, 20 + BAR, GROUND, "in full light");
@@ -737,11 +808,46 @@ fn a_silent_app_is_told_from_a_hung_one() {
     assert!(closing.elapsed() >= Duration::from_millis(1900), "it was asked first");
 }
 
-// A closed tab's program that heeds neither tab.quit nor SIGTERM is killed, its children with it.
+// An engine that connects and hangs before its first frame is not responding, not starting for good:
+// this test is it, with the tab's own token and key.
 #[test]
-fn closing_ends_a_program_that_will_not_go() {
+fn an_app_that_never_draws_is_told_from_one_that_starts() {
     let mut desk = Desk::open();
-    let argv = json!(["/bin/sh", "-c", "trap '' TERM; sleep 60 & echo child $!; wait; sleep 60"]);
+    assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":["/bin/sh", "-c", "sleep 60"],"cwd":"/","title":"silent"}}))["ok"], true);
+    desk.show(true);
+    desk.until("its token", |desk| desk.token.is_some() && !desk.pids.is_empty());
+    let mut socket = UnixStream::connect(&desk.socket).unwrap();
+    let hello = json!({"id":"1","v":1,"type":"hello","token":desk.token,"app":"silent"});
+    socket.write_all(format!("{hello}\n").as_bytes()).unwrap();
+    desk.until("the hello", |desk| desk.app.is_some());
+    let service = std::ffi::CString::new(desk.service.borrow().as_ref().unwrap().name.clone()).unwrap();
+    let key: Vec<u8> = desk.keys[&TAB].as_bytes().chunks(2).map(|x| u8::from_str_radix(std::str::from_utf8(x).unwrap(), 16).unwrap()).collect();
+    // SAFETY: this process' own group; the strings and the key outlive the calls.
+    unsafe {
+        dh_frames_chan_set_proc(TAB, libc::getpgid(0), libc::getsid(0));
+        assert!(!dh_frames_connect(service.as_ptr(), key.as_ptr(), TAB, metal_handles().unwrap().device, std::ptr::null_mut(), 0).is_null());
+    }
+    desk.until("its ring", |desk| {
+        desk.shot();
+        desk.read(|v| v.surface().unwrap().ring().size().is_some())
+    });
+    let connected = Instant::now();
+    assert_eq!(desk.status(), AppStatus::Starting);
+    desk.until("the hang", |desk| desk.status() == AppStatus::NotResponding);
+    assert!((1500..5000).contains(&connected.elapsed().as_millis()), "{:?}", connected.elapsed());
+    assert_eq!(desk.reported, [("not_responding".to_string(), -1)]);
+    // the bar has its buttons: the last one starts it again
+    desk.click(point(px(400.0 - 40.0), px(BAR as f32 / 2.0)));
+    desk.until("another program", |desk| desk.pids.len() == 2);
+    assert_eq!(desk.status(), AppStatus::Starting);
+    desk.close();
+}
+
+// A closed tab's program goes on SIGTERM, what it started does not: that is killed too.
+#[test]
+fn closing_ends_all_that_a_program_started() {
+    let mut desk = Desk::open();
+    let argv = json!(["/bin/sh", "-c", "(trap '' TERM; exec sleep 60) & trap 'exit 0' TERM; echo child $!; while :; do sleep 0.02; done"]);
     assert_eq!(desk.result(json!({"new_app_tab":{"session":3,"argv":argv,"cwd":"/","title":"stubborn"}}))["ok"], true);
     desk.until("its child", |desk| desk.log().contains("\nchild "));
     let child = desk.log().lines().find_map(|l| l.strip_prefix("child ")).unwrap().parse().unwrap();
@@ -770,6 +876,63 @@ fn a_hidden_app_draws_only_when_asked() {
         desk.read(|v| v.surface().unwrap().ring().newest().is_some_and(|f| f.width == 400))
     });
     desk.close();
+}
+
+// A tab may be hidden with its view still in the window: no scene has its surface then, so the slot
+// a screenshot's frame replaces is not drawn from after it went back.
+#[test]
+fn a_hidden_tab_in_the_window_is_in_no_scene() {
+    let mut desk = Desk::open();
+    desk.start(&[]);
+    let view = desk.view().unwrap();
+    view.update(&mut desk.cx, |v, cx| v.set_visible(false, cx));
+    let sampled = |desk: &mut Desk| {
+        desk.shot();
+        take_bgra_surface_iosurface_id()
+    };
+    sampled(&mut desk);
+    for round in 0..3 {
+        let before = desk.frames();
+        let n = desk.call(json!({"app_screenshot":{"tab_id":TAB,"has_rect":false}}), "ui");
+        desk.until("the screenshot", |desk| {
+            assert_eq!(sampled(desk), 0, "round {round}: a hidden tab's surface was drawn");
+            desk.done.contains_key(&n)
+        });
+        assert!(desk.done[&n]["ok"] == true && desk.frames() > before, "a fresh frame, taken unseen");
+    }
+    view.update(&mut desk.cx, |v, cx| v.set_visible(true, cx));
+    desk.until("it on screen again", |desk| sampled(desk) != 0);
+    desk.close();
+}
+
+// A screenshot still being written when its tab closes, or its time is up, is answered then, once,
+// and leaves no file.
+#[test]
+fn a_screenshot_nobody_waits_for_any_more_leaves_nothing() {
+    let mut desk = Desk::open();
+    desk.start(&[]);
+    let ask = json!({"app_screenshot":{"tab_id":TAB,"has_rect":false}});
+    let late = desk.call(ask.clone(), "ui");
+    // (nothing is written until the tests' executor runs, and the time alone does not make it)
+    desk.cx.background_executor().scheduler_executor().scheduler().as_test().unwrap().clock().advance(Duration::from_secs(31));
+    desk.until("its end", |desk| desk.done.contains_key(&late));
+    assert_eq!((desk.done[&late]["ok"].as_bool(), desk.done[&late]["data"]["code"].as_str()), (Some(false), Some("timeout")));
+    desk.pump();
+    assert_eq!(desk.shots(), 0);
+
+    let kept = desk.result(ask.clone());
+    assert_eq!((kept["ok"].as_bool(), desk.shots()), (Some(true), 1));
+    let cut = desk.call(ask, "ui");
+    let tabs = desk.tabs.clone();
+    desk.shell.clone().update(&mut desk.cx, |shell, _| shell.shown = None);
+    tabs.update(&mut desk.cx, |tabs, cx| tabs.close(TAB, cx));
+    for _ in 0..20 {
+        desk.pump(); // (a second answer would fail there)
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(desk.done[&cut]["data"]["code"], "tab_gone");
+    assert_eq!(desk.shots(), 1, "only the one that was answered");
+    desk.gone();
 }
 
 // Quitting with an app that ignores everything: it is gone when the window is.

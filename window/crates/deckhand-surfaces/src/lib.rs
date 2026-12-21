@@ -8,6 +8,12 @@
 //!
 //! An app tab uses [`FrameRing::for_app`]; a browser tab, whose frames this process paints,
 //! [`FrameRing::local`]. Off macOS neither can be opened, and everything else is the same.
+//!
+//! A [`PixelBuffer`] comes from its ring only, which owns the slots' memory:
+//!
+//! ```compile_fail,E0624
+//! let _ = deckhand_surfaces::PixelBuffer::of_slot(1, 1, 0);
+//! ```
 
 mod ring;
 mod slot;

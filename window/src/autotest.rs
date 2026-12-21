@@ -371,6 +371,7 @@ pub trait ScriptHost {
     /// Every text the last frame drew.
     fn drawn_texts(&mut self) -> Vec<String>;
     /// The texts under the Nth node laid out at KEYPATH, `|`-joined; `None` without such a node.
+    /// `assert_node` reads both that and no text as `-`.
     fn node_texts(&mut self, keypath: &str, nth: usize) -> Option<String>;
     /// Its centre, when a click there reaches it; else why not.
     fn node_point(&mut self, keypath: &str, nth: usize) -> Result<NodePoint, String>;
@@ -803,11 +804,13 @@ impl Driver {
                 let rest = self.expand(rest, host);
                 let (path, pair) = split(rest.trim());
                 let (old, new) = pair.split_once('|').unwrap_or((pair, ""));
-                let text = fs::read_to_string(path).unwrap_or_default();
-                if old.is_empty() || !text.contains(old) {
+                // bytes: the file may be an image
+                let mut data = fs::read(path).unwrap_or_default();
+                let Some(at) = data.windows(old.len().max(1)).position(|bytes| bytes == old.as_bytes()) else {
                     return Ran::Failed(format!("replace_in_file: not found: {old}"));
-                }
-                if let Err(e) = fs::write(path, text.replacen(old, new, 1)) {
+                };
+                data.splice(at..at + old.len(), new.bytes());
+                if let Err(e) = fs::write(path, data) {
                     return Ran::Failed(format!("replace_in_file: {path}: {e}"));
                 }
             }
@@ -906,8 +909,10 @@ impl Driver {
                 words.pop();
             }
         }
+        // a variable may have been empty
+        let Some(path) = words.first() else { return Ran::Failed("usage: KEYPATH [N]".into()) };
         let nth = words.get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
-        let node = match host.node_point(words[0], nth) {
+        let node = match host.node_point(path, nth) {
             Ok(node) => node,
             Err(why) => return Ran::Missing(why),
         };
@@ -955,7 +960,7 @@ impl Driver {
                     Some((nth, texts)) if !texts.is_empty() => (nth, texts),
                     _ => (0, more),
                 };
-                let got = host.node_texts(path, nth).unwrap_or_default();
+                let got = host.node_texts(path, nth).filter(|texts| !texts.is_empty()).unwrap_or_else(|| "-".into());
                 if got == want { Ok(format!("node {path} {nth} = {got:?}")) } else { Err(format!("node {path} {nth}: got {got:?}, want {want:?}")) }
             }
             "assert_no_node" => {
@@ -1397,8 +1402,8 @@ pi_command_bg {{"type":"browser_shot","tab_id":$tab}}
 await_bg 5000
 control_command {{"type":"job_list"}}
 waitresult 3000 data.# 2
-clicknode row/open
 clicknode row/more
+clicknode row/open
 dblclicknode row/open
 rclicknode row/open
 key comma cmd
@@ -1408,6 +1413,8 @@ type Hi é
 paste a\nb
 eventually 3000
 assert_node late 3
+assert_node gone -
+assert_node blank -
 assert_no_node gone
 assert_drawn ree
 assert_state open_sessions.# 2
@@ -1429,7 +1436,7 @@ quit_window
             note = note.display()
         );
         let mut host = Mock::new(state());
-        host.nodes = HashMap::from([("row/open", "Open".into()), ("row/more", "…".into())]);
+        host.nodes = HashMap::from([("row/open", "Open".into()), ("row/more", "…".into()), ("blank", String::new())]);
         host.world = |m| {
             if m.ticks == 30 {
                 m.state["ready"] = json!(true);
@@ -1456,7 +1463,7 @@ quit_window
         let over = host.play(&mut driver);
         assert_eq!(host.failures(), Vec::<&str>::new());
         assert_eq!(over, Next::Quit { status: 0, keep_core: true });
-        assert_eq!(host.log.last().unwrap(), "done: 14 asserts, 0 failed");
+        assert_eq!(host.log.last().unwrap(), "done: 16 asserts, 0 failed");
         assert_eq!(driver.tick(&mut host), over, "it stays over");
 
         let sent = |i: usize| (host.sent[i].0, host.sent[i].1.to_string());
@@ -1467,8 +1474,8 @@ quit_window
         assert_eq!(host.sent[5..].iter().map(|s| s.0).collect::<Vec<_>>(), [ScriptCaller::Control; 3], "asked again until it had two");
 
         let click = |button: &str, n: usize| ["move".to_string()].into_iter().chain((1..=n).flat_map(|i| [format!("down {button} x{i}"), format!("up {button} x{i}")])).collect::<Vec<_>>();
-        // the pointer comes onto a veiled node first; here the click before it brought it
-        let clicks = [click("Left", 1), click("Left", 1), click("Left", 2), click("Right", 1)].concat();
+        // the pointer comes onto the veiled node first, and the click once it shows
+        let clicks = [vec!["move".to_string()], click("Left", 1), click("Left", 1), click("Left", 2), click("Right", 1)].concat();
         assert_eq!(host.input[..clicks.len()], clicks);
         assert_eq!(
             host.input[clicks.len()..],
@@ -1492,6 +1499,9 @@ assert_state ready true
 waitfor nothing 100
 waitstate 100 ready true
 clicknode nowhere
+clicknode $token
+hovernode $token
+assert_node nowhere text
 clickid nowhere
 command {nope
 command {\"type\":\"close_tab\"}
@@ -1514,6 +1524,9 @@ quit";
             "TIMEOUT waiting for nothing",
             "TIMEOUT waiting for ready = \"true\" (got \"false\")",
             "ASSERT FAILED no node nowhere 0 laid out",
+            "ASSERT FAILED usage: KEYPATH [N]",
+            "ASSERT FAILED usage: KEYPATH [N]",
+            "ASSERT FAILED node nowhere 0: got \"-\", want \"text\"",
             "ASSERT FAILED clickid no element",
             "ASSERT FAILED command parse error:",
             "TIMEOUT waiting for request 1 to finish",
@@ -1529,11 +1542,31 @@ quit";
         for (got, want) in failures.iter().zip(want) {
             assert!(got.starts_with(want), "{got} is not {want}");
         }
-        assert_eq!(host.log.last().unwrap(), "done: 5 asserts, 16 failed");
+        assert_eq!(host.log.last().unwrap(), "done: 6 asserts, 19 failed");
         // eventually, the two waits, two missing elements, the command that never finishes
         let least = ms(200 + 100 + 100) + ELEMENT_WAIT * 2 + FINISH_WAIT;
         let took = host.now.duration_since(started);
         assert!(took >= least && took < least + ms(500), "{took:?}, at least {least:?}");
+    }
+
+    /// The two edits `markdown.txt` makes to an image, whose bytes are not UTF-8.
+    #[test]
+    fn replaces_bytes_in_a_binary_file() {
+        let file = std::env::temp_dir().join(format!("deckhand-autotest-{}.png", std::process::id()));
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0bIDAT\x78\x9c\xff\xfeIDAT\xae\x42\x60\x82";
+        fs::write(&file, png).unwrap();
+        let play = |edit: &str| {
+            let mut host = Mock::new(state());
+            host.play(&mut Driver::new("s", &format!("replace_in_file {} {edit}", file.display())));
+            host.failures().join("\n")
+        };
+        assert_eq!(play("IDAT|JUNK"), "");
+        assert_eq!(fs::read(&file).unwrap(), b"\x89PNG\r\n\x1a\n\0\0\0\x0bJUNK\x78\x9c\xff\xfeIDAT\xae\x42\x60\x82", "the first one only");
+        assert_eq!(play("JUNK|IDAT"), "");
+        assert_eq!(fs::read(&file).unwrap(), png);
+        assert_eq!([play("NONE|x"), play("|x")], ["ASSERT FAILED replace_in_file: not found: NONE", "ASSERT FAILED replace_in_file: not found: "]);
+        assert_eq!(fs::read(&file).unwrap(), png);
+        fs::remove_file(&file).unwrap();
     }
 
     #[test]

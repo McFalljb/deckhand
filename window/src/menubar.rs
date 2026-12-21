@@ -2,8 +2,9 @@
 //! what a click runs are the palette's. macOS shows them in its menu bar; elsewhere the same menus
 //! are what gpui-component's `AppMenuBar` draws.
 //!
-//! What is not in `ACTIONS` is either the platform's own (Hide, Minimize...) or an edit action that
-//! goes to whatever has the keyboard, as its key does.
+//! What is not in `ACTIONS` is the platform's own (Hide, Minimize...), an edit action that goes to
+//! whatever has the keyboard, as its key does, or one of the window's commands that only a menu has
+//! (Find next...). Every item has a stable id, the Odin window's: `MenuState` and scenes name it.
 #![allow(dead_code, reason = "app.rs wires this in Wave 2B")]
 
 use std::{collections::HashSet, rc::Rc};
@@ -31,18 +32,23 @@ impl RunAction {
     }
 }
 
-actions!(deckhand_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, FullScreen, BringAllToFront, EmergencyUiReset]);
+actions!(deckhand_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, FullScreen, BringAllToFront, EmergencyUiReset, FindReplace, FindNext, FindPrevious, ShowSettingsTab]);
 
 /// What a menu or a shortcut asks of the window. The rest is done here.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MenuCommand {
     Run(&'static ActionSpec),
+    /// "Find and replace…" in the file on screen.
+    FindReplace,
+    /// The next match of the file's or the terminal's search, and the one before.
+    FindNext,
+    FindPrevious,
     About,
     /// `ProtectedHostLayer::emergency_reset`.
     EmergencyReset,
 }
 
-/// What the items show, by action id.
+/// What the items show, by item id: an action's own, or the one in `MENUS`.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct MenuState {
     pub checked: HashSet<&'static str>,
@@ -52,6 +58,7 @@ pub struct MenuState {
 }
 
 impl MenuState {
+    /// Of an action or another command of the window's, which waits while `blocked`.
     fn enabled(&self, id: &str) -> bool {
         id == "quit" || !self.blocked && !self.disabled.contains(id)
     }
@@ -92,6 +99,18 @@ pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, r
             command(cx, MenuCommand::Run(action.spec()));
         }
     });
+    // the window's commands, which wait as the actions do
+    fn on_window_command<A: Action>(cx: &mut App, id: &'static str, run: MenuCommand) {
+        cx.on_action(move |_: &A, cx| {
+            if cx.global::<MenuBar>().state.enabled(id) {
+                command(cx, run);
+            }
+        });
+    }
+    on_window_command::<FindReplace>(cx, "find_replace", MenuCommand::FindReplace);
+    on_window_command::<FindNext>(cx, "find_next", MenuCommand::FindNext);
+    on_window_command::<FindPrevious>(cx, "find_prev", MenuCommand::FindPrevious);
+    on_window_command::<ShowSettingsTab>(cx, "settings_tab", MenuCommand::Run(action("settings").expect("it is in ACTIONS")));
     cx.on_action(|_: &About, cx| command(cx, MenuCommand::About));
     cx.on_action(|_: &EmergencyUiReset, cx| command(cx, MenuCommand::EmergencyReset));
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -110,6 +129,18 @@ pub fn update(cx: &mut App, state: MenuState) {
         cx.global_mut::<MenuBar>().state = state;
         show(cx);
     }
+}
+
+/// Whether the item `id` is enabled and checked now; `None` when the menus have no such item.
+pub fn item_state(cx: &App, id: &str) -> Option<(bool, bool)> {
+    fn find(items: &[Item], id: &str, state: &MenuState) -> Option<(bool, bool)> {
+        items.iter().find_map(|item| match item {
+            Sub(_, items) => find(items, id, state),
+            _ => item.id().filter(|own| *own == id).map(|_| item.shown(state)),
+        })
+    }
+    let state = &cx.global::<MenuBar>().state;
+    MENUS.iter().find_map(|(_, items)| find(items, id, state))
 }
 
 fn show(cx: &mut App) {
@@ -133,7 +164,15 @@ pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) 
             bindings.extend(parse(&keys, Box::new(run)));
         }
     }
-    let own: [(&str, Box<dyn Action>); 4] = [("cmd-h", Box::new(Hide)), ("alt-cmd-h", Box::new(HideOthers)), ("cmd-m", Box::new(Minimize)), ("ctrl-cmd-f", Box::new(FullScreen))];
+    let own: [(&str, Box<dyn Action>); 7] = [
+        ("cmd-h", Box::new(Hide)),
+        ("alt-cmd-h", Box::new(HideOthers)),
+        ("cmd-m", Box::new(Minimize)),
+        ("ctrl-cmd-f", Box::new(FullScreen)),
+        ("alt-cmd-f", Box::new(FindReplace)),
+        ("cmd-g", Box::new(FindNext)),
+        ("shift-cmd-g", Box::new(FindPrevious)),
+    ];
     bindings.extend(own.into_iter().filter_map(|(keys, action)| parse(keys, action)));
     bindings
 }
@@ -144,10 +183,19 @@ fn as_typed(keys: &str) -> Option<String> {
     if keys == "cmd-+" {
         return Some("cmd-=".into());
     }
-    let (mods, plain) = keys.rsplit_once('-').filter(|(mods, key)| !key.is_empty() && mods.split('-').any(|m| m == "shift"))?;
-    let (_, shifted) = [("]", "}"), ("[", "{"), ("\\", "|"), ("`", "~"), ("/", "?"), (".", ">"), (",", "<"), ("=", "+"), (";", ":"), ("'", "\"")].into_iter().find(|(key, _)| *key == plain)?;
-    let mods: Vec<&str> = mods.split('-').filter(|m| *m != "shift").collect();
-    Some(format!("{}-{shifted}", mods.join("-")))
+    // the last key may be the separator itself: `shift-cmd--`
+    let (mods, plain) = match keys.strip_suffix("--") {
+        Some(mods) => (mods, "-"),
+        None => keys.rsplit_once('-')?,
+    };
+    let (_, shifted) =
+        [("]", "}"), ("[", "{"), ("\\", "|"), ("`", "~"), ("/", "?"), (".", ">"), (",", "<"), ("=", "+"), ("-", "_"), (";", ":"), ("'", "\"")].into_iter().find(|(key, _)| *key == plain)?;
+    let mut parts: Vec<&str> = mods.split('-').filter(|m| *m != "shift").collect();
+    if parts.len() == mods.split('-').count() {
+        return None; // no Shift in it
+    }
+    parts.push(shifted);
+    Some(parts.join("-"))
 }
 
 // ---- the table ----
@@ -157,30 +205,48 @@ enum Item {
     Run(&'static str),
     /// The same under the menu's wording.
     Titled(&'static str, &'static str),
-    /// The platform's, or this window's own.
-    Own(&'static str, fn() -> Box<dyn Action>),
+    /// By id and title: the window's command that is not in `ACTIONS`. It waits as they do.
+    Window(&'static str, &'static str, fn() -> Box<dyn Action>),
+    /// The platform's, or one that never waits.
+    Own(&'static str, &'static str, fn() -> Box<dyn Action>),
     /// Goes to what has the keyboard.
-    Edit(&'static str, fn() -> Box<dyn Action>, OsAction),
+    Edit(&'static str, &'static str, fn() -> Box<dyn Action>, OsAction),
     Sub(&'static str, &'static [Item]),
     Separator,
 }
 
-use Item::{Edit, Own, Run, Separator, Sub, Titled};
+use Item::{Edit, Own, Run, Separator, Sub, Titled, Window};
+
+impl Item {
+    fn id(&self) -> Option<&'static str> {
+        match self {
+            Run(id) | Titled(id, _) | Window(id, ..) | Own(id, ..) | Edit(id, ..) => Some(id),
+            Sub(..) | Separator => None,
+        }
+    }
+
+    /// Whether it is enabled and checked.
+    fn shown(&self, state: &MenuState) -> (bool, bool) {
+        let Some(id) = self.id() else { return (true, false) };
+        let enabled = if let Own(..) | Edit(..) = self { !state.disabled.contains(id) } else { state.enabled(id) };
+        (enabled, state.checked.contains(id))
+    }
+}
 
 const MENUS: &[(&str, &[Item])] = &[
     (
         "Deckhand",
         &[
-            Own("About Deckhand", || Box::new(About)),
+            Own("about", "About Deckhand", || Box::new(About)),
             Run("check_updates"),
             Separator,
             Run("settings"),
             Run("setup"),
             Run("edit_ui"),
             Separator,
-            Own("Hide Deckhand", || Box::new(Hide)),
-            Own("Hide Others", || Box::new(HideOthers)),
-            Own("Show All", || Box::new(ShowAll)),
+            Own("hide", "Hide Deckhand", || Box::new(Hide)),
+            Own("hide_others", "Hide Others", || Box::new(HideOthers)),
+            Own("show_all", "Show All", || Box::new(ShowAll)),
             Separator,
             Run("quit"),
             Run("quit_stop_sessions"),
@@ -211,16 +277,19 @@ const MENUS: &[(&str, &[Item])] = &[
     (
         "Edit",
         &[
-            Edit("Undo", || Box::new(input::Undo), OsAction::Undo),
-            Edit("Redo", || Box::new(input::Redo), OsAction::Redo),
+            Edit("undo", "Undo", || Box::new(input::Undo), OsAction::Undo),
+            Edit("redo", "Redo", || Box::new(input::Redo), OsAction::Redo),
             Separator,
-            Edit("Cut", || Box::new(input::Cut), OsAction::Cut),
-            Edit("Copy", || Box::new(input::Copy), OsAction::Copy),
-            Edit("Paste", || Box::new(input::Paste), OsAction::Paste),
-            Edit("Select All", || Box::new(input::SelectAll), OsAction::SelectAll),
+            Edit("cut", "Cut", || Box::new(input::Cut), OsAction::Cut),
+            Edit("copy", "Copy", || Box::new(input::Copy), OsAction::Copy),
+            Edit("paste", "Paste", || Box::new(input::Paste), OsAction::Paste),
+            Edit("select_all", "Select All", || Box::new(input::SelectAll), OsAction::SelectAll),
             Run("select_all_occurrences"),
             Separator,
             Titled("find_in_file", "Find…"),
+            Window("find_replace", "Find and replace…", || Box::new(FindReplace)),
+            Window("find_next", "Find next", || Box::new(FindNext)),
+            Window("find_prev", "Find previous", || Box::new(FindPrevious)),
             Titled("search_project", "Project Search…"),
             Titled("browser_find", "Find in page"),
             Run("term_find"),
@@ -240,6 +309,7 @@ const MENUS: &[(&str, &[Item])] = &[
             Titled("toggle_left", "Toggle Sidebar"),
             Titled("toggle_right", "Toggle Inspector"),
             Sub("Mode", &[Titled("show_sessions", "Desk"), Titled("show_files", "IDE"), Titled("show_jobs", "Jobs"), Titled("toggle_agent", "Atlas"), Titled("show_mods", "Mods")]),
+            Window("settings_tab", "Settings", || Box::new(ShowSettingsTab)),
             Run("attention_view"),
             Run("deck_view"),
             Run("show_fleet"),
@@ -281,7 +351,7 @@ const MENUS: &[(&str, &[Item])] = &[
             Titled("browser_devtools", "Developer tools"),
             Run("inspect_ui"),
             Separator,
-            Own("Toggle Full Screen", || Box::new(FullScreen)),
+            Own("full_screen", "Toggle Full Screen", || Box::new(FullScreen)),
         ],
     ),
     (
@@ -308,8 +378,8 @@ const MENUS: &[(&str, &[Item])] = &[
     (
         "Window",
         &[
-            Own("Minimize", || Box::new(Minimize)),
-            Own("Zoom", || Box::new(Zoom)),
+            Own("minimize", "Minimize", || Box::new(Minimize)),
+            Own("zoom", "Zoom", || Box::new(Zoom)),
             Separator,
             Run("next_tab"),
             Run("prev_tab"),
@@ -324,7 +394,7 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("move_tab_up"),
             Run("move_tab_down"),
             Separator,
-            Own("Bring All to Front", || Box::new(BringAllToFront)),
+            Own("front", "Bring All to Front", || Box::new(BringAllToFront)),
         ],
     ),
     (
@@ -334,7 +404,7 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("shortcuts"),
             Separator,
             // the chord is the protected layer's own, not a binding a menu could show
-            Own("Emergency UI Reset (⌃⌥⇧Esc)", || Box::new(EmergencyUiReset)),
+            Own("emergency_reset", "Emergency UI Reset (⌃⌥⇧Esc)", || Box::new(EmergencyUiReset)),
         ],
     ),
 ];
@@ -344,20 +414,17 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
 }
 
 fn menu_item(item: &Item, state: &MenuState) -> MenuItem {
-    let own = |name: &'static str, action, os_action| MenuItem::Action { name: name.into(), action, os_action, checked: false, disabled: false };
+    let run = |id: &str| RunAction::new(id).unwrap_or_else(|| panic!("the menus name {id}, which is not in ACTIONS"));
+    let (enabled, checked) = item.shown(state);
+    let shown = |name: &'static str, action, os_action| MenuItem::Action { name: name.into(), action, os_action, checked, disabled: !enabled };
     match item {
-        Run(id) => run_item(id, None, state),
-        Titled(id, title) => run_item(id, Some(title), state),
-        Own(name, action) => own(name, action(), None),
-        Edit(name, action, os) => own(name, action(), Some(*os)),
-        Sub(name, items) => MenuItem::submenu(Menu::new(*name).items(items.iter().map(|i| menu_item(i, state)))),
+        Run(id) => shown(run(id).spec().label, Box::new(run(id)), None),
+        Titled(id, title) => shown(title, Box::new(run(id)), None),
+        Window(_, title, action) | Own(_, title, action) => shown(title, action(), None),
+        Edit(_, title, action, os) => shown(title, action(), Some(*os)),
+        Sub(title, items) => MenuItem::submenu(Menu::new(*title).items(items.iter().map(|i| menu_item(i, state)))),
         Separator => MenuItem::separator(),
     }
-}
-
-fn run_item(id: &str, title: Option<&'static str>, state: &MenuState) -> MenuItem {
-    let run = RunAction::new(id).unwrap_or_else(|| panic!("the menus name {id}, which is not in ACTIONS"));
-    MenuItem::action(title.unwrap_or(run.spec().label), run).checked(state.checked.contains(id)).disabled(!state.enabled(id))
 }
 
 #[cfg(test)]
@@ -411,16 +478,40 @@ mod tests {
         }
     }
 
-    /// The menus offer every action the Odin window's do, but for the looks that are gone.
+    fn ids() -> Vec<&'static str> {
+        fn walk(items: &'static [Item], out: &mut Vec<&'static str>) {
+            for item in items {
+                out.extend(item.id());
+                if let Sub(_, items) = item {
+                    walk(items, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        MENUS.iter().for_each(|(_, items)| walk(items, &mut out));
+        out
+    }
+
+    /// The menus offer every item the Odin window's do, by its id, but for the looks that are gone:
+    /// the actions, and the ones that are not (`id = "find_next"`).
     #[test]
     fn covers_the_odin_menu_bar() {
         let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/menubar.odin")).unwrap();
         let table = source.split_once("MENUBAR := ").unwrap().1.split_once("\n}\n").unwrap().0;
-        let odin: Vec<&str> = table.split("action = \"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
-        assert!(odin.len() > 90, "found only {} actions", odin.len());
-        let ours: HashSet<&str> = flat(menus(&MenuState::default())).iter().filter_map(|i| run_id(i.1.as_ref())).collect();
-        let missing: Vec<&str> = odin.into_iter().filter(|id| !ours.contains(id) && !matches!(*id, "look_study06" | "look_graphite")).collect();
+        let named = |key: &str| table.split(key).skip(1).map(|rest| rest.split('"').next().unwrap()).collect::<Vec<&str>>();
+        let (actions, own) = (named("action = \""), named("{id = \""));
+        assert!(actions.len() > 90 && own.len() > 15, "found only {} actions and {} others", actions.len(), own.len());
+        let ours = ids();
+        assert_eq!(ours.iter().collect::<HashSet<_>>().len(), ours.len(), "two items have one id");
+        let gone = |id: &str| matches!(id, "look_study06" | "look_graphite");
+        let missing: Vec<&str> = actions.into_iter().chain(own).filter(|id| !ours.contains(id) && !gone(id)).collect();
         assert_eq!(missing, Vec::<&str>::new());
+
+        // and what the scene about the menus asks for
+        let scene = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/scripts/menu.txt")).unwrap();
+        let asked: Vec<&str> = scene.lines().filter_map(|l| l.strip_prefix("assert_menu ").or(l.strip_prefix("menu "))).map(|l| l.split(' ').next().unwrap()).collect();
+        assert!(asked.contains(&"find_next") && asked.contains(&"settings_tab"));
+        assert_eq!(asked.into_iter().filter(|id| !ours.contains(id) && !gone(id)).collect::<Vec<_>>(), Vec::<&str>::new());
     }
 
     #[test]
@@ -444,6 +535,10 @@ mod tests {
             let press = Keystroke::parse(typed).unwrap();
             assert!(bindings.iter().any(|b| run_id(b.action()) == Some(id) && press.should_match(&b.keystrokes()[0])), "{typed} does not run {id}");
         }
+        for (keys, action) in [("alt-cmd-f", &FindReplace as &dyn Action), ("cmd-g", &FindNext), ("shift-cmd-g", &FindPrevious)] {
+            let press = Keystroke::parse(keys).unwrap();
+            assert!(bindings.iter().any(|b| b.action().partial_eq(action) && press.should_match(&b.keystrokes()[0])), "{keys} does not run {}", action.name());
+        }
         // the user's keys.json: another key, none, and one that does not parse
         let users = |spec: &ActionSpec| match spec.id {
             "palette" => Some("cmd-shift-p".into()),
@@ -454,6 +549,27 @@ mod tests {
         let custom = cx.update(|cx| key_bindings(cx, users));
         let of = |id| custom.iter().filter(|b| run_id(b.action()) == Some(id)).map(|b| b.keystrokes()[0].inner().clone()).collect::<Vec<_>>();
         assert_eq!((of("palette"), of("quit"), of("settings")), (vec![Keystroke::parse("cmd-shift-p").unwrap()], vec![], vec![]));
+    }
+
+    #[test]
+    fn a_shifted_punctuation_key_is_bound_as_typed_too() {
+        for (keys, typed) in [
+            ("shift-cmd-]", Some("cmd-}")),
+            ("alt-shift-cmd-`", Some("alt-cmd-~")),
+            ("shift-cmd--", Some("cmd-_")),
+            ("shift--", Some("_")),
+            ("cmd-+", Some("cmd-=")),
+            ("cmd--", None),
+            ("cmd-]", None),
+            ("shift-cmd-n", None),
+            ("-", None),
+        ] {
+            assert_eq!(as_typed(keys).as_deref(), typed, "{keys}");
+        }
+        let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+        let bindings = cx.update(|cx| key_bindings(cx, |spec| (spec.id == "text_smaller").then(|| "shift-cmd--".into())));
+        let press = Keystroke::parse("cmd-_").unwrap();
+        assert!(bindings.iter().any(|b| run_id(b.action()) == Some("text_smaller") && press.should_match(&b.keystrokes()[0])));
     }
 
     #[test]
@@ -475,12 +591,30 @@ mod tests {
         let state = MenuState { checked: HashSet::from(["toggle_left"]), disabled: HashSet::from(["save_file"]), blocked: false };
         let shown = |state: &MenuState, id: &str| flat(menus(state)).into_iter().find(|i| run_id(i.1.as_ref()) == Some(id)).map(|i| (i.2, i.3)).unwrap();
         assert_eq!([shown(&state, "toggle_left"), shown(&state, "save_file"), shown(&state, "palette")], [(true, false), (false, true), (false, false)]);
-        let blocked = MenuState { blocked: true, ..state };
+        let blocked = MenuState { blocked: true, ..state.clone() };
         assert_eq!([shown(&blocked, "palette"), shown(&blocked, "quit")], [(false, true), (false, false)]);
 
-        cx.update(|cx| update(cx, blocked));
+        cx.update(|cx| update(cx, state.clone()));
+        let item = |cx: &mut HeadlessAppContext, id: &str| cx.update(|cx| item_state(cx, id));
+        assert_eq!(["toggle_left", "save_file", "find_next", "undo", "nope"].map(|id| item(&mut cx, id)), [Some((true, true)), Some((false, false)), Some((true, false)), Some((true, false)), None]);
+        for (action, want) in [
+            (Box::new(FindReplace) as Box<dyn Action>, MenuCommand::FindReplace),
+            (Box::new(FindNext), MenuCommand::FindNext),
+            (Box::new(FindPrevious), MenuCommand::FindPrevious),
+            (Box::new(ShowSettingsTab), MenuCommand::Run(action("settings").unwrap())),
+        ] {
+            cx.update(|cx| cx.dispatch_action(action.as_ref()));
+            assert_eq!(ran.take(), [want]);
+        }
+        let no_match = MenuState { disabled: HashSet::from(["find_next", "undo"]), ..Default::default() };
+        cx.update(|cx| update(cx, no_match));
+        assert_eq!(["find_next", "undo", "find_prev"].map(|id| item(&mut cx, id)), [Some((false, false)), Some((false, false)), Some((true, false))]);
+
+        cx.update(|cx| update(cx, blocked.clone()));
+        assert_eq!(["find_prev", "settings_tab", "undo", "about"].map(|id| item(&mut cx, id).unwrap().0), [false, false, true, true]);
         for (action, want) in [
             (Box::new(RunAction { id: "palette" }) as Box<dyn Action>, vec![]),
+            (Box::new(FindNext), vec![]),
             (Box::new(RunAction { id: "quit" }), vec![MenuCommand::Run(action("quit").unwrap())]),
             (Box::new(About), vec![MenuCommand::About]),
             (Box::new(EmergencyUiReset), vec![MenuCommand::EmergencyReset]),
@@ -490,6 +624,120 @@ mod tests {
         }
         // what a window without a native menu bar draws
         assert_eq!(cx.update(|cx| GlobalState::global(cx).app_menus().len()), MENUS.len());
+        // the same state again builds nothing
+        let built = |cx: &mut HeadlessAppContext, state: MenuState| {
+            cx.update(|cx| {
+                GlobalState::global_mut(cx).set_app_menus(Vec::new());
+                update(cx, state);
+                !GlobalState::global(cx).app_menus().is_empty()
+            })
+        };
+        assert_eq!([built(&mut cx, blocked), built(&mut cx, MenuState::default())], [false, true]);
+    }
+
+    /// The menu bar AppKit has after `set_menus`, as AppKit validates it. AppKit needs the main
+    /// thread, which the test harness keeps: a second process of this test does it at its exit.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_native_menu_bar_follows_the_state() {
+        const CHILD: &str = "native-menu-bar";
+        const PASSED: &str = "the native menu bar is right";
+        if std::env::args().any(|arg| arg == CHILD) {
+            extern "C" fn at_exit() {
+                native::check();
+                println!("{PASSED}");
+            }
+            assert_eq!(unsafe { libc::atexit(at_exit) }, 0);
+            return;
+        }
+        let name = std::thread::current().name().unwrap().to_string();
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).args([&name, "--exact", "--nocapture", "--skip", CHILD]).output().unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && out.contains(PASSED), "{}\n{out}\n{}", child.status, String::from_utf8_lossy(&child.stderr));
+    }
+
+    #[cfg(target_os = "macos")]
+    mod native {
+        use std::ffi::c_void;
+
+        use gpui_kit::{Keymap, Platform};
+        use objc2::{
+            msg_send,
+            rc::Retained,
+            runtime::{AnyClass, AnyObject, Bool},
+        };
+
+        use super::*;
+
+        struct Shown {
+            title: String,
+            key: String,
+            tag: isize,
+            enabled: bool,
+        }
+
+        /// Every item of the menu bar with an action, after AppKit asked the delegate about it.
+        unsafe fn items(menu: *mut AnyObject, out: &mut Vec<Shown>) {
+            unsafe {
+                let text = |s: *mut AnyObject| {
+                    let utf8: *const std::ffi::c_char = msg_send![s, UTF8String];
+                    std::ffi::CStr::from_ptr(utf8).to_str().unwrap().to_string()
+                };
+                let _: () = msg_send![menu, update];
+                let n: isize = msg_send![menu, numberOfItems];
+                for i in 0..n {
+                    let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+                    let sub: *mut AnyObject = msg_send![item, submenu];
+                    let separator: Bool = msg_send![item, isSeparatorItem];
+                    if !sub.is_null() {
+                        items(sub, out);
+                    } else if !separator.as_bool() {
+                        let enabled: Bool = msg_send![item, isEnabled];
+                        out.push(Shown { title: text(msg_send![item, title]), key: text(msg_send![item, keyEquivalent]), tag: msg_send![item, tag], enabled: enabled.as_bool() });
+                    }
+                }
+            }
+        }
+
+        pub fn check() {
+            let platform: Rc<dyn Platform> = gpui_kit::platform::current_platform(true);
+            // every action has a listener, as `RunAction` has once `install` ran
+            platform.on_validate_app_menu_command(Box::new(|_| true));
+            let app: *mut AnyObject = unsafe { msg_send![AnyClass::get(c"GPUIApplication").unwrap(), sharedApplication] };
+            // `Platform::run` makes the delegate, and does not return: this is the same one
+            let delegate: Retained<AnyObject> = unsafe { msg_send![AnyClass::get(c"GPUIApplicationDelegate").unwrap(), new] };
+            unsafe {
+                let ivar = delegate.class().instance_variable(c"platform").unwrap();
+                *ivar.load_ptr::<*mut c_void>(&delegate) = Rc::as_ptr(&platform).cast::<c_void>().cast_mut();
+                let _: () = msg_send![app, setDelegate: &*delegate];
+            }
+            let keymap = Keymap::new(ACTIONS.iter().filter_map(|a| Some(KeyBinding::new(a.default_shortcut?, RunAction { id: a.id }, None))).collect());
+            let shown = |state: &MenuState| {
+                platform.set_menus(menus(state), &keymap);
+                let mut out = Vec::new();
+                unsafe { items(msg_send![app, mainMenu], &mut out) };
+                out.retain(|item| !item.title.is_empty());
+                out
+            };
+            let want = |state: &MenuState| flat(menus(state)).into_iter().map(|(title, _, _, disabled)| (title, !disabled)).collect::<Vec<_>>();
+
+            let blocked = MenuState { blocked: true, ..Default::default() };
+            let some = MenuState { disabled: HashSet::from(["save_file", "find_next", "undo", "copy"]), ..Default::default() };
+            for state in [MenuState::default(), blocked, some, MenuState::default()] {
+                for _ in 0..20 {
+                    let items = shown(&state);
+                    let got: Vec<_> = items.iter().map(|i| (i.title.clone(), i.enabled)).collect();
+                    assert_eq!(got, want(&state), "{state:?}");
+                    // an item's tag is its action's place in the platform's list: that never grows
+                    assert_eq!(items.iter().map(|i| i.tag).collect::<Vec<_>>(), (0..items.len() as isize).collect::<Vec<_>>());
+                }
+            }
+            let items = shown(&MenuState::default());
+            assert_eq!(items.iter().find(|i| i.title == action("zoom_pane").unwrap().label).unwrap().key, "\r");
+            for item in &items {
+                assert!(item.key.chars().count() <= 1, "{}: AppKit matches {:?} to no key", item.title, item.key);
+            }
+        }
     }
 
     #[test]

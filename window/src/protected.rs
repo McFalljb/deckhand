@@ -15,6 +15,9 @@
 //!   There is no action, command or public method that answers, and an [`Answer`] cannot be made
 //!   outside this file. A grant also needs [`ProtectedHostLayer::check`] to hold right then.
 //!
+//! The provenance badges ([`ProtectedHostLayer::set_origin_labels`]) are drawn after every deferred
+//! layer of the content too, under the prompt.
+//!
 //! Its colours are a shipped theme's, never the active one, which a user file or a mod may have made
 //! unreadable. `ctrl-alt-shift-escape` ([`ProtectedEvent::EmergencyReset`]) is read before any keymap,
 //! prompt up or not.
@@ -30,7 +33,7 @@ use std::{
 
 use deckhand_kit::theme::{ActiveTheme, DEFAULT_THEME, DeckhandTheme, Palette, ThemeAppearance, ThemeRegistry};
 use gpui_kit::{
-    AnyView, App, BackGestureEvent, Bounds, Context, EventEmitter, FileDropEvent, FocusHandle, Focusable, FontWeight, Hitbox, HitboxBehavior, Hsla, KeyDownEvent, KeyUpEvent, Keystroke,
+    AnyElement, AnyView, App, BackGestureEvent, Bounds, Context, EventEmitter, FileDropEvent, FocusHandle, Focusable, FontWeight, Hitbox, HitboxBehavior, Hsla, KeyDownEvent, KeyUpEvent, Keystroke,
     LongPressEvent, Modifiers, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent, PinchEvent, Pixels, Point, PromptLevel, PromptResponse, Role,
     ScrollEvent, ScrollHandle, Subscription, TouchDragEvent, WeakEntity, Window, canvas, deferred, div, point, prelude::*, px,
 };
@@ -41,6 +44,9 @@ use serde_json::{Value, json};
 pub const ARM_DELAY: Duration = Duration::from_millis(500);
 /// A held reset chord is one reset.
 const RESET_REPEAT: Duration = Duration::from_secs(1);
+/// GPUI draws deferred layers in rounds, each one's nested layers in the next, and allows this many
+/// (it panics past them). What is last in the last round is over everything the content can draw.
+const DEFERRED_ROUNDS: usize = 10;
 const CARD_WIDTH: f32 = 540.;
 const MARGIN: f32 = 16.;
 
@@ -62,8 +68,41 @@ impl Origin {
         match self {
             Self::Bundled => "Bundled".into(),
             Self::UserOverride => "User Override".into(),
-            Self::Mod(id) => format!("Third-Party Mod: {}", visible(id)),
-            Self::Remote(host) => format!("Remote: {}", visible(host)),
+            Self::Mod(id) => format!("Third-Party Mod: {}", one_line(id)),
+            Self::Remote(host) => format!("Remote: {}", one_line(host)),
+        }
+    }
+}
+
+/// Who sent a command, as the core authenticated it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Asker {
+    /// Its kind on the wire (`control`, `mod`, `panel`...).
+    pub kind: String,
+    /// Kind `mod`: which one. Empty when the source does not say.
+    pub mod_id: String,
+}
+
+impl Asker {
+    /// The state stream's `Caller` object, or the kind alone, as `get_state` and the attention view
+    /// have it. `None` for a caller nobody set.
+    fn from_json(v: &Value) -> Option<Self> {
+        let text = |key: &str| v.get(key).and_then(Value::as_str);
+        let kind = v.as_str().or_else(|| text("kind")).filter(|kind| !matches!(*kind, "" | "none"))?;
+        Some(Self { kind: kind.into(), mod_id: text("mod_id").unwrap_or_default().into() })
+    }
+
+    fn text(&self) -> String {
+        match self.kind.as_str() {
+            "ui" => "You, in Deckhand".into(),
+            "control" => "An agent or script with a control token".into(),
+            "panel" => "An agent in one of your tabs".into(),
+            "mod" if !self.mod_id.is_empty() => format!("The mod {}", one_line(&self.mod_id)),
+            "mod" => "A mod".into(),
+            "script" => "A script".into(),
+            "app" => "An app tab".into(),
+            "tab_host" => "A web page or app tab".into(),
+            other => one_line(other),
         }
     }
 }
@@ -76,8 +115,8 @@ pub struct Confirmation {
     pub id: u64,
     /// The core's question, shown whole.
     pub summary: String,
-    /// The caller's kind on the wire (`control`, `mod`, `panel`...), when the source has it.
-    pub caller: Option<String>,
+    /// Who asked, when the source has it.
+    pub caller: Option<Asker>,
     /// The command's class (`delete`, `tab_close`...).
     pub class: String,
     pub origin: Origin,
@@ -85,9 +124,15 @@ pub struct Confirmation {
 
 impl Confirmation {
     /// One entry of the state's `pending_confirmations` or the attention view's `confirmations`.
+    /// A mod the core names as the caller is the origin, whatever `origin` is.
     pub fn from_json(v: &Value, origin: Origin) -> Option<Self> {
         let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
-        Some(Self { id: v.get("id")?.as_u64().filter(|id| *id != 0)?, summary: text("summary")?, caller: text("caller"), class: text("class").unwrap_or_default(), origin })
+        let caller = v.get("caller").and_then(Asker::from_json);
+        let origin = match &caller {
+            Some(asker) if asker.kind == "mod" && !asker.mod_id.is_empty() => Origin::Mod(asker.mod_id.clone()),
+            _ => origin,
+        };
+        Some(Self { id: v.get("id")?.as_u64().filter(|id| *id != 0)?, summary: text("summary")?, caller, class: text("class").unwrap_or_default(), origin })
     }
 }
 
@@ -178,7 +223,7 @@ impl Prompt {
     fn title(&self) -> String {
         match self {
             Self::Confirmation(_) => "Confirm this action?".into(),
-            Self::ModReview(m) => format!("Approve the mod {}?", visible(&m.id)),
+            Self::ModReview(m) => format!("Approve the mod {}?", one_line(&m.id)),
             Self::Quit(q) if q.loses_work() => "Close with unsaved changes?".into(),
             Self::Quit(_) => "Close Deckhand's window?".into(),
         }
@@ -189,6 +234,14 @@ impl Prompt {
             Self::Confirmation(c) => c.origin.clone(),
             Self::ModReview(m) => Origin::Mod(m.id.clone()),
             Self::Quit(_) => Origin::Bundled,
+        }
+    }
+
+    /// What must be on screen whatever else the prompt says: it is never in the part that scrolls.
+    fn pinned_warning(&self) -> Option<&'static str> {
+        match self {
+            Self::ModReview(m) if m.capabilities.iter().any(|c| c == "exec") => capability_text("exec").map(|(text, _)| text),
+            _ => None,
         }
     }
 
@@ -242,19 +295,6 @@ pub fn capability_text(name: &str) -> Option<(&'static str, bool)> {
     })
 }
 
-fn caller_text(kind: &str) -> String {
-    match kind {
-        "ui" => "You, in Deckhand".into(),
-        "control" => "An agent or script with a control token".into(),
-        "panel" => "An agent in one of your tabs".into(),
-        "mod" => "A mod".into(),
-        "script" => "A script".into(),
-        "app" => "An app tab".into(),
-        "tab_host" => "A web page or app tab".into(),
-        other => visible(other),
-    }
-}
-
 /// `text` as written, with every character that would be invisible, or would reorder the ones
 /// around it, spelled out: what the user reads is what is there.
 fn visible(text: &str) -> String {
@@ -265,6 +305,13 @@ fn visible(text: &str) -> String {
         if hidden { out.extend(c.escape_unicode()) } else { out.push(c) }
     }
     out
+}
+
+/// [`visible`] for a name, a version or another fact of one line: every run of white space, line
+/// breaks and control characters is one space, so it cannot push what follows it away.
+fn one_line(text: &str) -> String {
+    let words = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty());
+    visible(&words.collect::<Vec<_>>().join(" "))
 }
 
 // ---- what comes of it ----
@@ -317,7 +364,7 @@ pub enum Breach {
     /// It does not cover the window exactly.
     NotFullWindow,
     Clipped,
-    /// Part of the card or its buttons is outside the window.
+    /// Part of the card, its buttons or its pinned warning is outside the window.
     OffScreen,
     /// Something above it takes the pointer.
     Covered,
@@ -339,6 +386,10 @@ struct Painted {
     mask: Bounds<Pixels>,
     hitbox: Hitbox,
     card: Bounds<Pixels>,
+    /// [`Prompt::pinned_warning`]'s.
+    warning: Option<Bounds<Pixels>>,
+    /// It says that there is more to scroll to.
+    more: bool,
     buttons: Vec<(Choice, Bounds<Pixels>)>,
 }
 
@@ -351,10 +402,13 @@ pub struct OriginLabel {
 }
 
 /// See the module's documentation. Create one per window, around everything the window shows, with
-/// no key listener on an element above it (that one would get a prompt's keys first), and subscribe to its [`ProtectedEvent`]s.
+/// no key listener on an element above it (that one would get a prompt's keys first) and not in a
+/// deferred element (see [`DEFERRED_ROUNDS`]), and subscribe to its [`ProtectedEvent`]s.
 pub struct ProtectedHostLayer {
     content: AnyView,
     focus: FocusHandle,
+    /// What had the focus when the first prompt came up, and gets it back after the last.
+    focus_before: Option<FocusHandle>,
     look: Arc<DeckhandTheme>,
     labels: Vec<OriginLabel>,
     /// The first is on screen. A new one waits its turn: it never replaces what is being read.
@@ -402,6 +456,7 @@ impl ProtectedHostLayer {
         Self {
             content: content.into(),
             focus: cx.focus_handle(),
+            focus_before: None,
             look: ThemeRegistry::builtin().get(DEFAULT_THEME).expect("the default look ships").clone(),
             labels: Vec::new(),
             queue: VecDeque::new(),
@@ -434,6 +489,10 @@ impl ProtectedHostLayer {
         let at = self.queue.iter().position(|p| p.prompt.key() == prompt.key());
         if at.is_some_and(|i| self.queue[i].prompt == prompt) {
             return;
+        }
+        // The layer's own: the last prompt was only just answered, and has not given it back yet.
+        if !self.is_active() && !self.focus.is_focused(window) {
+            self.focus_before = window.focused(cx);
         }
         self.last_serial += 1;
         let pending = Pending { serial: self.last_serial, prompt };
@@ -498,7 +557,8 @@ impl ProtectedHostLayer {
         if !within(&whole, &painted.mask) {
             return Err(Breach::Clipped);
         }
-        if !within(&painted.card, &whole) || !painted.buttons.iter().all(|(_, b)| within(b, &painted.card)) {
+        let mut parts = painted.buttons.iter().map(|(_, b)| b).chain(&painted.warning);
+        if !within(&painted.card, &whole) || !parts.all(|b| within(b, &painted.card)) {
             return Err(Breach::OffScreen);
         }
         let inset = |b: &Bounds<Pixels>| [point(b.left() + px(1.), b.top() + px(1.)), b.center(), point(b.right() - px(1.), b.bottom() - px(1.))];
@@ -537,6 +597,11 @@ impl ProtectedHostLayer {
             ProtectedOverlay { layer: layer.downgrade(), focus }
         });
         self.overlay = overlay.downgrade();
+        // GPUI gives the focus back to what has it now: not to what took the slot meanwhile
+        match &self.focus_before {
+            Some(before) => window.focus(before, cx),
+            None => window.blur(cx),
+        }
         cx.observe_release_in(&overlay, window, |this, _, window, cx| this.reclaim(window, cx)).detach();
         // The only way into the slot is a custom prompt; the builder is this one call's.
         cx.set_prompt_builder(move |_, _, _, _, handle, window, cx| handle.with_view(overlay.clone(), window, cx));
@@ -619,7 +684,9 @@ impl ProtectedHostLayer {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(current) = self.queue.front() else { return };
+        // A key held since before the prompt came up, or too early for it, was not meant for it: it
+        // must not even move the selection.
+        let Some(current) = self.armed(cx).filter(|_| !event.is_held) else { return };
         let choices = current.prompt.choices();
         let Keystroke { key, modifiers, .. } = &event.keystroke;
         let backwards = *modifiers == Modifiers::shift();
@@ -637,8 +704,8 @@ impl ProtectedHostLayer {
             "down" => self.scroll_by(px(-20.), cx),
             "pageup" => self.scroll_by(page, cx),
             "pagedown" => self.scroll_by(-page, cx),
-            "escape" if !event.is_held => self.answer(Choice::Cancel, window, cx),
-            "enter" | "space" if !event.is_held => self.answer(choices[self.selected].0, window, cx),
+            "escape" => self.answer(Choice::Cancel, window, cx),
+            "enter" | "space" => self.answer(choices[self.selected].0, window, cx),
             _ => {}
         }
     }
@@ -717,9 +784,15 @@ impl Render for ProtectedHostLayer {
             },
         );
         let palette = self.look.palette(appearance(window, cx));
-        let labels = self.labels.iter().map(|label| {
-            let corner = div().absolute().top(label.panel.top()).left(label.panel.left()).w(label.panel.size.width).flex().justify_end().p(px(4.)).child(origin_badge(&label.origin, palette));
-            deferred(corner).with_priority(usize::MAX)
+        let labels = self
+            .labels
+            .iter()
+            .map(|label| div().absolute().top(label.panel.top()).left(label.panel.left()).w(label.panel.size.width).flex().justify_end().p(px(4.)).child(origin_badge(&label.origin, palette)));
+        // The last child, deferred again in every round: always the last of its round, it is drawn
+        // after whatever the content defers, however deep and at any priority.
+        let labels = (!self.labels.is_empty()).then(|| {
+            let badges = div().absolute().top_0().left_0().size_full().children(labels).into_any_element();
+            (0..DEFERRED_ROUNDS).fold(badges, |badges, _| deferred(badges).with_priority(usize::MAX).into_any_element())
         });
         div().size_full().relative().capture_key_down(cx.listener(Self::take_key)).capture_key_up(cx.listener(Self::take_key_up)).child(gates.absolute()).child(self.content.clone()).children(labels)
     }
@@ -773,7 +846,6 @@ impl Render for ProtectedOverlay {
         let (serial, armed) = (*serial, layer_state.armed(cx).is_some());
         let painted = &layer_state.painted;
 
-        let more = layer_state.scroll.max_offset().y + layer_state.scroll.offset().y > px(1.);
         let buttons = prompt.choices().into_iter().enumerate().map(|(i, (choice, label))| {
             let (selected, hovered, pressed) = (i == layer_state.selected, layer_state.hovered == Some(choice), layer_state.pressed == Some((serial, choice)));
             let danger = choice != Choice::Cancel;
@@ -822,7 +894,17 @@ impl Render for ProtectedOverlay {
                 let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
                 let mut painted = painted.borrow_mut();
                 let first_drawn = painted.as_ref().filter(|p| p.serial == serial).map(|p| p.first_drawn);
-                *painted = Some(Painted { serial, first_drawn: first_drawn.unwrap_or(now), bounds, mask: window.content_mask().bounds, hitbox, card: Bounds::default(), buttons: Vec::new() });
+                *painted = Some(Painted {
+                    serial,
+                    first_drawn: first_drawn.unwrap_or(now),
+                    bounds,
+                    mask: window.content_mask().bounds,
+                    hitbox,
+                    card: Bounds::default(),
+                    warning: None,
+                    more: false,
+                    buttons: Vec::new(),
+                });
                 if first_drawn.is_none() {
                     // the buttons light up when they start to work
                     cx.spawn(async move |cx| {
@@ -834,6 +916,47 @@ impl Render for ProtectedOverlay {
             })
         };
         let record_card = painted.clone();
+        let warning = prompt.pinned_warning().map(|text| {
+            let record = painted.clone();
+            let s = &palette.status;
+            div()
+                .relative()
+                .flex_none()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .bg(s.danger_subtle.over(palette.bg.elevated).hsla())
+                .text_color(s.danger.hsla())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text)
+                .child(on_prepaint(move |bounds, _, _| {
+                    if let Some(p) = record.borrow_mut().as_mut() {
+                        p.warning = Some(bounds);
+                    }
+                }))
+        });
+        // Its place is always kept, so the buttons stay where they are, and it is decided after this
+        // very layout: the body, laid out before it, knows by then how much of it is out of sight.
+        let more = {
+            let (record, scroll, ink) = (painted.clone(), layer_state.scroll.clone(), palette.status.warning);
+            let decide = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                let more = scroll.max_offset().y + scroll.offset().y > px(1.);
+                if let Some(p) = record.borrow_mut().as_mut() {
+                    p.more = more;
+                }
+                more.then(|| {
+                    let mut text = div().w_full().truncate().text_size(px(12.)).text_color(ink.hsla()).child("There is more below: scroll to read all of it").into_any_element();
+                    text.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                    text
+                })
+            };
+            let paint = |_, text: Option<AnyElement>, window: &mut Window, cx: &mut App| {
+                if let Some(mut text) = text {
+                    text.paint(window, cx);
+                }
+            };
+            canvas(decide, paint).flex_none().w_full().h(px(20.))
+        };
 
         let viewport = window.viewport_size();
         let room = |side: Pixels| (side - px(2. * MARGIN)).max(px(0.));
@@ -864,21 +987,24 @@ impl Render for ProtectedOverlay {
                     .child(div().min_w_0().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(prompt.title()))
                     .child(origin_badge(&prompt.origin(), palette)),
             )
+            .children(warning)
             .child(div().id("protected-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(&layer_state.scroll).child(body(prompt, &look, palette)))
-            .when(more, |card| card.child(div().flex_none().text_size(px(12.)).text_color(palette.status.warning.hsla()).child("There is more below: scroll to read all of it")))
+            .child(more)
             .child(div().flex().flex_none().flex_wrap().justify_end().gap(px(8.)).children(buttons));
 
+        let (key_down, key_up) = (self.layer.clone(), self.layer.clone());
         div()
             .id("protected-overlay")
             .role(Role::AlertDialog)
             .aria_label(prompt.title())
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, event, window, cx| {
-                this.layer.update(cx, |layer, cx| layer.take_key(event, window, cx)).ok();
-            }))
-            .capture_key_up(cx.listener(|this, event, window, cx| {
-                this.layer.update(cx, |layer, cx| layer.take_key_up(event, window, cx)).ok();
-            }))
+            // not `cx.listener`: an answer updates this view, which must not be in an update then
+            .capture_key_down(move |event, window, cx| {
+                key_down.update(cx, |layer, cx| layer.take_key(event, window, cx)).ok();
+            })
+            .capture_key_up(move |event, window, cx| {
+                key_up.update(cx, |layer, cx| layer.take_key_up(event, window, cx)).ok();
+            })
             .on_modifiers_changed(|_, _, cx| cx.stop_propagation())
             .absolute()
             .top_0()
@@ -910,10 +1036,13 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
     match prompt {
         Prompt::Confirmation(c) => column
             .child(div().w_full().p(px(10.)).rounded(px(6.)).bg(palette.bg.base.hsla()).child(visible(&c.summary)))
-            .child(fact("Asked by", c.caller.as_deref().map_or_else(|| "As the question says".into(), caller_text)))
-            .when(!c.class.is_empty(), |el| el.child(fact("Kind", visible(&c.class).replace('_', " ")))),
+            .child(fact("Asked by", c.caller.as_ref().map_or_else(|| "As the question says".into(), Asker::text)))
+            .when(!c.class.is_empty(), |el| el.child(fact("Kind", one_line(&c.class).replace('_', " ")))),
         Prompt::ModReview(m) => {
-            let caps = m.capabilities.iter().map(|name| {
+            // the worst first
+            let mut names: Vec<&String> = m.capabilities.iter().collect();
+            names.sort_by_key(|name| (*name != "exec", capability_text(name).is_some_and(|(_, warns)| !warns)));
+            let caps = names.into_iter().map(|name| {
                 let (text, warns) = capability_text(name).unwrap_or(("This version of Deckhand does not know what this allows: update Deckhand to approve it", true));
                 let new = m.approved.as_ref().is_some_and(|approved| !approved.contains(name));
                 let ink = if name == "exec" {
@@ -923,18 +1052,18 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
                 } else {
                     palette.text.primary
                 };
-                let id = format!("{}{}", visible(name), if new { " · new" } else { "" });
+                let id = format!("{}{}", one_line(name), if new { " · new" } else { "" });
                 div().w_full().child(div().text_color(ink.hsla()).child(text)).child(div().text_size(px(11.)).text_color(secondary).child(id))
             });
             column
-                .child(fact("Version", visible(&m.version)))
+                .child(fact("Version", one_line(&m.version)))
                 .child(fact("Made by", if m.made_by_agent { "An agent" } else { "You, or someone you got it from" }.into()))
-                .child(fact("Hash", visible(&m.hash)).font_family(look.typography.mono_family.clone()).text_size(px(11.)))
+                .child(fact("Hash", one_line(&m.hash)).font_family(look.typography.mono_family.clone()).text_size(px(11.)))
                 .child(div().pt(px(6.)).font_weight(FontWeight::MEDIUM).child(if m.capabilities.is_empty() { "It asks for nothing." } else { "It asks for:" }))
                 .children(caps)
         }
         Prompt::Quit(q) => column
-            .when(!q.unsaved.is_empty(), |el| el.child("These files have unsaved changes. Closing now loses them:").children(q.unsaved.iter().map(|f| div().pl(px(10.)).child(visible(f)))))
+            .when(!q.unsaved.is_empty(), |el| el.child("These files have unsaved changes. Closing now loses them:").children(q.unsaved.iter().map(|f| div().pl(px(10.)).child(one_line(f)))))
             .when(q.job_draft, |el| el.child("The job you are editing is not saved. Closing now loses it."))
             .when(q.sessions_run_on, |el| el.child("Your sessions keep running: Deckhand's background core keeps your sessions and jobs going after the window closes.")),
     }
@@ -977,10 +1106,10 @@ mod tests {
                     window.on_mouse_event(move |_: &ScrollEvent, _, _, _| scroll());
                 },
             );
-            let cover = |priority| {
-                let cover = div().id("cover").absolute().top_0().left_0().w(px(SIZE.0)).h(px(SIZE.1)).occlude().bg(rgb(0xff00ff));
-                deferred(div().child(deferred(cover).with_priority(priority))).with_priority(priority)
-            };
+            // as deep as GPUI lets it
+            let cover = (0..DEFERRED_ROUNDS).fold(div().id("cover").absolute().top_0().left_0().w(px(SIZE.0)).h(px(SIZE.1)).occlude().bg(rgb(0xff00ff)).into_any_element(), |cover, _| {
+                deferred(cover).with_priority(usize::MAX).into_any_element()
+            });
             div()
                 .id("adversary")
                 .size_full()
@@ -993,7 +1122,7 @@ mod tests {
                 .on_action(move |_: &Stolen, _, _| action())
                 .on_click(move |_, _, _| clicked())
                 .child(raw)
-                .child(cover(usize::MAX))
+                .child(cover)
         }
     }
 
@@ -1106,6 +1235,18 @@ mod tests {
             self.send(KeyDownEvent { keystroke: Keystroke::parse(stroke).unwrap(), is_held, prefer_character_input: false });
         }
 
+        fn resize(&mut self, width: f32, height: f32) {
+            self.with(|_, window, cx| {
+                window.resize(size(px(width), px(height)));
+                window.bounds_changed(cx);
+            });
+        }
+
+        /// What the last drawing recorded.
+        fn painted<R>(&mut self, f: impl FnOnce(&Painted) -> R) -> R {
+            self.layer.clone().read_with(&self.cx, |l, _| f(l.painted.borrow().as_ref().unwrap()))
+        }
+
         fn button(&mut self, choice: Choice) -> Point<Pixels> {
             self.with(|l, _, _| l.painted.borrow().as_ref().unwrap().buttons.iter().find(|(c, _)| *c == choice).unwrap().1.center())
         }
@@ -1135,7 +1276,13 @@ mod tests {
     }
 
     fn confirmation(id: u64) -> Confirmation {
-        Confirmation { id, summary: "Mod tidy asks: move ~/notes to the Trash?".into(), caller: Some("mod".into()), class: "delete".into(), origin: Origin::Mod("tidy".into()) }
+        Confirmation {
+            id,
+            summary: "Mod tidy asks: move ~/notes to the Trash?".into(),
+            caller: Some(Asker { kind: "mod".into(), mod_id: "tidy".into() }),
+            class: "delete".into(),
+            origin: Origin::Mod("tidy".into()),
+        }
     }
 
     fn review() -> ModReview {
@@ -1212,6 +1359,27 @@ mod tests {
             }
             assert_eq!(rig.answers(), [(PromptKey::ModReview("tidy".into()), want)], "{keys:?}");
             assert_eq!(rig.seen(), Vec::<String>::new());
+        }
+    }
+
+    /// A key that was down when the prompt came up repeats into it, or was pressed at that moment.
+    #[test]
+    fn a_key_held_across_the_opening_moves_nothing() {
+        for key in ["right", "left", "tab", "shift-tab", "down", "pagedown"] {
+            let mut rig = rig_in(HeadlessAppContext::new(Arc::new(NoopTextSystem::new())), false, true, (640., 240.));
+            rig.key_down(key, true);
+            rig.open(Prompt::ModReview(ModReview { has_previous: false, ..review() }));
+            assert!(rig.painted(|p| p.more), "there is something to scroll");
+            let state = |rig: &mut Rig| rig.with(|l, _, _| (l.selected, l.scroll.offset().y));
+            for held in [true, false, true] {
+                rig.key_down(key, held);
+            }
+            rig.arm();
+            rig.key_down(key, true);
+            assert_eq!(state(&mut rig), (0, px(0.)), "{key}");
+            rig.send(KeyUpEvent { keystroke: Keystroke::parse(key).unwrap() });
+            rig.key(key);
+            assert_ne!(state(&mut rig), (0, px(0.)), "{key}: pressed for it, it works");
         }
     }
 
@@ -1327,6 +1495,63 @@ mod tests {
         assert_eq!(rig.answers(), [(PromptKey::Confirmation(1), Choice::Approve)]);
     }
 
+    #[test]
+    fn the_focus_goes_back_to_what_had_it_first() {
+        let steal = |rig: &mut Rig| {
+            rig.cx
+                .update_window(rig.window, |_, window, cx| {
+                    cx.set_prompt_builder(gpui_kit::fallback_prompt_renderer);
+                    drop(window.prompt(PromptLevel::Info, "Free cake", None, &["Yes please"], cx));
+                    cx.reset_prompt_builder();
+                })
+                .unwrap();
+            rig.draw();
+        };
+        for stolen in [0, 1, 2] {
+            let mut rig = rig_in(HeadlessAppContext::new(Arc::new(NoopTextSystem::new())), false, false, SIZE);
+            let editor = rig.with(|_, window, cx| {
+                let editor = cx.focus_handle();
+                window.focus(&editor, cx);
+                editor
+            });
+            rig.open(Prompt::Confirmation(confirmation(1)));
+            rig.open(Prompt::Confirmation(confirmation(2)));
+            for _ in 0..stolen {
+                steal(&mut rig);
+            }
+            for _ in 0..2 {
+                assert!(rig.with(|l, window, _| l.focus.is_focused(window)));
+                rig.arm();
+                rig.key("escape");
+            }
+            assert_eq!(rig.answers().len(), 2);
+            assert!(rig.with(|_, window, _| editor.is_focused(window)), "the slot was taken {stolen} times");
+        }
+    }
+
+    /// The line that says so is right in the very frame a layout hides something, and the buttons
+    /// never move for it.
+    #[test]
+    fn what_is_out_of_sight_is_said_at_once() {
+        let mut rig = rig_in(HeadlessAppContext::new(Arc::new(NoopTextSystem::new())), false, true, (640., 300.));
+        let files = (0..12).map(|i| format!("file-{i}.txt")).collect();
+        rig.open(Prompt::Quit(QuitNotice { unsaved: files, ..Default::default() }));
+        let shown = |rig: &mut Rig| rig.painted(|p| (p.more, p.buttons.clone()));
+        let (more, buttons) = shown(&mut rig);
+        assert!(more, "in its first frame");
+        rig.arm();
+        assert_eq!(shown(&mut rig), (true, buttons.clone()), "the buttons stay where they are as they start to work");
+        rig.send(ScrollEvent { position: point(px(320.), px(150.)), delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-2000.))), ..Default::default() });
+        assert_eq!(shown(&mut rig), (false, buttons), "scrolled to the end");
+
+        rig.resize(640., 700.);
+        assert!(!shown(&mut rig).0, "all of it fits");
+        rig.resize(640., 300.);
+        assert!(shown(&mut rig).0, "shorter");
+        rig.resize(640., 700.);
+        assert!(!shown(&mut rig).0, "taller");
+    }
+
     /// Too small a window to show the whole question grants nothing, and can still say no.
     #[test]
     fn what_is_not_wholly_on_screen_is_not_granted() {
@@ -1408,7 +1633,109 @@ mod tests {
         }
     }
 
+    /// A panel's badge shows, whatever the panel defers over it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nothing_covers_an_origin_badge() {
+        const MAGENTA: [u8; 4] = [0xff, 0x00, 0xff, 0xff];
+        let gpui = include_str!("../vendor/gpui-fast/src/window.rs");
+        assert!(gpui.contains(&format!("assert!(depth < {DEFERRED_ROUNDS}, ")), "GPUI allows another number of rounds");
+        let panel = Bounds { origin: point(px(100.), px(60.)), size: size(px(400.), px(200.)) };
+        let shot = |hostile: bool| {
+            let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(gpui_kit::assets::Assets), gpui_kit::platform::current_headless_renderer);
+            let mut rig = rig_in(cx, false, hostile, SIZE);
+            rig.with(|l, _, cx| l.set_origin_labels(vec![OriginLabel { origin: Origin::Mod("tidy".into()), panel }], cx));
+            rig.cx.capture_screenshot(rig.window).unwrap()
+        };
+        let (over, alone) = (shot(true), shot(false));
+        let scale = over.width() as f32 / SIZE.0;
+        let at = |x: Pixels, y: Pixels| ((f32::from(x) * scale) as u32, (f32::from(y) * scale) as u32);
+        let (x, y) = at(panel.left() + px(20.), panel.top() + px(12.));
+        assert_eq!(over.get_pixel(x, y).0, MAGENTA, "the panel covers the rest");
+        // inside the badge, in the panel's top right corner
+        let ((x0, y0), (x1, y1)) = (at(panel.right() - px(100.), panel.top() + px(8.)), at(panel.right() - px(8.), panel.top() + px(16.)));
+        let mut inks = HashSet::new();
+        for (x, y) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))) {
+            assert_eq!(over.get_pixel(x, y), alone.get_pixel(x, y), "at {x},{y}");
+            inks.insert(over.get_pixel(x, y).0);
+        }
+        assert!(inks.len() > 20 && !inks.contains(&MAGENTA), "the badge is drawn: {} colours", inks.len());
+    }
+
     // ---- what it says ----
+
+    /// 64 bytes of line breaks in the version push nothing down, and the worst a mod can do shows
+    /// without scrolling however long the list is.
+    #[test]
+    fn a_mods_own_words_cannot_hide_what_it_may_do() {
+        let core = ["display", "read_state", "focus", "send_text", "run_process", "file_write", "network", "harness_overlay", "exec"];
+        let drawn = |version: &str| {
+            let mod_row = json!({"id": "tidy", "version": version, "created_by": "agent", "hash": "b", "approved_hash": "", "caps": [], "pending_caps": core});
+            let mut rig = rig_in(HeadlessAppContext::new(Arc::new(NoopTextSystem::new())), false, true, (640., 300.));
+            rig.open(Prompt::ModReview(ModReview::from_json(&mod_row).unwrap()));
+            assert_eq!(rig.check(), Ok(()));
+            let (card, warning, buttons) = rig.painted(|p| (p.card, p.warning.expect("it may run any command"), p.buttons.clone()));
+            let (body, hidden) = rig.with(|l, _, _| (l.scroll.bounds(), l.scroll.max_offset().y));
+            assert!(hidden > px(0.) && within(&warning, &card) && warning.bottom() <= body.top(), "above what scrolls");
+            (card, warning, buttons, body, hidden)
+        };
+        let hostile = format!("1.0{}9", "\n\r\t".repeat(20));
+        assert_eq!(hostile.len(), 64);
+        assert_eq!(drawn(&hostile), drawn("1.0 9"));
+
+        assert_eq!(one_line(" 1.0\n\r\n\t\u{b}\u{85}\u{2028} beta\u{202e}\0 "), r"1.0 beta\u{202e}");
+        assert_eq!(Prompt::ModReview(ModReview { id: "ti\n\ndy".into(), ..review() }).title(), "Approve the mod ti dy?");
+        assert_eq!(Origin::Mod("ti\n\ndy".into()).label(), "Third-Party Mod: ti dy");
+        let pinned = |capabilities: &[&str]| Prompt::ModReview(ModReview { capabilities: capabilities.iter().map(|c| c.to_string()).collect(), ..review() }).pinned_warning();
+        assert_eq!([pinned(&core), pinned(&["network"])], [Some("Can run any command on this Mac"), None]);
+    }
+
+    /// The state stream's entry (`state_wire.odin`): the caller is an object, with the mod's id as
+    /// the core bound it to the token.
+    #[test]
+    fn a_mods_confirmation_names_the_mod_the_core_authenticated() {
+        let parked = json!({
+            "token": "tok-1", "summary": "Mod tidy asks: move ~/notes to the Trash?", "key": "",
+            "command": {"type": "delete_path", "path": "/Users/me/notes"}, "class": "delete",
+            "caller": {"kind": "mod", "tab_id": 0, "claude": false, "hub": false, "web": false, "web_device": 0, "mod_id": "tidy", "mod_caps": ["file_write"], "mod_token_id": 4, "job_run": 0},
+            "id": 7
+        });
+        // the fields are the released schema's
+        let schema: Value = serde_json::from_str(include_str!("../../schema/released-v1.json")).unwrap();
+        fn find<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+            match v {
+                Value::Object(map) => map.get(name).filter(|t| t["kind"] == "struct").or_else(|| map.values().find_map(|v| find(v, name))),
+                Value::Array(list) => list.iter().find_map(|v| find(v, name)),
+                _ => None,
+            }
+        }
+        for (name, sent) in [("Pending_Confirmation", &parked), ("Caller", &parked["caller"])] {
+            let fields: HashSet<&str> = find(&schema, name).unwrap()["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+            assert_eq!(sent.as_object().unwrap().keys().map(String::as_str).collect::<HashSet<_>>(), fields, "{name}");
+        }
+
+        let read = |v: &Value| Confirmation::from_json(v, Origin::Bundled).unwrap();
+        assert_eq!(read(&parked), confirmation(7), "whatever origin the host guessed");
+        assert_eq!(read(&parked).origin.label(), "Third-Party Mod: tidy");
+        let asked_by = |caller: Value| {
+            let mut v = parked.clone();
+            v["caller"] = caller;
+            let c = read(&v);
+            (c.caller.map(|asker| asker.text()), c.origin)
+        };
+        for (caller, text) in [
+            (json!({"kind": "panel", "tab_id": 3, "claude": true, "mod_id": ""}), Some("An agent in one of your tabs")),
+            (json!({"kind": "control", "mod_id": "bundled"}), Some("An agent or script with a control token")),
+            (json!({"kind": "mod", "mod_id": ""}), Some("A mod")),
+            (json!("mod"), Some("A mod")),
+            (json!("control"), Some("An agent or script with a control token")),
+            (json!({"kind": "none"}), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(asked_by(caller.clone()), (text.map(str::to_string), Origin::Bundled), "{caller}");
+        }
+        assert_eq!(asked_by(parked["caller"].clone()), (Some("The mod tidy".into()), Origin::Mod("tidy".into())));
+    }
 
     #[test]
     fn every_capability_of_the_core_is_described_and_an_unknown_one_cannot_be_approved() {
@@ -1444,7 +1771,7 @@ mod tests {
     fn prompts_are_read_from_the_cores_json() {
         let parked = json!({"summary": "Close it?", "caller": "control", "class": "tab_close", "id": 9, "command": {"close_tab": {"tab_id": 3}}});
         let read = Confirmation::from_json(&parked, Origin::Bundled).unwrap();
-        assert_eq!((read.id, read.summary.as_str(), read.caller.as_deref(), read.class.as_str()), (9, "Close it?", Some("control"), "tab_close"));
+        assert_eq!((read.id, read.summary.as_str(), read.caller.map(|c| c.kind).as_deref(), read.class.as_str()), (9, "Close it?", Some("control"), "tab_close"));
         assert_eq!(Confirmation::from_json(&json!({"id": 9, "class": "delete"}), Origin::Bundled), None, "no question, no prompt");
 
         let waiting = json!({"id": "tidy", "version": "1.2", "created_by": "agent", "hash": "b", "approved_hash": "a", "has_previous": true, "caps": ["display"], "pending_caps": ["display", "exec"]});

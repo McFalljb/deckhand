@@ -1375,6 +1375,19 @@ dependencies = [
 [[package]]
 name = "deckhand-app-tab"
 version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "deckhand-core-client",
+ "deckhand-kit",
+ "deckhand-surfaces",
+ "deckhand-wire",
+ "gpui-fast-apple",
+ "gpui-kit",
+ "image",
+ "libc",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "deckhand-browser"
@@ -1412,6 +1425,17 @@ version = "0.1.0"
 [[package]]
 name = "deckhand-surfaces"
 version = "0.1.0"
+dependencies = [
+ "cc",
+ "gpui-fast-apple",
+ "gpui-kit",
+ "image",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
+]
 
 [[package]]
 name = "deckhand-terminal"

@@ -7,5 +7,21 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# A stub declared in Wave 0 (W0-B) so the workspace never changes shape; W1-C fills it in.
 [dependencies]
+async-channel = "2"
+deckhand-core-client.workspace = true
+deckhand-kit.workspace = true
+deckhand-surfaces.workspace = true
+deckhand-wire.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui-fast-apple.workspace = true

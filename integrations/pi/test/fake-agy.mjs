@@ -45,7 +45,7 @@ process.on("SIGTERM", () => {
 const send = (x) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...x })}\n`);
 const LINK = "https://accounts.google.com/o/oauth2/auth?client_id=fake&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s123";
 const args = process.argv.slice(2);
-const SEEN_ENV = ["GEMINI_HOME", "TMPDIR", "SSH_CONNECTION", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "BROWSER", "ELECTRON_RUN_AS_NODE"];
+const SEEN_ENV = ["GEMINI_HOME", "TMPDIR", "SSH_CONNECTION", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "AGY_CLI_AUTO_COMPACT_OVERRIDE", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "BROWSER", "ELECTRON_RUN_AS_NODE"];
 // FAKE_AGY_CHILD=1: a child of its own (agy's tools run that way), which outlives it unless its group is ended
 if (env.FAKE_AGY_CHILD === "1") {
 	const c = spawnChild("sleep", ["60"], { stdio: "ignore" });
@@ -105,6 +105,20 @@ if (args.includes("--login")) {
 	process.stdout.write("Open this link in a browser to log in with Google:\n");
 	process.stdout.write(`  ${LINK}\n`);
 	process.stdout.write("Then paste the authorization code, or the full URL of the page you land on, and press Enter:\n");
+	const availableCommandsList = () => {
+		if (env.FAKE_AGY_COMMANDS !== undefined) {
+			return env.FAKE_AGY_COMMANDS.split(",")
+				.map((s) => s.trim())
+				.filter(Boolean)
+				.map((name) => ({ name, description: name }));
+		}
+		return [{ name: "compact", description: "Compact" }];
+	};
+	const advertiseCommands = (sid) => {
+		if (env.FAKE_AGY_NO_INITIAL_COMMANDS === "1") return;
+		update(sid, { sessionUpdate: "available_commands_update", availableCommands: availableCommandsList() });
+	};
+
 	const rl = readline.createInterface({ input: process.stdin });
 	let answered = false;
 	rl.once("line", (code) => {
@@ -1180,7 +1194,12 @@ function serve() {
 		update(sid, { sessionUpdate: "tool_call", toolCallId: "call_1", title: "Read README.md", kind: "read", status: "in_progress", rawInput: { path: "README.md" } });
 		update(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "completed", content: [{ type: "content", content: { type: "text", text: "# readme" } }] });
 		update(sid, { sessionUpdate: "plan", entries: [{ content: "Answer", priority: "medium", status: "in_progress" }] });
-		update(sid, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact" }] });
+		update(sid, { sessionUpdate: "available_commands_update", availableCommands: availableCommandsList() });
+		if (/nativecompact/.test(said)) {
+			const [fromUsed, toUsed] = (env.FAKE_AGY_NATIVE_COMPACT_DROP ?? "415000,95000").split(",").map((x) => Number(x.trim()));
+			update(sid, { sessionUpdate: "usage_update", used: fromUsed, size: 1_000_000 });
+			update(sid, { sessionUpdate: "usage_update", used: toUsed, size: 1_000_000 });
+		}
 		update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You said: " } });
 		update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${text}${images ? ` [+${images} image]` : ""} (model ${s.model}, mode ${s.mode}, thinking ${s.thinking}, turn ${s.turns})` } });
 		if (/late/.test(said))
@@ -1190,6 +1209,20 @@ function serve() {
 			}, 30);
 		end("end_turn", { inputTokens: 1200, outputTokens: 80, totalTokens: 1580, cachedReadTokens: 300, thoughtTokens: 20 });
 	}
+
+	const availableCommandsList = () => {
+		if (env.FAKE_AGY_COMMANDS !== undefined) {
+			return env.FAKE_AGY_COMMANDS.split(",")
+				.map((s) => s.trim())
+				.filter(Boolean)
+				.map((name) => ({ name, description: name }));
+		}
+		return [{ name: "compact", description: "Compact" }];
+	};
+	const advertiseCommands = (sid) => {
+		if (env.FAKE_AGY_NO_INITIAL_COMMANDS === "1") return;
+		update(sid, { sessionUpdate: "available_commands_update", availableCommands: availableCommandsList() });
+	};
 
 	const rl = readline.createInterface({ input: process.stdin });
 	rl.on("line", (line) => {
@@ -1268,7 +1301,10 @@ function serve() {
 				if (env.FAKE_AGY_SUBSCRIPTION === "1") return send({ id, error: { code: -32603, message: "Request failed: SUBSCRIPTION_REQUIRED for this account" } });
 				const s = newSession(`sess-${process.pid}-${++seq}`);
 				return void connectMcp(s, params?.mcpServers).then(
-					() => send({ id, result: setup(s) }),
+					() => {
+						send({ id, result: setup(s) });
+						advertiseCommands(s.id);
+					},
 					(e) => send({ id, error: { code: -32603, message: String(e?.message ?? e) } }),
 				);
 			}
@@ -1283,6 +1319,7 @@ function serve() {
 				return void connectMcp(s, params?.mcpServers).then(
 					() => {
 						send({ id, result: rest });
+						advertiseCommands(s.id);
 						if (env.FAKE_AGY_RESUME_ZERO_USAGE === "1") {
 							s.size = 1_048_576;
 							update(s.id, { sessionUpdate: "usage_update", used: 0, size: s.size });
@@ -1302,7 +1339,10 @@ function serve() {
 				const s = newSession(forkedId, src);
 				s.forkedFrom = params.sessionId;
 				return void connectMcp(s, params?.mcpServers).then(
-					() => send({ id, result: setup(s) }),
+					() => {
+						send({ id, result: setup(s) });
+						advertiseCommands(s.id);
+					},
 					(e) => send({ id, error: { code: -32603, message: String(e?.message ?? e) } }),
 				);
 			}

@@ -61,13 +61,14 @@ import {
 	riderReason,
 	secretEnvName,
 	seenAgyVersion,
+	supportsAutoCompactOverride,
 	supportsNoToolsFlags,
 	sweepRunDirs,
 	updateAccounts,
 } from "../lib/agy-accounts.ts";
 import { fileLedger } from "../lib/agy-ledger.ts";
 import { agyLogin, CODE_REDIRECT_URI, linkInLine, loginAnswer, parseSignInLink } from "../lib/agy-login.ts";
-import { boundSummaryPrompt, createAntigravity, DEFAULT_IDLE_TIMEOUT_MS, modelList, planTurn, RETRY_NOTE, thinkingLevelMapOf } from "../lib/antigravity.ts";
+import { boundSummaryPrompt, compactionNotice, createAntigravity, DEFAULT_IDLE_TIMEOUT_MS, modelList, planTurn, RETRY_NOTE, thinkingLevelMapOf } from "../lib/antigravity.ts";
 import { adoptEnv, forgetDeckhandEnv } from "../lib/protocol.ts";
 import { piRules } from "./pi-rules.ts";
 import {
@@ -753,6 +754,10 @@ test("ACP client & AgySession: startup, mode/model refusal, set_mode, version re
 	assert.equal(supportsNoToolsFlags("1.5.25"), true);
 	assert.equal(supportsNoToolsFlags("1.5.24"), false);
 	assert.equal(supportsNoToolsFlags(undefined), false);
+	assert.equal(supportsAutoCompactOverride("1.5.32"), true);
+	assert.equal(supportsAutoCompactOverride("1.6.1"), true);
+	assert.equal(supportsAutoCompactOverride("1.5.31"), false);
+	assert.equal(supportsAutoCompactOverride(undefined), false);
 	W.hit("v1518_seen_and_sweep");
 
 	W.assertAll(["startup_stream_cancel", "refusals_and_set_mode", "probe_crash_noise", "agy_login", "v1518_seen_and_sweep"]);
@@ -784,7 +789,7 @@ test("extension without/with agy: /antigravity path/login/logout/remove/status, 
 		assert.equal(notes.at(-1), "Not an absolute path to an executable file: relative/agy");
 		await run(pi, "antigravity", "", { ...c, ui: { ...c.ui, select: async () => "Set agy's path…", input: async () => FAKE_AGY } });
 		assert.deepEqual(x.providers.map((p: any) => p.id), ["antigravity"]);
-		assert.deepEqual([...x.handlers.keys()].sort(), ["agent_settled", "session_before_compact", "session_shutdown", "session_start"]);
+		assert.deepEqual([...x.handlers.keys()].sort(), ["agent_settled", "session_before_compact", "session_compact", "session_shutdown", "session_start"]);
 		await run(pi, "antigravity", "path", c);
 		assert.equal(notes.at(-1), "Cleared agy's path. There is no agy on your PATH, so Antigravity is off from pi's next start (/antigravity path sets it again)");
 		W.hit("without_agy_and_path");
@@ -2412,6 +2417,7 @@ test("pi's summaries: fresh session & usage, error/empty/tool/question/decline f
 			origOpen({
 				...o,
 				onUpdate: (p) => {
+					if (p?.update?.sessionUpdate === "available_commands_update") return void o.onUpdate?.(p);
 					onClock(() => o.onUpdate?.(p));
 					elapsed += 900;
 					for (const [fire, due] of pending) {
@@ -3485,4 +3491,137 @@ test("reload stale-ctx defense & post-close ACP silence: getSettings/uiCtx stale
 	}
 
 	W.assertAllHit("reload stale-ctx defense & post-close ACP silence");
+});
+
+test("agy 1.5.32+ native AGY_CLI_AUTO_COMPACT_OVERRIDE, available_commands_update /compact guard, native drop detection & deckhand-pi manual /compact fallback", async () => {
+	const W = createWitnesses();
+
+	// 1. agyEnvFor scrubs inherited AGY_CLI_AUTO_COMPACT_OVERRIDE and emits explicit threshold when valid
+	{
+		const root = makeDir("env-ac-");
+		const acc: Account = { name: "default", method: "oauth-personal", keyring: true };
+		const prof = profileOf(root, acc);
+		const scrubbed = agyEnvFor(acc, prof, undefined, { PATH: "/bin", AGY_CLI_AUTO_COMPACT_OVERRIDE: "999999" });
+		assert.equal(scrubbed.AGY_CLI_AUTO_COMPACT_OVERRIDE, undefined, "inherited AGY_CLI_AUTO_COMPACT_OVERRIDE is scrubbed");
+		const explicit = agyEnvFor(acc, prof, undefined, { PATH: "/bin", AGY_CLI_AUTO_COMPACT_OVERRIDE: "999999" }, prof.tmpDir, { autoCompactThreshold: 400_000 });
+		assert.equal(explicit.AGY_CLI_AUTO_COMPACT_OVERRIDE, "400000", "explicit threshold passed as AGY_CLI_AUTO_COMPACT_OVERRIDE");
+		W.hit("env_override_scrub_and_set");
+	}
+
+	// 2. When agy advertises slash commands without "compact" (e.g. --agent deckhand-pi -> plan,learn,usage):
+	//    no mid-turn cancel, no post-turn /compact spam, manual ag.compact() returns "unsupported" without sending /compact.
+	{
+		const rNoCmd = rig(
+			{ FAKE_AGY_COMMANDS: "plan,learn,usage", FAKE_AGY_COMPACT: "noop" },
+			{ compactionThreshold: () => 400_000, midTurnSettleMs: 5 },
+		);
+		try {
+			const t1 = await rNoCmd.turn("midturn:410000");
+			assert.equal(t1.msg.stopReason, "stop");
+			assert.equal(compactPrompts(rNoCmd.f).length, 0, "mid-turn never sends /compact when unadvertised");
+			assert.ok(!methods(rNoCmd.f.read()).includes("session/cancel"), "mid-turn never cancels when /compact is unadvertised");
+			const t2 = await rNoCmd.turn("occupancy:450000");
+			assert.equal(t2.msg.stopReason, "stop");
+			assert.equal(compactPrompts(rNoCmd.f).length, 0, "post-turn never sends /compact when unadvertised");
+			const man = await rNoCmd.ag.compact("pi-1", MODEL.id, t2.msg);
+			assert.equal(man.status, "unsupported");
+			assert.equal(compactPrompts(rNoCmd.f).length, 0, "manual ag.compact() never sends /compact when unadvertised");
+			assert.match(compactionNotice(man), /unavailable in this agent mode/i);
+		} finally {
+			await rNoCmd.ag.closeAll();
+		}
+		W.hit("unadvertised_compact_guarded");
+	}
+
+	// 3. Extension manual /compact fallback under deckhand-pi (unadvertised /compact):
+	//    session_before_compact proceeds -> session_compact detaches old agy session (memory + ledger) -> next turn starts fresh session/new.
+	{
+		const fMan = fake();
+		const aMan = signedInAccountsEnv({ FAKE_AGY_LOG: fMan.log, FAKE_AGY_VERSION: "1.6.1", FAKE_AGY_COMMANDS: "plan,learn,usage" });
+		noteAgySeen(aMan.root, FAKE_AGY, "1.6.1");
+		await withEnv(aMan.env, async () => {
+			const pi = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: 600_000 } }));
+			await pi.start();
+			try {
+				const { ctx, notes, branch, turn, handler } = settledConversation(pi);
+				const onBefore = handler("session_before_compact");
+				const onCompact = handler("session_compact");
+				const a1 = await turn("hello before manual compact");
+				const sid1 = a1.responseId;
+				assert.ok(sid1);
+				// /antigravity compact warns without sending /compact
+				await run(pi, "antigravity", "compact", ctx);
+				assert.match(notes.at(-1)!, /unavailable in this agent mode/i);
+				assert.equal(compactPrompts(fMan).length, 0);
+				// Empty preparation cancels cleanly with warning
+				const emptyRes = await onBefore({ reason: "manual", branchEntries: branch, preparation: { messagesToSummarize: [], firstKeptEntryId: branch[0].id }, signal: new AbortController().signal }, ctx);
+				assert.deepEqual(emptyRes, { cancel: true });
+				assert.ok(notes.some((n) => /unavailable in this agent mode/i.test(n)));
+				// Real manual /compact proceeds and detaches on session_compact
+				const okRes = await onBefore({ reason: "manual", branchEntries: branch, preparation: { messagesToSummarize: [branch[0]], firstKeptEntryId: branch.at(-1)!.id }, signal: new AbortController().signal }, ctx);
+				assert.equal(okRes, undefined, "manual /compact proceeds via pi fallback when agy omits /compact");
+				assert.equal(compactPrompts(fMan).length, 0, "manual /compact never sent literal /compact to agy");
+				await onCompact({ reason: "manual" }, ctx);
+				// Next turn must start a brand-new agy session (NOT resume sid1) with catch-up text
+				const a2 = await turn("after pi-side manual compact");
+				assert.notEqual(a2.responseId, sid1, "next turn after detached manual /compact starts a fresh agy session");
+				const lastPrompt = fMan.read().filter((m) => m.method === "session/prompt").at(-1);
+				assert.ok(lastPrompt.params.prompt.some((b: any) => /conversation so far/i.test(b.text)), "fresh session gets catch-up context");
+			} finally {
+				await pi.fire("session_shutdown");
+			}
+		});
+		W.hit("manual_compact_detach_fallback");
+	}
+
+	// 4. agy 1.6.1 native AGY_CLI_AUTO_COMPACT_OVERRIDE:
+	//    - Cold version discovery on turn 1 -> turn 2 recycles via session/resume with AGY_CLI_AUTO_COMPACT_OVERRIDE=400000
+	//    - Threshold change (600k -> 500k reserve) recycles once via session/resume with AGY_CLI_AUTO_COMPACT_OVERRIDE=500000
+	//    - Matching native override suppresses Deckhand's mid-turn/end-turn /compact cancels even when /compact is advertised
+	//    - Native usage_update drop (415k -> 95k) emits thinking note + deferred onCompacted
+	{
+		const fNat = fake();
+		const aNat = signedInAccountsEnv({ FAKE_AGY_LOG: fNat.log, FAKE_AGY_VERSION: "1.6.1", FAKE_AGY_COMMANDS: "compact,plan,learn,usage" });
+		let reserve = 600_000;
+		const emitted: any[] = [];
+		await withEnv(aNat.env, async () => {
+			const pi = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: reserve } }));
+			pi.events.on("deckhand:antigravity:compacted", (ev: any) => emitted.push(ev));
+			await pi.start();
+			try {
+				const { turn } = extensionConversation(pi);
+				// Turn 1: version unknown before initialize -> starts without override, learns 1.6.1
+				const a1 = await turn("turn one");
+				const starts1 = fNat.read().filter((m) => Array.isArray(m.argv));
+				assert.equal(starts1.length, 1);
+				assert.equal(starts1[0].env?.AGY_CLI_AUTO_COMPACT_OVERRIDE, undefined);
+				// Turn 2: version 1.6.1 now known -> recycles via session/resume with AGY_CLI_AUTO_COMPACT_OVERRIDE=400000
+				const a2 = await turn("occupancy:410000");
+				assert.equal(a2.responseId, a1.responseId, "recycle preserves session via session/resume");
+				const starts2 = fNat.read().filter((m) => Array.isArray(m.argv));
+				assert.equal(starts2.length, 2);
+				assert.equal(starts2[1].env?.AGY_CLI_AUTO_COMPACT_OVERRIDE, "400000");
+				assert.equal(compactPrompts(fNat).length, 0, "matching native override skips Deckhand /compact");
+				// Turn 3 with same threshold: no recycle
+				await turn("same threshold");
+				assert.equal(fNat.read().filter((m) => Array.isArray(m.argv)).length, 2, "no redundant recycle when threshold unchanged");
+				// Turn 4 with changed threshold (500k reserve -> 500k threshold): recycles via session/resume with 500000
+				reserve = 500_000;
+				const a4 = await turn("nativecompact");
+				assert.equal(a4.responseId, a1.responseId, "threshold-change recycle preserves session via session/resume");
+				const starts4 = fNat.read().filter((m) => Array.isArray(m.argv));
+				assert.equal(starts4.length, 3);
+				assert.equal(starts4[2].env?.AGY_CLI_AUTO_COMPACT_OVERRIDE, "500000");
+				assert.equal(compactPrompts(fNat).length, 0, "no /compact prompt sent during native auto-compaction");
+				const thoughts = a4.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
+				assert.match(thoughts, /Antigravity auto-compacted context \(415,000 → 95,000 tokens\)/);
+				assert.ok(emitted.some((e) => e?.deferred === true), "native compaction drop emits deferred AGY_COMPACTED_EVENT");
+			} finally {
+				await pi.fire("session_shutdown");
+			}
+		});
+		W.hit("native_override_recycle_and_drop");
+	}
+
+	W.assertAll(["env_override_scrub_and_set", "unadvertised_compact_guarded", "manual_compact_detach_fallback", "native_override_recycle_and_drop"]);
 });

@@ -118,6 +118,8 @@ export interface Ledger {
 	/** Takes the session for `owner`; false when someone else holds it. */
 	claim(sessionId: string, owner: object): boolean;
 	release(sessionId: string, owner: object): void;
+	/** Releases `owner`'s lock and removes the record when nobody else holds it. */
+	remove(sessionId: string, owner: object): boolean;
 	/** Gives up every session `owner` holds in this ledger (and clears any busy markers it owns). */
 	releaseAll(owner: object): void;
 }
@@ -307,6 +309,16 @@ export function fileLedger(dir: string): Ledger {
 		},
 		release(id, owner) {
 			unlock(lock(id), owner);
+		},
+		remove(id, owner) {
+			if (taken(id, owner)) return false;
+			const p = file(id);
+			if (BUSY.get(p) === owner) BUSY.delete(p);
+			unlock(lock(id), owner);
+			try {
+				fs.rmSync(p, { force: true });
+			} catch {}
+			return true;
 		},
 		releaseAll(owner) {
 			for (const [p, held] of [...HELD]) if (held === owner && path.dirname(p) === root) unlock(p, owner);

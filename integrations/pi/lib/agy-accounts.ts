@@ -36,7 +36,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { AGY_NO_TOOLS_FLAGS_MIN_VERSION, agyTooOld, groupAlive, parseAgyVersion, reapGroup, signalGroup } from "./acp.ts";
+import { AGY_AUTO_COMPACT_OVERRIDE_MIN_VERSION, AGY_NO_TOOLS_FLAGS_MIN_VERSION, agyTooOld, groupAlive, parseAgyVersion, reapGroup, signalGroup } from "./acp.ts";
 import { alive, pruneLedger } from "./agy-ledger.ts";
 import { readLock, tryLock, unlock } from "./agy-lock.ts";
 import type { ApprovalMode } from "./agy-approvals.ts";
@@ -325,6 +325,11 @@ export function seenAgyVersion(root: string, agyPath: string): string | undefine
 /** Whether `version` is a parseable agy version that supports `--include-default-customizations=false` and `--agent`. */
 export function supportsNoToolsFlags(version: string | undefined): boolean {
 	return !!parseAgyVersion(version) && !agyTooOld(version, AGY_NO_TOOLS_FLAGS_MIN_VERSION);
+}
+
+/** Whether `version` is a parseable agy version where `agy acp` honors `AGY_CLI_AUTO_COMPACT_OVERRIDE`. */
+export function supportsAutoCompactOverride(version: string | undefined): boolean {
+	return !!parseAgyVersion(version) && !agyTooOld(version, AGY_AUTO_COMPACT_OVERRIDE_MIN_VERSION);
 }
 
 /**
@@ -963,7 +968,7 @@ export function agyEnvFor(
 	apiKey: string | undefined,
 	base: NodeJS.ProcessEnv = process.env, // env-read-ok: agy's environment is pi's, filtered (REMOVED_ENV)
 	tmpDir = p.tmpDir,
-	opts?: { denyListPath?: string },
+	opts?: { denyListPath?: string; autoCompactThreshold?: number },
 ): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	// Application Default Credentials (gcloud's) are an Agent Platform account's own sign-in when it
@@ -981,6 +986,10 @@ export function agyEnvFor(
 	}
 	const key = apiKey?.trim();
 	const denyListPath = !p.inPlace && p.deckhandFirstHook !== false && opts?.denyListPath ? opts.denyListPath : undefined;
+	const autoCompactOverride =
+		typeof opts?.autoCompactThreshold === "number" && Number.isSafeInteger(opts.autoCompactThreshold) && opts.autoCompactThreshold > 0
+			? String(opts.autoCompactThreshold)
+			: undefined;
 	return {
 		...env,
 		...(key && a.method === "gemini-api-key" ? { GEMINI_API_KEY: key } : {}),
@@ -989,6 +998,7 @@ export function agyEnvFor(
 		...(a.keyring ? {} : { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" }),
 		DECKHAND_AGY_ACP: "1",
 		...(denyListPath ? { [DECKHAND_AGY_FIRST_ENV]: denyListPath } : {}),
+		...(autoCompactOverride ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: autoCompactOverride } : {}),
 		AGY_CLI_DISABLE_AUTO_UPDATE: "true",
 		PYTHONUNBUFFERED: "1",
 		ELECTRON_RUN_AS_NODE: "1",

@@ -1472,8 +1472,18 @@ mod_proposal_files :: proc(t: ^testing.T) {
 	lua := fmt.aprintf("%s/init.lua", dir)
 	_ = os.write_entire_file(manifest, transmute([]u8)string(`name = "a"`))
 	_ = os.write_entire_file(lua, transmute([]u8)string("return {}\n"))
-	refused(t, {"mod", "propose", "a", "--manifest", manifest})
+	worker := fmt.aprintf("%s/main.js", dir)
+	empty := fmt.aprintf("%s/empty.js", dir)
+	_ = os.write_entire_file(worker, transmute([]u8)string("deck.log(1)\n"))
+	_ = os.write_entire_file(empty, nil)
 	refused(t, {"mod", "propose", "a", "--lua", lua})
+	refused(t, {"mod", "propose", "a", "--worker", worker})
+	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--worker"})
+	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--worker", empty})
+	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--worker", worker, "--lua", lua})
+	wire_call(t, {"mod", "propose", "a", "--manifest", manifest}, `{"type":"mod_propose","id":"a","manifest_toml":"name = \"a\""}`)
+	wire_call(t, {"mod", "propose", "a", "--worker", worker, "--manifest", manifest, "--why", "é"},
+		`{"type":"mod_propose","id":"a","manifest_toml":"name = \"a\"","worker_js":"deck.log(1)\n","why":"é"}`)
 	wire_call(t, {"mod", "propose", "a", "--lua", lua, "--manifest", manifest, "--why", "é"},
 		`{"type":"mod_propose","id":"a","manifest_toml":"name = \"a\"","init_lua":"return {}\n","why":"é"}`)
 }
@@ -1484,11 +1494,12 @@ do_cli_arg_parsing_and_execution :: proc(t: ^testing.T) {
 	if !made do return
 
 	// Valid script using deck.call, deck.args, deck.log -> exit 0, pure JSON stdout, logs on stderr
-	script1 := fmt.tprintf("%s/ok.lua", dir)
+	script1 := fmt.tprintf("%s/ok.js", dir)
 	_ = os.write_entire_file(script1, transmute([]u8)string(`
-		deck.log("starting", deck.args[1], #deck.args)
-		local r = deck.call("get_state")
-		return {arg1 = deck.args[1], arg2 = deck.args[2], ver = r.data.version}
+		deck.log("starting", deck.args[0], deck.args.length)
+		console.log("console")
+		const r = await deck.call({type: "get_state"})
+		return {arg1: deck.args[0], arg2: deck.args[1], ver: r.data.version}
 	`))
 	f: Fake
 	f.replies["get_state"] = `{"ok":true,"data":{"version":7}}`
@@ -1500,26 +1511,39 @@ do_cli_arg_parsing_and_execution :: proc(t: ^testing.T) {
 	out := strings.trim_space(strings.to_string(c.out))
 	testing.expect_value(t, out, `{"ok":true,"result":{"arg1":"alpha","arg2":"--beta","ver":7}}`)
 	err_out := strings.to_string(c.err)
-	testing.expect(t, strings.contains(err_out, "starting\talpha\t2\n"), err_out)
+	testing.expect_value(t, err_out, "starting\talpha\t2\nconsole\n")
 
-	// Runtime error, bytecode and invalid UTF-8 must each produce valid JSON, not a usage error.
+	f.replies["refused_here"] = `{"ok":false,"error":"not for you"}`
+	// An error, a passed limit, a refused command and a source that is not text each give valid JSON
+	// and exit 1, not a usage error.
 	for tc in ([][2]string{
-		{`error("boom from lua")`, "boom from lua"},
-		{"\x1bLua\x54\x00\x19\x93\r\n\x1a\n", "bytecode"},
-		{`return "\255"`, "UTF-8"},
+		{"\nthrow new Error('boom from js')", "boom from js\n    at <anonymous> ("},
+		{"return (", "SyntaxError"},
+		{"\xff\xfe\x00\x01", "SyntaxError"},
+		{"while (true) {}", "instruction budget exceeded"},
+		{"const a = []; for (;;) a.push(new Array(1000).fill(1))", "memory limit exceeded"},
+		{"await deck.call({type: 'refused_here'})", "refused_here: not for you"},
+		{"await deck.exec('id')", "only in a mod"},
+		{"await import('os')", "os"},
+		{"return eval('1')", "code generation from strings is disabled"},
+		{"return () => 1", "no JSON form"},
 	}) {
-		script := fmt.aprintf("%s/error.lua", dir)
+		script := fmt.aprintf("%s/error.js", dir)
 		_ = os.write_entire_file(script, transmute([]u8)tc[0])
 		ctx := test_ctx(t, &f)
-		testing.expect_value(t, run(&ctx, {"do", script}), 1)
+		testing.expect_value(t, run(&ctx, {"do", script, "--timeout", "60", "--max-instructions", "2000000"}), 1)
 		o := out_obj(&ctx)
 		testing.expectf(t, is_false(o, "ok") && strings.contains(get_text(o, "error"), tc[1]), "%s: %s", tc[1], strings.to_string(ctx.out))
 	}
-	link := fmt.aprintf("%s/link.lua", dir)
+	link := fmt.aprintf("%s/link.js", dir)
 	testing.expect(t, posix.symlink(strings.clone_to_cstring(script1), strings.clone_to_cstring(link)) == .OK)
 	refused(t, {"do", link})
 	refused(t, {"do"})
-	refused(t, {"do", fmt.aprintf("%s/missing.lua", dir)})
+	refused(t, {"do", fmt.aprintf("%s/missing.js", dir)})
+	lua := fmt.aprintf("%s/old.lua", dir)
+	_ = os.write_entire_file(lua, transmute([]u8)string("return 1"))
+	o := refused(t, {"do", lua})
+	testing.expect(t, strings.contains(get_text(o, "error"), "JavaScript"))
 	refused(t, {"do", script1, "--bogus"})
 	for tc in ([][2]string{{"--cap", "not_a_cap"}, {"--timeout", "0"}, {"--max-mem-mb", "257"}, {"--max-instructions", "999"}}) {
 		refused(t, {"do", script1, tc[0]})

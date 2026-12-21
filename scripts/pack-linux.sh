@@ -65,6 +65,7 @@ job tree-sitter scripts/build-tree-sitter.sh
 job zstd scripts/build-zstd.sh
 job sqlite scripts/build-sqlite.sh
 job lua scripts/build-lua.sh
+job quickjs scripts/build-quickjs.sh
 jobs_wait
 # the core first (the longest), then the holder, the CLI, the mod host and the headless Lua UI host
 # (src/core/ui_supervisor.odin finds its bundled ui/ package beside it)

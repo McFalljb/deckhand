@@ -1,10 +1,10 @@
 package deckhand_cli
 
-// `deckhand do <file.lua>`: run a sandboxed Lua 5.4 script against Deckhand as
+// `deckhand do <file.js>`: run a sandboxed JavaScript file (src/js_sandbox) against Deckhand as
 // Caller_Kind.Mod (never .Script), printing a single JSON object to stdout (#191 item 4).
 //
 // Usage:
-//   deckhand do <file.lua> [--cap <cap> ...] [--timeout SECONDS]
+//   deckhand do <file.js> [--cap <cap> ...] [--timeout SECONDS]
 //               [--max-mem-mb N] [--max-instructions N] [--] [args...]
 //
 // Exit codes:
@@ -19,12 +19,15 @@ import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:time"
-import lua "../../src/lua_sandbox"
+import js "../../src/js_sandbox"
 
-DO_FILE_MAX :: 1 << 20 // 1 MiB cap on Lua source files
+DO_FILE_MAX :: 1 << 20 // 1 MiB cap on source files
 
 DO_USAGE :: `Usage:
-  deckhand do <file.lua> [--cap <cap> ...] [--timeout SECONDS] [--max-mem-mb N] [--max-instructions N] [--] [args...]
+  deckhand do <file.js> [--cap <cap> ...] [--timeout SECONDS] [--max-mem-mb N] [--max-instructions N] [--] [args...]
+
+The file is the body of an async function: return gives the result, await deck.call({type: "get_state"})
+runs a command, deck.args holds the args, and console.log writes to standard error.
 
 Capabilities (--cap, repeatable):
   display, read_state, focus, send_text, run_process, file_write, network, harness_overlay`
@@ -50,7 +53,7 @@ valid_mod_cap :: proc(s: string) -> bool {
 parse_do_cli :: proc(args: []string) -> (opts: Do_Opts, err: string) {
 	opts.timeout_sec = 5.0
 	opts.max_mem_mb = 16
-	opts.max_instructions = lua.DEFAULT_MAX_INSTRUCTIONS
+	opts.max_instructions = js.DEFAULT_MAX_STEPS
 
 	i := 0
 	after_dashdash := false
@@ -109,14 +112,15 @@ parse_do_cli :: proc(args: []string) -> (opts: Do_Opts, err: string) {
 	}
 
 	if strings.trim_space(opts.file_path) == "" {
-		return opts, "FILE is required: `deckhand do <file.lua> [options] [--] [args...]`"
+		return opts, "FILE is required: `deckhand do <file.js> [options] [--] [args...]`"
 	}
 	return opts, ""
 }
 
-// Reads a regular, non-symlink Lua script file up to DO_FILE_MAX bytes.
+// Reads a regular, non-symlink script file up to DO_FILE_MAX bytes.
 @(private = "file")
-read_lua_file :: proc(path: string) -> (src: string, err: string) {
+read_script_file :: proc(path: string) -> (src: string, err: string) {
+	if strings.has_suffix(path, ".lua") do return "", fmt.aprintf("%q: `deckhand do` runs JavaScript, no longer Lua", path)
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	fd := posix.open(cpath, {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
 	if fd < 0 {
@@ -244,7 +248,7 @@ run_do :: proc(c: ^Ctx, args: []string) -> int {
 		println_out(c, do_error_json(uerr))
 		return 2
 	}
-	src, ferr := read_lua_file(opts.file_path)
+	src, ferr := read_script_file(opts.file_path)
 	if ferr != "" {
 		println_out(c, do_error_json(ferr))
 		return 2
@@ -261,19 +265,18 @@ run_do :: proc(c: ^Ctx, args: []string) -> int {
 		bridge.arena_ready = true
 	}
 	defer if bridge.arena_ready do virtual.arena_destroy(&bridge.call_arena)
-	cfg := lua.Config{
-		max_mem_bytes    = opts.max_mem_mb * 1024 * 1024,
-		max_instructions = opts.max_instructions,
-		deadline         = time.Duration(i64(timeout_ms)) * time.Millisecond,
-		args             = opts.script_args[:],
-		call_fn          = do_call_bridge,
-		call_ud          = &bridge,
-		log_fn           = do_log_bridge,
-		log_ud           = c,
+	cfg := js.Config{
+		max_mem_bytes = opts.max_mem_mb * 1024 * 1024,
+		max_steps     = opts.max_instructions,
+		deadline      = time.Duration(i64(timeout_ms)) * time.Millisecond,
+		args          = opts.script_args[:],
+		call_fn       = do_call_bridge,
+		call_ud       = &bridge,
+		log_fn        = do_log_bridge,
+		log_ud        = c,
 	}
 
-	chunk_name := strings.concatenate({"@", opts.file_path})
-	res := lua.run(src, chunk_name, cfg)
+	res := js.run(src, opts.file_path, cfg)
 	if !res.ok {
 		println_out(c, do_error_json(res.error))
 		return 1

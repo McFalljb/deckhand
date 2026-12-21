@@ -260,10 +260,12 @@ jobs:
           # (src/sqlite), Lua 5.4.7 for `deckhand do` (src/lua_sandbox), Tree-sitter
           scripts/build-tree-sitter.sh & ts=$!
           scripts/build-zstd.sh & z=$!; scripts/build-sqlite.sh & s=$!; scripts/build-lua.sh & l=$!
+          scripts/build-quickjs.sh & q=$!
           # one wait each: under -e only the last command of an && list fails the step
           wait $z
           wait $s
           wait $l
+          wait $q
           wait $ts
           pids=() names=()
           job() { local name=$1; shift; "$@" > "build/logs/$name.log" 2>&1 & pids+=($!); names+=("$name"); }
@@ -429,10 +431,12 @@ jobs:
           # (src/sqlite), Lua 5.4.7 for `deckhand do` (src/lua_sandbox), Tree-sitter
           scripts/build-tree-sitter.sh & ts=$!
           scripts/build-zstd.sh & z=$!; scripts/build-sqlite.sh & s=$!; scripts/build-lua.sh & l=$!
+          scripts/build-quickjs.sh & q=$!
           # one wait each: under -e only the last command of an && list fails the step
           wait $z
           wait $s
           wait $l
+          wait $q
           wait $ts
           pids=() names=()
           job() { local name=$1; shift; "$@" > "build/logs/$name.log" 2>&1 & pids+=($!); names+=("$name"); }

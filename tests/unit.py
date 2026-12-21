@@ -846,7 +846,7 @@ def main():
         b0 = time.monotonic()
         built = []
         if not a.build_only:  # build.sh has already built these in --build-only mode
-            for lib in ("zstd", "sqlite", "lua", "tree-sitter"):
+            for lib in ("zstd", "sqlite", "lua", "quickjs", "tree-sitter"):
                 script = f"scripts/build-{lib}.sh"
                 if subprocess.run([os.path.join(ROOT, script)]).returncode != 0:
                     sys.exit(f"unit.py: {script} failed")

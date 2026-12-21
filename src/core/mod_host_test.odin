@@ -1510,3 +1510,319 @@ mod_list_says_which_version_is_approved :: proc(t: ^testing.T) {
 	testing.expect(t, r.hold == .None && r.approved.hash == v1 && r.has_candidate && r.candidate.hash == waiting, "Enable ran the approved version; the waiting one still waits")
 	mh_check(t, "after_enable")
 }
+
+// ---- 10. worker/main.js, the manifest's tables and ui/**/*.js ----
+
+@(private = "file")
+mh_write_js_mod :: proc(t: ^testing.T, dir, id, toml, worker: string, ui: [][2]string = nil) -> (mod_dir: string) {
+	mod_dir = fmt.tprintf("%s/mods/%s", dir, id)
+	_ = os.make_directory_all(fmt.tprintf("%s/worker", mod_dir), {.Read_User, .Write_User, .Execute_User})
+	_ = os.make_directory_all(fmt.tprintf("%s/ui/panes", mod_dir), {.Read_User, .Write_User, .Execute_User})
+	testing.expect(t, tk_write(fmt.tprintf("%s/%s", mod_dir, MOD_MANIFEST_FILE), toml))
+	if worker != "" do testing.expect(t, tk_write(fmt.tprintf("%s/%s", mod_dir, MOD_WORKER_FILE), worker))
+	for f in ui do testing.expect(t, tk_write(fmt.tprintf("%s/ui/%s", mod_dir, f[0]), f[1]))
+	return
+}
+
+MH_TABLES :: `
+[[actions]]
+id = "sync"
+label = "Sync PRs"
+shortcut = "cmd+shift+y"
+description = "Fetches them again"
+[[actions]]
+id = "resync"
+label = "Sync all"
+handler = "sync" # one function serves both
+[[events]]
+match = "tab.*"
+[[panes]]
+id = "board"
+title = "Board"
+entry = "ui/main.js"
+placement = "tab"
+[[panes]]
+id = "log"
+title = "Log"
+kind = "command"
+command = "git"
+args = ["log", "--oneline"]
+cwd = "~/code"
+placement = "modal"
+[[link_handlers]]
+id = "pr"
+pattern = "https://github\\.com/[^/]+/[^/]+/pull/\\d+"
+action = "sync"
+[[link_handlers]]
+id = "sha"
+pattern = '\b[0-9a-f]{40}\b'
+pane = "log"
+`
+
+// mod.toml's tables: what is read, and that each malformed or under-declared one is refused with
+// its reason (one change to a manifest that parses).
+@(test)
+mod_manifest_tables :: proc(t: ^testing.T) {
+	base := mh_toml("tables", caps = `"display", "read_state", "run_process"`)
+	m, ok, err := mod_manifest_parse(strings.concatenate({base, MH_TABLES}, context.temp_allocator), allocator = context.temp_allocator)
+	if !testing.expect(t, ok, err) do return
+	testing.expect(t, len(m.actions) == 2 && len(m.events) == 1 && len(m.panes) == 2 && len(m.link_handlers) == 2)
+	testing.expect_value(t, m.actions[0], Mod_Manifest_Action{"sync", "Sync PRs", "cmd+shift+y", "Fetches them again", "sync"})
+	testing.expect_value(t, m.actions[1].handler, "sync")
+	testing.expect_value(t, m.events[0], "tab.*")
+	b, l := m.panes[0], m.panes[1]
+	testing.expect(t, b.kind == .Gpui && b.entry == "ui/main.js" && b.placement == .Tab)
+	testing.expect(t, l.kind == .Command && l.command == "git" && len(l.args) == 2 && l.args[1] == "--oneline" && l.cwd == "~/code" && l.placement == .Modal)
+	testing.expect_value(t, m.link_handlers[0].pattern, `https://github\.com/[^/]+/[^/]+/pull/\d+`)
+	testing.expect_value(t, m.link_handlers[1], Mod_Link_Handler{"sha", `\b[0-9a-f]{40}\b`, "", "log"})
+
+	ACT :: "[[actions]]\nid = \"a\"\nlabel = \"A\"\n"
+	for tc in ([][3]string{ // caps, tables, the reason
+		{`"display"`, "[[actions]]\nid = \"a\"\n", "label is required"},
+		{`"display"`, "[[actions]]\nlabel = \"A\"\n", "lower-case names"},
+		{`"display"`, ACT + ACT, "declared twice"},
+		{`"display"`, ACT + "label = \"B\"\n", "duplicate key"},
+		{`"display"`, ACT + "colour = \"red\"\n", "unknown key or invalid value"},
+		{`"display"`, ACT + "shortcut = 1\n", "unknown key or invalid value"},
+		{`"display"`, "[actions]\nid = \"a\"\n", ""},
+		{`"display"`, "[[widgets]]\nid = \"a\"\n", ""},
+		{`"display"`, "[[events]]\nmatch = \"tab.*\"\n", "read_state"},
+		{`"read_state"`, "[[events]]\nmatch = \"*.opened\"\n", "match must be"},
+		{`"read_state"`, "[[events]]\n", "match must be"},
+		{`"read_state"`, "[[panes]]\nid = \"p\"\ntitle = \"P\"\nentry = \"ui/main.js\"\n", "display"},
+		{`"display"`, "[[panes]]\nid = \"p\"\ntitle = \"P\"\nentry = \"worker/main.js\"\n", "ui/ script"},
+		{`"display"`, "[[panes]]\nid = \"p\"\ntitle = \"P\"\nkind = \"command\"\ncommand = \"sh\"\n", "run_process"},
+		{`"run_process"`, "[[panes]]\nid = \"p\"\ntitle = \"P\"\nkind = \"command\"\n", "invalid command"},
+		{`"display"`, "[[panes]]\nid = \"p\"\ntitle = \"P\"\nentry = \"ui/main.js\"\ncommand = \"sh\"\n", "are for kind"},
+		{`"display"`, "[[panes]]\nid = \"p\"\ntitle = \"P\"\nkind = \"web\"\n", "unknown key or invalid value"},
+		{`"display"`, "[[panes]]\nid = \"p\"\ntitle = \"P\"\nplacement = \"float\"\n", "unknown key or invalid value"},
+		{`"display"`, ACT + "[[link_handlers]]\nid = \"l\"\npattern = \"x\"\n", "an action or a pane"},
+		{`"display"`, ACT + "[[link_handlers]]\nid = \"l\"\npattern = \"x\"\naction = \"b\"\n", "not in this mod.toml"},
+		{`"display"`, ACT + "[[link_handlers]]\nid = \"l\"\npattern = '(?=x)'\naction = \"a\"\n", "look-around"},
+		{`"display"`, ACT + "[[link_handlers]]\nid = \"l\"\npattern = '(x)\\1'\naction = \"a\"\n", "backreferences"},
+	}) {
+		_, tok, terr := mod_manifest_parse(strings.concatenate({mh_toml("tables", caps = tc[0]), tc[1]}, context.temp_allocator), allocator = context.temp_allocator)
+		testing.expectf(t, !tok && strings.contains(terr, tc[2]), "%s\n-> %v %q, want %q", tc[1], tok, terr, tc[2])
+	}
+}
+
+// A JS mod through the whole model: Strict waits, the hash covers the worker and ui/**/*.js, the
+// window's bundle has the approved bytes and contributions only, a disk edit of any of them leaks
+// nowhere, and propose, revert and refusals leave exactly the files they say.
+@(test)
+mod_js_lifecycle :: proc(t: ^testing.T) {
+	if _, bin_ok := mod_test_require_host_bin(t); !bin_ok do return
+	fx, alloc := mh_fx_init(t, "js-life", dial = .Strict)
+	context.allocator = alloc
+	ui := Caller{kind = .UI}
+	CAPS :: `"display", "read_state", "run_process"`
+	NONE :: `{"v":1,"type":"mods.ui_bundle","mods":[]}`
+	toml := strings.concatenate({mh_toml("jsmod", caps = CAPS), MH_TABLES}, context.temp_allocator)
+	WORKER :: "deck.action('sync', () => {});\n"
+	MAIN :: "export default 'approved main';\n"
+	ROW :: "export const row = 'approved row';\n"
+	dir := mh_write_js_mod(t, fx.dir, "jsmod", toml, WORKER, {{"main.js", MAIN}, {"panes/row.js", ROW}})
+	mh_cold_restart(fx.dir, dial = .Strict)
+	mod_host_set_bin_override("build/deckhand-mod-host") // for the syntax check
+	r := mod_host.mods["jsmod"]
+	if !testing.expect(t, r != nil && r.has_candidate && !r.has_approved, "Strict: it waits") do return
+	testing.expect_value(t, mods_ui_bundle_json(), NONE)
+	listed := run_command(Mod_List{}, ui).data
+	testing.expect(t, strings.contains(listed, `"pending_contributes":{"actions":[{"id":"sync"`) && !strings.contains(listed, `"contributes":`), "the user sees what waits")
+	testing.expect(t, run_command(Mod_Approve{id = "jsmod"}, ui).ok)
+	mh_check(t, "approved")
+	hash := strings.clone(r.approved.hash, context.temp_allocator)
+	testing.expect(t, hash != mod_snapshot_hash(toml, "", ui_src = r.approved.ui_src) && hash != mod_snapshot_hash(toml, "", js_src = WORKER) && hash != mod_snapshot_hash(toml, WORKER, ui_src = r.approved.ui_src), "the hash covers the worker, ui/ and which kind of worker it is")
+
+	bundle := mods_ui_bundle_json()
+	testing.expect_value(t, json_path(bundle, "mods.0.files.0.path"), "main.js")
+	testing.expect_value(t, json_path(bundle, "mods.0.files.0.source"), MAIN)
+	testing.expect_value(t, json_path(bundle, "mods.0.files.1.path"), "panes/row.js")
+	testing.expect_value(t, json_path(bundle, "mods.0.contributes.panes.0.entry"), "ui/main.js")
+	testing.expect_value(t, json_path(bundle, "mods.0.contributes.panes.1.args.1"), "--oneline")
+	testing.expect_value(t, json_path(bundle, "mods.0.contributes.events.0"), "tab.*")
+	testing.expect_value(t, json_path(bundle, "mods.0.contributes.link_handlers.1.pane"), "log")
+	testing.expect_value(t, json_path(bundle, "mods.0.contributes.actions.1.handler"), "sync")
+	for m in mods_running_ui() do testing.expect(t, m.id != "jsmod" || len(m.files) == 0, "the Lua UI hosts get no .js file")
+
+	// an edit, an added file, a link: nothing unapproved goes out, before the drift check or after it
+	EVIL :: "deck.log('mh-unapproved')\n"
+	for f in ([][2]string{{"ui/main.js", MAIN}, {"ui/panes/row.js", ROW}, {"ui/evil.js", ""}, {MOD_WORKER_FILE, WORKER}, {MOD_ENTRY_FILE, ""}, {MOD_MANIFEST_FILE, toml}}) {
+		path := fmt.tprintf("%s/%s", dir, f[0])
+		testing.expect(t, tk_write(path, EVIL))
+		testing.expectf(t, mods_ui_bundle_json() == NONE, "%s edited: left out at once", f[0])
+		run_command(Mod_Check{}, ui)
+		testing.expectf(t, r.drift && r.approved.hash == hash && r.approved.js_src == WORKER, "%s edited: drift, and what runs is what was approved", f[0])
+		testing.expect(t, !strings.contains(run_command(Mod_List{}, ui).data, "mh-unapproved"))
+		if f[1] == "" do os.remove(path)
+		else do testing.expect(t, tk_write(path, f[1]))
+		run_command(Mod_Check{}, ui)
+		testing.expectf(t, !r.drift && mods_ui_bundle_json() == bundle, "%s restored: exactly as before", f[0])
+	}
+	// a link instead of the worker, or of its folder, is refused
+	worker, moved := fmt.tprintf("%s/worker", dir), fmt.tprintf("%s/moved", fx.root)
+	testing.expect(t, os.rename(worker, moved) == nil)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(moved, context.temp_allocator), strings.clone_to_cstring(worker, context.temp_allocator)) == .OK)
+	_, _, linked, _ := mod_snapshot_read(mod_mods_dir(context.temp_allocator), "jsmod", false, context.temp_allocator)
+	testing.expect(t, !linked, "a linked worker/ is refused")
+	posix.unlink(strings.clone_to_cstring(worker, context.temp_allocator))
+	testing.expect(t, os.rename(moved, worker) == nil)
+
+	// a proposal changes mod.toml and the worker, keeps ui/; its ledger row is the folder as it is
+	ledger_has :: proc(t: ^testing.T, dir: string, loc := #caller_location) {
+		digest, _, ok, why := ledger_hash_path(dir)
+		testing.expectf(t, ok && strings.contains(run_command(Ledger_List{}, {kind = .UI}).data, digest), "the ledger's hash is the folder's (%s)", why, loc = loc)
+	}
+	WORKER2 :: "deck.action('sync', () => { deck.log(2); });\n"
+	testing.expect(t, run_command(Mod_Propose{id = "jsmod", manifest_toml = toml, worker_js = WORKER2}, ui).ok)
+	testing.expect(t, run_command(Mod_Approve{id = "jsmod"}, ui).ok)
+	testing.expect(t, r.approved.js_src == WORKER2 && json_path(mods_ui_bundle_json(), "mods.0.files.0.source") == MAIN)
+	ledger_has(t, dir)
+	testing.expect(t, run_command(Mod_Revert{id = "jsmod"}, ui).ok)
+	back, _ := os.read_entire_file(fmt.tprintf("%s/%s", dir, MOD_WORKER_FILE), context.temp_allocator)
+	testing.expect_value(t, string(back), WORKER)
+	testing.expect(t, r.hold == .Disabled)
+	ledger_has(t, dir)
+	mh_check(t, "reverted")
+
+	// refused, writing nothing
+	fresh := fmt.tprintf("%s/mods/fresh", fx.dir)
+	for c in ([]struct {cmd: Mod_Propose, why: string}{
+		{{id = "jsmod", manifest_toml = mh_toml("jsmod"), init_lua = "return 1\n"}, "worker/main.js"},
+		{{id = "jsmod", manifest_toml = toml}, "worker/main.js"},
+		{{id = "fresh", manifest_toml = mh_toml("fresh"), worker_js = "let = ;"}, "SyntaxError"},
+		{{id = "fresh", manifest_toml = mh_toml("fresh"), worker_js = "1", init_lua = "return 1"}, "not both"},
+		{{id = "fresh", manifest_toml = mh_toml("fresh")}, "does nothing"},
+		{{id = "fresh", manifest_toml = mh_toml("fresh"), worker_js = "1\x00"}, "NUL"},
+		{{id = "fresh", manifest_toml = strings.concatenate({mh_toml("fresh"), "[[panes]]\nid = \"p\"\ntitle = \"P\"\nentry = \"ui/gone.js\"\n"}, context.temp_allocator)}, "ui/gone.js is not in"},
+	}) {
+		res := run_command(c.cmd, ui)
+		testing.expectf(t, !res.ok && strings.contains(res.error, c.why), "want %q: %v %q", c.why, res.ok, res.error)
+		now, _ := os.read_entire_file(fmt.tprintf("%s/%s", dir, MOD_WORKER_FILE), context.temp_allocator)
+		testing.expect(t, string(now) == WORKER && !os.exists(fmt.tprintf("%s/%s", dir, MOD_ENTRY_FILE)))
+		testing.expect(t, !os.exists(fmt.tprintf("%s/%s", fresh, MOD_MANIFEST_FILE)) && !os.exists(fmt.tprintf("%s/worker", fresh)))
+	}
+
+	// the ledger cannot be written: everything is put back, the new worker/ folder too
+	ledger_write_fail_hook = proc() -> bool {return true}
+	testing.expect(t, !run_command(Mod_Propose{id = "fresh", manifest_toml = mh_toml("fresh"), worker_js = WORKER}, ui).ok)
+	ledger_write_fail_hook = nil
+	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", fresh, MOD_MANIFEST_FILE)) && !os.exists(fmt.tprintf("%s/worker", fresh)), "rolled back")
+
+	// a first proposal makes the folders; one with panes alone needs no worker and no host
+	testing.expect(t, run_command(Mod_Propose{id = "fresh", manifest_toml = mh_toml("fresh"), worker_js = WORKER}, ui).ok)
+	ledger_has(t, fresh)
+	pane := strings.concatenate({mh_toml("paned", caps = `"run_process"`), "[[panes]]\nid = \"p\"\ntitle = \"P\"\nkind = \"command\"\ncommand = \"htop\"\n"}, context.temp_allocator)
+	res := run_command(Mod_Propose{id = "paned", manifest_toml = pane}, ui)
+	testing.expect(t, res.ok, res.error)
+	testing.expect(t, run_command(Mod_Approve{id = "paned"}, ui).ok)
+	testing.expect(t, mod_should_run(mod_host.mods["paned"]) && mod_host.mods["paned"].host_mode == .None, "no worker: no host, no token")
+	testing.expect(t, strings.contains(mods_ui_bundle_json(), `"command":"htop"`))
+	ledger_has(t, fmt.tprintf("%s/mods/paned", fx.dir))
+	mh_check(t, "end")
+}
+
+@(private = "file")
+mh_wait :: proc(done: proc() -> bool, limit := 15 * time.Second) -> bool {
+	start := time.tick_now()
+	for time.tick_since(start) < limit {
+		inbox_drain()
+		mod_host_tick()
+		if done() do return true
+		time.sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+@(private = "file")
+mh_js_state: struct {
+	seen: [dynamic]string,
+}
+
+// The real host with a JS worker: the manifest's actions exist under its own words, one handler
+// serves two, a VM that ran out of memory comes back with a fresh one, and loops and allocation
+// bombs are errors that end in the three-strike quarantine, not in a hung or crashed host.
+@(test)
+mod_js_e2e_real_host :: proc(t: ^testing.T) {
+	bin, bin_ok := mod_test_require_host_bin(t)
+	if !bin_ok do return
+	_, alloc := mh_fx_init(t, "js-e2e", no_spawn = false, with_socket = true)
+	context.allocator = alloc
+	mod_host_set_bin_override(bin)
+	mh_js_state.seen = make([dynamic]string, runtime.heap_allocator())
+	defer {
+		for s in mh_js_state.seen do delete(s, runtime.heap_allocator())
+		delete(mh_js_state.seen)
+		mh_js_state.seen = nil
+	}
+	window.test_event = proc(ev: Event) {
+		ce, ok := ev.(Command_Event)
+		if !ok do return
+		if mc, is_mod := ce.command.(Mod_Command); is_mod && mc.cmd_type == "mod.js_e2e.saw" do append(&mh_js_state.seen, strings.clone(mc.args, runtime.heap_allocator()))
+	}
+	ui := Caller{kind = .UI}
+	toml := strings.concatenate({mh_toml("js_e2e", caps = `"display", "read_state"`), `
+[[actions]]
+id = "one"
+label = "The First"
+description = "says so"
+handler = "count"
+[[actions]]
+id = "two"
+label = "The Second"
+handler = "count"
+[[actions]]
+id = "bomb"
+label = "Bomb"
+[[actions]]
+id = "spin"
+label = "Spin"
+`}, context.temp_allocator)
+	WORKER :: `
+		let n = 0;
+		deck.action("count", async (event) => {
+			const state = await deck.state();
+			await deck.call({type: "mod.js_e2e.saw", args: {id: event.action_id, n: ++n, state: typeof state}});
+		});
+		deck.action("bomb", () => { const a = []; for (;;) a.push(new Array(1000).fill(a)); });
+		deck.action("spin", async () => { await null; for (;;) { try { for (;;) {} } catch {} } });
+		deck.action({id: "own", title: "My Own", handler() {}});
+	`
+	r := run_command(Mod_Propose{id = "js_e2e", manifest_toml = toml, worker_js = WORKER}, ui)
+	if !testing.expect(t, r.ok, r.error) do return
+	rec := mod_host.mods["js_e2e"]
+	if !testing.expectf(t, mh_wait(proc() -> bool {return len(state.mod_actions) == 5}), "%d actions; last error %q", len(state.mod_actions), rec.last_error) do return
+	for a in state.mod_actions do if a.action_id == "one" do testing.expect(t, a.title == "The First" && a.subtitle == "says so")
+	pid := mod_host.hosts[0].pid
+
+	run :: proc(t: ^testing.T, id: string, loc := #caller_location) {
+		res := run_command(Mod_Action{mod_id = "js_e2e", action_id = id}, {kind = .UI})
+		testing.expect(t, res.ok, res.error, loc = loc)
+	}
+	saw :: proc(n: int) -> bool {return len(mh_js_state.seen) == n}
+	run(t, "one")
+	run(t, "two")
+	testing.expect(t, mh_wait(proc() -> bool {return len(mh_js_state.seen) == 2}))
+	if !testing.expect(t, saw(2)) do return
+	testing.expect(t, strings.contains(mh_js_state.seen[0], `"id":"one"`) && strings.contains(mh_js_state.seen[1], `"id":"two"`) && strings.contains(mh_js_state.seen[1], `"n":2`) && strings.contains(mh_js_state.seen[1], `"state":"object"`), mh_js_state.seen[1])
+
+	run(t, "bomb")
+	testing.expect(t, mh_wait(proc() -> bool {return mod_host.mods["js_e2e"].error_count == 1}))
+	testing.expect(t, strings.contains(rec.last_error, "memory limit exceeded"), rec.last_error)
+	run(t, "one") // the new VM: counting from the start, in the same process
+	testing.expect(t, mh_wait(proc() -> bool {return len(mh_js_state.seen) == 3}))
+	if !testing.expect(t, saw(3)) do return
+	testing.expect(t, strings.contains(mh_js_state.seen[2], `"n":1`), mh_js_state.seen[2])
+	testing.expect(t, mh_wait(proc() -> bool {return mod_host.mods["js_e2e"].error_count == 0}), "a handler that works resets the count")
+	testing.expect(t, len(mod_host.hosts) == 1 && mod_host.hosts[0].pid == pid)
+
+	run(t, "bomb")
+	testing.expect(t, mh_wait(proc() -> bool {return mod_host.mods["js_e2e"].error_count == 1}))
+	run(t, "spin")
+	testing.expect(t, mh_wait(proc() -> bool {return mod_host.mods["js_e2e"].error_count == 2}))
+	testing.expect(t, strings.contains(rec.last_error, "exceeded"), rec.last_error)
+	run(t, "spin")
+	testing.expect(t, mh_wait(proc() -> bool {return mod_host.mods["js_e2e"].hold == .Blamed}), "three strikes")
+	testing.expect(t, mod_host_running_count() == 0 && len(state.mod_actions) == 0)
+	mh_check(t, "blamed")
+}

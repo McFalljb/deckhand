@@ -1,10 +1,14 @@
 package core
 
-// Supervised Lua mod host, mod.toml manifest parser, proposals, registry, mod actions,
+// Supervised mod host, mod.toml manifest parser, proposals, registry, mod actions,
 // and UI prompt bridge (#191 items 5, 7, 8).
 //
+// A mod is <data_dir>/mods/<mod_id>/: mod.toml, an optional headless worker (worker/main.js, run by
+// deckhand-mod-host in src/js_sandbox) and optional window UI (ui/**/*.js). Until Lua goes, a mod may
+// have init.lua instead of a worker, and ui/**/*.lua; never both workers.
+//
 // Security boundaries:
-// - Mods live in <data_dir>/mods/<mod_id>/ (mod.toml + init.lua). Directory opens use
+// - Directory opens use
 //   O_NOFOLLOW | O_CLOEXEC and verify fd_real_path stays strictly inside <data_dir>/mods/.
 // - Host binary (`deckhand-mod-host`) is resolved ONLY beside the running Deckhand executable
 //   (or app bundle / build dir) — NEVER from <data_dir>.
@@ -47,7 +51,9 @@ import jg "../jsonguard"
 import "../parsers"
 
 MOD_MANIFEST_FILE :: "mod.toml"
-MOD_ENTRY_FILE :: "init.lua"
+MOD_WORKER_DIR :: "worker"
+MOD_WORKER_FILE :: "worker/main.js"
+MOD_ENTRY_FILE :: "init.lua" // LEGACY-LUA (W5-B: delete)
 MOD_STATE_FILE :: "mod-state.json"
 MOD_STATE_MAX :: 1024 * 1024
 MOD_MANIFEST_MAX :: 64 * 1024
@@ -55,6 +61,12 @@ MOD_SCRIPT_MAX :: 256 * 1024
 MOD_HISTORY_CAP :: 20
 MOD_BLAME_LIMIT :: 3
 MOD_ACTIONS_MAX :: 64
+MOD_EVENTS_MAX :: 32
+MOD_PANES_MAX :: 16
+MOD_LINK_HANDLERS_MAX :: 32
+MOD_PANE_ARGS_MAX :: 64
+MOD_PANE_TEXT_MAX :: 4096 // a pane's command, cwd or one argument
+MOD_LINK_PATTERN_MAX :: 512
 MOD_ACTION_TITLE_MAX :: 80
 MOD_ACTION_SUBTITLE_MAX :: 120
 MOD_PROMPT_TEXT_MAX :: 240
@@ -103,6 +115,44 @@ Mod_Manifest :: struct {
 	capabilities:    Mod_Caps,
 	icon:            string, // its card's glyph: one of MOD_ICONS ("" = MOD_ICON_DEFAULT; mod_open.odin)
 	open:            string, // what a click on its card does: details | action:<id> | service:<name> | url:<loopback url> ("" = details)
+	// what it adds to Deckhand, for the user to approve with the rest (mod_contributes_check)
+	actions:         []Mod_Manifest_Action,
+	events:          []string, // [[events]] match: the only events its worker hears; none: every one it may read
+	panes:           []Mod_Pane,
+	link_handlers:   []Mod_Link_Handler,
+}
+
+// [[actions]]: a palette and menu command. It exists once the worker registers handler
+// (deck.action(handler, fn)), or the window's ui/main.js runs it.
+Mod_Manifest_Action :: struct {
+	id, label, shortcut, description: string,
+	handler:                          string, // "" in mod.toml: the id
+}
+
+Mod_Pane_Kind :: enum u8 {
+	Gpui, // entry: a ui/ script the window draws (needs display)
+	Command, // command, args, cwd: a program in a terminal (needs run_process)
+}
+
+Mod_Pane_Placement :: enum u8 {
+	Split,
+	Tab,
+	Modal,
+}
+
+// [[panes]]
+Mod_Pane :: struct {
+	id, title:           string,
+	kind:                Mod_Pane_Kind,
+	entry, command, cwd: string,
+	args:                []string,
+	placement:           Mod_Pane_Placement,
+}
+
+// [[link_handlers]]: a clicked link or text that matches pattern (a regular expression in Rust regex
+// syntax: no look-around, no backreferences) runs an action or opens a pane of the same mod.
+Mod_Link_Handler :: struct {
+	id, pattern, action, pane: string, // action or pane: exactly one
 }
 
 Mod_Registered_Action :: struct {
@@ -140,7 +190,8 @@ Mod_Reload :: struct {
 Mod_Propose :: struct {
 	id:            string,
 	manifest_toml: string `cmd:"red=bytes"`,
-	init_lua:      string `cmd:"red=bytes"`,
+	init_lua:      string `cmd:"omit,red=bytes"`, // LEGACY-LUA (W5-B: delete)
+	worker_js:     string `cmd:"omit,red=bytes"`, // worker/main.js; neither: the mod has only a manifest and ui/
 	why:           string `cmd:"omit,red=bytes"`,
 	base_hash:     string `cmd:"omit"`, // the revision (mod_list's hash) the edit was made from: a granted write needs it to still be on disk
 }
@@ -191,9 +242,10 @@ Restart_Without_Mods :: struct {}
 Mod_Snapshot :: struct {
 	manifest: Mod_Manifest,
 	toml_src: string,
-	lua_src:  string,
+	lua_src:  string, // LEGACY-LUA (W5-B: delete): init.lua
+	js_src:   string, // worker/main.js; "" when it has none
 	ui_src:   string, // the mod's ui/ files (mod_ui_read's blob; "" none): the approval covers them too
-	hash:     string, // 64-hex SHA-256 of "deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua (|| "\x00ui\x00" || ui_src when it has any)
+	hash:     string, // 64-hex SHA-256 of "deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua (|| "\x00worker\x00" || len(js) || ":" || js) (|| "\x00ui\x00" || ui_src), each only when it has any
 }
 
 Mod_Hold :: enum u8 {
@@ -225,6 +277,7 @@ Mod_Record :: struct {
 	has_prev_backup:    bool,
 	prev_manifest_toml: string,
 	prev_init_lua:      string,
+	prev_worker_js:     string,
 	host_pid:           i32,
 	host_mode:          Mod_Host_Mode,
 	// Telemetry & lifecycle metrics (#191 item 11), persisted in mod-state.json
@@ -336,11 +389,12 @@ Mod_UI :: struct {
 	hash:  string, // the approved snapshot's hash (mod_snapshot_hash) the folder on disk matched
 }
 
-// The running mods' UI files (temp), read again on every call: a mod is in it only while it
+// The running mods' UI files (temp; all: the .js ones too, for the window's bundle; else only what the
+// Lua UI hosts load), read again on every call: a mod is in it only while it
 // runs (approved, enabled, not held, mods on), has not drifted, and its folder on disk now (ui/
 // included) hashes to exactly what the user approved; its files are then the approved bytes. A
 // ui/ file dropped or edited after the approval leaves the mod out until a new version is approved.
-mods_running_ui :: proc() -> []Mod_UI {
+mods_running_ui :: proc(all := false) -> []Mod_UI {
 	out := make([dynamic]Mod_UI, context.temp_allocator)
 	if !mod_host.init do return out[:]
 	root := mod_mods_dir(context.temp_allocator)
@@ -354,6 +408,11 @@ mods_running_ui :: proc() -> []Mod_UI {
 		if !ok || disk.hash != r.approved.hash do continue
 		files, fok := mod_ui_files(r.approved.ui_src)
 		if !fok do continue
+		if !all { // LEGACY-LUA (W5-B: delete)
+			lua := make([dynamic][2]string, context.temp_allocator)
+			for f in files do if strings.has_suffix(f[0], ".lua") do append(&lua, f)
+			files = lua[:]
+		}
 		append(&out, Mod_UI{id = id, caps = r.approved.manifest.capabilities, files = files, hash = r.approved.hash})
 	}
 	return out[:]
@@ -394,12 +453,13 @@ mods_ui_bundle_stamp :: proc() -> u64 {
 // mods.ui_bundle (docs/PROTOCOL.md): the running mods' approved UI bytes for the attached window,
 // from mods_running_ui only (approved, running, not drifted, the folder on disk hashing to exactly
 // what the user approved), never a file read for this message: each mod's approved hash and caps,
-// and each file with its SHA-256 so the window checks what it loads. A mod whose disk bytes moved
+// and each file with its SHA-256 so the window checks what it loads, and what its approved manifest
+// contributes (mod_contributes_write). A mod whose disk bytes moved
 // since its approval is left out until a version is approved. Temp.
 mods_ui_bundle_json :: proc() -> string {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"type":"mods.ui_bundle","mods":[`, PROTOCOL_VERSION)
-	for m, i in mods_running_ui() {
+	for m, i in mods_running_ui(all = true) {
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"id":`)
 		json_quote(&b, m.id)
@@ -420,10 +480,73 @@ mods_ui_bundle_json :: proc() -> string {
 			json_quote(&b, f[1])
 			strings.write_byte(&b, '}')
 		}
-		strings.write_string(&b, "]}")
+		strings.write_byte(&b, ']')
+		mod_contributes_write(&b, "contributes", &mod_host.mods[m.id].approved.manifest)
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)
+}
+
+// `,"<key>":{"actions":[…],"events":[…],"panes":[…],"link_handlers":[…]}` for a manifest that adds
+// anything; nothing at all for one that does not.
+@(private = "file")
+mod_contributes_write :: proc(b: ^strings.Builder, key: string, m: ^Mod_Manifest) {
+	if len(m.actions) + len(m.events) + len(m.panes) + len(m.link_handlers) == 0 do return
+	field :: proc(b: ^strings.Builder, name, v: string) {
+		if b.buf[len(b.buf) - 1] != '{' do strings.write_byte(b, ',')
+		json_quote(b, name)
+		strings.write_byte(b, ':')
+		json_quote(b, v)
+	}
+	list :: proc(b: ^strings.Builder, items: []string) {
+		strings.write_byte(b, '[')
+		for v, i in items {
+			if i > 0 do strings.write_byte(b, ',')
+			json_quote(b, v)
+		}
+		strings.write_byte(b, ']')
+	}
+	fmt.sbprintf(b, `,"%s":{{"actions":[`, key)
+	for a, i in m.actions {
+		strings.write_string(b, i > 0 ? ",{" : "{")
+		field(b, "id", a.id)
+		field(b, "label", a.label)
+		field(b, "shortcut", a.shortcut)
+		field(b, "description", a.description)
+		field(b, "handler", a.handler)
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, `],"events":`)
+	list(b, m.events)
+	strings.write_string(b, `,"panes":[`)
+	for p, i in m.panes {
+		strings.write_string(b, i > 0 ? ",{" : "{")
+		field(b, "id", p.id)
+		field(b, "title", p.title)
+		field(b, "kind", enum_wire_name(p.kind))
+		field(b, "placement", enum_wire_name(p.placement))
+		switch p.kind {
+		case .Gpui:
+			field(b, "entry", p.entry)
+		case .Command:
+			field(b, "command", p.command)
+			strings.write_string(b, `,"args":`)
+			list(b, p.args)
+			field(b, "cwd", p.cwd)
+		}
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, `],"link_handlers":[`)
+	for h, i in m.link_handlers {
+		strings.write_string(b, i > 0 ? ",{" : "{")
+		field(b, "id", h.id)
+		field(b, "pattern", h.pattern)
+		if h.action != "" do field(b, "action", h.action)
+		else do field(b, "pane", h.pane)
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, "]}")
 }
 
 // Returns the manifest to display in UI/listings: candidate if pending, else approved, else nil.
@@ -475,6 +598,73 @@ mod_manifest_check :: proc(m: Mod_Manifest) -> string {
 	if m.open != "" {
 		if _, _, ok := mod_open_parse(m.open); !ok do return "invalid manifest open"
 	}
+	return mod_contributes_check(m)
+}
+
+// What a manifest adds is well formed, points only at its own parts, and asks for the capability
+// each part needs, so that the capabilities the user approves say what the mod can do.
+@(private = "file")
+mod_contributes_check :: proc(m: Mod_Manifest) -> string {
+	text_ok :: proc(s: string, cap: int) -> bool {
+		if s == "" || len(s) > cap do return false
+		for i in 0 ..< len(s) do if s[i] < 0x20 || s[i] == 0x7f do return false
+		return true
+	}
+	if len(m.actions) > MOD_ACTIONS_MAX || len(m.events) > MOD_EVENTS_MAX || len(m.panes) > MOD_PANES_MAX || len(m.link_handlers) > MOD_LINK_HANDLERS_MAX {
+		return "too many [[actions]], [[events]], [[panes]] or [[link_handlers]]"
+	}
+	for a, i in m.actions {
+		if !mod_id_ok(a.id) || !mod_id_ok(a.handler) do return "[[actions]]: id and handler must be lower-case names (a-z, 0-9, - and _)"
+		if a.label == "" do return fmt.tprintf("[[actions]] %s: label is required", a.id)
+		if a.shortcut != "" && !text_ok(a.shortcut, 64) do return fmt.tprintf("[[actions]] %s: invalid shortcut", a.id)
+		for b in m.actions[:i] do if b.id == a.id do return fmt.tprintf("[[actions]] %s is declared twice", a.id)
+	}
+	for e in m.events {
+		name := strings.trim_suffix(e, "*")
+		ok := len(e) <= 128 && e != ""
+		for i in 0 ..< len(name) do switch name[i] {
+		case 'a' ..= 'z', '0' ..= '9', '_', '.':
+		case: ok = false
+		}
+		if !ok do return "[[events]]: match must be an event name, or a prefix ending in *"
+	}
+	if len(m.events) > 0 && .Read_State not_in m.capabilities do return "[[events]] needs the read_state capability"
+	for p, i in m.panes {
+		if !mod_id_ok(p.id) do return "[[panes]]: id must be a lower-case name (a-z, 0-9, - and _)"
+		if p.title == "" do return fmt.tprintf("[[panes]] %s: title is required", p.id)
+		for q in m.panes[:i] do if q.id == p.id do return fmt.tprintf("[[panes]] %s is declared twice", p.id)
+		switch p.kind {
+		case .Gpui:
+			if p.command != "" || p.cwd != "" || len(p.args) > 0 do return fmt.tprintf("[[panes]] %s: command, args and cwd are for kind = \"command\"", p.id)
+			if !text_ok(p.entry, 512) || !strings.has_prefix(p.entry, "ui/") || !strings.has_suffix(p.entry, ".js") do return fmt.tprintf("[[panes]] %s: entry must be a ui/ script (ui/main.js)", p.id)
+			if .Display not_in m.capabilities do return fmt.tprintf("[[panes]] %s needs the display capability", p.id)
+		case .Command:
+			if p.entry != "" do return fmt.tprintf("[[panes]] %s: entry is for kind = \"gpui\"", p.id)
+			if !text_ok(p.command, MOD_PANE_TEXT_MAX) || (p.cwd != "" && !text_ok(p.cwd, MOD_PANE_TEXT_MAX)) do return fmt.tprintf("[[panes]] %s: invalid command or cwd", p.id)
+			if len(p.args) > MOD_PANE_ARGS_MAX do return fmt.tprintf("[[panes]] %s: too many args", p.id)
+			for a in p.args do if a != "" && !text_ok(a, MOD_PANE_TEXT_MAX) do return fmt.tprintf("[[panes]] %s: invalid args", p.id)
+			if .Run_Process not_in m.capabilities do return fmt.tprintf("[[panes]] %s runs a command: it needs the run_process capability", p.id)
+		}
+	}
+	for h, i in m.link_handlers {
+		if !mod_id_ok(h.id) do return "[[link_handlers]]: id must be a lower-case name (a-z, 0-9, - and _)"
+		for g in m.link_handlers[:i] do if g.id == h.id do return fmt.tprintf("[[link_handlers]] %s is declared twice", h.id)
+		if !text_ok(h.pattern, MOD_LINK_PATTERN_MAX) do return fmt.tprintf("[[link_handlers]] %s: invalid pattern", h.id)
+		for k := 0; k + 1 < len(h.pattern); k += 1 {
+			rest := h.pattern[k:]
+			if rest[0] == '\\' {
+				if rest[1] >= '1' && rest[1] <= '9' || rest[1] == 'k' do return fmt.tprintf("[[link_handlers]] %s: a pattern has no backreferences", h.id)
+				k += 1 // the escaped character
+				continue
+			}
+			for look in ([]string{"(?=", "(?!", "(?<=", "(?<!"}) do if strings.has_prefix(rest, look) do return fmt.tprintf("[[link_handlers]] %s: a pattern has no look-around", h.id)
+		}
+		if (h.action == "") == (h.pane == "") do return fmt.tprintf("[[link_handlers]] %s: name an action or a pane", h.id)
+		found := false
+		for a in m.actions do if h.action != "" && a.id == h.action do found = true
+		for p in m.panes do if h.pane != "" && p.id == h.pane do found = true
+		if !found do return fmt.tprintf("[[link_handlers]] %s: its action or pane is not in this mod.toml", h.id)
+	}
 	return ""
 }
 
@@ -495,13 +685,13 @@ mod_host_state_check :: proc() -> string {
 				if err := mod_manifest_check(r.approved.manifest); err != "" do return err
 				if r.approved.manifest.id != r.id do return "approved manifest id mismatch"
 				if !mod_hex64_ok(r.approved.hash) do return "approved hash not 64-hex"
-				if r.approved.hash != mod_snapshot_hash(r.approved.toml_src, r.approved.lua_src, context.temp_allocator, r.approved.ui_src) do return "approved hash digest mismatch"
+				if r.approved.hash != mod_snapshot_hash(r.approved.toml_src, r.approved.lua_src, context.temp_allocator, r.approved.ui_src, r.approved.js_src) do return "approved hash digest mismatch"
 			}
 			if r.has_candidate {
 				if err := mod_manifest_check(r.candidate.manifest); err != "" do return err
 				if r.candidate.manifest.id != r.id do return "candidate manifest id mismatch"
 				if !mod_hex64_ok(r.candidate.hash) do return "candidate hash not 64-hex"
-				if r.candidate.hash != mod_snapshot_hash(r.candidate.toml_src, r.candidate.lua_src, context.temp_allocator, r.candidate.ui_src) do return "candidate hash digest mismatch"
+				if r.candidate.hash != mod_snapshot_hash(r.candidate.toml_src, r.candidate.lua_src, context.temp_allocator, r.candidate.ui_src, r.candidate.js_src) do return "candidate hash digest mismatch"
 				if r.has_approved && r.candidate.hash == r.approved.hash do return "candidate duplicates approved snapshot"
 			}
 			st := mod_status(r)
@@ -594,11 +784,64 @@ mod_manifest_free :: proc(m: ^Mod_Manifest) {
 	delete(m.metric, a)
 	delete(m.icon, a)
 	delete(m.open, a)
+	for x in m.actions {
+		for v in ([]string{x.id, x.label, x.shortcut, x.description, x.handler}) do delete(v, a)
+	}
+	delete(m.actions, a)
+	mod_strings_free(m.events, a)
+	for x in m.panes {
+		for v in ([]string{x.id, x.title, x.entry, x.command, x.cwd}) do delete(v, a)
+		mod_strings_free(x.args, a)
+	}
+	delete(m.panes, a)
+	for x in m.link_handlers {
+		for v in ([]string{x.id, x.pattern, x.action, x.pane}) do delete(v, a)
+	}
+	delete(m.link_handlers, a)
 	m^ = {}
 }
 
 @(private = "file")
+mod_strings_clone :: proc(items: []string, allocator: runtime.Allocator) -> []string {
+	out := make([]string, len(items), allocator)
+	for v, i in items do out[i] = strings.clone(v, allocator)
+	return out
+}
+
+@(private = "file")
+mod_strings_free :: proc(items: []string, allocator: runtime.Allocator) {
+	for v in items do delete(v, allocator)
+	delete(items, allocator)
+}
+
+@(private = "file")
 mod_manifest_clone :: proc(m: Mod_Manifest, allocator := context.allocator) -> Mod_Manifest {
+	actions := make([]Mod_Manifest_Action, len(m.actions), allocator)
+	for x, i in m.actions do actions[i] = {
+		id          = strings.clone(x.id, allocator),
+		label       = strings.clone(x.label, allocator),
+		shortcut    = strings.clone(x.shortcut, allocator),
+		description = strings.clone(x.description, allocator),
+		handler     = strings.clone(x.handler, allocator),
+	}
+	panes := make([]Mod_Pane, len(m.panes), allocator)
+	for x, i in m.panes do panes[i] = {
+		id        = strings.clone(x.id, allocator),
+		title     = strings.clone(x.title, allocator),
+		kind      = x.kind,
+		entry     = strings.clone(x.entry, allocator),
+		command   = strings.clone(x.command, allocator),
+		cwd       = strings.clone(x.cwd, allocator),
+		args      = mod_strings_clone(x.args, allocator),
+		placement = x.placement,
+	}
+	links := make([]Mod_Link_Handler, len(m.link_handlers), allocator)
+	for x, i in m.link_handlers do links[i] = {
+		id      = strings.clone(x.id, allocator),
+		pattern = strings.clone(x.pattern, allocator),
+		action  = strings.clone(x.action, allocator),
+		pane    = strings.clone(x.pane, allocator),
+	}
 	return Mod_Manifest{
 		id              = strings.clone(m.id, allocator),
 		version         = strings.clone(m.version, allocator),
@@ -613,6 +856,10 @@ mod_manifest_clone :: proc(m: Mod_Manifest, allocator := context.allocator) -> M
 		capabilities    = m.capabilities,
 		icon            = strings.clone(m.icon, allocator),
 		open            = strings.clone(m.open, allocator),
+		actions         = actions,
+		events          = mod_strings_clone(m.events, allocator),
+		panes           = panes,
+		link_handlers   = links,
 	}
 }
 
@@ -622,6 +869,7 @@ mod_snapshot_free :: proc(s: ^Mod_Snapshot) {
 	mod_manifest_free(&s.manifest)
 	delete(s.toml_src, a)
 	delete(s.lua_src, a)
+	delete(s.js_src, a)
 	delete(s.ui_src, a)
 	delete(s.hash, a)
 	s^ = {}
@@ -654,6 +902,7 @@ mod_record_free :: proc(r: ^Mod_Record) {
 	delete(r.history)
 	delete(r.prev_manifest_toml, a)
 	delete(r.prev_init_lua, a)
+	delete(r.prev_worker_js, a)
 	free(r, a)
 }
 
@@ -855,12 +1104,42 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 	out.baseline_metric = -1
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	has_id, has_ver, has_api := false, false, false
+	actions := make([dynamic]Mod_Manifest_Action, context.temp_allocator)
+	events := make([dynamic]string, context.temp_allocator)
+	panes := make([dynamic]Mod_Pane, context.temp_allocator)
+	links := make([dynamic]Mod_Link_Handler, context.temp_allocator)
+	section := "" // "": the mod's own keys, else the [[section]] whose last element the keys are for
+	section_seen: map[string]bool
 
 	it := parsers.toml_scan_iter_init(toml_src, allocator = context.temp_allocator)
 	for ev in parsers.toml_scan_next(&it, context.temp_allocator) {
 		switch ev.kind {
 		case .Table:
-			if !ev.header.is_array && len(ev.header.parts) == 1 && !ev.header.parts[0].quoted && ev.header.parts[0].value == "mod" do continue
+			if len(ev.header.parts) == 1 && !ev.header.parts[0].quoted {
+				name := ev.header.parts[0].value
+				if !ev.header.is_array && name == "mod" {
+					section = ""
+					continue
+				}
+				if ev.header.is_array {
+					section_seen = make(map[string]bool, 8, context.temp_allocator)
+					section = name
+					switch name {
+					case "actions":
+						append(&actions, Mod_Manifest_Action{})
+						continue
+					case "events":
+						append(&events, "")
+						continue
+					case "panes":
+						append(&panes, Mod_Pane{})
+						continue
+					case "link_handlers":
+						append(&links, Mod_Link_Handler{})
+						continue
+					}
+				}
+			}
 			return {}, false, fmt.tprintf("unsupported TOML section %q", ev.raw)
 		case .Malformed:
 			return {}, false, fmt.tprintf("malformed line in mod.toml: %q", cut_utf8(ev.raw, 40))
@@ -868,6 +1147,19 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 		}
 
 		key, val := ev.key, ev.value
+		if section != "" {
+			if key in section_seen do return {}, false, fmt.tprintf("duplicate key %q in [[%s]]", key, section)
+			section_seen[key] = true
+			known := false
+			switch section {
+			case "actions":       known = mod_action_key(&actions[len(actions) - 1], key, ev)
+			case "events":        if key == "match" && ev.is_string do events[len(events) - 1], known = val, true
+			case "panes":         known = mod_pane_key(&panes[len(panes) - 1], key, ev)
+			case "link_handlers": known = mod_link_key(&links[len(links) - 1], key, ev)
+			}
+			if !known do return {}, false, fmt.tprintf("unknown key or invalid value: %q in [[%s]]", key, section)
+			continue
+		}
 		if key in seen do return {}, false, fmt.tprintf("duplicate key %q in mod.toml", key)
 		seen[key] = true
 
@@ -950,11 +1242,74 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 		return {}, false, fmt.tprintf("mod.toml id %q does not match directory name %q", out.id, expected_id)
 	}
 	if out.name == "" do out.name = out.id
+	for &x in actions do if x.handler == "" do x.handler = x.id
+	out.actions, out.events, out.panes, out.link_handlers = actions[:], events[:], panes[:], links[:]
+	if why := mod_contributes_check(out); why != "" do return {}, false, why
 
 	if allocator != context.temp_allocator {
 		out = mod_manifest_clone(out, allocator)
 	}
 	return out, true, ""
+}
+
+// One key of a [[actions]], [[panes]] or [[link_handlers]] element: false for a key it does not have or
+// a value of the wrong type (mod_contributes_check judges the values).
+@(private = "file")
+mod_action_key :: proc(x: ^Mod_Manifest_Action, key: string, ev: parsers.Toml_Event) -> bool {
+	if !ev.is_string do return false
+	switch key {
+	case "id":          x.id = ev.value
+	case "label":       x.label = mod_sanitize_label(ev.value, MOD_ACTION_TITLE_MAX)
+	case "shortcut":    x.shortcut = ev.value
+	case "description": x.description = mod_sanitize_label(ev.value, MOD_ACTION_SUBTITLE_MAX)
+	case "handler":     x.handler = ev.value
+	case:               return false
+	}
+	return true
+}
+
+@(private = "file")
+mod_pane_key :: proc(x: ^Mod_Pane, key: string, ev: parsers.Toml_Event) -> bool {
+	if key == "args" {
+		ok: bool
+		if !ev.is_string do x.args, ok = parsers.toml_parse_string_array(ev.value, context.temp_allocator)
+		return ok
+	}
+	if !ev.is_string do return false
+	switch key {
+	case "id":      x.id = ev.value
+	case "title":   x.title = mod_sanitize_label(ev.value, MOD_ACTION_TITLE_MAX)
+	case "entry":   x.entry = ev.value
+	case "command": x.command = ev.value
+	case "cwd":     x.cwd = ev.value
+	case "kind":
+		for k in Mod_Pane_Kind do if enum_wire_name(k) == ev.value {
+			x.kind = k
+			return true
+		}
+		return false
+	case "placement":
+		for k in Mod_Pane_Placement do if enum_wire_name(k) == ev.value {
+			x.placement = k
+			return true
+		}
+		return false
+	case: return false
+	}
+	return true
+}
+
+@(private = "file")
+mod_link_key :: proc(x: ^Mod_Link_Handler, key: string, ev: parsers.Toml_Event) -> bool {
+	if !ev.is_string do return false
+	switch key {
+	case "id":      x.id = ev.value
+	case "pattern": x.pattern = ev.value
+	case "action":  x.action = ev.value
+	case "pane":    x.pane = ev.value
+	case:           return false
+	}
+	return true
 }
 
 // ---- safe symlink-proof mod directory I/O ----
@@ -1014,7 +1369,7 @@ MOD_UI_TOTAL_MAX :: 4 * 1024 * 1024
 MOD_UI_DEPTH_MAX :: 6
 
 // A mod's UI files (its ui/ folder: the window's UI bridge loads them, ui_host_bridge.odin) as
-// the one blob its approval hash covers: every .lua file under ui/ (folders to MOD_UI_DEPTH_MAX,
+// the one blob its approval hash covers: every .js and .lua file under ui/ (folders to MOD_UI_DEPTH_MAX,
 // dot names skipped), sorted by path, each "<len(path)>:<path><len(body)>:<body>". No ui/ folder:
 // "" (the hash a mod without UI files always had). Every open is O_NOFOLLOW from the mod's own
 // folder fd down: a link anywhere under ui/ is refused, as package_load.odin refuses it.
@@ -1039,7 +1394,7 @@ mod_ui_read :: proc(dir_fd: posix.FD, allocator := context.temp_allocator) -> (b
 	return strings.to_string(b), true, ""
 }
 
-// The .lua files under the folder fd (taken: closed here), named rel/<name>, into files (temp).
+// The .js and .lua files under the folder fd (taken: closed here), named rel/<name>, into files (temp).
 @(private = "file")
 mod_ui_walk :: proc(fd: posix.FD, rel: string, depth: int, files: ^[dynamic][2]string, total: ^int) -> string {
 	d := posix.fdopendir(fd)
@@ -1070,7 +1425,7 @@ mod_ui_walk :: proc(fd: posix.FD, rel: string, depth: int, files: ^[dynamic][2]s
 			sub := posix.openat(fd, cn, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 			if sub < 0 do return fmt.tprintf("cannot open %s", child)
 			if err := mod_ui_walk(sub, child, depth + 1, files, total); err != "" do return err
-		case posix.S_ISREG(st.st_mode) && strings.has_suffix(n, ".lua"):
+		case posix.S_ISREG(st.st_mode) && (strings.has_suffix(n, ".js") || strings.has_suffix(n, ".lua")):
 			body, ok, err := mod_read_file_in_dir(fd, n, MOD_SCRIPT_MAX)
 			if !ok do return fmt.tprintf("%s: %s", child, err)
 			if strings.index_byte(body, 0) >= 0 || !utf8.valid_string(body) do return fmt.tprintf("%s: not UTF-8 text", child)
@@ -1163,11 +1518,16 @@ mod_create_mem_file_fd :: proc(data: string) -> (fd: posix.FD, ok: bool) {
 	return fd, true
 }
 
+mod_validate_source :: proc(name, src: string) -> string {
+	if len(src) == 0 do return fmt.tprintf("%s is empty", name)
+	if len(src) > MOD_SCRIPT_MAX do return fmt.tprintf("%s exceeds 256 KiB limit", name)
+	if strings.index_byte(src, 0) >= 0 do return fmt.tprintf("%s contains NUL byte", name)
+	if !utf8.valid_string(src) do return fmt.tprintf("%s must be valid UTF-8", name)
+	return ""
+}
+
 mod_validate_lua_source :: proc(src: string) -> string {
-	if len(src) == 0 do return "init.lua is empty"
-	if len(src) > MOD_SCRIPT_MAX do return "init.lua exceeds 256 KiB limit"
-	if strings.index_byte(src, 0) >= 0 do return "init.lua contains NUL byte"
-	if !utf8.valid_string(src) do return "init.lua must be valid UTF-8"
+	if why := mod_validate_source(MOD_ENTRY_FILE, src); why != "" do return why
 	if len(src) >= 4 && src[0] == 0x1b && src[1] == 'L' && src[2] == 'u' && src[3] == 'a' {
 		return "binary Lua bytecode is refused"
 	}
@@ -1176,8 +1536,9 @@ mod_validate_lua_source :: proc(src: string) -> string {
 
 // Computes the 64-hex SHA-256 content hash of a mod snapshot:
 // SHA-256("deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua
+//         [|| "\x00worker\x00" || len(js) || ":" || js, only when it has worker/main.js]
 //         [|| "\x00ui\x00" || ui, only when the mod has ui/ files: a mod without any hashes as before])
-mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_allocator, ui_src := "") -> string {
+mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_allocator, ui_src := "", js_src := "") -> string {
 	ctx: hash.Context
 	hash.init(&ctx, .SHA256)
 	hdr := "deckhand-mod-v1\x00"
@@ -1190,6 +1551,11 @@ mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_a
 	llen := fmt.tprintf("%d:", len(lua_src))
 	hash.update(&ctx, transmute([]u8)llen)
 	hash.update(&ctx, transmute([]u8)lua_src)
+	if js_src != "" {
+		worker_tag := fmt.tprintf("\x00worker\x00%d:", len(js_src))
+		hash.update(&ctx, transmute([]u8)worker_tag)
+		hash.update(&ctx, transmute([]u8)js_src)
+	}
 	if ui_src != "" {
 		ui_tag := "\x00ui\x00"
 		hash.update(&ctx, transmute([]u8)ui_tag)
@@ -1203,13 +1569,28 @@ mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_a
 // Validates and constructs an immutable Mod_Snapshot from raw bytes.
 // ui_src: the mod's ui/ files (mod_ui_read's blob; a proposal's bytes carry none: its caller
 // passes the approved ones, or for a mod with no approved version the ones on disk).
-mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: bool, a: runtime.Allocator, ui_src := "") -> (snap: Mod_Snapshot, ok: bool, err: string) {
+mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: bool, a: runtime.Allocator, ui_src := "", js_src := "") -> (snap: Mod_Snapshot, ok: bool, err: string) {
 	if !mod_id_ok(id) do return {}, false, "invalid mod_id"
-	if lerr := mod_validate_lua_source(lua_src); lerr != "" do return {}, false, lerr
+	if js_src != "" && lua_src != "" do return {}, false, "a mod has worker/main.js or init.lua, not both"
+	if js_src != "" {
+		if why := mod_validate_source(MOD_WORKER_FILE, js_src); why != "" do return {}, false, why
+	}
+	if lua_src != "" {
+		if lerr := mod_validate_lua_source(lua_src); lerr != "" do return {}, false, lerr
+	}
 	m, mok, merr := mod_manifest_parse(toml_src, expected_id = id, allocator = context.temp_allocator)
 	if !mok do return {}, false, merr
-	if check_syntax {
-		if sok, serr := mod_check_lua_syntax_bytes(lua_src); !sok {
+	if js_src == "" && lua_src == "" && ui_src == "" && len(m.panes) == 0 {
+		return {}, false, "this mod does nothing: it has no worker/main.js, no ui/ files and no [[panes]]"
+	}
+	ui_files, _ := mod_ui_files(ui_src)
+	for p in m.panes do if p.kind == .Gpui {
+		found := false
+		for f in ui_files do if f[0] == p.entry[len("ui/"):] do found = true
+		if !found do return {}, false, fmt.tprintf("[[panes]] %s: %s is not in the mod's folder", p.id, p.entry)
+	}
+	if check_syntax && (js_src != "" || lua_src != "") {
+		if sok, serr := mod_check_syntax_bytes(js_src != "" ? js_src : lua_src, js_src != ""); !sok {
 			return {}, false, serr
 		}
 	}
@@ -1217,14 +1598,15 @@ mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: boo
 		manifest = mod_manifest_clone(m, a),
 		toml_src = strings.clone(toml_src, a),
 		lua_src  = strings.clone(lua_src, a),
+		js_src   = strings.clone(js_src, a),
 		ui_src   = strings.clone(ui_src, a),
-		hash     = mod_snapshot_hash(toml_src, lua_src, a, ui_src),
+		hash     = mod_snapshot_hash(toml_src, lua_src, a, ui_src, js_src),
 	}
 	return snap, true, ""
 }
 
 // The mod's ui/ files on disk now (mod_ui_read's blob; "" without a folder or ui/ yet): for a
-// proposal of a mod with no approved version, which writes only mod.toml and init.lua and waits
+// proposal of a mod with no approved version, which writes only mod.toml and the worker and waits
 // for an approval that covers these too.
 mod_ui_on_disk :: proc(id: string) -> (blob: string, err: string) {
 	root := mod_mods_dir(context.temp_allocator)
@@ -1237,22 +1619,46 @@ mod_ui_on_disk :: proc(id: string) -> (blob: string, err: string) {
 	return ui, ""
 }
 
-// Reads and validates a mod directory on disk (mod.toml + init.lua), refusing any symlink escape.
+// The bytes the approval covers, as they are in an open mod folder (temp). "" for a worker it does not
+// have; an empty worker file is an error, not a mod without one.
+@(private = "file")
+Mod_Disk :: struct {
+	toml, lua, js, ui: string,
+}
+
+@(private = "file")
+mod_disk_read :: proc(dir_fd: posix.FD) -> (d: Mod_Disk, err: string) {
+	exists :: proc(dir_fd: posix.FD, name: cstring) -> bool {
+		st: posix.stat_t
+		return posix.fstatat(dir_fd, name, &st, {.SYMLINK_NOFOLLOW}) == .OK
+	}
+	ok: bool
+	if d.toml, ok, err = mod_read_file_in_dir(dir_fd, MOD_MANIFEST_FILE, MOD_MANIFEST_MAX); !ok do return
+	if exists(dir_fd, MOD_ENTRY_FILE) {
+		if d.lua, ok, err = mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX); !ok do return
+		if d.lua == "" do return d, "init.lua is empty"
+	}
+	if exists(dir_fd, MOD_WORKER_DIR) {
+		wfd := posix.openat(dir_fd, MOD_WORKER_DIR, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+		if wfd < 0 do return d, "worker is not a folder"
+		defer posix.close(wfd)
+		if exists(wfd, "main.js") {
+			if d.js, ok, err = mod_read_file_in_dir(wfd, "main.js", MOD_SCRIPT_MAX); !ok do return d, fmt.tprintf("worker/%s", err)
+			if d.js == "" do return d, "worker/main.js is empty"
+		}
+	}
+	d.ui, ok, err = mod_ui_read(dir_fd)
+	return
+}
+
+// Reads and validates a mod directory on disk (mod.toml, its worker, ui/), refusing any symlink escape.
 mod_snapshot_read :: proc(root, id: string, check_syntax: bool, a: runtime.Allocator) -> (snap: Mod_Snapshot, canon_dir: string, ok: bool, err: string) {
 	dir_fd, cdir, dok, derr := mod_open_dir_checked(root, id)
 	if !dok do return {}, "", false, derr
 	defer posix.close(dir_fd)
-
-	toml_body, tok, terr := mod_read_file_in_dir(dir_fd, MOD_MANIFEST_FILE, MOD_MANIFEST_MAX, context.temp_allocator)
-	if !tok do return {}, "", false, terr
-
-	lua_body, lok, lerr := mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX, context.temp_allocator)
-	if !lok do return {}, "", false, lerr
-
-	ui_body, uok, uerr := mod_ui_read(dir_fd)
-	if !uok do return {}, "", false, uerr
-
-	s, sok, serr := mod_snapshot_from_bytes(id, toml_body, lua_body, check_syntax, a, ui_body)
+	d, rerr := mod_disk_read(dir_fd)
+	if rerr != "" do return {}, "", false, rerr
+	s, sok, serr := mod_snapshot_from_bytes(id, d.toml, d.lua, check_syntax, a, d.ui, d.js)
 	if !sok do return {}, "", false, serr
 
 	return s, strings.clone(cdir, a), true, ""
@@ -1283,16 +1689,16 @@ mod_host_bin_find :: proc(allocator := context.temp_allocator) -> string {
 	return ""
 }
 
-// Validates Lua source syntax using `deckhand-mod-host --check -` reading from an unlinked 0600 fd
+// Validates a worker's syntax using `deckhand-mod-host --check -` (init.lua's: with --lua) reading from an unlinked 0600 fd
 // on stdin without executing handlers. Returns (true, "") when valid or when host binary is
 // unavailable in policy-only unit tests.
 @(private = "file")
-mod_check_lua_syntax_bytes :: proc(lua_src: string) -> (ok: bool, err: string) {
+mod_check_syntax_bytes :: proc(src: string, js: bool) -> (ok: bool, err: string) {
 	if mod_host.no_spawn && mod_host.bin_override == "" do return true, ""
 	bin := mod_host_bin_find(context.temp_allocator)
 	if bin == "" do return true, ""
 
-	src_fd, sok := mod_create_mem_file_fd(lua_src)
+	src_fd, sok := mod_create_mem_file_fd(src)
 	if !sok do return false, "cannot create syntax check temp fd"
 
 	err_pipe: [2]posix.FD
@@ -1306,7 +1712,7 @@ mod_check_lua_syntax_bytes :: proc(lua_src: string) -> (ok: bool, err: string) {
 
 	// Pre-allocate ALL argv strings BEFORE fork() for async-signal safety.
 	cbin := strings.clone_to_cstring(bin, context.temp_allocator)
-	argv := [4]cstring{cbin, "--check", "-", nil}
+	argv := [5]cstring{cbin, "--check", "-", js ? nil : "--lua", nil}
 
 	pid := posix.fork()
 	if pid < 0 {
@@ -1354,13 +1760,13 @@ mod_check_lua_syntax_bytes :: proc(lua_src: string) -> (ok: bool, err: string) {
 		return true, ""
 	}
 	msg := strings.trim_space(string(buf[:got]))
-	if msg == "" do msg = "Lua syntax error in init.lua"
+	if msg == "" do msg = js ? "syntax error in worker/main.js" : "Lua syntax error in init.lua"
 	return false, mod_sanitize_label(msg, 240, context.temp_allocator)
 }
 
 // ---- host process spawning with inherited config_fd & keepalive_fd ----
 
-// Builds bootstrap config JSON delivering the exact approved Lua source bytes over --config-fd.
+// Builds bootstrap config JSON delivering the exact approved worker source bytes over --config-fd.
 mod_host_build_config_json :: proc(sock_path: string, keepalive_fd: posix.FD, mods: []^Mod_Record, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	strings.write_string(&b, `{"socket_path":`)
@@ -1374,11 +1780,19 @@ mod_host_build_config_json :: proc(sock_path: string, keepalive_fd: posix.FD, mo
 		strings.write_string(&b, `{"id":`)
 		json_quote(&b, r.id)
 		strings.write_string(&b, `,"source":`)
-		json_quote(&b, r.approved.lua_src)
+		json_quote(&b, r.approved.js_src != "" ? r.approved.js_src : r.approved.lua_src)
 		strings.write_string(&b, `,"token":`)
 		json_quote(&b, tok)
 		strings.write_string(&b, `,"caps":`)
 		strings.write_string(&b, mod_caps_json(caps, context.temp_allocator))
+		if r.approved.js_src != "" {
+			strings.write_string(&b, `,"lang":"js"`)
+			for e, k in r.approved.manifest.events {
+				strings.write_string(&b, k == 0 ? `,"events":[` : ",")
+				json_quote(&b, e)
+			}
+			if len(r.approved.manifest.events) > 0 do strings.write_byte(&b, ']')
+		}
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}")
@@ -1466,6 +1880,7 @@ mod_host_spawn_group :: proc(mods: []^Mod_Record, shared: bool) -> (ok: bool, er
 // Reconciles running host processes with the mods that should currently run:
 // - Display-only mods share ONE host process.
 // - Elevated-cap mods each get their OWN dedicated host process.
+// - A mod without a worker (only ui/ or panes) runs in the window alone: no host, no token.
 mod_host_reconcile :: proc() {
 	mod_host_ensure_init()
 	mod_host_stop_all()
@@ -1478,7 +1893,7 @@ mod_host_reconcile :: proc() {
 	shared_mods := make([dynamic]^Mod_Record, 0, 4, context.temp_allocator)
 	isolated_mods := make([dynamic]^Mod_Record, 0, 4, context.temp_allocator)
 	for _, r in mod_host.mods {
-		if !mod_should_run(r) do continue
+		if !mod_should_run(r) || (r.approved.js_src == "" && r.approved.lua_src == "") do continue
 		r.host_mode = mod_host_mode_for_caps(r.approved.manifest.capabilities)
 		if r.host_mode == .Shared_Display {
 			append(&shared_mods, r)
@@ -2620,6 +3035,11 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		json_quote(&b, m.icon)
 		strings.write_string(&b, `,"open":`)
 		json_quote(&b, m.open)
+		// what the approved version adds, and what a waiting one would (only when it adds anything)
+		if r := mod_host.mods[m.id]; r != nil {
+			if r.has_approved do mod_contributes_write(&b, "contributes", &r.approved.manifest)
+			if r.has_candidate do mod_contributes_write(&b, "pending_contributes", &r.candidate.manifest)
+		}
 		strings.write_string(&b, `,"actions":[`)
 		for act, ac in m.actions {
 			if ac > 0 do strings.write_byte(&b, ',')
@@ -2660,15 +3080,13 @@ apply_mod_check :: proc(c: Mod_Check) -> (Result, bool) {
 			r.drift = true
 			continue
 		}
-		toml_body, tok, _ := mod_read_file_in_dir(dir_fd, MOD_MANIFEST_FILE, MOD_MANIFEST_MAX, context.temp_allocator)
-		lua_body, lok, _ := mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX, context.temp_allocator)
-		ui_body, uok, _ := mod_ui_read(dir_fd)
+		d, rerr := mod_disk_read(dir_fd)
 		posix.close(dir_fd)
-		if !tok || !lok || !uok {
+		if rerr != "" {
 			r.drift = true
 			continue
 		}
-		disk_hash := mod_snapshot_hash(toml_body, lua_body, context.temp_allocator, ui_body)
+		disk_hash := mod_snapshot_hash(d.toml, d.lua, context.temp_allocator, d.ui, d.js)
 		r.drift = disk_hash != r.approved.hash
 	}
 	return res, ch
@@ -2741,47 +3159,78 @@ apply_mod_reload :: proc(c: Mod_Reload) -> (Result, bool) {
 	return {ok = true, data = fmt.tprintf(`{{"count":%d}}`, len(mod_host.mods))}, true
 }
 
-// Project exactly the two installed files into the ordinary directory
-// digest. All other siblings still pass through the checked tree walker.
+// The files a proposal, a granted edit or a revert writes: mod.toml, and the worker it has, if any.
 @(private = "file")
-mod_plan_install :: proc(d: ^Ledger_Data, item: Ledger_Record_Item, manifest, script: string) -> (Ledger_Record_Plan, string) {
-	files := make(map[string]string, 2, context.temp_allocator)
-	files[MOD_MANIFEST_FILE], files[MOD_ENTRY_FILE] = manifest, script
-	return ledger_plan_records(d, []Ledger_Record_Item{item}, nil, nil, files)
+Mod_Files :: struct {
+	toml, lua, js: string,
 }
 
 @(private = "file")
-mod_install_files :: proc(plan: Ledger_Record_Plan, id, manifest, script: string, local: bool, expect_hash := "") -> (old_manifest, old_script: string, had_prev: bool, err: string) {
+mod_files_worker :: proc(f: Mod_Files) -> (name, body: string) {
+	if f.js != "" do return MOD_WORKER_FILE, f.js
+	if f.lua != "" do return MOD_ENTRY_FILE, f.lua
+	return "", ""
+}
+
+// Project exactly the installed files into the ordinary directory
+// digest. All other siblings still pass through the checked tree walker.
+@(private = "file")
+mod_plan_install :: proc(d: ^Ledger_Data, item: Ledger_Record_Item, new: Mod_Files) -> (Ledger_Record_Plan, string) {
+	files := make(map[string]string, 2, context.temp_allocator)
+	files[MOD_MANIFEST_FILE] = new.toml
+	if name, body := mod_files_worker(new); name != "" do files[name] = body
+	return ledger_plan_records(d, []Ledger_Record_Item{item}, nil, nil, files)
+}
+
+// Writes new over the mod's folder and publishes plan, or puts everything back. It never removes a
+// file, so a mod keeps the kind of worker it has: another kind is the user's to change on disk.
+@(private = "file")
+mod_install_files :: proc(plan: Ledger_Record_Plan, id: string, new: Mod_Files, local: bool, expect_hash := "") -> (old: Mod_Files, had_prev: bool, err: string) {
 	root := mod_mods_dir()
-	if root == "" || !private_dir(root) do return "", "", false, "cannot create mods directory"
+	if root == "" || !private_dir(root) do return {}, false, "cannot create mods directory"
 	dir := fmt.tprintf("%s/%s", strings.trim_right(root, "/"), id)
-	if !os.is_dir(dir) && os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}) != nil do return "", "", false, "cannot create mod directory"
+	if !os.is_dir(dir) && os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}) != nil do return {}, false, "cannot create mod directory"
 	fd, canon, ok, why := mod_open_dir_checked(root, id)
-	if !ok do return "", "", false, why
+	if !ok do return {}, false, why
 	defer posix.close(fd)
-	if canon != plan.entries[0].path do return "", "", false, "mod directory changed"
+	if canon != plan.entries[0].path do return {}, false, "mod directory changed"
+	worker, worker_body := mod_files_worker(new)
+	for name in ([]string{MOD_WORKER_FILE, MOD_ENTRY_FILE}) {
+		if name != worker && os.exists(fmt.tprintf("%s/%s", canon, name)) do return {}, false, fmt.tprintf("this mod has %s: a proposal cannot replace it with %s; remove it from the mod's folder first, or propose another mod id", name, worker == "" ? "no worker" : worker)
+	}
+	made_worker_dir := false
+	if worker == MOD_WORKER_FILE {
+		made_worker_dir = posix.mkdirat(fd, MOD_WORKER_DIR, {.IRUSR, .IWUSR, .IXUSR}) == .OK
+		if !made_worker_dir && posix.errno() != .EEXIST do return {}, false, "cannot create the worker folder"
+	}
+	defer if err != "" && made_worker_dir do posix.unlinkat(fd, MOD_WORKER_DIR, {.REMOVEDIR}) // empty again: rolled back
+	names := [2]string{MOD_MANIFEST_FILE, worker}
+	count := worker == "" ? 1 : 2
 	original, installed: [2]Ledger_Target
 	previous: [2]string
-	for name, i in ([2]string{MOD_MANIFEST_FILE, MOD_ENTRY_FILE}) {
+	for name, i in names[:count] {
 		original[i], why = ledger_capture_target(fmt.tprintf("%s/%s", canon, name))
-		if why != "" do return "", "", false, why
+		if why != "" do return {}, false, why
 		if original[i].digest == "missing" do continue
-		previous[i], ok, why = mod_read_file_in_dir(fd, name, i == 0 ? MOD_MANIFEST_MAX : MOD_SCRIPT_MAX)
-		if !ok do return "", "", false, why
-		if ledger_payload_hash(LEDGER_FILE_DOMAIN, previous[i], context.temp_allocator) != original[i].digest do return "", "", false, "mod changed on disk"
+		r := fsio_read(original[i].path, {max_bytes = i == 0 ? MOD_MANIFEST_MAX : MOD_SCRIPT_MAX, nofollow = true, check_growth = true, use_fsnap = false})
+		if r.err != .None do return {}, false, fmt.tprintf("cannot read %s", name)
+		previous[i] = r.text
+		if ledger_payload_hash(LEDGER_FILE_DOMAIN, previous[i], context.temp_allocator) != original[i].digest do return {}, false, "mod changed on disk"
 	}
+	old = {toml = previous[0], js = worker == MOD_WORKER_FILE ? previous[1] : "", lua = worker == MOD_ENTRY_FILE ? previous[1] : ""}
 	// expect_hash: the revision checked before (a granted write, an undo): still the one replaced
 	if expect_hash != "" {
 		ui_body, uok, uerr := mod_ui_read(fd)
-		if !uok do return "", "", false, uerr
-		if mod_snapshot_hash(previous[0], previous[1], ui_src = ui_body) != expect_hash do return "", "", false, "mod changed on disk"
+		if !uok do return {}, false, uerr
+		if mod_snapshot_hash(old.toml, old.lua, ui_src = ui_body, js_src = old.js) != expect_hash do return {}, false, "mod changed on disk"
 	}
 	if !local && original[0].digest != "missing" {
 		if m, valid, _ := mod_manifest_parse(previous[0], expected_id = id, allocator = context.temp_allocator); valid && m.created_by == "user" {
-			return "", "", false, "cannot overwrite user-owned mod; propose a separate mod id instead"
+			return {}, false, "cannot overwrite user-owned mod; propose a separate mod id instead"
 		}
 	}
-	for body, i in ([2]string{manifest, script}) {
+	bodies := [2]string{new.toml, worker_body}
+	for body, i in bodies[:count] {
 		installed[i], why = ledger_install(original[i], body)
 		if why != "" do break
 	}
@@ -2790,9 +3239,9 @@ mod_install_files :: proc(plan: Ledger_Record_Plan, id, manifest, script: string
 		partial := false
 		#reverse for target, i in installed do if target.path != "" && ledger_rollback(target, original[i], previous[i]) != "" do partial = true
 		if partial do why = fmt.tprintf("%s; could not safely restore previous mod files", why)
-		return "", "", false, why
+		return {}, false, why
 	}
-	return previous[0], previous[1], original[0].digest != "missing" && original[1].digest != "missing", ""
+	return old, original[0].digest != "missing" && (count == 1 || original[1].digest != "missing"), ""
 }
 
 apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
@@ -2801,10 +3250,10 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 
 	is_local_user := (caller.kind == .UI || caller.kind == .Internal) && !caller_from_hub(caller) && !caller_from_web(caller)
 
-	// Build & validate snapshot (including Lua syntax check) BEFORE writing any files to disk.
+	// Build & validate snapshot (including the syntax check) BEFORE writing any files to disk.
 	a := runtime.heap_allocator()
 	existing, has_existing := mod_host.mods[c.id]
-	// A proposal carries mod.toml and init.lua only; its ui/ files stay as they are. An approved
+	// A proposal carries mod.toml and the worker only; its ui/ files stay as they are. An approved
 	// mod's new version keeps the approved ui/ bytes (ones changed on disk since stay drift until the
 	// user approves them); only a mod with no approved version takes the ones on disk.
 	ui_src := ""
@@ -2815,7 +3264,7 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 		ui_src, uerr = mod_ui_on_disk(c.id)
 		if uerr != "" do return fail(uerr), false
 	}
-	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.init_lua, check_syntax = true, a = a, ui_src = ui_src)
+	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.init_lua, check_syntax = true, a = a, ui_src = ui_src, js_src = c.worker_js)
 	// Agents / non-local callers never take over a user-owned mod: an edit keeps created_by =
 	// "user" and goes through the user's agent access (delegation.odin), else it is a preview.
 	user_owned := has_existing && !is_local_user && mod_user_owned(existing)
@@ -2876,7 +3325,7 @@ mod_user_owned :: proc(r: ^Mod_Record) -> bool {
 	return (dm != nil && dm.created_by == "user") || (r.has_approved && r.approved.manifest.created_by == "user")
 }
 
-// Writes a validated snapshot's two files (ledger first, rolled back on failure), then offers it
+// Writes a validated snapshot's files but ui/ (ledger first, rolled back on failure), then offers it
 // to the record and reloads. Takes ownership of snap. active: its ledger entry is active (else
 // pending); local: may overwrite a user-owned mod (the user, their agent access, their undo).
 @(private = "file")
@@ -2888,7 +3337,9 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 		return nil, "no mods directory"
 	}
 	a := runtime.heap_allocator()
-	prev_toml, prev_lua, canon_dir: string
+	new := Mod_Files{toml = snap.toml_src, lua = snap.lua_src, js = snap.js_src}
+	prev: Mod_Files
+	canon_dir: string
 	had_prev := false
 	{
 		d, aerr := ledger_begin_admission()
@@ -2902,14 +3353,14 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 			status = active ? .Active : .Pending,
 			diff_summary = fmt.tprintf("mod %s v%s caps=%s", id, snap.manifest.version, mod_caps_json(snap.manifest.capabilities, context.temp_allocator)),
 		}
-		plan, perr := mod_plan_install(&d, item, snap.toml_src, snap.lua_src)
+		plan, perr := mod_plan_install(&d, item, new)
 		if perr != "" {
 			mod_snapshot_free(&snap)
 			return nil, perr
 		}
 		canon_dir = plan.entries[0].path
 		ierr: string
-		prev_toml, prev_lua, had_prev, ierr = mod_install_files(plan, id, snap.toml_src, snap.lua_src, local, expect_hash)
+		prev, had_prev, ierr = mod_install_files(plan, id, new, local, expect_hash)
 		if ierr != "" {
 			mod_snapshot_free(&snap)
 			return nil, ierr
@@ -2921,16 +3372,27 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 	r.dir = strings.clone(canon_dir, a)
 	delete(r.disk_error, a)
 	r.disk_error = ""
-	if had_prev {
-		delete(r.prev_manifest_toml, a)
-		delete(r.prev_init_lua, a)
-		r.prev_manifest_toml = strings.clone(prev_toml, a)
-		r.prev_init_lua = strings.clone(prev_lua, a)
-		r.has_prev_backup = true
-	}
+	// kept only while a revert can write it back: a mod that just got its first worker has none
+	if had_prev || r.has_prev_backup && (r.prev_worker_js != "") != (new.js != "") do mod_backup_set(r, prev, had_prev)
 	if ook, oerr := mod_offer(r, snap, origin, who, why, record_ledger = false); !ook do return nil, oerr
 	if mod_should_run(r) do mod_host_reconcile()
 	return r, ""
+}
+
+// The version a revert goes back to (has: false forgets it).
+@(private = "file")
+mod_backup_set :: proc(r: ^Mod_Record, f: Mod_Files, has: bool) {
+	a := runtime.heap_allocator()
+	delete(r.prev_manifest_toml, a)
+	delete(r.prev_init_lua, a)
+	delete(r.prev_worker_js, a)
+	r.prev_manifest_toml, r.prev_init_lua, r.prev_worker_js = "", "", ""
+	if has {
+		r.prev_manifest_toml = strings.clone(f.toml, a)
+		r.prev_init_lua = strings.clone(f.lua, a)
+		r.prev_worker_js = strings.clone(f.js, a)
+	}
+	r.has_prev_backup = has
 }
 
 // Capabilities that amount to running code: commands (exec), typing into shells and agent tabs
@@ -2969,7 +3431,7 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 		delete(snap.ui_src, ha)
 		delete(snap.hash, ha)
 		snap.ui_src = strings.clone(disk.ui_src, ha)
-		snap.hash = mod_snapshot_hash(snap.toml_src, snap.lua_src, ha, snap.ui_src)
+		snap.hash = mod_snapshot_hash(snap.toml_src, snap.lua_src, ha, snap.ui_src, snap.js_src)
 	}
 	s := delegation_store()
 	target := Grant_Target{.Mod, c.id}
@@ -2994,7 +3456,7 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 		fmt.sbprintf(&b, `{{"id":"%s","status":"%s","applied":false,"decision":"%s","why":`, r.id, enum_wire_name(mod_status(r)), name)
 		json_quote(&b, why)
 		fmt.sbprintf(&b, `,"preview":{{"hash":"%s","current_hash":"%s","manifest_changed":%v,"script_changed":%v}}}}`,
-			snap.hash, disk.hash, snap.toml_src != disk.toml_src, snap.lua_src != disk.lua_src)
+			snap.hash, disk.hash, snap.toml_src != disk.toml_src, snap.lua_src != disk.lua_src || snap.js_src != disk.js_src)
 		return {ok = true, data = strings.to_string(b)}, false
 	}
 	if snap.hash == disk.hash do return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s","applied":true,"decision":"allow","unchanged":true}}`, r.id, enum_wire_name(mod_status(r)))}, false
@@ -3005,8 +3467,9 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 	if now_disk.hash != c.base_hash do return fail("the mod changed since that revision: read it again"), false
 	recheck := delegation_commit_check(s, ticket, now_disk.hash)
 	if deny, denied := recheck.(Grant_Deny); denied do return fail(deny.why), false
-	base := [2]Grant_Group_File{{MOD_MANIFEST_FILE, disk.toml_src}, {MOD_ENTRY_FILE, disk.lua_src}}
-	group, undo_text, rerr := delegation_record(s, ticket, disk.hash, snap.hash, base[:], delegation_now())
+	base := [2]Grant_Group_File{{MOD_MANIFEST_FILE, disk.toml_src}, disk.js_src != "" ? {GRANT_BASE_WORKER, disk.js_src} : {MOD_ENTRY_FILE, disk.lua_src}}
+	bases := disk.js_src == "" && disk.lua_src == "" ? base[:1] : base[:]
+	group, undo_text, rerr := delegation_record(s, ticket, disk.hash, snap.hash, bases, delegation_now())
 	if rerr != "" do return fail(rerr), false
 	who := fmt.tprintf("grant:%d", ticket.grant_id)
 	why := c.why != "" ? c.why : "agent edit under agent access"
@@ -3018,6 +3481,16 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 	}
 	return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s","applied":true,"decision":"allow","grant":%d,"group":%d}}`,
 		rec.id, enum_wire_name(mod_status(rec)), enum_wire_name(rec.host_mode), ticket.grant_id, group)}, true
+}
+
+// A history group's saved base files as a mod's sources.
+mod_grant_base_sources :: proc(files: []Grant_Group_File) -> (toml, lua, js: string) {
+	for f in files do switch f.name {
+	case MOD_MANIFEST_FILE: toml = f.base
+	case MOD_ENTRY_FILE:    lua = f.base
+	case GRANT_BASE_WORKER: js = f.base
+	}
+	return
 }
 
 // Undo of a delegation history group (delegation.odin): puts back the group's base files only
@@ -3033,14 +3506,8 @@ mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, wh
 	disk, _, ok, derr := mod_snapshot_read(root, id, false, context.temp_allocator)
 	if !ok do return "", false, derr
 	if disk.hash != expect_hash do return disk.hash, true, ""
-	toml, lua := "", ""
-	for f in files {
-		switch f.name {
-		case MOD_MANIFEST_FILE: toml = f.base
-		case MOD_ENTRY_FILE:    lua = f.base
-		}
-	}
-	snap, sok, serr := mod_snapshot_from_bytes(id, toml, lua, check_syntax = true, a = runtime.heap_allocator(), ui_src = disk.ui_src) // ui/ stays on disk
+	toml, lua, js := mod_grant_base_sources(files)
+	snap, sok, serr := mod_snapshot_from_bytes(id, toml, lua, check_syntax = true, a = runtime.heap_allocator(), ui_src = disk.ui_src, js_src = js) // ui/ stays on disk
 	if !sok do return "", false, serr
 	if snap.manifest.created_by != "user" {
 		mod_snapshot_free(&snap)
@@ -3202,7 +3669,8 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 		item := Ledger_Record_Item{id = fmt.tprintf("mod:%s", c.id), kind = .Mod, path = r.dir, who = "user", why = "reverted mod",
 		                           status = .Reverted, action = .Reverted, diff_summary = reverted ? "restored previous version" : "disabled mod (no previous backup)"}
 		plan: Ledger_Record_Plan
-		if reverted do plan, err = mod_plan_install(&d, item, r.prev_manifest_toml, r.prev_init_lua)
+		prev := Mod_Files{toml = r.prev_manifest_toml, lua = r.prev_init_lua, js = r.prev_worker_js}
+		if reverted do plan, err = mod_plan_install(&d, item, prev)
 		else do plan, err = ledger_plan_batch(&d, []Ledger_Record_Item{item}, nil)
 		if err != "" do return fail(err), false
 		// Set hold = .Disabled BEFORE stopping host so shared-host reconcile does NOT restart this mod!
@@ -3212,7 +3680,7 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 		socket_revoke_mod_token(c.id)
 		mod_actions_remove_for_mod(c.id)
 		mod_host_stop_mod_host(c.id)
-		if reverted do _, _, _, err = mod_install_files(plan, c.id, r.prev_manifest_toml, r.prev_init_lua, true)
+		if reverted do _, _, err = mod_install_files(plan, c.id, prev, true)
 		else do err = ledger_publish_batch(plan)
 		revert_err = err
 	}
@@ -3226,13 +3694,8 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 		return fail(fmt.tprintf("mod disabled; revert failed: %s", revert_err)), false
 	}
 
-	a := runtime.heap_allocator()
 	if reverted {
-		delete(r.prev_manifest_toml, a)
-		delete(r.prev_init_lua, a)
-		r.prev_manifest_toml = ""
-		r.prev_init_lua = ""
-		r.has_prev_backup = false
+		mod_backup_set(r, {}, false)
 		// Refresh snapshot from disk while keeping r.hold = .Disabled (do NOT record a new
 		// agent ledger entry that would dilute the mod undo circuit breaker).
 		_, _ = mod_refresh(c.id, record_ledger = false)
@@ -3248,34 +3711,49 @@ apply_mod_register_action :: proc(c: Mod_Register_Action, caller: Caller) -> (Re
 		return fail("mod_register_action is only allowed for mod callers"), false
 	}
 	if !mod_id_ok(c.action_id) do return fail("invalid action_id"), false
+	// the approved mod.toml's [[actions]] that name it as their handler, in the manifest's own words;
+	// else one action of the worker's own
+	if r, ok := mod_host.mods[caller.mod_id]; ok && r.has_approved {
+		b := strings.builder_make(context.temp_allocator)
+		n := 0
+		for x in r.approved.manifest.actions do if x.handler == c.action_id {
+			if why := mod_action_register(caller.mod_id, x.id, x.label, x.description); why != "" do return fail(why), n > 0
+			if n > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, x.id)
+			n += 1
+		}
+		if n > 0 do return {ok = true, data = fmt.tprintf(`{{"mod_id":"%s","action_id":"%s","actions":[%s]}}`, caller.mod_id, c.action_id, strings.to_string(b))}, true
+	}
 	title := mod_sanitize_label(c.title, MOD_ACTION_TITLE_MAX, context.temp_allocator)
 	if title == "" do return fail("action title is required"), false
-	subtitle := mod_sanitize_label(c.subtitle, MOD_ACTION_SUBTITLE_MAX, context.temp_allocator)
+	if why := mod_action_register(caller.mod_id, c.action_id, title, mod_sanitize_label(c.subtitle, MOD_ACTION_SUBTITLE_MAX, context.temp_allocator)); why != "" do return fail(why), false
+	return {ok = true, data = fmt.tprintf(`{{"mod_id":"%s","action_id":"%s"}}`, caller.mod_id, c.action_id)}, true
+}
 
+@(private = "file")
+mod_action_register :: proc(mod_id, action_id, title, subtitle: string) -> (err: string) {
 	a := runtime.heap_allocator()
 	if state.mod_actions.allocator.procedure == nil {
 		state.mod_actions = make([dynamic]Mod_Registered_Action, 0, 4, a)
 	}
 	// Update existing entry if same (mod_id, action_id)
 	for &act in state.mod_actions {
-		if act.mod_id == caller.mod_id && act.action_id == c.action_id {
+		if act.mod_id == mod_id && act.action_id == action_id {
 			delete(act.title, a)
 			delete(act.subtitle, a)
 			act.title = strings.clone(title, a)
 			act.subtitle = strings.clone(subtitle, a)
-			return {ok = true, data = fmt.tprintf(`{{"mod_id":"%s","action_id":"%s"}}`, caller.mod_id, c.action_id)}, true
+			return ""
 		}
 	}
-	if len(state.mod_actions) >= MOD_ACTIONS_MAX {
-		return fail("registered mod actions limit reached"), false
-	}
+	if len(state.mod_actions) >= MOD_ACTIONS_MAX do return "registered mod actions limit reached"
 	append(&state.mod_actions, Mod_Registered_Action{
-		mod_id    = strings.clone(caller.mod_id, a),
-		action_id = strings.clone(c.action_id, a),
+		mod_id    = strings.clone(mod_id, a),
+		action_id = strings.clone(action_id, a),
 		title     = strings.clone(title, a),
 		subtitle  = strings.clone(subtitle, a),
 	})
-	return {ok = true, data = fmt.tprintf(`{{"mod_id":"%s","action_id":"%s"}}`, caller.mod_id, c.action_id)}, true
+	return ""
 }
 
 apply_mod_report_error :: proc(c: Mod_Report_Error, caller: Caller) -> (Result, bool) {

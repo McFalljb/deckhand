@@ -1,15 +1,17 @@
 package deckhand_mod_host
 
-// Supervised sandboxed Lua mod host process (`deckhand-mod-host`, #191 item 5).
+// Supervised sandboxed mod host process (`deckhand-mod-host`, #191 item 5): runs each mod's
+// worker/main.js in src/js_sandbox, and until Lua goes, an init.lua in src/lua_sandbox.
 //
 // Security invariants:
-// - Receives bootstrap config (socket_path, keepalive_fd, mods: [{id, source, token, caps}])
+// - Receives bootstrap config (socket_path, keepalive_fd, mods: [{id, source, token, caps, lang?, events?}])
 //   EXCLUSIVELY over an inherited fd (`--config-fd <N>`), closing it immediately after read.
-//   Tokens NEVER appear in argv or environment variables, and the host never reads init.lua from disk.
+//   Tokens NEVER appear in argv or environment variables, and the host never reads a worker from disk.
 // - Monitors `--keepalive-fd <M>` via poll(); exits immediately on EOF/HUP when core dies or upgrades.
-// - Each mod runs in its own isolated `lua_sandbox.Mod_VM` with its own `.Mod` socket connection.
+// - Each mod runs in its own isolated `js_sandbox.Mod_VM` with its own `.Mod` socket connection.
 // - `deck.on` and `deck.action` are load-time only; handler errors are reported to core via
-//   `mod_report_error` so core enforces the 3-error auto-disable rule.
+//   `mod_report_error` so core enforces the 3-error auto-disable rule. A VM that ran out of memory is
+//   replaced by a new one from the same approved source: that mod's state starts over.
 // - An exec mod hears mod.exec.done for its own execs without subscribing (core delivers it to
 //   its token's connection only), so `deck.exec` callbacks run without read_state.
 
@@ -23,7 +25,8 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 import jg "../../src/jsonguard"
-import lua "../../src/lua_sandbox"
+import js "../../src/js_sandbox"
+import lua "../../src/lua_sandbox" // LEGACY-LUA (W5-B: delete)
 
 PROTOCOL_VERSION :: 1
 CONFIG_MAX_BYTES :: 8 * 1024 * 1024
@@ -43,7 +46,10 @@ Mod_Entry :: struct {
 	dropped_at_seq:    u64,
 	had_dropped:       bool,
 	report_ok_pending: bool,
-	vm:                ^lua.Mod_VM,
+	source:            string,
+	events:            Maybe([]string), // mod.toml's [[events]]; nil: none declared
+	vm:                ^js.Mod_VM,
+	lua_vm:            ^lua.Mod_VM, // LEGACY-LUA (W5-B: delete)
 	pending_events:    [dynamic]string, // events arrived while waiting for a synchronous reply
 }
 
@@ -372,6 +378,36 @@ mod_report_error_to_core :: proc(m: ^Mod_Entry, kind, err_msg: string) {
 	_, _ = mod_send_command(m, strings.to_string(b), 5000)
 }
 
+// Runs the mod's source in a new VM; "" when it loaded.
+@(private = "file")
+mod_load :: proc(m: ^Mod_Entry, is_lua: bool) -> (err: string) {
+	if is_lua { // LEGACY-LUA (W5-B: delete)
+		m.lua_vm, err = lua.mod_vm_create(m.id, m.source, fmt.tprintf("@%s/init.lua", m.id), {call_fn = mod_call_bridge, call_ud = m, log_fn = mod_log_bridge, log_ud = m}, context.temp_allocator)
+		return
+	}
+	m.vm, err = js.mod_vm_create(m.source, fmt.tprintf("%s/worker/main.js", m.id), {events = m.events, call_fn = mod_call_bridge, call_ud = m, log_fn = mod_log_bridge, log_ud = m}, context.temp_allocator)
+	return
+}
+
+@(private = "file")
+mod_dispatch :: proc(m: ^Mod_Entry, event, line, action_id: string) -> (ok, ran: bool, err: string) {
+	if m.lua_vm != nil { // LEGACY-LUA (W5-B: delete)
+		ok, err = lua.mod_vm_dispatch(m.lua_vm, event, line, action_id, context.temp_allocator)
+		return ok, m.lua_vm.last_ran, err
+	}
+	if m.vm == nil do return true, false, "" // a reload after running out of memory failed, and was reported
+	ok, err = js.mod_vm_dispatch(m.vm, event, line, action_id, context.temp_allocator)
+	return ok, m.vm.last_ran, err
+}
+
+@(private = "file")
+mod_unload :: proc(m: ^Mod_Entry) {
+	js.mod_vm_destroy(m.vm)
+	m.vm = nil
+	if m.lua_vm != nil do lua.mod_vm_destroy(m.lua_vm) // LEGACY-LUA (W5-B: delete)
+	m.lua_vm = nil
+}
+
 @(private = "file")
 mod_dispatch_event_line :: proc(m: ^Mod_Entry, line: string) {
 	o, ook := parse_json_obj(line)
@@ -406,10 +442,15 @@ mod_dispatch_event_line :: proc(m: ^Mod_Entry, line: string) {
 		action_id = string(aid)
 	}
 
-	if ok, derr := lua.mod_vm_dispatch(m.vm, string(ev_name), line, action_id, context.temp_allocator); !ok {
+	ok, ran, derr := mod_dispatch(m, string(ev_name), line, action_id)
+	if !ok {
 		m.report_ok_pending = true
 		mod_report_error_to_core(m, "handler", derr)
-	} else if m.vm.last_ran && m.report_ok_pending {
+		if m.vm != nil && js.mod_vm_dead(m.vm) {
+			mod_unload(m)
+			if why := mod_load(m, false); why != "" do mod_report_error_to_core(m, "load", why)
+		}
+	} else if ran && m.report_ok_pending {
 		m.report_ok_pending = false
 		mod_report_error_to_core(m, "ok", "")
 	}
@@ -457,12 +498,15 @@ main :: proc() {
 	config_fd: posix.FD = -1
 	keepalive_fd: posix.FD = -1
 	check_path := ""
+	check_lua := false // LEGACY-LUA (W5-B: delete)
 
 	args := os.args[1:]
 	for i := 0; i < len(args); i += 1 {
 		if args[i] == "--check" && i + 1 < len(args) {
 			check_path = args[i + 1]
 			i += 1
+		} else if args[i] == "--lua" {
+			check_lua = true
 		} else if args[i] == "--config-fd" && i + 1 < len(args) {
 			if v, ok := strconv.parse_int(args[i + 1], 10); ok do config_fd = posix.FD(v)
 			i += 1
@@ -477,30 +521,31 @@ main :: proc() {
 		if check_path == "-" {
 			src, rok = read_fd_all(posix.FD(0), SCRIPT_MAX_BYTES, context.temp_allocator)
 			if !rok {
-				fmt.eprintln("failed to read init.lua from stdin")
+				fmt.eprintln("failed to read the source from stdin")
 				os.exit(1)
 			}
 		} else {
 			cpath := strings.clone_to_cstring(check_path, context.temp_allocator)
 			fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 			if fd < 0 {
-				fmt.eprintln("cannot open init.lua for syntax check")
+				fmt.eprintln("cannot open the file for syntax check")
 				os.exit(1)
 			}
 			st: posix.stat_t
 			if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_size < 0 || int(st.st_size) > SCRIPT_MAX_BYTES {
 				posix.close(fd)
-				fmt.eprintln("init.lua is not a valid regular file")
+				fmt.eprintln("not a regular file within the size limit")
 				os.exit(1)
 			}
 			src, rok = read_fd_all(fd, SCRIPT_MAX_BYTES, context.temp_allocator)
 			posix.close(fd)
 			if !rok {
-				fmt.eprintln("failed to read init.lua")
+				fmt.eprintln("failed to read the file")
 				os.exit(1)
 			}
 		}
-		ok, err := lua.mod_vm_check_syntax(src, "@init.lua", context.temp_allocator)
+		ok, err := js.check_syntax(src, "worker/main.js", context.temp_allocator)
+		if check_lua do ok, err = lua.mod_vm_check_syntax(src, "@init.lua", context.temp_allocator) // LEGACY-LUA (W5-B: delete)
 		if !ok {
 			fmt.eprintln(err)
 			os.exit(1)
@@ -573,24 +618,23 @@ main :: proc() {
 			fmt.eprintfln("deckhand-mod-host: failed to connect mod %s", m.id)
 			continue
 		}
-		src := string(src_s)
-		if len(src) == 0 || len(src) > SCRIPT_MAX_BYTES {
-			mod_report_error_to_core(m, "load", "init.lua is empty or exceeds size limit")
-			posix.close(m.fd)
-			continue
+		m.source = strings.clone(string(src_s), a)
+		if evs, declared := mo["events"].(json.Array); declared {
+			events := make([]string, len(evs), a)
+			for v, k in evs {
+				name, _ := v.(json.String)
+				events[k] = strings.clone(string(name), a)
+			}
+			m.events = events
 		}
-		vm, verr := lua.mod_vm_create(m.id, src, fmt.tprintf("@%s/init.lua", m.id), lua.Config{
-			call_fn = mod_call_bridge,
-			call_ud = m,
-			log_fn  = mod_log_bridge,
-			log_ud  = m,
-		}, context.temp_allocator)
+		lang, _ := mo["lang"].(json.String)
+		verr := "the worker is empty or exceeds the size limit"
+		if len(m.source) > 0 && len(m.source) <= SCRIPT_MAX_BYTES do verr = mod_load(m, string(lang) != "js")
 		if verr != "" {
 			mod_report_error_to_core(m, "load", verr)
 			posix.close(m.fd)
 			continue
 		}
-		m.vm = vm
 		append(&mods, m)
 	}
 
@@ -651,7 +695,7 @@ main :: proc() {
 						os.exit(0)
 					}
 					if !mod_connect_and_hello(m, sock_path) {
-						lua.mod_vm_destroy(m.vm)
+						mod_unload(m)
 						ordered_remove(&mods, i)
 						break
 					}
@@ -663,7 +707,7 @@ main :: proc() {
 
 	for m in mods {
 		if m.open do posix.close(m.fd)
-		lua.mod_vm_destroy(m.vm)
+		mod_unload(m)
 	}
 	os.exit(0)
 }

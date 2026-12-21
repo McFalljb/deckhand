@@ -132,6 +132,8 @@ scripts/build-zstd.sh
 scripts/build-sqlite.sh
 # Lua 5.4.7 (vendor/lua/*.c) for `deckhand do` (src/lua_sandbox), for MACOS_MIN: build/lua/liblua.a
 scripts/build-lua.sh
+# QuickJS-NG (vendor/quickjs-ng) for `deckhand do` and the mod host (src/js_sandbox): build/libquickjs.a
+scripts/build-quickjs.sh
 # Tree-sitter and the editor grammars, also linked by the headless core
 scripts/build-tree-sitter.sh
 # macOS vendored static archives (Sokol, Clay, stb_truetype), cached separately from build.sh
@@ -233,7 +235,7 @@ if [ $WITH_CEF = 1 ]; then
   # build/deckhand (the wrapper, or a bare binary from a DECKHAND_NO_CEF build) stays until
   # bundle-app.sh rewrites it: a failed compile leaves the last working command in place
 fi
-# supervised sandboxed Lua mod host (src/core/mod_host.odin): built for both app builds and `./build.sh test`
+# supervised sandboxed mod host (src/core/mod_host.odin): built for both app builds and `./build.sh test`
 # Built beside (build/.deckhand-mod-host.new): install_new moves it in
 build_mod_host() {
   _mh_stamp="$(odin version 2>/dev/null || true)|$MODE"
@@ -241,7 +243,8 @@ build_mod_host() {
   if [ "$MODE" = test ] && [ -x build/deckhand-mod-host ] \
      && [ "$(cat build/deckhand-mod-host.stamp 2>/dev/null || :)" = "$_mh_stamp" ] \
      && [ ! build/lua/liblua.a -nt build/deckhand-mod-host ] \
-     && [ -z "$(find tools/deckhand-mod-host src/lua_sandbox src/jsonguard -newer build/deckhand-mod-host 2>/dev/null)" ]; then
+     && [ ! build/libquickjs.a -nt build/deckhand-mod-host ] \
+     && [ -z "$(find tools/deckhand-mod-host src/js_sandbox src/lua_sandbox src/jsonguard -newer build/deckhand-mod-host 2>/dev/null)" ]; then
     return 0
   fi
   odin build tools/deckhand-mod-host -out:build/.deckhand-mod-host.new $OPT -minimum-os-version:$MACOS_MIN

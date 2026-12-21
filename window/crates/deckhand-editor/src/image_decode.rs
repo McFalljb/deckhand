@@ -282,9 +282,9 @@ impl Room {
     }
 }
 
-/// The bytes of path data and text under `node` once every `<use>` has its copy, which usvg makes,
-/// and reads again, for each. None: more than [`SVG_TEXT_MAX`], or deeper than usvg goes. `known`:
-/// the elements done, and at 0 those begun (one that uses itself is not copied).
+/// The bytes of attributes and text under `node` once every `<use>` and `url(#...)` reference has
+/// its copy, which usvg parses again for each. None: more than [`SVG_TEXT_MAX`], or deeper than
+/// usvg goes. `known`: the elements done, and at 0 those begun (cycles are not copied).
 fn copied<'a>(node: roxmltree::Node<'a, 'a>, ids: &HashMap<&str, roxmltree::Node<'a, 'a>>, depth: u32, known: &mut HashMap<roxmltree::NodeId, usize>) -> Option<usize> {
     if let Some(n) = known.get(&node.id()) {
         return Some(*n);
@@ -294,19 +294,31 @@ fn copied<'a>(node: roxmltree::Node<'a, 'a>, ids: &HashMap<&str, roxmltree::Node
     }
     known.insert(node.id(), 0);
     let mut sum = if node.is_text() { node.text().map_or(0, str::len) } else { 0 };
+    let is_use = node.tag_name().name() == "use";
+    let is_image = node.tag_name().name() == "image";
     for a in node.attributes() {
-        match a.name() {
-            "d" | "points" => sum += a.value().len(),
-            "href" if node.tag_name().name() == "use" => {
-                if let Some(used) = a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)) {
-                    sum += copied(*used, ids, depth + 1, known)?;
-                }
+        if is_use && a.name() == "href" {
+            if let Some(used) = a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)) {
+                sum = sum.checked_add(copied(*used, ids, depth + 1, known)?)?;
             }
-            _ => {}
+        } else if !(is_image && a.name() == "href" && a.value().trim_start().starts_with("data:")) {
+            // Count every attribute (d, points, stroke-dasharray, style, etc.); <image href="data:...">
+            // is bounded separately by SVG_IMAGES_MAX inside inline_image().
+            sum = sum.checked_add(a.value().len())?;
+        }
+        let mut rest = a.value();
+        while let Some((_, after)) = rest.split_once("url(") {
+            let Some((raw, tail)) = after.split_once(')') else { break };
+            if let Some(id) = raw.trim().trim_matches(|c| c == '\'' || c == '"').trim().strip_prefix('#')
+                && let Some(target) = ids.get(id)
+            {
+                sum = sum.checked_add(copied(*target, ids, depth + 1, known)?)?;
+            }
+            rest = tail;
         }
     }
     for child in node.children() {
-        sum += copied(child, ids, depth + 1, known)?;
+        sum = sum.checked_add(copied(child, ids, depth + 1, known)?)?;
     }
     known.insert(node.id(), sum);
     (sum <= SVG_TEXT_MAX).then_some(sum)
@@ -437,6 +449,12 @@ mod tests {
         };
         // each <use> is a path of its own to usvg: flat, and as ten times ten times ten …
         refused("use", format!(r##"<path id="a" {long}/>{}"##, r##"<use href="#a"/>"##.repeat(3000)));
+        let dashes = "1 2 ".repeat(25_000); // 100 KB stroke-dasharray repeated 3000x via <use>
+        refused("use stroke-dasharray", format!(r##"<path id="a" d="M0 0h9" stroke="red" stroke-dasharray="{dashes}"/>{}"##, r##"<use href="#a"/>"##.repeat(3000)));
+        refused(
+            "clipPath objectBoundingBox",
+            format!(r##"<clipPath id="c" clipPathUnits="objectBoundingBox"><path {long}/></clipPath>{}"##, r##"<rect width="9" height="9" clip-path="url(#c)"/>"##.repeat(1000)),
+        );
         let nested: String = (1..=8).map(|i| format!(r##"<g id="g{i}">{}</g>"##, format!(r##"<use xlink:href="#g{}"/>"##, i - 1).repeat(10))).collect();
         refused("nested use", format!(r##"<g id="g0" xmlns:xlink="http://www.w3.org/1999/xlink"><path {long}/></g><g xmlns:xlink="http://www.w3.org/1999/xlink">{nested}</g>"##));
         // a pattern in the units of each box is a pattern for each, all with the one path

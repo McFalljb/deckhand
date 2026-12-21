@@ -919,6 +919,38 @@ fn a_file_that_changed_is_reloaded_or_the_text_kept_by_a_close() {
 }
 
 #[test]
+fn a_held_reload_too_different_to_merge_preserves_post_reload_deletions() {
+    let mut rng = Rng(29);
+    let mut noise = || (0..100_000).map(|_| ["a", "b", "c", "d"][rng.below(4)]).collect::<String>();
+    let held = format!("{}X{}", noise(), noise());
+    let disk = format!("{}X{}", noise(), noise());
+    assert!(!ops::changes_checked(&Rope::from_str(&held), &Rope::from_str(&disk)).1);
+    // Put held unsaved edits into the restarted-core conflict state
+    let mut s = opened("base");
+    s.edit(0, vec![Op::new(0, 4, held.clone())]);
+    s.settle();
+    s.drop_link();
+    s.core.restart(false);
+    s.core.write_disk(&disk);
+    s.link(false);
+    s.steps();
+    assert!(s.sync.conflict() && s.sync.text() == held.as_str());
+    s.sync.take_events();
+    // Request Reload, then delete the unique middle character X before the reply arrives
+    s.sync.reload();
+    s.edit(0, vec![Op::new(100_000, 1, "")]);
+    let without_x = format!("{}{}", &held[..100_000], &held[100_001..]);
+    assert!(s.sync.text() == without_x.as_str());
+    s.steps();
+    s.check();
+    // Must stay held (Conflict) rather than silently absorbing the deletion and restoring X
+    assert!(s.sync.conflict(), "should stay held when diff times out");
+    assert!(s.sync.take_events().contains(&SyncEvent::Conflict));
+    assert!(!s.sync.text().to_string().contains('X'), "deleted middle character must not return");
+    assert!(s.sync.text() == without_x.as_str());
+}
+
+#[test]
 fn what_is_typed_after_a_reload_stays() {
     let mut s = moved_on();
     s.sync.reload();

@@ -573,12 +573,24 @@ impl DocSync {
         }
     }
     /// The core reloaded the file, and `over` was held: `conf` is the text, with what was typed
-    /// since the reload was asked for.
+    /// since the reload was asked for. If the user typed after requesting Reload and the diff
+    /// cannot be computed exactly within the deadline, stay held rather than silently dropping
+    /// post-Reload edits.
     fn give_up(&mut self, over: &Rope) {
-        let back = ops::changes(over, &self.conf);
-        let typed = ops::transform(&ops::changes(over, &self.text), &back, true);
-        let mut text = self.conf.clone();
-        ops::apply(&mut text, &typed);
+        let text = if &self.text == over {
+            self.conf.clone()
+        } else {
+            let (back, back_ok) = ops::changes_checked(over, &self.conf);
+            let (typed, typed_ok) = ops::changes_checked(over, &self.text);
+            if !back_ok || !typed_ok {
+                self.events.push(SyncEvent::Conflict);
+                return;
+            }
+            let typed = ops::transform(&typed, &back, true);
+            let mut text = self.conf.clone();
+            ops::apply(&mut text, &typed);
+            text
+        };
         self.deliver(&ops::changes(&self.text, &text), None, false);
         self.text = text;
         self.release_hold();

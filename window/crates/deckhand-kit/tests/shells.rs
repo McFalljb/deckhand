@@ -508,6 +508,42 @@ fn a_row_dropped_while_edited_leaves_no_layer_behind() {
     }
 }
 
+/// Dropping an inline editor while its dirty parent's discard prompt stays open must not leave
+/// Keep Editing pointing at the removed input.
+#[test]
+fn dropping_a_row_under_a_dirty_parent_discard_prompt_keeps_form_focus() {
+    let mut h = Harness::open(FormPage::new);
+    h.update(FormPage::open_form);
+    h.update(|p, _, cx| {
+        let form = p.form.unwrap();
+        p.overlays.update(cx, |o, cx| o.set_dirty(form, true, cx));
+    });
+    h.update(|p, window, cx| p.row().update(cx, |row, cx| row.edit(window, cx)));
+    h.keys("x");
+    // Open discard prompt on the dirty parent while focus is inside the inline editor.
+    h.update(|p, window, cx| {
+        let form = p.form.unwrap();
+        p.overlays.update(cx, |o, cx| o.request_close(form, window, cx));
+    });
+    h.settle();
+    assert!(h.update(|p, _, cx| p.overlays.read(cx).stack().discard_prompt().is_some()));
+
+    // Live refresh removes the inline editor; the dirty parent's discard prompt stays open.
+    h.update(|p, _, cx| {
+        p.row = None;
+        cx.notify();
+    });
+    h.settle();
+    assert_eq!(h.update(|p, _, cx| (p.overlays.read(cx).stack().layers().len(), p.overlays.read(cx).stack().discard_prompt().is_some())), (1, true));
+
+    // Keep Editing (Escape on discard prompt) must restore focus to the still-rendered form,
+    // so a subsequent Escape reaches the form (re-opening the discard prompt) instead of going to root.
+    h.keys("escape");
+    assert_eq!(h.update(|p, _, cx| (p.form_is_open(cx), p.overlays.read(cx).stack().discard_prompt().is_some())), (true, false));
+    h.keys("escape");
+    assert_eq!(h.update(|p, _, cx| (p.form_is_open(cx), p.overlays.read(cx).stack().discard_prompt().is_some())), (true, true));
+}
+
 struct PalettePage {
     palette: Entity<CommandPalette>,
     ran: Rc<RefCell<Vec<String>>>,

@@ -274,15 +274,26 @@ impl Overlays {
         let above = self.stack.position(id).and_then(|i| self.stack.layers.get(i + 1)).map(|l| l.id);
         let asked = self.stack.discard;
         let (Some(layer), Some(gone)) = (self.stack.remove(id), self.focus.remove(&id)) else { return };
-        if asked.is_some()
-            && self.stack.discard.is_none()
-            && let Some(handle) = self.discard_focus.restore.take()
-        {
-            window.focus(&handle, cx);
+        if asked.is_some() {
+            if self.stack.discard.is_none() {
+                if let Some(handle) = self.discard_focus.restore.take() {
+                    let target = if handle.is_rendered(window) && !gone.handle.contains(&handle, window) {
+                        Some(handle)
+                    } else {
+                        gone.restore.clone().filter(|h| h.is_rendered(window) && !gone.handle.contains(h, window)).or_else(|| self.stack.top().and_then(|top| self.focus_handle(top.id).cloned()))
+                    };
+                    if let Some(target) = target {
+                        window.focus(&target, cx);
+                    }
+                }
+            } else if self.discard_focus.restore.as_ref().is_some_and(|h| !h.is_rendered(window) || gone.handle.contains(h, window)) {
+                self.discard_focus.restore =
+                    gone.restore.clone().filter(|h| h.is_rendered(window) && !gone.handle.contains(h, window)).or_else(|| self.stack.top().and_then(|top| self.focus_handle(top.id).cloned()));
+            }
         }
         if let Some(above) = above.and_then(|id| self.focus.get_mut(&id)) {
             above.restore = gone.restore;
-        } else if window.focused(cx).is_none_or(|f| !f.is_rendered(window) || gone.handle.contains(&f, window)) {
+        } else if self.stack.discard.is_none() && window.focused(cx).is_none_or(|f| !f.is_rendered(window) || gone.handle.contains(&f, window)) {
             let restore = gone.restore.filter(|h| h.is_rendered(window) && !gone.handle.contains(h, window));
             if let Some(handle) = restore.or_else(|| self.focus_handle(self.stack.top()?.id).cloned()) {
                 window.focus(&handle, cx);
@@ -312,7 +323,8 @@ impl Overlays {
                 window.focus(&self.discard_focus.handle, cx);
             }
             (Some(_), None) => {
-                if let Some(handle) = self.discard_focus.restore.take() {
+                let target = self.discard_focus.restore.take().filter(|h| h.is_rendered(window)).or_else(|| self.stack.top().and_then(|top| self.focus_handle(top.id).cloned()));
+                if let Some(handle) = target {
                     window.focus(&handle, cx);
                 }
             }

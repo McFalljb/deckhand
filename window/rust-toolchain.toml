@@ -1,0 +1,6 @@
+# The toolchain the window builds with. devbox.json provides this exact release from nixpkgs
+# (`devbox run -- cargo ...`); rustup users get it from this file.
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

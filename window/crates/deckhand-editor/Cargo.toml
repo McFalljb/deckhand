@@ -1,0 +1,11 @@
+[package]
+name = "deckhand-editor"
+description = "The native code editor, diff, Markdown and image views over core documents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A stub declared in Wave 0 (W0-B) so the workspace never changes shape; W1-B fills it in.
+[dependencies]

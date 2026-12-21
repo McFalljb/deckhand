@@ -27,6 +27,8 @@ use deckhand_wire::transport::Options;
 use deckhand_wire::trust::{self, Decision, Peer};
 use deckhand_wire::{CoreMsg, Kind, Transport};
 
+use crate::env::Env;
+use crate::login;
 use crate::paths::{CORE_SOCK, core_refused_take, window_token_read};
 
 pub const CLIENT_WAIT: Duration = Duration::from_millis(250);
@@ -66,19 +68,53 @@ pub struct DialError {
     /// a core from before the bundle id flip refused this window: its pid (the window may offer
     /// to restart it)
     pub refused_identity_pid: Option<i32>,
+    /// the core runs in an ended GUI login (#202): its pid and start time (0: not known); no hello
+    /// was sent. The dial replaces it.
+    pub other_login: Option<(i32, i64)>,
 }
 
 impl DialError {
     fn new(why: impl Into<String>) -> DialError {
-        DialError { why: why.into(), timed_out: false, refused_identity_pid: None }
+        DialError { why: why.into(), timed_out: false, refused_identity_pid: None, other_login: None }
     }
 }
 
-/// The window's half of the framed hello on a stream connected to core.sock.
-pub fn hello(mut s: UnixStream, token: &str, app_version: &str, peer_check: PeerCheckFn, wait: Duration) -> Result<Link, DialError> {
+/// Whether the checked peer on core.sock is a core from an ended GUI login (tests: their own).
+pub type OtherLoginFn = fn(&Env, &Path, RawFd, Peer) -> bool;
+
+/// login::login_should_replace for the peer on fd, from its audit token.
+pub fn core_other_login(env: &Env, run: &Path, fd: RawFd, peer: Peer) -> bool {
+    let (_, tok) = trust::peer_read_token(fd);
+    login::login_should_replace(env, run, &tok, peer.pid)
+}
+
+/// Stops a core by pid and start time (login::login_stop_pid; tests: a stand-in).
+pub type StopFn = fn(i32, i64, Duration) -> bool;
+
+/// A core from an ended GUI login (#202) gets its clean stop, by pid and start time. At most one
+/// per dial (replaced): another one after it, or one that won't stop, is the dial's reason to fail.
+pub fn replace_other_login(pid: i32, start: i64, replaced: &mut bool, stop: StopFn) -> Result<(), String> {
+    if *replaced {
+        return Err(format!("A Deckhand core from an earlier login (pid {pid}) is running again after it was stopped. Quit it in Activity Monitor (deckhand-core-serve), then open Deckhand again"));
+    }
+    if start != 0 && !stop(pid, start, login::CORE_OTHER_LOGIN_STOP_WAIT) {
+        return Err(format!("A Deckhand core from an earlier login (pid {pid}) could not be stopped. Quit it in Activity Monitor (deckhand-core-serve), then open Deckhand again"));
+    }
+    *replaced = true; // start 0: it exited as this window connected, gone already
+    Ok(())
+}
+
+/// The window's half of the framed hello on a stream connected to core.sock: the peer checked
+/// (and a core from an ended login refused) before a byte goes.
+fn hello(d: &Dial<'_>, mut s: UnixStream, token: &str) -> Result<Link, DialError> {
     use std::io::Write;
+    let (app_version, wait) = (d.app_version.as_str(), d.hello_wait);
     let fd = s.as_raw_fd();
-    let peer = peer_check(fd).map_err(DialError::new)?; // before a byte is sent
+    let peer = (d.peer_check)(fd).map_err(DialError::new)?; // before a byte is sent
+    if (d.other_login)(&d.env, &d.run, fd, peer) {
+        let start = login::proc_start(peer.pid).unwrap_or(0); // while the socket ties the pid to it
+        return Err(DialError { other_login: Some((peer.pid, start)), ..DialError::new(format!("the background core (pid {}) runs in a login that has ended", peer.pid)) });
+    }
     let closed = || DialError::new("the background core closed the connection");
     s.write_all(out::hello_line(token).as_bytes()).map_err(|_| closed())?;
     let deadline = Instant::now() + wait;
@@ -127,6 +163,12 @@ pub struct Dial<'a> {
     /// None: never launch (a handover's successor is the old core's to start)
     pub launch: Option<LaunchFn<'a>>,
     pub peer_check: PeerCheckFn,
+    pub other_login: OtherLoginFn,
+    pub stop_other: StopFn,
+    /// the environment the other-login check reads (its test hook)
+    pub env: Env,
+    /// a core from an ended login was replaced (the caller says CORE_OTHER_LOGIN_TOAST, then clears it)
+    pub replaced_other_login: bool,
     pub start_wait: Duration,
     pub relaunch_every: Duration,
     pub hello_wait: Duration,
@@ -139,6 +181,10 @@ impl<'a> Dial<'a> {
             app_version: app_version.into(),
             launch,
             peer_check: trust::core_peer_check,
+            other_login: core_other_login,
+            stop_other: login::login_stop_pid,
+            env: Env::process(false),
+            replaced_other_login: false,
             start_wait: CORE_START_WAIT,
             relaunch_every: CORE_RELAUNCH_EVERY,
             hello_wait: HELLO_WAIT,
@@ -149,16 +195,28 @@ impl<'a> Dial<'a> {
     /// relaunch_every while none does. A hello that fails is the dial's answer at once.
     pub fn dial(&mut self) -> Result<Link, DialError> {
         let path = self.run.join(CORE_SOCK);
-        let deadline = Instant::now() + self.start_wait;
+        let mut deadline = Instant::now() + self.start_wait;
+        let mut replaced = false; // a core from another login, in this dial (at most one)
         let mut last_launch: Option<Instant> = None;
         let _ = core_refused_take(&self.run); // an earlier core's: not this start's
         let mut refused: Option<String> = None;
         loop {
             if let Ok(s) = UnixStream::connect(&path) {
                 if let Some(token) = window_token_read(&self.run) {
-                    return hello(s, &token, &self.app_version, self.peer_check, self.hello_wait);
+                    match hello(self, s, &token) {
+                        Err(DialError { other_login: Some((pid, start)), .. }) => {
+                            // its connection is closed (s went with hello); stopped, then one
+                            // launched from this login, and the dial goes on as usual
+                            replace_other_login(pid, start, &mut replaced, self.stop_other).map_err(DialError::new)?;
+                            self.replaced_other_login = true;
+                            deadline = Instant::now() + self.start_wait; // the stop took up to 20 s of it
+                            last_launch = None;
+                        }
+                        r => return r,
+                    }
+                } else {
+                    drop(s); // not a core's (yet): no window token
                 }
-                drop(s); // not a core's (yet): no window token
             }
             // a core that refused to start says why: told only if no core comes up
             if let Some(r) = core_refused_take(&self.run) {
@@ -271,8 +329,12 @@ pub fn connect(d: &mut Dial<'_>, decide: impl FnOnce(&Link) -> Result<Option<&'s
         return Ok(link); // it works as it is: stay with it
     }
     drop(link);
-    d.launch = None;
-    d.dial()
+    // the successor is the old core's to start: this one redial never launches; the caller's
+    // launch stays for later reconnects (a crash)
+    let launch = d.launch.take();
+    let r = d.dial();
+    d.launch = launch;
+    r
 }
 
 /// At most RECONNECTS_MAX reconnects in any RECONNECTS_PER window that starts at the first one.
@@ -401,6 +463,10 @@ mod tests {
         Ok(trust::peer_read(fd))
     }
 
+    fn never_other(_: &Env, _: &Path, _: RawFd, _: Peer) -> bool {
+        false
+    }
+
     fn short_tmp() -> tempfile::TempDir {
         tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap()
     }
@@ -442,6 +508,7 @@ mod tests {
         let core = fake_core(t.path(), READY, |_| {});
         let mut d = Dial::new(t.path(), "0.4.0", None);
         d.peer_check = any_peer;
+        d.other_login = never_other;
         let link = d.dial().unwrap();
         assert_eq!((link.skew, link.hello.version.as_str()), (Skew::Ok, "0.4.0"));
         let f = link.transport.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
@@ -458,20 +525,107 @@ mod tests {
         let core = fake_core(t.path(), refused, |_| {});
         let mut d = Dial::new(t.path(), "", None);
         d.peer_check = any_peer;
+        d.other_login = never_other;
         let e = d.dial().err().unwrap();
         assert!(e.why.starts_with("the background core refused this window"), "{}", e.why);
         assert_eq!(e.refused_identity_pid, Some(std::process::id() as i32));
         core.join().unwrap();
-        // the real check: this test binary is not Deckhand's core, and nothing is sent to it
-        std::fs::remove_file(t.path().join(CORE_SOCK)).unwrap();
-        let l = UnixListener::bind(t.path().join(CORE_SOCK)).unwrap();
-        let mut d = Dial::new(t.path(), "", None);
-        let e = d.dial().err().unwrap();
-        assert!(e.why.contains("not Deckhand's core") || e.why.contains("not ours"), "{}", e.why);
+    }
+
+    fn not_a_byte_was_sent(l: &UnixListener) {
         let (mut s, _) = l.accept().unwrap();
         let _ = s.set_read_timeout(Some(Duration::from_millis(200))); // EINVAL on macOS once the window has closed its end
         let mut b = [0u8; 8];
         assert_eq!(s.read(&mut b).unwrap_or(0), 0, "not a byte before the check");
+    }
+
+    // Every Unix: a peer check that refuses ends the dial before the hello's first byte.
+    #[test]
+    fn a_refused_peer_gets_no_hello() {
+        let t = short_tmp();
+        write_token(t.path());
+        let l = UnixListener::bind(t.path().join(CORE_SOCK)).unwrap();
+        let mut d = Dial::new(t.path(), "", None);
+        d.peer_check = |_| Err("the process on core.sock is not Deckhand's core: its code: Wrong_Identity".into());
+        d.other_login = never_other;
+        let start = Instant::now();
+        let e = d.dial().err().unwrap();
+        assert!(e.why.contains("not Deckhand's core") && !e.timed_out, "{}", e.why);
+        assert!(start.elapsed() < Duration::from_secs(1), "refused at once, not by the hello's wait");
+        not_a_byte_was_sent(&l);
+    }
+
+    // macOS: the real check refuses this test binary (its code is not Deckhand's core). Linux has
+    // no code signing: the same-user check is the whole check there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_real_check_refuses_code_that_is_not_the_cores() {
+        let t = short_tmp();
+        write_token(t.path());
+        let l = UnixListener::bind(t.path().join(CORE_SOCK)).unwrap();
+        let mut d = Dial::new(t.path(), "", None);
+        d.other_login = never_other;
+        let e = d.dial().err().unwrap();
+        assert!(e.why.contains("not Deckhand's core") || e.why.contains("not ours"), "{}", e.why);
+        not_a_byte_was_sent(&l);
+    }
+
+    static OTHER_LOGIN_LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static STOPPED: std::sync::Mutex<Vec<(i32, i64)>> = std::sync::Mutex::new(Vec::new());
+
+    fn other_while_left(_: &Env, _: &Path, _: RawFd, _: Peer) -> bool {
+        use std::sync::atomic::Ordering;
+        OTHER_LOGIN_LEFT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+    }
+
+    fn record_stop(pid: i32, start: i64, _: Duration) -> bool {
+        STOPPED.lock().unwrap().push((pid, start));
+        true
+    }
+
+    // #202: a core from an ended GUI login is told nothing, stopped by pid and start time, and a
+    // core launched from this login answers; a second one in the same dial is its failure.
+    #[test]
+    fn a_core_from_an_ended_login_is_replaced_before_any_hello() {
+        use std::sync::atomic::Ordering;
+        let t = short_tmp();
+        let tok = write_token(t.path());
+        let l = UnixListener::bind(t.path().join(CORE_SOCK)).unwrap();
+        let first = std::thread::spawn(move || {
+            not_a_byte_was_sent(&l); // the old login's core: no hello
+            // the core launched from this login: says its hello
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            (&s).write_all(format!("{READY}\n").as_bytes()).unwrap();
+            let _ = std::io::copy(&mut r, &mut std::io::sink());
+            line
+        });
+        OTHER_LOGIN_LEFT.store(1, Ordering::SeqCst);
+        let mut launches = 0;
+        let mut launch = || {
+            launches += 1;
+            Ok(())
+        };
+        let mut d = Dial::new(t.path(), "0.4.0", Some(&mut launch));
+        d.peer_check = any_peer;
+        d.other_login = other_while_left;
+        d.stop_other = record_stop;
+        let link = d.dial().unwrap();
+        assert!(d.replaced_other_login);
+        let stopped = STOPPED.lock().unwrap().clone();
+        assert_eq!(stopped, vec![(std::process::id() as i32, login::proc_start(std::process::id() as i32).unwrap())], "by pid and start time");
+        drop(link);
+        drop(d);
+        assert_eq!(launches, 1, "one launched from this login");
+        assert_eq!(first.join().unwrap(), out::hello_line(&tok));
+        // one stopped, and another from an ended login answers in the same dial: the dial fails
+        let mut replaced = true;
+        assert!(replace_other_login(7, 1, &mut replaced, record_stop).unwrap_err().contains("running again after it was stopped"));
+        let mut replaced = false;
+        assert!(replace_other_login(7, 1, &mut replaced, |_, _, _| false).unwrap_err().contains("could not be stopped"));
+        assert!(replace_other_login(7, 0, &mut replaced, |_, _, _| panic!("start 0: gone already, never signalled")).is_ok() && replaced);
     }
 
     #[test]
@@ -554,12 +708,19 @@ mod tests {
         };
         let mut d = Dial::new(t.path(), "0.4.0", Some(&mut launch));
         d.peer_check = any_peer;
+        d.other_login = never_other;
         let link = connect(&mut d, |l| handover_to(l.skew, false, Some(Path::new("/b")), false, &mut |_| false, &mut |_| Ok(PathBuf::new())), Duration::from_secs(10)).unwrap();
         assert_eq!(link.hello.version, "0.4.0", "the successor's link");
-        assert!(d.launch.is_none(), "the successor is the old core's to start");
         old.join().unwrap();
+        // the successor redial launched nothing, but the caller's launch stays: a later crash
+        // (no core on core.sock) relaunches
+        assert!(d.launch.is_some(), "the launch is kept for later reconnects");
+        drop(link);
+        std::fs::remove_file(t.path().join(CORE_SOCK)).unwrap();
+        d.start_wait = Duration::from_millis(100);
+        assert!(d.dial().err().unwrap().timed_out);
         drop(d);
-        assert_eq!(launched, 0);
+        assert_eq!(launched, 1, "only the reconnect after the crash launched");
     }
 
     #[test]

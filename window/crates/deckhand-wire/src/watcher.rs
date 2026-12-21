@@ -81,23 +81,34 @@ pub fn flags_of(ev: &Event) -> u32 {
     f
 }
 
-/// Events in, one batch out: paths coalesced (their flags OR'd), in the order first seen.
+/// Events in, one batch out: paths coalesced (their flags OR'd), in the order first seen. A watch
+/// root's FSE_WATCH_INSTALLED stays an entry of its own (editor_watch.odin queues it apart from
+/// the stream's events), never OR'd into a real event's flags for the same path.
 #[derive(Default, Debug)]
 pub struct Batch {
-    order: Vec<String>,
-    flags: BTreeMap<String, u32>,
+    /// (path, installed): installed is the FSE_WATCH_INSTALLED entry
+    order: Vec<(String, bool)>,
+    flags: BTreeMap<(String, bool), u32>,
 }
 
 impl Batch {
     pub fn add(&mut self, path: &str, flags: u32) {
+        if flags & FSE_WATCH_INSTALLED != 0 {
+            self.add_entry(path, true, FSE_WATCH_INSTALLED);
+        }
+        self.add_entry(path, false, flags & !FSE_WATCH_INSTALLED);
+    }
+
+    fn add_entry(&mut self, path: &str, installed: bool, flags: u32) {
         if flags == 0 {
             return;
         }
-        match self.flags.get_mut(path) {
+        let key = (path.to_string(), installed);
+        match self.flags.get_mut(&key) {
             Some(f) => *f |= flags,
             None => {
-                self.flags.insert(path.to_string(), flags);
-                self.order.push(path.to_string());
+                self.flags.insert(key.clone(), flags);
+                self.order.push(key);
             }
         }
     }
@@ -111,11 +122,18 @@ impl Batch {
         if self.order.is_empty() {
             return None;
         }
-        let paths = std::mem::take(&mut self.order);
-        let flags = paths.iter().map(|p| self.flags[p]).collect();
+        let keys = std::mem::take(&mut self.order);
+        let flags = keys.iter().map(|k| self.flags[k]).collect();
+        let paths = keys.into_iter().map(|(p, _)| p).collect();
         self.flags.clear();
         Some(WindowCommand::FsChanged { paths, flags })
     }
+}
+
+/// What is left of a batch's debounce since its first event at t (zero: due). One reading of the
+/// clock: two could straddle the deadline and underflow.
+pub fn debounce_left(t: Instant, debounce: Duration) -> Duration {
+    debounce.saturating_sub(t.elapsed())
 }
 
 /// Where a batch goes (the link's window.command).
@@ -180,9 +198,9 @@ impl FsWatcher {
                         if q.stop {
                             return;
                         }
-                        match q.first {
-                            Some(t) if t.elapsed() >= debounce => break,
-                            Some(t) => q = s.cv.wait_timeout(q, debounce - t.elapsed()).unwrap_or_else(|e| e.into_inner()).0,
+                        match q.first.map(|t| debounce_left(t, debounce)) {
+                            Some(left) if left.is_zero() => break,
+                            Some(left) => q = s.cv.wait_timeout(q, left).unwrap_or_else(|e| e.into_inner()).0,
                             None => q = s.cv.wait(q).unwrap_or_else(|e| e.into_inner()),
                         }
                     }
@@ -290,6 +308,35 @@ mod tests {
         b.add("/c", 0); // never a 0 flag
         assert_eq!(b.take(), Some(WindowCommand::FsChanged { paths: vec!["/b".into(), "/a".into()], flags: vec![FSE_ITEM_MODIFIED | FSE_ITEM_RENAMED, FSE_ITEM_CREATED] }));
         assert!(b.is_empty() && b.take().is_none());
+    }
+
+    // A watch root's install is its own entry: a real event on the root keeps its own flags.
+    #[test]
+    fn watch_installed_is_never_ored_into_a_real_event() {
+        let mut b = Batch::default();
+        b.add("/r", FSE_ITEM_MODIFIED);
+        b.add("/r", FSE_WATCH_INSTALLED);
+        b.add("/r", FSE_ITEM_CREATED);
+        b.add("/r", FSE_WATCH_INSTALLED);
+        b.add("/s", FSE_WATCH_INSTALLED | FSE_ITEM_REMOVED); // split even when given together
+        let Some(WindowCommand::FsChanged { paths, flags }) = b.take() else { panic!() };
+        assert_eq!(paths, vec!["/r", "/r", "/s", "/s"]);
+        assert_eq!(flags, vec![FSE_ITEM_MODIFIED | FSE_ITEM_CREATED, FSE_WATCH_INSTALLED, FSE_WATCH_INSTALLED, FSE_ITEM_REMOVED]);
+    }
+
+    #[test]
+    fn debounce_left_never_underflows() {
+        let past = Instant::now() - Duration::from_secs(1);
+        assert_eq!(debounce_left(past, Duration::from_millis(50)), Duration::ZERO);
+        let now = Instant::now();
+        assert!(debounce_left(now, Duration::from_secs(10)) <= Duration::from_secs(10));
+        // a sweep across the deadline: one reading each, never a panic
+        let t = Instant::now();
+        let d = Duration::from_micros(200);
+        let until = t + Duration::from_millis(5);
+        while Instant::now() < until {
+            let _ = debounce_left(t, d);
+        }
     }
 
     // A real watch on a temp folder: its install, then a file made in it, reach the sink as

@@ -16,18 +16,19 @@
 //! Reading: whole frames, a header over MAX_PAYLOAD refused (TooLarge, closed). After every read
 //! that returned bytes, and before they are decoded, the owner's peer check runs (the window
 //! passes trust::peer_still against the peer read at connect): false closes (PeerChanged) and the
-//! bytes are dropped. The reader holds at most READ_BACKLOG decoded frames: a core that sends
-//! faster than the window takes frames waits in the kernel, not in our memory.
+//! bytes are dropped. The reader holds at most READ_BACKLOG decoded frames and BACKLOG_MAX_BYTES of
+//! them (transport_sock.odin's BACKLOG_MAX_FRAMES and BACKLOG_MAX_BYTES): a core that sends faster
+//! than the window takes frames waits in the kernel, not in our memory. Before the reader waits for
+//! room it calls the waker, so an owner that drains only when woken always gets to drain.
 //!
 //! The connection: [`Duplex`] (a Unix stream socket; Windows' named pipe is behind the same trait,
 //! W5's to fill: [`Endpoint`]).
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::frame::{HEADER_SIZE, JSON_CHANNEL, Kind, MAX_PAYLOAD, OwnedFrame, Stream, header_bytes};
 
@@ -36,6 +37,10 @@ pub const OUT_CAP: usize = 4 << 20;
 const READ_CHUNK: usize = 64 * 1024;
 /// Decoded frames the reader keeps for the owner (transport_sock.odin's BACKLOG_MAX_FRAMES).
 pub const READ_BACKLOG: usize = 4096;
+/// Bytes of decoded frames (headers counted) the reader keeps: the transport's ceiling.
+pub const BACKLOG_MAX_BYTES: usize = OUT_CAP + 2 * (HEADER_SIZE + MAX_PAYLOAD);
+/// The kernel buffers asked for each way (transport_sock.odin's SOCK_BUFFER). Best effort.
+pub const SOCK_BUFFER: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendError {
@@ -208,6 +213,8 @@ pub trait Duplex: Read + Write + Send + Sync + 'static {
     fn try_clone_duplex(&self) -> io::Result<Box<dyn Duplex>>;
     /// Ends both directions (the peer sees the end; a blocked read or write returns).
     fn shutdown_both(&self);
+    /// Asks the kernel for SOCK_BUFFER each way (best effort; the kernel caps it).
+    fn tune_buffers(&self) {}
 }
 
 #[cfg(unix)]
@@ -217,6 +224,16 @@ impl Duplex for std::os::unix::net::UnixStream {
     }
     fn shutdown_both(&self) {
         let _ = self.shutdown(std::net::Shutdown::Both);
+    }
+    fn tune_buffers(&self) {
+        use std::os::fd::AsRawFd;
+        // macOS gives a Unix stream socket 8 KiB each way: a terminal's stream would move 8 KiB per
+        // wakeup of the reader.
+        for opt in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+            let size = SOCK_BUFFER as libc::c_int;
+            // SAFETY: a valid fd, and a c_int of the size given.
+            unsafe { libc::setsockopt(self.as_raw_fd(), libc::SOL_SOCKET, opt, (&size as *const libc::c_int).cast(), size_of::<libc::c_int>() as libc::socklen_t) };
+        }
     }
 }
 
@@ -249,13 +266,38 @@ struct State {
     out: OutQueue,
     closed: bool,
     reason: CloseReason,
+    /// decoded frames the owner has not taken, and their bytes (headers counted)
+    inq: VecDeque<OwnedFrame>,
+    inq_bytes: usize,
+}
+
+impl State {
+    fn inq_room(&self, n: usize, max_bytes: usize) -> bool {
+        // one frame always fits an empty backlog (a frame of MAX_PAYLOAD under a smaller budget)
+        self.inq.is_empty() || (self.inq.len() < READ_BACKLOG && self.inq_bytes + n <= max_bytes)
+    }
+
+    fn inq_pop(&mut self) -> Option<OwnedFrame> {
+        let f = self.inq.pop_front()?;
+        self.inq_bytes -= HEADER_SIZE + f.payload.len();
+        Some(f)
+    }
+
+    fn check(&self) {
+        debug_assert!(self.inq.len() <= READ_BACKLOG);
+        debug_assert_eq!(self.inq_bytes, self.inq.iter().map(|f| HEADER_SIZE + f.payload.len()).sum::<usize>());
+    }
 }
 
 struct Shared {
     st: Mutex<State>,
+    /// the writer waits on it for frames to send
     cv: Condvar,
+    /// the owner waits on it for frames, the reader for room in the backlog
+    in_cv: Condvar,
     conn: Box<dyn Duplex>,
     waker: Option<Waker>,
+    backlog_bytes: usize,
 }
 
 impl Shared {
@@ -270,6 +312,7 @@ impl Shared {
         drop(st);
         self.conn.shutdown_both();
         self.cv.notify_all();
+        self.in_cv.notify_all();
         if let Some(w) = &self.waker {
             w();
         }
@@ -281,6 +324,43 @@ impl Shared {
             st.reason = why;
         }
         st.out.clear();
+        if !st.reason.drains() {
+            st.inq.clear(); // nothing after a refusal is handed out
+            st.inq_bytes = 0;
+        }
+    }
+
+    fn wake(&self) {
+        if let Some(w) = &self.waker {
+            w();
+        }
+    }
+
+    /// The reader hands one frame over, waiting for room (the owner woken first). False: closed.
+    fn push_frame(&self, f: OwnedFrame) -> bool {
+        let n = HEADER_SIZE + f.payload.len();
+        let mut st = self.lock();
+        loop {
+            if st.closed {
+                return false;
+            }
+            if st.inq_room(n, self.backlog_bytes) {
+                break;
+            }
+            // full: the owner drains when woken, so it is woken before the reader waits
+            drop(st);
+            self.wake();
+            st = self.lock();
+            while !st.closed && !st.inq_room(n, self.backlog_bytes) {
+                st = self.in_cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        st.inq.push_back(f);
+        st.inq_bytes += n;
+        st.check();
+        drop(st);
+        self.in_cv.notify_all();
+        true
     }
 }
 
@@ -290,38 +370,40 @@ pub struct Options {
     pub waker: Option<Waker>,
     /// bytes already read past the hello line (checked with peer_check first, like any read)
     pub initial: Vec<u8>,
+    /// the backlog's byte budget (BACKLOG_MAX_BYTES; tests: smaller)
+    pub backlog_bytes: usize,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { cap: OUT_CAP, peer_check: None, waker: None, initial: Vec::new() }
+        Options { cap: OUT_CAP, peer_check: None, waker: None, initial: Vec::new(), backlog_bytes: BACKLOG_MAX_BYTES }
     }
 }
 
 pub struct Transport {
     shared: Arc<Shared>,
-    rx: Receiver<OwnedFrame>,
     threads: Vec<JoinHandle<()>>,
 }
 
 impl Transport {
     /// Takes over a connected stream: starts its reader and writer threads.
     pub fn open(conn: Box<dyn Duplex>, mut opts: Options) -> io::Result<Transport> {
+        conn.tune_buffers();
         let reader_conn = conn.try_clone_duplex()?;
         let writer_conn = conn.try_clone_duplex()?;
-        let shared = Arc::new(Shared { st: Mutex::new(State { out: OutQueue::new(opts.cap), closed: false, reason: CloseReason::None }), cv: Condvar::new(), conn, waker: opts.waker.take() });
-        let (tx, rx) = sync_channel(READ_BACKLOG);
+        let st = State { out: OutQueue::new(opts.cap), closed: false, reason: CloseReason::None, inq: VecDeque::new(), inq_bytes: 0 };
+        let shared = Arc::new(Shared { st: Mutex::new(st), cv: Condvar::new(), in_cv: Condvar::new(), conn, waker: opts.waker.take(), backlog_bytes: opts.backlog_bytes });
         let r = {
             let shared = shared.clone();
             let initial = std::mem::take(&mut opts.initial);
             let check = opts.peer_check.take();
-            std::thread::Builder::new().name("deckhand-wire-read".into()).spawn(move || read_loop(shared, reader_conn, tx, check, initial))?
+            std::thread::Builder::new().name("deckhand-wire-read".into()).spawn(move || read_loop(shared, reader_conn, check, initial))?
         };
         let w = {
             let shared = shared.clone();
             std::thread::Builder::new().name("deckhand-wire-write".into()).spawn(move || write_loop(shared, writer_conn))?
         };
-        Ok(Transport { shared, rx, threads: vec![r, w] })
+        Ok(Transport { shared, threads: vec![r, w] })
     }
 
     /// Queues one frame for the writer. Never blocks on the socket.
@@ -353,32 +435,40 @@ impl Transport {
     /// The next frame. Ok(None): none yet. Err(reason): closed, and every frame it hands out was
     /// handed out (after an EOF; nothing after a refusal).
     pub fn try_recv(&self) -> Result<Option<OwnedFrame>, CloseReason> {
-        let reason = self.reason();
-        if !reason.drains() {
-            return Err(reason);
-        }
-        match self.rx.try_recv() {
-            Ok(f) => Ok(Some(f)),
-            Err(TryRecvError::Empty) if reason == CloseReason::None => Ok(None),
-            Err(TryRecvError::Empty) => Err(reason),
-            Err(TryRecvError::Disconnected) => Err(self.reason()),
-        }
+        self.recv_until(None)
     }
 
     /// try_recv, waiting up to `wait` for a frame (off the UI thread: tests, the dial's hello).
     pub fn recv_timeout(&self, wait: Duration) -> Result<Option<OwnedFrame>, CloseReason> {
-        let reason = self.reason();
-        if !reason.drains() {
-            return Err(reason);
+        self.recv_until(Some(Instant::now() + wait))
+    }
+
+    fn recv_until(&self, deadline: Option<Instant>) -> Result<Option<OwnedFrame>, CloseReason> {
+        let mut st = self.shared.lock();
+        loop {
+            if !st.reason.drains() {
+                return Err(st.reason);
+            }
+            if let Some(f) = st.inq_pop() {
+                drop(st);
+                self.shared.in_cv.notify_all(); // room for the reader
+                return Ok(Some(f));
+            }
+            if st.closed {
+                return Err(st.reason);
+            }
+            let left = match deadline.and_then(|d| d.checked_duration_since(Instant::now())) {
+                Some(left) if !left.is_zero() => left,
+                _ => return Ok(None),
+            };
+            st = self.shared.in_cv.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
         }
-        match self.rx.recv_timeout(wait) {
-            Ok(f) => Ok(Some(f)),
-            Err(RecvTimeoutError::Timeout) if self.reason() == CloseReason::None => Ok(None),
-            Err(_) => match self.rx.try_recv() {
-                Ok(f) if self.reason().drains() => Ok(Some(f)),
-                _ => Err(self.reason()),
-            },
-        }
+    }
+
+    /// The decoded frames waiting for the owner, and their bytes (headers counted).
+    pub fn backlog(&self) -> (usize, usize) {
+        let st = self.shared.lock();
+        (st.inq.len(), st.inq_bytes)
     }
 
     /// Bytes queued and not yet written.
@@ -403,17 +493,14 @@ impl Transport {
 
 impl Drop for Transport {
     fn drop(&mut self) {
-        self.shared.fail(CloseReason::Local);
-        // the reader may be blocked handing a frame over: the receiver goes first
-        let rx = std::mem::replace(&mut self.rx, sync_channel(1).1);
-        drop(rx);
+        self.shared.fail(CloseReason::Local); // wakes a reader waiting for room, and the writer
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
     }
 }
 
-fn read_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>, tx: SyncSender<OwnedFrame>, mut check: Option<PeerCheck>, initial: Vec<u8>) {
+fn read_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>, mut check: Option<PeerCheck>, initial: Vec<u8>) {
     let mut s = Stream::new();
     // bytes in: checked, decoded, handed over. False: the reader stops.
     let mut take = |bytes: &[u8], s: &mut Stream| -> bool {
@@ -431,8 +518,9 @@ fn read_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>, tx: SyncSender<Owne
         loop {
             match s.next() {
                 Ok(f) => {
-                    if tx.send(f.to_owned()).is_err() {
-                        return false; // the transport went
+                    let f = f.to_owned();
+                    if !shared.push_frame(f) {
+                        return false; // closed
                     }
                 }
                 Err(crate::frame::FrameError::NeedMore) => break,
@@ -442,9 +530,7 @@ fn read_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>, tx: SyncSender<Owne
                 }
             }
         }
-        if let Some(w) = &shared.waker {
-            w();
-        }
+        shared.wake();
         true
     };
     if !initial.is_empty() && !take(&initial, &mut s) {
@@ -693,6 +779,126 @@ mod tests {
         let mut buf = [0u8; 8];
         b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         assert_eq!(b.read(&mut buf).unwrap(), 0, "the peer sees the end");
+    }
+
+    // An owner that drains only when woken (GPUI's): more than READ_BACKLOG frames in one batch
+    // must not leave the reader waiting for room before it ever woke the owner.
+    #[test]
+    fn more_frames_than_the_backlog_in_one_batch_wake_the_owner() {
+        let n = READ_BACKLOG * 2 + 7;
+        let mut initial = Vec::new();
+        for i in 0..n {
+            encode(&mut initial, 1, Kind::Data, &(i as u32).to_le_bytes());
+        }
+        let (a, _b) = pair();
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
+        let waker: Waker = Arc::new(move || _ = wake_tx.send(()));
+        let t = Arc::new(Transport::open(Box::new(a), Options { waker: Some(waker), initial, ..Default::default() }).unwrap());
+        let got = Arc::new(AtomicUsize::new(0));
+        let owner = {
+            let (t, got) = (t.clone(), got.clone());
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while got.load(Ordering::SeqCst) < n && Instant::now() < deadline {
+                    if wake_rx.recv_timeout(Duration::from_millis(100)).is_err() {
+                        continue; // only a wake makes it look (no polling of the transport)
+                    }
+                    while let Ok(Some(f)) = t.try_recv() {
+                        assert_eq!(f.payload, (got.load(Ordering::SeqCst) as u32).to_le_bytes(), "in order");
+                        got.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            })
+        };
+        owner.join().unwrap();
+        assert_eq!(got.load(Ordering::SeqCst), n);
+        assert_eq!(t.backlog(), (0, 0));
+    }
+
+    // The backlog's byte budget: past it the reader stops taking frames (they wait in the kernel),
+    // and takes the rest once the owner drains.
+    #[test]
+    fn the_backlog_is_capped_by_bytes_too() {
+        let (a, mut b) = pair();
+        let budget = 4 * (HEADER_SIZE + 1000);
+        let t = Transport::open(Box::new(a), Options { backlog_bytes: budget, ..Default::default() }).unwrap();
+        let mut bytes = Vec::new();
+        for _ in 0..20 {
+            encode(&mut bytes, 2, Kind::Data, &[7; 1000]);
+        }
+        // from another thread: what the reader leaves waits in the kernel, and a write blocks on it
+        let mut w = b.try_clone().unwrap();
+        let writer = std::thread::spawn(move || w.write_all(&bytes).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while t.backlog().0 < 4 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100)); // the reader had time to take more, if it would
+        let (frames, held) = t.backlog();
+        assert_eq!((frames, held), (4, budget), "no more than the budget is decoded");
+        assert_eq!(recv_all(&t, 20).len(), 20, "the rest comes as the owner drains");
+        writer.join().unwrap();
+        // one frame larger than the whole budget still goes through an empty backlog
+        let mut big = Vec::new();
+        encode(&mut big, 2, Kind::Data, &vec![1; budget * 2]);
+        let writer = std::thread::spawn(move || b.write_all(&big).unwrap());
+        assert_eq!(recv_all(&t, 1)[0].payload.len(), budget * 2);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn close_wakes_a_waiting_owner_and_a_reader_waiting_for_room() {
+        let (a, mut b) = pair();
+        let t = Arc::new(Transport::open(Box::new(a), Options { backlog_bytes: HEADER_SIZE + 10, ..Default::default() }).unwrap());
+        let mut bytes = Vec::new();
+        for _ in 0..3 {
+            encode(&mut bytes, 2, Kind::Data, &[0; 10]);
+        }
+        b.write_all(&bytes).unwrap(); // the reader holds one and waits for room
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while t.backlog().0 < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let waiter = {
+            let t = t.clone();
+            std::thread::spawn(move || {
+                // drain, then wait: close ends the wait long before its 30 s
+                while let Ok(Some(_)) = t.try_recv() {}
+                let start = Instant::now();
+                let r = loop {
+                    match t.recv_timeout(Duration::from_secs(30)) {
+                        Ok(Some(_)) => continue,
+                        other => break other,
+                    }
+                };
+                (r, start.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        t.close();
+        let (r, took) = waiter.join().unwrap();
+        assert_eq!(r, Err(CloseReason::Local));
+        assert!(took < Duration::from_secs(5));
+        drop(Arc::try_unwrap(t).ok().expect("one owner left")); // joins both threads
+    }
+
+    #[test]
+    fn socket_buffers_are_raised() {
+        use std::os::fd::AsRawFd;
+        let (a, _b) = pair();
+        let fd = a.as_raw_fd();
+        let _t = Transport::open(Box::new(a), Options::default()).unwrap();
+        for opt in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+            let mut v: libc::c_int = 0;
+            let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+            // SAFETY: a valid fd (the transport keeps it open), an out c_int and its length.
+            assert_eq!(unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, opt, (&mut v as *mut libc::c_int).cast(), &mut len) }, 0);
+            // the kernel caps it (Linux: net.core.*mem_max); macOS takes the 2 MiB asked for
+            #[cfg(target_os = "macos")]
+            assert!(v as usize >= SOCK_BUFFER, "{v}");
+            #[cfg(not(target_os = "macos"))]
+            assert!(v > 0);
+        }
     }
 
     #[test]

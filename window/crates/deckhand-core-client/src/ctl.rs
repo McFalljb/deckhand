@@ -7,7 +7,11 @@
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+use crate::env::{Env, Hook};
+use crate::paths::{CORE_SOCK, data_dir, runtime_dir, window_token_read};
 
 use deckhand_wire::msg::PROTOCOL_VERSION;
 
@@ -82,6 +86,93 @@ pub fn ctl_target(get: impl Fn(&str) -> Option<String>) -> Option<(String, Strin
     let token = get("DECKHAND_TOKEN").unwrap_or_default();
     let (path, token) = if path.is_empty() && token.is_empty() { (get("PI_DESK_SOCKET").unwrap_or_default(), get("PI_DESK_TOKEN").unwrap_or_default()) } else { (path, token) };
     (!path.is_empty() && !token.is_empty()).then_some((path, token))
+}
+
+/// Sessions in a background core is on by default (commands.odin's separate_core_default_on).
+pub const SEPARATE_CORE_DEFAULT_ON: bool = true;
+pub const WORKSPACE_FILE: &str = "workspace.json";
+/// How long --ctl waits for a core it launched (client_core.odin's CORE_START_WAIT).
+pub const CTL_CORE_WAIT: Duration = Duration::from_secs(15);
+
+/// Whether this launch runs its core as another process (separate_core_wanted):
+/// DECKHAND_SEPARATE_CORE (test hooks), else workspace.json's settings.separate_core, else on.
+pub fn separate_core_wanted(env: &Env, data: &Path) -> bool {
+    match env.hook(Hook::SeparateCore).as_str() {
+        "1" => return true,
+        "0" => return false,
+        _ => {}
+    }
+    if let Ok(b) = std::fs::read_to_string(data.join(WORKSPACE_FILE)) {
+        match json_path(&b, "settings.separate_core").as_str() {
+            "true" => return true,
+            "false" => return false,
+            _ => {}
+        }
+    }
+    SEPARATE_CORE_DEFAULT_ON
+}
+
+/// What ctl_core_ensure did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ensure {
+    /// not this data dir's core.sock, or the core runs in the window's process: left alone
+    NotOurs,
+    /// a core answers already
+    Up,
+    /// none answered: one was launched and came up (its window token written)
+    Launched,
+    /// why it could not be started (said on stderr; ctl_main then fails to connect)
+    Failed(String),
+}
+
+/// ctl_core_ensure (before ctl_main): when socket is this data dir's core.sock and nothing answers
+/// there, a core is launched as the window launches one and waited for (≤ wait), so a call from a
+/// kept session finds a core after its core went (a crash, an idle exit); the tokens it holds come
+/// back with the held tabs. Any other socket, and the in-process mode, are left alone.
+pub fn ctl_core_ensure(env: &Env, socket: &str, err: &mut dyn Write, launch: &mut dyn FnMut(&Path, &Path) -> Result<(), String>, wait: Duration) -> Ensure {
+    if socket.is_empty() {
+        return Ensure::NotOurs;
+    }
+    let Some(data) = data_dir(env) else { return Ensure::NotOurs };
+    if !separate_core_wanted(env, &data) {
+        return Ensure::NotOurs;
+    }
+    let Ok(run) = runtime_dir(env, &data) else { return Ensure::NotOurs };
+    if Path::new(socket) != run.join(CORE_SOCK) {
+        return Ensure::NotOurs;
+    }
+    if UnixStream::connect(socket).is_ok() {
+        return Ensure::Up;
+    }
+    if let Err(why) = launch(&run, &data) {
+        let _ = writeln!(err, "deckhand --ctl: cannot start Deckhand's background core: {why}");
+        return Ensure::Failed(why);
+    }
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        if UnixStream::connect(socket).is_ok() && window_token_read(&run).is_some() {
+            return Ensure::Launched;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let why = "Deckhand's background core did not start within 15 s".to_string();
+    let _ = writeln!(err, "deckhand --ctl: {why}");
+    Ensure::Failed(why)
+}
+
+/// `deckhand --ctl ARGS...` for this process: the core ensured (a launch from a tab: Claude
+/// Code's settings stay out of it), then ctl_main.
+pub fn ctl_process_main(args: &[String], test_hooks: bool) -> i32 {
+    let env = Env::process(test_hooks);
+    let target = ctl_target(|k| env.get(k));
+    let (mut out, mut err) = (io::stdout(), io::stderr());
+    if let Some((socket, _)) = &target {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let spec = crate::launch::LaunchSpec { from_tab: true, ..Default::default() };
+        let mut launch = |run: &Path, data: &Path| crate::launch::client_core_launch(&exe, run, data, &env, &spec);
+        ctl_core_ensure(&env, socket, &mut err, &mut launch, CTL_CORE_WAIT);
+    }
+    ctl_main(args, target, &mut out, &mut err, Duration::from_secs(60))
 }
 
 /// ctl_main: the exit status. reply_wait: how long each request's reply is waited for (60 s).
@@ -269,5 +360,66 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(ctl_main(&[], None, &mut out, &mut err, Duration::from_secs(1)), 2);
         assert_eq!(ctl_main(&[], Some(("/nonexistent/x.sock".into(), "t".into())), &mut out, &mut err, Duration::from_secs(1)), 1);
+    }
+
+    // --ctl from a kept session after its core went: the matching core is launched and waited
+    // for (its window token back) before the call; any other socket is left alone.
+    #[test]
+    fn ctl_launches_the_matching_core_when_none_answers() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
+        let data = t.path().join("d");
+        let run = t.path().join("r");
+        let env = Env::fixed(true, &[("DECKHAND_DATA_DIR", data.to_str().unwrap()), ("DECKHAND_RUNTIME_DIR", run.to_str().unwrap())]);
+        let sock = run.join(CORE_SOCK).to_str().unwrap().to_string();
+        let mut err = Vec::new();
+        let mut launched = Vec::new();
+        let mut core = None;
+        let mut launch = |r: &Path, d: &Path| {
+            launched.push((r.to_path_buf(), d.to_path_buf()));
+            let r = r.to_path_buf();
+            // a core that binds at once and writes its window token a moment later
+            core = Some(std::thread::spawn(move || {
+                let l = std::os::unix::net::UnixListener::bind(r.join(CORE_SOCK)).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+                let tok = r.join(crate::paths::WINDOW_TOKEN_FILE);
+                std::fs::write(&tok, "ab".repeat(32)).unwrap();
+                std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
+                l
+            }));
+            Ok(())
+        };
+        assert_eq!(ctl_core_ensure(&env, &sock, &mut err, &mut launch, Duration::from_secs(5)), Ensure::Launched);
+        assert_eq!(launched, vec![(run.clone(), data.clone())]);
+        let _listener = core.take().unwrap().join().unwrap();
+        // up now: nothing launched
+        let mut never = |_: &Path, _: &Path| -> Result<(), String> { panic!("a core answers") };
+        assert_eq!(ctl_core_ensure(&env, &sock, &mut err, &mut never, Duration::from_secs(1)), Ensure::Up);
+        // another socket, or the in-process mode: left alone
+        assert_eq!(ctl_core_ensure(&env, "/tmp/elsewhere.sock", &mut err, &mut never, Duration::from_secs(1)), Ensure::NotOurs);
+        let in_process = Env::fixed(true, &[("DECKHAND_DATA_DIR", data.to_str().unwrap()), ("DECKHAND_RUNTIME_DIR", run.to_str().unwrap()), ("DECKHAND_SEPARATE_CORE", "0")]);
+        assert_eq!(ctl_core_ensure(&in_process, &sock, &mut err, &mut never, Duration::from_secs(1)), Ensure::NotOurs);
+        assert!(err.is_empty());
+    }
+
+    #[test]
+    fn ctl_says_why_no_core_came_up() {
+        let t = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
+        let data = t.path().join("d");
+        let run = t.path().join("r");
+        let env = Env::fixed(true, &[("DECKHAND_DATA_DIR", data.to_str().unwrap()), ("DECKHAND_RUNTIME_DIR", run.to_str().unwrap())]);
+        let sock = run.join(CORE_SOCK).to_str().unwrap().to_string();
+        let mut err = Vec::new();
+        let r = ctl_core_ensure(&env, &sock, &mut err, &mut |_, _| Err("Deckhand Core.app is missing".into()), Duration::from_secs(1));
+        assert_eq!(r, Ensure::Failed("Deckhand Core.app is missing".into()));
+        assert!(String::from_utf8(err).unwrap().contains("cannot start Deckhand's background core"));
+        let mut err = Vec::new();
+        assert!(matches!(ctl_core_ensure(&env, &sock, &mut err, &mut |_, _| Ok(()), Duration::from_millis(100)), Ensure::Failed(_)));
+        assert!(String::from_utf8(err).unwrap().contains("did not start within 15 s"));
+        // settings.separate_core=false in workspace.json: the window is the core
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join(WORKSPACE_FILE), r#"{"settings":{"separate_core":false}}"#).unwrap();
+        assert!(!separate_core_wanted(&env, &data));
+        assert_eq!(ctl_core_ensure(&env, &sock, &mut Vec::new(), &mut |_, _| panic!("in process"), Duration::ZERO), Ensure::NotOurs);
     }
 }

@@ -36,39 +36,6 @@ const CLAUDE_SESSION_MARKERS: [&str; 9] = [
 const CLAUDE_SESSION_MARKER_PREFIXES: [&str; 2] = ["CLAUDE_CODE_SESSION_", "CLAUDE_CODE_MESSAGING_"];
 const CLAUDE_SESSION_PROOF: [&str; 3] = ["CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID"];
 
-/// What Deckhand sets for its tabs, jobs and control callers (env_names.odin's DESK_SET_ENV),
-/// and the user's documented workarounds: suffixes after DECKHAND_ / PI_DESK_.
-const DESK_SET_ENV: [&str; 26] = [
-    "SOCKET",
-    "TOKEN",
-    "CONTROL_TOKEN",
-    "SHOTS_DIR",
-    "CLAUDE_TOKEN",
-    "CLAUDE_TAB",
-    "CLAUDE_ACCOUNT",
-    "CLI",
-    "CODEX_ACCOUNT",
-    "COPILOT_SESSION",
-    "CLAUDE_READONLY",
-    "STATUSLINE_USER",
-    "STATUSLINE_DEPTH",
-    "APP",
-    "NOTES_DIR",
-    "EXPECT_CWD",
-    "EXPECT_DEV_INO",
-    "JOB",
-    "RUN",
-    "RUN_DIR",
-    "SCHEDULED_AT",
-    "NO_TOOLS",
-    "AGY_MANAGED_ONLY",
-    // DESK_WORKAROUND_ENV
-    "GUI_LAUNCH",
-    "CEF_SHARED_TEXTURE",
-    // the window's own test hooks (never from the shell)
-    "SCRIPT",
-];
-
 pub type Vars = Vec<(String, String)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,14 +76,11 @@ pub fn strip_claude(env: &[(String, String)], config: bool) -> Vars {
     env.iter().filter(|(k, _)| !claude_session_marker(k) && !(config && claude_config_var(k))).cloned().collect()
 }
 
-/// Deckhand's own names, never taken from the shell (env_desk_owned): any PI_DESK_ name, and the
-/// DECKHAND_ ones Deckhand sets. The user's own DECKHAND_SIGN_IDENTITY and the like do come.
+/// Deckhand's own names, never taken from the shell (env::env_desk_owned): any PI_DESK_ name, the
+/// DECKHAND_ ones Deckhand sets, every registered test hook. The user's own DECKHAND_SIGN_IDENTITY
+/// and the like do come.
 pub fn desk_owned(k: &str) -> bool {
-    if k.starts_with("PI_DESK_") {
-        return true;
-    }
-    k.strip_prefix("DECKHAND_").is_some_and(|s| DESK_SET_ENV.contains(&s))
-        || [Hook::DataDir, Hook::RuntimeDir, Hook::HolderDirect, Hook::CoreHandover, Hook::AskAnswer, Hook::PathDirs].iter().any(|h| h.name() == k)
+    crate::env::env_desk_owned(k)
 }
 
 fn skipped(k: &str) -> bool {
@@ -246,9 +210,13 @@ pub fn gui_launch(ppid: i32, path: &str, override_: Option<&str>, test_mode: boo
 pub type Probe<'a> = &'a dyn Fn(&str, Duration, &[(String, String)]) -> Option<Vars>;
 
 /// Runs argv in a session of its own (no controlling terminal), stdin and stderr /dev/null, its
-/// output captured. Done when it exited and its output is complete; at the timeout its whole
-/// group gets SIGKILL. None: timed out, never started, or killed by a signal without an answer.
+/// output captured. Done when it exited and its output is complete; at the timeout (or too much
+/// output) it fails. Either way the pipe is closed and the session's whole group gets SIGKILL
+/// (whatever its rc files left running) before the child is reaped. Everything happens on the
+/// calling thread: no thread outlives run(), so the caller may set the environment after it.
+/// None: timed out, never started, or killed by a signal without an answer.
 pub fn run(argv: &[&str], timeout: Duration, env: &[(String, String)]) -> Option<Vec<u8>> {
+    use std::os::fd::AsRawFd;
     let mut cmd = Command::new(argv[0]);
     cmd.args(&argv[1..]).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
@@ -260,55 +228,69 @@ pub fn run(argv: &[&str], timeout: Duration, env: &[(String, String)]) -> Option
     }
     let mut child = cmd.spawn().ok()?;
     let pid = child.id() as i32;
-    let mut stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 16 << 10];
-        while let Ok(n) = stdout.read(&mut buf) {
-            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
+    let mut stdout = child.stdout.take().expect("piped");
+    let fd = stdout.as_raw_fd();
+    // SAFETY: fd is our pipe's read end, open for the call.
+    unsafe { libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK) };
     let deadline = Instant::now() + timeout;
     let mut out = Vec::new();
     let mut open = true;
-    let mut status = None;
-    loop {
+    let mut answer = None;
+    let mut buf = [0u8; 16 << 10];
+    'run: loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break; // timed out
+        }
         if open {
-            match rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(b) => {
-                    if out.len() + b.len() > LOGIN_ENV_CAP {
+            let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            let ms = left.min(Duration::from_millis(20)).as_millis().max(1) as libc::c_int;
+            // SAFETY: one valid pollfd.
+            unsafe { libc::poll(&mut pfd, 1, ms) };
+            loop {
+                match stdout.read(&mut buf) {
+                    Ok(0) => {
+                        open = false;
                         break;
                     }
-                    out.extend_from_slice(&b);
+                    Ok(n) => {
+                        if out.len() + n > LOGIN_ENV_CAP {
+                            break 'run; // too much: no answer
+                        }
+                        out.extend_from_slice(&buf[..n]);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break, // WouldBlock: nothing more now
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => open = false,
-                Err(_) => {}
             }
         } else {
             std::thread::sleep(Duration::from_millis(10));
         }
-        if status.is_none() {
-            status = child.try_wait().ok().flatten();
-        }
-        if let Some(st) = status
+        if let Some(signaled) = exited_unreaped(pid)
             && (!open || complete(&out))
         {
-            use std::os::unix::process::ExitStatusExt;
-            return (st.signal().is_none() || complete(&out)).then_some(out);
-        }
-        if Instant::now() > deadline {
+            answer = (!signaled || complete(&out)).then_some(std::mem::take(&mut out));
             break;
         }
     }
-    // timed out (or too much output): the session's group, at once
+    drop(stdout);
+    // the group while its leader is unreaped (its id cannot be reused yet), then the leader
     // SAFETY: pid is our child's, which leads its own session and group (setsid above).
-    unsafe {
-        libc::killpg(pid, libc::SIGKILL);
-    }
+    unsafe { libc::killpg(pid, libc::SIGKILL) };
     let _ = child.wait();
-    None
+    answer
+}
+
+/// Whether our child pid has exited (Some: by a signal or not), without reaping it.
+fn exited_unreaped(pid: i32) -> Option<bool> {
+    // SAFETY: a zeroed siginfo_t is a valid out value; pid is our child.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    // SAFETY: waitid filled info (si_pid 0: it has not exited).
+    if r != 0 || unsafe { info.si_pid() } == 0 {
+        return None;
+    }
+    Some(info.si_code == libc::CLD_KILLED || info.si_code == libc::CLD_DUMPED)
 }
 
 /// The environment of `shell -i -l -c`, as `env -0` prints it between markers; asked again as
@@ -475,5 +457,85 @@ mod tests {
         let start = Instant::now();
         assert_eq!(ask(hang.to_str().unwrap(), Duration::from_millis(300), &env), None);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    // Every registered hook stays out of what the shell gives, whichever this window reads.
+    #[test]
+    fn no_registered_hook_comes_from_the_shell() {
+        let mut out = format!("{LOGIN_ENV_MARK}PATH=/opt/homebrew/bin:/usr/bin\0");
+        for h in crate::env::HOOK_ENV.iter().chain(crate::env::DEV_KNOBS) {
+            out.push_str(&format!("{h}=from-rc\0"));
+        }
+        out.push_str(&format!("DECKHAND_SIGN_IDENTITY=me\0{LOGIN_ENV_MARK}"));
+        let got = parse(out.as_bytes()).unwrap();
+        assert_eq!(got, vars(&[("PATH", "/opt/homebrew/bin:/usr/bin"), ("DECKHAND_SIGN_IDENTITY", "me")]));
+    }
+
+    fn fake_shell(dir: &Path, name: &str, body: &str) -> String {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        p.to_str().unwrap().to_string()
+    }
+
+    fn gone(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks
+        unsafe { libc::kill(pid, 0) != 0 }
+    }
+
+    // A shell whose rc left a job running with stdout open: run() answers, closes the pipe and
+    // stops that job's group: nothing it started outlives it.
+    #[test]
+    fn run_ends_what_the_shell_left_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("bg.pid");
+        let sh = fake_shell(dir.path(), "leaksh", &format!("sleep 30 &\necho $! > '{}'\nprintf '%s' '{LOGIN_ENV_MARK}PATH=/x\0{LOGIN_ENV_MARK}'", pidfile.display()));
+        let start = Instant::now();
+        let out = run(&[&sh], Duration::from_secs(5), &[]).unwrap();
+        assert!(complete(&out));
+        assert!(start.elapsed() < Duration::from_secs(4), "it does not wait for the job's end of the pipe");
+        let bg: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !gone(bg) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone(bg), "the job its rc file left is stopped");
+    }
+
+    fn own_threads() -> usize {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: a zeroed proc_taskinfo is a valid out value of the size given.
+            let mut ti: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+            let n = unsafe { libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDTASKINFO, 0, (&mut ti as *mut libc::proc_taskinfo).cast(), size_of::<libc::proc_taskinfo>() as libc::c_int) };
+            assert_eq!(n as usize, size_of::<libc::proc_taskinfo>());
+            ti.pti_threadnum as usize
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let s = std::fs::read_to_string("/proc/self/status").unwrap();
+            s.lines().find_map(|l| l.strip_prefix("Threads:")).unwrap().trim().parse().unwrap()
+        }
+    }
+
+    // No thread outlives run() (the caller sets the environment next, which needs a single
+    // thread). Counted in a process of its own: this test binary re-run on this one test alone.
+    #[test]
+    fn run_leaves_no_thread_behind() {
+        const PROBE: &str = "DECKHAND_RS_THREAD_PROBE";
+        if std::env::var_os(PROBE).is_some() {
+            let dir = tempfile::tempdir().unwrap();
+            let hang = fake_shell(dir.path(), "hangsh", "sleep 30 &\nsleep 30");
+            let answer = fake_shell(dir.path(), "oksh", &format!("printf '%s' '{LOGIN_ENV_MARK}PATH=/x\0{LOGIN_ENV_MARK}'"));
+            let before = own_threads();
+            assert_eq!(run(&[&hang], Duration::from_millis(200), &[]), None);
+            assert!(run(&[&answer], Duration::from_secs(5), &[]).is_some());
+            assert_eq!(own_threads(), before, "threads before and after run()");
+            return;
+        }
+        let me = std::env::current_exe().unwrap();
+        let st = Command::new(me).args(["--exact", "login_env::tests::run_leaves_no_thread_behind", "--test-threads=1"]).env(PROBE, "1").output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stdout));
+        assert!(String::from_utf8_lossy(&st.stdout).contains("1 passed"));
     }
 }

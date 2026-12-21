@@ -9,6 +9,7 @@
 //! - [`launch`]: core install and launch (launchd, systemd, or directly).
 //! - [`client`]: the dial, the framed hello, the skew handover and the reconnect policy.
 //! - [`supervise`]: the question to the holder's supervisor when no core comes up.
+//! - [`login`]: a core from an ended GUI login (#202); [`successor`]: an update's successor secret.
 //! - [`login_env`]: the login shell's environment for a GUI launch.
 
 pub mod args;
@@ -20,9 +21,13 @@ pub mod client;
 #[cfg(unix)]
 pub mod launch;
 #[cfg(unix)]
+pub mod login;
+#[cfg(unix)]
 pub mod login_env;
 #[cfg(unix)]
 pub mod paths;
+#[cfg(unix)]
+pub mod successor;
 #[cfg(unix)]
 pub mod supervise;
 

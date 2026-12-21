@@ -5,12 +5,12 @@
 //! (src/holderwire: a different field order from corewire's), its control payloads JSON.
 
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use deckhand_wire::trust::{self, CORE_IDS, Decision};
+use deckhand_wire::trust::{self, CORE_IDS, Decision, Peer};
 use serde::Deserialize;
 
 use crate::paths::holder_socks;
@@ -80,13 +80,23 @@ pub fn decode_status(b: &[u8]) -> Decoded {
 
 /// Asks each holder socket in run (ours, its code the holder's) until one answers. None: none did.
 pub fn holder_supervise_ask(run: &Path, op: &str) -> Option<SuperviseStatus> {
+    holder_supervise_ask_with(run, op, holder_peer_check)
+}
+
+/// The holder check before a byte goes: ours, and the holder's code. None: refused.
+pub type HolderCheck = fn(RawFd) -> Option<Peer>;
+
+pub fn holder_peer_check(fd: RawFd) -> Option<Peer> {
+    let (peer, tok) = trust::peer_read_token(fd);
+    (trust::peer_allowed(trust::own_uid(), peer) == Decision::Allow && trust::peer_dr_check(&tok, CORE_IDS).0 == Decision::Allow).then_some(peer)
+}
+
+/// holder_supervise_ask with its peer check given (tests).
+pub fn holder_supervise_ask_with(run: &Path, op: &str, check: HolderCheck) -> Option<SuperviseStatus> {
     for path in holder_socks(run) {
         let Ok(mut s) = UnixStream::connect(&path) else { continue };
         let fd = s.as_raw_fd();
-        let (peer, tok) = trust::peer_read_token(fd);
-        if trust::peer_allowed(trust::own_uid(), peer) != Decision::Allow || trust::peer_dr_check(&tok, CORE_IDS).0 != Decision::Allow {
-            continue;
-        }
+        let Some(peer) = check(fd) else { continue };
         if let Some(st) = ask_on(&mut s, op, Duration::from_secs(2), || trust::peer_still(peer, trust::peer_read(fd)) == Decision::Allow) {
             return Some(st);
         }
@@ -168,12 +178,47 @@ mod tests {
         assert_eq!(ask_on(&mut a, "status", Duration::from_secs(5), || false), None);
     }
 
+    fn not_a_byte_was_sent(l: &std::os::unix::net::UnixListener) {
+        let (mut s, _) = l.accept().unwrap();
+        let _ = s.set_read_timeout(Some(Duration::from_millis(200))); // EINVAL once the asker closed its end (macOS)
+        let mut b = [0u8; 16];
+        assert_eq!(s.read(&mut b).unwrap_or(0), 0, "refused before a byte was sent");
+    }
+
+    // A holder socket whose peer the check refuses gets no question at all (not a timed-out one).
     #[test]
-    fn no_holder_no_answer() {
+    fn a_refused_holder_is_asked_nothing() {
         let dir = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
+        assert_eq!(holder_supervise_ask(dir.path(), "status"), None, "no holder");
+        let l = std::os::unix::net::UnixListener::bind(dir.path().join("holder-0a1b2c3d.sock")).unwrap();
+        let start = Instant::now();
+        assert_eq!(holder_supervise_ask_with(dir.path(), "status", |_| None), None);
+        assert!(start.elapsed() < Duration::from_secs(1), "refused at once, not by the 2 s wait");
+        not_a_byte_was_sent(&l);
+        // and one the check allows is asked (the fake answers)
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut got = [0u8; 64];
+            let n = s.read(&mut got).unwrap();
+            assert_eq!(&got[..n], &encode_supervise("status")[..]);
+            s.write_all(&frame(KIND_SUPERVISE_STATUS, r#"{"core":true}"#)).unwrap();
+            let _ = std::io::copy(&mut s, &mut std::io::sink()); // open until the asker is done (its peer check)
+        });
+        let st = holder_supervise_ask_with(dir.path(), "status", |fd| Some(trust::peer_read(fd))).unwrap();
+        assert!(st.core);
+        t.join().unwrap();
+    }
+
+    // macOS: this test binary's code is not the holder's, so the real check refuses it. (Linux has
+    // no code signing: the same-user check is the whole check there.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_real_check_refuses_code_that_is_not_the_holders() {
+        let dir = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
+        let l = std::os::unix::net::UnixListener::bind(dir.path().join("holder-0a1b2c3d.sock")).unwrap();
+        let start = Instant::now();
         assert_eq!(holder_supervise_ask(dir.path(), "status"), None);
-        // a socket whose peer is not the holder's code (this test process): refused before a byte
-        let _l = std::os::unix::net::UnixListener::bind(dir.path().join("holder-0a1b2c3d.sock")).unwrap();
-        assert_eq!(holder_supervise_ask(dir.path(), "status"), None);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        not_a_byte_was_sent(&l);
     }
 }

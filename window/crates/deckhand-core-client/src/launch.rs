@@ -28,13 +28,7 @@ use crate::paths::{CORE_LOG, HOLDER_BIN};
 /// How long `install` and `launch` may take (the launchd launch waits for the core's ready socket).
 pub const CORE_TOOL_WAIT: Duration = Duration::from_secs(20);
 
-/// What a tab sets for the processes it starts (env_names.odin's env_tab_dropped): never a core's.
-pub fn env_tab_dropped(k: &str) -> bool {
-    let Some(suffix) = k.strip_prefix("DECKHAND_").or_else(|| k.strip_prefix("PI_DESK_")) else { return false };
-    suffix != "CEF_SHARED_TEXTURE"
-        && login_env::desk_owned(&format!("DECKHAND_{suffix}"))
-        && !matches!(suffix, "DATA_DIR" | "RUNTIME_DIR" | "HOLDER_DIRECT" | "CORE_HANDOVER" | "ASK_ANSWER" | "PATH_DIRS" | "SCRIPT")
-}
+pub use crate::env::env_tab_dropped;
 
 /// A separate core's environment (core_launch_env): ours without what Deckhand sets for its tabs,
 /// jobs and control callers; from a tab (`--ctl`), Claude Code's settings go too. gui: this window
@@ -148,14 +142,28 @@ pub fn core_launch(bin: &Path, run: &Path, data: &Path, env: &Env, spec: &Launch
 }
 
 /// Launches a core for this data dir (client_core_launch): the bundled serve binary beside exe,
-/// installed as current, or the previous one while the user's Use previous core holds.
+/// installed as current, or the previous one while the user's Use previous core holds. After an
+/// update the relaunch helper's successor secret (successor.sock) goes to that core, so its first
+/// HELLO is the holder's successor.
 pub fn client_core_launch(exe: &Path, run: &Path, data: &Path, env: &Env, spec: &LaunchSpec<'_>) -> Result<(), String> {
+    use crate::successor::{SUCCESSOR_TAKE_WAIT, helper_check, successor_secret_take};
+    client_core_launch_with(exe, run, data, env, spec, &|run| successor_secret_take(run, helper_check, SUCCESSOR_TAKE_WAIT))
+}
+
+/// client_core_launch with its successor-secret take given (tests: a stand-in helper's check).
+pub fn client_core_launch_with(exe: &Path, run: &Path, data: &Path, env: &Env, spec: &LaunchSpec<'_>, take: &dyn Fn(&Path) -> Option<String>) -> Result<(), String> {
     let bin = crate::paths::core_serve_bin_find(exe).ok_or("Deckhand Core.app (its deckhand-core-serve) is missing from this copy of Deckhand")?;
     let mut serve = core_install(&bin, data, env)?;
     if let Some(prev) = crate::paths::core_use_previous_serve(data) {
         serve = prev;
     }
-    core_launch(&serve, run, data, env, spec).map(|_| ())
+    let mut taken = if spec.secret.is_none() { take(run) } else { None };
+    let r = core_launch(&serve, run, data, env, &LaunchSpec { secret: spec.secret.or(taken.as_deref()), ..spec.clone() }).map(|_| ());
+    if let Some(t) = taken.as_mut() {
+        // SAFETY: zero bytes are valid UTF-8.
+        unsafe { t.as_bytes_mut().fill(0) };
+    }
+    r
 }
 
 /// holder_launch_direct for `serve`: a session of its own, signals at their defaults, stdin the
@@ -203,6 +211,58 @@ mod tests {
 
     fn vars(pairs: &[(&str, &str)]) -> Vars {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    // An update's relaunch helper waits on successor.sock: the core this window launches gets
+    // its secret on stdin (`serve --secret-stdin`), taken over a real Unix socket.
+    #[test]
+    fn an_update_relaunch_hands_the_successor_secret_to_the_core() {
+        use std::io::{BufRead, BufReader};
+        let t = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
+        let macos = t.path().join("Deckhand.app/Contents/MacOS");
+        let helpers = t.path().join("Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&helpers).unwrap();
+        std::fs::write(helpers.join(HOLDER_BIN), "").unwrap();
+        let rec = t.path().join("rec");
+        script(&helpers, "deckhand-core-serve", &format!("read s; echo \"$* secret=$s\" > '{}'", rec.display()));
+        let run = t.path().join("run");
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&run).unwrap();
+        let secret = "5a".repeat(32);
+        let l = std::os::unix::net::UnixListener::bind(run.join(crate::successor::SUCCESSOR_SOCK)).unwrap();
+        let sent = secret.clone();
+        let helper = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut pid = String::new();
+            r.read_line(&mut pid).unwrap();
+            (&s).write_all(format!("{sent}\n").as_bytes()).unwrap();
+            let mut ack = String::new();
+            r.read_line(&mut ack).unwrap();
+            ack
+        });
+        let env = Env::fixed(true, &[("DECKHAND_SCRIPT", "s")]); // test mode: spawned directly, in place
+        let take = |run: &Path| crate::successor::successor_secret_take(run, |_| Ok(()), Duration::from_secs(5));
+        client_core_launch_with(&macos.join("deckhand"), &run, &data, &env, &LaunchSpec::default(), &take).unwrap();
+        assert_eq!(helper.join().unwrap(), "ok\n");
+        let want = format!("serve --run {} --data {} --secret-stdin secret={secret}", run.display(), data.display());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && std::fs::read_to_string(&rec).unwrap_or_default().trim() != want {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&rec).unwrap().trim(), want);
+        // no helper waiting: an ordinary launch, no secret
+        std::fs::remove_file(run.join(crate::successor::SUCCESSOR_SOCK)).unwrap();
+        std::fs::remove_file(&rec).unwrap();
+        let env = Env::fixed(true, &[("DECKHAND_SCRIPT", "s")]);
+        client_core_launch_with(&macos.join("deckhand"), &run, &data, &env, &LaunchSpec::default(), &take).unwrap();
+        let want = format!("serve --run {} --data {} secret=", run.display(), data.display());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && std::fs::read_to_string(&rec).unwrap_or_default().trim() != want {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&rec).unwrap().trim(), want);
     }
 
     #[test]

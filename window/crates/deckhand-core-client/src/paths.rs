@@ -35,22 +35,77 @@ pub fn data_dir_names(home: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// new when it is a folder or old is not one; else old (an install up to 0.1.6 keeps its data
-/// there until the core moves it). old a link to new is new.
+/// there until the core moves it). old a link to new (data_dir_move's) is new. Both folders (a dev
+/// copy, a downgrade): old while a session holder answers under it (its held sessions must never
+/// be orphaned), else new (platform.odin's data_dir_pick).
 pub fn data_dir_pick(new: &Path, old: &Path) -> PathBuf {
-    let link_to_new = fs::read_link(old).is_ok() && fs::canonicalize(old).ok() == fs::canonicalize(new).ok();
-    if link_to_new || !old.is_dir() || new.is_dir() {
+    if data_dir_link_to(old, new) || !old.is_dir() {
         return new.to_path_buf();
     }
-    old.to_path_buf()
+    if !new.is_dir() || data_dir_holder_alive(old) {
+        return old.to_path_buf();
+    }
+    new.to_path_buf()
 }
 
-/// The data dir: DECKHAND_DATA_DIR (test hooks), else under the account's home. None: no
-/// absolute home (the launch refuses to start).
+/// Whether link is a symbolic link that resolves to the folder dir resolves to.
+fn data_dir_link_to(link: &Path, dir: &Path) -> bool {
+    if !fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) {
+        return false;
+    }
+    match (fs::canonicalize(link), fs::canonicalize(dir)) {
+        (Ok(a), Ok(b)) => a == b && a.is_dir(),
+        _ => false,
+    }
+}
+
+/// Whether a holder (or a running Deckhand's core) answers on a socket in <dir>/run.
+pub fn data_dir_holder_alive(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir.join("run")) else { return false };
+    rd.filter_map(|e| e.ok()).any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.ends_with(".sock") && (name.starts_with("holder-") || name == CORE_SOCK) && std::os::unix::net::UnixStream::connect(e.path()).is_ok()
+    })
+}
+
+/// The home directory of the real uid's account (getpwuid_r), or None.
+pub fn account_home() -> Option<String> {
+    let mut size = 4096;
+    while size <= 1 << 20 {
+        let mut buf = vec![0 as libc::c_char; size];
+        // SAFETY: a zeroed passwd is a valid out value.
+        let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut res: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: every pointer is valid for the call; buf's length is given.
+        let err = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut res) };
+        if err == libc::ERANGE {
+            size *= 2;
+            continue;
+        }
+        if err != 0 || res.is_null() || pw.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: getpwuid_r succeeded: pw_dir is a NUL-terminated string inside buf, still alive.
+        return Some(unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) }.to_string_lossy().into_owned());
+    }
+    None
+}
+
+/// The home the data dir lives under (data_home). A release build: the account's (the user
+/// database), never $HOME, so an environment can't move the data dir, the runtime socket or the
+/// holder. Test builds: $HOME (scenes run with a fake one).
+pub fn data_home(env: &Env) -> Option<String> {
+    let home = if env.test_hooks { env.get("HOME") } else { account_home() };
+    home.filter(|h| h.starts_with('/'))
+}
+
+/// The data dir: DECKHAND_DATA_DIR (test hooks), else under data_home. None: no absolute home
+/// (the launch refuses to start).
 pub fn data_dir(env: &Env) -> Option<PathBuf> {
     if let Some(d) = env.hook_lookup(Hook::DataDir).filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d));
     }
-    let home = env.get("HOME").filter(|h| h.starts_with('/'))?;
+    let home = data_home(env)?;
     let (new, old) = data_dir_names(Path::new(&home));
     Some(data_dir_pick(&new, &old))
 }
@@ -68,7 +123,7 @@ pub fn runtime_dir(env: &Env, data: &Path) -> Result<PathBuf, String> {
             let _ = fs::create_dir_all(data);
             let mut dir = data.join("run");
             if cfg!(target_os = "linux")
-                && let Some(home) = env.get("HOME").filter(|h| h.starts_with('/'))
+                && let Some(home) = data_home(env)
             {
                 let (new, old) = data_dir_names(Path::new(&home));
                 if data == data_dir_pick(&new, &old) {
@@ -224,14 +279,26 @@ mod tests {
         let t = short_tmp();
         let home = t.path().join("home");
         fs::create_dir_all(&home).unwrap();
-        let env = Env::fixed(false, &[("HOME", home.to_str().unwrap())]);
+        let env = Env::fixed(true, &[("HOME", home.to_str().unwrap())]);
         let (new, old) = data_dir_names(&home);
         assert_eq!(data_dir(&env).unwrap(), new);
         fs::create_dir_all(&old).unwrap(); // an old install's data, no new one yet
         assert_eq!(data_dir(&env).unwrap(), old);
         fs::create_dir_all(&new).unwrap();
         assert_eq!(data_dir(&env).unwrap(), new);
-        assert_eq!(data_dir(&Env::fixed(false, &[("HOME", "relative")])), None);
+        // both, and a session holder still answers under the old one: its sessions keep it
+        fs::create_dir_all(old.join("run")).unwrap();
+        let holder = std::os::unix::net::UnixListener::bind(old.join("run/holder-0a1b2c3d.sock")).unwrap();
+        assert_eq!(data_dir(&env).unwrap(), old);
+        drop(holder); // its socket file stays, but nothing answers
+        assert_eq!(data_dir(&env).unwrap(), new);
+        // old a link to new (the bundle id flip's move): new, even while a core answers there
+        fs::remove_dir_all(&old).unwrap();
+        symlink(&new, &old).unwrap();
+        fs::create_dir_all(new.join("run")).unwrap();
+        let _core = std::os::unix::net::UnixListener::bind(new.join("run").join(CORE_SOCK)).unwrap();
+        assert_eq!(data_dir(&env).unwrap(), new);
+        assert_eq!(data_dir(&Env::fixed(true, &[("HOME", "relative")])), None);
         assert_eq!(data_dir(&Env::fixed(true, &[("DECKHAND_DATA_DIR", "/x")])).unwrap(), PathBuf::from("/x"));
 
         let data = t.path().join("d");
@@ -248,6 +315,18 @@ mod tests {
         assert!(runtime_dir_prepare(&link, RUNTIME_CORE_NEED).unwrap_err().contains("symlink"));
         let hooked = t.path().join("r2");
         assert_eq!(runtime_dir(&Env::fixed(true, &[("DECKHAND_RUNTIME_DIR", hooked.to_str().unwrap())]), &data).unwrap(), hooked);
+    }
+
+    // A release build never takes $HOME: the account database's home, whatever the environment says.
+    #[test]
+    fn release_builds_take_the_accounts_home_not_home() {
+        let account = account_home().expect("this test's account has a home");
+        assert!(account.starts_with('/'));
+        let release = Env::fixed(false, &[("HOME", "/tmp/attacker-home")]);
+        assert_eq!(data_home(&release).as_deref(), Some(account.as_str()));
+        let (new, old) = data_dir_names(Path::new(&account));
+        assert!([new, old].contains(&data_dir(&release).unwrap()));
+        assert_eq!(data_home(&Env::fixed(true, &[("HOME", "/tmp/scene-home")])).as_deref(), Some("/tmp/scene-home"));
     }
 
     #[test]

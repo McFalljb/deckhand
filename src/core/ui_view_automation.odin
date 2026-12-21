@@ -46,6 +46,8 @@ uv_view_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, path
 		uv_s(b, `{"id":`, j.id)
 		uv_s(b, `,"name":`, j.name)
 		uv_s(b, `,"schedule":`, j.schedule)
+		uv_s(b, `,"schedule_text":`, uv_schedule_words(j.schedule))
+		if j.next_due > 0 do uv_s(b, `,"next_text":`, uv_local_moment(j.next_due))
 		uv_b(b, `,"enabled":`, j.enabled)
 		uv_b(b, `,"paused":`, j.paused)
 		uv_b(b, `,"running":`, j.running)
@@ -72,6 +74,7 @@ uv_view_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, path
 		uv_s(b, `,"owner_kind":`, enum_wire_name(j.owner))
 		uv_s(b, `,"owner":`, j.owner_name)
 		uv_s(b, `,"schedule":`, j.schedule)
+		uv_s(b, `,"schedule_text":`, uv_schedule_words(j.schedule))
 		uv_b(b, `,"enabled":`, j.enabled)
 		uv_b(b, `,"paused":`, j.paused)
 		uv_b(b, `,"running":`, j.running)
@@ -88,6 +91,117 @@ uv_view_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, path
 	strings.write_byte(b, ']')
 	uv_jobs(b, s, cp, paths)
 	strings.write_byte(b, '}')
+}
+
+// A job's schedule in plain words, read only from what its note says (the Jobs page's rules,
+// ui/deckhand/components/jobs.lua schedule_words, so a client shows it without a parser):
+// manual, every N[mhd], at YYYY-MM-DD HH:MM and the cron forms whose fire times the words
+// describe exactly (jobs_cron.odin: a step starts at 0 and stops at the field's limit, so */N is
+// only "every N" when N divides the hour or the day). Anything else stays as written (trimmed): a
+// wrong description is worse than the note's own text. Temp allocator.
+@(private)
+uv_schedule_words :: proc(schedule: string) -> string {
+	MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	WEEKDAYS := [7]string{"Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"}
+	// a run of ASCII digits as a number (an over-long one stays huge: it never fits a field)
+	digits :: proc(x: string) -> (n: int, ok: bool) {
+		if x == "" do return 0, false
+		for c in transmute([]u8)x {
+			if c < '0' || c > '9' do return 0, false
+			n = min(n * 10 + int(c - '0'), 1 << 40)
+		}
+		return n, true
+	}
+	s := strings.trim_space(schedule)
+	if s == "manual" do return "Manual"
+	if strings.has_prefix(s, "every ") && len(s) >= len("every ") + 2 {
+		rest := s[len("every "):]
+		n, nok := digits(rest[:len(rest) - 1])
+		unit := rest[len(rest) - 1]
+		if nok && n > 0 && (unit == 'm' || unit == 'h' || unit == 'd') {
+			name := unit == 'm' ? "minute" : unit == 'h' ? "hour" : "day"
+			return n == 1 ? fmt.tprintf("Every %s", name) : fmt.tprintf("Every %d %ss", n, name)
+		}
+	}
+	// "at YYYY-MM-DD HH:MM"
+	if len(s) == 19 && strings.has_prefix(s, "at ") && s[7] == '-' && s[10] == '-' && s[13] == ' ' && s[16] == ':' {
+		year, yok := digits(s[3:7])
+		month, mok := digits(s[8:10])
+		day, dok := digits(s[11:13])
+		hh, hok := digits(s[14:16])
+		mm, mmok := digits(s[17:19])
+		if yok && mok && dok && hok && mmok {
+			leap := year % 4 == 0 && year % 100 != 0 || year % 400 == 0
+			LAST := [12]int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+			if month >= 1 && month <= 12 {
+				last := LAST[month - 1] + (month == 2 && leap ? 1 : 0)
+				if day >= 1 && day <= last && hh < 24 && mm < 60 do return fmt.tprintf("Once, %s %d, %d at %s", MONTHS[month - 1], day, year, s[14:19])
+			}
+			return s
+		}
+	}
+	f := strings.fields(s, context.temp_allocator)
+	if len(f) != 5 || f[3] != "*" do return s
+	m, h, dom, dow := f[0], f[1], f[2], f[4]
+	minute, has_minute := digits(m)
+	has_minute = has_minute && len(m) <= 2 && minute < 60
+	hour, has_hour := digits(h)
+	has_hour = has_hour && len(h) <= 2 && hour < 24
+	if dom == "*" && dow == "*" {
+		if m == "*" && h == "*" do return "Every minute"
+		if every, eok := digits(strings.trim_prefix(m, "*/")); h == "*" && strings.has_prefix(m, "*/") && eok {
+			if every < 1 do return s // */0: the core refuses it; never divide by it
+			if every == 1 do return "Every minute"
+			return every < 60 && 60 % every == 0 ? fmt.tprintf("Every %d minutes", every) : s
+		}
+		if h == "*" && has_minute do return minute == 0 ? "Every hour" : fmt.tprintf("Every hour at :%02d", minute)
+		if every, eok := digits(strings.trim_prefix(h, "*/")); strings.has_prefix(h, "*/") && eok && has_minute {
+			at := minute == 0 ? "" : fmt.tprintf(" at :%02d", minute)
+			if every < 1 do return s
+			if every == 1 do return fmt.tprintf("Every hour%s", at)
+			return every < 24 && 24 % every == 0 ? fmt.tprintf("Every %d hours%s", every, at) : s
+		}
+	}
+	if !has_minute || !has_hour do return s
+	clock := fmt.tprintf("%02d:%02d", hour, minute)
+	if dom != "*" {
+		day, ok := digits(dom)
+		return dow == "*" && ok && len(dom) <= 2 && day >= 1 && day <= 31 ? fmt.tprintf("Monthly on day %d at %s", day, clock) : s
+	}
+	if dow == "*" do return fmt.tprintf("Daily at %s", clock)
+	// "a", "a-b" and lists of them, 0..7 (7 is Sunday too); anything else as written
+	days: bit_set[0 ..< 8]
+	for part in strings.split(dow, ",", context.temp_allocator) {
+		a_text, _, b_text := strings.partition(part, "-")
+		if !strings.contains(part, "-") do b_text = a_text
+		a, aok := digits(a_text)
+		z, zok := digits(b_text)
+		if !aok || !zok || a > z || z > 7 do return s
+		for d in a ..= z do days += {d}
+	}
+	if 7 in days do days = days - {7} + {0}
+	names := make([dynamic]string, context.temp_allocator)
+	for d in ([]int{1, 2, 3, 4, 5, 6, 0}) do if d in days do append(&names, WEEKDAYS[d])
+	switch {
+	case len(names) == 7:
+		return fmt.tprintf("Daily at %s", clock)
+	case len(names) == 5 && 0 not_in days && 6 not_in days:
+		return fmt.tprintf("Weekdays at %s", clock)
+	case len(names) == 2 && 0 in days && 6 in days:
+		return fmt.tprintf("Weekends at %s", clock)
+	case len(names) == 1:
+		return fmt.tprintf("%s at %s", names[0], clock)
+	}
+	return fmt.tprintf("%s and %s at %s", strings.join(names[:len(names) - 1], ", ", context.temp_allocator), names[len(names) - 1], clock)
+}
+
+// A moment as the local clock shows it ("Dec 20, 09:00"): a time, never an age, so the view never
+// ticks with the clock (a job's next run, as Services' since). Temp allocator.
+@(private)
+uv_local_moment :: proc(unix: i64) -> string {
+	MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	c, _ := unix_to_local(unix)
+	return fmt.tprintf("%s %d, %02d:%02d", MONTHS[clamp(c.month, 1, 12) - 1], c.day, c.hour, c.minute)
 }
 
 @(private)

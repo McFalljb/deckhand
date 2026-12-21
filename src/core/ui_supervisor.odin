@@ -76,10 +76,9 @@ Ui_Event_Origin :: struct {
 }
 
 Ui_Supervisor :: struct {
+	using shared: View_Shared, // the per-client view state this host shares with view.subscribe (view_stream.odin)
 	views:        Ui_View_Cache,
 	library:      Ui_Library,
-	chat_timer:   Chat_Search_Timer,
-	filter_timer: Files_Filter_Timer,
 	pid:          i32,
 	stdin_fd:     posix.FD, // ours to write (the host's stdin: a socket)
 	stdout_fd:    posix.FD, // ours to read
@@ -91,12 +90,6 @@ Ui_Supervisor :: struct {
 	sent_centre: Pane_Centre,
 	sent_cp_rev:   u64, // ui_control_plane_rev when the host last got the views
 	sent_ledger:   u64, // ledger_generation() of the Ship's Log the host last got
-	cp:            Ui_Control_Plane, // assembled control plane (pointers live in cp_cache's per-part arenas)
-	cp_cache:      Ui_Cp_Cache, // independent per-part keys & arenas (ui_control_plane.odin)
-	cp_waiting:    bool, // at least one due part has not gathered whole yet: the last result stays
-	cp_gen:        u64, // moves when any part or undo changes (the control_plane section's key)
-	gathers:       int, // gathers run (tests: a window's frame runs none)
-	replica_moved: u64, // fsnap_moved() when replica_cp_fed last drew (for worktrees/Changes)
 	sent_look:    string, // the look and appearance the host has (sent_look: a literal or owned)
 	sent_light:   bool,
 	subscribers:  map[string]bool, // client ids
@@ -119,10 +112,6 @@ Ui_Supervisor :: struct {
 	tree:         uiir.Tree, // the single live web link's last relayed tree
 	ticket:       json.Integer,
 	owner:        u64, // paired device; ticket authority is still the individual link
-	web_result_seq: u64,
-	find: struct {root, query: string, serial: u64, started: time.Tick, waiting: u64},
-	web_cleanup: map[u64]bool, // Mac-owned cleanup confirmation IDs for this VM
-	web_results: map[u64]Web_Outcome, // followed request -> command and originating save serial
 	events:       map[json.Integer]Ui_Event_Origin,
 	effects_refused: int,
 }
@@ -237,6 +226,7 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 // host's lines to their clients, a host that died reaped (its browser told to subscribe again),
 // an idle host stopped.
 ui_supervisor_tick :: proc() {
+	view_stream_tick() // a view.subscribe client's deltas, with or without this host (view_stream.odin)
 	ui_supervisor_reap()
 	if !ui_supervisor_running() {
 		if ui_library_poll(&ui_sup.library) || ui_sup.library.worker == nil do ui_library_free(&ui_sup.library)
@@ -484,29 +474,7 @@ ui_supervisor_views :: proc() {
 	scope := Ui_View_Scope{cache = &ui_sup.views, web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
 	view := ui_supervisor_cp()^
 	frame_io_part("library, worktrees, changes")
-	if t := active_tab(); t != nil && t.machine == 0 && tab_kind_name(t.kind) == "editor" && files_workspace(&state) == "" {
-		view.outline = doc_syntax_outline(t.id)
-	}
-	ui_library_request(&ui_sup.library, &state, &view, true)
-	root := ui_web_files_root()
-	if key := ui_view_hash(root); key != viewer.explorer_hash do viewer.explorer_hash, viewer.explorer_page = key, 0
-	view.explorer, view.explorer_page = root != "", viewer.explorer_page
-	if root != "" && wt_switchable_base(root) do view.worktrees = wt_repo_for(root)
-	if t := active_tab(); t != nil && t.machine == 0 do if c, ok := t.kind.(Changes_Tab); ok {
-		if web_changes_root_allowed(c.root) {
-			view.changes = changes_repo(c.root)
-			if view.changes != nil {
-				changes_ask(view.changes)
-				v := &viewer.changes
-				if v.tab_id == t.id && v.root == c.root && v.diff_gen == 0 {
-					_, f := changes_selected(v)
-					if !web_change_allowed(c.root, f) do web_changes_clear(v)
-					else do changes_diff_start(v)
-				}
-			}
-		}
-	}
-	view.jobs = jobs_view() // in memory: every send (a run going now moves every second)
+	view_compose_web(&view, &ui_sup.library) // the same browser composition as a web view stream's
 	cp := &view
 	full := len(ui_sup.sent) == 0
 	b := strings.builder_make(context.temp_allocator)
@@ -1021,7 +989,7 @@ ui_supervisor_cp_stale :: proc(keys: Ui_Cp_Keys, wants_settings := false) -> Ui_
 	// for it, or read inventory for a Home session behind another canvas.
 	// Compact home also renders the Unified Atlas Inbox on cold start without
 	// opening desktop Settings or full Atlas.
-	inbox := state.layout.left_tab == .Sessions && (state.home_open || ui_focus_widget(state.focus_widget) == "atlas" || len(ui_sup.compact_subscribers) > 0)
+	inbox := state.layout.left_tab == .Sessions && (state.home_open || ui_focus_widget(state.focus_widget) == "atlas" || len(ui_sup.compact_subscribers) > 0 || view_stream_compact())
 	return ui_cp_cache_stale(&ui_sup.cp_cache, keys, wants_settings, inbox)
 }
 
@@ -2081,7 +2049,7 @@ web_change_allowed :: proc(root: string, f: ^Change_File) -> bool {
 }
 
 // Reviewing or editing a listed sibling never changes the Files write root.
-@(private = "file")
+@(private) // the browser composition (view_compose_web, view_stream.odin) reads it too
 web_changes_root_allowed :: proc(root: string) -> bool {
 	if root == "" || fs_credential_place(root, fresh = true) do return false
 	if list_index(fs_roots_for({kind = .UI, web = true}), root) >= 0 do return true

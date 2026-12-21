@@ -19,8 +19,9 @@ package core
 // scope only (never a browser's or a hub's), lists the project's files (fs_project_files, cached
 // until something under the folder changes).
 //
-// Numbers stay within ±(2^53 - 1) (times are Unix seconds): a JS client reads them exactly and
-// the hosts canonicalize the JSON (uiir.canonical_json).
+// Numbers stay within ±(2^53 - 1) (times are Unix seconds): a JS client reads them exactly. The
+// text is already canonical for a client: one encoder per selector, fields in a fixed order, no
+// spaces, so equal State gives equal bytes and ui_view_hash (fnv1a64 of the text) names it.
 
 import "base:runtime"
 import "core:fmt"
@@ -35,7 +36,7 @@ Ui_View_Scope :: struct {
 	hub:      bool, // another machine's core viewing this one: no paths
 	profile:  string, // "desktop" | "compact"
 	width:    int, // logical points after text scaling
-	platform: string, // "macos" | "linux" | "web"
+	platform: string, // "macos" | "linux" | "windows" | "web"
 	usage_as_of: i64, // window snapshot time for ages and expired windows; not a clock subscription
 }
 
@@ -132,6 +133,16 @@ ui_view_selectors_init :: proc "contextless" () {
 uv_selector :: proc(name: string) -> (Ui_View_Selector, bool) {
 	for sel, i in UI_VIEW_SELECTORS do if sel == name do return Ui_View_Selector(i), true
 	return {}, false
+}
+
+// May this caller read the selector? A bundled_only one (the library: session history across
+// every account) never reaches a mod's context (view_stream.odin; the window's mod contexts get
+// the same rule from view.full's bundled_only list); an unknown selector nobody reads. Everything
+// else follows the scope's own redaction (web, hub).
+ui_view_selector_for :: proc(selector: string, caller: Caller) -> bool {
+	id, known := uv_selector(selector)
+	if !known do return false
+	return caller.kind != .Mod || !UI_VIEW_SELECTOR_DECLS[id].bundled_only
 }
 
 // One per host. Never retain State strings: a replica can replace them between frames.
@@ -358,6 +369,14 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		return entry.text, entry.hash
 	}
 	return text, ui_view_hash(text)
+}
+
+// Width in logical points after text scaling, as a client's layout class (an older subscription
+// has no size: wide). The same rule as the Lua hosts' (src/uiir width_class), kept here so the
+// core's projections need no UI package.
+ui_view_width_class :: proc(width: int) -> string {
+	if width <= 0 || width >= 1200 do return "wide"
+	return width >= 960 ? "medium" : "narrow"
 }
 
 ui_view_hash :: proc(text: string) -> u64 {

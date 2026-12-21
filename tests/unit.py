@@ -19,7 +19,7 @@ it is 10x over (an accidentally quadratic change); over the budget it is a warni
 Fails if a test fails, or if the number of tests that ran is not the number of @(test) procs
 found in src/*.odin and src/core/*.odin (a test that silently stopped running is a failure too).
 
-Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--package PKG] [--shard I/N] [--only NAME,...] [--timing-only] [--timing-after FILE [--timing-after-pid PID]] [--perf-strict]
+Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--package PKG] [--shard I/N] [--only NAME,...] [--file STEM,...] [--timing-only] [--timing-after FILE [--timing-after-pid PID]] [--perf-strict]
        tests/unit.py --merge-weights OUT TIMES...   (chunk seconds from CI's unit-times-* artifacts)
 Logs: build/unit/<chunk>.log. Never runs a real pi or claude (the tests use stand-ins).
 """
@@ -756,6 +756,8 @@ def main():
                          "its test binary, and with --shard its share")
     ap.add_argument("--shard", default="1/1", help="run shard I of N of the test chunks (timing tests on shard 1)")
     ap.add_argument("--only", help="comma-separated test names (still one process per file, per SPLIT part or per PER_TEST test)")
+    ap.add_argument("--file", metavar="STEM,...",
+                    help="comma-separated test file stems (view_stream_test, or core/view_stream_test): only their tests")
     ap.add_argument("--timing-after", metavar="FILE",
                     help="start the timing tests only once FILE exists (build.sh: when its other test jobs are done)")
     ap.add_argument("--timing-after-pid", metavar="PID", type=int,
@@ -830,6 +832,15 @@ def main():
             tests = [t for t in tests if t[1] in want]
             if not a.timing_only:
                 only_bins = {b for _, _, b in tests}
+        if a.file:
+            # a stem names a file in any package ("view_stream_test"), or one package's ("core/view_stream_test")
+            want = {s.strip()[:-5] if s.strip().endswith(".odin") else s.strip() for s in a.file.split(",") if s.strip()}
+            match = lambda stem: stem in want or stem.split("/")[-1] in want
+            unknown = {w for w in want if not any(stem == w or stem.split("/")[-1] == w for stem, _, _ in tests)}
+            if unknown:
+                sys.exit(f"unit.py: no such test file: {', '.join(sorted(unknown))}")
+            tests = [t for t in tests if match(t[0])]
+            only_bins = {b for _, _, b in tests}
 
     if not a.no_build:
         b0 = time.monotonic()

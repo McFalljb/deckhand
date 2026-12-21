@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 import "core:time"
-import "../uiir"
 
 @(private)
 uv_view_actions :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: ^Ui_Control_Plane, current: u64) {
@@ -641,7 +640,7 @@ uv_view_client :: proc(b: ^strings.Builder, scope: Ui_View_Scope) {
 	uv_s(b, `{"profile":`, scope.profile != "" ? scope.profile : "desktop")
 	platform := scope.platform != "" ? scope.platform : scope.web ? "web" : ODIN_OS == .Darwin ? "macos" : "linux"
 	uv_s(b, `,"platform":`, platform)
-	uv_s(b, `,"width_class":`, scope.profile == "compact" ? "narrow" : uiir.width_class(scope.width))
+	uv_s(b, `,"width_class":`, scope.profile == "compact" ? "narrow" : ui_view_width_class(scope.width))
 	uv_b(b, `,"caps":{"surfaces":true,"local_window":`, !scope.web && platform == "macos")
 	strings.write_string(b, `}}`)
 }

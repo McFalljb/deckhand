@@ -560,7 +560,7 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 			testing.expectf(t, it["this_mac_only"].(json.Boolean) == setting_this_mac_only(&r), "%s: this Mac only", r.id)
 		}
 		testing.expect_value(t, len(so["sections"].(json.Array)), len(Setting_Section))
-		testing.expect_value(t, len(so["looks"].(json.Array)), 4)
+		testing.expect_value(t, len(so["looks"].(json.Array)), len(Theme_Id))
 		testing.expect_value(t, len(so["harnesses"].(json.Array)), 2)
 		for k in ([]string{"machines", "web", "safety", "updates", "shortcuts"}) do testing.expectf(t, k in so, "settings has %s", k)
 		safety := so["safety"].(json.Object)
@@ -676,6 +676,176 @@ ui_view_client_platform :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(text, profile == "desktop" ? `"width_class":"medium"` : `"width_class":"narrow"`))
 		testing.expectf(t, strings.contains(text, fmt.tprintf(`"local_window":%t`, !web)), "%s", text)
 	}
+	// the width classes at their edges (ui_view_width_class: the Lua hosts' rule), and Windows
+	for x in ([]struct {width: int, class: string}{{0, "wide"}, {-5, "wide"}, {959, "narrow"}, {960, "medium"}, {1199, "medium"}, {1200, "wide"}}) {
+		text, _ := ui_view_json(&s, "client", {platform = "windows", width = x.width})
+		testing.expectf(t, strings.contains(text, fmt.tprintf(`"width_class":"%s"`, x.class)) && strings.contains(text, `"platform":"windows"`), "%d: %s", x.width, text)
+		testing.expect(t, strings.contains(text, `"local_window":false`), "a Windows window is not this Mac's")
+	}
+}
+
+// Every look is in Settings' looks with its palette action (ui_palette.odin), and a placeholder
+// look (Standard, Deckhand) has the terminal colours of the look it copies until W2-A's palettes.
+@(test)
+ui_view_looks_and_theme_ids :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	cp := Ui_Control_Plane{}
+	for look in Theme_Id {
+		state.settings.theme = look
+		text, _ := ui_view_json(&state, "settings", {}, &cp)
+		name := enum_wire_name(look)
+		testing.expectf(t, strings.contains(text, fmt.tprintf(`{{"id":"%s","name":`, name)), "%s is a look: %s", name, text)
+		testing.expectf(t, strings.contains(text, fmt.tprintf(`"theme":"deckhand.%s","action":"look_%s","current":true`, name, name)), "%s is current with its action", name)
+		found := false
+		for a in UI_ACTIONS do if a.id == fmt.tprintf("look_%s", name) {
+			cmd, ok := a.make(&Ui_Action_Context{s = &state})
+			found = ok && cmd.(Set_Theme).name == look
+		}
+		testing.expectf(t, found, "look_%s sets %v", name, look)
+	}
+	for x in ([][2]Theme_Id{{.Standard, .Graphite}, {.Deckhand, .Study06}}) do for light in ([]bool{false, true}) {
+		testing.expect(t, term_colors_of(x[0], light)^ == term_colors_of(x[1], light)^, "a placeholder's terminal colours are its source's")
+	}
+	testing.expect_value(t, enum_wire_name(Theme_Id.Standard), "standard")
+	testing.expect_value(t, enum_wire_name(Theme_Id.Deckhand), "deckhand")
+}
+
+// Deckhand 2.0 has no in-process core: a saved separate_core false (an opt-out from before) loads
+// as the separate core, and the next save leaves the key out (the default); true stays true.
+@(test)
+persist_separate_core_false_migrates :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	for saved in ([]string{"false", "true"}) {
+		_ = tk_reset()
+		text := fmt.tprintf(`{{"v":1,"projects":[],"open_sessions":[],"home":{{"pi_session_id":""}},"layout":{{"left_width":0,"right_width":0,"left_open":false,"right_open":false,"panels":[],"collapsed":[]}},"sidebar":{{}},"settings":{{"confirm":{{}},"confirm_close":{{}},"separate_core":%s,"remote_machines":false}}}}`, saved)
+		testing.expect_value(t, workspace_restore(text), "")
+		testing.expectf(t, state.settings.separate_core, "saved %s: the separate core", saved)
+		testing.expectf(t, !strings.contains(workspace_json(), `"separate_core"`), "saved %s: the next save is the default", saved)
+		v, _ := ui_view_json(&state, "settings", {}, &Ui_Control_Plane{})
+		testing.expect(t, strings.contains(v, `"id":"separate_core"`), "the setting is still listed")
+	}
+}
+
+// A job's schedule in plain words (uv_schedule_words, the Jobs page's rules): a cron phrase names
+// exactly the core's own fire times (cron_parse), an "every" or "at" phrase the core's interval or
+// moment (schedule_parse), anything else is the note's text as written. The jobs view carries the
+// words and the next run as a local clock time, never an age.
+@(test)
+ui_view_job_schedule_words :: proc(t: ^testing.T) {
+	Fires :: struct {
+		minute: bit_set[0 ..< 60;u64],
+		hour:   bit_set[0 ..< 24;u32],
+		dow:    bit_set[0 ..< 7;u8],
+		dom:    int, // 0: every day of the month
+	}
+	DAYS := [7]string{"Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"}
+	// what a cron phrase claims (ok false: not a cron phrase)
+	meaning :: proc(phrase: string, days_names: [7]string) -> (f: Fires, ok: bool) {
+		for m in 0 ..< 60 do f.minute += {m}
+		for x in 0 ..< 24 do f.hour += {x}
+		f.dow = {0, 1, 2, 3, 4, 5, 6}
+		all_hours := f.hour
+		num :: proc(s: string) -> int {
+			n := 0
+			for c in transmute([]u8)s do if c >= '0' && c <= '9' do n = n * 10 + int(c - '0')
+			return n
+		}
+		switch {
+		case phrase == "Every minute":
+			return f, true
+		case strings.has_prefix(phrase, "Every ") && strings.has_suffix(phrase, " minutes"):
+			n := num(phrase[6:len(phrase) - 8])
+			if n <= 1 || 60 % n != 0 do return
+			f.minute = {}
+			for m := 0; m < 60; m += n do f.minute += {m}
+			return f, true
+		case strings.has_prefix(phrase, "Every hour") || strings.has_prefix(phrase, "Every ") && strings.contains(phrase, " hours"):
+			rest := phrase[6:]
+			n := 1
+			if !strings.has_prefix(rest, "hour") {
+				sp := strings.index_byte(rest, ' ')
+				n = num(rest[:sp])
+				rest = rest[sp + 1:]
+			}
+			if n < 1 || 24 % n != 0 do return
+			mm := 0
+			if i := strings.index(rest, " at :"); i >= 0 do mm = num(rest[i + 5:])
+			f.minute, f.hour = {mm}, {}
+			for x := 0; x < 24; x += n do f.hour += {x}
+			_ = all_hours
+			return f, true
+		}
+		at := strings.last_index(phrase, " at ")
+		if at < 0 || len(phrase) - at - 4 != 5 || phrase[at + 6] != ':' do return
+		f.minute, f.hour = {num(phrase[at + 7:])}, {num(phrase[at + 4:at + 6])}
+		days := phrase[:at]
+		switch {
+		case days == "Daily":
+		case days == "Weekdays": f.dow = {1, 2, 3, 4, 5}
+		case days == "Weekends": f.dow = {0, 6}
+		case strings.has_prefix(days, "Monthly on day "): f.dom = num(days[15:])
+		case:
+			f.dow = {}
+			list, _ := strings.replace_all(days, " and ", ", ", context.temp_allocator)
+			for d in strings.split(list, ", ", context.temp_allocator) {
+				found := false
+				for name, i in days_names do if name == d {f.dow += {i}; found = true}
+				if !found do return
+			}
+		}
+		return f, true
+	}
+	cases := make([dynamic]string, context.temp_allocator)
+	for n in 0 ..= 90 do append(&cases, fmt.tprintf("*/%d * * * *", n))
+	for n in 0 ..= 30 do append(&cases, fmt.tprintf("0 */%d * * *", n), fmt.tprintf("15 */%d * * *", n))
+	for m in ([]int{0, 5, 30, 59, 60}) do for x in ([]int{0, 9, 23, 24}) do append(&cases, fmt.tprintf("%d %d * * *", m, x))
+	for d in 0 ..= 8 do append(&cases, fmt.tprintf("30 8 * * %d", d))
+	append(&cases, "0 9 * * 1-5", "0 9 * * 0,6", "0 9 * * 6,0", "0 9 * * 6-7", "0 9 * * 0-6", "0 9 * * 1,4", "0 9 * * 0,7",
+		"0 9 * * 5-7", "0 9 * * 1-5/2", "0 9 * * 1,3,5", "0 9 1 * *", "0 9 31 * *", "0 9 1 * 1", "0 9 * 1 *", "* * * * *",
+		"15 * * * *", "*/15 9 * * *", "0 9-17 * * *", "00 09 * * *", "  0 9 * * *  ", "0 9 * * mon", "0 9 32 * *", "*/00 * * * *", "0 */00 * * *",
+		"0 9 * * 1,,2", "0 9 * * 3-1", "0 9 * * 1-2-3")
+	phrased, raw := 0, 0
+	for expr in cases {
+		words := uv_schedule_words(expr)
+		f, ok := meaning(words, DAYS)
+		if !ok {
+			testing.expectf(t, words == strings.trim_space(expr), "%q: %q is neither a schedule's meaning nor the text as written", expr, words)
+			raw += 1
+			continue
+		}
+		phrased += 1
+		c, cerr := cron_parse(strings.trim_space(expr))
+		if !testing.expectf(t, cerr == "", "%q reads %q, but the core refuses it: %s", expr, words, cerr) do continue
+		all_months := true
+		for mo in 1 ..= 12 do if mo not_in c.month do all_months = false
+		days_ok := f.dom == 0 ? c.dom_any && c.dow == f.dow : !c.dom_any && c.dow_any && card(c.dom) == 1 && f.dom in c.dom
+		testing.expectf(t, c.minute == f.minute && c.hour == f.hour && days_ok && all_months, "%q reads %q: minutes %v hours %v (core %v %v), days %v dom %d", expr, words, f.minute, f.hour, c.minute, c.hour, f.dow, f.dom)
+	}
+	testing.expectf(t, phrased > 40 && raw > 40, "sometimes both: phrased %d, raw %d", phrased, raw)
+	// every N, at, manual, and the exact words (the Lua page's own examples)
+	for x in ([][2]string{{"every 6h", "Every 6 hours"}, {"every 1h", "Every hour"}, {"every 30m", "Every 30 minutes"}, {"every 90m", "Every 90 minutes"},
+		{"every 1d", "Every day"}, {"every 2d", "Every 2 days"}, {"every 90s", "every 90s"}, {"every 0h", "every 0h"}, {"manual", "Manual"}, {"", ""},
+		{"at 2026-12-20 09:00", "Once, Dec 20, 2026 at 09:00"}, {"at 2028-02-29 23:59", "Once, Feb 29, 2028 at 23:59"},
+		{"at 2026-02-29 09:00", "at 2026-02-29 09:00"}, {"at 2026-13-01 09:00", "at 2026-13-01 09:00"}, {"at 2026-12-20 24:00", "at 2026-12-20 24:00"},
+		{"daily 09:00", "daily 09:00"}, {"weekly", "weekly"}, {"0 9 * * 1-5", "Weekdays at 09:00"}, {"0 9 * * 0,6", "Weekends at 09:00"},
+		{"30 8 * * 1,3,5", "Mondays, Wednesdays and Fridays at 08:30"}, {"0 9 * * 0", "Sundays at 09:00"}, {"5 */6 * * *", "Every 6 hours at :05"},
+		{"0 9 1 * *", "Monthly on day 1 at 09:00"}, {"45 * * * *", "Every hour at :45"}, {"0 9 * * 0-7", "Daily at 09:00"}}) {
+		words := uv_schedule_words(x[0])
+		testing.expectf(t, words == x[1], "%q reads %q, want %q", x[0], words, x[1])
+		sc, err := schedule_parse(x[0])
+		if strings.has_prefix(words, "Once, ") do testing.expectf(t, err == "" && sc.kind == .At, "%q: the core reads a moment (%s)", x[0], err)
+	}
+	// the jobs view carries them
+	s := uvt_state()
+	s.jobs = make([dynamic]Job_Row, context.temp_allocator)
+	append(&s.jobs, Job_Row{id = "j", name = "J", schedule = "0 9 * * 1-5", enabled = true, next_due = 1_800_000_000})
+	append(&s.jobs, Job_Row{id = "k", name = "K", schedule = "manual"})
+	text, _ := ui_view_json(&s, "jobs", {}, &Ui_Control_Plane{})
+	c, _ := unix_to_local(1_800_000_000)
+	MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	want := fmt.tprintf(`"schedule_text":"Weekdays at 09:00","next_text":"%s %d, %02d:%02d"`, MONTHS[c.month - 1], c.day, c.hour, c.minute)
+	testing.expectf(t, strings.contains(text, want), "%s in %s", want, text)
+	testing.expectf(t, strings.contains(text, `"schedule_text":"Manual","enabled"`), "no next run, no next_text: %s", text)
 }
 
 // The views are sent again after every command that changes a store the control plane snapshot

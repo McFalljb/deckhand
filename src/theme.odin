@@ -197,8 +197,8 @@ SHINE_ALPHA :: 0.22
 DUR_DIM :: 120 * time.Millisecond
 DUR_GLIDE :: 140 * time.Millisecond
 DUR_ZOOM :: 160 * time.Millisecond
-PANE_DIM := [core.Theme_Id]f32{.Graphite = 0.10, .Warm = 0.10, .Ghostty = 0.12, .Study06 = 0.10}
-PANE_DIM_LIGHT := [core.Theme_Id]f32{.Graphite = 0.06, .Warm = 0.06, .Ghostty = 0.06, .Study06 = 0.06}
+PANE_DIM := [core.Theme_Id]f32{.Graphite = 0.10, .Warm = 0.10, .Ghostty = 0.12, .Study06 = 0.10, .Standard = 0.10, .Deckhand = 0.10}
+PANE_DIM_LIGHT := [core.Theme_Id]f32{.Graphite = 0.06, .Warm = 0.06, .Ghostty = 0.06, .Study06 = 0.06, .Standard = 0.06, .Deckhand = 0.06}
 ZOOM_GHOST_ALPHA :: 0.55
 ZOOM_GHOST_W :: 2 // its line, logical px
 // Peek (ui_peek.odin): its panel and scrim fade in over DUR_PEEK (ease-out cubic) while the panel
@@ -272,7 +272,7 @@ Theme :: struct {
 }
 
 // Keep both tables in sync with ui/deckhand/themes/*.lua; web/tools/theme.mjs reads them.
-THEMES := [core.Theme_Id]Theme {
+THEMES := #partial [core.Theme_Id]Theme {
 	// Neutral dark: zinc greys, a calm blue accent.
 	.Graphite = {
 		font_family    = "Menlo",
@@ -417,7 +417,7 @@ THEMES := [core.Theme_Id]Theme {
 // colours (also used as text) 4.5:1; theme_test.odin checks every look in
 // both appearances. Terminal colours 1-6 reach 4.5:1 on the background,
 // their bright variants 3:1; 7 and 15 are light greys (backgrounds).
-THEMES_LIGHT := [core.Theme_Id]Theme {
+THEMES_LIGHT := #partial [core.Theme_Id]Theme {
 	// Neutral light: zinc greys on near-white, a deeper blue accent
 	// so the focus ring and "+" read on light surfaces.
 	.Graphite = {
@@ -637,7 +637,7 @@ Editor_Colors :: struct {
 	diff_removed:  core.Rgba,
 }
 
-EDITOR_COLORS := [core.Theme_Id]Editor_Colors {
+EDITOR_COLORS := #partial [core.Theme_Id]Editor_Colors {
 	.Graphite = {
 		syntax = {
 			.Plain = {0xd4, 0xd4, 0xd8, 255}, .Comment = {0x94, 0x99, 0xa6, 255}, .Keyword = {0xc9, 0xa8, 0xed, 255},
@@ -691,7 +691,7 @@ EDITOR_COLORS := [core.Theme_Id]Editor_Colors {
 
 // The light variant of each look's editor colours (contrast at least 4.5:1
 // against the light background for code, like the light terminal palettes).
-EDITOR_COLORS_LIGHT := [core.Theme_Id]Editor_Colors {
+EDITOR_COLORS_LIGHT := #partial [core.Theme_Id]Editor_Colors {
 	.Graphite = {
 		syntax = {
 			.Plain = {0x27, 0x27, 0x2a, 255}, .Comment = {0x52, 0x54, 0x63, 255}, .Keyword = {0x70, 0x2d, 0xa9, 255},
@@ -741,6 +741,15 @@ EDITOR_COLORS_LIGHT := [core.Theme_Id]Editor_Colors {
 		line_number = {0x55, 0x5f, 0x72, 255}, current_line = {0, 0, 0, 10}, find_match = {0xdd, 0xa0, 0x18, 41},
 		diff_added = {0x12, 0x67, 0x3f, 255}, diff_modified = {0x21, 0x56, 0xb4, 255}, diff_removed = {0xa8, 0x2b, 0x20, 255},
 	},
+}
+
+// The placeholder looks (Standard, Deckhand) copy an existing look's tokens (core.theme_placeholders_fill).
+@(init)
+theme_placeholders_init :: proc "contextless" () {
+	core.theme_placeholders_fill(&THEMES)
+	core.theme_placeholders_fill(&THEMES_LIGHT)
+	core.theme_placeholders_fill(&EDITOR_COLORS)
+	core.theme_placeholders_fill(&EDITOR_COLORS_LIGHT)
 }
 
 editor_colors :: proc() -> ^Editor_Colors {

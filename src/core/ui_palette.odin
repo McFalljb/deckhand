@@ -419,6 +419,8 @@ UI_ACTIONS := [?]Ui_Action{
 	{id = "look_graphite", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Theme{.Graphite}, true}},
 	{id = "look_warm", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Theme{.Warm}, true}},
 	{id = "look_ghostty", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Theme{.Ghostty}, true}},
+	{id = "look_standard", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Theme{.Standard}, true}},
+	{id = "look_deckhand", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Theme{.Deckhand}, true}},
 	{id = "appearance_system", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Appearance{.System}, true}},
 	{id = "appearance_light", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Appearance{.Light}, true}},
 	{id = "appearance_dark", make = proc(c: ^Ui_Action_Context) -> (Command, bool) {return Set_Appearance{.Dark}, true}},

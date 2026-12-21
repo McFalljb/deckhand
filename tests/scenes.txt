@@ -102,6 +102,7 @@
 @unit | | | | src/core/ui_supervisor.odin
 @unit | | | | src/core/ui_view*.odin
 @unit | | | | src/core/ui_web_batch.odin
+@unit | | | | src/core/view_stream.odin
 @unit | | | | src/core/viewport.odin
 @unit | | | | src/core/web*.odin
 @unit | | | | src/core/workspace_id.odin

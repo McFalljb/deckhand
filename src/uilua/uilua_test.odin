@@ -720,7 +720,7 @@ themes_pass_contrast :: proc(t: ^testing.T) {
 			checked += 1
 		}
 	}
-	testing.expect_value(t, checked, 8)
+	testing.expect_value(t, checked, 12) // 6 looks (core Theme_Id, standard and deckhand included) x dark, light
 	// ui/api.lua lists the same token names
 	api_ok := lua.ui_vm_load(vm, API_FILE, package_source(&pkg, API_FILE), BUNDLED_PROVIDER, API_FILE, context.temp_allocator)
 	testing.expect_value(t, api_ok, "")

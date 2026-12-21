@@ -15,7 +15,7 @@ Term_Colors :: struct {
 	ansi:   [16]Rgba, // 16..255 follow xterm's cube and grey ramp (term_palette)
 }
 
-TERM_COLORS := [Theme_Id]Term_Colors {
+TERM_COLORS := #partial [Theme_Id]Term_Colors {
 	.Graphite = {
 		fg     = {0xd4, 0xd4, 0xd8, 255},
 		bg     = {0x14, 0x14, 0x15, 255},
@@ -63,7 +63,7 @@ TERM_COLORS := [Theme_Id]Term_Colors {
 	},
 }
 
-TERM_COLORS_LIGHT := [Theme_Id]Term_Colors {
+TERM_COLORS_LIGHT := #partial [Theme_Id]Term_Colors {
 	.Graphite = {
 		fg     = {0x27, 0x27, 0x2a, 255},
 		bg     = {0xff, 0xff, 0xff, 255},
@@ -111,6 +111,12 @@ TERM_COLORS_LIGHT := [Theme_Id]Term_Colors {
 	},
 }
 
+// The placeholder looks (Standard, Deckhand) copy an existing look's colours (theme_core.odin).
+@(init)
+term_colors_placeholders_init :: proc "contextless" () {
+	theme_placeholders_fill(&TERM_COLORS)
+	theme_placeholders_fill(&TERM_COLORS_LIGHT)
+}
 
 // A look's terminal colours in one appearance.
 term_colors_of :: proc(look: Theme_Id, light: bool) -> ^Term_Colors {

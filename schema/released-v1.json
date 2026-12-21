@@ -561,7 +561,7 @@
       "Tab_Reload": {"kind": "struct", "fields": [{"name": "started", "type": "bool"}, {"name": "version", "type": "string"}, {"name": "stale", "type": "bool"}, {"name": "stale_gen", "type": "uint"}, {"name": "queued", "type": "Reload_Op"}, {"name": "step", "type": "Reload_Step"}, {"name": "note", "type": "string"}, {"name": "flags", "type": "bool"}, {"name": "all", "type": "bool"}, {"name": "extras", "type": "uint"}, {"name": "tools_stale", "type": "bool"}, {"name": "integration_stale", "type": "bool"}]},
       "Tab_Status": {"kind": "enum", "values": ["running", "exited", "not_started"]},
       "Text_Size": {"kind": "enum", "values": ["default", "small", "medium", "large"]},
-      "Theme_Id": {"kind": "enum", "values": ["graphite", "warm", "ghostty", "study06"]},
+      "Theme_Id": {"kind": "enum", "values": ["graphite", "warm", "ghostty", "study06", "standard", "deckhand"]},
       "Update_Live": {"kind": "struct", "fields": [{"name": "current", "type": "string"}, {"name": "phase", "type": "Update_Phase"}, {"name": "release", "type": "Release"}, {"name": "offered", "type": "bool"}, {"name": "dismissed", "type": "bool"}, {"name": "message", "type": "string"}, {"name": "checks_off", "type": "bool"}, {"name": "cannot", "type": "string"}, {"name": "can_install", "type": "bool"}, {"name": "skipped", "type": "string"}, {"name": "last_ok", "type": "int"}, {"name": "effects", "type": "string"}]},
       "Update_Offer": {"kind": "enum", "values": ["none", "button", "command_only"]},
       "Update_Phase": {"kind": "enum", "values": ["none", "checking", "downloading", "ready", "failed", "installed"]},

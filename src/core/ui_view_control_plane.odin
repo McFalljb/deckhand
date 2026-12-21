@@ -263,7 +263,7 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		strings.write_byte(b, '}')
 	}
 	// the looks: the Lua package's (ui/deckhand/themes) and the compiled ones they mirror
-	LOOKS :: [?][3]string{{"study06", "Study 06", "look_study06"}, {"graphite", "Graphite", "look_graphite"}, {"warm", "Warm", "look_warm"}, {"ghostty", "Ghostty", "look_ghostty"}}
+	LOOKS :: [?][3]string{{"study06", "Study 06", "look_study06"}, {"graphite", "Graphite", "look_graphite"}, {"warm", "Warm", "look_warm"}, {"ghostty", "Ghostty", "look_ghostty"}, {"standard", "Standard", "look_standard"}, {"deckhand", "Deckhand Signature", "look_deckhand"}}
 	strings.write_string(b, `],"looks":[`)
 	for l, i in LOOKS {
 		if i > 0 do strings.write_byte(b, ',')

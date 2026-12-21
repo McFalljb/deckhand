@@ -894,8 +894,8 @@ Set_Theme.zero	log	{"type":"set_theme","name":"graphite"}
 Set_Theme.zero	var	{"set_theme":{"name":"graphite"}}
 Set_Theme.a	log	{"type":"set_theme","name":"warm"}
 Set_Theme.a	var	{"set_theme":{"name":"warm"}}
-Set_Theme.b	log	{"type":"set_theme","name":"study06"}
-Set_Theme.b	var	{"set_theme":{"name":"study06"}}
+Set_Theme.b	log	{"type":"set_theme","name":"deckhand"}
+Set_Theme.b	var	{"set_theme":{"name":"deckhand"}}
 Set_Reduce_Motion.zero	log	{"type":"set_reduce_motion","on":false}
 Set_Reduce_Motion.zero	var	{"set_reduce_motion":{"on":false}}
 Set_Reduce_Motion.a	log	{"type":"set_reduce_motion","on":true}

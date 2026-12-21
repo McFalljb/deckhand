@@ -15,7 +15,7 @@ enum_wire_names_pinned :: proc(t: ^testing.T) {
 	enum_wire_pin(t, [Command_Who]string, "anyone query user report bridge internal own_session user_control claude user_here") // COMMAND_WHO_NAMES
 	enum_wire_pin(t, [Machine_Status]string, "connecting online offline needs_login needs_update not_installed taken refused unsupported") // MACHINE_STATUS_NAMES
 	enum_wire_pin(t, [Mod_Exec_Phase]string, "queued running done") // MOD_EXEC_PHASE_NAMES
-	enum_wire_pin(t, [Theme_Id]string, "graphite warm ghostty study06") // THEME_NAMES
+	enum_wire_pin(t, [Theme_Id]string, "graphite warm ghostty study06 standard deckhand") // THEME_NAMES
 	enum_wire_pin(t, [Appearance]string, "system light dark") // APPEARANCE_NAMES
 	enum_wire_pin(t, [Text_Size]string, "default small medium large") // TEXT_SIZE_NAMES
 	enum_wire_pin(t, [App_Status]string, "starting running stalled not_responding exited") // APP_STATUS_NAMES

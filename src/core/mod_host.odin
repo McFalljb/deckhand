@@ -333,6 +333,7 @@ Mod_UI :: struct {
 	id:    string,
 	caps:  Mod_Caps, // its approved capabilities: what its UI's dispatches may ask for
 	files: [][2]string, // {path under ui/, source}: the approved bytes
+	hash:  string, // the approved snapshot's hash (mod_snapshot_hash) the folder on disk matched
 }
 
 // The running mods' UI files (temp), read again on every call: a mod is in it only while it
@@ -353,9 +354,68 @@ mods_running_ui :: proc() -> []Mod_UI {
 		if !ok || disk.hash != r.approved.hash do continue
 		files, fok := mod_ui_files(r.approved.ui_src)
 		if !fok do continue
-		append(&out, Mod_UI{id = id, caps = r.approved.manifest.capabilities, files = files})
+		append(&out, Mod_UI{id = id, caps = r.approved.manifest.capabilities, files = files, hash = r.approved.hash})
 	}
 	return out[:]
+}
+
+// What mods_ui_bundle_json can give moves only when this does: each known mod's id, whether it
+// runs undrifted (mod_should_run, drift) and its approved hash. In memory only (no disk read): an
+// attached window's bundle is built again only when it moved (view_stream.odin) — approve,
+// disable, reload, revert, a drift check's finding.
+mods_ui_bundle_stamp :: proc() -> u64 {
+	h := u64(0xcbf29ce484222325)
+	mix :: proc(h: ^u64, s: string) {
+		for i in 0 ..< len(s) do h^ = (h^ ~ u64(s[i])) * 0x100000001b3
+		h^ = (h^ ~ 0xff) * 0x100000001b3
+	}
+	if !mod_host.init do return h
+	mix(&h, mods_active() ? "on" : "off")
+	mix(&h, mod_mods_dir(context.temp_allocator))
+	ids := make([dynamic]string, context.temp_allocator)
+	for id in mod_host.mods do append(&ids, id)
+	slice.sort(ids[:])
+	for id in ids {
+		r := mod_host.mods[id]
+		mix(&h, id)
+		mix(&h, mod_should_run(r) && !r.drift ? r.approved.hash : "-")
+	}
+	return h
+}
+
+// mods.ui_bundle (docs/PROTOCOL.md): the running mods' approved UI bytes for the attached window,
+// from mods_running_ui only (approved, running, not drifted, the folder on disk hashing to exactly
+// what the user approved), never a file read for this message: each mod's approved hash and caps,
+// and each file with its SHA-256 so the window checks what it loads. A mod whose disk bytes moved
+// since its approval is left out until a version is approved. Temp.
+mods_ui_bundle_json :: proc() -> string {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"v":%d,"type":"mods.ui_bundle","mods":[`, PROTOCOL_VERSION)
+	for m, i in mods_running_ui() {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"id":`)
+		json_quote(&b, m.id)
+		strings.write_string(&b, `,"hash":`)
+		json_quote(&b, m.hash)
+		strings.write_string(&b, `,"caps":`)
+		strings.write_string(&b, mod_caps_json(m.caps))
+		strings.write_string(&b, `,"files":[`)
+		for f, k in m.files {
+			if k > 0 do strings.write_byte(&b, ',')
+			sum: [32]u8
+			hash.hash_string_to_buffer(.SHA256, f[1], sum[:])
+			strings.write_string(&b, `{"path":`)
+			json_quote(&b, f[0])
+			strings.write_string(&b, `,"sha256":`)
+			json_quote(&b, string(hex.encode(sum[:], context.temp_allocator)))
+			strings.write_string(&b, `,"source":`)
+			json_quote(&b, f[1])
+			strings.write_byte(&b, '}')
+		}
+		strings.write_string(&b, "]}")
+	}
+	strings.write_string(&b, "]}")
+	return strings.to_string(b)
 }
 
 // Returns the manifest to display in UI/listings: candidate if pending, else approved, else nil.

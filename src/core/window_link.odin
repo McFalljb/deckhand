@@ -16,6 +16,9 @@ package core
 //
 // Window -> core (each a JSON object, "v":1):
 //   {"type":"state.subscribe"}                      the core answers with state.full, then deltas
+//   {"type":"view.subscribe","profile":"desktop","platform":"macos"}   the deck.view selectors:
+//       view.full, then view.delta (view_stream.odin; any link: a browser's and a hub's redacted);
+//       {"type":"view.unsubscribe"} ends it
 //   {"type":"command","id":"7","command":{...},"menu":"…","now":true}
 //       a ui command (command_wire_json). id "": no reply. now: run at once (as a direct call
 //       did), else queued in the inbox (as ui_do / ui_run did). menu: a menu row's label
@@ -28,6 +31,7 @@ package core
 //   {"type":"window.tab_facts","tab_id":T,"facts":{...}|null}   ...of one tab (Tab_Facts)
 // Core -> window:
 //   state.full / state.delta (state_wire.odin)
+//   view.full / view.delta, and to the native window mods.ui_bundle (view_stream.odin)
 //   {"type":"doc.patch","doc_id":D,"rev":R,...}   another client's batch on a document it shows (doc_wire.odin)
 //   {"type":"result","id":"7","request_id":N,"result":{...}}   the socket's reply (reply_json)
 //   {"type":"toast","text":"…","err":false}
@@ -38,8 +42,8 @@ package core
 // and at most WINDOW_COMMANDS_PER_PUMP of its commands run per pump.
 // Terminal streams (channels ≥ 1, term.* messages): term_stream.odin.
 //
-// Order (design Q9): a command's state.delta is sent before its result, so the window, which waits
-// for its own result, has the new state when it reads it. In process the wait is nil: the window
+// Order (design Q9): a command's state.delta (and its view.delta) is sent before its result, so the
+// window, which waits for its own result, has the new state when it reads it. In process the wait is nil: the window
 // sends, then calls window_link_pump (and inbox_drain for a queued one), and the core's frames are
 // read at once (on_frames).
 
@@ -233,6 +237,7 @@ window_link_orphans_for_test :: proc() -> int {return len(link_orphans)}
 // end (link_close_overflowed): the transport is closed, not freed, so its sends fail instead.
 core_detach_window :: proc(keep_transport := false) {
 	if link == nil do return
+	view_stream_drop() // its view stream goes with it (view_stream.odin)
 	if link.web do ui_web_copies_clear(&viewer.copies)
 	heap := runtime.heap_allocator()
 	term_streams_window_gone() // its terminal streams end (term_stream.odin)
@@ -336,6 +341,8 @@ window_link_toast :: proc(text: string, err: bool) -> bool {
 // window_link_check fails the scene on one that UNTRACKED_OK does not list.
 window_link_flush :: proc(sweep := false) {
 	if link != nil && link.overflowed do link_close_overflowed()
+	// the view stream's delta goes after the state delta, on every path: before each result too
+	defer view_stream_flush(sweep)
 	if link == nil || !link.subscribed do return
 	tab_term_facts_tick(time.tick_now()) // a terminal made or gone this tick goes with this delta
 	core_live_tick() // over core.sock: what a command did to the runtime goes with its delta (core_live.odin)
@@ -1091,6 +1098,17 @@ link_message :: proc(text: string) -> (command: bool) {
 			return
 		}
 		ui_supervisor_client_message(obj, type)
+	case "view.subscribe":
+		// the deck.view selectors, straight to this client (view_stream.odin): its link's redaction
+		if why := view_stream_subscribe(obj, link.web, link.hub); why != "" {
+			log_ln("Deckhand:", why)
+			link_reply_now(id, fail(why), 0)
+			return
+		}
+		link_reply_now(id, {ok = true}, 0) // its flush sends view.full first
+	case "view.unsubscribe":
+		view_stream_drop()
+		link_reply_now(id, {ok = true}, 0)
 	case "state.subscribe":
 		link.subscribed = true
 		link.dirty = false

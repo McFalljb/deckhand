@@ -1398,6 +1398,12 @@ version = "0.1.0"
 [[package]]
 name = "deckhand-kit"
 version = "0.1.0"
+dependencies = [
+ "gpui-fast-apple",
+ "gpui-kit",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "deckhand-shell"

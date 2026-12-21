@@ -1,4 +1,37 @@
-//! The deckhand-ui design system and flow shells over gpui-component.
+//! `deckhand-kit`: Deckhand's design system over `gpui-component`.
 //!
-//! A stub declared in Wave 0 (W0-B) so `window/Cargo.toml` never changes shape; W2-A fills it in
-//! (docs/plans/gpui-frontend-rewrite.md).
+//! - [`theme`]: 4 looks × dark/light from `window/defaults/themes`, checked by [`contrast`].
+//! - [`primitives`]: tier 1, controls.
+//! - [`shells`] and [`palette`]: tier 2, whole surfaces. A panel picks one instead of laying out its
+//!   own page, dialog or settings.
+//! - [`overlay`]: what Escape does, and the unsaved-changes guard.
+//! - [`actions`]: every user-facing action, once.
+//!
+//! Call [`init`] after `gpui_kit::init`, then [`apply_theme`] when the look or appearance changes.
+
+// The theme bridge is one large `json!` object.
+#![recursion_limit = "512"]
+
+pub mod actions;
+pub mod contrast;
+pub mod fuzzy;
+pub mod overlay;
+pub mod palette;
+pub mod primitives;
+pub mod shells;
+pub mod theme;
+
+pub use actions::{ACTIONS, ActionCategory, ActionSpec, action};
+pub use fuzzy::{FuzzyMatch, fuzzy_match};
+pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
+pub use palette::{CommandPalette, PaletteEvent, PaletteItem};
+pub use primitives::*;
+pub use shells::*;
+pub use theme::{ActiveTheme, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, Palette, ThemeAppearance, ThemeRegistry, apply_theme};
+
+/// Registers the shipped looks and the kit's keys, and shows the default look.
+pub fn init(cx: &mut gpui_kit::App) {
+    cx.set_global(ThemeRegistry::builtin());
+    overlay::init(cx);
+    apply_theme(DEFAULT_THEME, ThemeAppearance::default(), cx);
+}

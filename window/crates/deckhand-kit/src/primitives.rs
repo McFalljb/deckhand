@@ -1,0 +1,798 @@
+//! Tier 1: controls. Each is a thin, opinionated face on a `gpui_component` control, so behaviour
+//! (focus, accessibility, editing) is the library's and the look is one set of tokens.
+//!
+//! `Checkbox`, `Switch` and `Tooltip` need no opinion beyond the theme and are the library's own.
+
+use std::{ops::Range, rc::Rc};
+
+pub use gpui_kit::component::{Icon, IconName, IndexPath, checkbox::Checkbox, switch::Switch, tooltip::Tooltip};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, HighlightStyle, Hsla, IntoElement, Keystroke, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, Styled, StyledText,
+    Window,
+    component::{
+        self as gc, Disableable as _, Selectable as _, Sizable as _, Size, WindowExt as _,
+        button::{ButtonCustomVariant, ButtonVariants as _},
+        h_flex,
+        input::{InputState, TextareaState},
+        notification::Notification,
+        scroll::ScrollableElement as _,
+        select::SelectState,
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+
+use crate::theme::{Color, KitThemeExt as _, StatusTokens};
+
+pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// The three heights controls come in: 20, 24 and 32 px.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ControlSize {
+    Sm,
+    #[default]
+    Md,
+    Lg,
+}
+
+impl From<ControlSize> for Size {
+    fn from(size: ControlSize) -> Self {
+        match size {
+            ControlSize::Sm => Size::XSmall,
+            ControlSize::Md => Size::Small,
+            ControlSize::Lg => Size::Medium,
+        }
+    }
+}
+
+impl ControlSize {
+    fn text(self, cx: &App) -> Pixels {
+        let t = cx.kit().typography();
+        px(if self == Self::Sm { t.xs } else { t.md })
+    }
+}
+
+/// What a badge, pill or toast is saying.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Tone {
+    #[default]
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+    Info,
+}
+
+impl Tone {
+    /// Its ink and the tint that goes under it.
+    pub fn colors(self, cx: &App) -> (Color, Color) {
+        let p = cx.kit().palette();
+        let StatusTokens { success, success_subtle, warning, warning_subtle, danger, danger_subtle, info, info_subtle, .. } = p.status;
+        match self {
+            Self::Neutral => (p.text.secondary, p.bg.subtle),
+            Self::Accent => (p.accent.text, p.accent.subtle),
+            Self::Success => (success, success_subtle),
+            Self::Warning => (warning, warning_subtle),
+            Self::Danger => (danger, danger_subtle),
+            Self::Info => (info, info_subtle),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ButtonVariant {
+    /// The one action a surface is for.
+    Primary,
+    #[default]
+    Secondary,
+    /// No fill until pointed at: toolbars and rows.
+    Ghost,
+    /// Destroys something.
+    Danger,
+    /// An accent tint, for a secondary action worth noticing.
+    Subtle,
+}
+
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
+    icon: Option<Icon>,
+    variant: ButtonVariant,
+    size: ControlSize,
+    disabled: bool,
+    selected: bool,
+    loading: bool,
+    tooltip: Option<SharedString>,
+    focus: Option<FocusHandle>,
+    on_click: Option<ClickHandler>,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            label: None,
+            accessibility_label: None,
+            icon: None,
+            variant: ButtonVariant::default(),
+            size: ControlSize::default(),
+            disabled: false,
+            selected: false,
+            loading: false,
+            tooltip: None,
+            focus: None,
+            on_click: None,
+        }
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn primary(self) -> Self {
+        self.variant(ButtonVariant::Primary)
+    }
+
+    pub fn ghost(self) -> Self {
+        self.variant(ButtonVariant::Ghost)
+    }
+
+    pub fn danger(self) -> Self {
+        self.variant(ButtonVariant::Danger)
+    }
+
+    pub fn subtle(self) -> Self {
+        self.variant(ButtonVariant::Subtle)
+    }
+
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Working on it: shows a spinner and takes no clicks.
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// Uses a focus handle its owner keeps, so the button can be focused again after it was away.
+    pub fn track_focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let text = self.size.text(cx);
+        let p = cx.kit().palette();
+        // The library paints a custom variant's resting fill at 20%, which is `accent.subtle`.
+        let subtle = ButtonCustomVariant::new(cx).color(p.accent.primary.into()).foreground(p.accent.text.into()).hover(p.accent.subtle.into()).active(p.accent.subtle.into());
+        gc::button::Button::new(self.id)
+            .map(|b| match self.variant {
+                ButtonVariant::Primary => b.primary(),
+                ButtonVariant::Secondary => b.secondary(),
+                ButtonVariant::Ghost => b.ghost(),
+                ButtonVariant::Danger => b.danger(),
+                ButtonVariant::Subtle => b.custom(subtle),
+            })
+            .with_size(self.size)
+            .text_size(text)
+            .when_some(self.label, |b, label| b.label(label))
+            .when_some(self.accessibility_label, |b, label| b.accessibility_label(label))
+            .when_some(self.icon, |b, icon| b.icon(icon))
+            .when_some(self.tooltip, |b, tooltip| b.tooltip(tooltip))
+            .when_some(self.focus, |b, handle| b.track_focus(&handle))
+            .when_some(self.on_click, |b, handler| b.on_click(move |event, window, cx| handler(event, window, cx)))
+            .disabled(self.disabled)
+            .selected(self.selected)
+            .loading(self.loading)
+    }
+}
+
+/// A square button with only an icon. Its label is what a screen reader and the tooltip say.
+pub struct IconButton;
+
+impl IconButton {
+    #[expect(clippy::new_ret_no_self, reason = "an icon button is a Button, configured")]
+    pub fn new(id: impl Into<ElementId>, icon: impl Into<Icon>, label: impl Into<SharedString>) -> Button {
+        let label = label.into();
+        let mut button = Button::new(id).ghost().icon(icon).tooltip(label.clone());
+        button.accessibility_label = Some(label);
+        button
+    }
+}
+
+/// A short count or word beside a title.
+#[derive(IntoElement)]
+pub struct Badge {
+    text: SharedString,
+    tone: Tone,
+}
+
+impl Badge {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self { text: text.into(), tone: Tone::Neutral }
+    }
+
+    /// A count, `99+` past 99.
+    pub fn count(n: usize) -> Self {
+        Self::new(if n > 99 { "99+".to_string() } else { n.to_string() })
+    }
+
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+}
+
+impl RenderOnce for Badge {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        tinted(self.tone, cx).rounded(cx.kit().radius_sm()).child(self.text)
+    }
+}
+
+/// A state, as a dot and a word: "Running", "Needs you". The word is required: colour alone does
+/// not say what a dot means.
+#[derive(IntoElement)]
+pub struct StatusPill {
+    text: SharedString,
+    tone: Tone,
+}
+
+impl StatusPill {
+    pub fn new(tone: Tone, text: impl Into<SharedString>) -> Self {
+        Self { text: text.into(), tone }
+    }
+}
+
+impl RenderOnce for StatusPill {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (ink, _) = self.tone.colors(cx);
+        tinted(self.tone, cx).rounded_full().child(div().size(px(6.)).rounded_full().bg(ink.hsla())).child(self.text)
+    }
+}
+
+fn tinted(tone: Tone, cx: &App) -> Div {
+    let (ink, tint) = tone.colors(cx);
+    let xs = cx.kit().typography().xs;
+    h_flex().flex_none().h(px(18.)).px(px(6.)).gap(px(5.)).bg(tint.hsla()).text_color(ink.hsla()).text_size(px(xs)).font_weight(gpui_kit::FontWeight::MEDIUM)
+}
+
+/// A single-line field over an [`InputState`] its owner keeps.
+#[derive(IntoElement)]
+pub struct Input {
+    state: Entity<InputState>,
+    label: Option<SharedString>,
+    prefix: Option<AnyElement>,
+    size: ControlSize,
+    disabled: bool,
+    invalid: bool,
+    clearable: bool,
+}
+
+impl Input {
+    pub fn new(state: &Entity<InputState>) -> Self {
+        Self { state: state.clone(), label: None, prefix: None, size: ControlSize::default(), disabled: false, invalid: false, clearable: false }
+    }
+
+    /// What a screen reader calls it; the placeholder when not set.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn prefix(mut self, prefix: impl IntoElement) -> Self {
+        self.prefix = Some(prefix.into_any_element());
+        self
+    }
+
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Outlines it as holding a value that cannot be saved. Say why beside it.
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
+    pub fn clearable(mut self, clearable: bool) -> Self {
+        self.clearable = clearable;
+        self
+    }
+}
+
+impl RenderOnce for Input {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let text = self.size.text(cx);
+        let p = cx.kit().palette();
+        gc::input::Input::new(&self.state)
+            .with_size(self.size)
+            .bg(p.bg.input.hsla())
+            .text_size(text)
+            .when(self.invalid, |i| i.border_color(p.status.danger.hsla()))
+            .when_some(self.label, |i, label| i.aria_label(label))
+            .when_some(self.prefix, |i, prefix| i.prefix(prefix))
+            .cleanable(self.clearable)
+            .disabled(self.disabled)
+    }
+}
+
+/// An [`Input`] that filters what is under it. Escape is left to the overlay around it.
+pub struct SearchInput;
+
+impl SearchInput {
+    #[expect(clippy::new_ret_no_self, reason = "a search field is an Input, configured")]
+    pub fn new(state: &Entity<InputState>) -> Input {
+        Input::new(state).prefix(Icon::new(IconName::Search).xsmall()).clearable(true)
+    }
+}
+
+/// A multi-line field over a [`TextareaState`] its owner keeps.
+#[derive(IntoElement)]
+pub struct TextArea {
+    state: Entity<TextareaState>,
+    label: Option<SharedString>,
+    height: Pixels,
+    disabled: bool,
+}
+
+impl TextArea {
+    pub fn new(state: &Entity<TextareaState>) -> Self {
+        Self { state: state.clone(), label: None, height: px(96.), disabled: false }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = height;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl RenderOnce for TextArea {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let kit = cx.kit();
+        gc::input::Textarea::new(&self.state)
+            .h(self.height)
+            .bg(kit.palette().bg.input.hsla())
+            .text_size(px(kit.typography().md))
+            .when_some(self.label, |t, label| t.aria_label(label))
+            .disabled(self.disabled)
+    }
+}
+
+/// One choice of a [`Select`].
+#[derive(Clone, PartialEq, Debug)]
+pub struct SelectOption {
+    pub value: SharedString,
+    pub label: SharedString,
+}
+
+impl SelectOption {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self { value: value.into(), label: label.into() }
+    }
+}
+
+impl gc::searchable_list::SearchableListItem for SelectOption {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &SharedString {
+        &self.value
+    }
+}
+
+pub type SelectOptions = SelectState<Vec<SelectOption>>;
+
+/// A dropdown over a [`SelectOptions`] its owner keeps, which emits the library's `SelectEvent`.
+#[derive(IntoElement)]
+pub struct Select {
+    state: Entity<SelectOptions>,
+    label: Option<SharedString>,
+    placeholder: Option<SharedString>,
+    size: ControlSize,
+    disabled: bool,
+}
+
+impl Select {
+    pub fn new(state: &Entity<SelectOptions>) -> Self {
+        Self { state: state.clone(), label: None, placeholder: None, size: ControlSize::default(), disabled: false }
+    }
+
+    /// The state for `options`, with `value` chosen when it is one of them.
+    pub fn state(options: Vec<SelectOption>, value: Option<&str>, window: &mut Window, cx: &mut App) -> Entity<SelectOptions> {
+        let chosen = value.and_then(|v| options.iter().position(|o| o.value == v)).map(|row| IndexPath::default().row(row));
+        cx.new(|cx| SelectState::new(options, chosen, window, cx))
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl RenderOnce for Select {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let text = self.size.text(cx);
+        gc::select::Select::new(&self.state)
+            .with_size(self.size)
+            .bg(cx.kit().palette().bg.input.hsla())
+            .text_size(text)
+            .when_some(self.label, |s, label| s.accessibility_label(label))
+            .when_some(self.placeholder, |s, placeholder| s.placeholder(placeholder))
+            .disabled(self.disabled)
+    }
+}
+
+type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
+
+/// One of a few views of the same place.
+#[derive(IntoElement)]
+pub struct Tabs {
+    id: ElementId,
+    labels: Vec<SharedString>,
+    selected: usize,
+    segmented: bool,
+    on_select: Option<SelectHandler>,
+}
+
+impl Tabs {
+    pub fn new(id: impl Into<ElementId>, labels: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected: 0, segmented: false, on_select: None }
+    }
+
+    pub fn selected(mut self, index: usize) -> Self {
+        self.selected = index;
+        self
+    }
+
+    pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Tabs {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        gc::tab::TabBar::new(self.id)
+            .map(|bar| if self.segmented { bar.segmented() } else { bar.underline() })
+            .small()
+            .selected_index(self.selected)
+            .children(self.labels.into_iter().map(|label| gc::tab::Tab::new().label(label)))
+            .when_some(self.on_select, |bar, handler| bar.on_click(move |index, window, cx| handler(index, window, cx)))
+    }
+}
+
+/// A mode switch: [`Tabs`] in one track, for two to four short words.
+pub struct SegmentedControl;
+
+impl SegmentedControl {
+    #[expect(clippy::new_ret_no_self, reason = "a segmented control is Tabs, configured")]
+    pub fn new(id: impl Into<ElementId>, labels: impl IntoIterator<Item = impl Into<SharedString>>) -> Tabs {
+        Tabs { segmented: true, ..Tabs::new(id, labels) }
+    }
+}
+
+/// A shortcut as this OS writes it, from keystroke syntax: `shift-cmd-n`, or a chord with a space
+/// between its strokes. Text that is not a keystroke shows as it is.
+#[derive(IntoElement)]
+pub struct Kbd {
+    keys: SharedString,
+}
+
+impl Kbd {
+    pub fn new(keys: impl Into<SharedString>) -> Self {
+        Self { keys: keys.into() }
+    }
+
+    /// The glyphs of one stroke (`⇧⌘N`).
+    pub fn format(stroke: &str, cx: &App) -> Option<String> {
+        Keystroke::parse_with_os(stroke, cx.platform_info().os).ok().map(|k| gc::kbd::Kbd::format(&k))
+    }
+}
+
+impl RenderOnce for Kbd {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = cx.kit().palette();
+        let (ink, fill, edge, text, radius) = (p.text.secondary, p.bg.subtle, p.border.default, cx.kit().typography().xs, cx.kit().radius_sm());
+        let strokes: Vec<String> = self.keys.split_whitespace().map(|stroke| Self::format(stroke, cx).unwrap_or_else(|| stroke.to_string())).collect();
+        h_flex().flex_none().gap(px(3.)).children(strokes.into_iter().map(move |stroke| {
+            h_flex().h(px(18.)).min_w(px(18.)).px(px(4.)).justify_center().rounded(radius).border_1().border_color(edge.hsla()).bg(fill.hsla()).text_color(ink.hsla()).text_size(px(text)).child(stroke)
+        }))
+    }
+}
+
+/// A hairline between groups.
+#[derive(IntoElement)]
+pub struct Divider {
+    vertical: bool,
+}
+
+impl Divider {
+    pub fn horizontal() -> Self {
+        Self { vertical: false }
+    }
+
+    pub fn vertical() -> Self {
+        Self { vertical: true }
+    }
+}
+
+impl RenderOnce for Divider {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div().flex_none().bg(cx.kit().palette().border.subtle.hsla()).map(|d| if self.vertical { d.w_px().h_full() } else { d.h_px().w_full() })
+    }
+}
+
+/// What a list or page shows when it has nothing: what belongs here, and the way to add it.
+#[derive(IntoElement)]
+pub struct EmptyState {
+    icon: Option<Icon>,
+    title: SharedString,
+    description: Option<SharedString>,
+    action: Option<AnyElement>,
+}
+
+impl EmptyState {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self { icon: None, title: title.into(), description: None, action: None }
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for EmptyState {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(s.sm))
+            .p(px(s.xl))
+            .when_some(self.icon, |this, icon| this.child(icon.large().text_color(p.text.muted.hsla())))
+            .child(div().text_size(px(t.lg)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(self.title))
+            .when_some(self.description, |this, text| this.child(div().max_w(px(360.)).text_center().text_size(px(t.md)).text_color(p.text.muted.hsla()).child(text)))
+            .when_some(self.action, |this, action| this.child(div().pt(px(s.xs)).child(action)))
+    }
+}
+
+/// A vertical scroll area with the theme's scrollbar. It fills the space its parent gives it.
+#[derive(IntoElement)]
+pub struct ScrollArea {
+    id: ElementId,
+    handle: Option<ScrollHandle>,
+    children: Vec<AnyElement>,
+}
+
+impl ScrollArea {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self { id: id.into(), handle: None, children: Vec::new() }
+    }
+
+    /// Scroll it from outside: keep the handle, and reveal a child with it.
+    pub fn track(mut self, handle: &ScrollHandle) -> Self {
+        self.handle = Some(handle.clone());
+        self
+    }
+}
+
+impl ParentElement for ScrollArea {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for ScrollArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = self.handle.unwrap_or_else(|| window.use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new()).read(cx).clone());
+        div().relative().flex_1().size_full().min_h_0().child(div().id(self.id).size_full().overflow_y_scroll().track_scroll(&handle).children(self.children)).vertical_scrollbar(&handle)
+    }
+}
+
+/// The small title over a group, with an optional count and actions at its end.
+#[derive(IntoElement)]
+pub struct SectionHeader {
+    title: SharedString,
+    count: Option<usize>,
+    actions: Vec<AnyElement>,
+}
+
+impl SectionHeader {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self { title: title.into(), count: None, actions: Vec::new() }
+    }
+
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for SectionHeader {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
+        h_flex()
+            .w_full()
+            .h(px(28.))
+            .gap(px(s.sm))
+            .child(div().text_size(px(t.sm)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(p.text.secondary.hsla()).child(self.title))
+            .when_some(self.count, |this, n| this.child(Badge::count(n)))
+            .child(div().flex_1())
+            .children(self.actions)
+    }
+}
+
+/// A fact: its name, then its value.
+#[derive(IntoElement)]
+pub struct KeyValueRow {
+    key: SharedString,
+    value: AnyElement,
+    mono: bool,
+}
+
+impl KeyValueRow {
+    pub fn new(key: impl Into<SharedString>, value: impl IntoElement) -> Self {
+        Self { key: key.into(), value: value.into_any_element(), mono: false }
+    }
+
+    /// Sets the value in the code font: paths, ids, hashes.
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
+}
+
+impl RenderOnce for KeyValueRow {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(s.md))
+            .py(px(s.xs))
+            .text_size(px(t.sm))
+            .child(div().w(px(112.)).flex_none().text_color(p.text.muted.hsla()).child(self.key))
+            .child(div().flex_1().min_w_0().text_color(p.text.primary.hsla()).when(self.mono, |this| this.font_family(t.mono_family.clone())).child(self.value))
+    }
+}
+
+/// A line of text with some byte ranges in the accent ink: search results.
+#[derive(IntoElement)]
+pub struct HighlightedText {
+    text: SharedString,
+    spans: Vec<Range<usize>>,
+}
+
+impl HighlightedText {
+    /// `spans` as [`crate::fuzzy_match`] returns them.
+    pub fn new(text: impl Into<SharedString>, spans: Vec<Range<usize>>) -> Self {
+        Self { text: text.into(), spans }
+    }
+}
+
+impl RenderOnce for HighlightedText {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ink: Hsla = cx.kit().palette().accent.text.into();
+        let style = HighlightStyle { color: Some(ink), font_weight: Some(gpui_kit::FontWeight::SEMIBOLD), ..Default::default() };
+        StyledText::new(self.text).with_highlights(self.spans.into_iter().map(move |span| (span, style)))
+    }
+}
+
+/// A passing message in the window's corner. Anything that needs an answer is a dialog instead.
+pub struct Toast {
+    note: Notification,
+}
+
+impl Toast {
+    pub fn new(tone: Tone, message: impl Into<SharedString>) -> Self {
+        let note = match tone {
+            Tone::Success => Notification::success(message),
+            Tone::Warning => Notification::warning(message),
+            // An error stays until it is read.
+            Tone::Danger => Notification::error(message).autohide(false),
+            Tone::Neutral | Tone::Accent | Tone::Info => Notification::info(message),
+        };
+        Self { note }
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.note = self.note.title(title);
+        self
+    }
+
+    /// Shows it. The window's root must be the library's `Root` (`gpui_kit::open_window` does this).
+    pub fn show(self, window: &mut Window, cx: &mut App) {
+        window.push_notification(self.note, cx);
+    }
+}

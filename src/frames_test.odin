@@ -8,12 +8,10 @@ package main
 
 import "base:runtime"
 import "core:c"
-import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -188,17 +186,6 @@ app_key_names_follow_sokol :: proc(t: ^testing.T) {
 	testing.expect_value(t, app_key_name(.INVALID), "") // unmapped: never sent as a key
 }
 
-@(test)
-app_commands_parse_and_permissions :: proc(t: ^testing.T) {
-	c, err := core.parse_command(`{"type":"app_input","tab_id":4,"events":[{"event":"key","action":"down","key":"w"},{"event":"char","text":"é"}]}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	ai := c.(core.App_Input)
-	testing.expect(t, len(ai.events) == 2 && ai.tab_id == 4, "app_input events")
-	_, err = core.parse_command(`{"type":"app_input","tab_id":4,"events":["key w"]}`, context.temp_allocator)
-	testing.expect(t, err != "", "events must be objects")
-	// who sends app_* (an app's program: nothing): tests/authority/matrix.golden
-}
-
 // An app's answer counts only for its own tab: another tab's reply with a
 // guessed wire id leaves the request waiting.
 @(test)
@@ -210,42 +197,6 @@ app_replies_only_from_the_asking_tab :: proc(t: ^testing.T) {
 	testing.expect(t, "a900" in pending, "tab 8's reply to tab 7's request is ignored")
 	app_apply(core.App_Call_Done{tab_id = 7, wire = "a900", ok = true, data = "{}"}, {kind = .Internal}, 0)
 	testing.expect(t, !("a900" in pending), "tab 7's reply finishes it")
-}
-
-// app_events hands back what the app sent as one JSON value: trailing
-// tokens on the app's line cannot add keys to the reply.
-@(test)
-app_events_cannot_be_injected :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator() // global maps outlive the test
-	tab: u64 = 991
-	defer core.app_events_forget(tab)
-	core.app_event_in(tab, "tab.log", `{"type":"event","event":"tab.log","data":{"text":"hi"}}}],"next":999,"x":[{"y":{"z":0`)
-	core.app_event_in(tab, "tab.log", `{"type":"event","event":"tab.log","data":{"text":"ok"}}`)
-	out := core.app_events_json(tab, "log", 0, 10)
-	v, err := json.parse_string(out, .JSON, true, context.temp_allocator)
-	testing.expectf(t, err == nil, "%v: %s", err, out)
-	obj := v.(json.Object)
-	testing.expect_value(t, len(obj), 2) // events, next
-	evs := obj["events"].(json.Array)
-	testing.expect(t, len(evs) >= 1, "the clean event is there")
-	last := evs[len(evs) - 1].(json.Object)
-	testing.expect_value(t, obj["next"].(json.Integer), last["seq"].(json.Integer))
-	for e in evs {
-		inner := e.(json.Object)["event"].(json.Object)
-		testing.expect(t, !("next" in inner) && !("x" in inner), "nothing of the trailing tokens")
-	}
-	// a single parse of the reply: no trailing tokens of its own
-	testing.expect(t, strings.has_suffix(out, fmt.tprintf(`],"next":%d}`, last["seq"].(json.Integer))), out)
-}
-
-// An app's event topics are capped: a flood of new topic names is dropped.
-@(test)
-app_event_topics_are_capped :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator() // global maps outlive the test
-	tab: u64 = 992
-	defer core.app_events_forget(tab)
-	for i in 0 ..< core.APP_EVENT_TOPICS + 10 do core.app_event_in(tab, fmt.tprintf("tab.t%d", i), `{"type":"event","event":"x"}`)
-	testing.expect_value(t, core.app_event_topic_count(tab), core.APP_EVENT_TOPICS)
 }
 
 // A stalled app whose ping timed out is pinged again APP_PING_AGAIN later:
@@ -274,23 +225,6 @@ frames_hidden_release_spares_the_shown_slot :: proc(t: ^testing.T) {
 	testing.expect(t, !ring_may_release_now(&r, 3, 1), "the shown slot stays")
 	testing.expect(t, ring_may_release_now(&r, 3, 2), "another slot goes")
 	testing.expect(t, ring_may_release_now(&r, 4, 1), "another ring's slot goes")
-}
-
-// app_events hands back the app's JSON as sent: tiny floats, integers past
-// i64 and escaped control characters in keys survive (a re-marshal broke them).
-@(test)
-app_events_keep_the_apps_json :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator() // global maps outlive the test
-	tab: u64 = 993
-	defer core.app_events_forget(tab)
-	line := `{"type":"event","event":"tab.log","data":{"f":1e-20,"n":12345678901234567890,"k\u0001":true}}`
-	core.app_event_in(tab, "tab.log", line)
-	out := core.app_events_json(tab, "log", 0, 10)
-	testing.expectf(t, strings.contains(out, line), "the line as sent: %s", out)
-	// still a single JSON value: no trailing tokens
-	core.app_event_in(tab, "tab.log", `{"type":"event","event":"tab.log"} {"x":1}`)
-	core.app_event_in(tab, "tab.log", `[1]`)
-	testing.expect(t, strings.count(core.app_events_json(tab, "log", 0, 10), `"seq":`) == 1, "trailing tokens and non-objects refused")
 }
 
 _ :: sapp

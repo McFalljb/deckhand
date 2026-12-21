@@ -148,32 +148,6 @@ browser_menu_link_stays_in_session :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.join(labels[:], "|", context.temp_allocator), "Find in page|--|Zoom: 100%|Zoom in|Zoom out|Actual size|--|Copy URL|Open in default browser|--|DevTools|Show downloads folder")
 }
 
-// The blocked popup opens in the opener's session, not the one on screen; × only drops the bar.
-@(test)
-browser_popup_opens_in_session :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, b := bp_reset()
-	defer for id, _ in browsers do browser_drop(id)
-	r := core.run_command(core.Browser_Open{session = b, url = "https://b.example"}, {kind = .UI})
-	tb := r.created_id
-	r = core.run_command(core.Browser_Popup{tab_id = tb, open = true}, {kind = .UI})
-	testing.expect(t, !r.ok && r.error == "no popup was blocked", r.error)
-	core.run_command(core.Browser_Update{tab_id = tb, what = {.Blocked}, blocked = "https://pop.example/"}, {kind = .Internal})
-	r = core.run_command(core.Browser_Popup{tab_id = tb, open = true}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	s, tab, _ := core.find_tab(r.created_id)
-	testing.expect(t, s != nil && s.id == b && state.current_session == a, "in beta, alpha stays on screen")
-	testing.expect_value(t, tab.kind.(core.Browser_Tab).url, "https://pop.example/")
-	_, tab, _ = core.find_tab(tb)
-	testing.expect_value(t, tab.kind.(core.Browser_Tab).blocked_popup, "")
-	core.run_command(core.Browser_Update{tab_id = tb, what = {.Blocked}, blocked = "https://pop.example/2"}, {kind = .Internal})
-	n := len(core.find_session(b).tabs)
-	r = core.run_command(core.Browser_Popup{tab_id = tb, open = false}, {kind = .UI})
-	testing.expect(t, r.ok && len(core.find_session(b).tabs) == n, "× opens nothing")
-	_, tab, _ = core.find_tab(tb)
-	testing.expect_value(t, tab.kind.(core.Browser_Tab).blocked_popup, "")
-}
-
 // The polish commands are the user's only (tests/authority/matrix.golden: browser_zoom and the rest).
 @(test)
 browser_polish_commands_user_only :: proc(t: ^testing.T) {

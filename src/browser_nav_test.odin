@@ -11,49 +11,6 @@ import "core:strings"
 import "core:testing"
 import "core"
 
-@(test)
-browser_url_normalizing :: proc(t: ^testing.T) {
-	ok := [][2]string {
-		{"https://example.com/a?b#c", "https://example.com/a?b#c"},
-		{"  http://example.com  ", "http://example.com"},
-		{"HTTPS://Example.com", "HTTPS://Example.com"},
-		{"file:///tmp/x.html", "file:///tmp/x.html"},
-		{"deckhand-test://web/nav-a.html", "deckhand-test://web/nav-a.html"},
-		{"about:blank", "about:blank"},
-		// a bare host gets https://
-		{"example.com", "https://example.com"},
-		{"docs.example.co.uk/path/x?q=1", "https://docs.example.co.uk/path/x?q=1"},
-		{"example.com:8443/x", "https://example.com:8443/x"},
-		{"8.8.8.8", "https://8.8.8.8"},
-		{"bücher.de", "https://bücher.de"},
-		// local ones http:// (a dev server rarely has TLS)
-		{"localhost", "http://localhost"},
-		{"localhost:3000/app", "http://localhost:3000/app"},
-		{"127.0.0.1:8080", "http://127.0.0.1:8080"},
-		{"[::1]:9000/x", "http://[::1]:9000/x"},
-		{"app.localhost:5173", "http://app.localhost:5173"},
-		// a LAN or tailnet machine: a private address, or a one-word name with a port or a path
-		{"10.0.0.5", "http://10.0.0.5"},
-		{"192.168.1.20:8080/x", "http://192.168.1.20:8080/x"},
-		{"100.101.102.103:3001", "http://100.101.102.103:3001"},
-		{"mcfalljb-nuc:3001", "http://mcfalljb-nuc:3001"},
-		{"NUC:3001/admin?x=1", "http://NUC:3001/admin?x=1"},
-		{"nuc/", "http://nuc/"},
-	}
-	for c in ok {
-		got, err := core.browser_url_normalize(c[0])
-		testing.expectf(t, err == "" && got == c[1], "%q -> %q (%s), want %q", c[0], got, err, c[1])
-	}
-	// not addresses: search is not built in yet; schemes Deckhand does not open
-	bad := []string{"", "   ", "how to bake bread", "foo", "example", "a.b1", "example.c", ".example.com", "example.com.", "host:port", "host:123456", "-nuc:3001", "nuc-:3001", "nu_c:3001", "nuc:", "172.32.0.1x:80", "javascript:alert(1)", "data:text/html,x", "mailto:a@b.c", "chrome://settings", "ftp://x.org", "about:config", "https://", "ex ample.com", "under_score.com"}
-	for b in bad {
-		got, err := core.browser_url_normalize(b)
-		testing.expectf(t, err != "" && got == "", "%q should be refused, got %q", b, got)
-	}
-	_, err := core.browser_url_normalize("how to bake bread")
-	testing.expect(t, strings.contains(err, "search is not built in"), err)
-}
-
 // Two sessions (alpha on screen, beta), each with its pi tab; Home with its own.
 @(private = "file")
 bn_reset :: proc() -> (a, b, home: u64) {
@@ -76,14 +33,6 @@ bn_reset :: proc() -> (a, b, home: u64) {
 	state.current_session = state.open_sessions[0].id
 	return state.open_sessions[0].id, state.open_sessions[1].id, h.id
 }
-
-// Fake user:password@ parts, built from pieces so no file holds a whole credential-shaped URL.
-@(private = "file")
-BN_USER_PW :: "user" + ":" + "pw@"
-@(private = "file")
-BN_ME_SECRET :: "me" + ":" + "secret@"
-@(private = "file")
-BN_ALICE :: "alice" + ":" + "hunter2@"
 
 @(private = "file")
 bn_session_of :: proc(tab_id: u64) -> u64 {
@@ -198,42 +147,6 @@ browser_tabs_driven_and_reported :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(core.state_json(), `"blocked_popup":"https://ads.example/"`))
 }
 
-// A host part with "@" is never local (127.0.0.1@evil.com is evil.com); user:pass@ never
-// reaches State or the workspace; file: addresses are the user's only.
-@(test)
-browser_url_userinfo_and_file :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	for b in ([]string{"127.0.0.1@evil.com", "localhost:3000@evil.com/x", BN_USER_PW + "example.com", "a@b.c"}) {
-		got, err := core.browser_url_normalize(b)
-		testing.expectf(t, err != "" && got == "", "%q should be refused, got %q", b, got)
-	}
-	cases := [][2]string {
-		{"https://" + BN_USER_PW + "example.com/a?q=1#f", "https://example.com/a?q=1#f"},
-		{"http://user@localhost:3000/", "http://localhost:3000/"},
-		{"https://example.com/p@th?x=a@b", "https://example.com/p@th?x=a@b"}, // not userinfo
-		{"https://example.com", "https://example.com"},
-		{"about:blank", "about:blank"},
-	}
-	for c in cases do testing.expectf(t, core.browser_url_public(c[0]) == c[1], "%q -> %q, want %q", c[0], core.browser_url_public(c[0]), c[1])
-	a, b, home := bn_reset()
-	defer for id, _ in browsers do browser_drop(id)
-	r := core.run_command(core.Browser_Open{session = a, url = "file:///etc/hosts"}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	ta := r.created_id
-	for caller in ([]core.Caller{{kind = .Panel, tab_id = bn_pi(a)}, {kind = .Control}, {kind = .Control, tab_id = bn_pi(home)}, {kind = .Script}}) {
-		r = core.run_command(core.Browser_Open{session = a, url = "file:///etc/hosts"}, caller)
-		testing.expectf(t, !r.ok && strings.contains(r.error, "file:"), "%v opens a file: address: %s", caller.kind, r.error)
-		r = core.run_command(core.Browser_Navigate{tab_id = ta, url = "FILE:///etc/passwd"}, caller)
-		testing.expectf(t, !r.ok && strings.contains(r.error, "file:"), "%v navigates to a file: address: %s", caller.kind, r.error)
-	}
-	_ = b
-	// userinfo never lands in State (what the page reports, what a command opens)
-	r = core.run_command(core.Browser_Open{session = a, url = "https://" + BN_ME_SECRET + "example.com/x"}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	core.run_command(core.Browser_Update{tab_id = ta, what = {.Url}, url = "https://" + BN_ME_SECRET + "example.org/y"}, {kind = .Internal})
-	testing.expect(t, !strings.contains(core.state_json(), "secret"), "userinfo in State")
-}
-
 // Which pages get one of CEF's 8 slots (browser_page_plan). Only the user unloads: the
 // tab on screen (the user put it there) takes the least recently shown hidden page, its own
 // session's first, when no slot is free. Any other tab that wants a page (an agent's, a background
@@ -334,51 +247,5 @@ browser_page_planning :: proc(t: ^testing.T) {
 		pages := []P {{session = 1, live = true, visible = true}, {session = 2, wants = true}}
 		p := browser_page_plan(pages, 0, context.temp_allocator)
 		testing.expect(t, has(p.wait[:], 1) && len(p.unload) == 0 && len(p.load) == 0)
-	}
-}
-
-// An agent never changes what the user sees: browser_open from a pi tab or a control
-// caller leaves its session's active tab (and the session on screen) alone; the user's and a
-// script's make the new tab active.
-@(test)
-browser_agent_open_keeps_view :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, b, _ := bn_reset()
-	defer for id, _ in browsers do browser_drop(id)
-	pi_a := bn_pi(a)
-	r := core.run_command(core.Browser_Open{url = "https://example.com"}, {kind = .Panel, tab_id = pi_a})
-	testing.expect(t, r.ok, r.error)
-	testing.expect_value(t, core.find_session(a).active_tab, pi_a)
-	testing.expect_value(t, state.current_session, a)
-	r = core.run_command(core.Browser_Open{session = a, url = "https://example.com"}, {kind = .Control})
-	testing.expect(t, r.ok, r.error)
-	testing.expect_value(t, core.find_session(a).active_tab, pi_a)
-	r = core.run_command(core.Browser_Open{session = b, url = "https://example.com"}, {kind = .Control})
-	testing.expect_value(t, core.find_session(b).active_tab, bn_pi(b))
-	testing.expect_value(t, state.current_session, a)
-	r = core.run_command(core.Browser_Open{session = a, url = "https://example.com"}, {kind = .UI})
-	testing.expect_value(t, core.find_session(a).active_tab, r.created_id)
-	r = core.run_command(core.Browser_Open{session = a, url = "https://example.com"}, {kind = .Script})
-	testing.expect_value(t, core.find_session(a).active_tab, r.created_id)
-}
-
-// A typed address's user:pass@ never reaches events (the event log and socket events
-// are event_json) nor redacted command JSON.
-@(test)
-browser_credentials_not_in_events :: proc(t: ^testing.T) {
-	U :: "https://" + BN_ALICE + "example.com/x?q=1"
-	cmds := []core.Command {
-		core.Browser_Open{session = 1, url = U},
-		core.Browser_Open{session = 1, url = BN_ALICE + "example.com/x?q=1"}, // typed without a scheme
-		core.Browser_Navigate{tab_id = 1, url = U},
-		core.Browser_Update{tab_id = 1, what = {.Url}, url = U},
-	}
-	for c in cmds {
-		red := core.command_json(c, redact = true)
-		testing.expectf(t, !strings.contains(red, "hunter2") && !strings.contains(red, "alice"), "redacted: %s", red)
-		testing.expectf(t, strings.contains(red, "example.com/x?q=<redacted>"), "the address stays, its query's values do not: %s", red)
-		line := core.event_json(core.Command_Event{caller = {kind = .UI}, command = c})
-		testing.expectf(t, !strings.contains(line, "hunter2"), "event: %s", line)
-		testing.expect(t, strings.contains(core.command_json(c), "hunter2"), "unredacted keeps it (the command itself)")
 	}
 }

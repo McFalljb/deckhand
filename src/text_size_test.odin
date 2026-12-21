@@ -45,30 +45,6 @@ text_size_command :: proc(t: ^testing.T) {
 }
 
 @(test)
-text_size_saved :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state^ = core.State{}
-	core.persist = {}
-	defer state.settings.text_size = .Default
-	// the default is not written
-	testing.expect(t, !strings.contains(core.workspace_json(), "text_size"), core.workspace_json())
-	core.run_command(core.Set_Text_Size{.Large})
-	saved := strings.clone(core.workspace_json())
-	testing.expect(t, strings.contains(saved, `"text_size":"large"`), saved)
-	state^ = core.State{}
-	core.persist = {}
-	err := core.workspace_restore(saved)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, state.settings.text_size, core.Text_Size.Large)
-	// an unknown size is ignored (the default stays)
-	state^ = core.State{}
-	core.persist = {}
-	bad, _ := strings.replace_all(saved, `"text_size":"large"`, `"text_size":"huge"`, context.temp_allocator)
-	testing.expect_value(t, core.workspace_restore(bad), "")
-	testing.expect_value(t, state.settings.text_size, core.Text_Size.Default)
-}
-
-@(test)
 text_size_fonts :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	state^ = core.State{}

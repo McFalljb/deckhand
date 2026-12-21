@@ -1,0 +1,356 @@
+package core
+
+// Claude in chats (claude.odin; docs/CLAUDE-TABS.md §3): Claude-only chats and Claude tabs in pi chats
+// start like a project's, as full agents (what a chat's agent may do is the chats folder's
+// AGENTS.md / CLAUDE.md's to say); the user's default flags apply at the starts the user makes.
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "core:time"
+
+@(private = "file")
+CH_UI :: Caller{kind = .UI}
+@(private = "file")
+CH_SCRIPT :: Caller{kind = .Script}
+@(private = "file")
+CH_CONTROL :: Caller{kind = .Control}
+
+@(private = "file")
+ch_dir :: proc(tag: string) -> string {return tk_temp("deckhand-ch", tag)}
+
+// A fresh state with a Chats entry (temp HOME and data dir); claude's argv goes to argf at each
+// start.
+@(private = "file")
+Ch_Env :: struct {
+	home, root, argf, cli: string,
+}
+
+@(private = "file")
+ch_reset :: proc(env: ^Ch_Env, keep_dirs := false) -> runtime.Allocator {
+	context.allocator = tk_reset()
+	os.set_env("SHELL", "/bin/sh")
+	os.set_env("DECKHAND_CMD", "sleep 30")
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
+	harness_found[.Claude] = .Yes
+	if !keep_dirs {
+		env.home = ch_dir("home")
+		env.root = ch_dir("data")
+		d := ch_dir("argv")
+		env.argf = fmt.aprintf("%s/argv", d)
+
+		// the CLI's path, with a space and a quote (the hook's command line quotes it)
+		cdir := fmt.aprintf("%s/it's here", ch_dir("cli"))
+		os.make_directory_all(cdir)
+		env.cli = fmt.aprintf("%s/deckhand-cli", cdir)
+		_ = os.write_entire_file(env.cli, transmute([]u8)string("#!/bin/sh\nexit 0\n"))
+	}
+	harness_cli_override = env.cli
+	os.set_env("HOME", env.home)
+	home_root = env.root
+	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, env.argf, env.argf, env.argf))
+	rescan_now()
+	return runtime.heap_allocator()
+}
+
+@(private = "file")
+Ch_Cleanup :: struct {
+	old_home: string,
+	old_root: string,
+}
+
+@(private = "file")
+ch_setup :: proc(t: ^testing.T, env: ^Ch_Env) -> runtime.Allocator {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
+	heap := runtime.heap_allocator()
+	cl := new(Ch_Cleanup, heap)
+	cl.old_home = strings.clone(os.get_env("HOME", context.temp_allocator), heap)
+	cl.old_root = home_root
+	testing.cleanup(t, proc(raw: rawptr) {
+		heap := runtime.heap_allocator()
+		context.allocator = heap
+		cl := (^Ch_Cleanup)(raw)
+		_ = tk_reset()
+		os.set_env("HOME", cl.old_home)
+		home_root = cl.old_root
+		harness_cli_override = ""
+		delete(cl.old_home, heap)
+		free(cl, heap)
+	}, cl)
+	return ch_reset(env)
+}
+
+// claude's argv at its next start (call ch_clear before the start)
+@(private = "file")
+ch_argv :: proc(env: Ch_Env) -> []string {
+	for _ in 0 ..< 200 {
+		if data, err := os.read_entire_file(env.argf, context.temp_allocator); err == nil && len(data) > 0 {
+			return strings.split(strings.trim_right(string(data), "\n"), "\n", context.temp_allocator)
+		}
+		time.sleep(20 * time.Millisecond)
+	}
+	return nil
+}
+
+
+@(private = "file")
+ch_clear :: proc(env: Ch_Env) {
+	os.remove(env.argf)
+}
+
+@(private = "file")
+ch_has :: proc(argv: []string, a: string) -> bool {
+	for x in argv do if x == a do return true
+	return false
+}
+
+// The value after flag `f` ("" = none).
+@(private = "file")
+ch_after :: proc(argv: []string, f: string) -> string {
+	for x, i in argv do if x == f && i + 1 < len(argv) do return argv[i + 1]
+	return ""
+}
+
+
+@(private = "file")
+ch_full :: proc(t: ^testing.T, argv: []string, loc := #caller_location) {
+	joined := strings.join(argv, " ", context.temp_allocator)
+	testing.expectf(t, len(argv) > 0, "claude started", loc = loc)
+	// --settings only for Deckhand's status line (usage_claude.odin): never a profile's permissions
+	own := true
+	for a, i in argv do if a == "--settings" && (i + 1 >= len(argv) || !strings.has_prefix(argv[i + 1], `{"statusLine":`) || strings.contains(argv[i + 1], "permissions")) do own = false
+	testing.expectf(t, !ch_has(argv, "--disallowedTools") && !ch_has(argv, "plan") && own, "a full agent: %s", joined, loc = loc)
+}
+
+
+// A Claude chat and a Claude tab in a pi chat start like a project's (the user's flags, a full
+// agent); the chat's row lists in Chats, marked Claude.
+@(test)
+ch_chats_full :: proc(t: ^testing.T) {
+	tk_window(t)
+	env: Ch_Env
+	context.allocator = ch_setup(t, &env)
+	c := chats_project()
+	testing.expect(t, c != nil)
+	if c == nil do return
+	ch_clear(env)
+	r := run_command(New_Claude_Session{project_id = c.id, args = {"--dangerously-skip-permissions"}, harness = .Claude}, CH_UI)
+	testing.expect(t, r.ok, r.error)
+	argv := ch_argv(env)
+	ch_full(t, argv)
+	testing.expect(t, ch_has(argv, "--dangerously-skip-permissions"), "the user's flags")
+	s := find_session(r.created_id)
+	testing.expect(t, s != nil && s.agent == .Claude && open_session_is_chat(s))
+	if s == nil do return
+	run_command(Claude_Session_Report{tab_id = s.tabs[0].id, session_id = "c1c1c1c1-0000-4000-8000-0000000000aa"}, CH_SCRIPT)
+	run_command(Claude_Turn_Report{tab_id = s.tabs[0].id, state = "submitted", title = "chat about cats"}, CH_SCRIPT)
+	found := false
+	for row in sidebar_sessions(.Chats) do if row.session.claude && row.session.title == "chat about cats" do found = true
+	testing.expect(t, found, "its row in Chats")
+	// a Claude tab in a pi chat: the user's, and an agent's
+	chat := run_command(New_Chat{project_id = c.id}, CH_UI).created_id
+	ch_clear(env)
+	rt := run_command(New_Claude_Tab{session = chat, harness = .Claude}, CH_UI)
+	testing.expect(t, rt.ok, rt.error)
+	ch_full(t, ch_argv(env))
+	ch_clear(env)
+	ra := run_command(New_Claude_Tab{session = chat, harness = .Claude}, CH_CONTROL)
+	testing.expect(t, ra.ok, ra.error)
+	ch_full(t, ch_argv(env))
+}
+
+// The user's default flags (Settings: "Default Claude Code flags for new tabs"; off by default).
+// The CURRENT setting applies at each start the user makes (a new tab, session or chat, the
+// user's resume, restore and restart): it is never saved into a tab's or a record's flags, so
+// turning it off takes it away from them all. Agents' starts never get it; at the flag cap it is
+// left out; only the user turns it on, after confirming.
+@(test)
+ch_default_flags :: proc(t: ^testing.T) {
+	tk_window(t)
+	env: Ch_Env
+	context.allocator = ch_setup(t, &env)
+	SKIP :: "--dangerously-skip-permissions"
+	args_of :: proc(id: u64) -> string {
+		_, _, ct := agent_tab_of(id)
+		return ct != nil ? strings.join(ct.args, " ", context.temp_allocator) : "<none>"
+	}
+	// start: clear the argv file, run, wait for this start's argv (a late write never lands in
+	// the next check)
+	start :: proc(env: Ch_Env, cmd: Command, caller: Caller) -> (Result, []string) {
+		ch_clear(env)
+		r := run_command(cmd, caller)
+		if !r.ok do return r, nil
+		return r, ch_argv(env)
+	}
+	// a dead tab started again, by the user or an agent
+	restart :: proc(env: Ch_Env, tab: u64, caller: Caller) -> []string {
+		drop_term(tab)
+		run_command(Tab_Exited{tab_id = tab, exit = {known = true, code = 1}}, {kind = .Internal})
+		ch_clear(env)
+		if r := run_command(Claude_Restart{tab_id = tab}, caller); !r.ok do return nil
+		return ch_argv(env)
+	}
+	on :: proc(t: ^testing.T) {
+		r := run_command(Set_Claude_Default_Flags{skip_permissions = true, harness = .Claude}, CH_UI)
+		testing.expect_value(t, r.error, "needs_confirmation") // the user confirms, with the warning
+		testing.expect(t, strings.contains(r.confirm_summary, "without asking"), r.confirm_summary)
+		testing.expect(t, !state.settings.claude_skip_permissions, "not before the confirmation")
+		testing.expect(t, run_command(Set_Claude_Default_Flags{skip_permissions = true, confirm = r.confirm_token, harness = .Claude}, CH_UI).ok)
+		testing.expect(t, state.settings.claude_skip_permissions)
+	}
+	off :: proc(t: ^testing.T) {
+		testing.expect(t, run_command(Set_Claude_Default_Flags{skip_permissions = false, harness = .Claude}, CH_UI).ok, "off: no confirmation")
+		testing.expect(t, !state.settings.claude_skip_permissions)
+	}
+	pdir := ch_dir("defaults")
+	pid := run_command(Add_Project{cwd = pdir}, CH_UI).created_id
+	sess := run_command(New_Chat{project_id = pid}, CH_UI).created_id
+	// off (the default): nothing changes
+	testing.expect(t, !state.settings.claude_skip_permissions, "off by default")
+	r, argv := start(env, New_Claude_Tab{session = sess, harness = .Claude}, CH_UI)
+	testing.expect(t, r.ok && !ch_has(argv, SKIP))
+	testing.expect(t, !state.settings.claude_skip_permissions)
+	on(t)
+	// the user's new tab: in argv, never in the tab's saved flags
+	r, argv = start(env, New_Claude_Tab{session = sess, harness = .Claude}, CH_UI)
+	testing.expect(t, ch_has(argv, SKIP), "in claude's argv")
+	testing.expect_value(t, args_of(r.created_id), "")
+	// the user's own flags: kept (saved), the default after them; never twice; a permission mode wins
+	r, argv = start(env, New_Claude_Tab{session = sess, args = {"--model", "opus"}, harness = .Claude}, CH_UI)
+	testing.expect_value(t, args_of(r.created_id), "--model opus")
+	testing.expect_value(t, ch_after(argv, "opus"), SKIP)
+	_, argv = start(env, New_Claude_Tab{session = sess, args = {SKIP}, harness = .Claude}, CH_UI)
+	n := 0
+	for a in argv do if a == SKIP do n += 1
+	testing.expect_value(t, n, 1)
+	_, argv = start(env, New_Claude_Tab{session = sess, args = {"--permission-mode", "plan"}, harness = .Claude}, CH_UI)
+	testing.expect(t, !ch_has(argv, SKIP), "an explicit permission mode wins")
+	// at the flag cap: left out, silently (the tab starts)
+	full := make([]string, CLAUDE_ARGS_MAX, context.temp_allocator)
+	for &a in full do a = "--verbose"
+	r, argv = start(env, New_Claude_Tab{session = sess, args = full, harness = .Claude}, CH_UI)
+	testing.expect(t, r.ok, r.error)
+	testing.expect(t, !ch_has(argv, SKIP), "not past the cap")
+	r, argv = start(env, New_Claude_Session{project_id = pid, args = full, harness = .Claude}, CH_UI)
+	testing.expect(t, r.ok, r.error)
+	// the user's new Claude session
+	r, argv = start(env, New_Claude_Session{project_id = pid, harness = .Claude}, CH_UI)
+	testing.expect(t, r.ok, r.error)
+	testing.expect(t, ch_has(argv, SKIP), "the session's claude has it")
+	// an agent's tab and session: never
+	ra, aargv := start(env, New_Claude_Tab{session = sess, harness = .Claude}, CH_CONTROL)
+	aid := ra.created_id
+	testing.expect(t, aid != 0 && !ch_has(aargv, SKIP), "an agent's tab")
+	rs, sargv := start(env, New_Claude_Session{project_id = pid, harness = .Claude}, CH_CONTROL)
+	testing.expect(t, rs.ok && !ch_has(sargv, SKIP), "an agent's session")
+	// a conversation an agent started: an agent's resume never, the user's with the setting now
+	sid := "0d0d0d0d-1111-4222-8333-444455556666"
+	testing.expect(t, run_command(Claude_Session_Report{tab_id = aid, session_id = sid, source = "startup"}, CH_SCRIPT).ok)
+	run_command(Claude_Turn_Report{tab_id = aid, state = "idle"}, CH_SCRIPT)
+	testing.expect(t, run_command(Close_Tab{tab_id = aid}, CH_UI).ok)
+	close_it :: proc(tab: u64) {
+		if rs, _, _ := find_tab(tab); rs != nil {
+			rsid := rs.id
+			run_command(Close_Session{session = rsid, confirm = ""}, CH_UI)
+			for &p in state.pending_confirmations do run_command(Close_Session{session = rsid, confirm = p.token}, CH_UI)
+		}
+	}
+	rc, cargv := start(env, Claude_Resume{claude_session_id = sid}, CH_CONTROL)
+	testing.expect(t, rc.ok && !ch_has(cargv, SKIP), "an agent's resume")
+	close_it(rc.created_id)
+	testing.expect_value(t, agent_open_tab(sid), 0)
+	ru, uargv := start(env, Claude_Resume{claude_session_id = sid}, CH_UI)
+	testing.expect(t, ru.ok && ch_has(uargv, SKIP), "the user's resume")
+	testing.expect_value(t, args_of(ru.created_id), "")
+	rec, _ := agent_record(sid)
+	testing.expect(t, rec != nil && len(rec.args) == 0, "never in the record's flags")
+	// restarts: the user's with the setting as it is now, an agent's never
+	testing.expect(t, ch_has(restart(env, ru.created_id, CH_UI), SKIP), "the user's restart, on")
+	testing.expect(t, !ch_has(restart(env, ru.created_id, CH_CONTROL), SKIP), "an agent's restart")
+	// turned off: the user's restart and resume of the same tab and conversation lose it
+	off(t)
+	testing.expect(t, !ch_has(restart(env, ru.created_id, CH_UI), SKIP), "the user's restart, off")
+	run_command(Claude_Turn_Report{tab_id = ru.created_id, state = "idle"}, CH_SCRIPT)
+	close_it(ru.created_id)
+	ru2, u2argv := start(env, Claude_Resume{claude_session_id = sid}, CH_UI)
+	testing.expect(t, ru2.ok && !ch_has(u2argv, SKIP), "the user's resume, off")
+	on(t)
+	c := chats_project()
+	if c == nil {testing.fail(t);return}
+	testing.expect(t, strings.contains(state_json(), `"claude_skip_permissions":true`), "in the snapshot")
+	// a chat, and its restore: a saved Claude chat shown by the user gets the setting as it is then
+	r, argv = start(env, New_Claude_Session{project_id = c.id, harness = .Claude}, CH_UI)
+	testing.expect(t, r.ok && ch_has(argv, SKIP), r.error)
+	rsid := "0e0e0e0e-1111-4222-8333-444455556666"
+	run_command(Claude_Session_Report{tab_id = find_session(r.created_id).tabs[0].id, session_id = rsid}, CH_SCRIPT)
+	run_command(Claude_Turn_Report{tab_id = find_session(r.created_id).tabs[0].id, state = "submitted", title = "restore me"}, CH_SCRIPT)
+	text := strings.clone(workspace_json())
+	// the default never; only the flag the user gave one tab themselves (its saved flags: the pi
+	// session beside them is saved while its Claude tabs run, though pi never wrote its file)
+	testing.expect(t, strings.count(text, SKIP) == 1 && strings.contains(text, `"args":["--dangerously-skip-permissions"]`), "never saved")
+	for want_on in ([]bool{false, true}) {
+		context.allocator = ch_reset(&env, keep_dirs = true)
+		testing.expect_value(t, workspace_restore(text), "")
+		state.settings.claude_skip_permissions = want_on // as the user has it now (whatever was saved)
+		target: ^Open_Session
+		for &o in state.open_sessions do if o.pi_session_id == rsid do target = &o
+		if target == nil {testing.fail(t);return}
+		ch_clear(env)
+		state.current_session = 0
+		testing.expect(t, run_command(Focus_Session{session = target.id}, CH_UI).ok)
+		got := ch_argv(env)
+		testing.expectf(t, ch_has(got, SKIP) == want_on, "a restore with the setting %v: %v", want_on, got)
+	}
+}
+
+// Start chats read-only was removed: a saved file from before (the setting on, a tab and a
+// conversation marked read-only) loads, and its chat starts again as a full agent.
+@(test)
+ch_saved_readonly_ignored :: proc(t: ^testing.T) {
+	tk_window(t)
+	env: Ch_Env
+	context.allocator = ch_setup(t, &env)
+	c := chats_project()
+	if c == nil {testing.fail(t);return}
+	sid := "0f0f0f0f-1111-4222-8333-444455556666"
+	r := run_command(New_Claude_Session{project_id = c.id, harness = .Claude}, CH_UI)
+	testing.expect(t, r.ok, r.error)
+	ch_argv(env)
+	tab := find_session(r.created_id).tabs[0].id
+	run_command(Claude_Session_Report{tab_id = tab, session_id = sid}, CH_SCRIPT)
+	run_command(Claude_Turn_Report{tab_id = tab, state = "submitted", title = "old chat"}, CH_SCRIPT)
+	// what an older Deckhand saved: chats_readonly on, the tab and its conversation read-only
+	text := workspace_json()
+	insert :: proc(text, before, add: string) -> string {
+		i := strings.index(text, before)
+		if i < 0 do return text
+		return strings.concatenate({text[:i], add, text[i:]})
+	}
+	si := strings.index(text, `"settings"`)
+	testing.expect(t, si >= 0, "settings saved")
+	if si < 0 do return
+	bi := si + strings.index_byte(text[si:], '{') + 1
+	text = strings.concatenate({text[:bi], strings.has_prefix(strings.trim_left_space(text[bi:]), "}") ? `"chats_readonly":true` : `"chats_readonly":true,`, text[bi:]})
+	text = insert(text, `"kind":"claude"`, `"readonly":true,"guard_stopped":true,`)
+	text = insert(text, fmt.tprintf(`"id":"%s"`, sid), `"readonly":true,`)
+	testing.expect(t, strings.count(text, `"readonly":true`) == 2, "legacy tab and history record")
+	text = strings.concatenate({"{\"claude_readonly_ids\":[\"", sid, "\"],", text[1:]})
+	text = strings.clone(text)
+	context.allocator = ch_reset(&env, keep_dirs = true)
+	testing.expect_value(t, workspace_restore(text), "")
+	saved := workspace_json()
+	for key in ([]string{"chats_readonly", "readonly", "guard_stopped", "claude_readonly_ids"}) {
+		testing.expectf(t, !strings.contains(saved, fmt.tprintf(`"%s":`, key)), "saved %s", key)
+	}
+	target: ^Open_Session
+	for &o in state.open_sessions do if o.pi_session_id == sid do target = &o
+	if target == nil {testing.fail(t);return}
+	ch_clear(env)
+	state.current_session = 0
+	testing.expect(t, run_command(Focus_Session{session = target.id}, CH_UI).ok)
+	ch_full(t, ch_argv(env))
+	testing.expect(t, ch_after(ch_argv(env), "--resume") == sid, "the same conversation")
+}

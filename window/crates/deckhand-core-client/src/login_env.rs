@@ -274,9 +274,14 @@ pub fn run(argv: &[&str], timeout: Duration, env: &[(String, String)]) -> Option
         }
     }
     drop(stdout);
-    // the group while its leader is unreaped (its id cannot be reused yet), then the leader
-    // SAFETY: pid is our child's, which leads its own session and group (setsid above).
-    unsafe { libc::killpg(pid, libc::SIGKILL) };
+    // Only stop the process group when the probe failed or timed out (matching
+    // src/core/login_env.odin:202-205): a successful login rc may start a credential helper or
+    // agent that must survive the probe.
+    if answer.is_none() {
+        // SAFETY: pid is our child's, which leads its own session and group (setsid above), and is
+        // still unreaped so its pgid cannot have been reused yet.
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+    }
     let _ = child.wait();
     answer
 }
@@ -483,10 +488,10 @@ mod tests {
         unsafe { libc::kill(pid, 0) != 0 }
     }
 
-    // A shell whose rc left a job running with stdout open: run() answers, closes the pipe and
-    // stops that job's group: nothing it started outlives it.
+    // A shell whose rc left a background helper running with stdout open: on success run() answers
+    // promptly without waiting on the pipe AND leaves the helper alive (matching login_env.odin).
     #[test]
-    fn run_ends_what_the_shell_left_behind() {
+    fn run_preserves_rc_background_job_on_success() {
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("bg.pid");
         let sh = fake_shell(dir.path(), "leaksh", &format!("sleep 30 &\necho $! > '{}'\nprintf '%s' '{LOGIN_ENV_MARK}PATH=/x\0{LOGIN_ENV_MARK}'", pidfile.display()));
@@ -495,11 +500,24 @@ mod tests {
         assert!(complete(&out));
         assert!(start.elapsed() < Duration::from_secs(4), "it does not wait for the job's end of the pipe");
         let bg: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        assert!(!gone(bg), "a successful probe keeps rc-started helpers alive");
+        // SAFETY: clean up the test's own sleep process.
+        unsafe { libc::kill(bg, libc::SIGKILL) };
+    }
+
+    // On timeout, run() kills the entire process group so neither the shell nor its children hang.
+    #[test]
+    fn run_kills_process_group_on_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("bg.pid");
+        let sh = fake_shell(dir.path(), "hangsh", &format!("sleep 30 &\necho $! > '{}'\nwait", pidfile.display()));
+        assert!(run(&[&sh], Duration::from_millis(250), &[]).is_none());
+        let bg: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !gone(bg) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(gone(bg), "the job its rc file left is stopped");
+        assert!(gone(bg), "a timed-out probe stops its process group");
     }
 
     fn own_threads() -> usize {

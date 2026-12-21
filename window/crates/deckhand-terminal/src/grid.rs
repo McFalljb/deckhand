@@ -546,7 +546,8 @@ fn prepare(p: &mut Prepared, m: &Metrics, colors: &Colors, blink_on: bool, s: &m
 
 /// The shaped line with every glyph on its cell: what the fonts say its advance is does not matter.
 /// A glyph that is not as wide as its cells (a fallback font's, an emoji) is centred on them. Its cells
-/// are those up to the next glyph's: a ligature's one glyph has all of the characters it stands for.
+/// are those up to the next one with a glyph: a ligature's one glyph has all of the characters it stands
+/// for. (Glyphs come in the order they are seen in, right-to-left text's last character first.)
 fn on_cells(line: &LineLayout, at: &[(usize, u16, u16)], text: &str, m: &Metrics) -> LineLayout {
     /// a cell's first glyph: the cell (an index of `at`), its shaped x, how far it is moved
     struct Base {
@@ -556,12 +557,17 @@ fn on_cells(line: &LineLayout, at: &[(usize, u16, u16)], text: &str, m: &Metrics
     let mut base: Option<Base> = None;
     let glyphs: usize = line.runs.iter().map(|r| r.glyphs.len()).sum();
     let mut placed = Vec::with_capacity(glyphs);
+    // the cells with a glyph of their own
+    let mut has = vec![false; at.len()];
     // where the next cell's first glyph starts: this one's end
     let mut starts = Vec::with_capacity(at.len() + 1);
     for g in line.runs.iter().flat_map(|r| r.glyphs.iter()) {
         let cell = at.partition_point(|c| c.0 <= g.index).saturating_sub(1);
         let blank = text.as_bytes().get(g.index) == Some(&b' ');
         placed.push((cell, blank));
+        if !blank {
+            has[cell] = true;
+        }
         let key = (cell, blank);
         if starts.last().is_none_or(|(k, _)| *k != key) {
             starts.push((key, g.position.x));
@@ -580,10 +586,11 @@ fn on_cells(line: &LineLayout, at: &[(usize, u16, u16)], text: &str, m: &Metrics
             }
             if base.as_ref().is_none_or(|b| b.cell != cell) {
                 let from = starts[start].1;
-                let next = starts.get(start + 1);
-                let to = next.map_or(line.width, |s| s.1);
-                // a space is told by the cell before it
-                let last = next.map_or(at.len() - 1, |((next, blank), _)| if *blank { *next } else { next.saturating_sub(1) }).max(cell);
+                let to = starts.get(start + 1).map_or(line.width, |s| s.1);
+                let mut last = cell;
+                while last + 1 < at.len() && !has[last + 1] && at[last + 1].1 == at[last].1 + at[last].2 {
+                    last += 1;
+                }
                 let col = at[cell].1;
                 let room = m.cell_w * f32::from(at[last].1 + at[last].2 - col);
                 let slack = room - (to - from);
@@ -646,5 +653,24 @@ mod tests {
         assert_eq!(placed("===x", &[(0, 0.0), (3, 24.0)], 34.0), [3.0, 30.0]);
         // one glyph a character, with a font 8 wide: each in the middle of its own cell
         assert_eq!(placed("->x", &[(0, 0.0), (1, 8.0), (2, 16.0)], 24.0), [1.0, 11.0, 21.0]);
+    }
+
+    /// Right-to-left text comes shaped in the order it is seen in: the last character's glyph first.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn right_to_left_glyphs_stay_on_their_cells() {
+        use gpui_kit::{TextSystem, WindowTextSystem};
+        let shaper = WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new()))));
+        let m = metrics();
+        for text in ["שלום", "שלום abc", "abc שלום", "-> שלום"] {
+            let run = TextRun { len: text.len(), font: m.font(), color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+            let line = shaper.shape_line(text.into(), m.font_size, &[run], None);
+            let shaped: Vec<_> = line.runs.iter().flat_map(|r| &r.glyphs).map(|g| g.index).collect();
+            assert!(shaped.windows(2).any(|w| w[0] > w[1]), "{text}: really shaped right to left: {shaped:?}");
+            let at: Vec<_> = text.char_indices().enumerate().filter(|(_, (_, c))| *c != ' ').map(|(col, (i, _))| (i, col as u16, 1)).collect();
+            let mut on: Vec<_> = on_cells(&line, &at, text, &m).runs.iter().flat_map(|r| &r.glyphs).map(|g| (g.index, (g.position.x / m.cell_w).floor() as u16)).collect();
+            on.sort();
+            assert_eq!(on, at.iter().map(|(i, col, _)| (*i, *col)).collect::<Vec<_>>(), "{text}");
+        }
     }
 }

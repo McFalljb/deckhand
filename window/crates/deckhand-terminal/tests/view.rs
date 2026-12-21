@@ -748,6 +748,43 @@ fn every_reported_button_is_released() {
     assert_eq!(d.typed(), "");
 }
 
+/// A button that is held when the keyboard goes, or the tab, is released there: nobody tells us when it is.
+#[test]
+fn a_drag_ends_with_the_focus() {
+    let mut d = Desk::new(20, 4, b"hello\x1b[?1002h\x1b[?1006h");
+    let none = Modifiers::none();
+    let focus = |d: &mut Desk| {
+        d.with(|v, window, cx| {
+            let focus = v.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        d.draw();
+    };
+    let leave: [fn(&mut Desk); 2] = [|d| d.with(|_, window, cx| window.blur(cx)), |d| d.with(|v, _, cx| v.set_visible(false, cx))];
+    for leave in leave {
+        d.down(MouseButton::Left, (2.0, 0.0), none, 1);
+        d.drag((4.0, 0.0), none);
+        assert_eq!(d.typed(), "\x1b[<0;3;1M\x1b[<32;5;1M");
+        leave(&mut d);
+        d.draw();
+        {
+            // before the core hears of the focus, which it tells the program
+            let sent = d.sent.borrow();
+            let place = |kind| sent.iter().position(|o| o.kind == kind);
+            assert!(place(Kind::Focus).is_none_or(|focus| place(Kind::Data).unwrap() < focus));
+        }
+        assert_eq!(d.typed(), "\x1b[<0;5;1m", "where it was last");
+        // back, with the button up or still down: no drag
+        d.with(|v, _, cx| v.set_visible(true, cx));
+        focus(&mut d);
+        d.drag((6.0, 0.0), none);
+        d.up(MouseButton::Left, (6.0, 0.0), none);
+        let position = d.at(8.0, 0.0);
+        d.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+        assert_eq!(d.typed(), "");
+    }
+}
+
 /// In pixels (DEC mode 1016) the mouse moves within a cell too.
 #[test]
 fn the_mouse_reports_pixels() {
@@ -882,6 +919,64 @@ fn files_are_looked_for_in_the_background() {
     d.draw();
     assert_eq!(d.typed(), "\x1b[<2;7;1M\x1b[<2;7;1m");
     assert_eq!(*d.events.borrow(), []);
+}
+
+/// A click that waits for the look for a file holds back what the mouse does after it: the program gets all
+/// of it, in order, whether the look ends first or another click comes.
+#[test]
+fn a_waiting_click_keeps_the_mouse_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "x").unwrap();
+    let mut d = Desk::new(40, 4, b"a.md b.md c.md\x1b[?1003h\x1b[?1006h");
+    let cwd = dir.path().to_path_buf();
+    d.with(|v, _, _| v.set_cwd(Some(cwd)));
+    let (left, right, modifiers) = (MouseButton::Left, MouseButton::Right, Modifiers::none());
+    let down = |d: &Desk, button, x: f32| PlatformInput::MouseDown(MouseDownEvent { button, position: d.at(x, 0.0), modifiers, click_count: 1, first_mouse: false });
+    let up = |d: &Desk, button, x: f32| PlatformInput::MouseUp(MouseUpEvent { button, position: d.at(x, 0.0), modifiers, click_count: 1 });
+    let go = |d: &Desk, pressed_button, x: f32| PlatformInput::MouseMove(MouseMoveEvent { position: d.at(x, 0.0), pressed_button, modifiers });
+    let wheel = |d: &Desk, x: f32| PlatformInput::Scroll(ScrollEvent { position: d.at(x, 0.0), delta: ScrollDelta::Lines(point(0.0, 1.0)), ..Default::default() });
+    // with no other task run between them: no look ends
+    let now = |d: &mut Desk, events: Vec<PlatformInput>| {
+        let all = d.cx.update_window(d.window.into(), |_, window, cx| {
+            for e in events {
+                window.dispatch_event(e, cx);
+            }
+        });
+        all.unwrap();
+    };
+    d.events.borrow_mut().clear();
+    // no file, then a click elsewhere
+    let e = vec![down(&d, right, 6.0), up(&d, right, 6.0), down(&d, left, 20.0), up(&d, left, 20.0)];
+    now(&mut d, e);
+    let clicks = "\x1b[<2;7;1M\x1b[<2;7;1m\x1b[<0;21;1M\x1b[<0;21;1m";
+    assert_eq!(d.typed(), clicks, "the second click waits for no disk");
+    d.draw();
+    assert_eq!(d.typed(), "", "and nothing comes twice");
+    // one that waits after one that waits
+    let e = vec![down(&d, right, 6.0), up(&d, right, 6.0), down(&d, right, 11.0), up(&d, right, 11.0)];
+    now(&mut d, e);
+    assert_eq!(d.typed(), "\x1b[<2;7;1M\x1b[<2;7;1m");
+    d.draw();
+    assert_eq!(d.typed(), "\x1b[<2;12;1M\x1b[<2;12;1m");
+    // a drag with another button down, a wheel, and moves after it
+    let e = vec![down(&d, left, 20.0), down(&d, right, 6.0), go(&d, Some(right), 8.0), up(&d, left, 8.0), wheel(&d, 8.0), up(&d, right, 9.0), go(&d, None, 10.0)];
+    now(&mut d, e);
+    assert_eq!(d.typed(), "\x1b[<0;21;1M");
+    d.draw();
+    assert_eq!(d.typed(), "\x1b[<2;7;1M\x1b[<34;9;1M\x1b[<0;9;1m\x1b[<64;9;1M\x1b[<2;10;1m\x1b[<35;11;1M");
+    // the keyboard goes first
+    let e = vec![down(&d, right, 6.0), go(&d, Some(right), 8.0)];
+    now(&mut d, e);
+    d.with(|_, window, cx| window.blur(cx));
+    d.draw();
+    assert_eq!(d.typed(), "\x1b[<2;7;1M\x1b[<34;9;1M\x1b[<2;9;1m");
+    assert_eq!(*d.events.borrow(), []);
+    // a file: its menu, and the program is told of no button
+    let e = vec![down(&d, right, 1.0), go(&d, Some(right), 2.0), up(&d, right, 2.0)];
+    now(&mut d, e);
+    d.draw();
+    assert!(matches!(d.events.borrow()[..], [TerminalEvent::LinkMenu { .. }]), "{:?}", d.events.borrow());
+    assert_eq!(d.typed(), "\x1b[<35;3;1M");
 }
 
 /// Output is searched again when the throttle is over on the app's clock.

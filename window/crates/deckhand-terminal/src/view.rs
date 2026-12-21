@@ -110,9 +110,12 @@ struct Hovered {
 /// A click on what may be a file: what it does waits for the look for it.
 struct Click {
     down: MouseDownEvent,
-    up: Option<MouseUpEvent>,
+    /// what the mouse did since, which waits too: a program gets it all in order
+    then: Vec<Input>,
     _look: Task<()>,
 }
+
+type Input = Box<dyn FnOnce(&mut TerminalView, &mut Context<TerminalView>)>;
 
 struct Preedit {
     text: String,
@@ -147,6 +150,8 @@ pub struct TerminalView {
     selecting: Option<Selecting>,
     /// the buttons the program was told are down, the last pressed last
     reported: Vec<ghostty_sys::MouseButton>,
+    /// where the mouse was in the last report
+    reported_at: Point<Pixels>,
     click: Option<Click>,
     hover: Option<Point<Pixels>>,
     modifiers: Modifiers,
@@ -218,6 +223,7 @@ impl TerminalView {
             resized: None,
             selecting: None,
             reported: Vec::new(),
+            reported_at: Point::default(),
             click: None,
             hover: None,
             modifiers: Modifiers::default(),
@@ -277,8 +283,7 @@ impl TerminalView {
         } else if self.visible {
             self.wake = None;
             self.blink_at = None;
-            self.cancel_drag();
-            self.forget_buttons();
+            self.let_go(cx);
             self.hidden = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(HIDDEN_DETACH).await;
                 let _ = view.update(cx, |v, cx| {
@@ -454,11 +459,12 @@ impl TerminalView {
         if focused == self.focused {
             return;
         }
+        if !focused {
+            self.let_go(cx); // before the core hears of the focus, which it tells the program
+        }
         self.focused = focused;
         (self.blink_on, self.blink_at) = (true, None);
         if !focused {
-            self.cancel_drag();
-            self.forget_buttons();
             self.preedit = None;
             self.modifiers = Modifiers::default();
         }
@@ -617,6 +623,7 @@ impl TerminalView {
     }
 
     fn report(&mut self, action: MouseAction, button: Option<ghostty_sys::MouseButton>, at: Point<Pixels>, modifiers: &Modifiers) {
+        self.reported_at = at;
         let (Some(t), Some((_, m))) = (self.stream.terminal(), &self.metrics) else { return };
         let device = |v: Pixels| f32::from(v) * m.scale;
         let geometry = MouseGeometry {
@@ -666,6 +673,7 @@ impl TerminalView {
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.settle_click(None, cx); // one that still waits is the program's: this one is not held up by it
         self.cancel_drag();
         cx.notify();
         let (m, left, right) = (&e.modifiers, e.button == MouseButton::Left, e.button == MouseButton::Right);
@@ -680,7 +688,6 @@ impl TerminalView {
         let mac = cfg!(target_os = "macos");
         let open = left && keys::command(m) && !(mac && m.control);
         let menu = !keys::command(m) && (right || (left && mac && m.control));
-        self.click = None;
         if open || menu {
             let (in_tab, position) = (m.shift, e.position);
             let event = move |link: TermLink| match link.target {
@@ -692,23 +699,34 @@ impl TerminalView {
                 Some(Some(link)) => return cx.emit(event(link)),
                 Some(None) => {}
                 None => {
-                    let look = Self::look(candidates, cx, move |v, found, cx| {
-                        let Some(click) = v.click.take() else { return };
-                        if let Some(link) = found {
-                            return cx.emit(event(link));
-                        }
-                        // no link after all: a click like any other
-                        v.press(&click.down, cx);
-                        if let Some(up) = click.up {
-                            v.mouse_up(&up, cx);
-                        }
-                    });
-                    self.click = Some(Click { down: e.clone(), up: None, _look: look });
+                    let look = Self::look(candidates, cx, move |v, found, cx| v.settle_click(found.map(event), cx));
+                    self.click = Some(Click { down: e.clone(), then: Vec::new(), _look: look });
                     return;
                 }
             }
         }
         self.press(e, cx);
+    }
+
+    /// The click that waits, if one does, was on this link, or on none: a click like any other. Then what
+    /// came after it.
+    fn settle_click(&mut self, link: Option<TerminalEvent>, cx: &mut Context<Self>) {
+        let Some(click) = self.click.take() else { return };
+        match link {
+            Some(link) => cx.emit(link),
+            None => self.press(&click.down, cx),
+        }
+        for input in click.then {
+            input(self, cx);
+        }
+    }
+
+    /// What the mouse does goes behind a click that waits.
+    fn after_click(&mut self, cx: &mut Context<Self>, input: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {
+        match &mut self.click {
+            Some(click) => click.then.push(Box::new(input)),
+            None => input(self, cx),
+        }
     }
 
     /// A click that is not on a link or the scrollbar: the program's, or it selects.
@@ -741,7 +759,17 @@ impl TerminalView {
         self.flush(cx);
     }
 
-    /// No button is down any more, and the program is told nothing.
+    /// The mouse is someone else's now: whatever it held here is released where it was last.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.settle_click(None, cx);
+        self.cancel_drag();
+        let (at, modifiers) = (self.reported_at, self.modifiers);
+        while let Some(button) = self.reported.last() {
+            self.release(*button, at, &modifiers, cx);
+        }
+    }
+
+    /// The program that was told of buttons is gone: another is told nothing.
     fn forget_buttons(&mut self) {
         self.reported.clear();
         self.mouse_encoder.reset();
@@ -758,6 +786,12 @@ impl TerminalView {
             self.hover = hover;
         }
         self.modifiers = e.modifiers;
+        let e = e.clone();
+        self.after_click(cx, move |v, cx| v.moved(&e, inside, cx));
+    }
+
+    /// What a move of the mouse does to what it holds, and in the program.
+    fn moved(&mut self, e: &MouseMoveEvent, inside: bool, cx: &mut Context<Self>) {
         // released where nobody told us (`dragging` is about the left button only)
         while e.pressed_button.is_none()
             && let Some(button) = self.reported.last()
@@ -791,10 +825,6 @@ impl TerminalView {
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
-        if let Some(click) = self.click.as_mut().filter(|c| c.down.button == e.button) {
-            click.up = Some(e.clone());
-            return;
-        }
         // only the button that went up: others may still be down
         if let Some(button) = program_button(e.button).filter(|b| self.reported.contains(b)) {
             self.release(button, e.position, &e.modifiers, cx);
@@ -1405,13 +1435,15 @@ impl gpui_kit::Element for TerminalElement {
         let view = self.view.clone();
         window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
             if phase.bubble() {
-                view.update(cx, |v, cx| v.mouse_up(e, cx));
+                let e = e.clone();
+                view.update(cx, |v, cx| v.after_click(cx, move |v, cx| v.mouse_up(&e, cx)));
             }
         });
         let (view, over) = (self.view.clone(), hitbox.clone());
         window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
             if phase.bubble() && over.should_handle_scroll(window) {
-                view.update(cx, |v, cx| v.wheel(e, cx));
+                let e = e.clone();
+                view.update(cx, |v, cx| v.after_click(cx, move |v, cx| v.wheel(&e, cx)));
                 cx.stop_propagation();
             }
         });

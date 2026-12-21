@@ -1316,18 +1316,12 @@ link_parse_command :: proc(raw: string, caller: Caller, user_file := false) -> (
 // against the checkout on its screen (ui_web_file_args), or why not; one that names none is as sent.
 @(private = "file")
 link_web_handles :: proc(raw: string, command: json.Value) -> (out, err: string) {
-	handle :: proc(v: json.Value) -> bool {
-		s := string(v.(json.String) or_else "")
-		if len(s) < 33 || s[0] != '@' || (len(s) > 33 && s[33] != '/') do return false
-		for c in transmute([]u8)s[1:33] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do return false
-		return true
-	}
+	if !ui_web_names_handle(command) do return raw, ""
 	args, _ := command.(json.Object)
-	named := false
-	for k in ([]string{"path", "from", "to", "cwd"}) do named ||= handle(args[k])
-	if paths, ok := args["paths"].(json.Array); ok do for v in paths do named ||= handle(v)
-	if !named do return raw, ""
-	if !ui_web_file_args(string(args["type"].(json.String) or_else ""), args) do return "", "File unavailable or checkout changed. Refresh and try again."
+	// asked again after: a command that takes one handle, given another beside it
+	if !ui_web_file_args(string(args["type"].(json.String) or_else ""), args) || ui_web_names_handle(args) {
+		return "", "File unavailable, checkout changed, or the command takes no file handle. Refresh and try again."
+	}
 	text, merr := json.marshal(args, {}, context.temp_allocator)
 	if merr != nil do return "", "invalid command"
 	return string(text), ""

@@ -1423,7 +1423,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 			mid, _, ok := mod_command_parse_type(mc.cmd_type)
 			if !ok || mid != caller.mod_id do return false
 		}
-		if re, is_re := cmd.(Mod_Report_Error); is_re && re.mod_id != "" && re.mod_id != caller.mod_id do return false
+		if re, is_re := cmd.(Mod_Report_Error); is_re && (re.has_mod_id || re.mod_id != "") && re.mod_id != caller.mod_id do return false
 	}
 	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only

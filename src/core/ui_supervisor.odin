@@ -462,6 +462,9 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 	ui_sup.sent_look, ui_sup.sent_light = strings.clone(look), light
 }
 
+// The most of a diff a Lua host's view holds: ui.diff's text is one string of its tree (uiir).
+UI_LUA_DIFF_MAX :: uiir.MAX_TEXT - 512
+
 // view.full (first) or view.delta: the selectors whose JSON changed since the host had them.
 @(private = "file")
 ui_supervisor_views :: proc() {
@@ -587,7 +590,7 @@ ui_window_view_free :: proc() {
 
 // ---- the control_plane section: the core's control plane, to its window ----
 
-FEATURE_CONTROL_PLANE :: "control_plane_v4" // the core sends a window link the control_plane section
+FEATURE_CONTROL_PLANE :: "control_plane_v5" // the core sends a window link the control_plane section
 SECTION_CONTROL_PLANE :: "control_plane"
 
 // The window's (with a separate core): the core's control plane as the state stream last carried it
@@ -1163,6 +1166,34 @@ ui_web_project_file :: proc(root, name: string, create: ^bool = nil) -> string {
 	return ""
 }
 
+// Whether s has the shape of a browser's handle: "@<32 hex>" or "@<32 hex>/rel" (ui_web_root_id).
+@(private)
+ui_web_is_handle :: proc(s: string) -> bool {
+	if len(s) < 33 || s[0] != '@' || (len(s) > 33 && s[33] != '/') do return false
+	for c in transmute([]u8)s[1:33] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') do return false
+	return true
+}
+
+// Whether an argument that names a path, at any depth (path, paths, source_path, project_cwd…), is a
+// browser's handle. Text that only looks like one (a prompt, a comment) is not looked at.
+@(private)
+ui_web_names_handle :: proc(v: json.Value, key := "") -> bool {
+	#partial switch x in v {
+	case json.String:
+		switch key[strings.last_index_byte(key, '_') + 1:] {
+		case "path", "paths", "from", "to", "cwd", "cwds", "root", "base", "dir", "file", "files", "folder":
+			return ui_web_is_handle(string(x))
+		}
+	case json.Array:
+		for e in x do if ui_web_names_handle(e, key) do return true
+	case json.Object:
+		for k, e in x do if ui_web_names_handle(e, k) do return true
+	}
+	return false
+}
+
+// A browser's arguments, each handle replaced by the path it stands for, checked against the checkout
+// on its screen. False: one is not what the command takes. A command not listed here takes none.
 @(private)
 ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 	args := args
@@ -1183,7 +1214,7 @@ ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 		checkout_key = "cwd"
 	case "worktree_session", "files_set_root", "worktree_cleanup": checkout_key = "path"
 	case "restore_path": keys = {}
-	case: return true
+	case: return !ui_web_names_handle(args) // it takes none: never read as a relative path
 	}
 	root := ui_web_files_root()
 	if root == "" || ui_view_hash(root) != viewer.explorer_hash do return false
@@ -2150,8 +2181,7 @@ web_diff_done :: proc(c: Changes_Diff_Done) {
 		v.notice = strings.clone(uv_red(cut_utf8(c.err, 1024), window))
 		return
 	}
-	// a Lua tree's text is bounded (uiir); a view.subscribe client's by the stream
-	limit := rt == viewer && view_stream_active() ? VIEW_DIFF_MAX : uiir.MAX_TEXT - 512
-	v.diff = strings.clone(cut_utf8(uv_red(cut_utf8(c.text, limit), window), limit))
-	if len(c.text) > limit do v.notice = strings.clone("Diff truncated. Open the file to see more.")
+	// whoever reads it: each projection cuts it to what its client holds (Ui_View_Scope.diff_max)
+	v.diff = strings.clone(cut_utf8(uv_red(cut_utf8(c.text, VIEW_DIFF_MAX), window), VIEW_DIFF_MAX))
+	if len(c.text) > VIEW_DIFF_MAX do v.notice = strings.clone(DIFF_TRUNCATED)
 }

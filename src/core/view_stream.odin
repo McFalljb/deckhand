@@ -25,6 +25,9 @@ package core
 //   and queued_answers, the user's drafted replies) never go to a mod's stream ("trust":"mod", a
 //   downgrade only: view_stream_bundled_only); view.full names them so a window that feeds a mod's
 //   context from its own stream strips them too.
+// - Nor does a mod's stream hold what the user looks at in files: the selected change and its diff,
+//   the project search's hits (Ui_View_Scope.mod). They outlive a subscribe (Viewer_Runtime), so the
+//   projection leaves them out, whatever was selected or searched before the downgrade.
 // - What moved without a command (window_state_changed, a tick's work) marks the stream dirty
 //   (window_link_dirty -> view_stream_mark_dirty): the next flush, a tick's, sends its delta.
 // - One stream per link (a link is one client): a link that went, or another one now, drops it.
@@ -145,7 +148,7 @@ view_stream_compact :: proc() -> bool {return view_stream.serial != 0 && view_st
 
 // The scope the stream projects with: its link's redaction, its profile and platform.
 view_stream_scope :: proc(vs: ^View_Stream, cached := true) -> Ui_View_Scope {
-	scope := Ui_View_Scope{web = vs.web, hub = vs.hub, profile = vs.profile, platform = vs.platform, library = &vs.library}
+	scope := Ui_View_Scope{web = vs.web, hub = vs.hub, profile = vs.profile, platform = vs.platform, library = &vs.library, mod = vs.caller.kind == .Mod, diff_max = VIEW_DIFF_MAX}
 	if cached do scope.cache = &vs.cache
 	if !vs.web && !vs.hub && len(state.usage) > 0 do scope.usage_as_of = time.to_unix_seconds(time.now())
 	return scope
@@ -211,9 +214,10 @@ Search_Project :: struct {
 
 EXPLORER_PAGE_LAST :: (FILES_ROWS_MAX - 1) / UI_VIEW_EXPLORER_PAGE_MAX
 SEARCH_PROJECT_MAX :: 4096
-// The most of one diff a direct client gets (about CHANGES_LINES_STEP lines): the whole files
-// selector goes again whenever it moves.
+// The most of one diff the viewer keeps and a direct client gets (about CHANGES_LINES_STEP lines):
+// the whole files selector goes again whenever it moves. A Lua host gets UI_LUA_DIFF_MAX of it.
 VIEW_DIFF_MAX :: 256 * 1024
+DIFF_TRUNCATED :: "Diff truncated. Open the file to see more."
 
 // The attached window's or browser's own user only (caller_may): nobody else has a view here.
 viewer_apply :: proc(cmd: Command, caller: Caller) -> Result {

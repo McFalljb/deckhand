@@ -212,8 +212,9 @@ term_stream_message :: proc(type: string, obj: json.Object, id: string) {
 
 // n DATA bytes sent on channel never reach the window (a snapshot replaced them in the transport:
 // window_link_send_frame), so it never credits them: taken as its CREDIT, for a stream of ours and
-// for a relayed one (whose core counts them too). Main thread.
+// for a relayed one (whose core counts what it sent: machine_term_undelivered). Main thread.
 term_stream_undelivered :: proc(channel: u32, n: int) {
+	if machine_term_undelivered(channel, n) do return
 	credit: [4]u8
 	endian.put_u32(credit[:], .Little, u32(n))
 	term_stream_frame({channel = channel, kind = u8(cw.Kind.Credit), payload = credit[:]})

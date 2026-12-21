@@ -11,9 +11,11 @@ import "core:encoding/endian"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import cw "../corewire"
+import "../trust"
 
 // A release build (-define:DECKHAND_TEST_HOOKS=false) compiles _test files too, and these tests
 // use helpers that exist only with the test hooks: the whole file is behind them.
@@ -520,6 +522,128 @@ route_term_relay :: proc(t: ^testing.T) {
 	// a tab with no terminal, or a local id with no terminal: refused at once
 	rt_window_send(cw.JSON_CHANNEL, .Data, fmt.tprintf(`{{"v":1,"type":"term.attach","id":"t2","tab_id":%d,"history_lines":0}}`, (u64(3) << 40) | 999))
 	testing.expect(t, len(machine_relays()) == 0 && strings.contains(rt_win[len(rt_win) - 1].payload, "error"), "no such terminal")
+}
+
+// Credit belongs to the remote whose DATA it is for. The window's channel outlives the link: what the
+// old remote sent and the window has not read is no credit for the new one, whether the new one's
+// snapshot replaces it in the transport or the window reads and credits it later. The new remote's
+// own bytes are credited there exactly, either way.
+@(test)
+route_relay_credit_stays_with_its_remote :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, tid := rt_begin()
+	defer rt_end_test()
+	// a window over a socket with small buffers: DATA waits in the transport
+	core_detach_window()
+	fds: [2]posix.FD
+	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK) do return
+	testing.expect(t, core_attach_window_sock(fds[0], nil, trust.peer_read(fds[0])))
+	win: cw.Sock_Transport
+	cw.sock_open(&win, fds[1])
+	defer cw.sock_destroy(&win)
+	small := i32(8 * 1024)
+	for fd in fds do for opt in ([]posix.Sock_Option{.SNDBUF, .RCVBUF}) do posix.setsockopt(fd, posix.SOL_SOCKET, opt, &small, size_of(small))
+	send :: proc(win: ^cw.Sock_Transport, channel: u32, kind: cw.Kind, payload: string) {
+		assert(cw.sock_send(win, channel, kind, transmute([]u8)payload) == .None)
+		cw.sock_flush(win)
+		window_link_pump()
+	}
+	credit :: proc(win: ^cw.Sock_Transport, channel: u32, n: int) {
+		b: [4]u8
+		endian.put_u32(b[:], .Little, u32(n))
+		send(win, channel, .Credit, string(b[:]))
+	}
+	// The window reads all there is: its DATA bytes.
+	read :: proc(win: ^cw.Sock_Transport, channel: u32) -> (data: int) {
+		for {
+			window_link_io()
+			_, left := window_link_fd()
+			f, err := cw.sock_recv(win)
+			if err == .Empty {
+				if !left do return
+				continue
+			}
+			assert(err == .None)
+			if f.channel == channel && f.kind == u8(cw.Kind.Data) do data += len(f.payload)
+		}
+	}
+	// What was credited on the machine's channels since last asked.
+	credited :: proc(t: ^testing.T, remote: u32) -> (n: int) {
+		for f in machine_test_links.frames {
+			if f.kind == .Credit {
+				testing.expect_value(t, f.channel, remote)
+				x, _ := endian.get_u32(f.payload, .Little)
+				n += int(x)
+			}
+			delete(f.payload)
+		}
+		clear(&machine_test_links.frames)
+		return
+	}
+	attached :: proc(remote: u32) {
+		machine_term_json(3, "term.attached", fmt.tprintf(`{{"type":"term.attached","id":"%s","tab_id":10,"channel":%d,"offset":0}}`, json_path(rt_last_text(), "id"), remote))
+	}
+	burst :: proc(remote: u32, frames: int) -> int {
+		chunk := make([]u8, 32 * 1024, context.temp_allocator)
+		for _ in 0 ..< frames do machine_term_frame(3, {channel = remote, kind = u8(cw.Kind.Data), payload = chunk})
+		return frames * len(chunk)
+	}
+	vt := snapshot_pack({format = SNAPSHOT_VT, cols = 80, rows = 24, inexact = true}, transmute([]u8)string("hi"), context.temp_allocator)
+	snapshot :: proc(remote: u32, vt: []u8) {machine_term_frame(3, {channel = remote, kind = u8(cw.Kind.Snapshot), payload = vt})}
+
+	send(&win, cw.JSON_CHANNEL, .Data, fmt.tprintf(`{{"v":1,"type":"term.attach","id":"t1","tab_id":%d,"history_lines":0}}`, tid))
+	if !testing.expect_value(t, len(machine_relays()), 1) do return
+	rel := machine_relays()[0]
+	remote := u32(7)
+	attached(remote)
+	reclaims := 0
+	for snapshot_first in ([]bool{true, false, true}) {
+		rel.snaps = 0 // not what is tested: RELAY_SNAPS_PER_SEC
+		old := burst(remote, 8)
+		testing.expect_value(t, rel.in_flight, old)
+		machine_route_down(3)
+		remote += 1
+		machine_route_up(3)
+		attached(remote)
+		testing.expect(t, rel.remote == remote && rel.in_flight == 0, "nothing of the new remote's is on its way")
+		waiting := old
+		if snapshot_first {
+			snapshot(remote, vt)
+			testing.expect(t, rel.stale < old, "sometimes: the snapshot replaced queued DATA of the old remote")
+			testing.expect_value(t, credited(t, remote), 0) // none of it is the new remote's
+			testing.expect_value(t, rel.in_flight, 0)
+			waiting = rel.stale
+		}
+		fresh := burst(remote, 1)
+		testing.expect_value(t, rel.in_flight, fresh)
+		got := read(&win, rel.channel)
+		testing.expect_value(t, got, waiting + fresh) // exact: what the window has is what is counted
+		// credited in two parts, the first ending inside the new remote's bytes
+		credit(&win, rel.channel, waiting + 100)
+		testing.expect_value(t, credited(t, remote), 100)
+		testing.expect_value(t, rel.in_flight, fresh - 100)
+		credit(&win, rel.channel, fresh - 100)
+		testing.expect_value(t, credited(t, remote), fresh - 100)
+		testing.expect(t, rel.in_flight == 0 && rel.stale == 0, "all taken")
+
+		// its own DATA replaced by its own snapshot: credited there, and only once
+		sent := burst(remote, 8)
+		snapshot(remote, vt)
+		back := credited(t, remote)
+		if back > 0 do reclaims += 1
+		testing.expect_value(t, rel.in_flight, sent - back)
+		got = read(&win, rel.channel)
+		testing.expect_value(t, got, sent - back)
+		credit(&win, rel.channel, got)
+		testing.expect_value(t, credited(t, remote), got)
+		credit(&win, rel.channel, 1 << 20) // more than it was sent: nobody's
+		testing.expect(t, credited(t, remote) == 0 && rel.in_flight == 0 && rel.stale == 0, "never under zero")
+	}
+	testing.expect(t, reclaims > 0, "sometimes: a snapshot replaced its own remote's DATA")
+	// output the link does not take is not in flight: attached again, from a fresh snapshot
+	cw.sock_close(window_link_for_test().sock)
+	burst(remote, 1)
+	testing.expect(t, rel.in_flight == 0 && rel.remote == 0 && rel.retry_at != {}, "a frame that never went")
 }
 
 @(private = "file")

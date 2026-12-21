@@ -338,6 +338,22 @@ mod_reports_its_own_errors_without_display :: proc(t: ^testing.T) {
 	testing.expect(t, !caller_may(me, Mod_Register_Action{action_id = "a", title = "A"}), "the rest still asks for display")
 	testing.expect(t, !caller_may({kind = .Mod, mod_caps = MOD_CAPS_ALL}, Mod_Report_Error{error = "x"}), "no mod id: nothing")
 
+	// on the wire: an empty mod_id is a wrong one, not one left out
+	wire :: proc(raw: string, me: Caller) -> Result {
+		cmd, err := parse_command(raw, context.temp_allocator)
+		return err != "" ? fail(err) : run_command(cmd, me)
+	}
+	for raw in ([]string{`{"type":"mod_report_error","mod_id":"","error":"boom"}`, `{"type":"mod_report_error","mod_id":"","kind":"ok","error":""}`, `{"type":"mod_report_error","mod_id":"other","error":"boom"}`, `{"type":"mod_report_error","mod_id":null,"error":"boom"}`}) {
+		testing.expectf(t, !wire(raw, me).ok, "refused: %s", raw)
+		testing.expect_value(t, mod_host.mods["reader"].error_count, 0)
+	}
+	for raw in ([]string{`{"type":"mod_report_error","error":"boom"}`, `{"type":"mod_report_error","mod_id":"reader","error":"boom"}`}) {
+		r := wire(raw, me)
+		testing.expectf(t, r.ok && strings.contains(r.data, `"mod_id":"reader"`), "its own: %s: %s", raw, r.error)
+		testing.expect_value(t, mod_host.mods["reader"].error_count, 1)
+		testing.expect(t, wire(`{"type":"mod_report_error","kind":"ok","error":""}`, me).ok && mod_host.mods["reader"].error_count == 0, "and resets it")
+	}
+
 	for i in 1 ..= MOD_BLAME_LIMIT {
 		r := run_command(Mod_Report_Error{error = "theirs", mod_id = "other"}, me)
 		testing.expect(t, !r.ok, "another mod's: refused")

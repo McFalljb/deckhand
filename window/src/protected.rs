@@ -297,14 +297,26 @@ pub fn capability_text(name: &str) -> Option<(&'static str, bool)> {
 
 /// `text` as written, with every character that would be invisible, or would reorder the ones
 /// around it, spelled out: what the user reads is what is there.
-fn visible(text: &str) -> String {
+fn visible_text(text: &str, allow_newline: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        let hidden = c != '\n' && c.is_control()
+        let hidden = (c != '\n' || !allow_newline) && c.is_control()
+            || (!allow_newline && c != ' ' && c.is_whitespace())
             || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}');
         if hidden { out.extend(c.escape_unicode()) } else { out.push(c) }
     }
     out
+}
+
+fn visible(text: &str) -> String {
+    visible_text(text, true)
+}
+
+/// [`visible`] for a file path on one line: preserves ASCII spaces verbatim and escapes control or
+/// non-space whitespace characters so distinct paths (e.g. `notes\tdraft.md` vs `notes draft.md`)
+/// stay distinguishable and cannot break lines.
+fn one_line_path(text: &str) -> String {
+    visible_text(text, false)
 }
 
 /// [`visible`] for a name, a version or another fact of one line: every run of white space, line
@@ -1063,7 +1075,7 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
                 .children(caps)
         }
         Prompt::Quit(q) => column
-            .when(!q.unsaved.is_empty(), |el| el.child("These files have unsaved changes. Closing now loses them:").children(q.unsaved.iter().map(|f| div().pl(px(10.)).child(one_line(f)))))
+            .when(!q.unsaved.is_empty(), |el| el.child("These files have unsaved changes. Closing now loses them:").children(q.unsaved.iter().map(|f| div().pl(px(10.)).child(one_line_path(f)))))
             .when(q.job_draft, |el| el.child("The job you are editing is not saved. Closing now loses it."))
             .when(q.sessions_run_on, |el| el.child("Your sessions keep running: Deckhand's background core keeps your sessions and jobs going after the window closes.")),
     }
@@ -1789,5 +1801,9 @@ mod tests {
         assert_eq!(visible("a\u{202e}b\u{200b}c\r\u{1b}[2K\t"), r"a\u{202e}b\u{200b}c\u{d}\u{1b}[2K\u{9}");
         assert_eq!(Origin::Mod("Bundled\u{2066}".into()).label(), r"Third-Party Mod: Bundled\u{2066}");
         assert_eq!([Origin::Bundled, Origin::UserOverride, Origin::Remote("studio".into())].map(|o| o.label()), ["Bundled", "User Override", "Remote: studio"]);
+        assert_ne!(one_line_path("notes\tdraft.md"), one_line_path("notes draft.md"));
+        assert_ne!(one_line_path("notes  draft.md"), one_line_path("notes draft.md"));
+        assert_eq!(one_line_path("notes\tdraft\n.md"), r"notes\u{9}draft\u{a}.md");
+        assert_eq!(one_line_path("notes draft.md"), "notes draft.md");
     }
 }

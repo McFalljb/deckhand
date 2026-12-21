@@ -11,12 +11,13 @@ use gpui::{
 #[cfg(any(test, feature = "headless-renderer"))]
 use image::RgbaImage;
 use objc2::{Message, rc::Retained, runtime::ProtocolObject};
-use objc2_core_foundation::{CFRetained, CGSize};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CGSize}; // DECKHAND: cache attributes
 use objc2_core_graphics::{CGColorSpace, kCGColorSpaceDisplayP3};
 use objc2_core_video::{
     CVMetalTexture, CVMetalTextureCache, CVMetalTextureGetTexture, CVPixelBufferGetHeight,
     CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
     CVPixelBufferGetWidthOfPlane, kCVPixelFormatType_32BGRA, // DECKHAND: BGRA8 IOSurface support
+    kCVMetalTextureCacheMaximumTextureAgeKey, // DECKHAND: flushes that evict at once
     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVReturnSuccess,
 };
 use objc2_foundation::{NSRange, NSString};
@@ -158,6 +159,11 @@ pub struct MetalRenderer {
     pub(crate) instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     pub(crate) sprite_atlas: Arc<MetalAtlas>,
     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
+    // DECKHAND: Whether this frame drew a surface, whether the cache may still hold one no frame
+    // needs, and what every frame in flight that samples one has a clone of.
+    drew_surfaces: bool,
+    surfaces_cached: bool,
+    surface_frames: Arc<()>,
     /// Offscreen render target reused across `render_scene` calls when
     /// rendering headlessly without reading pixels back.
     #[cfg(any(test, feature = "headless-renderer"))]
@@ -397,9 +403,21 @@ impl MetalRenderer {
         let sprite_atlas = Arc::new(MetalAtlas::new(device.clone(), supports_shared_storage));
         crate::fast::dynamic_textures::init(device.clone(), supports_shared_storage);
         let mut cache = ptr::null_mut();
-        // SAFETY: The output pointer is writable and both optional attribute dictionaries are absent.
+        // DECKHAND: Without an age limit a flush drops every unused texture. By default it leaves
+        // those used in the last second, and a window that rests then has no later one.
+        // SAFETY: The key is a constant of CoreVideo's.
+        let max_age = unsafe { kCVMetalTextureCacheMaximumTextureAgeKey };
+        let attributes = CFDictionary::<CFString, CFNumber>::from_slices(&[max_age], &[&*CFNumber::new_i32(0)]);
+        // SAFETY: The output pointer is writable, the cache attributes are the key's CFNumber, and
+        // the optional texture attributes are absent.
         let status = unsafe {
-            CVMetalTextureCache::create(None, None, &device, None, ptr::NonNull::from(&mut cache))
+            CVMetalTextureCache::create(
+                None,
+                Some(attributes.as_opaque()),
+                &device,
+                None,
+                ptr::NonNull::from(&mut cache),
+            )
         };
         anyhow::ensure!(
             status == kCVReturnSuccess,
@@ -436,6 +454,10 @@ impl MetalRenderer {
             instance_buffer_pool,
             sprite_atlas,
             core_video_texture_cache,
+            // DECKHAND:
+            drew_surfaces: false,
+            surfaces_cached: false,
+            surface_frames: Arc::default(),
             #[cfg(any(test, feature = "headless-renderer"))]
             headless_render_target: None,
         })
@@ -482,7 +504,20 @@ impl MetalRenderer {
     }
 
     pub fn destroy(&self) {
-        // nothing to do
+        self.core_video_texture_cache.flush(0); // DECKHAND: no surface outlives its window
+    }
+
+    /// DECKHAND: The cache keeps a surface's texture, and with it the IOSurface, until a flush finds
+    /// it unused: a closed tab's would stay for good. Called with this frame's textures made and
+    /// held, so it drops those of earlier frames only; and on after the last frame with a surface,
+    /// until none of them is in flight. What this returns stays with the frame until it completes.
+    fn flush_surface_textures(&mut self) -> Option<Arc<()>> {
+        let drew = mem::take(&mut self.drew_surfaces);
+        if drew || self.surfaces_cached {
+            self.surfaces_cached = drew || Arc::get_mut(&mut self.surface_frames).is_none();
+            self.core_video_texture_cache.flush(0);
+        }
+        drew.then(|| self.surface_frames.clone())
     }
 
     pub fn draw(&mut self, scene: &Scene) {
@@ -582,9 +617,14 @@ impl MetalRenderer {
             &mut surface_textures,
         )?;
 
+        let surface_frame = self.flush_surface_textures(); // DECKHAND:
         let instance_buffer_pool = self.instance_buffer_pool.clone();
         let atlas_frame = self.sprite_atlas.begin_frame();
-        let frame_resources = Cell::new(Some((writer.finish(), surface_textures, atlas_frame)));
+        let frame_resources = Cell::new(Some((
+            writer.finish(),
+            (surface_textures, surface_frame), // DECKHAND: dropped in this order
+            atlas_frame,
+        )));
         let block = RcBlock::new(
             move |_: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                 if let Some((instance_buffer, _surface_textures, atlas_frame)) =
@@ -1243,6 +1283,7 @@ impl MetalRenderer {
         if surfaces.is_empty() {
             return Ok(());
         }
+        self.drew_surfaces = true; // DECKHAND:
 
         // DECKHAND: Support both NV12 (`420YpCbCr8BiPlanarFullRange`) and zero-copy BGRA8 (`32BGRA`).
         // Bind the shared `SurfaceBounds` vertex buffer once; switch pipeline state only when format changes.

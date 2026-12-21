@@ -16,6 +16,7 @@ import {
 	agentProfilesSignature,
 	discoverDeckhandResources,
 	registerDeckhandAgents,
+	resolveSubagentWaitTool,
 	type DeckhandAgentSpecsOptions,
 	type ModelRef,
 	type RegisterSummary,
@@ -88,8 +89,20 @@ export default function deckhandAgents(pi: any) {
 	let lastProjectTrusted: boolean | undefined;
 	let lastParentModel: string | undefined;
 	let lastAvailSig: string | undefined;
+	let lastWaitTool: string | undefined;
 	let lastSig: string | undefined;
 	let lastShadowed = ""; // the shadowed-profiles warning as last shown
+
+	const currentWaitTool = (): string => {
+		if (typeof pi?.getAllTools !== "function") return resolveSubagentWaitTool();
+		try {
+			const listed = pi.getAllTools();
+			if (!Array.isArray(listed)) return resolveSubagentWaitTool();
+			return resolveSubagentWaitTool(new Set(listed.map((t: any) => t?.name).filter((n: unknown): n is string => typeof n === "string")));
+		} catch {
+			return resolveSubagentWaitTool();
+		}
+	};
 
 	/** Shows the warning about shadowed profiles once per distinct text, and again after they clear or the session ends. */
 	const warnShadowed = (ctx?: any) => {
@@ -110,6 +123,7 @@ export default function deckhandAgents(pi: any) {
 		const pModel = parentModelKey(ctx);
 		const availableModels = extractAvailableModels(ctx);
 		const availSig = availableModelsSignature(availableModels);
+		const waitTool = currentWaitTool();
 		// Capture the profile signature BEFORE reading profiles so an edit that lands mid-read
 		// is never absorbed into lastSig and skipped on the next turn.
 		const sig = agentProfilesSignature(notesDir, cwd, projectTrusted);
@@ -130,6 +144,7 @@ export default function deckhandAgents(pi: any) {
 		lastProjectTrusted = projectTrusted;
 		lastParentModel = pModel;
 		lastAvailSig = availSig;
+		lastWaitTool = waitTool;
 		lastSig = sig;
 	};
 
@@ -139,6 +154,7 @@ export default function deckhandAgents(pi: any) {
 		const projectTrusted = ctx?.isProjectTrusted?.() === true;
 		const pModel = parentModelKey(ctx);
 		const availSig = availableModelsSignature(extractAvailableModels(ctx));
+		const waitTool = currentWaitTool();
 		const sig = agentProfilesSignature(notesDir, cwd, projectTrusted);
 		if (
 			active &&
@@ -147,6 +163,7 @@ export default function deckhandAgents(pi: any) {
 			projectTrusted === lastProjectTrusted &&
 			pModel === lastParentModel &&
 			availSig === lastAvailSig &&
+			waitTool === lastWaitTool &&
 			sig === lastSig
 		) {
 			warnShadowed(ctx);
@@ -177,6 +194,7 @@ export default function deckhandAgents(pi: any) {
 		lastProjectTrusted = undefined;
 		lastParentModel = undefined;
 		lastAvailSig = undefined;
+		lastWaitTool = undefined;
 		lastSig = undefined;
 		lastShadowed = "";
 	});

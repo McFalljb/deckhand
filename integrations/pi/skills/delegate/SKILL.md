@@ -8,12 +8,8 @@ description: Split work into self-contained tasks and run them as parallel backg
 You are the parent session. Children start fresh: they never see this conversation, only the
 task text you give them.
 
-## 0. Make the tool available
-If only `subagents_enable` is listed (not `subagent`), call `subagents_enable({})` once; the
-`subagent` tool is available on the next request. Delegation within the user's approved scope
-is authorized by AGENTS.md.
-
 ## 1. Pick the right agent
+Delegation within the user's approved scope is authorized by AGENTS.md.
 - `deckhand.worker` — self-contained implementation, multi-file repo investigations, read-only system/log diagnosis, long runs (builds, tests, backfills).
 - `deckhand.researcher` — deep external research across web, official docs, RFCs, papers, conference talks, benchmarks, and postmortems (see skill `research`).
 - `deckhand.reviewer` — fresh-context, read-only adversarial code/design review (see skill `adversarial-review`).
@@ -32,7 +28,7 @@ Pass it as `cwd`. Read-only investigations, research, reviews, and simplificatio
 
 ## 3. Write a complete brief
 Fill every section; "none" is a valid answer, a missing section is not. Workers already get their
-standard rules, `bash_bg`/`bg_wait` lifecycle (long builds in the background, collected before the
+standard rules, `bash_bg`/`subagent_wait` lifecycle (long builds in the background, collected before the
 report), `contact_supervisor`, and report format from their
 agent prompt — don't repeat that boilerplate in the brief.
 ```markdown
@@ -64,15 +60,15 @@ subagent({ agent: "deckhand.worker", task: "<brief>", cwd: "<worktree>", async: 
 - Tell the user in one line per worker what is running (worktree, branch, run id). Then keep working or end your turn. Each completion arrives as a background notification; do not poll or sleep.
 
 ## 5. While they run
-- Check: `subagent({ action: "status", id })`, or `options: { view: "transcript", lines: 80 }`.
-- Redirect a running worker: `subagent({ action: "steer", id, message })`.
-- Answer supervisor questions with `subagent_supervisor({ action: "reply", replyTo, message })` (ask the user about material choices).
-- Stop: `subagent({ action: "stop", id })`.
+- Check: `subagent_status({ id })`, or `subagent_status({ id, view: "transcript", lines: 80 })`.
+- Redirect a running worker: `subagent_steer({ id, message })`.
+- Answer supervisor questions with `subagent_reply({ replyTo, message })` (ask the user about material choices).
+- Stop: `subagent_stop({ id })`.
 - The user can also inspect live structured **Subagent cards** in Deckhand's right sidebar (click to peek/open transcript, inline **Steer…** / **Reply to supervisor…** / **Resume…**, **Re-run**, **Open Changes / Diff**, **Interrupt** / **Stop**, and collapsible workflow/nested trees).
 
 ## 6. Collect and verify
-- Check every worker's claims yourself: `git -C <wt> log --oneline origin/main..`, `git -C <wt> diff --stat origin/main..`. A report without exact check commands and results is not done: send it back with `resume`.
+- Check every worker's claims yourself: `git -C <wt> log --oneline origin/main..`, `git -C <wt> diff --stat origin/main..`. A report without exact check commands and results is not done: send it back with `subagent_resume`.
 - Relay briefly to the user: what changed, commits, test evidence, and open risks.
 - Follow-ups, accepted review fixes, and CI fixes go to the **same** worker:
-  `subagent({ action: "resume", id: "<worker run id>", message: "<follow-up brief>" })`.
+  `subagent_resume({ id: "<worker run id>", message: "<follow-up brief>" })`.
 - If a launch or child setup fails, report the exact error and worktree state. Do not quietly fall back.

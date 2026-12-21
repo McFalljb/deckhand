@@ -9,10 +9,7 @@ Invoke `deckhand.simplifier` either:
 - **Ad-hoc:** when an implementation, diff, or subsystem feels tangled, over-abstracted, or brittle.
 - **Automatically:** during adversarial review when round 2 still has multiple confirmed P0/P1 findings or structural/recurring issues (instead of launching a third patch round).
 
-## 1. Make the tool available
-If only `subagents_enable` is listed (not `subagent`), call `subagents_enable({})` once.
-
-## 2. Brief
+## 1. Brief
 ```markdown
 # Simplification review: <short change or subsystem name>
 
@@ -36,13 +33,13 @@ Your agent prompt's format: Root cause of complexity, Proposed simplification / 
 Tradeoffs & invariants preserved, Bounded implementation sketch, Verdict.
 ```
 
-## 3. Launch
+## 2. Launch
 ```ts
 subagent({ agent: "deckhand.simplifier", task: "<brief>", cwd: "<wt>", model: "<provider/id:high>", async: true })
 ```
 Prefer a strong reasoning model (ideally different from the original author) with fresh context. You can also configure `deckhand.simplifier`'s default `model`, `thinking`, `fallbackModels`, or `crossProvider: true` in `<main folder>/instructions/agents/simplifier.md` (YAML frontmatter, editable in **Atlas → Instructions & Skills → Subagent Profiles**).
 
-## 4. Act on the verdict
+## 3. Act on the verdict
 - Verify the simplifier's claims against the code and the original goal.
 - If `simplify` or `pivot` is compelling, present the proposal and tradeoffs to the user (or execute within approved scope via the worker if it's a pure internal simplification).
 - If `keep-current`, report why the complexity is essential and resolve only the remaining material findings with the user.

@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    overlay::{CONTEXT, DismissOverlay, OverlayEvent, OverlayId, OverlayKind, Overlays},
+    overlay::{CONTEXT, CommitOutcome, DismissOverlay, OverlayEvent, OverlayId, OverlayKind, Overlays},
     primitives::{Button, Input},
     theme::KitThemeExt as _,
 };
@@ -31,7 +31,7 @@ pub struct InlineEditRow {
     /// The Edit button's. The row keeps it, because the button is not drawn while editing and the
     /// focus comes back to it after.
     edit_focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<InlineEditEvent> for InlineEditRow {}
@@ -51,7 +51,12 @@ impl InlineEditRow {
                 cx.notify();
             }
         });
-        Self { label: label.into(), value: value.into(), input, overlays: overlays.clone(), editing: None, edit_focus: cx.focus_handle(), _subscriptions: [typed, closed] }
+        let released = cx.on_release_in(window, |this, window, cx| {
+            if let Some(id) = this.editing {
+                this.overlays.update(cx, |overlays, cx| overlays.release(id, window, cx));
+            }
+        });
+        Self { label: label.into(), value: value.into(), input, overlays: overlays.clone(), editing: None, edit_focus: cx.focus_handle(), _subscriptions: [typed, closed, released] }
     }
 
     pub fn value(&self) -> &SharedString {
@@ -85,9 +90,12 @@ impl InlineEditRow {
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.editing.take() else { return };
+        let Some(id) = self.editing else { return };
+        if let CommitOutcome::BlockedByChild(_) = self.overlays.update(cx, |overlays, cx| overlays.commit(id, window, cx)) {
+            return;
+        }
+        self.editing = None;
         let value = self.input.read(cx).value();
-        self.overlays.update(cx, |overlays, cx| overlays.commit(id, window, cx));
         if value != self.value {
             self.value = value.clone();
             cx.emit(InlineEditEvent::Saved(value));
@@ -107,7 +115,7 @@ impl Render for InlineEditRow {
         let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
         let row =
             h_flex().id("inline-edit").w_full().min_h(px(32.)).gap(px(s.sm)).text_size(px(t.md)).child(div().w(px(112.)).flex_none().text_color(p.text.secondary.hsla()).child(self.label.clone()));
-        if !self.is_editing() {
+        let Some(id) = self.editing else {
             return row.child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(self.value.clone())).child(
                 Button::new("inline-edit-start")
                     .label("Edit")
@@ -116,8 +124,10 @@ impl Render for InlineEditRow {
                     .track_focus(&self.edit_focus)
                     .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
             );
-        }
-        row.key_context(CONTEXT)
+        };
+        let focus = self.overlays.read(cx).focus_handle(id).cloned();
+        row.when_some(focus, |row, handle| row.track_focus(&handle))
+            .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
                 this.overlays.update(cx, |overlays, cx| overlays.escape(window, cx));
             }))

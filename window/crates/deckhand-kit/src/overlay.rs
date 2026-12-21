@@ -56,6 +56,16 @@ pub enum EscapeOutcome {
     KeptEditing(OverlayId),
 }
 
+/// What closing a layer as saved did.
+#[must_use = "a blocked commit leaves the layer open"]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CommitOutcome {
+    Committed,
+    /// This layer above it still holds a draft, so nothing closed: save or leave that one first.
+    BlockedByChild(OverlayId),
+    NotOpen,
+}
+
 /// The open layers, bottom first, and at most one "Discard changes?" above them all.
 #[derive(Clone, Default, Debug)]
 pub struct OverlayStack {
@@ -79,6 +89,18 @@ impl OverlayStack {
 
     pub fn is_dirty(&self, id: OverlayId) -> bool {
         self.layers.iter().any(|l| l.id == id && l.dirty)
+    }
+
+    /// The topmost layer above `id` that holds a draft: what stops `id` from being committed.
+    pub fn dirty_child(&self, id: OverlayId) -> Option<OverlayId> {
+        let i = self.position(id)?;
+        self.layers[i + 1..].iter().rfind(|l| l.dirty).map(|l| l.id)
+    }
+
+    /// Whether leaving `id` would lose a draft. Cancelling an inline edit is what discards its own,
+    /// so only the ones above it count.
+    fn loses_draft(&self, id: OverlayId) -> bool {
+        self.dirty_child(id).is_some() || self.layers.iter().any(|l| l.id == id && l.dirty && l.kind != OverlayKind::InlineEdit)
     }
 
     /// The layer whose unsaved changes the user is being asked about.
@@ -123,13 +145,11 @@ impl OverlayStack {
     }
 
     /// The close button, Cancel, or a click outside `id`: leaves it and everything above it, asking
-    /// first when any of them holds a draft. Cancelling an inline edit is what discards its draft,
-    /// so that never asks.
+    /// first when that would lose a draft.
     pub fn request_close(&mut self, id: OverlayId) -> EscapeOutcome {
         let Some(i) = self.position(id) else { return EscapeOutcome::Unhandled };
         let inline = self.layers[i].kind == OverlayKind::InlineEdit;
-        let above = if inline { i + 1 } else { i };
-        if self.layers[above..].iter().any(|l| l.dirty) {
+        if self.loses_draft(id) {
             self.discard = Some(id);
             self.check();
             return EscapeOutcome::ConfirmDiscard(id);
@@ -145,8 +165,27 @@ impl OverlayStack {
         Some(id)
     }
 
-    /// Closes `id` and everything above it without asking: its draft was saved, or is gone.
-    pub fn close(&mut self, id: OverlayId) -> bool {
+    /// Closes `id` because its work is saved. That says nothing about the drafts above it, such as a
+    /// row still being edited in a form, so one of those blocks it.
+    pub fn commit(&mut self, id: OverlayId) -> CommitOutcome {
+        match self.dirty_child(id) {
+            Some(child) => CommitOutcome::BlockedByChild(child),
+            None if self.close(id) => CommitOutcome::Committed,
+            None => CommitOutcome::NotOpen,
+        }
+    }
+
+    /// Takes out one layer whose owner is gone, and leaves the ones above it. A question about a
+    /// draft that went with it goes too.
+    fn remove(&mut self, id: OverlayId) -> Option<Overlay> {
+        let layer = self.layers.remove(self.position(id)?);
+        self.discard = self.discard.filter(|d| self.loses_draft(*d));
+        self.check();
+        Some(layer)
+    }
+
+    /// Closes `id` and everything above it, whatever they hold.
+    fn close(&mut self, id: OverlayId) -> bool {
         let Some(i) = self.position(id) else { return false };
         self.layers.truncate(i);
         self.discard = self.discard.filter(|d| self.is_open(*d));
@@ -224,9 +263,33 @@ impl Overlays {
         self.change(None, window, cx, OverlayStack::confirm_discard)
     }
 
-    /// Closes a layer whose work is saved.
-    pub fn commit(&mut self, id: OverlayId, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.change(Some(id), window, cx, |stack| stack.close(id))
+    /// Closes a layer whose work is saved, unless a layer above it holds a draft.
+    pub fn commit(&mut self, id: OverlayId, window: &mut Window, cx: &mut Context<Self>) -> CommitOutcome {
+        self.change(Some(id), window, cx, |stack| stack.commit(id))
+    }
+
+    /// Takes out the layer of an owner that was dropped while it was open. The focus moves only if
+    /// it was in there, to somewhere that is still drawn.
+    pub(crate) fn release(&mut self, id: OverlayId, window: &mut Window, cx: &mut Context<Self>) {
+        let above = self.stack.position(id).and_then(|i| self.stack.layers.get(i + 1)).map(|l| l.id);
+        let asked = self.stack.discard;
+        let (Some(layer), Some(gone)) = (self.stack.remove(id), self.focus.remove(&id)) else { return };
+        if asked.is_some()
+            && self.stack.discard.is_none()
+            && let Some(handle) = self.discard_focus.restore.take()
+        {
+            window.focus(&handle, cx);
+        }
+        if let Some(above) = above.and_then(|id| self.focus.get_mut(&id)) {
+            above.restore = gone.restore;
+        } else if window.focused(cx).is_none_or(|f| !f.is_rendered(window) || gone.handle.contains(&f, window)) {
+            let restore = gone.restore.filter(|h| h.is_rendered(window) && !gone.handle.contains(h, window));
+            if let Some(handle) = restore.or_else(|| self.focus_handle(self.stack.top()?.id).cloned()) {
+                window.focus(&handle, cx);
+            }
+        }
+        cx.emit(OverlayEvent::Closed { id, kind: layer.kind, committed: false });
+        cx.notify();
     }
 
     /// The focus handle of an open layer: its shell tracks it.
@@ -271,7 +334,7 @@ impl Overlays {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{EscapeOutcome::*, OverlayKind::*, *};
+    use super::{CommitOutcome::*, EscapeOutcome::*, OverlayKind::*, *};
 
     #[test]
     fn escape_cancels_the_inline_edit_before_the_form() {
@@ -327,8 +390,37 @@ mod tests {
         assert_eq!(stack.request_close(form), ConfirmDiscard(form));
     }
 
+    #[test]
+    fn a_form_is_not_committed_over_a_row_still_being_edited() {
+        let mut stack = OverlayStack::default();
+        let form = stack.open(Modal);
+        let row = stack.open(InlineEdit);
+        stack.set_dirty(row, true);
+        assert_eq!(stack.commit(form), BlockedByChild(row));
+        assert!(stack.is_open(form) && stack.is_dirty(row));
+        assert_eq!(stack.commit(row), Committed);
+        // A row opened and not typed in has nothing to lose.
+        stack.open(InlineEdit);
+        assert_eq!(stack.commit(form), Committed);
+        assert!(stack.layers().is_empty());
+        assert_eq!(stack.commit(form), NotOpen);
+    }
+
+    #[test]
+    fn a_layer_whose_owner_is_gone_takes_its_question_with_it() {
+        let mut stack = OverlayStack::default();
+        let form = stack.open(Modal);
+        let row = stack.open(InlineEdit);
+        stack.set_dirty(row, true);
+        assert_eq!(stack.request_close(form), ConfirmDiscard(form));
+        assert!(stack.remove(row).is_some());
+        assert_eq!(stack.discard_prompt(), None);
+        assert_eq!(stack.escape(), Closed(form));
+    }
+
     /// Every sequence of 5 operations over up to 3 layers. Escape touches the topmost layer only,
-    /// and nothing but "Discard", or cancelling an inline edit, ever loses a draft.
+    /// and a draft is lost only by "Discard", or with the very layer that was committed, cancelled
+    /// or replaced as an inline edit, or whose owner went away.
     #[test]
     fn no_sequence_loses_a_draft_silently() {
         #[derive(Clone, Copy, PartialEq, Debug)]
@@ -338,10 +430,26 @@ mod tests {
             Escape,
             Close(usize),
             Discard,
+            Commit(usize),
+            Remove(usize),
         }
-        const OPS: [Op; 9] = [Op::Open(Modal), Op::Open(InlineEdit), Op::Dirty(0), Op::Dirty(1), Op::Dirty(2), Op::Escape, Op::Close(0), Op::Close(1), Op::Discard];
+        const OPS: [Op; 13] = [
+            Op::Open(Modal),
+            Op::Open(InlineEdit),
+            Op::Dirty(0),
+            Op::Dirty(1),
+            Op::Dirty(2),
+            Op::Escape,
+            Op::Close(0),
+            Op::Close(1),
+            Op::Discard,
+            Op::Commit(0),
+            Op::Commit(1),
+            Op::Remove(0),
+            Op::Remove(1),
+        ];
 
-        let mut reached = HashSet::new();
+        let (mut reached, mut commits) = (HashSet::new(), HashSet::new());
         let mut frontier = vec![(OverlayStack::default(), Vec::new())];
         for _ in 0..5 {
             let mut next = Vec::new();
@@ -355,7 +463,7 @@ mod tests {
                             stack.open(kind);
                             None
                         }
-                        Op::Dirty(i) | Op::Close(i) if at(i).is_none() => continue,
+                        Op::Dirty(i) | Op::Close(i) | Op::Commit(i) | Op::Remove(i) if at(i).is_none() => continue,
                         Op::Dirty(i) => {
                             stack.set_dirty(at(i).unwrap(), true);
                             None
@@ -366,12 +474,37 @@ mod tests {
                             stack.confirm_discard();
                             None
                         }
+                        Op::Commit(i) => {
+                            let outcome = stack.commit(at(i).unwrap());
+                            match outcome {
+                                BlockedByChild(child) => {
+                                    assert!(before.is_dirty(child) && Some(child) > at(i), "{path:?} {op:?}");
+                                    assert_eq!((stack.layers(), stack.discard), (before.layers(), before.discard), "{path:?} {op:?}");
+                                }
+                                Committed => assert_eq!(stack.layers(), &before.layers()[..i], "{path:?} {op:?}"),
+                                NotOpen => panic!("{path:?} {op:?}"),
+                            }
+                            commits.insert(std::mem::discriminant(&outcome));
+                            None
+                        }
+                        Op::Remove(i) => {
+                            stack.remove(at(i).unwrap());
+                            assert_eq!(stack.layers().len(), before.layers().len() - 1);
+                            None
+                        }
                     };
                     let path: Vec<Op> = path.iter().copied().chain([op]).collect();
                     stack.check();
-                    let lost: Vec<&Overlay> = before.layers().iter().filter(|l| l.dirty && !stack.is_open(l.id)).collect();
-                    let inline_only = lost.iter().all(|l| l.kind == InlineEdit);
-                    assert!(lost.is_empty() || op == Op::Discard || inline_only, "{path:?} lost {lost:?}");
+                    for lost in before.layers().iter().filter(|l| l.dirty && !stack.is_open(l.id)) {
+                        let meant = match op {
+                            Op::Discard => before.discard_prompt().is_some(),
+                            Op::Commit(i) | Op::Remove(i) => at(i) == Some(lost.id),
+                            Op::Close(i) => at(i) == Some(lost.id) && lost.kind == InlineEdit,
+                            Op::Escape | Op::Open(InlineEdit) => before.top() == Some(lost) && lost.kind == InlineEdit,
+                            _ => false,
+                        };
+                        assert!(meant, "{path:?} lost {lost:?}");
+                    }
                     if op == Op::Escape {
                         let kept = before.layers().len().saturating_sub(1);
                         assert_eq!(stack.layers().get(..kept), before.layers().get(..kept), "{path:?} changed a layer below the top");
@@ -388,6 +521,6 @@ mod tests {
             }
             frontier = next;
         }
-        assert_eq!(reached.len(), 5, "some outcomes were never exercised");
+        assert_eq!((reached.len(), commits.len()), (5, 2), "some outcomes were never exercised");
     }
 }

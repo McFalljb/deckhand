@@ -140,7 +140,13 @@ impl TableDelegate for TableRows {
     fn column(&self, index: usize, _: &App) -> Column {
         let c = &self.columns[index];
         let column = Column::new(c.name.clone(), c.name.clone()).width(c.width).min_width(px(48.)).movable(false);
-        let column = if c.sortable { column.sortable() } else { column };
+        // The library asks again when the rows change, so it has to be told the sort it is showing.
+        let column = match self.sort {
+            _ if !c.sortable => column,
+            Some((sorted, false)) if sorted == index => column.ascending(),
+            Some((sorted, true)) if sorted == index => column.descending(),
+            _ => column.sortable(),
+        };
         if c.numeric { column.text_right() } else { column }
     }
 
@@ -202,13 +208,19 @@ impl DataTable {
         cx.new(|cx| TableState::new(TableRows::new(columns, rows), window, cx).col_selectable(false))
     }
 
-    /// Replaces the rows. The sort and the selected row stay.
+    /// Replaces the rows. The sort, the column widths and the selected row stay.
     pub fn set_rows(state: &Entity<DataTableState>, rows: Vec<TableRow>, cx: &mut App) {
         state.update(cx, |state, cx| {
+            // `refresh` takes the widths from the columns again: put the ones on screen there.
+            let widths: Vec<_> = (0..state.delegate().columns.len()).map(|i| state.col_width(i)).collect();
             let table = state.delegate_mut();
+            for (column, width) in table.columns.iter_mut().zip(widths) {
+                column.width = width.unwrap_or(column.width);
+            }
             table.rows = rows;
             table.reorder();
             state.refresh(cx);
+            cx.notify();
         });
     }
 

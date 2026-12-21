@@ -17,7 +17,7 @@ use gpui_kit::{
 use crate::{
     actions::ActionSpec,
     fuzzy::{FuzzyMatch, fuzzy_match},
-    overlay::{OverlayEvent, OverlayId, OverlayKind, Overlays},
+    overlay::{CommitOutcome, OverlayEvent, OverlayId, OverlayKind, Overlays},
     primitives::{EmptyState, HighlightedText, Kbd, ScrollArea, SearchInput},
     shells::overlay_layer,
     theme::KitThemeExt as _,
@@ -72,6 +72,18 @@ pub fn rank(items: &[PaletteItem], query: &str) -> Ranked {
     out
 }
 
+/// Where the list draws an item, counting every section's heading as a child too.
+fn drawn_index(ranked: &Ranked, item: usize) -> Option<usize> {
+    let mut heading = 0;
+    for (_, rows) in ranked {
+        if let Some(row) = rows.iter().position(|(i, _)| *i == item) {
+            return Some(heading + 1 + row);
+        }
+        heading += 1 + rows.len();
+    }
+    None
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PaletteEvent {
     /// The user chose this item; the palette has closed.
@@ -88,7 +100,7 @@ pub struct CommandPalette {
     overlays: Entity<Overlays>,
     open: Option<OverlayId>,
     scroll: ScrollHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<PaletteEvent> for CommandPalette {}
@@ -107,7 +119,12 @@ impl CommandPalette {
                 cx.notify();
             }
         });
-        let mut this = Self { items, ranked: Vec::new(), selected: None, query, overlays: overlays.clone(), open: None, scroll: ScrollHandle::new(), _subscriptions: [typed, closed] };
+        let released = cx.on_release_in(window, |this, window, cx| {
+            if let Some(id) = this.open {
+                this.overlays.update(cx, |overlays, cx| overlays.release(id, window, cx));
+            }
+        });
+        let mut this = Self { items, ranked: Vec::new(), selected: None, query, overlays: overlays.clone(), open: None, scroll: ScrollHandle::new(), _subscriptions: [typed, closed, released] };
         this.refresh(cx);
         this
     }
@@ -142,8 +159,13 @@ impl CommandPalette {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.ranked = rank(&self.items, &self.query.read(cx).value());
         let first = self.enabled().next();
-        self.selected = first;
-        self.scroll.scroll_to_item(0);
+        self.select(first, cx);
+    }
+
+    /// Selects an item and reveals its row; without one, the top of the list.
+    fn select(&mut self, item: Option<usize>, cx: &mut Context<Self>) {
+        self.selected = item;
+        self.scroll.scroll_to_item(item.and_then(|i| drawn_index(&self.ranked, i)).unwrap_or(0));
         cx.notify();
     }
 
@@ -156,24 +178,19 @@ impl CommandPalette {
         let rows: Vec<usize> = self.enabled().collect();
         let Some(at) = rows.iter().position(|&i| Some(i) == self.selected) else { return };
         let next = rows[(at + if forward { 1 } else { rows.len() - 1 }) % rows.len()];
-        self.selected = Some(next);
-        // The scroll area's children are each section's heading, then its rows.
-        let mut child = 0;
-        for (_, section) in &self.ranked {
-            if let Some(row) = section.iter().position(|(i, _)| *i == next) {
-                // Reveal the heading too when the first row under it is chosen.
-                self.scroll.scroll_to_item(if row == 0 { child } else { child + 1 + row });
-                break;
-            }
-            child += 1 + section.len();
-        }
-        cx.notify();
+        self.select(Some(next), cx);
     }
 
-    fn run(&mut self, item: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.open.take() {
-            self.overlays.update(cx, |overlays, cx| overlays.commit(id, window, cx));
-            cx.emit(PaletteEvent::Run(self.items[item].id.clone()));
+    /// Runs an item by its id, if it is still offered: the items may have been replaced since the
+    /// row that was clicked was drawn.
+    fn run(&mut self, item: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open else { return };
+        if !self.items.iter().any(|i| i.id == *item && !i.disabled) {
+            return;
+        }
+        if self.overlays.update(cx, |overlays, cx| overlays.commit(open, window, cx)) == CommitOutcome::Committed {
+            self.open = None;
+            cx.emit(PaletteEvent::Run(item.clone()));
             cx.notify();
         }
     }
@@ -184,7 +201,8 @@ impl CommandPalette {
         for (section, rows) in &self.ranked {
             out.push(div().px(px(s.sm)).pt(px(s.sm)).pb(px(s.xs)).text_size(px(t.xs)).font_weight(FontWeight::SEMIBOLD).text_color(p.text.muted.hsla()).child(section.clone()).into_any_element());
             for (i, spans) in rows {
-                let (i, item, selected) = (*i, &self.items[*i], self.selected == Some(*i));
+                let (item, selected) = (&self.items[*i], self.selected == Some(*i));
+                let id = item.id.clone();
                 out.push(
                     h_flex()
                         .id(ElementId::Name(item.id.clone()))
@@ -200,7 +218,7 @@ impl CommandPalette {
                             (_, true) => this.bg(p.bg.selected.hsla()),
                             _ => this.hover(|style| style.bg(p.bg.hover.hsla())),
                         })
-                        .when(!item.disabled, |this| this.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.run(i, window, cx))))
+                        .when(!item.disabled, |this| this.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.run(&id, window, cx))))
                         .child(HighlightedText::new(item.label.clone(), spans.clone()))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(t.sm)).text_color(p.text.muted.hsla()).children(item.detail.clone()))
                         .children(item.shortcut.clone().map(Kbd::new))
@@ -233,8 +251,8 @@ impl Render for CommandPalette {
                 cx.stop_propagation();
             }))
             .on_action(cx.listener(|this, _: &Enter, window, cx| {
-                if let Some(item) = this.selected {
-                    this.run(item, window, cx);
+                if let Some(id) = this.selected().map(|item| item.id.clone()) {
+                    this.run(&id, window, cx);
                 }
             }))
             .child(div().flex_none().p(px(s.md)).border_b_1().border_color(p.border.subtle.hsla()).child(SearchInput::new(&self.query).size(crate::ControlSize::Lg)))
@@ -265,6 +283,16 @@ mod tests {
         sections.sort();
         sections.dedup();
         assert_eq!(sections.len(), ranked.len());
+    }
+
+    #[test]
+    fn a_row_is_drawn_after_the_headings_above_it() {
+        let item = |id: &str, section: &str| PaletteItem::new(id.to_string(), id.to_string(), section.to_string());
+        let items = [item("a", "One"), item("b", "Two"), item("c", "One"), item("d", "Two"), item("e", "Three")];
+        // One, a, c, Two, b, d, Three, e
+        let ranked = rank(&items, "");
+        assert_eq!([0, 1, 2, 3, 4].map(|i| drawn_index(&ranked, i)), [Some(1), Some(4), Some(2), Some(5), Some(7)]);
+        assert_eq!(drawn_index(&ranked, 9), None);
     }
 
     #[test]

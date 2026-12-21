@@ -8,6 +8,9 @@
 export function createStore(init) {
   let state;
   const listeners = new Set();
+  /** Changes not told yet, oldest first: `[state, previous, who was listening]`. */
+  const untold = [];
+  let telling = false;
 
   const getState = () => state;
 
@@ -16,15 +19,25 @@ export function createStore(init) {
     if (Object.is(next, state)) return;
     const previous = state;
     state = replace ? next : Object.assign({}, state, next);
+    untold.push([state, previous, [...listeners]]);
+    // A listener made this change: everyone hears of the one being told first, then of this one, so
+    // each `previous` is the state the listener was last told of.
+    if (telling) return;
+    telling = true;
     // One broken panel must not keep the news from the others: tell everyone, then throw.
     const errors = [];
-    for (const listener of listeners) {
-      try {
-        listener(state, previous);
-      } catch (error) {
-        errors.push(error);
+    while (untold.length > 0) {
+      const [now, before, audience] = untold.shift();
+      for (const listener of audience) {
+        if (!listeners.has(listener)) continue;
+        try {
+          listener(now, before);
+        } catch (error) {
+          errors.push(error);
+        }
       }
     }
+    telling = false;
     if (errors.length > 0) throw errors[0];
   };
 
@@ -50,11 +63,25 @@ export function createStore(init) {
   return store;
 }
 
-/** Equal when both hold the same values one level down: for a selector that builds an object or list. */
+/**
+ * Equal when both hold the same values one level down: for a selector that builds an object, list,
+ * `Map` or `Set`. Anything else (a `Date`, a `RegExp`, a class) keeps its value where this cannot
+ * look, so it equals only itself.
+ */
 export function shallow(a, b) {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  if (a instanceof Map) return a.size === b.size && [...a].every(([key, value]) => b.has(key) && Object.is(value, b.get(key)));
+  if (a instanceof Set) return a.size === b.size && [...a].every((value) => b.has(value));
+  if (Array.isArray(a) ? a.length !== b.length : !isPlain(a)) return false;
+  // A list's holes are not among its keys, so a hole is not equal to `undefined`.
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && Object.is(a[key], b[key]));
+}
+
+/** An object literal's prototype is null, or the root one of its realm. */
+function isPlain(value) {
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
 }

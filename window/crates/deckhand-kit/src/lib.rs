@@ -23,7 +23,7 @@ pub mod theme;
 
 pub use actions::{ACTIONS, ActionCategory, ActionSpec, action};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
-pub use overlay::{DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
+pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
 pub use palette::{CommandPalette, PaletteEvent, PaletteItem};
 pub use primitives::*;
 pub use shells::*;

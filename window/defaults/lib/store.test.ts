@@ -70,6 +70,78 @@ describe("createStore", () => {
   });
 });
 
+describe("a change made by a listener", () => {
+  test("reaches everyone after the change it answers, each from the state before it", () => {
+    const store = createStore(() => ({ a: 0, b: 0 }));
+    const first: unknown[] = [];
+    const second: unknown[] = [];
+    store.subscribe((state, previous) => {
+      first.push([previous, state]);
+      if (state.a === 1 && state.b === 0) store.setState({ b: 10 });
+    });
+    store.subscribe((state, previous) => second.push([previous, state]));
+    store.setState({ a: 1 });
+    const causal = [[{ a: 0, b: 0 }, { a: 1, b: 0 }], [{ a: 1, b: 0 }, { a: 1, b: 10 }]];
+    expect(second).toEqual(causal);
+    expect(first).toEqual(causal);
+    expect(store.getState()).toEqual({ a: 1, b: 10 });
+  });
+
+  test("chains of them stay in order, also when one listener throws", () => {
+    const store = createStore(() => ({ n: 0 }));
+    const seen: number[][] = [];
+    store.subscribe((state) => {
+      if (state.n < 5) store.setState({ n: state.n + 1 });
+      if (state.n === 2) throw new Error("a broken panel");
+    });
+    store.subscribe((state, previous) => seen.push([previous.n, state.n]));
+    expect(() => store.setState({ n: 1 })).toThrow("a broken panel");
+    expect(seen).toEqual([[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]]);
+    store.setState({ n: 9 }); // the error did not leave it waiting
+    expect(seen.at(-1)).toEqual([5, 9]);
+  });
+
+  test("is told to who listened when it was made, and is still listening", () => {
+    const store = createStore(() => ({ n: 0 }));
+    const late: number[][] = [];
+    const left: number[] = [];
+    let once = true;
+    store.subscribe(() => {
+      if (!once) return;
+      once = false;
+      store.setState({ n: 2 });
+      stop();
+      store.subscribe((state, previous) => late.push([previous.n, state.n]));
+    });
+    const stop = store.subscribe((state) => left.push(state.n));
+    store.setState({ n: 1 });
+    expect([late, left]).toEqual([[], []]);
+    store.setState({ n: 3 });
+    expect(late).toEqual([[2, 3]]);
+  });
+});
+
+test("shallow tells apart what looks empty from outside", () => {
+  class Point { constructor(readonly x: number) {} }
+  const o = {};
+  const equal: [unknown, unknown][] = [
+    [[], []], [[1, NaN], [1, NaN]], [new Array(2), new Array(2)], [{ a: NaN, o }, { a: NaN, o }], [{}, {}],
+    [new Set([1, NaN]), new Set([NaN, 1])], [new Map([["a", o]]), new Map([["a", o]])], [new Map(), new Map()], [null, null], [NaN, NaN],
+  ];
+  const different: [unknown, unknown][] = [
+    [[], new Array(2)], [new Array(1), new Array(2)], [new Array(1), [undefined]], [[, 1], [undefined, 1]], [[1], [2]], [[0], [-0]],
+    [new Set([1]), new Set([2])], [new Set(), new Set([1])], [new Set([{}]), new Set([{}])],
+    [new Map([["a", 1]]), new Map([["a", 2]])], [new Map([["a", undefined]]), new Map([["b", undefined]])], [new Map([["a", 1]]), new Map()],
+    [new Map(), new Set()], [new Map(), {}], [new Set(), []], [[], {}],
+    [new Date(1), new Date(2)], [new Date(1), {}], [/a/, /b/], [/a/, /a/g], [new Point(1), new Point(2)], [new Point(1), { x: 1 }],
+    [null, {}], [null, undefined], [{ a: undefined }, { b: undefined }], [{ a: undefined }, {}], [{ a: {} }, { a: {} }],
+  ];
+  for (const [a, b] of equal) expect([a, b, shallow(a, b), shallow(b, a)]).toEqual([a, b, true, true]);
+  for (const [a, b] of different) expect([a, b, shallow(a, b), shallow(b, a)]).toEqual([a, b, false, false]);
+  const day = new Date(1);
+  expect(shallow(day, day)).toBe(true);
+});
+
 describe("selector isolation", () => {
   test("a sessions change tells no settings or workspaces subscriber, and its own exactly once", () => {
     const store = ready();
@@ -143,6 +215,28 @@ describe("the core's view stream", () => {
       expect(JSON.stringify(store.getState().jobs)).toBe(expected);
       expect(changed.length === 0).toBe(store.getState().jobs === held);
     }
+  });
+
+  test("writing to a message after it was applied changes nothing here, and hides no later change", () => {
+    const store = createDeckhandStore();
+    const message = structuredClone(full(VIEWS));
+    applyViewFull(message, store);
+    const rows = watch(store, (s) => s.sessions.open);
+    const held = store.getState().sessions;
+
+    message.views.sessions.open[0]!.title = "Renamed";
+    expect(store.getState().sessions).toEqual(VIEWS.sessions);
+    // The core now says what the caller had written: that is news.
+    expect(applyViewDelta(delta({ sessions: message.views.sessions }), store)).toEqual(["sessions"]);
+    expect(rows.map((open) => open![0]!.title)).toEqual(["Renamed"]);
+    expect(held).toEqual(VIEWS.sessions);
+
+    // The same for the parts that a delta added.
+    message.views.sessions.open.push({ id: 9, title: "Three" });
+    applyViewDelta(delta({ sessions: message.views.sessions }, 3), store);
+    message.views.sessions.open[2]!.title = "Four";
+    message.views.sessions.open.pop();
+    expect(store.getState().sessions.open![2]).toEqual({ id: 9, title: "Three" });
   });
 
   test("a reconnect's full view that says the same is no news", () => {

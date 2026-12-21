@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    overlay::{CONTEXT, DismissOverlay, OverlayId, Overlays},
+    overlay::{CONTEXT, CommitOutcome, DismissOverlay, OverlayId, Overlays},
     primitives::{Button, ButtonVariant, ControlSize, IconButton, ScrollArea},
     theme::KitThemeExt as _,
 };
@@ -155,7 +155,8 @@ pub type FormSheet = FormLayer<Docked>;
 /// Title, scrolling body, and a footer that says whether there is anything to lose. Open it with
 /// `overlays.open(OverlayKind::Modal | Sheet, …)`, say when it holds a draft with
 /// `overlays.set_dirty`, and end a successful submit with `overlays.commit`. Every other way out
-/// (Escape, ×, Cancel, a click outside) asks before it drops a draft.
+/// (Escape, ×, Cancel, a click outside) asks before it drops a draft. While a row inside it is being
+/// edited and holds a draft, the form cannot be submitted: what it saved would be without it.
 #[derive(IntoElement)]
 pub struct FormLayer<P: FormPlacement> {
     overlays: Entity<Overlays>,
@@ -217,7 +218,8 @@ impl<P: FormPlacement> FormLayer<P> {
         self
     }
 
-    /// Runs on the primary button, on Enter in a field, and on ⌘Enter in a text area.
+    /// Runs on the primary button, on Enter in a field, and on ⌘Enter in a text area; never while a
+    /// layer above the form holds a draft.
     pub fn on_submit(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_submit = Some(Rc::new(handler));
         self
@@ -238,7 +240,8 @@ impl<P: FormPlacement> ParentElement for FormLayer<P> {
 impl<P: FormPlacement> RenderOnce for FormLayer<P> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
-        let dirty = self.overlays.read(cx).stack().is_dirty(id);
+        let stack = self.overlays.read(cx).stack();
+        let (dirty, blocked) = (stack.is_dirty(id), stack.dirty_child(id).is_some());
         let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
         let leave = || {
             let overlays = self.overlays.clone();
@@ -246,7 +249,20 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 overlays.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
             }
         };
-        let submit = self.on_submit.filter(|_| !self.submit_disabled && !self.submitting);
+        let submit = self.on_submit.filter(|_| !self.submit_disabled && !self.submitting).map(|submit| {
+            let overlays = self.overlays.clone();
+            // Asked when it runs: the draft may be newer than what is drawn.
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                if overlays.read(cx).stack().dirty_child(id).is_none() {
+                    submit(window, cx);
+                }
+            })
+        });
+        let status = match (blocked, dirty) {
+            (true, _) => "Save or cancel the open edit first",
+            (false, true) => "Unsaved changes",
+            (false, false) => "",
+        };
 
         let header = h_flex()
             .flex_none()
@@ -274,14 +290,14 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
             .border_t_1()
             .border_color(p.border.subtle.hsla())
             .children(self.footer)
-            .child(div().flex_1().text_size(px(t.sm)).text_color(p.status.warning.hsla()).when(dirty, |this| this.child("Unsaved changes")))
+            .child(div().flex_1().text_size(px(t.sm)).text_color(p.status.warning.hsla()).child(status))
             .child(Button::new("form-cancel").label("Cancel").size(ControlSize::Lg).on_click(leave()))
             .child(
                 Button::new("form-submit")
                     .label(self.submit_label)
                     .primary()
                     .size(ControlSize::Lg)
-                    .disabled(self.submit_disabled)
+                    .disabled(self.submit_disabled || blocked)
                     .loading(self.submitting)
                     .when_some(submit.clone(), |b, submit| b.on_click(move |_, window, cx| submit(window, cx))),
             );
@@ -354,8 +370,8 @@ impl RenderOnce for ConfirmModal {
             }),
             Button::new("confirm-ok").label(self.confirm_label).variant(if self.danger { ButtonVariant::Danger } else { ButtonVariant::Primary }).size(ControlSize::Lg).on_click(
                 move |_, window, cx| {
-                    confirm.update(cx, |overlays, cx| overlays.commit(id, window, cx));
-                    if let Some(on_confirm) = &on_confirm {
+                    let outcome = confirm.update(cx, |overlays, cx| overlays.commit(id, window, cx));
+                    if let (CommitOutcome::Committed, Some(on_confirm)) = (outcome, &on_confirm) {
                         on_confirm(window, cx);
                     }
                 },

@@ -36,7 +36,7 @@ impl Color {
         self.0[3]
     }
 
-    /// This colour composited over an opaque one.
+    /// This colour composited over an opaque one. The result is always opaque.
     pub fn over(self, ground: Color) -> Color {
         let [r, g, b] = contrast::flatten(&[ground, self]).map(|v| v.round() as u8);
         Color([r, g, b, 255])
@@ -135,6 +135,9 @@ tokens! {
     }
     /// `selection.*`: selected text.
     SelectionTokens { background: Color }
+    /// `syntax.*`: code inks, the terminal's ANSI hues moved just far enough to read on the active
+    /// line and under a selection. The rest of a highlight theme comes from the other inks.
+    SyntaxTokens { keyword: Color, function: Color, string: Color, constant: Color, r#type: Color, tag: Color }
     /// One drop shadow.
     Shadow { y: f32, blur: f32, color: Color }
     /// `elevation.*`: resting controls, popovers, modals.
@@ -149,6 +152,7 @@ tokens! {
         accent: AccentTokens,
         status: StatusTokens,
         selection: SelectionTokens,
+        syntax: SyntaxTokens,
         elevation: ElevationTokens,
         terminal: TerminalPalette,
     }
@@ -178,9 +182,69 @@ impl Shadow {
     }
 }
 
+impl Palette {
+    /// Refuses a see-through colour where the kit paints a ground: what is behind it is not ours,
+    /// so nothing on it could be promised to read.
+    pub fn require_opaque(&self) -> Result<(), String> {
+        let Self { bg, accent, status, terminal, .. } = self;
+        let grounds = [
+            ("bg.base", bg.base),
+            ("bg.panel", bg.panel),
+            ("bg.elevated", bg.elevated),
+            ("bg.subtle", bg.subtle),
+            ("bg.input", bg.input),
+            ("accent.primary", accent.primary),
+            ("accent.hover", accent.hover),
+            ("accent.active", accent.active),
+            ("status.danger_solid", status.danger_solid),
+            ("status.danger_solid_hover", status.danger_solid_hover),
+            ("status.danger_solid_active", status.danger_solid_active),
+            ("terminal.bg", terminal.bg),
+        ];
+        match grounds.into_iter().find(|(_, color)| color.alpha() != 255) {
+            Some((token, color)) => Err(format!("{token} must be opaque, not {color}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Every syntax name the kit colours, and its ink.
+    pub fn syntax_inks(&self) -> [(&'static str, Color); 22] {
+        let s = &self.syntax;
+        [
+            ("attribute", s.r#type),
+            ("boolean", s.constant),
+            ("comment", self.text.muted),
+            ("comment_doc", self.text.muted),
+            ("constant", s.constant),
+            ("constructor", s.r#type),
+            ("enum", s.r#type),
+            ("function", s.function),
+            ("keyword", s.keyword),
+            ("link_text", self.text.link),
+            ("link_uri", self.text.link),
+            ("number", s.constant),
+            ("operator", self.text.secondary),
+            ("property", self.accent.secondary),
+            ("punctuation", self.text.secondary),
+            ("string", s.string),
+            ("string.escape", s.constant),
+            ("tag", s.tag),
+            ("text.literal", s.string),
+            ("title", self.accent.text),
+            ("type", s.r#type),
+            ("variant", s.r#type),
+        ]
+    }
+}
+
 impl DeckhandTheme {
+    /// Parses a theme file and checks what its types cannot say ([`Palette::require_opaque`]).
     pub fn from_json(source: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(source)
+        let theme: Self = serde_json::from_str(source)?;
+        for appearance in ThemeAppearance::ALL {
+            theme.palette(appearance).require_opaque().map_err(|e| serde::de::Error::custom(format!("{}: {e}", appearance.name())))?;
+        }
+        Ok(theme)
     }
 
     pub fn palette(&self, appearance: ThemeAppearance) -> &Palette {
@@ -310,11 +374,10 @@ impl DeckhandTheme {
         })
     }
 
-    /// Editor and Markdown syntax colours, from the terminal's palette so code reads alike in both.
+    /// Editor and Markdown colours.
     fn component_highlight(&self, appearance: ThemeAppearance) -> Value {
         let p = self.palette(appearance);
-        let ansi = &p.terminal.ansi;
-        let ink = |c: Color| json!({ "color": c.to_string() });
+        let syntax: serde_json::Map<_, _> = p.syntax_inks().into_iter().map(|(name, ink)| (name.to_string(), json!({ "color": ink.to_string() }))).collect();
         json!({
             "editor.background": p.bg.base.to_string(),
             "editor.foreground": p.text.primary.to_string(),
@@ -326,30 +389,7 @@ impl DeckhandTheme {
             "info": p.status.info.to_string(),
             "success": p.status.success.to_string(),
             "hint": p.text.muted.to_string(),
-            "syntax": {
-                "attribute": ink(ansi[3]),
-                "boolean": ink(ansi[6]),
-                "comment": ink(p.text.muted),
-                "comment_doc": ink(p.text.muted),
-                "constant": ink(ansi[6]),
-                "constructor": ink(ansi[3]),
-                "enum": ink(ansi[3]),
-                "function": ink(ansi[4]),
-                "keyword": ink(ansi[5]),
-                "link_text": ink(p.text.link),
-                "link_uri": ink(p.text.link),
-                "number": ink(ansi[6]),
-                "operator": ink(p.text.secondary),
-                "property": ink(p.accent.secondary),
-                "punctuation": ink(p.text.secondary),
-                "string": ink(ansi[2]),
-                "string.escape": ink(ansi[6]),
-                "tag": ink(ansi[1]),
-                "text.literal": ink(ansi[2]),
-                "title": ink(p.accent.text),
-                "type": ink(ansi[3]),
-                "variant": ink(ansi[3]),
-            },
+            "syntax": syntax,
         })
     }
 
@@ -470,7 +510,7 @@ impl ThemeRegistry {
         self.themes.iter().find(|theme| theme.name == name)
     }
 
-    /// Adds a look, or replaces the one with its name. A file that does not parse changes nothing,
+    /// Adds a look, or replaces the one with its name. A file that is not valid changes nothing,
     /// so a broken edit keeps the last good look.
     pub fn load(&mut self, source: &str) -> Result<Arc<DeckhandTheme>, serde_json::Error> {
         let theme = Arc::new(DeckhandTheme::from_json(source)?);
@@ -537,6 +577,41 @@ mod tests {
         }
         registry.load(&good.replace("\"name\": \"standard\"", "\"name\": \"mine\"")).unwrap();
         assert_eq!(registry.themes().len(), 5);
+    }
+
+    #[test]
+    fn a_translucent_ground_is_refused_and_keeps_the_last_good_look() {
+        let mut registry = ThemeRegistry::builtin();
+        let source = BUILTIN[1];
+        let last_good = registry.get("deckhand").unwrap().clone();
+        let translucent = source.replace(r##""subtle": "#26303c""##, r##""subtle": "#26303c80""##);
+        assert_ne!(translucent, source);
+        assert_eq!(registry.load(&translucent).unwrap_err().to_string(), "dark: bg.subtle must be opaque, not #26303c80");
+        assert!(Arc::ptr_eq(registry.get("deckhand").unwrap(), &last_good));
+
+        // Every ground, in both appearances.
+        let grounds = ["bg.base", "bg.panel", "bg.elevated", "bg.subtle", "bg.input", "accent.primary", "accent.hover", "accent.active"];
+        let fills = ["status.danger_solid", "status.danger_solid_hover", "status.danger_solid_active", "terminal.bg"];
+        for appearance in ThemeAppearance::ALL {
+            for token in grounds.into_iter().chain(fills) {
+                let mut theme: Value = serde_json::from_str(source).unwrap();
+                let (section, name) = token.split_once('.').unwrap();
+                theme[appearance.name()][section][name] = "#26303c80".into();
+                let error = registry.load(&theme.to_string()).unwrap_err().to_string();
+                assert!(error.contains(token) && error.contains(appearance.name()), "{error}");
+            }
+        }
+        assert!(Arc::ptr_eq(registry.get("deckhand").unwrap(), &last_good));
+        assert_eq!(registry.themes().len(), 4);
+    }
+
+    /// A palette built by hand skips the file's checks. Bridging it must still not panic.
+    #[test]
+    fn a_translucent_palette_does_not_panic() {
+        let mut theme = DeckhandTheme::from_json(BUILTIN[1]).unwrap();
+        theme.dark.bg.subtle = "#26303c80".parse().unwrap();
+        theme.component_config(ThemeAppearance::Dark);
+        assert!(contrast::audit(&theme.dark).unwrap_err().contains("bg.subtle"));
     }
 
     #[test]

@@ -58,17 +58,22 @@ function apply(views, rev, target) {
   return changed;
 }
 
-/** `next`, keeping every part of `previous` that is equal, so `Object.is` finds what changed. */
+/**
+ * A copy of `next` that keeps every part of `previous` that is equal, so `Object.is` finds what
+ * changed. Nothing of `next` itself is kept: its owner may go on writing to it, and that must not
+ * reach the state or hide a later change. `next` is JSON.
+ */
 function share(previous, next) {
-  if (Object.is(previous, next)) return previous;
-  if (typeof previous !== "object" || typeof next !== "object" || previous === null || next === null) return next;
-  if (Array.isArray(previous) !== Array.isArray(next)) return next;
+  if (typeof next !== "object" || next === null) return next;
+  const list = Array.isArray(next);
+  const before = typeof previous === "object" && previous !== null && Array.isArray(previous) === list ? previous : list ? [] : {};
   const keys = Object.keys(next);
-  let same = keys.length === Object.keys(previous).length;
-  const out = Array.isArray(next) ? [] : {};
+  let same = before === previous && keys.length === Object.keys(before).length;
+  const out = list ? [] : {};
   for (const key of keys) {
-    out[key] = Object.hasOwn(previous, key) ? share(previous[key], next[key]) : next[key];
-    same &&= Object.hasOwn(previous, key) && Object.is(out[key], previous[key]);
+    const had = Object.hasOwn(before, key);
+    out[key] = share(had ? before[key] : undefined, next[key]);
+    same &&= had && Object.is(out[key], before[key]);
   }
   return same ? previous : out;
 }

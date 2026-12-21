@@ -15,10 +15,10 @@ use std::{
 
 use deckhand_kit::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, ParentElement as _, PlatformInput, Render, Styled as _, Subscription,
-    Window, WindowBounds, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
     component::input::{InputState, TextareaState},
-    div, px, size,
+    div, point, px, size,
 };
 
 /// One headless renderer at a time.
@@ -74,6 +74,42 @@ impl<V: Render> Harness<V> {
     fn settle(&mut self) {
         self.cx.run_until_parked();
         self.cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    }
+
+    /// A press and release at each point in turn, a drag when they are apart. `first` runs before
+    /// them with nothing drawn in between, as when news arrives just ahead of a click.
+    fn mouse(&mut self, down: Point<Pixels>, up: Point<Pixels>, first: impl FnOnce(&mut V, &mut Window, &mut Context<V>)) {
+        let (view, button) = (self.view.clone(), MouseButton::Left);
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                view.update(cx, |view, cx| first(view, window, cx));
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position: down, click_count: 1, ..Default::default() }), cx);
+                if up != down {
+                    for step in [0.5, 1.] {
+                        let position = down + (up - down) * step;
+                        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() }), cx);
+                        window.draw(cx).clear(cx);
+                    }
+                }
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: up, click_count: 1, ..Default::default() }), cx);
+            })
+            .unwrap();
+        self.settle();
+    }
+
+    /// The middle of what is drawn in `colour`, give or take a rounding step, and about how many
+    /// pixels, from every fifth one.
+    fn find(&mut self, colour: Color) -> Option<(Point<Pixels>, usize)> {
+        self.settle();
+        let image = self.cx.capture_screenshot(self.window).expect("capture_screenshot");
+        let ([r, g, b, _], near) = (colour.0, |a: u8, b: u8| a.abs_diff(b) <= 1);
+        let (mut x, mut y, mut n) = (0, 0, 0);
+        for (column, row, pixel) in image.enumerate_pixels().step_by(5) {
+            if near(pixel.0[0], r) && near(pixel.0[1], g) && near(pixel.0[2], b) {
+                (x, y, n) = (x + column as usize, y + row as usize, n + 1);
+            }
+        }
+        (n > 0).then(|| (point(px((x / n) as f32), px((y / n) as f32)), n * 5))
     }
 
     /// Draws the window and returns how much of it each colour covers, from every fifth pixel.
@@ -320,7 +356,7 @@ fn every_overlay_draws_over_the_page() {
 struct FormPage {
     overlays: Entity<Overlays>,
     form: Option<OverlayId>,
-    row: Entity<InlineEditRow>,
+    row: Option<Entity<InlineEditRow>>,
     field: Entity<InputState>,
     submitted: Rc<Cell<usize>>,
     saved: Rc<RefCell<Vec<String>>>,
@@ -334,12 +370,16 @@ impl FormPage {
         let saved = Rc::new(RefCell::new(Vec::new()));
         let log = saved.clone();
         let _saved = cx.subscribe(&row, move |_, _, InlineEditEvent::Saved(value): &InlineEditEvent, _| log.borrow_mut().push(value.to_string()));
-        Self { overlays, form: None, row, field: cx.new(|cx| InputState::new(window, cx)), submitted: Rc::default(), saved, _saved }
+        Self { overlays, form: None, row: Some(row), field: cx.new(|cx| InputState::new(window, cx)), submitted: Rc::default(), saved, _saved }
     }
 
     fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form = Some(self.overlays.update(cx, |o, cx| o.open(OverlayKind::Modal, window, cx)));
         cx.notify();
+    }
+
+    fn row(&self) -> &Entity<InlineEditRow> {
+        self.row.as_ref().unwrap()
     }
 
     fn form_is_open(&self, cx: &App) -> bool {
@@ -351,7 +391,7 @@ impl Render for FormPage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let submitted = self.submitted.clone();
         div().relative().size_full().children(self.form.map(|id| {
-            FormModal::new(&self.overlays, id, "Job").on_submit(move |_, _| submitted.set(submitted.get() + 1)).child(self.row.clone()).child(Input::new(&self.field).accessibility_label("Folder"))
+            FormModal::new(&self.overlays, id, "Job").on_submit(move |_, _| submitted.set(submitted.get() + 1)).children(self.row.clone()).child(Input::new(&self.field).accessibility_label("Folder"))
         }))
     }
 }
@@ -360,12 +400,12 @@ impl Render for FormPage {
 fn escape_leaves_the_inline_edit_then_the_form() {
     let mut h = Harness::open(FormPage::new);
     h.update(FormPage::open_form);
-    h.update(|p, window, cx| p.row.update(cx, |row, cx| row.edit(window, cx)));
+    h.update(|p, window, cx| p.row().update(cx, |row, cx| row.edit(window, cx)));
     h.keys("x y");
-    assert_eq!(h.update(|p, _, cx| p.row.read(cx).input().read(cx).value().to_string()), "oldxy", "typing did not reach the row");
+    assert_eq!(h.update(|p, _, cx| p.row().read(cx).input().read(cx).value().to_string()), "oldxy", "typing did not reach the row");
 
     h.keys("escape");
-    assert_eq!(h.update(|p, _, cx| (p.row.read(cx).is_editing(), p.row.read(cx).value().to_string(), p.form_is_open(cx))), (false, "old".into(), true));
+    assert_eq!(h.update(|p, _, cx| (p.row().read(cx).is_editing(), p.row().read(cx).value().to_string(), p.form_is_open(cx))), (false, "old".into(), true));
     h.keys("escape");
     assert!(!h.update(|p, _, cx| p.form_is_open(cx)));
     assert!(h.update(|p, _, _| p.saved.borrow().is_empty() && p.submitted.get() == 0));
@@ -375,9 +415,9 @@ fn escape_leaves_the_inline_edit_then_the_form() {
 fn enter_saves_the_inline_edit_and_not_the_form_around_it() {
     let mut h = Harness::open(FormPage::new);
     h.update(FormPage::open_form);
-    h.update(|p, window, cx| p.row.update(cx, |row, cx| row.edit(window, cx)));
+    h.update(|p, window, cx| p.row().update(cx, |row, cx| row.edit(window, cx)));
     h.keys("x enter");
-    assert_eq!(h.update(|p, _, cx| (p.saved.borrow().clone(), p.submitted.get(), p.row.read(cx).is_editing(), p.form_is_open(cx))), (vec!["oldx".to_string()], 0, false, true));
+    assert_eq!(h.update(|p, _, cx| (p.saved.borrow().clone(), p.submitted.get(), p.row().read(cx).is_editing(), p.form_is_open(cx))), (vec!["oldx".to_string()], 0, false, true));
 
     // The form's own field submits it.
     h.update(|p, window, cx| p.field.update(cx, |field, cx| field.focus(window, cx)));
@@ -408,6 +448,66 @@ fn a_dirty_form_asks_before_escape_closes_it() {
     assert_eq!(asked(&mut h), (false, false));
 }
 
+/// What the form saves would be without what is still being typed in the row.
+#[test]
+fn a_form_does_not_submit_over_a_row_still_being_edited() {
+    let mut h = Harness::open(FormPage::new);
+    h.update(FormPage::open_form);
+    h.update(|p, window, cx| p.row().update(cx, |row, cx| row.edit(window, cx)));
+    h.keys("x");
+    h.update(|p, window, cx| p.field.update(cx, |field, cx| field.focus(window, cx)));
+    h.keys("enter");
+    let state = |h: &mut Harness<FormPage>| h.update(|p, _, cx| (p.submitted.get(), p.row().read(cx).is_editing(), p.form_is_open(cx)));
+    assert_eq!(state(&mut h), (0, true, true));
+    // An owner that saved on its own is told too, and nothing closes.
+    let outcome = h.update(|p, window, cx| {
+        let form = p.form.unwrap();
+        p.overlays.update(cx, |o, cx| o.commit(form, window, cx))
+    });
+    assert!(matches!(outcome, CommitOutcome::BlockedByChild(_)), "{outcome:?}");
+    assert_eq!(state(&mut h), (0, true, true));
+    assert_eq!(h.update(|p, _, cx| p.row().read(cx).input().read(cx).value().to_string()), "oldx");
+
+    h.update(|p, window, cx| p.row().update(cx, |row, cx| row.save(window, cx)));
+    h.update(|p, window, cx| p.field.update(cx, |field, cx| field.focus(window, cx)));
+    h.keys("enter");
+    assert_eq!(state(&mut h), (1, false, true));
+    assert_eq!(h.update(|p, _, _| p.saved.borrow().clone()), ["oldx"]);
+}
+
+/// A live list can take away the row that is being edited.
+#[test]
+fn a_row_dropped_while_edited_leaves_no_layer_behind() {
+    for (asked, elsewhere) in [(false, false), (true, false), (false, true)] {
+        let mut h = Harness::open(FormPage::new);
+        h.update(FormPage::open_form);
+        h.update(|p, window, cx| p.row().update(cx, |row, cx| row.edit(window, cx)));
+        h.keys("x");
+        if asked {
+            // "Discard changes?", about a draft that is about to go.
+            h.update(|p, window, cx| {
+                let form = p.form.unwrap();
+                p.overlays.update(cx, |o, cx| o.request_close(form, window, cx));
+            });
+        }
+        if elsewhere {
+            h.update(|p, window, cx| p.field.update(cx, |field, cx| field.focus(window, cx)));
+        }
+        h.update(|p, _, cx| {
+            p.row = None;
+            cx.notify();
+        });
+        h.settle();
+        assert_eq!(h.update(|p, _, cx| (p.overlays.read(cx).stack().layers().len(), p.overlays.read(cx).stack().discard_prompt())), (1, None));
+        if elsewhere {
+            h.keys("z");
+            assert_eq!(h.update(|p, _, cx| p.field.read(cx).value().to_string()), "z", "the caret was taken away");
+        }
+        h.keys("escape");
+        assert!(!h.update(|p, _, cx| p.form_is_open(cx)), "Escape did not reach the form (asked: {asked}, elsewhere: {elsewhere})");
+    }
+}
+
 struct PalettePage {
     palette: Entity<CommandPalette>,
     ran: Rc<RefCell<Vec<String>>>,
@@ -420,17 +520,121 @@ impl Render for PalettePage {
     }
 }
 
-#[test]
-fn the_palette_runs_what_is_typed_or_stepped_to() {
-    let mut h = Harness::open(|window, cx| {
+fn palette_of(items: Vec<PaletteItem>) -> Harness<PalettePage> {
+    Harness::open(move |window, cx| {
         let overlays = cx.new(Overlays::new);
-        let palette = cx.new(|cx| CommandPalette::new(ACTIONS.iter().map(Into::into).collect(), &overlays, window, cx));
+        let palette = cx.new(|cx| CommandPalette::new(items, &overlays, window, cx));
         let ran = Rc::new(RefCell::new(Vec::new()));
         let log = ran.clone();
         let _ran = cx.subscribe(&palette, move |_, _, PaletteEvent::Run(id): &PaletteEvent, _| log.borrow_mut().push(id.to_string()));
         PalettePage { palette, ran, _ran }
+    })
+}
+
+impl Harness<PalettePage> {
+    fn open_palette(&mut self) {
+        self.update(|p, window, cx| p.palette.update(cx, |p, cx| p.open(window, cx)));
+    }
+
+    /// The middle of the selected row, if enough of it is in sight.
+    fn selected_row(&mut self) -> Option<Point<Pixels>> {
+        let colour = self.cx.update(|cx| {
+            let bg = &cx.kit().palette().bg;
+            bg.selected.over(bg.elevated)
+        });
+        self.find(colour).filter(|(_, pixels)| *pixels > 10_000).map(|(at, _)| at)
+    }
+}
+
+/// `one`, `two`, … under one heading.
+fn commands(ids: &[&'static str]) -> Vec<PaletteItem> {
+    ids.iter().map(|id| PaletteItem::new(*id, *id, "Commands")).collect()
+}
+
+#[test]
+fn a_click_on_a_row_that_changed_since_it_was_drawn_runs_only_what_it_showed() {
+    let disabled = |ids: &[&'static str], off: &str| commands(ids).into_iter().map(|item| PaletteItem { disabled: item.id == off, ..item }).collect::<Vec<_>>();
+    let cases = [
+        ("nothing changed", commands(&["one", "two", "three"]), Some("three")),
+        ("it moved", commands(&["three", "two", "one"]), Some("three")),
+        ("the list is shorter", commands(&["one"]), None),
+        ("the list is empty", Vec::new(), None),
+        ("another is in its place", commands(&["one", "two", "four"]), None),
+        ("it was disabled", disabled(&["one", "two", "three"], "three"), None),
+    ];
+    for (what, items, expected) in cases {
+        let mut h = palette_of(commands(&["one", "two", "three"]));
+        h.open_palette();
+        h.keys("down down");
+        let row = h.selected_row().expect("the selected row is not in sight");
+        h.mouse(row, row, |p, _, cx| p.palette.update(cx, |p, cx| p.set_items(items, cx)));
+        let ran = h.update(|p, _, cx| (p.ran.borrow().clone(), p.palette.read(cx).is_open()));
+        assert_eq!(ran, (expected.map(String::from).into_iter().collect(), expected.is_none()), "{what}");
+    }
+}
+
+#[test]
+fn the_selected_command_is_always_in_sight() {
+    // The first one that can run is far below the fold.
+    let ids: Vec<String> = (0..40).map(|i| format!("command {i}")).collect();
+    let items = ids.iter().enumerate().map(|(i, id)| PaletteItem { disabled: i < 30, ..PaletteItem::new(id.clone(), id.clone(), "Commands") }).collect();
+    let mut h = palette_of(items);
+    h.open_palette();
+    assert!(h.selected_row().is_some(), "the first command that can run is not in sight");
+    drop(h); // one renderer at a time
+
+    // Every section's first row, going down past the fold and wrapping round.
+    let items = (0..6).flat_map(|s| (0..2).map(move |i| PaletteItem::new(format!("{s}.{i}"), format!("Command {s}.{i}"), format!("Section {s}")))).collect();
+    let mut h = palette_of(items);
+    h.open_palette();
+    for step in 0..=12 {
+        assert!(h.selected_row().is_some(), "the selected command is not in sight after {step} steps");
+        h.keys("down");
+    }
+    h.keys("up up up");
+    assert!(h.selected_row().is_some(), "the last command is not in sight");
+}
+
+struct DroppedPalettePage {
+    overlays: Entity<Overlays>,
+    form: Option<OverlayId>,
+    palette: Option<Entity<CommandPalette>>,
+}
+
+impl Render for DroppedPalettePage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().relative().size_full().children(self.form.map(|id| FormModal::new(&self.overlays, id, "Job"))).children(self.palette.clone())
+    }
+}
+
+#[test]
+fn a_palette_dropped_while_open_leaves_no_layer_behind() {
+    let mut h = Harness::open(|window, cx| {
+        let overlays = cx.new(Overlays::new);
+        let palette = Some(cx.new(|cx| CommandPalette::new(commands(&["one"]), &overlays, window, cx)));
+        DroppedPalettePage { overlays, form: None, palette }
     });
-    let open = |h: &mut Harness<PalettePage>| h.update(|p, window, cx| p.palette.update(cx, |p, cx| p.open(window, cx)));
+    h.update(|p, window, cx| {
+        p.form = Some(p.overlays.update(cx, |o, cx| o.open(OverlayKind::Modal, window, cx)));
+        cx.notify();
+    });
+    h.update(|p, window, cx| p.palette.as_ref().unwrap().update(cx, |palette, cx| palette.open(window, cx)));
+    let layers = |h: &mut Harness<DroppedPalettePage>| h.update(|p, _, cx| p.overlays.read(cx).stack().layers().len());
+    assert_eq!(layers(&mut h), 2);
+    h.update(|p, _, cx| {
+        p.palette = None;
+        cx.notify();
+    });
+    h.settle();
+    assert_eq!(layers(&mut h), 1);
+    h.keys("escape");
+    assert_eq!(layers(&mut h), 0, "Escape did not reach the form");
+}
+
+#[test]
+fn the_palette_runs_what_is_typed_or_stepped_to() {
+    let mut h = palette_of(ACTIONS.iter().map(Into::into).collect());
+    let open = |h: &mut Harness<PalettePage>| h.open_palette();
     let selected = |h: &mut Harness<PalettePage>| h.update(|p, _, cx| p.palette.read(cx).selected().map(|i| i.id.to_string()));
 
     open(&mut h);
@@ -476,4 +680,62 @@ fn the_table_selects_by_key_and_keeps_the_row_when_rows_change() {
     assert_eq!(selected(&mut h).as_deref(), Some("b"));
     h.update(|p, _, cx| DataTable::set_rows(&p.0, rows("zabc"), cx));
     assert_eq!(selected(&mut h).as_deref(), Some("b"), "the selection moved to another row");
+}
+
+#[test]
+fn new_rows_keep_the_sort_and_the_widths_and_are_drawn() {
+    let rows = |ids: &str| ids.chars().map(|c| TableRow::new(c.to_string(), [TableCell::from(c.to_string()), "x".into()])).collect::<Vec<_>>();
+    let initial = rows("bca");
+    let columns = vec![TableColumn::new("Letter", px(200.)), TableColumn::new("Other", px(100.))];
+    let mut h = Harness::open(move |window, cx| TablePage(DataTable::state(columns, initial, window, cx)));
+    let shown = |h: &mut Harness<TablePage>| h.update(|p, _, cx| (0..4).filter_map(|i| p.0.read(cx).delegate().row(i).map(|r| r.id.to_string())).collect::<String>());
+    let width = |h: &mut Harness<TablePage>| h.update(|p, _, cx| p.0.read(cx).col_width(0).unwrap());
+
+    // The sort button at the end of the header, and the edge of the column.
+    let (sort, edge) = (point(px(186.), px(14.)), point(px(199.), px(14.)));
+    h.mouse(sort, sort, |_, _, _| {});
+    assert_eq!(shown(&mut h), "cba", "the header did not sort");
+    h.mouse(edge, edge + point(px(60.), px(0.)), |_, _, _| {});
+    let resized = width(&mut h);
+    assert!(resized > px(240.), "the column did not resize: {resized:?}");
+
+    let told = Rc::new(Cell::new(0));
+    let count = told.clone();
+    let _told = h.update(|p, _, cx| cx.observe(&p.0, move |_, _, _| count.set(count.get() + 1)));
+    h.update(|p, _, cx| DataTable::set_rows(&p.0, rows("dbca"), cx));
+    assert_eq!(told.get(), 1, "new rows did not ask to be drawn");
+    assert_eq!((shown(&mut h).as_str(), width(&mut h)), ("dcba", resized));
+
+    // The header still knows it is sorted: the next click goes on to ascending, not back to descending.
+    let sort = sort + point(resized - px(200.), px(0.));
+    h.mouse(sort, sort, |_, _, _| {});
+    assert_eq!(shown(&mut h), "abcd");
+}
+
+// --- focus --------------------------------------------------------------------------------------
+
+struct FocusPage(Entity<InputState>);
+
+impl Render for FocusPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().p(px(40.)).bg(cx.kit().palette().bg.panel.hsla()).child(Input::new(&self.0))
+    }
+}
+
+/// The audit measures the ring by what the library is known to paint. This looks at what it paints.
+#[test]
+fn the_focus_ring_on_screen_is_the_one_the_audit_measures() {
+    let mut h = Harness::open(|window, cx| FocusPage(cx.new(|cx| InputState::new(window, cx))));
+    h.update(|p, window, cx| p.0.update(cx, |input, cx| input.focus(window, cx)));
+    let looks: Vec<String> = h.cx.update(|cx| cx.global::<ThemeRegistry>().themes().iter().map(|t| t.name.to_string()).collect());
+    for look in looks {
+        for appearance in ThemeAppearance::ALL {
+            h.cx.update(|cx| apply_theme(&look, appearance, cx));
+            let (ring, ground) = h.cx.update(|cx| (contrast::painted_focus_ring(cx.kit().palette().border.focus), cx.kit().palette().bg.panel));
+            assert!(contrast::contrast(ring, &[ground]) >= contrast::INDICATOR_MIN);
+            // Two bands 3 px high, about 1000 px wide.
+            let painted = h.find(ring.over(ground)).map_or(0, |(_, pixels)| pixels);
+            assert!(painted > 5000, "{look} {appearance:?}: {painted} pixels of the measured ring");
+        }
+    }
 }

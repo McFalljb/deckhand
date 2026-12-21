@@ -1,0 +1,11 @@
+[package]
+name = "deckhand-app-tab"
+description = "Game-engine app tabs: child process, Mach frame ring, input forwarding."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A stub declared in Wave 0 (W0-B) so the workspace never changes shape; W1-C fills it in.
+[dependencies]

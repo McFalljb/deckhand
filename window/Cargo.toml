@@ -1,0 +1,78 @@
+# The Rust + GPUI window (docs/plans/gpui-frontend-rewrite.md). Every member crate is declared
+# here up front, so the parallel lanes of Waves 1–2 only ever edit their own crate's Cargo.toml.
+[workspace]
+resolver = "3"
+members = [
+  "crates/deckhand-wire",
+  "crates/deckhand-core-client",
+  "crates/ghostty-sys",
+  "crates/deckhand-terminal",
+  "crates/deckhand-editor",
+  "crates/deckhand-surfaces",
+  "crates/deckhand-app-tab",
+  "crates/deckhand-browser",
+  "crates/deckhand-kit",
+  "crates/deckhand-shell",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# longbridge/gpui-kit v1.1.0 (W0-C picks gpui 0.3.0 or gpui-fast 0.1.24 behind its gate).
+# gpui 0.3.0 has no `runtime_shaders` feature of its own: the Metal shaders are compiled at run
+# time by its platform crates (gpui_platform / gpui-fast-platform), which is what lets Xcode's
+# command line tools build the window without the full Xcode Metal compiler.
+gpui-kit = { version = "=1.1.0", default-features = false }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+gpui-fast = "0.1.24"
+gpui-fast-platform = { version = "0.1.24", features = ["runtime_shaders", "font-kit"] }
+gpui-shell = { version = "=1.1.0", default-features = false }
+gpui-component = { version = "=1.1.0", default-features = false }
+gpui-base = { version = "=1.1.0", default-features = false }
+quickjs-jit = "=0.15.0"
+
+# the workspace's own crates
+deckhand-wire = { path = "crates/deckhand-wire" }
+deckhand-core-client = { path = "crates/deckhand-core-client" }
+ghostty-sys = { path = "crates/ghostty-sys" }
+deckhand-terminal = { path = "crates/deckhand-terminal" }
+deckhand-editor = { path = "crates/deckhand-editor" }
+deckhand-surfaces = { path = "crates/deckhand-surfaces" }
+deckhand-app-tab = { path = "crates/deckhand-app-tab" }
+deckhand-browser = { path = "crates/deckhand-browser" }
+deckhand-kit = { path = "crates/deckhand-kit" }
+deckhand-shell = { path = "crates/deckhand-shell" }
+
+# shared third-party crates
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
+libc = "0.2"
+sha1_smol = "1"
+tempfile = "3"
+
+# The window binary itself (`deckhand`): W0-C boots GPUI here.
+[package]
+name = "deckhand"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "deckhand"
+path = "src/main.rs"
+
+[dependencies]
+deckhand-wire.workspace = true
+deckhand-core-client.workspace = true
+
+[profile.release]
+debug = 1

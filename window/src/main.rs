@@ -1,4 +1,65 @@
-//! `deckhand`: the Rust + GPUI window. A stub in W0-B (the CLI and the core link are
-//! deckhand-core-client's); W0-C boots GPUI here.
+//! `deckhand`: the Rust + GPUI window (docs/plans/gpui-frontend-rewrite.md, W0-C).
+//!
+//! Entrypoints parsed via [`deckhand_core_client::args`]:
+//! - `deckhand --ctl [--wait MS] JSON...`: control-socket client ([`deckhand_core_client::ctl`]).
+//! - `deckhand check`: window runtime & toolchain checks (ready for W2-B extension).
+//! - `deckhand shot [OUT.png]`: GPU offscreen screenshot via GPUI `render_to_image` (no screen-recording permission required).
+//! - `deckhand [--fresh] [--claude] [DIR]`: native GPUI window attached to `deckhand-core-serve`.
 
-fn main() {}
+mod app;
+#[cfg(all(test, target_os = "macos"))]
+mod metal_tests;
+
+use deckhand_core_client::args::{self, Invocation};
+
+/// Compile-time gate matching `DECKHAND_TEST_HOOKS` in the Odin core (`--no-default-features`
+/// compiles test hooks out in release builds).
+pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
+
+fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(invocation) = args::parse(&raw_args, TEST_HOOKS) else {
+        eprintln!("{}", args::usage(TEST_HOOKS));
+        std::process::exit(2);
+    };
+
+    match invocation {
+        Invocation::Ctl(ctl_args) => {
+            #[cfg(unix)]
+            {
+                std::process::exit(deckhand_core_client::ctl::ctl_process_main(&ctl_args, TEST_HOOKS));
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = ctl_args;
+                eprintln!("deckhand --ctl is not supported on this platform yet");
+                std::process::exit(1);
+            }
+        }
+        Invocation::Check => {
+            std::process::exit(app::run_check());
+        }
+        Invocation::Shot { out } => {
+            let gui = startup_login_env();
+            std::process::exit(app::run_shot(out, gui));
+        }
+        Invocation::App(app_args) => {
+            let gui = startup_login_env();
+            app::run_window(app_args, gui);
+        }
+    }
+}
+
+/// Applies the login shell's environment for GUI launches BEFORE any threads spawn.
+fn startup_login_env() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: Called on the main thread before GPUI or any worker threads are spawned.
+        let login = unsafe { deckhand_core_client::login_env_startup(TEST_HOOKS) };
+        login.gui
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}

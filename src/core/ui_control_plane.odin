@@ -108,6 +108,7 @@ Ui_Cp_Harness :: struct {
 	state:           string, // its checklist row's state ("" = not checked yet)
 	version:         string,
 	installed:       bool,
+	pending:         bool, // the login shell is still being asked where it is: installed is not known yet
 	signed_out:      bool, // Codex: `codex login status` said signed out
 	accounts:        []string, // labels only: never a folder, never an account hash
 	chosen:          string, // Settings default, not necessarily the next session's account
@@ -1242,8 +1243,10 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 			break
 		}
 		// The local replica does not receive the hub checklist. Use the same
-		// binary/manifest facts without launching a login or update command.
-		if x.state == "" {
+		// binary/manifest facts without launching a login or update command. Nor can a checklist
+		// made while the login shell was asked (unchecked) say what it answered since.
+		lookup := harness_lookup_state(h) // read once: an answer that comes meanwhile moves these rows again
+		if x.state == "" || x.state == "unchecked" && (lookup == .Found || lookup == .Missing) {
 			bin, found := harness_installed(h)
 			x.installed = found
 			x.state = found ? "ok" : "missing"
@@ -1257,6 +1260,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 				}
 			}
 		}
+		x.pending = lookup == .Asking || harness_lookup_state(h) == .Asking // (harness_installed may have asked just now)
 		if h == .Codex do x.signed_out = codex_login_state() == .Signed_Out
 		accts: []Claude_Account
 		if h == .Agy do x.agy_accounts = agy_accounts()

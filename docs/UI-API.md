@@ -528,6 +528,8 @@ tree is refused unless that node's action is unchanged.
     for the current project (`status.session_project`). Empty on web and hub views. Only if
     `status.allowed.set_project_memory_link` is true, send `set_project_memory_link` with
     `{project_id, target_project_id, linked}` to set the mutual link.
+  - `settings.harnesses[].pending` is true while the login shell is still being asked where that
+    harness is: `installed` is true meanwhile, and settles once `pending` is false.
   - `settings.harnesses[]` includes `flag_count`, `instruction_mode` and `global_tools` plus
     `project_tools` when resolved, each with `skills`, `subagents`, `extensions` and `mcp` counts.
     `tools.instructions.plans[].mode` is the same override. `tools.catalog` includes

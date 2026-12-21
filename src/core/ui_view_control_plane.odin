@@ -295,6 +295,7 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		uv_s(b, `{"id":`, h.id)
 		uv_s(b, `,"name":`, h.name)
 		uv_b(b, `,"installed":`, h.installed)
+		uv_b(b, `,"pending":`, h.pending)
 		uv_s(b, `,"state":`, h.state)
 		uv_s(b, `,"version":`, h.version)
 		uv_b(b, `,"signed_out":`, h.signed_out)

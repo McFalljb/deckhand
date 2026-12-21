@@ -1359,6 +1359,7 @@ dependencies = [
  "anyhow",
  "block2 0.6.2",
  "deckhand-core-client",
+ "deckhand-kit",
  "deckhand-wire",
  "gpui-fast-apple",
  "gpui-kit",

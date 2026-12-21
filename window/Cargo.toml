@@ -87,6 +87,7 @@ test-hooks = []
 anyhow.workspace = true
 deckhand-wire.workspace = true
 deckhand-core-client.workspace = true
+deckhand-kit.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
 serde_json.workspace = true

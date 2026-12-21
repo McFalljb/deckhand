@@ -260,12 +260,12 @@ impl RenderState {
                         Some((l, style)) if l == id => style,
                         _ => {
                             let mut s = sized_style();
-                            // SAFETY: the column is in the row; the style is a sized struct.
+                            // SAFETY: the column is in the row; the style is a sized struct, which the library fills.
                             unsafe {
                                 ghostty_render_state_row_cells_select(cells, x);
                                 ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, (&raw mut s).cast());
+                                Style::from_raw(s)
                             }
-                            s.into()
                         }
                     };
                     last = Some((id, out.style));

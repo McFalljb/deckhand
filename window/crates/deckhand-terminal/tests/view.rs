@@ -60,6 +60,7 @@ impl Desk {
             window.focus(&focus, cx);
             v.set_visible(true, cx);
         });
+        desk.answer();
         desk.snapshot(cols, rows, bytes);
         desk.draw();
         desk.sent.borrow_mut().clear();
@@ -85,16 +86,23 @@ impl Desk {
         self.with(|v, _, cx| assert!(v.on_frame(&Frame { channel: 3, kind: kind as u8, payload }, cx)));
     }
 
-    /// Answers an attach with a terminal that shows `bytes`.
+    /// JSON messages of a type sent and not looked at yet, oldest first.
+    fn messages(&self, kind: &str) -> Vec<serde_json::Value> {
+        let sent = self.sent.borrow();
+        let json = sent.iter().filter(|o| o.channel == 0).map(|o| serde_json::from_slice::<serde_json::Value>(&o.payload).unwrap());
+        json.filter(|m| m["type"] == kind).collect()
+    }
+
+    /// Answers the last attach with a channel.
+    fn answer(&mut self) {
+        let id = self.messages("term.attach").pop().expect("asked")["id"].clone();
+        let answer = serde_json::json!({"type": "term.attached", "id": id, "tab_id": 7, "channel": 3}).to_string();
+        self.with(|v, _, cx| assert!(v.on_json(&answer, cx)));
+    }
+
+    /// The snapshot of a terminal that shows `bytes`.
     fn snapshot(&mut self, cols: u16, rows: u16, bytes: &[u8]) {
-        let mut t = Terminal::new(cols, rows).unwrap();
-        snapshot::limits(&mut t);
-        t.set_dec_mode(2027, true);
-        t.resize(cols, rows, 16, 32).unwrap();
-        t.write(bytes);
-        let meta = SnapshotMeta { format: GHOSTSNP.into(), cols: cols.into(), rows: rows.into(), ..Default::default() };
-        self.with(|v, _, cx| assert!(v.on_json(r#"{"type":"term.attached","tab_id":7,"channel":3}"#, cx)));
-        self.frame(Kind::Snapshot, &snapshot::pack(&meta, &t.snapshot().unwrap()));
+        self.frame(Kind::Snapshot, &snapshot_of(cols, rows, bytes));
     }
 
     fn output(&mut self, bytes: &str) {
@@ -160,6 +168,16 @@ impl Desk {
         let device = |v: Pixels| f32::from(v) * m.scale;
         Picture { image, pad: PAD * m.scale, cell: (device(m.cell_w), device(m.cell_h)) }
     }
+}
+
+fn snapshot_of(cols: u16, rows: u16, bytes: &[u8]) -> Vec<u8> {
+    let mut t = Terminal::new(cols, rows).unwrap();
+    snapshot::limits(&mut t);
+    t.set_dec_mode(2027, true);
+    t.resize(cols, rows, 16, 32).unwrap();
+    t.write(bytes);
+    let meta = SnapshotMeta { format: GHOSTSNP.into(), cols: cols.into(), rows: rows.into(), ..Default::default() };
+    snapshot::pack(&meta, &t.snapshot().unwrap())
 }
 
 struct Picture {
@@ -297,6 +315,58 @@ fn draws_images() {
     assert_color(d.picture().at(2.3, 1.5), TermPalette::default().bg);
 }
 
+/// An animation plays from the draw that first shows it, and never faster than the display.
+#[test]
+fn animations_play() {
+    let mut d = Desk::new(20, 6, b"\x1b[2 q"); // a steady cursor: no other timer
+    let gap = |ms: u32| {
+        // red, then blue, `ms` each, for ever
+        format!("\x1b_Ga=T,f=24,s=1,v=1,i=1,c=4,r=2,q=2;/wAA\x1b\\\x1b_Ga=f,f=24,s=1,v=1,i=1,z={ms},q=2;AAD/\x1b\\\x1b_Ga=a,i=1,r=1,z={ms},s=3,v=1,q=2\x1b\\")
+    };
+    let wakes = |d: &mut Desk| d.with(|v, _, _| v.wakes());
+    d.output(&gap(50));
+    assert!(d.with(|v, _, _| v.waiting()), "nothing else has to draw it first");
+    let (red, blue) = (Rgb::new(255, 0, 0), Rgb::new(0, 0, 255));
+    for color in [red, blue, red, blue] {
+        let p = d.picture();
+        assert!(near(p.at(1.0, 0.5), color, 8), "{:?}, not {color:?}", p.at(1.0, 0.5));
+        d.cx.advance_clock(Duration::from_millis(50));
+    }
+    assert_eq!(wakes(&mut d), 4);
+    // a millisecond a frame: drawn when its timer says so, 8 ms apart
+    d.output("\x1b_Ga=d,d=A,q=2\x1b\\\x1b[H");
+    assert!(!d.with(|v, _, _| v.waiting()));
+    d.output(&gap(1));
+    let mut last = wakes(&mut d);
+    let before = last;
+    for _ in 0..160 {
+        d.cx.advance_clock(Duration::from_millis(1));
+        d.cx.run_until_parked();
+        let now = wakes(&mut d);
+        if now != last {
+            d.draw();
+            last = now;
+        }
+    }
+    assert!((15..=20).contains(&(last - before)), "{} frames in 160 ms", last - before);
+}
+
+/// Another font size shapes the text under a block cursor again, like all text.
+#[test]
+fn the_cursors_text_follows_the_font() {
+    let mut d = Desk::new(20, 6, b"ab\x1b[H\x1b[2 q");
+    d.draw();
+    let font = TermFont { family: "Menlo".into(), fallbacks: vec![], size: px(26.0), ..TermFont::default() };
+    d.with(|v, _, cx| v.set_font(font, cx));
+    let changed = d.picture();
+    changed.save("cursor-font.png");
+    // over the other letter and back: certainly shaped now
+    d.output("\x1b[1;2H");
+    assert!(d.picture().image != changed.image);
+    d.output("\x1b[H");
+    assert!(d.picture().image == changed.image);
+}
+
 #[test]
 fn colors_follow_the_look() {
     let mut d = Desk::new(20, 4, b"\x1b[31mxx\x1b[41m  ");
@@ -392,6 +462,49 @@ fn half_drawn_frames_are_not_shown() {
     assert_color(d.picture().at(1.0, 0.5), blue);
 }
 
+/// Neither a blink that is due nor the keyboard leaving shows a frame the program is still drawing.
+#[test]
+fn a_blink_does_not_show_half_a_frame() {
+    // a blinking cursor, and blinking text next to it
+    let mut d = Desk::new(20, 4, b"\x1b[1 q\x1b[41m    \x1b[0m \x1b[5mblink\x1b[0m");
+    let (red, green, fg) = (TermPalette::default().ansi[1], TermPalette::default().ansi[2], TermPalette::default().fg);
+    let blinks = |p: &Picture| (5..10).map(|x| p.count(x, 0, fg)).sum::<usize>() > 10;
+    let half = "\x1b[?2026h\x1b[1;1H\x1b[42m    ";
+    d.cx.advance_clock(Duration::from_millis(500));
+    d.output(half);
+    d.cx.advance_clock(Duration::from_millis(100));
+    let p = d.picture();
+    assert_eq!(d.with(|v, _, _| v.wakes()), 1, "the blink's, inside the hold");
+    assert_color(p.at(1.0, 0.5), red);
+    d.output("\x1b[?2026l");
+    let p = d.picture();
+    assert_color(p.at(1.0, 0.5), green);
+    assert!(!blinks(&p), "the blink's other half came with the frame");
+    // the keyboard goes while text is blinked away
+    d.output("\x1b[41m\x1b[1;1H    ");
+    d.output(half);
+    d.with(|_, window, cx| window.blur(cx));
+    assert_color(d.picture().at(1.0, 0.5), red);
+    d.output("\x1b[?2026l");
+    let p = d.picture();
+    assert_color(p.at(1.0, 0.5), green);
+    assert!(blinks(&p), "and is back");
+}
+
+/// A cursor that blinks alone reads and prepares no row.
+#[test]
+fn a_blinking_cursor_costs_no_rows() {
+    let mut d = Desk::new(20, 4, b"text\x1b[1 q");
+    let stats = |d: &mut Desk| d.with(|v, _, _| (v.stats(), v.wakes()));
+    d.draw();
+    let (before, _) = stats(&mut d);
+    for _ in 0..4 {
+        d.cx.advance_clock(Duration::from_millis(600));
+        d.draw();
+    }
+    assert_eq!(stats(&mut d), (before, 4));
+}
+
 // ---- input ----
 
 #[test]
@@ -451,6 +564,82 @@ fn compositions() {
         assert_eq!(v.marked_text_range(window, cx), None);
     });
     assert_eq!(d.typed(), "日本");
+}
+
+/// A composition that begins in the scrollback shows where it is typed, and the input method is told
+/// where that is at once, not a frame later.
+#[test]
+fn a_composition_scrolls_down() {
+    let lines = "line\r\n".repeat(30);
+    let mut d = Desk::new(20, 4, (lines + "$ ").as_bytes());
+    let bounds = |d: &mut Desk| d.with(|v, window, cx| v.bounds_for_range(0..0, Default::default(), window, cx));
+    let there = bounds(&mut d).unwrap();
+    let want = d.at(1.5, 2.5);
+    assert!((there.origin.x - want.x).abs() < px(1.0) && (there.origin.y - want.y).abs() < px(1.0), "{there:?} {want:?}");
+    for up in [-1, -20] {
+        d.with(|v, _, cx| v.scroll_by(up, cx));
+        d.draw();
+        let begun = d.with(|v, window, cx| {
+            v.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            v.bounds_for_range(0..0, Default::default(), window, cx)
+        });
+        assert_eq!(begun, Some(there), "{up}");
+        assert!(d.picture().count(2, 3, TermPalette::default().fg) > 4, "drawn there");
+        assert_eq!(bounds(&mut d), Some(there));
+        d.with(|v, window, cx| v.replace_and_mark_text_in_range(None, "", None, window, cx));
+    }
+    // giving one up scrolls nothing
+    d.with(|v, window, cx| {
+        v.scroll_to_top(cx);
+        v.replace_and_mark_text_in_range(None, "", None, window, cx);
+        assert_eq!(v.terminal().unwrap().scrollbar().offset, 0);
+    });
+}
+
+/// A paste between a new channel and its snapshot would be encoded for the frozen copy's modes.
+#[test]
+fn a_paste_waits_for_the_new_copy() {
+    let mut d = Desk::new(20, 4, b"$ ");
+    d.with(|v, _, cx| v.set_visible(false, cx));
+    d.cx.advance_clock(HIDDEN_DETACH);
+    d.cx.run_until_parked();
+    d.with(|v, _, cx| v.set_visible(true, cx));
+    d.answer();
+    d.draw();
+    assert_eq!(d.with(|v, _, _| (v.state(), v.channel(), v.terminal().is_some())), (StreamState::Attaching, 3, true));
+    let text = "rm -rf x\nls";
+    d.with(|v, _, cx| v.paste_text(text, false, cx));
+    d.key("a>a");
+    assert_eq!(d.typed(), "", "not encoded for the terminal before");
+    let payload = snapshot_of(20, 4, b"\x1b[?2004h$ ");
+    d.with(|v, _, cx| {
+        assert!(v.on_frame(&Frame { channel: 3, kind: Kind::Snapshot as u8, payload: &payload }, cx));
+        v.paste_text(text, false, cx); // before anything is drawn
+    });
+    assert_eq!(d.typed(), "\x1b[200~rm -rf x\nls\x1b[201~");
+}
+
+/// A pane that goes gives its stream back.
+#[test]
+fn a_dropped_view_detaches() {
+    let mut d = Desk::new(20, 4, b"");
+    let sent = d.sent.clone();
+    let other = d.cx.update_window(d.window.into(), |_, window, cx| {
+        cx.new(|cx| {
+            let mut v = TerminalView::new(8, TerminalOptions::default(), move |o| sent.borrow_mut().push(o), window, cx).unwrap();
+            v.set_visible(true, cx);
+            v
+        })
+    });
+    let other = other.unwrap();
+    let id = d.messages("term.attach").pop().unwrap()["id"].clone();
+    let answer = serde_json::json!({"type": "term.attached", "id": id, "tab_id": 8, "channel": 5}).to_string();
+    d.cx.update(|cx| other.update(cx, |v, cx| assert!(v.on_json(&answer, cx))));
+    assert!(d.messages("term.detach").is_empty());
+    drop(other);
+    d.with(|_, _, _| {}); // the app lets go of it after an update
+    let detached = d.messages("term.detach");
+    assert_eq!(detached.iter().map(|m| m["channel"].as_u64()).collect::<Vec<_>>(), [Some(5)]);
 }
 
 #[test]
@@ -515,6 +704,62 @@ fn the_mouse_reports() {
     assert_eq!(d.typed(), "\x1b[<64;3;2M\x1b[<64;3;2M");
 }
 
+/// Every button the program was told is down it is told is up, once, wherever and however that is.
+#[test]
+fn every_reported_button_is_released() {
+    let mut d = Desk::new(20, 4, b"hello\x1b[?1002h\x1b[?1006h");
+    let none = Modifiers::none();
+    let go = |d: &mut Desk, at: (f32, f32), pressed_button| {
+        let position = d.at(at.0, at.1);
+        d.event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button, modifiers: Modifiers::none() }));
+    };
+    let press = |d: &mut Desk, button, at: (f32, f32)| {
+        let position = d.at(at.0, at.1);
+        d.event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers: Modifiers::none(), click_count: 1, first_mouse: false }));
+    };
+    // released outside the window, where nobody told us: known at the next move
+    press(&mut d, MouseButton::Left, (2.0, 0.0));
+    go(&mut d, (4.0, 0.0), Some(MouseButton::Left));
+    assert_eq!(d.typed(), "\x1b[<0;3;1M\x1b[<32;5;1M");
+    go(&mut d, (6.0, 1.0), None);
+    assert_eq!(d.typed(), "\x1b[<0;7;2m");
+    go(&mut d, (7.0, 1.0), None);
+    d.up(MouseButton::Left, (7.0, 1.0), none);
+    assert_eq!(d.typed(), "", "nothing is down any more");
+    // any button drags, not only the left one
+    press(&mut d, MouseButton::Right, (2.0, 0.0));
+    go(&mut d, (4.0, 0.0), Some(MouseButton::Right));
+    d.up(MouseButton::Right, (4.0, 9.0), none);
+    assert_eq!(d.typed(), "\x1b[<2;3;1M\x1b[<34;5;1M\x1b[<2;5;4m", "below the pane too");
+    // two at once, in the order they were pressed
+    press(&mut d, MouseButton::Left, (2.0, 0.0));
+    press(&mut d, MouseButton::Right, (2.0, 0.0));
+    d.up(MouseButton::Middle, (2.0, 0.0), none); // never pressed here
+    d.up(MouseButton::Left, (2.0, 0.0), none);
+    go(&mut d, (4.0, 0.0), Some(MouseButton::Right));
+    d.up(MouseButton::Right, (4.0, 0.0), none);
+    assert_eq!(d.typed(), "\x1b[<0;3;1M\x1b[<2;3;1M\x1b[<0;3;1m\x1b[<34;5;1M\x1b[<2;5;1m");
+    // another terminal was told nothing
+    press(&mut d, MouseButton::Left, (2.0, 0.0));
+    d.typed();
+    d.snapshot(20, 4, b"\x1b[?1002h\x1b[?1006h");
+    d.up(MouseButton::Left, (2.0, 0.0), none);
+    go(&mut d, (4.0, 0.0), None);
+    assert_eq!(d.typed(), "");
+}
+
+/// In pixels (DEC mode 1016) the mouse moves within a cell too.
+#[test]
+fn the_mouse_reports_pixels() {
+    let mut d = Desk::new(20, 4, b"\x1b[?1003h\x1b[?1016h");
+    for x in [5.0, 5.2, 5.4] {
+        let position = d.at(x, 0.0);
+        d.event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+    }
+    let typed = d.typed();
+    assert_eq!(typed.matches("\x1b[<35;").count(), 3, "{typed:?}");
+}
+
 #[test]
 fn the_wheel_scrolls() {
     let lines: String = (0..40).map(|i| format!("\r\nrow {i:02}")).collect();
@@ -573,13 +818,93 @@ fn links() {
     assert!(d.with(|v, _, _| v.hovered_link().is_none()));
 }
 
+/// Whether a file is there is asked off the window's thread: until the answer comes there is no link, and
+/// a click waits.
+#[test]
+fn files_are_looked_for_in_the_background() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "x").unwrap();
+    let mut d = Desk::new(40, 4, b"a.md b.md");
+    let cwd = dir.path().to_path_buf();
+    d.with(|v, _, _| v.set_cwd(Some(cwd)));
+    let (none, cmd) = (Modifiers::none(), Modifiers::command());
+    let file = LinkTarget::File(deckhand_terminal::FileLink { path: dir.path().join("a.md"), line: None, anchor: None });
+    // events and draws with no other task run between them
+    let now = |d: &mut Desk, events: Vec<PlatformInput>| {
+        let view = d.view.clone();
+        let hovered = d.cx.update_window(d.window.into(), |_, window, cx| {
+            for e in events {
+                window.dispatch_event(e, cx);
+            }
+            window.draw(cx).clear(cx);
+            view.read(cx).hovered_link().map(|l| l.target.clone())
+        });
+        hovered.unwrap()
+    };
+    let hover = |d: &Desk, x: f32| PlatformInput::MouseMove(MouseMoveEvent { position: d.at(x, 0.0), pressed_button: None, modifiers: cmd });
+    let click = |d: &Desk, button, modifiers, x: f32| {
+        let position = d.at(x, 0.0);
+        vec![
+            PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }),
+            PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }),
+        ]
+    };
+    d.events.borrow_mut().clear();
+    let e = hover(&d, 1.0);
+    assert_eq!(now(&mut d, vec![e]), None, "drawn without waiting for the disk");
+    d.draw();
+    assert_eq!(now(&mut d, vec![]), Some(file.clone()));
+    // the next cell of the same, and output elsewhere: known
+    let e = hover(&d, 2.0);
+    assert_eq!(now(&mut d, vec![e]), Some(file.clone()));
+    d.with(|v, _, cx| assert!(v.on_frame(&Frame { channel: 3, kind: Kind::Data as u8, payload: b"\r\nmore" }, cx)));
+    assert_eq!(now(&mut d, vec![]), Some(file.clone()));
+    let e = click(&d, MouseButton::Left, cmd, 2.0);
+    now(&mut d, e);
+    assert_eq!(d.events.borrow_mut().drain(..).collect::<Vec<_>>(), [TerminalEvent::OpenLink { link: file.clone(), in_tab: false }]);
+    let e = hover(&d, 6.0);
+    now(&mut d, vec![e]);
+    d.draw();
+    assert_eq!(now(&mut d, vec![]), None, "b.md is not there");
+    // a click where nothing was looked for yet
+    d.event(PlatformInput::MouseMove(MouseMoveEvent { position: d.at(20.0, 2.0), ..Default::default() }));
+    let e = click(&d, MouseButton::Right, none, 1.0);
+    now(&mut d, e);
+    assert_eq!(*d.events.borrow(), []);
+    d.draw();
+    let position = d.at(1.0, 0.0);
+    assert_eq!(d.events.borrow_mut().drain(..).collect::<Vec<_>>(), [TerminalEvent::LinkMenu { link: file, position }]);
+    // on what turns out to be no link it is the program's after all, press and release
+    d.output("\x1b[?1000h\x1b[?1006h");
+    let e = click(&d, MouseButton::Right, none, 6.0);
+    now(&mut d, e);
+    assert_eq!(d.typed(), "");
+    d.draw();
+    assert_eq!(d.typed(), "\x1b[<2;7;1M\x1b[<2;7;1m");
+    assert_eq!(*d.events.borrow(), []);
+}
+
+/// Output is searched again when the throttle is over on the app's clock.
+#[test]
+fn searches_are_on_the_apps_clock() {
+    let mut d = Desk::new(20, 4, b"abc\r\n\x1b[2 q");
+    let matches = |d: &mut Desk| d.with(|v, _, _| (v.search().unwrap().matches().len(), v.waiting()));
+    d.cx.advance_clock(Duration::from_secs(3600));
+    d.with(|v, _, cx| v.set_search(Query { text: "abc".into(), ..Default::default() }, cx));
+    d.output("abc\r\n");
+    assert_eq!(matches(&mut d), (1, true));
+    d.cx.advance_clock(deckhand_terminal::search::THROTTLE);
+    d.draw();
+    assert_eq!(matches(&mut d), (2, false));
+}
+
 #[test]
 fn the_grid_follows_the_pane() {
     let mut d = Desk::new(40, 10, b"");
     let sizes = |d: &mut Desk| -> Vec<(u64, u64)> {
-        let sent = std::mem::take(&mut *d.sent.borrow_mut());
-        let json = sent.iter().filter(|o| o.channel == 0).map(|o| serde_json::from_slice::<serde_json::Value>(&o.payload).unwrap());
-        json.filter(|m| m["type"] == "term.resize").map(|m| (m["cols"].as_u64().unwrap(), m["rows"].as_u64().unwrap())).collect()
+        let asked = d.messages("term.resize");
+        d.sent.borrow_mut().clear();
+        asked.iter().map(|m| (m["cols"].as_u64().unwrap(), m["rows"].as_u64().unwrap())).collect()
     };
     let bigger = |d: &mut Desk, points: f32| {
         let font = TermFont { family: "Menlo".into(), fallbacks: vec![], size: px(points), ..TermFont::default() };
@@ -614,32 +939,44 @@ fn cpu_time() -> Duration {
     Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 
-/// Output that scrolls a full 120 by 40 grid of coloured text, a frame at a time: parsing it, laying
+/// Output that scrolls a full 120 by 40 grid of coloured text on coloured backgrounds, a frame at a time: parsing it, laying
 /// it out and painting it, all on one thread. The gate is on the 99th percentile of its time there,
 /// in the best of a few rounds: other work on the machine slows a round, a slower terminal all of them.
 #[test]
 fn scrolling_output_stays_within_a_frame() {
+    // No two lines share their text, so nothing that keeps shaped lines or words by their text can
+    // answer for the font: each word has the line's number or a hash of it in it. Every third one is on
+    // a background of its own.
     let line = |i: usize| {
         let mut s = String::new();
         for word in 0..12 {
             let n = i * 31 + word * 17;
-            s += &format!(
-                "\x1b[{};38;2;{};{};{}m{:<9}\x1b[0m ",
-                [0, 1, 3, 4][n % 4],
-                n % 200 + 55,
-                n * 7 % 200 + 55,
-                n * 13 % 200 + 55,
-                ["error[E0]", "warning:", "src/lib.rs", "日本語", "│ ├──", "0x7ffe", "👍 ok"][n % 7]
-            );
+            let hash = (n as u32).wrapping_mul(0x9e37_79b1) >> 12;
+            let text = match n % 7 {
+                0 => format!("error[E{i}]"),
+                1 => format!("warn:{hash:x}"),
+                2 => format!("s{hash:x}.rs"),
+                3 => format!("日本{i}"),
+                4 => format!("│ ├─{hash:04x}"),
+                5 => format!("0x{hash:05x}"),
+                _ => format!("👍 {i}"),
+            };
+            if word % 3 == 0 {
+                s += &format!("\x1b[48;2;{};{};{}m", n % 60, n * 7 % 60, n * 13 % 60);
+            }
+            s += &format!("\x1b[{};38;2;{};{};{}m{text:<9}\x1b[0m ", [0, 1, 3, 4][n % 4], n % 200 + 55, n * 7 % 200 + 55, n * 13 % 200 + 55);
         }
         s + "\r\n"
     };
     let start: String = (0..80).map(line).collect();
     let mut d = Desk::new(120, 40, start.as_bytes());
+    let mut next = 1000; // never a line twice, in any round
     let mut round = |lines: usize, frames: usize| {
+        let prepared = d.with(|v, _, _| v.stats().prepared);
         let (mut times, mut clock) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
         for f in 0..frames + 20 {
-            let bytes: String = (0..lines).map(|l| line(1000 + f * lines + l)).collect();
+            let bytes: String = (next..next + lines).map(line).collect();
+            next += lines;
             let view = d.view.clone();
             let took =
                 d.cx.update_window(d.window.into(), |_, window, cx| {
@@ -655,6 +992,8 @@ fn scrolling_output_stays_within_a_frame() {
                 clock.push(took.1);
             }
         }
+        let prepared = d.with(|v, _, _| v.stats().prepared) - prepared;
+        assert!(prepared >= (lines * (frames + 20)) as u64, "every new line was shaped: {prepared}");
         let p99 = |v: &mut Vec<Duration>| {
             v.sort();
             v[v.len() * 99 / 100]

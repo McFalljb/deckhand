@@ -116,13 +116,14 @@ impl Search {
     }
 
     /// Searches for `query`, picking the newest match at or above the viewport's end.
-    pub fn set_query(&mut self, query: Query, t: &Terminal, generation: u64) {
+    pub fn set_query(&mut self, query: Query, t: &Terminal, generation: u64, now: Instant) {
         self.query = query;
-        self.refresh(t, generation, Refresh::Now);
+        self.refresh(t, generation, Refresh::Now, now);
     }
 
     /// Brings the matches up to date. After output the current match stays the nearest to what it was.
-    pub fn refresh(&mut self, t: &Terminal, generation: u64, when: Refresh) {
+    /// `now` is the clock [`Search::due`] is on.
+    pub fn refresh(&mut self, t: &Terminal, generation: u64, when: Refresh, now: Instant) {
         if self.query.text.is_empty() {
             self.matches.clear();
             (self.searched, self.current, self.capped, self.error, self.pending) = (None, None, false, None, false);
@@ -136,12 +137,13 @@ impl Search {
             return;
         }
         if stale {
-            let recent = self.read_at.is_some_and(|at| at.elapsed() < THROTTLE);
+            let recent = self.read_at.is_some_and(|at| now.saturating_duration_since(at) < THROTTLE);
             if when == Refresh::Output && !new_query && self.content.is_some() && recent {
                 self.pending = true;
                 return;
             }
             self.read(t);
+            self.read_at = Some(now);
             self.content = Some(content);
         }
         let before = self.current.and_then(|i| self.matches.get(i)).copied().filter(|_| !new_query);
@@ -161,8 +163,8 @@ impl Search {
     }
 
     /// Goes to the next (newer) or the previous match, around the ends, and shows it.
-    pub fn step(&mut self, t: &mut Terminal, generation: u64, forward: bool) {
-        self.refresh(t, generation, Refresh::Now);
+    pub fn step(&mut self, t: &mut Terminal, generation: u64, forward: bool, now: Instant) {
+        self.refresh(t, generation, Refresh::Now, now);
         let n = self.matches.len();
         if n == 0 {
             return;
@@ -202,7 +204,6 @@ impl Search {
         self.text.clear();
         self.spans.clear();
         self.reads += 1;
-        self.read_at = Some(Instant::now());
         let raw = String::from_utf8(t.plain_text().unwrap_or_default()).unwrap_or_default();
         let total = raw.split('\n').count().min(t.total_rows());
         self.text.reserve(raw.len());
@@ -234,7 +235,7 @@ impl Search {
         } else if q.case_sensitive {
             Matcher::Exact(&q.text)
         } else {
-            Matcher::AnyCase(q.text.chars().map(lower).collect())
+            Matcher::any_case(&q.text)
         };
         let mut found = Vec::new();
         let mut line_matches = Vec::new();
@@ -299,11 +300,6 @@ impl Search {
     pub(crate) fn set_limit(&mut self, limit: usize) {
         self.limit = Some(limit);
     }
-
-    #[cfg(test)]
-    pub(crate) fn age(&mut self, by: Duration) {
-        self.read_at = self.read_at.and_then(|at| at.checked_sub(by));
-    }
 }
 
 /// One character's lower case. (Where that is more than one character, İ, its first: a match is
@@ -314,11 +310,30 @@ fn lower(c: char) -> char {
 
 enum Matcher<'a> {
     Exact(&'a str),
-    AnyCase(Vec<char>),
+    /// the query in lower case, and for each length of a part of it that matched, the longest shorter
+    /// one that then did too (Knuth, Morris and Pratt): no character of a line is looked at again
+    AnyCase(Vec<char>, Vec<usize>),
     Regex(Regex),
 }
 
+/// With `k` characters of `q` matched, how many are after `c` too.
+fn matched(q: &[char], back: &[usize], mut k: usize, c: char) -> usize {
+    while k > 0 && q[k] != c {
+        k = back[k - 1];
+    }
+    k + usize::from(q[k] == c)
+}
+
 impl Matcher<'_> {
+    fn any_case(query: &str) -> Self {
+        let q: Vec<char> = query.chars().map(lower).collect();
+        let mut back = vec![0; q.len()];
+        for i in 1..q.len() {
+            back[i] = matched(&q, &back, back[i - 1], q[i]);
+        }
+        Matcher::AnyCase(q, back)
+    }
+
     /// The matches in `line`, none overlapping, as ranges `base` further on. Empty ones are none.
     fn find(&self, line: &str, base: usize, out: &mut Vec<Range<usize>>) {
         let mut add = |r: Range<usize>| {
@@ -329,16 +344,17 @@ impl Matcher<'_> {
         match self {
             Matcher::Exact(q) => line.match_indices(q).for_each(|(i, m)| add(i..i + m.len())),
             Matcher::Regex(re) => re.find_iter(line).for_each(|m| add(m.range())),
-            Matcher::AnyCase(q) => {
-                let mut rest = line.char_indices();
-                loop {
-                    let mut ahead = rest.clone();
-                    let Some(start) = ahead.clone().next().map(|(i, _)| i) else { break };
-                    if q.iter().all(|c| ahead.next().is_some_and(|(_, l)| lower(l) == *c)) {
-                        add(start..ahead.offset());
-                        rest = ahead;
-                    } else {
-                        rest.next();
+            Matcher::AnyCase(q, _) if q.is_empty() => {}
+            Matcher::AnyCase(q, back) => {
+                let mut k = 0;
+                for (i, c) in line.char_indices() {
+                    k = matched(q, back, k, lower(c));
+                    if k == q.len() {
+                        k = 0; // the next one starts after it
+                        let end = i + c.len_utf8();
+                        // as many characters back; they may be longer or shorter than the query's
+                        let start = line[..end].char_indices().rev().nth(q.len() - 1).map_or(0, |(i, _)| i);
+                        add(start..end);
                     }
                 }
             }
@@ -391,6 +407,11 @@ impl CellMap {
 mod tests {
     use super::*;
 
+    /// A clock that has nothing to do with the machine's.
+    fn clock() -> Instant {
+        Instant::now() + Duration::from_secs(3600)
+    }
+
     fn term(cols: u16, rows: u16, text: &str) -> Terminal {
         let mut t = Terminal::new(cols, rows).unwrap();
         crate::snapshot::limits(&mut t);
@@ -409,6 +430,7 @@ mod tests {
 
     #[test]
     fn matches_are_exact_cells() {
+        let now = clock();
         const ERRS: &str = "err42 warn7 ERR99\r\nok";
         const ANCHORS: &str = "foofoo\r\nfoo bar\r\nabab ab";
         // İ and Ⱥ change length in lower case, in opposite directions
@@ -437,18 +459,19 @@ mod tests {
         for (screen, cols, regex, case, q, want) in cases {
             let t = term(*cols, 6, screen);
             let mut s = Search::default();
-            s.set_query(query(q, *case, *regex), &t, 1);
+            s.set_query(query(q, *case, *regex), &t, 1, now);
             assert_eq!(s.matches(), *want, "{q:?} (case {case}) in {screen:?}");
             assert_eq!(s.error(), None);
         }
         let mut s = Search::default();
-        s.set_query(query("[unclosed", true, true), &term(40, 5, ERRS), 1);
+        s.set_query(query("[unclosed", true, true), &term(40, 5, ERRS), 1, now);
         assert_eq!((s.error(), s.matches().len(), s.current()), (Some("bad pattern"), 0, None));
     }
 
     /// Plain search finds what the library's own search finds, wherever both are defined (ASCII).
     #[test]
     fn agrees_with_the_library() {
+        let now = clock();
         let mut text = String::new();
         for i in 0..200 {
             text.push_str(&format!("\x1b[3{}m{} needle{} {}\x1b[0m\r\n", i % 8, "x".repeat(i % 37), i % 7, "Needle ".repeat(i % 3)));
@@ -456,7 +479,7 @@ mod tests {
         let mut t = term(30, 8, &text);
         for q in ["needle", "needle3", "x needle", "dle ", "zzz"] {
             let mut s = Search::default();
-            s.set_query(query(q, false, false), &t, 1);
+            s.set_query(query(q, false, false), &t, 1, now);
             let mut native: Vec<Match> = t.native_search(q).unwrap().iter().map(|n| m(n.start.y, n.start.x, n.end.y, n.end.x + 1)).collect();
             native.sort_by_key(|m| (m.start_row, m.start_col));
             assert_eq!(s.matches(), native, "{q}");
@@ -466,16 +489,17 @@ mod tests {
 
     #[test]
     fn steps_around_and_scrolls() {
+        let now = clock();
         let mut t = Terminal::new(40, 5).unwrap();
         crate::snapshot::limits(&mut t);
         for i in 0..30 {
             t.write(format!("row {i:02} {}\r\n", if [2, 12, 28].contains(&i) { "needle here" } else { "filler" }).as_bytes());
         }
         let mut s = Search::default();
-        s.set_query(query("needle", false, false), &t, 1);
+        s.set_query(query("needle", false, false), &t, 1, now);
         assert_eq!((s.matches().len(), s.current()), (3, Some(2)), "the newest in view");
         for (forward, want, row) in [(false, 1, 12), (false, 0, 2), (false, 2, 28), (true, 0, 2), (true, 1, 12)] {
-            s.step(&mut t, 1, forward);
+            s.step(&mut t, 1, forward, now);
             assert_eq!(s.current(), Some(want));
             let bar = t.scrollbar();
             assert!((bar.offset..bar.offset + bar.len).contains(&row), "row {row} in {bar:?}");
@@ -486,36 +510,39 @@ mod tests {
 
     #[test]
     fn reads_once_a_change_and_throttles_output() {
+        let now = clock();
         let mut t = term(40, 5, "");
         let mut s = Search::default();
         for i in 0..5 {
             t.write(format!("line {i}\r\n").as_bytes());
-            s.refresh(&t, i, Refresh::Output);
+            s.refresh(&t, i, Refresh::Output, now);
         }
         assert_eq!((s.reads(), s.due()), (0, None), "an empty query reads nothing");
-        s.set_query(query("line", false, false), &t, 5);
-        s.set_query(query("LINE", true, false), &t, 5);
+        s.set_query(query("line", false, false), &t, 5, now);
+        s.set_query(query("LINE", true, false), &t, 5, now);
         assert_eq!((s.reads(), s.matches().len(), s.current()), (1, 0, None));
-        s.set_query(query("line", false, false), &t, 5);
+        s.set_query(query("line", false, false), &t, 5, now);
         assert_eq!((s.reads(), s.matches().len()), (1, 5));
         for i in 5..10 {
             t.write(format!("line {i}\r\n").as_bytes());
-            s.refresh(&t, 1 + i, Refresh::Output);
+            s.refresh(&t, 1 + i, Refresh::Output, now);
         }
         assert_eq!((s.reads(), s.matches().len()), (1, 5));
-        assert!(s.due().is_some_and(|at| at > Instant::now()));
-        s.age(THROTTLE);
-        s.refresh(&t, 11, Refresh::Output);
+        // on the caller's clock, wherever that is
+        assert_eq!(s.due(), Some(now + THROTTLE));
+        let now = now + THROTTLE;
+        s.refresh(&t, 11, Refresh::Output, now);
         assert_eq!((s.reads(), s.matches().len(), s.due(), s.current()), (2, 10, None, Some(4)), "the current match stays");
         t.write(b"a token\r\n");
-        s.set_query(query("token", false, false), &t, 12);
+        s.set_query(query("token", false, false), &t, 12, now);
         assert_eq!((s.reads(), s.matches().len()), (3, 1), "the user's change does not wait");
-        s.set_query(query("", false, false), &t, 12);
+        s.set_query(query("", false, false), &t, 12, now);
         assert_eq!((s.matches().len(), s.current()), (0, None));
     }
 
     #[test]
     fn the_limit_keeps_the_newest() {
+        let now = clock();
         let mut text = String::new();
         for i in 0..20 {
             text.push_str(&format!("row {i:02} hit\r\n"));
@@ -524,13 +551,56 @@ mod tests {
         for regex in [false, true] {
             let mut s = Search::default();
             s.set_limit(5);
-            s.set_query(query(if regex { "h[a-z]+" } else { "hit" }, false, regex), &t, 1);
+            s.set_query(query(if regex { "h[a-z]+" } else { "hit" }, false, regex), &t, 1, now);
             assert!(s.capped());
             assert_eq!(s.matches().iter().map(|m| m.start_row).collect::<Vec<_>>(), [15, 16, 17, 18, 19]);
         }
         let t = term(100, 5, &vec!["a".repeat(100); 110].join("\r\n"));
         let mut s = Search::default();
-        s.set_query(query("a", false, false), &t, 1);
+        s.set_query(query("a", false, false), &t, 1, now);
         assert_eq!((s.capped(), s.matches().len(), s.matches()[0].start_row), (true, MAX_MATCHES, 10));
+    }
+
+    fn found(line: &str, q: &str) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        Matcher::any_case(q).find(line, 0, &mut out);
+        out
+    }
+
+    /// Every short line of three letters, one that changes its length in lower case, against looking
+    /// for each query at each place.
+    #[test]
+    fn any_case_finds_what_looking_everywhere_finds() {
+        let words = |n: usize| (0..4usize.pow(n as u32)).map(move |i| (0..n).map(|d| ['a', 'A', 'b', '\u{130}'][i / 4usize.pow(d as u32) % 4]).collect::<String>());
+        let mut matches = 0;
+        for q in (1..=4).flat_map(words) {
+            let low: Vec<char> = q.chars().map(lower).collect();
+            for line in (0..=5).flat_map(words) {
+                let chars: Vec<(usize, char)> = line.char_indices().collect();
+                let (mut want, mut i) = (Vec::new(), 0);
+                while i + low.len() <= chars.len() {
+                    if chars[i..i + low.len()].iter().zip(&low).all(|((_, a), b)| lower(*a) == *b) {
+                        let end = chars.get(i + low.len()).map_or(line.len(), |c| c.0);
+                        want.push(chars[i].0..end);
+                        i += low.len();
+                    } else {
+                        i += 1;
+                    }
+                }
+                matches += want.len();
+                assert_eq!(found(&line, &q), want, "{q:?} in {line:?}");
+            }
+        }
+        assert!(matches > 10_000, "{matches}");
+    }
+
+    /// A query that nearly matches everywhere takes no longer than any other.
+    #[test]
+    fn a_long_near_match_is_linear() {
+        let (line, q) = ("a".repeat(100_000), "a".repeat(5_000) + "b");
+        let start = Instant::now();
+        assert!(found(&line, &q).is_empty());
+        assert_eq!(found(&(line + "B"), &q).first(), Some(&(95_000..100_001)));
+        assert!(start.elapsed() < Duration::from_millis(50), "{:?}", start.elapsed());
     }
 }

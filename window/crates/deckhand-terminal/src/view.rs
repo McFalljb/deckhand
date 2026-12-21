@@ -11,10 +11,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deckhand_wire::Frame;
+use deckhand_wire::{Frame, Kind};
 use ghostty_sys::raw::{GHOSTTY_KEY_ARROW_DOWN, GHOSTTY_KEY_ARROW_UP};
 use ghostty_sys::{
-    CursorShape, ImageLayer, ImagePlacement, KeyAction, KeyEncoder, KittyImage, Mods, MouseAction, MouseEncoder, MouseGeometry, MouseInput, PixelFormat, Screen, Terminal, encode_paste,
+    CursorShape, ImageLayer, ImagePlacement, KeyAction, KeyEncoder, KittyImage, Mods, MouseAction, MouseEncoder, MouseGeometry, MouseInput, PixelFormat, PointSpace, Screen, Terminal, Wide,
+    encode_paste,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -25,7 +26,7 @@ use gpui_kit::{
 
 use crate::grid::{Grid, GridStats, Metrics, TermFont, hsla, mask};
 use crate::keys::{self, TermKey};
-use crate::links::{LinkContext, LinkTarget, Segment, TermLink, link_at, link_label};
+use crate::links::{LinkContext, LinkTarget, Segment, TermLink, first_there, link_label, links_at};
 use crate::palette::TermPalette;
 use crate::search::{Match, Query, Refresh, Search};
 use crate::selection::{Drag, Unit};
@@ -42,6 +43,8 @@ const BLINK: Duration = Duration::from_millis(600);
 const AUTOSCROLL: Duration = Duration::from_millis(50);
 /// A program that says it is drawing (DEC mode 2026) is waited for this long.
 const HOLD: Duration = Duration::from_millis(250);
+/// An animated image shows its next frame no sooner than this (one of a 120 Hz display).
+const ANIMATION_MIN: Duration = Duration::from_millis(8);
 /// A copied selection shines once, for this long, in a band this wide.
 const SHINE: Duration = Duration::from_millis(250);
 const SHINE_W: f32 = 0.3;
@@ -95,6 +98,22 @@ struct LinkKey {
     offset: u64,
 }
 
+/// What may be a link under the pointer, and which of it is one.
+struct Hovered {
+    key: LinkKey,
+    candidates: Vec<TermLink>,
+    link: Option<TermLink>,
+    /// the look for the candidates' files (None: `link` is the answer)
+    looking: Option<Task<()>>,
+}
+
+/// A click on what may be a file: what it does waits for the look for it.
+struct Click {
+    down: MouseDownEvent,
+    up: Option<MouseUpEvent>,
+    _look: Task<()>,
+}
+
 struct Preedit {
     text: String,
     /// the caret, in UTF-16 units
@@ -105,7 +124,9 @@ type Send = Box<dyn Fn(Outgoing)>;
 
 /// A terminal. Make one per tab with where its frames go, give it the core's
 /// ([`TerminalView::on_json`], [`TerminalView::on_frame`]), and tell it when its tab is on screen
-/// ([`TerminalView::set_visible`]): it attaches and detaches itself.
+/// ([`TerminalView::set_visible`]): it attaches and detaches itself, also when it is dropped. (One dropped
+/// before the core answered its attach can't: a `term.attached` that no view says is its own has a channel
+/// to detach.)
 pub struct TerminalView {
     stream: TermStream,
     send: Send,
@@ -124,9 +145,9 @@ pub struct TerminalView {
     resized: Option<Instant>,
     // input
     selecting: Option<Selecting>,
-    /// a button the program was told is down
-    reported: Option<ghostty_sys::MouseButton>,
-    reported_cell: Option<ghostty_sys::Point>,
+    /// the buttons the program was told are down, the last pressed last
+    reported: Vec<ghostty_sys::MouseButton>,
+    click: Option<Click>,
     hover: Option<Point<Pixels>>,
     modifiers: Modifiers,
     scroll_rest: f32,
@@ -141,7 +162,7 @@ pub struct TerminalView {
     blink_at: Option<Instant>,
     copied: Option<Instant>,
     search: Option<Search>,
-    link: Option<(LinkKey, Option<TermLink>)>,
+    link: Option<Hovered>,
     placements: Vec<ImagePlacement>,
     placements_generation: u64,
     images: HashMap<(u32, u64), Option<Arc<RenderImage>>>,
@@ -154,6 +175,16 @@ pub struct TerminalView {
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
+
+impl Drop for TerminalView {
+    /// A pane that closes: the core streams to nobody.
+    fn drop(&mut self) {
+        self.stream.detach();
+        for out in self.stream.take_outgoing() {
+            (self.send)(out);
+        }
+    }
+}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -186,8 +217,8 @@ impl TerminalView {
             told_focus: false,
             resized: None,
             selecting: None,
-            reported: None,
-            reported_cell: None,
+            reported: Vec::new(),
+            click: None,
             hover: None,
             modifiers: Modifiers::default(),
             scroll_rest: 0.0,
@@ -247,6 +278,7 @@ impl TerminalView {
             self.wake = None;
             self.blink_at = None;
             self.cancel_drag();
+            self.forget_buttons();
             self.hidden = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(HIDDEN_DETACH).await;
                 let _ = view.update(cx, |v, cx| {
@@ -288,25 +320,29 @@ impl TerminalView {
 
     /// A frame on a terminal channel. True: it was this terminal's. It is parsed at the next draw.
     pub fn on_frame(&mut self, frame: &Frame<'_>, cx: &mut Context<Self>) -> bool {
-        if !self.stream.on_frame(frame) {
+        let now = cx.background_executor().now();
+        if !self.stream.on_frame(frame, now) {
             return false;
         }
         if self.visible {
             cx.notify();
-        } else {
-            self.pump(); // nothing draws it: keep the core's credit coming until it detaches
+        }
+        // Undrawn, nothing else keeps the core's credit coming until it detaches. And a snapshot is another
+        // terminal: what is typed from now on is for its modes.
+        if !self.visible || frame.kind == Kind::Snapshot as u8 {
+            self.pump(now);
         }
         self.flush(cx);
         true
     }
 
     /// Parses what waits. True: there is more.
-    fn pump(&mut self) -> bool {
-        let done = self.stream.pump(PUMP_BUDGET);
+    fn pump(&mut self, now: Instant) -> bool {
+        let done = self.stream.pump(PUMP_BUDGET, now);
         if done.replaced {
             // what these say is about the terminal that went
             self.selecting = None;
-            self.reported = None;
+            self.forget_buttons();
             self.link = None;
             self.held = None;
             self.touched = true;
@@ -422,6 +458,7 @@ impl TerminalView {
         (self.blink_on, self.blink_at) = (true, None);
         if !focused {
             self.cancel_drag();
+            self.forget_buttons();
             self.preedit = None;
             self.modifiers = Modifiers::default();
         }
@@ -590,22 +627,41 @@ impl TerminalView {
             padding: device(self.options.padding).round() as u32,
         };
         let at = at - self.bounds.origin;
-        let input = MouseInput { action, button, mods: keys::mods(modifiers), x: device(at.x), y: device(at.y), pressed: self.reported.is_some() };
+        let input = MouseInput { action, button, mods: keys::mods(modifiers), x: device(at.x), y: device(at.y), pressed: !self.reported.is_empty() };
         let mut out = Vec::new();
         let _ = self.mouse_encoder.encode(t, geometry, &input, &mut out);
         self.stream.input(&out);
     }
 
-    /// The link at a point of the window.
-    pub fn link_at(&self, p: Point<Pixels>) -> Option<TermLink> {
-        let (t, cell) = (self.stream.terminal()?, self.cell_at(p)?);
+    /// What may be the link at a point of the window, the likeliest first.
+    fn links_at(&self, p: Point<Pixels>) -> Vec<TermLink> {
+        let (Some(t), Some(cell)) = (self.stream.terminal(), self.cell_at(p)) else { return Vec::new() };
         let cx = if self.options.local { LinkContext::local(t, self.options.cwd.clone()) } else { LinkContext::default() };
-        link_at(t, cell.x, cell.y, &cx)
+        links_at(t, cell.x, cell.y, &cx)
     }
 
-    /// The link that is underlined: under the pointer while ⌘ is held.
+    /// Which of the candidates is the link, if that is known without a look at the disk.
+    fn known_link(&self, candidates: &[TermLink]) -> Option<Option<TermLink>> {
+        match candidates.first() {
+            None => Some(None),
+            Some(l) if matches!(l.target, LinkTarget::Url(_)) => Some(Some(l.clone())),
+            Some(_) => self.link.as_ref().filter(|h| h.looking.is_none() && h.candidates == candidates).map(|h| h.link.clone()),
+        }
+    }
+
+    /// Looks which candidate is there, on a background thread, then calls `then` unless the task is
+    /// dropped first.
+    fn look(candidates: Vec<TermLink>, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Option<TermLink>, &mut Context<Self>) + 'static) -> Task<()> {
+        let found = cx.background_executor().spawn(async move { first_there(candidates, std::env::home_dir().as_deref()) });
+        cx.spawn(async move |view, cx| {
+            let found = found.await;
+            let _ = view.update(cx, |v, cx| then(v, found, cx));
+        })
+    }
+
+    /// The link that is underlined: under the pointer while ⌘ is held. (A file's once it was found.)
     pub fn hovered_link(&self) -> Option<&TermLink> {
-        self.link.as_ref()?.1.as_ref()
+        self.link.as_ref()?.link.as_ref()
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -624,32 +680,72 @@ impl TerminalView {
         let mac = cfg!(target_os = "macos");
         let open = left && keys::command(m) && !(mac && m.control);
         let menu = !keys::command(m) && (right || (left && mac && m.control));
-        if (open || menu)
-            && let Some(link) = self.link_at(e.position)
-        {
-            let link = link.target;
-            cx.emit(if open { TerminalEvent::OpenLink { link, in_tab: m.shift } } else { TerminalEvent::LinkMenu { link, position: e.position } });
-            return;
+        self.click = None;
+        if open || menu {
+            let (in_tab, position) = (m.shift, e.position);
+            let event = move |link: TermLink| match link.target {
+                link if open => TerminalEvent::OpenLink { link, in_tab },
+                link => TerminalEvent::LinkMenu { link, position },
+            };
+            let candidates = self.links_at(e.position);
+            match self.known_link(&candidates) {
+                Some(Some(link)) => return cx.emit(event(link)),
+                Some(None) => {}
+                None => {
+                    let look = Self::look(candidates, cx, move |v, found, cx| {
+                        let Some(click) = v.click.take() else { return };
+                        if let Some(link) = found {
+                            return cx.emit(event(link));
+                        }
+                        // no link after all: a click like any other
+                        v.press(&click.down, cx);
+                        if let Some(up) = click.up {
+                            v.mouse_up(&up, cx);
+                        }
+                    });
+                    self.click = Some(Click { down: e.clone(), up: None, _look: look });
+                    return;
+                }
+            }
         }
+        self.press(e, cx);
+    }
+
+    /// A click that is not on a link or the scrollbar: the program's, or it selects.
+    fn press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        let m = &e.modifiers;
         let Some(cell) = self.cell_at(e.position) else { return };
         let Some(t) = self.stream.terminal_mut() else { return };
         self.touched = true;
         if t.mouse_tracking() && !m.shift {
             t.clear_selection();
-            self.reported = match e.button {
-                MouseButton::Left => Some(ghostty_sys::MouseButton::Left),
-                MouseButton::Right => Some(ghostty_sys::MouseButton::Right),
-                MouseButton::Middle => Some(ghostty_sys::MouseButton::Middle),
-                MouseButton::Navigate(_) => None,
-            };
-            self.reported_cell = Some(cell);
-            if self.reported.is_some() {
-                self.report(MouseAction::Press, self.reported, e.position, m);
+            if let Some(button) = program_button(e.button) {
+                self.reported.retain(|b| *b != button);
+                self.reported.push(button);
+                self.report(MouseAction::Press, Some(button), e.position, m);
                 self.flush(cx);
             }
-        } else if left && let Some(drag) = Drag::begin(t, cell, Unit::of_clicks(e.click_count), m.shift) {
+        } else if e.button == MouseButton::Left
+            && let Some(drag) = Drag::begin(t, cell, Unit::of_clicks(e.click_count), m.shift)
+        {
             self.selecting = Some(Selecting { drag, at: e.position, scrolled: None });
         }
+        cx.notify();
+    }
+
+    /// Tells the program that a button it was told is down is not any more.
+    fn release(&mut self, button: ghostty_sys::MouseButton, at: Point<Pixels>, modifiers: &Modifiers, cx: &mut Context<Self>) {
+        self.reported.retain(|b| *b != button);
+        self.report(MouseAction::Release, Some(button), at, modifiers);
+        self.mouse_encoder.reset();
+        self.flush(cx);
+    }
+
+    /// No button is down any more, and the program is told nothing.
+    fn forget_buttons(&mut self) {
+        self.reported.clear();
+        self.mouse_encoder.reset();
+        self.click = None;
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, inside: bool, cx: &mut Context<Self>) {
@@ -662,6 +758,12 @@ impl TerminalView {
             self.hover = hover;
         }
         self.modifiers = e.modifiers;
+        // released where nobody told us (`dragging` is about the left button only)
+        while e.pressed_button.is_none()
+            && let Some(button) = self.reported.last()
+        {
+            self.release(*button, e.position, &e.modifiers, cx);
+        }
         if self.thumb_held.is_some() {
             if e.dragging() {
                 self.drag_thumb(e.position.y, cx)
@@ -678,31 +780,29 @@ impl TerminalView {
             }
             return;
         }
-        if !inside && self.reported.is_none() {
+        if !inside && self.reported.is_empty() {
             return;
         }
-        let cell = self.cell_at(e.position);
-        if self.stream.terminal().is_some_and(Terminal::mouse_tracking) && cell != self.reported_cell {
-            self.reported_cell = cell;
+        if self.stream.terminal().is_some_and(Terminal::mouse_tracking) {
             // with the button that is down: programs that follow drags only ignore motion without one
-            self.report(MouseAction::Motion, self.reported, e.position, &e.modifiers);
+            self.report(MouseAction::Motion, self.reported.last().copied(), e.position, &e.modifiers);
             self.flush(cx);
         }
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
-        if self.selecting.is_some() || self.thumb_held.is_some() {
-            if e.button == MouseButton::Left {
-                self.cancel_drag();
-                cx.notify();
-            }
+        if let Some(click) = self.click.as_mut().filter(|c| c.down.button == e.button) {
+            click.up = Some(e.clone());
             return;
         }
-        if let Some(button) = self.reported.take()
-            && self.stream.terminal().is_some_and(Terminal::mouse_tracking)
-        {
-            self.report(MouseAction::Release, Some(button), e.position, &e.modifiers);
-            self.flush(cx);
+        // only the button that went up: others may still be down
+        if let Some(button) = program_button(e.button).filter(|b| self.reported.contains(b)) {
+            self.release(button, e.position, &e.modifiers, cx);
+            return;
+        }
+        if e.button == MouseButton::Left && (self.selecting.is_some() || self.thumb_held.is_some()) {
+            self.cancel_drag();
+            cx.notify();
         }
     }
 
@@ -717,10 +817,9 @@ impl TerminalView {
         }
     }
 
-    /// No drag any more. The selection stays; the program is told nothing.
+    /// No drag of ours any more. The selection stays.
     fn cancel_drag(&mut self) {
         self.thumb_held = None;
-        self.reported = None;
         if let (Some(s), Some(t)) = (self.selecting.take(), self.stream.terminal_mut()) {
             s.drag.end(t);
         }
@@ -789,7 +888,7 @@ impl TerminalView {
         self.stream.finish_history();
         let search = self.search.get_or_insert_default();
         if let Some(t) = self.stream.terminal_mut() {
-            search.set_query(query, t, generation);
+            search.set_query(query, t, generation, cx.background_executor().now());
             search.reveal(t);
         }
         self.touched = true;
@@ -801,7 +900,7 @@ impl TerminalView {
     pub fn step_search(&mut self, forward: bool, cx: &mut Context<Self>) {
         let generation = self.stream.generation();
         if let (Some(s), Some(t)) = (&mut self.search, self.stream.terminal_mut()) {
-            s.step(t, generation, forward);
+            s.step(t, generation, forward, cx.background_executor().now());
             self.touched = true;
             cx.emit(TerminalEvent::SearchChanged);
             cx.notify();
@@ -853,16 +952,33 @@ impl TerminalView {
         self.wake = Some((at, task));
     }
 
-    fn follow_link(&mut self) {
+    fn follow_link(&mut self, cx: &mut Context<Self>) {
         let key = (|| {
             let at = self.hover.filter(|_| keys::command(&self.modifiers))?;
             Some(LinkKey { cell: self.cell_at(at)?, generation: self.stream.generation(), offset: self.stream.terminal()?.scrollbar().offset })
         })();
-        match key {
-            None => self.link = None,
-            Some(key) if self.link.as_ref().is_some_and(|(k, _)| *k == key) => {}
-            Some(key) => self.link = Some((key, self.hover.and_then(|at| self.link_at(at)))),
+        let (Some(key), Some(at)) = (key, self.hover) else {
+            self.link = None;
+            return;
+        };
+        if self.link.as_ref().is_some_and(|h| h.key == key) {
+            return;
         }
+        let candidates = self.links_at(at);
+        if let Some(h) = self.link.as_mut().filter(|h| h.candidates == candidates) {
+            h.key = key; // output elsewhere, or the next cell of the same: not looked for again
+            return;
+        }
+        let known = self.known_link(&candidates);
+        let looking = known.is_none().then(|| {
+            Self::look(candidates.clone(), cx, |v, found, cx| {
+                if let Some(h) = &mut v.link {
+                    (h.link, h.looking) = (found, None);
+                    cx.notify();
+                }
+            })
+        });
+        self.link = Some(Hovered { key, candidates, link: known.flatten(), looking });
     }
 
     /// Lays the grid out in the pane and brings what is drawn up to date.
@@ -902,40 +1018,37 @@ impl TerminalView {
             let held = self.held.map(|at| at + HOLD).filter(|until| now < *until);
             wake(held);
 
-            // only a cursor with the keyboard blinks, and text with it
-            let cursor = self.grid.cursor();
+            if let Some(at) = self.blink_at.as_mut().filter(|at| now >= **at) {
+                *at = now + BLINK;
+                self.blink_on = !self.blink_on;
+            }
+            // the only place that takes anything over from the terminal, once a frame: whatever else is due
+            // while the program draws, its screen is not looked at
             if held.is_none() {
-                if !self.placements.is_empty() {
-                    let at = t.kitty_animation_tick(now.duration_since(self.started).as_millis() as u64);
-                    wake(at.map(|ms| self.started + Duration::from_millis(ms)));
-                }
+                // before the update, which takes over the frame this shows
+                let next = t.kitty_animation_tick(now.duration_since(self.started).as_millis() as u64);
                 self.grid.update(t, m, self.blink_on, window);
                 self.touched = false;
+                let generation = self.grid.state.images_generation();
+                if generation != self.placements_generation {
+                    self.placements_generation = generation;
+                    self.placements = self.grid.state.images();
+                    load_images(&mut self.images, &self.placements, t, window);
+                }
+                // one out of sight moves on when it comes back
+                if !self.placements.is_empty() {
+                    wake(next.map(|ms| (self.started + Duration::from_millis(ms)).max(now + ANIMATION_MIN)));
+                }
             }
-            let cursor = if held.is_none() { self.grid.cursor() } else { cursor };
+            // only a cursor with the keyboard blinks, and text with it
+            let cursor = self.grid.cursor();
             if self.focused && ((cursor.blinking && cursor.visible && cursor.at.is_some()) || self.grid.blinks()) {
-                let at = self.blink_at.get_or_insert(now + BLINK);
-                if now >= *at {
-                    *at = now + BLINK;
-                    self.blink_on = !self.blink_on;
-                    self.grid.update(t, m, self.blink_on, window);
-                }
-                wake(self.blink_at);
+                wake(Some(*self.blink_at.get_or_insert(now + BLINK)));
             } else {
-                let hidden = !std::mem::replace(&mut self.blink_on, true);
-                self.blink_at = None;
-                if hidden {
-                    self.grid.update(t, m, true, window);
-                }
+                (self.blink_on, self.blink_at) = (true, None);
             }
             if cursor.shape == CursorShape::Block {
                 self.grid.prepare_cursor(window);
-            }
-            let generation = self.grid.state.images_generation();
-            if generation != self.placements_generation {
-                self.placements_generation = generation;
-                self.placements = self.grid.state.images();
-                load_images(&mut self.images, &self.placements, t, window);
             }
         }
         wake(self.search.as_ref().and_then(Search::due));
@@ -1133,6 +1246,27 @@ fn render_image(i: &KittyImage) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(i.width, i.height, bgra)?)])))
 }
 
+/// A button as programs know it.
+fn program_button(b: MouseButton) -> Option<ghostty_sys::MouseButton> {
+    match b {
+        MouseButton::Left => Some(ghostty_sys::MouseButton::Left),
+        MouseButton::Right => Some(ghostty_sys::MouseButton::Right),
+        MouseButton::Middle => Some(ghostty_sys::MouseButton::Middle),
+        MouseButton::Navigate(_) => None,
+    }
+}
+
+/// The cells of the terminal's cursor now: viewport row, first column, columns.
+fn cursor_cells(t: &Terminal) -> Option<(i32, u16, u16)> {
+    let p = t.convert(PointSpace::Active, t.cursor(), PointSpace::Viewport)?;
+    let (x, span) = match t.cell(PointSpace::Viewport, p)?.wide() {
+        Wide::SpacerTail => (p.x.saturating_sub(1), 2),
+        Wide::Wide => (p.x, 2),
+        _ => (p.x, 1),
+    };
+    Some((p.y as i32, x, span))
+}
+
 /// The byte where UTF-16 unit `at` of `s` is.
 fn utf8_index(s: &str, at: usize) -> usize {
     let mut units = 0;
@@ -1147,19 +1281,20 @@ fn utf8_index(s: &str, at: usize) -> usize {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus_changed(window, cx); // it may have had the keyboard before it was drawn
-        if self.pump() {
+        let now = cx.background_executor().now();
+        if self.pump(now) {
             let view = cx.entity_id();
             window.on_next_frame(move |_, cx| cx.notify(view));
         }
         let generation = self.stream.generation();
         if let (Some(s), Some(t)) = (&mut self.search, self.stream.terminal()) {
             let before = (s.matches().len(), s.current());
-            s.refresh(t, generation, Refresh::Output);
+            s.refresh(t, generation, Refresh::Output, now);
             if before != (s.matches().len(), s.current()) {
                 cx.emit(TerminalEvent::SearchChanged);
             }
         }
-        self.follow_link();
+        self.follow_link(cx);
 
         let palette = &self.options.palette;
         let (raised, text) = (hsla(palette.selection), hsla(palette.fg));
@@ -1322,11 +1457,17 @@ impl EntityInputHandler for TerminalView {
     fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
         let end = text.encode_utf16().count();
         self.preedit = (!text.is_empty()).then(|| Preedit { text: text.into(), selected: selected.unwrap_or(end..end) });
+        if self.preedit.is_some() {
+            self.scroll_to_bottom(cx); // it is typed at the cursor
+        }
         cx.notify();
     }
 
     fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        let ((_, m), (y, x, span)) = (self.metrics.as_ref()?, self.grid.cursor_cells()?);
+        // where the cursor is now, not where the last frame had it: the view may just have scrolled to it.
+        // (While the program draws its screen, the cursor is anywhere.)
+        let drawn = self.held.and_then(|_| self.grid.cursor_cells());
+        let ((_, m), (y, x, span)) = (self.metrics.as_ref()?, drawn.or_else(|| cursor_cells(self.stream.terminal()?))?);
         Some(m.cells(self.origin(), y, x, x + span))
     }
 

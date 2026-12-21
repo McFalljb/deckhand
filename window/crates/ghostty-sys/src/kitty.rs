@@ -129,10 +129,17 @@ pub struct DecodedPng {
 
 type PngDecoder = fn(&[u8]) -> Option<DecodedPng>;
 
-static PNG_DECODER: OnceLock<PngDecoder> = OnceLock::new();
+/// Decided once for the process, by [`set_png_decoder`] or by the first terminal, whichever is first:
+/// the library reads its own copy without a lock (sys.h: "configured at startup"). None: no PNGs.
+static PNG_DECODER: OnceLock<Option<PngDecoder>> = OnceLock::new();
+
+/// A terminal is about to be made: the decoder stays what it is. Waits for one being set right now.
+pub(crate) fn seal_png_decoder() {
+    PNG_DECODER.get_or_init(|| None);
+}
 
 unsafe extern "C" fn decode_png(_: *mut c_void, allocator: *const GhosttyAllocator, data: *const u8, len: usize, out: *mut GhosttySysImage) -> bool {
-    let Some(decode) = PNG_DECODER.get() else { return false };
+    let Some(Some(decode)) = PNG_DECODER.get() else { return false };
     if data.is_null() {
         return false;
     }
@@ -155,17 +162,35 @@ unsafe extern "C" fn decode_png(_: *mut c_void, allocator: *const GhosttyAllocat
     true
 }
 
-/// Lets programs send images as PNG, for every terminal of the process. The first decoder stays.
+/// Lets programs send images as PNG, for every terminal of the process. Only at startup: once there has
+/// been a [`Terminal`], or a decoder, it is refused with [`Error::InvalidValue`] and changes nothing.
 ///
 /// Copies of one terminal must agree on it: an image moves the cursor, so a copy that shows one its
 /// original refused is another screen from then on. (Deckhand's core has none, so its window sets none.)
 pub fn set_png_decoder(decode: PngDecoder) -> Result<(), Error> {
-    let mut result = Ok(());
+    let mut result = Err(Error::InvalidValue);
     PNG_DECODER.get_or_init(|| {
         let f: GhosttySysDecodePngFn = Some(decode_png);
-        // SAFETY: function options take the function pointer itself as the value.
+        // SAFETY: function options take the function pointer itself as the value; no terminal of this
+        // layer reads it yet, and none is made before this returns.
         result = check(unsafe { ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, f.map_or(ptr::null(), |f| f as *const c_void)) });
-        decode
+        result.is_ok().then_some(decode)
     });
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (tests/png_decoder.rs has the decoder that comes in time.)
+    #[test]
+    fn a_decoder_after_a_terminal_is_refused() {
+        let mut t = Terminal::new(20, 6).unwrap();
+        assert_eq!(set_png_decoder(|_| Some(DecodedPng { width: 1, height: 1, rgba: vec![9; 4] })), Err(Error::InvalidValue));
+        t.set_kitty_image_limit(1 << 20);
+        t.resize(20, 6, 10, 20).unwrap();
+        t.write(b"\x1b_Ga=T,f=100,i=8,q=2;cG5n\x1b\\");
+        assert!(t.kitty_image(8).is_none(), "and it is not asked");
+    }
 }

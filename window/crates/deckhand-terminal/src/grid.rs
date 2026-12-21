@@ -237,10 +237,11 @@ impl Grid {
         self.slots.iter().any(|s| self.rows.get(&s.id).is_some_and(|r| r.blinks))
     }
 
-    /// The terminal is another one: nothing kept is about its rows.
+    /// The terminal or the font is another one: nothing kept is about its rows, or the cursor's cell.
     pub fn clear(&mut self) {
         self.rows.clear();
         self.slots.clear();
+        self.cursor_cell.seen = 0;
         self.colors = None;
     }
 
@@ -544,7 +545,8 @@ fn prepare(p: &mut Prepared, m: &Metrics, colors: &Colors, blink_on: bool, s: &m
 }
 
 /// The shaped line with every glyph on its cell: what the fonts say its advance is does not matter.
-/// A glyph that is not as wide as its cells (a fallback font's, an emoji) is centred on them.
+/// A glyph that is not as wide as its cells (a fallback font's, an emoji) is centred on them. Its cells
+/// are those up to the next glyph's: a ligature's one glyph has all of the characters it stands for.
 fn on_cells(line: &LineLayout, at: &[(usize, u16, u16)], text: &str, m: &Metrics) -> LineLayout {
     /// a cell's first glyph: the cell (an index of `at`), its shaped x, how far it is moved
     struct Base {
@@ -578,9 +580,12 @@ fn on_cells(line: &LineLayout, at: &[(usize, u16, u16)], text: &str, m: &Metrics
             }
             if base.as_ref().is_none_or(|b| b.cell != cell) {
                 let from = starts[start].1;
-                let to = starts.get(start + 1).map_or(line.width, |s| s.1);
-                let (_, col, span) = at[cell];
-                let room = m.cell_w * f32::from(span);
+                let next = starts.get(start + 1);
+                let to = next.map_or(line.width, |s| s.1);
+                // a space is told by the cell before it
+                let last = next.map_or(at.len() - 1, |((next, blank), _)| if *blank { *next } else { next.saturating_sub(1) }).max(cell);
+                let col = at[cell].1;
+                let room = m.cell_w * f32::from(at[last].1 + at[last].2 - col);
                 let slack = room - (to - from);
                 let centred = if slack.abs() > px(1.0) { slack / 2.0 } else { px(0.0) };
                 base = Some(Base { cell, shift: m.cell_w * f32::from(col) + centred - from });
@@ -599,4 +604,47 @@ fn on_cells(line: &LineLayout, at: &[(usize, u16, u16)], text: &str, m: &Metrics
 /// Clips to the pane.
 pub fn mask(bounds: Bounds<Pixels>) -> Option<ContentMask<Pixels>> {
     Some(ContentMask { bounds })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{FontId, GlyphId};
+
+    fn metrics() -> Metrics {
+        let font = || Font { family: "Menlo".into(), features: FontFeatures::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
+        Metrics {
+            cell_w: px(10.0),
+            cell_h: px(20.0),
+            scale: 1.0,
+            baseline: px(15.0),
+            line: px(1.0),
+            underline_y: px(17.0),
+            strike_y: px(10.0),
+            fonts: [font(), font(), font(), font()],
+            font_size: px(13.0),
+        }
+    }
+
+    /// Where glyphs, shaped at (byte, x) in a line `width` wide, are put. Every character is a cell.
+    fn placed(text: &str, glyphs: &[(usize, f32)], width: f32) -> Vec<f32> {
+        // as prepare does it: a space is no cell of its own
+        let at: Vec<_> = text.char_indices().enumerate().filter(|(_, (_, c))| *c != ' ').map(|(col, (i, _))| (i, col as u16, 1)).collect();
+        let glyphs = glyphs.iter().map(|(index, x)| ShapedGlyph { id: GlyphId(1), position: point(px(*x), px(0.0)), index: *index, is_emoji: false }).collect();
+        let line = LineLayout { font_size: px(13.0), width: px(width), ascent: px(1.0), descent: px(1.0), runs: vec![ShapedRun { font_id: FontId(0), glyphs }], len: text.len() };
+        on_cells(&line, &at, text, &metrics()).runs[0].glyphs.iter().map(|g| f32::from(g.position.x)).collect()
+    }
+
+    #[test]
+    fn a_merged_ligature_stays_on_its_cells() {
+        // `->` and `===` as one glyph each: before a space, before a glyph, at the end
+        assert_eq!(placed("-> x", &[(0, 0.0), (2, 20.0), (3, 30.0)], 40.0), [0.0, 30.0]);
+        assert_eq!(placed("a->x", &[(0, 0.0), (1, 10.0), (3, 30.0)], 40.0), [0.0, 10.0, 30.0]);
+        assert_eq!(placed("a ===", &[(0, 0.0), (1, 10.0), (2, 20.0)], 50.0), [0.0, 20.0]);
+        assert_eq!(placed("===->", &[(0, 0.0), (3, 30.0)], 50.0), [0.0, 30.0]);
+        // narrower than its cells: in their middle, and what follows is not moved with it
+        assert_eq!(placed("===x", &[(0, 0.0), (3, 24.0)], 34.0), [3.0, 30.0]);
+        // one glyph a character, with a font 8 wide: each in the middle of its own cell
+        assert_eq!(placed("->x", &[(0, 0.0), (1, 8.0), (2, 16.0)], 24.0), [1.0, 11.0, 21.0]);
+    }
 }

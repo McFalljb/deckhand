@@ -174,7 +174,8 @@ pub enum MouseButton {
     Forward,
 }
 
-/// The pane in pixels: the grid starts `padding` in from its top left.
+/// The pane in pixels: the grid starts `padding` in from its top left, and what it leaves free at the
+/// right and the bottom is padding too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MouseGeometry {
     pub width: u32,
@@ -196,9 +197,14 @@ pub struct MouseInput {
     pub pressed: bool,
 }
 
+/// What an encoder's options were taken from: the terminal, which of its mouse modes are set, and the
+/// padded geometry.
+type MouseSetup = (usize, [bool; 8], [u32; 8]);
+
 pub struct MouseEncoder {
     raw: NonNull<GhosttyMouseEncoderImpl>,
     event: NonNull<GhosttyMouseEventImpl>,
+    setup: Option<MouseSetup>,
 }
 
 // SAFETY: as KeyEncoder.
@@ -220,21 +226,34 @@ impl MouseEncoder {
         unsafe {
             let raw = create(|p| ghostty_mouse_encoder_new(ptr::null(), p))?;
             let event = create(|p| ghostty_mouse_event_new(ptr::null(), p)).inspect_err(|_| ghostty_mouse_encoder_free(raw.as_ptr()))?;
-            Ok(Self { raw, event })
+            let yes = true;
+            ghostty_mouse_encoder_setopt(raw.as_ptr(), GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, (&raw const yes).cast());
+            Ok(Self { raw, event, setup: None })
         }
     }
 
-    /// Appends the report for `m`, in the tracking mode and format the program chose, to `out`.
+    /// Forgets which cell was reported last: the next motion is reported wherever it is.
+    pub fn reset(&mut self) {
+        self.setup = None;
+        // SAFETY: a live handle.
+        unsafe { ghostty_mouse_encoder_reset(self.raw.as_ptr()) };
+    }
+
+    /// Appends the report for `m`, in the tracking mode and format the program chose, to `out`: nothing
+    /// for motion in the cell reported last, unless the format is in pixels (DEC mode 1016).
     pub fn encode(&mut self, terminal: &Terminal, geometry: MouseGeometry, m: &MouseInput, out: &mut Vec<u8>) -> Result<(), Error> {
+        let (cell_width, cell_height) = (geometry.cell_width.max(1), geometry.cell_height.max(1));
+        let free = |size: u32, cells: u16, cell: u32| size.saturating_sub(geometry.padding).saturating_sub(u32::from(cells).saturating_mul(cell));
         let size = GhosttyMouseEncoderSize {
             size: size_of::<GhosttyMouseEncoderSize>(),
             screen_width: geometry.width,
             screen_height: geometry.height,
-            cell_width: geometry.cell_width.max(1),
-            cell_height: geometry.cell_height.max(1),
+            cell_width,
+            cell_height,
             padding_top: geometry.padding,
             padding_left: geometry.padding,
-            ..Default::default()
+            padding_right: free(geometry.width, terminal.cols(), cell_width),
+            padding_bottom: free(geometry.height, terminal.rows(), cell_height),
         };
         let action = match m.action {
             MouseAction::Press => GHOSTTY_MOUSE_ACTION_PRESS,
@@ -252,11 +271,19 @@ impl MouseEncoder {
             MouseButton::Back => GHOSTTY_MOUSE_BUTTON_EIGHT,
             MouseButton::Forward => GHOSTTY_MOUSE_BUTTON_NINE,
         });
+        let modes = [9, 1000, 1002, 1003, 1005, 1006, 1015, 1016].map(|n| terminal.dec_mode(n) == Some(true));
+        let sizes = [size.screen_width, size.screen_height, cell_width, cell_height, size.padding_top, size.padding_left, size.padding_right, size.padding_bottom];
+        let setup = Some((terminal.as_raw() as usize, modes, sizes));
         let (enc, ev) = (self.raw.as_ptr(), self.event.as_ptr());
         // SAFETY: live handles; each option with its documented type.
         unsafe {
-            ghostty_mouse_encoder_setopt_from_terminal(enc, terminal.as_raw());
-            ghostty_mouse_encoder_setopt(enc, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, (&raw const size).cast());
+            // Setting either forgets the last cell, so for motion only if there is something new. (Of two
+            // tracking modes the later one counts, which the modes do not tell: a click always asks.)
+            if m.action != MouseAction::Motion || self.setup != setup {
+                ghostty_mouse_encoder_setopt_from_terminal(enc, terminal.as_raw());
+                ghostty_mouse_encoder_setopt(enc, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, (&raw const size).cast());
+                self.setup = setup;
+            }
             ghostty_mouse_encoder_setopt(enc, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, (&raw const m.pressed).cast());
             ghostty_mouse_event_set_action(ev, action);
             match button {

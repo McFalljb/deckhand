@@ -170,8 +170,10 @@ pub struct Style {
     pub underline: Underline,
 }
 
-fn style_color(c: GhosttyStyleColor) -> StyleColor {
-    // SAFETY: the tag says which member the library wrote.
+/// # Safety
+/// The member the tag names must be initialized, as the library leaves it.
+unsafe fn style_color(c: GhosttyStyleColor) -> StyleColor {
+    // SAFETY: the caller's promise.
     unsafe {
         match c.tag {
             GHOSTTY_STYLE_COLOR_PALETTE => StyleColor::Palette(c.value.palette),
@@ -185,12 +187,18 @@ pub(crate) fn sized_style() -> GhosttyStyle {
     GhosttyStyle { size: size_of::<GhosttyStyle>(), ..Default::default() }
 }
 
-impl From<GhosttyStyle> for Style {
-    fn from(s: GhosttyStyle) -> Self {
+impl Style {
+    /// Not a `From`: anyone can make a `GhosttyStyle` whose tags lie about its unions.
+    ///
+    /// # Safety
+    /// `s` must be [`sized_style`]'s, filled by the library or left as it was.
+    pub(crate) unsafe fn from_raw(s: GhosttyStyle) -> Self {
+        // SAFETY: the caller's promise; `sized_style` is all zero, whose tags say no colour.
+        let color = |c| unsafe { style_color(c) };
         Self {
-            fg: style_color(s.fg_color),
-            bg: style_color(s.bg_color),
-            underline_color: style_color(s.underline_color),
+            fg: color(s.fg_color),
+            bg: color(s.bg_color),
+            underline_color: color(s.underline_color),
             bold: s.bold,
             italic: s.italic,
             faint: s.faint,
@@ -282,9 +290,11 @@ impl GridCell<'_> {
 
     pub fn style(&self) -> Style {
         let mut s = sized_style();
-        // SAFETY: the grid ref is valid while the terminal is borrowed.
-        unsafe { ghostty_grid_ref_style(&self.grid, &mut s) };
-        s.into()
+        // SAFETY: the grid ref is valid while the terminal is borrowed; the library filled the style.
+        unsafe {
+            ghostty_grid_ref_style(&self.grid, &mut s);
+            Style::from_raw(s)
+        }
     }
 
     /// Appends the cell's whole grapheme to `out`. One that is not text reads as U+FFFD.
@@ -361,6 +371,19 @@ struct History {
     _bytes: Box<[u8]>,
 }
 
+impl History {
+    /// Whether every byte was read. Only for a decoder that reached the snapshot's end: one that failed
+    /// may only be freed (snapshot.h, ghostty_snapshot_decoder_next).
+    fn whole(&self) -> bool {
+        #[cfg(test)]
+        tests::OFFSETS_READ.set(tests::OFFSETS_READ.get() + 1);
+        let mut used = 0usize;
+        // SAFETY: a decoder that did not fail; the documented type.
+        let read = unsafe { ghostty_snapshot_decoder_get(self.decoder.as_ptr(), GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET, (&raw mut used).cast()) };
+        read == GHOSTTY_SUCCESS && used == self._bytes.len()
+    }
+}
+
 impl Drop for History {
     fn drop(&mut self) {
         // SAFETY: created by ghostty_snapshot_decoder_new_buf, freed once; `_bytes` goes after.
@@ -404,6 +427,7 @@ const MODE_ANSI: u16 = 0x8000;
 
 impl Terminal {
     pub fn new(cols: u16, rows: u16) -> Result<Self, Error> {
+        crate::kitty::seal_png_decoder();
         // SAFETY: a null allocator is the default one.
         create(|p| unsafe { ghostty_terminal_new(ptr::null(), p, cols, rows) }).map(Self::from_raw)
     }
@@ -483,7 +507,8 @@ impl Terminal {
     pub fn pen(&self) -> Style {
         let mut s = sized_style();
         let _ = self.get_into(GHOSTTY_TERMINAL_DATA_CURSOR_STYLE, &mut s);
-        s.into()
+        // SAFETY: the library filled it.
+        unsafe { Style::from_raw(s) }
     }
 
     /// Whether the program asked for the mouse (any of modes 9, 1000, 1002, 1003).
@@ -779,6 +804,7 @@ impl Terminal {
     /// unfinished sequence are there, so it can be drawn and written to. Its scrollback comes with
     /// [`Terminal::restore_history`]. The terminal keeps tracking sequences up to `continuation_max`.
     pub fn restore(bytes: Vec<u8>, continuation_max: usize) -> Result<Self, Error> {
+        crate::kitty::seal_png_decoder();
         let bytes = bytes.into_boxed_slice();
         // SAFETY: the decoder reads `bytes`, which History keeps in place until the decoder is freed.
         unsafe {
@@ -805,21 +831,14 @@ impl Terminal {
     pub fn restore_history(&mut self) -> Result<bool, Error> {
         let Some(h) = &self.history else { return Ok(false) };
         // SAFETY: the terminal the decoder writes to is this one, alive and not borrowed.
-        match check(unsafe { ghostty_snapshot_decoder_next(h.decoder.as_ptr()) }) {
-            Ok(()) => Ok(true),
-            Err(e) => {
-                let mut used = 0usize;
-                // SAFETY: the documented type.
-                let read = unsafe { ghostty_snapshot_decoder_get(h.decoder.as_ptr(), GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET, (&raw mut used).cast()) };
-                let whole = read == GHOSTTY_SUCCESS && used == h._bytes.len();
-                self.history = None;
-                match e {
-                    Error::NoValue if whole => Ok(false),
-                    Error::NoValue => Err(Error::InvalidValue), // bytes after the snapshot
-                    e => Err(e),
-                }
-            }
-        }
+        let end = match check(unsafe { ghostty_snapshot_decoder_next(h.decoder.as_ptr()) }) {
+            Ok(()) => return Ok(true),
+            Err(Error::NoValue) if h.whole() => Ok(false),
+            Err(Error::NoValue) => Err(Error::InvalidValue), // bytes after the snapshot
+            Err(e) => Err(e),
+        };
+        self.history = None;
+        end
     }
 
     // ---- the library's search ----
@@ -878,5 +897,48 @@ unsafe fn take_buffer(f: impl FnOnce(*mut *mut u8, *mut usize) -> GhosttyResult)
         let out = std::slice::from_raw_parts(p, n).to_vec();
         ghostty_free(ptr::null(), p, n);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// How often a decoder was asked where it is.
+        pub(super) static OFFSETS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A decoder that failed is freed and nothing else: it is not even asked how far it came.
+    #[test]
+    fn a_failed_decoder_is_only_freed() {
+        let mut t = Terminal::new(20, 5).unwrap();
+        t.set_scrollback_max(1 << 24); // more than one page
+        for i in 0..20_000 {
+            t.write(format!("row {i}\r\n").as_bytes());
+        }
+        let good = t.snapshot().unwrap();
+        let finish = |bytes: &[u8]| {
+            OFFSETS_READ.set(0);
+            let mut t = Terminal::restore(bytes.to_vec(), 0).expect("ready");
+            let end = loop {
+                match t.restore_history() {
+                    Ok(true) => {}
+                    end => break end,
+                }
+            };
+            assert!(!t.restoring());
+            t.write(b"still usable");
+            assert!(String::from_utf8(t.plain_text().unwrap()).unwrap().contains("still usable"));
+            assert_eq!(t.restore_history(), Ok(false), "nothing left to ask");
+            (end, OFFSETS_READ.get())
+        };
+        assert_eq!(finish(&good), (Ok(false), 1));
+        // cut after READY, in its history
+        for cut in [40, good.len() / 4] {
+            let (end, offsets) = finish(&good[..good.len() - cut]);
+            assert!(end.is_err(), "{end:?}");
+            assert_eq!(offsets, 0);
+        }
     }
 }

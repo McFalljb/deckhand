@@ -5,6 +5,10 @@
 //! What a program prints is not trusted: only http, https and mailto URLs that show where they go
 //! are links, and only regular files that are not credentials. (The core checks both again when one
 //! is opened.) Network and removable volumes are never looked at: a stat there can hang.
+//!
+//! A look at any disk can take long, so finding a link is two steps: [`links_at`] reads the grid and
+//! says what may be one, by the text alone, and [`first_there`] looks which of those files are there,
+//! on a background thread.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -62,7 +66,7 @@ impl LinkContext {
     pub fn local(t: &Terminal, cwd: Option<PathBuf>) -> Self {
         let pwd = t.pwd();
         let reported = if has_prefix(&pwd, "file://") { parse_file_url(&pwd).map(|f| f.path) } else { Some(PathBuf::from(pwd)).filter(|p| p.is_absolute()) };
-        Self { files: true, cwd: reported.filter(|p| !slow_or_device(&clean(p))).or(cwd), home: std::env::home_dir() }
+        Self { files: true, cwd: reported.filter(|p| !slow_or_device(p)).or(cwd), home: std::env::home_dir() }
     }
 }
 
@@ -202,9 +206,18 @@ fn clean(p: &Path) -> PathBuf {
     out
 }
 
+/// A Windows network path or device (`\\server\share`, `//server/share`, `\\.\`): a look at one signs in to
+/// that server. `\\?\C:\` is a local path written out.
+fn unc(p: &Path) -> bool {
+    let b = p.as_os_str().as_encoded_bytes();
+    let slashes = b.iter().take(2).filter(|b| matches!(b, b'/' | b'\\')).count();
+    slashes == 2 && !b.strip_prefix(br"\\?\").is_some_and(|rest| rest.get(1) == Some(&b':'))
+}
+
 /// Network and mounted volumes (a stat can hang, or mount one), and devices.
 fn slow_or_device(p: &Path) -> bool {
-    ["/net", "/Volumes", "/System/Volumes/Data/net", "/dev"].iter().any(|d| p.starts_with(d))
+    let cleaned = clean(p);
+    unc(p) || ["/net", "/Volumes", "/System/Volumes/Data/net", "/dev"].iter().any(|d| cleaned.starts_with(d))
 }
 
 /// Keys, tokens and sign-ins, by name and by the folders that hold them (src/fsio/cred.odin).
@@ -221,15 +234,22 @@ fn secret(p: &Path, home: Option<&Path>) -> bool {
         || home.is_some_and(|h| [".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".config/gh/hosts.yml"].iter().any(|s| p.starts_with(h.join(s))))
 }
 
-/// `p` cleaned, if it is a regular file that may be shown. Names are checked before the disk is.
-fn showable(p: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    let p = clean(p);
-    if !p.is_absolute() || slow_or_device(&p) || secret(&p, home) || !p.metadata().is_ok_and(|m| m.is_file()) {
-        return None;
+/// `p` cleaned, if its name is one that may be looked at and shown. Does not touch the disk.
+fn nameable(p: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let cleaned = clean(p);
+    (cleaned.is_absolute() && !slow_or_device(p) && !secret(&cleaned, home)).then_some(cleaned)
+}
+
+/// Whether a [`nameable`] path is a regular file, and what it leads to may be shown too. Blocks.
+fn showable(p: &Path, home: Option<&Path>) -> bool {
+    #[cfg(test)]
+    tests::LOOKS.set(tests::LOOKS.get() + 1);
+    if !p.metadata().is_ok_and(|m| m.is_file()) {
+        return false;
     }
-    let real = p.canonicalize().ok()?;
+    let Ok(real) = p.canonicalize() else { return false };
     let real_home = home.and_then(|h| h.canonicalize().ok());
-    (!slow_or_device(&real) && !secret(&real, home) && !secret(&real, real_home.as_deref())).then_some(p)
+    !slow_or_device(&real) && !secret(&real, home) && !secret(&real, real_home.as_deref())
 }
 
 fn parse_line(s: &str) -> Option<u32> {
@@ -288,24 +308,22 @@ fn file_link(path: PathBuf, line: Option<u32>, anchor: Option<String>) -> FileLi
     FileLink { path, line, anchor: anchor.filter(|_| markdown) }
 }
 
-/// The file `s` (a path or a file:// URL) names, if it is there to be shown.
-fn resolve_file(s: &str, cx: &LinkContext) -> Option<FileLink> {
+/// The files `s` (a path or a file:// URL) may name, the likeliest first.
+fn files_named(s: &str, cx: &LinkContext) -> Vec<FileLink> {
     if s.is_empty() || s.len() > 1024 {
-        return None;
+        return Vec::new();
     }
     let home = cx.home.as_deref();
+    let file = |path: &Path, line, anchor| nameable(path, home).map(|p| file_link(p, line, anchor));
     if has_prefix(s, "file://") {
-        let f = parse_file_url(s)?;
-        if let Some(path) = showable(&f.path, home) {
-            return Some(file_link(path, f.line, f.anchor));
-        }
+        let Some(f) = parse_file_url(s) else { return Vec::new() };
         // a position the program put in the path
-        let text = f.path.to_str()?;
-        let (base, line, anchor) = split_position(text);
-        return if f.line.is_none() && f.anchor.is_none() && base != text { Some(file_link(showable(Path::new(base), home)?, line, anchor)) } else { None };
+        let split = f.path.to_str().map(split_position).filter(|(base, ..)| f.line.is_none() && f.anchor.is_none() && Path::new(base) != f.path);
+        let split = split.and_then(|(base, line, anchor)| file(Path::new(base), line, anchor));
+        return file(&f.path, f.line, f.anchor.clone()).into_iter().chain(split).collect();
     }
-    let resolve = |base: &str| {
-        if !looks_like_path(base) {
+    let resolve = |base: &str, line, anchor| {
+        if !looks_like_path(base) || unc(Path::new(base)) {
             return None;
         }
         let path = match base.strip_prefix("~/") {
@@ -313,14 +331,12 @@ fn resolve_file(s: &str, cx: &LinkContext) -> Option<FileLink> {
             None if base.starts_with('/') => PathBuf::from(base),
             None => cx.cwd.as_ref()?.join(base),
         };
-        showable(&path, home)
+        file(&path, line, anchor)
     };
     let (base, line, anchor) = split_position(s);
-    if let Some(path) = resolve(base) {
-        return Some(file_link(path, line, anchor));
-    }
     // what looked like a position may be part of the name (notes#2.md)
-    if base != s { resolve(s).map(|p| file_link(p, None, None)) } else { None }
+    let whole = (base != s).then(|| resolve(s, None, None)).flatten();
+    resolve(base, line, anchor).into_iter().chain(whole).collect()
 }
 
 fn this_host(host: &str) -> bool {
@@ -379,11 +395,11 @@ pub fn parse_file_url(url: &str) -> Option<FileLink> {
     Some(FileLink { path: String::from_utf8(bytes).ok()?.into(), line, anchor })
 }
 
-/// The file path over `line[at]`: its first and last index and the file.
-fn find_file(line: &[char], at: usize, cx: &LinkContext) -> Option<(usize, usize, FileLink)> {
-    let at = if *line.get(at)? == SPACER { at.checked_sub(1)? } else { at };
+/// What may be a file's path over `line[at]`, the likeliest first: first and last index, and the file.
+fn find_files(line: &[char], at: usize, cx: &LinkContext) -> Vec<(usize, usize, FileLink)> {
+    let at = if line[at] == SPACER { at.saturating_sub(1) } else { at };
     if !url_char(line[at]) {
-        return None;
+        return Vec::new();
     }
     let mut start = at;
     while start > 0 && (url_char(line[start - 1]) || (line[start - 1] == SPACER && start > 1 && url_char(line[start - 2]))) {
@@ -392,11 +408,21 @@ fn find_file(line: &[char], at: usize, cx: &LinkContext) -> Option<(usize, usize
     let end = run_end(line, at);
     let attempt = |from: usize| {
         let end = trim_end(line, from, end);
-        ((from..end).contains(&at)).then(|| resolve_file(&text_of(&line[from..end]), cx)).flatten().map(|f| (from, end - 1, f))
+        let files = if (from..end).contains(&at) { files_named(&text_of(&line[from..end]), cx) } else { Vec::new() };
+        files.into_iter().map(move |f| (from, end - 1, f))
     };
     // the whole run first, then after what often comes before a path: (path, key=path, a:path
     let openers = (start..=at).filter(|i| matches!(line[*i], '(' | '[' | '\'' | '*' | ',' | ';' | '=' | ':')).take(16);
-    std::iter::once(start).chain(openers.map(|i| i + 1)).find_map(attempt)
+    std::iter::once(start).chain(openers.map(|i| i + 1)).flat_map(attempt).collect()
+}
+
+/// The first of what [`links_at`] found that is there: a URL always is, a file if it is a regular one
+/// that may be shown. Looks at the disk, so never on the window's thread.
+pub fn first_there(candidates: Vec<TermLink>, home: Option<&Path>) -> Option<TermLink> {
+    candidates.into_iter().find(|l| match &l.target {
+        LinkTarget::Url(_) => true,
+        LinkTarget::File(f) => showable(&f.path, home),
+    })
 }
 
 // ---- reading the grid ----
@@ -419,11 +445,12 @@ fn read_row(t: &Terminal, y: u32, out: &mut Vec<LineCell>) {
     }
 }
 
-/// The link at a viewport cell.
-pub fn link_at(t: &Terminal, x: u16, y: u32, cx: &LinkContext) -> Option<TermLink> {
+/// What may be the link at a viewport cell, by its text alone, the likeliest first: one URL, or files
+/// that [`first_there`] has to look for.
+pub fn links_at(t: &Terminal, x: u16, y: u32, cx: &LinkContext) -> Vec<TermLink> {
     let (cols, rows) = (usize::from(t.cols()), u32::from(t.rows()));
     if usize::from(x) >= cols || y >= rows {
-        return None;
+        return Vec::new();
     }
     let wraps = |y: u32| t.cell(PointSpace::Viewport, Point::new(0, y)).is_some_and(|c| c.row_wraps());
     let (mut top, mut bottom) = (y, y);
@@ -448,27 +475,30 @@ pub fn link_at(t: &Terminal, x: u16, y: u32, cx: &LinkContext) -> Option<TermLin
     let uri = cells[at].uri.clone();
     if !uri.is_empty() {
         // a hyperlink is what it says or nothing: its text is never read for another
-        let target = if url_allowed(&uri) {
-            LinkTarget::Url(uri.clone())
+        let targets: Vec<LinkTarget> = if url_allowed(&uri) {
+            vec![LinkTarget::Url(uri.clone())]
         } else if cx.files && has_prefix(&uri, "file://") {
-            LinkTarget::File(resolve_file(&uri, cx)?)
+            files_named(&uri, cx).into_iter().map(LinkTarget::File).collect()
         } else {
-            return None;
+            Vec::new()
         };
-        return Some(TermLink { target, osc8: true, segments: hyperlink_segments(t, y, &uri) });
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let segments = hyperlink_segments(t, y, &uri);
+        return targets.into_iter().map(|target| TermLink { target, osc8: true, segments: segments.clone() }).collect();
     }
     let line: Vec<char> = cells.iter().map(|c| c.ch).collect();
     if let Some((first, last)) = find_url(&line, at) {
         let url = text_of(&line[first..=last]);
         if url_allowed(&url) {
-            return Some(TermLink { target: LinkTarget::Url(url), osc8: false, segments: segments(first, last) });
+            return vec![TermLink { target: LinkTarget::Url(url), osc8: false, segments: segments(first, last) }];
         }
     }
     if !cx.files {
-        return None;
+        return Vec::new();
     }
-    let (first, last, file) = find_file(&line, at, cx)?;
-    Some(TermLink { target: LinkTarget::File(file), osc8: false, segments: segments(first, last) })
+    find_files(&line, at, cx).into_iter().map(|(first, last, file)| TermLink { target: LinkTarget::File(file), osc8: false, segments: segments(first, last) }).collect()
 }
 
 /// Every run of cells linked to `uri` on row `y` and on the rows next to it, up to the first without
@@ -498,6 +528,16 @@ fn hyperlink_segments(t: &Terminal, y: u32, uri: &str) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// How often the disk was looked at.
+        pub(super) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Both steps at once.
+    fn link_at(t: &Terminal, x: u16, y: u32, cx: &LinkContext) -> Option<TermLink> {
+        first_there(links_at(t, x, y, cx), cx.home.as_deref())
+    }
 
     fn url_in(line: &str, at: usize) -> String {
         let line: Vec<char> = line.chars().collect();
@@ -725,7 +765,8 @@ mod tests {
         let find = |line: &str, needle: &str, cwd: &Path| {
             let chars: Vec<char> = line.chars().collect();
             let at = line[..line.find(needle).unwrap()].chars().count() + 1;
-            find_file(&chars, at, &cx(cwd)).map(|(a, b, f)| (text_of(&chars[a..=b]), f.path, f.line, f.anchor))
+            let found = find_files(&chars, at, &cx(cwd)).into_iter().find(|(_, _, f)| showable(&f.path, Some(&home)));
+            found.map(|(a, b, f)| (text_of(&chars[a..=b]), f.path, f.line, f.anchor))
         };
         let (main, readme) = (proj.join("src/main.odin"), proj.join("README.md"));
         let abs = main.to_str().unwrap();
@@ -763,7 +804,7 @@ mod tests {
             assert_eq!(find(line, needle, &proj), None, "{line}");
         }
         for p in ["/net/attacker.example/notes.md", "/Volumes/Gone/notes.md", "/dev/null", "/tmp/../dev/null"] {
-            assert_eq!(showable(Path::new(p), None), None, "{p}");
+            assert_eq!(nameable(Path::new(p), None), None, "{p}");
         }
 
         // on the grid: an OSC 8 file link, and a path wrapped over rows
@@ -785,5 +826,46 @@ mod tests {
         assert!(link_at(&t, 1, 0, &LinkContext::local(&t, None)).is_some());
         let t = term(40, 2, "\x1b]7;file://localhost/net/x\x07");
         assert_eq!(LinkContext::local(&t, Some("/tmp".into())).cwd, Some("/tmp".into()));
+    }
+
+    /// What the pointer is over is found without the disk: the same whether its files are there or not.
+    #[cfg(unix)]
+    #[test]
+    fn finding_links_never_looks_at_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let cx = LinkContext { files: true, cwd: Some(dir.path().into()), home: Some(dir.path().into()) };
+        let t = term(60, 6, &format!("a.md:3 (~/b.md) https://a.b/c {}\r\n\x1b]8;;file://{}/a.md:7\x1b\\osc\x1b]8;;\x1b\\", "x/".repeat(40), dir.path().display()));
+        let sweep = || -> Vec<TermLink> { (0..6).flat_map(|y| (0..60).map(move |x| (x, y))).flat_map(|(x, y)| links_at(&t, x, y, &cx)).collect() };
+        LOOKS.set(0);
+        let before = sweep();
+        assert!(before.len() > 100 && before.iter().any(|l| l.osc8));
+        assert_eq!(first_there(links_at(&t, 0, 0, &cx), None), None);
+        assert_ne!(LOOKS.replace(0), 0, "the second step does");
+        std::fs::write(dir.path().join("a.md"), "x").unwrap();
+        assert_eq!(sweep(), before);
+        assert_eq!(LOOKS.get(), 0);
+        assert!(first_there(links_at(&t, 0, 0, &cx), None).is_some());
+    }
+
+    /// A Windows network path is refused by its name, however it is written: a look at it would sign in
+    /// to a server the program picked.
+    #[test]
+    fn network_paths_are_never_candidates() {
+        for p in [r"\\server\share\x.md", "//server/share/x.md", r"\/server/share/x.md", r"/\server\share\x.md", r"\\?\UNC\server\share\x.md", r"\\.\pipe\x.md", "//?/UNC/server/x.md"] {
+            assert!(slow_or_device(Path::new(p)), "{p}");
+            let cx = LinkContext { files: true, cwd: Some("/work".into()), home: None };
+            assert_eq!(files_named(p, &cx), [], "{p}");
+            // nor relative to one
+            assert_eq!(files_named("x.md", &LinkContext { cwd: Some(p.into()), ..cx }), [], "{p}");
+        }
+        for url in ["file:////server/share/x.md", "file://server/share/x.md", "file:///%5Cserver/share/x.md", "file://localhost//server/share/x.md:3"] {
+            assert_eq!(files_named(url, &LinkContext { files: true, ..Default::default() }), [], "{url}");
+        }
+        let t = term(60, 2, "\x1b]7;file://localhost//server/share\x07see //server/share/x.md");
+        assert_eq!(links_at(&t, 10, 0, &LinkContext { files: true, ..Default::default() }), []);
+        assert_eq!(LinkContext::local(&t, None).cwd, None);
+        for p in [r"\\?\C:\x.md", r"C:\x.md", "/x.md", "x//y.md"] {
+            assert!(!unc(Path::new(p)), "{p}");
+        }
     }
 }

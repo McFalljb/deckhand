@@ -4,6 +4,21 @@
 use ghostty_sys::raw::*;
 use ghostty_sys::*;
 
+/// Safe code can't have a union read by a tag it made up: there is no conversion for it to call. (With
+/// one, both impls would fit and this would not compile.)
+#[allow(dead_code)]
+trait NotFrom<Raw, How> {
+    fn holds() {}
+}
+impl<T, Raw> NotFrom<Raw, ()> for T {}
+impl<T: From<Raw>, Raw> NotFrom<Raw, u8> for T {}
+
+#[test]
+fn raw_styles_have_no_safe_conversion() {
+    <Style as NotFrom<GhosttyStyle, _>>::holds();
+    <StyleColor as NotFrom<GhosttyStyleColor, _>>::holds();
+}
+
 fn term(cols: u16, rows: u16, bytes: &str) -> Terminal {
     let mut t = Terminal::new(cols, rows).unwrap();
     t.write(bytes.as_bytes());
@@ -267,6 +282,32 @@ fn mouse_follows_the_modes() {
     assert_eq!(send(&term(20, 5, "\x1b[?1003h\x1b[?1006h"), hover), "\x1b[<35;3;3M");
 }
 
+/// Motion is reported once a cell, by the pixel only in pixel mode; what the grid leaves free at the
+/// right and the bottom belongs to its last cells.
+#[test]
+fn mouse_motion_and_edges() {
+    // 5 pixels more than 20 columns and two paddings of 10 take, and 7 more than 5 rows
+    let g = MouseGeometry { width: 225, height: 127, cell_width: 10, cell_height: 20, padding: 10 };
+    let moves = |t: &Terminal, e: &mut MouseEncoder, at: &[(f32, f32)]| {
+        let mut out = Vec::new();
+        for (x, y) in at {
+            e.encode(t, g, &MouseInput { action: MouseAction::Motion, button: None, mods: Mods::NONE, x: *x, y: *y, pressed: false }, &mut out).unwrap();
+        }
+        String::from_utf8(out).unwrap()
+    };
+    let (cells, pixels) = (term(20, 5, "\x1b[?1003h\x1b[?1006h"), term(20, 5, "\x1b[?1003h\x1b[?1016h"));
+    let mut e = MouseEncoder::new().unwrap();
+    assert_eq!(moves(&cells, &mut e, &[(35.0, 55.0), (37.0, 57.0), (45.0, 55.0)]), "\x1b[<35;3;3M\x1b[<35;4;3M");
+    assert_eq!(moves(&cells, &mut e, &[(46.0, 55.0)]), "");
+    let click = MouseInput { action: MouseAction::Press, button: Some(MouseButton::Left), mods: Mods::NONE, x: 55.0, y: 55.0, pressed: true };
+    e.encode(&cells, g, &click, &mut Vec::new()).unwrap();
+    assert_eq!(moves(&cells, &mut e, &[(56.0, 55.0), (46.0, 55.0)]), "\x1b[<35;4;3M", "nor in the cell of a click");
+    e.reset();
+    assert_eq!(moves(&cells, &mut e, &[(46.0, 55.0)]), "\x1b[<35;4;3M");
+    assert_eq!(moves(&pixels, &mut MouseEncoder::new().unwrap(), &[(35.0, 55.0), (37.0, 57.0)]).matches('M').count(), 2, "both, in one cell");
+    assert_eq!(moves(&cells, &mut MouseEncoder::new().unwrap(), &[(223.0, 125.0)]), "\x1b[<35;20;5M", "the last cell, not one past it");
+}
+
 #[test]
 fn pastes_and_focus() {
     assert_eq!(encode_paste("a\nb", false), b"a\rb");
@@ -304,7 +345,6 @@ fn base64(bytes: &[u8]) -> String {
 
 #[test]
 fn kitty_images() {
-    set_png_decoder(|b| (b == b"two pixels").then(|| DecodedPng { width: 2, height: 1, rgba: vec![9; 8] })).unwrap();
     let mut t = Terminal::new(20, 6).unwrap();
     t.set_kitty_image_limit(1 << 20);
     t.refuse_kitty_files();
@@ -312,11 +352,11 @@ fn kitty_images() {
     let mut rs = RenderState::new().unwrap();
     rs.update(&mut t).unwrap();
     let before = rs.images_generation();
-    // 2x2 RGB in 4 columns by 2 rows, at column 3 of row 1; a PNG below the text
+    // 2x2 RGB in 4 columns by 2 rows, at column 3 of row 1; RGBA below the text
     t.write(b"\x1b[2;4H");
     t.write(format!("\x1b_Ga=T,f=24,s=2,v=2,i=7,c=4,r=2,q=2;{}\x1b\\", base64(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])).as_bytes());
     t.write(b"\x1b[1;1H");
-    t.write(format!("\x1b_Ga=T,f=100,i=8,z=-1,q=2;{}\x1b\\", base64(b"two pixels")).as_bytes());
+    t.write(format!("\x1b_Ga=T,f=32,s=2,v=1,i=8,z=-1,q=2;{}\x1b\\", base64(&[9; 8])).as_bytes());
     rs.update(&mut t).unwrap();
     assert_ne!(rs.images_generation(), before);
     let images = rs.images();
@@ -325,8 +365,8 @@ fn kitty_images() {
     assert_eq!((i.col, i.row, i.size, i.source), (3, 1, (40, 40), [0, 0, 2, 2]));
     let px = t.kitty_image(7).unwrap();
     assert_eq!((px.width, px.height, px.format, px.pixels), (2, 2, PixelFormat::Rgb, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12][..]));
-    let png = t.kitty_image(8).unwrap();
-    assert_eq!((png.format, png.pixels), (PixelFormat::Rgba, &[9; 8][..]));
+    let px = t.kitty_image(8).unwrap();
+    assert_eq!((px.format, px.pixels), (PixelFormat::Rgba, &[9; 8][..]));
     assert!(t.kitty_image(99).is_none());
 }
 

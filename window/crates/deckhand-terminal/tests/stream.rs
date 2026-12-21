@@ -211,7 +211,7 @@ impl Core {
     /// One frame over the wire to the window.
     fn deliver(&mut self, w: &mut TermStream) -> bool {
         let Some((channel, kind, payload)) = self.wire.pop_front() else { return false };
-        if w.on_frame(&Frame { channel, kind: kind as u8, payload: &payload }) && kind == Kind::Data {
+        if w.on_frame(&Frame { channel, kind: kind as u8, payload: &payload }, Instant::now()) && kind == Kind::Data {
             self.delivered += payload.len() as u64;
         }
         w.check();
@@ -236,7 +236,7 @@ fn settle(w: &mut TermStream, core: &mut Core) {
         w.tick(Instant::now());
         exchange(w, core);
         let moved = core.deliver(w);
-        w.pump(Duration::ZERO);
+        w.pump(Duration::ZERO, Instant::now());
         w.check();
         exchange(w, core);
         if !moved && core.wire.is_empty() && core.pending.is_empty() && !w.has_work() {
@@ -244,6 +244,23 @@ fn settle(w: &mut TermStream, core: &mut Core) {
         }
     }
     panic!("deadlock: {} pending, {} unread", core.pending.len(), w.unread());
+}
+
+/// The JSON messages of a type among what the window sends.
+fn messages(sent: &[Outgoing], kind: &str) -> Vec<Value> {
+    sent.iter().filter(|o| o.channel == 0).map(|o| serde_json::from_slice::<Value>(&o.payload).unwrap()).filter(|m| m["type"] == kind).collect()
+}
+
+/// The id of the one attach sent.
+fn attach_id(sent: &[Outgoing]) -> String {
+    let asked = messages(sent, "term.attach");
+    assert_eq!(asked.len(), 1);
+    asked[0]["id"].as_str().unwrap().into()
+}
+
+/// The channels given back.
+fn detached(sent: &[Outgoing]) -> Vec<u64> {
+    messages(sent, "term.detach").iter().map(|m| m["channel"].as_u64().unwrap()).collect()
 }
 
 fn attached(core: &mut Core) -> TermStream {
@@ -387,7 +404,7 @@ fn a_copy_attached_anywhere_stays_equal() {
                         && rng.below(3) == 0
                     {
                         core.deliver(w);
-                        w.pump(Duration::ZERO);
+                        w.pump(Duration::ZERO, Instant::now());
                         exchange(w, &mut core);
                     }
                 }
@@ -499,7 +516,7 @@ fn a_burst_is_paced_by_credit() {
         for _ in 0..rng.below(4) {
             while rng.below(5) != 0 && core.deliver(&mut w) {}
             most_unread = most_unread.max(w.unread());
-            w.pump(Duration::from_micros(200));
+            w.pump(Duration::from_micros(200), Instant::now());
             w.check();
             exchange(&mut w, &mut core);
         }
@@ -509,7 +526,7 @@ fn a_burst_is_paced_by_credit() {
             tries += 1;
             assert!(tries < 10_000, "deadlock: {} pending, {} unread", core.pending.len(), w.unread());
             core.deliver(&mut w);
-            w.pump(Duration::ZERO);
+            w.pump(Duration::ZERO, Instant::now());
             exchange(&mut w, &mut core);
         }
     }
@@ -550,11 +567,11 @@ fn more_than_the_credit_is_taken_at_once() {
     let channel = core.channel;
     let bytes = flood(2 << 20);
     for part in bytes.chunks(DATA_MAX) {
-        assert!(w.on_frame(&Frame { channel, kind: Kind::Data as u8, payload: part }));
+        assert!(w.on_frame(&Frame { channel, kind: Kind::Data as u8, payload: part }, Instant::now()));
         w.check();
         assert!(w.unread() <= CREDIT);
     }
-    w.pump(Duration::MAX);
+    w.pump(Duration::MAX, Instant::now());
     assert_eq!(w.offset(), bytes.len() as u64);
 }
 
@@ -566,7 +583,7 @@ fn close_shows_the_last_output() {
     core.output(&flood(100_000));
     core.output(b"last words");
     while core.deliver(&mut w) {}
-    assert!(w.on_frame(&Frame { channel, kind: Kind::Close as u8, payload: &[] }));
+    assert!(w.on_frame(&Frame { channel, kind: Kind::Close as u8, payload: &[] }, Instant::now()));
     w.check();
     assert_eq!((w.state(), w.channel(), w.unread()), (StreamState::Closed, 0, 0));
     assert_same(&mut core.t, w.terminal_mut().unwrap(), "closed");
@@ -575,7 +592,7 @@ fn close_shows_the_last_output() {
     w.input(b"x");
     w.focus(true);
     assert_eq!(w.take_outgoing(), []);
-    assert!(!w.on_frame(&Frame { channel, kind: Kind::Data as u8, payload: b"late" }));
+    assert!(!w.on_frame(&Frame { channel, kind: Kind::Data as u8, payload: b"late" }, Instant::now()));
 }
 
 /// A resize that is not where the copy is means bytes were lost: the copy starts over.
@@ -585,8 +602,8 @@ fn a_resize_at_another_offset_attaches_again() {
     let mut w = attached(&mut core);
     let channel = core.channel;
     let resize = json!({"offset": 5, "cols": 70, "rows": 20, "xpixel": 560, "ypixel": 320}).to_string();
-    w.on_frame(&Frame { channel, kind: Kind::Resize as u8, payload: resize.as_bytes() });
-    w.pump(Duration::MAX);
+    w.on_frame(&Frame { channel, kind: Kind::Resize as u8, payload: resize.as_bytes() }, Instant::now());
+    w.pump(Duration::MAX, Instant::now());
     assert_eq!((w.state(), w.terminal().unwrap().cols()), (StreamState::Stale, 80));
     core.output(b"after");
     settle(&mut w, &mut core);
@@ -606,9 +623,9 @@ fn a_resize_waits_for_the_scrollback() {
     core.resize(41, 20);
     core.output(b"after");
     while core.deliver(&mut w) {}
-    w.pump(Duration::ZERO); // the snapshot
+    w.pump(Duration::ZERO, Instant::now()); // the snapshot
     assert!(w.terminal().unwrap().restoring());
-    w.pump(Duration::ZERO); // the resize
+    w.pump(Duration::ZERO, Instant::now()); // the resize
     assert_eq!((w.terminal().unwrap().cols(), w.terminal().unwrap().restoring()), (41, false));
     settle(&mut w, &mut core);
     assert_same(&mut core.t, w.terminal_mut().unwrap(), "resized while restoring");
@@ -651,7 +668,123 @@ fn what_the_window_sends() {
     // refused: the core has no such terminal
     let mut w = TermStream::new(8, palette());
     w.attach();
-    assert!(!w.on_json(r#"{"type":"term.attached","tab_id":9,"channel":3}"#));
-    assert!(w.on_json(r#"{"type":"term.attached","tab_id":8,"error":"no_terminal"}"#));
+    let id = attach_id(&w.take_outgoing());
+    assert!(!w.on_json(&json!({"type": "term.attached", "id": id, "tab_id": 9, "channel": 3}).to_string()));
+    assert!(w.on_json(&json!({"type": "term.attached", "id": id, "tab_id": 8, "error": "no_terminal"}).to_string()));
     assert_eq!(w.state(), StreamState::Closed);
+}
+
+// ---- 3. attaching and detaching while the core answers ----
+
+/// Every order of attaching, detaching and the core's late answers, a few steps deep: whatever channel
+/// the core opened is either the stream's or was given back, once, and only the newest attach's is the
+/// stream's.
+#[test]
+fn no_channel_is_left_open() {
+    let (mut late, mut raced, mut refused) = (0, 0, 0);
+    const STEPS: u32 = 8;
+    for script in 0..4u32.pow(STEPS) {
+        let mut w = TermStream::new(7, palette());
+        // attaches the core has not answered, the channels it opened and has not closed, the newest attach
+        let (mut asked, mut open, mut newest) = (VecDeque::new(), Vec::new(), String::new());
+        for step in 0..STEPS {
+            let answered = match script / 4u32.pow(step) % 4 {
+                0 => {
+                    w.attach();
+                    None
+                }
+                1 => {
+                    w.detach();
+                    None
+                }
+                // the core's next answer, and one that says no
+                n => asked.pop_front().map(|id: String| (id, n == 3)),
+            };
+            if let Some((id, refuse)) = answered {
+                let waiting = w.state() == StreamState::Attaching && w.channel() == 0;
+                let answer = if refuse {
+                    json!({"type": "term.attached", "id": id, "tab_id": 7, "error": "no such terminal"})
+                } else {
+                    json!({"type": "term.attached", "id": id, "tab_id": 7, "channel": step + 1})
+                };
+                assert!(w.on_json(&answer.to_string()));
+                if !refuse {
+                    open.push(u64::from(step + 1));
+                }
+                assert_eq!(w.channel() == step + 1, !refuse && waiting && id == newest, "{script}: step {step}");
+                late += u32::from(!waiting);
+                raced += u32::from(waiting && id != newest);
+                refused += u32::from(w.state() == StreamState::Closed);
+            }
+            w.check();
+            let sent = w.take_outgoing();
+            for m in messages(&sent, "term.attach") {
+                newest = m["id"].as_str().unwrap().into();
+                assert!(!asked.contains(&newest));
+                asked.push_back(newest.clone());
+            }
+            for channel in detached(&sent) {
+                let i = open.iter().position(|c| *c == channel).expect("given back once");
+                open.remove(i);
+            }
+            assert!(open.iter().all(|c| *c == u64::from(w.channel())), "{script}: {open:?} open, {} read", w.channel());
+        }
+    }
+    assert!(late > 100 && raced > 100 && refused > 100, "{late} {raced} {refused}");
+}
+
+/// A pane that went before the core answered leaves its answer to the tab's next one.
+#[test]
+fn a_new_stream_gives_back_what_the_last_one_asked_for() {
+    let mut first = TermStream::new(7, palette());
+    first.attach();
+    let old = attach_id(&first.take_outgoing());
+    drop(first);
+    let mut w = TermStream::new(7, palette());
+    w.attach();
+    let new = attach_id(&w.take_outgoing());
+    assert_ne!(old, new);
+    assert!(w.on_json(&json!({"type": "term.attached", "id": old, "tab_id": 7, "channel": 4}).to_string()));
+    assert_eq!((w.channel(), detached(&w.take_outgoing())), (0, vec![4]));
+    assert!(w.on_json(&json!({"type": "term.attached", "id": new, "tab_id": 7, "channel": 5}).to_string()));
+    assert_eq!((w.channel(), w.take_outgoing()), (5, vec![]));
+}
+
+/// Input is encoded for the modes the copy has: between a new channel and its snapshot those are of the
+/// terminal before, so there is none.
+#[test]
+fn input_waits_for_the_snapshot_of_its_channel() {
+    let mut core = Core::new(80, 24);
+    let mut w = attached(&mut core);
+    w.input(b"a");
+    w.detach();
+    assert!(!w.takes_input());
+    w.attach();
+    exchange(&mut w, &mut core);
+    assert!(w.channel() != 0 && w.terminal().is_some());
+    assert!(!w.takes_input());
+    w.input(b"b");
+    w.focus(true); // the core's to encode
+    assert_eq!(w.take_outgoing().iter().map(|o| o.kind).collect::<Vec<_>>(), [Kind::Focus]);
+    settle(&mut w, &mut core);
+    assert!(w.takes_input());
+    w.input(b"c");
+    exchange(&mut w, &mut core);
+    assert_eq!(core.input, b"ac");
+}
+
+/// A bad snapshot is asked for again a second later on the caller's clock, whatever the machine's says.
+#[test]
+fn the_clock_is_the_callers() {
+    for now in [Instant::now() + Duration::from_secs(3600), Instant::now()] {
+        let mut w = TermStream::new(7, palette());
+        w.attach();
+        let id = attach_id(&w.take_outgoing());
+        w.on_json(&json!({"type": "term.attached", "id": id, "tab_id": 7, "channel": 3}).to_string());
+        w.on_frame(&Frame { channel: 3, kind: Kind::Snapshot as u8, payload: b"bad" }, now);
+        w.pump(Duration::ZERO, now);
+        let due = now + Duration::from_secs(1);
+        assert_eq!((w.state(), w.tick(now)), (StreamState::Stale, Some(due)));
+        assert_eq!((w.tick(due), w.state()), (None, StreamState::Attaching));
+    }
 }

@@ -7,6 +7,7 @@
 //! their credit given back: a flood is slowed at its source and never piles up in the window.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use deckhand_wire::msg::PROTOCOL_VERSION;
@@ -83,6 +84,7 @@ struct Resize {
 struct Message {
     #[serde(rename = "type")]
     kind: String,
+    id: String,
     tab_id: u64,
     channel: u32,
     error: Option<String>,
@@ -102,10 +104,16 @@ impl Fit {
     }
 }
 
+/// Attaches asked for so far, by every stream of the process: no two have the same id, so an answer is
+/// never taken for another's, not even for that of an earlier stream of the same tab.
+static ATTACHES: AtomicU64 = AtomicU64::new(0);
+
 pub struct TermStream {
     tab_id: u64,
     state: StreamState,
     channel: u32,
+    /// the id of the attach that is not answered yet
+    pending_attach: Option<String>,
     terminal: Option<Terminal>,
     /// the stream offset the copy has parsed up to
     offset: u64,
@@ -130,6 +138,7 @@ impl TermStream {
             tab_id,
             state: StreamState::Detached,
             channel: 0,
+            pending_attach: None,
             terminal: None,
             offset: 0,
             generation: 0,
@@ -195,6 +204,7 @@ impl TermStream {
         let queued: usize = self.waiting.iter().map(|w| if let Waiting::Data(b, at) = w { b.len() - at } else { 0 }).sum();
         assert_eq!(queued, self.unread, "unread bytes are the queue's");
         assert!(self.state != StreamState::Live || self.terminal.is_some(), "a live stream has a terminal");
+        assert_eq!(self.pending_attach.is_some(), self.state == StreamState::Attaching && self.channel == 0, "an answer is waited for exactly while there is no channel");
         assert!(matches!(self.state, StreamState::Attaching | StreamState::Live | StreamState::Stale) || self.waiting.is_empty(), "nothing waits on a stream that ended");
     }
 
@@ -211,15 +221,22 @@ impl TermStream {
         }
         self.detach();
         self.state = StreamState::Attaching;
-        self.json(json!({"v": PROTOCOL_VERSION, "type": "term.attach", "id": format!("t{}", self.tab_id), "tab_id": self.tab_id, "history_lines": 0}));
+        let id = format!("t{}.{}", self.tab_id, ATTACHES.fetch_add(1, Ordering::Relaxed) + 1);
+        self.json(json!({"v": PROTOCOL_VERSION, "type": "term.attach", "id": id, "tab_id": self.tab_id, "history_lines": 0}));
+        self.pending_attach = Some(id);
     }
 
-    /// Ends the stream (a tab hidden for a while costs nothing). The copy stays, frozen.
+    /// Ends the stream (a tab hidden for a while costs nothing). The copy stays, frozen. An attach that
+    /// is not answered yet is given up: its channel is detached when the answer comes.
     pub fn detach(&mut self) {
         if self.channel != 0 {
-            self.json(json!({"v": PROTOCOL_VERSION, "type": "term.detach", "channel": self.channel}));
+            self.detach_channel(self.channel);
         }
         self.end(StreamState::Detached);
+    }
+
+    fn detach_channel(&mut self, channel: u32) {
+        self.json(json!({"v": PROTOCOL_VERSION, "type": "term.detach", "channel": channel}));
     }
 
     /// The connection to the core went: no channel of it means anything any more.
@@ -233,6 +250,7 @@ impl TermStream {
 
     fn end(&mut self, state: StreamState) {
         self.channel = 0;
+        self.pending_attach = None;
         self.waiting.clear();
         self.unread = 0;
         self.uncredited = 0;
@@ -241,14 +259,18 @@ impl TermStream {
 
     // ---- from the core ----
 
-    /// `term.attached` and `term.scroll`. True if it was this stream's.
+    /// `term.attached` and `term.scroll`. True if it was this stream's. The answer to an attach that was
+    /// given up is its tab's stream's too: the core has a channel open that nothing reads.
     pub fn on_json(&mut self, text: &str) -> bool {
         let Ok(m) = serde_json::from_str::<Message>(text) else { return false };
         match m.kind.as_str() {
-            "term.attached" if m.tab_id == self.tab_id && self.state == StreamState::Attaching && self.channel == 0 => {
-                match m.error {
-                    None if m.channel != 0 => self.channel = m.channel,
-                    _ => self.end(StreamState::Closed),
+            "term.attached" if m.tab_id == self.tab_id => {
+                let opened = m.error.is_none() && m.channel != 0;
+                if self.pending_attach.as_ref() == Some(&m.id) {
+                    self.pending_attach = None;
+                    if opened { self.channel = m.channel } else { self.end(StreamState::Closed) }
+                } else if opened && m.channel != self.channel {
+                    self.detach_channel(m.channel);
                 }
                 true
             }
@@ -263,7 +285,7 @@ impl TermStream {
     }
 
     /// A frame. False: not this stream's channel. Nothing is parsed before [`TermStream::pump`].
-    pub fn on_frame(&mut self, f: &Frame<'_>) -> bool {
+    pub fn on_frame(&mut self, f: &Frame<'_>, now: Instant) -> bool {
         if self.channel == 0 || f.channel != self.channel {
             return false;
         }
@@ -275,7 +297,7 @@ impl TermStream {
                 // stays bounded whoever sends.
                 while self.unread > CREDIT {
                     let mut done = Pumped::default();
-                    self.step(usize::MAX, &mut done);
+                    self.step(usize::MAX, now, &mut done);
                 }
             }
             Some(Kind::Snapshot) => {
@@ -290,7 +312,7 @@ impl TermStream {
                 // its last output is still worth showing
                 while !self.waiting.is_empty() {
                     let mut done = Pumped::default();
-                    self.step(usize::MAX, &mut done);
+                    self.step(usize::MAX, now, &mut done);
                 }
                 self.generation += 1;
                 self.end(StreamState::Closed);
@@ -306,8 +328,9 @@ impl TermStream {
     }
 
     /// Parses what waits, then restores scrollback, until the budget is spent (at least a slice).
-    /// Then gives the core its credit back.
-    pub fn pump(&mut self, budget: Duration) -> Pumped {
+    /// Then gives the core its credit back. `now` is the clock [`TermStream::tick`] is on; the budget is
+    /// real time, whatever that says.
+    pub fn pump(&mut self, budget: Duration, now: Instant) -> Pumped {
         let start = Instant::now();
         let mut done = Pumped::default();
         while self.has_work() {
@@ -315,7 +338,7 @@ impl TermStream {
                 self.history_step();
                 done.changed = true;
             } else {
-                self.step(SLICE, &mut done);
+                self.step(SLICE, now, &mut done);
             }
             if start.elapsed() >= budget {
                 break;
@@ -335,7 +358,7 @@ impl TermStream {
     }
 
     /// Takes the oldest thing waiting, or the first `most` bytes of it.
-    fn step(&mut self, most: usize, done: &mut Pumped) {
+    fn step(&mut self, most: usize, now: Instant, done: &mut Pumped) {
         let Some(first) = self.waiting.front_mut() else { return };
         if let Waiting::Data(bytes, at) = first {
             let part = &bytes[*at..bytes.len().min(at.saturating_add(most))];
@@ -363,13 +386,13 @@ impl TermStream {
             return;
         }
         match self.waiting.pop_front() {
-            Some(Waiting::Snapshot(blob)) => self.take_snapshot(&blob, done),
+            Some(Waiting::Snapshot(blob)) => self.take_snapshot(&blob, now, done),
             Some(Waiting::Resize(json)) => self.take_resize(&json, done),
             _ => {}
         }
     }
 
-    fn take_snapshot(&mut self, blob: &[u8], done: &mut Pumped) {
+    fn take_snapshot(&mut self, blob: &[u8], now: Instant, done: &mut Pumped) {
         match snapshot::restore(blob) {
             Ok((mut t, meta)) => {
                 apply_palette(&mut t, &self.palette);
@@ -388,7 +411,7 @@ impl TermStream {
             }
             Err(e) => {
                 eprintln!("Deckhand: tab {}: {e}", self.tab_id);
-                self.snap_failed = Some(Instant::now());
+                self.snap_failed = Some(now);
                 self.state = StreamState::Stale; // what follows is relative to it
             }
         }
@@ -449,10 +472,17 @@ impl TermStream {
 
     // ---- to the core ----
 
-    /// Input for the program. Dropped while there is no stream: it is never kept for a program that
-    /// may be another by then.
+    /// Whether input goes to the program. Not before the snapshot of a new channel is applied: what it
+    /// is encoded for (bracketed paste, the keyboard's and the mouse's modes) is what the copy says, and
+    /// until then that is the terminal of before, or none.
+    pub fn takes_input(&self) -> bool {
+        self.channel != 0 && self.state == StreamState::Live
+    }
+
+    /// Input for the program. Dropped unless [`TermStream::takes_input`]: it is never kept for a
+    /// program that may be another by then.
     pub fn input(&mut self, bytes: &[u8]) {
-        if self.channel == 0 {
+        if !self.takes_input() {
             return;
         }
         for part in bytes.chunks(INPUT_FRAME) {

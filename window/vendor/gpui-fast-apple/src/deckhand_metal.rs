@@ -5,10 +5,14 @@
 
 use std::ffi::c_void;
 use std::sync::Arc;
+#[cfg(debug_assertions)]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+#[cfg(debug_assertions)]
+use objc2_metal::MTLTexture;
 use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue, MTLDevice};
 use parking_lot::RwLock;
 
@@ -166,4 +170,23 @@ pub(crate) fn notify_post_commit(
     for (_, hook) in hooks.iter() {
         hook(queue_ptr);
     }
+}
+
+/// `IOSurfaceGetID` of the `IOSurface` behind the last BGRA8 fragment texture (0 = it had none).
+#[cfg(debug_assertions)]
+static BGRA_SURFACE_ID: AtomicU32 = AtomicU32::new(0);
+
+/// Records what a BGRA8 surface's bound texture reads from. A copy of the pixels in a texture of
+/// its own has no `IOSurface`. Debug builds only.
+#[cfg(debug_assertions)]
+pub(crate) fn note_bgra_surface_texture(texture: &ProtocolObject<dyn MTLTexture>) {
+    let id = texture.iosurface().map_or(0, |surface| surface.id());
+    BGRA_SURFACE_ID.store(id, Ordering::Relaxed);
+}
+
+/// The `IOSurfaceID` behind the BGRA8 texture last bound to the fragment shader since the last
+/// call; 0 if none was bound or it had no `IOSurface`.
+#[cfg(debug_assertions)]
+pub fn take_bgra_surface_iosurface_id() -> u32 {
+    BGRA_SURFACE_ID.swap(0, Ordering::Relaxed)
 }

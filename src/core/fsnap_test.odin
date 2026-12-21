@@ -705,7 +705,8 @@ when ODIN_TEST {
 	}
 
 	// The login shell's answer moves the view with no timer: Codex, not found by stat, shows
-	// installed while the shell is asked ("asking: there"), then missing once it answers.
+	// installed and pending while the shell is asked ("asking: there"), then missing once it answers,
+	// also when a checklist made meanwhile (Settings was open) still says unchecked.
 	@(test)
 	fsnap_lookup_answer_moves_the_view :: proc(t: ^testing.T) {
 		context.allocator = tk_atlas_lock(t)
@@ -722,20 +723,27 @@ when ODIN_TEST {
 			harness_lookup_in_unit_tests = false
 			harness_recheck(.Codex)
 		}
-		installed :: proc() -> (bool, bool) {
-			for h in ui_sup.cp.harnesses do if h.id == "codex" do return h.installed, true
-			return false, false
+		// its row as the settings view has it
+		row :: proc() -> string {
+			text, _ := ui_view_json(&state, "settings", {}, &ui_sup.cp)
+			at := strings.index(text, `{"id":"codex","name":`)
+			return at < 0 ? "" : text[at:min(len(text), at + 100)]
 		}
 		fsnap_view(42, .Tools)
-		testing.expect(t, fsnap_settle())
-		on, listed := installed()
-		testing.expect(t, listed && on && harness_lookup_state(.Codex) == .Asking, "asking: there")
-		testing.expect(t, tk_write(go, "")) // the shell answers
-		for start := time.tick_now(); harness_lookup_state(.Codex) == .Asking && time.tick_since(start) < 10 * time.Second; do time.sleep(time.Millisecond)
-		testing.expect_value(t, harness_lookup_state(.Codex), Harness_Lookup.Missing)
-		testing.expect(t, fsnap_settle())
-		on, listed = installed()
-		testing.expect(t, listed && !on, "the answer shows: missing")
+		for checklist in ([]bool{false, true}) {
+			os.remove(go)
+			harness_recheck(.Codex)
+			if checklist do harness_checklist_refresh(bump = false)
+			else do ui_control_plane_input_moved({.Harnesses})
+			testing.expect(t, fsnap_settle())
+			testing.expect(t, harness_lookup_state(.Codex) == .Asking && strings.contains(row(), `"installed":true,"pending":true`), row())
+			testing.expect(t, tk_write(go, "")) // the shell answers
+			for start := time.tick_now(); harness_lookup_state(.Codex) == .Asking && time.tick_since(start) < 10 * time.Second; do time.sleep(time.Millisecond)
+			testing.expect_value(t, harness_lookup_state(.Codex), Harness_Lookup.Missing)
+			testing.expect(t, fsnap_settle())
+			testing.expectf(t, strings.contains(row(), `"installed":false,"pending":false,"state":"missing"`), "the answer shows: missing (a checklist: %v): %s", checklist, row())
+		}
+		clear(&harness_items)
 		// Refresh shell environment: every harness is looked up again, the view at once (no checklist)
 		testing.expect(t, len(harness_items) == 0, "no checklist to forget")
 		run_command(Refresh_Shell_Env_Done{ok = false}, Caller{kind = .Internal}) // (no new environment)

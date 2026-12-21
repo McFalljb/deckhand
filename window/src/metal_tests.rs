@@ -1,7 +1,7 @@
 //! macOS GPU contract tests for the W0-C Apple Metal surface patch:
 //! 1. A `kCVPixelFormatType_32BGRA` `CVPixelBuffer` renders exact colors and orientation through
 //!    `gpui_kit::surface()`, sampled from the live `IOSurface` (a rewrite in place shows in the
-//!    next frame: no copy, no re-upload).
+//!    next frame: no copy, no re-upload), and the texture bound to the shader is that `IOSurface`'s.
 //! 2. Its pixels are premultiplied, blended and masked (rounded clips) as such.
 //! 3. `deckhand_metal`'s post-commit hook runs after the frame's `commit()`: a follow-up command
 //!    buffer on the exported queue completes only once the frame's GPU work is done, so a producer
@@ -18,6 +18,8 @@ use block2::RcBlock;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyWindowHandle, Bounds, Context, HeadlessAppContext, Window, WindowBounds, WindowOptions, div, px, rgb, size, surface};
 use gpui_platform_apple::AppleTextSystem;
+#[cfg(debug_assertions)]
+use gpui_platform_apple::deckhand_metal::take_bgra_surface_iosurface_id;
 use gpui_platform_apple::deckhand_metal::{metal_handles, register_post_commit_hook};
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
@@ -127,7 +129,8 @@ fn assert_px(img: &image::RgbaImage, x: u32, y: u32, want: [u8; 4], what: &str) 
 }
 
 // Non-symmetric RGB values catch any BGRA<->RGBA swap, two bands catch a Y flip, and the rewrite
-// in place (the same CVPixelBuffer, nothing uploaded) shows only if Metal samples the live surface.
+// in place (the same CVPixelBuffer, nothing uploaded) shows only if Metal samples the live surface
+// or a copy made each frame: the bound texture's own IOSurface rules the copy out.
 #[test]
 fn bgra8_surface_samples_the_live_iosurface() {
     let _gpu_guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -136,7 +139,14 @@ fn bgra8_surface_samples_the_live_iosurface() {
 
     for (frame, top, bottom) in [("frame 1", [0x2A, 0x9D, 0xF4, 0xFF], [0xE7, 0x6F, 0x51, 0xFF]), ("frame 2, rewritten in place", [0x11, 0xC8, 0x33, 0xFF], [0x77, 0x05, 0xB9, 0xFF])] {
         live.fill(top, bottom);
+        #[cfg(debug_assertions)]
+        take_bgra_surface_iosurface_id(); // another frame's
         let img = cx.capture_screenshot(handle).expect("capture_screenshot BGRA8 surface");
+        #[cfg(debug_assertions)]
+        {
+            assert_ne!(live.0.id(), 0);
+            assert_eq!(take_bgra_surface_iosurface_id(), live.0.id(), "{frame}: the bound MTLTexture is backed by our IOSurface (0: by none)");
+        }
         let (w, h) = img.dimensions();
         assert!(w >= 32 && h >= 32, "unexpected rendered dimensions {w}x{h}");
         // the bands' interiors (the seam row is filtered)

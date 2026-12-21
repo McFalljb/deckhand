@@ -1317,6 +1317,8 @@ impl MetalRenderer {
                         SurfaceInputIndex::YTexture as usize,
                     );
                 }
+                #[cfg(debug_assertions)]
+                crate::deckhand_metal::note_bgra_surface_texture(&bgra_metal_texture);
                 surface_textures.push(bgra_texture);
             } else if pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
                 if active_is_bgra != Some(false) {

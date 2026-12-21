@@ -159,7 +159,7 @@ enum Launch {
     Add { dir: String, claude: bool },
     /// add_project sent as command `id`
     Adding { id: String, dir: String, claude: bool },
-    /// the project is there: its session starts once the core said which harnesses are installed
+    /// the project is there: its session starts once the core knows which harnesses are installed
     Start { project_id: u64, claude: bool },
 }
 
@@ -173,13 +173,17 @@ impl Launch {
 }
 
 /// launch_start's command for a new session in the project. None: not known yet (the core lists
-/// its harnesses in the settings view).
+/// its harnesses in the settings view), or not settled (launch_settled: while the core asks the
+/// login shell about a harness it is `pending`, and counts as installed).
 fn launch_command(project_id: u64, claude: bool, settings: Option<&Value>) -> Option<Value> {
     let session = |harness: &str| json!({"type": "new_claude_session", "project_id": project_id, "harness": harness});
     if claude {
         return Some(session("claude"));
     }
     let harnesses = settings?.get("harnesses")?.as_array().filter(|l| !l.is_empty())?;
+    if harnesses.iter().any(|h| h["pending"] == true) {
+        return None;
+    }
     let installed = |id: &str| harnesses.iter().any(|h| h["id"] == id && h["installed"] == true);
     let instead = if installed("pi") { None } else { ["claude", "codex", "copilot"].into_iter().find(|h| installed(h)) };
     Some(instead.map_or_else(|| json!({"type": "new_chat", "project_id": project_id}), session))
@@ -244,6 +248,7 @@ impl DeckhandApp {
     fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_activation(window, Self::window_changed).detach();
         cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
+        cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
         Self {
             connection: ConnectionState::Connecting("Connecting to Deckhand background core...".into()),
             transport: None,
@@ -606,6 +611,7 @@ fn window_facts(window: &Window) -> WindowFacts {
         frames_device: metal_device_registry_id(),
         centre: [f32::from(content.width) * scale, f32::from(content.height) * scale, scale],
         exe: std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        hidden: !window.is_visible(), // hidden, minimised or covered
         ..Default::default()
     }
 }
@@ -1258,16 +1264,6 @@ fn link_news(frame: &OwnedFrame) -> Option<LinkNews> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::sync::mpsc;
-
-    use deckhand_wire::hello::HelloReply;
-    use deckhand_wire::skew::Skew;
-    use deckhand_wire::transport::Options;
-    use deckhand_wire::trust::Peer;
-    use gpui_kit::{AnyWindowHandle, NoopTextSystem};
-
     use super::*;
 
     #[test]
@@ -1319,7 +1315,7 @@ mod tests {
         assert_eq!(CoreSnapshot::from_state(&json!({"session": 1})), None, "a pi tab's token: its own session only");
     }
 
-    fn state_json() -> Value {
+    pub(super) fn state_json() -> Value {
         json!({
             "version": 41,
             "projects": [{"id": 1, "name": "Desk", "label": "deckhand", "cwd": "/p/deckhand"}, {"id": 2, "name": "", "label": "demo", "cwd": "/p/demo"}, {"id": 3, "label": "gone", "missing": true}],
@@ -1333,6 +1329,54 @@ mod tests {
             "settings": {"theme": "graphite"},
         })
     }
+
+    // launch_start's order: pi, else Claude Code, else Codex, else Copilot, else a pi chat.
+    #[test]
+    fn the_session_dir_starts_is_the_installed_harnesses() {
+        let settings = |installed: &[&str]| {
+            let list: Vec<Value> = ["agy", "claude", "codex", "copilot", "pi"].iter().map(|id| json!({"id": id, "installed": installed.contains(id)})).collect();
+            json!({"harnesses": list})
+        };
+        let start = |installed: &[&str]| launch_command(3, false, Some(&settings(installed))).unwrap();
+        let session = |harness: &str| json!({"type": "new_claude_session", "project_id": 3, "harness": harness});
+        let chat = json!({"type": "new_chat", "project_id": 3});
+        assert_eq!(start(&["pi", "claude", "codex"]), chat);
+        assert_eq!(start(&["copilot", "codex", "claude"]), session("claude"));
+        assert_eq!(start(&["copilot", "codex"]), session("codex"));
+        assert_eq!(start(&["copilot"]), session("copilot"));
+        assert_eq!(start(&["agy"]), chat);
+        assert_eq!(launch_command(3, false, None), None);
+        assert_eq!(launch_command(3, false, Some(&json!({"harnesses": []}))), None, "not gathered yet");
+        let asking = json!({"harnesses": [{"id": "claude", "installed": true}, {"id": "pi", "installed": true, "pending": true}]});
+        assert_eq!(launch_command(3, false, Some(&asking)), None, "the login shell is still asked about pi");
+        assert_eq!(launch_command(3, true, Some(&asking)), Some(session("claude")), "--claude waits for nothing");
+        assert_eq!(launch_command(3, true, None), Some(session("claude")));
+    }
+
+    #[test]
+    fn arguments_only_an_in_process_core_reads_are_said() {
+        assert!(separate_core_notes(&AppArgs { dir: Some("/p".into()), claude: true, ..Default::default() }).is_empty());
+        let notes = separate_core_notes(&AppArgs { fresh: true, token_kind: Some("script".into()), ..Default::default() });
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].starts_with("--fresh") && notes[1].starts_with("--print-token script"), "{notes:?}");
+    }
+}
+
+/// The bridge, the window and the shot over real Unix sockets.
+#[cfg(all(test, unix))]
+mod link_tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::mpsc;
+
+    use deckhand_wire::hello::HelloReply;
+    use deckhand_wire::skew::Skew;
+    use deckhand_wire::transport::Options;
+    use deckhand_wire::trust::Peer;
+    use gpui_kit::{AnyWindowHandle, NoopTextSystem, WindowVisibility};
+
+    use super::tests::state_json;
+    use super::*;
 
     // ---- a core's end of a link ----
 
@@ -1674,6 +1718,12 @@ mod tests {
         cx.simulate_window_scale_factor_change(handle, 1.0);
         assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 1.0, 1.0, [500.0, 250.0, 1.0])], "moved to another screen");
 
+        assert!(!first[0].hidden);
+        for (visibility, hidden) in [(WindowVisibility::Hidden, true), (WindowVisibility::Visible, false)] {
+            cx.simulate_window_visibility_change(handle, visibility);
+            assert_eq!(facts(link.sent()).iter().map(|f| f.hidden).collect::<Vec<_>>(), [hidden], "{visibility:?}: once");
+        }
+
         cx.update_window(handle, |_, window, cx| window.bounds_changed(cx)).unwrap();
         assert!(link.sent().is_empty(), "nothing changed, nothing sent");
         // a new link's core has none of them
@@ -1761,6 +1811,23 @@ mod tests {
         hear(&mut cx, &view, &[r#"{"type":"view.full","rev":1,"views":{"settings":{"harnesses":[{"id":"pi","installed":true}]}}}"#]);
         assert_eq!(commands(&link.sent()), [json!({"type": "new_chat", "project_id": 4})]);
 
+        // a cold core counts pi as installed while it asks the login shell: nothing starts until it
+        // knows, then the harness that is there, once
+        let (mut cx, _, view) = open_app(launch_at("/p", false));
+        let link = AppLink::connect(&mut cx, &view);
+        let id = &link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].clone();
+        hear(&mut cx, &view, &[&json!({"type": "result", "id": id, "result": {"ok": true, "created_id": 4}}).to_string()]);
+        let settings = |kind: &str, rev: u64, pi: bool, pending: bool| {
+            let harnesses = json!([{"id": "claude", "installed": true, "pending": false}, {"id": "pi", "installed": pi, "pending": pending}]);
+            json!({"type": kind, "rev": rev, "views": {"settings": {"harnesses": harnesses}}}).to_string()
+        };
+        hear(&mut cx, &view, &[&settings("view.full", 1, true, true)]);
+        assert!(commands(&link.sent()).is_empty(), "pi is pending");
+        hear(&mut cx, &view, &[&settings("view.delta", 2, false, false)]);
+        assert_eq!(commands(&link.sent()), [json!({"type": "new_claude_session", "project_id": 4, "harness": "claude"})]);
+        hear(&mut cx, &view, &[&settings("view.delta", 3, true, false)]);
+        assert!(commands(&link.sent()).is_empty(), "started once");
+
         // a folder the core refuses starts nothing
         let (mut cx, _, view) = open_app(launch_at("/p", true));
         let link = AppLink::connect(&mut cx, &view);
@@ -1768,34 +1835,6 @@ mod tests {
         hear(&mut cx, &view, &[&json!({"type": "result", "id": id, "result": {"ok": false, "error": "no"}}).to_string()]);
         assert!(link.sent().is_empty());
         assert_eq!(cx.read_entity(&view, |v, _| v.launch.clone()), Launch::None);
-    }
-
-    // launch_start's order: pi, else Claude Code, else Codex, else Copilot, else a pi chat.
-    #[test]
-    fn the_session_dir_starts_is_the_installed_harnesses() {
-        let settings = |installed: &[&str]| {
-            let list: Vec<Value> = ["agy", "claude", "codex", "copilot", "pi"].iter().map(|id| json!({"id": id, "installed": installed.contains(id)})).collect();
-            json!({"harnesses": list})
-        };
-        let start = |installed: &[&str]| launch_command(3, false, Some(&settings(installed))).unwrap();
-        let session = |harness: &str| json!({"type": "new_claude_session", "project_id": 3, "harness": harness});
-        let chat = json!({"type": "new_chat", "project_id": 3});
-        assert_eq!(start(&["pi", "claude", "codex"]), chat);
-        assert_eq!(start(&["copilot", "codex", "claude"]), session("claude"));
-        assert_eq!(start(&["copilot", "codex"]), session("codex"));
-        assert_eq!(start(&["copilot"]), session("copilot"));
-        assert_eq!(start(&["agy"]), chat);
-        assert_eq!(launch_command(3, false, None), None);
-        assert_eq!(launch_command(3, false, Some(&json!({"harnesses": []}))), None, "not gathered yet");
-        assert_eq!(launch_command(3, true, None), Some(session("claude")));
-    }
-
-    #[test]
-    fn arguments_only_an_in_process_core_reads_are_said() {
-        assert!(separate_core_notes(&AppArgs { dir: Some("/p".into()), claude: true, ..Default::default() }).is_empty());
-        let notes = separate_core_notes(&AppArgs { fresh: true, token_kind: Some("script".into()), ..Default::default() });
-        assert_eq!(notes.len(), 2);
-        assert!(notes[0].starts_with("--fresh") && notes[1].starts_with("--print-token script"), "{notes:?}");
     }
 
     // ---- shot ----

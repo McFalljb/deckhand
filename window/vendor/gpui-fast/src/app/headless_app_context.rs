@@ -12,7 +12,7 @@ use crate::{
     AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetSource, BackgroundExecutor, Bounds,
     Context, Entity, EntityId, ForegroundExecutor, Global, Pixels, PlatformHeadlessRenderer,
     PlatformTextSystem, Render, Reservation, Size, Task, TestDispatcher, TestPlatform, TextSystem,
-    Window, WindowBounds, WindowHandle, WindowOptions,
+    Window, WindowBounds, WindowHandle, WindowOptions, WindowVisibility,
     app::{GpuiBorrow, GpuiMode, test_context::test_window},
 };
 use anyhow::Result;
@@ -135,6 +135,16 @@ impl HeadlessAppContext {
         scale_factor: f32,
     ) {
         test_window(&self.app, window).simulate_scale_factor_change(scale_factor);
+    }
+
+    // DECKHAND: `TestAppContext`'s, for the window.facts test.
+    /// Simulates a change in whether the platform is presenting the window.
+    pub fn simulate_window_visibility_change(
+        &mut self,
+        window: AnyWindowHandle,
+        visibility: WindowVisibility,
+    ) {
+        test_window(&self.app, window).simulate_visibility_change(visibility);
     }
 
     /// Advances the simulated clock.

@@ -71,9 +71,9 @@ function updates(v) {
   );
 }
 
-const shortcuts = () => [
-  group("Shortcuts", "The ones Deckhand comes with. keys.json in your UI folder changes them; Appearance & Layout opens it.", row("shortcuts-find", "Find an action", "Every action, with its keys.", button("shortcuts-open", "Open the palette", () => run("palette")))),
+const shortcuts = (v) => [
+  group("Shortcuts", "The ones Deckhand comes with. keys.json in your UI folder changes them; Appearance & Layout opens it.", row("shortcuts-find", "Find an action", "Every action, with its keys.", button("shortcuts-open", "Open the palette", () => (v.leave(), run("palette"))))),
   SHORTCUTS.map(([title, rows]) => group(title, "", rows.map(([action, label, keys]) => row(`key-${action}`, label, "", Kbd.new(keys))))),
 ];
 
-export const alerts = (v) => [updates(v), notifications(v), shortcuts()];
+export const alerts = (v) => [updates(v), notifications(v), shortcuts(v)];

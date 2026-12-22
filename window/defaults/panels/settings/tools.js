@@ -26,7 +26,7 @@ function activation(v, id, tool) {
   const { project } = v;
   const set = (mode, cx) => v.do(cx, { type: "catalog_set_activations", changes: [`${project}/${tool}=${mode}`] });
   return [
-    project > 0 && resolution.workspace !== "inherit" && button(`${id}-inherit`, "Use the library's", (cx) => set("inherit", cx), { variant: "ghost" }),
+    project > 0 && resolution.workspace !== "inherit" && button(`${id}-inherit`, "Use the library's", (cx) => set("inherit", cx), { variant: "ghost", disabled: !v.manages }),
     toggle(`${id}-on`, resolution.on, (on, cx) => set(on ? "on" : "off", cx), !v.manages || FIXED.includes(resolution.source)),
   ];
 }
@@ -73,7 +73,7 @@ const askSkill = (v, cx) =>
 
 /** Opens a skill as its file is now, and saves it only over that. */
 const editSkill = (v, cx, skill) =>
-  v.do(cx, { type: "skill_list", edit_path: skill.path }, ({ edit }, cx) =>
+  v.load(cx, { type: "skill_list", edit_path: skill.path }, ({ edit }, cx) =>
     v.ask(cx, {
       title: `Edit ${skill.name}`,
       submit: "Save skill",
@@ -86,7 +86,7 @@ const editSkill = (v, cx, skill) =>
   );
 
 const shareSkill = (v, cx, skill) =>
-  v.do(cx, { type: "skill_list", edit_path: skill.path }, ({ edit }, cx) =>
+  v.load(cx, { type: "skill_list", edit_path: skill.path }, ({ edit }, cx) =>
     v.ask(cx, {
       title: `Who gets ${skill.name}`,
       description: edit.scope_invalid ? "Its rules cannot be read. Saving replaces them all." : "Written in the skill's own file. Where it does not apply, it cannot be turned on.",
@@ -104,7 +104,7 @@ const shareSkill = (v, cx, skill) =>
 
 /** Copies a harness's own skill in: the core first says what it would copy, and is then held to that. */
 const adoptSkill = (v, cx, skill) =>
-  v.do(cx, { type: "skill_adopt", source_path: skill.path }, (found, cx) =>
+  v.load(cx, { type: "skill_adopt", source_path: skill.path }, (found, cx) =>
     v.ask(cx, {
       title: `Copy ${skill.name} into Deckhand`,
       description: `Deckhand manages the copy and shares it with every agent. ${plural(found.file_count ?? 0, "more file")} ${found.file_count === 1 ? "goes" : "go"} with it.`,
@@ -188,7 +188,7 @@ function skillRows(v, skill, i) {
 
 /** Copies in every skill of the agents' own that Deckhand does not have. */
 const adoptSkills = (v, cx) =>
-  v.do(cx, { type: "skills_adopt_all" }, ({ digest, items = [] }, cx) =>
+  v.load(cx, { type: "skills_adopt_all" }, ({ digest, items = [] }, cx) =>
     v.ask(cx, {
       title: "Copy every skill into Deckhand",
       description: facts(plural(items.length, "skill"), items.map(({ slug }) => slug).join(", ")),
@@ -290,7 +290,7 @@ function mcp(v) {
 function plugins(v) {
   const all = v.s.plugins ?? [];
   return [
-    group("Deckhand's extensions for pi", "Loaded with every pi tab.", EXTENSIONS.map((name) => setting(v, `pi_ext_${name}`))),
+    group("Deckhand's extensions for pi", "Loaded with every pi tab.", EXTENSIONS.map((name) => setting(v, `pi_ext_${name}`, { disabled: !v.manages }))),
     library(v, "extensions", "Other extensions", ""),
     group(
       "Plugins",
@@ -335,7 +335,7 @@ export function profileChange(edit, values) {
 
 /** Opens a profile as its file is now, and saves it only over that. */
 const editProfile = (v, cx, profile) =>
-  v.do(cx, { type: "subagent_profiles_get", edit_path: profile.path }, ({ edit }, cx) => {
+  v.load(cx, { type: "subagent_profiles_get", edit_path: profile.path }, ({ edit }, cx) => {
     const thinking = [...new Set(["", ...THINKING, edit.thinking ?? ""])];
     v.ask(cx, {
       title: `Edit ${profile.name}`,
@@ -451,28 +451,61 @@ function subagents(v) {
 
 // ---- mods ----
 
-const MOD_TONE = { loaded: "success", pending_approval: "warning", out_of_band: "warning", disabled_blame: "danger", error: "danger" };
+/** @type {Record<string, ["neutral" | "success" | "warning" | "danger", string]>} */
+const MOD_STATE = {
+  loaded: ["success", "On"],
+  pending_approval: ["warning", "Needs your approval"],
+  out_of_band: ["warning", "Changed outside Deckhand"],
+  disabled: ["neutral", "Off"],
+  disabled_blame: ["danger", "Stopped after errors"],
+  error: ["danger", "Error"],
+};
+
+/**
+ * What turns a mod on, when that takes an approval; "" when it does not. No script may send one
+ * (`refusal` in `window/src/host.rs`): the user gives it in Deckhand's own prompt.
+ */
+const approval = ({ status, waiting_approval }) =>
+  waiting_approval || status === "pending_approval" ? "Deckhand asks you itself before this version runs." : status === "disabled" || status === "disabled_blame" ? "It runs again after you approve it in Deckhand's own prompt." : "";
+
+function modRow(v, mod, i) {
+  const id = `mod-${i}`;
+  const waits = approval(mod);
+  const caps = (mod.waiting_approval ? mod.pending_caps : mod.caps) ?? [];
+  return row(
+    id,
+    mod.name || mod.id,
+    facts(mod.version, mod.description, caps.length > 0 && `May use: ${caps.join(", ")}`, waits),
+    beside(
+      pill(MOD_STATE[mod.waiting_approval && mod.status === "loaded" ? "pending_approval" : mod.status] ?? ["neutral", titled(mod.status)]),
+      waits && button(`${id}-page`, "Show in Mods", () => (v.leave(), run("show_mods"))),
+      v.manages && [
+        !["disabled", "disabled_blame"].includes(mod.status) && button(`${id}-off`, "Turn off", (cx) => v.do(cx, { type: "mod_disable", id: mod.id })),
+        mod.has_previous && button(`${id}-revert`, "Go back a version", (cx) => v.do(cx, { type: "mod_revert", id: mod.id }), { variant: "ghost" }),
+      ],
+    ),
+  );
+}
 
 function mods(v) {
   const all = v.mods.value ?? {};
   const paused = v.s.safety?.mods_paused === true;
   const send = (request, then) => (cx) => v.do(cx, request, then);
-  const quiet = /** @type {const} */ ({ variant: "ghost" });
   return [
     group(
       "Mods",
-      "Scripts that add to Deckhand. None runs before you approve it, and again after it changes.",
+      "Scripts that add to Deckhand. None runs before you approve it, and again after it changes. Deckhand asks for that itself, in a prompt no script can answer.",
       setting(v, "mods_enabled", { disabled: !v.manages }),
       setting(v, "mod_allow_hide_rows", { disabled: !v.manages }),
-      row("mods-paused", "Every mod", paused ? "Paused by you." : "", button("mods-pause", paused ? "Resume" : "Pause", send({ type: "set_mods_paused", paused: !paused }))),
+      row("mods-paused", "Every mod", paused ? "Paused by you." : "", button("mods-pause", paused ? "Resume" : "Pause", send({ type: "set_mods_paused", paused: !paused }), { disabled: paused && !v.manages })), // to pause them is anyone's
       row(
         "mods-care",
         "Reload and check",
         "A check finds mods that changed outside Deckhand.",
         beside(
-          button("mods-reload", "Reload all", send({ type: "mod_reload" })),
+          button("mods-reload", "Reload all", send({ type: "mod_reload" }), { disabled: !v.manages }),
           button("mods-check", "Check", send({ type: "mod_check" }, ({ checked, out_of_band }, cx) => v.set(cx, { checked: facts(`${checked ?? 0} checked`, `${out_of_band?.length ?? 0} changed outside Deckhand`) }))),
-          button("mods-safe", "Restart without mods…", (cx) => v.confirm(cx, { title: "Restart without mods?", message: "Every mod stops now and stays paused until you resume it.", label: "Restart without mods", command: { type: "restart_without_mods" } }), quiet),
+          button("mods-safe", "Restart without mods…", (cx) => v.confirm(cx, { title: "Restart without mods?", message: "Every mod stops now and stays paused until you resume it.", label: "Restart without mods", command: { type: "restart_without_mods" } }), { variant: "ghost" }),
         ),
       ),
       v.checked && said(v.checked),
@@ -482,22 +515,7 @@ function mods(v) {
       "",
       all.error && said(all.error, "danger"),
       !(all.items?.length > 0) && said("No mods installed."),
-      (all.items ?? []).map((mod, i) =>
-        row(
-          `mod-${i}`,
-          mod.name || mod.id,
-          facts(mod.version, mod.description, (mod.waiting_approval ? mod.pending_caps : mod.caps)?.length > 0 && `May use: ${(mod.waiting_approval ? mod.pending_caps : mod.caps).join(", ")}`),
-          beside(
-            pill([MOD_TONE[mod.status] ?? "neutral", titled(mod.status)]),
-            v.manages && [
-              mod.waiting_approval || mod.status === "disabled" || mod.status === "disabled_blame"
-                ? button(`mod-${i}-approve`, mod.waiting_approval ? "Approve" : "Turn on", send({ type: "mod_approve", id: mod.id, ...(mod.hash && { hash: mod.hash }) }))
-                : button(`mod-${i}-off`, "Turn off", send({ type: "mod_disable", id: mod.id })),
-              mod.has_previous && button(`mod-${i}-revert`, "Go back a version", send({ type: "mod_revert", id: mod.id }), quiet),
-            ],
-          ),
-        ),
-      ),
+      (all.items ?? []).map((mod, i) => modRow(v, mod, i)),
     ),
   ];
 }
@@ -518,7 +536,7 @@ export function tools(v) {
             "Only what Deckhand assigns",
             "Agents leave out the tools they find by themselves.",
             beside(
-              project > 0 && managed !== "inherit" && button("tools-policy-inherit", "Use the library's", (cx) => policy(cx, "inherit"), { variant: "ghost" }),
+              project > 0 && managed !== "inherit" && button("tools-policy-inherit", "Use the library's", (cx) => policy(cx, "inherit"), { variant: "ghost", disabled: !v.manages }),
               toggle("tools-policy-on", catalog?.managed_only_effective, (on, cx) => policy(cx, on ? "on" : "off"), !v.manages),
             ),
           ),

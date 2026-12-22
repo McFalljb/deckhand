@@ -65,22 +65,24 @@ function askAccount(v, cx, harness) {
 
 function accountRow(v, harness, account, i) {
   const id = `${harness}-account-${i}`;
-  const send = (request) => (cx) => v.do(cx, request);
+  const name = account.name || "Default";
+  const remove = (cx) =>
+    v.confirm(cx, { title: `Remove ${name}?`, message: `${harnessName(harness)} no longer starts with this account here. Its folder stays where it is.`, label: "Remove", command: removeAccount(harness, account.id) });
   const rename = (cx) =>
     v.ask(cx, {
-      title: `Rename ${account.name}`,
+      title: `Rename ${name}`,
       submit: "Rename",
       fields: [{ key: "label", label: "Name", value: account.name }],
       run: ({ label }) => renameAccount(harness, account.id, label),
     });
   return row(
     id,
-    account.name || "Default",
+    name,
     facts(account.method, account.sign_in && titled(account.sign_in), account.models > 0 && plural(account.models, "model"), account.missing && "Its folder is gone"),
     beside(
-      account.is_default ? pill(["success", "In use"]) : button(`${id}-use`, "Use", send(useAccount(harness, account.id))),
+      account.is_default ? pill(["success", "In use"]) : button(`${id}-use`, "Use", (cx) => v.do(cx, useAccount(harness, account.id))),
       button(`${id}-rename`, "Rename…", rename, { variant: "ghost" }),
-      account.can_remove && button(`${id}-remove`, "Remove…", send(removeAccount(harness, account.id)), { variant: "ghost" }),
+      account.can_remove && button(`${id}-remove`, "Remove…", remove, { variant: "ghost" }),
     ),
   );
 }
@@ -191,7 +193,8 @@ function setUp(v, harness, h) {
         ),
     harness === "agy" && missing && row("agy-install", "Google's agy", "Downloaded from Google, checked, and put in your home folder. You are asked first.", button("agy-install-go", "Install agy…", (cx) => v.do(cx, { type: "install_agy" }))),
     harness === "pi" && row("pi-restart", "After an update", "Restarts the tabs that run an older pi.", button("pi-restart-go", "Restart tabs", (cx) => v.do(cx, { type: "pi_restart_updated" }))),
-    (harness === "claude" || harness === "codex") && row(`${harness}-restart`, "After an update", "Restarts the tabs that run an older one.", button(`${harness}-restart-go`, "Restart tabs", (cx) => v.do(cx, { type: "claude_restart_changed", harness, update: true }))),
+    // Codex has no such restart (`update_bar` in `src/core/harness_adapters.odin`): the core refuses it
+    harness === "claude" && row("claude-restart", "After an update", "Restarts the tabs that run an older one.", button("claude-restart-go", "Restart tabs", (cx) => v.do(cx, { type: "claude_restart_changed", harness, update: true }))),
   );
 }
 
@@ -201,7 +204,7 @@ const HOW = [["inherit", "Only the shared ones"], ["append", "The shared ones, t
 
 /** Opens the instructions as they are now: the file may have changed since it was last read. */
 function editInstructions(v, cx, target) {
-  v.do(cx, { type: "instructions_get" }, ({ global, harnesses }, cx) => {
+  v.load(cx, { type: "instructions_get" }, ({ global, harnesses }, cx) => {
     const own = target === "global" ? undefined : harnesses?.[target];
     v.ask(cx, {
       title: own ? `${harnessName(target)}'s own instructions` : "Shared instructions",
@@ -218,13 +221,16 @@ function editInstructions(v, cx, target) {
 
 // ---- rules of mods ----
 
+/** The agents whose setup takes rules (`apply_harness_overlay_set` in `src/core/harness_overlay.odin`). */
+const RULED = ["claude", "pi", "codex"];
+
 const askOverlay = (v, cx, now) =>
   v.ask(cx, {
     title: now ? "Edit the rule" : "Add a rule",
     description: "Changes how Deckhand installs, updates or checks one row of an agent's setup. A minimum version can only go up.",
     submit: "Save rule",
     fields: [
-      { key: "harness", label: "Agent", kind: "choice", value: now?.harness ?? "pi", options: Object.entries(HARNESSES).map(([id, { name }]) => [id, name]) },
+      { key: "harness", label: "Agent", kind: "choice", value: now?.harness ?? "pi", options: RULED.map((id) => [id, harnessName(id)]) },
       { key: "row_id", label: "Row", hint: "Its id in the setup, such as claude or pi-subagents.", value: now?.row_id ?? "" },
       { key: "min_version", label: "At least version", value: now?.content?.min_version ?? "", optional: true },
       { key: "install_cmd", label: "Install command", value: now?.content?.install_cmd ?? "", optional: true },

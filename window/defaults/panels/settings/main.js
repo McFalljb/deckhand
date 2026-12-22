@@ -1,5 +1,6 @@
 // Settings: six pages over the window, open while `ui.settings_open` is true or the core has its focus on
-// `settings`. Every change is a command of the core's; what is shown is what the core then says.
+// `settings` or a part of it. Every change is a command of the core's; what is shown is what the core then
+// says. Closed, it watches nothing but whether to open.
 //
 // The pages are in their own files. Here is what they share: the states of the controls, which are each
 // made once and drawn in one place, one form and one question for all of them, and how a command is sent.
@@ -12,7 +13,7 @@ import { command, setUi, store, toast, watch } from "deckhand";
 import { alerts } from "./alerts.js";
 import { appearance } from "./appearance.js";
 import { harnesses } from "./harnesses.js";
-import { HARNESSES, LIMITS, PAGES, PAGE_OF, focused, isOpen, pageOf, tabOf, titled } from "./model.js";
+import { HARNESSES, LIMITS, PAGES, PAGE_OF, elsewhere, finds, focused, isOpen, pageOf, placeOf, tabOf, targetOf, titled } from "./model.js";
 import { button, present } from "./parts.js";
 import { safety } from "./safety.js";
 import { tools } from "./tools.js";
@@ -41,8 +42,6 @@ const LOOKS = [["standard", "Standard"], ["deckhand", "Deckhand Signature"], ["g
 /** `[value, label]` rows, with the value that is set when they do not have it. */
 const withValue = (options, value, label = titled) => (value === "" || options.some(([own]) => own === value) ? options : [...options, [value, label(value)]]);
 
-/** The setting the core points at. */
-const targetOf = (s) => (focused(s) ? s.navigation.focus_target : undefined);
 const settingOf = (s, id) => s.settings?.items?.find((item) => item.id === id);
 const lookOf = (s) => s.settings?.theme ?? "";
 const daysOf = (s) => String(s.settings?.memory_fts_retention ?? "");
@@ -75,21 +74,37 @@ const LIBRARY = { value: "0", label: "Library (every project)" };
 
 export default class Settings extends View {
   init(_, cx) {
-    // drawn again when any of these changes
+    // the overlays: the page itself, and over it one form and one question, for whoever needs them
+    this.shell = OverlayState.new("modal");
+    this.dialog = OverlayState.new("modal");
+    this.sure = OverlayState.new("modal");
+    this.up = false;
+    // What was asked for goes by the number it was asked under: what comes after a newer one is dropped.
+    this.openGen = 0; // of the page's openings and closings
+    this.formGen = 0; // of the form's, and of what is read for one
+    /** @type {Record<string, number>} */
+    this.readGen = {}; // of each command that reads
+    this.pointGen = 0; // of where the core is told to have its focus
+    /** @type {string | undefined} */
+    this.pointed = undefined; // where it was told to, until it answers
+
+    // drawn again when any of these changes, while it is open: closed they are all null
+    const shown = (select) => watch((s) => (isOpen(s) || this.shell.is_open() ? select(s) : null));
     this.opened = watch(isOpen);
-    this.target = watch(targetOf);
     this.reads = 0;
     this.seen = watch(() => this.reads);
-    this.settings = watch((s) => s.settings);
-    this.status = watch((s) => s.status);
-    this.projects = watch((s) => s.workspaces?.items);
-    this.selected = watch((s) => s.workspaces?.selected);
-    this.mods = watch((s) => s.atlas?.mods);
-    this.log = watch((s) => s.atlas?.log);
+    this.settings = shown((s) => s.settings);
+    this.status = shown((s) => s.status);
+    this.projects = shown((s) => s.workspaces?.items);
+    this.selected = shown((s) => s.workspaces?.selected);
+    this.mods = shown((s) => s.atlas?.mods);
+    this.log = shown((s) => s.atlas?.log);
 
     this.page = PAGES[0][0];
     this.search = InputState.new("Search settings");
     this.search.on("change", (_, cx) => cx.notify());
+    this.search.on("submit", (_, cx) => this.jump(cx));
+    this.jumps = 0;
     this.harness = "";
     this.tab = 0; // of the tools
     this.unfolded = ""; // the one thing that shows its details
@@ -102,32 +117,13 @@ export default class Settings extends View {
     this.granting = null;
     this.caller = "control";
 
-    const now = store.getState();
-    this.selects = {};
-    for (const [key, [value, options]] of Object.entries(DROPDOWNS)) {
-      const list = options(now);
-      const state = SelectState.new(list.map(([own]) => own), list.map(([, label]) => label), value(now));
-      this.selects[key] = state;
-      store.subscribeWithSelector((s) => JSON.stringify(options(s)), (text) => {
-        state.set_options(JSON.parse(text).map(([own, label]) => ({ value: own, label })));
-        state.set_value(value(store.getState()));
-      });
-      store.subscribeWithSelector(value, (set) => state.set_value(set));
-    }
+    // empty until it opens, and then as the core has them (`sync`)
+    this.selects = Object.fromEntries(Object.keys(DROPDOWNS).map((key) => [key, SelectState.new([], [])]));
     this.scope = SelectState.new([LIBRARY.value], [LIBRARY.label], LIBRARY.value);
-    this.offerScopes();
-    store.subscribeWithSelector((s) => s.workspaces?.items, () => this.offerScopes());
-    this.edits = {};
-    for (const [key, [label, value]] of Object.entries(EDITS)) {
-      const text = (s) => String(value(s) ?? "");
-      this.edits[key] = InlineEditState.new(label, text(now));
-      store.subscribeWithSelector(text, (set) => this.edits[key].set_value(set));
-    }
-
-    // the overlays: the page itself, and over it one form and one question, for whoever needs them
-    this.shell = OverlayState.new("modal");
-    this.dialog = OverlayState.new("modal");
-    this.sure = OverlayState.new("modal");
+    this.edits = Object.fromEntries(Object.entries(EDITS).map(([key, [label]]) => [key, InlineEditState.new(label, "")]));
+    this.spare = InlineEditState.new("", ""); // never drawn: see `drop`
+    /** @type {Record<string, string>} */
+    this.synced = {};
     /** @type {any} */
     this.form = null;
     /** @type {Question} */
@@ -141,14 +137,10 @@ export default class Settings extends View {
     };
     for (const state of [...this.fields.text, ...this.fields.area]) state.on("change", (_, cx) => this.typed(cx));
 
-    // Either of the two opens it, also while the other still says so; it closes when neither does.
-    store.subscribeWithSelector((s) => s.ui?.settings_open === true, (on) => this.follow(on));
-    store.subscribeWithSelector(focused, (on) => this.follow(on));
-    store.subscribeWithSelector(targetOf, (target) => {
-      if (target) this.visit(target);
-      this.refresh();
-    });
-    if (isOpen(now)) this.follow(true);
+    // A subscription to the store itself would outlive a reload of this file; a `watch` goes with the view.
+    // The last of them, so that the others have their values by the time it opens anything.
+    this.place = placeOf({});
+    watch((s) => this.follow(s));
   }
 
   // ---- what the pages read ----
@@ -178,47 +170,99 @@ export default class Settings extends View {
     return this.catalog?.tools?.find((tool) => tool.resolution.id === id);
   }
 
-  localProjects() {
-    return (this.projects.value ?? []).filter((project) => project.id && !project.machine && !project.missing && project.group !== "chats");
+  localProjects(items = this.projects.value) {
+    return (items ?? []).filter((project) => project.id && !project.machine && !project.missing && project.group !== "chats");
   }
 
   // ---- open and closed ----
 
-  follow(on) {
-    if (on) {
-      const target = targetOf(store.getState());
-      if (target) this.visit(target);
+  /**
+   * Opens and closes it with the store. It runs for each change, in a selector: it must not change the store
+   * itself, or the watches after it would hear of the changes in the wrong order.
+   */
+  follow(s) {
+    const [was, now] = [this.place, placeOf(s)];
+    const asked = now.asked && !was.asked;
+    if (now.focused && !asked && this.pointed === "") return; // it was closed here, and the core has yet to hear
+    this.place = now;
+    if (asked || (now.focused && (now.widget !== was.widget || now.target !== was.target))) this.enter(s);
+    else if (this.up && elsewhere(was, now, this.pointed === "settings")) this.drop();
+    if (!this.up) return;
+    if (now.settings !== was.settings || now.status !== was.status) this.sync(s);
+    if (now.projects !== was.projects) this.offerScopes(s);
+  }
+
+  /** Opens it, or goes to what the core points at now. */
+  enter(s) {
+    const [opens, page] = [!this.up, this.page];
+    this.visit(targetOf(s));
+    if (opens) {
+      this.up = true;
+      this.openGen += 1;
+      this.sync(s, true);
+      this.offerScopes(s);
       this.shell.open();
-      this.refresh();
-    } else if (!isOpen(store.getState())) {
-      // what was being typed goes with it: nothing may stay over the window
-      this.dialog.set_dirty(false);
-      this.dialog.close();
-      this.sure.close();
-      this.shell.close();
+      // the core gathers what the pages show (models, skills, plugins, subagents) only while it has its focus here
+      if ((this.pointed ?? (focused(s) ? "settings" : "")) === "") this.point("settings");
     }
+    if (opens || page !== this.page) this.refresh();
   }
 
-  /** It was closed here: say so to whoever had it open. */
-  closed(cx) {
-    this.pairing = null;
-    this.granting = null;
-    this.unfolded = "";
+  /** Closes it whatever is typed in it: the window goes elsewhere, and no question about it may stay over that. */
+  drop() {
+    if (!this.ended()) return;
+    this.dialog.set_dirty(false);
+    this.dialog.close();
+    this.sure.close();
+    if (!this.shell.commit()) {
+      // A row is still being edited, which holds the page open. Only one row can be: another ends it.
+      this.spare.edit();
+      this.shell.commit();
+    }
+    const { openGen } = this;
+    Promise.resolve().then(() => openGen === this.openGen && this.closed()); // not from within a selector
+  }
+
+  /** Nothing asked for before now is wanted any more. False when it was closed already. */
+  ended() {
+    if (!this.up) return false;
+    this.up = false;
+    this.openGen += 1;
+    this.formGen += 1;
+    return true;
+  }
+
+  /** It is closed: say so to whoever had it open. */
+  closed() {
+    this.ended();
+    Object.assign(this, { pairing: null, granting: null, unfolded: "", form: null, question: null });
     this.search.set_value("");
-    setUi({ settings_open: false });
-    if (focused(store.getState())) this.do(cx, { type: "set_focus", widget: "" });
+    const now = store.getState();
+    if (now.ui?.settings_open) setUi({ settings_open: false });
+    if ((this.pointed ?? (focused(now) ? "settings" : "")) !== "") this.point("");
   }
 
-  /** For what is done elsewhere in the window. */
+  /** Tells the core to have its focus on Settings, or on nothing. Its answer comes after the change it made. */
+  async point(widget) {
+    const own = (this.pointGen += 1);
+    this.pointed = widget;
+    const result = await command({ type: "set_focus", widget });
+    if (own === this.pointGen) this.pointed = undefined;
+    if (!result.ok) toast(result.error || "The core refused it", "danger");
+  }
+
+  /** For what is done elsewhere in the window: closed first, so that what comes next has the focus. */
   leave() {
-    this.shell.close();
+    if (!this.up) return;
+    this.drop();
+    this.closed();
   }
 
   /** Opens the page of a setting the core points at. */
   visit(target) {
     this.page = pageOf(target) ?? this.page;
     const harness = target.split("_")[0];
-    if (this.page === "tools") this.tab = tabOf(target);
+    if (target && this.page === "tools") this.tab = tabOf(target);
     if (this.page === "harnesses" && HARNESSES[harness]) this.harness = harness;
   }
 
@@ -242,34 +286,57 @@ export default class Settings extends View {
 
   /**
    * Sends a command and says why when it is refused. What the core asks the user first is asked by the
-   * window itself: a control then goes back to what is set until the answer.
+   * window itself: a control then goes back to what is set until the answer. When Settings was closed before
+   * the answer, nothing comes of it but the reason of a refusal.
    * @param {Command | Command[]} requests one, or some to do in turn until one is refused
    * @param {(data: any, cx: any) => void} [then]
    */
   do(cx, requests, then) {
+    const { openGen } = this;
     cx.spawn(async (cx) => {
       let result;
       for (const request of [requests].flat()) {
         result = await command(request);
         if (!result.ok) break;
       }
+      if (!result.ok && !result.needs_confirmation) toast(result.error || "The core refused it", "danger");
+      if (openGen !== this.openGen || !this.shell.is_open()) return;
       if (result.ok) then?.(result.data ?? {}, cx);
-      else this.refused(result);
+      else this.sync(store.getState(), true);
       this.refresh();
       cx.notify();
     });
   }
 
-  refused(result) {
-    if (!result.needs_confirmation) toast(result.error || "The core refused it", "danger");
-    const now = store.getState();
-    for (const [key, [value]] of Object.entries(DROPDOWNS)) this.selects[key].set_value(value(now));
-    for (const [key, [, value]] of Object.entries(EDITS)) this.edits[key].set_value(String(value(now) ?? ""));
+  /**
+   * Reads what a form starts from, then lets `ask` open it: unless Settings was closed by then, or another
+   * form was asked for.
+   * @param {Command} request
+   * @param {(data: any, cx: any) => void} ask
+   */
+  load(cx, request, ask) {
+    const own = (this.formGen += 1);
+    this.do(cx, request, (data, cx) => own === this.formGen && ask(data, cx));
+  }
+
+  /** Puts what the core has in the controls that hold a value themselves: in those it changed for, or in all. */
+  sync(s, all = false) {
+    const moved = (key, value) => this.synced[key] !== value && ((this.synced[key] = value), true);
+    for (const [key, [value, options]] of Object.entries(DROPDOWNS)) {
+      const [state, own, offered] = [this.selects[key], value(s), options(s)];
+      const others = moved(`${key} options`, JSON.stringify(offered));
+      if (others) state.set_options(offered.map(([value, label]) => ({ value, label })));
+      if (moved(key, own) || others || all) state.set_value(own);
+    }
+    for (const [key, [, value]] of Object.entries(EDITS)) {
+      const own = String(value(s) ?? "");
+      if (moved(key, own) || all) this.edits[key].set_value(own);
+    }
   }
 
   /** Reads again what the store does not have, for the page that shows it. */
   refresh() {
-    if (!isOpen(store.getState())) return;
+    if (!this.shell.is_open()) return;
     if (this.page === "tools") {
       const project = this.project;
       this.read({ type: "catalog_list", project_id: project }, (catalog) => project === this.project && (this.catalog = catalog));
@@ -278,19 +345,23 @@ export default class Settings extends View {
   }
 
   /**
-   * A listener of the store runs for no view, so `cx.notify()` after a command sent there draws nothing. The
-   * number of reads is watched instead, and the store told to look.
+   * What is read when it opens is asked for in a selector, which has no `cx` to notify. The number of reads is
+   * watched instead, and the store told to look. An answer is kept if it is the last that was asked for.
    * @param {Command} request
    */
   async read(request, keep) {
+    const { type } = request;
+    const own = (this.readGen[type] = (this.readGen[type] ?? 0) + 1);
+    const { openGen } = this;
     const result = await command(request);
+    if (own !== this.readGen[type] || openGen !== this.openGen || !this.shell.is_open()) return;
     keep(result.ok ? result.data : { error: result.error || "The core did not answer" });
     this.reads += 1;
     setUi({});
   }
 
-  offerScopes() {
-    const options = [LIBRARY, ...this.localProjects().map((project) => ({ value: String(project.id), label: project.label || project.name }))];
+  offerScopes(s) {
+    const options = [LIBRARY, ...this.localProjects(s.workspaces?.items).map((project) => ({ value: String(project.id), label: project.label || project.name }))];
     const chosen = this.scope.value();
     this.scope.set_options(options);
     this.scope.set_value(options.some(({ value }) => value === chosen) ? chosen : LIBRARY.value);
@@ -300,6 +371,8 @@ export default class Settings extends View {
 
   /** @param {Form} form */
   ask(cx, form) {
+    if (!this.shell.is_open()) return; // it would be over the window, with nothing drawn to close it by
+    this.formGen += 1;
     const free = { text: [...this.fields.text], choice: [...this.fields.choice], area: [...this.fields.area] };
     const fields = form.fields.map((field) => ({ value: "", kind: "text", ...field, state: free[field.kind ?? "text"].shift() }));
     Object.assign(this, { form: { ...form, fields }, problem: "", busy: false });
@@ -388,7 +461,7 @@ export default class Settings extends View {
           .submit_disabled(missing !== "")
           .submitting(this.busy)
           .on_submit((cx) => this.submit(cx))
-          .on_close((_, cx) => this.set(cx, { form: null, problem: "", busy: false }))
+          .on_close((_, cx) => this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))
           .children(form.fields.map((field) => this.field(field)))
           .when(missing !== "" && this.changed(), (it) => it.child(Text.new(missing).size("sm").ink("muted").wrap()))
           .when(this.problem !== "", (it) => it.child(Text.new(this.problem).ink("danger").wrap())),
@@ -416,7 +489,7 @@ export default class Settings extends View {
           .width(1120)
           .submit_label("Done")
           .on_submit((cx) => this.done(cx))
-          .on_close((_, cx) => this.closed(cx))
+          .on_close(() => this.closed())
           .child(
             Stack.new()
               .h(640)
@@ -432,11 +505,25 @@ export default class Settings extends View {
       .children(this.overlays());
   }
 
-  /** Done, or Enter: with a search typed, Enter goes to the first page it leaves. */
+  /**
+   * Done closes it, and so does Enter, but for one in the search with something typed. The form is told of
+   * both alike and the search of its Enter only after, though before anything else runs: so wait for that.
+   */
   done(cx) {
-    const query = this.search.value().trim().toLowerCase();
-    const found = query && this.pages().find(([, label, , words]) => `${label} ${words}`.toLowerCase().includes(query));
-    if (!query) return this.shell.commit();
+    if (!this.search.value().trim()) return this.shell.commit();
+    const { jumps, openGen } = this;
+    cx.spawn(async (cx) => {
+      await cx.sleep(0);
+      if (jumps === this.jumps && openGen === this.openGen) this.shell.commit();
+    });
+  }
+
+  /** Enter in the search goes to the first page it leaves in the list. */
+  jump(cx) {
+    const query = this.search.value();
+    if (!query.trim()) return;
+    this.jumps += 1;
+    const found = this.pages().find(([, label, , words]) => finds(query, label, words));
     this.search.set_value("");
     if (found) this.show(found[0], cx);
   }

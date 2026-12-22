@@ -119,5 +119,43 @@ export const facts = (...parts) => parts.filter(Boolean).join(" · ");
 /** The page of a widget the core has its focus on (`settings:claude_accounts` has the target `claude_accounts`). */
 export const pageOf = (target) => PAGE_OF[target] ?? (PAGES.some(([id]) => id === target) ? target : undefined);
 
-export const focused = (s) => s.navigation?.focus_widget === "settings";
+/** The widgets that are Settings to the core (`settings_focus` in `src/core/commands.odin`), and what those that are a part of it point at. */
+const WIDGETS = { settings: "", settings_tools: "tools", settings_crew: "crew", settings_mods: "mods_enabled", settings_instructions: "harnesses" };
+
+export const focused = (s) => Object.hasOwn(WIDGETS, s.navigation?.focus_widget ?? "");
 export const isOpen = (s) => s.ui?.settings_open === true || focused(s);
+
+/** The page or setting the core's focus points at; "" for none. */
+export const targetOf = (s) => (focused(s) ? WIDGETS[s.navigation.focus_widget] || s.navigation.focus_target || "" : "");
+
+/** What Settings goes by to open, close and keep its controls: compared at each change of the store. */
+export const placeOf = (s) => ({
+  asked: s.ui?.settings_open === true,
+  focused: focused(s),
+  widget: s.navigation?.focus_widget ?? "",
+  target: targetOf(s),
+  tab: s.navigation?.left_tab,
+  home: s.navigation?.home_open === true,
+  palette: s.ui?.palette_open === true,
+  settings: s.settings,
+  status: s.status,
+  projects: s.workspaces?.items,
+});
+
+/**
+ * Whether the window went elsewhere between two places: nothing has Settings open, or the core's focus, its
+ * left column, Atlas or the palette moved on. While the core is `asked` for its focus, it may still say it has none.
+ */
+export function elsewhere(was, now, asked) {
+  if (!now.asked && !now.focused) return true;
+  const moved = !now.focused && now.widget !== was.widget && (now.widget !== "" || (was.focused && !asked));
+  return moved || Boolean(was.tab && now.tab && now.tab !== was.tab) || (now.home && !was.home) || (now.palette && !was.palette);
+}
+
+/** Whether a page is found by what is typed, as the list of them does it (`filter_settings` of deckhand-kit): the label loosely, its words as they are. */
+export function finds(query, label, words) {
+  const letters = [...query.toLowerCase()].filter((letter) => letter.trim());
+  let at = 0;
+  for (const letter of label.toLowerCase()) if (letter === letters[at]) at += 1;
+  return at === letters.length || words.toLowerCase().includes(query.trim().toLowerCase());
+}

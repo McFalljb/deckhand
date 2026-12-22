@@ -25,8 +25,13 @@ export const ACTIONS = {
 };
 const LASTS = { once: "Once", session: "Until Deckhand quits", until_revoked: "Until you revoke it" };
 
-/** One level for everything: the core keeps it as the level its three dials agree on. */
-export const setLevel = (level) => DIALS.map(([area]) => ({ type: /** @type {const} */ ("set_safety_dial"), area, level }));
+/**
+ * One level for everything: the three dials, and the confirmations as they come with it. The core has the
+ * command (`src/core/command_table.odin`), but `schema/released-v1.json`, which `deckhand.d.ts` is made from,
+ * does not yet: the cast goes when W5-B cuts the schema again.
+ * @returns {import("deckhand").Command}
+ */
+export const setLevel = (level) => /** @type {any} */ ({ type: "set_permission_level", level });
 
 function permissions(v) {
   const safety = v.s.safety ?? {};
@@ -38,7 +43,7 @@ function permissions(v) {
       "permission_level",
       "Everything",
       safety.dials_mixed ? "The three below differ." : "Memory, skills, mods and confirmations.",
-      beside(safety.dials_mixed && button("permission-level-all", `Make all ${titled(level)}`, (cx) => v.do(cx, setLevel(level)), { variant: "ghost" }), pick("permission-level", LEVELS, level, (level, cx) => v.do(cx, setLevel(level)))),
+      beside(safety.dials_mixed && button("permission-level-all", `Make all ${titled(level)}`, (cx) => v.do(cx, setLevel(level)), { variant: "ghost" }), pick("permission-level", LEVELS, level, (level, cx) => v.do(cx, setLevel(level)), { again: true })),
     ),
     DIALS.map(([area, label, hint]) => row(`dial-${area}`, label, hint, pick(`dial-${area}-level`, LEVELS, safety[`dial_${area}`] ?? "balanced", (level, cx) => v.do(cx, { type: "set_safety_dial", area, level })))),
     Object.keys(safety.permission_levels ?? {}).length > 0 && wide(LEVELS.map(([level, label]) => note(`${label}: ${safety.permission_levels[level]}`))),
@@ -73,8 +78,10 @@ function confirmations(v) {
 /** Saves a limit that was edited, or says why it cannot be that. */
 function saveLimit(v, cx, id, text) {
   const [number, problem] = readLimit(id, text);
-  if (problem) toast(`${LIMITS[id][0]}: ${problem}`, "danger");
-  else v.do(cx, { type: "set_job_limits", [id]: number });
+  if (problem) {
+    toast(`${LIMITS[id][0]}: ${problem}`, "danger");
+    v.edits[id].set_value(String(v.s.job_limits?.[id] ?? "")); // the row shows what was typed as if it were saved
+  } else v.do(cx, { type: "set_job_limits", [id]: number });
 }
 
 const limits = (v) =>
@@ -104,7 +111,12 @@ function memory(v) {
 
 // ---- agent access ----
 
-const goal = ({ kind, id }, v) => (kind === "project" ? (v.localProjects().find((project) => String(project.id) === String(id))?.label ?? `Project ${id}`) : `${titled(kind)} ${id}`);
+/** What a grant is for, which the core names `kind:id` (`grant_target_name` in `src/core/delegation.odin`). */
+function goal(target, v) {
+  const [, kind, id] = /^([^:]*):?(.*)$/s.exec(String(target ?? ""));
+  const project = kind === "project" && v.localProjects().find((project) => String(project.id) === id);
+  return project ? project.label || project.name : `${titled(kind)} ${id}`.trim() || "Not said";
+}
 
 function grantRow(v, grant, i) {
   const id = `grant-${i}`;
@@ -184,7 +196,7 @@ function access(v) {
         groups.map((saves, i) =>
           row(
             `saves-${i}`,
-            goal(saves.target ?? { kind: "", id: "" }, v),
+            goal(saves.target, v),
             facts(plural(saves.commits, "save"), when(saves.last_ts)),
             saves.state === "undone" ? pill(["neutral", "Undone"]) : button(`saves-${i}-undo`, "Undo", (cx) => v.do(cx, { type: "grant_undo_group", group: saves.id })),
           ),

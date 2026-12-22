@@ -33,6 +33,7 @@ function element(component: string, args: any[]): any {
       name === "drawn" ? drawn : (...given: any[]) => {
         drawn.calls.push({ name: String(name), args: given });
         // as strict as the real one: elements, not lists in lists or what `cond &&` leaves
+        if (name === "on_close" && args[0]?.kind === "OverlayState") args[0].left = given[0];
         for (const child of name === "child" ? given : name === "children" ? given[0] : []) if (!child?.drawn) throw new Error(`${component}.${String(name)} was given ${child}`);
         if (name === "when" && given[0]) given[1](self);
         return self;
@@ -43,68 +44,123 @@ function element(component: string, args: any[]): any {
 
 function state(kind: string, args: any[]) {
   const initial = { InputState: args[1], TextAreaState: args[1], SelectState: args[2], InlineEditState: args[1] }[kind] ?? "";
-  const heard: ((event: any, cx: any) => void)[] = [];
-  const self = {
-    kind, args, shown: false, dirty: false, options: [] as any[], current: initial,
+  const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
+  const self: any = {
+    kind, args, options: [] as any[], current: initial,
+    fire: (event: string) => (heard[event] ?? []).forEach((handler) => handler({}, cx)),
     value: () => self.current,
     set_value(value: string) {
       if (typeof value !== "string") throw new Error(`${kind} takes text, not ${typeof value}`);
       self.current = value;
-      for (const handler of heard) handler({}, cx);
+      self.fire("change");
     },
     set_options: (options: any[]) => void (self.options = options),
-    on: (_: string, handler: (event: any, cx: any) => void) => heard.push(handler) > 0,
-    open: () => void (self.shown = true),
-    close: () => void (self.shown = false),
-    commit: () => void (self.shown = false),
-    is_open: () => self.shown,
-    set_dirty: (dirty: boolean) => void (self.dirty = dirty),
+    on: (event: string, handler: (event: any, cx: any) => void) => (heard[event] ??= []).push(handler) > 0,
+    ...(kind === "InlineEditState" && {
+      edit() {
+        if (layers.some((layer) => layer.owner === self)) return;
+        if (layers.at(-1)?.owner.kind === kind) layers.pop();
+        layers.push({ owner: self, dirty: false });
+      },
+      type: (text: string) => void (layers.find((layer) => layer.owner === self)!.dirty = text !== self.current),
+    }),
   };
+  if (kind === "OverlayState") Object.defineProperties(self, Object.getOwnPropertyDescriptors(overlay(() => self)));
   return self;
 }
 
+/** The window's layers, bottom first, and the one the user is asked about ("Discard changes?"): `overlay.rs` of deckhand-kit. */
+let layers: { owner: any; dirty: boolean }[] = [];
+let question: any = null;
+function overlay(self: () => any) {
+  let open = false; // until it is told that it closed, which is after what runs now
+  const at = () => layers.findIndex((layer) => layer.owner === self());
+  const blocked = () => layers.slice(at() + 1).some(({ dirty }) => dirty);
+  const end = (committed: boolean) => {
+    question = null;
+    for (const { owner } of layers.splice(at()).reverse()) queueMicrotask(() => owner.gone?.(committed && owner === self()));
+    return true;
+  };
+  return {
+    get dirty() {
+      return layers[at()]?.dirty ?? false;
+    },
+    open() {
+      if (open) return;
+      open = true;
+      question = null;
+      layers.push({ owner: self(), dirty: false });
+    },
+    close: () => void (at() >= 0 && (layers[at()].dirty || blocked() ? (question = self()) : end(false))),
+    commit: () => at() >= 0 && !blocked() && end(true),
+    is_open: () => open,
+    set_dirty: (dirty: boolean) => void (at() >= 0 && (layers[at()].dirty = dirty)),
+    gone(committed: boolean) {
+      open = false;
+      self().left?.(committed, cx);
+    },
+  };
+}
+
 let notified = 0;
-let pending: Promise<void>[] = [];
+let failed: any[] = [];
 let sent: any[] = [];
 let ran: string[] = [];
 let toasts: any[][] = [];
 let copied: string[] = [];
 let replies: Record<string, any> = {};
+/** The answers a test gives when it wants to, by command, the first asked for first. */
+let held: Record<string, Promise<any>[]> = {};
+function hold(type: string) {
+  let answer!: (data?: any) => void;
+  (held[type] ??= []).push(new Promise((done) => (answer = done)));
+  return async (data?: any) => (answer(data), settle());
+}
 const cx: any = {
   notify: () => void notified++,
-  spawn: (work: (cx: any) => Promise<void>) => void pending.push(work(cx)),
+  spawn: (work: (cx: any) => Promise<void>) => void work(cx).catch((error) => failed.push(error)),
+  sleep: () => new Promise((done) => setImmediate(done)),
   write_to_clipboard: (text: string) => void copied.push(text),
 };
+/** Lets everything that was started come to its end, and draws what comes of it: what is drawn is what hears that a layer closed. */
 async function settle() {
-  while (pending.length > 0) await pending.shift();
-  await new Promise((done) => setImmediate(done)); // what the page reads for itself
+  for (let turn = 0; turn < 3; turn++) await new Promise((done) => setImmediate(done));
+  if (failed.length > 0) throw failed.shift();
+  draw();
 }
 
 let now: any = {};
 /** The view's `watch`es: a change of one is what draws it again. */
 let watches: { select: (s: any) => any; value: any }[] = [];
 let redrawn = 0;
-let listeners: { select: (s: any) => any; was: any; hear: (value: any) => void }[] = [];
-/** The store's slices are replaced, and who listens is told, as `lib/store.js` does. */
+let telling = false;
+/** The store's slices are replaced, and who watches is told, as `deckhand.js` does. */
 function update(slices: any) {
+  if (telling) throw new Error("a selector changes the store"); // those after it would then hear of an older state last
   now = { ...now, ...slices };
-  for (const one of [...listeners]) {
-    const value = one.select(now);
-    if (Object.is(value, one.was)) continue;
-    one.was = value;
-    one.hear(value);
+  telling = true;
+  try {
+    for (const one of watches) {
+      const value = one.select(now);
+      if (!Object.is(value, one.value)) redrawn++;
+      one.value = value;
+    }
+  } finally {
+    telling = false;
   }
-  for (const one of watches) {
-    const value = one.select(now);
-    if (!Object.is(value, one.value)) redrawn++;
-    one.value = value;
-  }
+}
+/** The core puts its focus somewhere: `settings:web_pair` has a target. */
+function focus(widget: string) {
+  const [focus_widget, focus_target] = widget.split(":");
+  const { focus_target: _, ...navigation } = now.navigation ?? {};
+  update({ navigation: { ...navigation, focus_widget, ...(focus_target && { focus_target }) } });
 }
 const setUi = (partial: any) => update({ ui: { ...now.ui, ...partial } });
 async function command(request: any) {
   sent.push(request);
-  if (request.type === "set_focus") update({ navigation: { ...now.navigation, focus_widget: request.widget } });
-  const reply = replies[request.type];
+  await null; // it is sent when what runs now is done
+  const reply = (await held[request.type]?.shift()) ?? replies[request.type];
+  if (request.type === "set_focus" && reply?.ok !== false) focus(request.widget); // a change comes before the result
   return reply?.ok === false ? reply : { ok: true, data: reply };
 }
 
@@ -123,7 +179,9 @@ mock.module("settings-test/deckhand", () => ({
   toast: (...args: any[]) => void toasts.push(args),
   store: {
     getState: () => now,
-    subscribeWithSelector: (select: any, hear: any) => void listeners.push({ select, was: select(now), hear }),
+    subscribeWithSelector: () => {
+      throw new Error("a subscription to the store outlives a reload of the panel");
+    },
   },
   watch: (select: any) => {
     const one = { select, value: select(now) };
@@ -202,8 +260,8 @@ const REPLIES = {
   web_pair: { code: "ABC-123", expires_in: 300, until: 9, address: "http://mac:7433" },
   mod_check: { checked: 2, out_of_band: [] },
   grant_list: {
-    grants: [{ id: 7, agent: { harness: "pi", profile: "default" }, actions: ["skill", "theme"], targets: [{ kind: "project", id: "1" }], duration: "until_revoked", state: "active", last_used_ts: 5 }, { id: 8, agent: { harness: "codex", profile: "default" }, actions: ["skill"], targets: [], duration: "session", state: "paused" }],
-    groups: [{ id: 9, grant: 7, target: { kind: "skill", id: "review" }, commits: 2, last_ts: 4, state: "closed" }], propose_only: ["mods"],
+    grants: [{ id: 7, agent: { harness: "pi", profile: "default" }, actions: ["skill", "theme"], targets: ["project:1", "file:/etc/a:b", "project:99"], duration: "until_revoked", state: "active", last_used_ts: 5 }, { id: 8, agent: { harness: "codex", profile: "default" }, actions: ["skill"], targets: [], duration: "session", state: "paused" }],
+    groups: [{ id: 9, grant: 7, target: "skill:review", commits: 2, last_ts: 4, state: "closed" }], propose_only: ["mods"],
   },
 };
 const CORE = {
@@ -211,10 +269,10 @@ const CORE = {
   status: { left_open: true, right_open: true, right_width: 320 },
   workspaces: { selected: 1, items: [{ id: 1, name: "one", label: "One", group: "projects" }, { id: 2, name: "two", label: "Two", group: "projects" }] },
   atlas: {
-    mods: { items: [{ id: "m", name: "M", status: "pending_approval", waiting_approval: true, hash: "mh", pending_caps: ["exec"], caps: [], has_previous: true }, { id: "n", name: "N", status: "loaded", caps: ["ui"] }] },
+    mods: { items: [{ id: "m", name: "M", status: "pending_approval", waiting_approval: true, hash: "mh", pending_caps: ["exec"], caps: [], has_previous: true }, { id: "n", name: "N", status: "loaded", caps: ["ui"] }, { id: "o", name: "O", status: "disabled", hold: "disabled", caps: [], hash: "oh" }, { id: "p", name: "P", status: "disabled_blame", hold: "blamed", caps: [], hash: "ph" }] },
     log: { items: [{ change_id: 40, ts: 3, actor: "pi", action: "update", summary: "Changed review", undoable: true }] },
   },
-  navigation: { focus_widget: "", focus_target: "" },
+  navigation: { focus_widget: "", left_tab: "sessions", left_open: true, home_open: false },
   ui: {},
 };
 
@@ -255,6 +313,7 @@ const select = async (key: string, value: string) => {
   await settle();
 };
 const save = async (key: string, value: string) => {
+  view.edits[key].current = value; // the row shows it from then on, whatever comes of it
   last(named("InlineEditRow", view.edits[key])[0], "on_save")(value, cx);
   await settle();
 };
@@ -264,8 +323,18 @@ async function fill(values: Record<string, string>) {
   last(named("FormModal", view.dialog)[0], "on_submit")(cx);
   await settle();
 }
-/** What was sent, but for what the page reads for itself. */
-const changes = () => sent.filter(({ type }) => !["catalog_list", "adoption_list", "grant_list"].includes(type));
+/** Answers a question with yes. */
+async function sure() {
+  if (!view.sure.is_open()) throw new Error("nothing is asked");
+  view.sure.commit();
+  last(named("ConfirmModal")[0], "on_confirm")(cx);
+  await settle();
+}
+/** What was sent, but for what the page reads for itself and where it has the core look. */
+const changes = () => sent.filter(({ type }) => !["catalog_list", "adoption_list", "grant_list", "set_focus"].includes(type));
+const focuses = () => sent.filter(({ type }) => type === "set_focus").map(({ widget }) => widget);
+/** The user closes it: Escape, Cancel or a click outside. */
+const escape = async () => (view.shell.close(), await settle());
 
 /** The pages, and those of the tools: how each is reached. */
 const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
@@ -275,8 +344,8 @@ const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
 const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"], project: 0 }, pairing: REPLIES.web_pair }];
 
 async function start(core: any = CORE) {
-  [sent, ran, toasts, copied, pending, listeners, watches] = [[], [], [], [], [], [], []];
-  replies = { ...REPLIES };
+  [sent, ran, toasts, copied, failed, watches, layers] = [[], [], [], [], [], [], []];
+  [replies, held, question] = [{ ...REPLIES }, {}, null];
   notified = 0;
   now = core;
   view = new Settings();
@@ -336,50 +405,43 @@ describe("open and closed", () => {
   test("the window's own flag opens it, and closing it takes the flag back", async () => {
     await open();
     expect(named("SettingsShell")).toHaveLength(1);
-    view.shell.close();
-    last(view_root(), "on_close")(false, cx);
-    await settle();
+    await escape();
     expect(now.ui.settings_open).toBe(false);
     expect(changes()).toEqual([]);
     closed();
   });
-  // the element that was drawn while it was open: a native overlay tells it after it has closed
-  const view_root = () => {
-    view.shell.shown = true;
-    const [root] = named("FormModal", view.shell);
-    view.shell.shown = false;
-    return root;
-  };
 
   test("the core's focus opens it at the setting it points at, and closing it gives the focus back", async () => {
     for (const [target, page, more] of [["web_pair", "web", {}], ["codex_accounts", "harnesses", { harness: "codex" }], ["mods_enabled", "tools", { tab: 4 }], ["", "tools", {}]] as const) {
-      update({ navigation: { focus_widget: "settings", focus_target: target } });
+      sent = [];
+      focus(target ? `settings:${target}` : "settings");
+      expect(focuses()).toEqual([]); // it is there already
       await settle();
       expect(named("SettingsShell")[0].args[2]).toBe(page);
       expect(view).toMatchObject(more);
-      last(view_root(), "on_close")(false, cx);
-      await settle();
-      expect(changes().at(-1)).toEqual({ type: "set_focus", widget: "" });
+      await escape();
+      expect([focuses(), now.navigation.focus_widget]).toEqual([[""], ""]);
       closed();
     }
   });
 
   test("it stays while either still has it open, and nothing stays over the window when neither does", async () => {
     await open("harnesses");
-    update({ navigation: { focus_widget: "settings", focus_target: "" } });
     setUi({ settings_open: false });
+    await settle();
     expect(view.shell.is_open()).toBe(true);
     await press("instructions-global-edit");
     expect(view.dialog.is_open()).toBe(true);
-    update({ navigation: { focus_widget: "" } });
+    focus("");
+    await settle();
     expect([view.shell, view.dialog, view.sure].map((overlay) => overlay.is_open())).toEqual([false, false, false]);
     closed();
   });
 
-  test("what is read when it opens is drawn when it comes, though a listener of the store asked for it", async () => {
+  test("what is read when it opens is drawn when it comes, though a selector asked for it", async () => {
     view.page = "tools";
     setUi({ settings_open: true });
-    expect(sent.map(({ type }) => type)).toEqual(["catalog_list", "adoption_list"]);
+    expect(sent.map(({ type }) => type)).toEqual(["set_focus", "catalog_list", "adoption_list"]);
     [redrawn, notified] = [0, 0];
     await settle();
     expect(redrawn).toBeGreaterThan(0); // `cx.notify()` would draw nothing here
@@ -389,6 +451,124 @@ describe("open and closed", () => {
   test("it is open from the start when the store says so", async () => {
     await start({ ...CORE, ui: { settings_open: true } });
     expect(named("SettingsShell")).toHaveLength(1);
+    expect(view.selects.look.value()).toBe("standard");
+  });
+
+  test("closed, no change of the store is looked into, wakes it or is subscribed to", async () => {
+    const trap = (name: string) => new Proxy({}, { get: (_, key) => { throw new Error(`${name}.${String(key)} was read`); } });
+    const wakes = () => {
+      [redrawn, sent] = [0, []];
+      const before = watches.map(({ value }) => value);
+      for (const name of ["settings", "status", "sessions", "atlas", "mods", "jobs"]) update({ [name]: trap(name) });
+      update({ sessions: { open: [{ id: 9 }] }, workspaces: { selected: 2, items: [] }, notifications: { items: [] } });
+      expect(watches.map((one) => Object.is(one.select(now), one.value))).toEqual(watches.map(() => true));
+      expect([redrawn, watches.map(({ value }, i) => Object.is(value, before[i])), sent]).toEqual([0, before.map(() => true), []]);
+    };
+    expect(watches.length).toBeGreaterThan(6);
+    wakes();
+    await start();
+    await open("tools");
+    await escape();
+    wakes(); // and so again after it was open
+    update({ settings, status: CORE.status, workspaces: CORE.workspaces, atlas: CORE.atlas });
+    await open("safety");
+    redrawn = 0;
+    update({ settings: { ...settings, theme: "warm" } });
+    expect(redrawn).toBe(1); // open, it is drawn again
+  });
+
+  test("each of the core's widgets for Settings opens its own page", async () => {
+    const [, body] = read("../../src/core/commands.odin").match(/settings_focus :: proc\(widget: string\) -> bool \{([^}]*)\}/)!;
+    const widgets = [...body.matchAll(/== "(\w+)"/g)].map(([, widget]) => widget);
+    const PLACES: Record<string, any> = { settings: { page: "alerts", tab: 1 }, settings_tools: { page: "tools", tab: 0 }, settings_crew: { page: "tools", tab: 3 }, settings_mods: { page: "tools", tab: 4 }, settings_instructions: { page: "harnesses" } };
+    expect(widgets.sort()).toEqual(Object.keys(PLACES).sort());
+    for (const widget of widgets) {
+      Object.assign(view, { page: "alerts", tab: 1 });
+      sent = [];
+      focus(widget);
+      await settle();
+      expect([widget, view.shell.is_open(), focuses()]).toEqual([widget, true, []]);
+      expect(view).toMatchObject(PLACES[widget]);
+      await escape();
+      expect([widget, focuses(), now.navigation.focus_widget]).toEqual([widget, [""], ""]);
+      closed();
+    }
+    // from one to the other while it is open
+    focus("settings_crew");
+    focus("settings_mods");
+    expect(view.tab).toBe(4);
+  });
+
+  test("the window's own flag has the core look at Settings too, which is when it gathers the lists", async () => {
+    setUi({ settings_open: true });
+    await settle();
+    expect([focuses(), now.navigation.focus_widget]).toEqual([["settings"], "settings"]);
+    await escape();
+    expect([focuses(), now.navigation.focus_widget]).toEqual([["settings", ""], ""]);
+    // closed before the core has answered: it does not come back, and the core is not left there
+    sent = [];
+    setUi({ settings_open: true });
+    draw();
+    view.shell.close();
+    await settle();
+    expect([focuses(), now.navigation.focus_widget, view.shell.is_open()]).toEqual([["settings", ""], "", false]);
+    closed();
+    // and opened again before the core knows it was closed
+    await open();
+    sent = [];
+    view.shell.close();
+    await Promise.resolve();
+    await Promise.resolve();
+    setUi({ settings_open: true });
+    await settle();
+    expect([focuses(), now.navigation.focus_widget, view.shell.is_open()]).toEqual([["", "settings"], "settings", true]);
+  });
+
+  test("it goes when the window goes elsewhere, and asks nothing over that", async () => {
+    const navigation = (more: any) => () => update({ navigation: { ...now.navigation, ...more } });
+    const WAYS: [string, () => void, string[]][] = [
+      ["notifications", () => focus("notifications"), []],
+      ["Atlas", () => focus("atlas:chat"), []],
+      ["nothing", () => focus(""), []],
+      ["jobs", navigation({ left_tab: "all_jobs" }), [""]],
+      ["mods", navigation({ left_tab: "mods" }), [""]],
+      ["home", navigation({ home_open: true }), [""]],
+      ["palette", () => setUi({ palette_open: true }), [""]],
+    ];
+    for (const [name, go, released] of WAYS) {
+      for (const typed of ["nothing", "a form", "a row"]) {
+        await start();
+        await open("web");
+        if (typed === "a form") {
+          await press("machine-add");
+          field("target").set_value("me@box");
+          expect(view.dialog.dirty).toBe(true);
+        }
+        if (typed === "a row") {
+          view.edits.web_listen.edit();
+          view.edits.web_listen.type("1.2.3.4:5");
+        }
+        go();
+        await settle();
+        expect([name, typed, view.shell.is_open(), view.dialog.is_open(), question, layers, now.ui.settings_open]).toEqual([name, typed, false, false, null, [], false]);
+        expect([name, focuses()]).toEqual([name, released]); // what has the focus now keeps it
+        closed();
+      }
+    }
+    // a change that goes nowhere leaves it
+    await start();
+    await open("web");
+    update({ navigation: { ...now.navigation, left_open: false }, sessions: { open: [] } });
+    await settle();
+    expect(view.shell.is_open()).toBe(true);
+  });
+
+  test("the palette is opened from it after it has closed", async () => {
+    await open("alerts");
+    last(named("Button", "shortcuts-open")[0], "on_click")({}, cx);
+    expect([ran, focuses(), now.ui.settings_open]).toEqual([["palette"], [""], false]); // the focus is given back before the palette takes it
+    await settle();
+    expect([view.shell.is_open(), focuses()]).toEqual([false, [""]]);
   });
 });
 
@@ -453,13 +633,33 @@ describe("the pages", () => {
     check("a form over a page");
   });
 
-  test("the search takes Enter to the first page that has it; without one, Enter is Done", () => {
-    const enter = () => last(named("FormModal", view.shell)[0], "on_submit")(cx);
-    view.search.set_value("pairing");
-    enter();
-    expect([view.page, view.search.value()]).toEqual(["web", ""]);
-    enter();
+  const done = async () => (last(named("FormModal", view.shell)[0], "on_submit")(cx), await settle());
+  /** The form is told of Enter first, and the field of its own right after. */
+  const enter = async () => {
+    last(named("FormModal", view.shell)[0], "on_submit")(cx);
+    view.search.fire("submit");
+    await settle();
+  };
+
+  test("the search takes Enter to the first page that has it; without one, Enter is Done", async () => {
+    // a label is found by its letters in order, as the list finds it, and the words as they are
+    for (const [query, page] of [["pairing", "web"], ["w m p", "web"], ["Harnss", "harnesses"], ["claude code", "harnesses"], ["zzz", "harnesses"]]) {
+      view.search.set_value(query);
+      await enter();
+      expect([query, view.page, view.search.value(), view.shell.is_open()]).toEqual([query, page, "", true]);
+    }
+    await enter();
     expect(view.shell.is_open()).toBe(false);
+  });
+
+  test("Done closes it whatever is in the search", async () => {
+    for (const query of ["", "pairing", "zzz"]) {
+      await open();
+      view.show("alerts", cx);
+      view.search.set_value(query);
+      await done();
+      expect([query, view.shell.is_open(), view.page, now.ui.settings_open]).toEqual([query, false, "alerts", false]);
+    }
   });
 });
 
@@ -479,18 +679,16 @@ describe("what is changed", () => {
     await does("appearance", () => press("term-text-more"), { type: "set_terminal_text_size", pt: 15 });
     await does("appearance", () => flip("reduce_motion-switch", true), { type: "set_reduce_motion", on: true });
     await does("appearance", () => flip("dim_panes-switch", false), { type: "set_dim_panes", on: false });
-    expect(view.selects.look.args[0]).toEqual(["standard", "deckhand", "ghostty", "warm", "study06"]);
+    expect(view.selects.look.options.map(({ value }: any) => value)).toEqual(["standard", "deckhand", "ghostty", "warm", "study06"]);
   });
 
   test("the layout and the window's own files", async () => {
     await open("appearance");
     await press("kit-gallery-open");
     expect([now.ui.kit_gallery, view.shell.is_open()]).toEqual([true, false]);
-    view.shell.open();
     // the core takes no path from ~, and says where the mods are, which are beside it
     await does("appearance", () => press("ui-folder-open"), { type: "atlas_overview" }, { type: "open_workspace", path: "/home/me/.local/share/deckhand/ui" });
     expect(view.shell.is_open()).toBe(false);
-    view.shell.open();
     replies.atlas_overview = { paths: { mods_dir: "" } };
     await does("appearance", () => press("ui-folder-open"), { type: "atlas_overview" });
     expect([copied.length, toasts.length]).toEqual([1, 1]);
@@ -511,6 +709,8 @@ describe("what is changed", () => {
       sent = [];
       await press(`${harness}-account-1-use`);
       await press(`${harness}-account-1-remove`);
+      expect([view.sure.is_open(), changes().length]).toEqual([true, 1]); // asked first
+      await sure();
       await press(`${harness}-account-add`);
       field("dir").set_value("~/.x"); // the core knows ~ only for Antigravity's
       expect([harness, named("Text", "Give the whole path, from /.").length]).toEqual([harness, harness === "agy" ? 0 : 1]);
@@ -520,10 +720,11 @@ describe("what is changed", () => {
     }
   });
 
-  test("safety: one level is the three dials together", async () => {
-    await does("safety", () => choose("permission-level", "Free"), ...["mods", "atlas_memory", "atlas_skills"].map((area) => ({ type: "set_safety_dial", area, level: "free" })));
-    // also to the level that is shown, when the three differ
-    await does("safety", () => press("permission-level-all"), ...["mods", "atlas_memory", "atlas_skills"].map((area) => ({ type: "set_safety_dial", area, level: "balanced" })));
+  test("safety: one level is the core's own command, which takes back the confirmations' own rules too", async () => {
+    await does("safety", () => choose("permission-level", "Free"), { type: "set_permission_level", level: "free" });
+    // also the level that is shown: the dials may differ, and the rules
+    await does("safety", () => press("permission-level-all"), { type: "set_permission_level", level: "balanced" });
+    await does("safety", () => choose("permission-level", "Balanced"), { type: "set_permission_level", level: "balanced" });
     await does("safety", () => choose("dial-mods-level", "Balanced"), { type: "set_safety_dial", area: "mods", level: "balanced" });
     await does("safety", () => choose("confirm-delete-mode", "Never ask"), { type: "set_confirm_policy", caller: "control", class: "delete", mode: "auto" });
     await does("safety", () => choose("close-shell-rule", "Always"), { type: "set_close_confirm", tab_kind: "shell", rule: "always" });
@@ -531,6 +732,8 @@ describe("what is changed", () => {
     await does("safety", () => save("max_cost", "2.5"), { type: "set_job_limits", max_cost: 2.5 });
     await does("safety", () => save("loop_calls", "1"));
     expect(toasts.at(-1)).toEqual(["Loop stop: Enter a whole number of 2 or more.", "danger"]);
+    await does("safety", () => save("day", "abc"));
+    expect([view.edits.loop_calls.value(), view.edits.day.value()]).toEqual(["5", "5"]); // not what was typed
     await does("safety", () => press("undo-last-go"), { type: "ledger_undo", change_id: 41 });
   });
 
@@ -545,13 +748,79 @@ describe("what is changed", () => {
   });
 
   test("tools are only looked at where they cannot be managed", async () => {
-    await start({ ...CORE, settings: { ...settings, can_manage_tools: false } });
-    await open("tools");
-    for (let tab = 0; tab < TABS.length; tab++) {
-      view.set(cx, { tab });
-      expect(named("Switch").filter((one) => !last(one, "disabled")).map((one) => one.args[0]).filter((id) => !id.startsWith("pi_ext_"))).toEqual([]);
-      expect(ids().filter((id) => /-(add|edit|adopt-all|approve|off)$/.test(id) && !id.startsWith("mcp-"))).toEqual([]);
+    /** What another machine's user or a browser's may do to the mods all the same (`src/core/command_table.odin`): stop them, and look; and take back the last change. */
+    const ANYONES = ["set_mods_paused", "mod_check", "restart_without_mods", "ledger_undo"];
+    const local = ["skill-0-inherit", "tools-policy-inherit", "tools-policy-on", "mods-reload", "mods-pause", "mods_enabled-switch", "skill-0-on", "profile-0-on", ...["guardrails", "shell", "agents", "model_rules", "memory", "action_items"].map((name) => `pi_ext_${name}-switch`)];
+    const DISABLED = { "0": local.filter((id) => !id.endsWith("-inherit")), "1": local };
+    for (const scope of ["0", "1"] as const) {
+      const off = new Set<string>();
+      for (let tab = 0; tab < TABS.length; tab++) {
+        for (const paused of [false, true]) {
+          const show = async () => {
+            await start({ ...CORE, settings: { ...settings, can_manage_tools: false, safety: { ...settings.safety, mods_paused: paused } } });
+            await open("tools");
+            view.scope.set_value(scope);
+            view.set(cx, { tab, unfolded: "skill-0" });
+            view.refresh();
+            await settle();
+            sent = [];
+          };
+          await show();
+          for (const one of named("Switch")) expect([scope, tab, one.args[0], last(one, "disabled")]).toEqual([scope, tab, one.args[0], true]);
+          const controls = draw().filter(({ component }) => component === "Button" || component === "Switch");
+          for (const one of controls) if (last(one, "disabled")) off.add(one.args[0]);
+          expect(ids().filter((id) => /-(add|edit|adopt-all|off|revert)$/.test(id) && !id.startsWith("mcp-"))).toEqual([]);
+          // and whatever can still be pressed changes nothing that is this Mac's to change
+          for (const { args } of controls.filter((one) => one.component === "Button" && !last(one, "disabled"))) {
+            await show();
+            await press(args[0]);
+            if (view.sure.is_open()) await sure();
+            for (const { type, ...rest } of changes()) if (type !== "open_file") expect([args[0], type, ANYONES.includes(type) && rest.paused !== false]).toEqual([args[0], type, true]);
+          }
+        }
+      }
+      expect(DISABLED[scope].filter((id) => !off.has(id))).toEqual([]);
     }
+  });
+
+  test("a mod is approved in Deckhand's own prompt: here it says so, and shows the way", async () => {
+    await open("tools");
+    view.set(cx, { tab: 4 });
+    const about = (i: number) => [named("SettingRow", `mod-${i}`)[0]].map((one) => [last(one, "description"), all(one.args[2]).find(({ component }) => component === "StatusPill")!.args[1]])[0];
+    expect(about(0)).toEqual(["May use: exec · Deckhand asks you itself before this version runs.", "Needs your approval"]);
+    expect(about(1)).toEqual(["May use: ui", "On"]);
+    expect(about(2)).toEqual(["It runs again after you approve it in Deckhand's own prompt.", "Off"]);
+    expect(about(3)).toEqual(["It runs again after you approve it in Deckhand's own prompt.", "Stopped after errors"]);
+    expect(ids().filter((id) => /^mod-\d-page$/.test(id))).toEqual(["mod-0-page", "mod-2-page", "mod-3-page"]);
+    await press("mod-0-page");
+    expect([ran, changes(), view.shell.is_open()]).toEqual([["show_mods"], [], false]);
+  });
+
+  test("what an agent may change is named, as the core names it", async () => {
+    await open("safety");
+    const said = (id: string) => named("SettingRow", id)[0];
+    expect(last(said("grant-0"), "description")).toContain("Skills, Themes · One, File /etc/a:b, Project 99 · ");
+    expect(said("saves-0").args[1]).toBe("Skill review");
+    expect(JSON.stringify(draw().map(({ args }) => args.filter((arg) => typeof arg === "string")))).not.toContain("undefined");
+  });
+
+  test("each agent is offered only what the core does for it", async () => {
+    const core = (path: string) => read(`../../src/core/${path}`);
+    // `update_bar`: whose tabs can be restarted onto a newer version
+    const updates = ["claude", "codex", "copilot"].filter((id) => core(`harness_${id}.odin`).includes("update_bar = true"));
+    await open("harnesses");
+    for (const { id } of settings.harnesses) {
+      view.set(cx, { harness: id });
+      expect([id, ids().filter((id) => id.endsWith("-restart-go"))]).toEqual([id, id === "pi" || updates.includes(id) ? [`${id}-restart-go`] : []]);
+    }
+    view.set(cx, { harness: "claude" });
+    sent = [];
+    await press("claude-restart-go");
+    expect(changes()).toEqual([{ type: "claude_restart_changed", harness: "claude", update: true }]);
+
+    const refused = core("harness_overlay.odin").match(/if c\.harness != \.(\w+) && c\.harness != \.(\w+) && c\.harness != \.(\w+) \{/)!;
+    await press("overlay-add");
+    expect(field("harness").options.map(({ value }: any) => value).sort()).toEqual(refused.slice(1).map((name) => name.toLowerCase()).sort());
   });
 
   test("MCP servers are listed, with the way to change them where they are kept", async () => {
@@ -592,8 +861,7 @@ describe("what is changed", () => {
     await open("web");
     await press("device-0-revoke");
     expect(changes()).toEqual([]); // asked first
-    last(named("ConfirmModal")[0], "on_confirm")(cx);
-    await settle();
+    await sure();
     expect(changes()).toEqual([{ type: "web_revoke", id: "d1" }]);
     await does("web", async () => (await press("machine-add"), fill({ target: "me@box" })), { type: "machine_add", target: "me@box" });
     expect(machineCommand({ no: 1, action: "Cancel" })).toEqual({ type: "machine_install", no: 1, cancel: true });
@@ -605,7 +873,8 @@ describe("what is changed", () => {
   test("a pairing code goes with the page", async () => {
     await open("web");
     await press("web-pair-go");
-    last(named("FormModal", view.shell)[0], "on_close")(false, cx);
+    expect(view.pairing).not.toBeNull();
+    await escape();
     expect(view.pairing).toBeNull();
   });
 
@@ -641,6 +910,138 @@ describe("what is changed", () => {
   });
 });
 
+describe("an answer that comes late", () => {
+  const gone = () => {
+    expect([view.shell.is_open(), view.dialog.is_open(), layers, view.form, view.pairing]).toEqual([false, false, [], null, null]);
+    expect(draw().map(({ component }) => component)).toEqual(["div"]);
+  };
+  /** Everything that reads before it opens a form, and what it reads. */
+  const FORMS: [string, any, string][] = [
+    ["harnesses", {}, "instructions-pi-edit"], ["tools", { unfolded: "skill-0" }, "skill-0-edit"], ["tools", { unfolded: "skill-0" }, "skill-0-share"],
+    ["tools", { unfolded: "skill-3" }, "skill-3-adopt"], ["tools", {}, "skills-adopt-all"], ["tools", { tab: 3, unfolded: "profile-0" }, "profile-0-edit"],
+  ];
+
+  test("opens no form over a window that has closed Settings, or has opened it anew", async () => {
+    for (const [page, more, id] of FORMS) {
+      for (const again of [false, true]) {
+        await start();
+        await open(page);
+        view.set(cx, more);
+        const type = await (async () => {
+          await press(id);
+          const { type } = changes()[0];
+          expect([id, view.dialog.is_open()]).toEqual([id, true]); // when nobody closes it
+          view.dialog.commit();
+          await settle();
+          return type;
+        })();
+        const answer = hold(type);
+        await press(id);
+        await escape();
+        if (again) await open(page);
+        await answer();
+        if (again) expect([id, view.dialog.is_open(), view.form]).toEqual([id, false, null]);
+        else gone();
+      }
+    }
+    await start();
+    view.ask(cx, { title: "Any", submit: "Go", fields: [], run: () => [] });
+    gone();
+  });
+
+  test("leaves no pairing code behind", async () => {
+    await open("web");
+    for (const again of [false, true]) {
+      const answer = hold("web_pair");
+      await press("web-pair-go");
+      await escape();
+      if (again) await open("web");
+      await answer();
+      if (!again) gone();
+      expect(view.pairing).toBeNull();
+      await open("web");
+      expect(named("Text", "ABC-123")).toEqual([]);
+    }
+  });
+
+  test("does not replace a newer form", async () => {
+    await open("tools");
+    view.set(cx, { unfolded: "skill-0" });
+    const [first, second] = [hold("skill_list"), hold("skill_list")];
+    await press("skill-0-edit");
+    await press("skill-0-share");
+    await second();
+    expect(view.form.title).toBe("Who gets review");
+    field("harnesses").set_value("pi");
+    await first();
+    expect([view.form.title, field("harnesses").value()]).toEqual(["Who gets review", "pi"]);
+    // nor one that needed nothing read, nor comes after that was closed
+    for (const close of [false, true]) {
+      await start();
+      await open("tools");
+      view.set(cx, { unfolded: "skill-0" });
+      const late = hold("skill_list");
+      for (const id of close ? ["skill-add", "skill-0-edit"] : ["skill-0-edit", "skill-add"]) await press(id);
+      if (close) (view.dialog.close(), await settle());
+      await late();
+      expect(view.form?.title).toBe(close ? undefined : "New skill");
+    }
+  });
+
+  test("does not replace what was read after it", async () => {
+    const list = (id: string) => ({ ...REPLIES.catalog_list, tools: [tool(id, "extensions")] });
+    const shown = () => view.catalog.tools.map(({ name }: any) => name);
+    await open("tools");
+    const [first, second] = [hold("catalog_list"), hold("catalog_list")];
+    view.refresh();
+    view.refresh();
+    await second(list("new"));
+    await first(list("old"));
+    expect(shown()).toEqual(["new"]);
+    // nor what was read when it was open before
+    const before = hold("catalog_list");
+    view.refresh();
+    await escape();
+    [redrawn, sent] = [0, []];
+    await before(list("before"));
+    expect([shown(), redrawn]).toEqual([["new"], 0]);
+    for (const [page, type, keeps] of [["tools", "adoption_list", "backups"], ["safety", "grant_list", "access"]]) {
+      await open(page);
+      const [first, second] = [hold(type), hold(type)];
+      view.refresh();
+      view.refresh();
+      await second({ mark: 2 });
+      await first({ mark: 1 });
+      expect([type, view[keeps]]).toEqual([type, { mark: 2 }]);
+    }
+  });
+
+  test("what the pages show is read once, also when the core points elsewhere at once", async () => {
+    const reads = () => sent.filter(({ type }) => type === "catalog_list").length;
+    focus("settings:skills");
+    await settle();
+    expect(reads()).toBe(1);
+    await escape();
+    sent = [];
+    view.page = "tools";
+    setUi({ settings_open: true }); // the core then says it has its focus there
+    await settle();
+    expect([reads(), focuses()]).toEqual([1, ["settings"]]);
+  });
+
+  test("a refusal is still said, and the control is as it was when it opens again", async () => {
+    await open("appearance");
+    const answer = hold("set_theme");
+    view.selects.look.set_value("warm");
+    await select("look", "warm");
+    await escape();
+    await answer({ ok: false, error: "No such theme" });
+    expect(toasts).toEqual([["No such theme", "danger"]]);
+    await open();
+    expect(view.selects.look.value()).toBe("standard");
+  });
+});
+
 describe("the forms", () => {
   beforeEach(() => open("web"));
   const submit = () => named("FormModal", view.dialog)[0];
@@ -672,12 +1073,27 @@ describe("the forms", () => {
   });
 });
 
+/** What only Deckhand's own prompt sends (`refusal` in `window/src/host.rs`). */
+const NEVER = [...read("../src/host.rs").match(/if matches!\(kind, ([^)]+)\)/)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
+/** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
+const UNRELEASED = new Map([["set_permission_level", new Map([["level", true]])]]);
+
+test("what the panel sends that has no type yet is the core's, and approving a mod is not in it", () => {
+  expect(NEVER).toEqual(expect.arrayContaining(["mod_approve", "mod_propose"]));
+  for (const file of FILES) for (const type of NEVER) expect([file, readFileSync(`${PANEL}/${file}`, "utf8").includes(type)]).toEqual([file, false]);
+  for (const [type, args] of UNRELEASED) {
+    expect(read("../../src/core/command_table.odin")).toContain(`{type = "${type}", args = "${[...args.keys()].join(", ")}"`);
+    expect([type, COMMANDS.has(type)]).toEqual([type, false]);
+  }
+});
+
 test("whatever is pressed, on any page, is a command the core has, with its arguments", async () => {
   const types = new Set<string>();
   const check = () => {
     for (const { type, ...args } of sent) {
       types.add(type);
-      const known = COMMANDS.get(type);
+      expect(NEVER).not.toContain(type);
+      const known = COMMANDS.get(type) ?? UNRELEASED.get(type);
       expect([type, Boolean(known)]).toEqual([type, true]);
       expect([type, Object.keys(args).filter((arg) => !known!.has(arg)), [...known!].filter(([arg, needed]) => needed && args[arg] === undefined).map(([arg]) => arg)]).toEqual([type, [], []]);
       expect([type, "confirm" in args, "confirm_token" in args]).toEqual([type, false, false]); // the window's own to send
@@ -710,7 +1126,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
           const [one, { name, args }] = handlers()[i];
           args[0](...given[name](one));
           await settle();
-          if (view.question) last(named("ConfirmModal")[0], "on_confirm")?.(cx);
+          if (view.sure.is_open()) await sure();
           if (view.form) {
             for (const { key, optional, state } of view.form.fields) if (!optional && !state.value()) state.set_value(({ port: "80", dir: "/x" } as any)[key] ?? "x");
             const spare = view.form.fields.find(({ state, kind }: any) => kind === "text" && !state.value());
@@ -730,8 +1146,8 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     "set_pi_path", "set_harness_model", "set_harness_flags", "set_claude_default_flags", "set_claude_usage", "set_project_harness", "reset_project_harnesses", "add_claude_account", "rename_claude_account", "set_claude_account_default", "remove_claude_account",
     "add_antigravity_account", "rename_antigravity_account", "set_antigravity_account_default", "remove_antigravity_account", "install_agy", "harness_overlay_set", "harness_overlay_approve", "harness_overlay_remove", "instructions_set", "set_agent_name", "set_agent_model",
     "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
-    "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_approve", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
-    "set_safety_dial", "set_confirm_policy", "set_close_confirm", "set_job_limits", "jobs_pause", "set_memory_fts_retention", "set_project_memory_link", "set_atlas_learns", "set_prompt_recall", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
+    "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
+    "set_permission_level", "set_safety_dial", "set_confirm_policy", "set_close_confirm", "set_job_limits", "jobs_pause", "set_memory_fts_retention", "set_project_memory_link", "set_atlas_learns", "set_prompt_recall", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
     "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable", "machine_add", "machine_connect", "machine_install", "machine_login", "machine_open_page", "machine_rename", "machine_remove",
     "set_notifications", "set_notify", "update_check", "update_download", "update_later", "update_skip", "set_update_check",
   ])

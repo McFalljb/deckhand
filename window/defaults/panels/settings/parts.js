@@ -34,11 +34,11 @@ export const toggle = (id, on, change, disabled = false) =>
     .disabled(disabled || on === undefined)
     .on_change(change);
 
-/** One of two to four short choices, `[value, label]`. */
-export const pick = (id, choices, value, change, disabled = false) =>
+/** One of two to four short choices, `[value, label]`. `again`: the one that is set can be chosen too. */
+export const pick = (id, choices, value, change, { again = false } = {}) =>
   SegmentedControl.new(id, choices.map(([, label]) => label))
     .index(Math.max(0, choices.findIndex(([own]) => own === value)))
-    .on_select((index, cx) => !disabled && choices[index][0] !== value && change(choices[index][0], cx));
+    .on_select((index, cx) => (again || choices[index][0] !== value) && change(choices[index][0], cx));
 
 export const pill = ([tone, text]) => StatusPill.new(tone, text);
 

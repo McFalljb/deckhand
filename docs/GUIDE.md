@@ -91,7 +91,7 @@ raised, and an underline marks the active tab. The **View** menu calls these **S
 | **Session** | Talk to the agent. Use **+** to add a shell, browser or app tab. |
 | **IDE** (⇧⌘E) | Browse files, edit code, preview Markdown beside it or review Changes. The branch beside **Changes** opens the [checkout picker](#worktrees). |
 | **Jobs** | See [jobs for this project](#the-jobs-tab). Choose **All jobs** in the Bridge to see other projects and machines. |
-| **Tools** | [Assign tools](#assign-tools) and edit project instructions. Choose **Workspace** for this project or **Library** for shared defaults. |
+| **Tools** (the wrench) | [Choose which tools](#assign-tools) this project has. In a chat, it shows the tools of Chats. |
 | **Settings** | See where the project's launch defaults, instructions, environment and tools come from. For app-wide preferences, use **⌘,** instead. |
 
 **Session and IDE have separate tabs and splits.** Opening a file from Explorer, ⌘P or a
@@ -2738,7 +2738,7 @@ The rail has eleven sections: **Workspace** (**Appearance**, **Inspector**, **No
 **Sessions & files**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
 **Atlas & automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
 Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnesses** for
-templates and defaults; **Tool library** for skills and Crew; **Machines** for Web & Phone; or **Safety** for agent
+templates and defaults; **Tool Library** for what is on in each project; **Machines** for Web & Phone; or **Safety** for agent
 access and mods. The search box on top searches every setting by its label and section
 names and jumps straight to matching sections. **Instructions** edits the file in the same editor
 as an editor tab (one document, never a second copy), in Settings’ place: **‹ Instructions**
@@ -2809,17 +2809,24 @@ list only your global harness files. A project’s own, such as its
 
 #### Assign tools
 
-- **From Settings:** open **Tool library** (also **View › Tool library** or the command
-  palette). Pick a skill, Crew profile, prompt or extension. Under **Where it applies**,
-  check the projects you want and choose **Save projects**. Search for any project by name.
-  **All projects** turns on the library default, including for future projects. **Only the
-  projects I choose** turns it off. Changing the default asks first. Projects you turned
-  on will follow the new **All projects** default. Returning a switch to the library default
-  clears that project’s choice, except when overriding a setup template.
-- **From a project:** open **Tools**, or **Project settings → Instructions & tools** below
-  **Harnesses**. Turn a tool on or off here, or choose **Add from library…** to turn
-  several on together. **… → Use library default** removes this project’s choice. **Where
-  else it’s on** shows the other projects. **Library** opens global settings.
+A tool is on or off by default. Chats and each project can have it otherwise. **Default** beside
+a switch means it follows the default; **Set here** means it was chosen for that place. The arrow
+beside **Set here** takes it back to the default.
+
+- **Everywhere:** open **Settings → Tool Library** (also in the **View** menu and the command
+  palette). **By tool** lists every skill, subagent, prompt, extension, MCP server and plugin, with
+  how many places it is on in. Choose one to see a switch for the default, for Chats and for every
+  project. **On everywhere** and **Off everywhere** change the default and all of them;
+  **Back to default** drops what was set for each. **By project** is the other way round: choose
+  **Defaults**, **Chats** or a project, and switch its tools.
+- **In one project:** choose the wrench above the work, or **Tools…** in **Project settings**. It shows
+  that project’s tools and no other’s. What is off is under **From the library**: choose **Add**.
+  Press a tool’s name to see why it is on or off. **Tool Library** opens the page above.
+
+A switch that can’t be used says why, such as **Locked** or **Not allowed here**. A skill or subagent
+made for some projects only has **Who gets it…** in place of a default. Atlas has what is on by default.
+To make, edit, copy in or remove a tool, choose **Add and edit tools** at the top of the list, or
+**⋯** at the top of a tool’s own page.
 
 A batch is one change (`catalog_set_activations`); **Undo** reverses it (`ledger_undo`).
 **Existing Off choices now take effect** when you start a new agent, including choices
@@ -2830,8 +2837,8 @@ in every project.
 
 **Only what Deckhand assigns** (`catalog_set_policy`) is an opt-in isolation policy, off by
 default, that hides unmanaged user customizations at launch while preserving sign-in and
-session history. Turn on the library default in **Tool library**, or set **Inherit / On / Off**
-per project in **Tools**. Toggling it updates running-tab reload/restart bars and can be
+session history. Turn it on for every project in **Tool Library → By project → Defaults**, or
+per project in **Tools**, at the end of the list. Toggling it updates running-tab reload/restart bars and can be
 reversed with **Undo**. What each harness isolates (and its CLI limits):
 
 - **pi:** passes `--no-skills --no-prompt-templates --no-mcp` on non-Atlas tabs, hiding
@@ -2854,19 +2861,11 @@ reversed with **Undo**. What each harness isolates (and its CLI limits):
   is on, Deckhand stops linking `~/.gemini` skills and rules into managed profiles (applies
   library-wide across projects; in-place user folders such as `~/.gemini` are never modified).
 
-**Filter** by harness or by **Library**, **Project only**, **Off by default** or
-**Set differently in a project**.
-In project tools, **Show** also offers **On here** and **Off here**.
+In **Add and edit tools**, narrow the list by agent, or to **Library**, **Project only**,
+**Needs review** or **Archived**.
 
-Check **Compare projects** before starting work. It opens with **Only differences**
-selected; you can filter **Projects**, **Dry Docks** or
-**Overrides**, trace one item, or select a cell to edit a registered project. The command palette’s
-**Compare projects’ tools** opens the same comparison. On a phone, pick an item instead
-of scrolling a wide table. **Why is it on?** shows the steps that determined the result.
-
-**On here** is a choice, not evidence of a running tab. **Loaded** means Deckhand has
-confirmation. **Reload to use**, **Restart to use**, **Not running here** and **Not checked**
-explain the other states. **On for new pi tabs** sets a pi extension’s default.
+A switch is a choice, not evidence of a running tab. **Loaded** means Deckhand has
+confirmation. **Reload to use** and **Restart to use** say what a running tab still needs.
 **MCP servers** and plugins belong to the account that lists them; **Open settings file**
 opens the source at the Mac. Listing a server doesn’t prove it’s connected. **Mods** affect
 Deckhand itself: use **Turn on**, **Turn off** or **Edit files**, not project switches. **Turn
@@ -2879,7 +2878,7 @@ for pi or Claude Code). Choose **Save to**. A skill made for a project is saved 
 library and limited to that project. A project Crew profile lives in `.deckhand/agents/`.
 Library prompts live in `<notes root>/instructions/prompts/<name>.md` and project prompts
 live in `<project>/.deckhand/prompts/<name>.md`; both belong to your Deckhand library,
-can be turned on or off per project under **Where it applies**, and are delivered at launch
+can be turned on or off per project, and are delivered at launch
 to pi (`--prompt-template`) and Claude Code (staged plugin `commands/`). Prompt files placed
 directly in pi’s `prompts/` or Claude Code’s `commands/` folders remain read-only discovery
 and can’t be turned off per project in Deckhand. Choose **Edit** after creating one. Creation
@@ -2898,8 +2897,7 @@ returns to editing. Look in **More…** when space is tight. The status bar show
 column, language and encoding. **Save** (⌘S) keeps the file open. Skills and Crew still
 check the file for conflicting changes before saving. If the read fails, **Retry** reads the same file;
 any previous successful read is shown read-only. Resolve a change made in another editor
-before saving. Large files open in the full editor. **Back to Tool library** returns to the
-selected item; **Done** closes Settings.
+before saving. Large files open in the full editor.
 
 **Harnesses** changes which harnesses can use the definition. **Edit → Limit** also lets
 you restrict it to named repositories and their linked worktrees. A limit is written in
@@ -2908,11 +2906,11 @@ review. Select **All projects** or **All harnesses** explicitly to remove that l
 A project profile stays in its own project. Save skill content and limits separately;
 Crew saves the prompt, profile and limits together.
 
-A browser or phone can compare, trace and preview. **At your Mac · _host_** marks changes
+Tools are switched only at the Mac that Deckhand runs on; from another machine you can look at them.
+**At your Mac · _host_** marks changes
 that require the named Mac. Available project files still open through Files, including
 **Create** when offered. If the host permits skill proposals, **New skill…** is saved as
-an agent write under its Safety dial. On a phone, tap an item, then **Where it applies**;
-close the sheet and use **‹ Tool library** to return to the list.
+an agent write under its Safety dial.
 
 - **Every control runs what it ran before**: the same action as its row in the palette
   or the menu bar, with the same confirmations. The page adds no settings of its own.
@@ -3042,8 +3040,8 @@ updates. On a phone, the list and the details are separate pages; tap **‹ Harn
   **Setup templates** manage tool choices. Each setup first says how this project follows
   it: **Live** (its later edits apply; **Synced** or **Sync pending**) or **Pinned** (one
   revision), then what each choice would do here. **Apply · Live**, **Apply · Pinned**,
-  **Sync … Live projects** and **Unlink project** sit together below that. **Project settings → Instructions & tools** has
-  the same files and switches as Project tools.
+  **Sync … Live projects** and **Unlink project** sit together below that. **Project settings** says how
+  many tools the project has, and **Tools…** opens them.
 - **Install & updates.** Review the command before **Copy command**, **Install** or **Update**.
   Setup opens to show a running install. **Check again** refreshes the checklist. **More** also
   opens the **Setup checklist…**, **Reload all pi tabs**, **Restart all Claude Code tabs…** or
@@ -3922,7 +3920,7 @@ These settings apply beyond Atlas. Choose what you want to change:
   without project restrictions, not project-only agents.
 - **Which skills are available:** [Settings → Tool library → Skills](#skills). Review changes
   to sibling files before trusting them individually (`skill_trust_assets`) or together
-  (`skills_trust_all`). [Compare projects](#assign-tools) to check exceptions.
+  (`skills_trust_all`). See [where each is on](#assign-tools) in the Tool Library.
 
 **What can change without approval?** With **Permission level** on **Free** (in **Settings → Safety**), Atlas
 and local pi tabs can make customization changes directly. **Balanced** and **Strict** queue
@@ -5693,8 +5691,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Diff with HEAD |  | |
 | Files | ⇧⌘E | the Files tab |
 | Sessions and projects |  | return to Session mode |
-| Project tools, Project settings |  | the current project’s tools or session defaults and tools |
-| Tool library |  | View → Tool library opens shared definitions and project assignments |
+| Project tools, Project settings |  | the current project’s tools, or its session defaults and files |
+| Tool library |  | View → Tool library shows every tool, and where each is on |
 | Fleet |  | every agent and subagent running |
 | Edit UI… |  | the kit gallery ([Change the window](#change-the-window)) |
 | New Dry Dock… |  | Create Dry Dock ([Dry Docks](#dry-docks)) |

@@ -7,18 +7,19 @@
 
 import { View, div } from "gpui-kit";
 import {
-  Badge, Checkbox, CodeEditor, CodeEditorState, ConfirmModal, FormModal, HighlightedText, InlineEditState, Input, InputState, OverlayState, Row, ScrollArea, Select, SelectState, Stack, Text,
+  Badge, Checkbox, CodeEditor, CodeEditorState, ConfirmModal, FormModal, HighlightedText, InlineEditState, Input, InputState, ListDetailShell, OverlayState, Row, ScrollArea, Select, SelectState, Stack, Text,
 } from "deckhand-ui";
 import { command, setUi, store, toast, watch } from "deckhand";
-import { body, detail, frame, header, railRow, railTitle, split } from "../modals/chrome.js";
+import { RAIL, body, detail, frame, header, railRow, railTitle, split } from "../modals/chrome.js";
 import { browseButton } from "../modals/folder.js";
 import { alerts } from "./alerts.js";
 import { appearance, layout, measured } from "./appearance.js";
 import { atlas } from "./atlas.js";
 import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
+import { gathered, library, libraryRail, locate, projectTools, spread } from "./library.js";
 import {
-  GROUPS, HARNESSES, LIMITS, PAGES, elsewhere, focused, index, isOpen, nameOf, placeFor, placeName, placeOf, search, targetOf, titled,
+  GROUPS, HARNESSES, LIMITS, PAGES, TABS, elsewhere, focused, index, isOpen, nameOf, placeFor, placeName, placeOf, search, targetOf, titled,
 } from "./model.js";
 import { button, sighted } from "./parts.js";
 import { project } from "./project.js";
@@ -35,6 +36,8 @@ import { web } from "./web.js";
 
 /** @type {Record<string, (v: any) => any[]>} */
 const DRAW = { appearance, layout, sessions, alerts, harnesses, instructions, tools, project, atlas, safety, web };
+/** The pages with a bar of their own, over a list that is about one thing. @type {Record<string, (v: any) => any>} */
+const WHOLE = { library, project_tools: projectTools };
 const SCOPE = {
   appearance: "On this Mac, for every project.",
   layout: "On this Mac, for every project.",
@@ -42,7 +45,7 @@ const SCOPE = {
   alerts: "On this Mac.",
   harnesses: "For every project. A project can have its own choices.",
   instructions: "What agents read before anything else.",
-  tools: "For every project, or the one you choose.",
+  tools: "",
   project: "",
   atlas: "On this Mac, for every project.",
   safety: "On this Mac. Only you can change these, never an agent.",
@@ -85,10 +88,12 @@ const EDITS = {
   ...Object.fromEntries(Object.entries(LIMITS).map(([id, [label]]) => [id, ["atlas", label, (s) => s.settings?.job_limits?.[id]]])),
 };
 
-const LIBRARY = { value: "0", label: "Library (every project)" };
+const LIBRARY = { value: "0", label: "Every project" };
 const NO_PROJECT = { value: "0", label: "Choose a project…" };
 /** What a list of tools can be cut down to. */
-const FILTERS = [["all", "All"], ["on", "On here"], ["off", "Off here"], ["library", "Library"], ["local", "Project only"], ["review", "Needs review"], ["archived", "Archived"]];
+const FILTERS = [["all", "All"], ["library", "Library"], ["local", "Project only"], ["review", "Needs review"], ["archived", "Archived"]];
+/** An icon for each part of the page about the tools themselves (`TABS.tools`). */
+const TOOL_ICONS = ["book-open", "network", "blocks", "bot", "package", "copy"];
 /** How long a title may be on the button that leads back to it. */
 const RETURN_MAX = 28;
 const SECOND = 1000;
@@ -122,6 +127,7 @@ export default class Settings extends View {
     this.pointGen = 0; // of where the core is told to have its focus
     /** @type {string | undefined} */
     this.pointed = undefined; // where it was told to, until it answers
+    this.turning = false; // whether that is for a page the window asked for: what the core points at before it answers was pressed before
     this.priorFocus = ""; // the core's focus when Settings opened, so early Escape still cancels in-flight set_focus("settings")
 
     // drawn again when any of these changes, while it is open: closed they are all null
@@ -148,7 +154,7 @@ export default class Settings extends View {
     this.search = InputState.new("Search settings");
     this.search.on("change", (_, cx) => cx.notify());
     this.search.on("submit", (_, cx) => this.jump(cx));
-    /** The project chosen in the list of Project Settings; 0 is the one on screen. */
+    /** The project chosen in the list of Project Settings, or of a project's tools; 0 is the one on screen. */
     this.picked = 0;
     this.projectSearch = InputState.new("Find a project");
     this.projectSearch.on("change", (_, cx) => cx.notify());
@@ -164,22 +170,27 @@ export default class Settings extends View {
     /** The core's own state, for what no view has: folders, and where accounts are. */
     this.core = null;
     this.formerHome = ""; // the main folder before the one chosen here
-    this.finder = InputState.new("Find by name, file or project");
+    this.finder = InputState.new("Find a tool");
     this.finder.on("change", (_, cx) => this.sift(cx));
     /** How many of each long list are shown, once more of it was asked for (`paged`). @type {Record<string, number>} */
     this.pages = {};
-    this.traced = null; // `{ tool, project, in }`: one tool in every project
-    this.tracing = "";
-    this.comparing = false;
-    this.compared = null; // `{ project, workspaces, tools }`
-    this.differing = true; // of what is compared, only what differs
+    this.by = "tool"; // how the Tool Library is looked through: a tool's places, or a place's tools
+    this.kind = 0; // of its tools (`KINDS`)
+    this.folded = false; // whether that kind's list is folded away, to get to the next
+    this.chosen = ""; // the tool that is shown in it; "" is the first of its kind
+    this.placed = 0; // the place that is shown in it; 0 is what every project starts with
+    /** The tools in the places that have choices of their own, as last read (`compared` in library.js). */
+    this.compared = null;
+    /** What one tool is in the others, where the library's answer is not theirs: `{ tool, in }`, by their ids. */
+    this.apart = null;
+    this.apartGen = 0;
     this.verified = null;
     this.verifyGen = 0; // of what a skill is checked for
     this.checked = "";
     /** How fast the window draws, as it was last looked up; `null` where nothing measures it. */
     this.perf = null;
     /** The catalog as it was last read, its tools by their ids, and the project it is of. */
-    this.listed = { project: -1, catalog: null, byId: new Map() };
+    this.listed = { project: -1, catalog: null, ...gathered(null) };
     /** What an agent gets as instructions, as it was last read: `{ harness, id, name, plan }`, `id` and `name` the project's. */
     this.planned = null;
     this.planGen = 0; // of what is read for it
@@ -247,7 +258,13 @@ export default class Settings extends View {
 
   /** The project the tools are shown for, listed, made, copied and checked in; 0 is the library. */
   get project() {
-    return this.page === "project" ? this.planTarget.id : Number(this.scope.value() || 0);
+    if (this.page === "library") return this.by === "place" ? this.placed : 0;
+    return this.ofProject ? this.planTarget.id : Number(this.scope.value() || 0);
+  }
+
+  /** Whether the page is about one project. */
+  get ofProject() {
+    return this.page === "project" || this.page === "project_tools";
   }
 
   /** That project as it is now: `{ id, name, cwd }`, or nothing for the library. */
@@ -267,7 +284,7 @@ export default class Settings extends View {
 
   /** The project a page is about: the one chosen in Project Settings, else the one on screen. Its id is 0 when there is none. */
   get planTarget() {
-    const chosen = this.page === "project" && this.projectOf(this.picked);
+    const chosen = this.page === "project_tools" ? this.placeAt(this.picked) : this.page === "project" && this.projectOf(this.picked);
     return chosen ? { id: chosen.id, name: chosen.name, workspace: chosen.cwd } : this.current;
   }
 
@@ -287,8 +304,27 @@ export default class Settings extends View {
     return this.catalog ? this.listed.byId : new Map();
   }
 
+  /** The tools of a kind, by their names. @returns {any[]} */
+  ofKind(kind) {
+    return (this.catalog && this.listed.kinds.get(kind)) || [];
+  }
+
   localProjects(items = this.projects.value) {
     return (items ?? []).filter((project) => project.id && !project.machine && !project.missing && project.group !== "chats");
+  }
+
+  /** Where tools are on or off: Chats, and the projects of this Mac. Of the hidden ones, those with choices of their own and the one on screen. */
+  places() {
+    const chats = (this.projects.value ?? []).filter((one) => one.id && one.group === "chats" && !one.machine && !one.missing).map((one) => ({ id: one.id, name: "Chats", cwd: one.cwd ?? "", icon: "message-circle" }));
+    const projects = this.localProjects()
+      .filter((one) => (!one.hidden && !one.tidied) || this.compared?.at.has(one.cwd) || one.id === this.current.id)
+      .map((one) => ({ id: one.id, name: nameOf(one), cwd: one.cwd ?? "", icon: one.kind === "dry_dock" ? "dry-dock" : "folder" }))
+      .toSorted((a, b) => a.name.localeCompare(b.name));
+    return [...chats, ...projects];
+  }
+
+  placeAt(id) {
+    return id ? this.places().find((place) => place.id === id) : undefined;
   }
 
   // ---- open and closed ----
@@ -299,20 +335,24 @@ export default class Settings extends View {
    */
   follow(s) {
     const [was, now] = [this.place, placeOf(s)];
-    const asked = now.asked && !was.asked;
+    const turned = now.turned !== "" && now.turned !== was.turned;
+    const asked = turned || (now.asked && !was.asked);
+    if (turned) Promise.resolve().then(() => setUi({ settings_page: null })); // so that it can be asked for again
     if (now.focused && !asked && this.pointed === "") return this.up ? this.where : ""; // it was closed here, and the core has yet to hear
     if (now.focused) {
       this.priorFocus = "";
       if (s.ui?.settings_pending === true) Promise.resolve().then(() => setUi({ settings_pending: null }));
     }
     this.place = now;
-    if (asked || (now.focused && (now.widget !== was.widget || now.target !== was.target))) this.enter(s);
+    if (asked) this.enter(s, now.turned);
+    else if (now.focused && (now.widget !== was.widget || now.target !== was.target)) this.turning || this.enter(s);
     else if (this.up && elsewhere(was, now, this.pointed === "settings")) this.drop();
     if (!this.up) return "";
     if (now.settings !== was.settings || now.status !== was.status) this.sync(s);
     if (now.projects !== was.projects) {
       const { project } = this;
       this.offerScopes(s);
+      if (this.placed && !this.placeAt(this.placed)) this.placed = 0;
       if (project !== this.project) {
         this.pages = {};
         this.refresh(); // it is gone: the library's are shown
@@ -320,7 +360,7 @@ export default class Settings extends View {
     }
     if (this.planFor !== this.planTarget.id) {
       Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1, pages: {} });
-      if (this.page === "project") this.refresh();
+      if (this.ofProject) this.refresh();
     }
     if (this.pairing?.code) this.paired();
     return this.where;
@@ -331,10 +371,10 @@ export default class Settings extends View {
     return [this.page, this.harness, this.tab, this.sought, this.visits].join(":");
   }
 
-  /** Opens it, or goes to what the core points at now. */
-  enter(s) {
+  /** Opens it, or goes to what the core points at now, or to the page the window asked for (`turned`). */
+  enter(s, turned = "") {
     const [now, opens, was] = [placeOf(s), !this.up, this.where];
-    this.visit(targetOf(s));
+    this.visit(turned || targetOf(s));
     if (opens) {
       this.up = true;
       this.openGen += 1;
@@ -347,7 +387,8 @@ export default class Settings extends View {
       this.sync(s);
     }
     // the core gathers what the pages show (models, skills, plugins, subagents) only while it has its focus here
-    if (now.widget === "shortcuts" || (opens && (this.pointed ?? (focused(s) ? "settings" : "")) === "")) this.point("settings");
+    if (turned) this.point("settings", true);
+    else if (now.widget === "shortcuts" || (opens && (this.pointed ?? (focused(s) ? "settings" : "")) === "")) this.point("settings");
     if (opens || was !== this.where) this.refresh();
   }
 
@@ -376,13 +417,13 @@ export default class Settings extends View {
   closed() {
     this.ended();
     this.clock?.cancel();
-    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", tracing: "", traced: null, comparing: false, compared: null, form: null, question: null, pages: {}, picked: 0 });
+    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", compared: null, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
     this.search.set_value("");
     this.projectSearch.set_value("");
     this.finder.set_value("");
     const now = store.getState();
     const pending = now.ui?.settings_pending === true;
-    if (now.ui?.settings_open || pending) setUi({ settings_open: false, ...(pending ? { settings_pending: null } : {}) });
+    if (now.ui?.settings_open || pending) setUi({ settings_open: false, settings_page: null, ...(pending ? { settings_pending: null } : {}) });
     const nowFocus = now.navigation?.focus_widget ? `${now.navigation.focus_widget}:${now.navigation.focus_target ?? ""}` : "";
     const otherFocus = Boolean(nowFocus) && !focused(now) && nowFocus !== this.priorFocus;
     if (!otherFocus && ((this.pointed ?? (focused(now) ? "settings" : "")) !== "" || pending)) this.point("");
@@ -390,12 +431,23 @@ export default class Settings extends View {
     this.priorFocus = "";
   }
 
-  /** Tells the core to have its focus on Settings, or on nothing. Its answer comes after the change it made. */
-  async point(widget) {
+  /**
+   * Tells the core to have its focus on Settings, or on nothing. Its answer comes after the change it made. The core
+   * does what it is told in turn: while it has not answered for a page the window asked for (`turning`), what it
+   * points at was asked for before that; what it points at by then was asked for after it.
+   */
+  async point(widget, turning = false) {
     const own = (this.pointGen += 1);
-    this.pointed = widget;
+    Object.assign(this, { pointed: widget, turning });
     const result = await command({ type: "set_focus", widget });
-    if (own === this.pointGen) this.pointed = undefined;
+    if (own === this.pointGen) {
+      Object.assign(this, { pointed: undefined, turning: false });
+      const s = store.getState();
+      if (turning && this.up && targetOf(s)) {
+        this.enter(s);
+        setUi({});
+      }
+    }
     if (!result.ok) toast(result.error || "The core refused it", "danger");
   }
 
@@ -412,10 +464,11 @@ export default class Settings extends View {
     if (!place) return;
     const { page, tab } = place;
     // the way to a project's settings is by its files, which nobody looked for: the page is shown from its top
-    Object.assign(this, { page, sought: target === "project_files" ? "" : target, unfolded: "", pages: {}, visits: this.visits + 1, picked: 0 });
+    Object.assign(this, { page, sought: ["project_files", "library", "project_tools"].includes(target) ? "" : target, unfolded: "", pages: {}, visits: this.visits + 1, picked: 0 });
     if (page === "harnesses" && tab) this.harness = String(tab);
     else if (tab !== undefined) this.tab = tab;
-    else if (page === "tools" && target === "tools") this.tab = 0;
+    else if (page === "project_tools") this.tab = 0;
+    if (page === "library") this.by = "tool";
   }
 
   /** Goes to what a search found. */
@@ -424,6 +477,7 @@ export default class Settings extends View {
     const { page, tab } = this.partsOf(place);
     if (page === "harnesses") this.harness = tab || this.harness;
     else if (tab) this.tab = Number(tab);
+    if (id === "tools-policy") Object.assign(this, { by: "place", placed: 0 });
     this.sought = id;
     const s = store.getState();
     this.sync(s);
@@ -446,16 +500,16 @@ export default class Settings extends View {
     cx.notify();
   }
 
-  /** Shows the settings of another project. */
-  pickProject(id, cx) {
-    this.picked = id;
+  /** Shows the settings of another project, or its tools. */
+  pickProject(id, cx, page = "project") {
+    Object.assign(this, { picked: id, page });
     Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1 });
-    this.show("project", cx);
+    this.show(page, cx);
   }
 
   /** Shows another part of the page. */
   turn(cx, part) {
-    Object.assign(this, { ...part, unfolded: "", sought: "", pages: {}, verified: null, tracing: "", traced: null, visits: this.visits + 1 });
+    Object.assign(this, { ...part, unfolded: "", sought: "", pages: {}, verified: null, visits: this.visits + 1 });
     this.refresh();
     cx.notify();
   }
@@ -468,11 +522,12 @@ export default class Settings extends View {
   /** What a list is cut down to has changed: it is shown from its start again. */
   sift(cx) {
     this.set(cx, { pages: {} });
+    if (this.page === "library") locate(this);
   }
 
   /** Shows the details of one thing, or hides them. */
   unfold(id, cx) {
-    this.set(cx, { unfolded: this.unfolded === id ? "" : id, verified: null, tracing: "", traced: null });
+    this.set(cx, { unfolded: this.unfolded === id ? "" : id, verified: null });
   }
 
   // ---- commands ----
@@ -539,10 +594,13 @@ export default class Settings extends View {
   refresh() {
     if (!this.shell.is_open()) return;
     const { page, project } = this;
-    if (page === "tools" || page === "project") {
-      this.read({ type: "catalog_list", project_id: project }, (catalog) => (this.listed = { project, catalog, byId: new Map((catalog?.tools ?? []).map((tool) => [tool.resolution.id, tool])) }));
-      if (this.tracing) this.trace(this.tracing);
-      if (this.comparing) this.compare();
+    if (page === "tools" || page === "library" || this.ofProject) {
+      this.read({ type: "catalog_list", project_id: project, ...(page === "library" && { compare: true }) }, (catalog) => {
+        this.listed = { project, catalog, ...gathered(catalog) };
+        if (page !== "library") return;
+        if (catalog?.compare) this.compared = spread(catalog.compare);
+        locate(this);
+      });
     }
     if (page === "tools" && this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
     if (page === "safety") this.read({ type: "grant_list" }, (access) => (this.access = access));
@@ -550,18 +608,18 @@ export default class Settings extends View {
     if (page === "layout") this.perf = measured();
   }
 
-  /** Reads what one tool is in every project, and why. */
-  trace(tool) {
-    const { project } = this;
-    this.tracing = tool;
-    this.read({ type: "catalog_list", project_id: project, trace: tool }, (data) => tool === this.tracing && (this.traced = { tool, project, error: data?.error, in: data?.trace?.in ?? [] }), "trace");
-  }
-
-  /** Reads every tool in every project. */
-  compare() {
-    const { project } = this;
-    this.comparing = true;
-    this.read({ type: "catalog_list", project_id: project, compare: true }, (data) => (this.compared = { error: data?.error, workspaces: [], tools: [], ...data?.compare }), "compare");
+  /**
+   * Reads what one tool is in some places, each asked for by itself: the comparison has only those with choices of
+   * their own, and to the others the library's answer does not apply. One after the other, until another is asked for.
+   */
+  async readApart(tool, kind, places) {
+    const own = (this.apartGen += 1);
+    const found = new Map(this.apart?.tool === tool ? this.apart.in : []);
+    this.apart = { tool, in: found };
+    for (const { id } of places) {
+      if (own !== this.apartGen || !this.up) return;
+      await this.read({ type: "catalog_list", project_id: id, kind }, (data) => own === this.apartGen && found.set(id, data?.tools?.find(({ resolution }) => resolution.id === tool)?.resolution ?? { on: false, source: "missing" }), "apart");
+    }
   }
 
   /**
@@ -750,15 +808,38 @@ export default class Settings extends View {
     ].filter(Boolean);
   }
 
-  /** The projects, each with settings of its own, and the way to those of every project. */
+  /** The projects, each with settings and tools of its own, and the way to those of every project. */
   projectRail(shell) {
     const query = this.projectSearch.value().trim().toLowerCase();
-    const all = this.localProjects().toSorted((a, b) => nameOf(a).localeCompare(nameOf(b)));
-    const found = all.filter((project) => `${nameOf(project)}\n${project.cwd ?? ""}`.toLowerCase().includes(query));
-    const entry = (project) =>
-      railRow({ icon: "folder", name: nameOf(project), selected: project.id === this.planTarget.id, go: (cx) => this.pickProject(project.id, cx) }, project.id === this.current.id && Badge.new("On screen"));
+    const { page } = this;
+    // (Chats have tools of their own, and no settings)
+    const all = page === "project_tools" ? this.places() : this.localProjects().map((project) => ({ id: project.id, name: nameOf(project), cwd: project.cwd ?? "", icon: "folder" })).toSorted((a, b) => a.name.localeCompare(b.name));
+    const found = all.filter(({ name, cwd }) => `${name}\n${cwd}`.toLowerCase().includes(query));
+    const entry = ({ id, name, icon }) => railRow({ icon, name, selected: id === this.planTarget.id, go: (cx) => this.pickProject(id, cx, page) }, id === this.current.id && Badge.new("On screen"));
     const every = railRow({ icon: "arrow-left", name: "All settings", go: (cx) => this.show(PAGES[0][0], cx) });
     return [...(query ? [] : [every, railTitle("Projects")]), ...found.map(entry)].reduce((shell, part) => shell.row(part), shell);
+  }
+
+  /** What there is to edit of the tools, a kind to a row, and the way back to where they are on. */
+  toolsRail(shell) {
+    const back = railRow({ icon: "arrow-left", name: "Tool Library", go: (cx) => this.show("library", cx) });
+    const parts = TABS.tools.map((name, tab) => railRow({ icon: TOOL_ICONS[tab], name, selected: tab === this.tab, go: (cx) => this.turn(cx, { tab }) }));
+    return [back, ...parts].reduce((shell, part) => shell.row(part), shell);
+  }
+
+  /** The list on the left of a page. */
+  list() {
+    switch (this.page) {
+      case "project":
+      case "project_tools":
+        return this.projectRail(split("settings-projects", this.projectSearch)).empty_list("No matching projects", "Try another part of its name or folder.");
+      case "library":
+        return libraryRail(this);
+      case "tools":
+        return this.toolsRail(ListDetailShell.new("settings-tools", "").list_width(...RAIL));
+      default:
+        return this.rail(split("settings", this.search)).empty_list("No matching settings", "Try another word, or the name of an agent.");
+    }
   }
 
   /** The pages in their groups, or what the search finds. */
@@ -812,6 +893,7 @@ export default class Settings extends View {
   /** A page under its name: what it applies to, the way back from the last change, and the way out. */
   detail() {
     const { page } = this;
+    if (WHOLE[page]) return WHOLE[page](this);
     const undo = this.s.undo?.change_id > 0 && page !== "safety";
     const back = this.origin.value;
     const [, title, icon] = PAGES.find(([id]) => id === page);
@@ -829,15 +911,11 @@ export default class Settings extends View {
 
   render() {
     if (!this.shell.is_open()) return div().hidden();
-    const list =
-      this.page === "project"
-        ? this.projectRail(split("settings-projects", this.projectSearch)).empty_list("No matching projects", "Try another part of its name or folder.")
-        : this.rail(split("settings", this.search)).empty_list("No matching settings", "Try another word, or the name of an agent.");
     return Stack.new()
       .child(
         frame(this.shell, "Settings", "settings")
           .on_close(() => void this.closed())
-          .child(list.detail(this.detail())),
+          .child(this.list().detail(this.detail())),
       )
       .children(this.overlays());
   }

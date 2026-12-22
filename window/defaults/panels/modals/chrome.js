@@ -7,7 +7,7 @@ import { Badge, Button, Divider, EmptyState, FormModal, Icon, IconButton, ListDe
 /** How wide each kind is: Settings, one with a list on its left, one with numbers in it, and one list. */
 export const WIDTHS = { settings: 1120, split: 960, report: 860, feed: 760 };
 /** The list on the left: how wide it is, and how far it can be dragged. */
-const RAIL = /** @type {const} */ ([264, 240, 340]);
+export const RAIL = /** @type {const} */ ([264, 240, 340]);
 /** As wide as a card of settings gets (`SettingsGroup`). */
 const COLUMN = 820;
 

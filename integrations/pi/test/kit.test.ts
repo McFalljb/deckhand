@@ -756,7 +756,18 @@ test("read-only scanner: full table, wrapper preservation laws, redaction/clippi
 // ---- Read-only scratch folder security boundaries, makeScratch, and session lifecycle ----
 
 test("scratch folders of the tests never go in the user's real root", () => {
-	assert.notEqual(scratchTmp(), "/tmp", "test/subagent-env.ts gives each test process a temp folder of its own");
+	withScopeSync((s) => {
+		// Whatever TMPDIR a test process inherits, its own is short: a folder nested in it, given as
+		// TMPDIR, is still under scratchTmp's limit. (26 characters once passed, and its nested 43 did not.)
+		const inherited = path.join(s.tempDir("i-"), "x");
+		mkdirSync(inherited);
+		for (const TMPDIR of [inherited, "/tmp", `/tmp/${"n".repeat(60)}`]) {
+			const own = execFileSync(process.execPath, ["--import", path.join(import.meta.dirname, "subagent-env.ts"), "-p", "os.tmpdir()"], { env: { ...process.env, TMPDIR }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+			assert.match(own, /^\/tmp\/dh\w{6}$/, `TMPDIR=${TMPDIR}`);
+			assert.equal(fs.existsSync(own), false, "removed at exit");
+		}
+		assert.throws(() => s.env({ TMPDIR: `/tmp/${"n".repeat(60)}` }), /real scratch folders/);
+	});
 });
 
 test("read-only scratch folder: allowed ops, security review round 1+2 bypasses, refusal hint, makeScratch hardening, and session export", async () => {
@@ -827,12 +838,10 @@ test("read-only scratch folder: allowed ops, security review round 1+2 bypasses,
 			"mkdir $DECKHAND_SCRATCH/q; mv $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/q/; rm -rf $DECKHAND_SCRATCH/q/d/out/dir",
 		]) assert.ok(mutatingReason(c, { scratch: S }), `round-2 allowed: ${c}`);
 
-		// Through a variable or a cd: refused commands from real sessions (names changed), then ways
-		// the value or the folder could be another one when the write runs.
+		// Through a variable or a cd: the text guard follows neither, so it refuses them all. Confined
+		// commands need no such answer (test/confine.test.ts runs them).
 		const corpus = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "scratch-commands.json"), "utf8"));
-		for (const c of corpus.allowed) assert.equal(mutatingReason(c.replaceAll("<scratch>", S), { scratch: S }), undefined, c);
-		for (const c of corpus.refused) assert.ok(mutatingReason(c.replaceAll("<scratch>", S), { scratch: S }), `allowed: ${c}`);
-		for (const c of corpus.allowed) assert.ok(mutatingReason(c.replaceAll("<scratch>", S)), `allowed with no scratch folder: ${c}`);
+		for (const c of [...corpus.allowed, ...corpus.refused]) assert.ok(mutatingReason(c.replaceAll("<scratch>", S), { scratch: S }), `allowed: ${c}`);
 
 		const realTmp = s.tempDir("r-", rootTmp);
 		const longTmp = path.join(rootTmp, "a-much-longer-name-for-the-same-temporary-folder");
@@ -946,7 +955,7 @@ test("read-only scratch folder: allowed ops, security review round 1+2 bypasses,
 		const { bash, output } = await start(true);
 		const dir = path.join(root, "abc-123");
 		assert.equal(await output(show), `${dir} ${dir}\nmade\n`);
-		assert.equal(await output('S="$DECKHAND_SCRATCH/v"; mkdir -p "$S"; echo hi > "$S/f"; cd "$DECKHAND_SCRATCH" && cat v/f > g; cat g'), "hi\n");
+		assert.equal(await output('mkdir -p "$DECKHAND_SCRATCH/v"; echo hi > "$DECKHAND_SCRATCH/v/f"; cat "$DECKHAND_SCRATCH/v/f"'), "hi\n");
 		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
 		assert.equal(await bash("mkdir -p $DECKHAND_SCRATCH/x && echo hi > $DECKHAND_SCRATCH/x/y"), undefined);
 		assert.equal((await bash("echo hi > /tmp/x"))?.block, true);

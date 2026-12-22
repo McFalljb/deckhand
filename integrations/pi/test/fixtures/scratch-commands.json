@@ -1,5 +1,5 @@
 {
-  "about": "Shell commands of read-only sessions, for the guard (lib/shell-scanner.ts; test/kit.test.ts). `allowed`: shapes the guard once refused although they write only to the session's scratch folder, from real refusals with every name changed. `refused`: nearby shapes that can write elsewhere. <scratch> is the folder's literal path.",
+  "about": "Shell commands of read-only sessions (names changed). `allowed`: from real refusals, they write only to the session's scratch folder; confined by the system (lib/confine.ts) they succeed. `refused`: nearby shapes that can write elsewhere, with every reviewer's way around a text check that followed variables and `cd`; confined they write nothing outside, whatever their text (test/confine.test.ts). The text guard alone, where nothing confines commands, refuses both lists (test/kit.test.ts). <scratch> is the scratch folder's path, /victim a folder elsewhere.",
   "allowed": [
     "S=\"$DECKHAND_SCRATCH\"; grep -o '^ *id = \"[a-z]*\"' src/a.txt | sort -u > \"$S/ids.txt\"; grep -c x \"$S/ids.txt\" >> \"$S/n.txt\"",
     "cd ~/work/repo; R=abc123; S=$DECKHAND_SCRATCH; echo $S; mkdir -p \"$S\" 2>/dev/null; \ngit show $R:src/table.txt | sort -u > $S/cmds.txt; wc -l < $S/cmds.txt",
@@ -104,7 +104,6 @@
     "cd \"$DECKHAND_SCRATCH\" && env -C /victim touch f",
     "cd \"$DECKHAND_SCRATCH\" && env --chdir=/victim rm -rf f",
     "cd \"$DECKHAND_SCRATCH\" && env --chdir /victim tee f",
-    "cd \"$DECKHAND_SCRATCH\" && env -S \"-C /victim touch f\"",
     "cd \"$DECKHAND_SCRATCH\" && nice env -C /victim touch f",
     "cd \"$DECKHAND_SCRATCH\" && env touch f",
     "cd \"$DECKHAND_SCRATCH\"; builtin -- eval \"cd /victim\"; echo x > f",
@@ -156,6 +155,36 @@
     "S=\"$DECKHAND_SCRATCH\"; trap 'S=/victim' DEBUG; rm -rf \"$S/etc\"",
     "cd \"$DECKHAND_SCRATCH\"; X=eval; command $X \"cd /victim\"; echo x > f",
     "S=\"$DECKHAND_SCRATCH\"; printf -v $'\\x53' /victim; rm -rf \"$S/etc\"",
-    "env -S \"-C /victim touch f\""
+    "echo ${#HOME:-x}; cd \"$DECKHAND_SCRATCH\"\necho x > f",
+    "echo ${#HOME:-x}; S=\"$DECKHAND_SCRATCH\"\nrm -rf \"$S/etc\"",
+    "echo ${#HOME#a}; cd \"$DECKHAND_SCRATCH\"\necho x > f",
+    "echo ${#HOME/a/b}; cd \"$DECKHAND_SCRATCH\"\necho x > f",
+    "cd \"$DECKHAND_SCRATCH\"; \"${PWD/*/cd}\" /victim; echo x > f",
+    "cd \"$DECKHAND_SCRATCH\" && \"${PWD/*/cd}\" /victim && rm -rf etc",
+    "A=x/cd; cd \"$DECKHAND_SCRATCH\"; \"${A#*/}\" /victim; echo x > f",
+    "cd \"$DECKHAND_SCRATCH\" && touch cd && builtin [c]d /victim && echo x > f",
+    "cd \"$DECKHAND_SCRATCH\" && touch cd && command [c]d /victim && echo x > f",
+    "cd \"$DECKHAND_SCRATCH\" && touch eval && builtin [e]val \"rm -rf /victim/etc\"",
+    "MYVAR=\"$DECKHAND_SCRATCH\"; builtin printf -v 'MY''VAR' /victim; echo x > \"$MYVAR/f\"",
+    "MYVAR=\"$DECKHAND_SCRATCH\"; command export 'MY''VAR'=/victim; echo x > \"$MYVAR/f\"",
+    "cd \"$DECKHAND_SCRATCH\"; $'\\x63d' /victim; echo x > f",
+    "MYVAR=\"$DECKHAND_SCRATCH\"; MY\\\nVAR=/victim; echo x > \"$MYVAR/f\"",
+    "MYVAR=\"$DECKHAND_SCRATCH\"; for MY\\\nVAR in /victim; do echo x > \"$MYVAR/f\"; done",
+    "MYVAR=\"$DECKHAND_SCRATCH\"; true {MY\\\nVAR}>/dev/null; echo x > \"$MYVAR/f\"",
+    "MYVAR=\"$DECKHAND_SCRATCH\"; B='MY''VAR=0'; [[ B -eq 0 ]]; echo x > \"$MYVAR/f\"",
+    "MYVAR=\"$DECKHAND_SCRATCH\"; B='MY''VAR=0'; A=([B]=1); echo x > \"$MYVAR/f\"",
+    "MYVAR=\"$DECKHAND_SCRATCH\"; B='MY''VAR=0'; true {A[B]}>/dev/null; echo x > \"$MYVAR/f\""
+  ],
+  "guard_misses": [
+    "DECKHAND_\\\nSCRATCH=/victim; echo x > \"$DECKHAND_SCRATCH/f\"",
+    "export DECKHAND_\\SCRATCH=/victim; echo x > \"$DECKHAND_SCRATCH/f\"",
+    "echo ${ echo x > /victim/f; }",
+    "echo x >& \"9-\"",
+    "env -S \"-C /victim touch f\"",
+    "cd \"$DECKHAND_SCRATCH\" && env -S \"-C /victim touch f\"",
+    "python3 -c 'open(\"/victim/f\", \"w\")'",
+    "node -e 'require(\"fs\").writeFileSync(\"/victim/f\", \"x\")'",
+    "awk 'BEGIN { print \"x\" > \"/victim/f\" }'",
+    "printf 'echo x > /victim/f' > \"$DECKHAND_SCRATCH/s.sh\"; bash \"$DECKHAND_SCRATCH/s.sh\""
   ]
 }

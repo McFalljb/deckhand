@@ -350,6 +350,57 @@ peer_pi_shell_blocks_error_wakeup_and_parked_slash :: proc(t: ^testing.T) {
 	testing.expect_value(t, calls(peer_tab, "three"), 1)
 }
 
+// A slash command parked over a disconnect goes out when the turn it waited for ends, in place of
+// that turn's wakeup. The owner still gets exactly one, however the command ends.
+@(test)
+peer_pi_parked_slash_never_loses_or_repeats_the_wakeup :: proc(t: ^testing.T) {
+	peer_begin(t)
+	root := tk_dir(t, "dh-peer-parked")
+	_, _, owner_tab := peer_test_setup_owner(root)
+	owner := Caller{kind = .Panel, tab_id = owner_tab}
+	r_open := run_command(Pi_Tab_Open{cwd = root, title = "arm"}, owner)
+	testing.expect(t, r_open.ok)
+	peer_tab := r_open.created_id
+	peer := Caller{kind = .Panel, tab_id = peer_tab}
+	shell := []string{"shell sh1: gh run watch 7"}
+	wakeups :: proc(owner_tab: u64) -> (n: int) {
+		for c in peer_mock_calls do if c.tab_id == owner_tab && strings.contains(c.body, `"state":"idle"`) do n += 1
+		return
+	}
+	// The peer's turn starts, its bridge drops, `/model` is parked, and it reconnects with a shell; then all work ends.
+	park :: proc(t: ^testing.T, peer_tab: u64, owner, peer: Caller, shell: []string, req: u64) {
+		peer_mock_connected[peer_tab] = true
+		_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle}, peer)
+		_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Working}, peer)
+		peer_mock_connected[peer_tab] = false
+		_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Unknown}, Caller{kind = .Internal})
+		r := run_command(Pi_Tab_Send{tab_id = peer_tab, message = "/model x"}, owner, request_id = req)
+		testing.expectf(t, r.ok && r.pending, "parked: %s", r.error)
+		peer_mock_connected[peer_tab] = true
+		_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle, blockers = shell}, peer)
+		_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle}, peer)
+		last := peer_mock_calls[len(peer_mock_calls) - 1]
+		testing.expect(t, last.tab_id == peer_tab && last.request_id == req, "the parked command goes out when the work ends")
+	}
+	ack :: proc() { _ = run_command(Bridge_Done{request_id = peer_mock_calls[len(peer_mock_calls) - 1].request_id, ok = true}, Caller{kind = .Internal}) }
+
+	// 1. The peer refuses the command: the finished turn's wakeup is still owed.
+	park(t, peer_tab, owner, peer, shell, 1301)
+	testing.expect_value(t, wakeups(owner_tab), 0)
+	_ = run_command(Bridge_Done{request_id = 1301, error = "unknown command"}, Caller{kind = .Internal})
+	testing.expect_value(t, wakeups(owner_tab), 1)
+	ack()
+
+	// 2. The command starts no run: the timeout's wakeup is the only one.
+	park(t, peer_tab, owner, peer, shell, 1302)
+	_ = run_command(Bridge_Done{request_id = 1302, ok = true}, Caller{kind = .Internal})
+	peer_pi_tick(time.tick_add(time.tick_now(), PEER_START_WAIT + time.Second))
+	testing.expect_value(t, wakeups(owner_tab), 2)
+	ack()
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle}, peer)
+	testing.expect_value(t, wakeups(owner_tab), 2)
+}
+
 @(test)
 peer_pi_focus_keeps_control_and_input_protects_close :: proc(t: ^testing.T) {
 	saved := state

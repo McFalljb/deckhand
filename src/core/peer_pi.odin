@@ -831,23 +831,21 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 		return
 	}
 
-	// 4. Peer transitioned from busy -> idle (requiring !awaiting_start, no in-flight send, and no work of its own still running).
-	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Idle && !tab.waiting && !pi_has_work_blocker(tab.blockers[:]) {
-		entry.was_busy = false
-		entry.followup_queued = false
-		peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = "idle", question = tab.question, blockers = tab.blockers[:])
-		return
-	}
-
-	// 5. Peer transitioned from busy -> error (its own work done too, as in 4).
-	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Error && !pi_has_work_blocker(tab.blockers[:]) {
-		entry.was_busy = false
-		entry.followup_queued = false
-		peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = "error", question = tab.question, blockers = tab.blockers[:])
-		return
-	}
-
+	// 4. Peer's work ended.
+	peer_work_ended(ps, tab, entry)
 	_ = prev_agent
+}
+
+// Wakes the owner once when the peer's work ended: busy -> idle or error, with no message starting
+// or in flight and no work of the peer's own (pi_has_work_blocker) still running.
+@(private = "file")
+peer_work_ended :: proc(ps: ^Open_Session, tab: ^Tab, entry: ^Peer_Tab_Entry) {
+	if !(entry.was_busy || entry.followup_queued) || entry.awaiting_start || entry.inflight_send_req != 0 do return
+	if pi_has_work_blocker(tab.blockers[:]) do return
+	if !((tab.agent == .Idle && !tab.waiting) || tab.agent == .Error) do return
+	entry.was_busy = false
+	entry.followup_queued = false
+	peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = peer_agent_name(tab.agent), question = tab.question, blockers = tab.blockers[:])
 }
 
 // Called from Bridge_Done. Returns true if c.request_id was an internal peer request
@@ -902,6 +900,10 @@ peer_pi_on_bridge_done :: proc(c: Bridge_Done) -> bool {
 						}
 					}
 				}
+			}
+			// Refused: a turn that ended while it was in flight still owes its wakeup.
+			if !c.ok {
+				if ps, tab := pi_tab(tab_id); tab != nil do peer_work_ended(ps, tab, &e)
 			}
 			break
 		}
@@ -1143,6 +1145,9 @@ peer_pi_tick :: proc(now := time.Tick{}) {
 			s, tab := pi_tab(tab_id)
 			if s != nil && tab != nil && tab.status == .Running && (tab.agent == .Idle || tab.agent == .Error) && !tab.waiting && !pi_has_work_blocker(tab.blockers[:]) {
 				e.awaiting_start = false
+				// this wakeup also covers a turn that ended before the message went out
+				e.was_busy = false
+				e.followup_queued = false
 				peer_emit_event(e.owner_tab, e.owner_pi_session_id, tab_id, s.id, e.title, "idle", agent = peer_agent_name(tab.agent), ran_known = true, ran = false, blockers = tab.blockers[:])
 				// If a follow-up send was parked waiting on awaiting_start, flush it now.
 				if e.pending_send_req != 0 && peer_bridge_connected(tab_id) {

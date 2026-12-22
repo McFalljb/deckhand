@@ -162,7 +162,8 @@ test("bundled agent specs, default bodies, pi footers, web-tool filtering, and r
 
 	for (const ro of ["deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]) {
 		assert.equal(byName[ro].acceptanceRole, "read-only", ro);
-		for (const forbid of ["edit", "write", "bash_bg", "subagent_wait", "bg_wait"]) assert.ok(!byName[ro].tools?.includes(forbid), `${ro} !${forbid}`);
+		for (const t of ["edit", "write"]) assert.ok(byName[ro].tools?.includes(t), `${ro} ${t}: scratch files (test/confine.test.ts)`);
+		for (const forbid of ["bash_bg", "monitor", "subagent_wait", "bg_wait"]) assert.ok(!byName[ro].tools?.includes(forbid), `${ro} !${forbid}`);
 		assert.equal(byName[ro].thinking, "high");
 		assert.equal(byName[ro].defaultContext, "fresh");
 		assert.ok(byName[ro].subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
@@ -210,7 +211,7 @@ test("bundled agent specs, default bodies, pi footers, web-tool filtering, and r
 		/wait for them with `subagent_wait` or `shell_stop` them first/,
 	]) assert.match(wp, re);
 	assert.doesNotMatch(wp, /`all: true` for every task|Run long builds and test runs in plain `bash`|belongs in plain `bash`, not `bash_bg`/);
-	for (const ro of ["deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]) assert.match(byName[ro].systemPrompt, /Scratch files only under `\$DECKHAND_SCRATCH`\./, ro);
+	for (const ro of ["deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]) assert.match(byName[ro].systemPrompt, /Scratch files only under `\$DECKHAND_SCRATCH` \(`write` and `edit` take its absolute path\)\./, ro);
 	assert.match(byName["deckhand.reviewer"].systemPrompt, /contact_supervisor[\s\S]*VERDICT: approve \| approve-with-fixes \| block/);
 	assert.match(byName["deckhand.researcher"].systemPrompt, /contact_supervisor[\s\S]*## Bottom line/);
 	assert.match(byName["deckhand.simplifier"].systemPrompt, /contact_supervisor[\s\S]*VERDICT: simplify \| pivot \| keep-current/);

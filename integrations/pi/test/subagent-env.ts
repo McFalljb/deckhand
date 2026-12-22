@@ -5,18 +5,15 @@
 // and an extension that takes the inherited marks for its own fails here, in CI too. The outer
 // session's DECKHAND_WORKER_BRIEF_FILE and PI_SUBAGENT_PARENT_SESSION, if any, are taken out.
 //
-// Extensions make and prune session scratch folders (lib/guardrails.ts scratchTmp: in /tmp when
-// TMPDIR is long or /tmp itself). A test process with such a TMPDIR (scripts/test-js.sh sets a short
-// one) gets its own folder, so no test touches the user's real sessions' folders.
+// Extensions make and prune session scratch folders, in /tmp/deckhand-scratch-<uid> when TMPDIR is
+// long or /tmp itself (lib/guardrails.ts scratchTmp). So each test process always gets a short temp
+// folder of its own, whatever it inherits: also a folder nested in it stays short, and no test
+// touches the user's real sessions' folders (Scope.env in pi-suite-helpers.ts refuses a longer one).
 import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import { scratchTmp } from "../lib/guardrails.ts";
 
-if (scratchTmp() === "/tmp") {
-	const dir = mkdtempSync("/tmp/dhjs-");
-	process.env.TMPDIR = dir;
-	process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
-}
+const dir = mkdtempSync("/tmp/dh");
+process.env.TMPDIR = dir;
+process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 process.env.PI_SUBAGENT_CHILD = "1";
 process.env.PI_SUBAGENT_RUNNER_PID = String(process.ppid);
 delete process.env.PI_SUBAGENT_PARENT_SESSION;

@@ -40,14 +40,12 @@
  * could change what the variable expands to. Obfuscated changes (a name built at run time) are out
  * of scope, like interpreters.
  *
- * The folder may also be reached through a variable (`S="$DECKHAND_SCRATCH/x"; ... > "$S/y"`) or a
- * `cd` (`cd "$DECKHAND_SCRATCH" && ... > y`). A command those rules refuse is scanned once more,
- * following both (Track). That scan fails closed: it only adds to what the first one allows, and it
- * gives up on the whole command (`lost`, so the first scan's answer stands) at anything it does not
- * model exactly, whether or not it matters there: text run in this shell (`eval`, `.`, `trap`),
- * functions, `enable`, `exec`, `pushd`, `env -C`, `cd` in a loop or pipeline, a `cd` or assignment
- * with a redirection that can fail or after `||`, expansions whose error makes bash drop the rest of the line,
- * nested or unmatched compound commands, and every keyword it does not know.
+ * With `confined` (mutatingReason's option) the operating system limits the command's writes
+ * (lib/confine.ts), so what only writes files here is not refused: redirections, LOCAL_WRITERS,
+ * `find -delete`, git subcommands other than GIT_REMOTE, and a script piped into a shell (as one in
+ * a file). The rest stays, as an early answer: what acts elsewhere (`git push`, `scp`, remote
+ * `rsync`), `sudo`, and what cannot be parsed. Text that `ssh` or `parallel --sshlogin` runs is
+ * judged by all the rules: that machine has no limit.
  */
 
 import { lstatSync, realpathSync } from "node:fs";
@@ -64,6 +62,11 @@ const SAFE_OUTPUT_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"])
 // No `mv` and no recursive or link-keeping `cp` (-r -R -a -P): the symlink check runs once, at scan
 // time, so either could carry a symlink under a path checked earlier in the same command.
 const SCRATCH_COMMANDS: Record<string, string> = { mkdir: "pv", rm: "rRfdv", cp: "fpLnv", touch: "acm", tee: "a" };
+// Commands that only write files on this machine: allowed when the system limits writes (`confined`).
+const LOCAL_WRITERS = new Set([
+	"rm", "mv", "cp", "chmod", "chown", "touch", "mkdir", "rmdir", "ln", "truncate", "install", "tee", "dd",
+	"sed", "gsed", "perl", "awk", "gawk", "nawk", "mawk",
+]);
 
 interface Word {
 	text: string;
@@ -76,7 +79,7 @@ interface Word {
 	quoted: boolean;
 	isAssignment: boolean;
 }
-interface PendingHeredoc { delim: string; stripTabs: boolean; quoted: boolean; execAsShell?: boolean; }
+interface PendingHeredoc { delim: string; stripTabs: boolean; quoted: boolean; execAsShell?: boolean; remote?: boolean; }
 interface StdinInfo { piped: boolean; hereStrings: Word[]; heredocs: PendingHeredoc[]; }
 class Refuse {
 	reason: string;
@@ -93,137 +96,36 @@ function withoutScratch<T>(fn: () => T): T {
 	scratch = undefined;
 	try { return fn(); } finally { scratch = saved; }
 }
-const scanNested = (text: string, depth: number) => withoutScratch(() => inSubshell(() => scanShell(text, depth + 1)));
+// Whether the system limits the scanned command's writes (mutatingReason's option).
+let confined = false;
+/** Runs `fn` for text another machine runs: nothing limits its writes. */
+function onRemote<T>(fn: () => T): T {
+	const saved = confined;
+	confined = false;
+	try { return fn(); } finally { confined = saved; }
+}
+const scanNested = (text: string, depth: number) => withoutScratch(() => scanShell(text, depth + 1));
 
-/** What the tracking scan knows at one point: variables naming scratch paths, and the folder when it is one. */
-interface Known { vars: Record<string, string>; cwd?: string }
-/** How the tracking scan follows variables and `cd` (see the header). `Known` values are replaced, never changed. */
-interface Track {
-	/** Now, within the current `&&` / `||` list. */
-	now: Known;
-	/** Whichever commands of that list ran. */
-	sure: Known;
-	/** Before that list: what holds after one that ran in the background. */
-	before: Known;
-	/** No `&&` or `||` yet in the list: its command surely runs. */
-	first: boolean;
-	/** A `||` was in the list: what follows it may be skipped, also with an `&&` after it (`true || S=x && ...`). */
-	either: boolean;
-	/** The open compound command (at most one: a second is `lost`). A `;` inside it does not end the list around it. */
-	open?: "for" | "do" | "if" | "{";
-}
-const NOTHING: Known = { vars: {} };
-const newTrack = (known: Known): Track => ({ now: known, sure: known, before: known, first: true, either: false });
-let tracking = false; // the second scan (mutatingReason)
-let track = newTrack(NOTHING);
-let whole = ""; // the command as given: where a followed variable's name may appear only once
-/** The tracking scan met something it does not model: it refuses, and the first scan's answer stands. */
-const lost = (): void => { if (tracking && scratch) throw new Refuse("not followed"); };
-/** Runs `fn` for text a subshell runs: it starts with what is known here, and changes nothing here. */
-function inSubshell<T>(fn: () => T): T {
-	const saved = track;
-	track = newTrack(saved.now);
-	try {
-		const out = fn();
-		if (track.open) lost();
-		return out;
-	} finally { track = saved; }
-}
-/** The current `&&` / `||` list ended with `;`, a newline or (`background`) `&`. */
-function endList(background = false): void {
-	if (track.open) return;
-	track = newTrack(background ? track.before : track.sure);
-}
-const KEYWORDS = new Set(["if", "then", "elif", "else", "fi", "for", "do", "done", "{", "}", "while", "until", "case", "select", "function", "time", "!"]);
-/** An unquoted keyword where a command starts. One compound at a time, each closed by its own word. */
-function followKeyword(word: string): void {
-	if (!tracking || !KEYWORDS.has(word)) return;
-	const open = track.open;
-	if (!open && (word === "if" || word === "for" || word === "{")) track.open = word;
-	else if (open === "for" && word === "do") track.open = "do";
-	else if ((open === "do" && word === "done") || (open === "if" && word === "fi") || (open === "{" && word === "}")) track.open = undefined;
-	else if (!(open === "if" && (word === "then" || word === "elif" || word === "else"))) lost();
-}
-// Variables an assignment does not simply set (computed, read-only: bash drops the rest of the line, or
-// read by the shell itself), and TMPDIR.
-const SPECIAL_VAR = /^(?:_|BASH\w*|COMP\w*|DIRSTACK|EPOCH\w*|EUID|FUNCNAME|GROUPS|HISTCMD|LINENO|MAPFILE|OLDPWD|OPT\w*|PIPESTATUS|PPID|PWD|RANDOM|READLINE\w*|REPLY|SECONDS|SHELLOPTS|SRANDOM|TMPDIR|UID|ZSH\w*|argv|cdpath|fpath|path|pipestatus|status)$/;
-// Builtins that run text or a file in this shell, change what a command word means, or set
-// variables or the folder in ways the scan does not follow.
-const NOT_FOLLOWED = new Set([
-	".", "source", "eval", "trap", "enable", "alias", "unalias", "exec", "shopt", "pushd", "popd", "chdir",
-	"read", "mapfile", "readarray", "getopts", "declare", "typeset", "local", "readonly", "let", "unset",
-]);
-// Text whose expansion can fail so that bash drops the rest of the line (arithmetic, any `${` but the
-// plain forms) or that runs in this shell (bash 5.3 `${ cmd; }`), and a CR, which is no blank to bash.
-const PLAIN_BRACES = /\$\{#?[A-Za-z_]\w*(?:(?::?[-+]|##?|%%?|\/)[^{}$`]*)?\}/g;
-const canFollow = (cmd: string) => !/\(\(|\$\[|\r/.test(cmd) && !cmd.replace(PLAIN_BRACES, "").includes("${");
-
-/** A command's effect on what is known. `piped`: it is in a pipeline; `redirected`: with a redirection that may fail. */
-function follow(words: Word[], piped: boolean, redirected: boolean): void {
-	if (!tracking || !scratch) return;
-	const k = words.findIndex((w) => !w.isAssignment);
-	for (const w of k < 0 ? words : words.slice(0, k)) {
-		const name = /^[A-Za-z_]\w*(?=\+?=)/.exec(w.text)?.[0]; // none: a subscript, which is arithmetic
-		if (!name || SPECIAL_VAR.test(name)) lost();
-	}
-	if (k < 0) {
-		if (redirected) lost();
-		const m = /^([A-Za-z_]\w*)=([^]*)$/.exec(words[0].raw ?? "");
-		if (!m || m[1] === "PATH" || words.length > 1 || piped || track.open) return;
-		const uses = new RegExp(`\\$${m[1]}(?![A-Za-z0-9_])|\\$\\{${m[1]}\\}`, "g");
-		if (whole.replace(uses, " ").match(new RegExp(`(?<![A-Za-z0-9_])${m[1]}(?![A-Za-z0-9_])`, "g"))?.length !== 1) return;
-		const value = inScratch({ ...words[0], raw: m[2], text: words[0].text.slice(m[1].length + 1) }, false);
-		if (value === undefined) return;
-		if (track.either) lost();
-		track.now = { ...track.now, vars: { ...track.now.vars, [m[1]]: value } };
-		if (track.first) track.sure = { ...track.sure, vars: { ...track.sure.vars, [m[1]]: value } };
-		return;
-	}
-	const cmd = words[k].text, args = words.slice(k + 1);
-	// a command word made by an expansion or a glob may be any builtin, unless it is one quoted path
-	if (words[k].hasExpansion ? !/^"[^"]*\/[^"]*"$/.test(words[k].raw ?? "") : cmd !== "[" && /[*?[]/.test(cmd)) lost();
-	if (NOT_FOLLOWED.has(cmd)) lost();
-	if (Object.hasOwn(WRAPPERS, baseName(cmd))) {
-		if (args.some((w) => w.text === "cd" || NOT_FOLLOWED.has(w.text))) lost();
-		if ((cmd === "builtin" || cmd === "command") && args.some((w) => w.hasExpansion)) lost();
-		if (baseName(cmd) === "env" && args.some((w) => w.text.startsWith("-"))) lost(); // -C, -S
-	}
-	if (cmd === "printf" && args[0]?.text.startsWith("-")) lost();
-	if (cmd === "set" && !args.every((w) => /^(?:[-+][euxo]+|pipefail)$/.test(w.text))) lost();
-	if (cmd === "export" && !args.every((w) => /^[A-Za-z_]\w*(?:=|$)/.test(w.raw ?? "") && !SPECIAL_VAR.test(w.text.split("=")[0]))) lost();
-	if (cmd === "for" && track.open === "for" && SPECIAL_VAR.test(args[0]?.text ?? "")) lost();
-	if (cmd !== "cd") return;
-	if (k > 0 || args.length !== 1 || args[0].text.startsWith("-") || piped || redirected || track.open || track.either) lost();
-	const to = inScratch(args[0], false);
-	const exists = to !== undefined && (to === scratch.given || to === scratch.real); // any other folder: cd may fail
-	track.now = { ...track.now, cwd: to };
-	track.sure = { ...track.sure, cwd: exists && track.first ? to : undefined };
-}
-
-// "$NAME/any text", or $NAME (bare or in quotes) then plain path characters; also ${NAME}.
-const VAR_PATH = /^(?:"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})(\/[^"$`\\{}]*)?"|("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})\4(\/[A-Za-z0-9._@%+=:,\/-]*)?)$/;
+// "$DECKHAND_SCRATCH/any text", or $DECKHAND_SCRATCH (bare or in quotes) then plain path characters.
+const SCRATCH_VAR = /^(?:"(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})(\/[^"$`\\{}]*)?"|("?)(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})\2(\/[A-Za-z0-9._@%+=:,\/-]*)?)$/;
 const under = (p: string, root: string) => p === root || p.startsWith(root.endsWith("/") ? root : `${root}/`);
 const trimSlash = (p: string) => (p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p);
 
-/** The path `w` names (`relative`: also from a followed `cd`) when it is under the scratch folder and cannot lead out of it; else undefined. */
-function inScratch(w: Word, relative = true): string | undefined {
+/** The path `w` names when it is under the scratch folder and cannot lead out of it; else undefined. */
+function inScratch(w: Word): string | undefined {
 	if (!scratch || w.isProcSub || w.hasCmdSubst || w.hasUnquotedBrace) return undefined;
 	const raw = w.raw ?? w.text;
 	if (raw.includes("$'")) return undefined; // ANSI-C escapes (\x2e) the checks below would not see
 	let p: string;
 	if (w.hasExpansion) {
-		const m = VAR_PATH.exec(raw);
+		const m = SCRATCH_VAR.exec(raw);
 		if (!m) return undefined;
-		const name = m[1] ?? m[2] ?? m[5] ?? m[6];
-		const value = name === "DECKHAND_SCRATCH" ? scratch.given : Object.hasOwn(track.now.vars, name) ? track.now.vars[name] : undefined;
-		if (value === undefined) return undefined;
-		// unquoted, the value would be split or globbed if it had such characters
-		if (m[4] === "" && /[\s*?[]/.test(value)) return undefined;
-		p = value + (m[3] ?? m[7] ?? "");
+		// unquoted, the folder's own path would be split or globbed if it had such characters
+		if (m[1] === undefined && m[2] === "" && /[\s*?[]/.test(scratch.given)) return undefined;
+		p = scratch.given + (m[1] ?? m[3] ?? "");
 	} else {
 		if (/[{}]/.test(raw)) return undefined;
 		p = w.text;
-		if (relative && track.now.cwd !== undefined && p !== "" && !p.startsWith("/") && !raw.startsWith("~")) p = `${track.now.cwd}/${p}`;
 	}
 	// a glob after whichever root the path starts with (the root itself may hold such characters)
 	const root = under(p, scratch.given) ? scratch.given : under(p, scratch.real) ? scratch.real : undefined;
@@ -244,8 +146,8 @@ function inScratch(w: Word, relative = true): string | undefined {
 	}
 }
 
-/** Whether `cmd args` (a SCRATCH_COMMANDS entry) touches only scratch paths, with allowed flags only. `relative`: as inScratch's. */
-function scratchCommandOk(cmd: string, args: Word[], relative: boolean): boolean {
+/** Whether `cmd args` (a SCRATCH_COMMANDS entry) touches only scratch paths, with allowed flags only. */
+function scratchCommandOk(cmd: string, args: Word[]): boolean {
 	const flags = SCRATCH_COMMANDS[cmd];
 	let operands = 0, opts = true;
 	for (const w of args) {
@@ -254,7 +156,7 @@ function scratchCommandOk(cmd: string, args: Word[], relative: boolean): boolean
 			if (w.text.startsWith("--") || ![...w.text.slice(1)].every((c) => flags.includes(c))) return false;
 			continue;
 		}
-		const p = inScratch(w, relative);
+		const p = inScratch(w);
 		if (!p) return false;
 		// removing the folder itself would leave the session without one
 		if (cmd === "rm" && (p === scratch!.given || p === scratch!.real)) return false;
@@ -363,7 +265,7 @@ const WRAPPERS: Record<string, WrapperEntry> = {
 		opts: { val: "fo", longVal: ["--format", "--output"] },
 		hook: (p) => {
 			for (const out of [...p.allValues("-o"), ...p.allValues("--output")]) {
-				if (out.hasExpansion || !SAFE_OUTPUT_TARGETS.has(out.text)) return `time writes "${out.text}"`;
+				if (!confined && (out.hasExpansion || !SAFE_OUTPUT_TARGETS.has(out.text))) return `time writes "${out.text}"`;
 			}
 			return { next: p.operands };
 		},
@@ -384,7 +286,7 @@ const WRAPPERS: Record<string, WrapperEntry> = {
 	env: {
 		opts: { val: "uCPSa", longVal: ["--unset", "--chdir", "--split-string", "--argv0"], loneDashFlag: true },
 		hook: (p, d) => {
-			for (const v of [...p.allValues("-S"), ...p.allValues("--split-string")]) { const bad = scanNested(`env ${v.text}`, d); if (bad) return bad; } // its text may start with env's own options
+			for (const v of [...p.allValues("-S"), ...p.allValues("--split-string")]) { const bad = scanNested(v.text, d); if (bad) return bad; }
 			let k = 0;
 			while (k < p.operands.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(p.operands[k].text)) k++;
 			return { next: k === 0 ? p.operands : p.operands.slice(k) };
@@ -411,6 +313,7 @@ const WRAPPERS: Record<string, WrapperEntry> = {
 			const cut = p.operands.findIndex((w) => /^:::[+:]?$/.test(w.text) || w.text === "::::" || w.text === "::::+");
 			const sub = cut >= 0 ? p.operands.slice(0, cut) : p.operands;
 			if (sub.length === 0) return undefined;
+			if (confined && ["-S", "--sshlogin", "--sshloginfile"].some((f) => p.has(f))) return onRemote(() => scanNested(sub.map((w) => w.text).join(" "), d));
 			return sub.length === 1 && /[\s|&;<>]/.test(sub[0].text) ? scanNested(sub[0].text, d) : { next: sub };
 		},
 	},
@@ -424,6 +327,8 @@ const GIT_ALWAYS_MUTATING = new Set([
 	"am", "cherry-pick", "revert", "gc", "prune", "add", "stage", "rm", "mv", "init", "clone",
 	"update-ref", "update-index", "write-tree", "commit-tree", "read-tree", "filter-branch", "pack-refs", "repack", "maintenance", "subtree",
 ]);
+// Subcommands that change another repository, or run commands of their own (`submodule foreach`).
+const GIT_REMOTE = new Set(["push", "subtree", "lfs", "submodule"]);
 const GIT_ALLOW_SUB: Record<string, { allow: Set<string>; bareOk?: boolean; bareReason?: string; noLeadingOpts?: boolean; opts?: OptSpec }> = {
 	stash: { allow: new Set(["list", "show"]), bareReason: "git stash (push)", noLeadingOpts: true },
 	worktree: { allow: new Set(["list"]) },
@@ -486,6 +391,7 @@ function checkGit(words: Word[]): string | undefined {
 	if (top.operands.length === 0) return undefined;
 	const sub = top.operands[0].text, subArgs = top.operands.slice(1);
 	if (subArgs[0]?.text === "-h" || subArgs[0]?.text === "--help") return undefined;
+	if (confined && !GIT_REMOTE.has(sub)) return undefined;
 	if (GIT_ALWAYS_MUTATING.has(sub)) return `git ${sub}`;
 	if (Object.hasOwn(GIT_ALLOW_SUB, sub)) {
 		const spec = GIT_ALLOW_SUB[sub], p = parseOpts(subArgs, spec.opts ?? {});
@@ -514,9 +420,9 @@ const checkExecWords = (sub: Word[], label: string, depth: number) =>
 
 const shellReadsStdin = (p: ParsedOpts) => !p.has("-c") && !p.has("--command") && (p.has("-s") || p.operands.length === 0 || p.operands[0].text === "-");
 
-function scanShellStdin(stdin: StdinInfo, depth: number): string | undefined {
+function scanShellStdin(stdin: StdinInfo, depth: number, remote = false): string | undefined {
 	for (const hs of stdin.hereStrings) { const bad = scanNested(hs.text, depth); if (bad) return bad; }
-	for (const hd of stdin.heredocs) hd.execAsShell = true;
+	for (const hd of stdin.heredocs) { hd.execAsShell = true; hd.remote = remote; }
 }
 
 function isRemoteShellStdin(remoteCmd: string): boolean {
@@ -534,7 +440,7 @@ function makeShellChecker(name: string): ToolChecker {
 		if (!shellReadsStdin(p)) return undefined;
 		const bad = scanShellStdin(stdin, depth);
 		if (bad) return bad;
-		if (stdin.piped) return "pipes a script into a shell (cannot be inspected)";
+		if (stdin.piped && !confined) return "pipes a script into a shell (cannot be inspected)";
 	};
 }
 
@@ -554,7 +460,7 @@ const TOOL_CHECKERS: Record<string, ToolChecker> = {
 	find: (a, d) => {
 		for (let i = 0; i < a.length; i++) {
 			const t = a[i].text;
-			if (t === "-delete" || t === "-fls" || t === "-fprint" || t === "-fprint0" || t === "-fprintf") return `find ${t}`;
+			if (t === "-delete" || t === "-fls" || t === "-fprint" || t === "-fprint0" || t === "-fprintf") { if (confined) continue; return `find ${t}`; }
 			if (t === "-exec" || t === "-execdir" || t === "-ok" || t === "-okdir") {
 				const sub: Word[] = [];
 				for (i++; i < a.length && a[i].text !== ";" && a[i].text !== "+"; i++) sub.push(a[i]);
@@ -579,7 +485,7 @@ const TOOL_CHECKERS: Record<string, ToolChecker> = {
 	},
 	fdfind: (a, d) => TOOL_CHECKERS.fd(a, d, EMPTY_STDIN),
 	dd: (a) => { const out = a.find((w) => /^of=(?!\/dev\/null$)/.test(w.text)); return out ? `dd ${out.text}` : undefined; },
-	rsync: (a) => { const p = parseOpts(a, RSYNC_OPTS); return p.has("-n") || p.has("--dry-run") ? undefined : "rsync"; },
+	rsync: (a) => { const p = parseOpts(a, RSYNC_OPTS); return p.has("-n") || p.has("--dry-run") || (confined && !p.operands.some((w) => w.text.includes(":"))) ? undefined : "rsync"; },
 	tee: (a) => {
 		for (const w of parseOpts(a, {}).operands) {
 			if (!w.isProcSub && (w.hasExpansion || !SAFE_OUTPUT_TARGETS.has(w.text))) return `tee writes "${w.text}"`;
@@ -592,15 +498,15 @@ const TOOL_CHECKERS: Record<string, ToolChecker> = {
 		return !act || act.text === "" || act.text === "-" ? undefined : scanNested(act.text, d);
 	},
 	eval: (a, d) => { const r = a[0]?.text === "--" ? a.slice(1) : a; return r.length === 0 ? undefined : scanNested(r.map((w) => w.text).join(" "), d); },
-	ssh: (a, d, stdin) => {
+	ssh: (a, d, stdin) => onRemote(() => {
 		const p1 = parseOpts(a, SSH_OPTS);
 		if (p1.operands.length === 0) return undefined;
 		const afterHost = p1.operands.slice(1);
 		const remote = afterHost.length === 0 ? [] : p1.sawDoubleDash ? afterHost : parseOpts(afterHost, SSH_OPTS).operands;
 		const remoteCmd = remote.map((w) => w.text).join(" ").trim();
 		if (remoteCmd) { const bad = scanNested(remoteCmd, d); if (bad) return bad; }
-		if (!remoteCmd || isRemoteShellStdin(remoteCmd)) return scanShellStdin(stdin, d);
-	},
+		if (!remoteCmd || isRemoteShellStdin(remoteCmd)) return scanShellStdin(stdin, d, true);
+	}),
 	bash: makeShellChecker("bash"), sh: makeShellChecker("sh"), zsh: makeShellChecker("zsh"),
 	dash: makeShellChecker("dash"), ksh: makeShellChecker("ksh"), fish: makeShellChecker("fish"),
 };
@@ -628,7 +534,8 @@ function checkSimpleCommand(words: Word[], depth: number, stdin: StdinInfo, appe
 			}
 			continue;
 		}
-		if (!appendsArgs && Object.hasOwn(SCRATCH_COMMANDS, cmd) && scratchCommandOk(cmd, cur.slice(start + 1), steps === 0)) return undefined; // a wrapper may change the folder
+		if (!appendsArgs && Object.hasOwn(SCRATCH_COMMANDS, cmd) && scratchCommandOk(cmd, cur.slice(start + 1))) return undefined;
+		if (confined && LOCAL_WRITERS.has(cmd)) return undefined;
 		if (MUTATING_COMMANDS.has(cmd)) return cmd;
 		return Object.hasOwn(TOOL_CHECKERS, cmd) ? TOOL_CHECKERS[cmd](cur.slice(start + 1), depth, curStdin) : undefined;
 	}
@@ -680,7 +587,7 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 		i++;
 		let body = "";
 		while (i < src.length) {
-			if (src[i] === "`") { i++; inSubshell(() => scanShellInner(body, d + 1, "command")); return; }
+			if (src[i] === "`") { i++; scanShellInner(body, d + 1, "command"); return; }
 			if (src[i] === "\\") {
 				if (i + 1 >= src.length) fail("could not parse: unterminated backtick");
 				const n = src[i + 1];
@@ -716,10 +623,10 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 			if (tryConsumeDoubleParen(3, d, queue)) return { matched: true, hasExpansion: true, hasCmdSubst: false };
 			if (++backtracks > MAX_BACKTRACKS) fail("could not parse: ambiguous nested parentheses");
 			i = savedI; queue.length = savedQ;
-			checkDepth(d + 1); i += 2; inSubshell(() => parseList(")", d + 1, [], true));
+			checkDepth(d + 1); i += 2; parseList(")", d + 1, [], true);
 			return { matched: true, hasExpansion: true, hasCmdSubst: true };
 		}
-		if (ch === "$" && src[i + 1] === "(") { checkDepth(d + 1); i += 2; inSubshell(() => parseList(")", d + 1, [], true)); return { matched: true, hasExpansion: true, hasCmdSubst: true }; }
+		if (ch === "$" && src[i + 1] === "(") { checkDepth(d + 1); i += 2; parseList(")", d + 1, [], true); return { matched: true, hasExpansion: true, hasCmdSubst: true }; }
 		if (ch === "$" && src[i + 1] === "{") return { matched: true, hasExpansion: true, hasCmdSubst: consumeParamExpansion(d, queue, quotes !== "all") };
 		if (ch === "`") { consumeBacktick(quotes === "double-only", d); return { matched: true, hasExpansion: true, hasCmdSubst: true }; }
 		return { matched: false };
@@ -785,11 +692,9 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 				body += line + "\n";
 			}
 			if (!closed) fail(`could not parse: unterminated heredoc (${hd.delim})`);
-			if (hd.execAsShell) withoutScratch(() => inSubshell(() => scanShellInner(body, d + 1, "command")));
-			else if (!hd.quoted) inSubshell(() => {
-				track = newTrack(NOTHING); // its $(...) ran with the command it belongs to, before what follows on that line
-				scanShellInner(body, d + 1, "heredoc");
-			});
+			const run = () => withoutScratch(() => scanShellInner(body, d + 1, "command"));
+			if (hd.execAsShell) hd.remote ? onRemote(run) : run();
+			else if (!hd.quoted) scanShellInner(body, d + 1, "heredoc");
 		}
 	};
 
@@ -801,7 +706,7 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 		while (i < src.length) {
 			const ch = src[i];
 			if ((ch === "<" || ch === ">") && src[i + 1] === "(") {
-				checkDepth(d + 1); i += 2; inSubshell(() => parseList(")", d + 1, [], true));
+				checkDepth(d + 1); i += 2; parseList(")", d + 1, [], true);
 				started = isProcSub = hasExpansion = true; text += "/dev/fd/procsub"; continue;
 			}
 			if (ch === "(" && isAssignment && i === eqPos + 1) {
@@ -906,7 +811,7 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 		if (!target) fail(`could not parse: missing redirection target after ${op}`);
 		if (op === "<<" || op === "<<-") { const hd: PendingHeredoc = { delim: target.text, stripTabs: op === "<<-", quoted: target.quoted }; queue.push(hd); stdin.heredocs.push(hd); return; }
 		if (op === "<<<") { stdin.hereStrings.push(target); return; }
-		if (op === "<" || op === "<&") return;
+		if (op === "<" || op === "<&" || confined) return;
 		if (op === ">&") { if ((!target.hasExpansion && (SAFE_OUTPUT_TARGETS.has(target.text) || /^(?:\d+-?|-)$/.test(target.text))) || inScratch(target)) return; fail(`redirects output to "${target.text}"`); }
 		if (op === "<>") { if (target.hasExpansion || target.text !== "/dev/null") fail(`redirects read/write to "${target.text}"`); return; }
 		if (!target.isProcSub && (target.hasExpansion || !SAFE_OUTPUT_TARGETS.has(target.text)) && !inScratch(target)) fail(`redirects output to "${target.text}"`);
@@ -914,17 +819,10 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 
 	const parseList = (stopAt: ")" | "case-end" | undefined, d: number, queue: PendingHeredoc[], drainAtClose: boolean): boolean => {
 		let words: Word[] = [], stdin: StdinInfo = { piped: false, hereStrings: [], heredocs: [] };
-		let redir = false, mayFail = false; // the command has a redirection; one other than to /dev/null
 		const flush = (nextPiped = false) => {
-			if (words.length > 0) {
-				const bad = checkSimpleCommand(words, d, stdin);
-				if (bad) fail(bad);
-				follow(words, stdin.piped || nextPiped, mayFail);
-			}
+			if (words.length > 0) { const bad = checkSimpleCommand(words, d, stdin); if (bad) fail(bad); }
 			words = []; stdin = { piped: nextPiped, hereStrings: [], heredocs: [] };
-			redir = mayFail = false;
 		};
-		let joins = false; // right after `&&`, `||` or `|`: a newline does not end the list there
 		while (true) {
 			skipHoriz();
 			if (i >= src.length) {
@@ -935,37 +833,17 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 			}
 			const ch = src[i];
 			if (ch === "#") { const nl = src.indexOf("\n", i); i = nl < 0 ? src.length : nl; continue; }
-			if (ch === "\n") {
-				if (!joins) { flush(); endList(); }
-				i++;
-				if (queue.length > 0) consumeHeredocs(queue, d);
-				continue;
-			}
-			joins = false;
+			if (ch === "\n") { flush(); i++; if (queue.length > 0) consumeHeredocs(queue, d); continue; }
 			if (ch === ";") {
 				flush();
-				endList();
 				if (src[i + 1] === ";" || src[i + 1] === "&") {
 					if (stopAt !== "case-end") fail(`could not parse: unexpected ${src.slice(i, i + 2)}`);
 					i += src[i + 1] === ";" && src[i + 2] === "&" ? 3 : 2; return false;
 				}
 				i++; continue;
 			}
-			if (ch === "|") {
-				flush(src[i + 1] !== "|");
-				if (src[i + 1] === "|" && !track.open) { track.now = track.sure; track.first = false; track.either = true; }
-				i += src[i + 1] === "|" || src[i + 1] === "&" ? 2 : 1;
-				joins = true;
-				continue;
-			}
-			if (ch === "&" && src[i + 1] !== ">") {
-				flush();
-				if (src[i + 1] !== "&") endList(true);
-				else if (!track.open) track.first = false;
-				joins = src[i + 1] === "&";
-				i += joins ? 2 : 1;
-				continue;
-			}
+			if (ch === "|") { flush(src[i + 1] !== "|"); i += src[i + 1] === "|" || src[i + 1] === "&" ? 2 : 1; continue; }
+			if (ch === "&" && src[i + 1] !== ">") { flush(); i += src[i + 1] === "&" ? 2 : 1; continue; }
 			if (ch === ")") {
 				flush();
 				if (stopAt !== ")") fail("could not parse: unexpected ')'");
@@ -979,23 +857,14 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 					if (++backtracks > MAX_BACKTRACKS) fail("could not parse: ambiguous nested parentheses");
 					i = savedI; queue.length = savedQ;
 				}
-				if (words.length > 0) lost(); // a function
 				if (words.length === 1 && src[i + 1] === ")") { words = []; i += 2; continue; }
-				flush(); checkDepth(d + 1); i++; inSubshell(() => parseList(")", d + 1, queue, false)); continue;
+				flush(); checkDepth(d + 1); i++; parseList(")", d + 1, queue, false); continue;
 			}
-			if (startsRedir()) {
-				const from = i;
-				parseRedir(queue, d, stdin);
-				redir = true;
-				if (!/^(?:[0-9]|&)?>>?[ \t]*\/dev\/null$/.test(src.slice(from, i))) mayFail = true;
-				continue;
-			}
+			if (startsRedir()) { parseRedir(queue, d, stdin); continue; }
 			const w = readWord(d, queue);
 			if (!w) fail("could not parse: unexpected character");
 			if (words.length === 0 && !w.quoted) {
 				if (stopAt === "case-end" && w.text === "esac") return true;
-				if (redir && KEYWORDS.has(w.text)) lost(); // to bash it is a command's name there
-				followKeyword(w.text);
 				if (w.text === "[[") { consumeDoubleBracket(queue, d); continue; }
 				if (w.text === "case") { consumeCase(queue, d); continue; }
 				if (w.text === "coproc") fail("coproc is not supported in read-only sessions");
@@ -1003,7 +872,7 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 					for (let m; (m = /^[ \t]+(-p|--)(?=[ \t\r\n;&|()]|$)/.exec(src.slice(i, i + 8))); ) { i += m[0].length; if (m[1] === "--") break; }
 					continue;
 				}
-				if (w.text === "{" || w.text === "}" || w.text === "fi" || w.text === "done" || LEADING_KEYWORDS.has(w.text)) continue;
+				if (w.text === "{" || w.text === "}" || LEADING_KEYWORDS.has(w.text)) continue;
 				if (w.text === "function") { skipHoriz(); if (!readWord(d, queue)) fail("could not parse: missing function name"); skipHoriz(); if (src[i] === "(" && src[i + 1] === ")") i += 2; continue; }
 			}
 			words.push(w);
@@ -1017,9 +886,10 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 /**
  * Returns a short reason why `cmd` is mutating (or could not be parsed safely) in a read-only
  * session, or `undefined` when the command is read-only. Never throws. `opts.scratch`: the
- * session's scratch folder, where writes are allowed (see the header).
+ * session's scratch folder, where writes are allowed; `opts.confined`: the system limits the
+ * command's writes to it (both: see the header).
  */
-export function mutatingReason(cmd: string, opts?: { scratch?: string }): string | undefined {
+export function mutatingReason(cmd: string, opts?: { scratch?: string; confined?: boolean }): string | undefined {
 	let real: string | undefined;
 	// The folder itself must be a directory, not a symlink (its parents may be: /var -> /private/var).
 	try { if (opts?.scratch && path.isAbsolute(opts.scratch) && lstatSync(opts.scratch).isDirectory()) real = realpathSync(opts.scratch); } catch {}
@@ -1028,18 +898,8 @@ export function mutatingReason(cmd: string, opts?: { scratch?: string }): string
 	const named = cmd.replace(/\$DECKHAND_SCRATCH(?![A-Za-z0-9_])|\$\{DECKHAND_SCRATCH\}/g, "").includes("DECKHAND_SCRATCH");
 	if (named || /\bIFS\b/.test(cmd)) real = undefined;
 	scratch = real ? { given: trimSlash(path.normalize(opts!.scratch!)), real } : undefined;
-	track = newTrack(NOTHING);
-	try {
-		const reason = scanShell(cmd, 0);
-		if (reason === undefined || !scratch || !canFollow(cmd)) return reason;
-		tracking = true;
-		whole = cmd;
-		track = newTrack(NOTHING);
-		return scanShell(cmd, 0) === undefined && !track.open ? undefined : reason;
-	} finally {
-		scratch = undefined;
-		tracking = false;
-	}
+	confined = opts?.confined === true;
+	try { return scanShell(cmd, 0); } finally { scratch = undefined; confined = false; }
 }
 
 /** Whether `cmd` is mutating (or fails closed) for a read-only session. */

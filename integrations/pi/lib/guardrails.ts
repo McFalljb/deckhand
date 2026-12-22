@@ -11,11 +11,13 @@
  *   or weaken what the global file enabled (a repo or an agent could write it). `ask` confirms
  *   with a UI; without one (print/json mode, subagent children) it blocks. Bad config warns once
  *   and keeps the valid rules.
- * - In read-only sessions blocks file edits and mutating bash commands (always on).
+ * - Read-only sessions (always on) change files only in their scratch folder. `write` and `edit` are
+ *   checked by path (scratchWriteRefusal). Each `bash` command runs confined by the operating system
+ *   where it can be (lib/confine.ts); the text guard (lib/shell-scanner.ts) then only answers early
+ *   for commands that act elsewhere. Where it can't, the text guard alone refuses mutating commands.
  * - Gives every session (pi tabs and subagent children, writers too) a private scratch folder
  *   (makeScratch, 0700). Its shells get it as DECKHAND_SCRATCH and TMPDIR (scratchPrefix for bash,
- *   scratchEnv for bash_bg and monitor); a read-only session's bash may write there
- *   (lib/shell-scanner.ts).
+ *   scratchEnv for bash_bg and monitor).
  * - Redacts secret-shaped strings from tool output before the model sees it (always on).
  * - Sibling tool calls in one message (lib/tool-batch.ts, always on, even when the rules step back):
  *   a read that races a sibling bash creating its file waits and reads again; a subagent whose cwd a
@@ -25,8 +27,8 @@
  *
  * Entry point: extensions/guardrails/index.ts (read-only when PI_KIT_READONLY=1).
  *
- * Pattern matching on shell text is bypassable (aliases, scripts, eval, base64). For a real
- * boundary run pi in a container or VM; see pi's docs/security.md and docs/containerization.md.
+ * Pattern matching on shell text (the command rules, and the text guard where nothing confines the
+ * command) is bypassable (aliases, scripts, eval, base64). For a real boundary run pi in a container or VM; see pi's docs/security.md and docs/containerization.md.
  * Commands the user types with `!` go through user_bash, not tool_call, and are not gated.
  */
 
@@ -34,8 +36,9 @@ import { chmodSync, closeSync, constants, fstatSync, lstatSync, lutimesSync, mkd
 import os from "node:os";
 import path from "node:path";
 // Type-only import, so the pure functions here load under plain node for test/unit.test.ts.
-import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP, loadedCommands, parseClaim } from "./claims.ts";
+import { type Confine, confinement, READ_ONLY_HINT, realScratch, scratchWriteRefusal, shellQuote } from "./confine.ts";
 import { isMutatingCommand, mutatingReason } from "./shell-scanner.ts";
 import { registerToolBatch } from "./tool-batch.ts";
 
@@ -342,16 +345,19 @@ export const MAX_TESTED = 64 * 1024;
 // scratch folder may answer.
 const SCRATCH_WRITE_REASON = /^(?:redirects |tee writes |(?:mkdir|rm|cp|touch)$)/;
 const SCRATCH_HINT = 'write scratch files under $DECKHAND_SCRATCH (absolute paths, e.g. > "$DECKHAND_SCRATCH/out.txt")';
+// How a program reports a write the system refused (macOS; bwrap; Node and npm).
+const WRITE_DENIED = /Operation not permitted|Read-only file system|\b(?:EPERM|EROFS)\b/;
 const SCRATCH_MAX_AGE_MS = 7 * 86400_000;
 
 /**
  * Pure verdict for one shell command against the active rules: a block reason, or the reasons it
  * needs confirmation. Read-only sessions block mutating commands whatever the rules say, except
- * writes under `scratch` (the session's scratch folder, makeScratch).
+ * writes under `scratch` (the session's scratch folder, makeScratch); `confined`: the command will
+ * run with its writes limited to it, so local ones are not refused here.
  */
-export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = [], scratch?: string): { block?: string; confirm: string[] } {
+export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = [], scratch?: string, confined = false): { block?: string; confirm: string[] } {
 	if (readonly) {
-		const reason = mutatingReason(cmd, { scratch });
+		const reason = mutatingReason(cmd, { scratch, confined });
 		if (reason) {
 			const clean = redact(reason, true).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 			const clipped = clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
@@ -372,10 +378,10 @@ export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = [
  * tools in extensions/shell). Returns a block reason, or undefined when the command may run.
  * Rules come from the config files (configPaths), read again for each command.
  */
-export async function checkCommand(cmd: string, readonly: boolean, ctx: Pick<ExtensionContext, "hasUI" | "ui" | "cwd">, scratch?: string): Promise<string | undefined> {
+export async function checkCommand(cmd: string, readonly: boolean, ctx: Pick<ExtensionContext, "hasUI" | "ui" | "cwd">, scratch?: string, confined = false): Promise<string | undefined> {
 	const { rules, warnings } = loadRules(configPaths(ctx.cwd));
 	warnOnce(warnings, ctx);
-	const v = commandVerdict(cmd, readonly, rules, scratch);
+	const v = commandVerdict(cmd, readonly, rules, scratch, confined);
 	if (v.block) return v.block;
 	if (v.confirm.length === 0) return undefined;
 	const why = v.confirm.join("; ");
@@ -387,7 +393,7 @@ export async function checkCommand(cmd: string, readonly: boolean, ctx: Pick<Ext
 /** Text for /guardrails: the files read, the active rules and where each came from. */
 export function describeRules(files: string[], rules: Rule[], warnings: string[], readonly: boolean): string {
 	const out = [`Guardrails config (global, then project; the project file can only add or tighten): ${files.join(", ")}`];
-	if (readonly) out.push("Read-only session: mutating commands and file edits are blocked.");
+	if (readonly) out.push("Read-only session: files can be changed only in its scratch folder ($DECKHAND_SCRATCH); mutating commands are blocked.");
 	if (rules.length === 0) out.push("No command rules are on: no command asks or is blocked.");
 	else for (const r of rules) out.push(`- ${r.action} ${r.name}: ${r.reason} [${r.source}]`);
 	if (warnings.length) out.push("Warnings:", ...warnings.map((w) => `- ${w}`));
@@ -494,7 +500,7 @@ export function scratchEnv(sessionId: string | undefined): Record<string, string
  * its commands on another machine).
  */
 function scratchPrefix(dir: string): string {
-	const q = `'${dir.replaceAll("'", `'\\''`)}'`;
+	const q = shellQuote(dir);
 	return `export DECKHAND_SCRATCH=${q}; [ ! -d ${q} ] || export TMPDIR=${q}; `;
 }
 
@@ -512,6 +518,30 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 	let told = false; // the step-back notice was shown
 	let redactedHere = false; // this session's redaction hid something (markerWrite)
 	let scratch: string | undefined; // makeScratch's folder
+	let confine: Confine | undefined; // how a read-only session's commands are limited to it (lib/confine.ts)
+	let confineAsked = false;
+	const confinedCalls = new Set<string>(); // running ones, by tool call id
+
+	/** The real scratch folder when this command can run confined to it. Finds out how at the first one, and says once when it can't. */
+	const confinedTo = (ctx: ExtensionContext): string | undefined => {
+		if (!readonly) return undefined;
+		const real = scratch && realScratch(scratch);
+		if (!confineAsked) {
+			confineAsked = true;
+			// pi's own bash runs on this machine; another extension's may not
+			let builtin = false;
+			try {
+				builtin = pi.getAllTools().find((t) => t.name === "bash")?.sourceInfo?.source === "builtin";
+			} catch {}
+			confine = real && builtin ? confinement(real) : undefined;
+			if (!confine) {
+				const note = "Deckhand guardrails: this read-only session's commands can't be confined by the operating system here; they are checked by their text instead, which is best effort.";
+				if (ctx.hasUI) ctx.ui.notify(note, "warning");
+				else console.error(note);
+			}
+		}
+		return confine && real;
+	};
 	pi.events.on(CAPS_CLAIM, (c) => {
 		const claim = parseClaim(c);
 		if (claim?.capability === GUARDRAILS_CAP) yielded ||= `${claim.owner} provides guardrails`;
@@ -550,30 +580,35 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		const blocked = await gate(event, ctx);
+		if (scratch && event.toolName === "bash") scratch = keepScratch(scratch);
+		const confined = event.toolName === "bash" && (standing() || forceReadOnly) ? confinedTo(ctx) : undefined;
+		const blocked = await gate(event, ctx, confined);
 		// Not next to another guardrails extension, whose rules would then judge our prefix too.
 		if (!blocked && scratch && event.toolName === "bash" && (standing() || forceReadOnly)) {
 			const input = event.input as { command?: unknown };
-			input.command = scratchPrefix(scratch) + String(input.command ?? ""); // pi runs this copy; the transcript keeps the agent's
+			const command = String(input.command ?? "");
+			if (confined) confinedCalls.add(event.toolCallId);
+			// npm (npx) can't run without a cache it may write
+			input.command = scratchPrefix(scratch) + (confined && confine ? `export npm_config_cache="$DECKHAND_SCRATCH/.npm"; ${confine(command, confined)}` : command); // pi runs this copy; the transcript keeps the agent's
 		}
 		return blocked;
 	});
 
-	async function gate(event: ToolCallEvent, ctx: ExtensionContext): Promise<{ block: true; reason: string } | undefined> {
+	async function gate(event: ToolCallEvent, ctx: ExtensionContext, confined?: string): Promise<{ block: true; reason: string } | undefined> {
 		// Forced read-only entry points (extensions/guardrails/readonly.ts for read-only subagents)
 		// never yield read-only blocking to an ambient non-readonly guardrails extension.
 		if (forceReadOnly && readonly) {
 			if (event.toolName === "edit" || event.toolName === "write") {
-				return { block: true, reason: "This is a read-only session; file changes are not allowed." };
+				const refusal = scratchWriteRefusal((event.input as { path?: unknown }).path, scratch);
+				if (refusal) return { block: true, reason: refusal };
 			}
 			if (SHELL_TOOLS.has(event.toolName)) {
 				return { block: true, reason: "This is a read-only session; background shell tools are not allowed." };
 			}
 		}
-		if (scratch && event.toolName === "bash") scratch = keepScratch(scratch);
 		if (!standing()) {
 			if (forceReadOnly && readonly && event.toolName === "bash") {
-				const v = commandVerdict(String((event.input as { command?: unknown }).command ?? ""), true, [], scratch);
+				const v = commandVerdict(String((event.input as { command?: unknown }).command ?? ""), true, [], scratch, confined !== undefined);
 				if (v.block) return { block: true, reason: v.block };
 			}
 			return undefined;
@@ -581,18 +616,28 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 		const marker = markerWrite(event.toolName, event.input, redactedHere);
 		if (marker) return { block: true, reason: marker };
 		if (readonly && (event.toolName === "edit" || event.toolName === "write")) {
-			return { block: true, reason: "This is a read-only session; file changes are not allowed." };
+			const refusal = scratchWriteRefusal((event.input as { path?: unknown }).path, scratch);
+			return refusal ? { block: true, reason: refusal } : undefined;
 		}
 		if (readonly && SHELL_TOOLS.has(event.toolName)) {
 			return { block: true, reason: "This is a read-only session; background shell tools are not allowed." };
 		}
 
 		if (event.toolName !== "bash") return undefined;
-		const reason = await checkCommand(String((event.input as { command?: unknown }).command ?? ""), readonly, ctx, scratch);
+		const reason = await checkCommand(String((event.input as { command?: unknown }).command ?? ""), readonly, ctx, scratch, confined !== undefined);
 		return reason ? { block: true, reason } : undefined;
 	}
 
 	pi.on("tool_result", async (event, ctx) => {
+		// The system's refusal does not say why: tell the agent.
+		if (confinedCalls.delete(event.toolCallId) && event.content.some((part) => part.type === "text" && WRITE_DENIED.test(part.text))) {
+			event.content = [...event.content, { type: "text", text: `[${READ_ONLY_HINT}]` }];
+			return (await redactResult(event, ctx)) ?? { content: event.content, structuredContent: event.structuredContent };
+		}
+		return redactResult(event, ctx);
+	});
+
+	async function redactResult(event: ToolResultEvent, ctx: ExtensionContext) {
 		if (!standing()) return undefined;
 		// Shell output files hold raw command output, so reading one is redacted like bash output.
 		const p = (event.input as { path?: unknown }).path;
@@ -610,5 +655,5 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 		const structuredContent =
 			event.structuredContent === undefined ? undefined : JSON.parse(redact(JSON.stringify(event.structuredContent), assignments));
 		return { content, structuredContent };
-	});
+	}
 }

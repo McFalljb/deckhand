@@ -1,0 +1,136 @@
+// The shipped shortcuts (`keys.json`) and what each does, by menu. A panel cannot read files, so this is a
+// copy: settings.test.ts holds it to `keys.json`, and the labels to the window's own table of actions.
+
+/** @type {[string, [import("deckhand").ActionId, string, string][]][]} */
+export const SHORTCUTS = [
+  [
+    "View",
+    [
+      ["palette", "Search or run a command", "cmd-k"],
+      ["shortcuts", "Keyboard shortcuts", "cmd-/"],
+      ["toggle_left", "Toggle left column", "cmd-b"],
+      ["toggle_right", "Toggle right panels", "alt-cmd-b"],
+      ["attention_view", "Toggle Attention view", "alt-cmd-."],
+      ["deck_view", "Toggle Deck view", "shift-cmd-\\"],
+    ],
+  ],
+  [
+    "Projects",
+    [
+      ["filter", "Filter projects and sessions", "alt-shift-cmd-f"],
+      ["open_folder", "Open in IDE…", "cmd-o"],
+    ],
+  ],
+  [
+    "Sessions",
+    [
+      ["new_menu", "New…", "cmd-n"],
+      ["new_session", "New session", "shift-cmd-n"],
+      ["peek_next_needing_you", "Peek at next needing you", "ctrl-alt-cmd-a"],
+      ["next_needing_you", "Next needing you", "alt-cmd-a"],
+      ["prev_needing_you", "Previous needing you", "alt-shift-cmd-a"],
+      ["mark_all_read", "Mark all sessions as read", "alt-shift-cmd-u"],
+      ["next_session", "Next session", "alt-cmd-down"],
+      ["prev_session", "Previous session", "alt-cmd-up"],
+      ["session_1", "Go to open session 1", "alt-cmd-1"],
+      ["session_2", "Go to open session 2", "alt-cmd-2"],
+      ["session_3", "Go to open session 3", "alt-cmd-3"],
+      ["session_4", "Go to open session 4", "alt-cmd-4"],
+      ["session_5", "Go to open session 5", "alt-cmd-5"],
+      ["session_6", "Go to open session 6", "alt-cmd-6"],
+      ["recent_session", "Recent session", "alt-cmd-`"],
+      ["least_recent_session", "Least recent session", "alt-shift-cmd-`"],
+      ["mark_unread", "Mark as unread", "shift-cmd-u"],
+    ],
+  ],
+  [
+    "Tabs",
+    [
+      ["new_shell_tab", "New shell tab", "cmd-t"],
+      ["new_claude_tab", "New Claude tab", "alt-cmd-t"],
+      ["close_tab", "Close tab", "cmd-w"],
+      ["reopen_closed_tab", "Reopen closed tab", "shift-cmd-t"],
+      ["tab_1", "Tab 1", "cmd-1"],
+      ["tab_2", "Tab 2", "cmd-2"],
+      ["tab_3", "Tab 3", "cmd-3"],
+      ["tab_4", "Tab 4", "cmd-4"],
+      ["tab_5", "Tab 5", "cmd-5"],
+      ["tab_6", "Tab 6", "cmd-6"],
+      ["tab_7", "Tab 7", "cmd-7"],
+      ["tab_8", "Tab 8", "cmd-8"],
+      ["tab_9", "Tab 9", "cmd-9"],
+      ["next_tab", "Next tab", "shift-cmd-]"],
+      ["prev_tab", "Previous tab", "shift-cmd-["],
+    ],
+  ],
+  [
+    "Panes",
+    [
+      ["split_right", "Split pane right", "cmd-d"],
+      ["split_down", "Split pane down", "shift-cmd-d"],
+      ["close_pane", "Close pane (its tabs stay)", "shift-cmd-w"],
+      ["zoom_pane", "Zoom pane", "shift-cmd-enter"],
+      ["focus_pane_left", "Focus pane left", "ctrl-cmd-left"],
+      ["move_tab_left", "Move tab to the pane left", "ctrl-shift-cmd-left"],
+      ["focus_pane_right", "Focus pane right", "ctrl-cmd-right"],
+      ["move_tab_right", "Move tab to the pane right", "ctrl-shift-cmd-right"],
+      ["focus_pane_up", "Focus pane up", "ctrl-cmd-up"],
+      ["move_tab_up", "Move tab to the pane above", "ctrl-shift-cmd-up"],
+      ["focus_pane_down", "Focus pane down", "ctrl-cmd-down"],
+      ["move_tab_down", "Move tab to the pane below", "ctrl-shift-cmd-down"],
+    ],
+  ],
+  [
+    "Files",
+    [
+      ["open_file", "Open file…", "cmd-p"],
+      ["show_files", "Files", "shift-cmd-e"],
+      ["search_project", "Search in project…", "shift-cmd-f"],
+    ],
+  ],
+  [
+    "Editor",
+    [
+      ["markdown_preview", "Markdown preview", "shift-cmd-v"],
+      ["save_file", "Save", "cmd-s"],
+      ["find_in_file", "Find in file", "cmd-f"],
+      ["goto_symbol", "Go to symbol…", "shift-cmd-o"],
+      ["goto_line", "Go to line…", "cmd-l"],
+      ["select_all_occurrences", "Select all occurrences", "shift-cmd-l"],
+    ],
+  ],
+  [
+    "Terminal",
+    [
+      ["term_prev_prompt", "Previous prompt", "shift-cmd-up"],
+      ["term_next_prompt", "Next prompt", "shift-cmd-down"],
+    ],
+  ],
+  [
+    "Atlas",
+    [
+      ["toggle_agent", "Toggle Atlas", "cmd-j"],
+    ],
+  ],
+  [
+    "Appearance",
+    [
+      ["text_bigger", "Bigger text", "cmd-+"],
+      ["text_smaller", "Smaller text", "cmd--"],
+      ["text_reset", "Actual text size", "cmd-0"],
+    ],
+  ],
+  [
+    "Settings",
+    [
+      ["settings", "Settings…", "cmd-,"],
+    ],
+  ],
+  [
+    "Deckhand",
+    [
+      ["quit", "Quit Deckhand", "cmd-q"],
+      ["inspect_ui", "Inspect UI", "alt-cmd-u"],
+    ],
+  ],
+];

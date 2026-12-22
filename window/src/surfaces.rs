@@ -204,6 +204,16 @@ struct CommentRow {
     what: String,
     text: String,
     crop: String,
+    resolved: bool,
+}
+
+/// A comment that waits to be sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub id: u64,
+    /// what it is on
+    pub what: String,
+    pub text: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -261,6 +271,9 @@ struct TabRow {
     /// a union: its one variant's name and fields
     kind: Option<BTreeMap<String, KindRow>>,
     live: LiveRow,
+    agent: String,
+    question: bool,
+    waiting: bool,
 }
 
 /// The fields of every kind that are needed here.
@@ -1487,6 +1500,25 @@ impl Surfaces {
     /// What shows the tab. None: State has no such tab.
     pub fn kind(&self, tab_id: u64) -> Option<SurfaceKind> {
         self.state.tab(tab_id).map(TabRow::surface)
+    }
+
+    /// The session's comments that wait to be sent.
+    pub fn comments_of(&self, session: u64) -> Vec<Comment> {
+        let rows = self.state.sessions.iter().filter(|s| s.id == session).flat_map(|s| &s.comments).filter(|c| !c.resolved);
+        rows.map(|c| Comment { id: c.id, what: c.what.clone(), text: c.text.clone() }).collect()
+    }
+
+    /// What the session's agents do, in a word.
+    pub fn agents_of(&self, session: u64) -> &'static str {
+        let tabs = self.state.tabs.get(&session).map_or(&[][..], Vec::as_slice);
+        let any = |agent: &str| tabs.iter().any(|t| t.agent == agent);
+        match () {
+            () if any("working") => "Working",
+            () if tabs.iter().any(|t| t.question || t.waiting) => "Needs you",
+            () if any("error") => "Error",
+            () if any("idle") => "Idle",
+            () => "Linked",
+        }
     }
 
     /// The tab that has the user's focus in the session on screen (0: none).

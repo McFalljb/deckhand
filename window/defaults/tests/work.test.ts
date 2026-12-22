@@ -929,7 +929,8 @@ describe("the header", () => {
     await press("ide");
     expect((store.getState() as any).ui.ide_open).toBe(false);
     await press("inspector");
-    expect(ran).toEqual(["toggle_right"]);
+    await press("inspect-ui");
+    expect(ran).toEqual(["toggle_right", "inspect_ui"]);
     await press("pin");
     putSession({ pinned: true });
     await press("pin");
@@ -1038,7 +1039,7 @@ describe("the header", () => {
     expect(["rename", "pin"].filter(has)).toEqual([]);
     await press("session-menu");
     expect(items().map((one) => one.id)).toEqual(["restart"]);
-    expect(["ide", "inspector"].every(has)).toBe(true);
+    expect(["ide", "inspector", "inspect-ui"].every(has)).toBe(true);
   });
 });
 

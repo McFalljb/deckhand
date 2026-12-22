@@ -124,6 +124,43 @@ impl RenderOnce for DrawnSelect {
     }
 }
 
+/// What a component draws over the window now, wherever it is described.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Layer {
+    /// A dialog, deferred with this priority.
+    Over(usize),
+    /// The list of a dropdown.
+    Popup,
+}
+
+impl Layer {
+    pub fn of(name: &str, request: &mut MaterializeRequest<'_>, said: &Said) -> Option<Self> {
+        let state = said.arg(0);
+        match name {
+            "FormModal" | "FormSheet" | "ConfirmModal" => {
+                let (overlays, open) = request.with_state(state?, |slot: &OverlaySlot| (slot.overlays.clone(), *slot.open.borrow())).ok()?;
+                request.with_window_app(|_, cx| Ok(overlays.read(cx).stack().layers().iter().position(|layer| Some(layer.id) == open))).ok()?
+            }
+            "CommandPalette" => {
+                let palette = request.with_state(state?, |slot: &PaletteSlot| slot.palette.clone()).ok()?;
+                request
+                    .with_window_app(|window, cx| {
+                        let overlays = overlays(window, cx).map_err(anyhow::Error::msg)?;
+                        Ok(overlays.read(cx).stack().layers().iter().rposition(|layer| layer.kind == OverlayKind::Palette).filter(|_| palette.read(cx).is_open()))
+                    })
+                    .ok()?
+            }
+            "Select" => {
+                let (state, button) = request.with_state(state?, |slot: &SelectSlot| (slot.state.clone(), slot.button.clone())).ok()?;
+                return request.with_window_app(|_, cx| Ok(state.focus_handle(cx) != button)).ok()?.then_some(Self::Popup);
+            }
+            _ => None,
+        }
+        // (as `overlay_layer` in the kit has it)
+        .map(|depth| Self::Over(depth + 1))
+    }
+}
+
 fn overlays(window: &Window, cx: &App) -> Result<Entity<Overlays>, String> {
     cx.try_global::<WindowOverlays>().and_then(|all| all.0.get(&window.window_handle().window_id())?.upgrade()).ok_or_else(|| "this window has no overlays".into())
 }

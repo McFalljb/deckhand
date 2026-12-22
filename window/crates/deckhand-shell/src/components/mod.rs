@@ -10,7 +10,7 @@ mod controls;
 mod shells;
 mod states;
 
-pub(crate) use states::{OpenSelects, WindowOverlays};
+pub(crate) use states::{Layer, OpenSelects, WindowOverlays};
 
 use std::{
     ops::Deref,
@@ -23,6 +23,8 @@ use gpui_shell::{
     ComponentRegistry, ConstructorDescriptor, FrozenComponentRegistry, MaterializeRequest, MethodDescriptor,
     anyhow::{self, Context as _},
 };
+
+use crate::inspect;
 
 /// The module a script imports them from.
 pub(crate) const MODULE: &str = "deckhand-ui";
@@ -56,7 +58,8 @@ type Arg = ArgumentDescriptor;
 type Build = fn(Built) -> anyhow::Result<AnyElement>;
 
 fn component(name: &'static str, docs: &'static str, arguments: Vec<Arg>, methods: Vec<MethodDescriptor>, build: Build) -> ComponentDescriptor {
-    ComponentDescriptor::new(name, Arc::new(Materializer(build))).with_constructors(vec![ConstructorDescriptor::new(name, arguments, record)]).with_methods(methods).with_documentation(docs)
+    let materializer = Materializer { name, arguments: arguments.iter().map(Arg::name).collect(), build };
+    ComponentDescriptor::new(name, Arc::new(materializer)).with_constructors(vec![ConstructorDescriptor::new(name, arguments, record)]).with_methods(methods).with_documentation(docs)
 }
 
 fn method(name: &'static str, docs: &'static str, arguments: Vec<Arg>) -> MethodDescriptor {
@@ -117,13 +120,20 @@ fn on_click() -> MethodDescriptor {
 
 // ---- building one ----
 
-struct Materializer(Build);
+struct Materializer {
+    name: &'static str,
+    /// Its constructor's.
+    arguments: Vec<&'static str>,
+    build: Build,
+}
 
 impl ComponentMaterializer for Materializer {
-    fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
+    fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
         let made = request.payload().clone();
         let calls = request.methods().map(|call| (call.name(), call.payload().clone())).collect();
-        (self.0)(Built { request, said: Said { made, calls } })
+        let said = Said { made, calls };
+        let inspected = inspect::capture(self.name, &self.arguments, &mut request, &said);
+        Ok(inspect::noted(inspected, (self.build)(Built { request, said })?))
     }
 }
 
@@ -134,7 +144,7 @@ struct Built<'a> {
 }
 
 /// What it was made with, and the methods it called.
-struct Said {
+pub(crate) struct Said {
     made: ComponentPayload,
     calls: Vec<(&'static str, ComponentPayload)>,
 }
@@ -186,7 +196,7 @@ impl Said {
     }
 
     /// The constructor's argument, which its schema made sure of.
-    fn arg_text(&self, index: usize) -> SharedString {
+    pub fn arg_text(&self, index: usize) -> SharedString {
         as_text(self.arg(index)).unwrap_or_default()
     }
 
@@ -200,7 +210,7 @@ impl Said {
         self.calls.iter().filter(move |(called, _)| *called == name).map(|(_, payload)| arguments(payload))
     }
 
-    fn text(&self, name: &str) -> Option<SharedString> {
+    pub fn text(&self, name: &str) -> Option<SharedString> {
         as_text(given(self.call(name)?, 0))
     }
 

@@ -3,6 +3,7 @@
 mod columns;
 mod components;
 mod conformance;
+mod inspect;
 mod isolation;
 mod perf;
 mod reload;

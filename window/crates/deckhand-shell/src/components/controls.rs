@@ -221,7 +221,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             "Row",
             "Children in a row, with the theme's spacing. With `on_click` it is a row of a list: it lights up under the pointer, and `selected` marks the chosen one.",
             vec![],
-            spacing_methods().into_iter().chain([aria_label(), selected(), disabled(), on_click()]).collect(),
+            spacing_methods().into_iter().chain([method("id", "An identifier for this row.", vec![text("id")]), aria_label(), selected(), disabled(), on_click()]).collect(),
             |mut built| {
                 let click = built.request.on_click();
                 if click.is_none() {
@@ -429,7 +429,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             let this = ScrollArea::new(built.arg_text(0)).children(built.request.take_children()?);
             built.finish(div().flex_1().min_h_0().size_full().child(this))
         }),
-        component("Tooltip", "What pointing at its children shows.", vec![text("text")], vec![], |built| {
+        component("Tooltip", "What pointing at its children shows.", vec![text("text")], vec![method("id", "An identifier for this tooltip.", vec![text("id")])], |built| {
             let (text, id) = (built.arg_text(0), built.request.element_id().clone());
             built.finish(div().id(id).tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)))
         }),

@@ -1,8 +1,8 @@
 //! Tier 1: layout with the theme's spacing, text, and controls.
 
 use deckhand_kit::{
-    Badge, BrandMark, BrandMarkSize, Button, ButtonVariant, Checkbox, CodeEditor, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea,
-    SearchInput, SectionHeader, SegmentedControl, Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
+    Badge, BrandMark, BrandMarkSize, Button, ButtonVariant, Checkbox, CodeEditor, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea, SearchInput,
+    SectionHeader, SegmentedControl, Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
 };
 use gpui_kit::{
     AnyElement, App, Div, Entity, FontWeight,

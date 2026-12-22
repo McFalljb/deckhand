@@ -709,19 +709,57 @@ describe("the machines", () => {
     expect([sent, fields(), page().target.value(), open()]).toEqual([[{ type: "machine_add", target: "me@nuc", name: "Nook" }], [], "", ["Machines"]]);
   });
 
-  test("an answer that comes after it was closed does nothing to what is typed since", async () => {
-    let late: (answer: any) => void = () => {};
-    answers.machine_add = new Promise((answer) => (late = answer));
-    press("machines-add");
-    page().target.set_value("me@one");
+  /** An answer to `type` that comes when it is called. */
+  const late = (type: string) => {
+    let answer: (answer: any) => void = () => {};
+    answers[type] = new Promise((resolve) => (answer = resolve));
+    return answer;
+  };
+
+  test("an answer that comes after its form was left, or the window closed, does nothing to what is typed since", async () => {
+    for (const leave of [() => press("machines-cancel"), () => (escape(), setUi({ machines_open: true }))]) for (const said of [{ ok: true }, { ok: false, error: "no such host" }]) {
+      await opened("machines");
+      const answer = late("machine_add");
+      press("machines-add");
+      page().target.set_value("me@one");
+      submit();
+      leave();
+      expect(fields()).toEqual([]);
+      press("machines-add");
+      expect(page().target.value()).toBe("");
+      page().target.set_value("me@two");
+      expect([last(top(), "submit_disabled"), last(button("machines-add-go"), "loading")]).toEqual([false, false]);
+      answer(said);
+      await settled();
+      expect([page().target.value(), fields().length, last(top(), "submit_disabled"), texts().includes("no such host")]).toEqual(["me@two", 2, false, false]);
+    }
+  });
+
+  test("a page that opens after the window was closed does not close the next one", async () => {
+    const answer = late("machine_open_page");
+    press("machines-page-7");
+    page().prompt.field.set_value("3000");
     submit();
-    escape();
+    setUi({ machines_open: null }); // by somebody else
     setUi({ machines_open: true });
-    press("machines-add");
-    page().target.set_value("me@two");
-    late({ ok: true });
+    answer({ ok: true });
     await settled();
-    expect([page().target.value(), fields().length, last(top(), "submit_disabled")]).toEqual(["me@two", 2, false]);
+    expect(open()).toEqual(["Machines"]);
+  });
+
+  test("turned on, the form for a first one has the keyboard; not in a window that was closed since", async () => {
+    const none = (v: any) => (off(v), (v.settings.machines.items = []));
+    for (const [leave, focused, adding] of [[() => {}, 1, true], [escape, 0, false], [() => (escape(), setUi({ machines_open: true })), 0, false]] as const) {
+      await opened("machines", none);
+      const answer = late("set_remote_machines");
+      press("machines-on");
+      leave();
+      const before = page().target.focused;
+      change((v) => (v.settings.machines.enabled = true));
+      answer({ ok: true });
+      await settled();
+      expect([page().target.focused - before, page().adding]).toEqual([focused, adding]);
+    }
   });
 
   test("the action to add one opens the form, also when the window is there already", () => {

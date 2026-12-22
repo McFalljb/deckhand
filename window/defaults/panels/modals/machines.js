@@ -22,18 +22,17 @@ export class Machines {
     this.host = host;
     this.modal = OverlayState.new("modal");
     this.prompt = new Prompt();
+    this.adding = false; // the form is asked for; without any machine it is there anyway
+    /** The form as it is now. Left, sent or closed it is another one, which an answer to this one leaves alone. */
+    this.form = { sending: false, problem: "" };
     this.target = InputState.new("user@host");
     this.name = InputState.new("Taken from the address");
     for (const field of [this.target, this.name]) {
       field.on("change", (_, cx) => {
-        this.problem = "";
+        this.form.problem = "";
         cx.notify();
       });
     }
-    this.adding = false; // the form is asked for; without any machine it is there anyway
-    this.sending = false;
-    this.problem = "";
-    this.turn = 0; // which opening this is: an answer to an earlier one is not its own
     this.state = watch(
       host.whileOpen("machines", ({ settings, workspaces, sessions }) => ({ machines: settings.machines, allowed: workspaces.allowed, open: sessions.open })),
       shallow,
@@ -42,14 +41,17 @@ export class Machines {
   }
 
   opened() {
-    this.turn++;
     if (adds(store.getState()) || this.first) this.add();
   }
 
   closed() {
-    this.turn++;
     this.prompt.modal.dismiss();
-    Object.assign(this, { adding: false, sending: false, problem: "" });
+    this.fresh();
+  }
+
+  /** The form is done with, however it ended. */
+  fresh() {
+    Object.assign(this, { adding: false, form: { sending: false, problem: "" } });
     for (const field of [this.target, this.name]) field.set_value("");
   }
 
@@ -69,18 +71,26 @@ export class Machines {
   /** Adds what was typed. The form stays with the reason when the core refuses it. */
   submit(cx) {
     const [target, name] = [this.target.value().trim(), this.name.value().trim()];
-    if (!target || this.sending) return;
-    const { turn } = this;
-    Object.assign(this, { sending: true, problem: "" });
+    const { form } = this;
+    if (!target || form.sending) return;
+    Object.assign(form, { sending: true, problem: "" });
     cx.notify();
     cx.spawn(async (cx) => {
       const { ok, error } = await command({ type: "machine_add", target, ...(name && { name }) });
-      if (turn !== this.turn) return;
-      this.sending = false;
-      if (ok) {
-        this.adding = false;
-        for (const field of [this.target, this.name]) field.set_value("");
-      } else this.problem = error || "Deckhand could not add it";
+      if (form !== this.form) return;
+      if (ok) this.fresh();
+      else Object.assign(form, { sending: false, problem: error || "Deckhand could not add it" });
+      cx.notify();
+    });
+  }
+
+  /** Turns machines on. Without any yet, the form for the first has the keyboard then. */
+  turnOn(cx) {
+    const { form } = this;
+    cx.spawn(async (cx) => {
+      const { ok } = await send({ type: "set_remote_machines", on: true });
+      if (!ok || form !== this.form || !this.first) return;
+      this.add();
       cx.notify();
     });
   }
@@ -122,10 +132,11 @@ export class Machines {
   }
 
   /** `first`: there is no machine yet, and so nothing to go back to. */
-  form(first) {
-    const field = (label, state, hint) => Stack.new().spacing("xs").flex_1().min_w(200).child(Text.new(label).weight("medium")).child(Input.new(state).label(label).invalid(state === this.target && this.problem !== "")).child(note(hint).wrap());
+  addForm(first) {
+    const { sending, problem } = this.form;
+    const field = (label, state, hint) => Stack.new().spacing("xs").flex_1().min_w(200).child(Text.new(label).weight("medium")).child(Input.new(state).label(label).invalid(state === this.target && problem !== "")).child(note(hint).wrap());
     const cancel = Button.new("machines-cancel").label("Cancel").on_click((_, cx) => {
-      this.adding = false;
+      this.fresh();
       cx.notify();
     });
     return group(
@@ -134,19 +145,19 @@ export class Machines {
       inside(
         first && note("Run agents on another Mac or a Linux computer, and work with them from here. Deckhand connects with your own ssh, and installs itself there if it has to.").wrap(),
         Row.new().align("start").spacing("md").flex_wrap().child(field("Address", this.target, "Or a name from ~/.ssh/config.")).child(field("Name", this.name, "Optional.")),
-        this.problem && Text.new(this.problem).size("sm").ink("danger").wrap(),
+        problem && Text.new(problem).size("sm").ink("danger").wrap(),
         Row.new()
           .justify("end")
           .spacing("sm")
           .children(first ? [] : [cancel])
-          .child(Button.new("machines-add-go").label("Add machine").variant("primary").loading(this.sending).disabled(this.target.value().trim() === "" || !this.may("machine_add")).on_click((_, cx) => this.submit(cx))),
+          .child(Button.new("machines-add-go").label("Add machine").variant("primary").loading(sending).disabled(this.target.value().trim() === "" || !this.may("machine_add")).on_click((_, cx) => this.submit(cx))),
       ),
     );
   }
 
   /** Machines are off: none is connected to, and those there were are kept. */
   off(items) {
-    const on = Button.new("machines-on").label("Turn on machines").variant("primary").disabled(!this.may("set_remote_machines")).on_click(() => void send({ type: "set_remote_machines", on: true }).then(({ ok }) => ok && this.first && this.add()));
+    const on = Button.new("machines-on").label("Turn on machines").variant("primary").disabled(!this.may("set_remote_machines")).on_click((_, cx) => this.turnOn(cx));
     return [
       empty("server", "Machines are off", items.length > 0 ? "Deckhand connects to none of them." : "Turn them on to run agents on another computer, and work with them from here.", on),
       items.length > 0 && group("Kept", items.length, items.map(({ name, target }) => row({ icon: Icon.new("server").ink("muted"), name, about: target ?? "" }, StatusPill.new("neutral", "Off")))),
@@ -163,7 +174,7 @@ export class Machines {
     for (const s of open) if (s.machine) sessions.set(s.machine, (sessions.get(s.machine) ?? 0) + 1);
     // Enter in the form adds the machine
     return frame(this.modal, "Machines", "feed")
-      .submit_disabled(!form || this.sending || this.target.value().trim() === "" || !this.may("machine_add"))
+      .submit_disabled(!form || this.form.sending || this.target.value().trim() === "" || !this.may("machine_add"))
       .on_submit((cx) => this.submit(cx))
       .child(
         page(
@@ -172,7 +183,7 @@ export class Machines {
             { id: "machines", icon: "server", title: "Machines", about: "Other computers you work on from here.", count: items.length, close: () => this.host.end("machines") },
             enabled === true && !form && Button.new("machines-add").label("Add machine").icon("plus").variant("primary").disabled(!this.may("machine_add")).on_click((_, cx) => (this.add(), cx.notify())),
           ),
-          body("machines-list", off ? this.off(items) : [form && this.form(first), items.length > 0 && group(form ? "Your machines" : "", 0, items.map((one) => this.machine(one, sessions.get(one.no) ?? 0)))]),
+          body("machines-list", off ? this.off(items) : [form && this.addForm(first), items.length > 0 && group(form ? "Your machines" : "", 0, items.map((one) => this.machine(one, sessions.get(one.no) ?? 0)))]),
         ),
       );
   }

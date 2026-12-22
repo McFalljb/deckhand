@@ -348,7 +348,7 @@ const LOOKS: [string, () => void][] = [
   }],
 ];
 
-describe.each(LOOKS)("%s", (_, look) => {
+describe.each(LOOKS)("%s", (name, look) => {
   beforeEach(look);
 
   test("no two controls share an id, and no two a state", () => {
@@ -362,7 +362,7 @@ describe.each(LOOKS)("%s", (_, look) => {
 
   test("every icon is in the window", () => {
     const icons = draw().flatMap((one) => (one.component === "Icon" ? [one.args[0]] : one.component === "IconButton" ? [one.args[1]] : one.calls.filter(({ name }) => name === "icon").map(({ args }) => args[0])));
-    expect(icons.length).toBeGreaterThan(0);
+    if (name !== "the status bar") expect(icons.length).toBeGreaterThan(0);
     expect(icons.filter((icon) => !LIBRARY.has(icon) && !OWN.has(icon))).toEqual([]);
   });
 
@@ -1403,61 +1403,43 @@ describe("the Dry Docks", () => {
 describe("the status bar", () => {
   beforeEach(() => void show(StatusBar));
 
-  test("says how the core is, in each of its states", () => {
+  test("takes no space while connected and healthy", () => {
+    setUi({ core: { state: "connected", detail: "v0.31.3" } });
+    expect(named("Panel")).toEqual([]);
+    expect(pills()).toEqual([]);
+    expect(texts()).toEqual([]);
+    expect(button("holder-recover")).toBeUndefined();
+  });
+
+  test("says how the core is while not connected", () => {
     expect(pills()).toEqual([["accent", "Connecting"]]);
     for (const [state, tone, word] of [
-      ["connected", "success", "Connected"], ["reconnecting", "warning", "Reconnecting"], ["disconnected", "danger", "Disconnected"], ["viewed_elsewhere", "info", "Viewed elsewhere"], ["new_one", "neutral", "New_one"],
+      ["reconnecting", "warning", "Reconnecting"],
+      ["offline", "danger", "Disconnected"],
+      ["disconnected", "danger", "Disconnected"],
+      ["viewed_elsewhere", "info", "Viewed elsewhere"],
+      ["snapshot", "neutral", "Snapshot"],
+      ["new_one", "neutral", "New_one"],
     ]) {
       setUi({ core: { state, detail: "why" } });
+      expect(named("Panel").length).toBe(1);
+      expect(named("Divider").length).toBe(1);
       expect(pills()).toEqual([[tone, word]]);
-      expect(named("Tooltip")[0].args[0]).toContain("why");
+      expect(texts()).toContain("why");
     }
     expect(Object.keys(CORE)).toEqual(expect.arrayContaining(["connected", "reconnecting", "disconnected", "viewed_elsewhere"]));
   });
 
-  test("says where the window is, with lines between", () => {
-    expect(texts()).toEqual(["studio", "deckhand", "main", "3 changed · ↑2 ↓1"]);
-    expect(named("Divider").every((one) => one.calls.some(({ name }) => name === "vertical"))).toBe(true);
-    change((v) => ((v.desk.machine = 7), (v.workspaces.machines = [{ no: 7, name: "box", status: "online" }])));
-    expect(texts()).toEqual(["box", "deckhand"]); // the branch is of this machine's files
-  });
-
-  test("a lost session holder is said, with the way back", () => {
+  test("a lost session holder is said even while connected, with the way back", () => {
+    setUi({ core: { state: "connected", detail: "v0.31.3" } });
     expect(button("holder-recover")).toBeUndefined();
     change((v) => (v.desk.holder_lost = true));
-    expect(pills()).toContainEqual(["warning", "Session holder lost"]);
+    expect(pills()).toEqual([
+      ["success", "Connected"],
+      ["warning", "Session holder lost"],
+    ]);
+    expect(texts()).not.toContain("v0.31.3");
     press("holder-recover");
     expect(lastSent()).toEqual({ type: "holder_recover" });
-  });
-
-  test("the columns are switched, and each switch says whether it is on", () => {
-    const on = () => ["left", "ide", "right"].map((id) => last(button(`toggle-${id}`), "selected"));
-    expect(on()).toEqual([true, false, false]);
-    for (const id of ["left", "ide", "right"]) press(`toggle-${id}`);
-    expect([ran, store.getState().ui.ide_open]).toEqual([["toggle_left", "toggle_right"], true]);
-    change((v) => Object.assign(v.desk, { left_open: false, right_open: true }));
-    expect(on()).toEqual([false, true, true]);
-    press("toggle-ide");
-    expect(on()).toEqual([false, false, true]);
-  });
-
-  test("the counts are there while something is unread", () => {
-    const counts = () => ["atlas", "jobs", "notifications"].map((id) => button(`unread-${id}`)).filter(Boolean).map((one) => last(one, "label"));
-    expect(counts()).toEqual(["99+", "2", "4"]);
-    for (const id of ["atlas", "jobs", "notifications"]) press(`unread-${id}`);
-    expect(ran).toEqual(["ask_agent", "atlas_tab_jobs", "notifications"]);
-    change((v) => Object.assign(v, { atlas: { unread: 0 }, jobs: {}, notifications: {} }));
-    expect(counts()).toEqual([]);
-  });
-
-  test("the theme, the palette and the kit", () => {
-    expect(named("Badge").map((one) => one.args[0])).toEqual(["Warm · Dark"]);
-    expect(named("Kbd").map((one) => one.args[0])).toEqual([JSON.parse(read("keys.json")).palette ?? "cmd-k"]);
-    press("palette");
-    press("kit");
-    expect(store.getState().ui).toMatchObject({ palette_open: true, kit_gallery: true });
-    expect(last(button("kit"), "selected")).toBe(true);
-    press("kit");
-    expect(store.getState().ui.kit_gallery).toBe(false);
   });
 });

@@ -894,13 +894,8 @@ describe("the status bar", () => {
     empty();
   });
 
-  test("a lost session holder has a way back, whatever the link is", async () => {
+  test("leaves a lost session holder to the update bar while connected", () => {
     open(StatusBar, { ui: { core: { state: "connected", detail: "1.2.3" } }, desk: { holder_lost: true } });
-    expect(pills()).toEqual([["success", "Connected"], ["warning", "Session holder lost"]]);
-    expect(said()).not.toContain("1.2.3");
-    expect(ids()).toEqual(["holder-recover"]);
-    expect(await sends("holder-recover")).toEqual({ type: "holder_recover" });
-    change({ desk: { holder_lost: false } });
     empty();
   });
 });

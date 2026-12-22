@@ -39,6 +39,13 @@
  * `read`, `for`, `declare`, `env -u`, `${DECKHAND_SCRATCH:=...}`) or mentions IFS: such a command
  * could change what the variable expands to. Obfuscated changes (a name built at run time) are out
  * of scope, like interpreters.
+ *
+ * With `confined` (mutatingReason's option) the operating system limits the command's writes
+ * (lib/confine.ts), so what only writes files here is not refused: redirections, LOCAL_WRITERS,
+ * `find -delete`, git subcommands other than GIT_REMOTE, and a script piped into a shell (as one in
+ * a file). The rest stays, as an early answer: what acts elsewhere (`git push`, `scp`, remote
+ * `rsync`), `sudo`, and what cannot be parsed. Text that `ssh` or `parallel --sshlogin` runs is
+ * judged by all the rules: that machine has no limit.
  */
 
 import { lstatSync, realpathSync } from "node:fs";
@@ -55,6 +62,11 @@ const SAFE_OUTPUT_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"])
 // No `mv` and no recursive or link-keeping `cp` (-r -R -a -P): the symlink check runs once, at scan
 // time, so either could carry a symlink under a path checked earlier in the same command.
 const SCRATCH_COMMANDS: Record<string, string> = { mkdir: "pv", rm: "rRfdv", cp: "fpLnv", touch: "acm", tee: "a" };
+// Commands that only write files on this machine: allowed when the system limits writes (`confined`).
+const LOCAL_WRITERS = new Set([
+	"rm", "mv", "cp", "chmod", "chown", "touch", "mkdir", "rmdir", "ln", "truncate", "install", "tee", "dd",
+	"sed", "gsed", "perl", "awk", "gawk", "nawk", "mawk",
+]);
 
 interface Word {
 	text: string;
@@ -67,7 +79,7 @@ interface Word {
 	quoted: boolean;
 	isAssignment: boolean;
 }
-interface PendingHeredoc { delim: string; stripTabs: boolean; quoted: boolean; execAsShell?: boolean; }
+interface PendingHeredoc { delim: string; stripTabs: boolean; quoted: boolean; execAsShell?: boolean; remote?: boolean; }
 interface StdinInfo { piped: boolean; hereStrings: Word[]; heredocs: PendingHeredoc[]; }
 class Refuse {
 	reason: string;
@@ -83,6 +95,14 @@ function withoutScratch<T>(fn: () => T): T {
 	const saved = scratch;
 	scratch = undefined;
 	try { return fn(); } finally { scratch = saved; }
+}
+// Whether the system limits the scanned command's writes (mutatingReason's option).
+let confined = false;
+/** Runs `fn` for text another machine runs: nothing limits its writes. */
+function onRemote<T>(fn: () => T): T {
+	const saved = confined;
+	confined = false;
+	try { return fn(); } finally { confined = saved; }
 }
 const scanNested = (text: string, depth: number) => withoutScratch(() => scanShell(text, depth + 1));
 
@@ -245,7 +265,7 @@ const WRAPPERS: Record<string, WrapperEntry> = {
 		opts: { val: "fo", longVal: ["--format", "--output"] },
 		hook: (p) => {
 			for (const out of [...p.allValues("-o"), ...p.allValues("--output")]) {
-				if (out.hasExpansion || !SAFE_OUTPUT_TARGETS.has(out.text)) return `time writes "${out.text}"`;
+				if (!confined && (out.hasExpansion || !SAFE_OUTPUT_TARGETS.has(out.text))) return `time writes "${out.text}"`;
 			}
 			return { next: p.operands };
 		},
@@ -293,6 +313,7 @@ const WRAPPERS: Record<string, WrapperEntry> = {
 			const cut = p.operands.findIndex((w) => /^:::[+:]?$/.test(w.text) || w.text === "::::" || w.text === "::::+");
 			const sub = cut >= 0 ? p.operands.slice(0, cut) : p.operands;
 			if (sub.length === 0) return undefined;
+			if (confined && ["-S", "--sshlogin", "--sshloginfile"].some((f) => p.has(f))) return onRemote(() => scanNested(sub.map((w) => w.text).join(" "), d));
 			return sub.length === 1 && /[\s|&;<>]/.test(sub[0].text) ? scanNested(sub[0].text, d) : { next: sub };
 		},
 	},
@@ -306,6 +327,8 @@ const GIT_ALWAYS_MUTATING = new Set([
 	"am", "cherry-pick", "revert", "gc", "prune", "add", "stage", "rm", "mv", "init", "clone",
 	"update-ref", "update-index", "write-tree", "commit-tree", "read-tree", "filter-branch", "pack-refs", "repack", "maintenance", "subtree",
 ]);
+// Subcommands that change another repository, or run commands of their own (`submodule foreach`).
+const GIT_REMOTE = new Set(["push", "subtree", "lfs", "submodule"]);
 const GIT_ALLOW_SUB: Record<string, { allow: Set<string>; bareOk?: boolean; bareReason?: string; noLeadingOpts?: boolean; opts?: OptSpec }> = {
 	stash: { allow: new Set(["list", "show"]), bareReason: "git stash (push)", noLeadingOpts: true },
 	worktree: { allow: new Set(["list"]) },
@@ -368,6 +391,7 @@ function checkGit(words: Word[]): string | undefined {
 	if (top.operands.length === 0) return undefined;
 	const sub = top.operands[0].text, subArgs = top.operands.slice(1);
 	if (subArgs[0]?.text === "-h" || subArgs[0]?.text === "--help") return undefined;
+	if (confined && !GIT_REMOTE.has(sub)) return undefined;
 	if (GIT_ALWAYS_MUTATING.has(sub)) return `git ${sub}`;
 	if (Object.hasOwn(GIT_ALLOW_SUB, sub)) {
 		const spec = GIT_ALLOW_SUB[sub], p = parseOpts(subArgs, spec.opts ?? {});
@@ -396,9 +420,9 @@ const checkExecWords = (sub: Word[], label: string, depth: number) =>
 
 const shellReadsStdin = (p: ParsedOpts) => !p.has("-c") && !p.has("--command") && (p.has("-s") || p.operands.length === 0 || p.operands[0].text === "-");
 
-function scanShellStdin(stdin: StdinInfo, depth: number): string | undefined {
+function scanShellStdin(stdin: StdinInfo, depth: number, remote = false): string | undefined {
 	for (const hs of stdin.hereStrings) { const bad = scanNested(hs.text, depth); if (bad) return bad; }
-	for (const hd of stdin.heredocs) hd.execAsShell = true;
+	for (const hd of stdin.heredocs) { hd.execAsShell = true; hd.remote = remote; }
 }
 
 function isRemoteShellStdin(remoteCmd: string): boolean {
@@ -416,7 +440,7 @@ function makeShellChecker(name: string): ToolChecker {
 		if (!shellReadsStdin(p)) return undefined;
 		const bad = scanShellStdin(stdin, depth);
 		if (bad) return bad;
-		if (stdin.piped) return "pipes a script into a shell (cannot be inspected)";
+		if (stdin.piped && !confined) return "pipes a script into a shell (cannot be inspected)";
 	};
 }
 
@@ -436,7 +460,7 @@ const TOOL_CHECKERS: Record<string, ToolChecker> = {
 	find: (a, d) => {
 		for (let i = 0; i < a.length; i++) {
 			const t = a[i].text;
-			if (t === "-delete" || t === "-fls" || t === "-fprint" || t === "-fprint0" || t === "-fprintf") return `find ${t}`;
+			if (t === "-delete" || t === "-fls" || t === "-fprint" || t === "-fprint0" || t === "-fprintf") { if (confined) continue; return `find ${t}`; }
 			if (t === "-exec" || t === "-execdir" || t === "-ok" || t === "-okdir") {
 				const sub: Word[] = [];
 				for (i++; i < a.length && a[i].text !== ";" && a[i].text !== "+"; i++) sub.push(a[i]);
@@ -461,7 +485,7 @@ const TOOL_CHECKERS: Record<string, ToolChecker> = {
 	},
 	fdfind: (a, d) => TOOL_CHECKERS.fd(a, d, EMPTY_STDIN),
 	dd: (a) => { const out = a.find((w) => /^of=(?!\/dev\/null$)/.test(w.text)); return out ? `dd ${out.text}` : undefined; },
-	rsync: (a) => { const p = parseOpts(a, RSYNC_OPTS); return p.has("-n") || p.has("--dry-run") ? undefined : "rsync"; },
+	rsync: (a) => { const p = parseOpts(a, RSYNC_OPTS); return p.has("-n") || p.has("--dry-run") || (confined && !p.operands.some((w) => w.text.includes(":"))) ? undefined : "rsync"; },
 	tee: (a) => {
 		for (const w of parseOpts(a, {}).operands) {
 			if (!w.isProcSub && (w.hasExpansion || !SAFE_OUTPUT_TARGETS.has(w.text))) return `tee writes "${w.text}"`;
@@ -474,15 +498,15 @@ const TOOL_CHECKERS: Record<string, ToolChecker> = {
 		return !act || act.text === "" || act.text === "-" ? undefined : scanNested(act.text, d);
 	},
 	eval: (a, d) => { const r = a[0]?.text === "--" ? a.slice(1) : a; return r.length === 0 ? undefined : scanNested(r.map((w) => w.text).join(" "), d); },
-	ssh: (a, d, stdin) => {
+	ssh: (a, d, stdin) => onRemote(() => {
 		const p1 = parseOpts(a, SSH_OPTS);
 		if (p1.operands.length === 0) return undefined;
 		const afterHost = p1.operands.slice(1);
 		const remote = afterHost.length === 0 ? [] : p1.sawDoubleDash ? afterHost : parseOpts(afterHost, SSH_OPTS).operands;
 		const remoteCmd = remote.map((w) => w.text).join(" ").trim();
 		if (remoteCmd) { const bad = scanNested(remoteCmd, d); if (bad) return bad; }
-		if (!remoteCmd || isRemoteShellStdin(remoteCmd)) return scanShellStdin(stdin, d);
-	},
+		if (!remoteCmd || isRemoteShellStdin(remoteCmd)) return scanShellStdin(stdin, d, true);
+	}),
 	bash: makeShellChecker("bash"), sh: makeShellChecker("sh"), zsh: makeShellChecker("zsh"),
 	dash: makeShellChecker("dash"), ksh: makeShellChecker("ksh"), fish: makeShellChecker("fish"),
 };
@@ -511,6 +535,7 @@ function checkSimpleCommand(words: Word[], depth: number, stdin: StdinInfo, appe
 			continue;
 		}
 		if (!appendsArgs && Object.hasOwn(SCRATCH_COMMANDS, cmd) && scratchCommandOk(cmd, cur.slice(start + 1))) return undefined;
+		if (confined && LOCAL_WRITERS.has(cmd)) return undefined;
 		if (MUTATING_COMMANDS.has(cmd)) return cmd;
 		return Object.hasOwn(TOOL_CHECKERS, cmd) ? TOOL_CHECKERS[cmd](cur.slice(start + 1), depth, curStdin) : undefined;
 	}
@@ -667,7 +692,8 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 				body += line + "\n";
 			}
 			if (!closed) fail(`could not parse: unterminated heredoc (${hd.delim})`);
-			if (hd.execAsShell) withoutScratch(() => scanShellInner(body, d + 1, "command"));
+			const run = () => withoutScratch(() => scanShellInner(body, d + 1, "command"));
+			if (hd.execAsShell) hd.remote ? onRemote(run) : run();
 			else if (!hd.quoted) scanShellInner(body, d + 1, "heredoc");
 		}
 	};
@@ -785,7 +811,7 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 		if (!target) fail(`could not parse: missing redirection target after ${op}`);
 		if (op === "<<" || op === "<<-") { const hd: PendingHeredoc = { delim: target.text, stripTabs: op === "<<-", quoted: target.quoted }; queue.push(hd); stdin.heredocs.push(hd); return; }
 		if (op === "<<<") { stdin.hereStrings.push(target); return; }
-		if (op === "<" || op === "<&") return;
+		if (op === "<" || op === "<&" || confined) return;
 		if (op === ">&") { if ((!target.hasExpansion && (SAFE_OUTPUT_TARGETS.has(target.text) || /^(?:\d+-?|-)$/.test(target.text))) || inScratch(target)) return; fail(`redirects output to "${target.text}"`); }
 		if (op === "<>") { if (target.hasExpansion || target.text !== "/dev/null") fail(`redirects read/write to "${target.text}"`); return; }
 		if (!target.isProcSub && (target.hasExpansion || !SAFE_OUTPUT_TARGETS.has(target.text)) && !inScratch(target)) fail(`redirects output to "${target.text}"`);
@@ -860,9 +886,10 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 /**
  * Returns a short reason why `cmd` is mutating (or could not be parsed safely) in a read-only
  * session, or `undefined` when the command is read-only. Never throws. `opts.scratch`: the
- * session's scratch folder, where writes are allowed (see the header).
+ * session's scratch folder, where writes are allowed; `opts.confined`: the system limits the
+ * command's writes to it (both: see the header).
  */
-export function mutatingReason(cmd: string, opts?: { scratch?: string }): string | undefined {
+export function mutatingReason(cmd: string, opts?: { scratch?: string; confined?: boolean }): string | undefined {
 	let real: string | undefined;
 	// The folder itself must be a directory, not a symlink (its parents may be: /var -> /private/var).
 	try { if (opts?.scratch && path.isAbsolute(opts.scratch) && lstatSync(opts.scratch).isDirectory()) real = realpathSync(opts.scratch); } catch {}
@@ -871,7 +898,8 @@ export function mutatingReason(cmd: string, opts?: { scratch?: string }): string
 	const named = cmd.replace(/\$DECKHAND_SCRATCH(?![A-Za-z0-9_])|\$\{DECKHAND_SCRATCH\}/g, "").includes("DECKHAND_SCRATCH");
 	if (named || /\bIFS\b/.test(cmd)) real = undefined;
 	scratch = real ? { given: trimSlash(path.normalize(opts!.scratch!)), real } : undefined;
-	try { return scanShell(cmd, 0); } finally { scratch = undefined; }
+	confined = opts?.confined === true;
+	try { return scanShell(cmd, 0); } finally { scratch = undefined; confined = false; }
 }
 
 /** Whether `cmd` is mutating (or fails closed) for a read-only session. */

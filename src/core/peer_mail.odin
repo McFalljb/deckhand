@@ -516,7 +516,7 @@ peer_tab_live_state :: proc(tab: ^Tab) -> string {
 		if tab.waiting do return "waiting"
 		switch tab.agent {
 		case .Unknown: return "starting"
-		case .Idle:    return "idle"
+		case .Idle:    return pi_has_work_blocker(tab.blockers[:]) ? "working" : "idle"
 		case .Working: return "working"
 		case .Error:   return "error"
 		}

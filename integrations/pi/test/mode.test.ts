@@ -1,5 +1,6 @@
 // `kit:desk:mode`, bridge startup/prompt-queueing, status/naming, and pi 1.8 reload invalidation.
 // Loads the real extensions into test/pi-rules.ts against a fake Deckhand Unix socket (never runs pi).
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import net from "node:net";
 import path from "node:path";

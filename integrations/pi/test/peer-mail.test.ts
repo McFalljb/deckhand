@@ -1,6 +1,7 @@
 // Unit, bridge, Antigravity-in-Pi, and fake-harness cross-harness integration tests for
 // Deckhand native peer messaging (`lib/peer-mail.ts`, `extensions/bridge/index.ts`, `lib/agy-mcp.ts`).
 // Uses local mock Unix sockets only; never starts a real Deckhand, pi, claude, codex, or copilot.
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";

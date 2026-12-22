@@ -76,7 +76,7 @@ DECKHAND_HOLDER_HOOKS"
 #     integration only. ["*"] on catalog read failure. Absent outside Deckhand: no catalog filter.
 #   DECKHAND_PI_SKILL_DIRS: core sets checked pi profile skill directories (including Notes-only
 #     selections) for the integration; never read by core itself
-#   DECKHAND_SCRATCH: a read-only pi session's private scratch folder, made and exported by pi's
+#   DECKHAND_SCRATCH: a pi session's private scratch folder, made and exported by pi's
 #     guardrails (integrations/pi/lib/guardrails.ts) for that session's shells; never read by the
 #     Deckhand app binary (only named in the embedded GUIDE.md)
 #   DECKHAND_EXPECT_CWD, DECKHAND_EXPECT_DEV_INO: set on isolated Fix Session pi tab launches for

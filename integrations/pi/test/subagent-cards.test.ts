@@ -1,4 +1,5 @@
 // Subagent sidebar cards, status cache, path resolution hardening, Atlas session dirs, and panels extension actions.
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";

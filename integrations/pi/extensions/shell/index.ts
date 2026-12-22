@@ -47,8 +47,8 @@ import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { loadedCommands, loadedTools } from "../../lib/claims.ts";
-import { checkCommand, redact } from "../../lib/guardrails.ts";
-import { COMMAND_EVENT, type CommandOutcome, MODE_EVENT, OUR_SHELL_ROWS, PANEL_ACTION_EVENT, SHELL_ROWS_EVENT } from "../../lib/protocol.ts";
+import { checkCommand, redact, scratchEnv } from "../../lib/guardrails.ts";
+import { COMMAND_EVENT, type CommandOutcome, MODE_EVENT, OUR_SHELL_ROWS, PANEL_ACTION_EVENT, SHELL_NOTICE_WAITS, SHELL_ROWS_EVENT } from "../../lib/protocol.ts";
 import { registerOneLineMessageRenderer } from "../../lib/text.ts";
 import {
 	afterOpenKey,
@@ -251,6 +251,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	const bgWaits = new Set<string>();
 	let leaveBgWork: (() => void) | undefined;
 	const held: string[] = []; // notices waiting to be sent as one combined message
+	let noticeWaits = false; // as last published: a notice is held or queued (publishRows)
 	let mergeTimer: NodeJS.Timeout | undefined;
 	let pollTimer: NodeJS.Timeout | undefined;
 
@@ -273,6 +274,19 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		return panelRows(listed, [...wakes.values()], Date.now(), cap);
 	};
 
+	/** The rows for the panel and the bridge, and whether a notice of ours has yet to reach the agent. */
+	function publishRows() {
+		if (closed || off || !registered) return;
+		noticeWaits = held.length > 0 || queued.length > 0;
+		try {
+			pi.events.emit(SHELL_ROWS_EVENT, Object.assign([...rows], { [OUR_SHELL_ROWS]: true, [SHELL_NOTICE_WAITS]: noticeWaits })); // tagged: lib/protocol.ts shellRows
+		} catch {}
+	}
+	/** After `held` or `queued` changed: publishes only when a notice starts or stops waiting. */
+	function noticesChanged() {
+		if (noticeWaits !== (held.length > 0 || queued.length > 0)) publishRows();
+	}
+
 	/**
 	 * Update the footer and the widget; a 1 s tick keeps them current while anything is active.
 	 * Nothing before session_start has decided whether we stand: the bridge (loaded first) says
@@ -281,9 +295,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	function refresh() {
 		if (closed || off || !registered) return;
 		rows = allRows();
-		try {
-			pi.events.emit(SHELL_ROWS_EVENT, Object.assign([...rows], { [OUR_SHELL_ROWS]: true })); // tagged: lib/protocol.ts shellRows
-		} catch {}
+		publishRows();
 		const run = running();
 		const elsewhere = panels;
 		try {
@@ -405,9 +417,9 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		if (triggerTurn) queued.push(content);
 		if (sendOpts.steer) steered = { batch, content };
 		const rollback = () => {
+			if (!closed) held.unshift(...batch); // before unqueue: a notice still waits throughout
 			if (triggerTurn) unqueue(content);
 			if (steered?.content === content) steered = undefined;
-			if (!closed) held.unshift(...batch);
 		};
 		try {
 			const res = pi.sendMessage(
@@ -421,16 +433,19 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		} catch {
 			rollback();
 		}
+		noticesChanged();
 	}
 
 	function unqueue(content: string) {
 		const i = queued.indexOf(content);
 		if (i >= 0) queued.splice(i, 1);
+		noticesChanged();
 	}
 
 	function notify(text: string) {
 		if (closed) return;
 		held.push(text); // during a run (also while bg_wait is open) it waits for agent_end or bg_wait's return
+		noticesChanged();
 		if (!isIdleNow()) {
 			if (!inRun) schedulePoll();
 			return;
@@ -677,7 +692,9 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 				}
 			}, 1000).unref();
 		} else clearInterval(t.cap);
-		refresh();
+		// With a notice to send, the rows are published after it is held: the bridge must never see the
+		// shell gone and no notice waiting, which reads as idle.
+		if (t.quiet || t.inlineResolve) refresh();
 		for (const old of evictable([...tasks.values()], KEEP_FINISHED)) tasks.delete(old.id);
 		if (t.quiet) {
 			if (t.inlineResolve) {
@@ -696,6 +713,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			return;
 		}
 		notify(outcome);
+		refresh();
 	}
 
 	async function start(command: string, cwdParam: string | undefined, timeoutSec: number | undefined, ctx: ExtensionContext): Promise<Task> {
@@ -707,21 +725,21 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		const cwd = path.resolve(ctx.cwd, cwdParam ?? ".");
 		if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`cwd ${cwd} is not a directory`);
 		dir ??= fs.mkdtempSync(path.join(os.tmpdir(), "pi-shell-"));
+		let session: string | undefined;
+		try {
+			session = ctx.sessionManager?.getSessionId?.() || undefined;
+		} catch {}
 		const id = `sh${++seq}`;
 		const out = path.join(dir, `${id}.log`);
 		const fd = fs.openSync(out, "a", 0o600);
 		let child: ChildProcess;
 		try {
-			child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", fd, fd] });
+			child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", fd, fd], env: { ...process.env, ...scratchEnv(session) } }); // env-read-ok: a shell inherits pi's environment
 		} finally {
 			fs.closeSync(fd);
 		}
 		child.on("error", (e) => fs.appendFileSync(out, `\n[deckhand] ${e.message}\n`)); // before any throw: an unhandled error would crash pi
 		if (child.pid === undefined) throw new Error(`could not start bash for ${id}`);
-		let session: string | undefined;
-		try {
-			session = ctx.sessionManager?.getSessionId?.() || undefined;
-		} catch {}
 		const t: Task = { id, command, cwd, out, child, pid: child.pid, started: Date.now(), session };
 		tasks.set(id, t);
 		child.on("exit", (code, signal) => onExit(t, code, signal));
@@ -1041,6 +1059,9 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		runAborted = false;
 		clearMergeTimer();
 		clearPollTimer();
+		// pi settles with its queues empty: a notice still counted as queued was cleared (Esc), not delivered.
+		queued.length = 0;
+		noticesChanged();
 		if (held.length) flushHeld({ triggerTurn: !aborted });
 	});
 	pi.on("session_before_tree", (_e, ctx) => {

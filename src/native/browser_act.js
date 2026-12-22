@@ -318,9 +318,10 @@
   // a screenshot being taken: what shows for one frame may be in it, whatever shows once it is there.
   // Only from arm to verify is there anything to run; one whose verify never comes ends by itself.
   const SHOT_MS = 6000; // (longer than a screenshot may take: agent.rs SHOT_TIMEOUT)
-  const SHOTS = globalThis.__pdShots || (globalThis.__pdShots = { epoch: 0, armed: new Map(), stop: null });
+  const SHOTS = globalThis.__pdShots || (globalThis.__pdShots = { epoch: 0, armed: new Map(), look: null, stop: null });
   const watchShots = () => {
     let fields = [];
+    const seen = new WeakSet(); // elements, and the roots watched
     const look = () => {
       if (fields.some(shows)) SHOTS.epoch++;
     };
@@ -328,17 +329,36 @@
       if (recs.some((r) => r.type === "childList")) find();
       look();
     });
-    // the fields there are, and every root watched (again: the same as once)
+    const observe = (root) => {
+      seen.add(root);
+      mo.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["type", "style", "class", "hidden"] });
+    };
+    // the fields there are, and every root watched. A root that an element seen before got since
+    // (attachShadow is no mutation) had nobody watching: what its text fields showed until now cannot
+    // be said, and counts as shown
     const find = () => {
       const all = scan();
-      for (const root of [document, ...all.map((e) => e.shadowRoot).filter(Boolean)]) mo.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["type", "style", "class", "hidden"] });
+      for (const e of all) {
+        const root = e.shadowRoot;
+        if (root && !seen.has(root)) {
+          if (seen.has(e) && deepAll(root, []).some((f) => f instanceof HTMLInputElement && /^(password|textbox)$/.test(fieldKind(f)))) SHOTS.epoch++;
+          observe(root);
+        }
+        seen.add(e);
+      }
       fields = all.filter((e) => e instanceof HTMLInputElement);
     };
+    observe(document);
     find();
-    // what is no mutation (a value set by a script, a style sheet's rule) is seen by the next frame
+    // what is no mutation (a value set by a script, a style sheet's rule, a new shadow root) is seen
+    // by the next frame, or when a shot begins or ends
+    SHOTS.look = () => {
+      find();
+      look();
+    };
     let frame = 0;
     const tick = () => {
-      look();
+      SHOTS.look();
       frame = requestAnimationFrame(tick);
     };
     if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(tick);
@@ -355,7 +375,7 @@
     SHOTS.armed.delete(id);
     if (!SHOTS.armed.size) {
       SHOTS.stop();
-      SHOTS.stop = null;
+      SHOTS.look = SHOTS.stop = null;
     }
     return a.epoch;
   };
@@ -397,6 +417,7 @@
   if (op === "revealed") {
     const n = scan().filter(shows).length;
     if (!req.arm && !req.verify) return out({ revealed: n });
+    if (SHOTS.look) SHOTS.look();
     if (n) SHOTS.epoch++;
     if (req.arm && !n) arm(req.arm);
     const tainted = req.verify ? disarm(req.verify) !== SHOTS.epoch : n > 0;

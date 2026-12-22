@@ -435,7 +435,9 @@ test("a shot's window: a password that showed at any moment of it taints it, hid
 	form.append(pw, ac, host);
 	body.append(form);
 	run({ op: "check" });
-	const idle = observers.length;
+	const shots = () => observers.filter((o) => o.opts.childList).length; // (the tracker's watch the type only)
+	const idle = shots();
+	assert.equal(idle, 0);
 	const hide = (el, attr, on) => {
 		el.hidden = on;
 		mutated(el, attr);
@@ -448,14 +450,14 @@ test("a shot's window: a password that showed at any moment of it taints it, hid
 	const shot = (between) => {
 		const a = run({ op: "revealed", arm: ++id });
 		assert.deepEqual([a.revealed, a.tainted], [0, false], "nothing shows at first");
-		assert.ok(observers.length > idle, "watched");
+		assert.ok(shots() > idle, "watched");
 		between();
 		const v = run({ op: "revealed", verify: id });
 		assert.equal(v.revealed, 0, "nor at last");
 		assert.ok(v.reveal_epoch >= a.reveal_epoch, "it only grows");
 		assert.equal(v.tainted, v.reveal_epoch > a.reveal_epoch);
 		assert.ok(!JSON.stringify([a, v]).includes("hunter"), "never the value");
-		assert.equal(observers.length, idle, "watched no more");
+		assert.equal(shots(), idle, "watched no more");
 		assert.equal(frames.length, 0, "nor on any frame");
 		return v.tainted;
 	};
@@ -480,19 +482,83 @@ test("a shot's window: a password that showed at any moment of it taints it, hid
 		ac.hidden = true;
 	}), true, "seen by a frame");
 
+	// a shadow root an element here gets later: attaching it is no mutation, and tells nobody
+	const late = (...fields) => {
+		const h = new HTMLElement("late-log-in");
+		form.append(h);
+		return () => h.attachShadow().append(...fields);
+	};
+	const field = (attrs) => Object.assign(new HTMLInputElement(attrs), { value: "hunter4" });
+	for (const framed of [false, true]) {
+		const own = field({ type: "password" });
+		let attach = late(own);
+		assert.equal(shot(() => {
+			attach();
+			if (framed) frame(), frame();
+			setType(own, "text");
+			if (framed) frame();
+			own.hidden = true;
+		}), true, `shown in a new shadow root, framed: ${framed}`);
+	}
+	const deep = field({ type: "text", autocomplete: "current-password" });
+	deep.hidden = true;
+	const nest = new HTMLElement("log-in");
+	nest.attachShadow().append(deep);
+	const outer = late(nest);
+	assert.equal(shot(outer), true, "what one held before it was found, nobody can say");
+	assert.equal(shot(() => (frame(), frame())), false, "known now");
+	assert.equal(shot(() => (hide(deep, "class", false), hide(deep, "class", true))), true, "and watched");
+	const plain = late(new HTMLElement("p"), new HTMLInputElement({ type: "checkbox" }));
+	assert.equal(shot(() => (plain(), frame())), false, "one with no text field");
+	const quiet = new HTMLElement("p");
+	const early = late(quiet);
+	assert.equal(shot(() => {
+		early();
+		frame();
+		quiet.append(field({ type: "password" }));
+		mutated(quiet);
+	}), false, "found by a frame while it had no field: watched since, and none showed");
+	assert.equal(shot(() => {
+		const whole = new HTMLElement("log-in");
+		whole.attachShadow().append(field({ type: "password" }));
+		form.append(whole);
+		mutated(form);
+	}), false, "an element that came with its root is heard of at once");
+	// one that came before the second of two shots began is not in the second's window
+	const between = late(field({ type: "password" }));
+	run({ op: "revealed", arm: 91 });
+	between();
+	run({ op: "revealed", arm: 92 });
+	assert.deepEqual([91, 92].map((shotId) => run({ op: "revealed", verify: shotId }).tainted), [true, false]);
+	// one found by a frame is watched from then on
+	const inLate = field({ type: "text", autocomplete: "current-password" });
+	inLate.value = "";
+	inLate.hidden = true;
+	const empty = new HTMLElement("p");
+	const attachEmpty = late(empty);
+	assert.equal(shot(() => {
+		attachEmpty();
+		frame();
+		inLate.value = "hunter5";
+		inLate.hidden = false;
+		empty.append(inLate);
+		mutated(inLate);
+		hide(inLate, "hidden", true);
+	}), true, "its own changes are heard");
+
 	// two at a time: one's end is not the other's, and each has its own window
 	run({ op: "revealed", arm: 101 });
 	flip(pw);
 	run({ op: "revealed", arm: 102 });
 	assert.equal(run({ op: "revealed", verify: 101 }).tainted, true);
-	assert.ok(observers.length > idle, "the other is still taken");
+	assert.ok(shots() > idle, "the other is still taken");
 	assert.equal(run({ op: "revealed", verify: 102 }).tainted, false);
-	assert.equal(observers.length, idle);
+	assert.equal(shots(), idle);
 	// nobody watched: it cannot be said that none showed
 	assert.equal(run({ op: "revealed", verify: 103 }).tainted, true);
 	// one that shows at once is not watched for
 	setType(pw, "text");
-	assert.deepEqual([run({ op: "revealed", arm: 104 }).tainted, observers.length], [true, idle]);
+	assert.deepEqual([run({ op: "revealed", arm: 104 }).tainted, shots()], [true, idle]);
 	assert.deepEqual(Object.keys(run({ op: "revealed" })), ["revealed"], "as it always was, without either");
 	setType(pw, "password");
 	// a shot that was called off: it ends by itself
@@ -501,9 +567,9 @@ test("a shot's window: a password that showed at any moment of it taints it, hid
 	g.setTimeout = (f) => later.push(f);
 	run({ op: "revealed", arm: 105 });
 	g.setTimeout = real;
-	assert.ok(observers.length > idle);
+	assert.ok(shots() > idle);
 	later.forEach((f) => f());
-	assert.equal(observers.length, idle);
+	assert.equal(shots(), idle);
 	assert.equal(run({ op: "revealed", verify: 105 }).tainted, true);
 	delete g.requestAnimationFrame;
 	delete g.cancelAnimationFrame;

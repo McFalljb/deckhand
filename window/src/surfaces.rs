@@ -20,7 +20,7 @@ use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::CodeEditorView;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
-use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, SyncEvent};
+use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, SaveEnd, SyncEvent};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_kit::ThemeAppearance;
@@ -444,6 +444,8 @@ enum Waits {
     Preview,
     /// the document does it, by a command that goes out after this many
     Done(u64),
+    /// the end of this save, and of no other ([`SyncEvent::SaveOver`])
+    Save(u64),
     /// it is done, and the text of this revision is on its way here
     Text(u64),
 }
@@ -452,7 +454,6 @@ impl Call {
     /// Whether `asked` may be this call's: what went out before it came was not for it.
     fn is(&self, asked: &Asked) -> bool {
         let what = match self.name.as_str() {
-            "save_file" => Doing::Save,
             "reload_file" => Doing::Reload,
             "keep_buffer" => Doing::Keep,
             _ => return false,
@@ -1013,8 +1014,8 @@ impl Surfaces {
             ("save_file", _) if conflict => fail(CHANGED_ON_DISK),
             ("save_file", _) if code.read(cx).editor().read(cx).is_composing() => fail("not saved: an input method is composing in the tab"),
             ("save_file", _) => {
-                code.update(cx, |e, cx| e.save(window, cx));
-                does
+                // (none: the file changed on disk)
+                code.update(cx, |e, cx| e.save(window, cx)).map_or_else(|| fail(CHANGED_ON_DISK), |op| Err(Waits::Save(op)))
             }
             ("reload_file", _) if !call.agreed && doc.read(cx).sync().dirty() => {
                 fail("not reloaded: the file has unsaved changes here, in another of its tabs or since the core last heard. It knows now: try again, and the user is asked")
@@ -1136,6 +1137,7 @@ impl Surfaces {
                 && match c.waits {
                     Waits::Open => open,
                     Waits::Preview => false,   // (preview_changed)
+                    Waits::Save(_) => false,   // (save_over)
                     Waits::Done(_) => settled, // it had nothing to send, or one command did for two
                     Waits::Text(of) => rev >= of,
                 }
@@ -1204,6 +1206,18 @@ impl Surfaces {
         // (reloaded, but what was typed meanwhile is held)
         let kept = asked.what == Doing::Reload && conflict;
         self.answer(&call.id, &if kept { CommandResult::fail(CHANGED_ON_DISK) } else { CommandResult::ok() }, !kept);
+    }
+
+    /// The save is over: who asked for this very one hears how it ended.
+    fn save_over(&mut self, op: u64, end: &SaveEnd) {
+        let Some(at) = self.calls.iter().position(|c| c.waits == Waits::Save(op)) else { return };
+        let call = self.calls.remove(at);
+        let result = match end {
+            SaveEnd::Done => CommandResult::ok(),
+            SaveEnd::Conflict => CommandResult::fail(CHANGED_ON_DISK),
+            SaveEnd::Failed(why) => CommandResult::fail(why),
+        };
+        self.answer(&call.id, &result, result.ok);
     }
 
     /// What `asked` was for came to nothing: only who asked for that hears of it. After an edit the
@@ -1524,6 +1538,9 @@ impl Surfaces {
         if !known {
             // (once for the document, however many tabs show it)
             cx.subscribe(&doc, |this, doc, event, cx| {
+                if let SyncEvent::SaveOver { op, end } = event {
+                    this.save_over(*op, end);
+                }
                 if matches!(event, SyncEvent::Failed(_) | SyncEvent::Conflict)
                     && let Some(asked) = this.replied.take()
                 {
@@ -2817,6 +2834,79 @@ pub mod tests {
         assert_eq!(answers(&desk.sent()), []);
         desk.answer(&edit, failed("too large"));
         assert_eq!(answers(&desk.sent()), one("s", "too large"));
+    }
+
+    // ⌘S and then an agent's save_file, both behind an edit that is out: two saves, and the agent's is
+    // the second, whatever becomes of the first.
+    #[test]
+    fn save_file_is_answered_by_its_own_save_and_not_by_one_before_it() {
+        const PATH: &str = "/p/a.rs";
+        let answers = |sent: &[Value]| {
+            let finished = sent.iter().filter(|m| m["type"] == "finished");
+            finished.map(|m| m["result"]["error"].as_str().unwrap_or("ok").to_owned()).collect::<Vec<_>>()
+        };
+        // the document's
+        let commands = |sent: &[Value]| sent.iter().filter(|m| m["command"]["type"].as_str().is_some_and(|t| t.starts_with("doc_"))).cloned().collect::<Vec<_>>();
+        let (ok, failed) = (|| json!({"ok": true, "data": {"saved_rev": 2}}), |why: &str| json!({"ok": false, "error": why}));
+        let nothing: [&str; 0] = [];
+        // up to the answer to the edit: the first save is out
+        let queued = || {
+            let mut desk = Desk::new();
+            desk.state(json!([file(6, PATH, "file")]));
+            let editor = desk.with(|s, window, cx| {
+                s.mount(6, window, cx);
+                s.mount_editor(PATH, 6, window, cx)
+            });
+            desk.serve();
+            desk.types_in(PATH);
+            let edit = commands(&desk.sent());
+            assert_eq!(command_types(&edit), ["doc_edit"]);
+            desk.with(|_, window, cx| {
+                editor.update(cx, |e, cx| e.save(window, cx));
+            });
+            desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": 0, "caller": {"kind": "control"}, "command": {"save_file": {"tab_id": 6}}}));
+            let sent = desk.sent();
+            assert_eq!((commands(&sent).len(), answers(&sent)), (0, vec![]), "both wait for the edit");
+            desk.answer(&edit[0], json!({"ok": true, "data": {"rev": 2}}));
+            let sent = desk.sent();
+            assert_eq!((command_types(&commands(&sent)), answers(&sent)), (vec!["doc_save"], vec![]));
+            (desk, commands(&sent).remove(0))
+        };
+
+        for (first, second, says) in
+            [(ok(), ok(), "ok"), (ok(), failed("the disk is full"), "the disk is full"), (ok(), failed("conflict: the file changed"), CHANGED_ON_DISK), (failed("the disk is full"), ok(), "ok")]
+        {
+            let (mut desk, save) = queued();
+            desk.answer(&save, first);
+            let sent = desk.sent();
+            assert_eq!(answers(&sent), nothing, "the first save is the user's");
+            let save = commands(&sent);
+            assert_eq!(command_types(&save), ["doc_save"], "the agent's own");
+            desk.answer(&save[0], second);
+            assert_eq!(answers(&desk.sent()), [says]);
+        }
+
+        // asked again of the core (the file is gone: made anew), each is the save it was
+        let (mut desk, mut save) = queued();
+        for says in [&[][..], &["ok"]] {
+            desk.answer(&save, failed("the file is gone from disk"));
+            let sent = desk.sent();
+            assert_eq!(answers(&sent), nothing);
+            let again = commands(&sent).remove(0);
+            assert_eq!(again["command"]["overwrite_disk"], "missing");
+            desk.answer(&again, ok());
+            let sent = desk.sent();
+            assert_eq!(answers(&sent), says);
+            save = commands(&sent).pop().unwrap_or_default();
+        }
+
+        // neither goes: the core let the document go, and the file is another by now
+        let (mut desk, save) = queued();
+        desk.answer(&save, failed("no such document"));
+        let sent = desk.sent();
+        assert_eq!((command_types(&commands(&sent)), answers(&sent)), (vec!["doc_open"], vec![]));
+        desk.answer(&commands(&sent)[0], opened(9, "another\n"));
+        assert_eq!(answers(&desk.sent()), [CHANGED_ON_DISK]);
     }
 
     // Another link's core has none of an app tab's facts, though nothing of a still one changes.

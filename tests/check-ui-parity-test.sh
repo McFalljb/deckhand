@@ -1,34 +1,76 @@
 #!/bin/sh
-# scripts/check-ui-parity.py: passes on the bundled UI; fails when a screen drops an action (also when
-# the name survives only as a key or icon, or moves to a file the UI never loads); passes when the
-# action moves to a loaded file or changes quote style.
+# scripts/check-ui-parity.py: passes on the bundled panels; fails when the window can no longer do an
+# action (also when its name survives only in a comment, as an id, an icon or a key of the state, or in a
+# file no panel loads, whatever a string says of it); passes when the action moves to a file a panel loads or changes quote style.
 set -eu
 cd "$(dirname "$0")/.."
 python3 -I scripts/check-ui-parity.py >/dev/null
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fresh() { rm -rf "$tmp/ui"; cp -R ui/deckhand "$tmp/ui"; }
-check() { python3 -I scripts/check-ui-parity.py --ui "$tmp/ui"; }
-fail() { echo "check-ui-parity: $1" >&2; exit 1; }
-drop_pause() { sed 's/"jobs_pause"/"jobs_paused_x"/g' ui/deckhand/components/jobs.lua > "$tmp/ui/components/jobs.lua"; }
+fresh() { rm -rf "$tmp/ui"; cp -R window/defaults/panels "$tmp/ui"; }
+check() { python3 -I scripts/check-ui-parity.py --ui "$tmp/ui" >"$tmp/out"; }
+fail() { echo "check-ui-parity: $1" >&2; cat "$tmp/out" >&2; exit 1; }
+drops() { check && fail "$1"; grep -q "DROPPED: $2 " "$tmp/out" || fail "$1 (another reason was given)"; }
+# comments_send_now is sent by the work area's notices alone
+drop_send() { sed 's/"comments_send_now"/"comments_send_x"/g' window/defaults/panels/work/notices.js > "$tmp/ui/work/notices.js"; }
 
-fresh; drop_pause  # a renamed action on the Jobs page
-check >/dev/null && fail "a dropped jobs_pause on the Jobs page was not caught"
+fresh; drop_send
+drops "a dropped comments_send_now was not caught" comments_send_now
 
-fresh; drop_pause  # the name survives only as a key and an icon in a new loaded component
-printf 'return ui.component{id = "deckhand.decoy", slot = "workspace.inspector", render = function() return ui.icon{key = "jobs_pause", name = "jobs_pause"} end}\n' > "$tmp/ui/components/decoy.lua"
-check >/dev/null && fail "a key or icon spelling jobs_pause excused the drop"
+fresh; drop_send  # the name survives only in comments, as an id and as an icon
+printf '// { type: "comments_send_now" }\n/* run("comments_send_now") */\nButton.new("comments_send_now").icon("comments_send_now");\n' >> "$tmp/ui/work/notices.js"
+drops "a comment, an id or an icon spelling comments_send_now excused the drop" comments_send_now
 
-fresh  # the whole screen's actions moved into a table no file loads
-python3 -I -c 'import json; print("return {" + "".join(f"\"{a}\", " for a in json.load(open("tests/ui-parity-baseline.json"))["files"]["components/jobs.lua"]) + "}")' > "$tmp/ui/components/orphan.lua"
-: > "$tmp/ui/components/jobs.lua"
-check >/dev/null && fail "actions moved to a file nothing loads were accepted"
+fresh; drop_send  # moved into a file no panel loads
+printf 'export const send = { type: "comments_send_now" };\n' > "$tmp/ui/work/orphan.js"
+drops "an action moved to a file nothing loads was accepted" comments_send_now
+grep -q "DEAD: work/orphan.js" "$tmp/out" || fail "a file nothing loads was not named"
 
-fresh; drop_pause  # moved into a slotted component: passes as moved
-printf 'return ui.component{id = "deckhand.jobs_more", slot = "workspace.inspector", render = function() return ui.button{key = "p", on_press = deck.act("jobs_pause", {})} end}\n' > "$tmp/ui/components/jobs_more.lua"
-check | grep -q "moved: components/jobs.lua: jobs_pause" || fail "an action moved to a loaded component should pass as moved"
+fresh; drop_send  # a folder without a panel.json is no panel
+mkdir "$tmp/ui/extra"
+printf 'export const send = { type: "comments_send_now" };\n' > "$tmp/ui/extra/main.js"
+drops "an action in a folder without a panel.json was accepted" comments_send_now
 
-fresh  # single quotes are the same reference
-sed "s/\"jobs_pause\"/'jobs_pause'/g" ui/deckhand/components/jobs.lua > "$tmp/ui/components/jobs.lua"
-check >/dev/null || fail "changing quote style was reported as a drop"
+fresh  # a panel that is no longer one takes its actions along
+rm "$tmp/ui/jobs/panel.json"
+drops "a panel without its panel.json was accepted" job_run_now
+
+fresh; drop_send  # moved into a file a panel imports: it is kept
+printf 'export const send = { type: "comments_send_now" };\n' > "$tmp/ui/work/more.js"
+printf 'import { send as more } from "./more.js";\n' >> "$tmp/ui/work/main.js"
+check || fail "an action moved to a loaded file was reported as a drop"
+
+fresh  # single quotes are the same reference, and a // in a string is no comment
+sed "s/\"comments_send_now\"/'comments_send_now'/g; s|^const NONE|const PAGE = \"https://x\"; const NONE|" window/defaults/panels/work/notices.js > "$tmp/ui/work/notices.js"
+check || fail "changing quote style was reported as a drop"
+
+fresh  # pi_reload is a key of the state too, which its notice still names: only the command it sends counts
+sed 's/{ type: "pi_reload", tab_id: tab.id }/{ tab_id: tab.id }/' window/defaults/panels/work/notices.js > "$tmp/ui/work/notices.js"
+grep -q '"pi_reload"' "$tmp/ui/work/notices.js" || fail "the notice no longer names the state's pi_reload: this case shows nothing"
+drops "a key of the state excused the drop of pi_reload" pi_reload
+
+fresh; drop_send  # as a key, as a selector and in what a string says
+cat >> "$tmp/ui/work/notices.js" <<'JS'
+export const no = [{ comments_send_now: 1 }, { "comments_send_now": 1 }, (s) => s.comments_send_now, (s) => s?.["comments_send_now"], pick(s, ["comments_send_now"])];
+export const said = [`{ type: "comments_send_now" }`, '{ type: "comments_send_now" }'];
+JS
+drops "a key, a selector or the words of a string excused the drop" comments_send_now
+
+# an import that is only the words of a string, or a comment, loads nothing
+for words in 'const words = `&`;' "const words = '&';" '/* & */'; do
+  fresh
+  sed "s|^import { Notices } from \"./notices.js\";|$words|" window/defaults/panels/work/main.js > "$tmp/ui/work/main.js"
+  grep -q '.import { Notices } from "./notices.js";' "$tmp/ui/work/main.js" || fail "the import was not quoted: this case shows nothing"
+  drops "an import in $words loaded its file" comments_send_now
+  grep -q "DEAD: work/notices.js" "$tmp/out" || fail "a file that only a string imports was not named"
+done
+
+fresh  # what comes after a template in a template, or a quote in a regular expression, is still code
+sed '1i\
+const odd = [`a ${`don'"'"'t ${1}`} "`, /["'"'"'`]/];
+' window/defaults/panels/work/main.js > "$tmp/ui/work/main.js"
+check || fail "a template or a regular expression hid the code after it"
+
+# W5-B2 deletes the old UI: nothing of it is read
+grep -nE 'ui_host_bridge\.odin|src/actions\.odin|"ui/deckhand' scripts/check-ui-parity.py > "$tmp/out" && fail "it still reads the old UI"
 echo "check-ui-parity-test: ok"

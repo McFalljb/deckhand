@@ -1,8 +1,8 @@
 // Harnesses & Agent Setup: which coding agents are here, how each is installed and starts, their accounts,
 // the instructions they read, and the rules mods propose for them.
 
-import { Icon, InlineEditRow, Select } from "deckhand-ui";
-import { run } from "deckhand";
+import { Icon, InlineEditRow, Select, Text } from "deckhand-ui";
+import { run, toast } from "deckhand";
 import { HARNESSES, INSTALL, facts, harnessName, harnessState, plural, titled } from "./model.js";
 import { beside, button, group, line, note, pill, row, said, wide } from "./parts.js";
 import { setting } from "./switches.js";
@@ -219,6 +219,83 @@ function editInstructions(v, cx, target) {
   });
 }
 
+const LAYERS = { shared: "Shared by every agent", project: "The project's", harness_addition: "Its own, kept by Deckhand", native_unmanaged: "The agent's own file" };
+const DELIVERY = { managed: "sent by Deckhand", native: "read by the agent itself", excluded: "not sent" };
+/** @type {Record<string, ["success" | "warning" | "neutral", string]>} */
+const WRITTEN = { fresh: ["success", "Written"], stale: ["warning", "Changed since written"] };
+
+/** Whether a project is still the one on screen; says so when it is not: what was shown of it is then not to be acted on. */
+function stillOn(v, { id }) {
+  if (id === v.planTarget.id) return true;
+  toast("Another project is on screen now: look at what its agents get first", "warning");
+  return false;
+}
+
+/** Reads what an agent gets now in a project; the last one asked for is the one that is shown. `apply` writes the files of it too. */
+function readPlan(v, cx, harness, { id, name } = v.planTarget, apply = false) {
+  const own = (v.planGen += 1);
+  v.do(cx, { type: "instruction_plan", project_id: id, harness, ...(apply && { apply }) }, ({ plans = [], targets = [], evidence_error }, cx) => {
+    const failed = targets.find(({ status }) => status === "failed");
+    if (apply) failed || evidence_error ? toast(evidence_error || failed.error || "The file could not be written", "danger") : toast("Written", "success");
+    if (own === v.planGen) v.set(cx, { planned: { harness, id, name, plan: plans[0] ?? { layers: [], conflicts: [], managed_text: "" } } });
+  });
+}
+
+/** Copies an agent's own file in, as `planned` shows it: the core first says where to, and is then held to what it read. */
+const adoptInstructions = (v, cx, source_path, target, planned) =>
+  stillOn(v, planned) &&
+  v.load(cx, { type: "instructions_adopt", source_path, target }, (found, cx) => {
+    if (!stillOn(v, planned)) return;
+    const own = target !== "global";
+    v.ask(cx, {
+      title: own ? `Copy into ${harnessName(target)}'s own instructions` : "Copy into the shared instructions",
+      description: facts(`From ${source_path} to ${found.dest_path}`, found.conflict && "This replaces what is there now", !found.can_archive && "The original stays: Deckhand cannot archive it"),
+      submit: found.conflict ? "Replace and copy" : "Copy",
+      fields: [
+        ...(own ? [{ key: "mode", label: "It reads", kind: /** @type {const} */ ("choice"), value: "append", options: HOW.slice(1) }] : []),
+        ...(found.can_archive ? [{ key: "original", label: "The original", kind: /** @type {const} */ ("choice"), value: "archive", options: [["archive", "Archive it (recommended)"], ["keep", "Leave it there"]] }] : []),
+      ],
+      run: ({ mode, original }) =>
+        stillOn(v, planned)
+          ? { type: "instructions_adopt", source_path, target, ...(own && { mode }), expected_digest: found.digest, archive_source: original === "archive", cleanup_symlinks: original === "archive" }
+          : [],
+      then: (_, cx) => v.planned && readPlan(v, cx, v.planned.harness, v.planned),
+    });
+  });
+
+/** What an agent reads, in its order, and the files of its own that Deckhand could keep instead. */
+function planRows(v, harness) {
+  const { planned } = v;
+  if (planned?.harness !== harness || planned.id !== v.planTarget.id) return [];
+  const { plan, name } = planned;
+  const native = plan.layers.filter(({ kind, digest, path }) => kind === "native_unmanaged" && digest && path);
+  return [
+    wide(
+      note(`${harnessName(harness)}${name ? ` in ${name}` : ""} reads, in this order:`),
+      plan.layers.map(({ kind, path, delivery, reason }, i) => note(facts(`${i + 1}. ${LAYERS[kind] ?? titled(kind)}`, path, `${DELIVERY[delivery] ?? delivery}${reason ? `: ${reason}` : ""}`))),
+      plan.conflicts.map((text) => note(text, "warning")),
+      plan.managed_text ? Text.new(plan.managed_text).size("sm").mono().wrap() : note("Deckhand sends no text."),
+      line(
+        WRITTEN[plan.evidence?.status] && pill(WRITTEN[plan.evidence.status]),
+        v.manages && button(`instructions-${harness}-write`, "Write its files", (cx) => stillOn(v, planned) && readPlan(v, cx, harness, planned, true)),
+        button(`instructions-${harness}-hide`, "Hide", (cx) => v.set(cx, { planned: null, planGen: v.planGen + 1 }), { variant: "ghost" }),
+      ),
+    ),
+    v.manages &&
+      native.map(({ path }, i) =>
+        row(
+          `instructions-native-${i}`,
+          path.split("/").pop(),
+          path,
+          beside(
+            button(`instructions-native-${i}-global`, "Copy into shared…", (cx) => adoptInstructions(v, cx, path, "global", planned)),
+            button(`instructions-native-${i}-own`, "Copy into its own…", (cx) => adoptInstructions(v, cx, path, harness, planned), { variant: "ghost" }),
+          ),
+        ),
+      ),
+  ];
+}
+
 // ---- rules of mods ----
 
 /** The agents whose setup takes rules (`apply_harness_overlay_set` in `src/core/harness_overlay.odin`). */
@@ -294,9 +371,18 @@ export function harnesses(v) {
       "Instructions",
       "What the agents read before anything else.",
       row("instructions-global", "Shared by every agent", "", button("instructions-global-edit", "Edit…", (cx) => editInstructions(v, cx, "global"))),
-      Object.entries(HARNESSES).map(([id, { name }]) =>
-        row(`instructions-${id}`, name, HOW.find(([mode]) => mode === all.find((one) => one.id === id)?.instruction_mode)?.[1], button(`instructions-${id}-edit`, "Edit…", (cx) => editInstructions(v, cx, id), { variant: "ghost" })),
-      ),
+      Object.entries(HARNESSES).map(([id, { name }]) => [
+        row(
+          `instructions-${id}`,
+          name,
+          HOW.find(([mode]) => mode === all.find((one) => one.id === id)?.instruction_mode)?.[1],
+          beside(
+            button(`instructions-${id}-plan`, "What it gets", (cx) => readPlan(v, cx, id), { variant: "ghost" }),
+            button(`instructions-${id}-edit`, "Edit…", (cx) => editInstructions(v, cx, id), { variant: "ghost" }),
+          ),
+        ),
+        planRows(v, id),
+      ]),
       wide(
         note("Their own files, in an editor tab:"),
         line(FILES.map(([id, name, action]) => button(`file-${action}`, `${harnessName(id)}: ${name}`, () => (v.leave(), run(action)), { variant: "ghost" }))),

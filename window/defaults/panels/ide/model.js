@@ -4,6 +4,14 @@ export const TABS = ["explorer", "changes", "search"];
 
 export const baseName = (path) => path.replace(/[/\\]+$/, "").split(/[/\\]/).pop();
 
+export const folderOf = (path) => path.slice(0, path.lastIndexOf("/"));
+
+/** Why a path that was typed cannot be one inside its folder; `""` when it can. The core checks the rest. */
+export function pathProblem(path) {
+  if (path.startsWith("/")) return "Give it from the folder, without a / at the start.";
+  return path.split("/").some((part) => part === "" || part === "." || part === "..") || /[\x00-\x1f]/.test(path) ? "That is not a path in this folder." : "";
+}
+
 /**
  * The checkout on screen: its folder, its name and its branch. The core names it whole only while its
  * Explorer or its palette is on; its list of worktrees and its projects say it otherwise.

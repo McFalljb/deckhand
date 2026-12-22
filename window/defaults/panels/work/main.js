@@ -5,13 +5,14 @@ import { View, div } from "gpui-kit";
 import {
   Badge, Button, CommandPalette, Divider, EmptyState, FormModal, Icon, IconButton, Input, InputState, OverlayState, PaletteState, Panel, Row, SegmentedControl, StatusPill, Text, Tooltip,
 } from "deckhand-ui";
-import { ModSlot, Surface, run, setUi, watch } from "deckhand";
+import { ModSlot, Surface, run, setUi, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { Handoff } from "./handoff.js";
 import {
   canArrange, describe, dragOf, droppedOf, harnessOf, iconOf, inIde, isAgent, isLoose, markOf, modPanesOf, panesOf, placeOf, renameOf, sessionIdOf, sessionOf, statusOf, surfaceKindOf,
   tabActionsOf, tabsOf, titleOf, treeOf,
 } from "./model.js";
+import { Notices } from "./notices.js";
 import { follow, send } from "./send.js";
 
 const HEADER = 44;
@@ -49,12 +50,18 @@ export default class Work extends View {
     /** Which opening of the form this is: an answer to what an earlier one sent is not for it. */
     this.renameGen = 0;
 
+    this.notices = new Notices();
     this.handoff = new Handoff();
     this.unsent = OverlayState.new("modal");
     /** What waits for an answer about its unsent comments: a tab, or a session. */
     this.closing = null;
     const asked = follow((s) => s.tabs?.items?.find((tab) => tab.comments_ask)?.id, (tab_id) => (tab_id ? this.askComments({ tab_id }) : this.closing?.tab_id && this.unsent.close()));
     if (asked.value) this.askComments({ tab_id: asked.value }); // since before the panel was there
+
+    this.appMenu = PaletteState.new();
+    /** The session its apps were read for, which one of them opens in. */
+    this.appsFor = 0;
+    this.appsGen = 0;
 
     this.tabMenu = PaletteState.new();
     /** The tab whose menu it is. */
@@ -76,9 +83,16 @@ export default class Work extends View {
   render() {
     const session = this.session.value;
     const work = Panel.new().spacing("none").size_full();
-    if (session) work.child(this.header(session)).child(Divider.new()).child(this.panes(session));
-    else work.child(this.home());
-    return work.child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments()).child(CommandPalette.new(this.tabMenu).on_run((id) => void this.runTabAction(id)));
+    const notices = this.notices.render(session, session && this.focusedTab());
+    if (session) work.child(this.header(session)).child(Divider.new());
+    if (notices) work.child(notices).child(Divider.new());
+    work.child(session ? this.panes(session) : this.home());
+    return work
+      .child(this.renameForm())
+      .child(this.handoff.render())
+      .child(this.unsentComments())
+      .child(CommandPalette.new(this.tabMenu).on_run((id) => void this.runTabAction(id)))
+      .child(CommandPalette.new(this.appMenu).on_run((name) => void send({ type: "new_app_tab", session: this.appsFor, name })));
   }
 
   // ---- nothing on screen ----
@@ -385,7 +399,8 @@ export default class Work extends View {
     if (!this.ide.value) {
       strip
         .child(small("new-shell", "terminal", "New shell").on_click(() => send({ type: "new_shell_tab", session: session.id, ...(pane.id && !session.machine && { pane: pane.id }) })))
-        .child(small("new-browser", "browser", "New browser").disabled(Boolean(session.home || session.machine)).on_click(() => this.newBrowser(session, pane, focused)));
+        .child(small("new-browser", "browser", "New browser").disabled(Boolean(session.home || session.machine)).on_click(() => this.newBrowser(session, pane, focused)))
+        .child(small("new-app", "app-tab", "Open one of the project's apps").disabled(Boolean(session.home || session.machine)).on_click(() => void this.chooseApp(session.id)));
     }
     strip.child(small("new-chat", "plus", "New chat").on_click(newChat));
     if (!split) return strip;
@@ -400,6 +415,19 @@ export default class Work extends View {
   async newBrowser(session, pane, focused) {
     if (!focused && !(await send({ type: "focus_pane", pane: pane.id })).ok) return;
     await send({ type: "browser_open", session: session.id, url: "" });
+  }
+
+  /** Offers the apps of `.deckhand/apps.json`: those of the press that came last, while its session is on screen. */
+  async chooseApp(session) {
+    const gen = ++this.appsGen;
+    const { ok, data } = await send({ type: "app_declared", session });
+    if (!ok || gen !== this.appsGen || this.session.value?.id !== session) return;
+    // the core opens an app by its name, the first that has it (`app_entry`, src/core/app_tab_core.odin): another is out of reach
+    const apps = (data?.apps ?? []).filter(({ name }, i, all) => all.findIndex((one) => one.name === name) === i);
+    if (apps.length === 0) return toast("This project declares no apps: list them in .deckhand/apps.json");
+    this.appsFor = session;
+    this.appMenu.set_items(apps.map(({ name, argv }) => ({ id: name, label: name, section: "Apps", detail: (argv ?? []).join(" ") })));
+    this.appMenu.open();
   }
 
   tab(session, pane, tab, index, active, focused) {

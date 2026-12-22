@@ -3,6 +3,7 @@
 /** What an item does besides the window's own actions: a change of `ui`. */
 export const OPENS = {
   open_file: { quick_open: true },
+  find_file: { find_open: true },
   new_menu: { new_menu_open: true },
   new_session: { new_menu_open: true },
   show_files: { ide_open: true, ide_tab: "explorer" },
@@ -46,6 +47,7 @@ export const COMMANDS = {
   ],
   "IDE and files": [
     ["open_file", "Quick open…", "A session, a project or a file by its name", "cmd-p"],
+    ["find_file", "Go to file…", "Any file of the project by its name, and a line of it", ""],
     ["show_files", "Show files", "The project's file tree", "shift-cmd-e"],
     ["search_project", "Search in project…", "Text in the project's files", "shift-cmd-f"],
     ["files_reveal_active", "Reveal active file in Files", "", ""],
@@ -126,6 +128,8 @@ export function quickItems(state) {
     ...(docs.items ?? []).filter((doc) => doc.kind !== "changes").map((doc) => item(`tab:${doc.tab}`, doc.name || doc.title, "Open files", doc.dirty ? "Unsaved" : "")),
     // the folder is in the label: the palette finds by the label
     ...[...listed].map(([path, rel]) => item(`file:${path}`, rel, "Files")),
+    // what this list, which ends at 500 files, does not have
+    item("find_file", "Go to file…", "Files", "Any file of the project by its name, and a line of it"),
   ];
 }
 
@@ -138,6 +142,15 @@ export function jump(id) {
   if (kind === "file") return { type: "open_file", path: target };
   return null;
 }
+
+/** What is typed to go to a file: its words and a line, `main.rs:120`; `:120` is a line alone. */
+export function findPlan(typed) {
+  const [, text, line] = /^(.*?)(?::(\d{1,9}))?$/s.exec(typed.trim());
+  return { text: text.trim(), line: Number(line ?? 0) };
+}
+
+/** The editor on screen, for a line in it; 0: there is none. @param {any} state */
+export const lineTab = ({ desk, tabs }) => (tabs?.items ?? []).find((tab) => tab.id === desk.active_tab && tab.kind === "editor")?.id ?? 0;
 
 /** What the core's focus, moved by a shortcut or a menu, opens here. */
 export function opensFor(widget, target = "") {

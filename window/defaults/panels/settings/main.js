@@ -97,8 +97,11 @@ export default class Settings extends View {
     this.status = shown((s) => s.status);
     this.projects = shown((s) => s.workspaces?.items);
     this.selected = shown((s) => s.workspaces?.selected);
+    /** The project the core has its focus on, that of the session on screen: the sidebar may have another one selected. */
+    this.focusProject = shown((s) => s.tools?.project);
     this.mods = shown((s) => s.atlas?.mods);
     this.log = shown((s) => s.atlas?.log);
+    this.setups = shown((s) => s.tools?.templates);
 
     this.page = PAGES[0][0];
     this.search = InputState.new("Search settings");
@@ -111,7 +114,12 @@ export default class Settings extends View {
     this.pairing = null;
     this.verified = null;
     this.checked = "";
-    this.catalog = null;
+    /** The catalog as it was last read, and the project it is of. */
+    this.listed = { project: -1, catalog: null };
+    /** What an agent gets as instructions, as it was last read: `{ harness, id, name, plan }`, `id` and `name` the project's. */
+    this.planned = null;
+    this.planGen = 0; // of what is read for it
+    this.planFor = 0; // the project it is read for
     this.backups = null;
     this.access = null;
     this.granting = null;
@@ -165,6 +173,17 @@ export default class Settings extends View {
     return Number(this.scope.value() || 0);
   }
 
+  /** What was last read of the tools; `null` while that is another project's. */
+  get catalog() {
+    return this.listed.project === this.project ? this.listed.catalog : null;
+  }
+
+  /** The project whose instructions come with the shared ones; its id is 0 when there is none. */
+  get planTarget() {
+    const { id = 0, label = "" } = this.focusProject.value ?? {};
+    return { id, name: label };
+  }
+
   /** A tool of the catalog, as it was last read. */
   tool(id) {
     return this.catalog?.tools?.find((tool) => tool.resolution.id === id);
@@ -189,7 +208,12 @@ export default class Settings extends View {
     else if (this.up && elsewhere(was, now, this.pointed === "settings")) this.drop();
     if (!this.up) return "";
     if (now.settings !== was.settings || now.status !== was.status) this.sync(s);
-    if (now.projects !== was.projects) this.offerScopes(s);
+    if (now.projects !== was.projects) {
+      const { project } = this;
+      this.offerScopes(s);
+      if (project !== this.project) this.refresh(); // it is gone: the library's are shown
+    }
+    if (this.planFor !== this.planTarget.id) Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1 });
     return `${this.page}:${this.harness}:${this.tab}`;
   }
 
@@ -236,7 +260,7 @@ export default class Settings extends View {
   /** It is closed: say so to whoever had it open. */
   closed() {
     this.ended();
-    Object.assign(this, { pairing: null, granting: null, unfolded: "", form: null, question: null });
+    Object.assign(this, { pairing: null, granting: null, planned: null, unfolded: "", form: null, question: null });
     this.search.set_value("");
     const now = store.getState();
     if (now.ui?.settings_open) setUi({ settings_open: false });
@@ -342,7 +366,7 @@ export default class Settings extends View {
     if (!this.shell.is_open()) return;
     if (this.page === "tools") {
       const project = this.project;
-      this.read({ type: "catalog_list", project_id: project }, (catalog) => project === this.project && (this.catalog = catalog));
+      this.read({ type: "catalog_list", project_id: project }, (catalog) => (this.listed = { project, catalog }));
       if (this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
     } else if (this.page === "safety") this.read({ type: "grant_list" }, (access) => (this.access = access));
   }

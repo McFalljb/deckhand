@@ -1957,6 +1957,7 @@ dependencies = [
  "deckhand-core-client",
  "deckhand-editor",
  "deckhand-kit",
+ "deckhand-shell",
  "deckhand-surfaces",
  "deckhand-terminal",
  "deckhand-wire",

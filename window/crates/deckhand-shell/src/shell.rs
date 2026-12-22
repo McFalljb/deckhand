@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    components::{self, WindowOverlays},
+    components::{self, OpenSelects, WindowOverlays},
     files,
     keys::{self, Keys},
     layout::{self, Kind, Layout, Manifest, Node},
@@ -54,6 +54,8 @@ pub enum Watch {
 pub enum ShellEvent {
     /// Bind [`Shell::keys`] again.
     KeysChanged,
+    /// [`Shell::origin_labels`] are others now.
+    OriginsChanged,
     /// A script failed. It is contained: this is for the log.
     ScriptFailed(Failure),
 }
@@ -100,7 +102,7 @@ pub struct Shell {
     /// The window's own, as they were valid last: what [`Self::reset_to_shipped`] goes back to while
     /// `defaults` is being edited.
     shipped: (Layout, Keys),
-    /// The fields `layout` follows, as they were drawn.
+    /// The fields `layout` follows, as they were drawn or told last.
     followed: Vec<Option<Value>>,
     /// The user's themes that are valid, by their file's name.
     themes: BTreeMap<String, String>,
@@ -137,6 +139,7 @@ impl Shell {
             *link.shell.borrow_mut() = cx.weak_entity();
             cx.on_release(move |this: &mut Self, cx| cx.default_global::<WindowOverlays>().remove(id, &this.overlays)).detach();
             let appearance = cx.observe_window_appearance(window, Self::follow_theme);
+            cx.observe_global::<OpenSelects>(|_, cx| cx.notify()).detach();
             let mut this = Self {
                 options,
                 link,
@@ -256,8 +259,10 @@ impl Shell {
     }
 
     /// Draws the layout again when a field it names is another one. The panels draw themselves.
-    fn follow_layout(&self, cx: &mut Context<Self>) {
-        if self.fields() != self.followed {
+    fn follow_layout(&mut self, cx: &mut Context<Self>) {
+        let fields = self.fields();
+        if fields != self.followed {
+            self.followed = fields; // (back to what is drawn is a change too: who observes this heard of the other)
             cx.notify();
         }
     }
@@ -723,6 +728,16 @@ impl Shell {
         &self.overlays
     }
 
+    /// Whether the layout has `slot` over the whole window now, with a panel in it.
+    pub fn slot_covers(&self, slot: &str) -> bool {
+        self.panels.values().any(|panel| panel.manifest.slot == slot) && self.layout.covers(slot, &|path| self.look(path))
+    }
+
+    /// Whether a panel's dropdown is open. Its list is over the window, and none of [`Self::overlays`].
+    pub fn select_open(&self, cx: &App) -> bool {
+        self.link.window.get().is_some_and(|window| cx.try_global::<OpenSelects>().is_some_and(|open| open.has(window.window_id())))
+    }
+
     /// Whose each thing on screen is that is not the window's own, and where: for
     /// `ProtectedHostLayer::set_origin_labels`.
     pub fn origin_labels(&self) -> Vec<(Origin, Bounds<Pixels>)> {
@@ -796,7 +811,7 @@ impl Shell {
         };
         match &panel.origin {
             Origin::Bundled => drawn,
-            origin => Marked { marks: self.link.marks.clone(), key: SharedString::from(format!("panel:{name}")), origin: origin.clone(), child: drawn }.into_any_element(),
+            origin => Marked { link: self.link.clone(), key: SharedString::from(format!("panel:{name}")), origin: origin.clone(), child: drawn }.into_any_element(),
         }
     }
 }

@@ -2,10 +2,14 @@
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-use gpui_kit::{AnyElement, App, Bounds, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div};
+use gpui_kit::{AnyElement, App, Bounds, EntityId, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div};
 use serde_json::Value;
 
-use crate::trust::{Origin, Request};
+use crate::{
+    provider::Link,
+    shell::ShellEvent,
+    trust::{Origin, Request},
+};
 
 /// Which of the host's surfaces.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -61,25 +65,22 @@ pub trait HostApi: SurfaceHost {
     fn run_action(&self, action: &'static deckhand_kit::ActionSpec, cx: &mut App);
 }
 
-pub(crate) type Marks = Rc<RefCell<BTreeMap<SharedString, (Origin, Bounds<Pixels>)>>>;
+/// What is marked now. The same key may be drawn in two places, or in a new one before the old one goes.
+pub(crate) type Marks = RefCell<BTreeMap<(SharedString, EntityId), (Origin, Bounds<Pixels>)>>;
 
-/// Keeps a mark for as long as its element is drawn.
-struct Mark {
-    marks: Marks,
-    key: SharedString,
+/// It is there for as long as its [`Marked`] is drawn.
+struct Mark;
+
+/// A panel may be drawn again without the window around it, so the marks say themselves that they changed.
+fn marks_changed(link: &Rc<Link>, cx: &mut App) {
+    link.tell_in(cx, |_, cx| cx.emit(ShellEvent::OriginsChanged));
 }
 
-impl Drop for Mark {
-    fn drop(&mut self) {
-        self.marks.borrow_mut().remove(&self.key);
-    }
-}
-
-/// `child`, with where it is and whose it is in `marks`: what the host draws its origin labels from. It
+/// `child`, with where it is and whose it is in [`Link::marks`]: what the host draws its origin labels from. It
 /// is seen, and takes the mouse, in that place alone.
 #[derive(IntoElement)]
 pub(crate) struct Marked {
-    pub marks: Marks,
+    pub link: Rc<Link>,
     pub key: SharedString,
     pub origin: Origin,
     pub child: AnyElement,
@@ -87,14 +88,25 @@ pub(crate) struct Marked {
 
 impl RenderOnce for Marked {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (marks, key, origin) = (self.marks, self.key, self.origin);
+        let (link, key, origin) = (self.link, self.key, self.origin);
         // element state goes when the element is no longer drawn, and stays while a cached parent is
-        window.use_keyed_state(key.clone(), cx, |_, _| Mark { marks: marks.clone(), key: key.clone() });
-        div()
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .child(self.child)
-            .child(canvas(move |bounds, _, _| drop(marks.borrow_mut().insert(key, (origin, bounds))), |_, _, _, _| {}).absolute().inset_0().size_full())
+        let mark = window.use_keyed_state(key.clone(), cx, |_, cx| {
+            let (link, own) = (link.clone(), (key.clone(), cx.entity_id()));
+            cx.on_release(move |_, cx| {
+                link.marks.borrow_mut().remove(&own);
+                marks_changed(&link, cx);
+            })
+            .detach();
+            Mark
+        });
+        let own = (key, mark.entity_id());
+        let place = move |bounds, _: &mut Window, cx: &mut App| {
+            let now = (origin, bounds);
+            let before = link.marks.borrow_mut().insert(own, now.clone());
+            if before != Some(now) {
+                marks_changed(&link, cx);
+            }
+        };
+        div().relative().size_full().overflow_hidden().child(self.child).child(canvas(place, |_, _, _, _| {}).absolute().inset_0().size_full())
     }
 }

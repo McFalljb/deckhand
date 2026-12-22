@@ -5,13 +5,12 @@
 //! What is not in `ACTIONS` is the platform's own (Hide, Minimize...), an edit action that goes to
 //! whatever has the keyboard, as its key does, or one of the window's commands that only a menu has
 //! (Find next...). Every item has a stable id, the Odin window's: `MenuState` and scenes name it.
-#![allow(dead_code, reason = "app.rs wires this in Wave 2B")]
 
 use std::{collections::HashSet, rc::Rc};
 
 use deckhand_kit::{ACTIONS, ActionSpec, action};
 use gpui_kit::{
-    Action, App, Global, KeyBinding, Menu, MenuItem, OsAction, actions,
+    Action, App, Global, KeyBinding, Menu, MenuItem, OsAction, Unbind, actions,
     component::{global_state::GlobalState, input},
 };
 
@@ -70,6 +69,8 @@ type RunCommand = Rc<dyn Fn(MenuCommand, &mut App)>;
 struct MenuBar {
     state: MenuState,
     run: RunCommand,
+    /// The keys that run an action.
+    keys: Vec<String>,
 }
 
 impl Global for MenuBar {}
@@ -78,9 +79,10 @@ impl Global for MenuBar {}
 /// `default_shortcut`, unless the user's `keys.json` says otherwise. Call it once, after
 /// `gpui_kit::init`.
 pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, run: impl Fn(MenuCommand, &mut App) + 'static) {
+    let keys = action_keys(&shortcut).into_iter().map(|(keys, _)| keys).collect();
     let bindings = key_bindings(cx, shortcut);
     cx.bind_keys(bindings);
-    cx.set_global(MenuBar { state: MenuState::default(), run: Rc::new(run) });
+    cx.set_global(MenuBar { state: MenuState::default(), run: Rc::new(run), keys });
 
     fn command(cx: &mut App, command: MenuCommand) {
         let run = cx.global::<MenuBar>().run.clone();
@@ -123,6 +125,18 @@ pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, r
     show(cx);
 }
 
+/// Binds the actions' shortcuts as they are now, in place of those before.
+pub fn rebind(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>) {
+    let new = action_keys(shortcut);
+    let old = std::mem::replace(&mut cx.global_mut::<MenuBar>().keys, new.iter().map(|(keys, _)| keys.clone()).collect());
+    let name = RunAction { id: ACTIONS[0].id }.name();
+    // later bindings win: the old keys run nothing here (another action's binding on them stays), then the new
+    let gone = old.into_iter().map(|keys| (keys, Box::new(Unbind(name.into())) as Box<dyn Action>));
+    let bindings: Vec<_> = gone.chain(new.into_iter().map(|(keys, run)| (keys, Box::new(run) as Box<dyn Action>))).filter_map(|(keys, action)| binding(&keys, action, cx)).collect();
+    cx.bind_keys(bindings);
+    show(cx);
+}
+
 /// Shows `state`; nothing is rebuilt when it is what the menus show already.
 pub fn update(cx: &mut App, state: MenuState) {
     if cx.global::<MenuBar>().state != state {
@@ -131,7 +145,14 @@ pub fn update(cx: &mut App, state: MenuState) {
     }
 }
 
+/// Whether the action `id` runs now, in the menus or by its shortcut alone.
+#[cfg(test)]
+pub fn is_enabled(cx: &App, id: &str) -> bool {
+    cx.global::<MenuBar>().state.enabled(id)
+}
+
 /// Whether the item `id` is enabled and checked now; `None` when the menus have no such item.
+#[cfg(test)]
 pub fn item_state(cx: &App, id: &str) -> Option<(bool, bool)> {
     fn find(items: &[Item], id: &str, state: &MenuState) -> Option<(bool, bool)> {
         items.iter().find_map(|item| match item {
@@ -150,20 +171,25 @@ fn show(cx: &mut App) {
     GlobalState::global_mut(cx).set_app_menus(owned);
 }
 
+fn binding(keys: &str, action: Box<dyn Action>, cx: &App) -> Option<KeyBinding> {
+    KeyBinding::load(keys, action, None, false, None, cx).ok()
+}
+
+/// Each action's keys, and the other way a press reports them after it: a menu shows an action's first.
+fn action_keys(shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<(String, RunAction)> {
+    let mut all = Vec::new();
+    for spec in ACTIONS {
+        let Some(keys) = shortcut(spec) else { continue };
+        let typed = as_typed(&keys);
+        all.extend([Some(keys), typed].into_iter().flatten().map(|keys| (keys, RunAction { id: spec.id })));
+    }
+    all
+}
+
 /// Every action's shortcut, in the menus or not, and the platform items'. One that does not parse
 /// is left out.
 pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<KeyBinding> {
-    let parse = |keys: &str, action: Box<dyn Action>| KeyBinding::load(keys, action, None, false, None, cx).ok();
-    let mut bindings = Vec::new();
-    for spec in ACTIONS {
-        let Some(keys) = shortcut(spec) else { continue };
-        let run = RunAction { id: spec.id };
-        bindings.extend(parse(&keys, Box::new(run.clone())));
-        // after it: a menu shows an action's first
-        if let Some(keys) = as_typed(&keys) {
-            bindings.extend(parse(&keys, Box::new(run)));
-        }
-    }
+    let mut bindings: Vec<_> = action_keys(shortcut).into_iter().filter_map(|(keys, run)| binding(&keys, Box::new(run), cx)).collect();
     let own: [(&str, Box<dyn Action>); 7] = [
         ("cmd-h", Box::new(Hide)),
         ("alt-cmd-h", Box::new(HideOthers)),
@@ -173,7 +199,7 @@ pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) 
         ("cmd-g", Box::new(FindNext)),
         ("shift-cmd-g", Box::new(FindPrevious)),
     ];
-    bindings.extend(own.into_iter().filter_map(|(keys, action)| parse(keys, action)));
+    bindings.extend(own.into_iter().filter_map(|(keys, action)| binding(keys, action, cx)));
     bindings
 }
 
@@ -633,6 +659,29 @@ mod tests {
             })
         };
         assert_eq!([built(&mut cx, blocked), built(&mut cx, MenuState::default())], [false, true]);
+    }
+
+    #[test]
+    fn new_keys_take_the_place_of_the_old() {
+        let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+        cx.update(gpui_kit::init);
+        cx.update(|cx| install(cx, defaults, |_, _| {}));
+        let shown = |cx: &mut HeadlessAppContext, id: &str| -> Vec<String> {
+            let run = RunAction::new(id).unwrap();
+            cx.update(|cx| cx.key_bindings().borrow().bindings_for_action(&run).map(|b| b.keystrokes()[0].inner().unparse(OperatingSystem::Mac)).collect())
+        };
+        let before = shown(&mut cx, "next_tab");
+        assert_eq!(shown(&mut cx, "palette"), ["cmd-k"]);
+        let moved = |spec: &ActionSpec| match spec.id {
+            "palette" => Some("cmd-shift-p".into()),
+            "settings" => None,
+            _ => defaults(spec),
+        };
+        cx.update(|cx| rebind(cx, moved));
+        assert_eq!([shown(&mut cx, "palette"), shown(&mut cx, "settings"), shown(&mut cx, "next_tab")], [vec!["cmd-shift-p".to_string()], vec![], before]);
+        // and back (the emergency reset)
+        cx.update(|cx| rebind(cx, defaults));
+        assert_eq!([shown(&mut cx, "palette"), shown(&mut cx, "settings")], [["cmd-k"], ["cmd-,"]]);
     }
 
     /// The menu bar AppKit has after `set_menus`, as AppKit validates it. AppKit needs the main

@@ -43,9 +43,8 @@ use similar::TextDiff;
 
 use crate::TEST_HOOKS;
 
-/// The views' looks and keys. Once, after `gpui_kit::init`.
+/// The editors' keys. Once, after `gpui_kit::init` and `deckhand_kit::init`.
 pub fn init(cx: &mut App) {
-    deckhand_kit::init(cx);
     deckhand_editor::init(cx);
 }
 
@@ -672,14 +671,16 @@ impl SurfacesOptions {
 pub enum SurfacesEvent {
     Toast(String),
     /// A comment's marker on a page was clicked: it is edited in its session's list.
-    #[allow(dead_code)] // for the shell: this window has no comment list yet
     EditComment {
         tab_id: u64,
+        #[allow(dead_code)] // for the list that edits them
         comment_id: u64,
     },
 }
 
 pub struct Surfaces {
+    /// something is over the panes
+    covered: bool,
     link: Rc<CoreLink>,
     docs: Entity<DocStore>,
     apps: Entity<AppTabs>,
@@ -735,6 +736,7 @@ impl Surfaces {
             }),
         ];
         Self {
+            covered: false,
             link,
             docs,
             apps,
@@ -1437,14 +1439,17 @@ impl Surfaces {
     }
 
     /// What shows the tab. None: State has no such tab.
-    #[allow(dead_code)] // for the shell
     pub fn kind(&self, tab_id: u64) -> Option<SurfaceKind> {
         self.state.tab(tab_id).map(TabRow::surface)
     }
 
     /// The tab that has the user's focus in the session on screen (0: none).
     pub fn active_tab(&self) -> u64 {
-        let session = if self.state.home_open { self.state.home } else { self.state.current };
+        self.session_tab(if self.state.home_open { self.state.home } else { self.state.current })
+    }
+
+    /// The same in one session.
+    pub fn session_tab(&self, session: u64) -> u64 {
         self.state.sessions.iter().find(|s| s.id == session).map_or(0, |s| s.active_tab)
     }
 
@@ -1728,6 +1733,10 @@ impl Surfaces {
         self.browsers.read(cx).view(tab_id).cloned()
     }
 
+    pub fn terminal(&self, tab_id: u64) -> Option<&Entity<TerminalView>> {
+        self.terminals.get(&tab_id)
+    }
+
     /// Where a mounted tab takes the keyboard.
     pub fn focus_handle(&self, tab_id: u64, cx: &App) -> Option<FocusHandle> {
         if let Some(terminal) = self.terminals.get(&tab_id) {
@@ -1763,9 +1772,13 @@ impl Surfaces {
     }
 
     /// A dialog, a menu or another layer is over the panes: no page gets input.
-    #[allow(dead_code)] // for the shell: this window opens no layer yet
     pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        self.covered = covered;
         self.browsers.update(cx, |b, cx| b.set_covered(covered, cx));
+    }
+
+    pub fn is_covered(&self) -> bool {
+        self.covered
     }
 
     /// The core closed the tab. What was not saved in it goes only if the core knew of it, and so
@@ -1951,6 +1964,7 @@ pub mod tests {
             let link = Rc::new(CoreLink::default());
             let (surfaces, opening) = cx.update(|cx| {
                 gpui_kit::init(cx);
+                deckhand_kit::init(cx);
                 init(cx);
                 let bounds = Bounds { origin: Default::default(), size: size(px(400.0), px(300.0)) };
                 let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };

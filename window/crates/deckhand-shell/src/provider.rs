@@ -113,7 +113,7 @@ impl Link {
     }
 
     /// [`Self::tell`], from outside a script.
-    fn tell_in(self: &Rc<Self>, cx: &mut App, tell: impl FnOnce(&mut Shell, &mut gpui_kit::Context<Shell>) + 'static) {
+    pub fn tell_in(self: &Rc<Self>, cx: &mut App, tell: impl FnOnce(&mut Shell, &mut gpui_kit::Context<Shell>) + 'static) {
         let link = self.clone();
         cx.defer(move |cx| {
             let shell = link.shell.borrow().clone();
@@ -300,7 +300,7 @@ fn mod_slot(link: &Rc<Link>, args: &ComponentArgs, window: &mut Window, cx: &mut
             link.api.mount_surface(SurfaceMount { id: args.id().to_string().into(), kind, origin: origin.clone(), props: json_of(args.props()) }, window, cx)
         }
     };
-    Marked { marks: link.marks.clone(), key, origin, child }.into_any_element()
+    Marked { link: link.clone(), key, origin, child }.into_any_element()
 }
 
 impl Provider {

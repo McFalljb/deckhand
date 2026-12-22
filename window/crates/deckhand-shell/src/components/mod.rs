@@ -10,7 +10,7 @@ mod controls;
 mod shells;
 mod states;
 
-pub(crate) use states::WindowOverlays;
+pub(crate) use states::{OpenSelects, WindowOverlays};
 
 use std::{
     ops::Deref,

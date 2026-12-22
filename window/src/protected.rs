@@ -21,7 +21,6 @@
 //! Its colours are a shipped theme's, never the active one, which a user file or a mod may have made
 //! unreadable. `ctrl-alt-shift-escape` ([`ProtectedEvent::EmergencyReset`]) is read before any keymap,
 //! prompt up or not.
-#![allow(dead_code, reason = "app.rs wires this in Wave 2B")]
 
 use std::{
     cell::RefCell,
@@ -60,6 +59,7 @@ pub enum Origin {
     /// A mod, by its id.
     Mod(String),
     /// Another machine, by its host name.
+    #[allow(dead_code)] // no panel comes from one yet
     Remote(String),
 }
 
@@ -438,8 +438,11 @@ pub struct ProtectedHostLayer {
     /// Held strongly by GPUI's prompt slot alone, so it is gone exactly when the slot lost it.
     overlay: WeakEntity<ProtectedOverlay>,
     last_reset: Option<Instant>,
+    after_draw: Option<AfterDraw>,
     _keys: Subscription,
 }
+
+type AfterDraw = Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl EventEmitter<ProtectedEvent> for ProtectedHostLayer {}
 
@@ -482,6 +485,7 @@ impl ProtectedHostLayer {
             painted: Rc::default(),
             overlay: WeakEntity::new_invalid(),
             last_reset: None,
+            after_draw: None,
             _keys: keys,
         }
     }
@@ -491,6 +495,7 @@ impl ProtectedHostLayer {
         !self.queue.is_empty()
     }
 
+    #[cfg(test)]
     pub fn current(&self) -> Option<&Prompt> {
         self.queue.front().map(|p| &p.prompt)
     }
@@ -538,6 +543,23 @@ impl ProtectedHostLayer {
     /// The answer to this confirmation did not reach the core: the next sync asks again.
     pub fn answer_failed(&mut self, id: u64) {
         self.answered.remove(&id);
+    }
+
+    /// Called each time the layer itself is drawn: not when only a view in it is.
+    #[cfg_attr(not(all(feature = "test-hooks", unix)), allow(dead_code))]
+    pub fn after_draw(&mut self, f: impl Fn(&mut Window, &mut App) + 'static) {
+        self.after_draw = Some(Rc::new(f));
+    }
+
+    #[cfg(test)]
+    pub fn origin_labels(&self) -> &[OriginLabel] {
+        &self.labels
+    }
+
+    /// Where a click gives this answer to the prompt on screen.
+    #[cfg(test)]
+    pub fn button_center(&self, choice: Choice) -> Option<Point<Pixels>> {
+        self.painted.borrow().as_ref()?.buttons.iter().find(|(own, _)| *own == choice).map(|(_, bounds)| bounds.center())
     }
 
     pub fn set_origin_labels(&mut self, labels: Vec<OriginLabel>, cx: &mut Context<Self>) {
@@ -806,7 +828,16 @@ impl Render for ProtectedHostLayer {
             let badges = div().absolute().top_0().left_0().size_full().children(labels).into_any_element();
             (0..DEFERRED_ROUNDS).fold(badges, |badges, _| deferred(badges).with_priority(usize::MAX).into_any_element())
         });
-        div().size_full().relative().capture_key_down(cx.listener(Self::take_key)).capture_key_up(cx.listener(Self::take_key_up)).child(gates.absolute()).child(self.content.clone()).children(labels)
+        let drawn = self.after_draw.clone().map(|f| canvas(|_, _, _| {}, move |_, _, window, cx| f(window, cx)).absolute());
+        div()
+            .size_full()
+            .relative()
+            .capture_key_down(cx.listener(Self::take_key))
+            .capture_key_up(cx.listener(Self::take_key_up))
+            .child(gates.absolute())
+            .child(self.content.clone())
+            .children(drawn)
+            .children(labels)
     }
 }
 

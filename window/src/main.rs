@@ -2,17 +2,20 @@
 //!
 //! Entrypoints parsed via [`deckhand_core_client::args`]:
 //! - `deckhand --ctl [--wait MS] JSON...`: control-socket client ([`deckhand_core_client::ctl`]).
-//! - `deckhand check`: window runtime & toolchain checks (ready for W2-B extension).
-//! - `deckhand shot [--attach] [OUT.png]`: GPU offscreen screenshot via GPUI `render_to_image` (no screen-recording permission required); never takes a running window's link unless `--attach` says so.
+//! - `deckhand check`: reads the window's UI files, the bundled and the user's, and says what is wrong.
+//! - `deckhand shot [--attach | --panel NAME] [--theme T] [--mode dark|light] [--size WxH] [OUT.png]`: GPU offscreen screenshot via GPUI `render_to_image` (no screen-recording permission required); never takes a running window's link unless `--attach` says so.
 //! - `deckhand [--fresh] [--claude] [DIR]`: native GPUI window attached to `deckhand-core-serve`.
 
 mod app;
 #[cfg(feature = "test-hooks")]
 mod autotest;
+mod host;
 mod menubar;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
 mod protected;
+#[cfg(all(feature = "test-hooks", unix))]
+mod script_host;
 mod surfaces;
 
 use deckhand_core_client::args::{self, Invocation};
@@ -44,9 +47,9 @@ fn main() {
         Invocation::Check => {
             std::process::exit(app::run_check());
         }
-        Invocation::Shot { out, attach } => {
+        Invocation::Shot(shot) => {
             let gui = startup_login_env();
-            std::process::exit(app::run_shot(out, attach, gui));
+            std::process::exit(app::run_shot(&shot, gui));
         }
         Invocation::App(app_args) => {
             let gui = startup_login_env();
@@ -66,5 +69,19 @@ fn startup_login_env() -> bool {
     #[cfg(not(unix))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // The scene driver plays through the bridge, which only Unix has: so no other build may name it, or
+    // what the app keeps for it. (No Windows toolchain is here to say so.)
+    #[test]
+    fn the_script_host_is_built_on_unix_alone() {
+        let (main, app) = (include_str!("main.rs"), include_str!("app.rs"));
+        assert!(main.contains("#[cfg(all(feature = \"test-hooks\", unix))]\nmod script_host;"));
+        let (app, _) = app.split_once("\n#[cfg(test)]\nmod tests {").unwrap();
+        let hooks = app.lines().filter(|line| line.trim().starts_with("#[cfg(") && line.contains("test-hooks"));
+        assert!(hooks.clone().count() > 0 && hooks.clone().all(|line| line.contains("unix")), "{:?}", hooks.collect::<Vec<_>>());
     }
 }

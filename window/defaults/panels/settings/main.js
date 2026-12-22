@@ -181,7 +181,7 @@ export default class Settings extends View {
     this.placed = 0; // the place that is shown in it; 0 is what every project starts with
     /** The tools in the places that have choices of their own, as last read (`compared` in library.js). */
     this.compared = null;
-    /** What one tool is in the others, where the library's answer is not theirs: `{ tool, in }`, by their ids. */
+    /** What one tool is in the others, where the library's answer is not theirs: `{ tool, in, left }`, by their ids, and how many are still to be read. */
     this.apart = null;
     this.apartGen = 0;
     this.verified = null;
@@ -313,18 +313,23 @@ export default class Settings extends View {
     return (items ?? []).filter((project) => project.id && !project.machine && !project.missing && project.group !== "chats");
   }
 
-  /** Where tools are on or off: Chats, and the projects of this Mac. Of the hidden ones, those with choices of their own and the one on screen. */
-  places() {
-    const chats = (this.projects.value ?? []).filter((one) => one.id && one.group === "chats" && !one.machine && !one.missing).map((one) => ({ id: one.id, name: "Chats", cwd: one.cwd ?? "", icon: "message-circle" }));
+  /** Where tools are on or off: Chats, and the projects of this Mac. `aside`: a hidden one that has no choices of its own and is not on screen. */
+  allPlaces() {
+    const { id: here } = this.current;
+    const chats = (this.projects.value ?? []).filter((one) => one.id && one.group === "chats" && !one.machine && !one.missing).map((one) => ({ id: one.id, name: "Chats", cwd: one.cwd ?? "", icon: "message-circle", aside: false }));
     const projects = this.localProjects()
-      .filter((one) => (!one.hidden && !one.tidied) || this.compared?.at.has(one.cwd) || one.id === this.current.id)
-      .map((one) => ({ id: one.id, name: nameOf(one), cwd: one.cwd ?? "", icon: one.kind === "dry_dock" ? "dry-dock" : "folder" }))
+      .map((one) => ({ id: one.id, name: nameOf(one), cwd: one.cwd ?? "", icon: one.kind === "dry_dock" ? "dry-dock" : "folder", aside: Boolean(one.hidden || one.tidied) && one.id !== here && !this.compared?.at.has(one.cwd) }))
       .toSorted((a, b) => a.name.localeCompare(b.name));
     return [...chats, ...projects];
   }
 
+  /** Those the library lists. */
+  places() {
+    return this.allPlaces().filter(({ aside }) => !aside);
+  }
+
   placeAt(id) {
-    return id ? this.places().find((place) => place.id === id) : undefined;
+    return id ? this.allPlaces().find((place) => place.id === id) : undefined;
   }
 
   // ---- open and closed ----
@@ -356,7 +361,7 @@ export default class Settings extends View {
       if (project !== this.project) {
         this.pages = {};
         this.refresh(); // it is gone: the library's are shown
-      }
+      } else if (this.page === "library" && this.apart?.left === 0) locate(this, false);
     }
     if (this.planFor !== this.planTarget.id) {
       Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1, pages: {} });
@@ -542,6 +547,7 @@ export default class Settings extends View {
    */
   do(cx, requests, then, refused) {
     const { openGen } = this;
+    if (this.apart) this.apart.left = Infinity; // it is read again after this
     cx.spawn(async (cx) => {
       let result;
       for (const request of [requests].flat()) {
@@ -611,14 +617,20 @@ export default class Settings extends View {
   /**
    * Reads what one tool is in some places, each asked for by itself: the comparison has only those with choices of
    * their own, and to the others the library's answer does not apply. One after the other, until another is asked for.
+   * What was known stays until it is read again; what the core refuses to tell is not known (`unread`).
    */
   async readApart(tool, kind, places) {
     const own = (this.apartGen += 1);
     const found = new Map(this.apart?.tool === tool ? this.apart.in : []);
-    this.apart = { tool, in: found };
+    const apart = (this.apart = { tool, in: found, left: places.length });
+    const keep = (id, data) => {
+      const there = data?.tools?.find(({ resolution }) => resolution.id === tool)?.resolution;
+      found.set(id, there ?? (data?.tools ? { on: false, source: "missing" } : { on: undefined, source: "unread" }));
+      apart.left -= 1;
+    };
     for (const { id } of places) {
       if (own !== this.apartGen || !this.up) return;
-      await this.read({ type: "catalog_list", project_id: id, kind }, (data) => own === this.apartGen && found.set(id, data?.tools?.find(({ resolution }) => resolution.id === tool)?.resolution ?? { on: false, source: "missing" }), "apart");
+      await this.read({ type: "catalog_list", project_id: id, kind }, (data) => own === this.apartGen && keep(id, data), "apart");
     }
   }
 
@@ -813,7 +825,7 @@ export default class Settings extends View {
     const query = this.projectSearch.value().trim().toLowerCase();
     const { page } = this;
     // (Chats have tools of their own, and no settings)
-    const all = page === "project_tools" ? this.places() : this.localProjects().map((project) => ({ id: project.id, name: nameOf(project), cwd: project.cwd ?? "", icon: "folder" })).toSorted((a, b) => a.name.localeCompare(b.name));
+    const all = page === "project_tools" ? this.allPlaces() : this.localProjects().map((project) => ({ id: project.id, name: nameOf(project), cwd: project.cwd ?? "", icon: "folder" })).toSorted((a, b) => a.name.localeCompare(b.name));
     const found = all.filter(({ name, cwd }) => `${name}\n${cwd}`.toLowerCase().includes(query));
     const entry = ({ id, name, icon }) => railRow({ icon, name, selected: id === this.planTarget.id, go: (cx) => this.pickProject(id, cx, page) }, id === this.current.id && Badge.new("On screen"));
     const every = railRow({ icon: "arrow-left", name: "All settings", go: (cx) => this.show(PAGES[0][0], cx) });

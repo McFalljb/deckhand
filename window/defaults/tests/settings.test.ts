@@ -1866,6 +1866,105 @@ describe("who has what", () => {
     expect([sent, on("place-2-on")]).toEqual([[], true]);
   });
 
+  test("nothing is done to all places before each is known, and one the core refused to tell of is not known", async () => {
+    // on in One and in two that no choice is set in, one of them hidden; the default is no answer for any
+    update({ workspaces: { ...CORE.workspaces, items: [...CORE.workspaces.items, { id: 3, label: "Three", group: "projects", cwd: "/code/three", hidden: true }, { id: 4, label: "Four", group: "projects", cwd: "/code/four", hidden: true }] } });
+    const here = (...tools: any[]) => ({ tools });
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [off("skill:review", "skills", "restricted")], compare: { workspaces: ["", "/chats"], tools: [{ id: "skill:review", in: [{ on: false, source: "restricted" }] }] } };
+    const bulk = () => ["everywhere-on", "everywhere-off"].map((id) => !last(named("Button", id)[0], "disabled"));
+    const [library, ...reads] = Array.from({ length: 5 }, () => hold("catalog_list"));
+    await open("library");
+    await library(replies.catalog_list);
+    const [four, one, three, two] = reads; // by their names
+    await four(here(off("skill:review", "skills", "restricted")));
+    await one(here(tool("skill:review", "skills")));
+    expect([on("place-1-on"), bulk()]).toEqual([true, [false, false]]);
+    await three(here(tool("skill:review", "skills")));
+    await two({ ok: false, error: "busy" });
+    expect([words().includes("On in 2 of 4 · 1 could not be read"), words().includes("Could not be read"), last(named("Switch", "place-2-on")[0], "disabled"), bulk()]).toEqual([true, true, true, [false, false]]);
+    expect(ids().includes("place-4-on")).toBe(false); // hidden, and nothing to switch in it
+    // asked again it is told, and all it is on in are switched
+    const again = Array.from({ length: 4 }, () => hold("catalog_list"));
+    await go("skill:review, on in Some");
+    for (const [i, answer] of again.entries()) {
+      expect(bulk()).toEqual([false, false]);
+      await answer(here(i === 0 ? off("skill:review", "skills", "restricted") : tool("skill:review", "skills")));
+    }
+    expect([words().includes("On in 3 of 4"), bulk()]).toEqual([true, [false, true]]);
+    const stale = hold("catalog_list");
+    await press("everywhere-off");
+    expect(bulk()).toEqual([false, false]); // what it was before is not what it is
+    await stale(replies.catalog_list);
+    expect(sentTo()).toEqual([["1/skill:review=off", "3/skill:review=off", "2/skill:review=off"]]);
+  });
+
+  test("a project that comes while a tool is shown is asked about too", async () => {
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [off("skill:review", "skills", "restricted")], compare: { workspaces: [""], tools: [] } };
+    await open("library");
+    sent = [];
+    update({ workspaces: { ...CORE.workspaces, items: [...CORE.workspaces.items, { id: 5, label: "Five", group: "projects", cwd: "/code/five" }] } });
+    await settle();
+    expect(sent.at(0)).toEqual({ type: "catalog_list", project_id: CHATS, kind: "skills" });
+    expect([sent.some(({ project_id }) => project_id === 5), words().includes("Reading…")]).toEqual([true, false]);
+  });
+
+  test("a prompt of Deckhand's is not said to be on where a project may have its own of that name", async () => {
+    const [bundled, own] = [tool("prompt:pi:go", "prompts"), off("prompt:go", "prompts", "missing")];
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [bundled, own, tool("prompt:pi:other", "prompts")] };
+    update({ workspaces: { ...CORE.workspaces, items: [...CORE.workspaces.items, { id: 3, label: "Three", group: "projects", cwd: "/code/three", hidden: true }] } }); // goes by the default, and is not asked about
+    const [library, two] = [hold("catalog_list"), hold("catalog_list")];
+    await open("library");
+    view.set(cx, { kind: 2, chosen: "prompt:pi:go" });
+    await library(replies.catalog_list);
+    const second = () => [on("place-2-on"), last(named("Switch", "place-2-on")[0], "disabled")];
+    expect([second(), on("place-1-on"), sent.at(-1)]).toEqual([[false, true], true, { type: "catalog_list", project_id: 2, kind: "prompts" }]);
+    await two({ tools: [off("prompt:pi:go", "prompts", "restricted"), tool("prompt:go", "prompts")] });
+    expect([second(), words().includes("Not allowed here"), words().includes("On in 2 of 3"), last(named("Button", "everywhere-off")[0], "disabled")]).toEqual([[false, true], true, true, false]);
+    sent = [];
+    update({ workspaces: { ...now.workspaces } });
+    await settle();
+    expect(sent).toEqual([]);
+    // one that no project has its own of goes by the default without being asked about
+    sent = [];
+    await go("prompt:pi:other, on in 3 of 3");
+    expect([second(), sent]).toEqual([[true, false], []]);
+  });
+
+  test("subagents of one name in two projects are each their own project's", async () => {
+    const id = "profile:project:review";
+    const at = (name: string) => `/code/${name}/.deckhand/agents/review.md`;
+    const profile = (name: string) => ({ id: "review", name: "Review", role: "review", scope: "project", description: `Reviews ${name}`, archived: false, path: at(name), hash: name, project_cwd: `/code/${name}` });
+    const listed = (name: string, one = tool(id, "subagents")) => ({ ...one, origin: at(name) });
+    const gone = { ...settings.subagent_profiles[0], description: "An archived one", archived: true };
+    update({ settings: { ...settings, subagent_profiles: [{ ...settings.subagent_profiles[0], description: "Works" }, profile("one"), profile("two"), gone] } });
+    const answer = async (name: string) => {
+      replies.catalog_list = { ...REPLIES.catalog_list, tools: [listed(name), tool("subagent:worker", "subagents")] };
+      view.refresh();
+      await settle();
+      last(named("Tabs", "place-kinds")[0], "on_select")(1, cx);
+    };
+    await tools();
+    await answer("one");
+    expect(["Reviews one", "Reviews two", "Works", "An archived one"].map((text) => words().includes(text))).toEqual([true, false, true, false]);
+    await go("Two");
+    await answer("two");
+    expect(["Reviews one", "Reviews two"].map((text) => words().includes(text))).toEqual([false, true]);
+    // the library has one row for both, and says so; what is done with a file is done with that one
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [listed("one", off(id, "subagents", "missing"))] };
+    view.show("library", cx);
+    await settle();
+    view.set(cx, { kind: 1, chosen: id, unfolded: "about" });
+    expect(["Reviews one", "Reviews two", "2 projects each have their own"].map((text) => words().includes(text))).toEqual([false, false, true]);
+    for (const [i, name] of [[1, "one"], [2, "two"]] as const) {
+      expect(words().some((text) => String(text).startsWith(at(name)))).toBe(true);
+      sent = [];
+      await press(`profile-${i}-edit`);
+      expect(sent[0]).toEqual({ type: "subagent_profiles_get", edit_path: at(name) });
+      view.dialog.dismiss();
+      await settle();
+    }
+  });
+
   test("a refusal is said, and the switch is as it was", async () => {
     await open("library");
     replies.catalog_set_activations = { ok: false, error: "the file changed" };
@@ -1936,6 +2035,16 @@ describe("who has what", () => {
     expect([view.page, words().includes("Tools in Two")]).toEqual(["project_tools", true]);
     await press("project-tools-settings");
     expect([view.page, view.planTarget.id]).toEqual(["project", 2]);
+  });
+
+  test("a hidden project's tools are its own too, and never those of the project on screen", async () => {
+    update({ workspaces: { ...CORE.workspaces, items: CORE.workspaces.items.map((one) => (one.id === 2 ? { ...one, hidden: true } : one)) } });
+    await open("project");
+    await go("Two");
+    await press("project-tools-open");
+    expect([words().includes("Tools in Two"), list().filter((one) => last(one, "selected")).map((one) => last(one, "label"))]).toEqual([true, ["Two"]]);
+    await flip("tool-1-on", false);
+    expect(sentTo()).toEqual([["2/skill:review=off"]]);
   });
 
   test("the last that was pressed is what is shown, whenever the core says where it points", async () => {

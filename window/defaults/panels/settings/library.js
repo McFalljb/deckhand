@@ -20,8 +20,8 @@ const [MCP_KIND, PLUGINS] = [4, 5];
 
 /** What decided whether a tool is on, when it was a choice for that place. */
 const OWN = ["workspace", "template"];
-/** What decided it, when it was no choice: it cannot be switched there. And why, in a few words. */
-const FIXED = { missing: "Not here", unsupported: "Not supported", external: "Its agent's own", restricted: "Not allowed here", lock: "Locked" };
+/** What decided it, when it was no choice, or is not known: it cannot be switched there. And why, in a few words. */
+const FIXED = { missing: "Not here", unsupported: "Not supported", external: "Its agent's own", restricted: "Not allowed here", lock: "Locked", reading: "Reading…", unread: "Could not be read" };
 /** What a running tab has of a tool. */
 const RUNTIME = { confirmed_loaded: "Loaded", pending_reload: "Reload to use", restart_required: "Restart to use" };
 
@@ -51,22 +51,39 @@ export function spread({ workspaces = [], tools = [] }) {
   return { at: new Map(workspaces.slice(1).map((cwd, i) => [cwd, i])), rows: new Map(tools.map(({ id, in: cells }) => [id, cells])), own };
 }
 
-/** Whether what a tool is differs by the place, whatever is chosen: one that is for some projects, or in one's own folder. */
-const varies = ({ source }) => source === "restricted" || source === "missing";
+/** Whether a tool has no default: one that is for some projects, or in one's own folder. */
+const limited = ({ source }) => source === "restricted" || source === "missing";
 
-/** What a tool is in a place: `{ on, source }`, and nothing while that is not known. */
+/** Whether what a tool is differs by the place, whatever is chosen: that, and a prompt that came with an agent (`prompt:pi:go`), which gives way to a project's own (`prompt:go`). */
+const varies = (v, { id, kind, source }) => limited({ source }) || (kind === "prompts" && v.tool(`prompt:${id.split(":")[2]}`)?.resolution.source === "missing");
+
+/** What a tool is in a place: `{ on, source }`; `on` is `undefined` while that is not known. */
 function cell(v, resolution, { id, cwd }) {
   const column = v.compared?.at.get(cwd);
   const own = column === undefined ? undefined : v.compared.rows.get(resolution.id)?.[column];
-  if (own || !varies(resolution)) return own ?? { on: resolution.on, source: resolution.source };
-  return v.apart?.tool === resolution.id ? v.apart.in.get(id) : undefined;
+  if (own || !varies(v, resolution)) return own ?? { on: resolution.on, source: resolution.source };
+  return (v.apart?.tool === resolution.id && v.apart.in.get(id)) || { on: undefined, source: "reading" };
 }
 
-/** Has the chosen tool read in each place that the comparison does not have, when the library's answer is not theirs. */
-export function locate(v) {
-  const { tool } = v.by === "tool" ? shown(v) : /** @type {any} */ ({});
-  if (tool && varies(tool.resolution)) void v.readApart(tool.resolution.id, tool.resolution.kind, v.places().filter(({ cwd }) => !v.compared?.at.has(cwd)));
-  else v.apartGen += 1; // what is still read for another one is not wanted
+/** The places to look for a tool in: one that is aside goes by the default, where there is one. */
+const placesOf = (resolution, all) => (limited(resolution) ? all : all.filter(({ aside }) => !aside));
+
+/** What a tool is in each of its places: `{ place, now }`. One that is aside is listed where the tool can be switched, or that could not be read. */
+const cells = (v, resolution, all) =>
+  placesOf(resolution, all)
+    .map((place) => ({ place, now: cell(v, resolution, place) }))
+    .filter(({ place, now }) => !place.aside || now.source === "unread" || !(now.source in FIXED));
+
+/** Whether each place of a tool was read since the last change: what is done to all of them waits for that. */
+const settled = (v, resolution) => !varies(v, resolution) || (v.apart?.tool === resolution.id && v.apart.left === 0);
+
+/** Has the chosen tool read in each place that the comparison does not have, when the library's answer is not theirs. `again` false: only if a place has come since. */
+export function locate(v, again = true) {
+  const { resolution } = (v.by === "tool" && shown(v).tool) || /** @type {any} */ ({});
+  if (resolution && varies(v, resolution)) {
+    const places = placesOf(resolution, v.allPlaces()).filter(({ cwd }) => !v.compared?.at.has(cwd));
+    if (again || places.some(({ id }) => !v.apart?.in.has(id))) void v.readApart(resolution.id, resolution.kind, places);
+  } else Object.assign(v, { apart: null, apartGen: v.apartGen + 1 }); // what is still read for another one is not wanted
 }
 
 // ---- what is changed ----
@@ -95,16 +112,33 @@ function entries(v, kind) {
   if (kind === MCP_KIND) return (v.s.mcp_servers ?? []).map((server, i) => ({ id: `mcp-${i}`, name: server.name, about: facts(harnessName(server.harness), server.account), server }));
   if (kind === PLUGINS) return (v.s.plugins ?? []).map((plugin, i) => ({ id: `plugin-${i}`, name: plugin.name, about: facts(harnessName(plugin.harness), plugin.account), plugin }));
   const [id] = KINDS[kind];
-  const said = new Map(id === "skills" ? (v.s.skills ?? []).filter(({ source }) => source !== "native").map(({ name, description }) => [`skill:${name}`, description]) : id === "subagents" ? (v.s.subagent_profiles ?? []).map((profile) => [toolOf(profile), profile.description]) : []);
+  const said = new Map(id === "skills" ? (v.s.skills ?? []).filter(({ source }) => source !== "native").map(({ name, description }) => [`skill:${name}`, description]) : []);
+  const profiles = id === "subagents" ? profilesOf(v) : null;
+  const summed = (own = []) => (own.length > 1 ? `${own.length} projects each have their own` : own[0]?.profile.description);
   return v.ofKind(id).map((tool) => {
     const own = settingOf(tool.resolution.id);
     const item = own ? v.item(`pi_ext_${own}`) : {};
-    return { id: tool.resolution.id, name: item.label ?? tool.name, about: said.get(tool.resolution.id) ?? item.hint ?? (tool.origin?.startsWith("/") ? tool.origin : ""), tool };
+    return { id: tool.resolution.id, name: item.label ?? tool.name, about: said.get(tool.resolution.id) ?? summed(profiles?.(tool)) ?? item.hint ?? (tool.origin?.startsWith("/") ? tool.origin : ""), tool };
   });
 }
 
 /** A subagent's id in the catalog. */
 const toolOf = ({ scope, id }) => (scope === "project" ? `profile:project:${id}` : `subagent:${id}`);
+
+/**
+ * The files of a subagent of the catalog, for whoever asks: `{ profile, i }`, `i` its number in the settings. Projects
+ * that have one of the same name have the same id for it: a place has its own, and the library all of them.
+ */
+function profilesOf(v) {
+  const library = v.project === 0;
+  const byId = new Map();
+  (v.s.subagent_profiles ?? []).forEach((profile, i) => {
+    if (profile.archived) return; // it may have the name of one that is there
+    const id = toolOf(profile);
+    byId.get(id)?.push({ profile, i }) ?? byId.set(id, [{ profile, i }]);
+  });
+  return ({ origin, resolution }) => (byId.get(resolution.id) ?? []).filter(({ profile }) => library || profile.scope !== "project" || profile.path === origin);
+}
 
 /** Those of a list that a search leaves: each of its words is in the name, or what is said of it. */
 const sifted = (list, words) => (words.length > 0 ? list.filter(({ id, name, about }) => words.every((word) => `${name} ${id} ${about}`.toLowerCase().includes(word))) : list);
@@ -130,10 +164,9 @@ const pickTool = (v, cx, kind, chosen = "") => {
 
 /** Where a tool is on, as short as can be: how many of the places. */
 function tally(v, resolution, places) {
-  const cells = places.map((place) => cell(v, resolution, place));
-  if (cells.includes(undefined)) return "Some";
-  const there = cells.filter(({ source }) => source !== "missing");
-  return `${there.filter(({ on }) => on).length}/${there.length}`;
+  const there = cells(v, resolution, places).filter(({ now }) => now.source !== "missing");
+  if (there.some(({ now }) => now.on === undefined)) return "Some";
+  return `${there.filter(({ now }) => now.on).length}/${there.length}`;
 }
 
 function toolRow(v, places, kind, { id, name, tool }, selected) {
@@ -150,7 +183,7 @@ function toolRow(v, places, kind, { id, name, tool }, selected) {
 
 function toolRows(v) {
   const { words, kinds, kind: open, entry } = shown(v);
-  const places = v.places();
+  const places = v.allPlaces();
   return kinds.flatMap((list, kind) => {
     if (words.length > 0 && list.length === 0) return [];
     const unfolded = words.length > 0 || (kind === open && !v.folded);
@@ -238,43 +271,42 @@ function because({ on, source, reason, global }) {
 const defaultSwitch = (v, id, { resolution }) => toggle(id, resolution.on, (on, cx) => change(v, cx, resolution.id, [0, on ? "on" : "off"]), !v.manages || resolution.source in FIXED);
 
 /** `limit`: it is for some projects only, which is not what keeps it from the others then. */
-function placeOfTool(v, { resolution }, place, limit) {
+function placeOfTool(v, { resolution }, { place, now }, limit) {
   const id = `place-${place.id}`;
-  const now = cell(v, resolution, place);
   const set = (mode) => (cx) => change(v, cx, resolution.id, [place.id, mode]);
-  const why = now && (now.source === "restricted" && resolution.source === "restricted" && !limit ? titled(resolution.reason) : FIXED[now.source]);
+  const why = now.source === "restricted" && resolution.source === "restricted" && !limit ? titled(resolution.reason) : FIXED[now.source];
   return entryRow(
     { icon: place.icon, name: place.name },
-    !now ? dimmed("Reading…") : why ? dimmed(why) : mark(v, id, now, set("inherit")),
-    toggle(`${id}-on`, now?.on, (on, cx) => set(on ? "on" : "off")(cx), !v.manages || Boolean(why)),
+    why ? dimmed(why) : mark(v, id, now, set("inherit")),
+    toggle(`${id}-on`, now.on, (on, cx) => set(on ? "on" : "off")(cx), !v.manages || Boolean(why)),
   );
 }
 
 const dimmed = (text) => Text.new(text).size("sm").ink("muted");
 
-/** Where the settings have a tool, as a skill or a subagent of Deckhand's; -1 for neither. */
-const origins = (v, { resolution: { id } }) => ({
-  skill: (v.s.skills ?? []).findIndex((one) => one.source !== "native" && `skill:${one.name}` === id),
-  profile: (v.s.subagent_profiles ?? []).findIndex((one) => toolOf(one) === id),
+/** Where the settings have a tool: as a skill of Deckhand's (-1 for none), and as the files of a subagent. */
+const origins = (v, tool) => ({
+  skill: (v.s.skills ?? []).findIndex((one) => one.source !== "native" && `skill:${one.name}` === tool.resolution.id),
+  profiles: profilesOf(v)(tool),
 });
 
 /** What changes which projects a tool is for, when it is for some only. */
 function limitOf(v, tool) {
-  const { skill, profile } = origins(v, tool);
-  const [one, edit] = skill >= 0 ? [v.s.skills[skill], shareSkill] : [v.s.subagent_profiles?.[profile], editProfile];
+  const { skill, profiles } = origins(v, tool);
+  const [one, edit] = skill >= 0 ? [v.s.skills[skill], shareSkill] : [profiles[0]?.profile, editProfile];
   return one?.projects?.length > 0 ? (cx) => edit(v, cx, one) : null;
 }
 
 /** What is known of a tool and done with it, for those that ask. */
 function details(v, { tool, about }) {
   const { next_action } = tool.resolution;
-  const { skill, profile } = origins(v, tool);
+  const { skill, profiles } = origins(v, tool);
   return group(
     "About it",
     "",
     skill >= 0 && skillDetails(v, undefined, v.s.skills[skill], `skill-${skill}`),
-    profile >= 0 && profileDetails(v, v.s.subagent_profiles[profile], `profile-${profile}`),
-    skill < 0 && profile < 0 && wide(note(facts(tool.owner && `From ${tool.owner}`, tool.origin || about)), tool.origin?.startsWith("/") && line(button("tool-open", "Open its file", (cx) => openFile(v, cx, tool.origin)))),
+    profiles.map(({ profile, i }) => profileDetails(v, profile, `profile-${i}`)),
+    skill < 0 && profiles.length === 0 && wide(note(facts(tool.owner && `From ${tool.owner}`, tool.origin || about)), tool.origin?.startsWith("/") && line(button("tool-open", "Open its file", (cx) => openFile(v, cx, tool.origin)))),
     wide(note(facts(because(tool.resolution), titled(next_action)))),
   );
 }
@@ -282,23 +314,27 @@ function details(v, { tool, about }) {
 function toolPage(v, kind, entry) {
   const { tool } = entry;
   const { resolution } = tool;
-  const all = v.places().map((place) => ({ place, now: cell(v, resolution, place) }));
+  const all = cells(v, resolution, v.allPlaces());
   const limit = limitOf(v, tool);
   // one in a project's own folder is in no other; and where it cannot be switched comes last
-  const places = all.filter(({ now }) => now?.source !== "missing").toSorted((a, b) => Number(a.now?.source in FIXED) - Number(b.now?.source in FIXED));
-  const free = places.filter(({ now }) => now && !(now.source in FIXED));
-  const own = places.filter(({ now }) => now?.source === "workspace");
-  const on = places.filter(({ now }) => now?.on).length;
+  const last = ({ now }) => Number(now.on !== undefined && now.source in FIXED);
+  const places = all.filter(({ now }) => now.source !== "missing").toSorted((a, b) => last(a) - last(b));
+  const free = places.filter(({ now }) => !(now.source in FIXED));
+  const own = places.filter(({ now }) => now.source === "workspace");
+  const on = places.filter(({ now }) => now.on).length;
+  const unread = places.filter(({ now }) => now.source === "unread").length;
+  const reading = places.some(({ now }) => now.source === "reading");
+  const known = settled(v, resolution) && !reading && unread === 0;
   const fixed = resolution.source in FIXED;
   /** On or off everywhere: by default, and where it is otherwise. */
   const everywhere = (mode) => (cx) => change(v, cx, resolution.id, ...(!fixed && resolution.on !== (mode === "on") ? [[0, mode]] : []), ...free.filter(({ now }) => (fixed || OWN.includes(now.source)) && now.on !== (mode === "on")).map(({ place }) => [place.id, mode]));
   const done = (wanted) => (fixed || resolution.on === wanted) && free.every(({ now }) => now.on === wanted);
-  const bulk = (id, label, act, disabled) => Button.new(id).label(label).size("sm").variant("ghost").disabled(!v.manages || disabled).on_click((_, cx) => void act(cx));
+  const bulk = (id, label, act, disabled) => Button.new(id).label(label).size("sm").variant("ghost").disabled(!v.manages || !known || disabled).on_click((_, cx) => void act(cx));
   const open = v.unfolded === "about";
   return detail(
     bar(v, { icon: KINDS[kind][2], title: entry.name, about: entry.about }, IconButton.new("tool-more", "ellipsis", "Edit, and why it is on or off").selected(open).on_click((_, cx) => void v.unfold("about", cx))),
     toolbar(
-      Text.new(places.some(({ now }) => !now) ? "Reading where it is on…" : `On in ${on} of ${places.length}`).weight("medium").flex_1(),
+      Text.new(reading ? "Reading where it is on…" : facts(`On in ${on} of ${places.length}`, unread > 0 && `${unread} could not be read`)).weight("medium").flex_1(),
       own.length > 0 && bulk("everywhere-inherit", `Back to default (${own.length})`, (cx) => change(v, cx, resolution.id, ...own.map(({ place }) => [place.id, "inherit"])), false),
       bulk("everywhere-on", "On everywhere", everywhere("on"), done(true)),
       bulk("everywhere-off", "Off everywhere", everywhere("off"), done(false)),
@@ -310,7 +346,7 @@ function toolPage(v, kind, entry) {
         !v.manages && note("Tools can be changed only at the Mac that Deckhand runs on."),
         resolution.source !== "missing" &&
           group("", "", entryRow({ icon: DEFAULTS.icon, name: "Default", about: limit ? "It is only for some projects." : "For new projects, Atlas, and wherever nothing else is set." }, fixed && !limit && dimmed(titled(resolution.reason) || FIXED[resolution.source]), limit ? button("tool-limit", "Who gets it…", limit, { disabled: !v.manages }) : defaultSwitch(v, "default-on", tool))),
-        group("Chats and projects", "", places.length === 0 && said("No projects yet."), paged(v, "places", places, ({ place }) => placeOfTool(v, tool, place, Boolean(limit)), PLACES_PAGE)),
+        group("Chats and projects", "", places.length === 0 && said("No projects yet."), paged(v, "places", places, (one) => placeOfTool(v, tool, one, Boolean(limit)), PLACES_PAGE)),
       ],
       "md",
     ),

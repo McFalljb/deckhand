@@ -512,17 +512,19 @@ describe("open and closed", () => {
   test("each of the core's widgets for Settings opens its own page", async () => {
     const [, body] = read("../../src/core/commands.odin").match(/settings_focus :: proc\(widget: string\) -> bool \{([^}]*)\}/)!;
     const widgets = [...body.matchAll(/== "(\w+)"/g)].map(([, widget]) => widget);
-    const PLACES: Record<string, any> = { settings: { page: "alerts", tab: 1 }, settings_tools: { page: "tools", tab: 0 }, settings_crew: { page: "tools", tab: 3 }, settings_mods: { page: "tools", tab: 4 }, settings_instructions: { page: "harnesses" } };
+    widgets.push("shortcuts"); // a sheet of its own to the core, and a part of Settings here
+    const PLACES: Record<string, any> = { shortcuts: { page: "alerts" }, settings: { page: "alerts", tab: 1 }, settings_tools: { page: "tools", tab: 0 }, settings_crew: { page: "tools", tab: 3 }, settings_mods: { page: "tools", tab: 4 }, settings_instructions: { page: "harnesses" } };
     expect(widgets.sort()).toEqual(Object.keys(PLACES).sort());
     for (const widget of widgets) {
-      Object.assign(view, { page: "alerts", tab: 1 });
+      Object.assign(view, { page: widget === "shortcuts" ? "tools" : "alerts", tab: 1 });
       sent = [];
       focus(widget);
       await settle();
-      expect([widget, view.shell.is_open(), focuses()]).toEqual([widget, true, []]);
+      // (the core gathers what the other pages show only for a focus on Settings itself)
+      expect([widget, view.shell.is_open(), focuses()]).toEqual([widget, true, widget === "shortcuts" ? ["settings"] : []]);
       expect(view).toMatchObject(PLACES[widget]);
       await escape();
-      expect([widget, focuses(), now.navigation.focus_widget]).toEqual([widget, [""], ""]);
+      expect([widget, focuses().at(-1), now.navigation.focus_widget]).toEqual([widget, "", ""]);
       closed();
     }
     // from one to the other while it is open — must invalidate the GPUI view

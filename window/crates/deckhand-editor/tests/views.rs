@@ -262,6 +262,31 @@ fn many_carets_find_and_go_to_line() {
 }
 
 #[test]
+fn every_occurrence_is_selected_at_once() {
+    let mut desk = Desk::new(Core::new("foo bar\nfood xfoo\nbar foo\n"));
+    let (window, view) = desk.editor("/p/a.txt");
+    // the word at the caret
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(3, 6, cx)));
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.select_all_occurrences(cx)));
+    assert_eq!(selections(&mut desk, &view).len(), 4);
+    desk.on(window, |w, cx| w.input("q", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "q bar\nqd xq\nbar q\n");
+    // no word there: nothing changes
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(4, 1, cx)));
+    let before = selections(&mut desk, &view);
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.select_all_occurrences(cx)));
+    assert_eq!(selections(&mut desk, &view), before);
+
+    // a limit of the component's (`merge_overlapping`): matches that touch are one selection
+    let mut desk = Desk::new(Core::new("foo\nfoofoo\n"));
+    let (_, view) = desk.editor("/p/a.txt");
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(1, 1, cx)));
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.select_all_occurrences(cx)));
+    assert_eq!(selections(&mut desk, &view).len(), 2);
+}
+
+#[test]
 fn git_marks_follow_the_text_and_are_drawn() {
     let palette = EditorPalette::default();
     let mut desk = Desk::new(Core::new("one\n2\nthree\nfour\nfive\n"));

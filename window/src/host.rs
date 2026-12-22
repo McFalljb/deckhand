@@ -159,7 +159,11 @@ impl HostApi for Host {
         let message = format!("{ID_PREFIX}{id}");
         let refused = match refusal(&command) {
             Some(why) => json!({ "ok": false, "error": why }).to_string(),
-            None if self.link.send(&out::command(&message, &command.to_string(), true, "")) => return self.asks(&message, request.origin(), &command),
+            None if self.link.send(&out::command(&message, &command.to_string(), true, "")) => {
+                self.asks(&message, request.origin(), &command);
+                let (app, origin) = (self.app.borrow().clone(), request.origin());
+                return cx.defer(move |cx| drop(app.update(cx, |app, cx| app.note_close(&origin, &command, cx))));
+            }
             None => NOT_CONNECTED.into(),
         };
         let app = self.app.borrow().clone();
@@ -289,8 +293,9 @@ impl Render for Place {
             return note(why, cx);
         };
         let why = surfaces.read(cx).diff_note(tab).map(str::to_owned);
+        let find = surfaces.read(cx).term_find(tab).cloned();
         let why = why.map(|why| div().flex_none().p(px(8.)).text_size(px(cx.kit().typography().sm)).text_color(cx.kit().palette().text.muted.hsla()).child(why));
-        div().size_full().flex().flex_col().children(why).child(div().flex_1().min_h_0().w_full().overflow_hidden().child(view)).into_any_element()
+        div().size_full().flex().flex_col().children(why).child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find)).into_any_element()
     }
 }
 
@@ -358,6 +363,8 @@ const FOCUS: &[(&str, &str)] = &[
     ("new_dry_dock", "dry_dock"),
     ("job_new", "jobs:new"),
     ("show_tool_library", "settings_tools"),
+    ("show_tools", "settings_tools"),
+    ("show_project_settings", "settings:project_files"),
     ("search_project", "project_search"),
 ];
 
@@ -468,7 +475,6 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "browser_agent_handback" => Some(json!({ "type": "browser_agent_take_over", "tab_id": of_kind("browser")?, "on": false })),
         "browser_open_popup" => Some(json!({ "type": "browser_popup", "tab_id": of_kind("browser")?, "open": true })),
         "browser_downloads" => of_kind("browser").map(|_| json!({ "type": "browser_download", "download_id": 0, "op": "reveal" })),
-        "browser_find" => of_kind("browser").map(|_| json!({ "type": "set_focus", "widget": "browser_find" })),
         "app_inspect" => Some(json!({ "type": "app_inspect", "tab_id": of_kind("app")?, "on": true })),
         "close_tab" => {
             let tab = tab()?;
@@ -482,7 +488,7 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "user_guide" => session.map(|_| json!({ "type": "markdown_open", "guide": true })),
         "files_reveal_active" => tab().filter(|t| matches!(t.row["kind"].as_str(), Some("editor" | "markdown"))).map(|t| json!({ "type": "files_reveal", "tab": t.id })),
 
-        "show_sessions" | "show_files" | "show_jobs" | "show_tools" | "show_project_settings" => Some(json!({ "type": "set_left_tab", "tab": id.trim_start_matches("show_") })),
+        "show_sessions" | "show_files" | "show_jobs" => Some(json!({ "type": "set_left_tab", "tab": id.trim_start_matches("show_") })),
         "show_mods" | "atlas_tab_mods" => Some(json!({ "type": "set_left_tab", "tab": "mods", "keep_layout": true })),
         "atlas_tab_jobs" => Some(json!({ "type": "set_left_tab", "tab": "all_jobs", "keep_layout": true })),
         "toggle_left" => Some(json!({ "type": "set_layout", "left_open": !on(status, "left_open") })),
@@ -768,7 +774,7 @@ mod tests {
             }
         }
         // the prompt's own button, and what app.rs does itself
-        assert_eq!(never, ["cancel_pending", "quit", "save_file", "edit_ui"], "an action that names a command, and never gets one");
+        assert_eq!(never, ["cancel_pending", "browser_find", "quit", "save_file", "edit_ui"], "an action that names a command, and never gets one");
     }
 
     #[test]
@@ -791,6 +797,11 @@ mod tests {
             ("sort_chats", json!({ "type": "set_sort", "section": "chats", "by": "recent" })),
             ("unpin_session", json!({ "type": "set_pinned", "pi_session_id": "pi1", "pinned": false })),
             ("text_bigger", json!({ "type": "set_terminal_text_size", "pt": 15 })),
+            // pages of Settings now: the left column has none of these
+            ("show_tools", json!({ "type": "set_focus", "widget": "settings_tools" })),
+            ("show_project_settings", json!({ "type": "set_focus", "widget": "settings:project_files" })),
+            ("filter", json!({ "type": "set_focus", "widget": "sidebar_filter" })),
+            ("shortcuts", json!({ "type": "set_focus", "widget": "shortcuts" })),
         ] {
             assert_eq!(command_of(id, &now), Some(command), "{id}");
         }

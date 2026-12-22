@@ -37,7 +37,6 @@ ALLOWED: dict[str, str] = {
     "claude_status_dismiss": "Internal to the core (who = .Internal), so no panel may send it. Dismiss in the work notices hides that warning in the panel, until its text changes or the UI reloads.",
     "files_refresh": "The window's host has nothing to do for it. The Explorer's Refresh sends explorer_page and changes_list; the window's file watcher keeps the listings current.",
     "goto_symbol": "Not carried over: the core sends a file's symbols to a browser only (doc_syntax_outline). Go to file takes a line, :120.",
-    "inspect_ui": "Not carried over: it picked Lua components on screen, and the window's host has nothing to do for it. The Kit gallery shows the components.",
     # the Explorer: several files at once, the clipboard and dragging were the Lua host's
     "explorer_copy": "Duplicate on a row (fs_copy with unique), one file or folder at a time.",
     "explorer_copy_paths": "Not carried over for a file. The Inspector copies the session's folder path.",

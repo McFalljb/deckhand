@@ -96,18 +96,20 @@ pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, r
             }
         });
     }
-    cx.on_action(|action: &RunAction, cx| {
-        if cx.global::<MenuBar>().state.enabled(action.id) {
-            command(cx, MenuCommand::Run(action.spec()));
+    /// Runs what the item `id` is, if it does something now. Else its key is for what has the keyboard
+    /// (⌘L is a browser tab's own), but for what is under something modal.
+    fn ask(cx: &mut App, id: &str, run: MenuCommand) {
+        let state = &cx.global::<MenuBar>().state;
+        if state.enabled(id) {
+            command(cx, run);
+        } else if !state.blocked {
+            cx.propagate();
         }
-    });
+    }
+    cx.on_action(|action: &RunAction, cx| ask(cx, action.id, MenuCommand::Run(action.spec())));
     // the window's commands, which wait as the actions do
     fn on_window_command<A: Action>(cx: &mut App, id: &'static str, run: MenuCommand) {
-        cx.on_action(move |_: &A, cx| {
-            if cx.global::<MenuBar>().state.enabled(id) {
-                command(cx, run);
-            }
-        });
+        cx.on_action(move |_: &A, cx| ask(cx, id, run));
     }
     on_window_command::<FindReplace>(cx, "find_replace", MenuCommand::FindReplace);
     on_window_command::<FindNext>(cx, "find_next", MenuCommand::FindNext);
@@ -457,6 +459,7 @@ fn menu_item(item: &Item, state: &MenuState) -> MenuItem {
 mod tests {
     use std::{cell::RefCell, collections::HashMap, path::Path, sync::Arc};
 
+    use gpui_kit::prelude::*;
     use gpui_kit::{HeadlessAppContext, Keystroke, NoopTextSystem, OperatingSystem};
 
     use super::*;
@@ -668,6 +671,51 @@ mod tests {
             })
         };
         assert_eq!([built(&mut cx, blocked), built(&mut cx, MenuState::default())], [false, true]);
+    }
+
+    /// ⌘L with nothing to go to a line in is what has the keyboard's (a browser tab's address), but not
+    /// what is under a prompt's.
+    #[test]
+    fn a_key_whose_action_does_nothing_goes_on() {
+        struct Page(gpui_kit::FocusHandle, Rc<RefCell<Vec<String>>>);
+        impl Render for Page {
+            fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+                let heard = self.1.clone();
+                gpui_kit::div().size_full().track_focus(&self.0).on_key_down(move |e, _, _| heard.borrow_mut().push(e.keystroke.unparse(OperatingSystem::Mac)))
+            }
+        }
+        let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+        let (ran, heard) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+        let opening = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let (ran, heard) = (ran.clone(), heard.clone());
+            install(cx, defaults, move |command, _| ran.borrow_mut().push(command));
+            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                cx.new(|_| Page(focus, heard))
+            })
+        });
+        cx.run_until_parked();
+        let (window, _page) = crate::app::ready(opening).unwrap();
+        let mut press = |state: &MenuState| {
+            let mut all = Vec::new();
+            cx.update(|cx| update(cx, state.clone()));
+            for keys in ["cmd-l", "cmd-g", "cmd-shift-g"] {
+                cx.update_window(window, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse(keys).unwrap(), cx);
+                })
+                .unwrap();
+                all.push((ran.take().len(), heard.take().len()));
+            }
+            all
+        };
+        let off = MenuState { disabled: HashSet::from(["goto_line", "find_next", "find_prev"]), ..Default::default() };
+        assert_eq!(press(&MenuState::default()), [(1, 0); 3]);
+        assert_eq!(press(&off), [(0, 1); 3]);
+        assert_eq!(press(&MenuState { blocked: true, ..off }), [(0, 0); 3]);
+        assert_eq!(press(&MenuState { blocked: true, ..Default::default() }), [(0, 0); 3]);
     }
 
     #[test]

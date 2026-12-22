@@ -406,6 +406,29 @@ describe("the sidebar's sessions", () => {
     }
   });
 
+  test("the filter has the keyboard when the core points at it, each time and also as the column opens", async () => {
+    const asked = async () => {
+      await settled();
+      const { focused } = panel.search;
+      panel.search.focused = false;
+      return [focused, sent.splice(0)];
+    };
+    const point = (focus_widget: string) => change((v) => (v.navigation = { focus_widget }));
+    expect(await asked()).toEqual([false, []]);
+    for (const _ of [1, 2]) {
+      point("sidebar_filter");
+      expect(await asked()).toEqual([true, [{ type: "set_focus", widget: "" }]]);
+      point("");
+      expect(await asked()).toEqual([false, []]);
+    }
+    point("palette");
+    expect(await asked()).toEqual([false, []]);
+    point("sidebar_filter");
+    await asked();
+    show(Sidebar);
+    expect(await asked()).toEqual([true, [{ type: "set_focus", widget: "" }]]);
+  });
+
   test("an echo of an earlier key does not undo a later one, and a filter from elsewhere is shown", () => {
     panel.search.set_value("a");
     panel.search.set_value("ab");

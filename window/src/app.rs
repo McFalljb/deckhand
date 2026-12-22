@@ -1376,7 +1376,10 @@ fn draw_shot(args: &ShotArgs, shell: ShellOptions, fill: impl FnOnce(&mut Headle
                 settings["appearance"] = if args.dark.unwrap_or(now.appearance == ThemeAppearance::Dark) { "dark" } else { "light" }.into();
                 // (the counts may be get_state's, which are in no view)
                 let counted = app.snapshot.clone();
-                app.on_views(false, &json!({ "type": "view.delta", "rev": counted.rev, "views": { "settings": settings } }).to_string(), cx);
+                let full = counted.fulls == 0;
+                let kind = if full { "view.full" } else { "view.delta" };
+                let rev = if full { counted.rev.max(1) } else { counted.rev + 1 };
+                app.on_views(full, &json!({ "type": kind, "rev": rev, "views": { "settings": settings } }).to_string(), cx);
                 app.snapshot = CoreSnapshot { theme: std::mem::take(&mut app.snapshot.theme), ..counted };
             }
         });

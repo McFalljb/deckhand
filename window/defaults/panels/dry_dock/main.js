@@ -4,7 +4,7 @@
 
 import { View } from "gpui-kit";
 import {
-  Badge, Button, Card, EmptyState, FormSheet, Icon, IconButton, Input, InputState, OverlayState, Row, SearchInput, Section, SegmentedControl, Stack, StatusPill, Text,
+  Badge, Button, Card, ConfirmModal, EmptyState, FormSheet, Icon, IconButton, Input, InputState, OverlayState, Row, SearchInput, Section, SegmentedControl, Stack, StatusPill, Text,
 } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
 import { count, follow, inner, send } from "../sidebar/act.js";
@@ -82,17 +82,19 @@ const text = (state) => state.value().trim();
 
 export default class DryDocks extends View {
   init() {
-    this.docks = watch((s) => s.workspaces.docks);
-    this.recipes = watch((s) => s.workspaces.dock_recipes);
-    this.items = watch((s) => s.workspaces.items);
-    this.allowed = watch((s) => s.workspaces.allowed);
-    // only what a dock's rows say of its sessions
-    this.sessions = watch((s) => (isWanted(s) ? s.sessions.open : null));
-
     this.sheet = OverlayState.new("sheet");
+    this.question = OverlayState.new("modal"); // whether to leave a draft for `next`
+    this.next = () => {};
+    // while it is closed no change draws it. One with a draft stays open though it is not wanted any more
+    const shown = (read) => (s) => (isWanted(s) || this.sheet.is_open() ? read(s) : null);
+    this.docks = follow(shown((s) => s.workspaces.docks), (docks) => this.arrived(docks ?? []));
+    this.recipes = watch(shown((s) => s.workspaces.dock_recipes));
+    this.items = watch(shown((s) => s.workspaces.items));
+    this.allowed = watch(shown((s) => s.workspaces.allowed));
+    this.sessions = watch(shown((s) => s.sessions.open));
+
     const wanted = follow(isWanted, (open) => (open ? this.sheet.open() : this.sheet.close()));
     if (wanted.value) this.sheet.open();
-    follow((s) => s.workspaces.docks, (docks = []) => this.arrived(docks));
 
     this.find = InputState.new("Find a dock or a folder");
     this.find.on("change", (_, cx) => cx.notify());
@@ -119,9 +121,9 @@ export default class DryDocks extends View {
 
   // ---- the new dock ----
 
-  /** A folder's fields. */
+  /** A folder's fields. `sent`: the dock and the name it was last sent with. */
   folder(cx, { alias = "", method = "clone", source = "", branch = "" } = {}) {
-    const one = { id: ++this.made, method, alias: InputState.new("Name in the dock", alias), source: InputState.new("/path/to/folder", source), branch: InputState.new("Branch (optional)", branch) };
+    const one = { id: ++this.made, method, sent: null, alias: InputState.new("Name in the dock", alias), source: InputState.new("/path/to/folder", source), branch: InputState.new("Branch (optional)", branch) };
     for (const state of [one.alias, one.source, one.branch]) state.on("change", (_, cx) => this.changed(cx));
     return one;
   }
@@ -130,9 +132,29 @@ export default class DryDocks extends View {
     for (const { alias, source, branch } of folders) for (const state of [alias, source, branch]) state.release();
   }
 
+  /** Whether closing the sheet would lose something. */
+  drafted() {
+    return text(this.name) !== "" || text(this.description) !== "" || this.folders.length > 0 || (this.adding !== null && text(this.adding.source) !== "");
+  }
+
   changed(cx) {
-    this.sheet.set_dirty(text(this.name) !== "" || text(this.description) !== "" || this.folders.length > 0 || (this.adding !== null && text(this.adding.source) !== ""));
+    this.sheet.set_dirty(this.drafted());
     cx.notify();
+  }
+
+  /**
+   * Closes the sheet and goes elsewhere. With a draft it asks first, and nothing is done until the answer.
+   * The sheet's own question will not do: it does not say when the user keeps editing.
+   */
+  leave(cx, next) {
+    if (this.drafted()) {
+      this.next = next;
+      this.question.open();
+      cx.notify();
+    } else {
+      this.sheet.close();
+      next();
+    }
   }
 
   given = (folder) => ({ method: folder.method, alias: text(folder.alias), source: text(folder.source), branch: text(folder.branch) });
@@ -170,7 +192,7 @@ export default class DryDocks extends View {
     const had = new Set((this.docks.value ?? []).map((dock) => dock.id));
     this.set(cx, { sending: true, asked: null });
     cx.spawn(async (cx) => {
-      const from = this.recipe ? { recipe_id: this.recipe } : {};
+      const from = (this.recipes.value ?? []).some((one) => one.id === this.recipe) ? { recipe_id: this.recipe } : {};
       const result = await send({ type: "dry_dock_create", name, resources: folders.map(resource), open: true, ...from });
       if (result.ok) return this.finish(name);
       // a dock that reaches originals is asked about first; the draft stays until it is there
@@ -178,8 +200,10 @@ export default class DryDocks extends View {
     });
   }
 
-  /** The docks changed: the one the user was asked about may be there now. */
+  /** The docks changed: the one, or the folder of one, that the user was asked about may be there now. */
   arrived(docks) {
+    const { sent } = this.adding ?? {};
+    if (sent && docks.some((dock) => dock.id === sent.dock && dock.resources?.some((one) => one.alias === sent.alias))) this.added(this.adding, sent.alias);
     if (this.asked && docks.some((dock) => dock.name === this.asked.name && !this.asked.had.has(dock.id))) this.finish(this.asked.name);
   }
 
@@ -206,12 +230,11 @@ export default class DryDocks extends View {
 
   /** A dock is a project like any other: opening it selects that, and shows its session if it has one. */
   open(cx, dock, session) {
-    cx.spawn(async () => {
+    this.leave(cx, async () => {
       const { ok } = await send(dock.project > 0 ? { type: "select_project", project_id: dock.project } : { type: "add_project", folder_id: dock.id });
       if (!ok) return;
       if (session) await send({ type: "focus_session", session: session.id });
       else setUi({ new_menu_open: true });
-      this.sheet.close();
     });
   }
 
@@ -307,12 +330,12 @@ export default class DryDocks extends View {
                 .label("Changes")
                 .size("sm")
                 .variant("ghost")
-                .on_click((_, cx) => {
-                  send({ type: "changes_open", session: latest.id, path: mount });
-                  send({ type: "focus_session", session: latest.id });
-                  this.sheet.close();
-                  cx.notify();
-                }),
+                .on_click((_, cx) =>
+                  this.leave(cx, () => {
+                    send({ type: "changes_open", session: latest.id, path: mount });
+                    send({ type: "focus_session", session: latest.id });
+                  }),
+                ),
             ),
           )
           .child(
@@ -327,23 +350,32 @@ export default class DryDocks extends View {
       .when(!!live_write, (it) => it.child(Text.new(live_write_warning || EXPLAINED[method]).size("xs").ink("warning").wrap()));
   }
 
+  /** A folder is in its dock: its draft goes, unless another is in its place or it is of another folder by now. */
+  added(draft, alias) {
+    if (this.adding !== draft || text(draft.alias) !== alias) return;
+    this.release(draft);
+    this.adding = null;
+    this.sheet.set_dirty(this.drafted());
+  }
+
   /** One more folder for a dock there is. */
   addFields(dock) {
     const { id, resources = [] } = dock;
-    const given = this.given(this.adding);
+    const draft = this.adding;
+    const given = this.given(draft);
     const problem = folderProblem(given, resources.map((one) => one.alias));
     const add = (_, cx) =>
       cx.spawn(async (cx) => {
         const { alias, method, source_path, branch } = resource(given);
-        const { ok } = await send({ type: "dry_dock_add_resource", dock_id: id, alias, method, source_path, ...(branch ? { branch } : {}) });
-        if (!ok || !this.adding) return;
-        this.release(this.adding);
-        this.adding = null;
-        this.changed(cx);
+        draft.sent = { dock: id, alias };
+        const { ok, needs_confirmation } = await send({ type: "dry_dock_add_resource", dock_id: id, alias, method, source_path, ...(branch ? { branch } : {}) });
+        if (ok) this.added(draft, alias);
+        else if (!needs_confirmation) draft.sent = null; // else it is there once the user said yes
+        cx.notify();
       });
     return Stack.new()
       .spacing("sm")
-      .child(this.fields(this.adding, given.alias || given.source ? problem : "", (cx) => {
+      .child(this.fields(draft, given.alias || given.source ? problem : "", (cx) => {
         this.release(this.adding);
         this.adding = null;
         this.changed(cx);
@@ -353,6 +385,11 @@ export default class DryDocks extends View {
 
   // ---- templates ----
 
+  async forget(id) {
+    const { ok } = await send({ type: "dry_dock_recipe_delete", id });
+    if (ok && this.recipe === id) this.recipe = null;
+  }
+
   recipeRow(recipe) {
     const { id, name, description, resources = [] } = recipe;
     return Row.new()
@@ -360,7 +397,7 @@ export default class DryDocks extends View {
       .child(Icon.new("layout-dashboard").ink("muted"))
       .child(Stack.new().flex_1().min_w_0().child(Text.new(name).weight("medium")).child(note(description || resources.map((one) => one.alias).join(" / ")).size("xs")))
       .child(Button.new(`use-${id}`).label("Use").size("sm").on_click((_, cx) => this.startFrom(cx, recipe, id)))
-      .child(IconButton.new(`forget-${id}`, "delete", `Delete the template ${name}`).size("sm").on_click(() => send({ type: "dry_dock_recipe_delete", id })));
+      .child(IconButton.new(`forget-${id}`, "delete", `Delete the template ${name}`).size("sm").on_click(() => this.forget(id)));
   }
 
   // ---- the form ----
@@ -452,7 +489,7 @@ export default class DryDocks extends View {
     const [shownDocks, shownRecipes] = [docks.filter(found), recipes.filter(found)];
     const { hint, problems } = setupProblems(text(this.name), this.folders.map(this.given));
     const denied = this.allowed.value?.add_project === false;
-    return FormSheet.new(this.sheet, "Dry Docks")
+    const sheet = FormSheet.new(this.sheet, "Dry Docks")
       .description("One session, with folders from several places. Not a sandbox: an agent can still reach the rest.")
       .width(560)
       .submit_label("Create & open")
@@ -478,5 +515,17 @@ export default class DryDocks extends View {
       )
       .when(shownRecipes.length > 0, (sheet) => sheet.child(Section.new("Templates").count(shownRecipes.length).spacing("sm").children(shownRecipes.map((recipe) => this.recipeRow(recipe)))))
       .child(this.form(problems));
+    return Stack.new()
+      .child(sheet)
+      .child(
+        ConfirmModal.new(this.question, "Discard changes?", "What you changed here has not been saved.")
+          .confirm_label("Discard")
+          .cancel_label("Keep editing")
+          .danger()
+          .on_confirm(() => {
+            this.sheet.commit();
+            this.next();
+          }),
+      );
   }
 }

@@ -122,7 +122,7 @@ export default class Sidebar extends View {
   read() {
     const { machines = [], machines_enabled, items, docks, allowed = {} } = this.workspaces.value;
     const sessions = this.sessions.value;
-    const known = [...(this.checkouts.value ?? []), ...[...this.git.values()].flat()];
+    const known = [...[...this.git.values()].flat(), ...(this.checkouts.value ?? [])]; // the last of a path wins: the live one
     return {
       sessions,
       places: placesOf(items, docks),
@@ -337,7 +337,7 @@ export default class Sidebar extends View {
         ? ["read", "check", "Mark as read", () => send(sid ? { type: "set_unread", pi_session_id: sid, unread: false } : { type: "set_unread", tab_id: s.active_tab, unread: false })]
         : ["unread", "bell", "Mark as unread", () => send({ type: "set_unread", tab_id: s.active_tab, unread: true })]),
       sid && ["hide", s.hidden ? "eye" : "eye-off", s.hidden ? "Show" : "Hide", () => send({ type: "set_hidden", pi_session_id: sid, hidden: !s.hidden })],
-      known && ["info", "copy", "Copy session info", () => this.copied({ type: "session_info", ...file, to: "copy" }), !may("session_info")],
+      known && ["info", "copy", "Copy session info", () => this.copied({ type: "session_info", ...file, to: "clipboard" }), !may("session_info")],
       known && ["tell", "external-link", `Send to ${sessions.agent_name || "Atlas"}`, () => send({ type: "session_info", ...file, to: "agent" }), !may("session_info")],
       onDisk && ["reveal", "folder-open", "Reveal file", () => send({ type: "reveal", ...file }), !may("reveal")],
       onDisk && ["path", "copy", "Copy path", () => this.copied({ type: "copy_path", ...file }), !may("copy_path")],
@@ -575,8 +575,8 @@ export default class Sidebar extends View {
       .child(Icon.new("worktree").ink("muted"))
       .child(Text.new(branch).size("sm").mono().flex_1())
       .when(notes !== "", (row) => row.child(quiet(notes).ink(checkout.cleanup_error ? "danger" : checkout.dirty > 0 ? "warning" : "muted").flex_none()))
-      .when(!!checkout.cleanable, (row) => row.child(IconButton.new(`clean-${path}`, "delete", "Remove the merged worktree and its branch").size("sm").on_click(inner(cleanUp))))
-      .when(usable, (row) => row.child(IconButton.new(`work-${path}`, "plus", "New pi session here").size("sm").on_click(inner(() => send({ type: "worktree_session", project_id: project.id, path })))));
+      .when(!!checkout.cleanable, (row) => row.child(IconButton.new(`clean-${project.id}-${path}`, "delete", "Remove the merged worktree and its branch").size("sm").on_click(inner(cleanUp))))
+      .when(usable, (row) => row.child(IconButton.new(`work-${project.id}-${path}`, "plus", "New pi session here").size("sm").on_click(inner(() => send({ type: "worktree_session", project_id: project.id, path })))));
   }
 
   chatsRow(at) {

@@ -3,7 +3,7 @@
 // jobs_note.odin): what is here finds, checks and writes them as it does.
 
 /** @typedef {"script" | "prompt" | "follow-up" | "handoff"} Kind */
-/** `from`: which step of its note it is, from 1; 0 for a new one. `was`: its text there. @typedef {{ kind: Kind, name: string, text: string, from: number, was: string }} Step */
+/** `from`: which step of its note it is, from 1; 0 for a new one. `was`: the text it began with. @typedef {{ kind: Kind, name: string, text: string, from: number, was: string }} Step */
 
 /** In the order an old note runs them, wherever they are written. @type {Kind[]} */
 export const KINDS = ["script", "prompt", "follow-up", "handoff"];
@@ -204,7 +204,8 @@ export function fills(steps, i) {
 /**
  * The lines of a note's body with `steps` in them, as `form_write_steps` has them. A step that did not
  * change stays as it is written, one that did is written again in its place, a new one goes next to the one
- * above it. Only another order than the note's writes all of them again, where the first one was.
+ * above it. Only another order than the note's writes all of them again, where the first one was. A Script
+ * that had no command keeps what it says when it gets one: the core's form drops that.
  * @param {string[]} lines
  * @param {Step[]} steps
  * @param {string} cr what ends each line besides its `\n`
@@ -246,7 +247,10 @@ export function writeSteps(lines, steps, cr = "") {
       const [open, close] = fences(lines.slice(span.head + 1, span.end)).map((i) => (i < 0 ? i : i + span.head + 1));
       if (close > 0) return [head, ...lines.slice(span.head + 1, open + 1), ...written(text), ...cut(close, span.end)];
     }
-    return [head, ...(kind === "script" ? written(`\`\`\`sh\n${text}\n\`\`\``) : written(text))];
+    if (kind !== "script") return [head, ...written(text)];
+    // what a section without a whole fence has stays under the new one, which has to be its first
+    const rest = span ? cut(span.head + 1, span.end) : [];
+    return [head, ...written(`\`\`\`sh\n${text}\n\`\`\``), ...(rest.length > 0 && !blank(rest[0]) ? [cr] : []), ...rest];
   };
 
   // where the new ones go: under the step above them that stays, else over the one below, else where the first was

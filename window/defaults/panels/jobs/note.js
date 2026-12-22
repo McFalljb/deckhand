@@ -28,15 +28,18 @@ export const BLANK = {
 const GAP = "(?:(?!\\uFEFF)\\s|\\x85)*";
 const STEP = new RegExp(`^## ${GAP}(?:script|check|prompt|follow-up|handoff)${GAP}(?::${GAP}(?!\\d+${GAP}$)[a-z0-9_-]{1,32}${GAP})?$`, "iu");
 const RECENT = new RegExp(`^## ${GAP}recent runs${GAP}$`, "iu");
+// Match Odin's strings.to_lower / strings.equal_fold simple 1:1 Unicode case folding (İ->i, K->k, ſ->s).
+const fold = (s) => s.replace(/\u0130/g, "i").replace(/\u212a/gi, "k").replace(/\u017f/gi, "s").toLowerCase();
+const isHeading = (line) => {
+  const heading = fold(line.trim().replace(/^##[\s\x85]+/, "## "));
+  return STEP.test(heading) || RECENT.test(heading);
+};
 /**
  * Whether a prompt holds one of them: a script under it would run, whatever the job's access. More than
- * the core's own are refused, however they are indented or spaced: the prompt is trimmed when it is written.
+ * the core's own are refused, however they are indented, spaced or line-broken: Odin splits on `\n` only
+ * (so `## \rScript` stays one line with `\r` trimmed as space), and the prompt is trimmed when written.
  */
-const holdsHeading = (prompt) =>
-  prompt.split(/\r\n?|\n/).some((line) => {
-    const heading = line.trim().replace(/^##[\s\x85]+/, "## ");
-    return STEP.test(heading) || RECENT.test(heading);
-  });
+const holdsHeading = (prompt) => prompt.split("\n").some(isHeading) || prompt.split(/\r\n?|\n/).some(isHeading);
 
 /** An id for a new job, as the core makes them. */
 export const newId = () => Math.floor(Math.random() * 0x1000000).toString(16).padStart(6, "0");

@@ -578,9 +578,13 @@ describe("Jobs", () => {
     const fence = "```sh\ntouch /tmp/ran\n```";
     const headings = [
       "## Script", "##  Script", "##\tscript", "##   SCRIPT  ", "## \t Script\t", "  ## Script", "\t##  Script", "\uFEFF## Script", "## \u00A0Script", "## \u0085Script\u0085", "## Script\r", "## Script : found", "##  script:found",
-      "## Chec\u212A", "##  Check", "##  Prompt", "##  Follow-up", "## HANDOFF ", "##  Recent runs", "## Recent Runs\t",
+      "## Chec\u212A", "## SCR\u0130PT", "## \u017Fcript", "##  Check", "##  Prompt", "##  Follow-up", "## HANDOFF ", "##  Recent runs", "## Recent Runs\t",
     ];
-    const prompts = headings.flatMap((heading) => [`${heading}\n${fence}`, `Look.\n\n${heading}\n${fence}\nMore.`, `Look.\r\n${heading}\r\n${fence}`, `Look.\r${heading}\r${fence}`, `Like this:\n\`\`\`md\n${heading}\n${fence}\n\`\`\``, `Look.\n${heading}`]);
+    const crHeadings = ["## \rScript", "## \r\tSCR\u0130PT", "## \r\rScript\r"];
+    const prompts = [
+      ...headings.flatMap((heading) => [`${heading}\n${fence}`, `Look.\n\n${heading}\n${fence}\nMore.`, `Look.\r\n${heading}\r\n${fence}`, `Look.\r${heading}\r${fence}`, `Like this:\n\`\`\`md\n${heading}\n${fence}\n\`\`\``, `Look.\n${heading}`]),
+      ...crHeadings.flatMap((heading) => [`${heading}\n${fence}`, `Look.\n\n${heading}\n${fence}\nMore.`, `Look.\r\n${heading}\r\n${fence}`, `Like this:\n\`\`\`md\n${heading}\n${fence}\n\`\`\``, `Look.\n${heading}`]),
+    ];
     const path = "~/notes/jobs/a1.md";
     const before = "---\nid: a1\nschedule: manual\naccess: read\n---\n# A\n\n## Prompt\nOne\n";
     const disk: Record<string, string> = { [path]: before };
@@ -1395,19 +1399,36 @@ describe("Memory", () => {
     await press("memory-find"); // it is offered: nothing is found for these words yet
     expect([take(), rows().includes("Of all"), rows().includes("Of skill")]).toEqual([[{ type: "memory_search", query: "clang", limit: 30 }], true, false]);
 
+    // same kind ("") across clear: cache invalidation alone clears results and offers a fresh search
+    await press("memory-clear");
+    memory.search.set_value("clang");
+    expect([memory.within.value(), rows().includes("Of all"), !!control("memory-find")]).toEqual(["", false, true]);
+    await press("memory-find");
+    expect([take(), rows().includes("Of all")]).toEqual([[{ type: "memory_search", query: "clang", limit: 30 }], true]);
+
     // the kind chosen while other words were there
     memory.search.set_value("gcc");
     await within("skill");
     memory.search.set_value("clang");
     expect([take(), rows().includes("Of all"), !!control("memory-find")]).toEqual([[], false, true]);
 
-    // cleared before it was answered, then searched for again: the first answer is of what was cleared
+    // cleared before it was answered (ok or refused): the stale reply is ignored and leaves no toast
     const answer = hold("memory_search");
     await press("memory-find");
     await press("memory-clear");
     memory.search.set_value("clang");
     await answer(0, { hits: [{ id: "late", kind: "skill", title: "Of before", excerpt: "…" }] });
     expect([rows().includes("Of before"), !!control("memory-find")]).toEqual([false, true]);
+    const refused = hold("memory_search");
+    await press("memory-find");
+    await press("memory-clear");
+    memory.search.set_value("clang");
+    await press("memory-find");
+    const beforeToasts = toasts.length;
+    await refused(0, { ok: false, error: "stale failure" });
+    expect([toasts.length, memory.asked]).toEqual([beforeToasts, { query: "clang", kind: "" }]);
+    await refused(1, { hits: [{ id: "fresh", kind: "memory", title: "Fresh hit", excerpt: "…" }] });
+    expect(rows().includes("Fresh hit")).toBe(true);
   });
 
   test("a search, a page and a hit that are answered late are not taken for the last one", async () => {

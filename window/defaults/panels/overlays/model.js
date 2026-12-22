@@ -56,6 +56,8 @@ export const COMMANDS = {
     ["files_reveal_active", "Reveal active file in Files", "", ""],
     ["files_toggle_ignored", "Show or hide ignored files", "", ""],
     ["save_file", "Save", "", "cmd-s"],
+    ["save_all", "Save all", "", "alt-cmd-s"],
+    ["recovered_files", "Show recovered files", "Unsaved text from before Deckhand stopped", ""],
     ["goto_line", "Go to line…", "", "cmd-l"],
     ["ide_close", "Close the IDE", "", ""],
   ],

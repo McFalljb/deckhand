@@ -140,6 +140,9 @@ struct Ack {
 #[serde(default)]
 pub struct DocRow {
     pub id: u64,
+    pub path: String,
+    /// The editor tabs that show it.
+    pub tabs: Vec<u64>,
     pub rev: u64,
     pub saved_rev: u64,
     pub dirty: bool,

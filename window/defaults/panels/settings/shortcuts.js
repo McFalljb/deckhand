@@ -93,6 +93,7 @@ export const SHORTCUTS = [
     [
       ["markdown_preview", "Markdown preview", "shift-cmd-v"],
       ["save_file", "Save", "cmd-s"],
+      ["save_all", "Save all", "alt-cmd-s"],
       ["find_in_file", "Find in file", "cmd-f"],
       ["find_replace", "Find and replace…", "alt-cmd-f"],
       ["find_next", "Find next", "cmd-g"],

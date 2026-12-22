@@ -315,6 +315,8 @@ declare module "deckhand" {
     | "search_project"
     | "user_guide"
     | "save_file"
+    | "save_all"
+    | "recovered_files"
     | "find_in_file"
     | "find_replace"
     | "find_next"

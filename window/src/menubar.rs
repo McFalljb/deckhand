@@ -265,6 +265,8 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("open_file"),
             Run("open_folder"),
             Run("save_file"),
+            Run("save_all"),
+            Run("recovered_files"),
             Separator,
             Run("close_tab"),
             Run("reopen_closed_tab"),

@@ -171,7 +171,7 @@ impl Core {
 
     /// Its row in State.docs.
     pub fn row(&self) -> DocRow {
-        DocRow { id: self.id, rev: self.rev, saved_rev: self.saved_rev, dirty: self.dirty(), conflict: self.conflict, missing: self.disk.is_none() }
+        DocRow { id: self.id, rev: self.rev, saved_rev: self.saved_rev, dirty: self.dirty(), conflict: self.conflict, missing: self.disk.is_none(), ..Default::default() }
     }
 
     pub fn dirty(&self) -> bool {

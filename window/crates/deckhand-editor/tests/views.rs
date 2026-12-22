@@ -10,6 +10,7 @@ use common::desk::Desk;
 use common::{Core, Rng};
 use deckhand_editor::code_editor::CodeEditorView;
 use deckhand_editor::diff_view::{DiffView, HunkAction};
+use deckhand_editor::doc_store::{Recover, Recoverable, StoreEvent};
 use deckhand_editor::doc_sync::DocCommand;
 use deckhand_editor::git_marks::{GitMark, GitMarkKind};
 use deckhand_editor::image_view::{ImagePlace, ImageView, Picture, Zoom, size_text};
@@ -346,6 +347,60 @@ fn find_has_patterns_a_selection_and_replaces_in_one_step() {
     });
     desk.settle();
     assert!(desk.cx.update(|cx| view.read(cx).finding().is_none()) && desk.core.text.contains('-'));
+}
+
+/// Text the core kept when it stopped: the editor of its file, by any path the core knows it by, asks what
+/// becomes of it, and only a second press throws it away.
+#[test]
+fn text_the_core_kept_waits_for_the_users_choice() {
+    let mut desk = Desk::new(Core::new("one\n"));
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (store, out) = (desk.store.clone(), asked.clone());
+    desk.cx.update(|cx| {
+        cx.subscribe(&store, move |_, event: &StoreEvent, _| {
+            if let StoreEvent::Recover(_, what) = event {
+                out.borrow_mut().push(*what);
+            }
+        })
+        .detach();
+    });
+    let (window, view) = desk.editor("/link/a.txt");
+    let kept = |desk: &mut Desk, rows: &[Recoverable]| {
+        desk.cx.update(|cx| store.update(cx, |s, cx| s.on_recoverable(rows, cx)));
+        desk.cx.run_until_parked();
+    };
+    let has = |desk: &mut Desk, id: &'static str| desk.on(window, |w, _| w.try_find(id).is_some());
+    let row = deckhand_editor::doc_sync::DocRow { path: "/p/a.txt".into(), ..desk.core.row() };
+    desk.cx.update(|cx| store.update(cx, |s, cx| s.on_rows(&[row], cx)));
+    kept(&mut desk, &[Recoverable { path: "/p/other.txt".into(), ..Default::default() }]);
+    assert!(!has(&mut desk, "recover-restore"), "another file's");
+    let own = Recoverable { journal_id: "j".into(), path: "/p/a.txt".into(), ..Default::default() };
+    kept(&mut desk, std::slice::from_ref(&own));
+    for id in ["recover-restore", "recover-compare", "recover-discard"] {
+        desk.on(window, |w, cx| w.click(id, cx));
+    }
+    assert_eq!(*asked.borrow(), [Recover::Restore, Recover::Compare]);
+    desk.on(window, |w, cx| w.click("recover-discard-now", cx));
+    assert_eq!(asked.borrow().last(), Some(&Recover::Discard));
+    // what it changes, in the text's place, until the user has seen it
+    let doc = desk.cx.update(|cx| view.read(cx).document().clone());
+    desk.cx.update(|cx| doc.update(cx, |d, cx| d.set_comparison(Some("@@ -1 +1,2 @@\n one\n+two\n".into()), cx)));
+    desk.cx.run_until_parked();
+    assert!(!has(&mut desk, "recover-compare"));
+    desk.on(window, |w, cx| w.click("recover-back", cx));
+    assert!(has(&mut desk, "recover-compare"));
+    // not over what the user typed since
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        w.input("x", cx);
+    });
+    desk.settle();
+    asked.borrow_mut().clear();
+    desk.on(window, |w, cx| w.click("recover-restore", cx));
+    assert!(asked.borrow().is_empty());
+    kept(&mut desk, &[]);
+    assert!(!has(&mut desk, "recover-restore"));
 }
 
 /// In a preview find looks in the page, not in its source, and follows it; a diff has its lines, old and new.

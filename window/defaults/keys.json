@@ -63,6 +63,7 @@
   "text_reset": "cmd-0",
   "search_project": "shift-cmd-f",
   "save_file": "cmd-s",
+  "save_all": "alt-cmd-s",
   "find_in_file": "cmd-f",
   "find_replace": "alt-cmd-f",
   "find_next": "cmd-g",

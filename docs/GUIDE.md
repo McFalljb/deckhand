@@ -2445,7 +2445,13 @@ Deckhand has a small code editor with syntax highlighting.
 - **To search across the project**, press ⌘P and type part of a file's name: the palette lists the
   project's files, opened or not. For file contents on this Mac, use **Find in project** (⇧⌘F).
 - **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
-  then a rename).
+  then a rename). **Save all** (⌥⌘S) saves every file with unsaved changes; one that changed on disk
+  meanwhile is left for you to choose.
+- **Unsaved text after a crash**: when Deckhand's background core stops with unsaved text, it keeps it. The next time,
+  a line over the panes says for how many files; **Open the files** (or **Show recovered files** in
+  the File menu and the palette) opens them, and a bar in each has **Compare** (what the text changes in the file),
+  **Restore** (puts it in the editor, unsaved; your next save asks if the file has changed since) and **Discard**. A file that is gone from
+  disk has to be put back first. What nobody restores is kept for 14 days.
 - **Find** ⌘F, **Find and replace** ⌥⌘F, **Find next** ⌘G and **Find previous** ⇧⌘G (Enter and ⇧Enter in the
   field too). The buttons beside the field match case, match whole words, take what you type as a
   **regular expression**, and look **only in the selection**. `^` and `$` are the ends of a line; when

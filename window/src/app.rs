@@ -56,6 +56,8 @@ const SHOT_FULL_WAIT: Duration = Duration::from_secs(3);
 const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
 /// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
+/// So many recovered files open at once; the next time, the next ones.
+const RECOVERED_MAX: usize = 10;
 const QUIT_NOTICE_FILE: &str = "background-core-noticed";
 
 /// What the bridge holds for the UI at most: past either bound the link's reader waits, then the
@@ -268,6 +270,9 @@ enum Does {
     Command(Value),
     /// something of the editor of the file on screen, wherever the keyboard is
     Editor(CodeCommand),
+    SaveAll,
+    /// the files whose unsaved text the core kept
+    Recovered,
     /// the file on screen, in the Finder
     Reveal(String),
     /// ...of the page on screen
@@ -747,6 +752,8 @@ impl DeckhandApp {
             "term_prev_prompt" | "term_next_prompt" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::Prompts(if id == "term_prev_prompt" { -1 } else { 1 })),
             "find_in_file" if kind == Some(SurfaceKind::Terminal) => return self.does("term_find", now, cx),
             "find_in_file" if kind == Some(SurfaceKind::Browser) => return self.does("browser_find", now, cx),
+            "save_all" => return self.surfaces.as_ref()?.read(cx).unsaved(cx).then_some(Does::SaveAll),
+            "recovered_files" => return (!self.surfaces.as_ref()?.read(cx).recoverable(cx).is_empty()).then_some(Does::Recovered),
             "reveal_file" => {
                 let (surfaces, tab, _) = shown?;
                 return surfaces.file_path(tab).map(|path| Does::Reveal(path.into()));
@@ -790,6 +797,8 @@ impl DeckhandApp {
                 }
             },
             Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
+            Does::SaveAll => self.in_tab(cx, |surfaces, _, window, cx| surfaces.save_all(window, cx)),
+            Does::Recovered => self.open_recovered(cx),
             Does::Reveal(path) => {
                 if !self.machine.reveal(&path, cx) {
                     self.toast(Tone::Danger, format!("There is no {path}"), cx);
@@ -850,6 +859,20 @@ impl DeckhandApp {
     }
 
     /// Runs `act` for the tab on screen, once whatever runs now is done.
+    /// Opens each file whose unsaved text the core kept: its editor says what can be done with that.
+    fn open_recovered(&mut self, cx: &mut Context<Self>) {
+        let Some(surfaces) = &self.surfaces else { return };
+        let (gone, here): (Vec<_>, Vec<_>) = surfaces.read(cx).recoverable(cx).into_iter().partition(|(_, missing)| *missing);
+        for (n, (path, _)) in here.iter().take(RECOVERED_MAX).enumerate() {
+            self.command(&json!({ "type": "open_file", "path": path, "background": n > 0 }), After::Nothing, cx);
+        }
+        // (the core puts text back only where there is a file)
+        if let Some((path, _)) = gone.first() {
+            let more = if gone.len() > 1 { format!(" and {} more", gone.len() - 1) } else { String::new() };
+            self.toast(Tone::Warning, format!("{path}{more} is gone from disk. Put a file back there to get its text."), cx);
+        }
+    }
+
     fn in_tab(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Surfaces, u64, &mut Window, &mut Context<Surfaces>) + 'static) {
         self.in_window(cx, move |this, window, cx| {
             if let Some(surfaces) = this.surfaces.clone() {

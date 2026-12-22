@@ -4,11 +4,12 @@
 //! save are the core's (src/editor_view.odin is the Odin window's editor).
 
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use deckhand_kit::KitThemeExt as _;
 use deckhand_kit::code::edits::{Change, Edit};
 use deckhand_kit::code::{CODE_CONTEXT, CodeCommand, CodeTools, FILE_CONTEXT, RunCode, TEXT_CONTEXT};
+use deckhand_kit::{Button as KitButton, ControlSize, KitThemeExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Editor, EditorState, Escape, GutterDecoration, GutterDecorationCollection, GutterStyle, Input, InputEditsEvent, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection,
@@ -16,9 +17,10 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Div, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
+use gpui_kit::{App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
 
-use crate::doc_store::Document;
+use crate::diff_view::DiffView;
+use crate::doc_store::{Document, Recover};
 use crate::doc_sync::{SyncEvent, ViewId};
 use crate::find::{self, FindBar, FindEvent};
 use crate::git_marks::{GitMark, GitMarkKind, git_marks};
@@ -65,6 +67,10 @@ pub struct CodeEditorView {
     pending_goto: Option<(usize, usize)>,
     goto_bar: Option<(Entity<InputState>, Subscription)>,
     finding: Option<Finding>,
+    /// The recoverable text beside the file, in the text's place.
+    comparison: Option<(Rc<str>, Entity<DiffView>)>,
+    /// Discard was pressed once.
+    discards: bool,
     /// A save was asked for while an input method composed: it goes when that is over.
     save_after: bool,
     /// Why the last command failed, until the next one works.
@@ -99,7 +105,10 @@ impl CodeEditorView {
                 cx.defer_in(window, |this, window, cx| this.take_remote(window, cx))
             }),
             cx.subscribe_in(&doc, window, Self::on_sync),
-            cx.observe(&doc, |_, _, cx| cx.notify()),
+            cx.observe(&doc, |this, _, cx| {
+                this.follow_recoverable(cx);
+                cx.notify();
+            }),
             cx.observe_global::<Theme>(|this, cx| {
                 this.show_marks(cx);
                 this.show_found(cx);
@@ -133,6 +142,8 @@ impl CodeEditorView {
             pending_goto: None,
             goto_bar: None,
             finding: None,
+            comparison: None,
+            discards: false,
             save_after: false,
             note: None,
             head: None,
@@ -436,6 +447,13 @@ impl CodeEditorView {
         self.doc.update(cx, |d, cx| d.act(cx, |s| s.save_op()))
     }
 
+    /// What is typed and not in the document yet, is; not while an input method composes.
+    pub fn absorb_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor.read(cx).is_composing() {
+            self.absorb(None, window, cx);
+        }
+    }
+
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         self.doc.update(cx, |d, cx| d.act(cx, |s| s.undo()));
     }
@@ -448,6 +466,9 @@ impl CodeEditorView {
 
     /// Opens find, or goes back to it; `replaces`: with the field for what takes the matches' place.
     pub fn find(&mut self, replaces: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, diff)) = &self.comparison {
+            return diff.update(cx, |diff, cx| diff.find(window, cx));
+        }
         let selections = self.editor.read(cx).selections();
         let main = selections[0].0.clone();
         let selected = if main.len() < 1000 { self.shown.slice(main).to_string() } else { String::new() };
@@ -641,6 +662,60 @@ impl CodeEditorView {
             .child(div().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(folder.to_owned()))
     }
 
+    // ---- the text the core kept ----
+
+    fn follow_recoverable(&mut self, cx: &mut Context<Self>) {
+        let doc = self.doc.read(cx);
+        let (row, patch) = (doc.recoverable().is_some(), doc.comparison().cloned());
+        self.discards &= row;
+        if self.comparison.as_ref().map(|(patch, _)| patch) == patch.as_ref() {
+            return;
+        }
+        let path = doc.sync().path().to_owned();
+        self.comparison = patch.map(|patch| {
+            let diff = cx.new(|cx| {
+                let mut diff = DiffView::new("", cx);
+                if patch.is_empty() {
+                    diff.set_message(&path, "The kept text is the same as the file.", cx);
+                } else {
+                    diff.set_patch_for_path(&path, &patch, cx);
+                }
+                diff
+            });
+            (patch, diff)
+        });
+    }
+
+    /// Unsaved text from before the core stopped, and what can be done with it.
+    fn recoverable_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let doc = self.doc.read(cx);
+        let row = doc.recoverable()?;
+        let (dirty, compares) = (doc.sync().dirty(), self.comparison.is_some());
+        let text = format!("Deckhand kept unsaved text of this file, {}.{}", ago(row.created), if row.diverged { " The file has changed since." } else { "" });
+        let button = |id: &'static str, label: &'static str| KitButton::new(id).ghost().size(ControlSize::Sm).label(label);
+        let asks = |what: Recover| {
+            let doc = self.doc.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| doc.update(cx, |_, cx| cx.emit(what))
+        };
+        let compare = if compares {
+            button("recover-back", "Back to the file").on_click(cx.listener(|this, _, _, cx| this.doc.update(cx, |d, cx| d.set_comparison(None, cx))))
+        } else {
+            button("recover-compare", "Compare").on_click(asks(Recover::Compare))
+        };
+        // it cannot be undone: twice
+        let discard = if self.discards {
+            button("recover-discard-now", "Discard for good").danger().on_click(asks(Recover::Discard))
+        } else {
+            button("recover-discard", "Discard").on_click(cx.listener(|this, _, _, cx| {
+                this.discards = true;
+                cx.notify();
+            }))
+        };
+        let restore = button("recover-restore", "Restore").primary().disabled(dirty).tooltip(if dirty { "Save or undo your own changes first" } else { "Put it in the editor, unsaved" });
+        let restore = restore.on_click(asks(Recover::Restore));
+        Some(bar(cx).bg(cx.theme().muted).child(div().flex_1().min_w_0().truncate().child(text)).child(compare).child(discard).child(restore))
+    }
+
     fn banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let sync = self.doc.read(cx).sync();
         let name = sync.path().rsplit('/').next().unwrap_or_default().to_owned();
@@ -716,24 +791,31 @@ impl Render for CodeEditorView {
         .on_action(cx.listener(|this, RunCode(command): &RunCode, window, cx| this.run(*command, window, cx)))
         .when(self.show_toolbar, |root| root.child(bar(cx).child(self.title(cx)).child(self.bar_tools(cx))))
         .children(self.banner(cx))
-        .children(self.finding.as_ref().map(|f| f.bar.clone()))
-        .when_some(self.goto_bar.as_ref(), |root, (input, _)| root.child(bar(cx).child(div().w(px(280.)).child(Input::new(input).small()))))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .key_context(TEXT_CONTEXT)
-                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if this.with_tools(window, cx, |tools, window, cx| tools.surround(&event.keystroke, window, cx)) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter).context_menu(move |menu, _, cx| match view.upgrade() {
-                    Some(view) => view.read(cx).context_menu(menu, cx),
-                    None => menu,
-                })),
-        )
+        .children(self.recoverable_bar(cx))
+        .map(|root| match &self.comparison {
+            Some((_, diff)) => root.child(div().flex_1().min_h_0().w_full().child(diff.clone())),
+            None => root
+                .children(self.finding.as_ref().map(|f| f.bar.clone()))
+                .when_some(self.goto_bar.as_ref(), |root, (input, _)| root.child(bar(cx).child(div().w(px(280.)).child(Input::new(input).small()))))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .key_context(TEXT_CONTEXT)
+                        .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if this.with_tools(window, cx, |tools, window, cx| tools.surround(&event.keystroke, window, cx)) {
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter).context_menu(
+                            move |menu, _, cx| match view.upgrade() {
+                                Some(view) => view.read(cx).context_menu(menu, cx),
+                                None => menu,
+                            },
+                        )),
+                ),
+        })
     }
 }
 
@@ -745,6 +827,18 @@ pub(crate) fn bar(cx: &App) -> Div {
 /// Whether the file at `path` can be read as a page, too.
 pub fn is_markdown(path: &str) -> bool {
     languages::language_of(path) == "markdown"
+}
+
+/// "3 hours ago", of a time in Unix seconds.
+fn ago(at: i64) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let (n, unit) = match (now - at).max(0) {
+        ..60 => return "just now".into(),
+        s @ ..3600 => (s / 60, "minute"),
+        s @ ..86400 => (s / 3600, "hour"),
+        s => (s / 86400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 fn applied(text: &Rope, ops: &[Op]) -> Rope {

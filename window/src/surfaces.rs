@@ -19,7 +19,7 @@ use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOp
 use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::CodeEditorView;
 use deckhand_editor::diff_view::DiffView;
-use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
+use deckhand_editor::doc_store::{DocStore, Document, Recover, Recoverable, StoreEvent};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
@@ -34,7 +34,7 @@ use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
 use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
 use gpui_kit::component::input::{Rope, RopeExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, AnyWindowHandle, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, Window, px};
+use gpui_kit::{AnyView, AnyWindowHandle, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, WeakEntity, Window, px};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -257,6 +257,7 @@ struct FoldersRow {
 #[serde(default)]
 struct DocsSection {
     docs: Vec<DocRow>,
+    docs_recoverable: Vec<Recoverable>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -785,6 +786,8 @@ pub struct Surfaces {
     diff_notes: HashMap<u64, String>,
     /// the comparisons that wait for their other text
     comparing: HashSet<u64>,
+    /// the comparisons with recoverable text that are asked for, by the command's id
+    recovering: HashMap<String, WeakEntity<Document>>,
     app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
     /// the core's commands that are not answered yet
@@ -814,9 +817,12 @@ impl Surfaces {
         let apps = cx.new(|cx| AppTabs::new(Way(link.clone()), options.apps, cx));
         let browsers = cx.new(|cx| BrowserTabs::new(Way(link.clone()), options.browser, cx));
         let _events = [
-            cx.subscribe(&docs, |this, _, event, _| {
-                let StoreEvent::Unsaved(paths) = event;
-                this.link.set_facts(|f| f.unsaved.clone_from(paths));
+            cx.subscribe(&docs, |this, _, event, cx| match event {
+                StoreEvent::Unsaved(paths) => {
+                    this.link.set_facts(|f| f.unsaved.clone_from(paths));
+                    cx.notify(); // (Save all is there, or not)
+                }
+                StoreEvent::Recover(doc, what) => this.recover(doc, *what, cx),
             }),
             cx.subscribe(&browsers, |_, _, event, cx| {
                 cx.emit(match event {
@@ -842,6 +848,7 @@ impl Surfaces {
             changes: HashMap::new(),
             diff_notes: HashMap::new(),
             comparing: HashSet::new(),
+            recovering: HashMap::new(),
             app_events: HashMap::new(),
             goto: HashMap::new(),
             calls: Vec::new(),
@@ -964,6 +971,8 @@ impl Surfaces {
             CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } if id.starts_with(ID_PREFIX) => {
                 if let Some(file) = self.files.values_mut().find(|f| f.unsaved == Unsaved::Told(id.clone())) {
                     file.unsaved = Unsaved::Known;
+                } else if let Some(doc) = self.recovering.remove(id).filter(|_| result.ok) {
+                    self.compare_recovered(doc, result, cx);
                 } else if !result.ok && result.needs_confirmation.is_none() {
                     cx.emit(SurfacesEvent::Toast(result.error.clone()));
                 }
@@ -1470,7 +1479,10 @@ impl Surfaces {
                 }
                 "docs" => {
                     let Some(rows) = read::<DocsSection>(name, section) else { continue };
-                    self.docs.update(cx, |d, cx| d.on_rows(&rows.docs, cx));
+                    self.docs.update(cx, |d, cx| {
+                        d.on_rows(&rows.docs, cx);
+                        d.on_recoverable(&rows.docs_recoverable, cx);
+                    });
                 }
                 _ => {
                     let Some(session) = name.strip_prefix("tabs:").and_then(|s| s.parse().ok()) else { continue };
@@ -1603,6 +1615,68 @@ impl Surfaces {
     }
 
     // ---- what the menus do in a tab ----
+
+    /// Whether a file has unsaved changes, here or in the core.
+    pub fn unsaved(&self, cx: &App) -> bool {
+        let docs = self.docs.read(cx);
+        !docs.unsaved().is_empty() || !docs.dirty_unseen(cx).is_empty()
+    }
+
+    /// Saves every file with unsaved changes, but none that is another on disk by now: its tab asks.
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editors: Vec<_> = self.files.values().filter_map(|file| file.view.code(cx)).collect();
+        for editor in editors {
+            editor.update(cx, |e, cx| e.absorb_typed(window, cx));
+        }
+        let (dirty, unseen) = (self.docs.read(cx).dirty(cx), self.docs.read(cx).dirty_unseen(cx));
+        let (asks, saves): (Vec<_>, Vec<_>) = dirty.into_iter().partition(|doc| doc.read(cx).sync().conflict());
+        for doc in saves {
+            doc.update(cx, |d, cx| d.act(cx, |s| s.save()));
+        }
+        for doc_id in unseen {
+            self.command(json!({ "type": "doc_save", "doc_id": doc_id }));
+        }
+        if let Some(doc) = asks.first() {
+            let more = if asks.len() > 1 { format!(" and {} more", asks.len() - 1) } else { String::new() };
+            cx.emit(SurfacesEvent::Toast(format!("Not saved: {}{more} changed on disk. Its tab has the choices.", doc.read(cx).sync().path())));
+        }
+    }
+
+    // ---- unsaved text the core kept ----
+
+    /// The files the core kept unsaved text of, and whether each is gone from disk.
+    pub fn recoverable(&self, cx: &App) -> Vec<(String, bool)> {
+        self.docs.read(cx).recoverable().iter().map(|row| (row.path.clone(), row.missing)).collect()
+    }
+
+    fn recover(&mut self, doc: &Entity<Document>, what: Recover, cx: &mut Context<Self>) {
+        let Some(journal_id) = doc.read(cx).recoverable().map(|row| row.journal_id.clone()) else { return };
+        let action = match what {
+            Recover::Restore => "restore",
+            Recover::Compare => "compare",
+            Recover::Discard => "discard",
+        };
+        let id = self.command(json!({ "type": "doc_recover", "journal_id": journal_id, "action": action }));
+        if what == Recover::Compare {
+            self.recovering.insert(id, doc.downgrade());
+        }
+    }
+
+    fn compare_recovered(&mut self, doc: WeakEntity<Document>, result: &CommandResult, cx: &mut Context<Self>) {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Texts {
+            text: String,
+            disk: String,
+        }
+        let Texts { text, disk } = result.data.as_ref().and_then(|data| serde_json::from_str(data.get()).ok()).unwrap_or_default();
+        let patch = cx.background_spawn(async move { TextDiff::from_lines(&disk, &text).unified_diff().to_string() });
+        cx.spawn(async move |_, cx| {
+            let patch = patch.await;
+            let _ = doc.update(cx, |d, cx| d.set_comparison(Some(patch), cx));
+        })
+        .detach();
+    }
 
     /// Runs `command` in the editor of the tab's file, wherever the keyboard is. The user goes on in the
     /// editor, so it comes up (a Markdown tab may show its preview) and takes the keyboard; not for a save.
@@ -2687,6 +2761,65 @@ pub mod tests {
         assert_eq!(caret(&mut desk), 4);
         desk.hear(json!({"type": "window.request", "id": "", "request": {"op": "view_goto", "tab_id": 6, "line": 1}}));
         assert_eq!(caret(&mut desk), 0);
+    }
+
+    #[test]
+    fn save_all_saves_what_is_unsaved_anywhere_but_not_over_another_text() {
+        let mut desk = Desk::new();
+        desk.state(json!([file(6, "/p/a.rs", "file"), file(7, "/p/b.rs", "file"), file(8, "/p/c.rs", "file"), file(9, "/p/d.rs", "file")]));
+        for tab_id in [6, 7, 8] {
+            desk.with(|s, window, cx| s.mount(tab_id, window, cx));
+        }
+        desk.serve();
+        assert!(!desk.with(|s, _, cx| s.unsaved(cx)));
+        for path in ["/p/a.rs", "/p/b.rs"] {
+            desk.types_in(path);
+        }
+        desk.serve();
+        // b is another on disk; the core has text of d that no view here has seen, and of e, whose tab is closed
+        let row = |id: u64, path: &str, dirty: bool, conflict: bool, tabs: Value| json!({"id": id, "path": path, "rev": if dirty { 2 } else { 1 }, "saved_rev": 1, "dirty": dirty, "conflict": conflict, "tabs": tabs});
+        let docs = json!([
+            row(3, "/p/a.rs", true, false, json!([6])),
+            row(4, "/p/b.rs", true, true, json!([7])),
+            row(5, "/p/c.rs", false, false, json!([8])),
+            row(20, "/p/d.rs", true, false, json!([9])),
+            row(21, "/p/e.rs", true, false, json!([]))
+        ]);
+        desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": docs}}}));
+        assert!(desk.with(|s, _, cx| s.unsaved(cx)));
+        desk.with(|s, window, cx| s.save_all(window, cx));
+        let saved: Vec<Value> = desk.serve().into_iter().filter(|m| m["command"]["type"] == "doc_save").map(|m| m["command"]["doc_id"].clone()).collect();
+        assert_eq!(saved, [json!(3), json!(20)]);
+        assert!(!desk.dirty("/p/a.rs") && desk.dirty("/p/b.rs"));
+        assert!(desk.toasts.borrow().iter().any(|t| t.contains("/p/b.rs")), "{:?}", desk.toasts.borrow());
+    }
+
+    #[test]
+    fn text_the_core_kept_is_asked_for_by_its_own_name() {
+        let mut desk = Desk::new();
+        desk.state(json!([file(6, "/p/a.rs", "file")]));
+        desk.with(|s, window, cx| s.mount(6, window, cx));
+        desk.serve();
+        let kept = json!([{"journal_id": "j1", "path": "/p/a.rs", "created": 5}, {"journal_id": "j2", "path": "/p/gone.rs", "missing": true}]);
+        desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": [], "docs_recoverable": kept}}}));
+        assert_eq!(desk.with(|s, _, cx| s.recoverable(cx)), [("/p/a.rs".to_string(), false), ("/p/gone.rs".to_string(), true)]);
+        let doc = desk.doc("/p/a.rs");
+        let shown = |desk: &mut Desk| desk.cx.read_entity(&doc, |d, _| d.comparison().map(|patch| patch.to_string()));
+        let ask = |desk: &mut Desk, what: Recover, action: &str, answer: Value| {
+            desk.cx.update(|cx| doc.update(cx, |_, cx| cx.emit(what)));
+            desk.cx.run_until_parked();
+            let sent = desk.commands();
+            assert_eq!(sent[0]["command"], json!({"type": "doc_recover", "journal_id": "j1", "action": action}));
+            desk.answer(&sent[0], answer);
+            desk.cx.run_until_parked();
+        };
+        ask(&mut desk, Recover::Compare, "compare", json!({"ok": false, "error": "it cannot be read"}));
+        assert_eq!((shown(&mut desk), desk.toasts.borrow().len()), (None, 1));
+        ask(&mut desk, Recover::Compare, "compare", json!({"ok": true, "data": {"text": "one\nnew\n", "disk": "one\n", "diverged": false, "missing": false}}));
+        assert!(shown(&mut desk).unwrap().contains("\n+new"), "what the kept text adds to the file");
+        ask(&mut desk, Recover::Restore, "restore", json!({"ok": true}));
+        desk.hear(json!({"type": "state.delta", "version": 3, "sections": {"docs": {"docs": [], "docs_recoverable": []}}}));
+        assert_eq!(shown(&mut desk), None);
     }
 
     // The core waits 10 s for a call's answer: every one gets one, and exactly one.

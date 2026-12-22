@@ -890,7 +890,7 @@ export default class Sidebar extends View {
     const page = (tab) => () => {
       if (tab === "all_jobs") setUi({ jobs_open: true, jobs_pending: true, mods_open: false, atlas_open: false });
       else if (tab === "mods") setUi({ mods_open: true, mods_pending: true, jobs_open: false, atlas_open: false });
-      else if (tab === "services") setUi({ jobs_open: false, mods_open: false });
+      else if (tab === "services") setUi({ jobs_open: false, mods_open: false, atlas_open: false });
       void send({ type: "set_left_tab", tab, keep_layout: true });
     };
     const docks = (this.workspaces.value.docks ?? []).length;

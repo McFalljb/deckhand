@@ -1773,8 +1773,15 @@ describe("Atlas opens and closes", () => {
       await front(92 + i); // ⌘2, or the next tab
       expect(page()).toBe(id);
     }
+    everything.length = 0;
     await front(99);
-    expect(page()).toBe("");
+    expect([page(), everything.filter((one) => one.type === "focus_tab")]).toEqual(["", []]);
+    // a page over that shell, and Chat is the chat, not the shell under the page
+    setUi({ atlas_open: true, atlas_tab: "log" });
+    await settle();
+    expect(page()).toBe("log");
+    await go("chat");
+    expect([page(), everything.filter((one) => one.type === "focus_tab")]).toEqual(["", [{ type: "focus_tab", tab_id: 91 }]]);
     // back to the chat from such a tab: the core would show nothing of its own
     await front(93);
     everything.length = 0;
@@ -1814,6 +1821,22 @@ describe("Atlas opens and closes", () => {
       expect([way, page(), told()]).toEqual([way, "", [false, "", false]]);
       await core({ type: "set_home", open: true });
       expect([way, page(), told()[2]]).toEqual([way, "inbox", false]);
+    }
+  });
+
+  test("a page opened from its bar goes with Home, also when no session comes after it", async () => {
+    for (const current of [0, 9]) {
+      await open(Atlas, {}, { atlas: { ...VIEWS().atlas, open: true }, sessions: { current: 9, open: [{ id: 9, home: true }] } });
+      await go("memory");
+      expect([page(), store.getState().ui.atlas_open]).toEqual(["memory", true]);
+      slice("atlas", { open: false });
+      slice("sessions", { current });
+      slice("navigation", { focus_widget: "", focus_target: undefined });
+      await settle();
+      expect([current, page(), store.getState().ui.atlas_open]).toEqual([current, "", false]);
+      slice("atlas", { open: true });
+      await settle();
+      expect(page()).not.toBe("");
     }
   });
 

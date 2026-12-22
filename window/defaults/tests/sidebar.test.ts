@@ -1298,6 +1298,11 @@ describe("the pages at the bottom", () => {
     expect(sent).toEqual(["all_jobs", "mods", "services"].map((tab) => ({ type: "set_left_tab", tab, keep_layout: true })));
     expect(ran).toEqual(["usage_page", "settings"]);
     expect([store.getState().ui.jobs_open, store.getState().ui.mods_open]).toEqual([false, false]);
+    for (const label of ["All jobs, 3", "Mods, 2", "Services, 2"]) {
+      setUi({ atlas_open: true });
+      click(label);
+      expect([label, store.getState().ui.atlas_open]).toEqual([label, false]); // it would stay over the page
+    }
     click("All jobs, 3");
     expect(store.getState().ui.jobs_open).toBe(true);
     click("Mods, 2");

@@ -26,10 +26,13 @@ export function wanted(s) {
   return TABS.find(([, , widget]) => widget === focus)?.[0] ?? (s.navigation.focus_widget === "atlas" ? "inbox" : "");
 }
 
+/** The tab in front in Atlas's session. */
+const activeOf = ({ sessions }) => sessions.open?.find((one) => one.id === sessions.home)?.active_tab;
+
 /** The page whose tab is in front in Atlas's session, "" for any other tab. */
 function frontOf(s) {
-  const { sessions, tabs } = /** @type {any} */ (s);
-  const active = sessions.open?.find((one) => one.id === sessions.home)?.active_tab;
+  const { tabs } = /** @type {any} */ (s);
+  const active = activeOf(s);
   return active ? pageOf(tabs?.items?.find((tab) => tab.id === active)) : "";
 }
 
@@ -95,7 +98,7 @@ export default class Atlas extends View {
 
     if (now.home && was.home && now.front !== was.front) {
       if (now.front) Object.assign(this, { tab: now.front, aside: false });
-      else if (!this.aside) return this.chat(); // from a page's tab to another of Atlas's own
+      else if (!this.aside) return this.chat(false); // from a page's tab to another of Atlas's own
     }
 
     const mine = now.focus === was.focus ? -1 : this.claimed.lastIndexOf(now.focus);
@@ -107,7 +110,9 @@ export default class Atlas extends View {
     const isHome = now.home || state.sessions.open?.some((one) => one.id === now.session && one.home === true);
     const otherTab = was.focus !== undefined && ((now.left !== was.left && [...PAGES, "mods"].includes(now.left)) || (now.focus !== was.focus && now.focus === "services") || (now.mods && !was.mods));
     const otherSession = was.focus !== undefined && now.session !== was.session && now.session > 0 && !isHome && !now.wants;
-    if (otherTab || otherSession) return this.away();
+    // ⌘J, or the Deck view, with a page of its bar over it: no other session may say so
+    const leftHome = was.home && !now.home && was.asked && !now.wants;
+    if (otherTab || otherSession || leftHome) return this.away();
     if (now.focus === CHAT && was.focus !== CHAT) return this.chat();
     this.show(now.asked || now.wants || (now.home && !this.aside) ? this.tab : "");
   }
@@ -178,17 +183,18 @@ export default class Atlas extends View {
     ask(this.cx, request);
   }
 
-  /** Atlas's chat: Home's session, in the work area. */
-  chat() {
+  /** Atlas's chat: Home's session, in the work area. `front`: the chat's own tab too, not the one that is there. */
+  chat(front = true) {
     this.close(false);
     this.step(true);
     ask(this.cx, { type: "set_home", open: true }, undefined, (why) => {
       this.step(false);
       this.refused(why);
     });
-    // the core has one of the pages in front there: nothing of it would be on screen
-    const { tab } = store.getState().atlas;
-    if (this.was.front && tab) ask(this.cx, { type: "focus_tab", tab_id: tab });
+    const state = store.getState();
+    const { tab } = state.atlas;
+    const active = activeOf(state);
+    if (front && tab && active && active !== tab) ask(this.cx, { type: "focus_tab", tab_id: tab });
   }
 
   /** Whether Home may be on screen without this page over it. */

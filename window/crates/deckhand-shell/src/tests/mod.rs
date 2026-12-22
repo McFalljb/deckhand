@@ -348,6 +348,68 @@ fn only_what_the_layout_follows_draws_it_again() {
 }
 
 #[test]
+fn a_page_over_the_window_is_told_of_as_it_comes_and_goes() {
+    let mut rig = Rig::new(&[], &[]);
+    let told = Rc::<std::cell::Cell<u32>>::default();
+    let (count, shell) = (told.clone(), rig.shell.clone());
+    rig.cx.update(|cx| cx.observe(&shell, move |_, _| count.set(count.get() + 1)).detach());
+    let mut rev = 1;
+    let mut open = |rig: &mut Rig, views: Value, ui: Value| {
+        rev += 1;
+        told.set(0);
+        rig.delta(rev, views);
+        rig.update(|shell, _, cx| shell.set_ui(serde_json::from_value(ui).unwrap(), cx));
+        (rig.update(|shell, _, _| shell.page_open()), told.get())
+    };
+    let nothing = json!({ "navigation": { "left_tab": "sessions", "focus_widget": "", "focus_target": "" }, "atlas": { "open": false } });
+    let (nav, home) = (|left: &str, widget: &str, target: &str| json!({ "left_tab": left, "focus_widget": widget, "focus_target": target }), |open: bool| json!({ "open": open }));
+    assert_eq!(open(&mut rig, nothing.clone(), json!({})), (false, 0));
+    for ui in ["settings_open", "jobs_open", "atlas_open", "mods_open"] {
+        assert_eq!(open(&mut rig, nothing.clone(), json!({ ui: true })), (true, 1), "{ui}");
+        assert_eq!(open(&mut rig, nothing.clone(), json!({ ui: false })), (false, 1), "{ui}");
+    }
+    for (left, widget, target) in [
+        ("jobs", "", ""),
+        ("all_jobs", "", ""),
+        ("services", "", ""),
+        ("mods", "", ""),
+        ("sessions", "settings", "claude_accounts"),
+        ("sessions", "settings_tools", ""),
+        ("sessions", "jobs", "new"),
+        ("files", "atlas", "memory"),
+        ("files", "atlas", ""),
+        ("files", "usage", ""),
+        ("files", "fleet", ""),
+    ] {
+        assert_eq!(open(&mut rig, json!({ "navigation": nav(left, widget, target) }), json!({})), (true, 1), "{left} {widget}:{target}");
+        assert_eq!(open(&mut rig, nothing.clone(), json!({})), (false, 1), "{left} {widget}:{target}");
+    }
+    for (left, widget, target) in [("files", "", ""), ("tools", "palette", ""), ("sessions", "atlas", "chat"), ("sessions", "atlas:chat", ""), ("docks", "picker", "new")] {
+        assert_eq!(open(&mut rig, json!({ "navigation": nav(left, widget, target) }), json!({})), (false, 0), "{left} {widget}:{target}");
+    }
+    // Home is Atlas's page, but for its chat (either after Atlas steps aside, or while focused on atlas:chat)
+    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({})), (true, 1));
+    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({ "atlas_aside": true })), (false, 1));
+    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "", ""), "atlas": home(true) }), json!({ "atlas_aside": false })), (true, 1));
+    assert_eq!(open(&mut rig, json!({ "navigation": nav("sessions", "atlas", "chat"), "atlas": home(true) }), json!({})), (false, 1));
+}
+
+#[test]
+fn a_panel_asks_for_a_mods_review_only_as_the_user_clicks() {
+    let init = "this.said = []; this.ask = async (when) => { try { await command({ type: 'review_mod', id: 'tidy' }); this.said.push(when); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
+    let body = "div().id('all').size_full().on_click(() => { this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
+    let mut rig = Rig::new(&in_slot("own", "work", &panel(init, body)), &[]);
+    rig.cx.advance_clock(std::time::Duration::from_millis(100));
+    rig.settle();
+    assert_eq!(rig.sent(), Vec::<Value>::new());
+    rig.press(600., 400.);
+    rig.settle();
+    assert_eq!(rig.sent(), [json!({ "type": "review_mod", "id": "tidy" })]);
+    let tree = rig.tree("own");
+    assert!(["init", "timer", "later"].iter().all(|when| tree.contains(&format!("{when} refused"))), "{tree}");
+}
+
+#[test]
 fn what_mods_may_see_is_made_once_for_all_of_them() {
     let mut rig = Rig::new(&[], &[]);
     rig.full(json!({ "jobs": { "unread": 1 } }));

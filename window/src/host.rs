@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
-use deckhand_shell::{HostApi, Request, SurfaceHost, SurfaceKind, SurfaceMount};
+use deckhand_shell::{HostApi, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TerminalOptions;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
@@ -53,7 +53,7 @@ impl Host {
 /// mod from this window as the user's own, and approved.
 fn refusal(command: &Value) -> Option<String> {
     let kind = command["type"].as_str().unwrap_or_default();
-    if matches!(kind, "mod_approve" | "mod_propose" | "cancel_confirmation") {
+    if matches!(kind, "mod_approve" | "mod_propose" | "cancel_confirmation" | "mod_ui_prompt_reply") {
         return Some(format!("a script may not send `{kind}`: the user answers in Deckhand's own prompt"));
     }
     let token = ["confirm", "confirm_token"].into_iter().find(|key| command.get(key).is_some())?;
@@ -77,6 +77,19 @@ pub fn script_request(id: &str) -> Option<u64> {
 impl HostApi for Host {
     fn send(&self, id: u64, request: Request, cx: &mut App) {
         let command = request.command();
+        if command["type"] == REVIEW_MOD {
+            // the window's own: it only asks
+            let app = self.app.borrow().clone();
+            return cx.defer(move |cx| {
+                let _ = app.update(cx, |app, cx| {
+                    let said = match app.review_mod(command["id"].as_str().unwrap_or_default(), cx) {
+                        Ok(()) => json!({ "ok": true }),
+                        Err(why) => json!({ "ok": false, "error": why }),
+                    };
+                    app.shell().read(cx).reply(id, &said.to_string());
+                });
+            });
+        }
         let refused = match refusal(&command) {
             Some(why) => json!({ "ok": false, "error": why }).to_string(),
             None if self.link.send(&out::command(&format!("{ID_PREFIX}{id}"), &command.to_string(), true, "")) => return,
@@ -222,6 +235,14 @@ pub fn defaults_dir() -> (PathBuf, bool) {
         Some(dir) => (dir, false),
         None => (concat!(env!("CARGO_MANIFEST_DIR"), "/defaults").into(), true),
     }
+}
+
+/// A mod's command pane as a shell reads it back: whatever its `mod.toml` has as a word is one word
+/// (`commandLine`, window/defaults/panels/mods/model.js).
+pub fn command_line(pane: &Value) -> String {
+    let plain = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+:,./-".contains(c));
+    let quoted = |word: &str| if plain(word) { word.to_string() } else { format!("'{}'", word.replace('\'', r"'\''")) };
+    std::iter::once(&pane["command"]).chain(pane["args"].as_array().into_iter().flatten()).filter_map(Value::as_str).map(quoted).collect::<Vec<_>>().join(" ")
 }
 
 // ---- actions ----

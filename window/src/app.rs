@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 use crate::TEST_HOOKS;
 use crate::host::{self, Host, Now, Places, ProjectFiles};
 use crate::menubar::{self, MenuCommand, MenuState};
-use crate::protected::{Answer, Choice, Confirmation, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
+use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
 /// What apps are told the screen shows a second at most: GPUI does not say what it does.
@@ -252,6 +252,10 @@ enum After {
     Confirmed(u64),
     /// the answer about this mod
     Reviewed(String),
+    /// the answer to this request of a mod's
+    Replied(u64),
+    /// a new shell for a mod's command pane: what is typed into it, and the pane's name
+    Type { text: String, title: String },
 }
 
 /// What an action does in this window now.
@@ -298,6 +302,11 @@ pub struct DeckhandApp {
     reviewed: HashMap<String, String>,
     /// the mods asked about now
     reviewing: HashSet<String>,
+    /// of them, those the user wants on again: they are not asked about without that
+    wanted: HashSet<String>,
+    /// what a mod asks the user, and the request that was answered here
+    mod_prompt: Option<ModPrompt>,
+    replied: u64,
     system_light: bool,
     /// the menu bar is this window's
     menus: bool,
@@ -391,6 +400,9 @@ impl DeckhandApp {
                 parked: Vec::new(),
                 reviewed: HashMap::new(),
                 reviewing: HashSet::new(),
+                wanted: HashSet::new(),
+                mod_prompt: None,
+                replied: 0,
                 system_light: is_light(window),
                 menus: false,
                 files: ProjectFiles::default(),
@@ -446,6 +458,7 @@ impl DeckhandApp {
         .detach();
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
+            SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
             // it is edited in the session's list, which the focus on its tab brings up
             SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
         })
@@ -506,7 +519,7 @@ impl DeckhandApp {
     /// Something came over the panes, or went.
     fn layers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shell = self.shell.read(cx);
-        let covered = self.prompting(cx) || !shell.overlays().read(cx).stack().layers().is_empty() || shell.select_open(cx) || shell.slot_covers("kit_gallery");
+        let covered = self.prompting(cx) || !shell.overlays().read(cx).stack().layers().is_empty() || shell.select_open(cx) || shell.page_open() || shell.slot_covers("kit_gallery");
         if let Some(surfaces) = &self.surfaces
             && surfaces.read(cx).is_covered() != covered
         {
@@ -689,12 +702,14 @@ impl DeckhandApp {
             let Some(layer) = this.layer.upgrade() else { return };
             // (a mod or another caller is named by the core, in the confirmation)
             let confirmations = this.parked.iter().filter_map(|c| Confirmation::from_json(c, Origin::Bundled)).collect();
-            let views = this.shell.read(cx).views();
-            let mods = views.get("atlas").filter(|_| this.transport.is_some());
-            let mods = mods.as_ref().and_then(|v| v.value["mods"]["items"].as_array()).into_iter().flatten();
+            let mods = this.mods(cx);
+            let wanted: Vec<ModReview> = mods.iter().filter(|m| m["id"].as_str().is_some_and(|id| this.wanted.contains(id))).filter_map(ModReview::asked_for).collect();
+            this.wanted = wanted.iter().map(|m| m.id.clone()).collect();
             // (one that is off is not waiting for anybody)
-            let waiting = mods.filter(|m| m["archived"] != true && matches!(m["hold"].as_str(), None | Some("" | "none")));
-            let reviews: Vec<ModReview> = waiting.filter_map(ModReview::from_json).filter(|m| this.reviewed.get(&m.id) != Some(&m.hash)).collect();
+            let waiting = mods.iter().filter(|m| matches!(m["hold"].as_str(), None | Some("" | "none"))).filter_map(ModReview::from_json);
+            let waiting = waiting.filter(|m| this.reviewed.get(&m.id) != Some(&m.hash) && !this.wanted.contains(&m.id));
+            let reviews: Vec<ModReview> = waiting.chain(wanted).collect();
+            let mod_prompt = this.mod_prompt.clone().filter(|p| p.request_id != this.replied);
             let asked = std::mem::replace(&mut this.reviewing, reviews.iter().map(|m| m.id.clone()).collect());
             layer.update(cx, |layer, cx| {
                 for id in asked.difference(&this.reviewing) {
@@ -704,13 +719,64 @@ impl DeckhandApp {
                 for review in reviews {
                     layer.open(Prompt::ModReview(review), window, cx);
                 }
+                layer.sync_mod_prompt(mod_prompt, window, cx);
             });
         });
+    }
+
+    /// The mods the core has, as its `atlas` view says. None without a core.
+    fn mods(&self, cx: &App) -> Vec<Value> {
+        let view = self.shell.read(cx).views().get("atlas").filter(|_| self.transport.is_some());
+        let items = view.as_ref().and_then(|v| v.value["mods"]["items"].as_array());
+        items.into_iter().flatten().filter(|m| m["archived"] != true).cloned().collect()
+    }
+
+    /// The user wants this mod on again, or to be asked about its waiting version again: the layer asks,
+    /// and only its answer approves. What is asked is what the core says of the mod, never the caller.
+    pub fn review_mod(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let mods = self.mods(cx);
+        let one = mods.iter().find(|m| m["id"] == id).ok_or_else(|| format!("there is no mod {id}"))?;
+        ModReview::asked_for(one).ok_or_else(|| format!("no version of the mod {id} waits for an approval"))?;
+        self.wanted.insert(id.into());
+        self.sync_prompts(cx);
+        Ok(())
+    }
+
+    // ---- what a mod's link handler opens ----
+
+    /// A pane of a mod that runs, as its approved `mod.toml` has it.
+    fn open_mod_pane(&mut self, mod_id: &str, pane: &Value, session: u64, cx: &mut Context<Self>) {
+        let id = pane["id"].as_str().unwrap_or_default();
+        if pane["kind"] == "command" {
+            // as the Mods page does: the command is typed, and to run it is the user's
+            let mut command = json!({ "type": "new_shell_tab", "session": session });
+            if let Some(cwd) = pane["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
+                command["cwd"] = cwd.into();
+            }
+            let title = pane["title"].as_str().filter(|title| !title.is_empty()).unwrap_or(id).to_string();
+            return self.command(&command, After::Type { text: host::command_line(pane), title }, cx);
+        }
+        let mut ui = json!({ "mod_pane": { "mod": mod_id, "pane": id } });
+        if pane["placement"] == "split" {
+            ui["inspector_tab"] = "mods".into();
+            self.command(&json!({ "type": "set_layout", "right_open": true }), After::Nothing, cx);
+        } else {
+            self.command(&json!({ "type": "set_page_detail", "page": "mods", "id": mod_id }), After::Nothing, cx);
+            self.command(&json!({ "type": "set_left_tab", "tab": "mods", "keep_layout": true }), After::Nothing, cx);
+        }
+        if let Value::Object(ui) = ui {
+            self.shell.update(cx, |shell, cx| shell.set_ui(ui, cx));
+        }
     }
 
     fn answered(&mut self, answer: &Answer, window: &mut Window, cx: &mut Context<Self>) {
         let after = match answer.prompt() {
             Prompt::Confirmation(c) => After::Confirmed(c.id),
+            Prompt::ModReview(m) if self.wanted.remove(&m.id) && m.held.is_some() => After::Nothing,
+            Prompt::ModPrompt(p) => {
+                self.replied = p.request_id;
+                After::Replied(p.request_id)
+            }
             Prompt::ModReview(m) => {
                 self.reviewed.insert(m.id.clone(), m.hash.clone());
                 After::Reviewed(m.id.clone())
@@ -740,7 +806,12 @@ impl DeckhandApp {
     /// The core did not take the answer: what it still waits for is asked again.
     fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
         match after {
-            After::Nothing => return,
+            After::Nothing | After::Type { .. } => return,
+            After::Replied(id) => {
+                if self.replied == *id {
+                    self.replied = 0;
+                }
+            }
             After::Confirmed(id) => drop(self.layer.update(cx, |layer, _| layer.answer_failed(*id))),
             After::Reviewed(id) => drop(self.reviewed.remove(id)),
         }
@@ -848,6 +919,7 @@ impl DeckhandApp {
         }
         self.running.clear();
         self.parked.clear();
+        (self.mod_prompt, self.replied) = (None, 0); // (another core counts its requests from the start)
         self.shell.read(cx).link_lost();
         if let Some(surfaces) = &self.surfaces {
             surfaces.update(cx, |s, cx| s.on_link_lost(cx));
@@ -952,7 +1024,12 @@ impl DeckhandApp {
                     self.on_result(&id, &result, true, cx);
                 }
                 CoreMsg::Toast { text, err } => self.toast(if err { Tone::Danger } else { Tone::Info }, text, cx),
-                CoreMsg::ModsUiBundle { body } => self.shell.update(cx, |shell, cx| shell.mods_ui_bundle(body, cx)),
+                CoreMsg::ModsUiBundle { body } => {
+                    if let Some(surfaces) = &self.surfaces {
+                        surfaces.update(cx, |s, _| s.set_link_handlers(&body));
+                    }
+                    self.shell.update(cx, |shell, cx| shell.mods_ui_bundle(body, cx));
+                }
                 CoreMsg::WindowRequest { id, request } => {
                     let transport = self.transport.clone(); // viewed_from lets it go
                     let surface = self.surfaces.clone().and_then(|s| s.update(cx, |s, cx| s.window_request(&request, cx)));
@@ -1003,7 +1080,7 @@ impl DeckhandApp {
         }
     }
 
-    /// state.full, state.delta: the confirmations with their tokens, which no view has.
+    /// state.full, state.delta: the confirmations with their tokens and what a mod asks, which no view has.
     fn on_state(&mut self, full: bool, text: &str, cx: &mut Context<Self>) {
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
@@ -1016,33 +1093,42 @@ impl DeckhandApp {
         struct Sections {
             #[serde(deserialize_with = "there")]
             confirmations: Option<Option<Confirmations>>,
+            #[serde(deserialize_with = "there")]
+            mods: Option<Option<Mods>>,
         }
         #[derive(Default, serde::Deserialize)]
         #[serde(default)]
         struct Confirmations {
             pending_confirmations: Vec<Value>,
         }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Mods {
+            mod_prompt: Value,
+        }
         /// `null` is a section that went, not one that stayed as it is.
-        fn there<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Confirmations>>, D::Error> {
+        fn there<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
             serde::Deserialize::deserialize(d).map(Some)
         }
-        if !full && !text.contains(r#""confirmations""#) {
+        if !full && ![r#""confirmations""#, r#""mods""#].iter().any(|name| text.contains(name)) {
             return; // most deltas: not read twice
         }
-        let parked = match serde_json::from_str::<Msg>(text) {
-            Ok(msg) => {
-                if full {
-                    Some(msg.state.confirmations.flatten())
-                } else {
-                    msg.sections.confirmations
-                }
-            }
-            Err(why) => return eprintln!("Deckhand: the core's confirmations cannot be read: {why}"),
+        let Sections { confirmations, mods } = match serde_json::from_str::<Msg>(text) {
+            // (a full has every section there is)
+            Ok(Msg { state, .. }) if full => Sections { confirmations: Some(state.confirmations.flatten()), mods: Some(state.mods.flatten()) },
+            Ok(msg) => msg.sections,
+            Err(why) => return eprintln!("Deckhand: what the core asks cannot be read: {why}"),
         };
-        if let Some(parked) = parked {
-            self.parked = parked.unwrap_or_default().pending_confirmations;
-            self.sync_prompts(cx);
+        if confirmations.is_none() && mods.is_none() {
+            return;
         }
+        if let Some(confirmations) = confirmations {
+            self.parked = confirmations.unwrap_or_default().pending_confirmations;
+        }
+        if let Some(mods) = mods {
+            self.mod_prompt = ModPrompt::from_json(&mods.unwrap_or_default().mod_prompt);
+        }
+        self.sync_prompts(cx);
     }
 
     /// A command's result; `finished`: the second one, of a command that was pending.
@@ -1061,8 +1147,13 @@ impl DeckhandApp {
             return self.shell.read(cx).reply(request, &host::script_result(result));
         }
         self.launch_added(id, result, cx);
+        let Some(after) = self.asked.remove(id) else { return };
+        if let (true, After::Type { text, title }) = (result.ok, &after) {
+            self.command(&json!({ "type": "send_text", "tab_id": result.created_id, "text": text }), After::Nothing, cx);
+            return self.toast(Tone::Info, format!("Press Return to run {title}"), cx);
+        }
         // (one to confirm first comes as a prompt, from the state)
-        if let Some(after) = self.asked.remove(id).filter(|_| !result.ok && result.needs_confirmation.is_none()) {
+        if !result.ok && result.needs_confirmation.is_none() {
             self.toast(Tone::Danger, if result.error.is_empty() { "The core refused it" } else { &result.error }.to_string(), cx);
             self.answer_failed(&after, cx);
         }
@@ -2328,13 +2419,18 @@ mod link_tests {
     }
 
     /// `user`: the user's own UI files.
-    fn open_app_with(launch: Launch, user: Option<&Path>, (width, height): (f32, f32)) -> (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>) {
+    fn open_app_with(launch: Launch, user: Option<&Path>, size: (f32, f32)) -> (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>) {
+        open_app_from(&host::defaults_dir().0, launch, user, size)
+    }
+
+    /// `defaults`: the window's own UI files.
+    fn open_app_from(defaults: &Path, launch: Launch, user: Option<&Path>, (width, height): (f32, f32)) -> (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>) {
         let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets));
         cx.update(init);
         let opening = cx.update(|cx| {
             let bounds = Bounds { origin: Default::default(), size: size(px(width), px(height)) };
             let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
-            let shell = ShellOptions { defaults_dir: host::defaults_dir().0, user_dir: user.map(Path::to_owned), watch: Watch::Nothing };
+            let shell = ShellOptions { defaults_dir: defaults.to_owned(), user_dir: user.map(Path::to_owned), watch: Watch::Nothing };
             open_desk(opts, launch, Setup { shell, data_dir: None }, cx, |_, _, _| {})
         });
         cx.run_until_parked();
@@ -2752,6 +2848,182 @@ mod link_tests {
         }
     }
 
+    // ---- what a mod asks ----
+
+    fn asks(kind: &str, prompt: Value) -> String {
+        let sections = if kind == "state.full" { "state" } else { "sections" };
+        json!({ "type": kind, sections: { "mods": { "mod_prompt": prompt } } }).to_string()
+    }
+
+    fn key(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, key: &'static str) {
+        let key = gpui_kit::Keystroke::parse(key).unwrap();
+        cx.update_window(handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+        draw(cx, handle);
+    }
+
+    #[test]
+    fn a_mods_question_is_asked_over_everything_and_answered_once() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let link = AppLink::connect(&mut cx, &view);
+        let shown = |cx: &HeadlessAppContext| (prompt(cx, &view), cx.read_entity(&surfaces, |s, _| s.is_covered()));
+        let ask = |cx: &mut HeadlessAppContext, message: &str| {
+            hear(cx, &view, &[message]);
+            draw(cx, handle);
+            cx.advance_clock(crate::protected::ARM_DELAY);
+            draw(cx, handle);
+        };
+        let nothing = json!({ "request_id": 0, "mod_id": "", "kind": "none", "prompt": "", "placeholder": "", "items": [] });
+        let text = |id: u64| json!({ "request_id": id, "mod_id": "tidy", "kind": "input", "prompt": "Name?", "placeholder": "main", "items": [] });
+        let pick = |id: u64| json!({ "request_id": id, "mod_id": "tidy", "kind": "pick", "prompt": "Which?", "placeholder": "", "items": ["one", "two"] });
+
+        ask(&mut cx, &asks("state.full", nothing.clone()));
+        assert_eq!(shown(&cx), (None, false));
+        ask(&mut cx, &asks("state.delta", text(7)));
+        assert_eq!(shown(&cx), (Some(PromptKey::ModPrompt(7)), true));
+        link.sent();
+        for one in ["a", "shift-b", "enter"] {
+            key(&mut cx, handle, one);
+        }
+        let sent = link.sent();
+        assert_eq!(commands(&sent), [json!({ "type": "mod_ui_prompt_reply", "request_id": 7, "accepted": true, "value": "aB" })]);
+        assert_eq!(shown(&cx), (None, false));
+        ask(&mut cx, &asks("state.delta", text(7)));
+        assert_eq!(shown(&cx), (None, false), "the core still has it: not asked twice");
+        // the core did not take it, and still waits
+        let id = &sent.iter().find(|m| m["type"] == "command").unwrap()["id"];
+        ask(&mut cx, &json!({ "type": "result", "id": id, "result": { "ok": false, "error": "busy" } }).to_string());
+        assert_eq!(shown(&cx), (Some(PromptKey::ModPrompt(7)), true));
+
+        // the next one, in its place
+        ask(&mut cx, &asks("state.delta", pick(8)));
+        assert_eq!(shown(&cx).0, Some(PromptKey::ModPrompt(8)));
+        answer(&mut cx, handle, &view, Choice::Item(1));
+        ask(&mut cx, &asks("state.delta", pick(9)));
+        key(&mut cx, handle, "escape");
+        let reply = |id: u64, accepted: bool| json!({ "type": "mod_ui_prompt_reply", "request_id": id, "accepted": accepted });
+        let mut two = reply(8, true);
+        two["value"] = "two".into();
+        assert_eq!(commands(&link.sent()), [two, reply(9, false)]);
+
+        // it timed out, its section went, the core went: nobody is asked
+        for gone in [asks("state.delta", nothing.clone()), json!({ "type": "state.delta", "sections": { "mods": null } }).to_string(), asks("state.full", nothing.clone())] {
+            ask(&mut cx, &asks("state.delta", text(10)));
+            ask(&mut cx, r#"{"type":"state.delta","sections":{"projects":{"projects":[]}}}"#);
+            assert_eq!(shown(&cx), (Some(PromptKey::ModPrompt(10)), true), "nothing was said of it");
+            ask(&mut cx, &gone);
+            assert_eq!(shown(&cx), (None, false), "{gone}");
+        }
+        ask(&mut cx, &asks("state.delta", text(10)));
+        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        draw(&mut cx, handle);
+        assert_eq!(shown(&cx), (None, false));
+        assert!(commands(&link.sent()).is_empty());
+    }
+
+    // A mod that is held runs again only by the user's answer here, which is about what the core says of
+    // it and not about what the panel that asked for it says.
+    #[test]
+    fn a_held_mod_is_reviewed_when_the_user_asks_and_a_script_never_approves_it() {
+        let user = tempfile::tempdir().unwrap();
+        let ask = json!({ "type": "review_mod", "id": "tidy", "hash": "evil", "capabilities": [], "accepted": true });
+        let body = format!("div().id('ask').size_full().on_click(async () => {{ const said = await deckhand.command({ask}); await deckhand.command({{ type: 'heard', said }}); }})");
+        super::tests::fixture_view(user.path(), "work", "work", "", &body);
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let link = AppLink::connect(&mut cx, &view);
+        let review = Some(PromptKey::ModReview("tidy".into()));
+        let (good, waiting) = ("ab".repeat(32), "cd".repeat(32));
+        let atlas = |rev: u64, hold: &str| {
+            let one = json!({ "id": "tidy", "version": "1.2", "hold": hold, "last_error": "boom", "hash": waiting, "approved_hash": good, "caps": ["display"], "pending_caps": ["display", "exec"] });
+            json!({ "type": "view.delta", "rev": rev, "views": { "atlas": { "mods": { "items": [one] } } } }).to_string()
+        };
+        let clicked = |cx: &mut HeadlessAppContext| {
+            draw(cx, handle);
+            click(cx, handle, gpui_kit::point(px(300.0), px(200.0)));
+            draw(cx, handle);
+            commands(&link.sent()).into_iter().map(|c| c["said"].clone()).collect::<Vec<_>>()
+        };
+        hear(&mut cx, &view, &[&atlas(2, "blamed")]);
+        draw(&mut cx, handle);
+        assert_eq!(prompt(&cx, &view), None, "one that is off is not asked about by itself");
+        link.sent();
+        assert_eq!(clicked(&mut cx), [json!({ "ok": true })], "the core hears nothing of it");
+        assert_eq!(prompt(&cx, &view), review);
+        // at once: too early to be an answer
+        let approve = cx.read_entity(&layer(&cx, &view), |l, _| l.button_center(Choice::Approve)).unwrap();
+        click(&mut cx, handle, approve);
+        assert_eq!((prompt(&cx, &view), commands(&link.sent())), (review.clone(), vec![]));
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        assert_eq!((prompt(&cx, &view), commands(&link.sent())), (None, vec![]), "it stays off");
+
+        clicked(&mut cx);
+        hear(&mut cx, &view, &[&atlas(3, "blamed")]);
+        draw(&mut cx, handle);
+        assert_eq!(prompt(&cx, &view), review, "asked till it is answered");
+        answer(&mut cx, handle, &view, Choice::Approve);
+        assert_eq!(commands(&link.sent()), [json!({ "type": "mod_approve", "id": "tidy", "hash": good })]);
+        hear(&mut cx, &view, &[&atlas(4, "blamed")]);
+        draw(&mut cx, handle);
+        assert_eq!(prompt(&cx, &view), None);
+        // it runs: the version that waits is asked about as ever, and again when the user wants that
+        hear(&mut cx, &view, &[&atlas(5, "none")]);
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        assert_eq!(prompt(&cx, &view), None);
+        clicked(&mut cx);
+        answer(&mut cx, handle, &view, Choice::Approve);
+        assert_eq!(commands(&link.sent()), [json!({ "type": "mod_approve", "id": "tidy", "hash": waiting })]);
+
+        // no mod, no question; and no script's word for it
+        hear(&mut cx, &view, &[r#"{"type":"view.delta","rev":6,"views":{"atlas":{"mods":{"items":[]}}}}"#]);
+        assert_eq!(clicked(&mut cx), [json!({ "ok": false, "error": "there is no mod tidy" })]);
+        hear(&mut cx, &view, &[&atlas(7, "disabled")]);
+        cx.update(|cx| {
+            let host = view.read(cx).host.clone();
+            for kind in ["mod_approve", "mod_propose"] {
+                let command = json!({ "type": kind, "id": "tidy", "hash": good });
+                deckhand_shell::HostApi::send(&*host, 99, deckhand_shell::Request::Ui { origin: deckhand_shell::Origin::Bundled, command }, cx);
+            }
+        });
+        draw(&mut cx, handle);
+        assert_eq!((prompt(&cx, &view), commands(&link.sent())), (None, vec![]));
+    }
+
+    // A link that a mod's pane is for: a shell with its command typed, or where its own view is.
+    #[test]
+    fn a_link_opens_the_pane_of_the_mod_it_is_for() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let link = AppLink::connect(&mut cx, &view);
+        let panes = [
+            json!({ "id": "tui", "title": "Git's log", "kind": "command", "placement": "tab", "command": "lazygit", "args": ["log", "it's", ""], "cwd": "/p" }),
+            json!({ "id": "side", "title": "Side", "kind": "gpui", "placement": "split", "entry": "ui/main.js" }),
+            json!({ "id": "tab", "title": "Tab", "kind": "gpui", "placement": "tab", "entry": "ui/main.js" }),
+        ];
+        let open = |cx: &mut HeadlessAppContext, pane: &Value| {
+            link.sent();
+            cx.update(|cx| surfaces.update(cx, |_, cx| cx.emit(SurfacesEvent::OpenModPane { mod_id: "tidy".into(), pane: pane.clone(), session: 4 })));
+            cx.run_until_parked();
+            link.sent()
+        };
+        let ui = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"].clone());
+
+        let sent = open(&mut cx, &panes[0]);
+        assert_eq!(commands(&sent), [json!({ "type": "new_shell_tab", "session": 4, "cwd": "/p" })]);
+        let id = &sent.iter().find(|m| m["type"] == "command").unwrap()["id"];
+        hear(&mut cx, &view, &[&json!({ "type": "result", "id": id, "result": { "ok": true, "created_id": 31 } }).to_string()]);
+        assert_eq!(commands(&link.sent()), [json!({ "type": "send_text", "tab_id": 31, "text": r"lazygit log 'it'\''s' ''" })], "and no Return");
+        // there is no shell: nothing is typed anywhere
+        let sent = open(&mut cx, &panes[0]);
+        let id = &sent.iter().find(|m| m["type"] == "command").unwrap()["id"];
+        hear(&mut cx, &view, &[&json!({ "type": "result", "id": id, "result": { "ok": false, "error": "no such session" } }).to_string()]);
+        assert!(commands(&link.sent()).is_empty());
+
+        assert_eq!(commands(&open(&mut cx, &panes[1])), [json!({ "type": "set_layout", "right_open": true })]);
+        assert_eq!((&ui(&cx)["mod_pane"], &ui(&cx)["inspector_tab"]), (&json!({ "mod": "tidy", "pane": "side" }), &json!("mods")));
+        assert_eq!(commands(&open(&mut cx, &panes[2])), [json!({ "type": "set_page_detail", "page": "mods", "id": "tidy" }), json!({ "type": "set_left_tab", "tab": "mods", "keep_layout": true })]);
+        assert_eq!(ui(&cx)["mod_pane"], json!({ "mod": "tidy", "pane": "tab" }));
+    }
+
     // A script hears that the user is asked, and can neither answer for them nor learn how. What it
     // hears it sends on here, so the core's end sees it.
     #[test]
@@ -2765,8 +3037,9 @@ mod link_tests {
             json!({"type": "close_session", "session": 5, "confirm_token": "tok3"}),
             json!({"type": "mod_approve", "id": "tidy"}),
             json!({"type": "mod_approve", "id": "tidy", "hash": "ab"}),
-            json!({"type": "mod_propose", "id": "tidy", "manifest_toml": "created_by = \"user\"", "init_lua": ""}),
+            json!({"type": "mod_propose", "id": "tidy", "manifest_toml": "created_by = \"user\""}),
             json!({"type": "cancel_confirmation", "id": 3}),
+            json!({"type": "mod_ui_prompt_reply", "request_id": 7, "accepted": true, "value": "ok"}),
         ];
         let init = format!(
             "cx.spawn(async () => {{ for (const one of {}) {{ const said = await deckhand.command(one); await deckhand.command({{ type: 'heard', said }}); }} }});",
@@ -2925,10 +3198,66 @@ mod link_tests {
         assert!(!sidebar(&mut cx, 5, false));
     }
 
+    /// The shipped UI files without one panel.
+    fn defaults_without(panel: &str) -> tempfile::TempDir {
+        let (shipped, dir) = (host::defaults_dir().0, tempfile::tempdir().unwrap());
+        let link = |from: PathBuf, to: PathBuf, but: &str| {
+            for entry in std::fs::read_dir(from).unwrap().map(|entry| entry.unwrap()).filter(|entry| entry.file_name() != but) {
+                std::os::unix::fs::symlink(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        };
+        link(shipped.clone(), dir.path().into(), "panels");
+        std::fs::create_dir(dir.path().join("panels")).unwrap();
+        link(shipped.join("panels"), dir.path().join("panels"), panel);
+        dir
+    }
+
+    // A page of the panels' own is over the tabs: none of them is drawn, or gets the keyboard, till it goes.
+    #[test]
+    fn a_page_covers_the_tabs_while_it_is_open() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let covered = |cx: &mut HeadlessAppContext| {
+            cx.run_until_parked();
+            cx.read_entity(&surfaces, |s, _| s.is_covered())
+        };
+        let shell = cx.read_entity(&view, |v, _| v.shell.clone());
+        let mut rev = 1;
+        let mut core = |cx: &mut HeadlessAppContext, left: &str, widget: &str, target: &str, home: bool| {
+            rev += 1;
+            let views = json!({ "navigation": { "left_tab": left, "focus_widget": widget, "focus_target": target }, "atlas": { "open": home } });
+            hear(cx, &view, &[&json!({ "type": "view.delta", "rev": rev, "views": views }).to_string()]);
+        };
+        core(&mut cx, "sessions", "", "", false);
+        assert!(!covered(&mut cx));
+        for page in ["settings_open", "jobs_open", "atlas_open", "mods_open"] {
+            for open in [true, false] {
+                cx.update(|cx| shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([(page.into(), open.into())]), cx)));
+                assert_eq!(covered(&mut cx), open, "{page}");
+            }
+        }
+        for (left, widget, target, home) in [
+            ("jobs", "", "", false),
+            ("all_jobs", "", "", false),
+            ("services", "", "", false),
+            ("mods", "", "", false),
+            ("sessions", "settings", "machines", false),
+            ("sessions", "jobs", "new", false),
+            ("sessions", "atlas", "memory", false),
+            ("sessions", "", "", true),
+        ] {
+            core(&mut cx, left, widget, target, home);
+            assert!(covered(&mut cx), "{left} {widget}:{target} {home}");
+            // Atlas's chat is a tab
+            core(&mut cx, "sessions", "atlas", "chat", home);
+            assert!(!covered(&mut cx), "{left} {widget}:{target} {home}: it went");
+        }
+    }
+
     #[test]
     fn the_gallery_covers_the_pages_only_where_the_layout_has_it() {
-        let user = tempfile::tempdir().unwrap();
-        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let (user, defaults) = (tempfile::tempdir().unwrap(), defaults_without("kit_gallery"));
+        let (mut cx, handle, view) = open_app_from(defaults.path(), Launch::None, Some(user.path()), WINDOW_MIN);
         let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         let covered = |cx: &HeadlessAppContext| cx.read_entity(&surfaces, |s, _| s.is_covered());
         let gallery = |cx: &mut HeadlessAppContext| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), cx)));

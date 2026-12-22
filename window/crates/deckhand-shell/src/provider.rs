@@ -30,6 +30,9 @@ pub(crate) type Sources = BTreeMap<String, String>;
 const MODULE: &str = "deckhand_host";
 const DECKHAND_JS: &str = include_str!("js/deckhand.js");
 /// What only the window's own and the user's panels can import.
+/// `command({type: "review_mod", id})`: the window asks the user whether a mod that is held may run again
+/// ([`crate::HostApi::send`] gets it as any other).
+pub const REVIEW_MOD: &str = "review_mod";
 const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
 
 const MOD_HEAP: usize = 64 << 20;
@@ -240,8 +243,12 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     });
     let (own, to) = (trust.clone(), link.clone());
     let module = module.async_function("command", move |args| {
-        let command = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
+        let command: Value = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
         let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
+        // the window's own, not the core's: it puts a prompt over everything
+        if command["type"] == REVIEW_MOD && !gpui_shell::in_user_gesture() {
+            return Err(HostError::new("review_mod is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`"));
+        }
         to.send(request)
     });
     let (own, to) = (trust.clone(), link.clone());

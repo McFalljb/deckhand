@@ -461,13 +461,14 @@ shot_runs_the_gpui_window_and_no_other_app :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, window_bin(loose) == "", "%s: %s", exe, window_bin(loose))
 	}
-	// the app: Deckhand itself is never it
+	// the app: its deckhand-window, else Deckhand itself, and never the CLI by another name
 	touch(root, "Deckhand.app/Contents/Info.plist", false)
 	touch(root, "Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/Info.plist", false)
 	inner := touch(root, "Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand")
 	outer := touch(root, "Deckhand.app/Contents/MacOS/deckhand-cli")
-	touch(root, "Deckhand.app/Contents/MacOS/Deckhand")
 	for exe in ([]string{inner, outer}) do testing.expect_value(t, window_bin(exe), "")
+	deckhand := touch(root, "Deckhand.app/Contents/MacOS/Deckhand")
+	for exe in ([]string{inner, outer}) do same(t, window_bin(exe), deckhand)
 	window := touch(root, "Deckhand.app/Contents/MacOS/deckhand-window")
 	for exe in ([]string{inner, outer}) do same(t, window_bin(exe), window)
 }

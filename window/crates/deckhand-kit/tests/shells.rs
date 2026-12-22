@@ -15,8 +15,8 @@ use std::{
 
 use deckhand_kit::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
     component::input::{InputState, TextareaState},
     div, point, px, size,
 };
@@ -446,6 +446,70 @@ fn a_dirty_form_asks_before_escape_closes_it() {
     // The question is a dialog of its own: Tab to "Discard", Enter.
     h.keys("escape tab tab enter");
     assert_eq!(asked(&mut h), (false, false));
+}
+
+/// An owner takes out its own layer, from under others that stay as they are.
+#[test]
+fn a_dismissed_layer_leaves_the_ones_over_it_and_their_keyboard() {
+    struct Page {
+        overlays: Entity<Overlays>,
+        under: OverlayId,
+        over: OverlayId,
+        row: Entity<InlineEditRow>,
+        page: FocusHandle,
+        closed: Rc<RefCell<Vec<(OverlayId, bool)>>>,
+        _closed: Subscription,
+    }
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let forms = [(self.under, "Under"), (self.over, "Over")].map(|(id, title)| FormModal::new(&self.overlays, id, title));
+            div().relative().size_full().track_focus(&self.page).child(self.row.clone()).children(forms)
+        }
+    }
+    for with_row in [false, true] {
+        let mut h = Harness::open(move |window, cx| {
+            let overlays = cx.new(Overlays::new);
+            let row = cx.new(|cx| InlineEditRow::new("Name", "old", &overlays, window, cx));
+            let page = cx.focus_handle();
+            window.focus(&page, cx);
+            let open = |window: &mut Window, cx: &mut Context<Page>| overlays.update(cx, |o, cx| o.open(OverlayKind::Modal, window, cx));
+            let under = open(window, cx);
+            if with_row {
+                row.update(cx, |row, cx| row.edit(window, cx));
+            }
+            let over = open(window, cx);
+            let closed = Rc::new(RefCell::new(Vec::new()));
+            let log = closed.clone();
+            let _closed = cx.subscribe(&overlays, move |_, _, OverlayEvent::Closed { id, committed, .. }: &OverlayEvent, _| log.borrow_mut().push((*id, *committed)));
+            Page { overlays, under, over, row, page, closed, _closed }
+        });
+        if with_row {
+            // typed in, and then something opened over it
+            h.update(|p, window, cx| p.row.read(cx).input().clone().update(cx, |input, cx| input.replace("typed", window, cx)));
+            assert!(h.update(|p, _, cx| p.overlays.read(cx).stack().dirty_child(p.under).is_some()));
+        }
+        let focused = h.update(|_, window, cx| window.focused(cx)).expect("the top layer has the keyboard");
+        h.update(|p, window, cx| {
+            p.row.update(cx, |row, cx| row.dismiss(window, cx));
+            let under = p.under;
+            p.overlays.update(cx, |o, cx| o.dismiss(under, window, cx));
+        });
+        h.update(|p, window, cx| {
+            assert!(!p.row.read(cx).is_editing() && p.row.read(cx).value() == "old");
+            let stack = p.overlays.read(cx).stack();
+            assert_eq!(stack.layers().iter().map(|l| l.id).collect::<Vec<_>>(), [p.over]);
+            assert_eq!(stack.discard_prompt(), None);
+            assert!(focused.is_focused(window), "the keyboard moved");
+            let closed = p.closed.borrow();
+            assert_eq!((closed.len(), closed.last()), (1 + usize::from(with_row), Some(&(p.under, false))), "it alone, and not as saved");
+        });
+        // the top one's end gives the keyboard back to what had it before them all
+        h.keys("escape");
+        h.update(|p, window, cx| {
+            assert!(p.overlays.read(cx).stack().layers().is_empty());
+            assert!(p.page.is_focused(window));
+        });
+    }
 }
 
 /// What the form saves would be without what is still being typed in the row.

@@ -4,11 +4,11 @@
 
 mod common;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use common::{Core, Rng, slow_transform, str_apply, str_boundary};
-use deckhand_editor::doc_sync::{Counts, DocCommand, DocRow, DocSync, SyncEvent, ViewId};
+use deckhand_editor::doc_sync::{Counts, DocCommand, DocRow, DocSync, OpEnd, SyncEvent, ViewId};
 use deckhand_editor::ops::{self, Op};
 use deckhand_wire::doc::DocPatch;
 use deckhand_wire::result::CommandResult;
@@ -332,8 +332,13 @@ fn add(total: &mut Counts, c: Counts) {
     total.retries += c.retries;
 }
 
+fn ends(events: &[SyncEvent]) -> Vec<(u64, OpEnd)> {
+    events.iter().filter_map(|e| if let SyncEvent::OpOver { op, end } = e { Some((*op, end.clone())) } else { None }).collect()
+}
+
 #[test]
 fn any_interleaving_ends_with_the_cores_bytes() {
+    let mut ended = [0; 3];
     let (mut total, mut stale, mut refusals, mut lost, mut lost_patches, mut conflicts, mut held) = (Counts::default(), 0, 0, 0, 0, 0, 0);
     for seed in 0..3000u64 {
         let mut rng = Rng(seed);
@@ -342,6 +347,7 @@ fn any_interleaving_ends_with_the_cores_bytes() {
         if rng.chance(20) {
             s.core.history_max = 2; // stale bases
         }
+        let (mut asked, mut over) = (HashSet::new(), Vec::new());
         for _ in 0..60 {
             match rng.below(100) {
                 0..25 => {
@@ -366,9 +372,9 @@ fn any_interleaving_ends_with_the_cores_bytes() {
                 65..82 => s.window_step(),
                 82..86 => s.sync.undo(),
                 86..88 => s.sync.redo(),
-                88..90 => s.sync.save(),
-                90 => s.sync.reload(),
-                91 => s.sync.keep_mine(),
+                88..90 => asked.extend(s.sync.save_op()),
+                90 => asked.extend([s.sync.reload_op()]),
+                91 => asked.extend(s.sync.keep_op()),
                 92 => s.core.resnap_next = true,
                 93 => {
                     s.core.write_disk(&random_text(&mut rng, 4));
@@ -387,10 +393,23 @@ fn any_interleaving_ends_with_the_cores_bytes() {
             }
             s.poll();
             s.check();
-            conflicts += s.sync.take_events().iter().filter(|e| matches!(e, SyncEvent::Conflict)).count();
+            let events = s.sync.take_events();
+            conflicts += events.iter().filter(|e| matches!(e, SyncEvent::Conflict)).count();
+            over.extend(ends(&events));
         }
         stale += usize::from(s.core.history_max == 2 && s.sync.counts.snapshots > 1);
         s.settle();
+        // each save, reload and keep ends once: whoever waits for one hears of that one
+        over.extend(ends(&s.sync.take_events()));
+        assert_eq!(over.len(), over.iter().map(|(op, _)| op).collect::<HashSet<_>>().len(), "seed {seed}: one ended twice");
+        assert!(asked.iter().all(|op| over.iter().any(|(ended, _)| ended == op)), "seed {seed}: one never ended");
+        for (_, end) in over {
+            ended[match end {
+                OpEnd::Done(_) => 0,
+                OpEnd::Conflict => 1,
+                OpEnd::Failed(_) => 2,
+            }] += 1;
+        }
         lost_patches += s.lost_patches;
         held += s.held;
         add(&mut total, s.sync.counts);
@@ -398,6 +417,7 @@ fn any_interleaving_ends_with_the_cores_bytes() {
         lost += s.lost_replies;
     }
     // sometimes: every path ran
+    assert!(ended.iter().all(|n| *n > 0), "{ended:?}");
     assert!(total.acks > 5000 && total.patches > 5000 && total.snapshots > 3500 && total.retries > 0, "{total:?}");
     assert!(stale > 0 && refusals > 0 && lost > 0 && lost_patches > 0 && conflicts > 0 && held > 0, "{stale} {refusals} {lost} {lost_patches} {conflicts} {held}");
 }
@@ -1087,6 +1107,27 @@ fn what_is_typed_after_a_reload_of_text_the_core_has_stays() {
         s.settle();
         assert_eq!(s.core.text, if refused { "xabc\nafter" } else { "theirs\nafter" });
     }
+}
+
+#[test]
+fn each_reload_and_keep_has_its_own_end() {
+    let mut s = opened("abc\n");
+    let (first, second) = (s.sync.reload_op(), s.sync.reload_op());
+    assert_ne!(first, second, "each reads the file again");
+    s.poll();
+    s.core_step();
+    s.window_step();
+    assert_eq!(ends(&s.sync.take_events()).iter().map(|(op, _)| *op).collect::<Vec<_>>(), [first], "the second is still to go");
+    s.settle();
+    assert!(matches!(ends(&s.sync.take_events())[..], [(op, OpEnd::Done(_))] if op == second));
+
+    // text that is held: a second reload joins the first, and a keep ends what is not out yet
+    let mut s = moved_on();
+    s.sync.take_events(); // the save's
+    let (first, second) = (s.sync.reload_op(), s.sync.reload_op());
+    assert_eq!(first, second);
+    assert_eq!(s.sync.keep_op(), None, "the core has nothing to do for it");
+    assert!(matches!(&ends(&s.sync.take_events())[..], [(op, OpEnd::Failed(_))] if *op == first));
 }
 
 /// A reload asked for with no core there was of the text as it was then, on the file as it was then.

@@ -15,6 +15,9 @@
 //!   There is no action, command or public method that answers, and an [`Answer`] cannot be made
 //!   outside this file. A grant also needs [`ProtectedHostLayer::check`] to hold right then.
 //!
+//! What a mod asks the user to type or to pick ([`ModPrompt`]) is one of these prompts too: the text goes
+//! to the mod only when the user sends it, and no panel sees a key of it.
+//!
 //! The provenance badges ([`ProtectedHostLayer::set_origin_labels`]) are drawn after every deferred
 //! layer of the content too, under the prompt.
 //!
@@ -25,6 +28,7 @@
 use std::{
     cell::RefCell,
     collections::{HashSet, VecDeque},
+    ops::Range,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -32,9 +36,9 @@ use std::{
 
 use deckhand_kit::theme::{ActiveTheme, DEFAULT_THEME, DeckhandTheme, Palette, ThemeAppearance, ThemeRegistry};
 use gpui_kit::{
-    AnyElement, AnyView, App, BackGestureEvent, Bounds, Context, EventEmitter, FileDropEvent, FocusHandle, Focusable, FontWeight, Hitbox, HitboxBehavior, Hsla, KeyDownEvent, KeyUpEvent, Keystroke,
-    LongPressEvent, Modifiers, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent, PinchEvent, Pixels, Point, PromptLevel, PromptResponse, Role,
-    ScrollEvent, ScrollHandle, Subscription, TouchDragEvent, WeakEntity, Window, canvas, deferred, div, point, prelude::*, px,
+    AnyElement, AnyView, App, BackGestureEvent, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FileDropEvent, FocusHandle, Focusable, FontWeight, Hitbox, HitboxBehavior,
+    Hsla, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Modifiers, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent, PinchEvent,
+    Pixels, Point, PromptLevel, PromptResponse, Role, ScrollEvent, ScrollHandle, Subscription, TouchDragEvent, UTF16Selection, WeakEntity, Window, canvas, deferred, div, point, prelude::*, px,
 };
 use serde_json::{Value, json};
 
@@ -48,6 +52,12 @@ const RESET_REPEAT: Duration = Duration::from_secs(1);
 const DEFERRED_ROUNDS: usize = 10;
 const CARD_WIDTH: f32 = 540.;
 const MARGIN: f32 = 16.;
+/// A mod's question and its placeholder, in characters (src/core/mod_host.odin's MOD_PROMPT_TEXT_MAX).
+const MOD_PROMPT_TEXT_MAX: usize = 240;
+/// What the user types for a mod, in bytes (MOD_ARGS_MAX).
+const TYPED_MAX: usize = 64 << 10;
+const ITEM_HEIGHT: f32 = 28.;
+const LIST_HEIGHT: f32 = 10. * ITEM_HEIGHT;
 
 // ---- what is asked ----
 
@@ -136,7 +146,7 @@ impl Confirmation {
     }
 }
 
-/// A mod's version waiting for the user's approval.
+/// A mod's version waiting for the user's approval, or the approved one of a mod that is held.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ModReview {
     pub id: String,
@@ -151,13 +161,43 @@ pub struct ModReview {
     pub approved: Option<Vec<String>>,
     /// `mod_revert` has an earlier version to go back to.
     pub has_previous: bool,
+    /// Why the mod is off, when the user asks to turn it on again.
+    pub held: Option<String>,
 }
 
 impl ModReview {
+    /// What turning on the mod the user names is about: of a held one its approved version, else the one
+    /// that waits. `None`: neither is there.
+    pub fn asked_for(v: &Value) -> Option<Self> {
+        let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default();
+        let held = match text("hold") {
+            "" | "none" => return Self::from_json(v),
+            "blamed" if !text("last_error").is_empty() => format!("Deckhand turned it off after it kept failing: {}", text("last_error")),
+            "blamed" => "Deckhand turned it off after it kept failing".into(),
+            _ => "You turned it off, or rejected or reverted it".into(),
+        };
+        let (hash, approved) = (text("hash"), text("approved_hash"));
+        if approved.is_empty() {
+            return Some(Self { held: Some(held), ..Self::from_json(v)? });
+        }
+        let caps = names(v, "caps")?;
+        // the other facts are the waiting version's while there is one
+        let known = hash == approved;
+        Some(Self {
+            id: Some(text("id")).filter(|id| !id.is_empty())?.into(),
+            version: if known { text("version").into() } else { String::new() },
+            hash: approved.into(),
+            made_by_agent: known && text("created_by") == "agent",
+            capabilities: caps.clone(),
+            approved: Some(caps),
+            has_previous: false,
+            held: Some(held),
+        })
+    }
+
     /// One mod of `mod_list` or the mods view; `None` when no version of it waits.
     pub fn from_json(v: &Value) -> Option<Self> {
         let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-        let names = |key: &str| -> Option<Vec<String>> { v.get(key)?.as_array()?.iter().map(|c| c.as_str().map(str::to_string)).collect() };
         let (id, hash, approved_hash) = (text("id"), text("hash"), text("approved_hash"));
         if id.is_empty() || hash.is_empty() || hash == approved_hash {
             return None;
@@ -167,10 +207,52 @@ impl ModReview {
             version: text("version"),
             hash,
             made_by_agent: text("created_by") == "agent",
-            capabilities: names("pending_caps")?,
-            approved: if approved_hash.is_empty() { None } else { Some(names("caps")?) },
+            capabilities: names(v, "pending_caps")?,
+            approved: if approved_hash.is_empty() { None } else { Some(names(v, "caps")?) },
             has_previous: v.get("has_previous").and_then(Value::as_bool).unwrap_or(false),
+            held: None,
         })
+    }
+}
+
+/// A list of names, if it is one whole.
+fn names(v: &Value, key: &str) -> Option<Vec<String>> {
+    v.get(key)?.as_array()?.iter().map(|name| name.as_str().map(str::to_string)).collect()
+}
+
+/// What a mod's worker asks the user (`mod_ui_prompt`), as the state's `mod_prompt` has it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ModPrompt {
+    pub request_id: u64,
+    pub mod_id: String,
+    pub prompt: String,
+    pub wants: Wants,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Wants {
+    Text { placeholder: String },
+    OneOf(Vec<String>),
+}
+
+impl ModPrompt {
+    /// `None`: nothing is asked.
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        let wants = match text("kind").as_str() {
+            "input" => Wants::Text { placeholder: text("placeholder") },
+            "pick" => Wants::OneOf(names(v, "items").filter(|items| !items.is_empty())?),
+            _ => return None,
+        };
+        Some(Self { request_id: v.get("request_id")?.as_u64().filter(|id| *id != 0)?, mod_id: text("mod_id"), prompt: text("prompt"), wants })
+    }
+
+    /// The items to pick from, by their index, that every word of `filter` is in.
+    fn matching(&self, filter: &str) -> Vec<usize> {
+        let Wants::OneOf(items) = &self.wants else { return Vec::new() };
+        let filter = filter.to_lowercase();
+        let has = |item: &String| filter.split_whitespace().all(|word| item.to_lowercase().contains(word));
+        items.iter().enumerate().filter(|(_, item)| has(item)).map(|(i, _)| i).collect()
     }
 }
 
@@ -189,6 +271,7 @@ pub struct QuitNotice {
 pub enum Prompt {
     Confirmation(Confirmation),
     ModReview(ModReview),
+    ModPrompt(ModPrompt),
     Quit(QuitNotice),
 }
 
@@ -197,6 +280,7 @@ pub enum Prompt {
 pub enum PromptKey {
     Confirmation(u64),
     ModReview(String),
+    ModPrompt(u64),
     Quit,
 }
 
@@ -209,6 +293,8 @@ pub enum Choice {
     /// Quit: end the background core and its sessions too.
     StopAll,
     Approve,
+    /// Of a mod's prompt: that item of its list.
+    Item(usize),
 }
 
 impl Prompt {
@@ -216,6 +302,7 @@ impl Prompt {
         match self {
             Self::Confirmation(c) => PromptKey::Confirmation(c.id),
             Self::ModReview(m) => PromptKey::ModReview(m.id.clone()),
+            Self::ModPrompt(p) => PromptKey::ModPrompt(p.request_id),
             Self::Quit(_) => PromptKey::Quit,
         }
     }
@@ -223,7 +310,9 @@ impl Prompt {
     fn title(&self) -> String {
         match self {
             Self::Confirmation(_) => "Confirm this action?".into(),
+            Self::ModReview(m) if m.held.is_some() && m.approved.is_some() => format!("Turn the mod {} on again?", one_line(&m.id)),
             Self::ModReview(m) => format!("Approve the mod {}?", one_line(&m.id)),
+            Self::ModPrompt(p) => format!("[mod:{}] {}", short(&p.mod_id), short(&p.prompt)),
             Self::Quit(q) if q.loses_work() => "Close with unsaved changes?".into(),
             Self::Quit(_) => "Close Deckhand's window?".into(),
         }
@@ -233,6 +322,7 @@ impl Prompt {
         match self {
             Self::Confirmation(c) => c.origin.clone(),
             Self::ModReview(m) => Origin::Mod(m.id.clone()),
+            Self::ModPrompt(p) => Origin::Mod(p.mod_id.clone()),
             Self::Quit(_) => Origin::Bundled,
         }
     }
@@ -250,7 +340,7 @@ impl Prompt {
         match self {
             Self::Confirmation(_) => vec![(Choice::Cancel, "Cancel"), (Choice::Approve, "Approve")],
             Self::ModReview(m) => {
-                let mut choices = vec![(Choice::Cancel, "Reject")];
+                let mut choices = vec![(Choice::Cancel, if m.held.is_some() { "Keep It Off" } else { "Reject" })];
                 if m.has_previous {
                     choices.push((Choice::Revert, "Revert"));
                 }
@@ -260,6 +350,10 @@ impl Prompt {
                 }
                 choices
             }
+            Self::ModPrompt(p) => match p.wants {
+                Wants::Text { .. } => vec![(Choice::Cancel, "Cancel"), (Choice::Approve, "OK")],
+                Wants::OneOf(_) => vec![(Choice::Cancel, "Cancel")],
+            },
             Self::Quit(q) => {
                 let mut choices = vec![(Choice::Cancel, "Keep Working")];
                 if q.sessions_run_on && !q.loses_work() {
@@ -268,6 +362,14 @@ impl Prompt {
                 choices.push((Choice::Approve, if q.loses_work() { "Discard Changes and Close" } else { "Close Window" }));
                 choices
             }
+        }
+    }
+
+    /// Whether `choice` is an answer to it.
+    fn takes(&self, choice: Choice) -> bool {
+        match (choice, self) {
+            (Choice::Item(i), Self::ModPrompt(ModPrompt { wants: Wants::OneOf(items), .. })) => i < items.len(),
+            _ => self.choices().iter().any(|(own, _)| *own == choice),
         }
     }
 }
@@ -326,6 +428,11 @@ fn one_line(text: &str) -> String {
     visible(&words.collect::<Vec<_>>().join(" "))
 }
 
+/// [`one_line`] of what a mod wrote, no longer than the core lets it be: the buttons keep their place.
+fn short(text: &str) -> String {
+    one_line(&text.chars().take(MOD_PROMPT_TEXT_MAX).collect::<String>())
+}
+
 // ---- what comes of it ----
 
 /// The user's answer. Its fields are private and nothing outside this file can make one.
@@ -333,6 +440,8 @@ fn one_line(text: &str) -> String {
 pub struct Answer {
     prompt: Prompt,
     choice: Choice,
+    /// What the user typed into a [`ModPrompt`].
+    typed: String,
 }
 
 impl Answer {
@@ -352,7 +461,16 @@ impl Answer {
             (Prompt::Confirmation(c), Choice::Cancel) => Some(json!({"type": "cancel_confirmation", "id": c.id})),
             (Prompt::ModReview(m), Choice::Approve) => Some(json!({"type": "mod_approve", "id": m.id, "hash": m.hash})),
             (Prompt::ModReview(m), Choice::Revert) => Some(json!({"type": "mod_revert", "id": m.id})),
-            (Prompt::ModReview(m), Choice::Cancel) if m.approved.is_none() => Some(json!({"type": "mod_disable", "id": m.id})),
+            (Prompt::ModReview(m), Choice::Cancel) if m.approved.is_none() && m.held.is_none() => Some(json!({"type": "mod_disable", "id": m.id})),
+            (Prompt::ModPrompt(p), choice) => {
+                let mut reply = json!({"type": "mod_ui_prompt_reply", "request_id": p.request_id, "accepted": choice != Choice::Cancel});
+                match (choice, &p.wants) {
+                    (Choice::Approve, _) => reply["value"] = self.typed.as_str().into(),
+                    (Choice::Item(i), Wants::OneOf(items)) => reply["value"] = items.get(i)?.as_str().into(),
+                    _ => {}
+                }
+                Some(reply)
+            }
             (Prompt::Quit(_), Choice::StopAll) => Some(json!({"type": "quit", "stop_sessions": true})),
             _ => None,
         }
@@ -403,6 +521,51 @@ struct Painted {
     /// It says that there is more to scroll to.
     more: bool,
     buttons: Vec<(Choice, Bounds<Pixels>)>,
+    /// The items of a [`ModPrompt`], also those scrolled out of sight.
+    items: Vec<(Choice, Bounds<Pixels>)>,
+}
+
+/// The one line of a [`ModPrompt`]: the answer, or what its list is filtered by.
+#[derive(Default)]
+struct Typed {
+    text: String,
+    /// A byte of `text`.
+    caret: usize,
+    /// What an input method is composing at the caret.
+    marked: String,
+    /// The item that Enter takes, of those that match.
+    row: usize,
+    /// A key went down in it: one that repeats is meant for it from then on.
+    touched: bool,
+}
+
+impl Typed {
+    /// One line: a line break is a space, and no other control character goes in.
+    fn insert(&mut self, text: &str) {
+        self.marked.clear();
+        for c in text.replace("\r\n", " ").chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }).filter(|c| !c.is_control()) {
+            if self.text.len() + c.len_utf8() > TYPED_MAX {
+                break;
+            }
+            self.text.insert(self.caret, c);
+            self.caret += c.len_utf8();
+        }
+    }
+
+    fn before(&self) -> usize {
+        self.text[..self.caret].char_indices().next_back().map_or(0, |(i, _)| i)
+    }
+
+    fn after(&self) -> usize {
+        self.text[self.caret..].chars().next().map_or(self.caret, |c| self.caret + c.len_utf8())
+    }
+
+    /// Takes out what is between the caret and `to`.
+    fn erase(&mut self, to: usize) {
+        let range = self.caret.min(to)..self.caret.max(to);
+        self.caret = range.start;
+        self.text.replace_range(range, "");
+    }
 }
 
 /// A provenance badge the host pins to the top right corner of a panel.
@@ -429,6 +592,7 @@ pub struct ProtectedHostLayer {
     /// Confirmations answered here that the core may still list.
     answered: HashSet<u64>,
     selected: usize,
+    typed: Typed,
     hovered: Option<Choice>,
     /// The mouse went down on this button of this prompt, once it could be answered.
     pressed: Option<(u64, Choice)>,
@@ -478,6 +642,7 @@ impl ProtectedHostLayer {
             last_serial: 0,
             answered: HashSet::new(),
             selected: 0,
+            typed: Typed::default(),
             hovered: None,
             pressed: None,
             key_taken: false,
@@ -540,6 +705,16 @@ impl ProtectedHostLayer {
         self.shown_changed(window, cx);
     }
 
+    /// What a mod asks now, if any does: the core has one such question at a time.
+    pub fn sync_mod_prompt(&mut self, prompt: Option<ModPrompt>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = prompt.as_ref().map(|p| p.request_id);
+        self.queue.retain(|p| !matches!(&p.prompt, Prompt::ModPrompt(p) if Some(p.request_id) != id));
+        match prompt {
+            Some(prompt) => self.open(Prompt::ModPrompt(prompt), window, cx),
+            None => self.shown_changed(window, cx),
+        }
+    }
+
     /// The answer to this confirmation did not reach the core: the next sync asks again.
     pub fn answer_failed(&mut self, id: u64) {
         self.answered.remove(&id);
@@ -559,7 +734,9 @@ impl ProtectedHostLayer {
     /// Where a click gives this answer to the prompt on screen.
     #[cfg(test)]
     pub fn button_center(&self, choice: Choice) -> Option<Point<Pixels>> {
-        self.painted.borrow().as_ref()?.buttons.iter().find(|(own, _)| *own == choice).map(|(_, bounds)| bounds.center())
+        let painted = self.painted.borrow();
+        let painted = painted.as_ref()?;
+        painted.buttons.iter().chain(&painted.items).find(|(own, _)| *own == choice).map(|(_, bounds)| bounds.center())
     }
 
     pub fn set_origin_labels(&mut self, labels: Vec<OriginLabel>, cx: &mut Context<Self>) {
@@ -609,6 +786,7 @@ impl ProtectedHostLayer {
         let serial = self.queue.front().map(|p| p.serial);
         if self.painted.borrow().as_ref().map(|p| p.serial) != serial {
             (self.selected, self.hovered, self.pressed) = (0, None, None);
+            self.typed = Typed::default();
             self.scroll.set_offset(Point::default());
         }
         match (serial, self.overlay.upgrade()) {
@@ -662,7 +840,10 @@ impl ProtectedHostLayer {
     }
 
     fn button_at(&self, position: Point<Pixels>) -> Option<Choice> {
-        self.painted.borrow().as_ref()?.buttons.iter().find(|(_, b)| b.contains(&position)).map(|(c, _)| *c)
+        let painted = self.painted.borrow();
+        let painted = painted.as_ref()?;
+        let items = painted.items.iter().filter(|_| self.scroll.bounds().contains(&position));
+        painted.buttons.iter().chain(items).find(|(_, b)| b.contains(&position)).map(|(c, _)| *c)
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -720,7 +901,11 @@ impl ProtectedHostLayer {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A key held since before the prompt came up, or too early for it, was not meant for it: it
         // must not even move the selection.
-        let Some(current) = self.armed(cx).filter(|_| !event.is_held) else { return };
+        let Some(current) = self.armed(cx).filter(|_| !event.is_held || self.typed.touched) else { return };
+        if let Prompt::ModPrompt(prompt) = &current.prompt {
+            let prompt = prompt.clone();
+            return self.on_prompt_key(&prompt, event, window, cx);
+        }
         let choices = current.prompt.choices();
         let Keystroke { key, modifiers, .. } = &event.keystroke;
         let backwards = *modifiers == Modifiers::shift();
@@ -744,9 +929,82 @@ impl ProtectedHostLayer {
         }
     }
 
+    /// A key for what a mod asks: it types, moves in the list, or answers.
+    fn on_prompt_key(&mut self, prompt: &ModPrompt, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.typed.touched = true;
+        let Keystroke { key, modifiers, key_char } = &event.keystroke;
+        let (key, plain, secondary) = (key.as_str(), *modifiers == Modifiers::default(), *modifiers == Modifiers::secondary_key(cx));
+        let found = prompt.matching(&self.typed.text);
+        let picks = matches!(prompt.wants, Wants::OneOf(_));
+        let page = LIST_HEIGHT as usize / ITEM_HEIGHT as usize - 1;
+        let (last, row) = (found.len().saturating_sub(1), self.typed.row);
+        let moved = match key {
+            "up" if plain => Some(if row == 0 { last } else { row - 1 }),
+            "tab" if *modifiers == Modifiers::shift() => Some(if row == 0 { last } else { row - 1 }),
+            "down" | "tab" if plain => Some(if row >= last { 0 } else { row + 1 }),
+            "pageup" if plain => Some(row.saturating_sub(page)),
+            "pagedown" if plain => Some((row + page).min(last)),
+            "home" if plain => Some(0),
+            "end" if plain => Some(last),
+            _ => None,
+        };
+        if let Some(row) = moved.filter(|_| picks) {
+            return self.show_row(row, cx);
+        }
+        let was = self.typed.text.len();
+        match key {
+            // (one that repeats was for something else)
+            "escape" | "enter" if event.is_held || !plain => return,
+            "escape" => return self.answer(Choice::Cancel, window, cx),
+            "enter" if picks => return found.get(row).into_iter().for_each(|i| self.answer(Choice::Item(*i), window, cx)),
+            "enter" => return self.answer(Choice::Approve, window, cx),
+            "v" if secondary => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.typed.insert(&text);
+                }
+            }
+            "backspace" if secondary => self.typed.erase(0),
+            "backspace" if plain => self.typed.erase(self.typed.before()),
+            "delete" if plain => self.typed.erase(self.typed.after()),
+            "left" if plain => self.typed.caret = self.typed.before(),
+            "right" if plain => self.typed.caret = self.typed.after(),
+            "home" | "up" if plain => self.typed.caret = 0,
+            "end" | "down" if plain => self.typed.caret = self.typed.text.len(),
+            "left" if secondary => self.typed.caret = 0,
+            "right" if secondary => self.typed.caret = self.typed.text.len(),
+            _ if !modifiers.control && !modifiers.platform && !modifiers.function => self.typed.insert(key_char.as_deref().unwrap_or_default()),
+            _ => {}
+        }
+        if self.typed.text.len() != was {
+            self.show_row(0, cx); // another list
+        }
+        cx.notify();
+    }
+
+    /// The row that Enter takes, on screen.
+    fn show_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.typed.row = row;
+        let (top, height) = (px(row as f32 * ITEM_HEIGHT), self.scroll.bounds().size.height);
+        let y = (-self.scroll.offset().y).min(top).max(top + px(ITEM_HEIGHT) - height).max(px(0.));
+        self.scroll.set_offset(point(px(0.), -y));
+        cx.notify();
+    }
+
+    /// What an input method does to the text of a [`ModPrompt`], once it takes any.
+    fn compose(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Typed)) {
+        if self.armed(cx).is_some_and(|p| matches!(p.prompt, Prompt::ModPrompt(_))) {
+            let was = self.typed.text.len();
+            change(&mut self.typed);
+            if self.typed.text.len() != was {
+                self.show_row(0, cx);
+            }
+            cx.notify();
+        }
+    }
+
     /// The one way a prompt is answered, called only for the two input events above.
     fn answer(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
-        if self.armed(cx).is_none_or(|p| !p.prompt.choices().iter().any(|(c, _)| *c == choice)) {
+        if self.armed(cx).is_none_or(|p| !p.prompt.takes(choice)) {
             return;
         }
         // Saying no is always safe; anything else needs the user to have seen what they say yes to.
@@ -761,7 +1019,8 @@ impl ProtectedHostLayer {
         if let Prompt::Confirmation(c) = &prompt {
             self.answered.insert(c.id);
         }
-        cx.emit(ProtectedEvent::Answered(Answer { prompt, choice }));
+        let typed = std::mem::take(&mut self.typed).text;
+        cx.emit(ProtectedEvent::Answered(Answer { prompt, choice, typed }));
         self.shown_changed(window, cx);
     }
 }
@@ -874,6 +1133,44 @@ impl Focusable for ProtectedOverlay {
     }
 }
 
+/// What macOS hands to a text field instead of a key: a dead key, an input method's word. The other keys
+/// type in [`ProtectedHostLayer::on_prompt_key`], where nothing else hears them.
+impl EntityInputHandler for ProtectedOverlay {
+    fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, cx: &mut Context<Self>) -> Option<UTF16Selection> {
+        let marked = self.layer.upgrade()?.read(cx).typed.marked.encode_utf16().count();
+        Some(UTF16Selection { range: marked..marked, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
+        let marked = self.layer.upgrade()?.read(cx).typed.marked.encode_utf16().count();
+        (marked > 0).then_some(0..marked)
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.layer.update(cx, |layer, cx| layer.compose(cx, |typed| typed.marked.clear())).ok();
+    }
+
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.layer.update(cx, |layer, cx| layer.compose(cx, |typed| typed.insert(text))).ok();
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
+        self.layer.update(cx, |layer, cx| layer.compose(cx, |typed| typed.marked = text.into())).ok();
+    }
+
+    fn bounds_for_range(&mut self, _: Range<usize>, field: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        Some(field)
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
 impl Render for ProtectedOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(layer) = self.layer.upgrade() else { return div().into_any_element() };
@@ -889,9 +1186,11 @@ impl Render for ProtectedOverlay {
         let (serial, armed) = (*serial, layer_state.armed(cx).is_some());
         let painted = &layer_state.painted;
 
+        let asked = if let Prompt::ModPrompt(p) = prompt { Some(p) } else { None };
         let buttons = prompt.choices().into_iter().enumerate().map(|(i, (choice, label))| {
-            let (selected, hovered, pressed) = (i == layer_state.selected, layer_state.hovered == Some(choice), layer_state.pressed == Some((serial, choice)));
-            let danger = choice != Choice::Cancel;
+            let (selected, hovered, pressed) =
+                (if asked.is_some() { choice == Choice::Approve } else { i == layer_state.selected }, layer_state.hovered == Some(choice), layer_state.pressed == Some((serial, choice)));
+            let danger = choice != Choice::Cancel && asked.is_none();
             let s = &palette.status;
             let (rest, over, down, ink) = if danger {
                 (s.danger_solid, s.danger_solid_hover, s.danger_solid_active, s.on_danger)
@@ -947,6 +1246,7 @@ impl Render for ProtectedOverlay {
                     warning: None,
                     more: false,
                     buttons: Vec::new(),
+                    items: Vec::new(),
                 });
                 if first_drawn.is_none() {
                     // the buttons light up when they start to work
@@ -1001,6 +1301,67 @@ impl Render for ProtectedOverlay {
             canvas(decide, paint).flex_none().w_full().h(px(20.))
         };
 
+        let field = asked.map(|p| {
+            let (typed, (entity, focus)) = (&layer_state.typed, (cx.entity(), self.focus.clone()));
+            let (label, hint) = match &p.wants {
+                Wants::Text { placeholder } => (short(&p.prompt), short(placeholder)),
+                Wants::OneOf(_) => ("Filter".into(), "Type to filter".into()),
+            };
+            let (before, after) = typed.text.split_at(typed.caret);
+            let line = |text: String| div().whitespace_nowrap().child(text);
+            let hint = (typed.text.is_empty() && typed.marked.is_empty()).then(|| line(hint).text_color(palette.text.muted.hsla()));
+            div()
+                .id("mod-prompt-field")
+                .role(Role::TextInput)
+                .aria_label(label)
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .w_full()
+                .h(px(32.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(palette.border.focus.hsla())
+                .bg(palette.bg.base.hsla())
+                // the caret stays in sight: what does not fit before it goes out on the left
+                .child(div().flex().min_w_0().justify_end().overflow_hidden().child(line(visible_text(before, false))).child(line(visible_text(&typed.marked, false)).underline()))
+                .child(div().flex_none().w(px(1.)).h(px(16.)).bg(palette.text.primary.hsla()))
+                .child(div().flex_1().min_w_0().overflow_hidden().children(hint).child(line(visible_text(after, false))))
+                .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)).absolute().top_0().left_0().size_full())
+        });
+        let items = asked.and_then(|p| if let Wants::OneOf(items) = &p.wants { Some((p, items)) } else { None }).map(|(p, items)| {
+            let found = p.matching(&layer_state.typed.text);
+            let none = found.is_empty().then(|| div().h(px(ITEM_HEIGHT)).text_color(palette.text.muted.hsla()).child("Nothing matches"));
+            let rows = found.into_iter().enumerate().map(|(row, i)| {
+                let (choice, record) = (Choice::Item(i), painted.clone());
+                let (selected, hovered) = (row == layer_state.typed.row, layer_state.hovered == Some(choice));
+                let text = one_line(&items[i]);
+                div()
+                    .id(("mod-prompt-item", i))
+                    .role(Role::ListBoxOption)
+                    .aria_label(text.clone())
+                    .aria_selected(selected)
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(ITEM_HEIGHT))
+                    .px(px(8.))
+                    .rounded(px(4.))
+                    .when(hovered, |el| el.bg(palette.bg.hover.hsla()))
+                    .when(selected, |el| el.bg(palette.accent.subtle.hsla()))
+                    .child(div().min_w_0().truncate().child(text))
+                    .child(on_prepaint(move |bounds, _, _| {
+                        if let Some(p) = record.borrow_mut().as_mut() {
+                            p.items.push((choice, bounds));
+                        }
+                    }))
+            });
+            div().flex().flex_col().w_full().children(none).children(rows)
+        });
+
         let viewport = window.viewport_size();
         let room = |side: Pixels| (side - px(2. * MARGIN)).max(px(0.));
         let card = div()
@@ -1031,7 +1392,18 @@ impl Render for ProtectedOverlay {
                     .child(origin_badge(&prompt.origin(), palette)),
             )
             .children(warning)
-            .child(div().id("protected-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(&layer_state.scroll).child(body(prompt, &look, palette)))
+            .children(field)
+            .child(
+                div()
+                    .id("protected-body")
+                    .flex_1()
+                    .min_h_0()
+                    .when(items.is_some(), |el| el.role(Role::ListBox).max_h(px(LIST_HEIGHT)))
+                    .overflow_y_scroll()
+                    .track_scroll(&layer_state.scroll)
+                    .children(items)
+                    .child(body(prompt, &look, palette)),
+            )
             .child(more)
             .child(div().flex().flex_none().flex_wrap().justify_end().gap(px(8.)).children(buttons));
 
@@ -1098,13 +1470,16 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
                 let id = format!("{}{}", one_line(name), if new { " · new" } else { "" });
                 div().w_full().child(div().text_color(ink.hsla()).child(text)).child(div().text_size(px(11.)).text_color(secondary).child(id))
             });
+            let version = if m.version.is_empty() { "The one you approved".into() } else { one_line(&m.version) };
             column
-                .child(fact("Version", one_line(&m.version)))
-                .child(fact("Made by", if m.made_by_agent { "An agent" } else { "You, or someone you got it from" }.into()))
+                .children(m.held.as_ref().map(|why| fact("It is off", one_line(why))))
+                .child(fact("Version", version))
+                .when(!m.version.is_empty(), |el| el.child(fact("Made by", if m.made_by_agent { "An agent" } else { "You, or someone you got it from" }.into())))
                 .child(fact("Hash", one_line(&m.hash)).font_family(look.typography.mono_family.clone()).text_size(px(11.)))
                 .child(div().pt(px(6.)).font_weight(FontWeight::MEDIUM).child(if m.capabilities.is_empty() { "It asks for nothing." } else { "It asks for:" }))
                 .children(caps)
         }
+        Prompt::ModPrompt(_) => column, // the question is the title
         Prompt::Quit(q) => column
             .when(!q.unsaved.is_empty(), |el| el.child("These files have unsaved changes. Closing now loses them:").children(q.unsaved.iter().map(|f| div().pl(px(10.)).child(one_line_path(f)))))
             .when(q.job_draft, |el| el.child("The job you are editing is not saved. Closing now loses it."))
@@ -1227,7 +1602,7 @@ mod tests {
             cx.subscribe(&layer, move |_, event: &ProtectedEvent, _| {
                 events.borrow_mut().push(match event {
                     ProtectedEvent::EmergencyReset => ProtectedEvent::EmergencyReset,
-                    ProtectedEvent::Answered(a) => ProtectedEvent::Answered(Answer { prompt: a.prompt.clone(), choice: a.choice }),
+                    ProtectedEvent::Answered(a) => ProtectedEvent::Answered(Answer { prompt: a.prompt.clone(), choice: a.choice, typed: a.typed.clone() }),
                 });
             })
             .detach();
@@ -1276,6 +1651,19 @@ mod tests {
 
         fn key_down(&mut self, stroke: &'static str, is_held: bool) {
             self.send(KeyDownEvent { keystroke: Keystroke::parse(stroke).unwrap(), is_held, prefer_character_input: false });
+        }
+
+        /// Each character a key of its own.
+        fn types(&mut self, text: &str) {
+            for c in text.chars() {
+                let keystroke = Keystroke { key: if c == ' ' { "space".into() } else { c.to_lowercase().to_string() }, key_char: Some(c.into()), modifiers: Modifiers::default() };
+                self.send(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
+            }
+        }
+
+        /// The commands of what was answered since the last call.
+        fn commands(&mut self) -> Vec<Option<Value>> {
+            self.events.borrow_mut().drain(..).filter_map(|e| if let ProtectedEvent::Answered(a) = e { Some(a.command()) } else { None }).collect()
         }
 
         fn resize(&mut self, width: f32, height: f32) {
@@ -1337,11 +1725,17 @@ mod tests {
             capabilities: vec!["display".into(), "exec".into()],
             approved: Some(vec!["display".into()]),
             has_previous: true,
+            held: None,
         }
     }
 
-    fn prompts() -> [Prompt; 3] {
-        [Prompt::Confirmation(confirmation(7)), Prompt::ModReview(review()), Prompt::Quit(QuitNotice { sessions_run_on: true, ..Default::default() })]
+    fn mod_prompt(wants: Wants) -> Prompt {
+        Prompt::ModPrompt(ModPrompt { request_id: 9, mod_id: "tidy".into(), prompt: "Which branch?".into(), wants })
+    }
+
+    fn prompts() -> [Prompt; 4] {
+        let typed = mod_prompt(Wants::Text { placeholder: "main".into() });
+        [Prompt::Confirmation(confirmation(7)), Prompt::ModReview(review()), typed, Prompt::Quit(QuitNotice { sessions_run_on: true, ..Default::default() })]
     }
 
     #[test]
@@ -1797,9 +2191,216 @@ mod tests {
         assert_eq!(choices(ModReview { capabilities: vec!["telepathy".into()], has_previous: false, ..review() }), [Choice::Cancel]);
     }
 
+    fn reply(accepted: bool, value: Option<&str>) -> Option<Value> {
+        let mut reply = json!({"type": "mod_ui_prompt_reply", "request_id": 9, "accepted": accepted});
+        if let Some(value) = value {
+            reply["value"] = value.into();
+        }
+        Some(reply)
+    }
+
+    /// Every key of the answer stays in the prompt, and only the user's Enter or click sends it.
+    #[test]
+    fn what_a_mod_asks_for_is_typed_here_and_sent_as_typed() {
+        let typed = |rig: &mut Rig| rig.with(|l, _, _| (l.typed.text.clone(), l.typed.caret));
+        let mut rig = rig(false);
+        rig.cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("/v2\n\u{1b}x".into())));
+        rig.key_down("x->x", true);
+        rig.open(mod_prompt(Wants::Text { placeholder: "main".into() }));
+        rig.seen();
+        rig.types("early");
+        rig.key("enter");
+        rig.arm();
+        rig.key_down("x->x", true);
+        assert_eq!((typed(&mut rig), rig.answers()), ((String::new(), 0), vec![]), "not meant for it");
+
+        rig.types("Fix é x");
+        for (key, text, caret) in [
+            ("backspace", "Fix é ", 7),
+            ("left", "Fix é ", 6),
+            ("left", "Fix é ", 4),
+            ("delete", "Fix  ", 4),
+            ("home", "Fix  ", 0),
+            ("delete", "ix  ", 0),
+            ("backspace", "ix  ", 0),
+            ("end", "ix  ", 4),
+            ("cmd-v", "ix  /v2 x", 9),
+            ("ctrl-a", "ix  /v2 x", 9),
+            ("cmd-w", "ix  /v2 x", 9),
+            ("cmd-enter", "ix  /v2 x", 9),
+        ] {
+            rig.key(key);
+            assert_eq!(typed(&mut rig), (text.into(), caret), "{key}");
+        }
+        rig.key_down("backspace", true);
+        assert_eq!(typed(&mut rig).0, "ix  /v2 ", "one held down goes on");
+        rig.key_down("enter", true);
+        assert_eq!(rig.commands(), [], "but none answers");
+        rig.key("enter");
+        assert_eq!(rig.commands(), [reply(true, Some("ix  /v2 "))]);
+        assert_eq!(rig.seen(), Vec::<String>::new(), "the panel under it heard nothing");
+
+        // the buttons, and Escape; nothing typed is an answer too
+        for (choice, want) in [(Some(Choice::Approve), reply(true, Some(""))), (Some(Choice::Cancel), reply(false, None)), (None, reply(false, None))] {
+            rig.open(mod_prompt(Wants::Text { placeholder: String::new() }));
+            rig.arm();
+            assert_eq!(typed(&mut rig).0, "", "the next one starts empty");
+            match choice.map(|choice| rig.button(choice)) {
+                Some(position) => rig.click(position),
+                None => {
+                    rig.types("secret");
+                    rig.key("escape");
+                }
+            }
+            assert_eq!(rig.commands(), [want]);
+        }
+    }
+
+    /// An input method's text goes where the caret is, and what it composes is not the answer yet.
+    #[test]
+    fn an_input_method_types_into_a_mods_prompt_only() {
+        let mut rig = rig(false);
+        let ime = |rig: &mut Rig, mark: bool, text: &'static str| {
+            let overlay = rig.with(|l, _, _| l.overlay.upgrade().unwrap());
+            rig.cx
+                .update_window(rig.window, |_, window, cx| {
+                    overlay.update(cx, |o, cx| if mark { o.replace_and_mark_text_in_range(None, text, None, window, cx) } else { o.replace_text_in_range(None, text, window, cx) })
+                })
+                .unwrap();
+            rig.draw();
+            rig.with(|l, _, _| (l.typed.text.clone(), l.typed.marked.clone()))
+        };
+        rig.open(mod_prompt(Wants::Text { placeholder: String::new() }));
+        assert_eq!(ime(&mut rig, false, "x"), Default::default(), "too early");
+        rig.arm();
+        rig.types("ab");
+        rig.key("left");
+        assert_eq!(ime(&mut rig, true, "に"), ("ab".into(), "に".into()));
+        assert_eq!(ime(&mut rig, false, "日"), ("a日b".into(), String::new()));
+        rig.key("enter");
+        assert_eq!(rig.commands(), [reply(true, Some("a日b"))]);
+        rig.open(Prompt::ModReview(review()));
+        rig.arm();
+        assert_eq!(ime(&mut rig, false, "x"), Default::default(), "nothing is typed there");
+    }
+
+    #[test]
+    fn an_item_is_picked_by_key_filter_or_click() {
+        let items: Vec<String> = (0..40).map(|i| format!("Branch {i}")).chain(["fix/\u{202e}Login".into()]).collect();
+        let row = |rig: &mut Rig| rig.with(|l, _, _| l.typed.row);
+        let mut rig = rig(false);
+        let ask = |rig: &mut Rig| {
+            rig.open(mod_prompt(Wants::OneOf(items.clone())));
+            rig.arm();
+        };
+        for (keys, item) in [
+            (&["enter"][..], "Branch 0"),
+            (&["down", "tab", "up", "enter"], "Branch 1"),
+            (&["up", "enter"], "fix/\u{202e}Login"),
+            (&["up", "down", "enter"], "Branch 0"),
+            (&["pagedown", "enter"], "Branch 9"),
+            (&["end", "home", "shift-tab", "enter"], "fix/\u{202e}Login"),
+        ] {
+            ask(&mut rig);
+            keys.iter().for_each(|key| rig.key(key));
+            assert_eq!(rig.commands(), [reply(true, Some(item))], "{keys:?}");
+        }
+
+        ask(&mut rig);
+        rig.key("down");
+        rig.types("3 bRANCH");
+        assert_eq!(row(&mut rig), 0, "another list starts at its top");
+        let shown = |rig: &mut Rig| rig.painted(|p| p.items.iter().map(|(c, _)| *c).collect::<Vec<_>>());
+        let third = [3, 13, 23, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39].map(Choice::Item);
+        assert_eq!(shown(&mut rig), third);
+        rig.key("down");
+        rig.key("enter");
+        assert_eq!(rig.commands(), [reply(true, Some("Branch 13"))]);
+
+        ask(&mut rig);
+        rig.types("nothing like it");
+        rig.key("enter");
+        assert_eq!((shown(&mut rig), rig.commands()), (vec![], vec![]), "there is nothing to send");
+        rig.key("cmd-backspace");
+        // the row that Enter takes is in sight, and what is not cannot be clicked
+        rig.key("end");
+        let (list, last, first) = rig.with(|l, _, _| (l.scroll.bounds(), l.button_center(Choice::Item(40)).unwrap(), l.button_center(Choice::Item(0)).unwrap()));
+        assert!(list.contains(&last) && !list.contains(&first));
+        rig.click(first);
+        assert_eq!(rig.commands(), []);
+        rig.click(last);
+        assert_eq!(rig.commands(), [reply(true, Some("fix/\u{202e}Login"))], "as the mod has it");
+
+        for cancel in [true, false] {
+            ask(&mut rig);
+            if cancel {
+                let position = rig.button(Choice::Cancel);
+                rig.click(position);
+            } else {
+                rig.key("escape");
+            }
+            assert_eq!(rig.commands(), [reply(false, None)]);
+        }
+        assert_eq!(rig.seen(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_a_mod_asks_is_named_after_the_mod_on_one_line() {
+        let state = json!({"request_id": 9, "mod_id": "ti\ndy", "kind": "input", "prompt": "Allow\r\n\n\u{202e}all\u{7}?", "placeholder": "", "items": []});
+        let read = |key: &str, value: Value| {
+            let mut v = state.clone();
+            v[key] = value;
+            ModPrompt::from_json(&v)
+        };
+        let asked = Prompt::ModPrompt(ModPrompt::from_json(&state).unwrap());
+        assert_eq!((asked.title().as_str(), asked.origin().label().as_str()), (r"[mod:ti dy] Allow \u{202e}all ?", "Third-Party Mod: ti dy"));
+        assert_eq!(asked.key(), PromptKey::ModPrompt(9));
+        for (key, value) in [("request_id", json!(0)), ("kind", json!("none")), ("kind", json!("confirm")), ("kind", json!("pick"))] {
+            assert_eq!(read(key, value.clone()), None, "{key} {value}");
+        }
+        let picks = json!({"request_id": 9, "mod_id": "tidy", "kind": "pick", "prompt": "Which branch?", "placeholder": "", "items": ["a", "b"]});
+        assert_eq!(ModPrompt::from_json(&picks).map(Prompt::ModPrompt), Some(mod_prompt(Wants::OneOf(vec!["a".into(), "b".into()]))));
+
+        // however long it is, it can be answered in the least window
+        let mut rig = rig(false);
+        let long = "W".repeat(5000);
+        rig.open(Prompt::ModPrompt(ModPrompt { request_id: 9, mod_id: "tidy".into(), prompt: long.clone(), wants: Wants::OneOf(vec![long; 64]) }));
+        assert_eq!(rig.check(), Ok(()));
+    }
+
+    #[test]
+    fn a_held_mod_is_turned_on_again_as_the_user_approved_it() {
+        let held = json!({"id": "tidy", "version": "2.0", "created_by": "agent", "hold": "blamed", "last_error": "boom", "hash": "b", "approved_hash": "a", "has_previous": true, "caps": ["display"], "pending_caps": ["display", "exec"]});
+        let of = |changes: Value| {
+            let mut v = held.clone();
+            v.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+            ModReview::asked_for(&v)
+        };
+        let command = |m: &ModReview, choice| Answer { prompt: Prompt::ModReview(m.clone()), choice, typed: String::new() }.command();
+        // another version waits: it is neither what runs nor what is said here
+        let m = of(json!({})).unwrap();
+        assert_eq!((m.hash.as_str(), m.version.as_str(), &m.capabilities, m.has_previous), ("a", "", &vec!["display".to_string()], false));
+        assert!(m.held.as_ref().unwrap().contains("boom"));
+        assert_eq!(command(&m, Choice::Approve), Some(json!({"type": "mod_approve", "id": "tidy", "hash": "a"})));
+        assert_eq!(command(&m, Choice::Cancel), None, "it stays as it is");
+        assert_eq!(Prompt::ModReview(m).title(), "Turn the mod tidy on again?");
+
+        let m = of(json!({"hash": "a", "hold": "disabled"})).unwrap();
+        assert_eq!((m.version.as_str(), m.made_by_agent), ("2.0", true));
+        // never approved: the one that waits
+        let m = of(json!({"approved_hash": ""})).unwrap();
+        assert_eq!((m.hash.as_str(), &m.approved, m.capabilities.len(), command(&m, Choice::Cancel)), ("b", &None, 2, None));
+        assert_eq!(Prompt::ModReview(m).title(), "Approve the mod tidy?");
+        // not held: what the window asks by itself, or nothing
+        assert_eq!(of(json!({"hold": "none"})), ModReview::from_json(&held));
+        for nothing in [json!({"hold": "none", "hash": "a"}), json!({"hash": "", "approved_hash": ""}), json!({"caps": null}), json!({"id": ""})] {
+            assert_eq!(of(nothing.clone()), None, "{nothing}");
+        }
+    }
+
     #[test]
     fn answers_carry_the_reviewed_version() {
-        let command = |prompt: Prompt, choice| Answer { prompt, choice }.command();
+        let command = |prompt: Prompt, choice| Answer { prompt, choice, typed: String::new() }.command();
         let m = review();
         assert_eq!(command(Prompt::ModReview(m.clone()), Choice::Approve), Some(json!({"type": "mod_approve", "id": "tidy", "hash": m.hash})));
         assert_eq!(command(Prompt::ModReview(m.clone()), Choice::Revert), Some(json!({"type": "mod_revert", "id": "tidy"})));

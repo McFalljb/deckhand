@@ -518,26 +518,35 @@ mod tests {
         out
     }
 
-    /// The menus offer every item the Odin window's do, by its id, but for the looks that are gone:
-    /// the actions, and the ones that are not (`id = "find_next"`).
+    /// What the menus have offered since the window was Odin's, by its id: scenes and users know them.
+    /// (Looks that are gone are not among them.)
+    #[rustfmt::skip]
+    const OFFERED: &[&str] = &[
+        "check_updates", "settings", "setup", "edit_ui", "quit", "quit_stop_sessions", "new_menu", "new_chat", "new_session", "new_shell_tab", "new_claude_tab", "new_browser_tab",
+        "add_project", "new_dry_dock", "machine_add", "open_folder", "open_file", "close_tab", "restart_session", "close_session", "reopen_closed_tab", "save_file",
+        "select_all_occurrences", "find_in_file", "browser_find", "term_find", "term_prev_prompt", "term_next_prompt", "goto_line", "goto_symbol", "search_project", "filter", "inspect_ui",
+        "toggle_left", "show_sessions", "attention_view", "deck_view", "show_files", "show_jobs", "show_tools", "show_tool_library", "show_project_settings", "show_fleet", "changes_open",
+        "toggle_right", "palette", "notifications", "toggle_agent", "markdown_preview", "appearance_system", "appearance_light", "appearance_dark", "look_warm", "look_ghostty",
+        "reduce_motion", "dim_panes", "text_bigger", "text_smaller", "text_reset", "browser_zoom_in", "browser_zoom_out", "browser_zoom_reset", "browser_devtools", "next_tab", "prev_tab",
+        "tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_9", "split_right", "split_down", "close_pane", "equalize_panes", "zoom_pane", "focus_pane_left",
+        "focus_pane_right", "focus_pane_up", "focus_pane_down", "move_tab_left", "move_tab_right", "move_tab_up", "move_tab_down", "next_session", "prev_session", "next_needing_you",
+        "prev_needing_you", "peek_next_needing_you", "recent_session", "least_recent_session", "session_1", "session_2", "session_3", "session_4", "session_5", "session_6", "mark_unread",
+        "mark_all_read", "user_guide", "shortcuts", "about", "hide", "hide_others", "show_all", "undo", "redo", "cut", "copy", "paste", "select_all", "find_replace", "find_next",
+        "find_prev", "settings_tab", "full_screen", "minimize", "zoom", "front",
+    ];
+
+    /// The menus offer all of those, each item once.
     #[test]
-    fn covers_the_odin_menu_bar() {
-        let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/menubar.odin")).unwrap();
-        let table = source.split_once("MENUBAR := ").unwrap().1.split_once("\n}\n").unwrap().0;
-        let named = |key: &str| table.split(key).skip(1).map(|rest| rest.split('"').next().unwrap()).collect::<Vec<&str>>();
-        let (actions, own) = (named("action = \""), named("{id = \""));
-        assert!(actions.len() > 90 && own.len() > 15, "found only {} actions and {} others", actions.len(), own.len());
+    fn offers_every_item_there_has_been() {
         let ours = ids();
         assert_eq!(ours.iter().collect::<HashSet<_>>().len(), ours.len(), "two items have one id");
-        let gone = |id: &str| matches!(id, "look_study06" | "look_graphite");
-        let missing: Vec<&str> = actions.into_iter().chain(own).filter(|id| !ours.contains(id) && !gone(id)).collect();
-        assert_eq!(missing, Vec::<&str>::new());
+        assert_eq!(OFFERED.iter().filter(|id| !ours.contains(id)).collect::<Vec<_>>(), Vec::<&&str>::new());
 
         // and what the scene about the menus asks for
         let scene = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/scripts/menu.txt")).unwrap();
         let asked: Vec<&str> = scene.lines().filter_map(|l| l.strip_prefix("assert_menu ").or(l.strip_prefix("menu "))).map(|l| l.split(' ').next().unwrap()).collect();
         assert!(asked.contains(&"find_next") && asked.contains(&"settings_tab"));
-        assert_eq!(asked.into_iter().filter(|id| !ours.contains(id) && !gone(id)).collect::<Vec<_>>(), Vec::<&str>::new());
+        assert_eq!(asked.into_iter().filter(|id| !ours.contains(id) && !matches!(*id, "look_study06" | "look_graphite")).collect::<Vec<_>>(), Vec::<&str>::new());
     }
 
     #[test]

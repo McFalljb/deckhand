@@ -8,7 +8,7 @@
 //! the core's to say: its State stream (`state.full`, `state.delta`) restores them and closes them
 //! here.
 
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -20,12 +20,12 @@ use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::CodeEditorView;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
-use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, SaveEnd, SyncEvent};
+use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_kit::ThemeAppearance;
 use deckhand_surfaces::FrameService;
-use deckhand_terminal::{LinkTarget, Look, Outgoing, StreamState, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics};
+use deckhand_terminal::{LinkPattern, LinkTarget, Look, Outgoing, StreamState, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics};
 use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
 use deckhand_wire::request::{WindowOp, WindowReply, WindowRequest};
@@ -71,15 +71,11 @@ pub struct CoreLink {
     told: RefCell<Option<WindowFacts>>,
     /// the document commands this link's core has not answered, by their message's id
     asked: RefCell<HashMap<String, Asked>>,
-    /// document commands sent, ever
-    doc_commands: Cell<u64>,
 }
 
 /// A document command that went out.
 #[derive(Clone, Debug)]
 struct Asked {
-    /// they are counted: a later one has a higher
-    no: u64,
     /// 0: a doc_open's
     doc_id: u64,
     what: Doing,
@@ -99,7 +95,7 @@ enum Doing {
 }
 
 impl Asked {
-    fn new(no: u64, command: &DocCommand) -> Self {
+    fn new(command: &DocCommand) -> Self {
         let (doc_id, what) = match command {
             DocCommand::DocOpen { .. } => (0, Doing::Open),
             DocCommand::DocEdit { doc_id, .. } => (*doc_id, Doing::Edit),
@@ -109,7 +105,7 @@ impl Asked {
             DocCommand::DocCompare { doc_id, against } => (*doc_id, Doing::Compare(against.clone())),
             DocCommand::DocUndo { doc_id } | DocCommand::DocRedo { doc_id } | DocCommand::DocClose { doc_id, .. } => (*doc_id, Doing::Other),
         };
-        Self { no, doc_id, what }
+        Self { doc_id, what }
     }
 }
 
@@ -167,9 +163,7 @@ impl DocSink for Way {
     fn send(&self, id: &str, command: &DocCommand) -> bool {
         let sent = self.0.send(&command.frame(id));
         if sent {
-            let no = self.0.doc_commands.get() + 1;
-            self.0.doc_commands.set(no);
-            self.0.asked.borrow_mut().insert(id.into(), Asked::new(no, command));
+            self.0.asked.borrow_mut().insert(id.into(), Asked::new(command));
         }
         sent
     }
@@ -435,30 +429,18 @@ struct Call {
 }
 
 /// What a [`Call`] waits for.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Waits {
     /// its document opens
     Open,
     /// the preview has the document's text: a long one is parsed in the background
     Preview,
-    /// the document does it, by a command that goes out after this many
-    Done(u64),
-    /// the end of this save, and of no other ([`SyncEvent::SaveOver`])
-    Save(u64),
+    /// everything done in its document has reached the core
+    Settled,
+    /// the end of this save, reload or keep, and of no other ([`SyncEvent::OpOver`])
+    Op(u64),
     /// it is done, and the text of this revision is on its way here
     Text(u64),
-}
-
-impl Call {
-    /// Whether `asked` may be this call's: what went out before it came was not for it.
-    fn is(&self, asked: &Asked) -> bool {
-        let what = match self.name.as_str() {
-            "reload_file" => Doing::Reload,
-            "keep_buffer" => Doing::Keep,
-            _ => return false,
-        };
-        what == asked.what && matches!(self.waits, Waits::Done(before) if asked.no > before)
-    }
 }
 
 /// What the core asks of a Markdown document: its links and headings, and the line each block of
@@ -676,9 +658,30 @@ pub enum SurfacesEvent {
         #[allow(dead_code)] // for the list that edits them
         comment_id: u64,
     },
+    /// A clicked link is for this pane of a mod (its row in `contributes.panes`).
+    OpenModPane {
+        mod_id: String,
+        pane: Value,
+        session: u64,
+    },
+}
+
+/// One of a running mod's `[[link_handlers]]`.
+struct LinkHandler {
+    mod_id: String,
+    pattern: LinkPattern,
+    opens: Opens,
+}
+
+#[derive(Clone)]
+enum Opens {
+    Action(String),
+    Pane(Value),
 }
 
 pub struct Surfaces {
+    /// in the order they are tried
+    link_handlers: Vec<LinkHandler>,
     /// something is over the panes
     covered: bool,
     link: Rc<CoreLink>,
@@ -736,6 +739,7 @@ impl Surfaces {
             }),
         ];
         Self {
+            link_handlers: Vec::new(),
             covered: false,
             link,
             docs,
@@ -801,6 +805,37 @@ impl Surfaces {
         self.browsers.update(cx, |b, cx| b.link_lost(cx));
         for terminal in self.terminals.values() {
             terminal.update(cx, |t, cx| t.disconnected(cx));
+        }
+    }
+
+    /// What the mods that run are for among links: of each `mods.ui_bundle`, which has what the user
+    /// approved and nothing of a mod that is off.
+    pub fn set_link_handlers(&mut self, bundle: &Value) {
+        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        self.link_handlers.clear();
+        for one in list(&bundle["mods"]) {
+            let (Some(mod_id), panes) = (one["id"].as_str(), list(&one["contributes"]["panes"])) else { continue };
+            for handler in list(&one["contributes"]["link_handlers"]) {
+                let text = |key: &str| handler[key].as_str().filter(|text| !text.is_empty());
+                let opens = match (text("action"), text("pane")) {
+                    (Some(action), _) => Some(Opens::Action(action.into())),
+                    (None, pane) => pane.and_then(|id| panes.iter().find(|pane| pane["id"] == id)).cloned().map(Opens::Pane),
+                };
+                // (one this window cannot read is for no link)
+                if let (Some(pattern), Some(opens)) = (text("pattern").and_then(LinkPattern::new), opens) {
+                    self.link_handlers.push(LinkHandler { mod_id: mod_id.into(), pattern, opens });
+                }
+            }
+        }
+    }
+
+    /// A clicked link of a tab: the first handler it matches has it, else it is opened by `command`.
+    fn open_link(&mut self, tab_id: u64, link: &str, command: Value, cx: &mut Context<Self>) {
+        let found = self.link_handlers.iter().find(|h| h.pattern.is_in(link)).map(|h| (h.mod_id.clone(), h.opens.clone()));
+        match found {
+            Some((mod_id, Opens::Action(action))) => drop(self.command(json!({ "type": "mod.action", "mod_id": mod_id, "action_id": action }))),
+            Some((mod_id, Opens::Pane(pane))) => cx.emit(SurfacesEvent::OpenModPane { mod_id, pane, session: self.state.session_of(tab_id) }),
+            None => drop(self.command(command)),
         }
     }
 
@@ -1008,7 +1043,6 @@ impl Surfaces {
         if !open && refused.is_none() {
             return Err(Waits::Open);
         }
-        let does = Err(Waits::Done(self.link.doc_commands.get()));
         match (call.name.as_str(), view) {
             ("editor_state", _) => Ok((ok_with(self.editor_state(tab_id, &code, cx)), false)),
             ("reload_file", _) if refused.is_some() => fail("nothing to reload"),
@@ -1017,20 +1051,14 @@ impl Surfaces {
             ("save_file", _) if code.read(cx).editor().read(cx).is_composing() => fail("not saved: an input method is composing in the tab"),
             ("save_file", _) => {
                 // (none: the file changed on disk)
-                code.update(cx, |e, cx| e.save(window, cx)).map_or_else(|| fail(CHANGED_ON_DISK), |op| Err(Waits::Save(op)))
+                code.update(cx, |e, cx| e.save(window, cx)).map_or_else(|| fail(CHANGED_ON_DISK), |op| Err(Waits::Op(op)))
             }
             ("reload_file", _) if !call.agreed && doc.read(cx).sync().dirty() => {
                 fail("not reloaded: the file has unsaved changes here, in another of its tabs or since the core last heard. It knows now: try again, and the user is asked")
             }
-            ("reload_file", _) => {
-                doc.update(cx, |d, cx| d.act(cx, |s| s.reload()));
-                does
-            }
+            ("reload_file", _) => Err(Waits::Op(doc.update(cx, |d, cx| d.act(cx, |s| s.reload_op())))),
             ("keep_buffer", _) if !conflict => done(false),
-            ("keep_buffer", _) => {
-                doc.update(cx, |d, cx| d.act(cx, |s| s.keep_mine()));
-                does
-            }
+            ("keep_buffer", _) => Err(doc.update(cx, |d, cx| d.act(cx, |s| s.keep_op())).map_or(Waits::Settled, Waits::Op)),
             ("markdown_set_view", FileView::Markdown(_)) => {
                 self.show_source(tab_id, args["source"] == true, window, cx);
                 done(true)
@@ -1138,9 +1166,9 @@ impl Surfaces {
             c.tab_id == tab_id
                 && match c.waits {
                     Waits::Open => open,
-                    Waits::Preview => false,   // (preview_changed)
-                    Waits::Save(_) => false,   // (save_over)
-                    Waits::Done(_) => settled, // it had nothing to send, or one command did for two
+                    Waits::Preview => false, // (preview_changed)
+                    Waits::Op(_) => false,   // (op_over)
+                    Waits::Settled => settled,
                     Waits::Text(of) => rev >= of,
                 }
         };
@@ -1174,19 +1202,11 @@ impl Surfaces {
         let Some(asked) = asked else { return self.docs.update(cx, |d, cx| d.on_result(id, result, cx)) };
         let this = cx.weak_entity();
         if !result.ok || asked.what == Doing::Open {
-            let (this, asked) = (this.clone(), asked.clone());
+            let this = this.clone();
             cx.defer(move |cx| drop(this.update(cx, |this, _| this.replied = Some(asked))));
         }
         let ours = self.docs.update(cx, |d, cx| d.on_result(id, result, cx));
-        let done = result.ok.then(|| serde_json::from_str::<Value>(result.data_text()).unwrap_or_default());
-        cx.defer(move |cx| {
-            let _ = this.update(cx, |this, cx| {
-                this.replied = None;
-                if let Some(data) = done {
-                    this.command_done(&asked, data["rev"].as_u64().unwrap_or(0), cx);
-                }
-            });
-        });
+        cx.defer(move |cx| drop(this.update(cx, |this, _| this.replied = None)));
         ours
     }
 
@@ -1196,34 +1216,27 @@ impl Surfaces {
         Some(doc.read(cx).sync()).filter(|s| s.doc_id() == doc_id)
     }
 
-    /// The core did this: the first call that asked for it is answered, and no other.
-    fn command_done(&mut self, asked: &Asked, rev: u64, cx: &App) {
-        let mine = |c: &Call| self.sync_of(c.tab_id, asked.doc_id, cx).filter(|_| c.is(asked)).map(|s| (s.conflict(), s.rev()));
-        let Some((at, (conflict, now))) = self.calls.iter().enumerate().find_map(|(at, c)| Some((at, mine(c)?))) else { return };
-        if asked.what == Doing::Reload && !conflict && now < rev {
-            self.calls[at].waits = Waits::Text(rev);
-            return;
-        }
-        let call = self.calls.remove(at);
-        // (reloaded, but what was typed meanwhile is held)
-        let kept = asked.what == Doing::Reload && conflict;
-        self.answer(&call.id, &if kept { CommandResult::fail(CHANGED_ON_DISK) } else { CommandResult::ok() }, !kept);
-    }
-
-    /// The save is over: who asked for this very one hears how it ended.
-    fn save_over(&mut self, op: u64, end: &SaveEnd) {
-        let Some(at) = self.calls.iter().position(|c| c.waits == Waits::Save(op)) else { return };
-        let call = self.calls.remove(at);
+    /// The save, reload or keep is over: who asked for this very one hears how it ended, once the
+    /// text here (at `rev` now) has it.
+    fn op_over(&mut self, op: u64, end: &OpEnd, rev: u64) {
         let result = match end {
-            SaveEnd::Done => CommandResult::ok(),
-            SaveEnd::Conflict => CommandResult::fail(CHANGED_ON_DISK),
-            SaveEnd::Failed(why) => CommandResult::fail(why),
+            OpEnd::Done(at) if rev < *at => {
+                for call in self.calls.iter_mut().filter(|c| c.waits == Waits::Op(op)) {
+                    call.waits = Waits::Text(*at);
+                }
+                return;
+            }
+            OpEnd::Done(_) => CommandResult::ok(),
+            OpEnd::Conflict => CommandResult::fail(CHANGED_ON_DISK),
+            OpEnd::Failed(why) => CommandResult::fail(why),
         };
-        self.answer(&call.id, &result, result.ok);
+        for call in self.calls.extract_if(.., |c| c.waits == Waits::Op(op)).collect::<Vec<_>>() {
+            self.answer(&call.id, &result, result.ok);
+        }
     }
 
-    /// What `asked` was for came to nothing: only who asked for that hears of it. After an edit the
-    /// core refused, or a snapshot that leaves the text to the user, nothing that waited goes either.
+    /// What `asked` was for came to nothing: what waited for the text to go hears of an edit the core
+    /// refused, or a snapshot that leaves the text to the user ([`Self::op_over`]: the others).
     fn command_failed(&mut self, doc_id: u64, asked: &Asked, event: &SyncEvent, cx: &mut Context<Self>) {
         let (why, held) = match event {
             SyncEvent::Failed(why) => (why.as_str(), false),
@@ -1236,9 +1249,9 @@ impl Surfaces {
 
         let (calls, comparisons): (Vec<Call>, bool) = match &asked.what {
             Doing::Open if !held || goes_on() => return, // (not held: it is opened again, and then they go)
-            Doing::Open | Doing::Edit => (self.calls.extract_if(.., |c| ours.contains(&c.tab_id) && matches!(c.waits, Waits::Done(_))).collect(), !held),
+            Doing::Open | Doing::Edit => (self.calls.extract_if(.., |c| ours.contains(&c.tab_id) && c.waits == Waits::Settled).collect(), !held),
             Doing::Compare(_) => (Vec::new(), true),
-            _ => (self.calls.iter().position(|c| ours.contains(&c.tab_id) && c.is(asked)).map(|at| self.calls.remove(at)).into_iter().collect(), false),
+            _ => return,
         };
         for call in calls {
             self.answer(&call.id, &CommandResult::fail(why), false);
@@ -1514,14 +1527,16 @@ impl Surfaces {
         let options = TerminalOptions { local: row.is_none_or(|t| t.machine == 0), cwd: row.map(|t| t.cwd.clone()).filter(|c| !c.is_empty()).map(PathBuf::from), ..self.terminal.clone() };
         let link = self.link.clone();
         let terminal = cx.new(|cx| TerminalView::new(tab_id, options, move |out| link.send_frame(&out), window, cx).expect("memory for a terminal"));
-        cx.subscribe(&terminal, move |this, _, event, _| {
+        cx.subscribe(&terminal, move |this, _, event, cx| {
             if let TerminalEvent::OpenLink { link, in_tab } = event {
-                this.command(match link {
-                    LinkTarget::Url(url) => json!({ "type": "terminal_link", "tab_id": tab_id, "url": url, "external": !in_tab }),
-                    LinkTarget::File(f) => {
-                        json!({ "type": "show_file", "path": f.path, "line": f.line.unwrap_or(0), "anchor": f.anchor.as_deref().unwrap_or_default(), "session": this.state.session_of(tab_id) })
-                    }
-                });
+                let (text, command) = match link {
+                    LinkTarget::Url(url) => (url.as_str().into(), json!({ "type": "terminal_link", "tab_id": tab_id, "url": url, "external": !in_tab })),
+                    LinkTarget::File(f) => (
+                        f.path.to_string_lossy(),
+                        json!({ "type": "show_file", "path": f.path, "line": f.line.unwrap_or(0), "anchor": f.anchor.as_deref().unwrap_or_default(), "session": this.state.session_of(tab_id) }),
+                    ),
+                };
+                this.open_link(tab_id, &text, command, cx);
             }
         })
         .detach();
@@ -1543,8 +1558,8 @@ impl Surfaces {
         if !known {
             // (once for the document, however many tabs show it)
             cx.subscribe(&doc, |this, doc, event, cx| {
-                if let SyncEvent::SaveOver { op, end } = event {
-                    this.save_over(*op, end);
+                if let SyncEvent::OpOver { op, end } = event {
+                    this.op_over(*op, end, doc.read(cx).sync().rev());
                 }
                 if matches!(event, SyncEvent::Failed(_) | SyncEvent::Conflict)
                     && let Some(asked) = this.replied.take()
@@ -1646,11 +1661,9 @@ impl Surfaces {
         }
         let doc = self.open_doc(path, tab_id, cx);
         let view = cx.new(|cx| MarkdownView::new(doc.clone(), window, cx));
-        cx.subscribe(&view, move |this, _, event, _| match event {
+        cx.subscribe(&view, move |this, _, event, cx| match event {
             // the core asks back what it is (markdown_follow)
-            MarkdownEvent::LinkClicked(url) => {
-                this.command(json!({ "type": "markdown_link", "tab_id": tab_id, "url": url.as_str() }));
-            }
+            MarkdownEvent::LinkClicked(url) => this.open_link(tab_id, url, json!({ "type": "markdown_link", "tab_id": tab_id, "url": url.as_str() }), cx),
             MarkdownEvent::ModeChanged(mode) => {
                 let source = *mode == MarkdownMode::Source;
                 if let Some(file) = this.files.get_mut(&tab_id)
@@ -2923,6 +2936,55 @@ pub mod tests {
         assert_eq!(answers(&desk.sent()), [CHANGED_ON_DISK]);
     }
 
+    // As the save above: the bar's Reload and Keep Mine wait in the same queue as an agent's.
+    #[test]
+    fn reload_file_and_keep_buffer_are_answered_by_their_own_command_and_not_by_one_before_it() {
+        const PATH: &str = "/p/a.rs";
+        let answers = |sent: &[Value]| {
+            let finished = sent.iter().filter(|m| m["type"] == "finished");
+            finished.map(|m| m["result"]["error"].as_str().unwrap_or("ok").to_owned()).collect::<Vec<_>>()
+        };
+        // (doc_reload goes as a window.command)
+        let name = |m: &Value| m["command"]["type"].as_str().or_else(|| m["command"].as_object()?.keys().next().map(String::as_str)).unwrap_or_default().to_owned();
+        let commands = |sent: &[Value]| sent.iter().filter(|m| name(m).starts_with("doc_")).cloned().collect::<Vec<_>>();
+        let names = |sent: &[Value]| commands(sent).iter().map(name).collect::<Vec<_>>();
+        let (ok, failed) = (|| json!({"ok": true, "data": {"rev": 2, "saved_rev": 1}}), |why: &str| json!({"ok": false, "error": why}));
+        let nothing: [&str; 0] = [];
+        for (call, sends, by_user) in [("reload_file", "doc_reload", (|s| s.reload()) as fn(&mut DocSync)), ("keep_buffer", "doc_keep", |s| s.keep_mine())] {
+            for (first, second, says) in [(ok(), ok(), "ok"), (ok(), failed("no permission"), "no permission"), (failed("no permission"), ok(), "ok")] {
+                let mut desk = Desk::new();
+                desk.state(json!([file(6, PATH, "file")]));
+                desk.with(|s, window, cx| drop(s.mount(6, window, cx)));
+                desk.serve();
+                let doc = desk.with(|s, _, cx| s.docs.read(cx).get(PATH, cx).unwrap());
+                desk.types_in(PATH);
+                let edit = commands(&desk.sent());
+                desk.answer(&edit[0], json!({"ok": true, "data": {"rev": 2}}));
+                desk.cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| s.save())));
+                let save = commands(&desk.sent());
+                desk.answer(&save[0], failed("conflict: the file changed"));
+
+                // something is out (a comparison), so that both wait
+                desk.cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| s.compare("disk"))));
+                let compare = commands(&desk.sent());
+                desk.cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, by_user)));
+                desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": 0, "caller": {"kind": "ui"}, "command": {call: {"tab_id": 6}}}));
+                let sent = desk.sent();
+                assert_eq!((commands(&sent).len(), answers(&sent)), (0, vec![]), "{call}: both wait");
+                desk.answer(&compare[0], json!({"ok": true, "data": {"against": "disk", "text": "x"}}));
+                let out = commands(&desk.sent());
+                assert_eq!(names(&out), [sends]);
+                desk.answer(&out[0], first);
+                let sent = desk.sent();
+                assert_eq!(answers(&sent), nothing, "{call}: the first is the user's own");
+                let out = commands(&sent);
+                assert_eq!(names(&out), [sends], "the one that was called for");
+                desk.answer(&out[0], second);
+                assert_eq!(answers(&desk.sent()), [says], "{call}");
+            }
+        }
+    }
+
     // Another link's core has none of an app tab's facts, though nothing of a still one changes.
     #[test]
     #[cfg(target_os = "macos")]
@@ -2993,6 +3055,52 @@ pub mod tests {
         assert_eq!(again["command"]["type"], "doc_compare");
         desk.answer(&again, json!({"ok": false, "error": "the file is gone"}));
         assert_eq!(desk.with(|s, _, _| s.diff_note(8).map(str::to_owned)).as_deref(), Some("the file is gone"));
+    }
+
+    // The first handler that a link matches has it, whatever tab it is in; else it opens as ever.
+    #[test]
+    fn a_link_goes_to_the_mod_that_is_for_it() {
+        let mut desk = Desk::new();
+        let path = desk.dir.path().join("a.md").to_string_lossy().into_owned();
+        desk.state(json!([{"id": 11, "kind": {"markdown_tab": {"path": path}}}, shell(7)]));
+        let opened = Rc::<RefCell<Vec<Value>>>::default();
+        let heard = opened.clone();
+        let surfaces = desk.surfaces.clone();
+        desk.cx.update(|cx| {
+            cx.subscribe(&surfaces, move |_, event, _| {
+                if let SurfacesEvent::OpenModPane { mod_id, pane, session } = event {
+                    heard.borrow_mut().push(json!([mod_id, pane["id"], session]));
+                }
+            })
+            .detach();
+        });
+        let click = |desk: &mut Desk, url: &str| {
+            let (terminal, markdown) = desk.with(|s, window, cx| (s.mount_terminal(7, window, cx), s.mount_markdown(&path, 11, window, cx)));
+            desk.sent();
+            desk.cx.update(|cx| {
+                terminal.update(cx, |_, cx| cx.emit(TerminalEvent::OpenLink { link: LinkTarget::Url(url.into()), in_tab: false }));
+                markdown.update(cx, |_, cx| cx.emit(MarkdownEvent::LinkClicked(url.to_owned().into())));
+            });
+            desk.cx.run_until_parked();
+            (desk.commands().into_iter().map(|m| m["command"].clone()).collect::<Vec<_>>(), opened.take())
+        };
+        let bundle = |mods: Value| json!({"v": 1, "type": "mods.ui_bundle", "mods": mods});
+        let adds = |id: &str, handlers: Value| json!({"id": id, "contributes": {"panes": [{"id": "log", "kind": "gpui"}], "link_handlers": handlers}});
+        let mods = json!([
+            {"id": "plain"},
+            adds("bad", json!([{"id": "a", "pattern": "(", "action": "x"}, {"id": "b", "pattern": r"(\w{100}){100}", "action": "x"}, {"id": "c", "pattern": "x(?=y)", "action": "x"}, {"id": "d", "pattern": "test", "pane": "gone"}, {"id": "e", "pattern": "test"}])),
+            adds("tidy", json!([{"id": "pr", "pattern": r"^https://git\.test/pull/\d+$", "action": "fetch"}, {"id": "all", "pattern": "git.test", "action": "", "pane": "log"}])),
+            adds("late", json!([{"id": "pr", "pattern": "pull", "action": "never"}])),
+        ]);
+        desk.with(|s, _, _| s.set_link_handlers(&bundle(mods)));
+        let action = json!({"type": "mod.action", "mod_id": "tidy", "action_id": "fetch"});
+        let as_ever = |url: &str| vec![json!({"type": "terminal_link", "tab_id": 7, "url": url, "external": true}), json!({"type": "markdown_link", "tab_id": 11, "url": url})];
+        assert_eq!(click(&mut desk, "https://git.test/pull/12"), (vec![action.clone(), action], vec![]));
+        assert_eq!(click(&mut desk, "https://git.test/log"), (vec![], vec![json!(["tidy", "log", 10]), json!(["tidy", "log", 10])]));
+        assert_eq!(click(&mut desk, "https://a.test"), (as_ever("https://a.test"), vec![]), "none is for it, nor any that cannot be read");
+        // they are no longer running
+        desk.with(|s, _, _| s.set_link_handlers(&bundle(json!([]))));
+        assert_eq!(click(&mut desk, "https://git.test/pull/12"), (as_ever("https://git.test/pull/12"), vec![]));
     }
 
     #[test]

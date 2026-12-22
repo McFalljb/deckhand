@@ -78,16 +78,17 @@ declare module "deckhand-ui" {
    */
   export const TableState: { (columns: Array<string>, widths: Array<number>, numeric?: Array<string>): TableState; new: (columns: Array<string>, widths: Array<number>, numeric?: Array<string>) => TableState };
   /**
-   * A named value that is edited where it is shown, by an `InlineEditRow`.
+   * A named value that is edited where it is shown, by an `InlineEditRow`. `cancel()` ends the edit, unsaved, and leaves what is open over it.
    */
   export interface InlineEditState { readonly __gpuiComponentState: unique symbol;
     value(): string;
     set_value(value: string): void;
     edit(): void;
+    cancel(): void;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * A named value that is edited where it is shown, by an `InlineEditRow`.
+   * A named value that is edited where it is shown, by an `InlineEditRow`. `cancel()` ends the edit, unsaved, and leaves what is open over it.
    */
   export const InlineEditState: { (label: string, value: string): InlineEditState; new: (label: string, value: string) => InlineEditState };
   /**
@@ -104,18 +105,19 @@ declare module "deckhand-ui" {
    */
   export const PaletteState: { (): PaletteState; new: () => PaletteState };
   /**
-   * Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty.
+   * Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty; so does `close()`, with every layer over it. `dismiss()` ends this one alone and asks nothing.
    */
   export interface OverlayState { readonly __gpuiComponentState: unique symbol;
     open(): void;
     is_open(): boolean;
     set_dirty(dirty: boolean): void;
     close(): void;
+    dismiss(): void;
     commit(): boolean;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty.
+   * Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty; so does `close()`, with every layer over it. `dismiss()` ends this one alone and asks nothing.
    */
   export const OverlayState: { (kind: "modal" | "sheet"): OverlayState; new: (kind: "modal" | "sheet") => OverlayState };
   /**

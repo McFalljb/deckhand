@@ -175,9 +175,9 @@ impl OverlayStack {
         }
     }
 
-    /// Takes out one layer whose owner is gone, and leaves the ones above it. A question about a
-    /// draft that went with it goes too.
-    fn remove(&mut self, id: OverlayId) -> Option<Overlay> {
+    /// Takes out this one layer, whatever it holds, and leaves the ones above it: its owner is done
+    /// with it, or gone. A question about a draft that went with it goes too.
+    pub fn dismiss(&mut self, id: OverlayId) -> Option<Overlay> {
         let layer = self.layers.remove(self.position(id)?);
         self.discard = self.discard.filter(|d| self.loses_draft(*d));
         self.check();
@@ -268,12 +268,13 @@ impl Overlays {
         self.change(Some(id), window, cx, |stack| stack.commit(id))
     }
 
-    /// Takes out the layer of an owner that was dropped while it was open. The focus moves only if
-    /// it was in there, to somewhere that is still drawn.
-    pub fn release(&mut self, id: OverlayId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes out this one layer, whatever it holds, and nothing above it: its owner is done with it, or
+    /// was dropped while it was open. The focus moves only if it was in there, to somewhere that is
+    /// still drawn. (One the user leaves: [`Self::request_close`], which asks about a draft.)
+    pub fn dismiss(&mut self, id: OverlayId, window: &mut Window, cx: &mut Context<Self>) {
         let above = self.stack.position(id).and_then(|i| self.stack.layers.get(i + 1)).map(|l| l.id);
         let asked = self.stack.discard;
-        let (Some(layer), Some(gone)) = (self.stack.remove(id), self.focus.remove(&id)) else { return };
+        let (Some(layer), Some(gone)) = (self.stack.dismiss(id), self.focus.remove(&id)) else { return };
         if asked.is_some() {
             if self.stack.discard.is_none() {
                 if let Some(handle) = self.discard_focus.restore.take() {
@@ -425,7 +426,7 @@ mod tests {
         let row = stack.open(InlineEdit);
         stack.set_dirty(row, true);
         assert_eq!(stack.request_close(form), ConfirmDiscard(form));
-        assert!(stack.remove(row).is_some());
+        assert!(stack.dismiss(row).is_some());
         assert_eq!(stack.discard_prompt(), None);
         assert_eq!(stack.escape(), Closed(form));
     }
@@ -443,7 +444,7 @@ mod tests {
             Close(usize),
             Discard,
             Commit(usize),
-            Remove(usize),
+            Dismiss(usize),
         }
         const OPS: [Op; 13] = [
             Op::Open(Modal),
@@ -457,8 +458,8 @@ mod tests {
             Op::Discard,
             Op::Commit(0),
             Op::Commit(1),
-            Op::Remove(0),
-            Op::Remove(1),
+            Op::Dismiss(0),
+            Op::Dismiss(1),
         ];
 
         let (mut reached, mut commits) = (HashSet::new(), HashSet::new());
@@ -475,7 +476,7 @@ mod tests {
                             stack.open(kind);
                             None
                         }
-                        Op::Dirty(i) | Op::Close(i) | Op::Commit(i) | Op::Remove(i) if at(i).is_none() => continue,
+                        Op::Dirty(i) | Op::Close(i) | Op::Commit(i) | Op::Dismiss(i) if at(i).is_none() => continue,
                         Op::Dirty(i) => {
                             stack.set_dirty(at(i).unwrap(), true);
                             None
@@ -499,9 +500,10 @@ mod tests {
                             commits.insert(std::mem::discriminant(&outcome));
                             None
                         }
-                        Op::Remove(i) => {
-                            stack.remove(at(i).unwrap());
-                            assert_eq!(stack.layers().len(), before.layers().len() - 1);
+                        Op::Dismiss(i) => {
+                            stack.dismiss(at(i).unwrap());
+                            let others: Vec<Overlay> = before.layers().iter().copied().filter(|l| Some(l.id) != at(i)).collect();
+                            assert_eq!(stack.layers(), others, "{path:?} {op:?}");
                             None
                         }
                     };
@@ -510,7 +512,7 @@ mod tests {
                     for lost in before.layers().iter().filter(|l| l.dirty && !stack.is_open(l.id)) {
                         let meant = match op {
                             Op::Discard => before.discard_prompt().is_some(),
-                            Op::Commit(i) | Op::Remove(i) => at(i) == Some(lost.id),
+                            Op::Commit(i) | Op::Dismiss(i) => at(i) == Some(lost.id),
                             Op::Close(i) => at(i) == Some(lost.id) && lost.kind == InlineEdit,
                             Op::Escape | Op::Open(InlineEdit) => before.top() == Some(lost) && lost.kind == InlineEdit,
                             _ => false,

@@ -108,6 +108,11 @@ pub enum Step {
     ReplaceInFile(String),
     ResultFile(String),
     StateJson(String),
+    Dump(String),
+    ViewFile {
+        selector: String,
+        name: String,
+    },
     Quit {
         /// `quit_window`: a separate core runs on.
         keep_core: bool,
@@ -220,6 +225,16 @@ fn step_of(verb: &str, rest: &str) -> Option<Step> {
         "replace_in_file" => Some(Step::ReplaceInFile(rest.to_string())),
         "result_file" => Some(Step::ResultFile(args.first()?.to_string())),
         "state_json" => Some(Step::StateJson(args.first()?.to_string())),
+        "dump" => Some(Step::Dump(args.first()?.to_string())),
+        "view_file" => Some(Step::ViewFile { selector: args.first()?.to_string(), name: args.get(1)?.to_string() }),
+        "app_open" => {
+            let mut argv: Vec<String> = args.iter().map(ToString::to_string).collect();
+            let program = argv.first_mut()?;
+            if program.contains('/') {
+                *program = std::env::current_dir().ok()?.join(&*program).display().to_string();
+            }
+            Some(Step::Command { caller: ScriptCaller::Script, json: serde_json::json!({ "type": "new_app_tab", "argv": argv }).to_string(), background: false })
+        }
         "quit" => Some(Step::Quit { keep_core: false }),
         "quit_window" => Some(Step::Quit { keep_core: true }),
         _ if is_check(verb) => Some(Step::Check { verb: verb.into(), rest: rest.into() }),
@@ -366,6 +381,8 @@ pub trait ScriptHost {
 
     /// `get_state`'s data, with what the steps before did in it.
     fn state(&mut self) -> Value;
+    /// The view the window has of the core's under this selector, as the core wrote it.
+    fn view(&mut self, selector: &str) -> Option<String>;
     /// The visible text of the terminal with the keyboard.
     fn screen_text(&mut self) -> String;
     /// Every text the last frame drew.
@@ -822,6 +839,11 @@ impl Driver {
                 let text = host.state().to_string();
                 return self.write_out(&format!("{name}.json"), &text);
             }
+            Step::Dump(name) => return self.write_out(&format!("{name}.txt"), &host.screen_text()),
+            Step::ViewFile { selector, name } => {
+                let Some(text) = host.view(selector) else { return Ran::Failed(format!("view_file: no view {selector}")) };
+                return self.write_out(&format!("{name}.json"), &text);
+            }
             Step::Quit { keep_core } => return Ran::Quit { keep_core: *keep_core },
             Step::Host { verb, rest } => {
                 let rest = self.expand(rest, host);
@@ -943,6 +965,11 @@ impl Driver {
                     _ => json_path(self.last_finished.as_ref(), path),
                 };
                 if got == want { Ok(format!("{path} = {got}")) } else { Err(format!("{path}: got {got:?}, want {want:?}")) }
+            }
+            "assert_view" => {
+                let rest = self.expand(rest, host);
+                let (selector, want) = split(rest.trim());
+                if host.view(selector).is_some_and(|text| text.contains(want)) { Ok(format!("view {selector} has {want}")) } else { Err(format!("view {selector} has no {want}")) }
             }
             "assert_screen" | "assert_not_screen" => has(host.screen_text().contains(rest), verb == "assert_screen", format!("{verb} {rest:?}")),
             "assert_drawn" | "assert_not_drawn" => has(host.drawn_texts().iter().any(|t| t.contains(rest)), verb == "assert_drawn", format!("{verb} {rest:?}")),
@@ -1222,7 +1249,10 @@ mod tests {
         assert_eq!(parse_step("clicknode row:a 2 shift"), click("row:a 2 shift"));
         assert_eq!(parse_step("waitstate 500 a.b two words"), Step::WaitState { path: text("a.b"), want: text("two words"), timeout: ms(500) });
         assert_eq!(parse_step("waitfor 42"), Step::WaitFor { text: text("42"), timeout: ms(30_000) }, "a lone number is the text");
-        for bad in ["wait soon", "click 4", "waitstate 5", "key", "clicknode"] {
+        let argv = std::env::current_dir().unwrap().join("build/fake-app").display().to_string();
+        let open = json!({"type": "new_app_tab", "argv": [argv, "--exit", "75"]}).to_string();
+        assert_eq!(parse_step("app_open build/fake-app --exit 75"), Step::Command { caller: ScriptCaller::Script, json: open, background: false });
+        for bad in ["wait soon", "click 4", "waitstate 5", "key", "clicknode", "app_open", "dump", "view_file tools"] {
             assert!(matches!(parse_step(bad), Step::Bad(_)), "{bad}");
         }
         assert_eq!(parse("\n  # a comment\n\n wait 5 \n")[0].number, 4);
@@ -1303,6 +1333,9 @@ mod tests {
         fn request_frame(&mut self) {}
         fn state(&mut self) -> Value {
             self.state.clone()
+        }
+        fn view(&mut self, selector: &str) -> Option<String> {
+            (selector == "tools").then(|| r#"{"items":["notes"]}"#.into())
         }
         fn screen_text(&mut self) -> String {
             self.screen.clone()
@@ -1442,6 +1475,9 @@ assert_not_file {note} three
 shot sub/one
 state_json state
 result_file result
+dump screen
+assert_view tools "items":["notes"]
+view_file tools view
 quit_window
 "#,
             note = note.display()
@@ -1474,7 +1510,7 @@ quit_window
         let over = host.play(&mut driver);
         assert_eq!(host.failures(), Vec::<&str>::new());
         assert_eq!(over, Next::Quit { status: 0, keep_core: true });
-        assert_eq!(host.log.last().unwrap(), "done: 16 asserts, 0 failed");
+        assert_eq!(host.log.last().unwrap(), "done: 17 asserts, 0 failed");
         assert_eq!(driver.tick(&mut host), over, "it stays over");
 
         let sent = |i: usize| (host.sent[i].0, host.sent[i].1.to_string());
@@ -1495,6 +1531,8 @@ quit_window
         assert_eq!(host.shots, [dir.join("build/shots/sub/one.png")]);
         assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(dir.join("build/state.json")).unwrap()).unwrap(), host.state);
         assert!(fs::read_to_string(dir.join("build/result.json")).unwrap().contains("[1,2]"));
+        assert_eq!(fs::read_to_string(dir.join("build/screen.txt")).unwrap(), "$ ready");
+        assert_eq!(fs::read_to_string(dir.join("build/view.json")).unwrap(), r#"{"items":["notes"]}"#);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1521,6 +1559,8 @@ await_bg 10
 web_assert ok
 assert_toast Lost
 assert_nonsense 1
+assert_view tools other
+view_file nothing view
 frobnicate
 wait soon
 key f99
@@ -1545,6 +1585,8 @@ quit";
             "ASSERT FAILED await_bg: no pi_command_bg",
             "ASSERT FAILED assert_toast: no toast",
             "ASSERT FAILED unknown script step \"assert_nonsense\"",
+            "ASSERT FAILED view tools has no other",
+            "ASSERT FAILED view_file: no view nothing",
             "ASSERT FAILED unknown script step \"frobnicate\"",
             "ASSERT FAILED cannot read \"wait soon\"",
             "ASSERT FAILED key: unknown key \"f99\"",
@@ -1553,7 +1595,7 @@ quit";
         for (got, want) in failures.iter().zip(want) {
             assert!(got.starts_with(want), "{got} is not {want}");
         }
-        assert_eq!(host.log.last().unwrap(), "done: 6 asserts, 19 failed");
+        assert_eq!(host.log.last().unwrap(), "done: 7 asserts, 21 failed");
         // eventually, the two waits, two missing elements, the command that never finishes
         let least = ms(200 + 100 + 100) + ELEMENT_WAIT * 2 + FINISH_WAIT;
         let took = host.now.duration_since(started);

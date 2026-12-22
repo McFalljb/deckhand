@@ -5,14 +5,18 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use deckhand_core_client::env::{Env, Hook};
+use deckhand_terminal::StreamState;
+use deckhand_wire::facts::WindowFacts;
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
 use deckhand_wire::result::CommandResult;
+use deckhand_wire::{Frame, Kind};
 use gpui_kit::base::test_support::{self, ElementSnapshot};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, PlatformInput, WeakEntity, Window};
@@ -27,16 +31,44 @@ const CORE_WAIT: Duration = Duration::from_secs(20);
 /// Between two looks at the bridge's queue.
 const LOOK: Duration = Duration::from_millis(1);
 
+/// `frames off` holds no longer than this: what waits for a frame would wait for ever.
+const FRAMES_OFF_MAX: Duration = Duration::from_secs(90);
+/// Between two frames of a window that macOS gives none.
+const COVERED_FRAME: Duration = Duration::from_millis(33);
+/// How long a step waits for every terminal's text.
+const TERMINALS_WAIT: Duration = Duration::from_secs(10);
+
+/// How a script has the window (`window back`, `hide`).
+#[derive(Clone, Copy)]
+struct Seen {
+    active: bool,
+    hidden: bool,
+}
+
 /// What the app keeps for a script.
 #[derive(Default)]
 pub struct Script {
     pub frames: Rc<Cell<u64>>,
+    /// None: no script plays
+    seen: Option<Seen>,
+    /// `frames off`: the steps draw nothing until then
+    frames_off: Option<Instant>,
+    /// a step that waits for something of the window's: until when, and the frames its app had shown
+    waits: Option<(Instant, u64)>,
     last_id: u64,
     results: HashMap<u64, Value>,
     finished: HashMap<u64, Value>,
 }
 
 impl Script {
+    /// While a script plays, the window is in front and shown until a step says otherwise, whatever
+    /// covers it on this screen: tabs off screen have no terminal to read.
+    pub fn set_seen(&self, facts: &mut WindowFacts) {
+        if let Some(Seen { active, hidden }) = self.seen {
+            (facts.active, facts.hidden) = (active, hidden);
+        }
+    }
+
     /// A command's result, or the end of one that was pending; true: it was a script's command.
     pub fn heard(&mut self, id: &str, result: &CommandResult, finished: bool) -> bool {
         let Some(id) = id.strip_prefix(ID_PREFIX).and_then(|id| id.parse().ok()) else { return false };
@@ -51,6 +83,10 @@ impl Script {
 pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, queue: Arc<BridgeQueue>, cx: &mut App) {
     let Some(driver) = Driver::from_env(env) else { return };
     let data_dir = env.hook(Hook::DataDir);
+    if let Some(app) = app.upgrade() {
+        Desk { cx, window, app, queue: queue.clone(), data_dir: data_dir.clone() }.see(|seen| *seen = Seen { active: true, hidden: false });
+    }
+    draw_covered(window, app.clone(), cx);
     autotest::spawn(driver, cx, move |driver, cx| {
         let next = tick(driver, window, &app, &queue, &data_dir, cx);
         if let Next::Quit { status, .. } = next {
@@ -59,6 +95,30 @@ pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, q
             std::process::exit(status);
         }
         next
+    })
+    .detach();
+}
+
+/// macOS gives a window that something covers no frames, and what is not drawn is not there: a new
+/// tab would never get the keyboard. While a script plays such a window is drawn here, but for what the
+/// script itself hid.
+fn draw_covered(window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, cx: &App) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(COVERED_FRAME).await;
+            let drawn = window.update(cx, |_, window, cx| {
+                let hidden = app.upgrade().is_none_or(|app| {
+                    let script = &app.read(cx).script;
+                    script.frames_off.is_some() || script.seen.is_some_and(|seen| seen.hidden)
+                });
+                if !hidden && !window.is_visible() {
+                    window.draw(cx).clear(cx);
+                }
+            });
+            if drawn.is_err() {
+                return; // it closed
+            }
+        }
     })
     .detach();
 }
@@ -90,13 +150,118 @@ impl Desk<'_> {
         self.window.update(self.cx, |_, window, cx| f(window, cx)).ok()
     }
 
-    /// ...once it is drawn as things are now: macOS gives a window that is covered no frames.
+    /// ...once it is drawn as things are now: macOS gives a window that is covered no frames. While
+    /// `frames off` holds it stays as it was last drawn.
     fn in_drawn<T>(&mut self, f: impl FnOnce(&mut Window) -> T) -> Option<T> {
+        let off = self.app.read(self.cx).script.frames_off;
+        if off.is_some_and(|until| self.now() >= until) {
+            self.app.update(self.cx, |app, _| app.script.frames_off = None);
+            self.log(&format!("TIMEOUT: frames off for {FRAMES_OFF_MAX:?}, and the script did not move on"));
+        }
+        let drawn = self.app.read(self.cx).script.frames_off.is_none();
         self.in_window(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
+            if drawn {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
             f(window)
         })
+    }
+
+    /// Changes how the script has the window, and tells the app as macOS would.
+    fn see(&mut self, change: impl FnOnce(&mut Seen)) {
+        let app = self.app.clone();
+        self.in_window(|window, cx| {
+            app.update(cx, |app, cx| {
+                change(app.script.seen.get_or_insert(Seen { active: true, hidden: false }));
+                app.window_changed(window, cx);
+            })
+        });
+    }
+
+    /// Again next frame until it is Ok, for `most` at most from the step's first look.
+    fn wait(&mut self, most: Duration, look: Result<(), String>) -> HostStep {
+        let now = self.now();
+        self.app.update(self.cx, |app, _| {
+            let (until, _) = *app.script.waits.get_or_insert((now + most, 0));
+            if look.is_err() && now < until {
+                return HostStep::Again;
+            }
+            app.script.waits = None;
+            look.map_or_else(|why| HostStep::Failed(format!("TIMEOUT: {why}")), |()| HostStep::Done)
+        })
+    }
+
+    /// Logs a number for every terminal's text, scrollback, colours and modes, the same for two copies of one. Those
+    /// off screen are the core's as they are now.
+    fn screen_hashes(&mut self) -> HostStep {
+        let Some(surfaces) = self.app.read(self.cx).surfaces.clone() else { return HostStep::Failed("no terminals here".into()) };
+        self.request_frame(); // the ones on screen are read as they are drawn
+        let hashes = self.in_window(|window, cx| {
+            let tabs = surfaces.read(cx).terminal_tabs();
+            let hash = |tab| {
+                let (terminal, on_screen) = surfaces.update(cx, |s, cx| s.watch_terminal(tab, window, cx));
+                terminal.update(cx, |t, cx| {
+                    // off screen it reads on when a frame comes: an empty one
+                    for _ in 0..500 {
+                        if on_screen || !t.stream().has_work() || !t.on_frame(&Frame { channel: t.channel(), kind: Kind::Data as u8, payload: &[] }, cx) {
+                            break;
+                        }
+                    }
+                    if t.state() != StreamState::Live || t.stream().has_work() {
+                        return Err(format!("tab {tab}'s terminal is {:?}, not all of it read", t.state()));
+                    }
+                    let text = t.terminal().and_then(|t| Some((t.cols(), t.rows(), t.vt_replay().ok()?))).ok_or("a terminal without text")?;
+                    let mut hash = DefaultHasher::new();
+                    text.hash(&mut hash);
+                    Ok(format!("screen_hash {tab} view {:x}", hash.finish()))
+                })
+            };
+            tabs.into_iter().map(hash).collect::<Result<Vec<_>, _>>()
+        });
+        match hashes.unwrap_or_else(|| Err("the window closed".into())) {
+            Ok(lines) => {
+                lines.iter().for_each(|line| self.log(line));
+                self.wait(TERMINALS_WAIT, Ok(()))
+            }
+            Err(why) => self.wait(TERMINALS_WAIT, Err(why)),
+        }
+    }
+
+    /// `app_waitframe [N] [MS]`, `app_waitstatus STATUS [MS]`, `assert_app_pixel X Y RRGGBB` of the app
+    /// on screen, else the last one opened.
+    fn app_step(&mut self, verb: &str, args: &[&str]) -> HostStep {
+        let number = |i: usize| args.get(i).and_then(|n| n.parse::<f32>().ok());
+        let most = Duration::from_millis(number(1).unwrap_or(5000.) as u64);
+        let app = self.app.read(self.cx).surfaces.as_ref().and_then(|s| s.read(self.cx).script_app(self.cx));
+        let Some(app) = app else { return self.wait(most, Err(format!("{verb}: no app tab"))) };
+        let (status, shown) = (app.read(self.cx).status().name(), app.read(self.cx).surface().map_or(0, |s| s.ring().presented()));
+        match (verb, args) {
+            ("app_waitframe", _) => {
+                let until = self.now() + most;
+                let (_, from) = self.app.update(self.cx, |app, _| *app.script.waits.get_or_insert((until, shown)));
+                let want = from + number(0).unwrap_or(1.) as u64;
+                self.wait(most, if shown >= want { Ok(()) } else { Err(format!("app_waitframe: {shown} frames shown, want {want} ({status})")) })
+            }
+            ("app_waitstatus", [want, ..]) => self.wait(most, if status == *want { Ok(()) } else { Err(format!("app_waitstatus: got {status}, want {want}")) }),
+            ("assert_app_pixel", [_, _, want]) => {
+                let (Some(x), Some(y), Ok(want)) = (number(0), number(1), u32::from_str_radix(want, 16)) else { return HostStep::Failed("assert_app_pixel X Y RRGGBB".into()) };
+                let pixel = app.read(self.cx).surface().and_then(|slot| {
+                    let ring = slot.ring();
+                    let (_, _, scale) = ring.size()?;
+                    ring.read([(x * scale) as u32, (y * scale) as u32, 1, 1])
+                });
+                let Some([b, g, r, _]) = pixel.as_deref() else { return HostStep::Failed("assert_app_pixel: nothing is shown there".into()) };
+                let [_, wr, wg, wb] = want.to_be_bytes();
+                let got = format!("{r:02x}{g:02x}{b:02x}");
+                if [(r, wr), (g, wg), (b, wb)].iter().any(|(got, want)| got.abs_diff(*want) > 8) {
+                    return HostStep::Failed(format!("assert_app_pixel {}: got {got}", args.join(" ")));
+                }
+                self.log(&format!("assert ok: pixel {x},{y} = {got}"));
+                HostStep::Held
+            }
+            _ => HostStep::Failed(format!("{verb}: it lacks something")),
+        }
     }
 
     /// Hands on what the core sends until `done` has something, or it takes too long.
@@ -108,7 +273,7 @@ impl Desk<'_> {
             }
             match self.queue.try_next() {
                 Some(event) => self.app.update(self.cx, |app, cx| app.on_bridge(event, cx)),
-                None if Instant::now() >= deadline => return None,
+                None if self.queue.is_over() || Instant::now() >= deadline => return None,
                 None => std::thread::sleep(LOOK),
             }
         }
@@ -130,7 +295,8 @@ impl Desk<'_> {
         self.until(|app| app.script.results.remove(&id)).unwrap_or_else(|| json!({ "ok": false, "error": "the core did not answer" }))
     }
 
-    /// The core ends as it would in the user's own quit, confirmed; until its link is gone.
+    /// The core ends as it would in the user's own quit, confirmed; until its link is gone, the last of
+    /// it to go.
     fn quit_core(&mut self) {
         let quit = self.submit(ScriptCaller::Ui, &json!({ "type": "quit" }));
         let mut result = self.result(quit);
@@ -176,10 +342,19 @@ impl ScriptHost for Desk<'_> {
         self.result(asked)["data"].take()
     }
 
+    fn view(&mut self, selector: &str) -> Option<String> {
+        self.app.read(self.cx).shell().read(self.cx).views().get(selector).map(|view| view.text.clone())
+    }
+
     fn screen_text(&mut self) -> String {
-        let app = self.app.read(self.cx);
-        let surfaces = app.surfaces.as_ref().map(|s| s.read(self.cx));
-        let terminal = surfaces.and_then(|s| s.terminal(s.active_tab())).and_then(|t| t.read(self.cx).terminal());
+        self.request_frame(); // it is read as it is drawn
+        let Some(surfaces) = self.app.read(self.cx).surfaces.clone() else { return String::new() };
+        let tab = surfaces.read(self.cx).active_tab();
+        if !surfaces.read(self.cx).terminal_tabs().contains(&tab) {
+            return String::new();
+        }
+        let watched = self.in_window(|window, cx| surfaces.update(cx, |s, cx| s.watch_terminal(tab, window, cx)));
+        let terminal = watched.as_ref().and_then(|(t, _)| t.read(self.cx).terminal());
         terminal.and_then(|t| t.plain_text().ok()).map(|text| String::from_utf8_lossy(&text).into_owned()).unwrap_or_default()
     }
 
@@ -267,7 +442,32 @@ impl ScriptHost for Desk<'_> {
     }
 
     fn step(&mut self, verb: &str, rest: &str) -> HostStep {
-        // the core's own test steps
+        let args: Vec<&str> = rest.split_whitespace().collect();
+        match (verb, &args[..]) {
+            ("window", [side @ ("back" | "front")]) => self.see(|seen| seen.active = *side == "front"),
+            ("hide", []) => {
+                self.cx.hide();
+                self.see(|seen| seen.hidden = true);
+            }
+            ("unhide", []) => {
+                unhide();
+                self.see(|seen| seen.hidden = false);
+            }
+            ("frames", [on @ ("on" | "off")]) => {
+                let until = self.now() + FRAMES_OFF_MAX;
+                self.app.update(self.cx, |app, _| app.script.frames_off = (*on == "off").then_some(until));
+            }
+            ("screen_hashes", []) => return self.screen_hashes(),
+            ("app_waitframe" | "app_waitstatus" | "assert_app_pixel", _) => return self.app_step(verb, &args),
+            _ => return self.core_step(verb, rest),
+        }
+        HostStep::Done
+    }
+}
+
+impl Desk<'_> {
+    /// The core's own test steps.
+    fn core_step(&mut self, verb: &str, rest: &str) -> HostStep {
         if !matches!(verb, "jobs_clock" | "detach_window" | "attach_window") {
             return HostStep::Unknown;
         }
@@ -275,5 +475,27 @@ impl ScriptHost for Desk<'_> {
         let asked = self.send(|id| json!({ "v": PROTOCOL_VERSION, "type": "script.core", "id": id, "line": line.trim() }).to_string());
         let result = self.result(asked);
         if result["ok"] == true { HostStep::Done } else { HostStep::Failed(format!("{line}, in the core: {}", result["error"])) }
+    }
+}
+
+/// Shows the hidden app again, and leaves the keyboard where it is ([`App::activate`] would not).
+fn unhide() {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CStr, c_char, c_void};
+        #[link(name = "objc")]
+        unsafe extern "C" {
+            fn objc_getClass(name: *const c_char) -> *mut c_void;
+            fn sel_registerName(name: *const c_char) -> *mut c_void;
+            fn objc_msgSend();
+        }
+        // SAFETY: on the main thread, as every step; both methods take nothing, and return the shared
+        // application and nothing.
+        unsafe {
+            let send: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+            let name = |name: &CStr| sel_registerName(name.as_ptr());
+            let app = send(objc_getClass(c"NSApplication".as_ptr()), name(c"sharedApplication"));
+            send(app, name(c"unhideWithoutActivation"));
+        }
     }
 }

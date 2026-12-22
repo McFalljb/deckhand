@@ -893,8 +893,11 @@ impl DeckhandApp {
         }
     }
 
-    fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut facts = window_facts(window);
+        #[cfg(all(feature = "test-hooks", unix))]
+        self.script.set_seen(&mut facts);
+        let visible = !facts.hidden;
         if let Some(surfaces) = &self.surfaces {
             let theirs = surfaces.read(cx).window_facts(cx);
             (facts.frames_service, facts.frames_device, facts.unsaved) = (theirs.frames_service, theirs.frames_device, theirs.unsaved);
@@ -902,7 +905,7 @@ impl DeckhandApp {
         }
         self.link.set_facts(|f| *f = facts);
         if let Some(places) = &self.places {
-            places.set_window_visible(window.is_visible(), cx);
+            places.set_window_visible(visible, cx);
         }
         self.follow_focus(window, cx);
     }
@@ -1758,6 +1761,13 @@ impl BridgeQueue {
         self.lock().closed
     }
 
+    /// Closed, and all of it handed on: nothing comes any more.
+    #[cfg(all(feature = "test-hooks", unix))]
+    pub fn is_over(&self) -> bool {
+        let st = self.lock();
+        st.closed && st.events.is_empty()
+    }
+
     /// Waits d, or until the queue closes.
     fn pause(&self, d: Duration) {
         let _ = self.changed.wait_timeout_while(self.lock(), d, |st| !st.closed);
@@ -1949,16 +1959,20 @@ enum Pumped {
 }
 
 /// Hands the link's frames to the UI until it ends; with state_by, until the core's state came,
-/// at the latest then. Blocks in the transport's Condvar: nothing polls.
+/// at the latest then. Blocks in the transport's Condvar: nothing polls. After the core's quit it reads
+/// on until the core is gone: the answer to the command that made it quit comes behind the request.
 #[cfg(unix)]
 fn pump(tx: &BridgeQueue, transport: &Transport, state_by: Option<Instant>) -> Pumped {
+    let mut quitting = false;
     loop {
+        let state_by = state_by.filter(|_| !quitting);
         let wait = state_by.map_or(LINK_IDLE_WAIT, |at| at.saturating_duration_since(Instant::now()));
         let batch = match transport.recv_timeout(wait) {
             Ok(Some(first)) => gather_batch(transport, first),
             Ok(None) if state_by.is_some_and(|at| Instant::now() >= at) => return Pumped::Lost("none within 15 s".into()),
             Ok(None) => continue,
             Err(CloseReason::Local) => return Pumped::Stopped,
+            Err(_) if quitting => return Pumped::Stopped,
             Err(reason) => return Pumped::Lost(format!("the core link ended: {}", reason.text())),
         };
         let mut state = false;
@@ -1966,6 +1980,7 @@ fn pump(tx: &BridgeQueue, transport: &Transport, state_by: Option<Instant>) -> P
         for frame in &batch {
             match link_news(frame) {
                 Some(LinkNews::State) => state = true,
+                Some(LinkNews::Quit) => quitting = true,
                 Some(LinkNews::Last) => last = true,
                 None => {}
             }
@@ -1973,7 +1988,7 @@ fn pump(tx: &BridgeQueue, transport: &Transport, state_by: Option<Instant>) -> P
         if !tx.push(BridgeEvent::Frames(batch)) || last {
             return Pumped::Stopped;
         }
-        if state && state_by.is_some() {
+        if state && state_by.is_some() && !quitting {
             return Pumped::State;
         }
     }
@@ -1999,7 +2014,9 @@ fn gather_batch(transport: &Transport, first: OwnedFrame) -> Vec<OwnedFrame> {
 #[cfg(unix)]
 enum LinkNews {
     State,
-    /// quit or viewed_from: this link is this window's last
+    /// the core ends, or let this window go: this link is this window's last
+    Quit,
+    /// viewed_from: so is this one, and the window lets it go
     Last,
 }
 
@@ -2014,7 +2031,11 @@ fn link_news(frame: &OwnedFrame) -> Option<LinkNews> {
     }
     match CoreMsg::parse(text).ok()? {
         CoreMsg::ViewFull { .. } => Some(LinkNews::State),
-        CoreMsg::WindowRequest { request, .. } if matches!(request.op, WindowOp::Quit | WindowOp::ViewedFrom) => Some(LinkNews::Last),
+        CoreMsg::WindowRequest { request, .. } => match request.op {
+            WindowOp::Quit => Some(LinkNews::Quit),
+            WindowOp::ViewedFrom => Some(LinkNews::Last),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -2274,6 +2295,26 @@ mod link_tests {
         let mut dialer = ScriptedDialer::new(|n| if n == 0 { says_and_drops(&[VIEW_FULL, &QUIT.replace("\"quit\"", "\"sound\"")]) } else { says_and_drops(&[QUIT]) });
         bridge_events(&mut dialer);
         assert_eq!(dialer.dials.len(), 2);
+    }
+
+    // The core tells the window to quit before it answers the quit command: what comes until it closes
+    // the link is still handed on.
+    #[test]
+    fn a_quits_answer_is_heard_after_it() {
+        let (link, mut core) = core_that_said(&[VIEW_FULL, QUIT]);
+        let answered = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100)); // (never one batch with the quit)
+            let mut answer = Vec::new();
+            deckhand_wire::frame::encode(&mut answer, JSON_CHANNEL, Kind::Data, br#"{"type":"result","id":"q","request_id":1,"result":{"ok":true}}"#);
+            core.write_all(&answer)
+        });
+        let queue = BridgeQueue::new();
+        let mut only = Some(link);
+        run_bridge(&queue, &mut ScriptedDialer::new(|_| only.take().ok_or_else(|| dial_error("dialled again", true))));
+        queue.finish();
+        answered.join().unwrap().unwrap();
+        let heard = std::iter::from_fn(|| queue.try_next()).any(|event| matches!(event, BridgeEvent::Frames(frames) if frames.iter().any(|f| f.payload.starts_with(br#"{"type":"result""#))));
+        assert!(heard);
     }
 
     // Another viewer took the core, or it went for good: the socket and its threads go with the last
@@ -3481,6 +3522,11 @@ mod link_tests {
                     "quit" if command.get("confirm").is_none() => json!({"ok": false, "error": "confirm", "needs_confirmation": {"token": "t", "summary": "Quit?"}}),
                     _ => json!({"ok": true}),
                 };
+                if command["confirm"] == "t" {
+                    // as serve.odin's platform.quit: the window is told before the command is answered
+                    say(serde_json::from_str(QUIT).unwrap());
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 say(json!({"type": "result", "id": message["id"], "request_id": 7, "result": result}));
                 match command["type"].as_str().unwrap() {
                     "get_state" => continue,
@@ -3503,11 +3549,15 @@ mod link_tests {
         let mut driver = crate::autotest::Driver::new("scene.txt", script);
         let deadline = Instant::now() + Duration::from_secs(20);
         let over = loop {
-            assert!(Instant::now() < deadline, "the script hangs");
+            let turn = Instant::now();
+            assert!(turn < deadline, "the script hangs");
             draw(&mut cx, handle);
             match cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view.downgrade(), &queue, "/data", cx)) {
                 crate::autotest::Next::Frame | crate::autotest::Next::At(_) => cx.advance_clock(Duration::from_millis(16)),
-                over => break over,
+                over => {
+                    assert!(turn.elapsed() < Duration::from_secs(2), "the quit waited {:?} for a core that was gone", turn.elapsed());
+                    break over;
+                }
             }
         };
         assert_eq!(over, crate::autotest::Next::Quit { status: 0, keep_core: false });

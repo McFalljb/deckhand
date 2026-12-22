@@ -3,31 +3,36 @@
 //! types goes to the document as ops, other clients' batches come back as ops, and undo, redo and
 //! save are the core's (src/editor_view.odin is the Odin window's editor).
 
-use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffFile;
 use gpui_kit::component::input::{
-    Editor, EditorState, Escape, GutterDecoration, GutterDecorationCollection, GutterStyle, Input, InputEditsEvent, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection,
-    OverviewRulerLane, Position, Redo, Rope, RopeExt as _, TabSize, Undo,
+    Editor, EditorState, Escape, GutterDecorationCollection, GutterStyle, Input, InputEditsEvent, InputEvent, InputState, OverviewRulerDecorationCollection, Position, Redo, Rope, RopeExt as _,
+    TabSize, Undo,
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Action, App, Context, Div, Entity, FocusHandle, Focusable, Hsla, KeyBinding, SharedString, Subscription, Task, Window, actions, div, point, px, relative};
+use gpui_kit::{Action, App, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, SharedString, Subscription, Task, Window, actions, div, point, px, relative};
 
 use crate::doc_store::Document;
 use crate::doc_sync::{SyncEvent, ViewId};
-use crate::git_marks::{GitMark, GitMarkKind, git_marks};
+use crate::git_marks::{GitBase, GitMark};
 use crate::ops::{self, Op};
 
-actions!(deckhand_editor, [Save, FindNext, FindPrevious, GoToLine, SelectNextOccurrence, ToggleWrap]);
+mod peek;
+pub use peek::CodeEditorEvent;
+
+actions!(deckhand_editor, [Save, FindNext, FindPrevious, GoToLine, SelectNextOccurrence, ToggleWrap, NextChange, PreviousChange]);
 
 const CONTEXT: &str = "DeckhandEditor";
 
 /// The editor's keys beside gpui-component's own (find, multi-cursor, indent, word moves).
 pub(crate) fn init(cx: &mut App) {
     let on = Some(CONTEXT);
+    cx.bind_keys(["f7", "alt-f5"].map(|keys| KeyBinding::new(keys, NextChange, on)));
+    cx.bind_keys(["shift-f7", "alt-shift-f5"].map(|keys| KeyBinding::new(keys, PreviousChange, on)));
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-s", Save, on),
@@ -49,8 +54,6 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
-/// The git marks are worked out again this long after the last change (EDITOR_DIFF_DELAY).
-const MARKS_DELAY: Duration = Duration::from_millis(250);
 /// A batch of more ops than this goes into the component as one.
 const APPLY_OPS_MAX: usize = 32;
 /// Carets that "Select all occurrences" makes at most.
@@ -76,8 +79,12 @@ pub struct CodeEditorView {
     save_after: bool,
     /// Why the last command failed, until the next one works.
     note: Option<SharedString>,
-    head: Option<String>,
+    /// The file as git has it, what changed since, and the text that is of.
+    base: Option<Arc<GitBase>>,
     marks: Vec<GitMark>,
+    marked: Rope,
+    /// The mark whose popover is open.
+    peek: Option<usize>,
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     marks_task: Option<Task<()>>,
@@ -99,6 +106,9 @@ impl CodeEditorView {
             // a composition ended, maybe with nothing changed: batches may wait for that. After the
             // component's edits event, which comes behind this and has each caret's own edit
             cx.observe_in(&editor, window, |this, _, window, cx| {
+                if this.peek.is_some() {
+                    cx.notify(); // it scrolled: the popover goes with its lines
+                }
                 let at = this.cursor(cx);
                 if std::mem::replace(&mut this.at, at) != at {
                     cx.notify();
@@ -134,8 +144,10 @@ impl CodeEditorView {
             goto_bar: None,
             save_after: false,
             note: None,
-            head: None,
+            base: None,
             marks: Vec::new(),
+            marked: Rope::new(),
+            peek: None,
             gutter,
             ruler,
             marks_task: None,
@@ -301,49 +313,6 @@ impl CodeEditorView {
             SyncEvent::OpOver { .. } | SyncEvent::Conflict | SyncEvent::Compared { .. } | SyncEvent::Refused(_) | SyncEvent::Closed => {}
         }
         cx.notify();
-    }
-
-    // ---- git marks ----
-
-    /// The file's text in HEAD; None: not in a repository, or untracked (no marks).
-    pub fn set_head(&mut self, head: Option<String>, cx: &mut Context<Self>) {
-        self.head = head;
-        self.marks_later(cx);
-    }
-
-    fn marks_later(&mut self, cx: &mut Context<Self>) {
-        let Some(head) = self.head.clone() else {
-            self.marks_task = None;
-            if !self.marks.is_empty() {
-                self.marks.clear();
-                self.show_marks(cx);
-            }
-            return;
-        };
-        let text = self.shown.clone();
-        let wait = cx.background_executor().timer(MARKS_DELAY);
-        self.marks_task = Some(cx.spawn(async move |this, cx| {
-            wait.await;
-            let marks = cx.background_executor().spawn(async move { git_marks(&head, &text.to_string()) }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.marks = marks;
-                this.show_marks(cx);
-            });
-        }));
-    }
-
-    fn show_marks(&mut self, cx: &mut Context<Self>) {
-        let marks: Vec<(Range<usize>, Hsla)> = {
-            let status = &cx.theme().highlight_theme.style.status;
-            let color = |kind| match kind {
-                GitMarkKind::Added => status.created(cx),
-                GitMarkKind::Modified => status.modified(cx),
-                GitMarkKind::Removed => status.deleted(cx),
-            };
-            self.marks.iter().map(|m| (m.bytes(&self.shown), color(m.kind))).collect()
-        };
-        self.gutter.set(marks.iter().map(|(r, c)| GutterDecoration::new(r.clone()).with_color(*c)).collect(), cx);
-        self.ruler.set(marks.into_iter().map(|(r, c)| OverviewRulerDecoration::new(r).with_lane(OverviewRulerLane::Left).with_color(c)).collect(), cx);
     }
 
     // ---- commands ----
@@ -580,6 +549,8 @@ impl Render for CodeEditorView {
             if this.goto_bar.is_some() {
                 cx.stop_propagation();
                 this.close_goto_bar(window, cx);
+            } else if this.close_peek(cx) {
+                cx.stop_propagation();
             }
         }))
         .on_action(cx.listener(|this, _: &Save, window, cx| {
@@ -589,11 +560,21 @@ impl Render for CodeEditorView {
         .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(true, cx)))
         .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_goto_bar(window, cx)))
         .on_action(cx.listener(|this, _: &SelectNextOccurrence, _, cx| this.select_next_occurrence(cx)))
+        .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step_change(false, cx)))
+        .on_action(cx.listener(|this, _: &PreviousChange, _, cx| this.step_change(true, cx)))
         .on_action(cx.listener(|this, _: &ToggleWrap, window, cx| this.set_soft_wrap(!this.soft_wrap, window, cx)))
         .when(self.show_toolbar, |root| root.child(bar(cx).child(self.title(cx)).child(self.tools(cx))))
         .children(self.banner(cx))
         .when_some(self.goto_bar.as_ref(), |root, (input, _)| root.child(bar(cx).child(div().w(px(280.)).child(Input::new(input).small()))))
-        .child(div().flex_1().min_h_0().w_full().child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter)))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .capture_any_mouse_down(cx.listener(Self::press_mark))
+                .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter))
+                .children(self.popover(window, cx)),
+        )
     }
 }
 

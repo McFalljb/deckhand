@@ -1,12 +1,13 @@
-//! What the window reads of git itself, for this Mac's files: a file's text in HEAD. (The core lists the
-//! changes and stages them; the diff of a file that is being edited needs the text that is here.)
+//! What the window asks of git itself, for this Mac's files: a file's text in HEAD and in the index, and
+//! to stage one change of it. (The core lists the changes and stages files; the changes of a file that is
+//! being edited are those of the text that is here.)
 //!
 //! Every call runs git and waits for it: never on the window's thread. As the core does
 //! (`GIT_FLAGS`, src/core/changes_run.odin), without optional locks, the repository's hooks or its
 //! file-system monitor, and never for longer than [`TIMEOUT`].
 
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -73,6 +74,48 @@ pub fn head(path: &Path) -> Head {
         Ok(text) if !text.contains('\0') => Head::Text { text, from },
         _ => Head::none("HEAD has a binary file here: there are no lines to compare"),
     }
+}
+
+/// The text of the file at `path` in the index. None: it has none there, or the file is in a conflict.
+pub fn index(path: &Path) -> Option<String> {
+    let (folder, name) = place(path)?;
+    let mut object = std::ffi::OsString::from(":./");
+    object.push(name);
+    text(run(&folder, &["cat-file".as_ref(), "blob".as_ref(), &object], TEXT_MAX).ok()?)
+}
+
+/// Where git keeps the HEAD and the index of the checkout the file at `path` is in.
+pub fn dir(path: &Path) -> Option<PathBuf> {
+    let said = text(run(&place(path)?.0, &["rev-parse".as_ref(), "--absolute-git-dir".as_ref()], 1 << 16).ok()?)?;
+    PathBuf::from(said.trim_end_matches('\n')).canonicalize().ok()
+}
+
+/// Whether a change of the file `at`, in one of those folders, may be one of HEAD's or the index's.
+pub fn moves_head(dir: &Path, at: &Path) -> bool {
+    let Ok(inside) = at.strip_prefix(dir) else { return false };
+    let name = inside.to_string_lossy();
+    // ("": the watch says that it starts, or that it lost count)
+    matches!(&*name, "" | "HEAD" | "index" | "packed-refs") || name.starts_with("refs/heads")
+}
+
+/// Makes `now` the file's text in the index, if it is `was` there still.
+pub fn set_index(path: &Path, was: &str, now: &str) -> Result<(), String> {
+    let (folder, name) = place(path).ok_or("The file's folder is gone")?;
+    let entries = run(&folder, &["ls-files".as_ref(), "-s".as_ref(), "-z".as_ref(), "--full-name".as_ref(), "--".as_ref(), &name], 1 << 16).map_err(|why| why.to_string())?;
+    let entries = text(entries).ok_or("Git cannot be told this file's name")?;
+    // <mode> <object> <stage>\t<path from the top>\0, one for each side of a conflict
+    let Some((entry, file)) = entries.strip_suffix('\0').filter(|all| !all.contains('\0')).and_then(|one| one.split_once('\t')) else {
+        return Err("The file is not in Git's index, or is in a conflict".into());
+    };
+    if index(path).as_deref() != Some(was) {
+        return Err("What is staged of the file changed meanwhile: try again".into());
+    }
+    let mode = entry.split(' ').next().unwrap_or("100644");
+    // (`was` is as it is in the index, and `now` was made of it: no filter has a part in it)
+    let object = give(&folder, &["hash-object", "-w", "--no-filters", "--stdin"].map(OsStr::new), Some(now), 1 << 16).map_err(|why| why.to_string())?;
+    let entry = format!("{mode},{},{file}", String::from_utf8_lossy(&object).trim());
+    let top = text(run(&folder, &["rev-parse".as_ref(), "--show-toplevel".as_ref()], 1 << 16).map_err(|why| why.to_string())?).unwrap_or_default();
+    run(Path::new(top.trim_end_matches('\n')), &["update-index".as_ref(), "--cacheinfo".as_ref(), entry.as_ref()], 1 << 16).map(drop).map_err(|why| why.to_string())
 }
 
 /// The folder and the name git knows the file by: where a link leads, as an edit of it does. A file that
@@ -160,17 +203,25 @@ fn git() -> Command {
 
 /// What git prints in `folder`: at most `cap` bytes.
 fn run(folder: &Path, args: &[&OsStr], cap: usize) -> Result<Vec<u8>, Failed> {
+    give(folder, args, None, cap)
+}
+
+/// The same, with `input` for it to read.
+fn give(folder: &Path, args: &[&OsStr], input: Option<&str>, cap: usize) -> Result<Vec<u8>, Failed> {
     let mut git = git();
     git.args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C"]).arg(folder).args(args);
     // the repository is the folder's, whatever this program was started from
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY"] {
         git.env_remove(name);
     }
-    git.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    git.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = git.spawn().map_err(|why| Failed::NotStarted(why.to_string()))?;
     let until = Instant::now() + TIMEOUT;
     let out = reads(child.stdout.take(), cap);
     let said = reads(child.stderr.take(), 1 << 16);
+    if let Some((mut pipe, input)) = child.stdin.take().zip(input.map(str::to_owned)) {
+        std::thread::spawn(move || drop(pipe.write_all(input.as_bytes())));
+    }
     let printed = match out.recv_timeout(TIMEOUT) {
         Ok(printed) if printed.len() <= cap => printed,
         ended => {
@@ -297,6 +348,27 @@ pub mod tests {
     }
 
     #[test]
+    fn one_change_goes_into_the_index_and_nothing_else_of_the_file() {
+        let repo = Repo::new();
+        let file = repo.write("src/a b.sh", "one\r\ntwo\n");
+        #[cfg(unix)]
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        repo.commit();
+        std::fs::write(&file, "ONE\r\nTWO\n").unwrap();
+        assert_eq!(index(&file).as_deref(), Some("one\r\ntwo\n"));
+        set_index(&file, "one\r\ntwo\n", "one\r\nTWO\n").unwrap();
+        assert_eq!((index(&file).as_deref(), head(&file)), (Some("one\r\nTWO\n"), has("one\r\ntwo\n")));
+        assert_eq!(repo.git(&["diff", "--cached", "--numstat"]), "1\t1\tsrc/a b.sh\n", "its mode is as it was");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE\r\nTWO\n");
+        // somebody staged more of it since
+        repo.git(&["add", "-A"]);
+        assert!(set_index(&file, "one\r\nTWO\n", "x").unwrap_err().contains("try again"));
+        assert_eq!(index(&file).as_deref(), Some("ONE\r\nTWO\n"));
+        assert!(set_index(&repo.write("new", ""), "", "x").is_err());
+        assert_eq!(index(&repo.path("new")), None);
+    }
+
+    #[test]
     fn a_worktree_has_a_head_of_its_own() {
         let repo = Repo::new();
         let file = repo.write("a.rs", "main\n");
@@ -308,6 +380,12 @@ pub mod tests {
         let there = git().arg("-C").arg(&tree).args(["commit", "-qam", "there"]).output().unwrap();
         assert!(there.status.success(), "{there:?}");
         assert_eq!((head(&file), head(&tree.join("a.rs"))), (has("main\n"), has("other\n")));
+        // and is watched where that is
+        let (main, other) = (dir(&file).unwrap(), dir(&tree.join("a.rs")).unwrap());
+        assert_eq!((main.clone(), other.clone()), (repo.path(".git"), repo.path(".git/worktrees/tree")));
+        assert!(["HEAD", "index", "refs/heads/main", ""].iter().all(|at| moves_head(&main, &main.join(at))));
+        assert!(["objects/ab/cd", "index.lock", "logs/HEAD", "COMMIT_EDITMSG", "worktrees/tree/index"].iter().all(|at| !moves_head(&main, &main.join(at))));
+        assert!(moves_head(&other, &other.join("index")) && !moves_head(&other, &main.join("index")));
     }
 
     #[test]

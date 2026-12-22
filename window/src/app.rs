@@ -19,6 +19,7 @@ use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
+use deckhand_editor::diff_view::DiffView;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::WindowCommand;
@@ -269,6 +270,8 @@ enum Does {
     Editor(bool, EditorAct),
     /// ...of the page on screen
     Browser(fn(&mut BrowserView, &mut Window, &mut Context<BrowserView>)),
+    /// ...of the diff on screen
+    Diff(fn(&mut DiffView, &mut Context<DiffView>)),
     /// the terminal's find bar
     TermFind,
     /// the tab the user closed last comes back
@@ -747,6 +750,12 @@ impl DeckhandApp {
                     e.save(window, cx);
                 }));
             }
+            "next_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, cx| d.next_hunk(cx))),
+            "prev_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, cx| d.previous_hunk(cx))),
+            "next_change" => return in_editor(|e, _, cx| e.step_change(false, cx)),
+            "prev_change" => return in_editor(|e, _, cx| e.step_change(true, cx)),
+            "revert_change" => return in_editor(|e, window, cx| e.revert_change(window, cx)),
+            "stage_change" => return in_editor(|e, _, cx| e.stage_change(cx)),
             "goto_line" => return in_editor(|e, window, cx| e.open_goto_bar(window, cx)),
             "select_next_occurrence" => return in_editor(|e, _, cx| e.select_next_occurrence(cx)),
             "select_all_occurrences" => return in_editor(|e, _, cx| e.select_all_occurrences(cx)),
@@ -800,6 +809,11 @@ impl DeckhandApp {
             Does::Browser(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
                 if let Some(browser) = surfaces.mount_browser_tab(tab, cx) {
                     browser.update(cx, |b, cx| act(b, window, cx));
+                }
+            }),
+            Does::Diff(act) => self.in_tab(cx, move |surfaces, tab, _, cx| {
+                if let Some(diff) = surfaces.diff(tab).cloned() {
+                    diff.update(cx, act);
                 }
             }),
             Does::TermFind => self.in_tab(cx, Surfaces::find_in_terminal),
@@ -3131,6 +3145,25 @@ mod link_tests {
                 assert!(desk.cx.update_window(window, |_, window, cx| window.focused(cx).is_some()).unwrap(), "{kind}: {id} has the keyboard");
             }
         }
+    }
+
+    #[test]
+    fn the_changes_of_a_file_are_gone_to_from_the_menus() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]));
+        assert_eq!(desk.enabled(&["next_change", "prev_change", "revert_change", "stage_change", "diff_head"]), [true; 5]);
+        let view = desk.cx.update_window(desk.handle, |_, window, cx| desk.surfaces.update(cx, |s, cx| s.mount_editor(FILE, 7, window, cx))).unwrap();
+        let text = desk.cx.read_entity(&view, |v, cx| v.editor().read(cx).text().to_string());
+        let (first, rest) = text.split_once('\n').expect("two lines");
+        let head = format!("{first} was\n{rest}");
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(deckhand_editor::git_marks::GitBase { head: head.clone(), index: Some(head.clone()) }), cx)));
+        desk.settle();
+        desk.blur();
+        desk.run("next_change");
+        assert!(desk.focused(7) && desk.cx.read_entity(&view, |v, _| v.peeked().is_some()));
+        desk.run("revert_change");
+        assert_eq!(desk.cx.read_entity(&view, |v, cx| v.editor().read(cx).text().to_string()), head);
+        desk.tabs(json!([[8, "shell_tab", {}]]));
+        assert_eq!(desk.enabled(&["next_change", "revert_change"]), [false; 2]);
     }
 
     #[test]

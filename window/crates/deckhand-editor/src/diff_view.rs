@@ -20,7 +20,9 @@ const CONTEXT_LINES: usize = 3;
 const NO_PATH: &str = "changes";
 
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("f7", NextHunk, Some(CONTEXT)), KeyBinding::new("shift-f7", PreviousHunk, Some(CONTEXT))]);
+    let on = Some(CONTEXT);
+    cx.bind_keys(["f7", "alt-f5"].map(|keys| KeyBinding::new(keys, NextHunk, on)));
+    cx.bind_keys(["shift-f7", "alt-shift-f5"].map(|keys| KeyBinding::new(keys, PreviousHunk, on)));
 }
 
 /// One hunk of the patch.

@@ -2431,6 +2431,12 @@ Deckhand has a small code editor with syntax highlighting.
   it is unsaved, its language, and the line and column.
   When the pane is narrow, **More…** lists the toolbar actions that do not fit.
   Right-click for Cut, Copy, Paste and more.
+- **What changed since the last commit** is marked left of the line numbers, and in the scrollbar:
+  lines you added, changed or removed. The marks follow your typing, and every commit or checkout; a
+  change that is staged has a paler one. Click a mark, or press **⌥F5** (**F7**) for the next change
+  and **⌥⇧F5** (**⇧F7**) for the one before, and a popover shows the old lines, with buttons to put
+  them back (⌘Z undoes that) and to stage or unstage that change alone. A change is staged as you see
+  it, also when the file is not saved yet. **Esc** closes the popover. A new file has no marks.
 - **To compare a file with the last commit**, pick Edit › Diff with HEAD, or run "Diff with HEAD"
   from the palette. A read-only diff tab opens. It is of the text you see, saved or not, and follows
   your typing. It says so when the file is new or was renamed, and says why when there is nothing to
@@ -5673,7 +5679,11 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Add cursor above | ⌥⌘↑ in editor | add a cursor on the line above the topmost cursor |
 | Add cursor below | ⌥⌘↓ in editor | add a cursor on the line below the bottommost cursor |
 | Toggle soft wrap |  | |
-| Diff with HEAD |  | |
+| Diff with HEAD |  | the file on screen against the last commit |
+| Next change | ⌥F5 or F7 in an editor or a diff | the next change since the last commit, in the editor or the diff on screen |
+| Previous change | ⌥⇧F5 or ⇧F7 there | |
+| Revert change at cursor |  | puts the last commit's lines back |
+| Stage or unstage change at cursor |  | |
 | Files | ⇧⌘E | the Files tab |
 | Sessions and projects |  | return to Session mode |
 | Project tools, Project settings |  | the current project’s tools, or its session defaults and files |

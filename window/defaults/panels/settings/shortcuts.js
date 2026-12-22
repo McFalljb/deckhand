@@ -134,3 +134,16 @@ export const SHORTCUTS = [
     ],
   ],
 ];
+
+/**
+ * Keys of the editor's and the diff's own, which are the program's in a terminal: they are in no menu and
+ * not in `keys.json`.
+ * @type {[string, [import("deckhand").ActionId, string, string][]]}
+ */
+export const EDITOR_KEYS = [
+  "In an editor or a diff",
+  [
+    ["next_change", "Next change", "alt-f5"],
+    ["prev_change", "Previous change", "alt-shift-f5"],
+  ],
+];

@@ -233,7 +233,7 @@ for (const name of ["chrome", "folder"]) {
 const { default: Settings } = (await import("../panels/settings/main.js")) as any;
 const { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS } = (await import("../panels/settings/model.js")) as any;
 const { WIDTHS } = (await import(`${shared}/chrome.js`)) as any;
-const { SHORTCUTS } = (await import("../panels/settings/shortcuts.js")) as any;
+const { SHORTCUTS, EDITOR_KEYS } = (await import("../panels/settings/shortcuts.js")) as any;
 const { KINDS } = (await import("../panels/settings/library.js")) as any;
 const { profileChange } = (await import("../panels/settings/tools.js")) as any;
 const { steps } = (await import("../panels/settings/harnesses.js")) as any;
@@ -486,7 +486,7 @@ describe("the panel's files", () => {
     const rows = SHORTCUTS.flatMap(([, rows]: any) => rows);
     expect(Object.fromEntries(rows.map(([id, , keys]: string[]) => [id, keys]))).toEqual(JSON.parse(read("keys.json")));
     const labels = new Map([...read("../crates/deckhand-kit/src/actions.rs").matchAll(/^\s*a\("(\w+)", "((?:[^"\\]|\\.)*)"/gm)].map(([, id, label]) => [id, label]));
-    for (const [id, label] of rows) expect([id, label]).toEqual([id, labels.get(id)]);
+    for (const [id, label] of [...rows, ...EDITOR_KEYS[1]]) expect([id, label]).toEqual([id, labels.get(id)]);
   });
 });
 

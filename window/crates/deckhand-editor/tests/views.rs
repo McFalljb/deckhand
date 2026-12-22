@@ -8,16 +8,17 @@ use std::time::Duration;
 
 use common::desk::Desk;
 use common::{Core, Rng};
-use deckhand_editor::code_editor::CodeEditorView;
+use deckhand_editor::code_editor::{CodeEditorEvent, CodeEditorView};
 use deckhand_editor::diff_view::{DiffView, HunkAction};
 use deckhand_editor::doc_sync::DocCommand;
-use deckhand_editor::git_marks::{GitMark, GitMarkKind};
+use deckhand_editor::git_marks::{GitBase, GitMarkKind};
 use deckhand_editor::image_view::{ImagePlace, ImageView, Picture, Zoom, size_text};
 use deckhand_editor::local_images::{self, IMAGES_MAX, LocalImages, Places};
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_editor::ops::Op;
 use deckhand_editor::palette::EditorPalette;
 use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffSide};
+use gpui_kit::component::input::{GutterColumn, InputHitArea};
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, Context, Entity, EntityInputHandler as _, Focusable as _, Rgba, SvgRenderer, Window, canvas, point, px, size};
@@ -292,11 +293,10 @@ fn git_marks_follow_the_text_and_are_drawn() {
     let mut desk = Desk::new(Core::new("one\n2\nthree\nfour\nfive\n"));
     desk.cx.update(|cx| palette.install(cx));
     let (window, view) = desk.editor("/p/a.txt");
-    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_head(Some("one\r\ntwo\r\nthree\r\nfive\r\nsix\r\n".into()), cx)));
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(GitBase { head: "one\r\ntwo\r\nthree\r\nfive\r\nsix\r\n".into(), index: None }), cx)));
     desk.wait(Duration::from_millis(300));
-    let mark = |kind, lines| GitMark { kind, lines };
-    let marks = desk.cx.update(|cx| view.read(cx).marks().to_vec());
-    assert_eq!(marks, [mark(GitMarkKind::Modified, 1..2), mark(GitMarkKind::Added, 3..4), mark(GitMarkKind::Removed, 5..5)]);
+    let marks: Vec<_> = desk.cx.update(|cx| view.read(cx).marks().iter().map(|m| (m.kind, m.lines.clone(), m.old.clone())).collect());
+    assert_eq!(marks, [(GitMarkKind::Modified, 1..2, 1..2), (GitMarkKind::Added, 3..4, 3..3), (GitMarkKind::Removed, 5..5, 4..5)]);
     desk.on(window, |_, _| {});
     let shot = desk.cx.capture_screenshot(window).unwrap();
     for (name, color) in [("added", palette.added), ("modified", palette.modified), ("removed", palette.removed)] {
@@ -306,6 +306,77 @@ fn git_marks_follow_the_text_and_are_drawn() {
         // the bars are in the strip left of the line numbers
         assert!(shot.enumerate_pixels().any(|(x, _, p)| x < 40 && near(p)), "no {name} mark drawn");
     }
+}
+
+#[test]
+fn a_change_is_shown_put_back_and_staged_from_its_mark() {
+    const HEAD: &str = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    let mut desk = Desk::new(Core::new("one\n2\nthree\nfour\nfive\nsix\nseven\n"));
+    let (window, view) = desk.editor("/p/a.txt");
+    let git = |index: &str| Some(GitBase { head: HEAD.into(), index: Some(index.into()) });
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git(HEAD), cx)));
+    desk.wait(Duration::from_millis(1));
+    let staging = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = staging.clone();
+    desk.cx.update(|cx| cx.subscribe(&view, move |_, CodeEditorEvent::Index { was, now }, _| heard.borrow_mut().push((was.clone(), now.clone()))).detach());
+    let peeked = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).peeked().map(|m| (m.lines.clone(), m.staged)));
+
+    // a press on the mark, left of the second line's number, opens it and moves no caret
+    let mark = |desk: &mut Desk| {
+        let row = desk.on(window, |_, cx| view.read(cx).editor().read(cx).row_bounds(1).unwrap());
+        let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+        let x = (0..60).map(|x| row.left() + px(x as f32)).find(|x| {
+            let hit = desk.cx.update(|cx| editor.read(cx).hit_test(point(*x, row.center().y)));
+            matches!(hit.unwrap().area, InputHitArea::Gutter { column: Some(GutterColumn::Decorations), .. })
+        });
+        point(x.expect("the strip of marks") + px(1.), row.center().y)
+    };
+    let at = mark(&mut desk);
+    let click = |desk: &mut Desk, at| desk.on(window, |w, cx| w.drag(at, at, cx));
+    click(&mut desk, at);
+    assert_eq!(peeked(&mut desk), Some((1..2, false)));
+    assert_eq!(desk.cx.update(|cx| view.read(cx).cursor(cx)), (1, 1));
+    click(&mut desk, at);
+    assert_eq!(peeked(&mut desk), None, "and closes it");
+
+    // by the keyboard: from change to change, round past the end; Escape
+    desk.on(window, |w, cx| w.press("f7", cx));
+    assert_eq!((peeked(&mut desk), desk.cx.update(|cx| view.read(cx).cursor(cx))), (Some((1..2, false)), (2, 1)));
+    desk.on(window, |w, cx| w.press("f7", cx));
+    assert_eq!(peeked(&mut desk), Some((6..7, false)));
+    desk.on(window, |w, cx| w.press("f7", cx));
+    desk.on(window, |w, cx| w.press("shift-f7", cx));
+    assert_eq!(peeked(&mut desk), Some((6..7, false)));
+    desk.on(window, |w, cx| w.press("escape", cx));
+    assert_eq!(peeked(&mut desk), None);
+
+    // staged: the index is to have this change alone; then it says so, and takes it out again
+    desk.on(window, |w, cx| w.press("shift-f7", cx));
+    desk.on(window, |w, cx| w.click("peek-stage", cx));
+    let one = "one\n2\nthree\nfour\nfive\nsix\n";
+    assert_eq!(staging.borrow_mut().pop(), Some((HEAD.into(), one.into())));
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git(one), cx)));
+    desk.wait(Duration::from_millis(1));
+    assert_eq!(peeked(&mut desk), Some((1..2, true)), "the popover stays, and is of a staged change now");
+    desk.on(window, |w, cx| w.click("peek-stage", cx));
+    assert_eq!(staging.borrow_mut().pop(), Some((one.into(), HEAD.into())));
+
+    // the old lines come back as an edit the user can undo; the keyboard is in the text
+    desk.on(window, |w, cx| w.click("peek-revert", cx));
+    desk.settle();
+    assert_eq!((desk.core.text.clone(), peeked(&mut desk)), ("one\ntwo\nthree\nfour\nfive\nsix\nseven\n".into(), None));
+    desk.on(window, |w, cx| w.press("cmd-z", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "one\n2\nthree\nfour\nfive\nsix\nseven\n");
+    desk.wait(Duration::from_millis(300));
+
+    // typing closes it: what it would do is not of these lines any more
+    desk.on(window, |w, cx| w.press("f7", cx));
+    assert!(peeked(&mut desk).is_some());
+    desk.on(window, |w, cx| w.input("x", cx));
+    assert_eq!(peeked(&mut desk), None);
+    desk.on(window, |_, cx| view.update(cx, |v, cx| v.stage_change(cx)));
+    assert!(staging.borrow().is_empty(), "nor before the marks are of the new text");
 }
 
 #[test]

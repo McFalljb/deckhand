@@ -18,19 +18,22 @@ use std::time::Duration;
 use deckhand_app_tab::{AppLink, AppTabEvent, AppTabView, AppTabs, AppTabsOptions, Launch};
 use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, BrowserView, CommentRecord, SessionRecord, TabRecord};
 use deckhand_core_client::env::Env;
-use deckhand_editor::code_editor::CodeEditorView;
+use deckhand_editor::code_editor::{CodeEditorEvent, CodeEditorView};
 use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
+use deckhand_editor::git_marks::GitBase;
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_kit::{ActiveTheme, KitThemeExt as _};
 use deckhand_surfaces::FrameService;
 use deckhand_terminal::{LinkPattern, LinkTarget, Outgoing, StreamState, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics};
+use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
 use deckhand_wire::request::{WindowOp, WindowReply, WindowRequest};
 use deckhand_wire::result::CommandResult;
+use deckhand_wire::watcher::FsWatcher;
 use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
 use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
 use gpui_kit::component::input::{Rope, RopeExt as _};
@@ -654,6 +657,24 @@ struct Goto {
     anchor: String,
 }
 
+/// What an editor tab's marks are of.
+struct Base {
+    /// where its checkout's HEAD and index are. None: not known yet, or in no repository
+    dir: Option<PathBuf>,
+    /// they changed while the tab was not on screen
+    stale: bool,
+    _reading: Task<()>,
+}
+
+/// Watches the folders of [`Base::dir`].
+struct GitWatch {
+    watcher: FsWatcher,
+    _heard: Task<()>,
+}
+
+/// So long after a change of the index or HEAD they are read: git makes several in a row.
+const GIT_SETTLES: Duration = Duration::from_millis(120);
+
 /// What a Changes tab shows: the change that is chosen in it.
 #[derive(Default, PartialEq)]
 struct ChangesDiff {
@@ -805,6 +826,9 @@ pub struct Surfaces {
     comparing: HashSet<u64>,
     /// the comparisons with HEAD: the text each is of, and its reading of git, whose place the next one takes
     heads: HashMap<u64, (Rope, Task<()>)>,
+    /// what git has of the files in the editors
+    bases: HashMap<u64, Base>,
+    git_watch: Option<GitWatch>,
     app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
     /// the core's commands that are not answered yet
@@ -863,6 +887,8 @@ impl Surfaces {
             diff_notes: HashMap::new(),
             comparing: HashSet::new(),
             heads: HashMap::new(),
+            bases: HashMap::new(),
+            git_watch: None,
             app_events: HashMap::new(),
             goto: HashMap::new(),
             calls: Vec::new(),
@@ -1638,6 +1664,14 @@ impl Surfaces {
         code.update(cx, |e, cx| act(e, window, cx));
     }
 
+    /// The diff in the tab.
+    pub fn diff(&self, tab_id: u64) -> Option<&Entity<DiffView>> {
+        match self.files.get(&tab_id).map(|m| &m.view) {
+            Some(FileView::Compare(view, _)) => Some(view),
+            _ => self.diffs.get(&tab_id),
+        }
+    }
+
     /// The find bar over a terminal that is open.
     pub fn term_find(&self, tab_id: u64) -> Option<&Entity<TermFind>> {
         self.finds.get(&tab_id)
@@ -1778,11 +1812,15 @@ impl Surfaces {
             }
             (doc, events)
         });
+        if let Some(code) = view.code(cx) {
+            cx.subscribe(&code, move |this, _, CodeEditorEvent::Index { was, now }, cx| this.set_index(tab_id, was.clone(), now.clone(), cx)).detach();
+        }
         let (outline, unsaved) = (Outline::default(), Unsaved::Unknown);
         self.files.insert(tab_id, Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, told: None, unsaved });
         self.apply_goto(tab_id, cx);
         self.tell(tab_id, cx);
         self.outline(tab_id, cx);
+        self.read_base(tab_id, cx);
     }
 
     fn on_doc(&mut self, tab_id: u64, event: &SyncEvent, cx: &mut Context<Self>) {
@@ -1835,6 +1873,103 @@ impl Surfaces {
         }
     }
 
+    // ---- git, for the editors ----
+
+    /// Reads what git has of the tab's file, for the marks beside its lines.
+    fn read_base(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(Mounted { path, view, .. }) = self.files.get(&tab_id) else { return };
+        let Some(code) = view.code(cx) else { return };
+        let (code, file) = (code.downgrade(), PathBuf::from(path));
+        let read = cx.background_spawn(async move {
+            let base = match git::head(&file) {
+                Head::Text { text, .. } => Some(GitBase { head: text, index: git::index(&file) }),
+                _ => None, // (a new file would be one long mark)
+            };
+            (base, git::dir(&file))
+        });
+        let _reading = cx.spawn(async move |this, cx| {
+            let (base, dir) = read.await;
+            let _ = code.update(cx, |code, cx| code.set_git(base, cx));
+            let _ = this.update(cx, |this, cx| this.is_of(tab_id, dir, cx));
+        });
+        let dir = self.bases.get(&tab_id).and_then(|of| of.dir.clone());
+        self.bases.insert(tab_id, Base { dir, stale: false, _reading });
+    }
+
+    /// The tab's file is of the checkout whose git folder is `dir`.
+    fn is_of(&mut self, tab_id: u64, dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(of) = self.bases.get_mut(&tab_id)
+            && std::mem::replace(&mut of.dir, dir.clone()) != dir
+        {
+            self.watch_git(cx);
+        }
+    }
+
+    /// Hears of every commit, checkout and staging in the checkouts of the files on screen, by whatever program.
+    fn watch_git(&mut self, cx: &mut Context<Self>) {
+        let dirs: BTreeSet<PathBuf> = self.bases.values().filter_map(|of| of.dir.clone()).collect();
+        if self.git_watch.is_none() && !dirs.is_empty() {
+            let (tell, heard) = async_channel::unbounded();
+            let sink = Box::new(move |seen| {
+                if let WindowCommand::FsChanged { paths, .. } = seen {
+                    let _ = tell.try_send(paths);
+                }
+            });
+            let Ok(watcher) = FsWatcher::new(GIT_SETTLES, sink).inspect_err(|why| eprintln!("Deckhand: git's folders are not watched: {why}")) else { return };
+            let _heard = cx.spawn(async move |this, cx| {
+                while let Ok(paths) = heard.recv().await {
+                    if this.update(cx, |this, cx| this.git_moved(&paths, cx)).is_err() {
+                        return;
+                    }
+                }
+            });
+            self.git_watch = Some(GitWatch { watcher, _heard });
+        }
+        if let Some(watch) = &mut self.git_watch {
+            for (dir, why) in watch.watcher.sync(&dirs.into_iter().collect::<Vec<_>>()) {
+                eprintln!("Deckhand: {} is not watched: {why}", dir.display());
+            }
+        }
+    }
+
+    /// Something changed in git's folders: what is on screen is read again, the rest once it is.
+    fn git_moved(&mut self, paths: &[String], cx: &mut Context<Self>) {
+        let moved = |dir: &Path| paths.iter().any(|at| git::moves_head(dir, Path::new(at)));
+        let mut now = Vec::new();
+        for (tab_id, of) in self.bases.iter_mut().filter(|(_, of)| of.dir.as_deref().is_some_and(moved)) {
+            of.stale = true;
+            now.extend(self.visible.contains(tab_id).then_some(*tab_id));
+        }
+        for tab_id in now {
+            self.refresh_git(tab_id, cx);
+        }
+    }
+
+    fn refresh_git(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if self.heads.contains_key(&tab_id) {
+            self.compare(tab_id, cx);
+        } else {
+            self.read_base(tab_id, cx);
+        }
+    }
+
+    /// The user staged a change in the editor, or took one out: the file's text in the index is to be `now`.
+    fn set_index(&mut self, tab_id: u64, was: String, now: String, cx: &mut Context<Self>) {
+        let Some(Mounted { path, .. }) = self.files.get(&tab_id) else { return };
+        let file = PathBuf::from(path);
+        let done = cx.background_spawn(async move { git::set_index(&file, &was, &now) });
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(why) = done {
+                    cx.emit(SurfacesEvent::Toast(why));
+                }
+                this.read_base(tab_id, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Shows the file as it is here, saved or not, against its text in HEAD, `after` this long.
     fn compare_with_head(&mut self, tab_id: u64, after: Duration, cx: &mut Context<Self>) {
         let Some(Mounted { path, view: FileView::Compare(view, _), doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
@@ -1843,15 +1978,18 @@ impl Surfaces {
         let wait = cx.background_executor().timer(after);
         let read = cx.background_spawn(async move {
             wait.await;
-            match git::head(&file) {
+            let read = match git::head(&file) {
                 Head::Text { text: head, from } => Ok((changes_between(&head, &text.to_string()), from.map(|from| format!("Renamed from {from}")))),
                 Head::New => Ok((changes_between("", &text.to_string()), Some("A new file: the last commit does not have it".to_owned()))),
                 Head::None(why) => Err(why),
-            }
+            };
+            (read, git::dir(&file))
         });
+        self.bases.entry(tab_id).or_insert_with(|| Base { dir: None, stale: false, _reading: Task::ready(()) }).stale = false;
         let shown = cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let (read, dir) = read.await;
             let _ = this.update(cx, |this, cx| {
+                this.is_of(tab_id, dir, cx);
                 let (patch, note) = match read {
                     Ok((patch, note)) if !patch.is_empty() => (Ok(patch), note),
                     Ok((_, note)) => (Err("Nothing has changed since the last commit".to_owned()), note),
@@ -2075,6 +2213,9 @@ impl Surfaces {
     /// The tab came on screen, or left it: what is not seen streams, paints and is asked nothing.
     pub fn set_visible(&mut self, tab_id: u64, visible: bool, cx: &mut Context<Self>) {
         if visible {
+            if self.bases.get(&tab_id).is_some_and(|of| of.stale) {
+                self.refresh_git(tab_id, cx);
+            }
             self.visible.insert(tab_id)
         } else {
             self.visible.remove(&tab_id)
@@ -2129,6 +2270,9 @@ impl Surfaces {
     fn unmount_file(&mut self, tab_id: u64, discard: bool, cx: &mut Context<Self>) {
         self.comparing.remove(&tab_id);
         self.heads.remove(&tab_id);
+        if self.bases.remove(&tab_id).is_some_and(|of| of.dir.is_some()) {
+            self.watch_git(cx);
+        }
         self.diff_notes.remove(&tab_id);
         for call in self.calls.extract_if(.., |c| c.tab_id == tab_id).collect::<Vec<_>>() {
             self.answer(&call.id, &CommandResult::fail("the tab closed"), false);
@@ -3437,6 +3581,62 @@ pub mod tests {
         desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": 8, "caller": {"kind": "ui"}, "command": {"diff_file": {"tab_id": 6, "against": "head"}}}));
         let (patch, message) = seen(&mut desk, 0);
         assert_eq!((patch.as_str(), message.as_deref()), ("", Some("Nothing has changed since the last commit")));
+    }
+
+    #[test]
+    fn an_editors_marks_are_of_git_as_it_is_now() {
+        let repo = crate::git::tests::Repo::new();
+        let path = repo.write("a.rs", "one\ntwo\nthree\nfour\n").to_string_lossy().into_owned();
+        repo.commit();
+        let mut desk = Desk::new();
+        desk.state(json!([file(6, &path, "file"), file(8, &path, "diff_head")]));
+        let view = desk.with(|s, window, cx| {
+            s.set_visible(6, true, cx);
+            s.mount_editor(&path, 6, window, cx)
+        });
+        let text = "1\ntwo\nthree\n4\n";
+        let open = desk.commands().remove(0);
+        desk.answer(&open, opened(3, text));
+        let marks = |desk: &mut Desk| {
+            desk.cx.advance_clock(Duration::from_millis(300));
+            desk.cx.run_until_parked();
+            desk.cx.read_entity(&view, |v, _| v.marks().iter().map(|m| (m.lines.clone(), m.staged)).collect::<Vec<_>>())
+        };
+        assert_eq!(marks(&mut desk), [(0..1, false), (3..4, false)]);
+
+        // the change at the caret, and that alone, goes into the index; asked again, out of it
+        desk.with(|_, _, cx| view.update(cx, |v, cx| v.go_to(4, 1, cx)));
+        for (staged, index) in [(true, "one\ntwo\nthree\n4\n"), (false, "one\ntwo\nthree\nfour\n")] {
+            desk.with(|_, _, cx| view.update(cx, |v, cx| v.stage_change(cx)));
+            assert_eq!(marks(&mut desk), [(0..1, false), (3..4, staged)]);
+            assert_eq!(repo.git(&["show", ":a.rs"]), index);
+        }
+        assert!(desk.toasts.borrow().is_empty());
+
+        // a commit made elsewhere: what is on screen follows, and the rest once it is
+        assert!(desk.with(|s, _, _| s.git_watch.take()).is_some_and(|w| w.watcher.roots().eq([repo.path(".git")])), "(and from here on this test tells it)");
+        repo.write("a.rs", text);
+        repo.commit();
+        let moved = [repo.path(".git/index").to_string_lossy().into_owned()];
+        desk.with(|s, _, cx| s.git_moved(&[repo.path(".git/objects/ab").to_string_lossy().into_owned()], cx));
+        assert_eq!(marks(&mut desk).len(), 2, "nothing of HEAD's");
+        desk.with(|s, _, cx| {
+            s.set_visible(6, false, cx);
+            s.git_moved(&moved, cx);
+        });
+        assert_eq!(marks(&mut desk).len(), 2, "nobody looks at it");
+        desk.with(|s, _, cx| s.set_visible(6, true, cx));
+        assert_eq!(marks(&mut desk), []);
+
+        // the change went between the look and the press: nothing is staged, and the user is told
+        repo.write("a.rs", "x\n");
+        repo.git(&["add", "-A"]);
+        desk.with(|s, _, cx| s.set_index(6, text.into(), "y\n".into(), cx));
+        desk.cx.run_until_parked();
+        assert_eq!(repo.git(&["show", ":a.rs"]), "x\n");
+        assert!(desk.toasts.borrow()[0].contains("try again"));
+        desk.with(|s, _, cx| s.close_tab(6, cx));
+        assert!(desk.with(|s, _, _| s.bases.is_empty()));
     }
 
     // The first handler that a link matches has it, whatever tab it is in; else it opens as ever.

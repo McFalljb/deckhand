@@ -63,6 +63,10 @@ export const COMMANDS = {
     ["ide_changes", "Review changes", "Stage, revert and commit", ""],
     ["changes_open", "Open the Changes tab", "", ""],
     ["diff_head", "Diff with HEAD", "The file on screen", ""],
+    ["next_change", "Next change", "⌥F5 in an editor or a diff", ""],
+    ["prev_change", "Previous change", "⌥⇧F5 in an editor or a diff", ""],
+    ["revert_change", "Revert change", "The one at the cursor", ""],
+    ["stage_change", "Stage or unstage change", "The one at the cursor", ""],
   ],
   Layout: [
     ["toggle_left", "Toggle left column", "", "cmd-b"],

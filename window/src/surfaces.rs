@@ -1666,6 +1666,11 @@ impl Surfaces {
         self.apps.update(cx, |a, cx| a.set_display(fps, scale, cx));
     }
 
+    #[cfg(test)]
+    pub fn app_display(&self, cx: &App) -> (u32, f32) {
+        self.apps.read(cx).display()
+    }
+
     // ---- views ----
 
     /// The tab's view, by its kind in State. None: not a surface, or one this window can't show.

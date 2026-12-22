@@ -40,7 +40,7 @@ use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
 use crate::surfaces::{self, CoreLink, EditorAct, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
-/// What apps are told the screen shows a second at most: GPUI does not say what it does.
+/// What apps are told of a screen whose rate the system does not say.
 const DISPLAY_FPS: u32 = 60;
 
 const DEFAULT_SHOT_PATH: &str = "deckhand-shot.png";
@@ -409,7 +409,7 @@ impl DeckhandApp {
     /// app's own UI files.
     fn open(launch: Launch, setup: Setup, window: &mut Window, cx: &mut App) -> anyhow::Result<(Entity<Self>, Entity<ProtectedHostLayer>)> {
         let link = Rc::new(CoreLink::default());
-        link.set_facts(|f| *f = window_facts(window));
+        link.set_facts(|f| *f = window_facts(window, cx));
         let host = Rc::new(Host::new(link.clone()));
         let shell = Shell::open(setup.shell, host.clone(), window, cx)?;
         let layer = cx.new(|cx| ProtectedHostLayer::new(shell.clone(), window, cx));
@@ -423,6 +423,7 @@ impl DeckhandApp {
             })
             .detach();
             cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
+            cx.observe_window_display(window, Self::window_changed).detach(); // another screen, or its rate
             cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
             cx.observe_window_appearance(window, |this, window, _| {
                 this.system_light = is_light(window);
@@ -1153,14 +1154,14 @@ impl DeckhandApp {
     }
 
     pub fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut facts = window_facts(window);
+        let mut facts = window_facts(window, cx);
         #[cfg(all(feature = "test-hooks", unix))]
         self.script.set_seen(&mut facts);
         let visible = !facts.hidden;
         if let Some(surfaces) = &self.surfaces {
             let theirs = surfaces.read(cx).window_facts(cx);
             (facts.frames_service, facts.frames_device, facts.unsaved) = (theirs.frames_service, theirs.frames_device, theirs.unsaved);
-            surfaces.update(cx, |s, cx| s.set_display(DISPLAY_FPS, facts.scale, cx));
+            surfaces.update(cx, |s, cx| s.set_display(display_fps(window, cx), facts.scale, cx));
         }
         self.link.set_facts(|f| *f = facts);
         if let Some(places) = &self.places {
@@ -1543,14 +1544,21 @@ fn format_command_result(result: &CommandResult) -> String {
     }
 }
 
+/// The most frames a second the window's screen shows: apps have no display link and pace to this
+/// (docs/ENGINE-BRIDGE.md, "Display rate").
+fn display_fps(window: &Window, cx: &App) -> u32 {
+    window.refresh_interval(cx).map_or(DISPLAY_FPS, |every| (1.0 / every.as_secs_f64()).round() as u32)
+}
+
 /// What only the window knows (client_facts, client_layout_facts in src/client*.odin). The whole
 /// content is the panes' area until this window has a sidebar.
-fn window_facts(window: &Window) -> WindowFacts {
+fn window_facts(window: &Window, cx: &App) -> WindowFacts {
     let scale = window.scale_factor();
     let content = window.viewport_size();
     WindowFacts {
         active: window.is_window_active(),
         dpi: scale,
+        fps: display_fps(window, cx).into(),
         scale,
         frames_device: metal_device_registry_id(),
         centre: [f32::from(content.width) * scale, f32::from(content.height) * scale, scale],
@@ -1645,15 +1653,24 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         let setup = Setup { shell: ShellOptions { defaults_dir, user_dir, watch }, data_dir };
 
         let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
-        let opts =
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))), focus: true, show: true, ..Default::default() };
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))),
+            focus: true,
+            show: true,
+            // GPUI's own limits are 30 frames a second while another app is in front, and 60 on a hot
+            // Mac: an app tab that is on screen shows every frame. Nothing is drawn that did not change.
+            inactive_frame_interval: None,
+            thermal_frame_interval: None,
+            ..Default::default()
+        };
 
         #[cfg(unix)]
         let queue = BridgeQueue::new();
         #[cfg(unix)]
         quit_with_last_window(queue.clone(), cx);
         let opening = open_desk(opts, launch, setup, cx, |app, window, cx| {
-            app.start_surfaces(SurfacesOptions::of_this_user((DISPLAY_FPS, window.scale_factor()), WINDOW_SIZE), window, cx);
+            app.start_surfaces(SurfacesOptions::of_this_user((display_fps(window, cx), window.scale_factor()), WINDOW_SIZE), window, cx);
             app.start_menus(cx);
             app.start_machine(Env::process(TEST_HOOKS).autotest(), cx);
         });
@@ -3289,6 +3306,17 @@ mod link_tests {
 
         cx.update_window(handle, |_, window, cx| window.bounds_changed(cx)).unwrap();
         assert!(link.sent().is_empty(), "nothing changed, nothing sent");
+
+        // its screen's rate: an app tab's hello has it from here, and a running app is told
+        assert_eq!(first[0].fps, 60, "a screen that does not say");
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let screen = cx.update_window(handle, |_, window, cx| window.display(cx).unwrap().id()).unwrap();
+        for hertz in [240, 120, 144] {
+            cx.simulate_display_refresh_interval_change(screen, Some(Duration::from_secs_f64(1.0 / f64::from(hertz))));
+            cx.run_until_parked();
+            assert_eq!(facts(link.sent()).iter().map(|f| f.fps).collect::<Vec<_>>(), [i64::from(hertz)]);
+            assert_eq!(cx.read_entity(&surfaces, |s, cx| s.app_display(cx)), (hertz, 1.0));
+        }
         // a new link's core has none of them
         let link = AppLink::connect(&mut cx, &view);
         assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 1.0, 1.0, [500.0, 250.0, 1.0])]);

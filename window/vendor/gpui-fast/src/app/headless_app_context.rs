@@ -44,6 +44,7 @@ pub struct HeadlessAppContext {
     pub foreground_executor: ForegroundExecutor,
     dispatcher: TestDispatcher,
     text_system: Arc<TextSystem>,
+    test_platform: Rc<TestPlatform>, // DECKHAND: for a display's refresh rate
 }
 
 impl HeadlessAppContext {
@@ -86,7 +87,7 @@ impl HeadlessAppContext {
 
         let text_system = Arc::new(TextSystem::new(platform_text_system));
         let http_client = http_client::FakeHttpClient::with_404_response();
-        let app = App::new_app(platform, asset_source, http_client);
+        let app = App::new_app(platform.clone(), asset_source, http_client);
         app.borrow_mut().mode = GpuiMode::test();
 
         Self {
@@ -95,7 +96,19 @@ impl HeadlessAppContext {
             foreground_executor,
             dispatcher,
             text_system,
+            test_platform: platform,
         }
+    }
+
+    // DECKHAND: as TestAppContext has it.
+    /// Simulates a connected display changing its refresh interval.
+    pub fn simulate_display_refresh_interval_change(
+        &self,
+        display_id: crate::DisplayId,
+        refresh_interval: Option<Duration>,
+    ) {
+        self.test_platform
+            .simulate_display_refresh_interval_change(display_id, refresh_interval);
     }
 
     /// Opens a window for headless rendering.

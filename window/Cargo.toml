@@ -62,7 +62,7 @@ tempfile = "3"
 # - gpui-fast-macos: menu bar: disabled items stay disabled, set_menus frees the actions it replaces,
 #   and "enter" is a key equivalent.
 # - gpui-fast & gpui-pre-macros: Rust 1.98.1 compat (drop once devbox pins rustc >= 1.99); gpui-fast's
-#   HeadlessAppContext can also simulate a visibility change (tests).
+#   HeadlessAppContext can also simulate a visibility change and a display's refresh rate (tests).
 [patch.crates-io]
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
 gpui-fast-macos = { path = "vendor/gpui-fast-macos" }

@@ -38,7 +38,10 @@ export class NewTab {
   items({ session, pane, focused, ide, changes, chat }) {
     const here = !session.machine;
     const own = here && !session.home;
-    const known = store.getState().settings?.harnesses;
+    const { settings, workspaces } = store.getState();
+    // what is installed is the word of the machine the session is on; a core starts no Copilot for another machine
+    const away = workspaces?.machines?.find((one) => one.no === session.machine)?.harnesses;
+    const lacks = (harness) => (here ? settings?.harnesses?.find((one) => one.id === harness)?.installed : away?.[harness]) === false;
     /** Those that take no pane open in the one that has the focus. */
     const open = (request) => () => void this.inPane(pane, focused, request);
     const files = [
@@ -49,8 +52,8 @@ export class NewTab {
     if (ide) return files;
     return [
       { id: "shell", label: "Shell", section: "Shell and agents", on: () => void send({ type: "new_shell_tab", session: session.id, ...(pane.id && here && { pane: pane.id }) }) },
-      ...AGENTS.map((harness) => {
-        const missing = known?.find((one) => one.id === harness)?.installed === false;
+      ...AGENTS.filter((harness) => here || harness !== "copilot").map((harness) => {
+        const missing = lacks(harness);
         // the core takes `harness` too; it is left out for Claude Code
         return { id: harness, label: HARNESSES[harness], section: "Shell and agents", disabled: missing, detail: missing ? "Not installed" : "", on: open({ type: "new_claude_tab", session: session.id, ...(harness !== "claude" && { harness }) }) };
       }),

@@ -24,10 +24,10 @@ export function notificationsTab(view) {
         .spacing("xs")
         .flex_wrap()
         .child(StatusPill.new(unread > 0 ? "accent" : "neutral", `${unread} unread`))
-        .child(Button.new("notices-read").label("Mark all read").size("sm").disabled(unread === 0).on_click(() => view.send({ type: "notifications_mark_read", all: true })))
-        .child(Button.new("notices-clear").label("Clear").size("sm").variant("ghost").on_click(() => view.send({ type: "notifications_clear" })))
+        .child(Button.new("notices-read").label("Mark all read").size("sm").disabled(unread === 0).on_click(() => void view.send({ type: "notifications_mark_read", all: true })))
+        .child(Button.new("notices-clear").label("Clear").size("sm").variant("ghost").on_click(() => void view.send({ type: "notifications_clear" })))
         // of the sessions' own marks, not of this list
-        .child(Button.new("sessions-read").label("Mark all sessions as read").size("sm").variant("ghost").on_click(() => view.send({ type: "mark_all_read" }))),
+        .child(Button.new("sessions-read").label("Mark all sessions as read").size("sm").variant("ghost").on_click(() => void view.send({ type: "mark_all_read" }))),
     )
     .child(Stack.new().spacing("xs").children((all ? notices : notices.slice(0, SHOWN)).map((notice) => row(view, notice))))
     .when(!all && notices.length > SHOWN, (el) => el.child(Button.new("notices-all").label(`Show all ${notices.length}`).variant("ghost").on_click((_, cx) => view.toggle(cx, "all:notices"))))
@@ -46,8 +46,8 @@ function webFooter(view) {
  */
 function visit(view, { tab, session, job, code }) {
   if (code) return ["Open Settings", () => run("settings")];
-  if (tab) return ["Show the tab", () => view.send({ type: "focus_tab", tab_id: tab })];
-  if (session) return ["Show the session", () => view.send({ type: "focus_session", session })];
+  if (tab) return ["Show the tab", () => void view.send({ type: "focus_tab", tab_id: tab })];
+  if (session) return ["Show the session", () => void view.send({ type: "focus_session", session })];
   return job ? ["Show the jobs", () => run("atlas_tab_jobs")] : null;
 }
 
@@ -55,7 +55,7 @@ function row(view, notice) {
   const { id, title, place, read, at } = notice;
   const [tone, kind] = kindOf(notice);
   const to = visit(view, notice);
-  const markRead = () => view.send({ type: "notifications_mark_read", id });
+  const markRead = () => void view.send({ type: "notifications_mark_read", id });
   return Row.new()
     .align("start")
     .spacing("sm")
@@ -89,6 +89,6 @@ function webStatus(view) {
       .spacing("sm")
       .child(StatusPill.new(viewer ? "accent" : "success", viewer ? `Viewed in ${viewer}` : "Web access on"))
       .child(Text.new(`${devices ?? 0} paired`).size("sm").ink("muted").flex_1())
-      .when(Boolean(viewer && session), (el) => el.child(Button.new("web-take-back").label("Take back").size("sm").on_click(() => view.send({ type: "focus_session", session })))),
+      .when(Boolean(viewer && session), (el) => el.child(Button.new("web-take-back").label("Take back").size("sm").on_click(() => void view.send({ type: "focus_session", session })))),
   ];
 }

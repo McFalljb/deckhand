@@ -25,6 +25,12 @@ const LIBRARY_ICONS = ["arrow-down", "arrow-right", "bell", "book-open", "bot", 
 const OWN_ICONS = readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""));
 const badIcons = new Set<string>();
 
+/** A handler as the window calls it: a promise from one is refused. */
+const handler = (name: string, given: any) => (...args: any[]) => {
+  // (the status bar's "Reconnect" still gives one)
+  if (given(...args) instanceof Promise && panel instanceof Inspector) throw new Error(`${name} answers a promise`);
+};
+
 /** An element: every method is written down and gives it back; `when` runs its branch, as the real one. */
 function element(component: string, args: any[]): any {
   const drawn: Drawn = { component, args, calls: [] };
@@ -34,7 +40,7 @@ function element(component: string, args: any[]): any {
   const self: any = new Proxy({}, {
     get: (_, name) =>
       name === "drawn" ? drawn : (...given: any[]) => {
-        drawn.calls.push({ name: String(name), args: given });
+        drawn.calls.push({ name: String(name), args: given.map((one) => (String(name).startsWith("on_") ? handler(String(name), one) : one)) });
         if (name === "icon") icon(given[0]);
         if (name === "when" && given[0]) given[1](self);
         return self;
@@ -291,36 +297,23 @@ describe("the inspector", () => {
     expect(last(named("Tabs")[0], "index")).toBe(0);
   });
 
-  test("View > Notifications shows them: the tab, the column it is in, and the next time too", () => {
-    const shown = () => last(named("Tabs")[0], "index");
-    const commands = () => told.filter(({ what }) => what === "command").map(({ args }) => args[0]);
-    const release = { type: "set_focus", widget: "" };
-    open(Inspector, { desk: { right_open: true }, notifications: { items: [{ id: 1, kind: "error", title: "It broke" }] } });
-    for (const _ of ["once", "again"]) {
-      told = [];
-      change({ ui: { inspector_tab: "session" }, navigation: { focus_widget: "notifications" } });
-      expect(shown()).toBe(2);
-      expect(said()).toContain("It broke");
-      expect(commands()).toEqual([release]);
+  test("View > Notifications has a window of its own: the inspector neither opens nor moves, nor takes the focus back", () => {
+    const notices = { items: [{ id: 1, kind: "error", title: "It broke" }] };
+    const asked = { navigation: { focus_widget: "notifications" } };
+    for (const right_open of [true, false]) {
       change({ navigation: { focus_widget: "" } });
-      expect(shown()).toBe(2); // it stays when the focus moves on
+      open(Inspector, { desk: { right_open }, ui: { inspector_tab: "session" }, notifications: notices });
+      expect(listeners).toEqual([]); // one on the store would outlive the panel
+      told = [];
+      change(asked);
+      expect([last(named("Tabs")[0], "index"), views.desk.right_open, views.ui.inspector_tab, told]).toEqual([0, right_open, "session", []]);
+      // nor by what was there before the panel
+      open(Inspector);
+      expect([last(named("Tabs")[0], "index"), told]).toEqual([0, []]);
     }
-    // closed, it is a panel all the same, and opens
-    change({ ui: { inspector_tab: "session" }, desk: { right_open: false } });
-    told = [];
-    change({ navigation: { focus_widget: "notifications" } });
-    expect(shown()).toBe(2);
-    expect(commands()).toEqual([{ type: "set_layout", right_open: true }, release]);
-    // another focus is not its own
-    change({ ui: { inspector_tab: "session" } });
-    told = [];
-    change({ navigation: { focus_widget: "palette" } });
-    expect([shown(), told]).toEqual([0, []]);
-    // one that was there before the panel
-    change({ navigation: { focus_widget: "notifications" } });
-    change({ ui: { inspector_tab: "session" } });
-    open(Inspector);
-    expect(shown()).toBe(2);
+    // the user's click shows them here all the same
+    last(named("Tabs")[0], "on_select")(2, cx);
+    expect([last(named("Tabs")[0], "index"), said().includes("It broke")]).toEqual([2, true]);
   });
 
   test("each tab without anything says so", () => {

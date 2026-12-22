@@ -11,6 +11,9 @@ const ROWS_MAX = 600;
 /** Before it asks again while the core still reads the files. */
 const READING = 400;
 
+/** Whether the core said again what it had said. */
+const isSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
 /** @typedef {{ hash: string, entries: { name: string, kind: string, ignored?: boolean }[], error: string }} Folder */
 
 export class Tree {
@@ -24,6 +27,9 @@ export class Tree {
   }
 
   reset() {
+    this.retry?.cancel();
+    /** The timer that asks for the found files again, while the core still reads them. */
+    this.retry = undefined;
     /** What the core said of each folder, by its path. @type {Map<string, Folder>} */
     this.folders = new Map();
     this.open = new Set();
@@ -44,7 +50,7 @@ export class Tree {
     Object.assign(this, { root, ignored, query });
     if (asked) this.cx.notify();
     if (!root) return;
-    if (query) await this.find();
+    if (query) await (asked || !this.retry ? this.find() : undefined); // it is asked again by itself
     else await Promise.all([root, ...this.open].map((path) => this.read(path)));
   }
 
@@ -54,9 +60,11 @@ export class Tree {
     const { ok, data, error } = await command({ type: "list_dir", path, ignored, ...(since && { since }) });
     if (gen !== this.gen || ignored !== this.ignored || (ok && data?.same)) return;
     // one that was read once and is gone leaves its parent's list too
-    if (!ok && path !== this.root) this.open.delete(path);
-    this.folders.set(path, { hash: ok ? (data?.hash ?? "") : "", entries: ok ? (data?.entries ?? []) : [], error: ok ? "" : error || "The folder could not be read" });
-    this.cx.notify();
+    const closed = !ok && path !== this.root && this.open.delete(path);
+    const folder = { hash: ok ? (data?.hash ?? "") : "", entries: ok ? (data?.entries ?? []) : [], error: ok ? "" : error || "The folder could not be read" };
+    const same = isSame(folder, this.folders.get(path));
+    this.folders.set(path, folder);
+    if (closed || !same) this.cx.notify();
   }
 
   expand(path, expanded) {
@@ -72,12 +80,20 @@ export class Tree {
   }
 
   async find() {
+    this.retry?.cancel();
+    this.retry = undefined;
     const { gen, root, query } = this;
     const wanted = () => gen === this.gen && query === this.query;
     const { ok, data, error } = await command({ type: "find_files", root, query, limit: FOUND_MAX });
     if (!wanted()) return;
-    if (ok && data?.loading) return void this.cx.timer.after(READING, () => void (wanted() && this.find()));
-    this.found = { text: query, paths: ok ? (data?.paths ?? []) : [], more: data?.more === true, error: ok ? "" : error || "The files could not be searched" };
+    if (ok && data?.loading) {
+      this.retry?.cancel(); // another answer may have come first
+      this.retry = this.cx.timer.after(READING, () => void (wanted() && this.find()));
+      return;
+    }
+    const found = { text: query, paths: ok ? (data?.paths ?? []) : [], more: data?.more === true, error: ok ? "" : error || "The files could not be searched" };
+    if (isSame(found, this.found)) return;
+    this.found = found;
     this.cx.notify();
   }
 

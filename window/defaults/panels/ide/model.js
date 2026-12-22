@@ -16,12 +16,31 @@ export function pathProblem(path) {
   return path.split("/").some((part) => part === "" || part === "." || part === "..") || /[\x00-\x1f]/.test(path) ? "That is not a path in this folder." : "";
 }
 
+const NOWHERE = Object.freeze({ root: "", name: "", branch: "" });
+
+/** The session on screen, Atlas's too; 0: none. @param {any} state */
+export const sessionOn = ({ desk, sessions }) => (desk?.home_open ? sessions?.home : desk?.current_session) ?? 0;
+
+/** Whether what is on screen has no files here: Atlas, or a session of another machine. The project the core names then is an unrelated one. @param {any} state */
+function isElsewhere(state) {
+  const session = (state.sessions?.open ?? []).find((one) => one.id === sessionOn(state));
+  return state.atlas?.open === true || state.desk?.home_open === true || Boolean(session?.home || session?.machine);
+}
+
 /**
- * The checkout on screen: its folder, its name and its branch. The core names it whole only while its
- * Explorer or its palette is on; its list of worktrees, the session and its project say it otherwise.
+ * The checkout on screen: its folder, its name and its branch. `ui.ide_root` is a folder that was asked
+ * for by its path, whatever session is on. The core names the session's whole only while its Explorer or
+ * its palette is on; its list of worktrees, the session and its project say it otherwise.
  */
 export function checkout(state) {
-  const { files = {}, desk = {}, workspaces = {}, sessions = {} } = state;
+  const { ui = {}, files = {}, desk = {}, workspaces = {}, sessions = {} } = state;
+  if (ui.ide_root) {
+    const root = String(ui.ide_root);
+    const tree = (files.worktrees ?? []).find((one) => one.path === root);
+    const project = (workspaces.items ?? []).find((one) => one.cwd === root && one.machine === 0);
+    return { root, name: baseName(root), branch: tree ? branchOf(tree) : project?.branch || "" };
+  }
+  if (isElsewhere(state)) return NOWHERE;
   const worktree = (files.worktrees ?? []).find((one) => one.current);
   const project = (workspaces.items ?? []).find((one) => one.id === (desk.session_project || workspaces.selected) && one.machine === 0);
   // a session may be in a folder of its own (`uv_files_base`, src/core/ui_view_files.odin)

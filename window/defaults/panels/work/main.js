@@ -14,7 +14,7 @@ import {
 } from "./model.js";
 import { NewTab } from "./new_tab.js";
 import { Notices } from "./notices.js";
-import { follow, send } from "./send.js";
+import { follow, reopen, send } from "./send.js";
 
 const HEADER = 44;
 const STRIP = 36;
@@ -57,7 +57,7 @@ export default class Work extends View {
     this.unsent = OverlayState.new("modal");
     /** What waits for an answer about its unsent comments: a tab, or a session. */
     this.closing = null;
-    const asked = follow((s) => s.tabs?.items?.find((tab) => tab.comments_ask)?.id, (tab_id) => (tab_id ? this.askComments({ tab_id }) : this.closing?.tab_id && this.unsent.close()));
+    const asked = follow((s) => s.tabs?.items?.find((tab) => tab.comments_ask)?.id, (tab_id) => (tab_id ? this.askComments({ tab_id }) : this.closing?.tab_id && this.unsent.dismiss()));
     if (asked.value) this.askComments({ tab_id: asked.value }); // since before the panel was there
 
     this.menus = new Menus();
@@ -110,7 +110,7 @@ export default class Work extends View {
           .min_w(TITLE_MIN)
           .overflow_hidden()
           .spacing("xs")
-          .when(back !== 0, (row) => row.child(IconButton.new("back", "arrow-left", "Back to the session you came from").variant("ghost").on_click(() => send({ type: "focus_session", session: back }))))
+          .when(back !== 0, (row) => row.child(IconButton.new("back", "arrow-left", "Back to the session you came from").variant("ghost").on_click(() => void send({ type: "focus_session", session: back }))))
           .child(Icon.new(iconOf({ kind: session.agent, harness: harnessOf(session) })).flex_none())
           .when(project !== "", (row) =>
             row.child(Button.new("project").label(project).tooltip(where).variant("ghost").size("sm").on_click(() => this.menus.show(() => this.places()))).child(Text.new("/").ink("muted").flex_none().mr(4)),
@@ -131,23 +131,25 @@ export default class Work extends View {
       if (session.agent !== "files") void send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
       else void send(back ? { type: "focus_session", session: back } : { type: "show_no_session" });
     };
-    const modes = [own, () => void send({ type: "set_left_tab", tab: "files", keep_layout: true }), () => run("show_jobs"), () => run("show_tools"), () => run("show_project_settings")];
+    const opens = [own, () => void send({ type: "set_left_tab", tab: "files", keep_layout: true }), () => run("show_jobs"), () => run("show_tools"), () => run("show_project_settings")];
+    // the core has the files of this Mac only: another machine's session has no IDE to go to
+    const modes = this.modes.value.map((label, i) => ({ label, open: opens[i] })).filter(({ open }) => open !== opens[1] || !session.machine);
     return div()
       .id("modes")
       .flex_shrink(1)
       .min_w_0()
       .overflow_x_scroll()
       .child(
-        SegmentedControl.new("mode", this.modes.value)
+        SegmentedControl.new("mode", modes.map(({ label }) => label))
           .index(this.ide.value ? 1 : 0)
-          .on_select((index) => modes[index]()),
+          .on_select((index) => modes[index].open()),
       );
   }
 
   /** What the project's name opens: the other sessions of it, and the other projects. */
   places() {
     return [
-      ...placesOf(store.getState()).map(({ id, label, section, detail }) => ({ id: `session-${id}`, label, section, detail, on: () => void send({ type: "focus_session", session: id }) })),
+      ...placesOf(store.getState()).map(({ id, label, section, detail }) => ({ id: `session-${id}`, label, section, detail, on: () => reopen(id) })),
       { id: "new", label: "New session…", section: "Open", on: () => setUi({ new_menu_open: true }) },
       { id: "open", label: "Open project…", section: "Open", on: () => run("add_project") },
     ];
@@ -180,6 +182,8 @@ export default class Work extends View {
 
   actions(session) {
     // ("tree" is the Explorer beside the session's own panes: panels/ide/model.js)
+    // the drawer has the files of this Mac's projects: Atlas and another machine's session have none there
+    const away = Boolean(session.machine || session.home);
     const explorer = () => setUi(this.ideOpen.value ? { ide_open: false } : { ide_open: true, ide_tab: "tree" });
     return Row.new()
       .spacing("xxs")
@@ -187,14 +191,14 @@ export default class Work extends View {
       .flex_shrink(0)
       .flex_basis(0)
       .justify("end")
-      .child(IconButton.new("ide", "folder", "Explorer").variant("ghost").selected(this.ideOpen.value).on_click(explorer))
+      .child(IconButton.new("ide", "folder", "Explorer").variant("ghost").selected(this.ideOpen.value).disabled(away).on_click(explorer))
       .child(IconButton.new("inspector", "panel-right", "Inspector").variant("ghost").selected(this.rightOpen.value).on_click(() => run("toggle_right")))
       .when(Boolean(session.pi_session_id) && !session.home, (row) =>
         row.child(
           IconButton.new("pin", session.pinned ? "star-fill" : "star", session.pinned ? "Unpin session" : "Pin session")
             .variant("ghost")
             .selected(session.pinned === true)
-            .on_click(() => send({ type: "set_pinned", pi_session_id: session.pi_session_id, pinned: !session.pinned })),
+            .on_click(() => void send({ type: "set_pinned", pi_session_id: session.pi_session_id, pinned: !session.pinned })),
         ),
       )
       .child(IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show(() => this.sessionActions(this.session.value))));
@@ -202,6 +206,7 @@ export default class Work extends View {
 
   /** The `⋯` of the header: what is done with the pane that has the focus, and with the session. @returns {import("./menu.js").Item[]} */
   sessionActions(session) {
+    if (!session) return []; // it closed while its menu was open
     const pane = this.focusedPane();
     const tab = this.focusedTab();
     // the agent in front, or the session's own
@@ -250,7 +255,7 @@ export default class Work extends View {
   dropped(paths, request) {
     const tab = this.tabs.value.find((one) => one.id === droppedOf(paths));
     const command = tab && request(tab);
-    if (command) send(command);
+    if (command) void send(command);
   }
 
   panes(session) {
@@ -312,7 +317,7 @@ export default class Work extends View {
   }
 
   emptySet(session) {
-    if (!this.ide.value) return EmptyState.new("No tab is open").action(Button.new("empty-shell").label("New shell").icon("terminal").on_click(() => send({ type: "new_shell_tab", session: session.id })));
+    if (!this.ide.value) return EmptyState.new("No tab is open").action(Button.new("empty-shell").label("New shell").icon("terminal").on_click(() => void send({ type: "new_shell_tab", session: session.id })));
     return EmptyState.new("No file is open").icon("file").action(Button.new("empty-explorer").label("Show the explorer").on_click(() => setUi({ ide_open: true, ide_tab: "tree" })));
   }
 
@@ -330,7 +335,7 @@ export default class Work extends View {
       .min_h_0()
       .flex()
       .flex_col()
-      .when(!focused, (box) => box.on_mouse_down("left", () => send({ type: "focus_pane", pane: pane.id })))
+      .when(!focused, (box) => box.on_mouse_down("left", () => void send({ type: "focus_pane", pane: pane.id })))
       .child(this.strip(session, pane, focused, front))
       .child(Divider.new())
       .child(
@@ -426,7 +431,7 @@ export default class Work extends View {
       .on_click(({ click_count }, cx) => {
         this.modFront = null;
         cx.notify();
-        send(tab.preview && click_count > 1 ? { type: "keep_tab", tab_id: tab.id } : { type: "focus_tab", tab_id: tab.id });
+        void send(tab.preview && click_count > 1 ? { type: "keep_tab", tab_id: tab.id } : { type: "focus_tab", tab_id: tab.id });
       })
       .child(Icon.new(iconOf(tab)).size("sm").ink(ink))
       .child(tab.preview ? title.italic() : title)
@@ -444,7 +449,7 @@ export default class Work extends View {
       .when(Boolean(pane.id) && canArrange(session), (box) => box.drag_paths(dragOf(tab)).on_drop(({ paths }) => this.dropped(paths, place)))
       .child(Tooltip.new(tipOf(tab)).child(label))
       // closing a tab does not focus it first
-      .when(isLoose(tab, this.mainTab.value), (row) => row.child(IconButton.new(`close-${tab.id}`, "close", `Close ${titleOf(tab)}`).variant("ghost").size("sm").on_click(() => this.close({ tab_id: tab.id }))));
+      .when(isLoose(tab, this.mainTab.value), (row) => row.child(IconButton.new(`close-${tab.id}`, "close", `Close ${titleOf(tab)}`).variant("ghost").size("sm").on_click(() => void this.close({ tab_id: tab.id }))));
   }
 
   /** The place of a tab in its strip, with a line under the one in front. */
@@ -523,10 +528,10 @@ export default class Work extends View {
       .description(tab ? "The agent has not got the comments you made here." : "The agent has not got the comments you made. They go with the session.")
       .submit_label(tab ? "Send and close" : "Drop and close")
       .on_submit(() => void answer(tab ? "send" : "drop"))
-      .when(Boolean(tab), (modal) => modal.footer_action(Button.new("drop-comments").label("Drop and close").variant("danger").on_click(() => answer("drop"))))
+      .when(Boolean(tab), (modal) => modal.footer_action(Button.new("drop-comments").label("Drop and close").variant("danger").on_click(() => void answer("drop"))))
       .on_close((committed) => {
         this.closing = null;
-        if (!committed) send({ type: "comments_ask_cancel" });
+        if (!committed) void send({ type: "comments_ask_cancel" });
       });
   }
 }

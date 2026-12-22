@@ -1,4 +1,4 @@
-// The Mods page: every mod there is, what it may do and what it adds, over the window. It is open while
+// The Mods page: every mod there is, what it may do and what it adds, over the work area. It is open while
 // `ui.mods_open` is set or the core's left column is on Mods. Approving a version is not among what it
 // does: the window asks for that itself, in a prompt no script can answer.
 
@@ -110,12 +110,12 @@ export default class Mods extends View {
     this.visit++;
     this.reading++;
     Object.assign(this, { adds: null, problem: "", asked: null, stale: false, entering: true });
-    if (this.question.is_open()) this.question.close();
+    if (this.question.is_open()) this.question.dismiss();
   }
 
   /** The window goes on to something else: no question stays over that, nor the page if a panel had opened it. */
   away() {
-    if (this.question.is_open()) this.question.close();
+    if (this.question.is_open()) this.question.dismiss();
     // not from within a selector: the watches after it would hear of the changes in the wrong order
     if (store.getState().ui.mods_open) Promise.resolve().then(() => setUi({ mods_open: false }));
   }
@@ -227,7 +227,7 @@ export default class Mods extends View {
 
   render() {
     // closed, it is nothing at all, and takes no click
-    if (!this.shown.value) return div().absolute().size_0();
+    if (!this.shown.value) return div().hidden();
     this.arrive();
     const mods = this.mods();
     const counts = countsOf(mods);

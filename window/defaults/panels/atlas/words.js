@@ -6,8 +6,6 @@ import { Button, KeyValueRow, Row, Stack, Text } from "deckhand-ui";
 
 export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export const sentence = (word) => (word ? word[0].toUpperCase() + word.slice(1).replaceAll("_", " ") : "");
-export const count = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0));
-export const money = (n) => `$${(n ?? 0).toFixed(2)}`;
 
 /** A moment in UTC, as the log and the limits write it: "2026-12-20 · 09:00 UTC". */
 export function moment(seconds) {

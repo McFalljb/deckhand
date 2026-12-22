@@ -17,8 +17,7 @@ const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([,
 type Call = { name: string; args: any[] };
 type Drawn = { component: string; args: any[]; calls: Call[] };
 
-/** A component's own handlers, which may not give a promise back: the runtime says that the panel failed. */
-const ANSWERED = new Set(["on_submit", "on_close", "on_select", "on_change", "on_run"]);
+/** A handler, which may not give a promise back: the runtime says that the panel failed. */
 const answered = (name: string, handler: any) => (...given: any[]) => {
   const said = handler(...given);
   if (typeof said === "object" && said !== null) wrong.push(`${name} gave back ${said}`);
@@ -31,7 +30,7 @@ function element(component: string, args: any[]): any {
   const self: any = new Proxy({}, {
     get: (_, name) =>
       name === "drawn" ? drawn : (...given: any[]) => {
-        given = given.map((one) => (component !== "div" && ANSWERED.has(String(name)) ? answered(`${component}.${String(name)}`, one) : one));
+        given = given.map((one) => (String(name).startsWith("on_") && typeof one === "function" ? answered(`${component}.${String(name)}`, one) : one));
         drawn.calls.push({ name: String(name), args: given });
         if (name === "when" && given[0]) given[1](self);
         if (name === "on_close") args[0].closed = given[0];
@@ -40,6 +39,9 @@ function element(component: string, args: any[]): any {
   });
   return self;
 }
+
+/** The overlays, in the order they opened. */
+let layers: any[] = [];
 
 /** A state; an overlay's tells the form that was drawn with it when it closes, as the real one. */
 function state(kind: string, args: any[]) {
@@ -61,10 +63,15 @@ function state(kind: string, args: any[]) {
     set_items: (items: any[]) => void (self.options = items),
     on: (_: string, handler: (event: any, cx: any) => void) => heard.push(handler) > 0,
     focus() {},
-    open: () => void (self.shown = true),
+    open: () => void ((self.shown = true), (layers = [...layers.filter((one) => one !== self), self])),
     is_open: () => self.shown,
     set_dirty: (dirty: boolean) => void (self.dirty = dirty),
-    close: () => void shut(false),
+    // with all that is over it, and not while one of those holds a draft: the user is asked about that
+    close() {
+      const over = layers.slice(layers.indexOf(self)).filter((one) => one.shown);
+      if (over.every((one) => !one.dirty)) for (const one of over.reverse()) one.dismiss();
+    },
+    dismiss: () => void shut(false),
     commit: () => shut(true),
     release: () => !(self.shown = false),
   };
@@ -127,7 +134,7 @@ const { targetsOf } = (await import("../panels/work/handoff.js")) as any;
 const COMMANDS = new Map([...HOST.matchAll(/^    "([\w.]+)": \{(.*)\};$/gm)].map(([, type, fields]) => [type, [...fields.matchAll(/"(\w+)"(\??):/g)].map(([, name, optional]) => ({ name, optional: optional === "?" }))]));
 const ACTIONS = new Set([...HOST.slice(HOST.indexOf("type ActionId")).split(";")[0].matchAll(/"(\w+)"/g)].map(([, id]) => id));
 /** What the core's parser takes and its list does not say (`harness_ct`, src/core/claude.odin). */
-const UNLISTED: Record<string, string[]> = { new_claude_tab: ["harness"] };
+const UNLISTED: Record<string, string[]> = { new_claude_tab: ["harness"], focus_session: ["reopen"] };
 /** The commands the panel sends that are newer than that list, with their fields: the core's table has them, for the user here. */
 const SINCE = { peer_approve: ["mail_id"], peer_drop: ["mail_id"], peer_set_mute: ["tab_id", "muted"] };
 const TABLE = readFileSync(`${ROOT}../../src/core/command_table.odin`, "utf8").split("\n");
@@ -173,6 +180,7 @@ const showSet = (left_tab: string) => put((s: any) => ({ desk: { ...s.desk, left
 
 let work: any;
 function start(partial: any = {}) {
+  layers = [];
   store = createDeckhandStore();
   watching = [];
   put({
@@ -527,6 +535,30 @@ describe("a session of another machine", () => {
     expect(items().map((one) => one.id)).toEqual(["restart", "close-session", "close-others"]);
   });
 
+  test("it has no IDE: neither the mode nor the Explorer leads to an unrelated project's files", async () => {
+    const modes = () => named("SegmentedControl", "mode")[0];
+    const chosen = (label: string) => last(modes(), "on_select")(modes().args[1].indexOf(label), cx);
+    expect([modes().args[1], last(button("ide"), "disabled")]).toEqual([["Session", "IDE", "Jobs", "Tools", "Settings"], false]);
+    mirrored();
+    expect([modes().args[1], last(modes(), "index"), last(button("ide"), "disabled")]).toEqual([["Session", "Jobs", "Tools", "Settings"], 0, true]);
+    // each of the others is still what it says
+    for (const label of ["Session", "Jobs", "Tools", "Settings"]) chosen(label);
+    expect([took(), ran]).toEqual([[{ type: "set_left_tab", tab: "sessions", keep_layout: true }], ["show_jobs", "show_tools", "show_project_settings"]]);
+  });
+
+  test("the agents offered are those of its machine, and never Copilot", async () => {
+    mirrored();
+    const on = (harnesses?: any) => put({ workspaces: { items: [{ id: 2, name: "deckhand" }], machines: [{ no: 1, name: "Attic", harnesses: { claude: false, codex: false } }, { no: 2, name: "Studio", status: "online", ...(harnesses && { harnesses }) }] } });
+    const agents = async () => (await press("new-tab-7"), items().filter((one) => ["claude", "codex", "copilot"].includes(one.id)).map((one) => [one.id, one.disabled === true]));
+    // here it is the other way round
+    put({ settings: { harnesses: [{ id: "claude", installed: true }, { id: "codex", installed: false }, { id: "copilot", installed: true }] } });
+    on({ pi: true, claude: false, codex: true });
+    expect(await agents()).toEqual([["claude", true], ["codex", false]]);
+    // a machine that has not said yet refuses by itself
+    on();
+    expect(await agents()).toEqual([["claude", false], ["codex", false]]);
+  });
+
   test("its machine is named, and one that is not connected says so over the panes", async () => {
     mirrored();
     const machine = (more: any) => put({ workspaces: { items: [{ id: 2, name: "deckhand", group: "projects" }], machines: [{ no: 2, name: "Studio", status: "online", label: "Online", action: "", ...more }] } });
@@ -859,7 +891,7 @@ describe("the header", () => {
     await press("project");
     expect(items().map(({ id, label }) => [id, label])).toEqual([["session-7", "Fix the release"], ["session-8", "Docs"], ["session-10", "site"], ["new", "New session…"], ["open", "Open project…"]]);
     await run("session-10");
-    expect(took()).toEqual([{ type: "focus_session", session: 10 }]);
+    expect(took()).toEqual([{ type: "focus_session", session: 10, reopen: true }]); // its agent may have exited
     await run("new");
     await run("open");
     expect([(store.getState() as any).ui.new_menu_open, ran]).toEqual([true, ["add_project"]]);
@@ -962,7 +994,7 @@ describe("the header", () => {
       work.name.set_value("First");
       last(named("FormModal").find((one) => one.args[1] === "Rename session")!, "on_submit")(cx);
       draw();
-      work.renaming.close();
+      work.renaming.dismiss();
       await press("rename");
       work.name.set_value("Second");
       answer(said);
@@ -985,6 +1017,20 @@ describe("the header", () => {
       putSession(more);
       expect([more, has("rename")]).toEqual([more, false]);
     }
+  });
+
+  test("home has no Explorer: Atlas is in no project", () => {
+    expect(last(button("ide"), "disabled")).toBe(false);
+    put({ desk: { home_open: true }, sessions: { home: 7, open: [{ ...SESSION, home: true }] } });
+    expect(last(button("ide"), "disabled")).toBe(true);
+  });
+
+  test("the menu of a session that closed under it has nothing to offer", async () => {
+    await press("session-menu");
+    put({ desk: { current_session: 0 }, sessions: { open: [] }, tabs: { items: [] }, panes: { sessions: [] } });
+    expect(work.sessionActions(work.session.value)).toEqual([]);
+    await run("close-session"); // it was on screen still
+    expect(took()).toEqual([]);
   });
 
   test("home has no name, pin, split, handoff or close of its own", async () => {
@@ -1028,10 +1074,16 @@ describe("closing", () => {
       putTab(71, { comments_ask: false });
       expect(work.unsent.shown).toBe(false);
     }
+    // the tab is gone by itself: its question goes, and leaves what was opened over it
+    putTab(71, { comments_ask: true });
+    work.startRename(SESSION);
+    putTab(71, { comments_ask: false });
+    expect([work.unsent.shown, work.renaming.shown]).toEqual([false, true]);
+    took();
     // cancelled: the core stops asking
     putTab(71, { comments_ask: true });
     draw();
-    work.unsent.close();
+    work.unsent.dismiss();
     expect(took()).toEqual([{ type: "comments_ask_cancel" }]);
   });
 });
@@ -1297,7 +1349,7 @@ describe("the project's apps", () => {
       draw();
     };
     await ask();
-    work.adding.appForm.close();
+    work.adding.appForm.dismiss();
     await ask();
     waiting[0]({ ok: true, data: { apps: APPS } });
     await new Promise((done) => setTimeout(done, 0));
@@ -1316,6 +1368,9 @@ describe("nothing on screen", () => {
     start({ desk: {}, sessions: { open: [{ id: 5, home: true, shown_at: 20 }] } });
     expect(named("EmptyState", "Nothing is open")).toHaveLength(1);
     expect(named("Surface")).toEqual([]);
+    // three buttons do not fit side by side in a narrow window
+    const actions = last(named("EmptyState")[0], "action").drawn;
+    expect([actions.component, actions.calls.some((call: Call) => call.name === "flex_wrap"), all({ drawn: actions }).filter((one) => one.component === "Button").length]).toEqual(["Row", true, 3]);
     await press("home-chat");
     await press("home-palette");
     expect((store.getState() as any).ui).toEqual({ new_menu_open: true, palette_open: true });
@@ -1358,7 +1413,7 @@ describe("nothing on screen", () => {
     await press("deck-pin-4");
     await press("deck-close-5");
     expect(took()).toEqual([
-      { type: "focus_session", session: 4 }, { type: "focus_session", session: 3 }, { type: "set_pinned", pi_session_id: "b", pinned: false }, { type: "close_session", session: 5 },
+      { type: "focus_session", session: 4, reopen: true }, { type: "focus_session", session: 3, reopen: true }, { type: "set_pinned", pi_session_id: "b", pinned: false }, { type: "close_session", session: 5 },
     ]);
     expect(has("deck-pin-3")).toBe(false); // it has nothing to be pinned by
     await press("deck-new");
@@ -1389,12 +1444,15 @@ describe("the handoff", () => {
     work.handoff.note.set_value("half a note");
     expect(work.handoff.sheet.dirty).toBe(true);
     draw();
-    work.handoff.sheet.close();
+    work.handoff.sheet.dismiss();
     expect([ui().handoff_open, work.handoff.note.value()]).toEqual([false, ""]);
+    // it goes when it is told to, with the note that was begun, and without what is over it
     setUi({ handoff_open: true });
+    work.handoff.note.set_value("half a note");
+    work.startRename(SESSION);
     draw();
     setUi({ handoff_open: false });
-    expect(work.handoff.sheet.shown).toBe(false);
+    expect([work.handoff.sheet.shown, work.handoff.note.value(), work.renaming.shown]).toEqual([false, "", true]);
     start({ ui: { handoff_open: true } });
     expect(work.handoff.sheet.shown).toBe(true); // it was asked for before the panel was there
   });
@@ -1455,7 +1513,7 @@ describe("the handoff", () => {
       open("");
       go();
       draw();
-      work.handoff.sheet.close();
+      work.handoff.sheet.dismiss();
       open("Second");
       expect(shows()).toEqual([true, true, "Second", false, []]);
       waiting[0](said);
@@ -1463,7 +1521,7 @@ describe("the handoff", () => {
       expect(shows()).toEqual([true, true, "Second", false, []]);
       // nor does it end the wait of one that is sent meanwhile
       go();
-      work.handoff.sheet.close();
+      work.handoff.sheet.dismiss();
       open("Third");
       go();
       waiting[1](said);
@@ -1486,7 +1544,7 @@ describe("the handoff", () => {
       work.handoff.target.set_value("pi");
       last(named("FormSheet")[0], "on_submit")(cx);
       draw();
-      work.handoff.sheet.close();
+      work.handoff.sheet.dismiss();
       if (again) setUi({ handoff_open: true });
       answer({ ok: true, created_id: 98 });
       await settle();

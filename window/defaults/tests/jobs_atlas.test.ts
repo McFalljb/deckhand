@@ -47,12 +47,18 @@ function wrong(command: Command): string {
 type Call = { name: string; args: any[] };
 type Drawn = { component: string; args: any[]; calls: Call[] };
 
+/** A handler as the window calls it: it may answer with a plain value alone, so not with a promise. */
+const handler = (name: string, given: any) => (...args: any[]) => {
+  const answer = given(...args);
+  if (typeof answer === "object" && answer !== null) throw new Error(`${name} answers ${answer}`);
+};
+
 function element(component: string, args: any[]): any {
   const drawn: Drawn = { component, args, calls: [] };
   const self: any = new Proxy({}, {
     get: (_, name) =>
       name === "drawn" ? drawn : (...given: any[]) => {
-        drawn.calls.push({ name: String(name), args: given });
+        drawn.calls.push({ name: String(name), args: given.map((one) => (String(name).startsWith("on_") ? handler(String(name), one) : one)) });
         if (name === "when" && given[0]) given[1](self);
         return self;
       },
@@ -78,6 +84,7 @@ function state(kind: string, args: any[]) {
     set_dirty: (dirty: boolean) => void (self.dirty = dirty),
     commit: () => ((self.shown = false), (self.committed = true)),
     close: () => void (self.shown = false),
+    dismiss: () => void (self.shown = false),
   };
   return self;
 }
@@ -89,6 +96,10 @@ let copied = "";
 let answers: Record<string, any> = {};
 let running: Promise<any>[] = [];
 let timers: ((cx: any) => void)[] = [];
+/** What is to be done right after a draw. */
+let soon: ((cx: any) => void)[] = [];
+/** What is on screen: each is drawn again after a change. */
+let panels: any[] = [];
 let focused = 0;
 
 /** `answers[type]`: the data of its answer, a function of the command, or an Error that refuses it. */
@@ -104,11 +115,37 @@ const cx: any = {
   notify() {},
   stop_propagation() {},
   spawn: (body: (cx: any) => any) => void running.push(Promise.resolve(body(cx))),
-  timer: { after: (_: number, run: (cx: any) => void) => void timers.push(run) },
+  timer: { after: (ms: number, run: (cx: any) => void) => void (ms === 0 ? soon : timers).push(run) },
   focus_handle: () => ({ focus: () => void focused++ }),
   write_to_clipboard: (text: string) => void (copied = text),
 };
-const setUi = (partial: any) => store.setState({ ui: { ...store.getState().ui, ...partial } });
+/** Every `watch()`, as src/js/deckhand.js of the shell has it: each selector is asked, then its equality, and the views drawn again are counted. */
+let watching: { selector: any; equality: any; value: any }[] = [];
+let telling = false;
+let redraws = 0;
+store.subscribe((state: any) => {
+  telling = true;
+  try {
+    for (const one of watching) {
+      const next = one.selector(state);
+      if (one.equality(one.value, next)) continue;
+      one.value = next;
+      redraws++;
+    }
+  } finally {
+    telling = false;
+  }
+});
+function watch(selector: any, equality = Object.is) {
+  const one = { selector, equality, value: selector(store.getState()) };
+  watching.push(one);
+  return { get value() { return one.value; } };
+}
+const setUi = (partial: any) => {
+  // the watches after it would hear of the changes in the wrong order
+  if (telling) throw new Error("the store is changed from within a watch");
+  store.setState({ ui: { ...store.getState().ui, ...partial } });
+};
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 // Another test's mock of the same module cannot be given a new export, whichever file comes first: the
@@ -119,12 +156,11 @@ plugin({
 });
 mock.module("jobs-atlas/gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
 mock.module("jobs-atlas/deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
-mock.module("jobs-atlas/deckhand", () => ({ store, setUi, command, toast: (text: string) => void toasts.push(text), run() {}, watch: (select: any) => ({ get value() { return select(store.getState()); } }) }));
+mock.module("jobs-atlas/deckhand", () => ({ store: { getState: () => store.getState() }, setUi, command, toast: (text: string) => void toasts.push(text), run() {}, watch }));
 
 const { default: Jobs } = (await import("../panels/jobs/main.js")) as any;
 const { default: Atlas, TABS } = (await import("../panels/atlas/main.js")) as any;
 const Note = (await import("../panels/jobs/note.js")) as any;
-const { GROUPS, query } = (await import("../panels/atlas/usage.js")) as any;
 const { offers } = (await import("../panels/atlas/services.js")) as any;
 
 // ---- what is drawn ----
@@ -142,11 +178,18 @@ const named = (component: string, first?: any) => draw().filter((one) => one.com
 const control = (id: string) => draw().find((one) => ["Button", "IconButton", "Switch", "Tabs", "SegmentedControl"].includes(one.component) && one.args[0] === id)!;
 const texts = () => draw().flatMap((one) => one.args.filter((arg) => typeof arg === "string"));
 const rows = () => draw().filter((one) => one.component === "Row" && last(one, "label") && last(one, "on_click")).map((one) => last(one, "label"));
-const isClosed = () => draw().length === 1 && draw()[0].component === "div" && draw()[0].calls.length === 0;
+const isClosed = () => draw().length === 1 && draw()[0].component === "div" && draw()[0].calls.map(({ name }) => name).join() === "hidden";
 
-/** Until all that was asked is answered, but for what a test holds back. */
+/** Until all is drawn, what follows a draw is done and all that was asked is answered, but for what a test holds back. */
 async function settle() {
-  while (running.length > 0) await Promise.race([Promise.all(running.splice(0)), new Promise((done) => setTimeout(done, 0))]);
+  for (let quiet = 0; quiet < 2; quiet++) {
+    await new Promise((done) => setImmediate(done));
+    for (const one of panels) one.render(cx);
+    const [due, asked] = [soon.splice(0), running.splice(0)];
+    for (const run of due) run(cx);
+    if (asked.length > 0) await Promise.race([Promise.all(asked), new Promise((done) => setTimeout(done, 0))]);
+    if (due.length + asked.length > 0) quiet = -1;
+  }
 }
 /** Holds the answers to a command back: each is given, in any order, by its place. */
 function hold(type: string) {
@@ -183,7 +226,7 @@ async function cancel(overlay: any) {
   await settle();
 }
 /** What was sent since the last look, without the page's own claims of the focus. */
-const take = () => sent.splice(0).filter((one) => one.type !== "set_focus" && !(one.type === "job_runs"));
+const take = () => sent.splice(0).filter((one) => one.type !== "set_focus");
 
 function sameStateTwice(): any[] {
   const given = draw().flatMap((one) => [one.args, ...one.calls.map((call) => call.args)].flat()).filter((value) => STATES.includes(value?.kind));
@@ -255,19 +298,17 @@ const VIEWS = () => ({
 });
 const slice = (name: string, partial: any) => store.setState({ [name]: { ...store.getState()[name], ...partial } });
 
-let unsubscribe: (() => void)[] = [];
-const subscribe = store.subscribe;
-store.subscribe = (listener: any) => {
-  const stop = subscribe(listener);
-  unsubscribe.push(stop);
-  return stop;
-};
-
 /** Opens a panel with `ui` set, over the views above. */
 async function open(Panel: any, ui: any = {}, views: any = {}) {
+  [watching, panels, soon] = [[], [], []];
   store.setState({ ...VIEWS(), ...views, ui });
+  await add(Panel);
+}
+/** Puts one over what is on screen. */
+async function add(Panel: any) {
   panel = new Panel();
   panel.init(undefined, cx);
+  panels.push(panel);
   await settle();
 }
 const atlas = (atlas_tab: string) => open(Atlas, { atlas_open: true, atlas_tab });
@@ -335,7 +376,7 @@ function desk() {
 
 let everything: Command[] = [];
 beforeEach(() => {
-  for (const stop of unsubscribe.splice(0)) stop();
+  [watching, panels, soon] = [[], [], []];
   answers = {};
   everything = [];
   [sent, toasts, running, timers] = [[], [], [], []];
@@ -352,10 +393,10 @@ afterEach(() => {
 
 describe("the panels' files", () => {
   for (const [name, order] of [["jobs", 40], ["atlas", 50]] as const) {
-    test(`${name}: a layer of the layout, and the kit's rules with no exception`, () => {
+    test(`${name}: over the work area, beside the sidebar, and the kit's rules with no exception`, () => {
       const dir = `${ROOT}panels/${name}`;
-      expect(JSON.parse(read(`${dir}/panel.json`))).toEqual({ slot: "overlays", order });
-      expect(JSON.parse(read(`${ROOT}layouts/main.json`)).layers).toContainEqual({ slot: "overlays" });
+      expect(JSON.parse(read(`${dir}/panel.json`))).toEqual({ slot: "work", order });
+      expect(read(`${ROOT}layouts/main.json`)).toContain('"work"');
       const scripts = readdirSync(dir).filter((file) => file.endsWith(".js"));
       expect(scripts).toContain("main.js");
       for (const file of scripts) {
@@ -435,8 +476,6 @@ describe("Jobs", () => {
     await press("jobs-clear");
     panel.search.set_value("disk build-box");
     expect(names()).toEqual(["Disk check, Passed"]);
-    panel.search.set_value("digest"); // another job is on screen, so its runs are
-    expect(sent.at(-1)).toEqual({ type: "job_runs", job: "a3", limit: 50 });
     panel.search.set_value("nothing like it");
     expect(named("ListDetailShell")[0].calls.filter((call) => call.name === "detail")).toEqual([]);
     await press("jobs-clear");
@@ -502,7 +541,7 @@ describe("Jobs", () => {
     await select("r1");
     expect(texts()).toContain("Said by r1");
     await press("run-session-0"); // it is closed: its project opens it again
-    expect(take()).toEqual([{ type: "job_run_report", job: "a1", run: "r1" }, { type: "job_mark_read", job: "a1", run: "r1" }, { type: "open_session", project_id: 1, pi_session_id: "abc" }]);
+    expect(take()).toEqual([{ type: "job_runs", job: "a1", limit: 20 }, { type: "job_run_report", job: "a1", run: "r1" }, { type: "job_mark_read", job: "a1", run: "r1" }, { type: "open_session", project_id: 1, pi_session_id: "abc" }]);
     expect(isClosed()).toBe(true);
     setUi({ jobs_open: true });
     await settle();
@@ -523,17 +562,78 @@ describe("Jobs", () => {
   });
 
   test("the answer about a job that was left does not land on the next one", async () => {
-    let answer: any;
-    answers = { job_runs: ({ job }: any) => (job === "a1" ? new Promise((done) => (answer = done)) : { runs: [RUNS[1]] }) };
-    store.setState({ ...VIEWS(), ui: { jobs_open: true } });
-    panel = new Jobs();
-    panel.init(undefined, cx);
-    await Promise.resolve();
-    const slow = running.splice(0);
+    await jobs();
+    const answer = hold("job_runs");
+    await choose("job-tabs", 1);
     await row("Digest, Failed");
-    answer({ runs: [RUNS[0]] });
-    await Promise.all(slow);
+    await choose("job-tabs", 1);
+    expect(take().map((one) => one.job)).toEqual(["a1", "a3"]);
+    expect(texts()).toContain("Reading its runs…");
+    await answer(1, { runs: [RUNS[1]] });
+    await answer(0, { runs: [RUNS[0]] });
     expect(panel.table.rows.map((one: any) => one.id)).toEqual(["r1"]);
+    expect(named("DataTable", panel.table)).toHaveLength(1);
+  });
+
+  test("its runs are asked for once they are looked at, and no sooner", async () => {
+    answers = { job_runs: { runs: RUNS } };
+    const asked = () => take().filter((one) => one.type === "job_runs");
+    await jobs();
+    await row("Digest, Failed");
+    panel.search.set_value("morning");
+    slice("jobs", { unread: 0 });
+    await settle();
+    expect(everything).toEqual([]); // opened on Overview, whatever is chosen there
+    await choose("job-tabs", 1);
+    expect(asked()).toEqual([{ type: "job_runs", job: "a1", limit: 20 }]);
+    // what moves elsewhere asks for nothing; a new run of this job does, and what is shown stays until it is there
+    slice("jobs", { unread: 1 });
+    await choose("job-tabs", 0);
+    await choose("job-tabs", 1);
+    expect(asked()).toEqual([]);
+    const answer = hold("job_runs");
+    slice("jobs", { items: [job("a1", "Morning review", { last_run: "r3", last_at: NOW + 9 })] });
+    await settle();
+    expect([asked(), panel.table.rows.length, texts().includes("Reading its runs…")]).toEqual([[{ type: "job_runs", job: "a1", limit: 20 }], 2, false]);
+    await answer(0, { runs: [{ run: "r3" }, ...RUNS] });
+    expect(panel.table.rows.map((one: any) => one.id)).toEqual(["r3", "r2", "r1"]);
+    expect(control("runs-more")).toBeUndefined();
+    // the last output is one of them
+    await jobs();
+    answers = { job_runs: { runs: RUNS } };
+    await press("job-last");
+    expect(asked()).toEqual([{ type: "job_runs", job: "a1", limit: 20 }]);
+  });
+
+  test("where there can be more runs, more are asked for", async () => {
+    const all = Array.from({ length: 70 }, (_, i) => ({ run: `r${i}` }));
+    answers = { job_runs: ({ limit }: any) => ({ runs: all.slice(0, limit) }) };
+    await jobs();
+    await choose("job-tabs", 1);
+    expect(panel.table.rows).toHaveLength(20);
+    await press("runs-more");
+    expect([take(), panel.table.rows.length, control("runs-more")]).toEqual([[{ type: "job_runs", job: "a1", limit: 20 }, { type: "job_runs", job: "a1", limit: 50 }], 50, undefined]);
+  });
+
+  test("runs that cannot be read are said, and are none", async () => {
+    answers = { job_runs: new Error("the disk is gone") };
+    await jobs();
+    await choose("job-tabs", 1);
+    expect([toasts, panel.table.rows, named("DataTable", panel.table).length]).toEqual([["The runs could not be read: the disk is gone"], [], 1]);
+  });
+
+  test("while it is closed nothing the core says draws it", async () => {
+    await open(Jobs);
+    redraws = 0;
+    slice("jobs", { unread: 7 });
+    slice("workspaces", { host: "Other" });
+    slice("sessions", { open: [] });
+    expect([redraws, isClosed()]).toEqual([0, true]);
+    setUi({ jobs_open: true });
+    expect(texts()).toContain("7 unread");
+    redraws = 0;
+    slice("jobs", { unread: 8 });
+    expect(redraws).toBe(1);
   });
 
   test("a new job says what is wrong before it is sent, and is written whole or not at all", async () => {
@@ -1026,8 +1126,6 @@ describe("Atlas opens and closes", () => {
       [{}, { focus_widget: "atlas", focus_target: "inbox" }, {}, "overview"],
       [{}, { focus_widget: "atlas", focus_target: "memory" }, {}, "memory"],
       [{}, { focus_widget: "atlas", focus_target: "log" }, {}, "log"],
-      [{}, { focus_widget: "fleet" }, {}, "fleet"],
-      [{}, { focus_widget: "usage" }, {}, "usage"],
       [{}, { focus_widget: "services" }, {}, "services"],
       [{}, { left_tab: "services" }, {}, "services"],
     ];
@@ -1038,7 +1136,22 @@ describe("Atlas opens and closes", () => {
       // the core does as it was told
       slice("navigation", { focus_widget: "", focus_target: undefined, left_tab: "sessions" });
       slice("atlas", { open: false });
+      await settle();
       expect(tab()).toBe("");
+    }
+  });
+
+  test("Fleet and Usage are not its pages: it does not open for them, and has no tab of theirs", async () => {
+    expect(TABS.map(([id]: string[]) => id)).toEqual(["overview", "memory", "services", "log"]);
+    for (const focus_widget of ["fleet", "usage"]) {
+      await open(Atlas, {}, { navigation: { focus_widget } });
+      expect([focus_widget, isClosed(), everything]).toEqual([focus_widget, true, []]);
+      // nor does it go, where it is open
+      await open(Atlas, { atlas_open: true, atlas_tab: "log" }, { navigation: {} });
+      everything.length = 0;
+      slice("navigation", { focus_widget });
+      await settle();
+      expect([focus_widget, tab(), everything]).toEqual([focus_widget, "log", []]);
     }
   });
 
@@ -1047,25 +1160,27 @@ describe("Atlas opens and closes", () => {
     sent.length = 0;
     await press("atlas-close");
     expect(sent.splice(0)).toEqual([]);
-    await open(Atlas, {}, { navigation: { focus_widget: "usage", left_tab: "services" }, atlas: { ...VIEWS().atlas, open: true } });
+    await open(Atlas, {}, { navigation: { focus_widget: "services", left_tab: "services" }, atlas: { ...VIEWS().atlas, open: true } });
     sent.length = 0;
     await press("atlas-close");
     expect(sent).toEqual([{ type: "set_focus", widget: "" }, { type: "set_left_tab", tab: "sessions", keep_layout: true }, { type: "set_home", open: false }]);
   });
 
   test("the last that asked chooses the page, and the core's focus follows it", async () => {
-    await open(Atlas, {}, { navigation: { focus_widget: "fleet" } });
+    const told = async (focus_target: string) => (slice("navigation", { focus_widget: "atlas", focus_target }), settle());
+    await open(Atlas, {}, { navigation: { focus_widget: "atlas", focus_target: "inbox" } });
     await choose("atlas-tabs", 1);
     expect([tab(), sent.splice(0)]).toEqual(["memory", [{ type: "set_focus", widget: "atlas:memory" }]]);
-    await choose("atlas-tabs", 4);
-    slice("navigation", { focus_widget: "atlas", focus_target: "memory" }); // its own, told late
-    expect(tab()).toBe("usage");
-    slice("navigation", { focus_widget: "usage", focus_target: undefined });
-    expect([tab(), sent.splice(0)]).toEqual(["usage", [{ type: "set_focus", widget: "usage" }]]);
-    slice("navigation", { focus_widget: "fleet" }); // the user's, from the menu
-    expect(tab()).toBe("fleet");
-    setUi({ atlas_tab: "log" });
+    await choose("atlas-tabs", 3);
+    await told("memory"); // its own, told late
     expect(tab()).toBe("log");
+    await told("log");
+    expect([tab(), sent.splice(0)]).toEqual(["log", [{ type: "set_focus", widget: "atlas:log" }]]);
+    await told("inbox"); // the user's, from the menu
+    expect(tab()).toBe("overview");
+    setUi({ atlas_tab: "memory" });
+    await settle();
+    expect(tab()).toBe("memory");
   });
 
   test("the keyboard that is another's is not taken", async () => {
@@ -1079,13 +1194,17 @@ describe("Atlas opens and closes", () => {
     await press("atlas-chat");
     expect(everything.at(-1)).toEqual({ type: "set_home", open: true });
     slice("navigation", { focus_widget: "" });
+    await settle();
     expect([tab(), store.getState().atlas.open]).toEqual(["", true]);
-    setUi({ atlas_open: true });
-    expect(tab()).toBe("overview");
-    setUi({ atlas_open: false });
-    expect(tab()).toBe("");
-    slice("atlas", { open: false });
-    slice("atlas", { open: true });
+    for (const [atlas_open, shown] of [[true, "overview"], [false, ""]]) {
+      setUi({ atlas_open });
+      await settle();
+      expect(tab()).toBe(shown);
+    }
+    for (const open of [false, true]) {
+      slice("atlas", { open });
+      await settle();
+    }
     expect(tab()).toBe("overview");
   });
 
@@ -1093,7 +1212,9 @@ describe("Atlas opens and closes", () => {
     await open(Atlas, {}, { navigation: { focus_widget: "atlas", focus_target: "chat" } });
     expect([tab(), everything]).toEqual(["", [{ type: "set_focus", widget: "" }, { type: "set_home", open: true }]]);
     slice("atlas", { open: true });
+    await settle();
     slice("navigation", { focus_widget: "", focus_target: undefined });
+    await settle();
     expect(tab()).toBe("");
   });
 
@@ -1129,7 +1250,7 @@ describe("Atlas opens and closes", () => {
 
   test("no state and no id is in two places on any page, through every switch", async () => {
     await atlas("overview");
-    const order = [0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0, 3, 0, 5, 1, 4, 2];
+    const order = [0, 1, 2, 3, 2, 1, 0, 2, 0, 3, 1, 3];
     for (const index of order) {
       await choose("atlas-tabs", index);
       expect([index, tab(), sameStateTwice(), sameIdTwice()]).toEqual([index, TABS[index][0], [], []]);
@@ -1159,9 +1280,7 @@ describe("Jobs and Atlas over the same window", () => {
     const core = desk();
     await open(Jobs, ui);
     const jobs = panel;
-    panel = new Atlas();
-    panel.init(undefined, cx);
-    await settle();
+    await add(Atlas);
     const atlas = panel;
     const seen = () => {
       panel = jobs;
@@ -1196,8 +1315,6 @@ describe("Jobs and Atlas over the same window", () => {
 
   test("a page of Atlas over Jobs does not leave Jobs under it", async () => {
     const asks: [string, (core: any) => any][] = [
-      ["fleet", (core) => core({ type: "set_focus", widget: "fleet" })],
-      ["usage", (core) => core({ type: "set_focus", widget: "usage" })],
       ["memory", (core) => core({ type: "set_focus", widget: "atlas:memory" })],
       ["services", (core) => core({ type: "set_left_tab", tab: "services", keep_layout: true })],
       ["overview", (core) => core({ type: "set_home", open: true })],
@@ -1227,14 +1344,23 @@ describe("Jobs and Atlas over the same window", () => {
     expect([isClosed(), everything]).toEqual([true, [{ type: "set_focus", widget: "atlas:memory" }]]);
   });
 
-  test("Fleet's way to Jobs, then Atlas's chat: neither is over its terminal", async () => {
+  test("Fleet and Usage are over Jobs, which stays as it is", async () => {
+    for (const widget of ["fleet", "usage"]) {
+      const { core, seen } = await both({ jobs_open: true });
+      await core({ type: "set_focus", widget });
+      expect([widget, seen(), store.getState().ui.jobs_open]).toEqual([widget, "jobs", true]);
+    }
+  });
+
+  test("a panel's way to Jobs, then Atlas's chat: neither is over its terminal", async () => {
     for (const home of [false, true]) {
-      const { core, seen } = await both({ atlas_open: true, atlas_tab: "fleet" });
+      const { core, seen } = await both({ atlas_open: true });
       if (home) await press("atlas-chat");
       setUi({ atlas_open: true });
       await settle();
-      await row("Studio");
-      await press("fleet-jobs");
+      await press("atlas-close");
+      setUi({ jobs_open: true });
+      await settle();
       expect([seen(), store.getState().ui.jobs_open]).toEqual(["jobs", true]);
       await core({ type: "set_focus", widget: "atlas:chat" });
       expect([seen(), store.getState().atlas.open, store.getState().ui.jobs_open, store.getState().ui.atlas_open]).toEqual(["", true, false, false]);
@@ -1535,40 +1661,6 @@ describe("Memory", () => {
   });
 });
 
-describe("Fleet", () => {
-  test("who needs the user, the most pressing first, and the way to them", async () => {
-    await atlas("fleet");
-    const opens = () => draw().filter((one) => one.component === "Button" && String(one.args[0]).startsWith("fleet-open-")).map((one) => one.args[0]);
-    expect(opens()).toEqual(["fleet-open-41", "fleet-open-51"]);
-    await press("fleet-peek-41");
-    expect([texts().includes("May I push?"), take()]).toEqual([true, []]);
-    for (const [id, command] of [["fleet-open-41", { type: "focus_tab", tab_id: 41 }], ["fleet-next", { type: "next_needing_you" }], ["fleet-deck", { type: "show_no_session" }], ["fleet-settings", { type: "set_focus", widget: "settings:machines" }]] as const) {
-      await atlas("fleet");
-      await press(id);
-      expect([isClosed(), everything.at(-1)]).toEqual([true, command as Command]);
-    }
-  });
-
-  test("each machine with its own sessions and jobs", async () => {
-    await atlas("fleet");
-    expect(texts()).toEqual(expect.arrayContaining(["1 session · 3 jobs", "1 session · 1 job", "0 sessions · 0 jobs"]));
-    await row("build-box");
-    expect([texts().includes("Disk check"), texts().includes("Morning review"), rows().includes("Open Port it"), rows().includes("Open Fix the sidebar")]).toEqual([true, false, true, false]);
-    await press("fleet-connect");
-    await row("laptop");
-    expect(last(control("fleet-focus"), "disabled")).toBe(true);
-    await press("fleet-connect");
-    await row("Studio");
-    expect(control("fleet-connect")).toBeUndefined();
-    await press("fleet-focus");
-    expect(take()).toEqual([{ type: "machine_connect", no: 2 }, { type: "machine_connect", no: 3 }, { type: "focus_session", session: 4 }]);
-    await atlas("fleet");
-    await row("build-box");
-    await press("fleet-jobs");
-    expect([isClosed(), store.getState().ui.jobs_open]).toEqual([true, true]);
-  });
-});
-
 describe("Services", () => {
   test("what can be done in each status, and why not", () => {
     const able = (status: string, more = {}, state = {}) => Object.entries(offers({ status, open: "x", ...more }, state)).filter(([, on]) => on).map(([name]) => name).join();
@@ -1610,7 +1702,7 @@ describe("Services", () => {
     await tick();
     expect([n, timers.length]).toEqual([2, 0]);
     answers.service_logs = new Error("Logs are on your Mac");
-    await choose("atlas-tabs", 3);
+    await choose("atlas-tabs", 2);
     await press("service-logs");
     expect([texts().includes("Logs are on your Mac"), timers.length]).toEqual([true, 0]);
   });
@@ -1631,7 +1723,7 @@ describe("Services", () => {
     await modal("FormModal", "on_submit");
     last(named("FormModal", services.editor)[0], "on_close")(true, cx);
     expect([services.editor.shown, panel.on]).toEqual([false, "overview"]);
-    await choose("atlas-tabs", 3);
+    await choose("atlas-tabs", 2);
     await row("Web");
     await press("service-edit");
     expect(services.text.value()).toBe('name = "Web 2"');
@@ -1697,62 +1789,6 @@ describe("Services", () => {
     expect(texts()).toContain("No services");
     await press("services-keep");
     expect(take()).toEqual([{ type: "set_keep_sessions", on: true }]);
-  });
-});
-
-describe("Usage", () => {
-  const table = () => panel.pages.usage.table;
-
-  test("the cards and the table follow the period", async () => {
-    await atlas("usage");
-    expect(texts()).toEqual(expect.arrayContaining(["10.9k", "$10.90", "5h window", "96%", "3 runs · 4.0s each · 1.9k tokens · $1.90"]));
-    await choose("usage-period", 1);
-    expect(texts()).toEqual(expect.arrayContaining(["32.7k", "$109.00"]));
-    expect(table().rows.map((one: any) => [one.id, one.cells[1].text])).toEqual([["Codex", "30.0k"], ["Claude Code", "2.7k"]]);
-    await press("usage-refresh");
-    expect(take()).toEqual([{ type: "refresh_usage" }]);
-  });
-
-  test("every column sorts by its amount, not by how it is written", async () => {
-    await atlas("usage");
-    await choose("usage-by", 1);
-    const columns = table().args[0].slice(1);
-    // "900" is after "10.0k" as text
-    for (const column of columns.filter((one: string) => one !== "Turns")) expect([column, sorted(table(), column)]).toEqual([column, ["opus", "haiku", "gpt"]]);
-    expect(sorted(table(), "Name")).toEqual(["gpt", "haiku", "opus"]);
-    expect(table().args[2]).toEqual(columns);
-  });
-
-  test("by project and by day come from the index, for the period, and never from a late answer", async () => {
-    const waiting: any[] = [];
-    answers = { memory_query: () => new Promise((done) => waiting.push(done)) };
-    await atlas("usage");
-    const late: Promise<any>[] = [];
-    for (const by of [2, 3]) {
-      last(control("usage-by"), "on_select")(by, cx);
-      late.push(...running.splice(0));
-    }
-    waiting[1]({ rows: [["2025-12-20", 500, 1, 2, 3, 0.2, 4], ["2025-12-19", 9000, 1, 2, 3, 0.1, 4]], truncated: true });
-    waiting[0]({ rows: [["deckhand", 1, 1, 1, 1, 1, 1]] });
-    await Promise.all(late);
-    expect(table().rows.map((one: any) => one.id)).toEqual(["2025-12-20", "2025-12-19"]);
-    expect([sorted(table(), "Tokens"), sorted(table(), "Name")]).toEqual([["2025-12-20", "2025-12-19"], ["2025-12-19", "2025-12-20"]]);
-    expect(texts().some((text) => text.endsWith("There are more than it shows."))).toBe(true);
-    slice("usage", { items: [] }); // the accounts move: these rows are not theirs
-    expect(table().rows).toHaveLength(2);
-    expect(take().map(({ type, all_projects }) => [type, all_projects])).toEqual([["memory_query", true], ["memory_query", true]]);
-    const now = Date.UTC(2025, 11, 20, 1);
-    expect([1, 7, 30].map((days) => query("Day", days, now).match(/'(.*)'/)![1])).toEqual(["2025-12-20", "2025-12-14", "2025-11-21"]);
-    expect(GROUPS).toEqual(["Harness", "Model", "Project", "Day"]);
-  });
-
-  test("a refusal and nothing at all are said", async () => {
-    answers = { memory_query: new Error("no index") };
-    await atlas("usage");
-    await choose("usage-by", 2);
-    expect(table().empty).toBe("The sessions could not be read: no index");
-    slice("usage", { items: [], totals: {}, breakdown: undefined });
-    expect(texts()).toEqual(expect.arrayContaining(["Not reported", "No usage reported yet"]));
   });
 });
 

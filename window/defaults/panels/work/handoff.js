@@ -53,7 +53,7 @@ export class Handoff {
     this.sending = false;
     /** Which opening of the sheet this is: an answer to what an earlier one sent is not for it. */
     this.gen = 0;
-    const opened = follow((s) => s.ui.handoff_open === true, (open) => (open ? this.open() : this.sheet.close()));
+    const opened = follow((s) => s.ui.handoff_open === true, (open) => (open ? this.open() : this.sheet.dismiss()));
     if (opened.value) this.open();
   }
 

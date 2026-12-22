@@ -793,7 +793,7 @@ describe("the sidebar's sessions", () => {
     press("more-session-3");
     expect(rows()).toEqual(before);
     expect(menu()[0]).toEqual({ id: "why", label: "It has something new", section: "Payments", disabled: true });
-    expect(menu().map(({ id }: any) => id)).toEqual(["why", "info", "focus", "pin", "down", "reveal", "path", "hide", "read", "restart", "close"]);
+    expect(menu().map(({ id }: any) => id)).toEqual(["why", "info", "pin", "down", "read", "restart", "close", "focus", "reveal", "path", "hide"]);
     const does = (id: string, session = 3) => (pick(`more-session-${session}`, id), lastSent());
     expect(does("pin")).toEqual({ type: "set_pinned", pi_session_id: "pi-3", pinned: false });
     expect(does("down")).toEqual({ type: "set_pinned", pi_session_id: "pi-3", pinned: true, index: 1 });

@@ -153,22 +153,23 @@ export function sessionMenu(view, { places, may, online }, s) {
     ...under(title, [
       ["why", reasonOf(s, online(s)), () => {}, { off: true }],
       ["info", "Session info…", (cx) => view.showInfo(cx, file), { off: !known || !may("session_info") }],
-      ["focus", "Focus", () => view.focusSession(s)],
+      rename && ["rename", "Rename…", (cx) => view.ask(cx, rename)],
       ["pin", s.pinned ? "Unpin" : "Pin", () => pin({ pi_session_id: sid }, !s.pinned), { off: !sid, detail: sid ? "" : "Not saved yet" }],
       ...moves.filter(([, , to]) => to >= 0 && to < (s.pin_count ?? Infinity)).map(([id, label, to]) => [id, label, () => pin({ pi_session_id: sid }, true, to)]),
-      rename && ["rename", "Rename…", (cx) => view.ask(cx, rename)],
+      s.active_tab > 0 && (s.unseen ? ["read", "Mark as read", () => markUnread(s, false)] : ["unread", "Mark as unread", () => markUnread(s, true)]),
+      // above the places it can go on: with other machines there are many, and what is under them is out of sight
+      ["restart", "Restart session", () => void send({ type: "restart_session", session: s.id })],
+      ["close", "Close session", () => void send({ type: "close_session", session: s.id }), { detail: places.get(s.project)?.name ?? "" }],
+    ]),
+    ...under("More", [
+      ["focus", "Focus", () => view.focusSession(s)],
       onDisk && ["reveal", "Reveal in Finder", () => void send({ type: "reveal", ...file }), { off: !may("reveal") }],
       onDisk && ["path", "Copy path", () => void copied({ type: "copy_path", ...file }), { off: !may("copy_path") }],
       sid && hide({ pi_session_id: sid }, s.hidden),
-      s.active_tab > 0 && (s.unseen ? ["read", "Mark as read", () => markUnread(s, false)] : ["unread", "Mark as unread", () => markUnread(s, true)]),
     ]),
     ...under("Go on elsewhere", [
       s.id === view.sessions.value.current && ["handoff", "Hand off…", () => setUi({ handoff_open: true }), { detail: "To another agent, with a note" }],
       ...handoffs((s.handoff ?? []).filter((to) => to.to_project_id > 0).map((to) => ({ ...to, id: to.to_project_id })), file, may),
-    ]),
-    ...under("End", [
-      ["restart", "Restart session", () => void send({ type: "restart_session", session: s.id })],
-      ["close", "Close session", () => void send({ type: "close_session", session: s.id }), { detail: places.get(s.project)?.name ?? "" }],
     ]),
   ];
 }

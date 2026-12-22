@@ -333,10 +333,16 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             "CommandPalette",
             "Everything there is to run, searched by name. Draw it at the end of an overlay panel: it shows while its state is open.",
             vec![state("state", "PaletteState")],
-            vec![handler("on_run", "(id: string, cx: Context) => void", "Runs with the chosen item's id; it has closed. For an action: `run(id)`.")],
+            vec![
+                handler("on_run", "(id: string, cx: Context) => void", "Runs with the chosen item's id; it has closed. For an action: `run(id)`."),
+                handler("on_aside", "(id: string, cx: Context) => void", "Runs instead of `on_run` when the item is chosen with ⌘, to open it beside what is there."),
+                handler("on_type", "(text: string, cx: Context) => void", "Runs with what is typed, at each change by the user."),
+            ],
             |built| {
                 let slot = built.state::<PaletteSlot>(0)?;
                 slot.on_run.replace(built.handler("on_run")?);
+                slot.on_aside.replace(built.handler("on_aside")?);
+                slot.on_type.replace(built.handler("on_type")?);
                 built.finish_in_box(slot.palette)
             },
         ),

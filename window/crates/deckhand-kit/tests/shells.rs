@@ -754,7 +754,11 @@ fn palette_of(items: Vec<PaletteItem>) -> Harness<PalettePage> {
         let palette = cx.new(|cx| CommandPalette::new(items, &overlays, window, cx));
         let ran = Rc::new(RefCell::new(Vec::new()));
         let log = ran.clone();
-        let _ran = cx.subscribe(&palette, move |_, _, PaletteEvent::Run(id): &PaletteEvent, _| log.borrow_mut().push(id.to_string()));
+        let _ran = cx.subscribe(&palette, move |_, _, event: &PaletteEvent, _| {
+            if let PaletteEvent::Run { id, aside } = event {
+                log.borrow_mut().push(format!("{id}{}", if *aside { " aside" } else { "" }));
+            }
+        });
         PalettePage { palette, ran, _ran }
     })
 }
@@ -1359,7 +1363,7 @@ fn a_row_list_is_gone_through_by_keys_and_folds() {
         });
         window.focus(&p.list.focus_handle(cx), cx);
     });
-    let mut keys = |h: &mut Harness<ListPage>, keys| {
+    let keys = |h: &mut Harness<ListPage>, keys| {
         h.keys(keys);
         h.update(|p, _, cx| (p.list.read(cx).selected().map(|id| id.to_string()), std::mem::take(&mut *p.opened.borrow_mut())))
     };

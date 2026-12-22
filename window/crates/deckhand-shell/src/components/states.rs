@@ -4,6 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    ops::Range,
     rc::Rc,
 };
 
@@ -210,6 +211,8 @@ pub(super) struct InlineEditSlot {
 pub(super) struct PaletteSlot {
     pub palette: Entity<CommandPalette>,
     pub on_run: Slot,
+    pub on_aside: Slot,
+    pub on_type: Slot,
     _subscriptions: Rc<[Subscription; 2]>,
 }
 
@@ -458,11 +461,8 @@ fn table() -> StateDescriptor {
 fn list_row(one: &ComponentDataValue) -> anyhow::Result<ListRow> {
     let label = string(field(one, "label"), "a row's label")?;
     let spans = match field(one, "at") {
-        ComponentDataValue::Array(at) => match at[..] {
-            [ComponentDataValue::Number(from), ComponentDataValue::Number(to)] if label.get(from as usize..to as usize).is_some() => vec![from as usize..to as usize],
-            _ => anyhow::bail!("a row's `at` is where a part of its label starts and ends, in bytes"),
-        },
-        _ => Vec::new(),
+        ComponentDataValue::Null => Vec::new(),
+        at => spans(at, &label)?,
     };
     Ok(ListRow {
         id: string(field(one, "id"), "a row's id")?,
@@ -550,15 +550,22 @@ fn inline_edit() -> StateDescriptor {
 }
 
 fn palette() -> StateDescriptor {
-    StateDescriptor::new("PaletteState", "PaletteState", vec![optional(text("placeholder"))], |arguments, window, cx| {
+    StateDescriptor::new("PaletteState", "PaletteState", vec![optional(text("placeholder")), optional(one_of("items", &["asks"]))], |arguments, window, cx| {
         let overlays = overlays(window, cx)?;
-        let palette = cx.new(|cx| CommandPalette::new(ACTIONS.iter().map(PaletteItem::from).collect(), &overlays, window, cx));
+        let asks = as_text(given(arguments, 1)).is_some();
+        let palette = cx.new(|cx| {
+            let palette = CommandPalette::new(if asks { Vec::new() } else { ACTIONS.iter().map(PaletteItem::from).collect() }, &overlays, window, cx);
+            if asks { palette.asks() } else { palette }
+        });
         if let Some(placeholder) = as_text(given(arguments, 0)) {
             palette.update(cx, |palette, cx| palette.set_placeholder(placeholder, window, cx));
         }
-        let on_run = Slot::default();
-        let told = on_run.clone();
-        let subscription = window.subscribe(&palette, cx, move |_, PaletteEvent::Run(id), window, cx| tell(&told, &[ComponentCallbackArgument::String(id.to_string())], window, cx));
+        let (on_run, on_aside, on_type) = (Slot::default(), Slot::default(), Slot::default());
+        let told = (on_run.clone(), on_aside.clone(), on_type.clone());
+        let subscription = window.subscribe(&palette, cx, move |_, event, window, cx| match event {
+            PaletteEvent::Run { id, aside } => tell(if *aside && told.1.borrow().is_some() { &told.1 } else { &told.0 }, &[ComponentCallbackArgument::String(id.to_string())], window, cx),
+            PaletteEvent::Typed(text) => tell(&told.2, &[ComponentCallbackArgument::String(text.to_string())], window, cx),
+        });
         // its panel hears of its end, however that came: nothing else would have it draw then
         let (view, was_open) = (gpui_shell::current_view().map(|view| view.downgrade()), Cell::new(false));
         let closed = cx.observe(&palette, move |palette, cx| {
@@ -570,10 +577,10 @@ fn palette() -> StateDescriptor {
                 view.update(cx, |view, cx| view.refresh(cx)).ok();
             }
         });
-        Ok(Box::new(PaletteSlot { palette, on_run, _subscriptions: Rc::new([subscription, closed]) }))
+        Ok(Box::new(PaletteSlot { palette, on_run, on_aside, on_type, _subscriptions: Rc::new([subscription, closed]) }))
     })
     .with_documentation(
-        "What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed.",
+        "What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed. With `asks` its items are found anew for what is typed (`on_type`): those have `at`, the parts of the label that matched, in bytes, two numbers each, and stay in their order before what the palette finds; Enter waits for `settle`.",
     )
     .with_methods(vec![
         StateMethodDescriptor::new::<PaletteSlot>("open", "(): void", |slot, _, window, cx| {
@@ -581,24 +588,55 @@ fn palette() -> StateDescriptor {
             NOTHING
         }),
         reads::<PaletteSlot>("is_open", "(): boolean", |slot, cx| ComponentDataValue::Boolean(slot.palette.read(cx).is_open())),
-        StateMethodDescriptor::new::<PaletteSlot>(
-            "set_items",
-            "(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean }[]): void",
-            |slot, args, _, cx| {
-                let item = |one: &ComponentDataValue| {
-                    let mut item = PaletteItem::new(string(field(one, "id"), "an item's id")?, string(field(one, "label"), "an item's label")?, string(field(one, "section"), "an item's section")?);
-                    item.detail = optional_string(field(one, "detail"), "an item's detail")?;
-                    item.shortcut = optional_string(field(one, "shortcut"), "an item's shortcut")?;
-                    item.disabled = *field(one, "disabled") == ComponentDataValue::Boolean(true);
-                    item.always = *field(one, "always") == ComponentDataValue::Boolean(true);
-                    Ok(item)
-                };
-                let items = list(arg(args, 0), "the items")?.iter().map(item).collect::<anyhow::Result<Vec<_>>>()?;
-                slot.palette.update(cx, |palette, cx| palette.set_items(items, cx));
-                NOTHING
-            },
-        ),
+        StateMethodDescriptor::new::<PaletteSlot>("set_query", "(text: string): void", |slot, args, window, cx| {
+            let text = string(arg(args, 0), "the text")?;
+            slot.palette.update(cx, |palette, cx| palette.set_query(text, window, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<PaletteSlot>("set_items", ITEMS, |slot, args, _, cx| {
+            let items = palette_items(args)?;
+            slot.palette.update(cx, |palette, cx| palette.set_items(items, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<PaletteSlot>("append", ITEMS, |slot, args, _, cx| {
+            let items = palette_items(args)?;
+            slot.palette.update(cx, |palette, cx| palette.append(items, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<PaletteSlot>("settle", "(): void", |slot, _, window, cx| {
+            slot.palette.update(cx, |palette, cx| palette.settle(window, cx));
+            NOTHING
+        }),
     ])
+}
+
+const ITEMS: &str = "(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean; at?: readonly number[] }[]): void";
+
+fn palette_items(args: &[ComponentDataValue]) -> anyhow::Result<Vec<PaletteItem>> {
+    let item = |one: &ComponentDataValue| {
+        let mut item = PaletteItem::new(string(field(one, "id"), "an item's id")?, string(field(one, "label"), "an item's label")?, string(field(one, "section"), "an item's section")?);
+        item.detail = optional_string(field(one, "detail"), "an item's detail")?;
+        item.shortcut = optional_string(field(one, "shortcut"), "an item's shortcut")?;
+        item.disabled = *field(one, "disabled") == ComponentDataValue::Boolean(true);
+        item.always = *field(one, "always") == ComponentDataValue::Boolean(true);
+        item.found = match field(one, "at") {
+            ComponentDataValue::Null => None,
+            at => Some(spans(at, &item.label)?),
+        };
+        Ok(item)
+    };
+    list(arg(args, 0), "the items")?.iter().map(item).collect()
+}
+
+/// Pairs of numbers: where each part of `label` starts and ends, in bytes.
+fn spans(at: &ComponentDataValue, label: &str) -> anyhow::Result<Vec<Range<usize>>> {
+    let ends = list(at, "a label's `at`")?
+        .iter()
+        .map(|end| if let ComponentDataValue::Number(end) = end { Ok(*end as usize) } else { anyhow::bail!("a label's `at` is of numbers") })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let spans: Vec<_> = ends.chunks(2).map(|pair| pair[0]..pair.get(1).copied().unwrap_or(usize::MAX)).collect();
+    anyhow::ensure!(spans.iter().all(|span| label.get(span.clone()).is_some()) && spans.is_sorted_by(|a, b| a.end <= b.start), "a label's `at` is where parts of it start and end, in bytes, in order");
+    Ok(spans)
 }
 
 fn overlay() -> StateDescriptor {

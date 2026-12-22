@@ -127,18 +127,21 @@ declare module "deckhand-ui" {
    */
   export const InlineEditState: { (label: string, value: string): InlineEditState; new: (label: string, value: string) => InlineEditState };
   /**
-   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed.
+   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed. With `asks` its items are found anew for what is typed (`on_type`): those have `at`, the parts of the label that matched, in bytes, two numbers each, and stay in their order before what the palette finds; Enter waits for `settle`.
    */
   export interface PaletteState { readonly __gpuiComponentState: unique symbol;
     open(): void;
     is_open(): boolean;
-    set_items(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean }[]): void;
+    set_query(text: string): void;
+    set_items(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean; at?: readonly number[] }[]): void;
+    append(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean; at?: readonly number[] }[]): void;
+    settle(): void;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed.
+   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed. With `asks` its items are found anew for what is typed (`on_type`): those have `at`, the parts of the label that matched, in bytes, two numbers each, and stay in their order before what the palette finds; Enter waits for `settle`.
    */
-  export const PaletteState: { (placeholder?: string): PaletteState; new: (placeholder?: string) => PaletteState };
+  export const PaletteState: { (placeholder?: string, items?: "asks"): PaletteState; new: (placeholder?: string, items?: "asks") => PaletteState };
   /**
    * Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty; so does `close()`, with every layer over it. `dismiss()` ends this one alone and asks nothing.
    */
@@ -2437,11 +2440,19 @@ declare module "deckhand-ui" {
   /**
    * Everything there is to run, searched by name. Draw it at the end of an overlay panel: it shows while its state is open.
    */
-  export type CommandPaletteElement = Omit<NativeElement, "on_run" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type CommandPaletteElement = Omit<NativeElement, "on_run" | "on_aside" | "on_type" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Runs with the chosen item's id; it has closed. For an action: `run(id)`.
      */
     on_run(handler: (id: string, cx: Context) => void): CommandPaletteElement;
+    /**
+     * Runs instead of `on_run` when the item is chosen with ⌘, to open it beside what is there.
+     */
+    on_aside(handler: (id: string, cx: Context) => void): CommandPaletteElement;
+    /**
+     * Runs with what is typed, at each change by the user.
+     */
+    on_type(handler: (text: string, cx: Context) => void): CommandPaletteElement;
     /**
      * Not available on this component: `CommandPalette` does not declare `disabled`, and the runtime refuses it.
      */

@@ -151,6 +151,26 @@ fn a_press_reaches_the_script_and_a_dialog_takes_its_keys() {
 }
 
 #[test]
+fn a_palette_that_asks_waits_for_what_is_found() {
+    for (keys, said) in [(["b", "enter"], "typed b, ran b"), (["b", "cmd-enter"], "typed b, beside b")] {
+        let page = panel(
+            "this.palette = ui.PaletteState.new('Any file', 'asks'); this.said = []; this.found = async (text) => { await command({ type: 'close_session', session_id: 3 }); this.palette.set_items([{ id: text, label: `${text}.rs`, section: 'Files', at: [0, 1] }]); this.palette.settle(); this.cx.notify(); }; this.cx = cx; this.palette.open();",
+            "ui.Stack.new().size_full().child(text(`said ${this.said.join(', ')}`))
+            .child(ui.CommandPalette.new(this.palette).on_run((id, cx) => { this.said.push(`ran ${id}`); cx.notify(); }).on_aside((id, cx) => { this.said.push(`beside ${id}`); cx.notify(); }).on_type((text, cx) => { this.said.push(`typed ${text}`); void this.found(text); cx.notify(); }))",
+        );
+        let mut rig = Rig::new(&in_slot("page", "work", &page), &[]);
+        assert_eq!(rig.problems(), json!({}));
+        keys.iter().for_each(|key| rig.key(key));
+        assert!(rig.tree("page").contains("said typed b"), "{}", rig.tree("page"));
+        assert!(!rig.tree("page").contains(said), "what was there before is not run");
+        let asked = rig.host.sent.borrow()[0].0;
+        rig.update(|shell, _, _| shell.reply(asked, r#"{"ok":true}"#));
+        assert!(rig.tree("page").contains(said), "{}", rig.tree("page"));
+        assert_eq!(rig.problems(), json!({}));
+    }
+}
+
+#[test]
 fn a_frameless_modal_has_no_buttons_and_closes_as_any_other() {
     let page = |frameless: &str| {
         panel(

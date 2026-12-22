@@ -182,7 +182,7 @@ impl RenderOnce for SettingsShell {
     }
 }
 
-/// Settings that belong together, in one card.
+/// Settings that belong together, in one card. Without a title or description it is the card alone.
 #[derive(IntoElement)]
 pub struct SettingsGroup {
     title: SharedString,
@@ -213,19 +213,23 @@ impl RenderOnce for SettingsGroup {
         let rows = self.rows.into_iter().enumerate().map(|(i, row)| div().when(i > 0, |this| this.border_t_1().border_color(p.border.subtle.hsla())).child(row));
         v_flex()
             .w_full()
-            .max_w(px(760.))
+            .max_w(px(820.))
             .gap(px(s.sm))
-            .child(
-                v_flex()
-                    .gap(px(s.xxs))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title))
-                    .when_some(self.description, |this, text| this.child(div().text_size(px(t.sm)).text_color(p.text.muted.hsla()).child(text))),
-            )
-            .child(v_flex().rounded(radius).border_1().border_color(p.border.default.hsla()).bg(p.bg.panel.hsla()).children(rows))
+            .when(!self.title.is_empty() || self.description.is_some(), |this| {
+                this.child(
+                    v_flex()
+                        .gap(px(s.xxs))
+                        .text_size(px(t.sm))
+                        .when(!self.title.is_empty(), |this| this.child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text.secondary.hsla()).child(self.title)))
+                        .when_some(self.description, |this, text| this.child(div().text_color(p.text.muted.hsla()).child(text))),
+                )
+            })
+            .child(v_flex().rounded(radius).border_1().border_color(p.border.subtle.hsla()).bg(p.bg.elevated.hsla()).children(rows))
     }
 }
 
-/// One setting: what it is, what it does, and its control.
+/// One setting: what it is, what it does, and its control, which is as wide as it says: give a text
+/// field a width.
 #[derive(IntoElement)]
 pub struct SettingRow {
     id: ElementId,
@@ -266,21 +270,21 @@ impl RenderOnce for SettingRow {
         h_flex()
             .id(self.id)
             .w_full()
-            .min_h(px(48.))
-            .px(px(s.lg))
-            .py(px(s.sm))
-            .gap(px(s.lg))
+            .min_h(px(46.))
+            .px(px(16.))
+            .py(px(10.))
+            .gap(px(16.))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap(px(s.xxs))
-                    .child(self.label)
+                    .child(div().font_weight(FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(self.label))
                     .when_some(self.description, |this, text| this.child(note(text, p.text.muted)))
                     .when_some(self.error, |this, text| this.child(note(text, p.status.danger))),
             )
             .when_some(self.on_revert, |this, handler| this.child(Button::new("revert").label("Revert").ghost().on_click(move |event, window, cx| handler(event, window, cx))))
-            .child(h_flex().flex_none().min_w(px(160.)).justify_end().child(self.control))
+            .child(h_flex().flex_none().justify_end().child(self.control))
     }
 }
 

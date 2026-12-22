@@ -1939,7 +1939,7 @@ declare module "deckhand-ui" {
   /**
    * A form to finish or leave before anything else, drawn while its `OverlayState` is open.
    */
-  export type FormModalElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type FormModalElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * A sentence under the title.
      */
@@ -1964,6 +1964,14 @@ declare module "deckhand-ui" {
      * Its width in pixels.
      */
     width(pixels: number): FormModalElement;
+    /**
+     * Explicit height in pixels. A sheet is always as tall as the window.
+     */
+    height(pixels: number): FormModalElement;
+    /**
+     * Edge-to-edge modal without the default header, padding or Cancel/Submit footer.
+     */
+    frameless(on?: boolean): FormModalElement;
     /**
      * Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`.
      */
@@ -2016,7 +2024,7 @@ declare module "deckhand-ui" {
   /**
    * A longer form beside the page it is about, drawn while its `OverlayState` is open.
    */
-  export type FormSheetElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type FormSheetElement = Omit<NativeElement, "description" | "footer_action" | "submit_label" | "submit_disabled" | "submitting" | "width" | "height" | "frameless" | "on_submit" | "on_close" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * A sentence under the title.
      */
@@ -2041,6 +2049,14 @@ declare module "deckhand-ui" {
      * Its width in pixels.
      */
     width(pixels: number): FormSheetElement;
+    /**
+     * Explicit height in pixels. A sheet is always as tall as the window.
+     */
+    height(pixels: number): FormSheetElement;
+    /**
+     * Edge-to-edge modal without the default header, padding or Cancel/Submit footer.
+     */
+    frameless(on?: boolean): FormSheetElement;
     /**
      * Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`.
      */

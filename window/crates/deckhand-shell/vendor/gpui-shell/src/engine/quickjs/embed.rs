@@ -271,7 +271,7 @@ const LOCK_DOWN: &str = r##"
     construct initialize checkpoint_view async_cx unknown attach applyNullaryStyle applyParamStyle apply state group_hover
     template template_begin template_end template_abort template_instantiate text_slot
     theme_dirty theme_revision theme_snapshot prepare_theme
-    host_function host_async_call component spawn sleep timer_after timer_every
+    host_function host_async_call without_gesture component spawn sleep timer_after timer_every
     view_new view_set_props view_release child_view
     div h_flex v_flex text svg image path background button link checkbox switch tabs tab progress progress_track
     progress_indicator accordion accordion_item accordion_header accordion_panel accordion_trigger pagination pagination_items

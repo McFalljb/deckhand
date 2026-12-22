@@ -3381,15 +3381,15 @@ impl ShellRuntime {
                 )
             })?;
             let mut roots = SmallVec::new();
+            let mut strings = host_modules::StringBudget::default(); // DECKHAND: the items' and the keys'
             for item in items.iter::<Value>() {
-                roots.push(element_id(ctx, &item?)?);
+                roots.push(element_id(ctx, &item?, &mut strings)?); // DECKHAND
             }
             let mut keys = Vec::new();
             keys.try_reserve_exact(range.len()).map_err(|_| {
                 js_error::range_error(ctx, "the virtual list item-key table could not be allocated")
             })?;
             let mut unique = HashSet::new();
-            let mut strings = host_modules::StringBudget::default(); // DECKHAND
             for index in range.clone() {
                 let key = strings.copy(ctx, &key_handler.call((index,))?)?; // DECKHAND
                 if !unique.insert(key.clone()) {
@@ -3481,11 +3481,13 @@ impl ShellRuntime {
             let answered = self.with_js(|ctx| {
                 let key_handler = entry.value.clone().restore(ctx)?;
                 let mut failure = None;
+                let mut strings = host_modules::StringBudget::default(); // DECKHAND: of all it asks for
                 let answer = ask(&mut |index| {
                     if failure.is_some() {
                         return None;
                     }
-                    match key_handler.call::<_, String>((index,)) {
+                    // DECKHAND
+                    match key_handler.call((index,)).and_then(|key| strings.copy(ctx, &key)) {
                         Ok(key) => Some(key),
                         Err(error) => {
                             failure = Some(error);
@@ -3580,7 +3582,7 @@ impl ShellRuntime {
                 if produced.is_null() || produced.is_undefined() {
                     return Ok(None);
                 }
-                element_id(ctx, &produced).map(Some)
+                element_id(ctx, &produced, &mut host_modules::StringBudget::default()).map(Some) // DECKHAND
             });
             let arena = std::mem::replace(&mut *self.arena.borrow_mut(), outer);
 
@@ -4962,7 +4964,7 @@ impl ShellRuntime {
             } else if let Some(value) = value.as_number().filter(|value| value.is_finite()) {
                 Ok(ComponentCallbackValue::Number(value))
             } else if let Some(value) = value.as_string() {
-                Ok(ComponentCallbackValue::String(value.to_string()?))
+                Ok(ComponentCallbackValue::String(host_modules::StringBudget::default().copy(ctx, value)?)) // DECKHAND
             } else {
                 Err(js_error::type_error(
                     &ctx,
@@ -5068,7 +5070,7 @@ impl ShellRuntime {
                 if value.is_null() || value.is_undefined() {
                     Ok(None)
                 } else {
-                    element_id(ctx, &value).map(Some)
+                    element_id(ctx, &value, &mut host_modules::StringBudget::default()).map(Some) // DECKHAND
                 }
             });
             let arena = temporary.finish();
@@ -5168,7 +5170,7 @@ impl ShellRuntime {
                 if value.is_null() || value.is_undefined() {
                     Ok(None)
                 } else {
-                    element_id(ctx, &value).map(Some)
+                    element_id(ctx, &value, &mut host_modules::StringBudget::default()).map(Some) // DECKHAND
                 }
             });
             let arena = temporary.finish();
@@ -5305,7 +5307,7 @@ impl ShellRuntime {
                 This(instance),
                 context_object(ctx, ContextBinding::Call(generation))?,
             ))?;
-            element_id(ctx, &produced)
+            element_id(ctx, &produced, &mut host_modules::StringBudget::default()) // DECKHAND
         })
     }
 
@@ -7624,8 +7626,13 @@ impl ShellRuntime {
             let component_runtime = runtime.clone();
             globals.set(
                 "__component",
-                Func::from(move |ctx: Ctx<'_>, module: String, name: String, id: String, props: host_modules::Argument| -> JsResult<SpecId> {
-                    let props = props.0;
+                Func::from(move |ctx: Ctx<'_>, module: rquickjs::String<'_>, name: rquickjs::String<'_>, id: rquickjs::String<'_>, props: Value<'_>| -> JsResult<SpecId> {
+                    // DECKHAND: all of it under one budget
+                    let mut budget = host_modules::CallBudget::default();
+                    let module = budget.strings.copy(&ctx, &module)?;
+                    let name = budget.strings.copy(&ctx, &name)?;
+                    let id = budget.strings.copy(&ctx, &id)?;
+                    let props = host_modules::from_js(&props.ctx().clone(), props, 0, &mut budget)?;
                     if id.is_empty() {
                         return Err(js_error::type_error(&ctx, "a component needs a non-empty string id"));
                     }
@@ -7649,7 +7656,10 @@ impl ShellRuntime {
             let text_view_runtime = runtime.clone();
             globals.set(
                 "__text_view",
-                Func::from(move |ctx: Ctx<'_>, id: String, text: String, format: String| -> JsResult<SpecId> {
+                Func::from(move |ctx: Ctx<'_>, id: rquickjs::String<'_>, text: rquickjs::String<'_>, format: rquickjs::String<'_>| -> JsResult<SpecId> {
+                    // DECKHAND
+                    let mut strings = host_modules::StringBudget::default();
+                    let (id, text, format) = (strings.copy(&ctx, &id)?, strings.copy(&ctx, &text)?, strings.copy(&ctx, &format)?);
                     let format = match format.as_str() {
                         "html" => crate::spec::TextViewFormat::Html,
                         "markdown" => crate::spec::TextViewFormat::Markdown,
@@ -7711,10 +7721,10 @@ impl ShellRuntime {
                 Func::from(
                     move |ctx: Ctx<'_>,
                           fill: bool,
-                          kind: String,
+                          kind: rquickjs::String<'_>, // DECKHAND
                           values: Array<'_>,
                           opacity: f64,
-                          color_space: String,
+                          color_space: rquickjs::String<'_>, // DECKHAND
                           width: f64|
                           -> JsResult<SpecId> {
                         if !width.is_finite() || width < 0.0 {
@@ -7723,8 +7733,12 @@ impl ShellRuntime {
                                 "path stroke width must be finite and non-negative",
                             ));
                         }
+                        // DECKHAND
+                        let mut strings = host_modules::StringBudget::default();
+                        let kind = strings.copy(&ctx, &kind)?;
+                        let color_space = strings.copy(&ctx, &color_space)?;
                         let background =
-                            background_spec(&ctx, &kind, &values, opacity, color_space, &mut host_modules::StringBudget::default())?; // DECKHAND
+                            background_spec(&ctx, &kind, &values, opacity, color_space, &mut strings)?;
                         Ok(upgrade(&path_runtime, &ctx)?.push_node(Component::Path {
                             fill,
                             background,
@@ -7864,9 +7878,10 @@ impl ShellRuntime {
                 "__date_picker",
                 Func::from(
                     move |ctx: Ctx<'_>,
-                          id: String,
+                          id: rquickjs::String<'_>,
                           handle: crate::entities::EntityHandle|
                           -> JsResult<SpecId> {
+                        let id = host_modules::StringBudget::default().copy(&ctx, &id)?; // DECKHAND
                         let store = upgrade(&date_picker_runtime, &ctx)?;
                         if store.entities().focus(handle).is_none() {
                             return Err(js_error::type_error(
@@ -7962,7 +7977,8 @@ impl ShellRuntime {
             globals.set(
                 "__state",
                 Func::from(
-                    move |ctx: Ctx<'_>, id: u32, name: String| -> JsResult<SpecId> {
+                    move |ctx: Ctx<'_>, id: u32, name: rquickjs::String<'_>| -> JsResult<SpecId> {
+                        let name = host_modules::StringBudget::default().copy(&ctx, &name)?; // DECKHAND
                         upgrade(&state_runtime, &ctx)?.begin_state(&ctx, id, &name)
                     },
                 ),
@@ -7972,7 +7988,8 @@ impl ShellRuntime {
             globals.set(
                 "__group_hover",
                 Func::from(
-                    move |ctx: Ctx<'_>, id: u32, group: String| -> JsResult<SpecId> {
+                    move |ctx: Ctx<'_>, id: u32, group: rquickjs::String<'_>| -> JsResult<SpecId> {
+                        let group = host_modules::StringBudget::default().copy(&ctx, &group)?; // DECKHAND
                         upgrade(&group_hover_runtime, &ctx)?.begin_group_hover(&ctx, id, group)
                     },
                 ),
@@ -7980,7 +7997,8 @@ impl ShellRuntime {
 
             globals.set(
                 "__unknown",
-                Func::from(|ctx: Ctx<'_>, name: String| -> JsResult<()> {
+                Func::from(|ctx: Ctx<'_>, name: rquickjs::String<'_>| -> JsResult<()> {
+                    let name = host_modules::StringBudget::default().copy(&ctx, &name)?; // DECKHAND
                     Err(js_error::type_error(&ctx, &unknown_method(&name)))
                 }),
             )?;
@@ -8025,7 +8043,8 @@ impl ShellRuntime {
             globals.set(
                 "__apply",
                 Func::from(
-                    move |ctx: Ctx<'_>, id: u32, name: String, args: Arguments| {
+                    move |ctx: Ctx<'_>, id: u32, name: rquickjs::String<'_>, args: Arguments| {
+                        let name = host_modules::StringBudget::default().copy(&ctx, &name)?; // DECKHAND
                         let runtime = upgrade(&apply_runtime, &ctx)?;
                         runtime.apply(&ctx, id, &name, args)
                     },
@@ -8108,7 +8127,8 @@ impl ShellRuntime {
                     let method_runtime = runtime.clone();
                     let kind = descriptor.kind();
                     let method = method.clone();
-                    component_module.set(format!("{}.{}", descriptor.export(), method.name()), Func::from(move |ctx: Ctx<'_>, proof: String, handle: u64, arguments: PlainDataArguments| -> JsResult<DataResult> {
+                    component_module.set(format!("{}.{}", descriptor.export(), method.name()), Func::from(move |ctx: Ctx<'_>, proof: rquickjs::String<'_>, handle: u64, arguments: PlainDataArguments| -> JsResult<DataResult> {
+                        let proof = host_modules::StringBudget::default().copy(&ctx, &proof)?; // DECKHAND
                         let runtime = upgrade(&method_runtime, &ctx)?;
                         if proof != runtime.component_state_proof { return Err(js_error::type_error(&ctx, "state belongs to another runtime")); }
                         if !method.is_readonly() && matches!(scope::current_phase(), Some(ScopePhase::Render | ScopePhase::Layout)) {
@@ -8133,7 +8153,8 @@ impl ShellRuntime {
                 let kind = descriptor.kind();
                 component_module.set(
                     format!("{}.release", descriptor.export()),
-                    Func::from(move |ctx: Ctx<'_>, proof: String, handle: u64| -> JsResult<bool> {
+                    Func::from(move |ctx: Ctx<'_>, proof: rquickjs::String<'_>, handle: u64| -> JsResult<bool> {
+                        let proof = host_modules::StringBudget::default().copy(&ctx, &proof)?; // DECKHAND
                         let runtime = upgrade(&release_runtime, &ctx)?;
                         if proof != runtime.component_state_proof {
                             return Err(js_error::type_error(&ctx, "state belongs to another runtime"));
@@ -9299,7 +9320,8 @@ fn text_constructor(
 ) -> JsResult<()> {
     globals.set(
         name,
-        Func::from(move |ctx: Ctx<'_>, value: String| -> JsResult<SpecId> {
+        Func::from(move |ctx: Ctx<'_>, value: rquickjs::String<'_>| -> JsResult<SpecId> {
+            let value = host_modules::StringBudget::default().copy(&ctx, &value)?; // DECKHAND
             Ok(upgrade(&runtime, &ctx)?.push_node(build(value)))
         }),
     )
@@ -9322,7 +9344,8 @@ fn indexed_constructor(
     globals.set(
         name,
         Func::from(
-            move |ctx: Ctx<'_>, value: String, index: usize| -> JsResult<SpecId> {
+            move |ctx: Ctx<'_>, value: rquickjs::String<'_>, index: usize| -> JsResult<SpecId> {
+                let value = host_modules::StringBudget::default().copy(&ctx, &value)?; // DECKHAND
                 Ok(upgrade(&runtime, &ctx)?.push_node(build(value, index)))
             },
         ),
@@ -9483,12 +9506,13 @@ fn virtual_list_constructor(
         name,
         Func::from(
             move |ctx: Ctx<'_>,
-                  id: String,
+                  id: rquickjs::String<'_>, // DECKHAND
                   count: usize,
                   extents: ItemExtents,
                   get_key: ItemKeyResolver,
                   render: ItemRenderer|
                   -> JsResult<SpecId> {
+                let id = host_modules::StringBudget::default().copy(&ctx, &id)?; // DECKHAND
                 let store = guard_lazy_list(&ctx, &runtime, count)?;
 
                 let extent = |value: f64| -> JsResult<gpui::Size<gpui::Pixels>> {
@@ -9575,11 +9599,12 @@ fn list_constructor(
         name,
         Func::from(
             move |ctx: Ctx<'_>,
-                  id: String,
+                  id: rquickjs::String<'_>, // DECKHAND
                   count: usize,
                   get_key: ItemKeyResolver,
                   render: ItemRenderer|
                   -> JsResult<SpecId> {
+                let id = host_modules::StringBudget::default().copy(&ctx, &id)?; // DECKHAND
                 let store = guard_lazy_list(&ctx, &runtime, count)?;
 
                 let (get_key, callback) = register_item_callbacks(&store, get_key, render);
@@ -9598,12 +9623,18 @@ fn list_constructor(
 /// A retained child view counts, the way an `Entity<V>` is itself renderable in
 /// GPUI: a view whose whole job is to hold one child should be able to say so
 /// by returning it, rather than wrapping it in a container it does not want.
-fn element_id(ctx: &Ctx<'_>, value: &Value<'_>) -> JsResult<SpecId> {
+///
+/// DECKHAND: `strings` is the whole call's, which may be of many elements.
+fn element_id(
+    ctx: &Ctx<'_>,
+    value: &Value<'_>,
+    strings: &mut host_modules::StringBudget,
+) -> JsResult<SpecId> {
     // A string is an element, so a view whose whole output is a word may say so
     // — `render` returns `impl IntoElement` in GPUI, and `&str` implements it.
-    if value.as_string().is_some() {
+    if let Some(text) = value.as_string() {
         let make: rquickjs::Function = ctx.globals().get("__text")?;
-        return make.call((value.get::<String>()?,));
+        return make.call((strings.copy(ctx, text)?,)); // DECKHAND
     }
     let Some(object) = value.as_object() else {
         return Err(js_error::type_error(
@@ -10101,9 +10132,9 @@ fn context_object<'js>(ctx: &Ctx<'js>, binding: ContextBinding) -> JsResult<Obje
     let members: Function = module.get("__context_members")?;
     let check = Func::from(move |ctx: Ctx<'_>| -> JsResult<()> { binding.check(&ctx) });
     let members: Object = members.call((check,))?;
-    for name in members.keys::<String>() {
+    for name in members.keys::<rquickjs::Atom>() { // DECKHAND: not copied
         let name = name?;
-        let member: Value = members.get(&name as &str)?;
+        let member: Value = members.get(name.clone())?;
         object.set(name, member)?;
     }
     object.set(

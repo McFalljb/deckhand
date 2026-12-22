@@ -127,23 +127,30 @@ pub(crate) fn end_gesture() {
     });
 }
 
-/// DECKHAND: what the running handler calls now is not the handler: whoever hears of a change it made.
-/// Ends with [`resume_gesture`]. The pair only takes away: outside a gesture neither gives one.
-pub fn suspend_gesture() {
+/// DECKHAND: while it lives, what the running handler calls is not the handler: whoever hears of a
+/// change it made. It only takes away: outside a gesture there is none when it ends either. No script
+/// can end it: `__without_gesture` holds it around one call.
+pub(crate) struct SuspendedGesture(());
+
+impl Drop for SuspendedGesture {
+    fn drop(&mut self) {
+        STACK.with(|stack| {
+            if let Some(frame) = stack.borrow_mut().last_mut() {
+                debug_assert!(frame.suspended > 0, "the scope it began in is the one it ends in");
+                frame.suspended = frame.suspended.saturating_sub(1);
+            }
+        });
+    }
+}
+
+/// DECKHAND: see [`SuspendedGesture`].
+pub(crate) fn suspend_gesture() -> SuspendedGesture {
     STACK.with(|stack| {
         if let Some(frame) = stack.borrow_mut().last_mut() {
             frame.suspended = frame.suspended.saturating_add(1);
         }
     });
-}
-
-/// DECKHAND: see [`suspend_gesture`].
-pub fn resume_gesture() {
-    STACK.with(|stack| {
-        if let Some(frame) = stack.borrow_mut().last_mut() {
-            frame.suspended = frame.suspended.saturating_sub(1);
-        }
-    });
+    SuspendedGesture(())
 }
 
 struct HostContextBorrow;

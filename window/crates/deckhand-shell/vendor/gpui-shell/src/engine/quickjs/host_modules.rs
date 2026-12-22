@@ -58,7 +58,7 @@ use crate::engine::quickjs::js_error;
 use std::fmt::Write as _;
 
 use rquickjs::{
-    Array, Ctx, Error as JsError, FromJs, IntoJs, Module, Object, Promise, Result as JsResult,
+    Array, Ctx, Error as JsError, FromJs, Function, IntoJs, Module, Object, Promise, Result as JsResult, // DECKHAND: `Function`
     Value,
     function::{FromParam, Func, ParamRequirement, ParamsAccessor}, // DECKHAND
     loader::{ImportAttributes, Loader, Resolver},
@@ -130,7 +130,7 @@ pub(super) fn utf8_len(text: &rquickjs::String<'_>) -> JsResult<usize> {
 #[derive(Default)]
 pub(super) struct CallBudget {
     nodes: usize,
-    strings: StringBudget,
+    pub(super) strings: StringBudget, // `__component` has text of its own
 }
 
 impl CallBudget {
@@ -192,7 +192,15 @@ pub fn install(ctx: &Ctx<'_>) -> JsResult<()> {
     // borrows the context lifetime, and a closure cannot be inferred as
     // polymorphic over a lifetime appearing in both its parameter and its
     // return type — the same constraint `scheduler::js_sleep` works around.
-    globals.set("__host_async_call", Func::from(host_async_call))
+    globals.set("__host_async_call", Func::from(host_async_call))?;
+    globals.set("__without_gesture", Func::from(without_gesture)) // DECKHAND
+}
+
+/// DECKHAND: `body()`, as nobody's click or key though it is called in the handler of one. However it
+/// ends (it returns, throws or is stopped), the handler is the handler again after it, and not before.
+fn without_gesture<'js>(body: Function<'js>) -> JsResult<Value<'js>> {
+    let _suspended = scope::suspend_gesture();
+    body.call(())
 }
 
 /// One asynchronous call, from the arrow the generated module exports.

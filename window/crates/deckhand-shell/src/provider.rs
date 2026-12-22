@@ -197,14 +197,6 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let (mine, left) = (views.clone(), gone.clone());
     let (to, origin, roots) = (link.clone(), trust.origin(), roots.clone());
     let module = HostModule::new(MODULE)
-        .function("suspend_gesture", |_| {
-            gpui_shell::suspend_gesture();
-            Ok(HostValue::Null)
-        })
-        .function("resume_gesture", |_| {
-            gpui_shell::resume_gesture();
-            Ok(HostValue::Null)
-        })
         .function("view", move |_| {
             let view = gpui_shell::current_view().ok_or_else(|| HostError::new("watch() belongs in a view's `init`"))?;
             let id = view.entity_id().as_u64();

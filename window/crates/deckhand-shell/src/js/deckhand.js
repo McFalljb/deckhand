@@ -15,16 +15,10 @@ let told = null;
 /** How much of what a selector threw is said: it goes to the log, a file and every panel. */
 const SAID = 4096;
 
-/** Runs `body` as nobody's click or key, though it may be in the handler of one: what hears of a change
- * is not what the user pressed. */
-function unasked(body) {
-  host.suspend_gesture();
-  try {
-    return body();
-  } finally {
-    host.resume_gesture();
-  }
-}
+/** Runs its argument as nobody's click or key, though it may be in the handler of one: what hears of a
+ * change is not what the user pressed. The host ends that itself, so there is nothing to end it with;
+ * and it is taken here, before any panel or mod runs, so none can put another in its place. */
+const unasked = globalThis.__without_gesture;
 
 /** What `selector` says of the store, kept up to date: a change of it draws this view again. */
 export function watch(selector, equality = Object.is) {

@@ -2030,6 +2030,7 @@ dependencies = [
  "async-channel",
  "deckhand-kit",
  "deckhand-wire",
+ "getrandom 0.4.4",
  "gpui-fast-apple",
  "gpui-kit",
  "gpui-shell",

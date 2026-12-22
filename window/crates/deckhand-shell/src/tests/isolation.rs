@@ -79,6 +79,15 @@ fn a_mods_action_is_the_users_to_ask_for() {
 fn a_gesture_ends_with_its_handler() {
     let init = "this.t = (when) => { try { action(when); } catch (e) {} };
         this.x = watch((s) => { if (s.ui.x) this.t('selector'); return s.ui.x; }, (a, b) => { if (b) this.t('equality'); return a === b; }); store.subscribe(() => this.t('listener'));";
+    // everything there is to call for it, what the host exports and what the runtime has under it, and
+    // after each the action: one may take away again what another gave
+    let back = "const back = (act) => {
+        const all = [...Object.entries(host), ...Object.getOwnPropertyNames(globalThis).filter((name) => name.includes('gesture')).map((name) => [name, globalThis[name]])];
+        if (all.some(([name]) => /resume|suspend/.test(name))) throw new Error('there is a way back');
+        for (const [, f] of all) for (const args of [[], [() => {}], [act]]) { try { f(...args); } catch {} act(); }
+    };";
+    let tries = "this.y = watch((s) => { if (s.ui.x) back(() => this.t('selector')); return s.ui.x; }, (a, b) => { if (b) back(() => this.t('equality')); return a === b; });
+        store.subscribe(() => back(() => this.t('listener')));";
     let kid = "class Kid extends View { init(props) { props.t('nested'); } render() { return div(); } }";
     let own = |ids: &[&str]| ids.iter().map(|id| json!({ "type": "mod.action", "mod_id": "tidy", "action_id": id })).collect::<Vec<_>>();
     for (what, handler, sent) in [
@@ -86,16 +95,18 @@ fn a_gesture_ends_with_its_handler() {
         ("a promise", "Promise.resolve().then(() => this.t('job'));", &[]),
         ("after an await", "(async () => { this.t('direct'); await null; this.t('job'); })();", &["direct"]),
         ("a microtask", "queueMicrotask(() => this.t('job'));", &[]),
-        ("a job that asks for it back", "Promise.resolve().then(() => { host.resume_gesture(); this.t('job'); });", &[]),
-        ("a timer that asks for it back", "cx.timer.after(20, () => { host.resume_gesture(); this.t('timer'); });", &[]),
+        ("a job that asks for it back", "Promise.resolve().then(() => back(() => this.t('job')));", &[]),
+        ("a timer that asks for it back", "cx.timer.after(20, () => back(() => this.t('timer')));", &[]),
         ("who hears of a change", "setUi({ x: 1 });", &[]),
+        ("who hears of a change and asks for it back", &format!("{tries} setUi({{ x: 1 }}); this.t('after');"), &["after"]),
+        ("another in the place of what takes it away", "globalThis.__without_gesture = (f) => f(); setUi({ x: 1 });", &[]),
         ("the handler after it told them", "this.t('before'); setUi({ x: 1 }); this.t('after');", &["before", "after"]),
         ("the handler after a selector threw", "const all = watch(() => 1); store.setState({ ui: { x: 1 } }); this.t('after');", &["after"]),
         ("a new watch's first look", "watch(() => this.t('first'));", &[]),
         ("a view it makes", "this.kid = cx.new(Kid, { t: this.t });", &[]),
     ] {
         let body = format!("div().id('all').size_full().on_click((_, cx) => {{ {handler} }}).child(text(`x ${{this.x.value}}`))");
-        let mut rig = with_pane(&format!("import * as host from \"deckhand_host\";\n{}\n{kid}", main(init, &body)));
+        let mut rig = with_pane(&format!("import * as host from \"deckhand_host\";\n{}\n{kid}\n{back}", main(init, &body)));
         assert_eq!(rig.problems(), json!({}), "{what}");
         rig.press(600., 400.);
         rig.cx.advance_clock(std::time::Duration::from_millis(100));
@@ -147,6 +158,7 @@ fn what_a_mod_passes_the_window_is_bounded() {
     let shared = "let all = ['x']; for (let i = 0; i < 12; i++) all = new Array(8).fill(all);";
     let long = "const long = 'x'.repeat(1 << 20);";
     let background = "const bg = (values, colorSpace = 'srgb') => ({ __background: true, kind: 'solid', values, opacityFactor: 1, colorSpace });";
+    let huge = "const huge = 'x'.repeat(9 << 20);";
     let started = std::time::Instant::now();
     for line in [
         format!("{shared} return action('x', all)"),
@@ -162,6 +174,20 @@ fn what_a_mod_passes_the_window_is_bounded() {
         format!("{long} return globalThis.__path(true, 'solid', new Array(500).fill(long), 1, 'srgb', 0)"),
         format!("{long} return div().shadow(new Array(500).fill({{ color: long }}))"),
         format!("{long} return globalThis.__template((a) => {{ const d = div(); for (let i = 0; i < 500; i++) d.child(a); return d; }})(long)"),
+        format!("{huge} return globalThis.__path(true, huge, ['#fff'], 1, 'srgb', 0)"),
+        format!("{huge} return globalThis.__path(true, 'linear-gradient', ['0', '#fff', '0', '#000', '1'], 1, huge, 0)"),
+        // the two of them and the values are one call's
+        "const third = 'x'.repeat(3 << 20); return globalThis.__path(true, third, [third], 1, third, 0)".into(),
+        format!("{huge} return div().child(huge)"),
+        format!("{huge} return div().id('a').group_hover(huge, (it) => it)"),
+        format!("{huge} return globalThis.__state(div().__id, huge)"),
+        format!("{huge} return globalThis.__apply(div().__id, huge, [])"),
+        format!("{huge} return globalThis.__unknown(huge)"),
+        format!("{huge} return globalThis.__table_row(huge, 1)"),
+        format!("{huge} return globalThis.__component(huge, 'a', 'b', {{}})"),
+        "const half = 'x'.repeat(5 << 20); return globalThis.__component('a', 'b', half, half)".into(),
+        format!("{huge} return gpuiKit.list(huge, 1, () => 'a', () => div())"),
+        format!("{huge} return globalThis.__v_virtual_list(huge, 1, 20, () => 'a', () => [div()])"),
         // nothing to copy, without end
         format!("{shared} {background} return ui.Tabs.new('t', new Array(500).fill(bg(new Array(9000).fill(''))))"),
     ] {
@@ -174,6 +200,21 @@ fn what_a_mod_passes_the_window_is_bounded() {
     // a list that is only long is refused before it is walked
     let (_, said) = tried(&["const all = []; all.length = 2 ** 31 - 1; return globalThis.__template_instantiate(0, all)"]);
     assert!(said[0].starts_with("RangeError") && said[0].contains("bridge limit"), "{said:?}");
+    // what `render` returns is text too
+    let mut rig = with_pane(&main("", "'x'.repeat(9 << 20)"));
+    assert!(rig.pane("tidy", "main").contains("budget of 8 MiB of text"), "{}", rig.problems());
+
+    // a list whose count changed asks for keys until it finds the one it had at the top, here never
+    let init = "this.n = watch((s) => s.jobs.unread); this.asked = 0; const long = 'x'.repeat(1 << 20);
+        this.key = (i) => { if (this.n.value === 0) return `k${i}`; this.asked += 1; return long; };";
+    let body = "div().size_full().child(text(`asked ${this.asked} times`)).child(gpuiKit.list('l', this.n.value === 0 ? 200 : 201, this.key, () => div().h(200)).h(300))";
+    let mut rig = with_pane(&format!("import * as gpuiKit from \"gpui-kit\";\n{}", main(init, body)));
+    assert_eq!(rig.problems(), json!({}));
+    rig.delta(2, json!({ "jobs": { "unread": 1 } }));
+    rig.delta(3, json!({ "jobs": { "unread": 2 } }));
+    let shown = rig.pane("tidy", "main");
+    let asked: u32 = shown.split_once("asked ").unwrap().1.split_once(' ').unwrap().0.parse().unwrap();
+    assert!((9..100).contains(&asked), "nine of them are over the budget: {shown}");
 }
 
 #[test]

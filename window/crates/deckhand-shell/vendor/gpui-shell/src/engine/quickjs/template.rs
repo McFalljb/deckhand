@@ -501,15 +501,16 @@ fn text_of<'js>(
     value: &Value<'js>,
     strings: &mut super::host_modules::StringBudget, // DECKHAND
 ) -> JsResult<String> {
-    if matches!(
-        super::bridge(ctx, value, strings)?, // DECKHAND
-        Bridged::Nil | Bridged::Background(_) | Bridged::Shadows(_)
-    ) {
-        return Err(js_error::type_error(
-            ctx,
-            "this template argument fills a text child and must be a string, a number \
-             or a boolean",
-        ));
+    match super::bridge(ctx, value, strings)? { // DECKHAND
+        Bridged::Str(text) => return Ok(text), // DECKHAND: not copied again, past the budget
+        Bridged::Nil | Bridged::Background(_) | Bridged::Shadows(_) => {
+            return Err(js_error::type_error(
+                ctx,
+                "this template argument fills a text child and must be a string, a number \
+                 or a boolean",
+            ));
+        }
+        _ => {}
     }
     Ok(value.clone().get::<Coerced<String>>()?.0)
 }

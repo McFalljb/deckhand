@@ -6,7 +6,6 @@ use std::{
     fs,
     io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::{keys, provider::Sources};
@@ -142,10 +141,17 @@ impl Folder {
         Ok(rustix::fs::openat(&self.dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?.into())
     }
 
+    /// A file nobody had, that nobody but the user reads or writes.
     fn create_new(&self, name: &str) -> io::Result<fs::File> {
         use rustix::fs::{Mode, OFlags};
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        Ok(rustix::fs::openat(&self.dir, name, flags, Mode::from_raw_mode(0o666))?.into())
+        Ok(rustix::fs::openat(&self.dir, name, flags, Mode::from_raw_mode(0o600))?.into())
+    }
+
+    /// Whether `name` is still `file`, and not what someone put in its place.
+    fn is(&self, name: &str, file: &fs::File) -> io::Result<bool> {
+        let (open, there) = (rustix::fs::fstat(file)?, rustix::fs::statat(&self.dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?);
+        Ok((open.st_dev, open.st_ino) == (there.st_dev, there.st_ino))
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
@@ -203,6 +209,12 @@ impl Folder {
         fs::OpenOptions::new().write(true).create_new(true).open(self.path.join(name))
     }
 
+    /// The standard library has no number of a file to tell it by here: its name, which nobody can
+    /// guess, has to do.
+    fn is(&self, _: &str, _: &fs::File) -> io::Result<bool> {
+        Ok(true)
+    }
+
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         fs::rename(self.path.join(from), self.path.join(to))
     }
@@ -244,22 +256,39 @@ impl Folder {
 
     /// Puts `text` at `name`: beside it first, so that what was there is replaced and never written into.
     fn put(&self, name: &str, text: &[u8]) -> io::Result<()> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         self.has(name)?;
-        let (beside, mut file) = loop {
-            let beside = format!(".{name}.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-            match self.create_new(&beside) {
-                Ok(file) => break (beside, file),
-                // someone's, whoever that is
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(self.at(name, error)),
-            }
-        };
-        file.write_all(text).and_then(|()| self.rename(&beside, name)).map_err(|error| {
-            // the one made above, and no other
-            self.unlink(&beside).ok();
+        let (beside, mut file) = self.beside(name).map_err(|error| self.at(name, error))?;
+        file.write_all(text).and_then(|()| self.place(&beside, &file, name)).map_err(|error| {
+            self.discard(&beside, &file);
             self.at(name, error)
         })
+    }
+
+    /// A new file to become `name`, and its own name until then: 128 random bits, so nobody can have one
+    /// there before, or wait for it.
+    fn beside(&self, name: &str) -> io::Result<(String, fs::File)> {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random)?;
+        let beside = format!(".{name}.{:032x}.tmp", u128::from_ne_bytes(random));
+        let file = self.create_new(&beside)?;
+        Ok((beside, file))
+    }
+
+    /// Gives `file` the name it was made for, if it is still what `beside` names. No system renames by
+    /// the file, so whoever may write in this folder and lists it could come between the look and the
+    /// rename; they could as well write `name` itself.
+    fn place(&self, beside: &str, file: &fs::File, name: &str) -> io::Result<()> {
+        if !self.is(beside, file)? {
+            return Err(io::Error::other("another file took the place of the new one"));
+        }
+        self.rename(beside, name)
+    }
+
+    /// Removes `file`, and nothing that took its place.
+    fn discard(&self, beside: &str, file: &fs::File) {
+        if self.is(beside, file).unwrap_or(false) {
+            self.unlink(beside).ok();
+        }
     }
 
     fn remove(&self, name: &str) -> io::Result<()> {
@@ -344,5 +373,46 @@ mod tests {
             assert_eq!(fs::read_to_string(outside.path().join(name)).unwrap(), "mine", "{name}");
         }
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_new_file_is_the_users_alone_under_a_name_nobody_can_guess() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let user = tempfile::TempDir::new().unwrap();
+        let folder = Folder::open(user.path()).unwrap();
+        let mut names = BTreeSet::new();
+        for _ in 0..64 {
+            let (name, file) = folder.beside("work.error").unwrap();
+            let random = name.strip_prefix(".work.error.").and_then(|name| name.strip_suffix(".tmp")).unwrap();
+            assert!(random.len() == 32 && random.bytes().all(|byte| byte.is_ascii_hexdigit()), "{name}");
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            // a counter or the time would have its high digits in common
+            names.insert(random[..16].to_string());
+            folder.discard(&name, &file);
+        }
+        assert_eq!(names.len(), 64);
+        assert_eq!(fs::read_dir(user.path()).unwrap().count(), 0, "its own it removes");
+    }
+
+    #[test]
+    fn what_took_the_place_of_a_new_file_is_neither_put_nor_removed() {
+        let user = tempfile::TempDir::new().unwrap();
+        let folder = Folder::open(user.path()).unwrap();
+        fs::write(user.path().join("work.error"), "before").unwrap();
+        let (beside, file) = folder.beside("work.error").unwrap();
+        // `file` is still open, so its number is not given to another
+        fs::remove_file(user.path().join(&beside)).unwrap();
+        fs::write(user.path().join(&beside), "someone's").unwrap();
+        assert!(folder.place(&beside, &file, "work.error").is_err());
+        folder.discard(&beside, &file);
+        assert_eq!(fs::read_to_string(user.path().join(&beside)).unwrap(), "someone's");
+        assert_eq!(fs::read_to_string(user.path().join("work.error")).unwrap(), "before");
+        // nor does a link to the very file pass for it
+        let (beside, file) = folder.beside("work.error").unwrap();
+        fs::rename(user.path().join(&beside), user.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink("moved", user.path().join(&beside)).unwrap();
+        assert!(folder.place(&beside, &file, "work.error").is_err());
+        folder.discard(&beside, &file);
+        assert!(user.path().join(&beside).is_symlink());
     }
 }

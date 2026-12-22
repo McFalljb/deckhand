@@ -40,7 +40,7 @@ impl HostApi for FakeWindow {
         self.sent.borrow_mut().push((id, request));
     }
 
-    fn run_action(&self, action: &'static ActionSpec, _: &mut App) {
+    fn run_action(&self, action: &'static ActionSpec, _: Origin, _: &mut App) {
         self.ran.borrow_mut().push(action.id);
     }
 }
@@ -407,6 +407,55 @@ fn a_panel_asks_for_a_mods_review_only_as_the_user_clicks() {
     assert_eq!(rig.sent(), [json!({ "type": "review_mod", "id": "tidy" })]);
     let tree = rig.tree("own");
     assert!(["init", "timer", "later"].iter().all(|when| tree.contains(&format!("{when} refused"))), "{tree}");
+}
+
+/// Each asks for the review under its own name; what was sent, in order.
+fn reviews(rig: &Rig) -> Vec<String> {
+    rig.sent().iter().map(|command| command["id"].as_str().unwrap().to_string()).collect()
+}
+
+const ASK: &str = "this.ask = (id) => { try { command({ type: 'review_mod', id }).catch(() => {}); } catch (e) {} };";
+
+#[test]
+fn an_action_a_script_dispatches_is_not_the_users() {
+    let init = format!(
+        "{ASK} this.focus = cx.focus_handle(); this.focus.focus(); this.who = 'key'; cx.bind_keys([{{ keystroke: 'cmd-j', action: 'review' }}]); this.heard = 0;
+        this.by_script = (who) => {{ this.who = who; window.dispatch_action('review'); }}; cx.timer.after(20, () => this.by_script('timer'));"
+    );
+    let body = "div().id('all').size_full().track_focus(this.focus).on_action('review', (_, cx) => { this.heard += 1; this.ask(this.who); cx.notify(); })
+        .on_click(() => { this.ask('click'); this.by_script('in a click'); }).child(text(`heard ${this.heard}`))";
+    let mut rig = Rig::new(&[], &in_slot("own", "work", &panel(&init, body)));
+    assert_eq!(rig.problems(), json!({}));
+    rig.key("cmd-j");
+    assert_eq!(reviews(&rig), ["key"], "{}", rig.tree("own"));
+    rig.cx.advance_clock(std::time::Duration::from_millis(50));
+    rig.settle();
+    assert!(rig.tree("own").contains("heard 2"), "{}", rig.tree("own"));
+    assert_eq!(reviews(&rig), ["key"]);
+    rig.press(600., 400.);
+    assert!(rig.tree("own").contains("heard 3"), "{}", rig.tree("own"));
+    assert_eq!(reviews(&rig), ["key", "click"]);
+}
+
+#[test]
+fn a_layer_a_script_closes_is_not_closed_by_the_user() {
+    for (how, end) in [("escape", ""), ("close", "this.over.close();"), ("dismiss", "this.over.dismiss();"), ("commit", "this.over.commit();"), ("the one under it", "this.under.close();")] {
+        let init = format!(
+            "{ASK} this.said = []; this.under = ui.OverlayState.new('modal'); this.over = ui.OverlayState.new('modal'); this.under.open(); this.over.open();
+            cx.timer.after(20, (cx) => {{ {end} cx.notify(); }});"
+        );
+        let body = "ui.Stack.new().size_full().child(text(`said ${this.said}`)).child(ui.FormModal.new(this.under, 'Under'))
+            .child(ui.FormModal.new(this.over, 'Over').on_close((_, cx) => { this.said.push('closed'); this.ask('over'); cx.notify(); }))";
+        let mut rig = Rig::new(&[], &in_slot("own", "work", &panel(&init, body)));
+        assert_eq!(rig.problems(), json!({}), "{how}");
+        rig.cx.advance_clock(std::time::Duration::from_millis(50));
+        rig.settle();
+        if end.is_empty() {
+            rig.key("escape");
+        }
+        assert!(rig.tree("own").contains("said closed"), "{how}: {}", rig.tree("own"));
+        assert_eq!(reviews(&rig), if end.is_empty() { vec!["over"] } else { vec![] }, "{how}");
+    }
 }
 
 #[test]

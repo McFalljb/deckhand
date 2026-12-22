@@ -10,7 +10,9 @@ is ours. Upstream has no way to do what Deckhand needs of a runtime that runs th
   network natives, by an allowlist;
 - props for a root view, a call from the host into a script, and an error callback;
 - a budget for what one call passes from a script to Rust, and encoded text in the script's own heap;
-- whether a script runs in the handler of something the user did (`in_user_gesture`);
+- no native that keeps a script's text for it: a host's functions are arrows over one native call;
+- whether a script runs in the handler of something the user did (`in_user_gesture`), which an action a
+  script dispatches itself, or a component's callback that no press or key brought about, is not;
 - one report for one overrun of a time budget, and no timer shorter than a frame.
 
 To take a new upstream version: copy its `src`, then apply `git diff` of this folder against the last one.

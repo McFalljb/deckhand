@@ -259,7 +259,13 @@ struct Handler {
 }
 
 impl Handler {
+    /// Of a press or a key: what it calls is the user's to ask for (`gpui_shell::in_user_gesture`).
     fn call(&self, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) {
+        self.callback.invoke_by_user_and_report_with(self.name, arguments, window, cx);
+    }
+
+    /// Of what a script did itself.
+    fn call_unasked(&self, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) {
         self.callback.invoke_and_report_with(self.name, arguments, window, cx);
     }
 

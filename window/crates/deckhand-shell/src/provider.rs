@@ -254,8 +254,8 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let (own, to) = (trust.clone(), link.clone());
     let module = module.function("run", move |args| {
         let action = trust::gate_run(&own, args.string(0)?).map_err(HostError::new)?;
-        let link = to.clone();
-        later(move |cx| link.api.run_action(action, cx))?;
+        let (link, origin) = (to.clone(), own.origin());
+        later(move |cx| link.api.run_action(action, origin, cx))?;
         Ok(HostValue::Null)
     });
     if let Trust::Mod(id) = trust {

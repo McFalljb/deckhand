@@ -35,12 +35,24 @@ use gpui::{Action, SharedString};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellAction {
     id: SharedString,
+    /// DECKHAND: a script dispatched it. A key or a menu's item did otherwise.
+    by_script: bool,
 }
 
 impl ShellAction {
     /// Names one script action.
     pub fn new(id: impl Into<SharedString>) -> Self {
-        Self { id: id.into() }
+        Self { id: id.into(), by_script: false }
+    }
+
+    /// DECKHAND: the one `window.dispatch_action` sends, which is nobody's key.
+    pub(crate) fn by_script(id: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), by_script: true }
+    }
+
+    /// DECKHAND: whether a script dispatched it.
+    pub(crate) fn is_by_script(&self) -> bool {
+        self.by_script
     }
 
     /// The script's own name for it.

@@ -1992,7 +1992,7 @@ where
                 return;
             };
             if let Some(runtime) = runtime.upgrade() {
-                runtime.dispatch_action(*callback, action.id(), window, cx);
+                runtime.dispatch_action(*callback, action, window, cx); // DECKHAND
             }
         });
     }
@@ -4122,7 +4122,7 @@ fn dispatch_change(
     let Some(runtime) = runtime.upgrade() else {
         return;
     };
-    let _gesture = crate::scope::user_gesture(); // DECKHAND: `on_hover`'s, which is none, does not come by here
+    let _gesture = crate::scope::user_gesture(); // DECKHAND: what only hovers, or a timer does, does not come by here
     runtime.dispatch_change(callback, checked, window, cx);
 }
 

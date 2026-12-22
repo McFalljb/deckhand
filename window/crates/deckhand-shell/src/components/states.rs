@@ -1,14 +1,18 @@
 //! The states a panel keeps for its fields, tables and layers, made in `init` and passed to their
 //! component at every render. A handler is given to the component, so it is always the last render's.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use deckhand_kit::{
     ACTIONS, CommandPalette, CommitOutcome, DataTable, InlineEditEvent, InlineEditRow, OverlayEvent, OverlayId, OverlayKind, Overlays, PaletteEvent, PaletteItem, Select, SelectOption, TableCell,
     TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
 };
 use gpui_kit::{
-    App, AppContext as _, Entity, EntityId, FocusHandle, Focusable as _, Global, IntoElement, RenderOnce, Subscription, WeakEntity, Window, WindowId,
+    App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, Global, IntoElement, RenderOnce, Subscription, WeakEntity, Window, WindowId,
     component::{
         input::{InputMode, InputState, TextareaMode, TextareaState},
         select::SelectEvent,
@@ -43,6 +47,27 @@ impl WindowOverlays {
     pub fn count(&self) -> usize {
         self.0.len()
     }
+}
+
+/// The layers a script closed itself, until who listens has heard of it.
+#[derive(Default)]
+struct ClosedByScript(HashSet<(EntityId, OverlayId)>);
+
+impl Global for ClosedByScript {}
+
+/// `change`, which a script asked for, of `overlays`. The layers it closes, the panel's own and those
+/// over them, no user closed, though it may be in the handler of a click.
+fn by_script<R>(overlays: &Entity<Overlays>, cx: &mut App, change: impl FnOnce(&mut Overlays, &mut Context<Overlays>) -> R) -> R {
+    let before: Vec<OverlayId> = overlays.read(cx).stack().layers().iter().map(|layer| layer.id).collect();
+    let out = overlays.update(cx, change);
+    let stack = overlays.read(cx).stack();
+    let closed: Vec<_> = before.into_iter().filter(|id| !stack.is_open(*id)).map(|id| (overlays.entity_id(), id)).collect();
+    if !closed.is_empty() {
+        cx.default_global::<ClosedByScript>().0.extend(closed.iter().copied());
+        // after their `Closed`, which is on its way already
+        cx.defer(move |cx| cx.default_global::<ClosedByScript>().0.retain(|one| !closed.contains(one)));
+    }
+    out
 }
 
 /// The dropdowns on screen whose list is open, by their [`Drawn`], and the window of each.
@@ -105,6 +130,7 @@ fn overlays(window: &Window, cx: &App) -> Result<Entity<Overlays>, String> {
 
 pub(super) type Slot = Rc<RefCell<Option<Handler>>>;
 
+/// Of what only a press or a key brings about.
 fn tell(slot: &Slot, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) {
     let handler = slot.borrow().clone();
     if let Some(handler) = handler {
@@ -411,10 +437,16 @@ fn overlay() -> StateDescriptor {
         let kind = if initial(arguments, 0) == "sheet" { OverlayKind::Sheet } else { OverlayKind::Modal };
         let (open, on_close) = (Rc::new(RefCell::new(None)), Slot::default());
         let own = (open.clone(), on_close.clone());
-        let subscription = window.subscribe(&overlays, cx, move |_, OverlayEvent::Closed { id, committed, .. }, window, cx| {
+        let subscription = window.subscribe(&overlays, cx, move |overlays, OverlayEvent::Closed { id, committed, .. }, window, cx| {
             if *own.0.borrow() == Some(*id) {
                 own.0.replace(None);
-                tell(&own.1, &[ComponentCallbackArgument::Boolean(*committed)], window, cx);
+                let Some(handler) = own.1.borrow().clone() else { return };
+                let arguments = [ComponentCallbackArgument::Boolean(*committed)];
+                if cx.try_global::<ClosedByScript>().is_some_and(|closed| closed.0.contains(&(overlays.entity_id(), *id))) {
+                    handler.call_unasked(&arguments, window, cx);
+                } else {
+                    handler.call(&arguments, window, cx);
+                }
             }
         });
         // the panel draws the layer, so whatever happens to it (Escape's question, its end) is drawn
@@ -456,7 +488,7 @@ fn overlay() -> StateDescriptor {
         StateMethodDescriptor::new::<OverlaySlot>("close", "(): void", |slot, _, window, cx| {
             let open = *slot.open.borrow();
             if let Some(id) = open {
-                slot.overlays.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
+                by_script(&slot.overlays, cx, |overlays, cx| overlays.request_close(id, window, cx));
             }
             NOTHING
         }),
@@ -464,13 +496,13 @@ fn overlay() -> StateDescriptor {
         StateMethodDescriptor::new::<OverlaySlot>("dismiss", "(): void", |slot, _, window, cx| {
             let open = *slot.open.borrow();
             if let Some(id) = open {
-                slot.overlays.update(cx, |overlays, cx| overlays.dismiss(id, window, cx));
+                by_script(&slot.overlays, cx, |overlays, cx| overlays.dismiss(id, window, cx));
             }
             NOTHING
         }),
         StateMethodDescriptor::new::<OverlaySlot>("commit", "(): boolean", |slot, _, window, cx| {
             let open = *slot.open.borrow();
-            let done = open.is_some_and(|id| slot.overlays.update(cx, |overlays, cx| overlays.commit(id, window, cx)) == CommitOutcome::Committed);
+            let done = open.is_some_and(|id| by_script(&slot.overlays, cx, |overlays, cx| overlays.commit(id, window, cx)) == CommitOutcome::Committed);
             Ok(ComponentDataValue::Boolean(done))
         }),
     ])

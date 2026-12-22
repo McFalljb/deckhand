@@ -47,6 +47,14 @@ pub enum Request {
 }
 
 impl Request {
+    /// Whose script asks.
+    pub fn origin(&self) -> Origin {
+        match self {
+            Self::Ui { origin, .. } => origin.clone(),
+            Self::ModAction { mod_id, .. } => Origin::Mod(mod_id.clone()),
+        }
+    }
+
     /// The command, as it goes on the wire.
     pub fn command(&self) -> Value {
         match self {

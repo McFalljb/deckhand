@@ -396,11 +396,14 @@ describe("the session on screen", () => {
     const ink = (text: string) => last(named("Text").find((one) => one.args[0] === text)!, "ink");
     expect([ink("168k / 200k"), ink("196k / 200k")]).toEqual(["warning", "danger"]);
     expect(named("div").map((one) => last(one, "w")).filter((width) => /%$/.test(width))).toEqual(["84%", "98%"]);
-    // what it was told to do is in its details; Claude Code's few words for a worker name it
-    expect(said()).not.toContain("Reads");
+    expect(ids().filter((id) => id.startsWith("all-"))).toEqual([]);
+    expect(said()).not.toContain("Reads"); // the start of its prompt: its details have it
+    // by its label, which a narrow card would cut off after its kind
+    crew([{ id: "w", title: "deckhand.worker · Fix the list", badge: "running", chips: [{ label: "opus-5" }] }, { id: "g", title: "workflow · 2 agents", badge: "running" }, { ...STEP, title: "worker" }]);
+    expect(said()).toEqual(expect.arrayContaining(["Fix the list", "worker · opus-5", "workflow · 2 agents", "worker"]));
+    // Claude Code's few words for one
     open(Inspector, { agents: { items: [{ ...AGENT, harness: "claude", panels: [{ id: "crew", rows: [{ id: "c", title: "Explore", subtitle: "Find the parser", badge: "Running", context_tokens: 52_000 }] }] }] } });
     expect(said()).toEqual(expect.arrayContaining(["Explore", "Find the parser", "52k tokens"]));
-    expect(ids().filter((id) => id.startsWith("all-"))).toEqual([]);
 
     crew([1, 2, 3, 4, 5].map((n) => ({ id: `r${n}`, title: `Run ${n}`, badge: n > 3 ? "done" : "running" })));
     expect(said()).not.toContain("Run 4");

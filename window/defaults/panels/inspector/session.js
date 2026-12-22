@@ -4,7 +4,7 @@ import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRo
 import { run } from "deckhand";
 import { meter } from "./meter.js";
 import {
-  ENDS, actionsOf, badgeText, crewCount, crewFacts, crewOf, crewState, elapsedOf, entriesOf, factsOf, fillTone, harnessIcon, inFront, isDone, metaOf, nameOf, panelKind, panelTitle, panesOf,
+  ENDS, actionsOf, badgeText, calledOf, crewCount, crewFacts, crewOf, crewState, elapsedOf, entriesOf, factsOf, fillTone, harnessIcon, inFront, isDone, metaOf, nameOf, panelKind, panelTitle, panesOf,
   rowTone, shellFacts, shellsOf,
 } from "./model.js";
 import { modPane } from "./mods.js";
@@ -229,12 +229,13 @@ const GROUPS = {
 const workers = (view, cx, agent, entry) => [worker(view, cx, agent, entry), ...entry.steps.flatMap((step) => workers(view, cx, agent, step))];
 
 /** One worker: who, for how long, how it is and how full its context is. A click opens its details, and its task. */
-function worker(view, cx, agent, { key, row }) {
-  const name = nameOf(row);
+function worker(view, cx, agent, entry) {
+  const { key, row } = entry;
+  const [name, kind] = calledOf(entry);
   const { used, limit, ratio } = crewFacts(row);
   const [tone, status] = crewState(row);
   const elapsed = elapsedOf(row);
-  const meta = metaOf(row);
+  const meta = [kind, metaOf(row)].filter(Boolean).join(" · ");
   const tight = ratio >= 0.8;
   return Row.new()
     .label(`Details for ${name}`)

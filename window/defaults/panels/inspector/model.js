@@ -127,6 +127,17 @@ export const elapsedOf = (row) => /\d+h\s*\d+m|\d+m\s*\d+s|\b\d+s\b/.exec(row.te
 export const nameOf = (row) => [row.title, row.text].find((name) => name?.trim()) ?? "Worker";
 
 /**
+ * What a card calls a worker, and what kind it is: pi's "deckhand.worker · Fix the list" is told from its
+ * like by the label, which a narrow card would cut off. A run with steps has no kind.
+ * @returns {[string, string]}
+ */
+export function calledOf({ row, steps }) {
+  const name = nameOf(row);
+  const [, kind, label] = (steps.length === 0 && /^(\S+) · (.+)$/.exec(name)) || [];
+  return label ? [label, kind.replace(/^.*\./, "")] : [name, ""];
+}
+
+/**
  * What a worker is doing, by its badge: Paused, Partial and Needs attention have the ink of a wait too.
  * @returns {[Tone, string]}
  */

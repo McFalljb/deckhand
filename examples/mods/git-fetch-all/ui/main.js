@@ -8,19 +8,20 @@ import { action, watch } from "deckhand";
 const MARK = "[mod:git-fetch-all] ";
 const SHOWN = 5;
 
-/** Lists are made anew by every selector: the same words are the same list. */
+/** Lists are made anew by every selector: the same notices are the same list. Two of the same words have two ids. */
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 const resultsOf = (state) =>
   (state.notifications.items ?? [])
     .filter((one) => one.title?.startsWith(MARK))
     .slice(0, SHOWN)
-    .map(({ title, kind }) => ({ text: title.slice(MARK.length), failed: kind === "error" }));
+    .map(({ id, title, kind }) => ({ id, text: title.slice(MARK.length), failed: kind === "error" }));
 
 export default class GitFetch extends View {
-  init() {
+  init(_, cx) {
+    this.cx = cx; // good across an `await`, which a handler's is not
     this.results = watch(resultsOf, same);
-    this.asked = null; // what was shown when the user asked: until there is more, it runs
+    this.asked = null; // what was shown when the user asked, until there is more or Deckhand has answered
     this.refused = "";
   }
 
@@ -29,13 +30,13 @@ export default class GitFetch extends View {
     this.asked = this.results.value;
     this.refused = "";
     cx.notify();
-    cx.spawn(async (cx) => {
-      const { ok, error } = await sent;
-      if (ok) return;
+    // A notice may never come: which of them the bell keeps is the user's choice. So the answer ends it too.
+    void (async () => {
+      const { ok, error } = await sent.catch((why) => ({ ok: false, error: why.message }));
       this.asked = null;
-      this.refused = error || "Deckhand refused it.";
-      cx.notify();
-    });
+      this.refused = ok ? "" : error || "Deckhand refused it.";
+      this.cx.notify();
+    })();
   }
 
   render() {

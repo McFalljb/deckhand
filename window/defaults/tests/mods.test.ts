@@ -4,6 +4,7 @@
 // loads the page in `deckhand check`, and mod_surfaces_test.odin runs the examples in the real host.
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
@@ -45,9 +46,31 @@ const assertIcon = (name: string) => {
   if (!ICONS.includes(name)) throw new Error(`no icon ${name} is built in`);
 };
 
+/**
+ * Whose turn it is (scope.rs of gpui-shell): a draw, a handler or a timer of the view, and nobody's in a
+ * hook of the store. What is asked for goes on as whose it was, and `cx.notify()` as nobody does nothing.
+ */
+const turn = new AsyncLocalStorage<"draw" | "event" | undefined>();
+/** What a draw may not do, nor a promise it made: that goes on in whichever panel's turn it is. */
+const notInADraw = (what: string) => {
+  if (turn.getStore() === "draw") throw new Error(`${what} in a draw`);
+};
+let due = false;
+/** What the window drew last by itself, and no test did. */
+let shown: Drawn[] = [];
+/** The window draws the view again, once, when all that is under way is done. */
+function invalidate() {
+  if (due) return;
+  due = true;
+  setImmediate(() => {
+    due = false;
+    shown = draw();
+  });
+}
+
 /** A handler as the window calls it: a promise from one is refused. */
 const handler = (name: string, given: any) => (...args: any[]) => {
-  if (given(...args) instanceof Promise) throw new Error(`${name} answers a promise`);
+  if (turn.run("event", () => given(...args)) instanceof Promise) throw new Error(`${name} answers a promise`);
 };
 
 type Call = { name: string; args: any[] };
@@ -74,6 +97,10 @@ const elements = (refused: string[] = []) => (component: string, args: any[]): a
 class State {
   text: string;
   shown = false;
+  focus = () => {
+    notInADraw("focus()");
+    focused = this;
+  };
   heard: any[] = [];
   constructor(public kind: string, args: any[]) {
     this.text = kind === "SelectState" ? args[2] : "";
@@ -90,22 +117,31 @@ class State {
 }
 
 let views: any;
+/** What has the keyboard: a field, or a handle of the page's. */
+let focused: any;
 let sent: any[] = [];
 let toasts: string[] = [];
 let copied: string[] = [];
 let answers: Record<string, (request: any) => any> = {};
 let watchers: { select: any; equal: any; value: any }[] = [];
-const cx: any = { notify() {}, stop_propagation() {}, write_to_clipboard: (text: string) => void copied.push(text), spawn: (work: any) => void work(cx) };
+const cx: any = {
+  notify: () => void (turn.getStore() && invalidate()),
+  focus_handle: () => new State("FocusHandle", []),
+  timer: { after: (_: number, work: any) => void setImmediate(turn.run.bind(turn, turn.getStore() && "event", work, cx)) },
+  stop_propagation() {}, write_to_clipboard: (text: string) => void copied.push(text), spawn: (work: any) => void work(cx),
+};
 
 /** What a view watches changes as the window has it. Returns how many values did: each draws the view. */
 function change(slices: any): number {
   views = { ...views, ...Object.fromEntries(Object.entries<any>(slices).map(([name, slice]) => [name, { ...views[name], ...slice }])) };
-  return watchers.filter((one) => {
+  const moved = watchers.filter((one) => {
     const next = one.select(views);
     if (one.equal(one.value, next)) return false;
     one.value = next;
     return true;
   }).length;
+  if (moved > 0) invalidate();
+  return moved;
 }
 function watch(select: any, equal = Object.is) {
   const one = { select, equal, value: select(views) };
@@ -125,6 +161,7 @@ const WINDOW: Record<string, any> = {
     setUi: (partial: any) => void change({ ui: partial }),
     toast: (text: string) => void toasts.push(text),
     async command(request: any) {
+      notInADraw(request.type);
       assertCommand(request);
       sent.push(request);
       return (await answers[request.type]?.(request)) ?? { ok: true };
@@ -147,7 +184,8 @@ function start(View: any, slices: any = {}) {
   watchers = [];
   change(slices);
   view = new View();
-  view.init(undefined, cx);
+  turn.run("event", () => view.init(undefined, cx));
+  invalidate();
 }
 
 /** Every element under one, itself first, wherever it was given. */
@@ -155,7 +193,7 @@ function all(root: any): Drawn[] {
   const inside = (value: any): Drawn[] => (Array.isArray(value) ? value.flatMap(inside) : value?.drawn ? all(value) : []);
   return [root.drawn, ...inside(root.drawn.args), ...root.drawn.calls.flatMap((call: Call) => inside(call.args))];
 }
-const draw = () => all(view.render());
+const draw = () => all(turn.run("draw", () => view.render(cx)));
 const last = (one: Drawn | undefined, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
 const named = (component: string) => draw().filter((one) => one.component === component);
 const said = () => draw().flatMap((one) => [...one.args, ...one.calls.filter((call) => call.name !== "when").flatMap((call) => call.args)]).filter((value) => typeof value === "string").join("\n");
@@ -169,7 +207,10 @@ function press(id: string) {
 const row = (name: string) => named("Row").find((one) => last(one, "label")?.startsWith(`${name},`))!;
 const choose = (name: string) => last(row(name), "on_click")({}, cx);
 const rows = () => named("Row").map((one) => last(one, "label")).filter(Boolean).map((label: string) => label.split(",")[0]);
-const settle = async () => void (await new Promise((done) => setImmediate(done)));
+/** All that is under way: a draw, what it asks for after it, the answers and the draw of those. */
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await new Promise((done) => setImmediate(done));
+};
 const of = (type: string) => sent.filter((one) => one.type === type);
 const confirm = () => last(named("ConfirmModal")[0], "on_confirm")(cx);
 
@@ -206,7 +247,7 @@ const open = async (slices: any = {}) => {
 };
 
 beforeEach(() => {
-  [sent, toasts, copied, watchers] = [[], [], [], []];
+  [sent, toasts, copied, watchers, shown, focused] = [[], [], [], [], [], undefined];
   answers = { mod_list: () => ({ ok: true, data: { mods: LIST } }), atlas_overview: () => ({ ok: true, data: { paths: { mods_dir: FOLDER } } }), new_shell_tab: () => ({ ok: true, created_id: 41 }) };
   views = Object.fromEntries(["workspaces", "sessions", "navigation", "atlas", "ui"].map((name) => [name, {}]));
   change({ mods: { items: LIVE }, atlas: { mods: { enabled: true, paused: false, error: "", items: ITEMS } }, sessions: { current: 7 }, navigation: { left_tab: "sessions" } });
@@ -538,7 +579,135 @@ describe("what a mod adds", () => {
   });
 });
 
+describe("the keyboard", () => {
+  const key = (keystroke: string) => draw().flatMap((one) => one.calls).filter((call) => call.name === "on_key_down").forEach((call) => call.args[0]({ keystroke }, cx));
+
+  for (const [who, slices] of [["the core", { navigation: { left_tab: "mods" } }], ["a panel", { ui: { mods_open: true } }]] as const) {
+    test(`goes to the search when ${who} opens the page, and once`, async () => {
+      start(Mods);
+      await settle();
+      expect(focused).toBeUndefined();
+      change(slices);
+      await settle();
+      expect(focused).toBe(view.search);
+      focused = "a filter";
+      change({ atlas: { mods: { enabled: true, items: [{ ...GIT, hash: HASH("x") }] } } });
+      await settle();
+      expect(focused).toBe("a filter");
+    });
+  }
+
+  test("goes to the page itself while there is no search, which is where its keys are heard", async () => {
+    await open({ atlas: { mods: { enabled: true, items: [] } }, mods: { items: [] } });
+    expect(focused).toBe(view.keys);
+    const [heard] = draw().filter((one) => one.calls.some((call) => call.name === "on_key_down"));
+    expect(all({ drawn: heard }).filter((one) => last(one, "track_focus") === view.keys)).toHaveLength(1);
+  });
+
+  test("goes to it again the next time, and not to one that was closed at once", async () => {
+    await open();
+    change({ ui: { mods_open: false } });
+    focused = "the terminal";
+    change({ ui: { mods_open: true } });
+    change({ ui: { mods_open: false } });
+    await settle();
+    expect(focused).toBe("the terminal");
+    change({ ui: { mods_open: true } });
+    await settle();
+    expect(focused).toBe(view.search);
+  });
+
+  test("Escape closes the page whoever opened it, but not under a question", async () => {
+    await open({ navigation: { left_tab: "mods" } });
+    choose("Git Tools");
+    press("mod-disable");
+    key("escape");
+    expect(views.ui.mods_open).toBe(true);
+    view.question.close();
+    key("a");
+    expect(views.ui.mods_open).toBe(true);
+    key("escape");
+    expect(views.ui.mods_open).toBe(false);
+    expect(of("set_left_tab")).toEqual([{ type: "set_left_tab", tab: "sessions", keep_layout: true }]);
+  });
+});
+
+describe("the window goes on to something else", () => {
+  /** What each does to the store. */
+  const ELSEWHERE: Record<string, any> = {
+    "Show Jobs": { navigation: { left_tab: "jobs" } },
+    "All Jobs": { navigation: { left_tab: "all_jobs" } },
+    Services: { navigation: { left_tab: "services" } },
+    "Toggle Atlas": { atlas: { open: true } },
+    "a page of Atlas's": { navigation: { focus_widget: "atlas", focus_target: "inbox" } },
+    "a new job": { navigation: { focus_widget: "jobs", focus_target: "new" } },
+    "a part of Settings": { navigation: { focus_widget: "settings_tools" } },
+    "Settings, by a panel": { ui: { settings_open: true } },
+    "Jobs, by a panel": { ui: { jobs_open: true } },
+    "Atlas, by a panel": { ui: { atlas_open: true } },
+  };
+  for (const [name, slices] of Object.entries(ELSEWHERE)) {
+    test(`${name} closes a page that a panel opened, and its question`, async () => {
+      await open();
+      choose("Git Tools");
+      press("mod-disable");
+      change(slices);
+      expect(view.question.is_open()).toBe(false);
+      await settle();
+      expect(views.ui.mods_open).toBe(false);
+      expect(shown).toHaveLength(1);
+      // and it can be opened over that again
+      change({ ui: { mods_open: true } });
+      await settle();
+      expect(named("WorkspacePage")).toHaveLength(1);
+      expect(views.ui.mods_open).toBe(true);
+    });
+  }
+
+  test("the core's own column going back to the sessions closes it too", async () => {
+    await open({ navigation: { left_tab: "mods" } });
+    change({ navigation: { left_tab: "sessions" } });
+    await settle();
+    expect(named("WorkspacePage")).toEqual([]);
+  });
+
+  test("a page that the core opened stays the core's, without its question", async () => {
+    await open({ ui: {}, navigation: { left_tab: "mods" } });
+    choose("Git Tools");
+    press("mod-disable");
+    change({ atlas: { open: true } });
+    await settle();
+    expect(view.question.is_open()).toBe(false);
+    expect(of("set_left_tab")).toEqual([]);
+  });
+
+  test("what is no other page leaves it open", async () => {
+    await open({ atlas: { open: true }, ui: { mods_open: true, jobs_open: true } });
+    choose("Git Tools");
+    press("mod-disable");
+    for (const slices of [{ navigation: { left_tab: "mods" } }, { navigation: { focus_widget: "palette" } }, { atlas: { open: false } }, { ui: { jobs_open: false } }, { sessions: { current: 9 } }]) change(slices);
+    await settle();
+    expect([views.ui.mods_open, view.question.is_open()]).toEqual([true, true]);
+  });
+});
+
 describe("answers that come late", () => {
+  test("draw the page they are for, though a hook of the store opened it", async () => {
+    const waiting: any = {};
+    for (const type of ["mod_list", "atlas_overview"]) answers[type] = () => new Promise((done) => (waiting[type] = done));
+    start(Mods);
+    await settle();
+    change({ navigation: { left_tab: "mods" } });
+    await settle();
+    const has = (id: string) => shown.some((one) => one.args[0] === id);
+    expect([has("mods-page"), has("mods-folder")]).toEqual([true, false]);
+    waiting.mod_list({ ok: false, error: "it is busy" });
+    waiting.atlas_overview({ ok: true, data: { paths: { mods_dir: FOLDER } } });
+    await settle(); // and nothing here draws it, nor does the store change
+    expect(has("mods-folder")).toBe(true);
+    expect(shown.some((one) => one.args[1] === "Could not read the mods: it is busy")).toBe(true);
+  });
+
   /** `mod_list` is answered by hand, in any order. */
   const byHand = () => {
     const waiting: ((mods: any[]) => Promise<void>)[] = [];
@@ -571,6 +740,7 @@ describe("answers that come late", () => {
     await waiting[1](adds("older")); // while it is closed
     expect(view.adds).toBeNull();
     change({ ui: { mods_open: true } });
+    await settle();
     await waiting[2](adds("newer"));
     choose("Git Tools");
     expect(said()).toContain("newer");
@@ -583,6 +753,7 @@ describe("answers that come late", () => {
     await waiting[0](adds("of the old version"));
     change({ atlas: { mods: { enabled: true, items: [{ ...GIT, hash: HASH("x"), approved_hash: HASH("x") }] } } });
     expect(said()).not.toContain("of the old version");
+    await settle();
     expect(waiting).toHaveLength(2); // the new version was asked about
     await waiting[1]([{ ...GIT, hash: HASH("x"), approved_hash: HASH("x"), contributes: { ...ADDS, actions: [{ id: "fetch", label: "of the new version" }] } }]);
     expect(said()).toContain("of the new version");
@@ -643,10 +814,21 @@ describe("the example mods", () => {
     });
   }
 
-  test("lazygit-pane launches lazygit, for a commit hash too", () => {
+  // The manifest alone: no window here clicks a link, nor opens the pane of one. That the core's parser
+  // takes the file is mod_dogfood_examples_parse_and_validate's (mod_surfaces_test.odin).
+  test("lazygit-pane's manifest names lazygit, and its link pattern matches commit hashes of 7 to 40 digits", () => {
     const { panes, link_handlers } = manifest("lazygit-pane");
     expect(panes).toMatchObject([{ kind: "command", command: "lazygit" }]);
-    expect(new RegExp(link_handlers[0].pattern).test(`see ${"0a".repeat(20)}.`)).toBe(true);
+    expect(link_handlers).toHaveLength(1);
+    const found = (text: string) => new RegExp(link_handlers[0].pattern).exec(text)?.[0];
+    const sha = "0a1b2c3d4e".repeat(4);
+    for (let digits = 1; digits <= 41; digits++) {
+      const hash = `${sha}5`.slice(0, digits);
+      expect([digits, found(`see ${hash}.`)]).toEqual([digits, digits >= 7 && digits <= 40 ? hash : undefined]);
+    }
+    expect(found("a word, defacedly")).toBeUndefined();
+    // what the core refuses in a pattern, as the window's engine has neither
+    expect(link_handlers[0].pattern).not.toMatch(/\(\?<?[=!]|\\[1-9k]/);
   });
 });
 
@@ -681,7 +863,7 @@ async function worker(id: string, core: (command: any) => any = () => ({})) {
       driver.dispatch(name, event, event.action_id);
       await settle();
     },
-    act: async (action_id: string) => (driver.dispatch("mod.action", { action_id }, action_id), await settle()),
+    act: async (action_id: string, more: any = {}) => (driver.dispatch("mod.action", { action_id, ...more }, action_id), await settle()),
     of: (type: string) => calls.filter((one) => one.type === type),
   };
 }
@@ -746,7 +928,8 @@ describe("the examples' workers", () => {
     expect(git.of("mod_exec")).toHaveLength(4);
   });
 
-  test("a session opens in the worktree that was picked, though its label was cut", async () => {
+  // `mod_ui_prompt` is answered here by the test: no window of today draws the question
+  test("a session opens in the worktree that a mocked prompt picked, though its label was cut", async () => {
     const worktrees = [...Array(70)].map((_, i) => ({ path: `/r/${"long/".repeat(50)}${i}`, branch: `b${i}` }));
     let loading = true;
     const made = await worker("worktree-session", ({ type, items }) =>
@@ -764,6 +947,19 @@ describe("the examples' workers", () => {
     expect(made.of("worktree_session")).toEqual([{ type: "worktree_session", project_id: 1, path: worktrees[62].path }]);
     expect(made.of("focus_session")).toEqual([{ type: "focus_session", session: 77 }]);
   });
+
+  // the event is made here: `mod.action` has no field for either yet, so no pane or command line sends one
+  for (const name of ["path", "worktree"]) {
+    test(`a session opens in the worktree the event names as its ${name}, and nothing is asked`, async () => {
+      const made = await worker("worktree-session", ({ type }) => (type === "get_state" ? { data: { selected_project: 1 } } : type === "worktree_session" ? { created_id: 78 } : {}));
+      await made.act("new_worktree_session", { [name]: "/r-x" });
+      expect(made.calls.slice(1)).toEqual([
+        { type: "worktree_session", project_id: 1, path: "/r-x" },
+        { type: "focus_session", session: 78 },
+        { type: "bar.remove", bar_id: "wt_status", session_id: 0 },
+      ]);
+    });
+  }
 
   test("a refusal is said in the hint, and is no error of the mod's", async () => {
     const made = await worker("worktree-session", ({ type }) => (type === "get_state" ? { data: { selected_project: 1 } } : type === "list_worktrees" ? { ok: false, error: "not a repository" } : {}));
@@ -823,6 +1019,39 @@ describe("the examples' panes", () => {
     change({ notifications: { items: [{ title: "[mod:git-fetch-all] Fetched 2 of 2 projects", kind: "finished" }] } });
     expect(last(button("fetch-all"), "label")).toBe("Fetch all");
     expect(said()).toContain("\nFetched 2 of 2 projects");
+  });
+
+  const FETCHED = (id: number) => ({ id, title: "[mod:git-fetch-all] Fetched 2 of 2 projects", kind: "finished" });
+  const label = () => last(shown.find((one) => one.args[0] === "fetch-all"), "label");
+
+  test("a fetch whose notice the bell does not keep does not go on for ever", async () => {
+    await pane("git-fetch-all", { notifications: { items: [] } });
+    for (const [answered, refused] of [[{ ok: true }, false], [{ ok: false, error: "the mod is off" }, true]] as const) {
+      reply = answered;
+      press("fetch-all");
+      expect(last(button("fetch-all"), "label")).toBe("Fetching…");
+      await settle();
+      expect(label()).toBe("Fetch all");
+      expect(said().includes("the mod is off")).toBe(refused);
+    }
+    reply = Promise.reject(new Error("the window closed"));
+    press("fetch-all");
+    await settle();
+    expect(label()).toBe("Fetch all");
+    expect(said()).toContain("the window closed");
+  });
+
+  test("the same words again are another result, also when as many are shown", async () => {
+    const items = [6, 5, 4, 3, 2].map(FETCHED);
+    await pane("git-fetch-all", { notifications: { items } });
+    reply = new Promise(() => {}); // the notice alone ends it
+    press("fetch-all");
+    expect(last(button("fetch-all"), "label")).toBe("Fetching…");
+    expect(change({ notifications: { items: items.map((one) => ({ ...one, read: true })) } })).toBe(0);
+    expect(change({ notifications: { items: [FETCHED(7), ...items] } })).toBe(1);
+    await settle();
+    expect(label()).toBe("Fetch all");
+    expect(shown.filter((one) => one.component === "StatusPill")).toHaveLength(5);
   });
 
   test("the worktrees are listed, and the button asks the worker", async () => {

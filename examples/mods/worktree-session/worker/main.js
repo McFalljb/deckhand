@@ -7,9 +7,17 @@ const MOST = 64; // choices a picker can have
 
 const say = (text, tone = "normal") => deck.bar.set({ session_id: 0, bar_id: BAR, text, tone });
 
-async function open() {
+async function start(project_id, path) {
+  const { created_id: session } = await deck.call({ type: "worktree_session", project_id, path });
+  await deck.call({ type: "focus_session", session });
+  await deck.bar.remove(BAR, 0);
+}
+
+/** `path` or `worktree` in the action's event names the worktree, and nothing is asked: the core says whether it is one. */
+async function open({ path: given, worktree = given } = {}) {
   const { selected_project: project_id, projects = [] } = await deck.state();
   if (!project_id) return say("Select a project first to open a worktree session.", "waiting");
+  if (worktree) return start(project_id, worktree);
   const path = projects.find((one) => one.id === project_id)?.cwd;
 
   const { data } = await deck.call({ type: "list_worktrees", path });
@@ -21,10 +29,8 @@ async function open() {
   const items = worktrees.map((one, i) => `${i + 1}. ${one.branch ? `${one.branch} — ` : ""}${one.path}`);
   const picked = await deck.ui.pick({ prompt: "Pick a worktree for a new session", items });
   if (picked === null) return;
-  const { created_id: session } = await deck.call({ type: "worktree_session", project_id, path: worktrees[Number.parseInt(picked, 10) - 1].path });
-  await deck.call({ type: "focus_session", session });
-  await deck.bar.remove(BAR, 0);
+  await start(project_id, worktrees[Number.parseInt(picked, 10) - 1].path);
 }
 
 // What Deckhand refuses is for the user to read. Thrown, it would count as this mod's error.
-deck.action("new_worktree_session", () => open().catch((error) => say(error.message, "error").catch((why) => deck.log(why.message))));
+deck.action("new_worktree_session", (event) => open(event).catch((error) => say(error.message, "error").catch((why) => deck.log(why.message))));

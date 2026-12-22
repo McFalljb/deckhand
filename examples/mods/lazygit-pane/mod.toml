@@ -19,8 +19,8 @@ kind = "command"
 placement = "tab"
 command = "lazygit"
 
-# a full commit hash, wherever one is printed
+# a commit hash, short or whole
 [[link_handlers]]
 id = "commit"
-pattern = '\b[0-9a-f]{40}\b'
+pattern = '\b[0-9a-f]{7,40}\b'
 pane = "lazygit"

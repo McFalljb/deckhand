@@ -6,6 +6,22 @@
 /** Whether the page is asked for: by a panel, or by the core's left column. */
 export const isOpen = (s) => s.ui.mods_open === true || s.navigation.left_tab === "mods";
 
+/** The core's focuses that are a page of their own: Settings and its parts, Jobs, and Atlas with its pages. */
+const PAGES = ["settings", "settings_tools", "settings_crew", "settings_mods", "settings_instructions", "jobs", "atlas", "fleet", "services", "usage"];
+
+/** Where the window is, as far as it can leave the Mods page: compared at each change of the store. */
+export const placeOf = ({ ui, navigation, atlas }) => ({
+  left: navigation.left_tab,
+  focus: PAGES.includes(navigation.focus_widget) ? `${navigation.focus_widget}:${navigation.focus_target ?? ""}` : "",
+  open: [atlas.open, ui.settings_open, ui.jobs_open, ui.atlas_open].map((one) => one === true),
+});
+
+/** Whether the window went on to something else than Mods between two places: its left column, a page the core has its focus on, or one that opened. */
+export function elsewhere(was, now) {
+  const column = Boolean(was.left && now.left) && now.left !== was.left && now.left !== "mods";
+  return column || (now.focus !== "" && now.focus !== was.focus) || now.open.some((open, i) => open && !was.open[i]);
+}
+
 const NONE = Object.freeze([]);
 
 /** So many errors in a row turn a mod off (`MOD_BLAME_LIMIT`, src/core/mod_host.odin). */

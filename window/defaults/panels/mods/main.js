@@ -7,13 +7,7 @@ import { Badge, Button, ConfirmModal, EmptyState, Icon, IconButton, InputState, 
 import { command, setUi, store, toast, watch } from "deckhand";
 import { follow, send } from "../sidebar/act.js";
 import { detail } from "./detail.js";
-import { FILTERS, STRIKES, capability, commandLine, countsOf, isOpen, modsOf, nameOf, shortHash, shownMods, statusOf, versionOf } from "./model.js";
-
-/** What is under the page hears nothing of the mouse. */
-const page = (content) => {
-  const keep = (_, cx) => cx.stop_propagation();
-  return div().size_full().on_mouse_down("left", keep).on_mouse_down("right", keep).on_scroll_wheel(keep).child(content);
-};
+import { FILTERS, STRIKES, capability, commandLine, countsOf, elsewhere, isOpen, modsOf, nameOf, placeOf, shortHash, shownMods, statusOf, versionOf } from "./model.js";
 
 /** What the header counts, each with its tone. @type {[string, "success" | "warning" | "neutral" | "danger"][]} */
 const COUNTED = [["running", "success"], ["pending", "warning"], ["disabled", "neutral"], ["quarantined", "danger"]];
@@ -33,11 +27,14 @@ export default class Mods extends View {
     this.search = InputState.new("Search mods");
     this.search.on("change", (_, cx) => cx.notify());
     this.filter = SelectState.new(FILTERS.map(([id]) => id), FILTERS.map(([, label]) => label), "all");
+    this.keys = cx.focus_handle(); // the page's own, for when there is no search to type in
     this.question = OverlayState.new("modal");
     this.asked = null; // what the question is about
 
     this.chosen = "";
     this.busy = new Set(); // what was sent and is not answered
+    this.stale = false; // what the core does not send by itself is to be read
+    this.entering = true; // the page has not taken the keyboard since it opened
     this.visit = 0; // goes up when the page closes: what was asked before is of another visit
     this.reading = 0; // the last time `mod_list` was asked for: an older answer is no news
     this.adds = null; // what it said: `mod_list` alone has what a mod adds
@@ -47,8 +44,15 @@ export default class Mods extends View {
     // the core's own word for which mod is shown: a mod's card sets it
     const named = follow(shown((s) => (s.navigation.page_detail?.page === "mods" ? s.navigation.page_detail.id : "")), (id) => void (this.chosen = id || this.chosen));
     this.chosen = named.value || "";
-    const versions = follow(shown((s) => modsOf(s.atlas.mods?.items, s.mods.items).map(versionOf).join("\n")), (now) => (now === null ? this.left() : this.read()));
-    if (versions.value !== null) this.read();
+    const versions = follow(shown((s) => modsOf(s.atlas.mods?.items, s.mods.items).map(versionOf).join("\n")), (now) => (now === null ? this.left() : void (this.stale = true)));
+    this.stale = versions.value !== null;
+
+    let place = placeOf(store.getState());
+    watch((s) => {
+      const was = place;
+      place = placeOf(s);
+      if (elsewhere(was, place)) this.away();
+    });
   }
 
   // ---- what is shown ----
@@ -65,6 +69,25 @@ export default class Mods extends View {
 
   shownMods() {
     return shownMods(this.mods(), this.search.value(), this.filter.value() ?? "all");
+  }
+
+  /**
+   * What opening the page asks for, and a new version of a mod. A draw may neither send nor move the
+   * keyboard, so it is done after it, by a timer: that is this view's own. A hook of the store has no
+   * view, and a promise made in a draw goes on in whichever panel's turn it is, so an answer to what
+   * those ask would not draw this one.
+   */
+  arrive() {
+    if (!this.stale) return;
+    this.stale = false;
+    const { visit } = this;
+    this.cx.timer.after(0, () => {
+      if (visit !== this.visit) return;
+      this.read();
+      if (!this.entering) return;
+      this.entering = false;
+      (this.mods().length > 0 ? this.search : this.keys).focus();
+    });
   }
 
   /** Asks for what the core does not send by itself: what each mod adds, and where they are. */
@@ -86,8 +109,15 @@ export default class Mods extends View {
   left() {
     this.visit++;
     this.reading++;
-    Object.assign(this, { adds: null, problem: "", asked: null });
+    Object.assign(this, { adds: null, problem: "", asked: null, stale: false, entering: true });
     if (this.question.is_open()) this.question.close();
+  }
+
+  /** The window goes on to something else: no question stays over that, nor the page if a panel had opened it. */
+  away() {
+    if (this.question.is_open()) this.question.close();
+    // not from within a selector: the watches after it would hear of the changes in the wrong order
+    if (store.getState().ui.mods_open) Promise.resolve().then(() => setUi({ mods_open: false }));
   }
 
   close() {
@@ -179,12 +209,29 @@ export default class Mods extends View {
 
   // ---- drawing ----
 
+  /** What is under the page hears nothing of the mouse, nor of the keys once it has the keyboard. Escape in a question is the question's. */
+  page(content) {
+    const keep = (_, cx) => cx.stop_propagation();
+    return div()
+      .size_full()
+      .on_mouse_down("left", keep)
+      .on_mouse_down("right", keep)
+      .on_scroll_wheel(keep)
+      .on_key_down(({ keystroke }, cx) => {
+        if (keystroke !== "escape" || this.question.is_open()) return;
+        cx.stop_propagation();
+        this.close();
+      })
+      .child(div().size_full().track_focus(this.keys).child(content));
+  }
+
   render() {
     // closed, it is nothing at all, and takes no click
     if (!this.shown.value) return div().absolute().size_0();
+    this.arrive();
     const mods = this.mods();
     const counts = countsOf(mods);
-    return page(
+    return this.page(
       Stack.new()
         .size_full()
         .spacing("none")

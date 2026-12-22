@@ -13,8 +13,8 @@ const OFFERED = 6;
 /**
  * What is asked for. `make` is the command of what was typed, or what is wrong with it. `offers` are
  * folders to choose instead of typing one. `folder`: it is a folder of this Mac, which can be chosen in its
- * own chooser too.
- * @typedef {{ title: string, label: string, submit: string, value?: string, blank?: boolean, folder?: boolean, help?: string, offers?: { label: string, path: string }[], make: (text: string) => any }} Question
+ * own chooser too. `then`: what is done once its command is.
+ * @typedef {{ title: string, label: string, submit: string, value?: string, blank?: boolean, folder?: boolean, help?: string, offers?: { label: string, path: string }[], make: (text: string) => any, then?: () => void }} Question
  */
 
 /** One field, and its command. A command that is refused leaves it open. */
@@ -55,6 +55,7 @@ export class Prompt {
       if (this.question !== question) return; // it was left, and may ask for something else by now
       this.sending = false;
       if (ok || needs_confirmation) this.modal.commit();
+      if (ok) question.then?.();
       cx.notify();
     });
   }

@@ -22,7 +22,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
         "fg": "#d4d4d8",
         "bg": "#141415",
         "cursor": "#e4e4e7",
-        "selection": "#7aa2f723",
+        "selection": "#2d3e5b",
         "ansi": [
           "#27272a",
           "#e5737a",
@@ -49,7 +49,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
         "fg": "#27272a",
         "bg": "#ffffff",
         "cursor": "#18181b",
-        "selection": "#255ec61d",
+        "selection": "#d6e2fb",
         "ansi": [
           "#27272a",
           "#c42b2b",
@@ -79,7 +79,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
         "fg": "#dde3ec",
         "bg": "#111419",
         "cursor": "#e6ebf3",
-        "selection": "#98c3ff27",
+        "selection": "#1f2b3d",
         "ansi": [
           "#161b24",
           "#e5737a",
@@ -106,7 +106,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
         "fg": "#262b33",
         "bg": "#ffffff",
         "cursor": "#111827",
-        "selection": "#2563eb20",
+        "selection": "#d5e2f7",
         "ansi": [
           "#262b33",
           "#b8352a",
@@ -131,12 +131,12 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
   "ghostty": {
     "label": "Ghostty",
     "dark": {
-      "base": "#17191d",
+      "base": "#282c34",
       "terminal": {
         "fg": "#ffffff",
         "bg": "#282c34",
         "cursor": "#ffffff",
-        "selection": "#7aa6da1f",
+        "selection": "#344561",
         "ansi": [
           "#1d1f21",
           "#e69595",
@@ -163,7 +163,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
         "fg": "#4d4d4c",
         "bg": "#ffffff",
         "cursor": "#4d4d4c",
-        "selection": "#355f9c1f",
+        "selection": "#dbe7f7",
         "ansi": [
           "#1d1f21",
           "#c82829",
@@ -193,7 +193,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
         "fg": "#e0d6c8",
         "bg": "#1b1815",
         "cursor": "#ede4d8",
-        "selection": "#e0895f25",
+        "selection": "#503428",
         "ansi": [
           "#2a2520",
           "#d9705f",
@@ -220,7 +220,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
         "fg": "#3a3028",
         "bg": "#fbf8f3",
         "cursor": "#2a221b",
-        "selection": "#9d45241b",
+        "selection": "#f0d8c8",
         "ansi": [
           "#3a3028",
           "#b3372a",

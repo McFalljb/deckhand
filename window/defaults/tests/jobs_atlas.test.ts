@@ -1001,7 +1001,15 @@ describe("Jobs", () => {
     const core = desk();
     await jobs({}, {});
     const { overlay } = panel.form;
-    for (const leave of [() => cancel(overlay), async () => (overlay.commit(), last(named("FormModal", overlay)[0], "on_close")(true, cx), settle())]) {
+    for (const leave of [
+      () => cancel(overlay),
+      async () => {
+        const close = last(named("FormModal", overlay)[0], "on_close");
+        overlay.commit();
+        close(true, cx);
+        return settle();
+      },
+    ]) {
       await core({ type: "set_focus", widget: "jobs:new" });
       expect(overlay.shown).toBe(true);
       sent.length = 0;

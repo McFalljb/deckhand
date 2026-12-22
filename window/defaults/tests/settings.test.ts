@@ -529,7 +529,9 @@ describe("open and closed", () => {
   test("it is open from the start when the store says so", async () => {
     await start({ ...CORE, ui: { settings_open: true } });
     expect(shell()).toHaveLength(1);
-    expect([chosen("theme"), view.selects.width.value()]).toEqual([["Standard theme"], "320"]);
+    expect([chosen("theme"), view.selects.width.value()]).toEqual([["Standard theme"], ""]);
+    view.show("layout", cx);
+    expect(view.selects.width.value()).toBe("320");
   });
 
   test("closed, no change of the store is looked into, wakes it or is subscribed to", async () => {
@@ -1722,7 +1724,7 @@ describe("what is changed", () => {
   });
 
   test("the controls follow the core", async () => {
-    await open("safety");
+    await open("atlas");
     update({ settings: { ...settings, theme: "ghostty", agent_name: "Ada", memory_fts_retention: 0, job_limits: { ...settings.job_limits, day: 12 } } });
     expect([view.edits.agent_name.value(), view.selects.retention.value(), view.edits.day.value()]).toEqual(["Ada", "0", "12"]);
     await open("appearance");

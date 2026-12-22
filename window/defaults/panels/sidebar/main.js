@@ -665,7 +665,12 @@ export default class Sidebar extends View {
   nav(at) {
     const { jobs, jobsUnread, mods, modsNeed, running, failed } = this.numbers.value;
     const left = this.leftTab.value;
-    const page = (tab) => () => void send({ type: "set_left_tab", tab, keep_layout: true });
+    const page = (tab) => () => {
+      if (tab === "all_jobs") setUi({ jobs_open: true, mods_open: false });
+      else if (tab === "mods") setUi({ mods_open: true, jobs_open: false });
+      else if (tab === "services") setUi({ jobs_open: false, mods_open: false });
+      void send({ type: "set_left_tab", tab, keep_layout: true });
+    };
     const docks = (this.workspaces.value.docks ?? []).length;
     const projects = projectRows({ ...at, open: [], history: [], query: "", machine: "all", sort: "recent" }).length;
     const chats = at.chats.length + at.open.filter((s) => !s.home && !s.machine && at.places.get(s.project)?.chats).length;

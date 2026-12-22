@@ -81,7 +81,7 @@ export default class Jobs extends View {
     this.wantsNew = false;
     this.was = null; // what `follow` read last
     watch(
-      ({ navigation: at, atlas, ui }) => [at.focus_widget, at.focus_target, at.left_tab, atlas.open, ui.atlas_open, ui.jobs_open].join(" "),
+      ({ navigation: at, atlas, ui, sessions }) => [at.focus_widget, at.focus_target, at.left_tab, atlas.open, ui.atlas_open, ui.jobs_open, ui.mods_open, sessions.current ?? 0].join(" "),
       (was, now) => was === now || (this.follow(), false),
     );
     this.follow();
@@ -119,11 +119,25 @@ export default class Jobs extends View {
     const state = store.getState();
     const { focus_widget: widget, focus_target: target, left_tab: left } = state.navigation;
     const { was } = this;
-    const now = { focus: `${widget}:${target ?? ""}`, left, home: state.atlas.open === true, atlas: state.ui.atlas_open === true };
+    const now = {
+      focus: `${widget}:${target ?? ""}`,
+      left,
+      home: state.atlas.open === true,
+      atlas: state.ui.atlas_open === true,
+      mods: state.ui.mods_open === true,
+      session: state.sessions.current ?? 0,
+    };
     this.was = now;
-    // Atlas or its chat was asked for after this page was: this one is not to come back over it
-    const atlas = was && ((now.focus !== was.focus && ATLAS.includes(widget)) || (left !== was.left && left === "services") || (now.home && !was.home) || (now.atlas && !was.atlas));
-    if (atlas && state.ui.jobs_open === true) Promise.resolve().then(() => setUi({ jobs_open: false }));
+    // Atlas, Mods, another left tab, or a session was asked for after this page was: this one is not to come back over it
+    const away =
+      was &&
+      ((now.focus !== was.focus && ATLAS.includes(widget)) ||
+        (left !== was.left && !LEFT.includes(left)) ||
+        (now.home && !was.home) ||
+        (now.atlas && !was.atlas) ||
+        (now.mods && !was.mods) ||
+        (now.session !== was.session && now.session > 0));
+    if (away && state.ui.jobs_open === true) Promise.resolve().then(() => setUi({ jobs_open: false }));
     const asked = widget === "jobs" && target === "new";
     this.wantsNew = asked && (this.wantsNew || !this.asked);
     this.asked = asked;
@@ -295,8 +309,8 @@ export default class Jobs extends View {
             .action(IconButton.new("jobs-close", "close", "Close Jobs").on_click(() => this.close()))
             .child(all.length === 0 ? this.first() : this.list()),
         )
-        .child(this.form.render())
-        .child(this.ownerForm()),
+        .when(this.form.overlay.is_open(), (el) => el.child(this.form.render()))
+        .when(this.reassign.is_open(), (el) => el.child(this.ownerForm())),
     );
   }
 

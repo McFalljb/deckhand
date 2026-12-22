@@ -63,25 +63,25 @@ const daysOf = (s) => String(s.settings?.memory_fts_retention ?? "");
 const widthOf = (s) => String(Math.round(s.status?.right_width ?? 0) || "");
 const modelOf = (s) => settingOf(s, "atlas_model")?.value ?? "";
 
-/** The dropdowns that show a value of the core's: which it is, and what they offer. @type {Record<string, [(s: any) => string, (s: any) => string[][]]>} */
+/** The dropdowns that show a value of the core's: which page draws it, which value it is, and what it offers. @type {Record<string, [string, (s: any) => string, (s: any) => string[][]]>} */
 const DROPDOWNS = {
-  width: [widthOf, (s) => withValue(WIDTHS.map((width) => [String(width), `${width} px`]), widthOf(s), (width) => `${width} px`)],
-  model: [modelOf, (s) => withValue([["", "pi's own default"], ...(s.settings?.choices?.models ?? []).map((model) => [model.id, model.id])], modelOf(s), String)],
-  retention: [daysOf, (s) => withValue(RETENTION.map((days) => [String(days), days ? `${days} days` : "Unlimited"]), daysOf(s), (days) => `${days} days`)],
+  width: ["layout", widthOf, (s) => withValue(WIDTHS.map((width) => [String(width), `${width} px`]), widthOf(s), (width) => `${width} px`)],
+  model: ["atlas", modelOf, (s) => withValue([["", "pi's own default"], ...(s.settings?.choices?.models ?? []).map((model) => [model.id, model.id])], modelOf(s), String)],
+  retention: ["atlas", daysOf, (s) => withValue(RETENTION.map((days) => [String(days), days ? `${days} days` : "Unlimited"]), daysOf(s), (days) => `${days} days`)],
   ...Object.fromEntries(
     NOTICES.flatMap((kind) => [
-      [`sound_${kind}`, [(s) => noticeOf(s, kind)?.sound ?? "", (s) => (s.settings?.choices?.sound ?? ["none"]).map((sound) => [sound, titled(sound)])]],
-      [`os_${kind}`, [(s) => noticeOf(s, kind)?.os ?? "", () => DELIVERY]],
+      [`sound_${kind}`, ["alerts", (s) => noticeOf(s, kind)?.sound ?? "", (s) => (s.settings?.choices?.sound ?? ["none"]).map((sound) => [sound, titled(sound)])]],
+      [`os_${kind}`, ["alerts", (s) => noticeOf(s, kind)?.os ?? "", () => DELIVERY]],
     ]),
   ),
 };
 
-/** The values that are edited in place: their label, and what they are now. @type {Record<string, [string, (s: any) => any]>} */
+/** The values that are edited in place: which page draws it, its label, and what it is now. @type {Record<string, [string, string, (s: any) => any]>} */
 const EDITS = {
-  agent_name: ["Atlas's name", (s) => s.settings?.agent_name],
-  pi_path: ["pi for jobs", (s) => s.settings?.pi_path],
-  web_listen: ["Address", (s) => s.settings?.web_listen],
-  ...Object.fromEntries(Object.entries(LIMITS).map(([id, [label]]) => [id, [label, (s) => s.settings?.job_limits?.[id]]])),
+  agent_name: ["atlas", "Atlas's name", (s) => s.settings?.agent_name],
+  pi_path: ["atlas", "pi for jobs", (s) => s.settings?.pi_path],
+  web_listen: ["web", "Address", (s) => s.settings?.web_listen],
+  ...Object.fromEntries(Object.entries(LIMITS).map(([id, [label]]) => [id, ["atlas", label, (s) => s.settings?.job_limits?.[id]]])),
 };
 
 const LIBRARY = { value: "0", label: "Library (every project)" };
@@ -191,7 +191,7 @@ export default class Settings extends View {
       state: SelectState.new(FILTERS.map(([id]) => id), FILTERS.map(([, label]) => label), "all"),
       harness: SelectState.new(["", ...Object.keys(HARNESSES)], ["Every harness", ...Object.values(HARNESSES).map(({ name }) => name)], ""),
     };
-    this.edits = Object.fromEntries(Object.entries(EDITS).map(([key, [label]]) => [key, InlineEditState.new(label, "")]));
+    this.edits = Object.fromEntries(Object.entries(EDITS).map(([key, [, label]]) => [key, InlineEditState.new(label, "")]));
     /** @type {Record<string, string>} */
     this.synced = {};
     /** @type {any} */
@@ -324,8 +324,11 @@ export default class Settings extends View {
       this.openGen += 1;
       this.planFor = this.planTarget.id;
       this.sync(s, true);
-      this.offerScopes(s);
+      if (this.page === "tools" || this.page === "safety") this.offerScopes(s);
       this.shell.open();
+    } else if (was !== this.where) {
+      this.sync(s);
+      if (this.page === "tools" || this.page === "safety") this.offerScopes(s);
     }
     // the core gathers what the pages show (models, skills, plugins, subagents) only while it has its focus here
     if (now.widget === "shortcuts" || (opens && (this.pointed ?? (focused(s) ? "settings" : "")) === "")) this.point("settings");
@@ -401,6 +404,9 @@ export default class Settings extends View {
     if (page === "harnesses") this.harness = tab || this.harness;
     else if (tab) this.tab = Number(tab);
     this.sought = id;
+    const s = store.getState();
+    this.sync(s);
+    if (this.page === "tools" || this.page === "safety") this.offerScopes(s);
     this.refresh();
     cx.notify();
   }
@@ -412,6 +418,9 @@ export default class Settings extends View {
 
   show(page, cx) {
     Object.assign(this, { page, unfolded: "", sought: "", pages: {}, visits: this.visits + 1 });
+    const s = store.getState();
+    this.sync(s);
+    if (page === "tools" || page === "safety") this.offerScopes(s);
     this.refresh();
     cx.notify();
   }
@@ -478,16 +487,18 @@ export default class Settings extends View {
     this.do(cx, request, (data, cx) => own === this.formGen && ask(data, cx));
   }
 
-  /** Puts what the core has in the controls that hold a value themselves: in those it changed for, or in all. */
+  /** Puts what the core has in the controls of the page on screen: in those it changed for, or in all of them. */
   sync(s, all = false) {
     const moved = (key, value) => this.synced[key] !== value && ((this.synced[key] = value), true);
-    for (const [key, [value, options]] of Object.entries(DROPDOWNS)) {
+    for (const [key, [page, value, options]] of Object.entries(DROPDOWNS)) {
+      if (page !== this.page) continue;
       const [state, own, offered] = [this.selects[key], value(s), options(s)];
       const others = moved(`${key} options`, JSON.stringify(offered));
       if (others) state.set_options(offered.map(([value, label]) => ({ value, label })));
       if (moved(key, own) || others || all) state.set_value(own);
     }
-    for (const [key, [, value]] of Object.entries(EDITS)) {
+    for (const [key, [page, , value]] of Object.entries(EDITS)) {
+      if (page !== this.page) continue;
       const own = String(value(s) ?? "");
       if (moved(key, own) || all) this.edits[key].set_value(own);
     }

@@ -1101,6 +1101,11 @@ describe("the pages at the bottom", () => {
     for (const label of ["All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Settings"]) click(label);
     expect(sent).toEqual(["all_jobs", "mods", "services"].map((tab) => ({ type: "set_left_tab", tab, keep_layout: true })));
     expect(ran).toEqual(["usage_page", "settings"]);
+    expect([store.getState().ui.jobs_open, store.getState().ui.mods_open]).toEqual([false, false]);
+    click("All jobs, 3");
+    expect(store.getState().ui.jobs_open).toBe(true);
+    click("Mods, 2");
+    expect([store.getState().ui.jobs_open, store.getState().ui.mods_open]).toEqual([false, true]);
     change((v) => (v.desk.left_tab = "mods"));
     expect(named("Row").filter((row) => last(row, "selected") === true && nav().includes(last(row, "label"))).map((row) => last(row, "label"))).toEqual(["Mods, 2"]);
     click("Open in IDE");

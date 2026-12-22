@@ -68,7 +68,7 @@ pub fn refused(path: &Path, places: &Places) -> bool {
     const CLAUDE_MARKS: &[&str] = &[".credentials.json", ".claude.json"];
     const AGY_MARKS: &[&str] = &["antigravity-acp/acp_token.json", "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity/installation_id"];
 
-    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    let lower = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
     let whole = lower(path);
     let name = whole.rsplit('/').next().unwrap_or_default();
     if FOLDERS.iter().any(|f| whole.contains(f)) || FILES.contains(&name) || STARTS.iter().any(|s| name.starts_with(s)) || ENDS.iter().any(|e| name.ends_with(e)) {

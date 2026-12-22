@@ -250,7 +250,7 @@ test("Changes: the diff the core sent, an untracked file whole, any other withou
   await withDom(b, async ({ root }) => {
     const v = at(views());
     v.files.changes.files.push(...added);
-    const p = await openPage(b, root, { views: v, onRun: answers });
+    const p = await openPage(b, root, { views: v, onRun: answers, methods: [...METHODS].filter((m) => m !== "changes_select") });
     p.client.show();
     await flush();
     await flush();

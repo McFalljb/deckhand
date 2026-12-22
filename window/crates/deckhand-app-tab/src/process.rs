@@ -130,11 +130,12 @@ mod unix {
                 self.over.set(true);
                 return Some(-1);
             }
-            if info.si_pid != self.pid || ![libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&info.si_code) {
+            if siginfo_pid(&info) != self.pid || ![libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&info.si_code) {
                 return None;
             }
             self.exited = true;
-            let code = if info.si_code == libc::CLD_EXITED { info.si_status } else { 128 + info.si_status };
+            let status = siginfo_status(&info);
+            let code = if info.si_code == libc::CLD_EXITED { status } else { 128 + status };
             self.over(); // reaps immediately when no descendants survived
             Some(code)
         }
@@ -150,6 +151,28 @@ mod unix {
                 thread::sleep(Duration::from_millis(5));
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn siginfo_pid(info: &libc::siginfo_t) -> libc::pid_t {
+        // SAFETY: waitid(WEXITED) populates si_pid on Linux glibc/musl siginfo_t.
+        unsafe { info.si_pid() }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn siginfo_pid(info: &libc::siginfo_t) -> libc::pid_t {
+        info.si_pid
+    }
+
+    #[cfg(target_os = "linux")]
+    fn siginfo_status(info: &libc::siginfo_t) -> libc::c_int {
+        // SAFETY: waitid(WEXITED) populates si_status on Linux glibc/musl siginfo_t.
+        unsafe { info.si_status() }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn siginfo_status(info: &libc::siginfo_t) -> libc::c_int {
+        info.si_status
     }
 
     /// Until the child ended. It stays a zombie, its number taken, for [`Process::reap`].

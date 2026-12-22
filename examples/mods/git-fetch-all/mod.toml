@@ -1,10 +1,24 @@
 id = "git-fetch-all"
-version = "0.1.0"
+version = "0.2.0"
 api = 1
 name = "Git Fetch All Projects"
-description = "Adds a palette command that runs git fetch in every project's repository and shows the results in a panel."
+description = "Runs git fetch in every project's repository, from the palette or its pane, and says how it went."
 created_by = "user"
 claim = "Fetches every project's repository in one palette action."
 metric = "git_fetch_all_runs"
 enabled = true
+icon = "branch"
+open = "action:git_fetch_all"
 capabilities = ["display", "read_state", "exec"]
+
+[[actions]]
+id = "git_fetch_all"
+label = "Git fetch all projects"
+description = "git fetch --all --prune in every project's repository"
+
+[[panes]]
+id = "fetch"
+title = "Git fetch"
+kind = "gpui"
+placement = "split"
+entry = "ui/main.js"

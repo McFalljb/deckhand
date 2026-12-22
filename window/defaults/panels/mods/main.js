@@ -1,0 +1,274 @@
+// The Mods page: every mod there is, what it may do and what it adds, over the window. It is open while
+// `ui.mods_open` is set or the core's left column is on Mods. Approving a version is not among what it
+// does: the window asks for that itself, in a prompt no script can answer.
+
+import { View, div } from "gpui-kit";
+import { Badge, Button, ConfirmModal, EmptyState, Icon, IconButton, InputState, ListDetailShell, OverlayState, Row, Select, SelectState, Stack, StatusPill, Text, WorkspacePage } from "deckhand-ui";
+import { command, setUi, store, toast, watch } from "deckhand";
+import { follow, send } from "../sidebar/act.js";
+import { detail } from "./detail.js";
+import { FILTERS, STRIKES, capability, commandLine, countsOf, isOpen, modsOf, nameOf, shortHash, shownMods, statusOf, versionOf } from "./model.js";
+
+/** What is under the page hears nothing of the mouse. */
+const page = (content) => {
+  const keep = (_, cx) => cx.stop_propagation();
+  return div().size_full().on_mouse_down("left", keep).on_mouse_down("right", keep).on_scroll_wheel(keep).child(content);
+};
+
+/** What the header counts, each with its tone. @type {[string, "success" | "warning" | "neutral" | "danger"][]} */
+const COUNTED = [["running", "success"], ["pending", "warning"], ["disabled", "neutral"], ["quarantined", "danger"]];
+
+export default class Mods extends View {
+  init(_, cx) {
+    this.cx = cx; // good across an `await`, which a handler's is not
+
+    // This is always on screen: while the page is closed each of these is one and the same value,
+    // whatever the store does, so nothing draws it.
+    const shown = (read) => (s) => (isOpen(s) ? read(s) : null);
+    this.shown = watch(isOpen);
+    this.listed = watch(shown((s) => s.atlas.mods ?? null));
+    this.live = watch(shown((s) => s.mods.items));
+    this.session = watch(shown((s) => s.sessions.current ?? 0));
+
+    this.search = InputState.new("Search mods");
+    this.search.on("change", (_, cx) => cx.notify());
+    this.filter = SelectState.new(FILTERS.map(([id]) => id), FILTERS.map(([, label]) => label), "all");
+    this.question = OverlayState.new("modal");
+    this.asked = null; // what the question is about
+
+    this.chosen = "";
+    this.busy = new Set(); // what was sent and is not answered
+    this.visit = 0; // goes up when the page closes: what was asked before is of another visit
+    this.reading = 0; // the last time `mod_list` was asked for: an older answer is no news
+    this.adds = null; // what it said: `mod_list` alone has what a mod adds
+    this.problem = "";
+    this.folder = ""; // where the mods are
+
+    // the core's own word for which mod is shown: a mod's card sets it
+    const named = follow(shown((s) => (s.navigation.page_detail?.page === "mods" ? s.navigation.page_detail.id : "")), (id) => void (this.chosen = id || this.chosen));
+    this.chosen = named.value || "";
+    const versions = follow(shown((s) => modsOf(s.atlas.mods?.items, s.mods.items).map(versionOf).join("\n")), (now) => (now === null ? this.left() : this.read()));
+    if (versions.value !== null) this.read();
+  }
+
+  // ---- what is shown ----
+
+  /** Whether mods run at all: the switch, and the pause. */
+  power() {
+    const { enabled = true, paused = false } = this.listed.value ?? {};
+    return { enabled, paused };
+  }
+
+  mods() {
+    return modsOf(this.listed.value?.items, this.live.value);
+  }
+
+  shownMods() {
+    return shownMods(this.mods(), this.search.value(), this.filter.value() ?? "all");
+  }
+
+  /** Asks for what the core does not send by itself: what each mod adds, and where they are. */
+  read() {
+    const reading = ++this.reading;
+    void (async () => {
+      const [list, overview] = await Promise.all([command({ type: "mod_list" }), command({ type: "atlas_overview" })]);
+      if (reading !== this.reading) return; // asked again since, or closed
+      this.adds = list.ok ? (list.data?.mods ?? []) : this.adds;
+      this.problem = list.ok ? "" : list.error || "Deckhand did not answer.";
+      this.folder = overview.data?.paths?.mods_dir || this.folder;
+      this.cx.notify();
+    })();
+  }
+
+  // ---- what it does ----
+
+  /** The page is gone, whoever closed it: nothing of it goes on. */
+  left() {
+    this.visit++;
+    this.reading++;
+    Object.assign(this, { adds: null, problem: "", asked: null });
+    if (this.question.is_open()) this.question.close();
+  }
+
+  close() {
+    const { left_tab } = store.getState().navigation;
+    setUi({ mods_open: false });
+    if (left_tab === "mods") send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
+  }
+
+  /**
+   * Sends one command and holds its button until it is answered. `done` hears of it only on the visit
+   * that asked.
+   * @param {string} key
+   * @param {{ type: string; [argument: string]: unknown }} request the types are of the last released commands: `mod_open` is newer
+   * @param {(result: import("deckhand").Result) => void} [done]
+   */
+  act(key, request, done) {
+    if (this.busy.has(key)) return;
+    this.busy.add(key);
+    this.cx.notify();
+    const { visit } = this;
+    void (async () => {
+      const result = await send(/** @type {any} */ (request));
+      this.busy.delete(key);
+      this.cx.notify();
+      if (result.data?.warning) toast(result.data.warning, "warning");
+      if (result.ok && visit === this.visit) done?.(result);
+    })();
+  }
+
+  /**
+   * Asks before what stops a mod or takes its files back. The answer is for the version that was on
+   * screen: one that came meanwhile is another question.
+   * @param {{ mod: any, title: string, message: string, verb: string, request: any }} asked
+   */
+  ask(asked) {
+    this.asked = asked;
+    this.question.open();
+    this.cx.notify();
+  }
+
+  confirmed() {
+    const { mod, request } = this.asked;
+    const now = this.mods().find((one) => one.id === mod.id);
+    if (!now || versionOf(now) !== versionOf(mod)) return toast(`${nameOf(mod)} changed meanwhile. Look at it again.`, "warning");
+    this.act(`${request.type}:${mod.id}`, request);
+  }
+
+  runAction(mod, { id, label }) {
+    this.act(`run:${mod.id}:${id}`, { type: "mod.action", mod_id: mod.id, action_id: id }, () => toast(`Asked ${nameOf(mod)}: ${label || id}`));
+  }
+
+  /**
+   * Opens a shell with a command pane's command typed in it: to run it is the user's. No command of the
+   * core's opens a mod's pane, and what a window types into a shell never presses Return.
+   */
+  launch(mod, pane) {
+    const key = `launch:${mod.id}:${pane.id}`;
+    if (this.busy.has(key)) return;
+    this.busy.add(key);
+    this.cx.notify();
+    const { visit } = this;
+    void (async () => {
+      const shell = await send({ type: "new_shell_tab", session: this.session.value, ...(pane.cwd ? { cwd: pane.cwd } : {}) });
+      // the shell is there now, so it gets its command though the page was closed meanwhile
+      const typed = shell.ok && (await send({ type: "send_text", tab_id: shell.created_id, text: commandLine(pane) })).ok;
+      this.busy.delete(key);
+      this.cx.notify();
+      if (!typed) return;
+      if (visit === this.visit) this.close();
+      toast(`Press Return to run ${pane.title || pane.id}`);
+    })();
+  }
+
+  /** Shows the mods' folder in Files. The core moves its left column there: the page has nothing to give back. */
+  openFolder() {
+    this.act("folder", { type: "open_workspace", path: this.folder }, () => setUi({ mods_open: false }));
+  }
+
+  copyPath(cx, path) {
+    cx.write_to_clipboard(path);
+    toast("Path copied");
+  }
+
+  clear(cx) {
+    this.search.set_value("");
+    this.filter.set_value("all");
+    cx.notify();
+  }
+
+  // ---- drawing ----
+
+  render() {
+    // closed, it is nothing at all, and takes no click
+    if (!this.shown.value) return div().absolute().size_0();
+    const mods = this.mods();
+    const counts = countsOf(mods);
+    return page(
+      Stack.new()
+        .size_full()
+        .spacing("none")
+        .child(
+          WorkspacePage.new("mods-page", ["Mods"])
+            .status(Row.new().spacing("xs").children(COUNTED.filter(([group]) => counts[group]).map(([group, tone]) => Badge.new(`${counts[group]} ${group}`).tone(tone))))
+            .action(IconButton.new("mods-refresh", "refresh-cw", "Refresh: look for mods that changed on disk").variant("ghost").loading(this.busy.has("check")).on_click(() => this.act("check", { type: "mod_check" }, () => this.read())))
+            .action(IconButton.new("mods-reload", "rotate-cw", "Reload every mod from its folder").variant("ghost").loading(this.busy.has("reload")).on_click(() => this.act("reload", { type: "mod_reload" }, () => this.read())))
+            .when(this.folder !== "", (el) => el.action(IconButton.new("mods-folder", "folder-open", "Open the mods folder").variant("ghost").loading(this.busy.has("folder")).on_click(() => this.openFolder())))
+            .action(IconButton.new("mods-close", "close", "Close Mods").variant("ghost").on_click(() => this.close()))
+            .child(Stack.new().size_full().spacing("none").children(this.notices()).child(Stack.new().flex_1().min_h_0().child(mods.length === 0 ? this.none() : this.list(mods)))),
+        )
+        .child(this.confirm()),
+    );
+  }
+
+  /** What is so for all of them. */
+  notices() {
+    const { enabled, paused } = this.power();
+    const notice = (text, tone, action) => Row.new().spacing("md").inset("lg", "sm").child(StatusPill.new(tone, text)).when(action, (el) => el.child(action));
+    const on = (key, label, request) => Button.new(`mods-${key}`).label(label).size("sm").loading(this.busy.has(key)).on_click(() => this.act(key, request));
+    const problem = this.listed.value?.error || this.problem;
+    return [
+      ...(enabled ? [] : [notice("Mods are off: none of them runs.", "neutral", on("enable", "Turn mods on", { type: "set_mods_enabled", on: true }))]),
+      ...(enabled && paused ? [notice("Mods are paused: none of them runs until you resume them.", "warning", on("resume", "Resume", { type: "set_mods_paused", paused: false }))] : []),
+      ...(problem ? [notice(`Could not read the mods: ${problem}`, "danger")] : []),
+    ];
+  }
+
+  none() {
+    if (this.listed.value === null) return EmptyState.new("Reading the mods…").icon("layout-dashboard");
+    return EmptyState.new("No mods installed")
+      .icon("layout-dashboard")
+      .description(`A mod adds actions, panes and events to Deckhand. Each is a folder with a mod.toml in ${this.folder || "the mods folder of Deckhand's data folder"}. Deckhand's repository has some to start from, in examples/mods.`)
+      .action(Button.new("mods-first").label("Look again").icon("refresh-cw").loading(this.busy.has("reload")).on_click(() => this.act("reload", { type: "mod_reload" }, () => this.read())));
+  }
+
+  list(mods) {
+    const shown = this.shownMods();
+    // the chosen one while the filters leave it, else the first
+    const current = shown.find((one) => one.id === this.chosen) ?? shown[0];
+    const filter = this.filter.value() ?? "all";
+    const filtered = this.search.value().trim() !== "" || filter !== "all";
+    return shown.reduce(
+      (shell, mod) => shell.row(this.row(mod, mod === current)),
+      ListDetailShell.new("mods-list", "All mods", this.search)
+        .count(shown.length)
+        .list_width(340, 280, 520)
+        .filter(Select.new(this.filter).label("Status").size("sm").on_change((_, cx) => cx.notify()))
+        .when(filtered, (el) => el.filter(Button.new("mods-clear").label("Clear filters").size("sm").variant("ghost").on_click((_, cx) => this.clear(cx))))
+        .empty_list("No mods match", `Clear the filters to see all ${mods.length}.`)
+        .empty_detail("No mod selected", "Choose one to see what it may do and what it adds.")
+        .when(current, (el) => el.detail(detail(this, current))),
+    );
+  }
+
+  row(mod, selected) {
+    const [tone, word] = statusOf(mod, this.power());
+    const caps = [...new Set([...(mod.caps ?? []), ...(mod.pending_caps ?? [])])];
+    return Row.new()
+      .align("start")
+      .spacing("sm")
+      .inset("sm")
+      .label(`${nameOf(mod)}, ${word}`)
+      .selected(selected)
+      .on_click((_, cx) => {
+        this.chosen = mod.id;
+        cx.notify();
+      })
+      .child(Icon.new("layout-dashboard").ink("secondary"))
+      .child(
+        Stack.new()
+          .spacing("xxs")
+          .flex_1()
+          .min_w_0()
+          .child(Row.new().spacing("sm").child(Text.new(nameOf(mod)).weight("medium").flex_1().min_w_0()).child(StatusPill.new(tone, word)))
+          .child(Text.new([mod.id, mod.version && `v${mod.version}`, shortHash(mod.hash)].filter(Boolean).join(" · ")).size("sm").ink("muted").mono())
+          .when(caps.length > 0, (el) => el.child(Row.new().spacing("xs").flex_wrap().children(caps.map((cap) => Badge.new(cap).tone(capability(cap)[1] ? "warning" : "neutral")))))
+          .when(mod.errors > 0 || mod.last_error, (el) => el.child(Text.new(mod.errors > 0 ? `${mod.errors} of ${STRIKES} strikes` : "Failed before, no strikes now").size("sm").ink(mod.errors > 0 ? "danger" : "muted"))),
+      );
+  }
+
+  confirm() {
+    const { title = "", message = "", verb = "" } = this.asked ?? {};
+    return ConfirmModal.new(this.question, title, message).confirm_label(verb).danger().on_confirm(() => this.confirmed()).on_close((_, cx) => cx.notify());
+  }
+}

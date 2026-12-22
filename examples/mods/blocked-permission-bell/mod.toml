@@ -1,10 +1,27 @@
 id = "blocked-permission-bell"
-version = "0.1.0"
+version = "0.2.0"
 api = 1
 name = "Blocked Permission Bell"
-description = "Alerts with a bell notice and hint bar when a tab sits blocked on a permission or question for 5 minutes."
+description = "Rings the bell when a tab sits blocked on a permission or a question for 5 minutes, and lists who waits."
 created_by = "user"
 claim = "Catches long-blocked permission prompts that stall agent sessions."
 metric = "blocked_wait_seconds"
 enabled = true
+icon = "bell"
 capabilities = ["display", "read_state"]
+
+[[events]]
+match = "tab.status_changed"
+
+[[events]]
+match = "tab.exited"
+
+[[events]]
+match = "core.tick"
+
+[[panes]]
+id = "blocked"
+title = "Blocked sessions"
+kind = "gpui"
+placement = "split"
+entry = "ui/main.js"

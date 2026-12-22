@@ -12,8 +12,7 @@ package uilua
 //   one of those files is byte for byte what it was (host_load; a plain transactional reload of
 //   the same package on a fresh host shows only the recovery tree: the fix matters);
 // - deckhand.edit_ui renders in both profiles, passes uiir_check, and a web or phone client gets
-//   no path of this Mac (its local-disk actions off, "At your Mac");
-// - every example mod in examples/mods loads and composes through uilua in both profiles.
+//   no path of this Mac (its local-disk actions off, "At your Mac").
 // host_authoring_check runs after every step.
 
 import "core:encoding/hex"
@@ -24,9 +23,6 @@ import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "../uiir"
-
-@(private = "file")
-EXAMPLES_DIR :: #directory + "/../../examples/mods"
 
 @(private = "file")
 W13_ROOT :: `return ui.component{id = "deckhand.root", render = function(p, st, ctx) return ui.row{key = "shell", grow = 1,
@@ -430,79 +426,6 @@ return ui.component{id = "pick.pick", render = function() return ui.button{key =
 	ok, err := host_event(&h, 0, tr.nodes[w13_key(tr, "pick.pick")].id, "press")
 	testing.expectf(t, !ok && strings.contains(err, "only the user"), "a mod cannot pick itself: %s", err)
 	testing.expect_value(t, len(h.winners), 0)
-}
-
-// Every example mod loads and composes through uilua (each alone and all together), in both
-// profiles, with no diagnostic; its components are placed; its theme passes theme_check.
-@(test)
-w13_example_mods_compose :: proc(t: ^testing.T) {
-	all: Package
-	testing.expect_value(t, package_read_mods(&all, EXAMPLES_DIR), "")
-	defer package_destroy(&all)
-	ids := [?]string{"blocked-permission-bell", "finished-sessions-panel", "git-fetch-all", "worktree-session"}
-	for id in ids {
-		n := 0
-		for f in all.files do if f.provider == id && f.trust == .Mod do n += 1
-		testing.expectf(t, n > 0, "%s has ui/ components", id)
-	}
-	placed := [?]string{"blocked-permission-bell.badge", "finished-sessions-panel.panel", "git-fetch-all.button", "deckhand.sidebar>worktree-session.sidebar"}
-	for only in ([]string{"", ids[0], ids[1], ids[2], ids[3]}) {
-		pkg: Package
-		testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
-		for f in all.files do if only == "" || f.provider == only do testing.expect_value(t, package_add(&pkg, f.path, f.provider, f.trust, f.source), "")
-		package_seal(&pkg)
-		h: Host
-		w13_host(&h, "", "")
-		ok := host_load(&h, &pkg)
-		testing.expectf(t, ok && len(h.excluded) == 0 && len(h.diags) == 0, "%q loads cleanly: %v %v", only, h.diags[:], h.excluded)
-		host_activate(&h, PROFILE_COMPACT)
-		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-			tr := &h.profiles[p].tree
-			testing.expectf(t, uiir.uiir_check(tr) == "" && !h.profiles[p].recovery, "%q profile %d: valid", only, p)
-			w13_terminal(t, tr, "examples")
-			if p == PROFILE_DESKTOP {
-				for id, i in ids do if only == "" || only == id {
-					testing.expectf(t, host_renders(&h, p, placed[i]) > 0, "%q desktop: %s is placed", only, placed[i])
-				}
-			} else {
-				testing.expectf(t, w13_key(tr, "session_head") != 0, "%q compact: session_head renders", only)
-				host_set_view(&h, "status", `{"current_session":0}`)
-				host_update(&h)
-				testing.expectf(t, uiir.uiir_check(tr) == "" && !h.profiles[p].recovery && len(h.diags) == 0, "%q compact home: valid with no diagnostics", only)
-				testing.expectf(t, w13_key(tr, "deckhand.compact_home") != 0, "%q compact home: mounted", only)
-			}
-		}
-		if only == "git-fetch-all" {
-			tr := &h.profiles[PROFILE_DESKTOP].tree
-			if i := w13_text(tr, "Fetch all"); testing.expect(t, i != 0, "Fetch all button") {
-				ok, err := host_event(&h, PROFILE_DESKTOP, tr.nodes[i].id, "press")
-				testing.expect(t, ok, err)
-				testing.expect(t, strings.contains(w13_dispatch(&h, "git_fetch_all"), `"kind":"mod"`), "Fetch all dispatches the mod action")
-			}
-		}
-		if only == "" || only == "worktree-session" {
-			tr := &h.profiles[PROFILE_DESKTOP].tree
-			testing.expect(t, w13_key(tr, "new", "deckhand.sidebar") != 0 && w13_key(tr, "sessions", "deckhand.sidebar") != 0, "the wrapper and the stock sidebar inside it")
-		}
-		host_destroy(&h)
-		package_destroy(&pkg)
-	}
-	// the mod's theme: picked as the look, in both appearances, it passes theme_check
-	for light in ([]bool{false, true}) {
-		pkg: Package
-		testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
-		for f in all.files do testing.expect_value(t, package_add(&pkg, f.path, f.provider, f.trust, f.source), "")
-		package_seal(&pkg)
-		h: Host
-		w13_host(&h, "", "")
-		delete(h.look)
-		h.look = strings.clone("blocked-permission-bell.amber")
-		h.light = light
-		testing.expectf(t, host_load(&h, &pkg) && h.cur != nil && h.cur.look == "blocked-permission-bell.amber", "the mod's theme is the look (light %v): %v", light, h.diags[:])
-		testing.expectf(t, len(h.diags) == 0, "no diagnostic: %v", h.diags[:])
-		host_destroy(&h)
-		package_destroy(&pkg)
-	}
 }
 
 // ---- Round-1 review fixes ----

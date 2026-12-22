@@ -56,6 +56,9 @@ const job = { process: 1 }, opts = { process: 2 };
 const p1 = opts.process;
 const p2 = job.process ?? null;
 const p3 = process?.env?.PI_KIT_NOTES_DIR;
+const text = `the process } exited
+  = process; http://x ${args.map((a) => `{${a}}`).join("}")} = process;`;
+const ticks = args[0].split(/[`"/]/);
 TS
   cat > "$T/window/src/ok.rs" <<'RS'
 //! std::env::var("DECKHAND_IN_A_COMMENT")
@@ -63,6 +66,13 @@ fn a<'a>(env: &'a Env) {
     let h = std::env::var("HOME");
     let s = env.get("DECKHAND_SOCKET");
     let t = "std::env::var(name) in a string";
+    let raw = r#"a " and std::env::var(name)"#;
+    let quote = '"'; /* a /* nested */ std::env::var("DECKHAND_IN_A_COMMENT") */
+    let broken = env
+        .get("DECKHAND_SOCKET");
+    let home = std::env::var(
+        "HOME",
+    );
 }
 #[cfg(test)]
 mod tests {
@@ -73,7 +83,7 @@ RS
   printf 'fn v() { std::env::var("VENDORED"); }\n' > "$T/window/crates/x/vendor/y/lib.rs"
   # window/src/app.rs's listed read
   printf 'fn f() { ctl_target(|k| env.get(k)); }\n' > "$T/window/src/app.rs"
-  printf '// process.env in a comment\nconst processed = "process.env.HOME";\n' > "$T/window/defaults/panels/ok.js"
+  printf '// process.env in a comment\nconst processed = "process.env.HOME";\nconst t = `process.env.HOME\n${processed} process.env.HOME`;\n' > "$T/window/defaults/panels/ok.js"
 }
 reset
 $CHECK > "$T/out" 2>&1 || { echo "check-env-reads-test: a clean tree failed:"; cat "$T/out"; exit 1; }
@@ -163,6 +173,27 @@ refused rs 'use std::env::{self, var};'
 refused rs 'let x = unsafe { libc::getenv(p) };'
 refused js 'const x = process.env.HOME;'
 refused js 'const x = Bun.env.HOME;'
+# a call broken over lines
+refused rs 'let x = env' '    .get("DECKHAND_SCRIPT");'
+refused rs 'let x = std::env::var(' '    "DECKHAND_SCRIPT",' ');'
+refused rs 'let x = std::env::var_os(' '    name,' ');'
+refused rs 'let x = option_env!(' '    "DECKHAND_SCRIPT"' ');'
+refused rs 'let x = env /* a /* nested */ comment */ .get( // and one more' '    "DECKHAND_SCRIPT");'
+refused rs 'use std::env::{' '    self, var};'
+refused rs "let q = '\"'; let x = env.get(\"DECKHAND_SCRIPT\");"
+refused js 'const x = process' '  .env.HOME;'
+# a template's ${...} is code, however deep; so is what follows a template of several lines
+# shellcheck disable=SC2016 # JavaScript's, not the shell's
+{
+  refused js 'const x = `${process.env.DECKHAND_TEST_ONLY}`;'
+  refused js 'const x = `a ${{ b: `}${process.env.DECKHAND_TEST_ONLY}` }.b} c`;'
+  refused js 'const x = `${"}"} ${process.env.DECKHAND_TEST_ONLY}`;'
+  refused ts 'const x = `${process.env.DECKHAND_TEST_ONLY}`;'
+  refused ts 'const x = `${(process).env.DECKHAND_TEST_ONLY}`;'
+}
+reset
+printf 'const a = `\n`; const x = process.env.HOME;\n' > "$T/window/defaults/panels/bad.js"
+if $CHECK > "$T/out" 2>&1 || ! grep -q "bad\.js:2:" "$T/out"; then echo "check-env-reads-test: a read after a template of several lines passed"; exit 1; fi
 # a listed read that is gone
 reset
 printf 'fn f() {}\n' > "$T/window/src/app.rs"

@@ -19,12 +19,20 @@ APP=
 holders() { pgrep -f "deckhand-core hold --run $RUN" || true; }
 cleanup() {
   cp "$RUN/holder.log" "$W/holder.log" 2>/dev/null || true
+  cp "$RUN/core.log" "$W/core.log" 2>/dev/null || true
   [ -n "$APP" ] && kill -9 "$APP" 2>/dev/null || true
+  pkill -9 -f "deckhand-core-serve serve --run $RUN" 2>/dev/null || true
   for p in $(holders); do pkill -9 -P "$p" 2>/dev/null || true; kill -9 "$p" 2>/dev/null || true; done
   pkill -9 -P 1 -f "$ROOT/tests/scripts/fake-pi-flood.py" 2>/dev/null || true # one the holder left behind
   rm -rf "$RUN"
 }
 trap cleanup EXIT INT TERM
+# The core saves, rings and notifies in its own log: once it has stopped (the window does not wait
+# for it), read with the run's (not its control token)
+core_log() { # LOG
+  for _ in $(seq 100); do grep -qs "deckhand-core serve: stopped cleanly" "$RUN/core.log" && break; sleep 0.1; done
+  if [ -f "$RUN/core.log" ]; then grep -v '^export DECKHAND_SOCKET=' "$RUN/core.log" >> "$1" || true; : > "$RUN/core.log"; fi
+}
 FAKE_HOME="$W/home"
 PROJ="$W/proj"
 SESS="$FAKE_HOME/.pi/agent/sessions/--$(printf '%s' "${PROJ#/}" | tr / -)--"
@@ -36,6 +44,7 @@ HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/hidden-window.txt 
 APP=$!
 wait "$APP" || true
 APP=
+core_log "$W/run.log"
 grep -E "ASSERT FAILED|TIMEOUT|no element|unknown command|screen_hash|notify:" "$W/run.log" || true
 if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run.log" || ! grep -q "workspace save checks" "$W/run.log"; then
   echo "hidden-window scene failed (log: $W/run.log)"; exit 1
@@ -46,7 +55,7 @@ log = open(sys.argv[1]).read()
 fail = []
 tabs = json.load(open(sys.argv[2]))["open_sessions"][0]["tabs"]
 if len(tabs) != 2 or not all(t.get("held") for t in tabs): fail.append(f"want 2 tabs in the session holder: {[(t.get('title'), t.get('held')) for t in tabs]}")
-hashes = re.findall(r"\[autotest\] screen_hash (\d+) (\d+) (\w+)", log)
+hashes = re.findall(r"\[autotest[^]]*\] screen_hash (\d+) (\d+) (\w+)", log)
 if len(hashes) != 4: fail.append(f"{len(hashes)} screen_hash lines, want 2 terminals twice")
 else:
     hidden, shown = dict((a, h) for a, _, h in hashes[:2]), dict((a, h) for a, _, h in hashes[2:])
@@ -72,6 +81,7 @@ quit_run() { # n what
   fi
   wait "$APP" || true
   APP=
+  core_log "$W/run$1.log"
   if grep -qE "ASSERT FAILED|TIMEOUT|unknown command" "$W/run$1.log" || ! grep -q "workspace save checks" "$W/run$1.log"; then
     echo "run $1 failed (log: $W/run$1.log)"; exit 1
   fi

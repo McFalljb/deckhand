@@ -17,7 +17,8 @@ and posix_spawn as it is; they are not looked at.
 The window's Rust (window/src, window/crates; not its tests, build scripts or vendored crates) is held
 to the same list: std::env::var, var_os, vars and option_env!, and Env::get, which wraps them. Its
 reads that aren't by a literal are listed here (RUST_OK), not marked. The bundled panels
-(window/defaults) read no environment at all.
+(window/defaults) read no environment at all. Rust and JavaScript are read a whole file at a time
+(rust_code, js_code): a call may break over lines, and a template's ${...} is code.
 scripts/check-release-build.sh runs this (so release.sh does); ./build.sh test too, with its own
 test (tests/check-env-reads-test.sh).
 
@@ -120,8 +121,9 @@ C_WHOLE = re.compile(r"\b(?:environ|_?NSGetEnviron|secure_getenv)\b")
 ODIN_WHOLE = re.compile(r"\b\w+\.environ\s*\(|\breplace_environment_placeholders\s*\(")
 # Rust: a read by name, the environment as a whole (vars), or either as a value (no parenthesis);
 # Env::get (deckhand-core-client/src/env.rs) by the name every caller gives it
-RUST_READ = re.compile(r"\benv::(vars?(?:_os)?)\b(?:\s*\(\s*([^)]*)\))?|\b(option_env!)\s*\(\s*([^)]*)\)|\b(env\.get)\(\s*([^)]*)\)")
-RUST_OTHER = re.compile(r"\buse\s+std::env::(?:vars?\b|var_os\b|vars_os\b|\{[^}]*\bvars?(?:_os)?\b)|\b(?:secure_)?getenv\b|\benviron\b|\b_?NSGetEnviron\b")
+# (over a whole file: any space may be a line break)
+RUST_READ = re.compile(r"\benv\s*::\s*(vars?(?:_os)?)\b(?:\s*\(\s*([^)]*)\))?|\b(option_env\s*!)\s*[(\[{]\s*([^)\]}]*)[)\]}]|\b(env\s*\.\s*get)\s*\(\s*([^)]*)\)")
+RUST_OTHER = re.compile(r"\buse\s+std\s*::\s*env\s*::\s*(?:vars?\b|var_os\b|vars_os\b|\{[^}]*\bvars?(?:_os)?\b)|\b(?:secure_)?getenv\b|\benviron\b|\b_?NSGetEnviron\b")
 # the panels: any way to an environment a JavaScript runtime has
 PANEL_ENV = re.compile(r"\b(?:process\s*(?:\?\.|\.|\[)|(?:Bun|Deno)\s*\??\.\s*env\b|import\.meta\.env\b)")
 LIT = re.compile(r'^"([A-Za-z_][A-Za-z0-9_]*)"$')
@@ -168,16 +170,135 @@ def rust_sources():
                 yield p
 
 
-def without_tests(lines):
-    """The lines with each `#[cfg(test)] mod NAME { ... }` at the top level blanked."""
-    out, inside = [], False
-    for i, line in enumerate(lines):
-        if line.startswith("#[cfg(test)]") and i + 1 < len(lines) and re.match(r"mod \w+ \{", lines[i + 1]):
+def without_tests(code, bare):
+    """rust_code's two texts with each `#[cfg(test)] mod NAME { ... }` at the top level blanked."""
+    lines, bares = code.split("\n"), bare.split("\n")
+    inside = False
+    for i, line in enumerate(bares):
+        if line.startswith("#[cfg(test)]") and i + 1 < len(bares) and re.match(r"mod \w+ \{", bares[i + 1]):
             inside = True
-        out.append("" if inside else line)
-        if inside and line == "}":
-            inside = False
-    return out
+        if inside:
+            lines[i] = bares[i] = ""
+            inside = line.rstrip() != "}"
+    return "\n".join(lines), "\n".join(bares)
+
+
+def blank(out, a, b):
+    """out[a:b] as spaces, its line breaks kept: positions and line numbers still match."""
+    for i in range(a, min(b, len(out))):
+        if out[i] != "\n":
+            out[i] = " "
+
+
+RUST_TOKEN = re.compile(r"""//|/\*|\b[bc]?r(#*)"|["']""")  # where a comment or a literal may start
+RUST_BLOCK = re.compile(r"/\*|\*/")
+RUST_CHAR = re.compile(r"'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'])'", re.S)
+
+
+def rust_code(text):
+    """(code, bare) of a Rust file, both as long as it: its comments blanked (block comments nest),
+    and in bare its strings' contents too. None: a string or a comment that does not end."""
+    code, bare = list(text), list(text)
+    i, n = 0, len(text)
+    while token := RUST_TOKEN.search(text, i):
+        i = start = token.start()
+        if token.group(0) == "//":
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+            blank(code, start, i)
+            blank(bare, start, i)
+        elif token.group(0) == "/*":
+            depth, i = 1, i + 2
+            while depth:
+                m = RUST_BLOCK.search(text, i)
+                if not m:
+                    return None
+                depth += 1 if m.group(0) == "/*" else -1
+                i = m.end()
+            blank(code, start, i)
+            blank(bare, start, i)
+        elif token.group(1) is not None:  # r"...", r#"..."#
+            end = text.find('"' + token.group(1), token.end())
+            if end < 0:
+                return None
+            blank(bare, token.end(), end)
+            i = end + 1 + len(token.group(1))
+        elif text[i] == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            if i >= n:
+                return None
+            blank(bare, start + 1, i)
+            i += 1
+        elif m := RUST_CHAR.match(text, i):
+            i = m.end()
+            blank(bare, start + 1, i - 1)
+        else:  # a lifetime
+            i += 1
+    return "".join(code), "".join(bare)
+
+
+JS_TOKEN = re.compile(r"""["'`/{}]""")  # where a comment, a literal or a brace is
+JS_TEMPLATE = re.compile(r"`|\$\{|\\")
+JS_REGEX = re.compile(r"/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/")
+# what a / after it starts a regular expression, not a division
+JS_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{;+\-*%~^<>]|(?<![\w$.])(?:return|typeof|case|in|of|delete|void|throw|else|do|yield|await))\s*$")
+
+
+def js_code(text):
+    """(code, bare, notes) of a JavaScript or TypeScript file, all as long as it: its comments
+    blanked; in bare the contents of its strings, regular expressions and templates too, but not a
+    template's ${...}, which is code (braces, strings and templates in it nest); and its // comments
+    alone. None: a template, a brace or a comment that does not end."""
+    code, bare, notes = list(text), list(text), list(text)
+    blank(notes, 0, len(text))
+    inside = []  # what is open here: "`" a template, "$" its ${, "{" a brace
+    i, n = 0, len(text)
+    while token := (JS_TEMPLATE if inside and inside[-1] == "`" else JS_TOKEN).search(text, i):
+        if inside and inside[-1] == "`":
+            blank(bare, i, token.start())
+            i = token.end()
+            if token.group(0) == "`":
+                inside.pop()
+            elif token.group(0) == "${":
+                inside.append("$")
+            else:  # an escape
+                blank(bare, i - 1, i + 1)
+                i += 1
+            continue
+        i = start = token.start()
+        ch = token.group(0)
+        if text.startswith("//", i):
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+            notes[start:i] = text[start:i]
+            blank(code, start, i)
+            blank(bare, start, i)
+        elif text.startswith("/*", i):
+            i = text.find("*/", i + 2) + 2
+            if i < 2:
+                return None
+            blank(code, start, i)
+            blank(bare, start, i)
+        elif ch in "\"'":
+            i += 1
+            while i < n and text[i] not in (ch, "\n"):  # (a line's end ends it: it is not a template)
+                i += 2 if text[i] == "\\" else 1
+            blank(bare, start + 1, i)
+            i += 1
+        elif ch == "/" and (m := JS_REGEX.match(text, i)) and JS_BEFORE_REGEX.search("".join(bare[max(0, i - 200):i])):
+            i = m.end()
+            blank(bare, start + 1, i - 1)
+        else:
+            if ch in "`{":
+                inside.append(ch)
+            elif ch == "}":
+                if not inside:
+                    return None
+                inside.pop()
+            i += 1
+    return None if inside else ("".join(code), "".join(bare), "".join(notes))
 
 
 def split_comment(line, quotes):
@@ -273,6 +394,10 @@ def marker_vouches(arg, comment, known):
     return any(w in known for w in named)
 
 
+def line_of(text, m):
+    return text.count("\n", 0, m.start()) + 1
+
+
 def main():
     bad = []
     for p in sources():
@@ -324,14 +449,17 @@ def main():
         if "/test/" in str(p) or "node_modules" in str(p) or p.name.endswith(".test.ts"):
             continue
         rel = str(p.relative_to(ROOT))
-        lines = strip_blocks(p.read_text(errors="replace").splitlines(), "\"'`")
-        consts = constants(lines, TS_CONST)
-        for n, line in enumerate(lines, 1):
-            code, comment = split_comment(line, "\"'`")
+        read = js_code(p.read_text(errors="replace"))
+        if read is None:
+            bad.append(f"{rel}:1: this check cannot follow its templates, braces or comments to the end")
+            continue
+        codes, bares, comments = (t.split("\n") for t in read)
+        consts = constants(codes, TS_CONST)
+        for n, (code, bc, comment) in enumerate(zip(codes, bares, comments), 1):
             marked = MARKER in comment
             if TS_WHOLE.search(code) and not marked:
                 bad.append(f"{rel}:{n}: process.env as a whole (an alias, spread, destructuring or listing): read it by name, process.env.NAME (or mark the line: // {MARKER} why)")
-            if not marked and (TS_PROCESS.search(blank_strings(code, "\"'`")) or TS_IMPORT.search(code)):
+            if not marked and (TS_PROCESS.search(bc) or TS_IMPORT.search(code)):
                 bad.append(f"{rel}:{n}: process itself (an alias, a destructuring, an import): read process.env.NAME (or mark the line: // {MARKER} why)")
             for m in TS_CALL.finditer(code):
                 arg = (m.group(2) or m.group(4) or "").strip()
@@ -359,33 +487,39 @@ def main():
     rust_ok = set()
     for p in rust_sources():
         rel = str(p.relative_to(ROOT))
-        for n, line in enumerate(without_tests(strip_blocks(p.read_text().splitlines(), '"')), 1):
-            code, _ = split_comment(line, '"')
-            bc = blank_strings(code, '"')
-            if RUST_OTHER.search(bc):
-                bad.append(f"{rel}:{n}: {RUST_OTHER.search(bc).group(0)}: read it as std::env::var(\"NAME\"), which this check follows")
-            for m in RUST_READ.finditer(code):
-                if bc[m.start()] != code[m.start()] or bc[m.start():m.start() + 3] != code[m.start():m.start() + 3]:
-                    continue  # inside a string
-                fn = m.group(1) or m.group(3) or m.group(5)
-                arg = (m.group(2) or m.group(4) or m.group(6) or "").strip()
-                lit = LIT.match(arg)
-                if lit:
-                    if lit.group(1) not in KNOWN and HOOK_ONLY.get(lit.group(1)) != rel:
-                        bad.append(f"{rel}:{n}: {fn}(\"{lit.group(1)}\"): not a known variable (a test knob? read it with Env::hook)")
-                elif (rel, arg or fn) in RUST_OK:
-                    rust_ok.add((rel, arg or fn))
-                else:
-                    bad.append(f"{rel}:{n}: {fn}({arg}): the name is not a string literal (or list it in RUST_OK, with why)")
+        read = rust_code(p.read_text())
+        if read is None:
+            bad.append(f"{rel}:1: this check cannot follow its strings or comments to the end")
+            continue
+        code, bc = without_tests(*read)
+        for m in RUST_OTHER.finditer(bc):
+            bad.append(f"{rel}:{line_of(bc, m)}: {' '.join(m.group(0).split())}: read it as std::env::var(\"NAME\"), which this check follows")
+        for m in RUST_READ.finditer(code):
+            if bc[m.start()] != code[m.start()]:
+                continue  # inside a string
+            n = line_of(code, m)
+            fn = re.sub(r"\s", "", m.group(1) or m.group(3) or m.group(5))
+            arg = (m.group(2) or m.group(4) or m.group(6) or "").strip().removesuffix(",").rstrip()
+            lit = LIT.match(arg)
+            if lit:
+                if lit.group(1) not in KNOWN and HOOK_ONLY.get(lit.group(1)) != rel:
+                    bad.append(f"{rel}:{n}: {fn}(\"{lit.group(1)}\"): not a known variable (a test knob? read it with Env::hook)")
+            elif (rel, arg or fn) in RUST_OK:
+                rust_ok.add((rel, arg or fn))
+            else:
+                bad.append(f"{rel}:{n}: {fn}({arg}): the name is not a string literal (or list it in RUST_OK, with why)")
     for rel, what in RUST_OK:
         if (rel, what) not in rust_ok and (ROOT / rel).exists():
             bad.append(f"scripts/check-env-reads.py: RUST_OK lists {what} in {rel}, which no longer reads it")
     for p in sorted((ROOT / "window/defaults").rglob("*.[jt]s")):
         if p.name.endswith(".test.ts") or "node_modules" in p.parts:
             continue
-        for n, line in enumerate(strip_blocks(p.read_text().splitlines(), "\"'`"), 1):
-            if PANEL_ENV.search(blank_strings(split_comment(line, "\"'`")[0], "\"'`")):
-                bad.append(f"{p.relative_to(ROOT)}:{n}: a panel reads no environment")
+        read = js_code(p.read_text())
+        if read is None:
+            bad.append(f"{p.relative_to(ROOT)}:1: this check cannot follow its templates, braces or comments to the end")
+            continue
+        for m in PANEL_ENV.finditer(read[1]):
+            bad.append(f"{p.relative_to(ROOT)}:{line_of(read[1], m)}: a panel reads no environment")
     for b in bad:
         print("check-env-reads:", b, file=sys.stderr)
     if bad:

@@ -45,7 +45,8 @@ env HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/cp-window.txt 
 if grep -qE "ASSERT FAILED|TIMEOUT|unknown command" "$W/run.log" || ! grep -q "done:" "$W/run.log"; then
   echo "cp-window scene failed (log: $W/run.log)"; tail -20 "$W/run.log"; exit 1
 fi
-grep -q "core: attached to pid" "$W/run.log" || { echo "the window did not attach to a separate core"; exit 1; }
+# (window/src/app.rs, on_connected: a test build says which process it connected to)
+grep -Eq "deckhand: connected core_version=.* peer_pid=[1-9][0-9]*" "$W/run.log" || { echo "the window did not attach to a separate core"; exit 1; }
 python3 - build/cp-window-tools.json build/cp-window-atlas.json build/cp-window-settings.json <<'PY'
 import json, sys
 tools, atlas, settings = (json.load(open(p)) for p in sys.argv[1:4])

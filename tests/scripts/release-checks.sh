@@ -396,10 +396,15 @@ lint "a non-literal without the marker" fail 'v := os.get_env(name)'
 lint "a non-literal with the marker" pass 'v := os.get_env(name) // env-read-ok: test'
 lint "the marker in a string is no marker" fail 'v := os.get_env(name); s := "// env-read-ok: no"'
 python3 -I scripts/check-env-reads.py >"$H/out.txt" 2>&1 && ok "env lint: the tree passes" || bad "env lint: $(cat "$H/out.txt")"
-grep -q -- '-DDH_RELEASE=1' build.sh && grep -q '#ifndef DH_RELEASE' src/native/cef_macos.m && ok "the CEF shim's knobs are out of release builds" || bad "build.sh or cef_macos.m lost DH_RELEASE"
+# (build.sh's release leaves out the window's test-hooks feature; without it the shim's build.rs sets DH_RELEASE)
+grep -qF -- '--no-default-features --features cef --locked' build.sh &&
+  grep -A1 -F 'if !set("CARGO_FEATURE_TEST_HOOKS") {' window/crates/deckhand-browser/build.rs | grep -qF 'shim.define("DH_RELEASE", "1");' &&
+  grep -q '#ifndef DH_RELEASE' src/native/cef_macos.m && ok "the CEF shim's knobs are out of release builds" || bad "build.sh, deckhand-browser/build.rs or cef_macos.m lost DH_RELEASE"
 grep -q '^DECKHAND_RELEASE=1 ./build.sh$' scripts/release.sh && ok "release.sh builds without hooks" || bad "release.sh does not build with DECKHAND_RELEASE=1"
-grep -q 'scripts/check-release-build.sh "$EXE"' scripts/release.sh && ok "release.sh checks its binaries" || bad "release.sh does not run check-release-build.sh"
-grep 'scripts/check-release-build.sh "$EXE"' scripts/release.sh | grep -qF '$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" "$BUILT/$CORE_REL/Contents/MacOS/deckhand"' && ok "release.sh checks Deckhand Core.app's binaries" || bad "release.sh does not check Deckhand Core.app's binaries"
+HOOKS_CHECK=$(grep -F 'scripts/check-release-build.sh --window "$EXE" ' scripts/release.sh || true)
+[ -n "$HOOKS_CHECK" ] && ok "release.sh checks its binaries, the window as one" || bad "release.sh does not run check-release-build.sh --window"
+grep -qF 'SERVE="$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve"' scripts/release.sh &&
+  printf '%s\n' "$HOOKS_CHECK" | grep -qF '"$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$SERVE" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-mod-host"' && ok "release.sh checks Deckhand Core.app's binaries" || bad "release.sh does not check Deckhand Core.app's binaries"
 DECKHAND_RELEASE=1 ./build.sh test >"$H/out.txt" 2>&1 && bad "build.sh test ran without hooks" || ok "build.sh refuses DECKHAND_RELEASE=1 for tests"
 DECKHAND_RELEASE=1 DECKHAND_NO_CEF=1 ./build.sh >"$H/out.txt" 2>&1 && bad "build.sh ran DECKHAND_NO_CEF=1 with DECKHAND_RELEASE=1" || ok "build.sh refuses DECKHAND_NO_CEF=1 with DECKHAND_RELEASE=1"
 

@@ -40,9 +40,11 @@ scripts/build-tree-sitter.sh
 scripts/build-zstd.sh # the zstd decoder the core links (src/zstd)
 scripts/build-sqlite.sh # SQLite, which the core links too (src/sqlite)
 BIN="$W/deckhand-update-test"
-# the window itself, not build/deckhand's wrapper around the bundle
-WINDOW=build/Deckhand.app/Contents/MacOS/Deckhand
-[ -x "$WINDOW" ] || WINDOW=build/deckhand
+# the window itself, not build/deckhand's wrapper around the bundle: bundle-app.sh writes that script
+# after the bundle, while a DECKHAND_NO_CEF=1 build puts the binary there and leaves an older bundle
+WINDOW=build/deckhand
+if [ "$(head -c 2 "$WINDOW")" = '#!' ]; then WINDOW=build/Deckhand.app/Contents/MacOS/Deckhand; fi
+[ -x "$WINDOW" ] || { echo "update scene: no window at $WINDOW: ./build.sh first"; exit 1; }
 cp "$WINDOW" "$BIN"
 export DECKHAND_NO_CEF=1 # the copy has no CEF framework beside it
 # the session holder and the relaunch helper (holder_bin_find: next to the app's binary)

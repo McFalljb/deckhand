@@ -28,10 +28,14 @@ integrations are in `integrations/`.
 - **The window:** `window/rust-toolchain.toml` pins Rust; `build.sh` uses your `cargo` if it is that
   version, else devbox's. By hand, from the repository's root:
   `devbox run -- cargo test --manifest-path window/Cargo.toml -p CRATE`.
-- **Panels, themes, keys, layout:** a development build reads `window/defaults/` and reloads on
-  save. Look at the result (`build/deckhand shot --panel NAME out.png`, dark and light); don't rebuild
-  or run suites for each visual edit. If the view stays unchanged, look for `<name>.error` beside
-  the file or run `deckhand check`: a bad file leaves the last good one showing.
+- **Panels, themes, keys, layout:** the default build (`build/Deckhand.app`) reads the copy of
+  `window/defaults/` in its bundle, so an edit there shows only after `./build.sh`; it reloads on
+  save only your overrides, in `~/Library/Application Support/Deckhand/ui/` (same file names; they
+  win over the bundled ones). To edit the checkout's `window/defaults/` live, run a bare build
+  (`DECKHAND_NO_CEF=1 ./build.sh run`, no browser tabs): it reads and watches both folders. Look at
+  the result (`build/deckhand shot --panel NAME out.png`, dark and light); don't rebuild or run
+  suites for each visual edit. If the view stays unchanged, look for `<name>.error` beside the file
+  or run `deckhand check`: a bad file leaves the last good one showing.
 - **Targeted checks while iterating (prefer these over full suites during edits and fix rounds):**
   - Core Odin tests: `python3 tests/unit.py --only name1,name2` (add `--no-build` to
     rerun without rebuilding; `--build-only --package src/core` to compile only)

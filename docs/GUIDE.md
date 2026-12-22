@@ -2517,17 +2517,12 @@ guide).
 Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
 project when no session is open. Use **Session** to go back.
 
-- **Open in IDE** in the Bridge sidebar opens the same chooser as ⌘O, **File › Open in IDE…**,
-  **New… › Open in IDE…** (⌘N then ⌘5) or **Open in IDE…** in the palette. On a phone,
-  expand the Bridge drawer. Choose a project to return to its IDE, including saved tabs,
-  splits and expanded folders, or choose a standalone folder from **Folders**. As in **Projects**,
-  the name appears above the path. Filter by name or path, use ↑ and ↓ to move, Enter to open
-  and Esc to cancel.
-- **Choose folder…** (Mac): Browse a folder or file without adding a project. Press Enter
-  when the chooser first opens to go straight to the Mac picker.
-  Choose **Open file…** (⌘P) in the empty desktop editor to search by name or enter an absolute path on the Mac. You can also drop a folder or file
-  on the window outside a dedicated drop target. The Bridge still adds dropped folders as
-  projects, terminals paste paths, and Explorer folders offer Copy.
+- **Open in IDE…** (⌘O, **File › Open in IDE…** or the palette) lists your projects and the folders
+  you opened lately. Type part of a name, use ↑ and ↓ to move, Enter to open and Esc to cancel.
+  **Browse…**, always the last row, opens the Mac's own folder chooser: the folder opens in the IDE
+  without being added as a project. **Open in IDE** in the Bridge sidebar takes a path you type, too.
+- You can also drop a folder or file on the window outside a dedicated drop target. The Bridge still
+  adds dropped folders as projects, terminals paste paths, and Explorer folders offer Copy.
 - `open_workspace` keeps a file or folder in the current session if it belongs there,
   including in a worktree. Otherwise the closest registered project wins, then Atlas for
   its own files and notes. Opening an Atlas file or note shows Home without starting

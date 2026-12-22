@@ -36,11 +36,13 @@ pub struct PaletteItem {
     pub shortcut: Option<SharedString>,
     /// Shown, but it cannot run now.
     pub disabled: bool,
+    /// Listed whatever is typed: the way on when nothing matches.
+    pub always: bool,
 }
 
 impl PaletteItem {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, section: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), section: section.into(), detail: None, shortcut: None, disabled: false }
+        Self { id: id.into(), label: label.into(), section: section.into(), detail: None, shortcut: None, disabled: false, always: false }
     }
 }
 
@@ -56,7 +58,7 @@ pub type Ranked = Vec<(SharedString, Vec<(usize, Vec<Range<usize>>)>)>;
 /// Best match first, and sections in the order of their best match; everything in its given order
 /// for an empty query.
 pub fn rank(items: &[PaletteItem], query: &str) -> Ranked {
-    let mut found: Vec<(usize, FuzzyMatch)> = items.iter().enumerate().filter_map(|(i, item)| Some((i, fuzzy_match(query, &item.label)?))).collect();
+    let mut found: Vec<(usize, FuzzyMatch)> = items.iter().enumerate().filter_map(|(i, item)| Some((i, fuzzy_match(query, &item.label).or_else(|| item.always.then(FuzzyMatch::default))?))).collect();
     // Of equal matches the shorter label is the closer one. The sort is stable for the rest.
     if !query.trim().is_empty() {
         found.sort_by_key(|(i, m)| (std::cmp::Reverse(m.score), items[*i].label.len()));
@@ -127,6 +129,12 @@ impl CommandPalette {
         let mut this = Self { items, ranked: Vec::new(), selected: None, query, overlays: overlays.clone(), open: None, scroll: ScrollHandle::new(), _subscriptions: [typed, closed, released] };
         this.refresh(cx);
         this
+    }
+
+    /// What its field says while it is empty.
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.query.update(cx, |query, cx| query.set_placeholder(text, window, cx));
     }
 
     /// Replaces what it offers. The query stays.
@@ -257,7 +265,7 @@ impl Render for CommandPalette {
             }))
             .child(div().flex_none().p(px(s.md)).border_b_1().border_color(p.border.subtle.hsla()).child(SearchInput::new(&self.query).size(crate::ControlSize::Lg)))
             .child(if rows.is_empty() {
-                EmptyState::new("No matching commands").into_any_element()
+                EmptyState::new("Nothing matches").into_any_element()
             } else {
                 v_flex().flex_1().min_h_0().px(px(s.sm)).pb(px(s.sm)).child(ScrollArea::new("palette-results").track(&self.scroll).children(rows)).into_any_element()
             });
@@ -293,6 +301,14 @@ mod tests {
         let ranked = rank(&items, "");
         assert_eq!([0, 1, 2, 3, 4].map(|i| drawn_index(&ranked, i)), [Some(1), Some(4), Some(2), Some(5), Some(7)]);
         assert_eq!(drawn_index(&ranked, 9), None);
+    }
+
+    #[test]
+    fn what_is_always_there_is_last_when_it_does_not_match() {
+        let row = |id: &'static str, always| PaletteItem { always, ..PaletteItem::new(id, id, "One") };
+        let items = [row("Browse", true), row("site", false), row("desk", false)];
+        assert_eq!(labels(&items, &rank(&items, "site")), ["site", "Browse"]);
+        assert_eq!(labels(&items, &rank(&items, "zzz")), ["Browse"]);
     }
 
     #[test]

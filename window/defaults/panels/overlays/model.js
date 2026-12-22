@@ -4,6 +4,7 @@
 export const OPENS = {
   open_file: { quick_open: true },
   find_file: { find_open: true },
+  open_folder: { folder_open: true },
   new_menu: { new_menu_open: true },
   new_session: { new_menu_open: true },
   show_files: { ide_open: true, ide_tab: "explorer" },
@@ -51,6 +52,7 @@ export const COMMANDS = {
   "IDE and files": [
     ["open_file", "Quick open…", "A session, a project or a file by its name", "cmd-p"],
     ["find_file", "Go to file…", "Any file of the project by its name, and a line of it", ""],
+    ["open_folder", "Open in IDE…", "A project, or any folder of this Mac", "cmd-o"],
     ["show_files", "Show files", "The project's file tree", "shift-cmd-e"],
     ["search_project", "Search in project…", "Text in the project's files", "shift-cmd-f"],
     ["files_reveal_active", "Reveal active file in Files", "", ""],
@@ -136,6 +138,20 @@ export function quickItems(state) {
   ];
 }
 
+/** What "Open in IDE…" opens: the projects, the folders opened lately, and any other. */
+export function folderItems({ workspaces }) {
+  const projects = projectsOf(workspaces).filter((one) => one.cwd);
+  const known = new Set(projects.map((one) => one.cwd));
+  return [
+    ...projects.map((one) => item(`browse:${one.cwd}`, nameOf(one), "Projects", one.cwd)),
+    ...(workspaces.recent_folders ?? []).filter((one) => one.path && !one.missing && !known.has(one.path)).map((one) => item(`folder:${one.path}`, one.label, "Recent folders", one.path)),
+    { ...item(BROWSE, "Browse…", "Another folder", "Choose it in the Mac's own window"), always: true },
+  ];
+}
+
+/** The row that opens the Mac's own chooser. */
+export const BROWSE = "browse";
+
 /** What choosing an item of either list asks the core for; `null`: it is an action's or `OPENS`'. */
 export function jump(id) {
   const [, kind, target] = /^(session|project|tab|file):(.*)$/s.exec(id) ?? [];
@@ -158,7 +174,8 @@ export const lineTab = ({ desk, tabs }) => (tabs?.items ?? []).find((tab) => tab
 /** What the core's focus, moved by a shortcut or a menu, opens here. */
 export function opensFor(widget, target = "") {
   if (widget === "palette") return { "": "palette_open", open_file: "quick_open" }[target] ?? "";
-  if (widget === "picker" && ["", "new", "choose", "new_session", "new_chat", "open_folder", "add_project"].includes(target)) return "new_menu_open";
+  if (widget === "picker" && target === "open_folder") return "folder_open";
+  if (widget === "picker" && ["", "new", "choose", "new_session", "new_chat", "add_project"].includes(target)) return "new_menu_open";
   return "";
 }
 

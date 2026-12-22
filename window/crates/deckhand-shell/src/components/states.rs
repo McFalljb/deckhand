@@ -472,9 +472,12 @@ fn inline_edit() -> StateDescriptor {
 }
 
 fn palette() -> StateDescriptor {
-    StateDescriptor::new("PaletteState", "PaletteState", vec![], |_, window, cx| {
+    StateDescriptor::new("PaletteState", "PaletteState", vec![optional(text("placeholder"))], |arguments, window, cx| {
         let overlays = overlays(window, cx)?;
         let palette = cx.new(|cx| CommandPalette::new(ACTIONS.iter().map(PaletteItem::from).collect(), &overlays, window, cx));
+        if let Some(placeholder) = as_text(given(arguments, 0)) {
+            palette.update(cx, |palette, cx| palette.set_placeholder(placeholder, window, cx));
+        }
         let on_run = Slot::default();
         let told = on_run.clone();
         let subscription = window.subscribe(&palette, cx, move |_, PaletteEvent::Run(id), window, cx| tell(&told, &[ComponentCallbackArgument::String(id.to_string())], window, cx));
@@ -491,7 +494,7 @@ fn palette() -> StateDescriptor {
         });
         Ok(Box::new(PaletteSlot { palette, on_run, _subscriptions: Rc::new([subscription, closed]) }))
     })
-    .with_documentation("What a `CommandPalette` offers: every action, until `set_items` says otherwise.")
+    .with_documentation("What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed.")
     .with_methods(vec![
         StateMethodDescriptor::new::<PaletteSlot>("open", "(): void", |slot, _, window, cx| {
             slot.palette.update(cx, |palette, cx| palette.open(window, cx));
@@ -500,13 +503,14 @@ fn palette() -> StateDescriptor {
         reads::<PaletteSlot>("is_open", "(): boolean", |slot, cx| ComponentDataValue::Boolean(slot.palette.read(cx).is_open())),
         StateMethodDescriptor::new::<PaletteSlot>(
             "set_items",
-            "(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean }[]): void",
+            "(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean }[]): void",
             |slot, args, _, cx| {
                 let item = |one: &ComponentDataValue| {
                     let mut item = PaletteItem::new(string(field(one, "id"), "an item's id")?, string(field(one, "label"), "an item's label")?, string(field(one, "section"), "an item's section")?);
                     item.detail = optional_string(field(one, "detail"), "an item's detail")?;
                     item.shortcut = optional_string(field(one, "shortcut"), "an item's shortcut")?;
                     item.disabled = *field(one, "disabled") == ComponentDataValue::Boolean(true);
+                    item.always = *field(one, "always") == ComponentDataValue::Boolean(true);
                     Ok(item)
                 };
                 let items = list(arg(args, 0), "the items")?.iter().map(item).collect::<anyhow::Result<Vec<_>>>()?;

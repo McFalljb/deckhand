@@ -1258,8 +1258,8 @@ describe("the overlays", () => {
     await open();
     expect(opened()).toEqual([]);
     const [root] = draw();
-    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child"]);
-    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "FormModal", "CommandPalette", "CommandPalette"]);
+    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child", "child"]);
+    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette"]);
     expect(sent).toEqual([]);
     mountedOnce();
   });
@@ -1417,8 +1417,8 @@ describe("the overlays", () => {
       await settle();
       await choose("palette_open", id);
       expect([id, Object.fromEntries(Object.keys(fields).map((field) => [field, ui()[field]]))]).toEqual([id, fields]);
-      setUi({ quick_open: null, new_menu_open: null, find_open: null });
-      layer("quick_open").shown = false;
+      setUi({ quick_open: null, new_menu_open: null, find_open: null, folder_open: null });
+      layer("quick_open").shown = layer("folder_open").shown = false;
       await settle();
     }
     expect(ran).toEqual(["split_right"]);
@@ -1439,7 +1439,30 @@ describe("the overlays", () => {
   test("the core's picker of projects is not the new session's form", async () => {
     await open({}, { ...VIEWS, navigation: { focus_widget: "picker", focus_target: "projects" } });
     expect([opened(), sent, model.opensFor("picker", "projects")]).toEqual([[], [], ""]);
-    for (const target of ["", "new", "choose", "new_session", "new_chat", "open_folder", "add_project"]) expect([target, model.opensFor("picker", target)]).toEqual([target, "new_menu_open"]);
+    for (const target of ["", "new", "choose", "new_session", "new_chat", "add_project"]) expect([target, model.opensFor("picker", target)]).toEqual([target, "new_menu_open"]);
+  });
+
+  test("Open in IDE… opens a project's files, a folder's, or one the Mac's chooser gives", async () => {
+    const workspaces = { ...VIEWS.workspaces, recent_folders: [{ id: "@1", label: "site", path: "/work/site" }, { id: "@2", label: "gone", path: "/gone", missing: true }, { id: "@3", label: "deckhand", path: REPO }] };
+    const start = async () => {
+      await open({}, { ...VIEWS, workspaces, desk: { ...VIEWS.desk, left_tab: "sessions" }, navigation: { focus_widget: "picker", focus_target: "open_folder" } });
+      sent.length = 0;
+    };
+    await start();
+    expect(opened()).toEqual(["folder_open"]);
+    expect(layer("folder_open").items.map((item: any) => [item.section, item.label, item.always ?? false])).toEqual([["Projects", "deckhand", false], ["Recent folders", "site", false], ["Another folder", "Browse…", true]]);
+    await choose("folder_open", `browse:${REPO}`);
+    expect([sent, ui()]).toEqual([[{ type: "set_focus", widget: "" }], { ide_open: true, ide_tab: "explorer", ide_root: REPO }]);
+    for (const [picked, id, path] of [[null, "folder:/work/site", "/work/site"], ["/me/new", "browse", "/me/new"], [null, "browse", ""]] as const) {
+      chosen = picked;
+      await start();
+      await choose("folder_open", id);
+      expect([id, of("open_workspace"), ui().ide_open === true]).toEqual([id, path ? [{ type: "open_workspace", path }] : [], path !== ""]);
+    }
+    await start();
+    answers.open_workspace = () => ({ ok: false, error: "Your home folder is no workspace" });
+    await choose("folder_open", "folder:/work/site");
+    expect([ui().ide_open, toasts.at(-1)]).toEqual([undefined, ["Your home folder is no workspace", "danger"]]);
   });
 
   test("a shortcut's focus opens its layer, and is given back before what was chosen runs", async () => {

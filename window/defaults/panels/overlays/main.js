@@ -7,8 +7,8 @@ import {
 } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
-import { browseButton } from "../modals/folder.js";
-import { HARNESSES, OPENS, canName, canTell, defaultHarness, findPlan, installed, isFirstRun, isTab, jump, launch, lineTab, opensFor, paletteItems, projectsOf, quickItems } from "./model.js";
+import { browseButton, chooseFolder } from "../modals/folder.js";
+import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, findPlan, folderItems, installed, isFirstRun, isTab, jump, launch, lineTab, opensFor, paletteItems, projectsOf, quickItems } from "./model.js";
 import { agents, mainFolder } from "./setup.js";
 
 /** A session's name, as the core takes it. */
@@ -57,6 +57,7 @@ export default class Overlays extends View {
     this.layers = {
       palette_open: PaletteState.new(),
       quick_open: PaletteState.new(),
+      folder_open: PaletteState.new("Open a project or a folder"),
       find_open: OverlayState.new("modal"),
       new_menu_open: OverlayState.new("modal"),
       welcome: OverlayState.new("modal"),
@@ -70,6 +71,7 @@ export default class Overlays extends View {
     this.items = {
       palette_open: watch((s) => (s.ui.palette_open ? paletteItems(s) : null), same),
       quick_open: watch((s) => (s.ui.quick_open ? quickItems(s) : null), same),
+      folder_open: watch((s) => (s.ui.folder_open ? folderItems(s) : null), same),
     };
     this.offered = {};
 
@@ -200,6 +202,21 @@ export default class Overlays extends View {
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
     else run(/** @type {import("deckhand").ActionId} */ (id));
+  }
+
+  /** Shows a project's files, or a folder's that is no project, in the IDE. */
+  chooseToBrowse(id, cx) {
+    // the Mac's chooser is the click's own to ask for: before anything is waited for
+    if (id === BROWSE) chooseFolder(cx, (path) => void this.browse(path));
+    void this.closed("folder_open");
+    const [, kind, path] = /^(browse|folder):(.*)$/s.exec(id) ?? [];
+    if (kind === "browse") setUi({ ...OPENS.show_files, ide_root: path });
+    else if (kind === "folder") void this.browse(path);
+  }
+
+  /** The core remembers the folder, and says where it belongs. */
+  async browse(path) {
+    if ((await send({ type: "open_workspace", path })).ok) setUi({ ...OPENS.show_files, ide_root: null });
   }
 
   // ---- a file by its name ----
@@ -527,7 +544,7 @@ export default class Overlays extends View {
 
   render() {
     Promise.resolve().then(() => this.sync());
-    const { palette_open, quick_open } = this.layers;
+    const { palette_open, quick_open, folder_open } = this.layers;
     // each is nothing at all while it is closed, and so is what holds them
     return Stack.new()
       .absolute()
@@ -535,6 +552,7 @@ export default class Overlays extends View {
       .child(this.welcome())
       .child(this.finder())
       .child(CommandPalette.new(palette_open).on_run((id) => void this.choose("palette_open", id)))
-      .child(CommandPalette.new(quick_open).on_run((id) => void this.choose("quick_open", id)));
+      .child(CommandPalette.new(quick_open).on_run((id) => void this.choose("quick_open", id)))
+      .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)));
   }
 }

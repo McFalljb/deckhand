@@ -110,18 +110,18 @@ declare module "deckhand-ui" {
    */
   export const InlineEditState: { (label: string, value: string): InlineEditState; new: (label: string, value: string) => InlineEditState };
   /**
-   * What a `CommandPalette` offers: every action, until `set_items` says otherwise.
+   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed.
    */
   export interface PaletteState { readonly __gpuiComponentState: unique symbol;
     open(): void;
     is_open(): boolean;
-    set_items(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean }[]): void;
+    set_items(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean; always?: boolean }[]): void;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * What a `CommandPalette` offers: every action, until `set_items` says otherwise.
+   * What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed.
    */
-  export const PaletteState: { (): PaletteState; new: () => PaletteState };
+  export const PaletteState: { (placeholder?: string): PaletteState; new: (placeholder?: string) => PaletteState };
   /**
    * Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty; so does `close()`, with every layer over it. `dismiss()` ends this one alone and asks nothing.
    */

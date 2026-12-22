@@ -3,7 +3,7 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use gpui_kit::{Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
+use gpui_kit::{ExternalPaths, FileDropEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point};
 
 use super::*;
 
@@ -43,11 +43,28 @@ const DIALOGS: &str = r#"[
   ui.CommandPalette.new(this.palette).on_run((id, cx) => { this.said = id; cx.notify(); }),
 ]"#;
 
+/// A tree of a thousand files, of which it draws those around the ones in view, and a menu at the pointer.
+const TREE: &str = r#"ui.Stack.new().size_full()
+  .child(ui.SearchInput.new(this.find).on_down(() => this.tree.focus()))
+  .child(ui.TreeList.new(this.tree, "Files").keys(["cmd-n"]).rows(1000, this.first)
+    .on_range((first, end, cx) => { this.first = Math.max(0, first - 5); this.end = end + 5; cx.notify(); })
+    .on_key((key, typed, cx) => { this.said = `${key} ${typed}`; if (key === "end") this.tree.reveal(999); cx.notify(); })
+    .on_menu((x, y, cx) => { this.menu.open([{ id: "new", label: "New file", icon: "file" }], x, y); cx.notify(); })
+    .children(Array.from({ length: Math.min(1000, this.end) - this.first }, (_, at) => this.first + at).map((at) =>
+      ui.TreeRow.new(`row${at}`, `file ${at}`, "file", ...(at < 2 ? [this.tree] : [])).depth(1).note("in src").letter("M").ink("warning").cursor(at === 2).drag(`/p/${at}`)
+        .on_click(({ modifiers }, cx) => { this.said = `click ${at} ${modifiers.platform}`; cx.notify(); })
+        .on_menu((x, y, cx) => { this.menu.open([{ id: "off", label: "Not now", disabled: true }, { id: `open ${at}`, label: "Open", shortcut: "enter" }, { id: "trash", label: "Move to Trash", danger: true, separated: true }], x, y); cx.notify(); })
+        .on_drop((paths, copy, cx) => { this.said = `${paths} on ${at} ${copy}`; cx.notify(); }))))
+  .child(ui.ContextMenu.new(this.menu).on_run((id, cx) => { this.said = `ran ${id}`; cx.notify(); }))
+  .child(ui.DropArea.new("drop").on_drop(() => {}).h(20).child(text("drop here")))
+  .child(text(`said ${this.said}. rows ${this.first} to ${this.end}.`))"#;
+
 const INIT: &str = r#"
   this.name = ui.InputState.new("Name", "nightly"); this.find = ui.InputState.new("Search"); this.notes = ui.TextAreaState.new("Notes", "two\nlines"); this.code = ui.CodeEditorState.new("markdown", "What to do", "Two\nlines");
   this.pick = ui.SelectState.new(["a", "b"], ["First", "Second"], "a"); this.edit = ui.InlineEditState.new("Title", "deckhand"); this.said = '';
   this.table = ui.TableState.new(["Run", "Took"], [200, 90], ["Took"]); this.table.set_rows([{ id: "1", cells: ["First", { text: "2 s", sort: 2 }] }, { id: "2", cells: ["Second", { text: "11 s", sort: 11 }] }]);
   this.modal = ui.OverlayState.new("modal"); this.sheet = ui.OverlayState.new("sheet"); this.confirm = ui.OverlayState.new("modal"); this.palette = ui.PaletteState.new();
+  this.tree = ui.TreeState.new(); this.tree.set_dragged(["/p/0", "/p/1"]); this.menu = ui.MenuState.new(); this.first = 0; this.end = 10;
   this.find.on("change", (_, cx) => cx.notify());
   this.open = watch((s) => s.jobs.open ?? 'none');"#;
 
@@ -90,7 +107,11 @@ impl Rig {
     }
 
     pub(super) fn press(&mut self, x: f32, y: f32) {
-        let (button, position) = (MouseButton::Left, point(px(x), px(y)));
+        self.press_with(MouseButton::Left, x, y);
+    }
+
+    fn press_with(&mut self, button: MouseButton, x: f32, y: f32) {
+        let position = point(px(x), px(y));
         self.cx
             .update_window(self.window, |_, window, cx| {
                 window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }), cx);
@@ -98,6 +119,26 @@ impl Rig {
             })
             .unwrap();
         self.settle();
+    }
+
+    /// Each with a draw after it, as they come from the system.
+    fn events(&mut self, events: impl IntoIterator<Item = PlatformInput>) {
+        for event in events {
+            self.cx.update_window(self.window, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+            self.settle();
+        }
+    }
+
+    /// Drags what is at one height to another.
+    fn carry(&mut self, from: f32, to: f32) {
+        let [from, near, to] = [from, from + 6., to].map(|y| point(px(300.), px(y)));
+        let (button, held) = (MouseButton::Left, Some(MouseButton::Left));
+        self.events([
+            PlatformInput::MouseDown(MouseDownEvent { button, position: from, click_count: 1, ..Default::default() }),
+            PlatformInput::MouseMove(MouseMoveEvent { position: near, pressed_button: held, ..Default::default() }),
+            PlatformInput::MouseMove(MouseMoveEvent { position: to, pressed_button: held, ..Default::default() }),
+            PlatformInput::MouseUp(MouseUpEvent { button, position: to, click_count: 1, ..Default::default() }),
+        ]);
     }
 
     pub(super) fn key(&mut self, key: &'static str) {
@@ -109,11 +150,11 @@ impl Rig {
 
 #[test]
 fn every_component_draws_from_a_script() {
-    let used = [CONTROLS, SHELLS, SETTINGS, DIALOGS].concat();
+    let used = [CONTROLS, SHELLS, SETTINGS, DIALOGS, TREE].concat();
     for one in crate::components::registry(false).descriptors() {
         assert!(used.contains(&format!("ui.{}.new(", one.name())), "{} is not drawn here", one.name());
     }
-    for (name, body) in [("controls", CONTROLS), ("shells", SHELLS), ("settings", SETTINGS)] {
+    for (name, body) in [("controls", CONTROLS), ("shells", SHELLS), ("settings", SETTINGS), ("tree", TREE)] {
         let (mut rig, _gpu) = drawn(&panel(INIT, body));
         assert_eq!(rig.problems(), json!({}), "{name}");
         assert!(!rig.tree("page").contains("\nerror: "), "{}", rig.tree("page"));
@@ -147,6 +188,60 @@ fn a_press_reaches_the_script_and_a_dialog_takes_its_keys() {
         assert!(tree.contains(said), "{open} {keys}: {tree}");
         assert_eq!(rig.problems(), json!({}));
     }
+}
+
+#[test]
+fn a_tree_has_the_keyboard_for_its_rows_and_a_menu_at_the_pointer() {
+    let (mut rig, _gpu) = drawn(&panel(INIT, TREE));
+    let said = |rig: &mut Rig, what: &str| {
+        let tree = rig.tree("page");
+        assert!(tree.contains(&format!("said {what}.")), "{what}: {tree}");
+        assert_eq!(rig.problems(), json!({}));
+    };
+    rig.press(300., 12.);
+    rig.key("down"); // from the filter into the tree
+    rig.key("x");
+    said(&mut rig, "x x");
+    rig.key("shift-up");
+    said(&mut rig, "shift-up ");
+    if cfg!(target_os = "macos") {
+        rig.key("cmd-n");
+        said(&mut rig, "cmd-n ");
+    }
+    // a row that is dragged onto another, one with all that is chosen, and files of the Finder
+    let row = |at: f32| 28. + 24. * at + 12.;
+    rig.carry(row(3.), row(5.));
+    said(&mut rig, "/p/3 on 5 false");
+    rig.carry(row(0.), row(4.));
+    said(&mut rig, "/p/0,/p/1 on 4 false");
+    let position = point(px(300.), px(row(6.)));
+    let finder = [FileDropEvent::Entered { position, paths: ExternalPaths(["/d/pic.png".into()].into_iter().collect()) }, FileDropEvent::Pending { position }, FileDropEvent::Submit { position }];
+    rig.events(finder.map(PlatformInput::FileDrop));
+    said(&mut rig, "/d/pic.png on 6 false");
+    // a row far away is drawn once it is in view, with those around it
+    assert!(rig.tree("page").contains("rows 0 to "));
+    rig.key("end");
+    assert!(rig.tree("page").contains("to 1005."), "{}", rig.tree("page"));
+    rig.settle();
+    rig.picture("tree-end");
+    rig.press(300., 400.);
+    assert!(rig.tree("page").contains("said click 9"), "{}", rig.tree("page"));
+
+    let menu = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().top().is_some());
+    rig.press_with(MouseButton::Right, 300., 400.);
+    assert!(menu(&mut rig));
+    rig.picture("menu");
+    rig.key("down"); // past the one that cannot run
+    rig.key("enter");
+    assert!(!menu(&mut rig));
+    assert!(rig.tree("page").contains("said ran open 9"), "{}", rig.tree("page"));
+    // it gave the keyboard back, and Escape closes one without running anything
+    rig.key("y");
+    said(&mut rig, "y y");
+    rig.press_with(MouseButton::Right, 300., 400.);
+    rig.key("escape");
+    assert!(!menu(&mut rig));
+    said(&mut rig, "y y");
 }
 
 #[test]

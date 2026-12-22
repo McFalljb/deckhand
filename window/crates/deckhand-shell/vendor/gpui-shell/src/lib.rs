@@ -81,7 +81,7 @@ pub mod components;
 pub(crate) mod dependencies;
 pub mod dock;
 mod drag_paths;
-pub use drag_paths::DraggedPaths;
+pub use drag_paths::{DraggedPaths, DraggedPathsPreview}; // DECKHAND: the preview too
 pub(crate) mod engine;
 pub(crate) mod entities;
 pub(crate) mod error;

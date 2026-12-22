@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
-use deckhand_shell::{Chosen, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
+use deckhand_shell::{Chosen, Copied, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
@@ -181,6 +181,16 @@ impl HostApi for Host {
             });
         })
         .detach();
+    }
+
+    fn copy_files(&self, paths: Vec<String>, cx: &mut App) {
+        let app = self.app.borrow().clone();
+        cx.defer(move |cx| drop(app.update(cx, |app, cx| app.machine().clipboard_set_files(&paths, cx))));
+    }
+
+    fn copied_files(&self, heard: Copied, cx: &mut App) {
+        let app = self.app.borrow().clone();
+        cx.defer(move |cx| heard(app.update(cx, |app, cx| app.machine().clipboard_files(cx)).unwrap_or_default()));
     }
 
     fn run_action(&self, action: &'static ActionSpec, origin: Origin, cx: &mut App) {
@@ -568,7 +578,6 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "markdown_preview" => tab().filter(|t| t.row["kind"] == "markdown").map(|t| json!({ "type": "markdown_view", "tab_id": t.id, "source": !on(t.row, "source") })),
         "markdown_edit" => Some(json!({ "type": "markdown_open", "tab": of_kind("markdown")? })),
         "user_guide" => session.map(|_| json!({ "type": "markdown_open", "guide": true })),
-        "files_reveal_active" => tab().filter(|t| matches!(t.row["kind"].as_str(), Some("editor" | "markdown"))).map(|t| json!({ "type": "files_reveal", "tab": t.id })),
 
         "show_sessions" | "show_files" | "show_jobs" => Some(json!({ "type": "set_left_tab", "tab": id.trim_start_matches("show_") })),
         "show_mods" | "atlas_tab_mods" => Some(json!({ "type": "set_left_tab", "tab": "mods", "keep_layout": true })),

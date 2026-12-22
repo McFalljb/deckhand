@@ -282,6 +282,8 @@ enum Does {
     /// the tools of the project on screen, a page of Settings
     ProjectTools,
     InspectUi,
+    /// something of the Explorer, which draws its own tree: `ui.explorer_ask` says what
+    Explorer(&'static str),
     /// the file of the user's that this action is for opens, once the disk said where it is
     UserFile(String),
 }
@@ -335,6 +337,8 @@ pub struct DeckhandApp {
     files: ProjectFiles,
     /// Counts the times `files` were looked up: only the last one's answer is taken.
     files_gen: u64,
+    /// How often the Explorer was asked for something, so that the same again is another.
+    explorer_asks: u64,
     data_dir: Option<PathBuf>,
     user_files: UserFiles,
     /// the user said yes to closing
@@ -487,6 +491,7 @@ impl DeckhandApp {
                 menus: false,
                 files: ProjectFiles::default(),
                 files_gen: 0,
+                explorer_asks: 0,
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default()),
                 data_dir: setup.data_dir,
                 leaving: false,
@@ -525,6 +530,10 @@ impl DeckhandApp {
     #[cfg(all(feature = "test-hooks", unix))]
     pub fn is_linked(&self) -> bool {
         self.transport.is_some()
+    }
+
+    pub fn machine(&mut self) -> &mut Machine {
+        &mut self.machine
     }
 
     pub fn shell(&self) -> &Entity<Shell> {
@@ -629,11 +638,18 @@ impl DeckhandApp {
             && let Some(focus) = surfaces.read(cx).focus_handle(tab, cx)
         {
             let before = surfaces.read(cx).focus_handle(std::mem::replace(&mut self.focused, tab), cx);
-            // a change is chosen in a list, whose arrow keys go on to the next one
-            let in_a_list = surfaces.read(cx).is_changes(tab) && window.focused(cx).is_some_and(|now| before.is_none_or(|tab| !tab.contains(&now, window)));
+            // a change or a file is chosen in a list, whose arrow keys go on to the next one
+            let in_a_list = deckhand_kit::list_has_focus(window) || surfaces.read(cx).is_changes(tab) && window.focused(cx).is_some_and(|now| before.is_none_or(|tab| !tab.contains(&now, window)));
             if !in_a_list {
                 window.focus(&focus, cx);
             }
+        }
+    }
+
+    /// The tab on screen gets the keyboard, whatever had it.
+    fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.surfaces.as_ref().and_then(|surfaces| surfaces.read(cx).focus_handle(self.focused, cx)) {
+            window.focus(&focus, cx);
         }
     }
 
@@ -707,6 +723,7 @@ impl DeckhandApp {
                 return;
             }
             MenuCommand::About => return self.toast(Tone::Info, os::about(os::app_version()), cx),
+            MenuCommand::LeaveList => return self.in_window(cx, Self::focus_tab),
             MenuCommand::FindReplace => "find_replace",
             MenuCommand::FindNext => "find_next",
             MenuCommand::FindPrevious => "find_prev",
@@ -739,6 +756,8 @@ impl DeckhandApp {
             "edit_ui" => return Some(Does::Gallery),
             "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
+            "files_reveal_active" => return editor.then_some(Does::Explorer("reveal")),
+            "files_collapse_all" | "files_refresh" => return now.project_root().is_some().then_some(Does::Explorer(if id == "files_refresh" { "refresh" } else { "collapse" })),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
             // (nothing comes up: the preview stays, and the keyboard where it is)
@@ -825,6 +844,12 @@ impl DeckhandApp {
             // (the core has no focus for that page: Settings takes the field back once it is there)
             Does::ProjectTools => {
                 let partial = serde_json::Map::from_iter([("settings_open".into(), true.into()), ("settings_page".into(), "project_tools".into())]);
+                self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
+            }
+            Does::Explorer(what) => {
+                self.explorer_asks += 1;
+                let ask = json!({ "what": what, "n": self.explorer_asks });
+                let partial = serde_json::Map::from_iter([("ide_open".into(), true.into()), ("ide_tab".into(), "tree".into()), ("explorer_ask".into(), ask)]);
                 self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
             }
             Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),

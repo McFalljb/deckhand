@@ -8,19 +8,19 @@ use std::{
 };
 
 use deckhand_kit::{
-    ACTIONS, CodeEditor, CommandPalette, CommitOutcome, DataTable, InlineEditEvent, InlineEditRow, OverlayEvent, OverlayId, OverlayKind, Overlays, PaletteEvent, PaletteItem, Select, SelectOption,
-    TableCell, TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
+    ACTIONS, CodeEditor, CommandPalette, CommitOutcome, ContextMenu, DataTable, InlineEditEvent, InlineEditRow, LeaveList, MenuEvent, MenuItem, OverlayEvent, OverlayId, OverlayKind, Overlays,
+    PaletteEvent, PaletteItem, Select, SelectOption, TableCell, TableColumn, TableRow, TreeScroll, primitives::SelectOptions, shells::DataTableState,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, Global, IntoElement, RenderOnce, Subscription, WeakEntity, Window, WindowId,
+    App, AppContext as _, Context, Entity, EntityId, EntityInputHandler as _, FocusHandle, Focusable as _, Global, IntoElement, RenderOnce, Subscription, WeakEntity, Window, WindowId,
     component::{
         input::{EditorMode, EditorState, InputMode, InputState, TextareaMode, TextareaState},
         select::SelectEvent,
         table::TableEvent,
     },
-    px,
+    point, px,
 };
-use gpui_shell::{ComponentDataValue, ComponentRegistry, ScriptView, StateDescriptor, StateMethodDescriptor};
+use gpui_shell::{ComponentDataValue, ComponentRegistry, DraggedPaths, ScriptView, StateDescriptor, StateMethodDescriptor};
 
 use super::*;
 
@@ -150,6 +150,15 @@ impl Layer {
                     })
                     .ok()?
             }
+            "ContextMenu" => {
+                let menu = request.with_state(state?, |slot: &MenuSlot| slot.menu.clone()).ok()?;
+                request
+                    .with_window_app(|window, cx| {
+                        let overlays = overlays(window, cx).map_err(anyhow::Error::msg)?;
+                        Ok(overlays.read(cx).stack().layers().iter().rposition(|layer| layer.kind == OverlayKind::Menu).filter(|_| menu.read(cx).is_open()))
+                    })
+                    .ok()?
+            }
             "Select" => {
                 let (state, button) = request.with_state(state?, |slot: &SelectSlot| (slot.state.clone(), slot.button.clone())).ok()?;
                 return request.with_window_app(|_, cx| Ok(state.focus_handle(cx) != button)).ok()?.then_some(Self::Popup);
@@ -203,6 +212,22 @@ pub(super) struct InlineEditSlot {
 pub(super) struct PaletteSlot {
     pub palette: Entity<CommandPalette>,
     pub on_run: Slot,
+    _subscriptions: Rc<[Subscription; 2]>,
+}
+
+#[derive(Clone)]
+pub(super) struct MenuSlot {
+    pub menu: Entity<ContextMenu>,
+    pub on_run: Slot,
+    _subscriptions: Rc<[Subscription; 2]>,
+}
+
+/// The keyboard of a tree's rows, where they are, and what is dragged with a chosen one.
+#[derive(Clone)]
+pub(super) struct TreeSlot {
+    pub focus: FocusHandle,
+    pub scroll: TreeScroll,
+    pub dragged: Rc<RefCell<DraggedPaths>>,
     _subscriptions: Rc<[Subscription; 2]>,
 }
 
@@ -287,6 +312,17 @@ fn input(for_mods: bool) -> StateDescriptor {
             StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
                 let value = string(arg(args, 0), "the value")?;
                 state.update(cx, |state, cx| state.set_value(value, window, cx));
+                NOTHING
+            }),
+            StateMethodDescriptor::new::<S>("select_start", "(length: number): void", |state, args, window, cx| {
+                let ComponentDataValue::Number(length) = arg(args, 0) else { anyhow::bail!("select_start(length) takes a number") };
+                // (as an input method does it: the field has no other way to have a part of it selected)
+                state.update(cx, |state, cx| {
+                    let (text, length) = (state.value(), length.max(0.) as usize);
+                    let all = text.encode_utf16().count();
+                    state.replace_and_mark_text_in_range(Some(0..all), &text, Some(0..length.min(all)), window, cx);
+                    state.unmark_text(window, cx);
+                });
                 NOTHING
             }),
         ]
@@ -471,6 +507,97 @@ fn inline_edit() -> StateDescriptor {
     ])
 }
 
+/// The panel being made hears of `layer`'s end, however that came: nothing else would have it draw then.
+fn redrawn_once_closed<T: 'static>(layer: &Entity<T>, is_open: fn(&T) -> bool, cx: &mut App) -> Subscription {
+    let (view, was_open) = (gpui_shell::current_view().map(|view| view.downgrade()), Cell::new(false));
+    cx.observe(layer, move |layer, cx| {
+        let open = is_open(layer.read(cx));
+        if was_open.replace(open)
+            && !open
+            && let Some(view) = &view
+        {
+            view.update(cx, |view, cx| view.refresh(cx)).ok();
+        }
+    })
+}
+
+fn menu() -> StateDescriptor {
+    StateDescriptor::new("MenuState", "MenuState", vec![], |_, window, cx| {
+        let overlays = overlays(window, cx)?;
+        let menu = cx.new(|cx| ContextMenu::new(&overlays, window, cx));
+        let on_run = Slot::default();
+        let told = on_run.clone();
+        let subscription = window.subscribe(&menu, cx, move |_, MenuEvent::Run(id), window, cx| tell(&told, &[ComponentCallbackArgument::String(id.to_string())], window, cx));
+        let closed = redrawn_once_closed(&menu, ContextMenu::is_open, cx);
+        Ok(Box::new(MenuSlot { menu, on_run, _subscriptions: Rc::new([subscription, closed]) }))
+    })
+    .with_documentation("What a `ContextMenu` shows, and where: `open(items, x, y)` with a point of the window, as a press says it.")
+    .with_methods(vec![
+        StateMethodDescriptor::new::<MenuSlot>(
+            "open",
+            "(items: { id: string; label: string; icon?: string; shortcut?: string; checked?: boolean; disabled?: boolean; danger?: boolean; separated?: boolean }[], x: number, y: number): void",
+            |slot, args, window, cx| {
+                let item = |one: &ComponentDataValue| {
+                    let on = |name| *field(one, name) == ComponentDataValue::Boolean(true);
+                    let mut item = MenuItem::new(string(field(one, "id"), "an item's id")?, string(field(one, "label"), "an item's label")?);
+                    item.icon = optional_string(field(one, "icon"), "an item's icon")?.map(|name| format!("icons/{name}.svg").into());
+                    item.shortcut = optional_string(field(one, "shortcut"), "an item's shortcut")?;
+                    (item.checked, item.disabled, item.danger, item.separated) = (on("checked"), on("disabled"), on("danger"), on("separated"));
+                    Ok(item)
+                };
+                let items = list(arg(args, 0), "the items")?.iter().map(item).collect::<anyhow::Result<Vec<_>>>()?;
+                let (ComponentDataValue::Number(x), ComponentDataValue::Number(y)) = (arg(args, 1), arg(args, 2)) else { anyhow::bail!("a menu opens at a point: open(items, x, y)") };
+                slot.menu.update(cx, |menu, cx| menu.open(items, point(px(*x as f32), px(*y as f32)), window, cx));
+                NOTHING
+            },
+        ),
+        reads::<MenuSlot>("is_open", "(): boolean", |slot, cx| ComponentDataValue::Boolean(slot.menu.read(cx).is_open())),
+    ])
+}
+
+fn tree() -> StateDescriptor {
+    StateDescriptor::new("TreeState", "TreeState", vec![], |_, window, cx| {
+        let focus = cx.focus_handle();
+        // its cursor shows only while it has the keyboard
+        let view = gpui_shell::current_view().map(|view| view.downgrade());
+        let redraw = move |cx: &mut App| {
+            if let Some(view) = &view {
+                view.update(cx, |view, cx| view.refresh(cx)).ok();
+            }
+        };
+        let left = redraw.clone();
+        let subscriptions = [window.on_focus_in(&focus, cx, move |_, cx| redraw(cx)), window.on_focus_out(&focus, cx, move |_, _, cx| left(cx))];
+        Ok(Box::new(TreeSlot { focus, scroll: TreeScroll::default(), dragged: Rc::new(RefCell::new(DraggedPaths::new(Vec::new()))), _subscriptions: Rc::new(subscriptions) }))
+    })
+    .with_documentation("The keyboard of a `TreeList`. `leave()` gives it back to the tab on screen; `set_dragged()` says what goes with a chosen row that is dragged (`TreeRow.new`).")
+    .with_methods(vec![
+        StateMethodDescriptor::new::<TreeSlot>("focus", "(): void", |slot, _, window, cx| {
+            window.focus(&slot.focus, cx);
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<TreeSlot>("is_focused", "(): boolean", |slot, _, window, _| Ok(ComponentDataValue::Boolean(slot.focus.is_focused(window)))).with_readonly(true),
+        StateMethodDescriptor::new::<TreeSlot>("leave", "(): void", |_, _, _, cx| {
+            cx.defer(|cx| cx.dispatch_action(&LeaveList));
+            NOTHING
+        }),
+        reads::<TreeSlot>("bounds", "(): { scrolled: number; x: number; y: number; width: number; height: number }", |slot, _| {
+            let bounds = slot.scroll.bounds();
+            let sides = [("scrolled", slot.scroll.offset()), ("x", bounds.origin.x), ("y", bounds.origin.y), ("width", bounds.size.width), ("height", bounds.size.height)];
+            ComponentDataValue::Object(sides.map(|(side, at)| (side.into(), ComponentDataValue::Number(f64::from(f32::from(at))))).into())
+        }),
+        StateMethodDescriptor::new::<TreeSlot>("reveal", "(row: number): void", |slot, args, _, _| {
+            let ComponentDataValue::Number(row) = arg(args, 0) else { anyhow::bail!("reveal(row) takes a row's place") };
+            slot.scroll.reveal(row.max(0.) as usize);
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<TreeSlot>("set_dragged", "(paths: string[]): void", |slot, args, _, _| {
+            let paths = list(arg(args, 0), "the paths")?.iter().map(|path| Ok(string(path, "a path")?.to_string().into())).collect::<anyhow::Result<Vec<_>>>()?;
+            slot.dragged.replace(DraggedPaths::new(paths));
+            NOTHING
+        }),
+    ])
+}
+
 fn palette() -> StateDescriptor {
     StateDescriptor::new("PaletteState", "PaletteState", vec![], |_, window, cx| {
         let overlays = overlays(window, cx)?;
@@ -478,17 +605,7 @@ fn palette() -> StateDescriptor {
         let on_run = Slot::default();
         let told = on_run.clone();
         let subscription = window.subscribe(&palette, cx, move |_, PaletteEvent::Run(id), window, cx| tell(&told, &[ComponentCallbackArgument::String(id.to_string())], window, cx));
-        // its panel hears of its end, however that came: nothing else would have it draw then
-        let (view, was_open) = (gpui_shell::current_view().map(|view| view.downgrade()), Cell::new(false));
-        let closed = cx.observe(&palette, move |palette, cx| {
-            let open = palette.read(cx).is_open();
-            if was_open.replace(open)
-                && !open
-                && let Some(view) = &view
-            {
-                view.update(cx, |view, cx| view.refresh(cx)).ok();
-            }
-        });
+        let closed = redrawn_once_closed(&palette, CommandPalette::is_open, cx);
         Ok(Box::new(PaletteSlot { palette, on_run, _subscriptions: Rc::new([subscription, closed]) }))
     })
     .with_documentation("What a `CommandPalette` offers: every action, until `set_items` says otherwise.")
@@ -611,7 +728,7 @@ pub(super) fn register(registry: &mut ComponentRegistry, for_mods: bool) {
     }
     states.push(table());
     if !for_mods {
-        states.extend([inline_edit(), palette(), overlay()]);
+        states.extend([inline_edit(), palette(), menu(), tree(), overlay()]);
     }
     for state in states {
         registry.register_state(state).expect("the states are well formed");

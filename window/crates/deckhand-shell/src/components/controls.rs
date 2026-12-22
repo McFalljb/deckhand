@@ -8,7 +8,7 @@ use gpui_kit::{
     AnyElement, App, Div, Entity, FontWeight,
     component::{
         Disableable as _, Sizable as _, h_flex,
-        input::{EditorState, InputState, TextareaState},
+        input::{EditorState, InputState, MoveDown, TextareaState},
         v_flex,
     },
     div,
@@ -162,7 +162,10 @@ fn input(mut this: Input, mut built: Built) -> anyhow::Result<AnyElement> {
         this = this.clearable(built.on("clearable"));
     }
     this = this.size(control_size(built.text("size"))).disabled(built.request.disabled()).invalid(built.on("invalid"));
-    built.finish_in_box(this)
+    match built.handler("on_down")? {
+        Some(down) => built.finish_in_box(div().capture_action(move |_: &MoveDown, window, cx| down.call(&[], window, cx)).child(this)),
+        None => built.finish_in_box(this),
+    }
 }
 
 fn input_methods() -> Vec<MethodDescriptor> {
@@ -170,6 +173,7 @@ fn input_methods() -> Vec<MethodDescriptor> {
         method("prefix", "Something at its start: an icon.", vec![element("element")]),
         switch("clearable", "Shows a button that empties it."),
         switch("invalid", "Outlines it as holding a value that cannot be saved. Say why beside it."),
+        handler("on_down", "(cx: Context) => void", "Runs on ↓ in it: give the keyboard to the list under it."),
     ])
 }
 

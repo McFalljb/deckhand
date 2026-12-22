@@ -49,6 +49,23 @@ declare module "deckhand" {
    */
   export function pickFolder(): Promise<string | null>;
 
+  /** Puts files on the clipboard, as the Finder's Copy does: it pastes them, and a text field their paths. Not for a mod. */
+  export function copyFiles(paths: readonly string[]): void;
+
+  /** The files on the clipboard, those of `copyFiles()` or the Finder's: their whole paths, none when it holds other things. Not for a mod. */
+  export function copiedFiles(): Promise<string[]>;
+
+  export interface FileStamp {
+    /** Which file it is: the same wherever it is moved, another for one that took its place. */
+    readonly file: string;
+    /** How it stands: another once it was written to, of a folder at any depth. `null`: a folder with too much in it to say. */
+    readonly state: string | null;
+    readonly empty: boolean;
+  }
+
+  /** What each file or folder is and how it stands now, to tell later whether it is that one still and as it was; `null` where there is nothing. Not for a mod. */
+  export function fileStamps(paths: readonly string[]): Promise<Array<FileStamp | null>>;
+
   /** Times in milliseconds: the last one, and what the last 128 were. `count` and `slow_count` are of all since the window opened. */
   export interface PerfStats {
     readonly p50_ms: number;

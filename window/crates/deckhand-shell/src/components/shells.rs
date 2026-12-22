@@ -2,13 +2,13 @@
 
 use deckhand_kit::{
     Badge, ConfirmModal, Crumb, DataTable, Density, EmptyState, FormModal, FormSheet, InspectorPanel, InspectorSection, ListDetailShell, SettingRow, SettingsGroup, SettingsNavItem, SettingsShell,
-    WorkspacePage,
+    TreeList, TreeRow, WorkspacePage,
 };
-use gpui_kit::{Entity, component::input::InputState, div, prelude::*, px};
-use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, MethodDescriptor};
+use gpui_kit::{AppContext as _, Entity, component::input::InputState, div, prelude::*, px};
+use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, DraggedPaths, DraggedPathsPreview, MethodDescriptor};
 
 use super::{
-    states::{InlineEditSlot, OverlaySlot, PaletteSlot, TableSlot},
+    states::{InlineEditSlot, MenuSlot, OverlaySlot, PaletteSlot, TableSlot, TreeSlot},
     *,
 };
 
@@ -327,6 +327,126 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 let slot = built.state::<PaletteSlot>(0)?;
                 slot.on_run.replace(built.handler("on_run")?);
                 built.finish_in_box(slot.palette)
+            },
+        ),
+        component(
+            "ContextMenu",
+            "A menu at the pointer: what can be done with the thing that was pressed. Draw it anywhere in the panel: it shows while its state is open.",
+            vec![state("state", "MenuState")],
+            vec![handler("on_run", "(id: string, cx: Context) => void", "Runs with the chosen item's id; the menu has closed.")],
+            |built| {
+                let slot = built.state::<MenuSlot>(0)?;
+                slot.on_run.replace(built.handler("on_run")?);
+                built.finish_in_box(slot.menu)
+            },
+        ),
+        component(
+            "DropArea",
+            "Its children, with files to be dropped anywhere on them, over what the window draws there too. It fills the space there is.",
+            vec![text("id")],
+            vec![files_dropped()],
+            |mut built| {
+                let dropped = built.handler("on_drop")?;
+                let tint = built.themed(|_, cx| drop_tint(cx).opacity(0.5))?;
+                let over = takes_files(div().id(built.arg_text(0)).absolute().inset_0(), dropped, tint);
+                let children = built.request.take_children()?;
+                built.finish(div().relative().size_full().children(children).child(over))
+            },
+        ),
+        component(
+            "TreeList",
+            "The box around the rows of a tree, which has the keyboard for all of them. It fills the space there is.",
+            vec![state("state", "TreeState"), text("label")],
+            vec![
+                method("rows", "How many rows there are; its children are those from `first` on, a page of them.", vec![number("count"), number("first")]),
+                handler("on_range", "(first: number, end: number, cx: Context) => void", "Runs when rows are in view that are not among its children, with those that are in view: draw a page around them."),
+                method("keys", "The shortcuts it takes from the window's own while it has the keyboard: `[\"cmd-n\", \"cmd-backspace\"]`.", vec![texts("keys")]),
+                handler("on_key", "(key: string, typed: string, cx: Context) => void", "Runs for every key while the list has the keyboard, `down` or `shift-cmd-z`, with what it types, if anything. The Edit menu's items come as their keys. While a field in the list has it, only `escape` comes."),
+                handler("on_menu", "(x: number, y: number, cx: Context) => void", "Runs when the right button is pressed beside the rows, with the place in the window."),
+                files_dropped(),
+            ],
+            |mut built| {
+                let slot = built.state::<TreeSlot>(0)?;
+                let mut this = TreeList::new("tree", &slot.focus, &slot.scroll, built.arg_text(1)).keys(as_texts(built.call("keys").and_then(|call| given(call, 0))).join(" "));
+                if let Some(handler) = built.handler("on_key")? {
+                    this = this.on_key(move |key, typed, window, cx| handler.call(&[key, typed].map(|text| ComponentCallbackArgument::String(text.into())), window, cx));
+                }
+                if let Some(handler) = built.handler("on_menu")? {
+                    this = this.on_menu(at_point(handler));
+                }
+                let dropped = built.handler("on_drop")?;
+                if let Some(rows) = built.call("rows") {
+                    let rows = [0, 1].map(|at| as_number(given(rows, at)).unwrap_or_default().max(0.) as usize);
+                    this = this.rows(rows[0], rows[1]);
+                }
+                if let Some(handler) = built.handler("on_range")? {
+                    this = this.on_range(move |rows, window, cx| handler.call_unasked(&[rows.start, rows.end].map(|row| ComponentCallbackArgument::Number(row as f64)), window, cx));
+                }
+                let tint = built.themed(|_, cx| drop_tint(cx))?;
+                let this = this.dress(move |this| takes_files(this, dropped, tint)).children(built.request.take_children()?);
+                built.finish(div().flex_1().min_h_0().w_full().child(this))
+            },
+        ),
+        component(
+            "TreeRow",
+            "One file or folder of a tree, 24 px high: a chevron, its icon, its name, git's word on it, and `⋯` while it is pointed at. `chosen`, its list's state: dragged, all that `set_dragged()` says goes with it.",
+            vec![text("id"), text("name"), text("icon"), optional(state("chosen", "TreeState"))],
+            vec![
+                method("folder", "It is a folder, open or not.", vec![Arg::new("open", ArgumentSchema::Boolean)]),
+                method("depth", "How many folders it is in.", vec![number("depth")]),
+                method("ink", "The colour of its name and its letter by meaning: git's.", vec![one_of("ink", INKS)]),
+                method("note", "Muted, after its name: where it is.", vec![text("text")]),
+                method("letter", "Git's letter for it.", vec![text("letter")]),
+                switch("dot", "Something in it changed."),
+                selected(),
+                switch("cursor", "The keyboard is on it."),
+                switch("faded", "Git ignores it, or it was cut."),
+                switch("busy", "Shows that its work is running."),
+                method("field", "What is in the place of its name: an `Input` for another.", vec![element("element")]),
+                method("drag", "It can be dragged, as this path.", vec![text("path")]),
+                on_click(),
+                handler("on_menu", "(x: number, y: number, cx: Context) => void", "Runs when its right button or its `⋯` is pressed, with the place in the window."),
+                files_dropped(),
+            ],
+            |mut built| {
+                let mut this = TreeRow::new(built.arg_text(0), built.arg_text(1), icon(&built.arg_text(2)))
+                    .depth(built.number("depth").unwrap_or_default().max(0.) as usize)
+                    .selected(built.request.selected())
+                    .dot(built.on("dot"))
+                    .cursor(built.on("cursor"))
+                    .faded(built.on("faded"))
+                    .busy(built.on("busy"));
+                if built.call("folder").is_some() {
+                    this = this.folder(built.on("folder"));
+                }
+                if let Some(name) = built.text("ink") {
+                    this = this.ink(built.themed(|_, cx| ink(&name, cx))?);
+                }
+                if let Some(note) = built.text("note") {
+                    this = this.note(note);
+                }
+                if let Some(letter) = built.text("letter") {
+                    this = this.letter(letter);
+                }
+                if let Some(field) = built.element("field")? {
+                    this = this.field(field);
+                }
+                if let Some(handler) = built.handler("on_menu")? {
+                    this = this.on_menu(at_point(handler));
+                }
+                let (click, dropped) = (built.request.on_click(), built.handler("on_drop")?);
+                let chosen = match built.arg(3) {
+                    Some(tree) => Some(built.request.with_state(tree, |slot: &TreeSlot| slot.dragged.borrow().clone())?),
+                    None => None,
+                };
+                let dragged = chosen.or_else(|| Some(DraggedPaths::new(vec![built.text("drag")?.to_string().into()]))).filter(|dragged| !dragged.paths().is_empty());
+                let tint = built.themed(|_, cx| drop_tint(cx))?;
+                built.finish_in_box(this.dress(move |this| {
+                    let this = this
+                        .when_some(click, |this, click| this.on_click(move |event, window, cx| click.invoke(event, window, cx)))
+                        .when_some(dragged, |this, dragged| this.on_drag(dragged, |paths, from, _, cx| cx.new(|_| DraggedPathsPreview::new(paths, from))));
+                    takes_files(this, dropped, tint)
+                }))
             },
         ),
         component(

@@ -17,10 +17,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window};
+use gpui_kit::{AnyElement, App, Div, ExternalPaths, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, Styled, Window};
 use gpui_shell::{
     ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument, ComponentCallback, ComponentCallbackArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload,
-    ComponentRegistry, ConstructorDescriptor, FrozenComponentRegistry, MaterializeRequest, MethodDescriptor,
+    ComponentRegistry, ConstructorDescriptor, DraggedPaths, FrozenComponentRegistry, MaterializeRequest, MethodDescriptor,
     anyhow::{self, Context as _},
 };
 
@@ -285,6 +285,42 @@ impl Handler {
 }
 
 // ---- the theme's names ----
+
+/// Files that are dropped on it: rows of a tree, or the Finder's.
+fn files_dropped() -> MethodDescriptor {
+    handler(
+        "on_drop",
+        "(paths: string[], copy: boolean, cx: Context) => void",
+        "Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: ⌥ was held.",
+    )
+}
+
+/// Has `element` take files, and show that it does while they are over it.
+fn takes_files(element: Stateful<Div>, handler: Option<Handler>, tint: Hsla) -> Stateful<Div> {
+    let Some(handler) = handler else { return element };
+    let outside = handler.clone();
+    let tell = |handler: &Handler, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut App| {
+        // (the box the rows are in would hear of it too)
+        cx.stop_propagation();
+        let paths = paths.iter().map(|path| ComponentCallbackArgument::String(path.to_string_lossy().into_owned())).collect();
+        handler.call(&[ComponentCallbackArgument::Array(paths), ComponentCallbackArgument::Boolean(window.modifiers().alt)], window, cx);
+    };
+    element
+        .drag_over::<DraggedPaths>(move |style, _, _, _| style.bg(tint))
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tint))
+        .on_drop(move |dragged: &DraggedPaths, window, cx| tell(&handler, dragged.paths(), window, cx))
+        .on_drop(move |dragged: &ExternalPaths, window, cx| tell(&outside, dragged.paths(), window, cx))
+}
+
+fn drop_tint(cx: &App) -> Hsla {
+    use deckhand_kit::KitThemeExt as _;
+    cx.kit().palette().accent.subtle.hsla()
+}
+
+/// Tells a handler where in the window it was pressed.
+fn at_point(handler: Handler) -> impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static {
+    move |at, window, cx| handler.call(&[at.x, at.y].map(|side| ComponentCallbackArgument::Number(f32::from(side).into())), window, cx)
+}
 
 const SPACES: &[&str] = &["none", "xxs", "xs", "sm", "md", "lg", "xl", "xxl"];
 const TONES: &[&str] = &["neutral", "accent", "success", "warning", "danger", "info"];

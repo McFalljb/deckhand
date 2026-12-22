@@ -43,6 +43,8 @@ pub enum MenuCommand {
     FindNext,
     FindPrevious,
     About,
+    /// The keyboard goes from a list back to the tab on screen.
+    LeaveList,
     /// `ProtectedHostLayer::emergency_reset`.
     EmergencyReset,
 }
@@ -116,6 +118,7 @@ pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, r
     on_window_command::<FindPrevious>(cx, "find_prev", MenuCommand::FindPrevious);
     on_window_command::<ShowSettingsTab>(cx, "settings_tab", MenuCommand::Run(action("settings").expect("it is in ACTIONS")));
     cx.on_action(|_: &About, cx| command(cx, MenuCommand::About));
+    cx.on_action(|_: &deckhand_kit::LeaveList, cx| command(cx, MenuCommand::LeaveList));
     cx.on_action(|_: &EmergencyUiReset, cx| command(cx, MenuCommand::EmergencyReset));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());

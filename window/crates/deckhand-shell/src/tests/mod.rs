@@ -29,6 +29,7 @@ struct FakeWindow {
     ran: RefCell<Vec<&'static str>>,
     mounted: RefCell<Vec<SurfaceMount>>,
     choosers: RefCell<Vec<Chosen>>,
+    copied: RefCell<Vec<String>>,
 }
 
 impl SurfaceHost for FakeWindow {
@@ -49,6 +50,14 @@ impl HostApi for FakeWindow {
 
     fn pick_folder(&self, chosen: Chosen, _: &mut App) {
         self.choosers.borrow_mut().push(chosen);
+    }
+
+    fn copy_files(&self, paths: Vec<String>, _: &mut App) {
+        *self.copied.borrow_mut() = paths;
+    }
+
+    fn copied_files(&self, heard: Copied, _: &mut App) {
+        heard(self.copied.borrow().clone());
     }
 }
 
@@ -508,6 +517,29 @@ fn a_mod_asks_for_no_folder() {
     rig.settle();
     assert!(rig.pane("tidy", "main").contains("the mod tidy may not ask for a folder"), "{}", rig.pane("tidy", "main"));
     assert_eq!(rig.host.choosers.borrow().len(), 0);
+}
+
+#[test]
+fn a_panel_copies_files_and_asks_which_they_are_and_a_mod_does_not() {
+    let folder = TempDir::new().unwrap();
+    let file = folder.path().join("a.txt");
+    fs::write(&file, "one").unwrap();
+    let file = file.to_str().unwrap();
+    let init = format!(
+        "this.said = ''; this.ask = async () => {{ try {{ deckhand.copyFiles(['{file}']); const files = await deckhand.copiedFiles(); const [stamp, none] = await deckhand.fileStamps([...files, '/no/such']); this.said = `${{files}} ${{typeof stamp.file}} ${{stamp.empty}} ${{none}}`; }} catch (e) {{ this.said = String(e); }} cx.notify(); }};"
+    );
+    let source = panel(&init, "div().id('all').size_full().on_click(() => void this.ask()).child(text(this.said))");
+    let mut rig = Rig::new(&in_slot("own", "work", &source), &[]);
+    rig.press(600., 400.);
+    rig.settle();
+    assert!(rig.tree("own").contains(&format!("{file} string false null")), "{}", rig.tree("own"));
+
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.press(600., 400.);
+    rig.settle();
+    assert!(rig.pane("tidy", "main").contains("the mod tidy may not see or copy files"), "{}", rig.pane("tidy", "main"));
+    assert!(rig.host.copied.borrow().is_empty());
 }
 
 #[test]

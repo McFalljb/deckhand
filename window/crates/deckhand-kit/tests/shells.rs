@@ -15,8 +15,8 @@ use std::{
 
 use deckhand_kit::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyBinding, KeyUpEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
     component::input::{EditorState, InputState, TextareaState},
     div, point, px, size,
 };
@@ -1105,18 +1105,19 @@ fn a_hairline_parts_the_list_from_the_detail() {
 struct CodePage {
     code: Entity<EditorState>,
     readonly: bool,
+    disabled: bool,
 }
 
 impl Render for CodePage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(CodeEditor::new(&self.code).accessibility_label("Code").fill().readonly(self.readonly))
+        div().size_full().child(CodeEditor::new(&self.code).accessibility_label("Code").fill().readonly(self.readonly).disabled(self.disabled))
     }
 }
 
 #[test]
 fn a_code_editor_edits_wraps_and_finds() {
     let long = format!("one two one\n{}", "word ".repeat(400));
-    let mut h = Harness::open(move |window, cx| CodePage { code: CodeEditor::state("", long, true, window, cx), readonly: false });
+    let mut h = Harness::open(move |window, cx| CodePage { code: CodeEditor::state("", long, true, window, cx), readonly: false, disabled: false });
     let rows = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).content_height_f64());
     let wraps = |h: &mut Harness<CodePage>| h.update(|p, _, cx| CodeEditor::soft_wrap(&p.code, cx));
     let first = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).value().lines().next().unwrap().to_owned());
@@ -1147,9 +1148,111 @@ fn a_code_editor_edits_wraps_and_finds() {
 
 #[test]
 fn a_code_editor_to_read_takes_no_edit() {
-    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "kept", false, window, cx), readonly: true });
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "kept", false, window, cx), readonly: true, disabled: false });
     h.settle();
     h.update(|p, window, cx| p.code.update(cx, |code, cx| code.focus(window, cx)));
     h.keys("x");
     assert_eq!(h.update(|p, _, cx| (p.code.read(cx).value(), CodeEditor::soft_wrap(&p.code, cx))), ("kept".into(), false));
+}
+
+gpui_kit::actions!(shells_test, [AppFind, AppReplace, AppSplit, AppWrap]);
+
+/// The window's menus as `menubar::install` has them: shortcuts of no context, bound after the kit's own.
+fn menu_keys(h: &mut Harness<CodePage>) -> Rc<RefCell<Vec<&'static str>>> {
+    let ran = Rc::<RefCell<Vec<&'static str>>>::default();
+    h.cx.update(|cx| {
+        cx.bind_keys([KeyBinding::new("cmd-f", AppFind, None), KeyBinding::new("alt-cmd-f", AppReplace, None), KeyBinding::new("cmd-d", AppSplit, None), KeyBinding::new("alt-z", AppWrap, None)]);
+        let on = |name| {
+            let ran = ran.clone();
+            move || ran.borrow_mut().push(name)
+        };
+        let (find, replace, split, wrap) = (on("find"), on("replace"), on("split"), on("wrap"));
+        cx.on_action(move |_: &AppFind, _| find());
+        cx.on_action(move |_: &AppReplace, _| replace());
+        cx.on_action(move |_: &AppSplit, _| split());
+        cx.on_action(move |_: &AppWrap, _| wrap());
+    });
+    h.settle();
+    ran
+}
+
+#[test]
+fn a_code_editors_keys_are_its_own_before_the_menus() {
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", true, window, cx), readonly: false, disabled: false });
+    let ran = menu_keys(&mut h);
+    let text = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).value());
+    let search = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).search_session().clone());
+    let focus = |h: &mut Harness<CodePage>| h.update(|p, window, cx| p.code.update(cx, |code, cx| code.focus(window, cx)));
+
+    // with the keyboard elsewhere they are the menus'
+    h.keys("cmd-f alt-cmd-f cmd-d alt-z");
+    assert_eq!(ran.take(), ["find", "replace", "split", "wrap"]);
+    assert!(!search(&mut h).is_active());
+
+    focus(&mut h);
+    h.keys("cmd-d cmd-d x");
+    assert_eq!(text(&mut h), "x two x");
+    h.keys("cmd-z escape alt-z");
+    assert!(!h.update(|p, _, cx| CodeEditor::soft_wrap(&p.code, cx)));
+
+    // the field of the search is typed in, and has the same keys
+    h.keys("cmd-right cmd-f");
+    h.keys("backspace t w");
+    let now = search(&mut h);
+    assert!(now.is_active() && !now.replace_mode);
+    assert_eq!((now.query.as_str(), now.matcher.len()), ("tw", 1));
+    h.keys("cmd-f o");
+    assert_eq!(search(&mut h).query.as_str(), "o", "again: what is there is selected");
+    h.keys("alt-cmd-f");
+    assert!(search(&mut h).replace_mode);
+    h.keys("escape");
+    assert!(!search(&mut h).is_active());
+    h.keys("alt-cmd-f");
+    assert!(search(&mut h).is_active() && search(&mut h).replace_mode, "from the text too");
+    h.keys("escape");
+    assert_eq!((text(&mut h), ran.take()), ("one two one".into(), vec![]), "none of it was the menus', or typed in the text");
+
+    // and none of them is the editor's under a prompt of the window's, whatever has the focus
+    h.cx.update_window(h.window, |_, window, cx| {
+        cx.set_prompt_builder(gpui_kit::fallback_prompt_renderer);
+        drop(window.prompt(gpui_kit::PromptLevel::Info, "Sure?", None, &["Yes"], cx));
+        cx.reset_prompt_builder();
+    })
+    .unwrap();
+    focus(&mut h);
+    h.keys("cmd-f");
+    assert_eq!((search(&mut h).is_active(), ran.take()), (false, vec!["find"]));
+}
+
+#[test]
+fn a_disabled_code_editor_has_no_find_and_no_wrap() {
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "one two one", true, window, cx), readonly: false, disabled: false });
+    let now = |h: &mut Harness<CodePage>| {
+        h.update(|p, _, cx| {
+            let code = p.code.read(cx);
+            (code.search_session().is_active(), CodeEditor::soft_wrap(&p.code, cx), code.selections().len(), code.value())
+        })
+    };
+    let (wrap, find) = (point(px(24.), px(14.)), point(px(70.), px(14.)));
+    let press = |h: &mut Harness<CodePage>, at| h.mouse(at, at, |_, _, _| {});
+    // the buttons are where they are pressed
+    press(&mut h, find);
+    press(&mut h, wrap);
+    assert_eq!(now(&mut h), (true, false, 1, "one two one".into()));
+
+    let still = (false, false, 1, "one two one".into());
+    h.update(|p, _, cx| {
+        p.disabled = true;
+        cx.notify();
+    });
+    h.settle();
+    assert_eq!(now(&mut h), still, "a search that was open is closed");
+    press(&mut h, find);
+    assert_eq!(now(&mut h), still);
+    press(&mut h, wrap);
+    assert_eq!(now(&mut h), still);
+    // with the keyboard in it, however it came there; `cmd-shift-f` is the library's replace
+    h.update(|p, window, cx| p.code.update(cx, |code, cx| code.focus(window, cx)));
+    h.keys("cmd-f alt-cmd-f cmd-shift-f cmd-d cmd-d alt-z x");
+    assert_eq!(now(&mut h), still);
 }

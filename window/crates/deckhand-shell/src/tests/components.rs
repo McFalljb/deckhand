@@ -406,7 +406,7 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
     assert_eq!(rig.problems(), json!({}));
     let shows = |rig: &mut Rig, what: &str| assert!(rig.tree("page").contains(what), "{what}: {}", rig.tree("page"));
     shows(&mut rig, "<a = 1> true false true heard false");
-    let mut step = |rig: &mut Rig, n: u32| rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("step".into(), n.into())]), cx));
+    let step = |rig: &mut Rig, n: u32| rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("step".into(), n.into())]), cx));
     step(&mut rig, 1);
     shows(&mut rig, "<b = 2> false false true");
     step(&mut rig, 2);
@@ -423,7 +423,7 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_job_is_edited_in_the_place_of_its_details() {
-    let gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
+    let _gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
     let shipped = ["panel.json", "main.js", "form.js", "note.js", "words.js", "ask.js"].map(|name| {
         let path = format!("panels/jobs/{name}");
         let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
@@ -442,18 +442,17 @@ fn a_job_is_edited_in_the_place_of_its_details() {
     let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len());
     let note = "---\nid: a1\nschedule: manual\n---\n# Morning review\n\n## Prompt\nRead the list, and say what is new.\n\n- one\n- two\n";
     rig.press(1092., 74.); // Edit
-    let mut answered = 0;
-    for (asks, data) in [
+    let answers = [
         ("job_list", json!({ "jobs": [{ "id": "a1", "path": "/n/a1.md" }] })),
         ("doc_open", json!({ "doc_id": 1, "text": note })),
         ("doc_reload", json!({})),
         ("doc_open", json!({ "doc_id": 1, "text": note })),
-    ] {
+    ];
+    for (answered, (asks, data)) in answers.into_iter().enumerate() {
         let sent = rig.host.sent.borrow().clone();
         assert_eq!((sent.len(), sent[answered].1.command()["type"].clone()), (answered + 1, json!(asks)));
         rig.update(|shell, _, _| shell.reply(sent[answered].0, &json!({ "ok": true, "data": data }).to_string()));
         rig.settle();
-        answered += 1;
     }
     rig.picture("jobs-edit");
     assert_eq!((rig.problems(), layers(&mut rig)), (json!({}), 0), "it is no dialog");
@@ -474,5 +473,14 @@ fn a_job_is_edited_in_the_place_of_its_details() {
     let sent = rig.sent();
     assert_eq!((sent.len(), &sent[4]["type"], &sent[4]["path"]), (5, &json!("job_save"), &json!("/n/a1.md")));
     assert_eq!(sent[4]["text"], json!(note.replace("Read the", "xRead the")));
+
+    // Cancel while it is saved asks; the save that goes through ends the edit, and the question with it
+    rig.press(1078., 80.);
+    assert_eq!(layers(&mut rig), 1);
+    let save = rig.host.sent.borrow().last().unwrap().0;
+    rig.update(|shell, _, _| shell.reply(save, &json!({ "ok": true, "data": { "path": "/n/a1.md" } }).to_string()));
+    rig.settle();
+    assert_eq!(layers(&mut rig), 0);
+    assert!(!rig.tree("jobs").contains("ConfirmModal"));
     assert_eq!(rig.problems(), json!({}));
 }

@@ -211,7 +211,8 @@ fn icon_button_without_tooltip() -> ComponentDescriptor {
 }
 
 /// `for_mods`: only what stays in the place it is given. A dropdown's list and a tooltip are drawn over
-/// the window, where a [`crate::surface::Marked`] does not clip them.
+/// the window, where a [`crate::surface::Marked`] does not clip them; a code editor's find has tooltips
+/// and the menus of its fields.
 pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
     let mut all = vec![
         component("Stack", "Children in a column, with the theme's spacing.", vec![], spacing_methods(), |built| boxed(built, |_, _| v_flex())),
@@ -439,7 +440,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
         }),
     ];
     if for_mods {
-        all.retain(|one| !matches!(one.name(), "Select" | "Tooltip"));
+        all.retain(|one| !matches!(one.name(), "CodeEditor" | "Select" | "Tooltip"));
     }
     all
 }

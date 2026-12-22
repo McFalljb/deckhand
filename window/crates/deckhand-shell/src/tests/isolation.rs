@@ -138,7 +138,6 @@ fn a_mod_takes_no_focus_and_hears_of_nothing_outside() {
     let (_, said) = tried(&[
         "return ui.InputState.new('a').focus()",
         "return ui.TextAreaState.new('a').focus()",
-        "return ui.CodeEditorState.new('').focus()",
         "return gpuiKit.InputState.new('a').focus()",
         "return cx.focus_handle().focus()",
         "return div().id('a').on_mouse_down_out(() => {})",
@@ -150,7 +149,7 @@ fn a_mod_takes_no_focus_and_hears_of_nothing_outside() {
     for said in takes {
         assert!(said.starts_with("TypeError"), "{said}");
     }
-    assert!(takes[5..].iter().all(|said| said.contains("not available to a mod")), "{takes:?}");
+    assert!(takes[4..].iter().all(|said| said.contains("not available to a mod")), "{takes:?}");
 }
 
 #[test]
@@ -287,7 +286,6 @@ const FOR_MODS: &[(&str, &str)] = &[
     ("Input", "ui.Input.new(this.name).clearable()"),
     ("SearchInput", "ui.SearchInput.new(this.name)"),
     ("TextArea", "ui.TextArea.new(this.notes).height(60)"),
-    ("CodeEditor", "ui.CodeEditor.new(this.code).height(120)"),
     ("Switch", "ui.Switch.new('s').label('x').on_change(() => {})"),
     ("Checkbox", "ui.Checkbox.new('c').label('x').on_change(() => {})"),
     ("Tabs", "ui.Tabs.new('t', ['One', 'Two', 'Three', 'Four', 'Five', 'Six']).on_select(() => {})"),
@@ -302,6 +300,19 @@ const FOR_MODS: &[(&str, &str)] = &[
     ("SettingRow", "ui.SettingRow.new('r', 'x', ui.Switch.new('s')).on_revert(() => {})"),
     ("DataTable", "ui.DataTable.new(this.table, 'x')"),
 ];
+
+/// Its find has tooltips and fields with menus of their own, which no slot clips: it is the window's alone.
+#[test]
+fn a_mod_has_no_code_editor() {
+    for (name, make) in [("CodeEditor", "CodeEditor.new(CodeEditorState.new())"), ("CodeEditorState", "CodeEditorState.new()")] {
+        assert!(!crate::components::registry(true).descriptors().any(|one| one.name() == name), "{name}");
+        let mut rig = with_pane(&format!("import {{ {name} }} from \"deckhand-ui\";\n{}", main(&format!("this.made = {make};"), "text('drawn')")));
+        let shown = rig.pane("tidy", "main");
+        assert!(shown.starts_with("failed: ") && shown.contains(name), "{name}: {shown}");
+    }
+    let (_, said) = tried(&["return typeof ui.CodeEditor", "return typeof ui.CodeEditorState", "return typeof ui.TextArea"]);
+    assert_eq!(said, ["got undefined", "got undefined", "got function"]);
+}
 
 /// The menu of a field is the system's own on some platforms, in no picture of the window. But the press
 /// that opens it moves the cursor first, and one that opens nothing does not.
@@ -390,7 +401,7 @@ fn nothing_a_mod_draws_is_drawn_or_opened_outside_its_slot() {
     }
 
     let page = panel("", &format!("div().size_full().relative().child({BOX}.child(deckhand.ModSlot.new('a', {{ mod: 'tidy', pane: 'main' }})))"));
-    let init = "this.name = ui.InputState.new('Name', 'some txet'); this.notes = ui.TextAreaState.new('Notes', 'some txet'); this.code = ui.CodeEditorState.new('markdown', '', 'some txet'); this.table = ui.TableState.new(['Run', 'Took'], [200, 90]); this.table.set_rows([{ id: '1', cells: ['a', 'b'] }]);";
+    let init = "this.name = ui.InputState.new('Name', 'some txet'); this.notes = ui.TextAreaState.new('Notes', 'some txet'); this.table = ui.TableState.new(['Run', 'Took'], [200, 90]); this.table.set_rows([{ id: '1', cells: ['a', 'b'] }]);";
     let (mut rig, gpu) = components::drawn(&page);
     for (name, source) in FOR_MODS {
         rig.mods(json!([a_mod("tidy", name, &[("main.js", &main(init, &format!("div().size_full().child({source})")))])]));

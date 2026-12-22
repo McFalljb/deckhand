@@ -13,7 +13,7 @@ use gpui_kit::{
         self as gc, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Size, WindowExt as _,
         button::{ButtonCustomVariant, ButtonVariants as _},
         h_flex,
-        input::{EditorState, GutterStyle, InputState, RopeExt as _, TextareaState},
+        input::{EditorState, GutterStyle, InputState, Replace, RopeExt as _, Search, TextareaState},
         notification::Notification,
         scroll::ScrollableElement as _,
         select::SelectState,
@@ -430,11 +430,23 @@ actions!(deckhand_code_editor, [ToggleWrap, SelectNextOccurrence]);
 
 const CODE_CONTEXT: &str = "DeckhandCodeEditor";
 
-/// The keys of a [`CodeEditor`] beside the library's own (find, undo, indent).
+/// The keys of a [`CodeEditor`] that are other things outside it. The window's menus bind their shortcuts
+/// later and to no context, which the keymap puts before any binding of a context: in an editor these
+/// are taken before the keymap is asked.
 pub(crate) fn init(cx: &mut App) {
-    let on = Some(CODE_CONTEXT);
-    let next = if cfg!(target_os = "macos") { "cmd-d" } else { "ctrl-d" };
-    cx.bind_keys([KeyBinding::new("alt-z", ToggleWrap, on), KeyBinding::new(next, SelectNextOccurrence, on)]);
+    let (find, replace, next) = if cfg!(target_os = "macos") { ("cmd-f", "alt-cmd-f", "cmd-d") } else { ("ctrl-f", "ctrl-alt-f", "ctrl-d") };
+    let keys = [KeyBinding::new(find, Search, None), KeyBinding::new(replace, Replace, None), KeyBinding::new(next, SelectNextOccurrence, None), KeyBinding::new("alt-z", ToggleWrap, None)];
+    cx.intercept_keystrokes(move |event, window, cx| {
+        // (the path to a prompt of the window's may lead through what is under it)
+        if window.has_active_prompt() || !event.context_stack.iter().any(|context| context.contains(CODE_CONTEXT)) {
+            return;
+        }
+        if let Some(key) = keys.iter().find(|key| key.match_keystrokes(std::slice::from_ref(&event.keystroke)) == Some(false)) {
+            window.dispatch_action(key.action().boxed_clone(), cx);
+            cx.stop_propagation();
+        }
+    })
+    .detach();
 }
 
 /// Whether each code editor wraps: the library sets that and does not say it.
@@ -573,7 +585,10 @@ impl CodeStatus {
 
 impl RenderOnce for CodeEditor {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = self.state;
+        let (state, disabled) = (self.state, self.disabled);
+        if disabled && state.read(cx).search_session().is_active() {
+            state.update(cx, |state, cx| state.close_search(cx));
+        }
         // whoever draws this draws it again when what the toolbar says has changed
         let status = window.use_keyed_state(("code-editor", state.entity_id()), cx, |_, cx| {
             cx.observe(&state, |status: &mut CodeStatus, state, cx| {
@@ -610,22 +625,38 @@ impl RenderOnce for CodeEditor {
                 .bg(p.bg.panel.hsla())
                 .text_size(px(t.xs))
                 .text_color(p.text.muted.hsla())
-                .child(Button::new("code-wrap").label("Wrap").ghost().size(ControlSize::Sm).selected(wrap).on_click(move |_, window, cx| Self::set_soft_wrap(&wrapped, !wrap, window, cx)))
-                .child(Button::new("code-find").label("Find").ghost().size(ControlSize::Sm).on_click(move |_, _, cx| found.update(cx, |state, cx| state.open_search(false, cx))))
+                .child(
+                    Button::new("code-wrap")
+                        .label("Wrap")
+                        .ghost()
+                        .size(ControlSize::Sm)
+                        .selected(wrap)
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| Self::set_soft_wrap(&wrapped, !wrap, window, cx)),
+                )
+                .child(Button::new("code-find").label("Find").ghost().size(ControlSize::Sm).disabled(disabled).on_click(move |_, _, cx| found.update(cx, |state, cx| state.open_search(false, cx))))
                 .child(div().flex_1())
                 .child(Badge::new(language))
                 .child(div().flex_none().child(format!("Ln {line}, Col {column}")))
         });
         let focused = state.focus_handle(cx).is_focused(window);
-        let (wrapped, selected) = (state.clone(), state.clone());
+        let (wrapped, selected, searched) = (state.clone(), state.clone(), state.clone());
         v_flex()
             .id(("code-editor-box", state.entity_id()))
             .key_context(CODE_CONTEXT)
-            .on_action(move |_: &ToggleWrap, window, cx| {
-                let on = !Self::soft_wrap(&wrapped, cx);
-                Self::set_soft_wrap(&wrapped, on, window, cx);
+            .map(|this| {
+                if disabled {
+                    // the library's own editor would open its search
+                    return this.capture_action(|_: &Search, _, cx| cx.stop_propagation()).capture_action(|_: &Replace, _, cx| cx.stop_propagation());
+                }
+                this.on_action(move |_: &ToggleWrap, window, cx| {
+                    let on = !Self::soft_wrap(&wrapped, cx);
+                    Self::set_soft_wrap(&wrapped, on, window, cx);
+                })
+                .on_action(move |_: &SelectNextOccurrence, _, cx| Self::select_next_occurrence(&selected, cx))
+                // (from the search's own field, which is not in the library's editor)
+                .on_action(move |_: &Search, _, cx| searched.update(cx, |state, cx| state.open_search(false, cx)))
             })
-            .on_action(move |_: &SelectNextOccurrence, _, cx| Self::select_next_occurrence(&selected, cx))
             .w_full()
             .map(|this| match self.height {
                 Some(height) => this.h(height),
@@ -646,7 +677,7 @@ impl RenderOnce for CodeEditor {
                         .bg(p.bg.input.hsla())
                         .gutter_style(gutter)
                         .when_some(self.label, |editor, label| editor.aria_label(label))
-                        .disabled(self.disabled)
+                        .disabled(disabled)
                         .readonly(self.readonly),
                 ),
             )

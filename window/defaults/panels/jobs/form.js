@@ -32,10 +32,12 @@ export class JobForm {
   /**
    * @param {(id: string, cx: import("gpui-kit").Context) => void} saved
    * @param {(cx: import("gpui-kit").Context) => void} closed  the dialog of a new job
+   * @param {() => void} stopped  the edit in place
    */
-  constructor(saved, closed) {
+  constructor(saved, closed, stopped) {
     this.saved = saved;
     this.closed = closed;
+    this.stopped = stopped;
     this.turn = 0; // of what was begun last: an answer to anything before it is of a draft that is gone
     this.overlay = OverlayState.new("modal"); // of a new job
     this.editing = ""; // the job whose note is edited in place, as the list keys it
@@ -81,6 +83,11 @@ export class JobForm {
     return !same(this.values(), this.first);
   }
 
+  /** Whether to end the edit in place loses something: a change, or what becomes of a save on its way. */
+  unsaved() {
+    return this.editing !== "" && (this.sending || this.dirty());
+  }
+
   changed(cx) {
     this.overlay.set_dirty(this.dirty());
     cx.notify();
@@ -119,6 +126,7 @@ export class JobForm {
     if (this.overlay.is_open()) return;
     this.turn++;
     Object.assign(this, { editing: "", note: null, sending: false });
+    this.stopped();
   }
 
   /** `projects`: each one's folder, name and id. */

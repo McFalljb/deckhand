@@ -68,6 +68,10 @@ export default class Jobs extends View {
     this.form = new JobForm(
       (id, cx) => this.pick(cx, `0:${id}`),
       (cx) => this.letGo(cx),
+      () => {
+        this.leaving = null;
+        if (this.discard.is_open()) this.discard.dismiss(); // there is nothing left to ask about
+      },
     );
     this.discard = OverlayState.new("modal");
     this.leaving = null; // what waits for the answer to it
@@ -151,7 +155,7 @@ export default class Jobs extends View {
     this.wantsNew = asked && (this.wantsNew || !this.asked);
     this.asked = asked;
     if (isOpen(state)) return;
-    if (this.form.editing && !this.form.dirty()) this.form.stop(); // (a draft is there again when the page is)
+    if (this.form.editing && !this.form.unsaved()) this.form.stop(); // (a draft is there again when the page is)
     this.form.drop();
     this.runsAsked = ""; // they are read again when it opens
   }
@@ -237,9 +241,9 @@ export default class Jobs extends View {
     if (widget === "jobs" && target === "new") ask(cx, { type: "set_focus", widget: "" });
   }
 
-  /** Does `go`, which ends the edit of a job: with a draft in it, once the user gave that up. */
+  /** Does `go`, which ends the edit of a job: with a draft in it or a save on its way, once the user gave that up. */
   leave(cx, go) {
-    if (this.form.editing && this.form.dirty()) {
+    if (this.form.unsaved()) {
       this.leaving = go;
       this.discard.open();
     } else {
@@ -439,7 +443,8 @@ export default class Jobs extends View {
   }
 
   question() {
-    return ConfirmModal.new(this.discard, "Discard unsaved changes?", "What you changed in this job is not saved.")
+    const lost = this.form.sending ? "This job is still being saved. That may go through; what you changed since is not saved." : "What you changed in this job is not saved.";
+    return ConfirmModal.new(this.discard, "Discard unsaved changes?", lost)
       .confirm_label("Discard changes")
       .cancel_label("Keep editing")
       .danger()

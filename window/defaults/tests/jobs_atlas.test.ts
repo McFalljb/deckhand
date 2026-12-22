@@ -743,6 +743,87 @@ describe("Jobs", () => {
     expect(form.editing).toBe("");
   });
 
+  test("a change that is undone while it is saved is not lost: leaving asks, and the undo is a change of what was saved", async () => {
+    const ways: [string, () => Promise<void>][] = [
+      ["another job", () => row("Digest, Failed")],
+      ["cancel", () => press("job-form-cancel")],
+      ["a new job", () => press("jobs-new")],
+      ["the page's end", () => press("jobs-close")],
+    ];
+    for (const [way, leave] of ways) {
+      const { disk, path, form } = await editable("A");
+      const write = answers.job_save;
+      await press("job-edit");
+      form.prompt.set_value("B");
+      const answer = hold("job_save");
+      await submit();
+      form.prompt.set_value("A");
+      expect([way, form.dirty(), form.sending]).toEqual([way, false, true]);
+      await leave();
+      expect([way, panel.discard.shown, form.editing]).toEqual([way, true, "0:a1"]);
+      await discard(false);
+      await answer(0, write(everything.at(-1)));
+      await settle();
+      expect([way, Note.readNote(disk[path]).form.prompt, form.editing, form.prompt.value(), form.dirty()]).toEqual([way, "B", "0:a1", "A", true]);
+      answers.job_save = write;
+      await submit();
+      expect([way, Note.readNote(disk[path]).form.prompt, form.editing]).toEqual([way, "A", ""]);
+    }
+
+    // what closes the page under it asks nothing: the undo is there when the page is again
+    const { path, form } = await editable("A");
+    await press("job-edit");
+    form.prompt.set_value("B");
+    const answer = hold("job_save");
+    await submit();
+    form.prompt.set_value("A");
+    setUi({ jobs_open: false });
+    await answer(0, { path });
+    await settle();
+    setUi({ jobs_open: true });
+    await settle();
+    expect([form.editing, form.prompt.value(), form.dirty()]).toEqual(["0:a1", "A", true]);
+
+    // given up while it is saved: whatever the answer is, nobody hears it
+    for (const said of [{ path }, new Error("the disk is full")]) {
+      const { form } = await editable("A");
+      await press("job-edit");
+      form.prompt.set_value("B");
+      const answer = hold("job_save");
+      await submit();
+      form.prompt.set_value("A");
+      await row("Digest, Failed");
+      await discard(true);
+      await answer(0, said);
+      await settle();
+      expect([panel.chosen, form.editing, form.sending, form.refusal, panel.discard.shown]).toEqual(["0:a3", "", false, "", false]);
+    }
+  });
+
+  test("a save that goes through takes the question about its draft with it, one that does not leaves it", async () => {
+    for (const leave of [() => press("job-form-cancel"), () => row("Digest, Failed"), () => press("jobs-new"), () => press("jobs-close")]) {
+      const { path, form } = await editable();
+      await press("job-edit");
+      form.prompt.set_value("Two");
+      let answer = hold("job_save");
+      await submit();
+      await leave();
+      expect([panel.discard.shown, texts().some((text) => text.includes("still being saved"))]).toEqual([true, true]);
+      await answer(0, new Error("the disk is full"));
+      await settle();
+      expect([panel.discard.shown, form.editing, form.sending]).toEqual([true, "0:a1", false]);
+      await discard(false);
+
+      answer = hold("job_save");
+      await submit();
+      await leave();
+      expect(panel.discard.shown).toBe(true);
+      await answer(0, { path });
+      await settle();
+      expect([panel.discard.shown, panel.leaving, form.is_open(), panel.chosen, !!control("job-edit")]).toEqual([false, null, false, "0:a1", true]);
+    }
+  });
+
   test("opened again while its cancel is on its way, the page is drawn", async () => {
     await open(Jobs, { jobs_open: true, jobs_pending: true }, { navigation: { focus_widget: "", left_tab: "sessions" } });
     const answer = hold("set_left_tab");

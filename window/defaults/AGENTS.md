@@ -170,9 +170,9 @@ same way, but it is not trusted as you are:
   hears of what the handler changed. `command`, `run`, `toast`, `Surface` and `ModSlot` are not for it,
   nor are dialogs, page shells, the clipboard and links.
   `setUi` changes the `ui` slice of its own panes only.
-- It cannot take the keyboard: its `InputState`, `TextAreaState` and `CodeEditorState` have no `focus()`. Nor does it draw
+- It cannot take the keyboard: its `InputState` and `TextAreaState` have no `focus()`. Nor does it draw
   or hear of the mouse outside its pane: no `on_mouse_down_out`, no `on_drop`,
-  and nothing that opens over the window: no `Select` or `SelectState` (use `SegmentedControl` or `Tabs`),
+  and nothing that opens over the window: no `Select` or `SelectState` (use `SegmentedControl` or `Tabs`), no `CodeEditor` (use `TextArea`),
   no `Tooltip` and no `tooltip()`. The label of its `IconButton` is for screen readers only.
 - Some of the state is left out: the library, queued answers, the text of diffs, search results.
 

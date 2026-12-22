@@ -4,7 +4,7 @@ import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRo
 import { run } from "deckhand";
 import { meter } from "./meter.js";
 import {
-  ENDS, actionsOf, badgeText, crewCount, crewFacts, crewOf, crewState, elapsedOf, entriesOf, factsOf, fillTone, harnessIcon, inFront, isDone, metaOf, nameOf, panelKind, panelTitle, panesOf,
+  ENDS, actionsOf, badgeText, calledOf, crewCount, crewFacts, crewOf, crewState, elapsedOf, entriesOf, factsOf, fillTone, harnessIcon, inFront, isDone, metaOf, nameOf, panelKind, panelTitle, panesOf,
   rowTone, shellFacts, shellsOf,
 } from "./model.js";
 import { modPane } from "./mods.js";
@@ -231,13 +231,14 @@ const GROUPS = {
 /** A run and, under it, its steps. */
 const workers = (view, cx, agent, entry) => [worker(view, cx, agent, entry), ...entry.steps.flatMap((step) => workers(view, cx, agent, step))];
 
-/** One worker: who, for how long, how it is and what it works on. A click opens its details. */
-function worker(view, cx, agent, { key, row }) {
-  const name = nameOf(row);
+/** One worker: who, for how long, how it is and how full its context is. A click opens its details, and its task. */
+function worker(view, cx, agent, entry) {
+  const { key, row } = entry;
+  const [name, kind] = calledOf(entry);
   const { used, limit, ratio } = crewFacts(row);
   const [tone, status] = crewState(row);
   const elapsed = elapsedOf(row);
-  const meta = metaOf(row);
+  const meta = [kind, metaOf(row)].filter(Boolean).join(" · ");
   const tight = ratio >= 0.8;
   return Row.new()
     .label(`Details for ${name}`)
@@ -265,7 +266,8 @@ function worker(view, cx, agent, { key, row }) {
               .when(meta !== "", (line) => line.child(Text.new(meta).size("sm").ink("muted").flex_1().min_w_0())),
           ),
         )
-        .when(Boolean(row.subtitle), (el) => el.child(Text.new(row.subtitle).size("sm").ink("secondary")))
+        // Claude Code's few words for a worker; the others send the start of its prompt
+        .when(agent.harness === "claude" && Boolean(row.subtitle), (el) => el.child(Text.new(row.subtitle).size("sm").ink("secondary")))
         .when(ratio > 0, (el) =>
           el.child(
             Row.new()

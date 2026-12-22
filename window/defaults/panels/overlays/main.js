@@ -1,0 +1,376 @@
+// What opens over the window: the command palette, Quick Open, the new session form and the first run's
+// welcome. The `ui` slice says which is open; closed, each draws nothing and takes no click.
+
+import { View } from "gpui-kit";
+import {
+  Button, CommandPalette, Divider, FormModal, Icon, Input, InputState, OverlayState, PaletteState, Row, Section, Select, SelectState, Stack, StatusPill, Text, TextArea, TextAreaState,
+} from "deckhand-ui";
+import { command, run, setUi, toast, watch } from "deckhand";
+import { shallow, store } from "../../lib/store.js";
+import { HARNESSES, OPENS, defaultHarness, installed, isFirstRun, isTab, jump, launch, opensFor, paletteItems, projectsOf, quickItems } from "./model.js";
+
+/** A session's name, as the core takes it. */
+const TITLE_MAX = 80;
+
+/**
+ * Sends a command and says why when the core refuses it. What the core wants confirmed it asks itself.
+ * The types are of the last released commands: `new_claude_session` has had its `harness` since.
+ * A handler that calls this answers nothing (`void`): the window refuses a promise from one.
+ * @param {{ type: string; [argument: string]: unknown }} request
+ */
+async function send(request) {
+  const result = await command(/** @type {any} */ (request));
+  if (!result.ok && !result.needs_confirmation) toast(result.error || "The core refused it", "danger");
+  return result;
+}
+
+/** The items of a list are made anew every time: the same words are the same list. */
+const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** @param {string} text @param {"muted" | "warning"} ink */
+const hint = (text, ink = "muted") => Text.new(text).size("sm").ink(ink).wrap();
+const field = (label, control, help) => Stack.new().spacing("xs").child(Text.new(label).weight("medium")).child(control).when(help !== undefined, (stack) => stack.child(help));
+
+export default class Overlays extends View {
+  init(_, cx) {
+    this.cx = cx; // good across an `await`, which a handler's is not
+
+    // each by the field of `ui` that opens it
+    this.layers = {
+      palette_open: PaletteState.new(),
+      quick_open: PaletteState.new(),
+      new_menu_open: OverlayState.new("modal"),
+      welcome: OverlayState.new("modal"),
+    };
+    this.shown = {}; // those this has opened and not seen closed
+    this.seen = { focus: "", left: undefined, explorer: false, ide: false }; // at the last sync()
+    this.asked = false; // for the core's Files tab, which is not on yet
+    this.wanted = watch((s) => ({ palette_open: s.ui.palette_open === true, quick_open: s.ui.quick_open === true, new_menu_open: s.ui.new_menu_open === true, welcome: isFirstRun(s) }), shallow);
+    this.items = {
+      palette_open: watch((s) => (s.ui.palette_open ? paletteItems(s) : null), same),
+      quick_open: watch((s) => (s.ui.quick_open ? quickItems(s) : null), same),
+    };
+    this.offered = {};
+
+    // what the core has moved: a shortcut, a menu item, the sidebar
+    this.focus = watch((s) => opensFor(s.navigation.focus_widget, s.navigation.focus_target) || (s.navigation.focus_widget === "project_search" ? "project_search" : ""));
+    this.leftTab = watch((s) => s.desk.left_tab);
+    this.explorer = watch((s) => s.ui.ide_open === true && (s.ui.ide_tab ?? "explorer") === "explorer");
+    this.ideOpen = watch((s) => s.ui.ide_open === true);
+
+    // a new session
+    this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
+    this.selected = watch((s) => s.workspaces.selected);
+    this.settings = watch((s) => ({ harnesses: s.settings.harnesses, last_harness: s.settings.last_harness }), shallow);
+    this.sessions = watch((s) => s.sessions.open);
+    this.recent = watch((s) => s.workspaces.recent_folders);
+    this.project = SelectState.new([]);
+    this.harness = ""; // "": the default
+    this.folder = InputState.new("~/code/project");
+    this.title = InputState.new("Named by the agent");
+    this.prompt = TextAreaState.new("What should the agent do?");
+    this.address = InputState.new("localhost:3000");
+    for (const state of [this.folder, this.title, this.prompt, this.address]) state.on("change", (_, cx) => this.edited(cx));
+    this.sending = false;
+    /** The pi sessions that started and are still to be told their name and prompt: `{ session, title, prompt }`. */
+    this.starting = [];
+
+    this.welcomeFolder = InputState.new("~/code/project");
+    this.welcomeFolder.on("change", (_, cx) => cx.notify());
+  }
+
+  // ---- opening and closing ----
+
+  /** Brings the layers, and the core's side of them, to what `ui` and the core say. After each draw: a draw changes nothing. */
+  sync() {
+    const was = this.seen;
+    this.seen = { focus: this.focus.value, left: this.leftTab.value, explorer: this.explorer.value, ide: this.ideOpen.value };
+    const { focus, left, explorer, ide } = this.seen;
+
+    if (focus !== was.focus && focus === "project_search") {
+      setUi(OPENS.search_project);
+      this.release(focus);
+    } else if (focus !== was.focus && focus) setUi({ [focus]: true });
+
+    // The core lists files only while its own Files tab is on. So the Explorer turns that on, and off
+    // with the IDE; and when a shortcut or a menu turned it on, the Explorer shows.
+    const files = (tab) => send({ type: "set_left_tab", tab, keep_layout: true });
+    if (explorer && !was.explorer && left !== "files") {
+      this.asked = true;
+      files("files");
+    } else if (!ide && left === "files" && (was.ide || (was.left !== "files" && this.asked))) files("sessions");
+    else if (!ide && left === "files" && was.left !== "files") setUi(OPENS.show_files);
+    if (left === "files") this.asked = false;
+
+    for (const [name, state] of Object.entries(this.layers)) {
+      if (this.shown[name] && !state.is_open()) this.closed(name); // by Escape, or a click beside it
+      const wanted = name === "welcome" ? isFirstRun(store.getState()) : store.getState().ui[name] === true;
+      if (wanted) this.offer(name, state);
+      if (wanted && !this.shown[name]) {
+        this.shown[name] = true;
+        state.open();
+        // the core lists the project's files for a palette of its own
+        if (name === "quick_open" && this.focus.value !== "quick_open") send({ type: "set_focus", widget: "palette:open_file" });
+      } else if (!wanted && this.shown[name]) {
+        // a palette closes by the user alone, and a draft asks them first: until then it is still open
+        const asks = !("close" in state) || (name === "new_menu_open" && this.isDraft());
+        if (asks) setUi({ [name]: true });
+        if ("close" in state) state.close();
+      }
+    }
+
+    this.introduce();
+  }
+
+  /** What a layer has to choose from, when that is not what it has. */
+  offer(name, state) {
+    const items = name === "new_menu_open" ? this.projects.value : this.items[name]?.value;
+    if (!items || same(items, this.offered[name])) return;
+    this.offered[name] = items;
+    if (name !== "new_menu_open") return state.set_items(items);
+    const chosen = this.project.value() ?? String(this.selected.value);
+    this.project.set_options(items);
+    const value = items.some((one) => one.value === chosen) ? chosen : items[0]?.value;
+    if (value) this.project.set_value(value);
+  }
+
+  /** A layer is gone: so is its field, and the core's focus on it. Resolves when the core knows. */
+  closed(name) {
+    this.shown[name] = false;
+    delete this.offered[name];
+    setUi(name === "welcome" ? { welcome_dismissed: true } : { [name]: null });
+    return this.release(name);
+  }
+
+  /** Gives the core's focus back, unless something else has it by now. */
+  async release(name) {
+    if (this.focus.value === name) await send({ type: "set_focus", widget: "" });
+  }
+
+  /** Runs what was chosen, once the palette's focus is given back: an action may take it again. */
+  async choose(name, id) {
+    await this.closed(name);
+    const to = jump(id);
+    if (to) await send(to);
+    else if (Object.hasOwn(OPENS, id)) setUi(OPENS[id]);
+    else run(/** @type {import("deckhand").ActionId} */ (id));
+  }
+
+  // ---- a new session ----
+
+  edited(cx) {
+    this.layers.new_menu_open.set_dirty(this.isDraft());
+    cx.notify();
+  }
+
+  isDraft() {
+    return [this.folder, this.title, this.prompt, this.address].some((state) => state.value().trim() !== "");
+  }
+
+  picked() {
+    return this.harness || defaultHarness(this.settings.value);
+  }
+
+  request() {
+    return launch(store.getState(), Number(this.project.value()), this.picked(), this.address.value().trim());
+  }
+
+  /** Adds a folder as a project; whether it is one now. */
+  async add(path) {
+    const { ok, created_id } = await send({ type: "add_project", cwd: path });
+    return ok ? created_id : 0;
+  }
+
+  async addFolder() {
+    const id = await this.add(this.folder.value().trim());
+    if (!id) return;
+    this.folder.set_value("");
+    this.offer("new_menu_open", this.layers.new_menu_open);
+    this.project.set_value(String(id));
+    this.cx.notify();
+  }
+
+  async start() {
+    const request = this.request();
+    if (!request || this.sending) return;
+    const [harness, title, prompt] = [this.picked(), this.title.value().trim().slice(0, TITLE_MAX), this.prompt.value().trim()];
+    this.sending = true;
+    this.cx.notify();
+    const { ok, created_id } = await send(request);
+    this.sending = false;
+    this.cx.notify();
+    if (!ok) return;
+    this.layers.new_menu_open.commit();
+    if (isTab(harness)) send({ type: "focus_session", session: request.session });
+    else if (harness === "pi") {
+      if (title || prompt) this.starting.push({ session: created_id, title, prompt });
+      this.introduce();
+    } else {
+      // the core holds a prompt until the agent can take it
+      const { active_tab, pi_session_id } = this.open(created_id) ?? {};
+      if (title && pi_session_id) await send({ type: "claude_rename", claude_session_id: pi_session_id, title });
+      if (prompt && active_tab) await send({ type: "claude_prompt", tab_id: active_tab, text: prompt });
+    }
+  }
+
+  open(id) {
+    return (store.getState().sessions.open ?? []).find((one) => one.id === id);
+  }
+
+  /** Tells each pi that is up by now its session's name and prompt: before that nothing reaches it. */
+  introduce() {
+    for (const one of this.starting.splice(0)) {
+      const session = this.open(one.session);
+      if (!session) continue; // closed again
+      if (!session.pi_rename) this.starting.push(one);
+      else {
+        if (one.title) send({ type: "pi_rename", pi_session_id: session.pi_session_id, name: one.title });
+        if (one.prompt) send({ type: "pi_prompt", tab_id: session.active_tab, text: one.prompt });
+      }
+    }
+  }
+
+  harnessRow([id, name, icon]) {
+    const picked = this.picked() === id;
+    const [tone, word] = isTab(id) ? /** @type {const} */ (["success", "Built in"]) : installed((this.settings.value.harnesses ?? []).find((one) => one.id === id));
+    return Row.new()
+      .spacing("sm")
+      .inset("sm", "xs")
+      .label(name)
+      .selected(picked)
+      .disabled(word === "Missing")
+      .on_click((_, cx) => {
+        this.harness = id;
+        cx.notify();
+      })
+      .child(Icon.new(icon).ink(picked ? "accent" : "secondary"))
+      .child(Text.new(name).flex_1())
+      .child(StatusPill.new(tone, word));
+  }
+
+  newSession() {
+    const harness = this.picked();
+    const [, name] = HARNESSES.find(([id]) => id === harness);
+    const request = this.request();
+    const why = !this.project.value() ? "Add a folder first: a session works in a project." : isTab(harness) ? "It opens in a session of the project, and none is open. Start one with an agent first." : `${name} is not installed.`;
+    const add = Row.new()
+      .spacing("sm")
+      .child(Input.new(this.folder).label("Folder to add").flex_1().min_w_0())
+      .child(Button.new("new-add").label("Add folder").icon("plus").disabled(this.folder.value().trim() === "").on_click(() => void this.addFolder()));
+    return FormModal.new(this.layers.new_menu_open, "New session")
+      .description("An agent, a shell or a browser in one of your projects.")
+      .width(560)
+      .submit_label(isTab(harness) ? `Open ${name}` : `Start ${name}`)
+      .submit_disabled(!request)
+      .submitting(this.sending)
+      .on_submit(() => void this.start())
+      .on_close((_, cx) => {
+        for (const state of [this.folder, this.title, this.prompt, this.address]) state.set_value("");
+        this.harness = "";
+        this.closed("new_menu_open");
+        cx.notify();
+      })
+      .child(field("Project", Select.new(this.project).label("Project").placeholder("No project yet").on_change((_, cx) => cx.notify()), add))
+      .child(field("Start with", Stack.new().spacing("xxs").children(HARNESSES.map((one) => this.harnessRow(one)))))
+      .when(!request, (form) => form.child(hint(why, "warning")))
+      .when(harness === "browser", (form) => form.child(field("Address", Input.new(this.address).label("Address"), hint("Empty: a blank tab."))))
+      .when(!isTab(harness), (form) => form.child(field("Title", Input.new(this.title).label("Title"))).child(field("Prompt", TextArea.new(this.prompt).label("Prompt").height(72), hint("Sent when the agent is ready. Optional."))));
+  }
+
+  // ---- the first run ----
+
+  async addFirst(path) {
+    if (await this.add(path)) this.layers.welcome.commit();
+  }
+
+  /** Opens a folder without making it a project. */
+  async look(path) {
+    if ((await send({ type: "open_workspace", path })).ok) this.layers.welcome.commit();
+  }
+
+  welcome() {
+    const path = this.welcomeFolder.value().trim();
+    const harnesses = this.settings.value.harnesses ?? [];
+    const recent = (this.recent.value ?? []).filter((one) => one.path && !one.missing).slice(0, 5);
+    const known = new Set(HARNESSES.map(([id]) => id));
+    return FormModal.new(this.layers.welcome, "Welcome to Deckhand")
+      .description("Add a folder you work in, and start an agent in it.")
+      .width(560)
+      .submit_label("Add project")
+      .submit_disabled(path === "")
+      .on_submit(() => void this.addFirst(path))
+      .on_close((_, cx) => {
+        this.welcomeFolder.set_value("");
+        this.closed("welcome");
+        cx.notify();
+      })
+      .footer_action(
+        Row.new()
+          .spacing("sm")
+          .child(
+            Button.new("welcome-gallery").label("Explore Kit Gallery").variant("ghost").on_click(() => {
+              setUi(OPENS.kit_gallery);
+              this.layers.welcome.close();
+            }),
+          )
+          .child(Button.new("welcome-dismiss").label("Dismiss").variant("ghost").on_click(() => this.layers.welcome.close())),
+      )
+      .child(
+        Section.new("Agents on this Mac")
+          .spacing("xs")
+          .children(
+            harnesses.map((one) =>
+              Row.new()
+                .spacing("sm")
+                .child(Icon.new(known.has(one.id) ? one.id : one.id === "agy" ? "antigravity" : "terminal"))
+                .child(Text.new(one.name || one.id).flex_1())
+                .child(StatusPill.new(...installed(one))),
+            ),
+          )
+          .when(harnesses.length === 0, (section) => section.child(hint("Looking for them…"))),
+      )
+      .child(Divider.new())
+      .child(
+        field(
+          "Folder",
+          Row.new()
+            .spacing("sm")
+            .child(Input.new(this.welcomeFolder).label("Folder").flex_1().min_w_0())
+            .child(
+              Button.new("welcome-open").label("Open folder").icon("folder-open").disabled(path === "").on_click(() => void this.look(path)),
+            ),
+          hint("Add project keeps it in the sidebar. Open folder only looks at its files."),
+        ),
+      )
+      .when(recent.length > 0, (form) =>
+        form.child(
+          Section.new("Recent folders")
+            .spacing("none")
+            .children(
+              recent.map((one) =>
+                Row.new()
+                  .spacing("sm")
+                  .inset("sm", "xs")
+                  .label(`Add ${one.label}`)
+                  .on_click(() => void this.addFirst(one.path))
+                  .child(Icon.new("folder").size("sm").ink("muted"))
+                  .child(Text.new(one.label).flex_none())
+                  .child(Text.new(one.path).size("sm").ink("muted").flex_1().min_w_0().truncate()),
+              ),
+            ),
+        ),
+      );
+  }
+
+  render() {
+    Promise.resolve().then(() => this.sync());
+    const { palette_open, quick_open } = this.layers;
+    // each is nothing at all while it is closed, and so is what holds them
+    return Stack.new()
+      .absolute()
+      .child(this.newSession())
+      .child(this.welcome())
+      .child(CommandPalette.new(palette_open).on_run((id) => void this.choose("palette_open", id)))
+      .child(CommandPalette.new(quick_open).on_run((id) => void this.choose("quick_open", id)));
+  }
+}

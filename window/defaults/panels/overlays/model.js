@@ -1,0 +1,198 @@
+// What the overlays offer, worked out from the core's views: no elements and no commands.
+
+/** What an item does besides the window's own actions: a change of `ui`. */
+export const OPENS = {
+  open_file: { quick_open: true },
+  new_menu: { new_menu_open: true },
+  new_session: { new_menu_open: true },
+  show_files: { ide_open: true, ide_tab: "explorer" },
+  ide_changes: { ide_open: true, ide_tab: "changes" },
+  search_project: { ide_open: true, ide_tab: "search" },
+  ide_close: { ide_open: false },
+  dry_dock: { dry_dock_open: true },
+  handoff: { handoff_open: true },
+  kit_gallery: { kit_gallery: true },
+};
+
+/** The palette by section: an action or a key of `OPENS`, its words, more words, its shortcut in `keys.json`. */
+export const COMMANDS = {
+  Navigation: [
+    ["next_needing_you", "Next needing you", "The next session that waits for you", "alt-cmd-a"],
+    ["prev_needing_you", "Previous needing you", "", "alt-shift-cmd-a"],
+    ["next_session", "Next session", "", "alt-cmd-down"],
+    ["prev_session", "Previous session", "", "alt-cmd-up"],
+    ["deck_view", "Toggle Deck view", "Every open session at once", "shift-cmd-\\"],
+    ["toggle_agent", "Toggle Atlas", "", "cmd-j"],
+    ["show_jobs", "Show jobs", "", ""],
+    ["dry_dock", "Open Dry Docks", "Work across several projects", ""],
+  ],
+  Sessions: [
+    ["new_menu", "New session…", "Pick a project and a harness", "cmd-n"],
+    ["restart_session", "Restart session", "", ""],
+    ["close_session", "Close session", "", ""],
+    ["handoff", "Hand off session…", "Go on in another session", ""],
+    ["mark_unread", "Mark as unread", "", "shift-cmd-u"],
+    ["mark_all_read", "Mark all sessions as read", "", "alt-shift-cmd-u"],
+  ],
+  Tabs: [
+    ["new_shell_tab", "New shell tab", "In the session on screen", "cmd-t"],
+    ["new_claude_tab", "New Claude tab", "In the session on screen", "alt-cmd-t"],
+    ["new_codex_tab", "New Codex tab", "In the session on screen", ""],
+    ["new_copilot_tab", "New Copilot tab", "In the session on screen", ""],
+    ["new_browser_tab", "New browser tab", "In the session on screen", ""],
+    ["close_tab", "Close tab", "", "cmd-w"],
+    ["next_tab", "Next tab", "", "shift-cmd-]"],
+    ["prev_tab", "Previous tab", "", "shift-cmd-["],
+  ],
+  "IDE and files": [
+    ["open_file", "Quick open…", "A session, a project or a file by its name", "cmd-p"],
+    ["show_files", "Show files", "The project's file tree", "shift-cmd-e"],
+    ["search_project", "Search in project…", "Text in the project's files", "shift-cmd-f"],
+    ["files_reveal_active", "Reveal active file in Files", "", ""],
+    ["files_toggle_ignored", "Show or hide ignored files", "", ""],
+    ["save_file", "Save", "", "cmd-s"],
+    ["goto_line", "Go to line…", "", "cmd-l"],
+    ["ide_close", "Close the IDE", "", ""],
+  ],
+  "Git and changes": [
+    ["ide_changes", "Review changes", "Stage, revert and commit", ""],
+    ["changes_open", "Open the Changes tab", "", ""],
+    ["diff_head", "Diff with HEAD", "The file on screen", ""],
+  ],
+  Layout: [
+    ["toggle_left", "Toggle left column", "", "cmd-b"],
+    ["toggle_right", "Toggle right panels", "", "alt-cmd-b"],
+    ["split_right", "Split pane right", "", "cmd-d"],
+    ["split_down", "Split pane down", "", "shift-cmd-d"],
+    ["zoom_pane", "Zoom pane", "", "shift-cmd-enter"],
+    ["equalize_panes", "Even out panes", "", ""],
+    ["close_pane", "Close pane", "Its tabs stay", "shift-cmd-w"],
+  ],
+  Themes: [
+    ["look_deckhand", "Look: Deckhand Signature", "", ""],
+    ["look_standard", "Look: Standard", "", ""],
+    ["look_ghostty", "Look: Ghostty", "", ""],
+    ["look_warm", "Look: Warm", "", ""],
+    ["appearance_system", "Appearance: System", "", ""],
+    ["appearance_light", "Appearance: Light", "", ""],
+    ["appearance_dark", "Appearance: Dark", "", ""],
+    ["text_bigger", "Bigger text", "", "cmd-+"],
+    ["text_smaller", "Smaller text", "", "cmd--"],
+  ],
+  Settings: [
+    ["settings", "Settings…", "", "cmd-,"],
+    ["shortcuts", "Keyboard shortcuts", "", "cmd-/"],
+    ["reduce_motion", "Reduce motion", "On or off", ""],
+    ["dim_panes", "Dim inactive panes", "On or off", ""],
+    ["check_updates", "Check for updates…", "", ""],
+    ["user_guide", "Deckhand user guide", "", ""],
+  ],
+  Developer: [
+    ["kit_gallery", "Kit gallery", "Every component a panel can use", ""],
+    ["rescan", "Rescan sessions", "", ""],
+    ["restart_without_mods", "Restart without mods", "", ""],
+  ],
+};
+
+const item = (id, label, section, detail = "", shortcut = "") => ({ id, label, section, ...(detail && { detail }), ...(shortcut && { shortcut }) });
+
+const NAMES = { pi: "pi", claude: "Claude Code", codex: "Codex", copilot: "Copilot", agy: "Antigravity" };
+
+export const projectsOf = (workspaces) => (workspaces.items ?? []).filter((one) => one.machine === 0 && !one.missing && !one.hidden);
+const nameOf = (project) => project?.display || project?.name || project?.label || "";
+
+/** The open sessions, the last shown first; not Atlas's own. */
+export function sessionItems({ sessions, workspaces }) {
+  const names = new Map((workspaces.items ?? []).map((project) => [project.id, nameOf(project)]));
+  return (sessions.open ?? [])
+    .filter((one) => !one.home && one.id !== sessions.current)
+    .toSorted((a, b) => (b.shown_at ?? 0) - (a.shown_at ?? 0))
+    .map((one) => item(`session:${one.id}`, one.title || "Untitled session", "Open sessions", [names.get(one.project), NAMES[one.harness ?? one.agent]].filter(Boolean).join(" · ")));
+}
+
+/** Everything the palette runs. */
+export const paletteItems = (state) => [
+  ...Object.entries(COMMANDS).flatMap(([section, rows]) => rows.map(([id, label, detail, shortcut]) => item(id, label, section, detail, shortcut))),
+  ...sessionItems(state),
+];
+
+/** What Quick Open jumps to: open sessions, projects, open files, and the files the core lists. */
+export function quickItems(state) {
+  const { files = {}, docs = {}, workspaces } = state;
+  const listed = new Map([...(files.visible ?? []), ...(files.entries ?? [])].filter((file) => !file.dir && file.rel).map((file) => [file.path, file.rel]));
+  return [
+    ...sessionItems(state),
+    ...projectsOf(workspaces).map((one) => item(`project:${one.id}`, nameOf(one), "Projects", one.cwd)),
+    ...(docs.items ?? []).filter((doc) => doc.kind !== "changes").map((doc) => item(`tab:${doc.tab}`, doc.name || doc.title, "Open files", doc.dirty ? "Unsaved" : "")),
+    // the folder is in the label: the palette finds by the label
+    ...[...listed].map(([path, rel]) => item(`file:${path}`, rel, "Files")),
+  ];
+}
+
+/** What choosing an item of either list asks the core for; `null`: it is an action's or `OPENS`'. */
+export function jump(id) {
+  const [, kind, target] = /^(session|project|tab|file):(.*)$/s.exec(id) ?? [];
+  if (kind === "session") return { type: "focus_session", session: Number(target) };
+  if (kind === "project") return { type: "select_project", project_id: Number(target) };
+  if (kind === "tab") return { type: "focus_tab", tab_id: Number(target) };
+  if (kind === "file") return { type: "open_file", path: target };
+  return null;
+}
+
+/** What the core's focus, moved by a shortcut or a menu, opens here. */
+export function opensFor(widget, target = "") {
+  if (widget === "palette") return { "": "palette_open", open_file: "quick_open" }[target] ?? "";
+  if (widget === "picker" && ["", "new", "choose", "new_session", "new_chat", "projects", "open_folder", "add_project"].includes(target)) return "new_menu_open";
+  return "";
+}
+
+// ---- a new session ----
+
+/** What a session can start with: its id, its name, its icon. @type {[string, string, string][]} */
+export const HARNESSES = [
+  ["pi", "pi", "pi"],
+  ["claude", "Claude Code", "claude"],
+  ["codex", "Codex", "codex"],
+  ["copilot", "Copilot", "copilot"],
+  ["shell", "Shell", "terminal"],
+  ["browser", "Browser", "browser"],
+];
+
+/** Those that open a tab in a session there is already: the core starts no session of its own for them. */
+export const isTab = (harness) => harness === "shell" || harness === "browser";
+
+/** Whether a harness is on this Mac, as a pill says it. @returns {["success" | "warning" | "danger" | "info", string]} */
+export function installed(harness) {
+  if (!harness || harness.pending) return ["info", "Checking"];
+  if (!harness.installed) return ["danger", "Missing"];
+  if (harness.state === "too_old") return ["warning", "Update needed"];
+  return ["success", harness.version ? `Installed ${harness.version}` : "Installed"];
+}
+
+/** The one a new session starts with unless another is picked: the last one, or the first that is there. */
+export function defaultHarness({ harnesses, last_harness }) {
+  const there = (harnesses ?? []).filter((one) => one.installed).map((one) => one.id);
+  if (there.includes(last_harness) && HARNESSES.some(([id]) => id === last_harness)) return last_harness;
+  return HARNESSES.find(([id]) => there.includes(id))?.[0] ?? "pi";
+}
+
+/** The project's session a shell or a browser opens in: the last shown. */
+export const hostSession = ({ sessions }, project) =>
+  (sessions.open ?? []).filter((one) => one.project === project && !one.home && !one.missing).toSorted((a, b) => (b.shown_at ?? 0) - (a.shown_at ?? 0))[0]?.id;
+
+/** The command that starts it; `null` while it cannot. */
+export function launch(state, project, harness, address) {
+  if (!project) return null;
+  if (isTab(harness)) {
+    const session = hostSession(state, project);
+    if (!session) return null;
+    return harness === "shell" ? { type: "new_shell_tab", session } : { type: "browser_open", session, url: address };
+  }
+  const found = (state.settings.harnesses ?? []).find((one) => one.id === harness);
+  if (found && !found.installed) return null;
+  if (harness === "pi") return { type: "new_chat", project_id: project };
+  return { type: "new_claude_session", project_id: project, ...(harness !== "claude" && { harness }) };
+}
+
+/** Nothing to work on yet: the core has spoken and has no project. The Chats folder is always listed. */
+export const isFirstRun = ({ rev, workspaces, ui }) => rev !== null && Array.isArray(workspaces.items) && workspaces.items.every((one) => one.group === "chats") && !ui.welcome_dismissed;

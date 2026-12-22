@@ -67,6 +67,8 @@
   "save_file": "cmd-s",
   "find_in_file": "cmd-f",
   "goto_symbol": "shift-cmd-o",
+  "go_back": "ctrl--",
+  "go_forward": "ctrl-shift--",
   "goto_line": "cmd-l",
   "select_all_occurrences": "shift-cmd-l",
   "term_prev_prompt": "shift-cmd-up",

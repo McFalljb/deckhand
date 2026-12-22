@@ -47,9 +47,6 @@ export function docOf(s) {
   return { id: tab.id, kind: tab.kind, own: tab.set !== "ide", name: tab.title || "Untitled", dirty: tab.dirty === true, open: docs.length, unsaved: docs.filter((one) => one.dirty).length };
 }
 
-/** The headings, or the symbols, of the document in front. */
-export const outlineOf = (s) => (docOf(s) ? (s.files?.outline_symbols ?? NONE) : NONE);
-
 /** The tools that are on for the project of the document in front. */
 export const toolsOf = (s) => (docOf(s) ? (s.tools?.catalog?.items ?? NONE).filter((tool) => tool.here?.on) : NONE);
 

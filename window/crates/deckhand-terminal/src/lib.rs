@@ -16,7 +16,7 @@ pub mod stream;
 pub mod view;
 
 pub use grid::TermFont;
-pub use links::{FileLink, LinkContext, LinkPattern, LinkTarget, TermLink};
+pub use links::{FileLink, LinkContext, LinkPattern, LinkTarget, TermLink, link_label};
 pub use palette::TermPalette;
 pub use stream::{Outgoing, Pumped, StreamState, TermStream};
 pub use view::{TerminalEvent, TerminalOptions, TerminalView};

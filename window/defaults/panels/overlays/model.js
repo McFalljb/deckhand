@@ -3,7 +3,6 @@
 /** What an item does besides the window's own actions: a change of `ui`. */
 export const OPENS = {
   open_file: { quick_open: true },
-  find_file: { find_open: true },
   open_folder: { folder_open: true },
   new_menu: { new_menu_open: true },
   new_session: { new_menu_open: true },
@@ -50,8 +49,10 @@ export const COMMANDS = {
     ["prev_tab", "Previous tab", "", "shift-cmd-["],
   ],
   "IDE and files": [
-    ["open_file", "Quick open…", "A session, a project or a file by its name", "cmd-p"],
-    ["find_file", "Go to file…", "Any file of the project by its name, and a line of it", ""],
+    ["open_file", "Open file…", "By its name, with a line of it; or a session or a project", "cmd-p"],
+    ["goto_symbol", "Go to symbol…", "In the file on screen", "shift-cmd-o"],
+    ["go_back", "Go back", "To where you were in the files", "ctrl--"],
+    ["go_forward", "Go forward", "", "ctrl-shift--"],
     ["open_folder", "Open in IDE…", "A project, or any folder of this Mac", "cmd-o"],
     ["show_files", "Show files", "The project's file tree", "shift-cmd-e"],
     ["search_project", "Search in project…", "Text in the project's files", "shift-cmd-f"],
@@ -125,20 +126,24 @@ export const paletteItems = (state) => [
   ...sessionItems(state),
 ];
 
-/** What Quick Open jumps to: open sessions, projects, open files, and the files the core lists. */
-export function quickItems(state) {
-  const { files = {}, docs = {}, workspaces } = state;
-  const listed = new Map([...(files.visible ?? []), ...(files.entries ?? [])].filter((file) => !file.dir && file.rel).map((file) => [file.path, file.rel]));
-  return [
-    ...sessionItems(state),
-    ...projectsOf(workspaces).map((one) => item(`project:${one.id}`, nameOf(one), "Projects", one.cwd)),
-    ...(docs.items ?? []).filter((doc) => doc.kind !== "changes").map((doc) => item(`tab:${doc.tab}`, doc.name || doc.title, "Open files", doc.dirty ? "Unsaved" : "")),
-    // the folder is in the label: the palette finds by the label
-    ...[...listed].map(([path, rel]) => item(`file:${path}`, rel, "Files")),
-    // what this list, which ends at 500 files, does not have
-    item("find_file", "Go to file…", "Files", "Any file of the project by its name, and a line of it"),
-  ];
+const projectItems = ({ workspaces }) => projectsOf(workspaces).map((one) => item(`project:${one.id}`, nameOf(one), "Projects", one.cwd));
+
+/** What ⌘P lists for `text`: the files that were found, best first, then sessions and projects. For nothing typed, the files the user was in last come first. */
+export function foundItems(state, text, files) {
+  const others = [...sessionItems(state), ...projectItems(state)];
+  const row = ({ path, name, folder, at, recent }) => ({ ...item(`file:${path}`, name, recent ? "Recent files" : "Files", folder), ...(text && { at: at.flat() }) });
+  if (text) return [...files.map(row), ...others];
+  return [...files.filter((one) => one.recent).map(row), ...others, ...files.filter((one) => !one.recent).map(row)];
 }
+
+/** For `:120` alone: the line in the file on screen. */
+export function lineItems(state, { line, col }) {
+  const tab = fileTab(state);
+  return [{ ...item("line:", `Go to line ${line}${col ? `, column ${col}` : ""}`, "Line", tab ? tab.title : "No file is on screen"), at: [], disabled: !tab }];
+}
+
+/** The symbols of the file on screen, in its order. */
+export const symbolItems = (symbols) => symbols.map(({ name, kind, line, detail }, i) => item(`symbol:${i}`, name, "Symbols", [kind, detail, `line ${line}`].filter(Boolean).join(" · ")));
 
 /** What "Open in IDE…" opens: the projects, the folders opened lately, and any other. */
 export function folderItems({ workspaces }) {
@@ -154,24 +159,22 @@ export function folderItems({ workspaces }) {
 /** The row that opens the Mac's own chooser. */
 export const BROWSE = "browse";
 
-/** What choosing an item of either list asks the core for; `null`: it is an action's or `OPENS`'. */
+/** What choosing a session or a project asks the core for; `null`: it is an action's or `OPENS`'. */
 export function jump(id) {
-  const [, kind, target] = /^(session|project|tab|file):(.*)$/s.exec(id) ?? [];
+  const [, kind, target] = /^(session|project):(.*)$/s.exec(id) ?? [];
   if (kind === "session") return { type: "focus_session", session: Number(target) };
   if (kind === "project") return { type: "select_project", project_id: Number(target) };
-  if (kind === "tab") return { type: "focus_tab", tab_id: Number(target) };
-  if (kind === "file") return { type: "open_file", path: target };
   return null;
 }
 
-/** What is typed to go to a file: its words and a line, `main.rs:120`; `:120` is a line alone. */
+/** What is typed to go to a file: its words, a line and a column, `main.rs:120:5`; `:120` is a line alone. */
 export function findPlan(typed) {
-  const [, text, line] = /^(.*?)(?::(\d{1,9}))?$/s.exec(typed.trim());
-  return { text: text.trim(), line: Number(line ?? 0) };
+  const [, text, line, col] = /^(.*?)(?::(\d{1,9})(?::(\d{1,9}))?)?:?$/s.exec(typed.trim());
+  return { text: text.trim(), line: Number(line ?? 0), col: Number(col ?? 0) };
 }
 
-/** The editor on screen, for a line in it; 0: there is none. @param {any} state */
-export const lineTab = ({ desk, tabs }) => (tabs?.items ?? []).find((tab) => tab.id === desk.active_tab && tab.kind === "editor")?.id ?? 0;
+/** The tab of the file on screen; `undefined`: there is none. @param {any} state */
+export const fileTab = ({ desk, tabs }) => (tabs?.items ?? []).find((tab) => tab.id === desk.active_tab && (tab.kind === "editor" || tab.kind === "markdown"));
 
 /** What the core's focus, moved by a shortcut or a menu, opens here. */
 export function opensFor(widget, target = "") {

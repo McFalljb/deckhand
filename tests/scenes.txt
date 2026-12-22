@@ -115,7 +115,7 @@
 @unit | | | | tools/deckhand-mod-host/*
 @unit | | | | tools/theme-sync.py
 @unit | | | | examples/mods/*
-@unit | | | | window/crates/deckhand-find/* window/src/look.rs
+@unit | | | | window/crates/deckhand-find/* window/src/look.rs window/src/travel.rs
 @unit | | | | window/crates/deckhand-kit/*
 @unit | | | | window/crates/ghostty-sys/*
 @unit | | | | window/defaults/AGENTS.md window/defaults/package.json window/defaults/tsconfig.json

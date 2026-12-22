@@ -1192,7 +1192,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   and click **Apply setup to project**.
   This pins the setup for future sessions even if you cancel the launch. Start never applies a
   template on its own. Escape closes the dialog.
-- **To act on a row**, right-click it (or ⌃-click), or click the **⋯** at its right end. On the
+- **To act on a row**, right-click it (or ⌃−click), or click the **⋯** at its right end. On the
   Mac and in a desktop browser the **⋯** (and a session's **ⓘ**) appear while you point at the row,
   while it is selected or has the keyboard focus (Tab reaches them), and while their menu is open;
   on a phone they are always shown. For the current session, use **…** in
@@ -2401,15 +2401,18 @@ Deckhand has a small code editor with syntax highlighting.
 - **To open a file**, click it in the Files tab (a single click opens a *preview* tab that the
   next click replaces; double-click, Enter or editing keeps it), or press ⌘P and type part of its
   name. A double-click on a preview tab keeps it too.
-- **To jump to a symbol** in the active editor tab, use its **Outline** (below): it lists
-  functions, methods, structs, types, classes, constants, top-level keys and Markdown headings from
-  the file's syntax tree, and selecting one jumps straight to its line. Or press ⌘P, type `@`
-  followed by part of the symbol's name, and choose a result.
-- **Document breadcrumbs and Outline**: a slim breadcrumbs strip sits below the editor toolbar (hidden in images and refused files) showing the
-  file path and enclosing Tree-sitter symbol chain (or nested Markdown headings) at the cursor line.
-  Click any breadcrumb segment or the **Outline** button to toggle an inline scrollable Document
-  Outline popover; click any symbol (or press Enter) to jump to its line, or press Esc / click
-  outside to close.
+- **To go to a file, a line or a symbol**, press ⌘P (**Open file…**). With nothing typed it lists the
+  files you were in last, then your open sessions and projects. Type letters of a file's name or path
+  in order, and add `:120` or `:120:5` for a line and a column; `:120` alone is a line of the file on
+  screen. Type `@`, or press ⇧⌘O (**Go to symbol…**), for the functions, methods, types, constants,
+  top-level keys and Markdown headings of the file on screen. ↑ and ↓ move, Enter opens, and ⌘Enter
+  (or ⌘-click) opens a file in the pane beside.
+- **Where you are**: the row over the text has the folder, the file and the symbol the cursor is in.
+  Click the folder for the project's files, the file to go to another, or the symbol to go to another
+  of them. **Outline** in the agent sidebar lists the file's symbols; click one to go to it.
+- **To go back** to where you were in the files, across tabs, press ⌃− or the arrow in that row; ⌃⇧−
+  goes forward again. A closed file is opened again. In a terminal those keys go to the program.
+  Deckhand remembers the last 100 places and 50 files until you quit.
 - **Multi-cursor editing**: in any focused editable code editor (not Markdown preview, read-only
   diffs, refused files, or images), press ⌘D (**Select next occurrence**) to select the word under
   the cursor and add each next case-sensitive occurrence (wrapping around), ⇧⌘L (**Select all
@@ -2421,8 +2424,7 @@ Deckhand has a small code editor with syntax highlighting.
   The status bar shows the active cursor count; press Esc or click normally to collapse back to a
   single cursor. Elsewhere, ⌘D still splits panes and ⌥⌘↑ / ⌥⌘↓ still
   switch sessions.
-- **To search across the project**, press ⌘P and type part of a file's name: the palette lists the
-  project's files, opened or not. For the text in them, use [**Search in project…**](#the-files-tab) (⇧⌘F).
+- **To search the text of the project's files**, use [**Search in project…**](#the-files-tab) (⇧⌘F).
 - **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
   then a rename).
 - **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
@@ -2496,7 +2498,7 @@ guide).
 - **Toolbar**: In a Markdown tab, turn **Source** on for text or off for preview (⇧⌘V; it
   keeps your place). Below it are **Find** (⌘F; ⌘G next match), **Open in editor** (to edit the file) and **Reveal**.
   The source view is read-only and also has **Go to line** and **Wrap**.
-- **Links**: a click follows a link (⌃-click does not). A web link opens in your browser (when an
+- **Links**: a click follows a link (⌃−click does not). A web link opens in your browser (when an
   agent asks to open one, Deckhand asks you first); a link to another `.md` file opens it in a
   Markdown tab; a link to `#a-heading` scrolls there; other files open in the editor.
 - **Live reload**: when the file changes on disk (you save it in the editor, or pi edits it),
@@ -2577,7 +2579,7 @@ project when no session is open. Use **Session** to go back.
 - **The document**: the file opens beside the Explorer in the same editor as an editor tab, on the
   core's one copy of the file ([One file, one text](#editor-tabs)); a Markdown file shows as its
   preview, with **Source** to edit its text. **Keep open** turns a preview into a tab of its own.
-  **Outline** shows the file's symbols beside it; **Go to symbol…** opens the palette.
+  **Outline** in the agent sidebar shows the file's symbols; **Go to symbol…** (⇧⌘O) finds one by name.
 - **Opening goes by the file's project**: in the session on screen when it is that project's,
   else in the project's **Files** session, which comes on screen (listed as "Files" under Open):
   file tabs only, no agent, one per project, back after a relaunch (one pane); it closes with its
@@ -4675,10 +4677,9 @@ are checked when opened, not when searching; a missing or disallowed file shows 
 Collapse all folders, Refresh files and Reveal in Finder use the visible Files checkout. If it
 changes while the palette is open, reopen Quick switch to choose the action again.
 
-**⌘P** searches files only. Type a name or relative path to look beyond the initial preview.
-Deckhand lists the project in the background, skips `.git`, `node_modules` and `build`, and shows
-the best 100 project matches as it searches. Open documents also appear. In an editor, use
-`@` for a symbol or `:` followed by a line number.
+**⌘P** goes to a file of the project by its name or path, and to its lines and symbols
+([Editor tabs](#editor-tabs)); open sessions and projects are listed after the files. It lists what git
+does not ignore, never credential files, and shows the best 50 matches: type more to narrow them.
 
 On the Mac, type a machine name to connect, log in or remove it. For an online machine, **Open
 web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
@@ -5385,7 +5386,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | New Workspace… |  | adds a project (the palette: **Add project…**) |
 | New Dry Dock… |  | **Create Dry Dock**: one session with folders from several places ([Dry Docks](#dry-docks)) |
 | Add a machine… |  | the form in the [Machines window](#work-on-another-machine); with machines off, the button there that turns them on |
-| Open file… | ⌘P | the current project's files |
+| Open file… | ⌘P | a file of the project, `:line`, `@symbol`, a session or a project |
 | Close tab | ⌘W | the pi tab: close the session, asks first; in Atlas: closes the active dynamic tab (pinned tabs stay open) |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
 | Close session |  | asks first |
@@ -5412,7 +5413,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Project Search… | ⇧⌘F | find text in project files (the palette: **Search in project…**) |
 | Next search result | F4 | open the next match of the project's search |
 | Previous search result | ⇧F4 | open the one before |
-| Go to symbol… | ⇧⌘O | the active editor’s outline |
+| Go to symbol… | ⇧⌘O | a function, a type or a heading of the file on screen |
+| Go back, Go forward | ⌃−, ⌃⇧− | where you were in the files, across tabs |
 | Go to line… | ⌘L | in a browser tab: its address field |
 | Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
 | Select all occurrences | ⇧⌘L | select all occurrences of the current selection or word |
@@ -5503,6 +5505,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌘F, ⌥⌘F | Find in file, find and replace |
 | ⌘G, ⇧⌘G | Next match, previous match |
 | ⌘L, ⌃G | Go to line… (⌘L in a browser tab: its address field) |
+| ⌘P, ⇧⌘O | Open file…, Go to symbol… |
+| ⌃−, ⌃⇧− | Go back, go forward |
 | ⌘/ | Editor: toggle comment |
 | ⌘D | Editor: select next occurrence (splits panes elsewhere) |
 | ⇧⌘L | Editor: select all occurrences |
@@ -5674,7 +5678,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Search in project… | ⇧⌘F | find text in project files |
 | Next search result, Previous search result | F4, ⇧F4 | open the next match of the project's search, or the one before |
-| Go to symbol… | ⇧⌘O | the active editor’s outline |
+| Go to symbol… | ⇧⌘O | a function, a type or a heading of the file on screen |
+| Go back, Go forward | ⌃−, ⌃⇧− | where you were in the files, across tabs |
 | Go to line… | ⌘L | |
 | Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
 | Select all occurrences | ⇧⌘L | select all occurrences of the current selection or word |

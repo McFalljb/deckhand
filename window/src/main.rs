@@ -22,6 +22,7 @@ mod protected;
 mod script_host;
 mod surfaces;
 mod term_find;
+mod travel;
 
 use deckhand_core_client::args::{self, Invocation};
 

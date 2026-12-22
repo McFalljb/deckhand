@@ -304,6 +304,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("save_file", "Save", C::Editor, "cmd-s", "doc_save", "Editor tabs"),
     a("find_in_file", "Find in file", C::Editor, "cmd-f", "", "Editor tabs"),
     a("goto_symbol", "Go to symbol…", C::Editor, "shift-cmd-o", "", "Editor tabs"),
+    a("go_back", "Go back", C::Editor, "ctrl--", "", "Editor tabs"),
+    a("go_forward", "Go forward", C::Editor, "ctrl-shift--", "", "Editor tabs"),
     a("goto_line", "Go to line…", C::Editor, "cmd-l", "", "Editor tabs"),
     a("select_next_occurrence", "Select next occurrence", C::Editor, "", "", "Editor tabs"),
     a("select_all_occurrences", "Select all occurrences", C::Editor, "shift-cmd-l", "", "Editor tabs"),
@@ -355,9 +357,9 @@ mod tests {
             assert_eq!(action(a.id), Some(a));
             if let Some(shortcut) = a.default_shortcut {
                 let stroke = Keystroke::parse(shortcut).unwrap_or_else(|e| panic!("{}: {e}", a.id));
-                // (a terminal keeps a function key for its program: `key_bindings` in window/src/menubar.rs)
-                let is_function = stroke.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok());
-                assert!(stroke.modifiers.platform || is_function, "{}: {shortcut} would swallow typing in a terminal", a.id);
+                // (a terminal keeps these for its program: `key_bindings` in window/src/menubar.rs)
+                let is_programs = stroke.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok()) || stroke.modifiers.control;
+                assert!(stroke.modifiers.platform || is_programs, "{}: {shortcut} would swallow typing in a terminal", a.id);
                 assert!(keys.insert(stroke.unparse(gpui_kit::OperatingSystem::Mac)), "{} reuses {shortcut}", a.id);
             }
         }

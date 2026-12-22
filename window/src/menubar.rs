@@ -192,9 +192,9 @@ fn action_keys(shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<(String,
 /// is left out.
 pub fn key_bindings(cx: &App, shortcut: impl Fn(&ActionSpec) -> Option<String>) -> Vec<KeyBinding> {
     let keys = action_keys(shortcut);
-    // a function key alone is for the program in a terminal or an app tab
+    // a key without ⌘ or ⌥ is for the program in a terminal or an app tab
     let theirs = |keys: &str| KeyBinding::load(keys, Box::new(NoAction), KeyBindingContextPredicate::parse("Terminal || AppTab").ok().map(Rc::new), false, None, cx).ok();
-    let programs: Vec<_> = keys.iter().filter(|(keys, _)| !["cmd", "ctrl", "alt"].iter().any(|held| keys.contains(held))).filter_map(|(keys, _)| theirs(keys)).collect();
+    let programs: Vec<_> = keys.iter().filter(|(keys, _)| !["cmd", "alt"].iter().any(|held| keys.contains(held))).filter_map(|(keys, _)| theirs(keys)).collect();
     let mut bindings: Vec<_> = keys.into_iter().filter_map(|(keys, run)| binding(&keys, Box::new(run), cx)).collect();
     bindings.extend(programs);
     let own: [(&str, Box<dyn Action>); 7] = [
@@ -332,6 +332,8 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("term_next_prompt"),
             Run("goto_line"),
             Run("goto_symbol"),
+            Run("go_back"),
+            Run("go_forward"),
             Separator,
             Run("filter"),
         ],
@@ -584,9 +586,9 @@ mod tests {
             let press = Keystroke::parse(keys).unwrap();
             assert!(bindings.iter().any(|b| b.action().partial_eq(action) && press.should_match(&b.keystrokes()[0])), "{keys} does not run {}", action.name());
         }
-        // and a function key alone is the terminal's while it has the keyboard
+        // and a key without ⌘ or ⌥ is the terminal's while it has the keyboard
         let in_terminal: Vec<_> = bindings.iter().filter(|b| b.predicate().is_some()).map(|b| b.keystrokes()[0].inner().unparse(OperatingSystem::Mac)).collect();
-        assert_eq!(in_terminal, ["f4", "shift-f4"]);
+        assert_eq!(in_terminal, ["f4", "shift-f4", "ctrl--", "ctrl-shift--", "ctrl-_"]);
         // the user's keys.json: another key, none, and one that does not parse
         let users = |spec: &ActionSpec| match spec.id {
             "palette" => Some("cmd-shift-p".into()),

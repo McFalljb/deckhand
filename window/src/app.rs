@@ -267,6 +267,10 @@ enum After {
 /// What an action does in this window now.
 enum Does {
     Command(Value),
+    /// back to where the user was in the files (true), or forward
+    Go(bool),
+    /// ⌘P opens on the symbols of the file on screen
+    Symbols,
     /// something of the editor of the file on screen, wherever the keyboard is; true: which comes up for it
     Editor(bool, EditorAct),
     /// ...of the page on screen
@@ -550,6 +554,7 @@ impl DeckhandApp {
         .detach();
         cx.subscribe(&surfaces, |this, _, event, cx| match event {
             SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
+            SurfacesEvent::Run(id) => this.run_action(deckhand_kit::action(id).expect("it is in ACTIONS"), None, cx),
             SurfacesEvent::OpenModPane { mod_id, pane, session } => this.open_mod_pane(mod_id, pane, *session, cx),
             // it is edited in the session's list, which the focus on its tab brings up
             SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
@@ -759,6 +764,8 @@ impl DeckhandApp {
             "search_project" => return host::command_of(id, now).filter(|_| self.transport.is_some()).map(Does::Search),
             "search_next" => return Some(Does::Hit(1)),
             "search_prev" => return Some(Does::Hit(-1)),
+            "goto_symbol" => return editor.then_some(Does::Symbols),
+            "go_back" | "go_forward" => return self.surfaces.as_ref()?.read(cx).can_go(id == "go_back").then(|| Does::Go(id == "go_back")),
             "goto_line" => return in_editor(|e, window, cx| e.open_goto_bar(window, cx)),
             "select_next_occurrence" => return in_editor(|e, _, cx| e.select_next_occurrence(cx)),
             "select_all_occurrences" => return in_editor(|e, _, cx| e.select_all_occurrences(cx)),
@@ -818,6 +825,21 @@ impl DeckhandApp {
             Does::Hit(by) => {
                 self.search_steps += 1;
                 self.set_ui("ide_search_step", format!("{} {by}", self.search_steps).into(), cx);
+            }
+            Does::Symbols => {
+                let partial = serde_json::Map::from_iter([("quick_open".into(), true.into()), ("quick_open_text".into(), "@".into())]);
+                self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
+            }
+            Does::Go(back) => {
+                let Some(surfaces) = &self.surfaces else { return };
+                match surfaces.update(cx, |s, cx| s.go(back, cx)) {
+                    Some(command) => self.act(Does::Command(command), script, cx),
+                    None => self.in_tab(cx, |surfaces, tab, window, cx| {
+                        if let Some(focus) = surfaces.focus_handle(tab, cx) {
+                            window.focus(&focus, cx);
+                        }
+                    }),
+                }
             }
             Does::Editor(shows, act) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, shows, act, window, cx)),
             Does::Browser(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
@@ -3131,7 +3153,8 @@ mod link_tests {
             let mut desk = Desk::new(json!([[7, kind, {"path": if kind == "editor_tab" { FILE } else { "/p/a.md" }}]]));
             let all = ["save_file", "find_in_file", "find_replace", "find_next", "find_prev", "goto_line", "select_next_occurrence", "select_all_occurrences"];
             assert_eq!(desk.enabled(&all), [true; 8], "{kind}");
-            assert_eq!(desk.enabled(&["goto_symbol"]), [false], "{kind}: the core sends a window no outline (`doc_syntax_outline`)");
+            desk.press("shift-cmd-o");
+            assert_eq!(desk.ui("quick_open"), true, "{kind}"); // (the panel has taken the `@` that is typed in it)
             // an edit in the source, wherever the user looks at the file
             desk.blur();
             desk.run("select_all_occurrences");
@@ -3182,6 +3205,15 @@ mod link_tests {
         desk.blur();
         desk.press("f4");
         assert_eq!(desk.ui("ide_search_step"), "1 1");
+        // ⌃- too: a program undoes with it
+        let bound = |desk: &mut Desk, keys: &'static str| {
+            let keys = gpui_kit::Keystroke::parse(keys).unwrap();
+            desk.cx
+                .update_window(desk.handle, |_, window, _| window.bindings_for_action(&menubar::RunAction::new("go_back").unwrap()).iter().any(|b| b.keystrokes().iter().any(|k| k.inner() == &keys)))
+                .unwrap()
+        };
+        assert!(bound(&mut desk, "ctrl--"));
+        assert_eq!(desk.enabled(&["go_back", "go_forward", "goto_symbol"]), [false; 3]);
     }
 
     #[test]

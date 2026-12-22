@@ -12,7 +12,7 @@ const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const KIT = read("types/deckhand-ui.d.ts");
 const DECKHAND = read("types/deckhand.d.ts");
 const PROTOCOL = read("../../docs/PROTOCOL.md");
-const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/checkouts.js", "ide/search.js", "ide/open.js", "overlays/main.js", "overlays/model.js"];
+const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/checkouts.js", "ide/search.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js"];
 const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
 const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
@@ -120,6 +120,16 @@ function state(kind: string, args: any[]) {
     commit: () => (self.leave(true), true),
   };
   if (kind === "RowListState") rowList(self);
+  if (kind === "PaletteState") {
+    // (gpui-shell's own limit)
+    const taken = (items: any[]) => {
+      if (items.reduce((sum, one) => sum + Object.keys(one).length, 0) > 1024) throw new RangeError("component delegate objects contain too many keys");
+      return items;
+    };
+    Object.assign(self, { query: "", settled: 0, settle: () => void self.settled++, set_query: (text: string) => void (self.query = text) });
+    self.set_items = (items: any[]) => void (self.items = taken(items));
+    self.append = (items: any[]) => void (self.items = [...self.items, ...taken(items)]);
+  }
   // the palette has no way to be closed from a script
   if (kind === "PaletteState") for (const name of ["close", "dismiss"]) delete self[name];
   return self;
@@ -358,7 +368,7 @@ describe("the panels' files", () => {
   test("every command they name is the core's; what the types lack, the protocol has", () => {
     const names = SCRIPTS.flatMap((script) => [...read(`panels/${script}`).matchAll(/\btype: "(\w+)"/g)].map(([, type]) => type));
     expect(new Set(names).size).toBeGreaterThan(25);
-    const looked = ["search"]; // `look`'s, which are no commands
+    const looked = ["search", "files", "symbols"]; // `look`'s, which are no commands
     expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type] && !looked.includes(type))).toEqual([]);
     for (const [type, fields] of Object.entries(SINCE)) {
       const said = PROTOCOL.split("\n").filter((line) => line.includes(`\`${type}\``)).join("\n");
@@ -1387,8 +1397,8 @@ describe("the overlays", () => {
     await open();
     expect(opened()).toEqual([]);
     const [root] = draw();
-    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child", "child"]);
-    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette"]);
+    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child"]);
+    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette"]);
     expect(sent).toEqual([]);
     mountedOnce();
   });
@@ -1418,121 +1428,116 @@ describe("the overlays", () => {
   });
 
   describe("Go to file", () => {
-    const tabs = { items: [{ id: 41, kind: "editor", title: "lib.rs" }, { id: 70, kind: "pi", title: "pi" }] };
-    const start = (active_tab = 41) => open({ find_open: true }, { ...VIEWS, tabs, desk: { ...VIEWS.desk, active_tab } });
-    const form = () => named("FormModal", layer("find_open"))[0];
-    const submit = async () => (last(form(), "on_submit")(cx), await settle());
-    const found = (...paths: string[]) => ({ ok: true, data: { root: REPO, paths } });
+    const tabs = { items: [{ id: 41, kind: "editor", title: "lib.rs", set: "ide", session: 7 }, { id: 42, kind: "markdown", title: "a.md", set: "ide", session: 7 }, { id: 70, kind: "pi", title: "pi", session: 7 }] };
+    const start = (active_tab = 41, ui: any = {}) => open({ quick_open: true, ...ui }, { ...VIEWS, tabs, desk: { ...VIEWS.desk, active_tab } });
+    const palette = () => layer("quick_open");
+    const type = async (text: string) => (last(named("CommandPalette", palette())[0], "on_type")(text, cx), await settle());
+    const file = (rel: string, more: any = {}) => ({ path: `${REPO}/${rel}`, name: rel.split("/").at(-1), folder: rel.split("/").slice(0, -1).join("/"), at: [], recent: false, ...more });
+    const answer = async (said: any) => (looks.at(-1)!.say(said), await settle());
+    const listed = () => palette().items.map((one: any) => [one.section, one.label]);
+    const beside = async (id: string) => {
+      palette().shown = false;
+      last(named("CommandPalette", palette())[0], "on_aside")(id, cx);
+      await settle();
+    };
 
-    test("is in the palette and in Quick Open", async () => {
-      for (const name of ["palette_open", "quick_open"]) {
-        await open({ [name]: true });
-        await choose(name, "find_file");
-        expect([name, opened(), view.query.focused]).toEqual([name, ["find_open"], 1]);
+    test("with nothing typed: the files the user was in, sessions, projects, and the other files", async () => {
+      await start();
+      expect(looks.map((one) => one.request)).toEqual([{ type: "files", root: REPO, text: "", most: 50 }]);
+      expect([sent, palette().settled]).toEqual([[], 0]); // the core is asked for nothing
+      await answer({ files: [file("src/a.rs", { recent: true }), file("README.md")] });
+      expect(listed()).toEqual([["Recent files", "a.rs"], ["Open sessions", "Fix the handshake"], ["Projects", "deckhand"], ["Files", "README.md"]]);
+      expect([palette().settled, palette().items.some((one: any) => "at" in one)]).toEqual([1, false]);
+      for (const [id, command] of [["session:8", { type: "focus_session", session: 8 }], ["project:1", { type: "select_project", project_id: 1 }]] as const) {
+        await start();
+        await choose("quick_open", id);
+        expect(sent.at(-1)).toEqual(command);
       }
     });
 
-    test("the core finds the files once the typing stops, and one opens at its line", async () => {
+    test("what is typed is looked up one at a time, and only the last of it is shown", async () => {
       await start();
-      answers.find_files = () => found("src/main.rs", "src/main_test.rs");
-      for (const text of ["m", "main", "main:12"]) view.query.set_value(text);
-      expect(last(form(), "submit_disabled")).toBe(true);
-      await typed();
-      expect(sent).toEqual([{ type: "find_files", query: "main", limit: 50, root: REPO }]);
-      last(row("Open src/main_test.rs"), "on_click")({}, cx);
-      await settle();
-      expect(sent.at(-1)).toEqual({ type: "open_file", path: `${REPO}/src/main_test.rs`, line: 12 });
-      expect([opened(), view.query.value()]).toEqual([[], ""]);
-      await start();
-      view.query.set_value("main");
-      await typed();
-      await submit(); // the first
-      expect(sent.at(-1)).toEqual({ type: "open_file", path: `${REPO}/src/main.rs` });
+      for (const text of ["m", "ma", "main"]) await type(text);
+      expect(looks).toHaveLength(1);
+      await answer({ files: [file("old.rs")] });
+      expect([looks.map((one) => one.request.text), palette().items, palette().settled]).toEqual([["", "main"], [], 0]);
+      await answer({ files: [file("src/main.rs", { at: [[0, 4]] }), file("main/b.rs")] });
+      expect(palette().items.slice(0, 2)).toEqual([
+        { id: `file:${REPO}/src/main.rs`, label: "main.rs", section: "Files", detail: "src", at: [0, 4] },
+        { id: `file:${REPO}/main/b.rs`, label: "b.rs", section: "Files", detail: "main", at: [] }, // its folder matched
+      ]);
+      // the sessions and projects are still there, for the palette to find
+      expect(listed().slice(2)).toEqual([["Open sessions", "Fix the handshake"], ["Projects", "deckhand"]]);
     });
 
-    test("a line alone is one of the editor on screen", async () => {
+    test("a file opens at its line and column, and with ⌘ beside the one there", async () => {
       await start();
-      view.query.set_value(":120");
-      await typed();
-      await submit();
-      expect(sent).toEqual([{ type: "goto", tab_id: 41, line: 120 }]);
-      expect(opened()).toEqual([]);
+      await answer({ files: [] });
+      await type("main:12:5");
+      expect(looks.at(-1)!.request.text).toBe("main");
+      await answer({ files: [file("a:b.rs")] });
+      answers.open_file = () => ({ ok: true, created_id: 50 });
+      await choose("quick_open", `file:${REPO}/a:b.rs`);
+      expect([of("open_file"), of("split_pane"), opened()]).toEqual([[{ type: "open_file", path: `${REPO}/a:b.rs`, line: 12, col: 5 }], [], []]);
+      await start();
+      await answer({ files: [file("b.rs")] });
+      await beside(`file:${REPO}/b.rs`);
+      expect([of("open_file").at(-1), of("split_pane")]).toEqual([{ type: "open_file", path: `${REPO}/b.rs` }, [{ type: "split_pane", direction: "right", tab_id: 50 }]]);
+    });
+
+    test("a line alone is one of the file on screen", async () => {
+      for (const [tab, command] of [[41, { type: "goto", tab_id: 41, line: 120, col: 3 }], [42, { type: "markdown_scroll", tab_id: 42, line: 120 }]] as const) {
+        await start(tab);
+        await answer({ files: [] });
+        await type(":120:3");
+        await answer({ files: [] });
+        expect(palette().items.map((one: any) => [one.label, one.disabled])).toEqual([["Go to line 120, column 3", false]]);
+        await choose("quick_open", "line:");
+        expect(sent.splice(0)).toEqual([command]);
+      }
       await start(70); // an agent's tab
-      view.query.set_value(":120");
-      expect(last(form(), "submit_disabled")).toBe(true);
-      expect(named("Text", "No file is on screen to go to a line of.")).toHaveLength(1);
+      await answer({ files: [] });
+      await type(":7");
+      await answer({ files: [] });
+      expect(palette().items.map((one: any) => [one.label, one.detail, one.disabled])).toEqual([["Go to line 7", "No file is on screen", true]]);
     });
 
-    test("asks again while the core reads the project, and says when nothing matches", async () => {
+    test("@ is a symbol of the file on screen, from ⇧⌘O too", async () => {
+      const symbols = [{ name: "Thing", kind: "struct", line: 3, column: 8, depth: 0 }, { name: "new", kind: "method", line: 9, column: 5, depth: 1, detail: "Thing" }];
+      await start(41, { quick_open_text: "@" });
+      expect([palette().query, looks.at(-1)!.request, "quick_open_text" in ui()]).toEqual(["@", { type: "symbols", tab: 41 }, false]);
+      await answer({ symbols });
+      expect(palette().items.map((one: any) => [one.label, one.detail])).toEqual([["Thing", "struct · line 3"], ["new", "method · Thing · line 9"]]);
+      expect(looks.at(-1)!.stopped).toBe(true);
+      const { settled } = palette();
+      await type("@ne"); // the palette finds it itself
+      expect([looks.length, palette().settled]).toEqual([1, settled + 1]);
+      await choose("quick_open", "symbol:1");
+      expect(sent.splice(0)).toEqual([{ type: "goto", tab_id: 41, line: 9, col: 5 }]);
+      await start(42, { quick_open_text: "@" });
+      await answer({ symbols: Array.from({ length: 2000 }, (_, i) => ({ name: `h${i}`, kind: "heading", line: i + 1, column: 1, depth: 0 })) });
+      expect(palette().items).toHaveLength(2000);
+      await choose("quick_open", "symbol:1999");
+      expect(sent).toEqual([{ type: "markdown_scroll", tab_id: 42, line: 2000 }]);
+      await start(70, { quick_open_text: "@" });
+      expect([looks.filter((one) => one.request.type === "symbols").length, palette().items]).toEqual([2, []]);
+    });
+
+    test("an answer after it closed is dropped, and it opens empty", async () => {
       await start();
-      answers.find_files = () => ({ ok: true, data: { root: REPO, paths: [], loading: true } });
-      view.query.set_value("zzz");
-      await typed();
-      expect(named("Text", "Looking…")).toHaveLength(1);
-      answers.find_files = () => found();
-      await typed();
-      expect(of("find_files")).toHaveLength(2);
-      expect(named("Text", "No file matches.")).toHaveLength(1);
+      palette().shown = false; // Escape
+      await settle();
+      await answer({ files: [file("late.rs")] });
+      expect([palette().items, opened()]).toEqual([[], []]);
+      setUi({ quick_open: true });
+      await settle();
+      expect(looks.at(-1)!.request.text).toBe("");
     });
 
-    test("an answer to older words, or after it closed, is dropped", async () => {
-      await start();
-      const waiting: ((result: any) => void)[] = [];
-      answers.find_files = () => new Promise((done) => waiting.push(done));
-      view.query.set_value("old");
-      await typed();
-      view.query.set_value("new");
-      await typed();
-      waiting[1](found("new.rs"));
-      waiting[0](found("old.rs"));
-      await settle();
-      expect(view.found.paths).toEqual(["new.rs"]);
-      view.query.set_value("late");
-      await typed();
-      layer("find_open").leave();
-      waiting[2](found("late.rs"));
-      await settle();
-      expect([view.found.paths, opened()]).toEqual([[], []]);
-    });
-
-    test("what was found in a checkout goes with it, and the one after it is looked through", async () => {
-      const other = { ...FILES, root: "/work/site", worktrees: [{ path: "/work/site", branch: "main", current: true }], visible: [] };
-      const waiting: ((result: any) => void)[] = [];
-      const ask = () => new Promise((done) => waiting.push(done));
-      await start();
-      answers.find_files = ask;
-      view.query.set_value("main");
-      await typed();
-      show({ files: other });
-      waiting[0](found("src/main.rs"));
-      await new Promise((done) => setImmediate(done));
-      expect(view.found.paths).toEqual([]); // before anything is drawn again
-      await settle();
-      expect([view.found.paths, last(form(), "submit_disabled"), row("Open src/main.rs")]).toEqual([[], true, undefined]);
-      await typed();
-      expect(of("find_files").map(({ root }) => root)).toEqual([REPO, "/work/site"]);
-      waiting[1]({ ok: true, data: { root: "/work/site", paths: ["main.css"] } });
-      await settle();
-      const stale = last(row("Open main.css"), "on_click");
-      // what was found already goes too: also for a click on what was drawn before
-      show({ files: FILES });
-      expect([last(form(), "submit_disabled"), row("Open main.css")]).toEqual([true, undefined]);
-      stale({}, cx);
-      await settle();
-      expect(view.found.paths).toEqual([]);
-      stale({}, cx);
-      await settle();
-      expect(of("open_file")).toEqual([]);
-      await typed();
-      waiting[2](found("src/main.rs"));
-      await settle();
-      await submit();
-      expect(of("open_file")).toEqual([{ type: "open_file", path: `${REPO}/src/main.rs` }]);
-    });
-
-    test("what is typed is words and a line", () => {
-      expect(["main.rs:120", ":7", "a b", " x: ", "a:b:3", ""].map(model.findPlan)).toEqual([
-        { text: "main.rs", line: 120 }, { text: "", line: 7 }, { text: "a b", line: 0 }, { text: "x:", line: 0 }, { text: "a:b", line: 3 }, { text: "", line: 0 },
+    test("what is typed is words, a line and a column", () => {
+      const plan = (text: string, line = 0, col = 0) => ({ text, line, col });
+      expect(["main.rs:120", "main.rs:", "main.rs:12:5", ":7", "a b", " x: ", "a:b:3", ""].map(model.findPlan)).toEqual([
+        plan("main.rs", 120), plan("main.rs"), plan("main.rs", 12, 5), plan("", 7), plan("a b"), plan("x"), plan("a:b", 3), plan(""),
       ]);
     });
   });
@@ -1546,7 +1551,7 @@ describe("the overlays", () => {
       await settle();
       await choose("palette_open", id);
       expect([id, Object.fromEntries(Object.keys(fields).map((field) => [field, ui()[field]]))]).toEqual([id, fields]);
-      setUi({ quick_open: null, new_menu_open: null, find_open: null, folder_open: null });
+      setUi({ quick_open: null, new_menu_open: null, folder_open: null });
       layer("quick_open").shown = layer("folder_open").shown = false;
       await settle();
     }
@@ -1556,11 +1561,11 @@ describe("the overlays", () => {
   });
 
   test("one that goes leaves what is over it, and what is typed there", async () => {
-    await open({ find_open: true });
+    await open({ welcome_open: true });
     setUi({ new_menu_open: true });
     await settle();
     view.title.set_value("Audit");
-    setUi({ find_open: false });
+    setUi({ welcome_open: false });
     await settle();
     expect([opened(), view.title.value(), ui().new_menu_open]).toEqual([["new_menu_open"], "Audit", true]);
   });
@@ -1682,23 +1687,6 @@ describe("the overlays", () => {
     left("jobs");
     await settle();
     expect(sent).toHaveLength(1);
-  });
-
-  test("Quick Open finds sessions, projects, open files and the project's files, and jumps there", async () => {
-    await open({ quick_open: true }, { ...VIEWS, files: { ...FILES, entries: [{ path: `${REPO}/src/deep.rs`, rel: "src/deep.rs", name: "deep.rs", dir: false }, { path: `${REPO}/src`, rel: "src", name: "src", dir: true }] } });
-    expect(sent).toEqual([{ type: "set_focus", widget: "palette:open_file" }]); // the core lists files for it then
-    const items = layer("quick_open").items;
-    expect(items.map((item: any) => [item.section, item.label])).toEqual([["Open sessions", "Fix the handshake"], ["Projects", "deckhand"], ["Open files", "lib.rs"], ["Files", "README.md"], ["Files", "out.log"], ["Files", "src/deep.rs"], ["Files", "Go to file…"]]);
-    show({ files: { ...FILES, visible: [] } });
-    await settle();
-    expect(layer("quick_open").items.map((item: any) => item.section)).toEqual(["Open sessions", "Projects", "Open files", "Files"]); // the last is Go to file…
-    const jumps = [["session:8", { type: "focus_session", session: 8 }], ["project:1", { type: "select_project", project_id: 1 }], ["tab:41", { type: "focus_tab", tab_id: 41 }], [`file:${REPO}/a:b.rs`, { type: "open_file", path: `${REPO}/a:b.rs` }]] as const;
-    for (const [id, command] of jumps) {
-      await choose("quick_open", id);
-      expect(sent.at(-1)).toEqual(command);
-      setUi({ quick_open: true });
-      await settle();
-    }
   });
 
   describe("a new session", () => {

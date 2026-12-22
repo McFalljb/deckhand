@@ -15,7 +15,7 @@ use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, AnyView, App, Context, Entity, PathPromptOptions, SharedString, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, AnyView, App, Context, Entity, PathPromptOptions, SharedString, WeakEntity, Window, anchored, deferred, div, px};
 use serde_json::{Value, json};
 
 use crate::app::DeckhandApp;
@@ -185,7 +185,8 @@ impl HostApi for Host {
     }
 
     fn look(&self, request: Value, found: Finds, cx: &mut App) {
-        self.look.ask(request, found, cx);
+        let places = self.places.borrow().clone();
+        self.look.ask(request, found, places.map(|places| places.surfaces.clone()), cx);
     }
 
     fn run_action(&self, action: &'static ActionSpec, origin: Origin, cx: &mut App) {
@@ -315,10 +316,17 @@ impl Render for Place {
         };
         let why = surfaces.read(cx).diff_note(tab).map(str::to_owned);
         let find = surfaces.read(cx).term_find(tab).cloned();
+        let menu = surfaces.read(cx).link_menu(tab).map(|(menu, at)| deferred(anchored().position(at).snap_to_window().child(menu)).with_priority(1));
         let why = why.map(|why| div().flex_none().p(px(8.)).text_size(px(cx.kit().typography().sm)).text_color(cx.kit().palette().text.muted.hsla()).child(why));
         // (a veil that no click hears of)
         let veil = surfaces.read(cx).is_dimmed(tab).then(|| div().absolute().inset_0().bg(cx.kit().palette().bg.base.hsla().opacity(DIM)));
-        div().size_full().flex().flex_col().children(why).child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find).children(veil)).into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(why)
+            .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find).children(veil).children(menu))
+            .into_any_element()
     }
 }
 

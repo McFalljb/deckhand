@@ -336,6 +336,8 @@ declare module "deckhand" {
     | "save_file"
     | "find_in_file"
     | "goto_symbol"
+    | "go_back"
+    | "go_forward"
     | "goto_line"
     | "select_next_occurrence"
     | "select_all_occurrences"

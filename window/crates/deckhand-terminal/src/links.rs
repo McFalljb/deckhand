@@ -45,11 +45,12 @@ impl LinkPattern {
     }
 }
 
-/// A file to show: its absolute path, and a line (1 on) or a Markdown heading's id.
+/// A file to show: its absolute path, and a line (1 on) with its column, or a Markdown heading's id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileLink {
     pub path: PathBuf,
     pub line: Option<u32>,
+    pub column: Option<u32>,
     pub anchor: Option<String>,
 }
 
@@ -291,23 +292,24 @@ fn parse_fragment(f: &str) -> (Option<u32>, Option<String>) {
 }
 
 /// Splits `:line`, `:line:col`, `(line)`, `(line:col)`, `#Lline` or `#heading` off a path.
-fn split_position(s: &str) -> (&str, Option<u32>, Option<String>) {
+fn split_position(s: &str) -> (&str, Option<(u32, Option<u32>)>, Option<String>) {
     if let Some((base, fragment)) = s.split_once('#').filter(|(b, _)| !b.is_empty()) {
         let (line, anchor) = parse_fragment(fragment);
-        return (base, line, anchor);
+        return (base, line.map(|n| (n, None)), anchor);
     }
     if let Some((base, inner)) = s.strip_suffix(')').and_then(|s| s.rsplit_once('(')).filter(|(b, _)| !b.is_empty()) {
-        let (line, col) = inner.split_once(':').unwrap_or((inner, "1"));
-        if let (Some(n), Some(_)) = (parse_line(line), parse_line(col)) {
-            return (base, Some(n), None);
+        let (line, col) = inner.split_once(':').map_or((inner, None), |(line, col)| (line, Some(col)));
+        let column = col.map(parse_line);
+        if let (Some(n), None | Some(Some(_))) = (parse_line(line), column) {
+            return (base, Some((n, column.flatten())), None);
         }
     }
     if let Some((base, last)) = s.rsplit_once(':').filter(|(b, _)| !b.is_empty())
         && let Some(n) = parse_line(last)
     {
         return match base.rsplit_once(':').filter(|(b, _)| !b.is_empty()).and_then(|(b, line)| Some((b, parse_line(line)?))) {
-            Some((base, line)) => (base, Some(line), None),
-            None => (base, Some(n), None),
+            Some((base, line)) => (base, Some((line, Some(n))), None),
+            None => (base, Some((n, None)), None),
         };
     }
     (s, None, None)
@@ -322,9 +324,9 @@ fn looks_like_path(s: &str) -> bool {
         || s.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && (1..=16).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'_' | b'-')))
 }
 
-fn file_link(path: PathBuf, line: Option<u32>, anchor: Option<String>) -> FileLink {
+fn file_link(path: PathBuf, place: Option<(u32, Option<u32>)>, anchor: Option<String>) -> FileLink {
     let markdown = path.extension().is_some_and(|e| ["md", "markdown", "mdx"].iter().any(|m| e.eq_ignore_ascii_case(m)));
-    FileLink { path, line, anchor: anchor.filter(|_| markdown) }
+    FileLink { path, line: place.map(|(line, _)| line), column: place.and_then(|(_, column)| column), anchor: anchor.filter(|_| markdown) }
 }
 
 /// The files `s` (a path or a file:// URL) may name, the likeliest first.
@@ -339,7 +341,7 @@ fn files_named(s: &str, cx: &LinkContext) -> Vec<FileLink> {
         // a position the program put in the path
         let split = f.path.to_str().map(split_position).filter(|(base, ..)| f.line.is_none() && f.anchor.is_none() && Path::new(base) != f.path);
         let split = split.and_then(|(base, line, anchor)| file(Path::new(base), line, anchor));
-        return file(&f.path, f.line, f.anchor.clone()).into_iter().chain(split).collect();
+        return file(&f.path, f.line.map(|line| (line, f.column)), f.anchor.clone()).into_iter().chain(split).collect();
     }
     let resolve = |base: &str, line, anchor| {
         if !looks_like_path(base) || unc(Path::new(base)) {
@@ -352,10 +354,10 @@ fn files_named(s: &str, cx: &LinkContext) -> Vec<FileLink> {
         };
         file(&path, line, anchor)
     };
-    let (base, line, anchor) = split_position(s);
+    let (base, place, anchor) = split_position(s);
     // what looked like a position may be part of the name (notes#2.md)
     let whole = (base != s).then(|| resolve(s, None, None)).flatten();
-    resolve(base, line, anchor).into_iter().chain(whole).collect()
+    resolve(base, place, anchor).into_iter().chain(whole).collect()
 }
 
 fn this_host(host: &str) -> bool {
@@ -411,7 +413,7 @@ pub fn parse_file_url(url: &str) -> Option<FileLink> {
         bytes.push(b);
     }
     let (line, anchor) = parse_fragment(fragment);
-    Some(FileLink { path: String::from_utf8(bytes).ok()?.into(), line, anchor })
+    Some(FileLink { path: String::from_utf8(bytes).ok()?.into(), line, column: None, anchor })
 }
 
 /// What may be a file's path over `line[at]`, the likeliest first: first and last index, and the file.
@@ -819,6 +821,9 @@ mod tests {
         for (line, needle, cwd, text, path, n, anchor) in cases {
             assert_eq!(find(line, needle, cwd), Some((text.to_string(), path.to_path_buf(), *n, anchor.map(str::to_string))), "{line}");
         }
+        for (text, column) in [("a.rs:42:10", Some(10)), ("a.rs(42:5)", Some(5)), ("a.rs:42", None), ("a.rs(42)", None), ("a.rs#L42", None)] {
+            assert_eq!(split_position(text), ("a.rs", Some((42, column)), None), "{text}");
+        }
         for (line, needle) in [
             ("missing src/does_not_exist.odin here", "src"),
             ("dir ./src here", "src"),
@@ -840,14 +845,14 @@ mod tests {
         let text = format!("a \x1b]8;;file://{}#title\x1b\\open plan\x1b]8;;\x1b\\ \x1b]8;;file://{}\x1b\\secret\x1b]8;;\x1b\\\r\n", readme.display(), proj.join(".env").display());
         let t = term(40, 5, &text);
         let l = link_at(&t, 5, 0, &cx(&proj)).unwrap();
-        assert_eq!(l.target, LinkTarget::File(FileLink { path: readme.clone(), line: None, anchor: Some("title".into()) }));
+        assert_eq!(l.target, LinkTarget::File(FileLink { path: readme.clone(), line: None, column: None, anchor: Some("title".into()) }));
         assert_eq!((l.osc8, &l.segments[..]), (true, &[seg(0, 2, 10)][..]));
         assert_eq!(link_at(&t, 14, 0, &cx(&proj)), None, "a credential");
         assert_eq!(link_at(&t, 5, 0, &LinkContext { files: false, ..cx(&proj) }), None, "another machine's");
         let t = term(12, 5, "go src/main.odin:14 ok");
         for (x, y) in [(3, 0), (5, 1)] {
             let l = link_at(&t, x, y, &cx(&proj)).unwrap();
-            assert_eq!(l.target, LinkTarget::File(FileLink { path: main.clone(), line: Some(14), anchor: None }));
+            assert_eq!(l.target, LinkTarget::File(FileLink { path: main.clone(), line: Some(14), column: None, anchor: None }));
             assert_eq!(l.segments, [seg(0, 3, 11), seg(1, 0, 6)]);
         }
         // relative to where the shell says it is

@@ -97,6 +97,8 @@ export const SHORTCUTS = [
       ["save_file", "Save", "cmd-s"],
       ["find_in_file", "Find in file", "cmd-f"],
       ["goto_symbol", "Go to symbol…", "shift-cmd-o"],
+      ["go_back", "Go back", "ctrl--"],
+      ["go_forward", "Go forward", "ctrl-shift--"],
       ["goto_line", "Go to line…", "cmd-l"],
       ["select_all_occurrences", "Select all occurrences", "shift-cmd-l"],
     ],

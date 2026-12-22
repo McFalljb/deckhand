@@ -8,9 +8,9 @@
 use std::{fmt, rc::Rc, str::FromStr, sync::Arc};
 
 use gpui_kit::{
-    App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString,
+    App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, TextSystem,
     component::{Theme, ThemeConfig, ThemeMode},
-    point, px,
+    font, point, px,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -393,13 +393,14 @@ impl DeckhandTheme {
         })
     }
 
-    fn component_config(&self, appearance: ThemeAppearance) -> ThemeConfig {
+    /// `typography`: this look's, as the user has it ([`Preferences::typography`]).
+    fn component_config(&self, appearance: ThemeAppearance, typography: &TypographyTokens) -> ThemeConfig {
         let config = json!({
             "name": format!("{} {}", self.label, appearance.name()),
             "mode": appearance.name(),
-            "font.family": self.typography.ui_family,
-            "mono_font.family": self.typography.mono_family,
-            "mono_font.size": self.typography.mono,
+            "font.family": typography.ui_family,
+            "mono_font.family": typography.mono_family,
+            "mono_font.size": typography.mono,
             "radius": self.radius.md as usize,
             "radius.lg": self.radius.lg as usize,
             "shadow": true,
@@ -435,11 +436,100 @@ impl From<gpui_kit::WindowAppearance> for ThemeAppearance {
     }
 }
 
+/// The chrome's text size (the core's `Text_Size`). A look is drawn for `Default`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TextSize {
+    Small,
+    Medium,
+    #[default]
+    Default,
+    Large,
+}
+
+impl TextSize {
+    /// By the core's name for it; the default for any other.
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "small" => Self::Small,
+            "medium" => Self::Medium,
+            "large" => Self::Large,
+            _ => Self::Default,
+        }
+    }
+
+    /// What it adds to body text and to small text: 12/11, 13/11, 14/12 and 15/13 px in the shipped looks.
+    fn steps(self) -> (f32, f32) {
+        match self {
+            Self::Small => (-2., -1.),
+            Self::Medium => (-1., -1.),
+            Self::Default => (0., 0.),
+            Self::Large => (1., 1.),
+        }
+    }
+}
+
+/// What the user set beside the look. It outlives a change of the look.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Preferences {
+    pub text_size: TextSize,
+    /// The size of terminals and editors in points; 0: the look's own.
+    pub code_size: f32,
+    pub reduce_motion: bool,
+    /// The system's setting, beside the user's own for this window.
+    pub system_reduces_motion: bool,
+}
+
+impl Preferences {
+    /// `theme`'s type in these sizes, its code font one that is there.
+    fn typography(&self, theme: &DeckhandTheme, text: &TextSystem) -> TypographyTokens {
+        let (body, small) = self.text_size.steps();
+        let own = &theme.typography;
+        let mut this = TypographyTokens { mono_family: installed_mono(theme.wanted_mono(), text), md: own.md + body, lg: own.lg + body, xl: own.xl + body, sm: own.sm + small, ..own.clone() };
+        this.xs = if small > 0. { own.xs + small } else { own.xs.min(this.sm) }; // (the smallest there is gets no smaller)
+        if self.code_size > 0. {
+            this.mono = self.code_size;
+        }
+        this
+    }
+}
+
+/// Code fonts in the order they are looked for, after a look's own.
+const MONO_FAMILIES: &[&str] =
+    if cfg!(target_os = "macos") { &["SF Mono", ".AppleSystemUIFontMonospaced", "JetBrains Mono", "Menlo", "Monaco"] } else { &["JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", "monospace"] };
+/// Said when none of them is there: every Mac has Menlo, and fontconfig always finds a `monospace`.
+const LAST_MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "monospace" };
+
+/// `wanted` if it is installed and its cells are all as wide, else the first code font that is. GPUI
+/// draws a family that is not there in a proportional one, without bold or italic, and says nothing.
+pub fn installed_mono(wanted: &str, text: &TextSystem) -> SharedString {
+    // (a family that cannot be there resolves to what every missing one does)
+    let missing = text.resolve_font(&font("deckhand-no-such-font"));
+    let is_mono = |family: &&str| {
+        let id = text.resolve_font(&font(family.to_string()));
+        let width = |ch| f32::from(text.layout_width(id, px(14.), ch));
+        id != missing && ['i', '0'].into_iter().all(|ch| (width(ch) - width('M')).abs() < 0.5)
+    };
+    std::iter::once(wanted).chain(MONO_FAMILIES.iter().copied()).find(is_mono).unwrap_or(LAST_MONO).to_string().into()
+}
+
+impl DeckhandTheme {
+    /// The code font to look for first. Deckhand and Ghostty are drawn for JetBrains Mono; their files
+    /// name Menlo, which is there for what reads them without asking.
+    fn wanted_mono(&self) -> &str {
+        match (self.name.as_ref(), self.typography.mono_family.as_ref()) {
+            ("deckhand" | "ghostty", "Menlo") => "JetBrains Mono",
+            (_, own) => own,
+        }
+    }
+}
+
 /// The look and appearance on screen. Read it with [`KitThemeExt::kit`].
 #[derive(Clone, Debug)]
 pub struct ActiveTheme {
     pub theme: Arc<DeckhandTheme>,
     pub appearance: ThemeAppearance,
+    pub preferences: Preferences,
+    typography: TypographyTokens,
 }
 
 impl Global for ActiveTheme {}
@@ -453,8 +543,9 @@ impl ActiveTheme {
         &self.theme.spacing
     }
 
+    /// The look's, in the user's sizes and a code font that is installed.
     pub fn typography(&self) -> &TypographyTokens {
-        &self.theme.typography
+        &self.typography
     }
 
     pub fn radius_sm(&self) -> Pixels {
@@ -527,8 +618,25 @@ impl ThemeRegistry {
 pub fn apply_theme(name: &str, appearance: ThemeAppearance, cx: &mut App) {
     let registry = cx.global::<ThemeRegistry>();
     let theme = registry.get(name).or_else(|| registry.get(DEFAULT_THEME)).expect("the default look is always registered").clone();
-    let (dark, light) = (theme.component_config(ThemeAppearance::Dark), theme.component_config(ThemeAppearance::Light));
-    cx.set_global(ActiveTheme { theme, appearance });
+    let preferences = cx.try_global::<ActiveTheme>().map(|now| now.preferences).unwrap_or_default();
+    show(theme, appearance, preferences, cx);
+}
+
+/// Changes what the user set beside the look, on screen too.
+pub fn set_preferences(change: impl FnOnce(&mut Preferences), cx: &mut App) {
+    let ActiveTheme { theme, appearance, preferences: was, .. } = cx.kit().clone();
+    let mut now = was;
+    change(&mut now);
+    if now != was {
+        show(theme, appearance, now, cx);
+    }
+}
+
+fn show(theme: Arc<DeckhandTheme>, appearance: ThemeAppearance, preferences: Preferences, cx: &mut App) {
+    let typography = preferences.typography(&theme, cx.text_system());
+    let (dark, light) = (theme.component_config(ThemeAppearance::Dark, &typography), theme.component_config(ThemeAppearance::Light, &typography));
+    cx.set_global(ActiveTheme { theme, appearance, preferences, typography });
+    cx.set_reduce_motion(preferences.reduce_motion || preferences.system_reduces_motion); // every animation asks this, a terminal's shine too
     Theme::update(cx, |component| {
         component.dark_theme = Rc::new(dark);
         component.light_theme = Rc::new(light);
@@ -584,7 +692,7 @@ mod tests {
         let mut registry = ThemeRegistry::builtin();
         let source = BUILTIN[1];
         let last_good = registry.get("deckhand").unwrap().clone();
-        let translucent = source.replace(r##""subtle": "#26303c""##, r##""subtle": "#26303c80""##);
+        let translucent = source.replace(r##""subtle": "#232c37""##, r##""subtle": "#26303c80""##);
         assert_ne!(translucent, source);
         assert_eq!(registry.load(&translucent).unwrap_err().to_string(), "dark: bg.subtle must be opaque, not #26303c80");
         assert!(Arc::ptr_eq(registry.get("deckhand").unwrap(), &last_good));
@@ -610,7 +718,7 @@ mod tests {
     fn a_translucent_palette_does_not_panic() {
         let mut theme = DeckhandTheme::from_json(BUILTIN[1]).unwrap();
         theme.dark.bg.subtle = "#26303c80".parse().unwrap();
-        theme.component_config(ThemeAppearance::Dark);
+        theme.component_config(ThemeAppearance::Dark, &theme.typography);
         assert!(contrast::audit(&theme.dark).unwrap_err().contains("bg.subtle"));
     }
 
@@ -622,13 +730,59 @@ mod tests {
         assert!("#12é45".parse::<Color>().is_err());
     }
 
+    #[test]
+    fn the_users_sizes_and_motion_stay_over_every_look() {
+        let mut cx = gpui_kit::HeadlessAppContext::new(Arc::new(gpui_kit::NoopTextSystem::new()));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            for name in ["standard", "deckhand", "ghostty", "warm"] {
+                apply_theme(name, ThemeAppearance::Dark, cx);
+                for (size, body, small, least) in [("small", 12., 11., 11.), ("medium", 13., 11., 11.), ("default", 14., 12., 11.), ("large", 15., 13., 12.)] {
+                    set_preferences(|p| p.text_size = TextSize::from_name(size), cx);
+                    let t = cx.kit().typography();
+                    assert_eq!((t.md, t.sm, t.xs), (body, small, least), "{name} {size}");
+                    assert!(t.md < t.lg && t.lg < t.xl && t.mono == 14., "{name} {size}: {t:?}");
+                }
+            }
+            set_preferences(|p| (p.code_size, p.reduce_motion) = (17., true), cx);
+            apply_theme("warm", ThemeAppearance::Light, cx);
+            assert_eq!((cx.kit().typography().mono, cx.kit().typography().md, cx.reduce_motion()), (17., 15., true));
+            assert_eq!(Theme::global(cx).mono_font_size, px(17.), "the editors'");
+            set_preferences(|p| (p.reduce_motion, p.system_reduces_motion) = (false, true), cx);
+            assert!(cx.reduce_motion(), "either asks for it");
+            set_preferences(|p| *p = Preferences::default(), cx);
+            assert_eq!((Theme::global(cx).mono_font_size, cx.reduce_motion()), (px(14.), false));
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn code_is_never_drawn_in_a_font_that_is_missing_or_proportional() {
+        use gpui_kit::{FontStyle, FontWeight};
+        let text = TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new()));
+        let width = |id, ch| f32::from(text.layout_width(id, px(14.), ch));
+        assert_eq!(installed_mono("Menlo", &text), "Menlo", "one that is there");
+        for wanted in ["No Such Mono", "Helvetica", ".SystemUIFont", "JetBrains Mono"] {
+            let family = installed_mono(wanted, &text);
+            assert!(!["No Such Mono", "Helvetica", ".SystemUIFont"].contains(&family.as_ref()), "{wanted}: {family}");
+            let face = |weight, style| text.resolve_font(&gpui_kit::Font { weight, style, ..font(family.clone()) });
+            let faces =
+                [face(FontWeight::NORMAL, FontStyle::Normal), face(FontWeight::BOLD, FontStyle::Normal), face(FontWeight::NORMAL, FontStyle::Italic), face(FontWeight::BOLD, FontStyle::Italic)];
+            for (i, id) in faces.into_iter().enumerate() {
+                assert!(!faces[..i].contains(&id), "{family}: face {i} is another's");
+                assert!((width(id, 'i') - width(id, 'M')).abs() < 0.5, "{family}: face {i}");
+            }
+        }
+    }
+
     /// The component layer ignores theme keys it does not know, so a misspelt one would silently
     /// fall back to a colour nobody checked.
     #[test]
     fn every_bridged_key_reaches_the_component_theme() {
         for theme in ThemeRegistry::builtin().themes() {
             for appearance in ThemeAppearance::ALL {
-                let config = serde_json::to_value(theme.component_config(appearance)).unwrap();
+                let config = serde_json::to_value(theme.component_config(appearance, &theme.typography)).unwrap();
                 for (key, value) in theme.component_colors(appearance).as_object().unwrap() {
                     assert_eq!(&config["colors"][key], value, "colors.{key}");
                 }

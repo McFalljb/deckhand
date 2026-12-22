@@ -21,10 +21,10 @@
     "mono_family": "Menlo",
     "xs": 11,
     "sm": 12,
-    "md": 13,
-    "lg": 15,
-    "xl": 18,
-    "mono": 13,
+    "md": 14,
+    "lg": 16,
+    "xl": 19,
+    "mono": 14,
     "line_height": 1.45
   },
   "dark": {
@@ -94,7 +94,7 @@
       "fg": "#d4d4d8",
       "bg": "#141415",
       "cursor": "#e4e4e7",
-      "selection": "#7aa2f723",
+      "selection": "#2d3e5b",
       "ansi": [
         "#27272a", "#e5737a", "#8fc48a", "#e3c07b", "#7aa2f7", "#c29be0", "#6fc2c8", "#c8c8ce",
         "#5a5a63", "#f08a90", "#a6d6a0", "#eed49a", "#96b6f8", "#d3b3ec", "#8dd3d8", "#ededf0"
@@ -168,7 +168,7 @@
       "fg": "#27272a",
       "bg": "#ffffff",
       "cursor": "#18181b",
-      "selection": "#255ec61d",
+      "selection": "#d6e2fb",
       "ansi": [
         "#27272a", "#c42b2b", "#2d7a2f", "#8f6400", "#2563eb", "#9035c0", "#0e7490", "#d4d4d8",
         "#71717a", "#c33131", "#2d782e", "#936700", "#3464ca", "#9246c0", "#087489", "#f4f4f5"

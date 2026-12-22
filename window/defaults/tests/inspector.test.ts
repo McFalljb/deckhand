@@ -1,4 +1,4 @@
-// The inspector and the update bar against a `deckhand-ui` that writes down what it is told, and a
+// The inspector, the update bar and the status bar against a `deckhand-ui` that writes down what it is told, and a
 // store whose watchers are counted: what is drawn of the views, which commands the controls send,
 // and which changes draw again. The real runtime loads them in `cargo test -p deckhand-shell`.
 
@@ -8,7 +8,7 @@ import { lint } from "../../../scripts/check-ui-kit.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const REPO = `${ROOT}../../`;
-const PANELS = ["inspector", "update_bar"];
+const PANELS = ["inspector", "update_bar", "status_bar"];
 const read = (path: string) => readFileSync(path, "utf8");
 const DECLARED = read(`${ROOT}types/deckhand-ui.d.ts`);
 const API = read(`${ROOT}types/deckhand.d.ts`);
@@ -99,6 +99,7 @@ async function load(name: string) {
 }
 const Inspector = await load("inspector");
 const UpdateBar = await load("update_bar");
+const StatusBar = await load("status_bar");
 
 /** The views change as deltas do: only the slices given are new. True when the panel would draw again. */
 function change(slices: any): boolean {
@@ -834,6 +835,7 @@ describe("the update bar", () => {
     update({ phase: "none", offered: true, latest: "1.2" });
     expect(said()).toContain("Deckhand 1.2 is available");
     for (const type of ["update_download", "update_later", "update_skip"]) expect(await sends(type)).toEqual({ type });
+    expect(last(control("update_later"), "label")).toBe("Later"); // it is offered again
     change({ settings: { updates: { phase: "downloading", latest: "1.2", dismissed: true } } });
     expect(said()).toContain("Downloading Deckhand 1.2…");
     expect(ids()).toEqual([]);
@@ -877,3 +879,35 @@ describe("the update bar", () => {
 
 // (last: it is of all that was drawn above)
 test("every icon drawn is one the window has", () => expect([...badIcons]).toEqual([]));
+
+describe("the status bar", () => {
+  const pills = () => named("StatusPill").map(({ args }) => args);
+  const empty = () => expect(draw().map((one) => [one.component, one.calls])).toEqual([["Stack", []]]);
+
+  test("is one element with no size while all is well", () => {
+    open(StatusBar, { ui: { core: { state: "connected", detail: "1.2.3" } }, desk: { holder_lost: false }, jobs: { unread: 4 }, settings: { theme: "warm" } });
+    empty();
+    expect(change({ jobs: { unread: 5 }, notifications: { unread: 1 }, desk: { left_open: false }, settings: { theme: "ghostty" } })).toBe(false);
+  });
+
+  test("says what is wrong with the link, and why, until it is well again", () => {
+    for (const [state, tone, word] of [["connecting", "accent", "Connecting"], ["reconnecting", "warning", "Reconnecting"], ["offline", "danger", "Disconnected"], ["viewed_elsewhere", "info", "Viewed elsewhere"], ["new_one", "neutral", "New_one"]]) {
+      open(StatusBar, { ui: { core: { state, detail: "why" } }, desk: { holder_lost: false } });
+      expect(pills()).toEqual([[tone, word]]);
+      expect(said()).toContain("why");
+      expect([named("Divider").length, ids()]).toEqual([1, []]);
+    }
+    change({ ui: { core: { state: "connected", detail: "1.2.3" } } });
+    empty();
+  });
+
+  test("a lost session holder has a way back, whatever the link is", async () => {
+    open(StatusBar, { ui: { core: { state: "connected", detail: "1.2.3" } }, desk: { holder_lost: true } });
+    expect(pills()).toEqual([["success", "Connected"], ["warning", "Session holder lost"]]);
+    expect(said()).not.toContain("1.2.3");
+    expect(ids()).toEqual(["holder-recover"]);
+    expect(await sends("holder-recover")).toEqual({ type: "holder_recover" });
+    change({ desk: { holder_lost: false } });
+    empty();
+  });
+});

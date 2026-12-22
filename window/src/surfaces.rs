@@ -23,9 +23,9 @@ use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
-use deckhand_kit::ThemeAppearance;
+use deckhand_kit::{ActiveTheme, KitThemeExt as _};
 use deckhand_surfaces::FrameService;
-use deckhand_terminal::{LinkPattern, LinkTarget, Look, Outgoing, StreamState, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics};
+use deckhand_terminal::{LinkPattern, LinkTarget, Outgoing, StreamState, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics};
 use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
 use deckhand_wire::request::{WindowOp, WindowReply, WindowRequest};
@@ -43,6 +43,7 @@ use similar::TextDiff;
 
 use crate::TEST_HOOKS;
 use crate::closed_tabs::{self, Closed, ClosedTabs};
+use crate::host::AtlasFolder;
 use crate::term_find::TermFind;
 
 /// The editors' keys. Once, after `gpui_kit::init` and `deckhand_kit::init`.
@@ -217,7 +218,6 @@ struct SessionsSection {
 #[serde(default)]
 struct ViewSection {
     home_open: bool,
-    system_light: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -229,10 +229,24 @@ struct SettingsSection {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct SettingsRow {
-    theme: String,
-    appearance: String,
     agent_name: String,
-    term_text_pt: f32,
+    dim_panes: bool,
+    home_dir: String,
+    folders: FoldersRow,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FoldersRow {
+    atlas: FolderRow,
+}
+
+/// `custom`: the user gave it a place of its own, outside the main folder.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FolderRow {
+    path: String,
+    custom: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -745,8 +759,8 @@ pub struct Surfaces {
     /// the tabs State last listed: one that is no longer there closed
     listed: BTreeSet<u64>,
     terminal: TerminalOptions,
-    look: (String, String),
-    system_light: bool,
+    dim_panes: bool,
+    atlas_folder: AtlasFolder,
     online: bool,
     next_command: u64,
     _events: [Subscription; 2],
@@ -772,7 +786,8 @@ impl Surfaces {
                 });
             }),
         ];
-        Self {
+        cx.observe_global::<ActiveTheme>(Self::follow_look).detach();
+        let mut this = Self {
             link_handlers: Vec::new(),
             covered: false,
             link,
@@ -797,12 +812,14 @@ impl Surfaces {
             state: Replica::default(),
             listed: BTreeSet::new(),
             terminal: options.terminal,
-            look: Default::default(),
-            system_light: false,
+            dim_panes: false,
+            atlas_folder: AtlasFolder::default(),
             online: false,
             next_command: 1,
             _events,
-        }
+        };
+        this.follow_look(cx);
+        this
     }
 
     /// What window.facts say of the surfaces; the other fields are the window's own.
@@ -1405,7 +1422,7 @@ impl Surfaces {
             self.state = Replica::default();
         }
         let programs: HashMap<u64, _> = self.state.all().map(|(_, t)| (t.id, t.program())).collect();
-        let (mut tabs, mut looks) = (full, false);
+        let mut tabs = full;
         for (name, section) in if full { &msg.state } else { &msg.sections } {
             match name.as_str() {
                 "sessions" => {
@@ -1416,15 +1433,13 @@ impl Surfaces {
                 "view" => {
                     let Some(v) = read::<ViewSection>(name, section) else { continue };
                     self.state.home_open = v.home_open;
-                    looks |= std::mem::replace(&mut self.system_light, v.system_light) != v.system_light;
                 }
                 "settings" => {
                     let Some(SettingsSection { settings }) = read(name, section) else { continue };
                     self.browsers.update(cx, |b, cx| b.set_agent_name(&settings.agent_name, cx));
-                    self.set_text_size(settings.term_text_pt, cx);
-                    let look = (settings.theme, settings.appearance);
-                    looks |= self.look != look;
-                    self.look = look;
+                    self.dim_panes = settings.dim_panes;
+                    let atlas = settings.folders.atlas;
+                    self.atlas_folder = AtlasFolder { own: if atlas.custom { atlas.path } else { String::new() }, main: settings.home_dir };
                 }
                 "docs" => {
                     let Some(rows) = read::<DocsSection>(name, section) else { continue };
@@ -1440,15 +1455,6 @@ impl Surfaces {
                     tabs = true;
                 }
             }
-        }
-        if looks {
-            let light = match self.look.1.as_str() {
-                "light" => true,
-                "dark" => false,
-                _ => self.system_light,
-            };
-            let theme = self.look.0.clone();
-            self.apply_theme(&theme, if light { ThemeAppearance::Light } else { ThemeAppearance::Dark }, cx);
         }
         if tabs {
             self.sync_tabs(&programs, cx);
@@ -1496,6 +1502,16 @@ impl Surfaces {
     /// The tab that has the user's focus in the session on screen (0: none).
     pub fn active_tab(&self) -> u64 {
         self.session_tab(if self.state.home_open { self.state.home } else { self.state.current })
+    }
+
+    /// Whether the tab is in a pane without the keyboard, and such a pane is to look it.
+    pub fn is_dimmed(&self, tab_id: u64) -> bool {
+        self.dim_panes && self.state.tab(self.active_tab()).zip(self.state.tab(tab_id)).is_some_and(|(active, tab)| active.pane != tab.pane)
+    }
+
+    /// Where Atlas's prompt may be.
+    pub fn atlas_folder(&self) -> &AtlasFolder {
+        &self.atlas_folder
     }
 
     /// The same in one session.
@@ -1576,19 +1592,20 @@ impl Surfaces {
 
     // ---- looks ----
 
-    pub fn apply_theme(&mut self, theme: &str, appearance: ThemeAppearance, cx: &mut Context<Self>) {
-        deckhand_kit::apply_theme(theme, appearance, cx);
-        self.terminal.palette = TermPalette::of(Look::from_name(theme).unwrap_or_default(), appearance == ThemeAppearance::Light);
-        for terminal in self.terminals.values() {
-            terminal.update(cx, |t, cx| t.set_palette(self.terminal.palette.clone(), cx));
+    /// The terminals draw with colours and a font of their own: the look's as it is now, whichever part of
+    /// it changed. (Editors and panels read it as they draw.)
+    fn follow_look(&mut self, cx: &mut Context<Self>) {
+        let kit = cx.kit();
+        let palette = TermPalette::of(kit.palette());
+        let font = TermFont { family: kit.typography().mono_family.clone(), size: px(kit.typography().mono), ..self.terminal.font.clone() };
+        if self.terminal.palette != palette {
+            self.terminal.palette = palette;
+            for terminal in self.terminals.values() {
+                terminal.update(cx, |t, cx| t.set_palette(self.terminal.palette.clone(), cx));
+            }
         }
-    }
-
-    /// Settings.term_text_pt (0: the look's own).
-    fn set_text_size(&mut self, points: f32, cx: &mut Context<Self>) {
-        let size = if points > 0.0 { px(points) } else { TerminalOptions::default().font.size };
-        if self.terminal.font.size != size {
-            self.terminal.font.size = size;
+        if self.terminal.font != font {
+            self.terminal.font = font;
             for terminal in self.terminals.values() {
                 terminal.update(cx, |t, cx| t.set_font(self.terminal.font.clone(), cx));
             }
@@ -3340,19 +3357,70 @@ pub mod tests {
     }
 
     #[test]
-    fn the_look_follows_the_settings_and_the_system() {
+    fn terminals_that_are_open_follow_every_change_of_the_look() {
+        use deckhand_kit::{DeckhandTheme, ThemeAppearance, apply_theme, set_preferences};
         let mut desk = Desk::new();
-        desk.state(json!([shell(7)]));
-        let terminal = desk.with(|s, window, cx| s.mount_terminal(7, window, cx));
-        let mut look = |sections: Value| {
-            desk.hear(json!({"type": "state.delta", "version": 2, "sections": sections}));
-            desk.cx.read_entity(&terminal, |t, _| (t.options().palette.clone(), f32::from(t.options().font.size)))
+        desk.state(json!([shell(7), shell(8)]));
+        let open = desk.with(|s, window, cx| s.mount_terminal(7, window, cx));
+        let on_screen = |cx: &App, terminal: &Entity<TerminalView>| {
+            let options = terminal.read(cx).options();
+            let kit = cx.kit();
+            assert_eq!(options.palette, TermPalette::of(kit.palette()));
+            assert_eq!((&options.font.family, f32::from(options.font.size)), (&kit.typography().mono_family, kit.typography().mono));
+            (options.palette.clone(), f32::from(options.font.size))
         };
-        let settings = |appearance: &str, points: f32| json!({"settings": {"settings": {"theme": "graphite", "appearance": appearance, "term_text_pt": points}}});
-        let of = |light| TermPalette::of(Look::Graphite, light);
-        assert_eq!(look(settings("dark", 0.0)), (of(false), 13.0));
-        assert_eq!(look(json!({"view": {"system_light": true}})).0, of(false), "the user chose dark");
-        assert_eq!(look(settings("system", 15.0)), (of(true), 15.0));
-        assert_eq!(look(json!({"view": {"system_light": false}})).0, of(false));
+        let mut after = |change: &dyn Fn(&mut App)| {
+            desk.with(|_, _, cx| change(cx));
+            desk.cx.update(|cx| on_screen(cx, &open))
+        };
+        let (dark, size) = after(&|_| {});
+        assert_eq!((dark.is_light(), size), (false, 14.0));
+        assert!(after(&|cx| apply_theme("warm", ThemeAppearance::Light, cx)).0.is_light());
+        assert_eq!(after(&|cx| set_preferences(|p| p.code_size = 20.0, cx)).1, 20.0);
+        // the user edits the look on screen: it has the same name and appearance
+        let edited = after(&|cx| {
+            let mut theme = DeckhandTheme::clone(&cx.kit().theme);
+            theme.light.terminal.bg = theme.light.terminal.ansi[15];
+            theme.light.terminal.ansi[1] = theme.light.terminal.ansi[2];
+            cx.global_mut::<ActiveTheme>().theme = Arc::new(theme);
+        });
+        assert_eq!(edited.0.ansi[1], edited.0.ansi[2]);
+        // one that opens later
+        let later = desk.with(|s, window, cx| s.mount_terminal(8, window, cx));
+        assert_eq!(desk.cx.update(|cx| on_screen(cx, &later)), edited);
+    }
+
+    /// `settings.dim_panes`: a pane without the keyboard is dimmed, never what shares the pane that has it.
+    #[test]
+    fn a_pane_without_the_keyboard_is_dimmed_when_the_user_wants_it() {
+        let mut desk = Desk::new();
+        let in_pane = |id: u64, pane: u64| {
+            let mut tab = shell(id);
+            tab["pane"] = pane.into();
+            tab
+        };
+        desk.state(json!([in_pane(7, 1), in_pane(8, 1), in_pane(9, 2)]));
+        let active = desk.with(|s, _, _| s.active_tab());
+        assert_eq!(active, 7);
+        let mut dimmed = |on: bool| {
+            desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"settings": {"settings": {"dim_panes": on}}}}));
+            desk.with(|s, _, _| [7, 8, 9, 99].map(|tab| s.is_dimmed(tab)))
+        };
+        assert_eq!(dimmed(true), [false, false, true, false]);
+        assert_eq!(dimmed(false), [false; 4]);
+    }
+
+    /// As the core writes them (`folders`, src/core/json_write.odin): a path that is not the user's own
+    /// is only what the main folder makes it.
+    #[test]
+    fn atlas_folder_is_the_users_own_or_in_the_main_one() {
+        let mut desk = Desk::new();
+        let mut folder = |path: &str, custom: bool| {
+            let settings = json!({"home_dir": "/n", "folders": {"chats": {"path": "/n/chats", "custom": false}, "atlas": {"path": path, "custom": custom}}});
+            desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"settings": {"settings": settings}}}));
+            desk.with(|s, _, _| s.atlas_folder().clone())
+        };
+        assert_eq!(folder("/n/atlas", false), AtlasFolder { own: String::new(), main: "/n".into() });
+        assert_eq!(folder("/my/atlas", true), AtlasFolder { own: "/my/atlas".into(), main: "/n".into() });
     }
 }

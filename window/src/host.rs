@@ -3,13 +3,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
 use deckhand_shell::{HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
-use deckhand_terminal::TerminalOptions;
+use deckhand_terminal::TermFont;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
@@ -199,6 +200,9 @@ fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     div().size_full().flex().items_center().justify_center().text_size(px(t.sm)).text_color(p.text.muted.hsla()).child(text.into()).into_any_element()
 }
 
+/// How much of a pane without the keyboard its ground covers: its text stays readable.
+const DIM: f32 = 0.25;
+
 /// Which tabs are in a place of some panel now.
 pub struct Places {
     surfaces: Entity<Surfaces>,
@@ -295,7 +299,9 @@ impl Render for Place {
         let why = surfaces.read(cx).diff_note(tab).map(str::to_owned);
         let find = surfaces.read(cx).term_find(tab).cloned();
         let why = why.map(|why| div().flex_none().p(px(8.)).text_size(px(cx.kit().typography().sm)).text_color(cx.kit().palette().text.muted.hsla()).child(why));
-        div().size_full().flex().flex_col().children(why).child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find)).into_any_element()
+        // (a veil that no click hears of)
+        let veil = surfaces.read(cx).is_dimmed(tab).then(|| div().absolute().inset_0().bg(cx.kit().palette().bg.base.hsla().opacity(DIM)));
+        div().size_full().flex().flex_col().children(why).child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(view).children(find).children(veil)).into_any_element()
     }
 }
 
@@ -403,6 +409,65 @@ impl ProjectFiles {
     }
 }
 
+/// Where Atlas's prompt may be, as the user set it ("": not).
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct AtlasFolder {
+    pub own: String,
+    /// the main folder, which it is in unless it has a place of its own
+    pub main: String,
+}
+
+/// Where the files are that no project has for itself.
+#[derive(Clone, Debug)]
+pub struct UserFiles {
+    /// pi's own folder and Claude Code's
+    pi: PathBuf,
+    claude: PathBuf,
+    data: PathBuf,
+}
+
+impl UserFiles {
+    /// As the core finds them: pi_agent_dir (src/core/settings_files.odin), claude_config_dir
+    /// (claude_reload.odin).
+    pub fn new(env: &Env, data: PathBuf) -> Self {
+        let home = PathBuf::from(env.get("HOME").unwrap_or_default());
+        let pi = env.get("PI_CODING_AGENT_DIR").map(|dir| match dir.strip_prefix('~') {
+            Some("") => home.clone(),
+            Some(rest) if rest.starts_with('/') => home.join(&rest[1..]),
+            _ => dir.into(),
+        });
+        let claude = env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        let or = |dir: Option<PathBuf>, usual: &str| dir.filter(|dir| dir.is_absolute()).unwrap_or_else(|| home.join(usual));
+        Self { pi: or(pi, ".pi/agent"), claude: or(claude, ".claude"), data }
+    }
+
+    pub fn has(id: &str) -> bool {
+        matches!(id, "edit_pi_settings" | "edit_pi_models" | "edit_pi_agents_md" | "edit_claude_settings" | "edit_claude_md" | "agent_prompt")
+    }
+
+    /// The file the action opens. For Atlas's prompt it asks the disk, which may take its time: never on
+    /// the window's thread.
+    pub fn path(&self, id: &str, atlas: &AtlasFolder) -> Option<PathBuf> {
+        Some(match id {
+            "edit_pi_settings" => self.pi.join("settings.json"),
+            "edit_pi_models" => self.pi.join("models.json"),
+            "edit_pi_agents_md" => self.pi.join("AGENTS.md"),
+            "edit_claude_settings" => self.claude.join("settings.json"),
+            "edit_claude_md" => self.claude.join("CLAUDE.md"),
+            // agent_prompt_path (src/core/agent.odin): in the user's folder while that can be reached
+            "agent_prompt" => {
+                let there = |folder: &str| !folder.is_empty() && Path::new(folder).is_dir();
+                let folder = match atlas {
+                    AtlasFolder { own, .. } if !own.is_empty() => there(own).then(|| own.into()),
+                    AtlasFolder { main, .. } => there(main).then(|| Path::new(main).join("atlas")),
+                };
+                folder.unwrap_or_else(|| self.data.join("atlas")).join("ATLAS.md")
+            }
+            _ => return None,
+        })
+    }
+}
+
 /// What an action's command is made from: the views as they are now, and the files that were there when
 /// they were looked up last.
 pub struct Now {
@@ -431,6 +496,12 @@ impl Now {
     /// The row of a view's list that has `id` under `key`.
     fn row(&self, view: &str, list: &str, key: &str, id: &Value) -> Option<&Value> {
         self.view(view)[list].as_array()?.iter().find(|row| row[key] == *id)
+    }
+
+    /// Opens a file in the session on screen, or in Atlas's when there is none.
+    pub fn open_file(&self, path: &Path) -> Value {
+        let session = [&self.view("status")["current_session"], &self.view("sessions")["home"]].into_iter().filter_map(Value::as_u64).find(|id| *id != 0);
+        json!({ "type": "open_file", "path": path, "session": session.unwrap_or(0) })
     }
 
     /// The setting of that switch.
@@ -540,7 +611,7 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "text_small" | "text_medium" | "text_default" | "text_large" => Some(json!({ "type": "set_text_size", "size": id.trim_start_matches("text_") })),
         "text_bigger" | "text_smaller" | "text_reset" => {
             let set = settings["term_text_pt"].as_u64()?;
-            let size = if set == 0 { f32::from(TerminalOptions::default().font.size) as u64 } else { set };
+            let size = if set == 0 { f32::from(TermFont::default().size) as u64 } else { set };
             let pt = match id {
                 "text_reset" if set == 0 => return None,
                 "text_reset" => return Some(json!({ "type": "set_terminal_text_size", "pt": 0 })),
@@ -773,8 +844,66 @@ mod tests {
                 }
             }
         }
+        for id in never.extract_if(.., |id| UserFiles::has(id)) {
+            let path = UserFiles::new(&Env::default(), "/data".into()).path(id, &AtlasFolder::default());
+            known(&now("shell", "/p", false).open_file(&path.unwrap()));
+        }
         // the prompt's own button, and what app.rs does itself
         assert_eq!(never, ["cancel_pending", "browser_find", "quit", "save_file", "edit_ui"], "an action that names a command, and never gets one");
+    }
+
+    /// The core has 0 for its own default (`Set_Terminal_Text_Size`, src/core/commands.odin), so a step
+    /// that lands on it must not stop the next one.
+    #[test]
+    fn code_grows_and_shrinks_from_every_size() {
+        let core = |pt: u64| if pt == 14 { 0 } else { pt };
+        let step = |set: u64, id: &str| {
+            let mut now = now("shell", "/p", false);
+            let (_, settings) = now.views.iter_mut().find(|(name, _)| *name == "settings").unwrap();
+            Arc::make_mut(settings).value["term_text_pt"] = set.into();
+            command_of(id, &now).map(|command| core(command["pt"].as_u64().unwrap()))
+        };
+        assert_eq!([step(0, "text_bigger"), step(15, "text_smaller"), step(0, "text_smaller"), step(13, "text_bigger")], [Some(15), Some(0), Some(13), Some(0)]);
+        for (id, last) in [("text_bigger", *TEXT_PT.end()), ("text_smaller", *TEXT_PT.start())] {
+            let mut size = 0;
+            for _ in 0..20 {
+                size = step(size, id).unwrap_or(size);
+            }
+            assert_eq!(size, last, "{id}");
+        }
+        assert_eq!((step(20, "text_reset"), step(0, "text_reset")), (Some(0), None));
+    }
+
+    #[test]
+    fn the_users_files_are_where_the_core_looks() {
+        let at = |env: &[(&str, &str)], id| UserFiles::new(&Env::fixed(false, env), "/data".into()).path(id, &AtlasFolder::default()).unwrap();
+        let usual: &[(&str, &str)] = &[("HOME", "/me")];
+        for (id, path) in [
+            ("edit_pi_settings", "/me/.pi/agent/settings.json"),
+            ("edit_pi_models", "/me/.pi/agent/models.json"),
+            ("edit_pi_agents_md", "/me/.pi/agent/AGENTS.md"),
+            ("edit_claude_settings", "/me/.claude/settings.json"),
+            ("edit_claude_md", "/me/.claude/CLAUDE.md"),
+            ("agent_prompt", "/data/atlas/ATLAS.md"),
+        ] {
+            assert!(UserFiles::has(id) && deckhand_kit::action(id).is_some());
+            assert_eq!(at(usual, id), Path::new(path), "{id}");
+        }
+        for (dir, path) in [("/pi", "/pi"), ("~/pi", "/me/pi"), ("~", "/me"), ("pi", "/me/.pi/agent"), ("", "/me/.pi/agent")] {
+            assert_eq!(at(&[("HOME", "/me"), ("PI_CODING_AGENT_DIR", dir)], "edit_pi_models"), Path::new(path).join("models.json"), "{dir}");
+        }
+        for (dir, path) in [("/cc", "/cc"), ("cc", "/me/.claude")] {
+            assert_eq!(at(&[("HOME", "/me"), ("CLAUDE_CONFIG_DIR", dir)], "edit_claude_md"), Path::new(path).join("CLAUDE.md"), "{dir}");
+        }
+
+        let (dir, files) = (tempfile::tempdir().unwrap(), UserFiles::new(&Env::fixed(false, usual), "/data".into()));
+        let there = dir.path().to_str().unwrap().to_owned();
+        let prompt = |own: &str, main: &str| files.path("agent_prompt", &AtlasFolder { own: own.into(), main: main.into() }).unwrap();
+        assert_eq!(prompt("", &there), dir.path().join("atlas/ATLAS.md"));
+        assert_eq!(prompt(&there, "/gone"), dir.path().join("ATLAS.md"));
+        for (own, main) in [("", "/gone"), ("/gone", there.as_str())] {
+            assert_eq!(prompt(own, main), Path::new("/data/atlas/ATLAS.md"), "a folder that cannot be reached: {own} {main}");
+        }
     }
 
     #[test]

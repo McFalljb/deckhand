@@ -28,9 +28,17 @@ impl BundledOnly {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many messages were made for mods.
+    pub(crate) static REDACTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `{"rev":…,"views":{…}}` for `trust`: every view for a full (`changed` is `None`), else the ones
 /// that changed, `{}` for one that is gone. `None`: nothing of it is for `trust`.
 pub(crate) fn message(store: &ViewStore, changed: Option<&BTreeSet<String>>, trust: &Trust, bundled_only: &BundledOnly) -> Option<String> {
+    #[cfg(test)]
+    REDACTED.set(REDACTED.get() + usize::from(trust.is_mod()));
     let full = changed.is_none();
     let selectors: Vec<&str> = match changed {
         Some(changed) => changed.iter().map(String::as_str).collect(),

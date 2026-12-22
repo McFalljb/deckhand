@@ -127,7 +127,8 @@ pub(crate) use component_registry::{ComponentCallbackValue, ComponentId, Recorde
 pub use engine::{LoadedApplication, ShellRuntime};
 // DECKHAND: see src/engine/quickjs/embed.rs
 pub use engine::quickjs::embed::{EmbedOptions, ScriptBudgets, ScriptError};
-pub use scope::{current_generation, current_phase, current_view};
+// DECKHAND: `current_application` and `in_user_gesture`
+pub use scope::{current_application, current_generation, current_phase, current_view, in_user_gesture};
 pub use error::ShellError;
 #[cfg(not(feature = "gpui-fast"))]
 pub use gpui;

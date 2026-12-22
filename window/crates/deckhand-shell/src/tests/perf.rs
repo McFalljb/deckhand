@@ -13,6 +13,10 @@ fn sessions(tick: usize) -> Value {
     (0..40).map(|i| json!({ "id": i, "title": format!("Session {i}"), "agent": "claude", "status": status(i), "unread": i % 3, "cwd": format!("/work/project-{}", i % 8), "tabs": [{ "id": i * 10, "title": "claude" }, { "id": i * 10 + 1, "title": "zsh" }] })).collect()
 }
 
+const PANELS: [&str; 4] = ["sidebar", "work", "inspector", "status"];
+/// Every panel says how often it was drawn: a change that one of them does not follow costs less.
+const DRAWN: &str = ".child(text(`drawn ${renders}`))";
+
 /// A desk: 40 sessions in the sidebar, a tab strip and a surface, an inspector, a status bar.
 fn desk() -> Vec<(String, String)> {
     let sidebar = panel(
@@ -33,12 +37,16 @@ fn desk() -> Vec<(String, String)> {
         "this.unread = watch((s) => s.jobs.unread); this.usage = watch((s) => s.usage?.total);",
         r#"ui.Row.new().inset("md", "xs").spacing("md").child(ui.Text.new(`${this.unread.value} unread`).size("sm").ink("muted")).child(ui.Text.new(`${this.usage.value} tokens`).size("sm").mono())"#,
     );
-    [in_slot("sidebar", "sidebar", &sidebar), in_slot("work", "work", &work), in_slot("inspector", "inspector", &inspector), in_slot("status", "status_bar", &status)].concat()
+    let panels = [("sidebar", "sidebar", sidebar), ("work", "work", work), ("inspector", "inspector", inspector), ("status", "status_bar", status)];
+    panels.into_iter().flat_map(|(name, slot, main)| in_slot(name, slot, &main.replace("; }\n}", &format!("{DRAWN}; }}\n}}")))).collect()
 }
 
 fn moved(tick: usize) -> Value {
     let jobs: Vec<Value> = (0..6).map(|i| json!({ "id": i, "name": format!("Job {i}"), "progress": (tick + i) % 101, "state": "running" })).collect();
-    json!({ "sessions": { "open": sessions(tick), "current": 1, "count": 40 }, "jobs": { "unread": tick % 7, "items": jobs }, "usage": { "total": tick * 1000 } })
+    let mut open = sessions(tick);
+    // the title of a terminal follows what runs in it
+    open[1]["tabs"][0]["title"] = json!(format!("claude {tick}"));
+    json!({ "sessions": { "open": open, "current": 1, "count": 40 }, "jobs": { "unread": tick % 7, "items": jobs }, "usage": { "total": tick * 1000 } })
 }
 
 /// A busy machine spoils a round, as when it moves the test to a slow core; a slow shell spoils all.
@@ -63,6 +71,7 @@ fn perf_a_change_of_every_panel_stays_in_the_frame_budget() {
     let mut ticks = 1..;
     let mut round = |rig: &mut Rig, count: usize| -> Vec<Frame> { ticks.by_ref().take(count).map(|tick| change(rig, tick)).collect() };
     round(&mut rig, WARM_UP);
+    let drawn_before = PANELS.map(|name| drawn(&mut rig, name));
     // an unoptimized build says nothing about the shipped one
     let rounds = if cfg!(debug_assertions) { 1 } else { ROUNDS };
     let fits = (0..rounds).any(|_| {
@@ -76,7 +85,16 @@ fn perf_a_change_of_every_panel_stays_in_the_frame_budget() {
         shown("whole frame, not interrupted", calm.iter().map(|frame| frame.whole));
         shown("scripts and elements, not interrupted", calm.iter().map(|frame| frame.scripts)) < BUDGET
     });
+    let drawn_now = PANELS.map(|name| drawn(&mut rig, name));
+    let changes = ticks.start - 1 - WARM_UP;
+    assert_eq!(std::array::from_fn(|i| drawn_now[i] - drawn_before[i]), [changes; 4], "each of {PANELS:?} at every change");
     assert!(fits || cfg!(debug_assertions), "p99 is over {BUDGET:?} in each of {ROUNDS} rounds");
+}
+
+/// How often the panel was drawn, as it says itself.
+fn drawn(rig: &mut Rig, name: &str) -> usize {
+    let tree = rig.tree(name);
+    tree.split_once("drawn ").and_then(|(_, rest)| rest.split('"').next()?.parse().ok()).unwrap_or_else(|| panic!("{name}: {tree}"))
 }
 
 struct Frame {

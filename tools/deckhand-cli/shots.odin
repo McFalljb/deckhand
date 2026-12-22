@@ -73,16 +73,34 @@ run_shot :: proc(c: ^Ctx, args: []string) -> int {
 	return 1
 }
 
-// The GPUI window's binary for the CLI at `exe`, "" when there is none: beside it, in the app around
-// Deckhand Core.app, or a checkout's own build. Never the app's Deckhand: that one is Odin's, has no
-// `shot` and would open a window.
+// The GPUI window's binary for the CLI at `exe`, "" when there is none: in the app the CLI is in, itself
+// or in the Deckhand Core.app of its Helpers, or else a checkout's own build. Never the app's Deckhand:
+// that one is Odin's, has no `shot` and would open a window. Nor one that only happens to be where the
+// app would have it.
 window_bin :: proc(exe: string) -> string {
 	real, ok := real_path(exe)
 	if !ok do return ""
 	dir := filepath.dir(real)
-	for at in ([]string{"deckhand-window", "../../../../MacOS/deckhand-window", "../window/target/release/deckhand", "../window/target/debug/deckhand"}) {
-		path := strings.concatenate({dir, "/", at})
-		if posix.access(strings.clone_to_cstring(path), {.X_OK}) == .OK do return path
+	places := make([dynamic]string)
+	if contents := bundle_contents(dir); contents != "" {
+		append(&places, strings.concatenate({contents, "/MacOS/deckhand-window"}))
+		helpers := filepath.dir(filepath.dir(contents))
+		if outer := filepath.dir(helpers); filepath.base(helpers) == "Helpers" && is_bundle(outer) {
+			append(&places, strings.concatenate({outer, "/MacOS/deckhand-window"}))
+		}
+	} else {
+		for build in ([]string{"release", "debug"}) do append(&places, strings.concatenate({dir, "/../window/target/", build, "/deckhand"}))
 	}
+	for path in places do if posix.access(strings.clone_to_cstring(path), {.X_OK}) == .OK do return path
 	return ""
+}
+
+// The Contents of the app whose MacOS folder `dir` is, "" when it is none's.
+bundle_contents :: proc(dir: string) -> string {
+	contents := filepath.dir(dir)
+	return contents if filepath.base(dir) == "MacOS" && is_bundle(contents) else ""
+}
+
+is_bundle :: proc(contents: string) -> bool {
+	return filepath.base(contents) == "Contents" && strings.has_suffix(filepath.dir(contents), ".app") && os.is_file(strings.concatenate({contents, "/Info.plist"}))
 }

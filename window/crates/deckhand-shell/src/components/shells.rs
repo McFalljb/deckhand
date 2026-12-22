@@ -1,8 +1,8 @@
 //! Tier 2: whole pages and forms, laid out by the design system so a panel only says what is in them.
 
 use deckhand_kit::{
-    Badge, ConfirmModal, Crumb, DataTable, Density, EmptyState, FormModal, FormSheet, InspectorPanel, InspectorSection, ListDetailShell, SettingRow, SettingsGroup, SettingsNavItem,
-    SettingsShell, WorkspacePage,
+    Badge, ConfirmModal, Crumb, DataTable, Density, EmptyState, FormModal, FormSheet, InspectorPanel, InspectorSection, ListDetailShell, SettingRow, SettingsGroup, SettingsNavItem, SettingsShell,
+    WorkspacePage,
 };
 use gpui_kit::{Entity, component::input::InputState, div, prelude::*, px};
 use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, MethodDescriptor};
@@ -35,31 +35,33 @@ fn form_methods() -> Vec<MethodDescriptor> {
 
 /// Nothing while its state is closed. The two forms are one type with a parameter the kit keeps to itself.
 macro_rules! form {
-    ($form:ident) => { |mut built| {
-    let slot = built.state::<OverlaySlot>(0)?;
-    slot.on_close.replace(built.handler("on_close")?);
-    let footer = built.element("footer_action")?;
-    let open = *slot.open.borrow();
-    let children = built.request.take_children()?;
-    let Some(id) = open else { return built.finish(div().absolute()) };
-    let mut this = $form::new(&slot.overlays, id, built.arg_text(1)).submit_disabled(built.on("submit_disabled")).submitting(built.on("submitting")).children(children);
-    if let Some(text) = built.text("description") {
-        this = this.description(text);
-    }
-    if let Some(footer) = footer {
-        this = this.footer(footer);
-    }
-    if let Some(label) = built.text("submit_label") {
-        this = this.submit_label(label);
-    }
-    if let Some(width) = built.number("width") {
-        this = this.width(px(width));
-    }
-    if let Some(handler) = built.handler("on_submit")? {
-        this = this.on_submit(move |window, cx| handler.call(&[], window, cx));
-    }
-    built.finish_in_box(this)
-} };
+    ($form:ident) => {
+        |mut built| {
+            let slot = built.state::<OverlaySlot>(0)?;
+            slot.on_close.replace(built.handler("on_close")?);
+            let footer = built.element("footer_action")?;
+            let open = *slot.open.borrow();
+            let children = built.request.take_children()?;
+            let Some(id) = open else { return built.finish(div().absolute()) };
+            let mut this = $form::new(&slot.overlays, id, built.arg_text(1)).submit_disabled(built.on("submit_disabled")).submitting(built.on("submitting")).children(children);
+            if let Some(text) = built.text("description") {
+                this = this.description(text);
+            }
+            if let Some(footer) = footer {
+                this = this.footer(footer);
+            }
+            if let Some(label) = built.text("submit_label") {
+                this = this.submit_label(label);
+            }
+            if let Some(width) = built.number("width") {
+                this = this.width(px(width));
+            }
+            if let Some(handler) = built.handler("on_submit")? {
+                this = this.on_submit(move |window, cx| handler.call(&[], window, cx));
+            }
+            built.finish(div().absolute().child(this))
+        }
+    };
 }
 
 /// A list of `[id, label, …]` rows.
@@ -72,19 +74,13 @@ fn text_rows(argument: Option<&ComponentArgument>) -> Vec<Vec<SharedString>> {
 
 pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
     let mut all = vec![
-        component(
-            "SettingsGroup",
-            "Settings that belong together, in one card: its children are `SettingRow`s.",
-            vec![text("title")],
-            vec![description("What they are about.")],
-            |mut built| {
-                let mut this = SettingsGroup::new(built.arg_text(0)).children(built.request.take_children()?);
-                if let Some(text) = built.text("description") {
-                    this = this.description(text);
-                }
-                built.finish_in_box(this)
-            },
-        ),
+        component("SettingsGroup", "Settings that belong together, in one card: its children are `SettingRow`s.", vec![text("title")], vec![description("What they are about.")], |mut built| {
+            let mut this = SettingsGroup::new(built.arg_text(0)).children(built.request.take_children()?);
+            if let Some(text) = built.text("description") {
+                this = this.description(text);
+            }
+            built.finish_in_box(this)
+        }),
         component(
             "SettingRow",
             "One setting: what it is, what it does, and its control.",
@@ -259,8 +255,20 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 built.finish(div().size_full().child(this))
             },
         ),
-        component("FormModal", "A form to finish or leave before anything else, drawn while its `OverlayState` is open.", vec![state("state", "OverlayState"), text("title")], form_methods(), form!(FormModal)),
-        component("FormSheet", "A longer form beside the page it is about, drawn while its `OverlayState` is open.", vec![state("state", "OverlayState"), text("title")], form_methods(), form!(FormSheet)),
+        component(
+            "FormModal",
+            "A form to finish or leave before anything else, drawn while its `OverlayState` is open.",
+            vec![state("state", "OverlayState"), text("title")],
+            form_methods(),
+            form!(FormModal),
+        ),
+        component(
+            "FormSheet",
+            "A longer form beside the page it is about, drawn while its `OverlayState` is open.",
+            vec![state("state", "OverlayState"), text("title")],
+            form_methods(),
+            form!(FormSheet),
+        ),
         component(
             "ConfirmModal",
             "One question with two answers. `title` asks it; `message` says what will happen. Never for what the core asks to confirm: the window draws that itself.",
@@ -290,7 +298,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 if let Some(handler) = built.handler("on_confirm")? {
                     this = this.on_confirm(move |window, cx| handler.call(&[], window, cx));
                 }
-                built.finish_in_box(this)
+                built.finish(div().absolute().child(this))
             },
         ),
         component(
@@ -320,13 +328,11 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             "Facts and controls about what is selected, in sections that fold.",
             vec![text("id"), text("title")],
             vec![
-                method("section", "The next section: its id, its title and what is in it. `badge` is a count or a word beside the title.", vec![
-                    text("id"),
-                    text("title"),
-                    element("content"),
-                    optional(text("badge")),
-                    optional(one_of("start", &["open", "closed"])),
-                ]),
+                method(
+                    "section",
+                    "The next section: its id, its title and what is in it. `badge` is a count or a word beside the title.",
+                    vec![text("id"), text("title"), element("content"), optional(text("badge")), optional(one_of("start", &["open", "closed"]))],
+                ),
                 handler("on_close", "(cx: Context) => void", "Shows a close button."),
             ],
             |mut built| {

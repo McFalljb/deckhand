@@ -2,8 +2,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
-    path::Path,
+    fs,
+    io::{self, Write as _},
+    path::{Path, PathBuf},
 };
 
 use crate::{keys, provider::Sources};
@@ -84,35 +85,80 @@ pub(crate) fn themes(files: &Sources) -> BTreeMap<&str, &str> {
     files.iter().filter_map(|(path, source)| Some((path.strip_suffix(".json").filter(|path| path.starts_with("themes/"))?, source.as_str()))).collect()
 }
 
+/// Where `name` is under `root`, when that is a place of ours to write: every folder on the way is a
+/// folder and the file, if there is one, a file. A link (someone's dotfiles, a mod's doing) could lead
+/// anywhere, so none is followed, and none replaced.
+fn own_place(root: &Path, name: &str) -> io::Result<PathBuf> {
+    let mut path = root.to_path_buf();
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let last = parts.peek().is_none();
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if last && !meta.is_file() => return Err(at(&path, io::Error::other("it is not a file of its own"))),
+            Ok(meta) if !last && !meta.is_dir() => return Err(at(&path, io::Error::other("it is not a folder of its own"))),
+            Err(error) if !last || error.kind() != io::ErrorKind::NotFound => return Err(at(&path, error)),
+            _ => {}
+        }
+    }
+    Ok(path)
+}
+
+/// Puts `text` at `name` under `root`: beside it first, so that what was there is replaced and never
+/// written into.
+fn put(root: &Path, name: &str, text: &[u8]) -> io::Result<()> {
+    let path = own_place(root, name)?;
+    let beside = path.with_file_name(format!(".{}.tmp", path.file_name().unwrap_or_default().display()));
+    // left by one that was killed
+    fs::remove_file(&beside).ok();
+    let written = fs::OpenOptions::new().write(true).create_new(true).open(&beside).and_then(|mut file| file.write_all(text)).and_then(|()| fs::rename(&beside, &path));
+    written.map_err(|error| {
+        fs::remove_file(&beside).ok();
+        at(&path, error)
+    })
+}
+
 /// Writes, or clears, `<name>.error` in the user's folder: what is wrong with the file beside it.
 pub(crate) fn report(root: &Path, name: &str, error: Option<&str>) {
-    let path = root.join(format!("{name}.error"));
+    let file = format!("{name}.error");
     let result = match error {
-        Some(error) => fs::write(&path, format!("{error}\n")),
-        None => match fs::remove_file(&path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Some(error) => put(root, &file, format!("{error}\n").as_bytes()),
+        None => own_place(root, &file).and_then(|path| match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(at(&path, error)),
             _ => Ok(()),
-        },
+        }),
     };
     if let Err(error) = result {
-        eprintln!("deckhand: {}: {error}", path.display());
+        eprintln!("deckhand: {error}");
     }
 }
 
 /// Puts the app's own files (the guide and the types) in the user's folder, as this version has them.
-/// They are rewritten at every launch; nothing else there is touched.
+/// They are rewritten at every launch; nothing else there is touched. A `tsconfig.json` is written only
+/// where there is none: the user may have their own.
 pub fn install_guides(defaults: &Path, user: &Path) -> io::Result<()> {
-    let copy = |from: &Path, name: &str| -> io::Result<()> {
-        let (text, to) = (fs::read(from).map_err(|error| at(from, error))?, user.join(name));
-        if fs::read(&to).ok().as_ref() != Some(&text) {
-            fs::write(&to, text).map_err(|error| at(&to, error))?;
+    let copy = |from: &str, name: &str| -> io::Result<()> {
+        let from = defaults.join(from);
+        let text = fs::read(&from).map_err(|error| at(&from, error))?;
+        if fs::read(own_place(user, name)?).ok().as_ref() != Some(&text) {
+            put(user, name, &text)?;
         }
         Ok(())
     };
     fs::create_dir_all(user).map_err(|error| at(user, error))?;
-    copy(&defaults.join("AGENTS.md"), "AGENTS.md")?;
+    copy("AGENTS.md", "AGENTS.md")?;
     for name in crate::codegen::FILES {
-        copy(&defaults.join("types").join(name), name)?;
+        copy(&format!("types/{name}"), name)?;
+    }
+    // the types name the store's, by the path `tsconfig.json` gives `lib/`
+    let lib = user.join("lib");
+    match fs::create_dir(&lib) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(at(&lib, error)),
+        _ => {}
+    }
+    copy("lib/store.d.ts", "lib/store.d.ts")?;
+    if fs::symlink_metadata(user.join("tsconfig.json")).is_err() {
+        copy("tsconfig.json", "tsconfig.json")?;
     }
     Ok(())
 }

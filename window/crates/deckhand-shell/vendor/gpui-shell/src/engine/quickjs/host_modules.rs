@@ -60,7 +60,7 @@ use std::fmt::Write as _;
 use rquickjs::{
     Array, Ctx, Error as JsError, FromJs, IntoJs, Module, Object, Promise, Result as JsResult,
     Value,
-    function::{Func, Rest},
+    function::{FromParam, Func, ParamRequirement, ParamsAccessor}, // DECKHAND
     loader::{ImportAttributes, Loader, Resolver},
     module::Declared,
 };
@@ -86,6 +86,57 @@ const MAX_DEPTH: usize = 16;
 /// preserve every hole as `null`. Keeping one limit for host values and host
 /// JSON prevents either conversion path becoming an allocation bypass.
 pub(super) const MAX_BRIDGE_ARRAY_ITEMS: usize = 10_000;
+
+/// DECKHAND: how many values, and how many bytes of text, one call may pass. A list that holds one
+/// list many times over, each holding another, is small in the script's heap and without end here,
+/// where nothing else counts it.
+const MAX_CALL_NODES: usize = 20_000;
+const MAX_CALL_BYTES: usize = 8 << 20;
+
+/// DECKHAND: the text one call has passed so far.
+#[derive(Default)]
+pub(super) struct StringBudget {
+    bytes: usize,
+}
+
+impl StringBudget {
+    /// Takes `text`'s share before Rust copies it.
+    pub(super) fn claim<'js>(&mut self, ctx: &Ctx<'js>, text: &rquickjs::String<'js>) -> JsResult<()> {
+        let length = text.clone().to_cstring()?.len();
+        self.claim_bytes(ctx, length)
+    }
+
+    fn claim_bytes(&mut self, ctx: &Ctx<'_>, bytes: usize) -> JsResult<()> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > MAX_CALL_BYTES {
+            return Err(js_error::range_error(
+                ctx,
+                &format!("the arguments are over the budget of {} MiB of text", MAX_CALL_BYTES >> 20),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// DECKHAND: what one call has passed so far.
+#[derive(Default)]
+pub(super) struct CallBudget {
+    nodes: usize,
+    strings: StringBudget,
+}
+
+impl CallBudget {
+    fn claim_node(&mut self, ctx: &Ctx<'_>) -> JsResult<()> {
+        self.nodes += 1;
+        if self.nodes > MAX_CALL_NODES {
+            return Err(js_error::range_error(
+                ctx,
+                &format!("the arguments are over the budget of {MAX_CALL_NODES} values"),
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Separates a module name from the registry generation it was resolved
 /// against. Distinct from the `?v=` an application's own files carry, so the
@@ -141,9 +192,9 @@ fn host_async_call<'js>(
     ctx: Ctx<'js>,
     module: String,
     function: String,
-    arguments: Rest<Argument>,
+    arguments: CallArguments, // DECKHAND
 ) -> JsResult<Promise<'js>> {
-    let arguments = HostArguments::new(arguments.0.into_iter().map(|it| it.0));
+    let arguments = arguments.0;
     // Argument checking happens here, on the main thread and inside the calling
     // script's scope, so a refusal is a thrown `TypeError` at the call site
     // rather than a rejected promise the script has to await to hear about.
@@ -310,8 +361,8 @@ impl<'js> IntoJs<'js> for Binding {
     fn into_js(self, ctx: &Ctx<'js>) -> JsResult<Value<'js>> {
         let Self { module, function } = self;
         Func::from(
-            move |ctx: Ctx<'_>, arguments: Rest<Argument>| -> JsResult<Bridged> {
-                let arguments = HostArguments::new(arguments.0.into_iter().map(|it| it.0));
+            move |ctx: Ctx<'_>, arguments: CallArguments| -> JsResult<Bridged> {
+                let arguments = arguments.0; // DECKHAND
                 // Timed so a script render can be told apart from the host work
                 // inside it: `quotes()` reading a board out of an entity is not
                 // the script describing itself, and charging it to JavaScript
@@ -347,17 +398,42 @@ pub(super) struct Argument(pub(super) HostValue);
 
 impl<'js> FromJs<'js> for Argument {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
-        Ok(Self(from_js(ctx, value, 0)?))
+        Ok(Self(from_js(ctx, value, 0, &mut CallBudget::default())?))
     }
 }
 
-pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> JsResult<HostValue> {
+/// DECKHAND: all of a call's arguments, under one budget.
+struct CallArguments(HostArguments);
+
+impl<'js> FromParam<'js> for CallArguments {
+    fn param_requirement() -> ParamRequirement {
+        ParamRequirement::any()
+    }
+
+    fn from_param<'a>(params: &mut ParamsAccessor<'a, 'js>) -> JsResult<Self> {
+        let ctx = params.ctx().clone();
+        let mut budget = CallBudget::default();
+        let mut values = Vec::new();
+        while !params.is_empty() {
+            values.push(from_js(&ctx, params.arg(), 0, &mut budget)?);
+        }
+        Ok(Self(HostArguments::new(values)))
+    }
+}
+
+pub(super) fn from_js<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+    depth: usize,
+    budget: &mut CallBudget, // DECKHAND
+) -> JsResult<HostValue> {
     if depth > MAX_DEPTH {
         return Err(js_error::type_error(
             ctx,
             &format!("a host argument may not nest more than {MAX_DEPTH} levels deep"),
         ));
     }
+    budget.claim_node(ctx)?; // DECKHAND
 
     if value.is_null() || value.is_undefined() {
         return Ok(HostValue::Null);
@@ -369,6 +445,7 @@ pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> J
         return Ok(HostValue::Number(number));
     }
     if let Some(text) = value.as_string() {
+        budget.strings.claim(ctx, text)?; // DECKHAND
         return Ok(HostValue::Str(text.to_string()?));
     }
     // Before the object case: an array is an object too.
@@ -379,7 +456,7 @@ pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> J
             js_error::range_error(ctx, "host array could not be reserved within memory limits")
         })?;
         for index in 0..length {
-            values.push(from_js(ctx, array.get(index)?, depth + 1)?);
+            values.push(from_js(ctx, array.get(index)?, depth + 1, budget)?); // DECKHAND
         }
         return Ok(HostValue::Array(values));
     }
@@ -397,7 +474,8 @@ pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> J
         let mut fields = Vec::new();
         for entry in object.props::<String, Value>() {
             let (key, value) = entry?;
-            fields.push((key, from_js(ctx, value, depth + 1)?));
+            budget.strings.claim_bytes(ctx, key.len())?; // DECKHAND
+            fields.push((key, from_js(ctx, value, depth + 1, budget)?));
         }
         return Ok(HostValue::Object(fields));
     }

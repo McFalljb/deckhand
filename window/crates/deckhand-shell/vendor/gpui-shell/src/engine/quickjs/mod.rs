@@ -2302,7 +2302,8 @@ impl ShellRuntime {
                 promise.finish::<()>()?;
 
                 let default: Value = module.get("default")?;
-                let Some(class) = default.as_object() else {
+                // DECKHAND: an object that is no class would only fail when it is mounted
+                let Some(class) = default.as_object().filter(|_| default.is_constructor()) else {
                     return Err(js_error::error(
                         ctx,
                         "main.js must `export default` a class that extends View",
@@ -3802,6 +3803,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let _gesture = scope::user_gesture(); // DECKHAND
         self.dispatch_item(id, "item click", window, cx, |_, handler, context| {
             handler.call::<_, ()>((key, context))
         });
@@ -3823,6 +3825,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let _gesture = scope::user_gesture(); // DECKHAND
         self.dispatch_item(id, "item press", window, cx, |ctx, handler, context| {
             let event =
                 mouse_button_payload(ctx, button, position, click_count, modifiers, bounds)?;
@@ -3954,6 +3957,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let _gesture = scope::user_gesture(); // DECKHAND
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("click callback {id} belongs to a superseded render pass");
             return;
@@ -4034,6 +4038,8 @@ impl ShellRuntime {
             return;
         }
         let view = owner.view.as_ref().and_then(WeakEntity::upgrade);
+        // DECKHAND: Enter is always the user's; `set_value` makes a change too
+        let _gesture = matches!(event, InputEvent::PressEnter { .. }).then(scope::user_gesture);
         let (_guard, generation) = scope::enter_with_application(
             self,
             window,
@@ -4331,6 +4337,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let _gesture = scope::user_gesture(); // DECKHAND
         let action = action.to_owned();
         self.dispatch_simple_event(id, "action", window, cx, move |ctx| {
             let payload = Object::new(ctx.clone())?;
@@ -4424,6 +4431,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let _gesture = scope::user_gesture(); // DECKHAND
         self.dispatch_simple_event(id, "mouse button", window, cx, move |ctx| {
             mouse_button_payload(ctx, button, position, click_count, modifiers, bounds)
         });
@@ -4595,6 +4603,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let _gesture = scope::user_gesture(); // DECKHAND
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("key callback {id} belongs to a superseded render pass");
             return;
@@ -4765,6 +4774,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let _gesture = scope::user_gesture(); // DECKHAND
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("step callback {id} belongs to a superseded render pass");
             return;
@@ -4896,6 +4906,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<ComponentCallbackValue> {
+        let _gesture = scope::user_gesture(); // DECKHAND
         let entry = self
             .callbacks
             .borrow()
@@ -5300,6 +5311,16 @@ impl ShellRuntime {
     /// Runs `body` inside the JS context, flattening any exception into an
     /// ordinary error carrying the script's message and stack.
     fn with_js<T>(&self, body: impl FnOnce(&Ctx<'_>) -> JsResult<T>) -> Result<T> {
+        // DECKHAND: `call_host_hook` knows better whose an error is, and reports it itself
+        if let Some(error) = self.job_queue_error() {
+            return Err(error);
+        }
+        self.with_js_unreported(body)
+            .inspect_err(|error| self.report_script_error(&error.to_string()))
+    }
+
+    /// DECKHAND: [`Self::with_js`], for a caller that reports the error itself.
+    fn with_js_unreported<T>(&self, body: impl FnOnce(&Ctx<'_>) -> JsResult<T>) -> Result<T> {
         if let Some(error) = self.job_queue_error() {
             return Err(error);
         }
@@ -5322,7 +5343,6 @@ impl ShellRuntime {
                 self.pending_nested
                     .borrow_mut()
                     .truncate(pending_checkpoint);
-                self.report_script_error(&error.to_string()); // DECKHAND
                 Err(error)
             }
         }
@@ -10624,6 +10644,7 @@ const MAX_COMPONENT_ARGUMENT_NODES: usize = 10_000;
 #[derive(Default)]
 struct ComponentArgumentBudget {
     nodes: usize,
+    strings: host_modules::StringBudget, // DECKHAND
 }
 
 fn component_argument_from_js<'js>(
@@ -10679,6 +10700,10 @@ fn component_argument_from_js<'js>(
         ) {
             return Ok(Argument::RetainedState { handle, proof });
         }
+    }
+    // DECKHAND: one string many times over is many copies here
+    if let Some(text) = value.as_string() {
+        budget.strings.claim(ctx, text)?;
     }
     Ok(Argument::Value(bridge(ctx, &value)?))
 }

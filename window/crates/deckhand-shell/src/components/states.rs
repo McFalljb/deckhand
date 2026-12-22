@@ -8,7 +8,7 @@ use deckhand_kit::{
     TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
 };
 use gpui_kit::{
-    App, AppContext as _, Entity, Global, Subscription, Window, WindowId,
+    App, AppContext as _, Entity, Global, Subscription, WeakEntity, Window, WindowId,
     component::{
         input::{InputMode, InputState, TextareaMode, TextareaState},
         select::SelectEvent,
@@ -22,12 +22,31 @@ use super::*;
 
 /// Each window's overlays, for the layers a script opens.
 #[derive(Default)]
-pub(crate) struct WindowOverlays(pub HashMap<WindowId, Entity<Overlays>>);
+pub(crate) struct WindowOverlays(HashMap<WindowId, WeakEntity<Overlays>>);
 
 impl Global for WindowOverlays {}
 
+impl WindowOverlays {
+    pub fn set(&mut self, window: WindowId, overlays: &Entity<Overlays>) {
+        self.0.retain(|_, one| one.upgrade().is_some());
+        self.0.insert(window, overlays.downgrade());
+    }
+
+    /// `overlays` are closed with their shell; another shell of the window may have its own by now.
+    pub fn remove(&mut self, window: WindowId, overlays: &Entity<Overlays>) {
+        if self.0.get(&window).is_some_and(|one| *one == overlays.downgrade()) {
+            self.0.remove(&window);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+}
+
 fn overlays(window: &Window, cx: &App) -> Result<Entity<Overlays>, String> {
-    cx.try_global::<WindowOverlays>().and_then(|all| all.0.get(&window.window_handle().window_id()).cloned()).ok_or_else(|| "this window has no overlays".into())
+    cx.try_global::<WindowOverlays>().and_then(|all| all.0.get(&window.window_handle().window_id())?.upgrade()).ok_or_else(|| "this window has no overlays".into())
 }
 
 pub(super) type Slot = Rc<RefCell<Option<Handler>>>;
@@ -74,7 +93,7 @@ pub(super) struct OverlaySlot {
     kind: OverlayKind,
     pub open: Rc<RefCell<Option<OverlayId>>>,
     pub on_close: Slot,
-    _subscription: Rc<Subscription>,
+    _subscriptions: Rc<[Subscription; 2]>,
     _owner: Entity<LayerOwner>,
 }
 
@@ -126,47 +145,58 @@ fn initial(arguments: &[ComponentArgument], index: usize) -> SharedString {
     as_text(given(arguments, index)).unwrap_or_default()
 }
 
-fn input() -> StateDescriptor {
+/// `focus()`, for panels alone: a mod that takes the keyboard reads what is typed elsewhere.
+fn focus<T: std::any::Any + Clone>(for_mods: bool, focus: impl Fn(&T, &mut Window, &mut App) + Send + Sync + 'static) -> Option<StateMethodDescriptor> {
+    let method = StateMethodDescriptor::new::<T>("focus", "(): void", move |state, _, window, cx| {
+        focus(state, window, cx);
+        NOTHING
+    });
+    (!for_mods).then_some(method)
+}
+
+fn input(for_mods: bool) -> StateDescriptor {
     type S = Entity<InputState>;
     StateDescriptor::new("InputState", "InputState", vec![optional(text("placeholder")), optional(text("value"))], |arguments, window, cx| {
         let (placeholder, value) = (initial(arguments, 0), initial(arguments, 1));
         Ok(Box::new(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))))
     })
     .with_documentation("The text of an `Input` or a `SearchInput`.")
-    .with_methods(vec![
-        reads::<S>("value", "(): string", |state, cx| ComponentDataValue::String(state.read(cx).value().to_string())),
-        StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
-            let value = string(arg(args, 0), "the value")?;
-            state.update(cx, |state, cx| state.set_value(value, window, cx));
-            NOTHING
-        }),
-        StateMethodDescriptor::new::<S>("focus", "(): void", |state, _, window, cx| {
-            state.update(cx, |state, cx| state.focus(window, cx));
-            NOTHING
-        }),
-    ])
+    .with_methods(
+        [
+            reads::<S>("value", "(): string", |state, cx| ComponentDataValue::String(state.read(cx).value().to_string())),
+            StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
+                let value = string(arg(args, 0), "the value")?;
+                state.update(cx, |state, cx| state.set_value(value, window, cx));
+                NOTHING
+            }),
+        ]
+        .into_iter()
+        .chain(focus::<S>(for_mods, |state, window, cx| state.update(cx, |state, cx| state.focus(window, cx))))
+        .collect(),
+    )
     .with_input_events::<InputMode>()
 }
 
-fn text_area() -> StateDescriptor {
+fn text_area(for_mods: bool) -> StateDescriptor {
     type S = Entity<TextareaState>;
     StateDescriptor::new("TextAreaState", "TextAreaState", vec![optional(text("placeholder")), optional(text("value"))], |arguments, window, cx| {
         let (placeholder, value) = (initial(arguments, 0), initial(arguments, 1));
         Ok(Box::new(cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(value))))
     })
     .with_documentation("The text of a `TextArea`.")
-    .with_methods(vec![
-        reads::<S>("value", "(): string", |state, cx| ComponentDataValue::String(state.read(cx).value().to_string())),
-        StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
-            let value = string(arg(args, 0), "the value")?;
-            state.update(cx, |state, cx| state.set_value(value, window, cx));
-            NOTHING
-        }),
-        StateMethodDescriptor::new::<S>("focus", "(): void", |state, _, window, cx| {
-            state.update(cx, |state, cx| state.focus(window, cx));
-            NOTHING
-        }),
-    ])
+    .with_methods(
+        [
+            reads::<S>("value", "(): string", |state, cx| ComponentDataValue::String(state.read(cx).value().to_string())),
+            StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
+                let value = string(arg(args, 0), "the value")?;
+                state.update(cx, |state, cx| state.set_value(value, window, cx));
+                NOTHING
+            }),
+        ]
+        .into_iter()
+        .chain(focus::<S>(for_mods, |state, window, cx| state.update(cx, |state, cx| state.focus(window, cx))))
+        .collect(),
+    )
     .with_input_events::<TextareaMode>()
 }
 
@@ -325,16 +355,24 @@ fn overlay() -> StateDescriptor {
                 tell(&own.1, &[ComponentCallbackArgument::Boolean(*committed)], window, cx);
             }
         });
+        // the panel draws the layer, so whatever happens to it (Escape's question, its end) is drawn
+        // only when the panel is
+        let view = gpui_shell::current_view().map(|view| view.downgrade());
+        let redraw = cx.observe(&overlays, move |_, cx| {
+            if let Some(view) = &view {
+                view.update(cx, |view, cx| view.refresh(cx)).ok();
+            }
+        });
         let owner = cx.new(|_| LayerOwner);
         let left = (open.clone(), overlays.downgrade());
         cx.observe_release_in(&owner, window, move |_, window, cx| {
             let open = left.0.take();
             if let Some(id) = open {
-                left.1.update(cx, |overlays, cx| overlays.commit(id, window, cx)).ok();
+                left.1.update(cx, |overlays, cx| overlays.release(id, window, cx)).ok();
             }
         })
         .detach();
-        Ok(Box::new(OverlaySlot { overlays, kind, open, on_close, _subscription: Rc::new(subscription), _owner: owner }))
+        Ok(Box::new(OverlaySlot { overlays, kind, open, on_close, _subscriptions: Rc::new([subscription, redraw]), _owner: owner }))
     })
     .with_documentation("Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty.")
     .with_methods(vec![
@@ -369,7 +407,7 @@ fn overlay() -> StateDescriptor {
 }
 
 pub(super) fn register(registry: &mut ComponentRegistry, for_mods: bool) {
-    let mut states = vec![input(), text_area(), select(), table()];
+    let mut states = vec![input(for_mods), text_area(for_mods), select(), table()];
     if !for_mods {
         states.extend([inline_edit(), palette(), overlay()]);
     }

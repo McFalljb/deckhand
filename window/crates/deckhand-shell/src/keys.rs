@@ -6,8 +6,7 @@ use deckhand_kit::{ACTIONS, ActionSpec, action};
 use gpui_kit::{Keystroke, OperatingSystem};
 
 /// The menus' own and the ones a text field needs (`window/src/menubar.rs`): no action can have them.
-const MENU_KEYS: [&str; 13] =
-    ["cmd-h", "alt-cmd-h", "cmd-m", "ctrl-cmd-f", "alt-cmd-f", "cmd-g", "shift-cmd-g", "cmd-z", "shift-cmd-z", "cmd-x", "cmd-c", "cmd-v", "cmd-a"];
+const MENU_KEYS: [&str; 13] = ["cmd-h", "alt-cmd-h", "cmd-m", "ctrl-cmd-f", "alt-cmd-f", "cmd-g", "shift-cmd-g", "cmd-z", "shift-cmd-z", "cmd-x", "cmd-c", "cmd-v", "cmd-a"];
 /// The way back from a broken layout or keys file.
 const RESET_KEYS: &str = "ctrl-alt-shift-escape";
 

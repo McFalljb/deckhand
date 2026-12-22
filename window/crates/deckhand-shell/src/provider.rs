@@ -9,7 +9,7 @@ use std::{
 };
 
 use deckhand_kit::Toast;
-use gpui_kit::{AnyElement, AnyWindowHandle, App, Entity, IntoElement as _, SharedString, WeakEntity, Window};
+use gpui_kit::{AnyElement, AnyWindowHandle, App, Entity, EntityId, IntoElement as _, SharedString, WeakEntity, Window};
 use gpui_shell::{
     Capabilities, ComponentArgs, EmbedOptions, HostError, HostModule, HostResult, HostValue, ScopePhase, ScriptBudgets, ScriptError, ScriptView, ShellRuntime,
     anyhow::{self, Context as _},
@@ -109,12 +109,15 @@ impl Link {
     }
 
     fn tell(self: &Rc<Self>, tell: impl FnOnce(&mut Shell, &mut gpui_kit::Context<Shell>) + 'static) {
+        gpui_shell::with_current_app(|cx| self.tell_in(cx, tell));
+    }
+
+    /// [`Self::tell`], from outside a script.
+    fn tell_in(self: &Rc<Self>, cx: &mut App, tell: impl FnOnce(&mut Shell, &mut gpui_kit::Context<Shell>) + 'static) {
         let link = self.clone();
-        gpui_shell::with_current_app(|cx| {
-            cx.defer(move |cx| {
-                let shell = link.shell.borrow().clone();
-                shell.update(cx, tell).ok();
-            });
+        cx.defer(move |cx| {
+            let shell = link.shell.borrow().clone();
+            shell.update(cx, tell).ok();
         });
     }
 }
@@ -138,9 +141,23 @@ pub(crate) struct Provider {
     runtime: Rc<ShellRuntime>,
     policy: Rc<Policy>,
     strikes: Rc<Cell<u32>>,
+    link: Rc<Link>,
+    /// The views that watched the store and are gone: `deckhand.js` has yet to hear of them.
+    gone: Rc<RefCell<Vec<String>>>,
 }
 
 type Views = Rc<RefCell<HashMap<u64, WeakEntity<ScriptView>>>>;
+
+/// What a panel or a mod's pane runs of `files`: not what they have of the window's own `lib/`. That
+/// is loaded once in a context, for all of it: another store would never hear of a change.
+pub(crate) fn own_sources(files: &Sources, shipped: &Sources) -> Sources {
+    files.iter().filter(|(path, _)| !(path.starts_with("lib/") && shipped.contains_key(*path))).map(|(path, source)| (path.clone(), source.clone())).collect()
+}
+
+/// How `deckhand.js` names an application of its context, whose every view goes with it.
+fn application_name(id: u64) -> String {
+    format!("application {id}")
+}
 
 fn json_of(value: &HostValue) -> Value {
     match value {
@@ -161,15 +178,32 @@ fn prop<'a>(args: &'a ComponentArgs, name: &str) -> &'a str {
 
 /// `deckhand_host`: what `deckhand.js` is written over. A mod's has no more than its own actions and
 /// its own views, so nothing it reaches there can do more.
-fn host_module(trust: &Trust, link: &Rc<Link>) -> HostModule {
+fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>) -> HostModule {
     let views = Views::default();
-    let mine = views.clone();
+    let (mine, left) = (views.clone(), gone.clone());
+    let (to, origin) = (link.clone(), trust.origin());
     let module = HostModule::new(MODULE)
         .function("view", move |_| {
             let view = gpui_shell::current_view().ok_or_else(|| HostError::new("watch() belongs in a view's `init`"))?;
             let id = view.entity_id().as_u64();
-            mine.borrow_mut().insert(id, view.downgrade());
-            Ok(HostValue::from(id.to_string()))
+            if mine.borrow_mut().insert(id, view.downgrade()).is_none() {
+                let (mine, left) = (mine.clone(), left.clone());
+                gpui_shell::with_current_app(|cx| {
+                    cx.observe_release(&view, move |_, _| {
+                        mine.borrow_mut().remove(&id);
+                        left.borrow_mut().push(id.to_string());
+                    })
+                    .detach();
+                });
+            }
+            let application = gpui_shell::current_application().map_or(HostValue::Null, |id| application_name(id).into());
+            Ok(HostValue::Array(vec![id.to_string().into(), application]))
+        })
+        .function("failed", move |args| {
+            let id = args.string(0)?.parse::<u64>().map_err(|_| HostError::new("not a view"))?;
+            let (origin, message) = (origin.clone(), args.string(1)?.to_string());
+            to.tell(move |shell, cx| shell.script_failed(origin, Some(EntityId::from(id)), message, cx));
+            Ok(HostValue::Null)
         })
         .function("refresh", move |args| {
             let id = args.string(0)?.parse::<u64>().map_err(|_| HostError::new("not a view"))?;
@@ -185,6 +219,9 @@ fn host_module(trust: &Trust, link: &Rc<Link>) -> HostModule {
     let module = module.async_function("action", move |args| {
         let mod_id = args.get(1).and_then(HostValue::as_str);
         let request = trust::gate(&own, Call::Action { mod_id, action_id: args.string(0)? }).map_err(HostError::new)?;
+        if !gpui_shell::in_user_gesture() {
+            return Err(HostError::new("action() is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`"));
+        }
         to.send(request)
     });
     let (own, to) = (trust.clone(), link.clone());
@@ -259,7 +296,7 @@ impl Provider {
         let mut shared: Sources = lib.iter().filter(|(path, _)| path.starts_with("lib/") && path.ends_with(".js")).map(|(path, source)| (path.clone(), source.clone())).collect();
         shared.insert("deckhand".into(), if is_mod { DECKHAND_JS.into() } else { [DECKHAND_JS, SURFACES_JS].concat() });
 
-        let strikes = Rc::new(Cell::new(0));
+        let (strikes, gone) = (Rc::new(Cell::new(0)), Rc::default());
         let (count, to, origin) = (strikes.clone(), link.clone(), trust.origin());
         let on_error = move |error: ScriptError| {
             if error.stopped {
@@ -283,8 +320,8 @@ impl Provider {
             Trust::Mod(id) => format!("deckhand.mod.{id}"),
         };
         let capabilities = Capabilities::new().clipboard_read(!is_mod).clipboard_write(!is_mod);
-        let policy = Policy::new().with_application(name).with_capabilities(capabilities).with_host_module(host_module(&trust, link))?;
-        let this = Self { trust, runtime: ShellRuntime::new_embedded(&options)?, policy: Rc::new(policy), strikes };
+        let policy = Policy::new().with_application(name).with_capabilities(capabilities).with_host_module(host_module(&trust, link, &gone))?;
+        let this = Self { trust, runtime: ShellRuntime::new_embedded(&options)?, policy: Rc::new(policy), strikes, link: link.clone(), gone };
         this.runtime.load_shared("deckhand", &this.policy).context("the window's own lib/ does not load")?;
         Ok(this)
     }
@@ -302,16 +339,56 @@ impl Provider {
     /// Loads, mounts and draws `entry` once. On an error nothing of it stays.
     pub fn mount(&self, sources: &Rc<Sources>, entry: &str, props: &Value, window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<ScriptView>> {
         let application = self.load(sources, entry)?;
-        let view = self.runtime.mount_application_with(&application, self.policy.clone(), &props.to_string(), window, cx)?;
-        ShellRuntime::trial_render(&view, window, cx).map_err(anyhow::Error::msg)?;
-        Ok(view)
+        let view = self.runtime.mount_application_with(&application, self.policy.clone(), &props.to_string(), window, cx);
+        let drawn = view.and_then(|view| ShellRuntime::trial_render(&view, window, cx).map(|()| view).map_err(anyhow::Error::msg));
+        if drawn.is_err() {
+            self.forget(application.id(), window, cx);
+        }
+        drawn
     }
 
-    /// Calls one of `__deckhand`'s functions.
-    pub fn call(&self, function: &str, argument: &str, window: &mut Window, cx: &mut App) {
-        if let Err(error) = self.runtime.call_host_hook(function, argument, None, self.policy.clone(), window, cx) {
-            debug_assert!(self.trust.is_mod(), "{function}: {error}");
+    /// `view` is shown no more: nothing of it hears of a change again, though it is not dropped yet.
+    pub fn retire(&self, view: &Entity<ScriptView>, window: &mut Window, cx: &mut App) {
+        let application = view.read(cx).application_of(&self.runtime);
+        self.forget(application, window, cx);
+    }
+
+    fn forget(&self, application: Option<u64>, window: &mut Window, cx: &mut App) {
+        self.gone.borrow_mut().extend(application.map(application_name));
+        self.tell_gone(window, cx);
+    }
+
+    fn tell_gone(&self, window: &mut Window, cx: &mut App) {
+        let gone = std::mem::take(&mut *self.gone.borrow_mut());
+        if !gone.is_empty() {
+            self.hook("gone", &Value::from(gone).to_string(), window, cx).ok();
         }
+    }
+
+    fn hook(&self, function: &str, argument: &str, window: &mut Window, cx: &mut App) -> Result<Option<String>, ScriptError> {
+        self.runtime.call_host_hook(function, argument, None, self.policy.clone(), window, cx)
+    }
+
+    /// Calls one of `__deckhand`'s functions. A `watch()` that is stopped in it is out and its view is
+    /// told so, and the others hear of the change all the same.
+    pub fn call(&self, function: &str, argument: &str, window: &mut Window, cx: &mut App) {
+        self.tell_gone(window, cx);
+        let mut failed = self.hook(function, argument, window, cx).err();
+        while let Some(error) = failed {
+            let view = self.hook("stopped", "", window, cx).ok().flatten().and_then(|id| id.parse::<u64>().ok()).map(EntityId::from);
+            if error.stopped {
+                self.strikes.set(self.strikes.get() + 1);
+            }
+            let origin = self.trust.origin();
+            self.link.tell_in(cx, move |shell, cx| shell.script_failed(origin, view, error.message, cx));
+            // without one to take out, what failed would only fail again
+            failed = if view.is_some() && !self.is_out() { self.hook("again", "", window, cx).err() } else { None };
+        }
+    }
+
+    #[cfg(test)]
+    pub fn strikes(&self) -> u32 {
+        self.strikes.get()
     }
 
     /// What its scripts, and making elements of what they describe, have taken so far.

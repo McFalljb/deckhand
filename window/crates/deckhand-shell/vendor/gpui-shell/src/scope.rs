@@ -81,12 +81,38 @@ struct Frame {
     application: Option<Rc<ApplicationGeneration>>,
     /// The VM this call entered. Async work inherits this exact runtime.
     runtime: Weak<ShellRuntime>,
+    /// DECKHAND: this call is a handler of something the user did. See [`user_gesture`].
+    gesture: bool,
 }
 
 thread_local! {
     static STACK: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
     static NEXT_GENERATION: Cell<u64> = const { Cell::new(1) };
     static HOST_CONTEXT_BORROWED: Cell<bool> = const { Cell::new(false) };
+    /// DECKHAND: the next call entered is a handler of something the user did.
+    static GESTURE_ARMED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// DECKHAND: while it lives, the next scope entered is a user gesture's.
+pub(crate) struct UserGesture(());
+
+impl Drop for UserGesture {
+    fn drop(&mut self) {
+        GESTURE_ARMED.with(|armed| armed.set(false));
+    }
+}
+
+/// DECKHAND: held by the dispatch of a press, a key or a control's change, around the scope of its
+/// handler. That scope alone is the gesture's: not one opened inside it (a nested view's `init`), nor
+/// a later one (a timer, the rest of an `async` handler after what it awaited).
+pub(crate) fn user_gesture() -> UserGesture {
+    GESTURE_ARMED.with(|armed| armed.set(true));
+    UserGesture(())
+}
+
+/// DECKHAND: whether what runs now is a handler of something the user just did.
+pub fn in_user_gesture() -> bool {
+    STACK.with(|stack| stack.borrow().last().is_some_and(|frame| frame.gesture))
 }
 
 struct HostContextBorrow;
@@ -248,6 +274,7 @@ pub(crate) fn enter_application(
             policy: frame.3,
             application: Some(application),
             runtime: frame.4,
+            gesture: false, // DECKHAND
         });
     });
     Some((CallScopeGuard { _private: () }, generation))
@@ -279,6 +306,7 @@ fn enter_with_runtime_opt(
             policy,
             application,
             runtime: runtime.map_or_else(Weak::new, Rc::downgrade),
+            gesture: GESTURE_ARMED.with(|armed| armed.replace(false)), // DECKHAND
         })
     });
 
@@ -370,6 +398,11 @@ pub fn policy() -> Rc<Policy> {
 /// The view the innermost scope belongs to, if any.
 pub fn current_view() -> Option<Entity<ScriptView>> {
     STACK.with(|stack| stack.borrow().last().and_then(|frame| frame.view.clone()))
+}
+
+/// DECKHAND: [`LoadedApplication::id`](crate::LoadedApplication::id) of the application that runs now.
+pub fn current_application() -> Option<u64> {
+    current_application_generation().map(|application| application.id())
 }
 
 /// The evaluated application incarnation the innermost call belongs to.

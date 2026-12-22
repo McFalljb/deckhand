@@ -68,8 +68,13 @@ fn a_reloaded_panel_has_the_state_of_the_core_at_its_first_draw() {
 
 #[test]
 fn modules_are_the_panels_own_and_the_shipped_lib_is_everyones() {
-    let main = format!("import {{ word }} from \"./parts/word.js\";\nimport {{ store as same }} from \"../../lib/store.js\";\nimport {{ help }} from \"../../lib/help.js\";\n{}", panel("", "text(`${word} ${help} ${same === store}`)"));
-    let files = [in_slot("mine", "work", &main).to_vec(), vec![("panels/mine/parts/word.js".into(), "export const word = 'word';".into()), ("lib/help.js".into(), "export const help = 'help';".into())]].concat();
+    let main = format!(
+        "import {{ word }} from \"./parts/word.js\";\nimport {{ store as same }} from \"../../lib/store.js\";\nimport {{ help }} from \"../../lib/help.js\";\n{}",
+        panel("", "text(`${word} ${help} ${same === store}`)")
+    );
+    let files =
+        [in_slot("mine", "work", &main).to_vec(), vec![("panels/mine/parts/word.js".into(), "export const word = 'word';".into()), ("lib/help.js".into(), "export const help = 'help';".into())]]
+            .concat();
     let mut rig = Rig::new(&[], &files);
     assert!(rig.tree("mine").contains("word help true"), "{} {}", rig.tree("mine"), rig.problems());
     rig.edit(&[("panels/mine/parts/word.js", "export const word = 'other';")]);
@@ -188,6 +193,264 @@ fn the_guides_are_the_apps_and_the_rest_the_users() {
     assert_eq!(read("AGENTS.md"), fs::read_to_string(format!("{DEFAULTS}/AGENTS.md")).unwrap());
     assert!(read("deckhand.d.ts").contains("declare module \"deckhand\""));
     assert_eq!(read("keys.json"), "{}");
+    assert_eq!(read("lib/store.d.ts"), fs::read_to_string(format!("{DEFAULTS}/lib/store.d.ts")).unwrap());
+    // the user's own settings of `tsc` stay
+    write(&root, &[("tsconfig.json", "{ \"mine\": 1 }"), ("lib/store.d.ts", "old")]);
+    install_guides(Path::new(DEFAULTS), &root).unwrap();
+    assert_eq!((read("tsconfig.json").as_str(), read("lib/store.d.ts") == "old"), ("{ \"mine\": 1 }", false));
+}
+
+/// What a declaration file imports: `from "x"` and `import("x")`.
+fn imports(source: &str) -> Vec<&str> {
+    let code = source.lines().filter(|line| !matches!(line.trim_start().chars().next(), Some('*' | '/')));
+    code.flat_map(|line| ["from \"", "import(\""].into_iter().flat_map(move |before| line.split(before).skip(1).filter_map(|rest| rest.split('"').next()))).collect()
+}
+
+#[test]
+fn the_installed_types_import_nothing_that_is_not_there() {
+    let user = TempDir::new().unwrap();
+    install_guides(Path::new(DEFAULTS), user.path()).unwrap();
+    for (root, types) in [(Path::new(DEFAULTS), "types"), (user.path(), ".")] {
+        let config: Value = serde_json::from_str(&fs::read_to_string(root.join("tsconfig.json")).unwrap()).unwrap();
+        let included: Vec<&str> = config["include"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let own = if types == "." { "*.d.ts".to_string() } else { format!("{types}/*.d.ts") };
+        assert!(included.contains(&own.as_str()) && included.contains(&"lib/*.d.ts") && included.contains(&"panels/**/*.js"), "{included:?}");
+        let files: Vec<_> = codegen::FILES.iter().map(|name| root.join(types).join(name)).chain([root.join("lib/store.d.ts")]).collect();
+        let sources: Vec<String> = files.iter().map(|file| fs::read_to_string(file).unwrap()).collect();
+        let mut seen = 0;
+        for (file, source) in files.iter().zip(&sources) {
+            for name in imports(source) {
+                seen += 1;
+                let declared = sources.iter().any(|source| source.contains(&format!("declare module \"{name}\"")));
+                let paths = config["compilerOptions"]["paths"].as_object().unwrap().iter();
+                let mapped = paths.filter_map(|(from, to)| Some(root.join(to[0].as_str()?.replace('*', name.strip_prefix(from.strip_suffix('*')?)?))));
+                let relative = name.starts_with('.').then(|| file.with_file_name(name));
+                let there = mapped.chain(relative).any(|path| path.with_extension("d.ts").is_file());
+                assert!(declared || there, "{}: {name}", file.display());
+            }
+        }
+        assert!(seen > 3, "{seen}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_written_or_removed_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let outside = TempDir::new().unwrap();
+    write(outside.path(), &[("notes", "mine"), ("work.error", "mine"), ("panels/work/main.js", "export default class {")]);
+    let mine = |name: &str| fs::read_to_string(outside.path().join(name)).unwrap();
+
+    // the file itself: neither written nor, when all is well again, emptied or removed
+    let mut rig = Rig::new(&own_panel(), &[]);
+    symlink(outside.path().join("notes"), rig.user.path().join("keys.error")).unwrap();
+    rig.edit(&[("keys.json", r#"{"palette": "y"}"#)]);
+    assert!(rig.problems()["keys"].is_string());
+    rig.edit(&[("keys.json", "{}")]);
+    assert_eq!((rig.problems(), mine("notes").as_str()), (json!({}), "mine"));
+    // a link to nothing makes no file where it points
+    fs::remove_file(rig.user.path().join("keys.error")).unwrap();
+    symlink(outside.path().join("new"), rig.user.path().join("keys.error")).unwrap();
+    rig.edit(&[("keys.json", r#"{"palette": "y"}"#)]);
+    assert!(!outside.path().join("new").exists());
+
+    // a folder on the way
+    symlink(outside.path().join("panels"), rig.user.path().join("panels")).unwrap();
+    write(outside.path(), &[("panels/work.error", "mine")]);
+    rig.update(Shell::reload);
+    assert!(rig.problems()["panels/work"].is_string(), "it is read, and wrong: {}", rig.problems());
+    assert_eq!(mine("panels/work.error"), "mine");
+    write(outside.path(), &[("panels/work/main.js", &text("mended"))]);
+    rig.update(Shell::reload);
+    assert_eq!(mine("panels/work.error"), "mine", "nor removed");
+
+    // the guides
+    for name in ["AGENTS.md", "deckhand.d.ts", "lib/store.d.ts"] {
+        let user = TempDir::new().unwrap();
+        fs::create_dir(user.path().join("lib")).unwrap();
+        symlink(outside.path().join("notes"), user.path().join(name)).unwrap();
+        assert!(install_guides(Path::new(DEFAULTS), user.path()).is_err(), "{name}");
+        assert_eq!(mine("notes"), "mine", "{name}");
+    }
+    let user = TempDir::new().unwrap();
+    symlink(outside.path(), user.path().join("lib")).unwrap();
+    assert!(install_guides(Path::new(DEFAULTS), user.path()).is_err());
+    assert!(!outside.path().join("store.d.ts").exists());
+    // what is in the way beside a file is no way out either
+    let user = TempDir::new().unwrap();
+    symlink(outside.path().join("notes"), user.path().join(".AGENTS.md.tmp")).unwrap();
+    install_guides(Path::new(DEFAULTS), user.path()).unwrap();
+    assert_eq!(mine("notes"), "mine");
+    assert!(user.path().join("AGENTS.md").is_file());
+}
+
+#[test]
+fn the_way_out_does_not_need_the_files_that_are_being_edited() {
+    let mut rig = Rig::watching(&own_panel(), &[], Watch::Everything);
+    let palette = action("palette").unwrap();
+    let shown = |rig: &mut Rig| rig.update(|shell, _, _| (shell.state()["layout"].clone(), shell.keys().shortcut(palette)));
+    let shipped = shown(&mut rig);
+    rig.edit(&[("layouts/main.json", r#"{"name": "mine", "root": {"slot": "work"}}"#), ("keys.json", r#"{"palette": "cmd-y"}"#)]);
+    let own = rig.defaults.path().to_path_buf();
+    for broken in [Some("{"), Some(r#"{"name": "main", "root": {"slot": "nowhere"}}"#), None] {
+        for name in ["layouts/main.json", "keys.json"] {
+            if let Some(source) = broken { write(&own, &[(name, source)]) } else { fs::remove_file(own.join(name)).unwrap() }
+        }
+        rig.update(Shell::reload);
+        rig.update(|shell, _, cx| shell.reset_to_shipped(cx));
+        assert_eq!(shown(&mut rig), shipped, "{broken:?}");
+    }
+    // what is valid is taken over
+    write(&own, &[("layouts/main.json", r#"{"name": "newer", "root": {"slot": "work"}}"#)]);
+    rig.update(Shell::reload);
+    rig.update(|shell, _, cx| shell.reset_to_shipped(cx));
+    assert_eq!(shown(&mut rig).0, json!("newer"));
+}
+
+#[test]
+fn a_shipped_panels_store_is_the_windows() {
+    let main = format!(
+        "import {{ store as same }} from \"../../lib/store.js\";\n{}",
+        panel("same.subscribe(() => cx.notify); this.n = watch((s) => s.jobs.unread);", "text(`${same === deckhand.store} ${same.getState().jobs.unread} ${this.n.value}`)")
+    );
+    let mut rig = Rig::new(&in_slot("own", "work", &main), &[]);
+    rig.full(json!({ "jobs": { "unread": 3 } }));
+    assert!(rig.tree("own").contains("true 3 3"), "{} {}", rig.tree("own"), rig.problems());
+    rig.delta(2, json!({ "jobs": { "unread": 4 } }));
+    assert!(rig.tree("own").contains("true 4 4"), "{}", rig.tree("own"));
+}
+
+#[test]
+fn one_batch_changes_lib_and_takes_a_panel_away() {
+    let mine = format!("import {{ help }} from \"../../lib/help.js\";\n{}", panel("", "text(help)"));
+    let user = [in_slot("work", "work", &text("override")).to_vec(), in_slot("mine", "work", &mine).to_vec(), vec![("lib/help.js".into(), "export const help = 'help';".into())]].concat();
+    let mut rig = Rig::new(&own_panel(), &user);
+    assert!(rig.tree("work").contains("override") && rig.tree("mine").contains("help"));
+    let added = in_slot("added", "work", &text("added"));
+    rig.edit(&[("lib/help.js", "export const help = 'aid';"), ("panels/work/main.js", ""), (&added[0].0, &added[0].1), (&added[1].0, &added[1].1)]);
+    assert!(rig.tree("work").contains("shipped"), "{}", rig.tree("work"));
+    assert!(rig.tree("mine").contains("aid") && rig.tree("added").contains("added"));
+    rig.edit(&[("lib/help.js", "export const help = 'more';"), ("panels/added/main.js", "")]);
+    assert_eq!(rig.tree("added"), "failed: no such panel");
+
+    // the same of the window's own files
+    let mut rig = Rig::watching(&[own_panel(), in_slot("old", "work", &text("old"))].concat(), &[], Watch::Everything);
+    let own = rig.defaults.path().to_path_buf();
+    let store = fs::read_to_string(own.join("lib/store.js")).unwrap();
+    write(&own, &[("lib/store.js", &format!("{store}\n// edited\n")), ("layouts/main.json", r#"{"name": "newer", "root": {"slot": "work"}}"#)]);
+    fs::remove_dir_all(own.join("panels/old")).unwrap();
+    rig.update(Shell::reload);
+    assert_eq!((rig.tree("old").as_str(), rig.update(|shell, _, _| shell.state())["layout"].clone()), ("failed: no such panel", json!("newer")));
+}
+
+#[test]
+fn a_replaced_panel_hears_of_nothing() {
+    let throws = "this.n = watch((s) => { if (s.jobs.unread > 1) throw new Error('the old one'); return s.jobs.unread; });";
+    let main = in_slot("mine", "work", &panel(throws, "text(`one ${this.n.value}`)"));
+    let failures = |rig: &Rig| rig.events.borrow().iter().filter(|event| matches!(event, ShellEvent::ScriptFailed(_))).count();
+    for (what, next, gone) in [("replaced", panel("this.n = watch((s) => s.jobs.unread);", "text(`two ${this.n.value}`)"), "two 5"), ("taken away", String::new(), "failed: no such panel")] {
+        let mut rig = Rig::new(&[], &main);
+        rig.full(json!({ "jobs": { "unread": 1 } }));
+        rig.edit(&[("panels/mine/main.js", &next)]);
+        rig.delta(2, json!({ "jobs": { "unread": 5 } }));
+        assert!(rig.tree("mine").contains(gone), "{what}: {}", rig.tree("mine"));
+        assert_eq!((failures(&rig), rig.problems(), rig.user_file("panels/mine.error")), (0, json!({}), None), "{what}");
+
+        // and in the same turn, when the window still holds what it drew of it
+        let mut rig = Rig::new(&[], &main);
+        rig.full(json!({ "jobs": { "unread": 1 } }));
+        let path = rig.user.path().join("panels/mine/main.js");
+        if next.is_empty() {
+            fs::remove_file(path).unwrap()
+        } else {
+            fs::write(path, &next).unwrap()
+        }
+        rig.update(|shell, window, cx| {
+            let old = shell.panel_view("mine").unwrap();
+            shell.reload(window, cx);
+            shell.view_message(false, &json!({ "rev": 2, "views": { "jobs": { "unread": 5 } } }).to_string(), cx).unwrap();
+            shell.flush(window, cx);
+            drop(old);
+        });
+        assert!(rig.tree("mine").contains(gone), "{what}: {}", rig.tree("mine"));
+        assert_eq!(failures(&rig), 0, "{what}");
+    }
+
+    // nor does one that never came to be shown, whether it fails in `init` or as it is drawn
+    for (init, body) in [(format!("{throws} throw new Error('early');"), "text('x')"), (throws.to_string(), "(() => { throw new Error('early'); })()")] {
+        let mut rig = Rig::new(&own_panel(), &[]);
+        rig.full(json!({ "jobs": { "unread": 1 } }));
+        let bad = panel(&init, body);
+        // in one turn, so that nothing but the shell itself has let go of it
+        write(rig.user.path(), &[("panels/work/main.js", &bad)]);
+        rig.update(|shell, window, cx| {
+            shell.reload(window, cx);
+            shell.view_message(false, &json!({ "rev": 2, "views": { "jobs": { "unread": 5 } } }).to_string(), cx).unwrap();
+            shell.flush(window, cx);
+        });
+        assert!(rig.user_file("panels/work.error").unwrap().contains("early"));
+        let later = rig.events.borrow().iter().filter(|event| matches!(event, ShellEvent::ScriptFailed(failure) if failure.message.contains("the old one"))).count();
+        assert_eq!(later, 0, "{init}");
+    }
+}
+
+#[test]
+fn a_selector_that_fails_is_its_own_panels_problem() {
+    for (fails, why) in [("throw new Error('on purpose')", "on purpose"), ("while (true) {}", "was stopped"), ("throw { toString() { throw 1; } }", "cannot be shown")] {
+        for user in [true, false] {
+            let bad = panel(
+                &format!("this.n = watch((s) => {{ if (s.jobs.unread === 2) {{ {fails}; }} return s.jobs.unread; }}); this.m = watch((s) => s.jobs.more);"),
+                "text(`bad ${this.n.value} ${this.m.value}`)",
+            );
+            let good = panel("this.n = watch((s) => s.jobs.unread);", "text(`good ${this.n.value}`)");
+            // one before it and one after it
+            let files = [in_slot("a", "work", &good), in_slot("b", "work", &bad), in_slot("c", "work", &good)].concat();
+            let mut rig = if user { Rig::new(&[], &files) } else { Rig::new(&files, &[]) };
+            rig.full(json!({ "jobs": { "unread": 1, "more": 1 } }));
+            rig.delta(2, json!({ "jobs": { "unread": 2, "more": 2 } }));
+            for name in ["a", "c"] {
+                assert!(rig.tree(name).contains("good 2"), "{fails}: {name}: {}", rig.tree(name));
+            }
+            assert!(rig.tree("b").contains("bad 1 2"), "its others go on: {}", rig.tree("b"));
+            let failures: Vec<_> = rig.events.borrow().iter().filter_map(|event| if let ShellEvent::ScriptFailed(failure) = event { Some(failure.clone()) } else { None }).collect();
+            let [failure] = &failures[..] else { panic!("{fails} {user}: {failures:?} {}", rig.problems()) };
+            assert_eq!((failure.name.as_deref(), &failure.origin), (Some("b"), if user { &Origin::UserOverride } else { &Origin::Bundled }), "{fails}: {failure:?}");
+            assert!(failure.message.contains(why), "{failure:?}");
+            if user {
+                assert!(rig.user_file("panels/b.error").unwrap().contains(why));
+            }
+            rig.delta(3, json!({ "jobs": { "unread": 3, "more": 3 } }));
+            assert!(rig.tree("a").contains("good 3") && rig.tree("c").contains("good 3") && rig.tree("b").contains("bad 1 3"), "{}", rig.tree("b"));
+        }
+    }
+}
+
+#[test]
+fn check_says_what_the_window_would() {
+    let with = |main: &str| format!("import {{ store }} from \"../../lib/store.js\";\n{main}");
+    for (main, ok) in [
+        (with(&text("fine")).replace("setUi, store }", "setUi }"), true),
+        ("export default {};".into(), false),
+        ("export default { init() {}, render() {} };".into(), false),
+        ("export default () => {};".into(), false),
+        // the user's `lib/store.js` is not what the window gives a panel
+        (format!("import {{ mine }} from \"../../lib/store.js\";\n{}", text("fine")), false),
+    ] {
+        let files = [in_slot("one", "work", &main).to_vec(), vec![("lib/store.js".into(), "export const mine = 1;".into())]].concat();
+        let mut rig = Rig::new(&[], &files);
+        assert_eq!(rig.problems() == json!({}), ok, "{main}: {}", rig.problems());
+        let report = Shell::check(rig.defaults.path(), Some(rig.user.path()));
+        assert_eq!(report.good.contains(&"ui/panels/one".to_string()), ok, "{main}: {:?}", report.problems);
+        // and of the window's own
+        let shipped = TempDir::new().unwrap();
+        for name in ["lib/store.js", "lib/zustand.js", "layouts/main.json", "keys.json"] {
+            write(shipped.path(), &[(name, &fs::read_to_string(format!("{DEFAULTS}/{name}")).unwrap())]);
+        }
+        for (path, source) in &files[..2] {
+            write(shipped.path(), &[(path, source)]);
+        }
+        assert_eq!(Shell::check(shipped.path(), None).good.contains(&"defaults/panels/one".to_string()), ok, "{main}");
+    }
 }
 
 #[test]

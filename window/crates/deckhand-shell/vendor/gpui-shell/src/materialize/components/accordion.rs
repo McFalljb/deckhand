@@ -190,6 +190,7 @@ fn accordion_trigger(
         let runtime = Rc::downgrade(runtime);
         trigger = trigger.on_change(move |open, _, window, cx| {
             if let Some(runtime) = runtime.upgrade() {
+                let _gesture = crate::scope::user_gesture(); // DECKHAND
                 runtime.dispatch_change(callback, open, window, cx);
             }
         });

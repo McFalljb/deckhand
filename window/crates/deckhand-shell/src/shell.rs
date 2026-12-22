@@ -11,8 +11,8 @@ use std::{
 use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, ThemeAppearance, ThemeRegistry, apply_theme};
 use deckhand_wire::ViewStore;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, EntityId, EventEmitter, IntoElement, ParentElement, Pixels, Render, SharedString, StyleRefinement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, EntityId, EventEmitter, IntoElement, ParentElement, Pixels, Render, SharedString, StyleRefinement, Styled, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_shell::{ScriptView, anyhow};
 use serde_json::{Map, Value, json};
@@ -23,7 +23,7 @@ use crate::{
     files,
     keys::{self, Keys},
     layout::{self, Kind, Layout, Manifest, Node},
-    provider::{Failure, Link, Pane, Provider, Sources},
+    provider::{Failure, Link, Pane, Provider, Sources, own_sources},
     surface::{HostApi, Marked},
     trust::{Origin, Trust},
     views::{self, BundledOnly, ViewMessage},
@@ -97,6 +97,11 @@ pub struct Shell {
     user: Sources,
     layout: Layout,
     keys: Keys,
+    /// The window's own, as they were valid last: what [`Self::reset_to_shipped`] goes back to while
+    /// `defaults` is being edited.
+    shipped: (Layout, Keys),
+    /// The fields `layout` follows, as they were drawn.
+    followed: Vec<Option<Value>>,
     /// The user's themes that are valid, by their file's name.
     themes: BTreeMap<String, String>,
     bundled: Provider,
@@ -126,9 +131,11 @@ impl Shell {
         link.window.set(Some(window.window_handle()));
         let bundled = Provider::new(Trust::Bundled, &defaults, &link)?;
         let overlays = cx.new(Overlays::new);
-        cx.default_global::<WindowOverlays>().0.insert(window.window_handle().window_id(), overlays.clone());
+        let id = window.window_handle().window_id();
+        cx.default_global::<WindowOverlays>().set(id, &overlays);
         Ok(cx.new(|cx| {
             *link.shell.borrow_mut() = cx.weak_entity();
+            cx.on_release(move |this: &mut Self, cx| cx.default_global::<WindowOverlays>().remove(id, &this.overlays)).detach();
             let appearance = cx.observe_window_appearance(window, Self::follow_theme);
             let mut this = Self {
                 options,
@@ -141,6 +148,8 @@ impl Shell {
                 pending: None,
                 defaults,
                 user: Sources::new(),
+                shipped: (layout.clone(), keys.clone()),
+                followed: Vec::new(),
                 layout,
                 keys,
                 themes: BTreeMap::new(),
@@ -228,22 +237,33 @@ impl Shell {
                     provider.call(function, &text, window, cx);
                 }
             }
-            for (id, one) in &self.mods {
-                if let Some(provider) = &one.provider
-                    && let Some(text) = views::message(&self.views, changed, &Trust::Mod(id.clone()), &self.bundled_only)
-                {
-                    provider.call(function, &text, window, cx);
+            // the same for each of them, and long
+            let mut redacted = None;
+            for provider in self.mods.values().filter_map(|one| one.provider.as_ref()) {
+                let text = redacted.get_or_insert_with(|| views::message(&self.views, changed, &provider.trust, &self.bundled_only));
+                if let Some(text) = text {
+                    provider.call(function, text, window, cx);
                 }
             }
             if pending.full || pending.changed.contains("settings") {
                 self.follow_theme(window, cx);
             }
-            // the layout follows fields of `desk`
-            cx.notify();
+            self.follow_layout(cx);
         }
         if let Some(bundle) = pending.mods {
             self.run_mods(&bundle, window, cx);
         }
+    }
+
+    /// Draws the layout again when a field it names is another one. The panels draw themselves.
+    fn follow_layout(&self, cx: &mut Context<Self>) {
+        if self.fields() != self.followed {
+            cx.notify();
+        }
+    }
+
+    fn fields(&self) -> Vec<Option<Value>> {
+        self.layout.fields().into_iter().map(|path| self.look(path)).collect()
     }
 
     /// Everything a new context has missed.
@@ -292,7 +312,11 @@ impl Shell {
         {
             let mut ui = self.link.ui.borrow_mut();
             for (key, value) in partial {
-                if value.is_null() { ui.remove(&key) } else { ui.insert(key, value) };
+                if value.is_null() {
+                    ui.remove(&key)
+                } else {
+                    ui.insert(key, value)
+                };
             }
         }
         let tell = Self::in_window(cx, move |this, window, cx| {
@@ -303,7 +327,7 @@ impl Shell {
             }
         });
         cx.defer(tell);
-        cx.notify();
+        self.follow_layout(cx);
     }
 
     /// A field by its path: `ui.…` is the window's own, any other a view's.
@@ -388,6 +412,7 @@ impl Shell {
 
     /// The panels to load again.
     fn reload_defaults(&mut self, changed: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> BTreeSet<String> {
+        let mut touched = files::panels_of(changed);
         if changed.iter().any(|path| path.starts_with("lib/")) {
             // the store is evaluated once in a context: a new one is a new context
             match Provider::new(Trust::Bundled, &self.defaults, &self.link) {
@@ -396,18 +421,26 @@ impl Shell {
                     self.bundled = provider;
                     self.local = None;
                     self.problems.remove("lib");
-                    return self.panel_names();
+                    touched.extend(self.panel_names());
                 }
                 Err(error) => drop(self.problems.insert("lib".into(), format!("{error:#}"))),
             }
         }
         if changed.contains("layouts/main.json") {
+            if let Some(layout) = self.defaults.get("layouts/main.json").and_then(|source| Layout::parse(source).ok()) {
+                self.shipped.0 = layout;
+            }
             self.load_layout();
         }
         if changed.iter().any(|path| path.starts_with("keys")) {
+            if self.defaults.contains_key("keys.json")
+                && let Ok(keys) = Keys::parse(key_sources(&self.defaults))
+            {
+                self.shipped.1 = keys;
+            }
             self.load_keys(cx);
         }
-        files::panels_of(changed)
+        touched
     }
 
     /// The panels to load again.
@@ -421,10 +454,11 @@ impl Shell {
         if changed.iter().any(|path| path.starts_with("themes/")) {
             self.load_themes(window, cx);
         }
+        let mut touched = files::panels_of(changed);
         if changed.iter().any(|path| path.starts_with("lib/")) {
-            return layout::panels(&self.user).into_keys().map(String::from).collect();
+            touched.extend(layout::panels(&self.user).into_keys().map(String::from));
         }
-        files::panels_of(changed)
+        touched
     }
 
     /// Notes what is wrong with the user's `name`, or that nothing is, here and in `<name>.error`.
@@ -492,10 +526,8 @@ impl Shell {
         if names.is_empty() {
             return;
         }
-        let shipped = Rc::new(self.defaults.clone());
-        // `lib/` of the window's own stays its own: another store would never hear of a change
-        let user: Sources = self.user.iter().filter(|(path, _)| !(path.starts_with("lib/") && self.defaults.contains_key(*path))).map(|(path, source)| (path.clone(), source.clone())).collect();
-        let user = Rc::new(user);
+        let shipped = Rc::new(own_sources(&self.defaults, &self.defaults));
+        let user = Rc::new(own_sources(&self.user, &self.defaults));
         for name in names {
             let entry = format!("panels/{name}/main.js");
             if user.contains_key(&entry) {
@@ -519,10 +551,22 @@ impl Shell {
                     let Ok(manifest) = manifest else { continue };
                     let shows = self.panels.get(name).is_some_and(|panel| panel.origin == Origin::Bundled && panel.view.is_ok());
                     if view.is_ok() || !shows {
-                        self.panels.insert(name.clone(), Panel { manifest, origin: Origin::Bundled, view });
+                        self.replace_panel(name, Some(Panel { manifest, origin: Origin::Bundled, view }), window, cx);
                     }
                 }
-                None => drop(self.panels.remove(name)),
+                None => self.replace_panel(name, None, window, cx),
+            }
+        }
+    }
+
+    fn replace_panel(&mut self, name: &str, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
+        let before = match panel {
+            Some(panel) => self.panels.insert(name.into(), panel),
+            None => self.panels.remove(name),
+        };
+        if let Some(Panel { view: Ok(view), .. }) = before {
+            for provider in std::iter::once(&self.bundled).chain(&self.local) {
+                provider.retire(&view, window, cx);
             }
         }
     }
@@ -538,15 +582,14 @@ impl Shell {
         }
         let provider = self.local.as_ref().expect("it was just made");
         let view = provider.mount(sources, entry, &json!({ "panel": name }), window, cx).map_err(|error| format!("{error:#}"))?;
-        self.panels.insert(name.into(), Panel { manifest, origin: Origin::UserOverride, view: Ok(view) });
+        self.replace_panel(name, Some(Panel { manifest, origin: Origin::UserOverride, view: Ok(view) }), window, cx);
         Ok(())
     }
 
     /// Back to the shipped layout and keys, until the user's files change: the way out of a layout
     /// that shows nothing and keys that do nothing (`ctrl-alt-shift-escape`).
     pub fn reset_to_shipped(&mut self, cx: &mut Context<Self>) {
-        self.layout = Layout::parse(&self.defaults["layouts/main.json"]).expect("the shipped layout is valid");
-        self.keys = Keys::parse(key_sources(&self.defaults)).expect("the shipped keys are valid");
+        (self.layout, self.keys) = self.shipped.clone();
         cx.emit(ShellEvent::KeysChanged);
         cx.notify();
     }
@@ -578,7 +621,8 @@ impl Shell {
 
     /// Mounts the panes of `one` that are scripts, from the bytes the core sent and no others.
     fn run_mod(&mut self, id: &str, one: &Value, window: &mut Window, cx: &mut Context<Self>) -> Option<Provider> {
-        let panes: Vec<(&str, &str)> = one["contributes"]["panes"].as_array().into_iter().flatten().filter(|pane| pane["kind"] == "gpui").filter_map(|pane| Some((pane["id"].as_str()?, pane["entry"].as_str()?))).collect();
+        let panes: Vec<(&str, &str)> =
+            one["contributes"]["panes"].as_array().into_iter().flatten().filter(|pane| pane["kind"] == "gpui").filter_map(|pane| Some((pane["id"].as_str()?, pane["entry"].as_str()?))).collect();
         if panes.is_empty() {
             return None;
         }
@@ -597,7 +641,8 @@ impl Shell {
         };
         self.catch_up(&provider, window, cx);
         for (pane, entry) in panes {
-            let shown = match provider.mount(&sources, entry, &json!({ "pane": pane }), window, cx) {
+            let mounted = mod_entry(entry).map_err(anyhow::Error::msg).and_then(|entry| provider.mount(&sources, entry, &json!({ "pane": pane }), window, cx));
+            let shown = match mounted {
                 Ok(view) => Pane::View(view),
                 Err(error) => {
                     let why = format!("{error:#}");
@@ -758,6 +803,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (p, t) = (cx.kit().palette(), cx.kit().typography());
+        self.followed = self.fields();
         let look = |path: &str| self.look(path);
         let layers = self.layout.layers.iter().filter(|node| node.shown(&look)).filter_map(|node| match node.kind() {
             Kind::Slot(slot) => {
@@ -767,14 +813,7 @@ impl Render for Shell {
             }
             _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
         });
-        div()
-            .relative()
-            .size_full()
-            .bg(p.bg.base.hsla())
-            .text_color(p.text.primary.hsla())
-            .text_size(px(t.md))
-            .children(self.content(&self.layout.root, true, cx))
-            .children(layers)
+        div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers)
     }
 }
 
@@ -789,6 +828,16 @@ pub(crate) fn check_theme(name: &str, source: &str) -> Result<(), String> {
     if theme.name != own { Err(format!("its `name` is {:?}; it must be {own:?}, as the file's", theme.name)) } else { Ok(()) }
 }
 
+/// Whether it is a path from a root, as the core writes them: none that is another way to say one.
+fn is_path(path: &str) -> bool {
+    !path.contains(['\\', '\0', ':']) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// A pane's `entry` is a path in the mod (`ui/main.js`), its files' are in the mod's `ui/`.
+fn mod_entry(entry: &str) -> Result<&str, String> {
+    entry.strip_prefix("ui/").filter(|path| path.ends_with(".js") && is_path(path)).ok_or_else(|| format!("its entry {entry:?} is not a .js file in the mod's ui/"))
+}
+
 /// The scripts of a mod in `mods.ui_bundle`, each checked against the hash that came with it.
 fn mod_sources(one: &Value) -> Result<Sources, String> {
     let files = one["files"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -797,6 +846,9 @@ fn mod_sources(one: &Value) -> Result<Sources, String> {
         .map(|file| {
             let (path, source, hash) = (file["path"].as_str().unwrap_or_default(), file["source"].as_str().unwrap_or_default(), file["sha256"].as_str().unwrap_or_default());
             let own: String = Sha256::digest(source).iter().map(|byte| format!("{byte:02x}")).collect();
+            if !is_path(path) {
+                return Err(format!("{path:?} is not a path in the mod's ui/"));
+            }
             if own == hash { Ok((path.to_string(), source.to_string())) } else { Err(format!("{path} is not the file that was approved")) }
         })
         .collect()
@@ -811,6 +863,11 @@ impl Shell {
 
     pub(crate) fn panel_view(&self, name: &str) -> Result<Entity<ScriptView>, String> {
         self.panels.get(name).ok_or("no such panel")?.view.clone()
+    }
+
+    /// How often the mod was stopped, `None` when it does not run.
+    pub(crate) fn strikes(&self, mod_id: &str) -> Option<u32> {
+        Some(self.mods.get(mod_id)?.provider.as_ref()?.strikes())
     }
 
     pub(crate) fn pane(&self, mod_id: &str, pane: &str) -> Option<Pane> {

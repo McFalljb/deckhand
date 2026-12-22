@@ -27,15 +27,8 @@ pub enum SurfaceKind {
 
 impl SurfaceKind {
     /// The names `Surface.new(id, { kind })` takes.
-    pub const NAMED: [(&'static str, SurfaceKind); 7] = [
-        ("terminal", Self::Terminal),
-        ("editor", Self::CodeEditor),
-        ("diff", Self::Diff),
-        ("markdown", Self::Markdown),
-        ("image", Self::Image),
-        ("app", Self::AppTab),
-        ("browser", Self::Browser),
-    ];
+    pub const NAMED: [(&'static str, SurfaceKind); 7] =
+        [("terminal", Self::Terminal), ("editor", Self::CodeEditor), ("diff", Self::Diff), ("markdown", Self::Markdown), ("image", Self::Image), ("app", Self::AppTab), ("browser", Self::Browser)];
 
     pub(crate) fn named(name: &str) -> Option<Self> {
         Self::NAMED.into_iter().find(|(own, _)| *own == name).map(|(_, kind)| kind)
@@ -82,7 +75,8 @@ impl Drop for Mark {
     }
 }
 
-/// `child`, with where it is and whose it is in `marks`: what the host draws its origin labels from.
+/// `child`, with where it is and whose it is in `marks`: what the host draws its origin labels from. It
+/// is seen, and takes the mouse, in that place alone.
 #[derive(IntoElement)]
 pub(crate) struct Marked {
     pub marks: Marks,
@@ -96,8 +90,11 @@ impl RenderOnce for Marked {
         let (marks, key, origin) = (self.marks, self.key, self.origin);
         // element state goes when the element is no longer drawn, and stays while a cached parent is
         window.use_keyed_state(key.clone(), cx, |_, _| Mark { marks: marks.clone(), key: key.clone() });
-        div().relative().size_full().child(self.child).child(
-            canvas(move |bounds, _, _| drop(marks.borrow_mut().insert(key, (origin, bounds))), |_, _, _, _| {}).absolute().inset_0().size_full(),
-        )
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(self.child)
+            .child(canvas(move |bounds, _, _| drop(marks.borrow_mut().insert(key, (origin, bounds))), |_, _, _, _| {}).absolute().inset_0().size_full())
     }
 }

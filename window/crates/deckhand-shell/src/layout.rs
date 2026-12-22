@@ -81,6 +81,16 @@ impl Node {
         })
     }
 
+    fn fields<'a>(&'a self, into: &mut Vec<&'a str>) {
+        into.extend(self.when.as_deref().map(|when| when.strip_prefix('!').unwrap_or(when)));
+        if let Some(Size::Bound { from, .. }) = &self.size {
+            into.push(from);
+        }
+        if let Kind::Row(nodes) | Kind::Column(nodes) = self.kind() {
+            nodes.iter().for_each(|node| node.fields(into));
+        }
+    }
+
     fn check(&self, seen: &mut BTreeSet<String>) -> Result<(), String> {
         if [self.slot.is_some(), self.row.is_some(), self.column.is_some()].into_iter().filter(|given| *given).count() != 1 {
             return Err("a node needs one of `slot`, `row` and `column`".into());
@@ -123,6 +133,13 @@ impl Layout {
             return Err(format!("`slots` is not {}", SLOTS.join(", ")));
         }
         Ok(this)
+    }
+
+    /// Every field it follows, as [`Node::shown`] and [`Node::size`] look for them.
+    pub fn fields(&self) -> Vec<&str> {
+        let mut fields = Vec::new();
+        std::iter::once(&self.root).chain(&self.layers).for_each(|node| node.fields(&mut fields));
+        fields
     }
 
     /// The slots it has a place for.

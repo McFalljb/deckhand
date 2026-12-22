@@ -45,7 +45,7 @@ impl TextEncoder {
             Some(value) if !value.is_undefined() => usv_string(&ctx, value)?,
             _ => String::new(),
         };
-        TypedArray::new(ctx, text.into_bytes())
+        TypedArray::new_copy(ctx, text) // DECKHAND: in the script's heap, so under its limit
     }
 
     /// Writes as many whole characters as fit, and reports the UTF-16 code
@@ -76,7 +76,7 @@ impl TextEncoder {
         if written > 0 {
             // `set` on the destination itself, rather than a write through its
             // backing store: the copy stays inside the engine's own bounds.
-            let chunk = TypedArray::<u8>::new(ctx.clone(), &text.as_bytes()[..written])?;
+            let chunk = TypedArray::<u8>::new_copy(ctx.clone(), &text.as_bytes()[..written])?; // DECKHAND
             let set: Function = destination.get("set")?;
             set.call::<_, ()>((This(destination.clone()), chunk))?;
         }

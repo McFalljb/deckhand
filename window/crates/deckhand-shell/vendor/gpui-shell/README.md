@@ -8,6 +8,9 @@ is ours. Upstream has no way to do what Deckhand needs of a runtime that runs th
 - applications and shared libraries loaded from memory (hash-checked bytes, never a file);
 - a restricted runtime: no window, keymap, clipboard, URL, theme, focus, storage, file, process or
   network natives, by an allowlist;
-- props for a root view, a call from the host into a script, and an error callback.
+- props for a root view, a call from the host into a script, and an error callback;
+- a budget for what one call passes from a script to Rust, and encoded text in the script's own heap;
+- whether a script runs in the handler of something the user did (`in_user_gesture`);
+- one report for one overrun of a time budget, and no timer shorter than a frame.
 
 To take a new upstream version: copy its `src`, then apply `git diff` of this folder against the last one.

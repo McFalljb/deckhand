@@ -52,14 +52,19 @@ const INIT: &str = r#"
 
 /// The dialogs, over a page; the one `jobs.open` names is opened by a press of the page's button.
 fn dialogs() -> String {
-    panel(INIT, &format!("ui.Stack.new().size_full().child(ui.Button.new('open').label('Open').w_full().on_click((_, cx) => {{ this[this.open.value].open(); cx.notify(); }})).child(text(`said ${{this.said}}`)).children({DIALOGS})"))
+    panel(
+        INIT,
+        &format!(
+            "ui.Stack.new().size_full().child(ui.Button.new('open').label('Open').w_full().on_click((_, cx) => {{ this[this.open.value].open(); cx.notify(); }})).child(text(`said ${{this.said}}`)).children({DIALOGS})"
+        ),
+    )
 }
 
 /// One headless renderer at a time.
 static GPU: Mutex<()> = Mutex::new(());
 
 /// A window that is painted, with the system's text, where there is a renderer for it.
-fn drawn(main: &str) -> (Rig, MutexGuard<'static, ()>) {
+pub(super) fn drawn(main: &str) -> (Rig, MutexGuard<'static, ()>) {
     let gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
     #[cfg(target_os = "macos")]
     let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
@@ -78,7 +83,12 @@ impl Rig {
         }
     }
 
-    fn press(&mut self, x: f32, y: f32) {
+    /// What is painted, where there is a renderer.
+    fn pixels(&mut self) -> Vec<u8> {
+        if cfg!(target_os = "macos") { self.cx.capture_screenshot(self.window).unwrap().into_raw() } else { Vec::new() }
+    }
+
+    pub(super) fn press(&mut self, x: f32, y: f32) {
         let (button, position) = (MouseButton::Left, point(px(x), px(y)));
         self.cx
             .update_window(self.window, |_, window, cx| {
@@ -89,7 +99,7 @@ impl Rig {
         self.settle();
     }
 
-    fn key(&mut self, key: &'static str) {
+    pub(super) fn key(&mut self, key: &'static str) {
         let key = Keystroke::parse(key).unwrap();
         self.cx.update_window(self.window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
         self.settle();
@@ -135,5 +145,116 @@ fn a_press_reaches_the_script_and_a_dialog_takes_its_keys() {
         let tree = rig.tree("page");
         assert!(tree.contains(said), "{open} {keys}: {tree}");
         assert_eq!(rig.problems(), json!({}));
+    }
+}
+
+#[test]
+fn a_dialog_draws_what_escape_does_to_it() {
+    // nothing here calls `cx.notify()` when the dialog changes, and no `on_close` does it
+    let page = |dirty: bool| {
+        panel(
+            "this.modal = ui.OverlayState.new('modal');",
+            &format!(
+                "ui.Stack.new().size_full().child(ui.Button.new('open').label('Open').w_full().on_click(() => {{ this.modal.open(); this.modal.set_dirty({dirty}); }})).child(text(`open ${{this.modal.is_open()}}, renders ${{renders}}`)).child(ui.FormModal.new(this.modal, 'New job'))"
+            ),
+        )
+    };
+    let layers = |rig: &mut Rig| {
+        rig.update(|shell, _, cx| {
+            let stack = shell.overlays().read(cx).stack();
+            (stack.layers().len(), stack.discard_prompt().is_some())
+        })
+    };
+    for dirty in [true, false] {
+        let (mut rig, _gpu) = drawn(&page(dirty));
+        assert_eq!(rig.problems(), json!({}));
+        let empty = rig.pixels();
+        rig.press(600., 12.);
+        assert!(rig.tree("page").contains("open true"), "{}", rig.tree("page"));
+        let open = rig.pixels();
+        rig.key("escape");
+        assert_eq!(layers(&mut rig), if dirty { (1, true) } else { (0, false) });
+        let after = rig.pixels();
+        assert!(rig.tree("page").contains(if dirty { "open true" } else { "open false" }), "{}", rig.tree("page"));
+        if cfg!(target_os = "macos") {
+            let changed = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+            assert!(changed(&empty, &open) > 10_000, "the form is drawn");
+            // the question over it, or nothing of it
+            assert!(changed(&open, &after) > 10_000, "dirty: {dirty}");
+            rig.picture(&format!("escape-{}", if dirty { "asks" } else { "closes" }));
+        }
+        if dirty {
+            // the question takes the keys: Escape keeps the form
+            rig.key("escape");
+            assert_eq!(layers(&mut rig), (1, false));
+            if cfg!(target_os = "macos") {
+                assert!(rig.pixels().iter().zip(&after).any(|(a, b)| a != b), "the question is gone");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reloaded_panel_takes_its_dialogs_with_it() {
+    let page = panel(
+        "this.under = ui.OverlayState.new('modal'); this.over = ui.OverlayState.new('modal'); this.under.open(); this.over.open(); this.over.set_dirty(true);",
+        "ui.Stack.new().children([ui.FormModal.new(this.under, 'Under'), ui.FormModal.new(this.over, 'Over')])",
+    );
+    let mut rig = Rig::new(&[], &in_slot("page", "work", &page));
+    assert_eq!(rig.problems(), json!({}));
+    let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len());
+    assert_eq!(layers(&mut rig), 2);
+    rig.edit(&[("panels/page/main.js", &panel("", "text('new')"))]);
+    rig.settle();
+    assert!(rig.tree("page").contains("new"));
+    assert_eq!(layers(&mut rig), 0, "nothing would draw them, and they would take Escape");
+}
+
+#[test]
+fn a_component_has_the_room_its_place_gives_it() {
+    let slot = |rig: &mut Rig| {
+        assert_eq!(rig.problems(), json!({}));
+        let labels = rig.update(|shell, _, _| shell.origin_labels());
+        assert_eq!(labels.len(), 1);
+        labels[0].1
+    };
+    const MARK: &str = "deckhand.ModSlot.new('mark', { mod: 'none', pane: 'none' })";
+
+    // a hairline is as high as its row, however the row places the others
+    for align in ["start", "center", "end"] {
+        let row =
+            format!("ui.Stack.new().size_full().child(ui.Row.new().align('{align}').w(400).child(div().w(100).h(80)).child(ui.Divider.new().vertical().child({MARK})).child(div().w(100).h(20)))");
+        let (mut rig, _gpu) = drawn(&panel("", &row));
+        assert_eq!(slot(&mut rig).size.height, px(80.), "{align}");
+    }
+    if cfg!(target_os = "macos") {
+        let (mut rig, _gpu) =
+            drawn(&panel("", "ui.Stack.new().size_full().child(ui.Row.new().align('center').w(400).child(div().w(100).h(80)).child(ui.Divider.new().vertical()).child(div().w(100).h(20)))"));
+        let image = rig.cx.capture_screenshot(rig.window).unwrap();
+        let scale = image.width() / 1200;
+        let inked = (0..80 * scale).filter(|y| (90 * scale..120 * scale).any(|x| image.get_pixel(x, *y) != image.get_pixel(300 * scale, *y))).count();
+        assert!(inked as u32 >= 78 * scale, "{inked} of {}", 80 * scale);
+    }
+
+    // nothing here: in the middle of its place
+    let action = {
+        let (mut rig, _gpu) = drawn(&panel("", &format!("div().w(600).h(400).child(ui.EmptyState.new('').action(div().w(100).h(10).child({MARK})))")));
+        slot(&mut rig)
+    };
+    assert_eq!(action.center().x, px(300.));
+    assert!((action.center().y - px(200.)).abs() < px(40.), "{action:?}");
+
+    // an open dialog is over the page, not in it
+    for dialog in ["ui.FormModal.new(this.modal, 'One')", "ui.FormSheet.new(this.sheet, 'One')", "ui.ConfirmModal.new(this.confirm, 'One?', 'Two')"] {
+        let state = dialog.split_once("this.").unwrap().1.split([',', ')']).next().unwrap();
+        let init = |open: bool| if open { format!("this.{state}.open();") } else { String::new() };
+        let body = format!("ui.Stack.new().spacing('lg').size_full().child(div().h(50)).child({dialog}).child(div().h(50).child({MARK}))");
+        let place = |open: bool| {
+            let main = panel(&format!("this.modal = ui.OverlayState.new('modal'); this.sheet = ui.OverlayState.new('sheet'); this.confirm = ui.OverlayState.new('modal'); {}", init(open)), &body);
+            let (mut rig, _gpu) = drawn(&main);
+            assert_eq!(rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len()), usize::from(open));
+            slot(&mut rig)
+        };
+        assert_eq!(place(true), place(false), "{dialog}");
     }
 }

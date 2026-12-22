@@ -173,6 +173,7 @@ fn drain_runtime_job_batch(
     cx: &mut gpui::App,
 ) -> bool {
     for _ in 0..MAX_JOBS_PER_DRAIN {
+        super::sandbox::clear_stopped(); // DECKHAND
         let pending_checkpoint = runtime.pending_nested.borrow().len();
         match runtime.js_runtime.execute_pending_job() {
             Ok(true) => {
@@ -194,7 +195,13 @@ fn drain_runtime_job_batch(
                     describe_value(&ctx, &thrown)
                 });
                 tracing::error!("error in a promise continuation: {message}");
-                runtime.report_script_error(&message); // DECKHAND
+                // DECKHAND: the budget is the whole batch's, so the jobs after this one have none
+                // left. They run at the next entry point.
+                let stopped = super::sandbox::is_stopped();
+                runtime.report_script_error(&message);
+                if stopped {
+                    return true;
+                }
             }
         }
     }
@@ -238,6 +245,7 @@ pub(crate) fn drain_jobs_transactionally(
         return Err(error);
     }
     for _ in 0..MAX_TRANSACTIONAL_JOBS {
+        super::sandbox::clear_stopped(); // DECKHAND
         let pending_checkpoint = runtime.pending_nested.borrow().len();
         match runtime.js_runtime.execute_pending_job() {
             Ok(true) => {
@@ -259,6 +267,7 @@ pub(crate) fn drain_jobs_transactionally(
                     describe_value(&ctx, &thrown)
                 });
                 tracing::error!("error in a transactional promise continuation: {message}");
+                runtime.report_script_error(&message); // DECKHAND
             }
         }
     }
@@ -478,6 +487,9 @@ const MAX_JOBS_PER_DRAIN: usize = 100_000;
 /// Ownership transitions get a smaller hard wall. Legitimate init work is
 /// expected to be tiny; reaching this is a terminal script-runtime failure.
 const MAX_TRANSACTIONAL_JOBS: usize = 10_000;
+/// DECKHAND: the shortest wait of a timer, a frame. GPUI's timer of no time is ready at once, so
+/// `every(0, …)` would never give the window its turn.
+const SHORTEST_TIMER: Duration = Duration::from_millis(16);
 
 // ---------------------------------------------------------------------------
 // The JavaScript surface
@@ -496,7 +508,7 @@ const MAX_TRANSACTIONAL_JOBS: usize = 10_000;
 fn js_sleep<'js>(ctx: Ctx<'js>, ms: Opt<f64>) -> JsResult<Promise<'js>> {
     const API: &str = "cx.sleep(ms)";
 
-    let delay = duration(&ctx, API, ms.0.unwrap_or_default())?;
+    let delay = duration(&ctx, API, ms.0.unwrap_or_default())?.max(SHORTEST_TIMER); // DECKHAND
     let host = host(&ctx, API)?;
     let (promise, resolve, _reject) = ctx.promise()?;
 
@@ -572,7 +584,12 @@ fn js_spawn<'js>(
             None => finish(&task),
         },
         Err(error) => {
-            tracing::error!("error in gpui.spawn: {}", describe(&ctx, error));
+            let message = describe(&ctx, error);
+            tracing::error!("error in gpui.spawn: {message}");
+            // DECKHAND: or a loop in it would be stopped each time and never count
+            if let Some(runtime) = scope::current_runtime() {
+                runtime.report_script_error(&message);
+            }
             finish(&task);
         }
     }
@@ -633,7 +650,7 @@ fn schedule<'js>(
     opts: Opt<Value<'js>>,
     repeat: Repeat,
 ) -> JsResult<Object<'js>> {
-    let delay = duration(&ctx, api, ms)?;
+    let delay = duration(&ctx, api, ms)?.max(SHORTEST_TIMER); // DECKHAND
     let host = host(&ctx, api)?;
     let task = register(
         &ctx,

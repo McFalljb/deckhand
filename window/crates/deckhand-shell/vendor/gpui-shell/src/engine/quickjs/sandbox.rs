@@ -848,6 +848,7 @@ pub(super) fn begin_host_execution() {
                 .expect("gpui-shell exhausted detached execution epochs"),
         );
     });
+    clear_stopped(); // DECKHAND: a stop nobody reported is not this entry's
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -913,11 +914,36 @@ pub(super) fn explain_interruption(message: &str) -> Option<String> {
 thread_local! {
     /// DECKHAND: a budget stopped the entry that is ending. See [`take_stopped`].
     static STOPPED: Cell<bool> = const { Cell::new(false) };
+    /// DECKHAND: the last window a stop was counted for.
+    static COUNTED: Cell<Option<ExecutionWindow>> = const { Cell::new(None) };
 }
 
-/// DECKHAND: whether a budget stopped a script since the last call.
+/// DECKHAND: what [`deadline`] gives one budget: a scoped call with the jobs after it, or an evaluation
+/// outside one.
+fn execution_window() -> ExecutionWindow {
+    match scope::current_generation() {
+        Some(generation) => ExecutionWindow::Scoped(generation),
+        None => DETACHED_EXECUTION.with(|epoch| ExecutionWindow::Detached(epoch.get())),
+    }
+}
+
+/// DECKHAND: whether a budget stopped what ends now.
+pub(super) fn is_stopped() -> bool {
+    STOPPED.with(Cell::get)
+}
+
+/// DECKHAND: before script that is not the one a budget stopped.
+pub(super) fn clear_stopped() {
+    STOPPED.with(|stopped| stopped.set(false));
+}
+
+/// DECKHAND: [`is_stopped`], once: what an overrun leaves queued runs out of the same budget at once,
+/// and is not another overrun.
 pub(super) fn take_stopped() -> bool {
-    STOPPED.with(|stopped| stopped.replace(false))
+    STOPPED.with(|stopped| stopped.replace(false)) && {
+        let window = Some(execution_window());
+        COUNTED.with(|counted| counted.replace(window)) != window
+    }
 }
 
 pub(super) fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
@@ -926,16 +952,14 @@ pub(super) fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
     let mut warned = false;
 
     move || {
-        let current = match scope::current_generation() {
-            Some(generation) => ExecutionWindow::Scoped(generation),
-            None => DETACHED_EXECUTION.with(|epoch| ExecutionWindow::Detached(epoch.get())),
-        };
+        let current = execution_window(); // DECKHAND: also for `take_stopped`
         if window != Some(current) {
             window = Some(current);
             started = Instant::now();
             warned = false;
             // An interrupt nobody reported belongs to a call that is over.
             INTERRUPTION.with(|interruption| interruption.set(None));
+            clear_stopped(); // DECKHAND
         }
 
         let phase = scope::current_phase();

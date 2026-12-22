@@ -30,7 +30,10 @@ declare module "deckhand" {
    */
   export function command(command: Command): Promise<Result>;
 
-  /** For a mod: runs one of its own actions, as the mod. */
+  /**
+   * For a mod: runs one of its own actions, as the mod. Only when the user asks for it: in the handler
+   * of a click, a key or a submit, before its first `await`.
+   */
   export function action(id: string): Promise<Result>;
 
   /** Runs one of the window's actions, as its shortcut and its menu item do. Not for a mod. */

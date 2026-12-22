@@ -154,6 +154,23 @@ impl Drop for AsDefaultPolicy {
     }
 }
 
+impl LoadedApplication {
+    /// Which of its runtime's applications it is: [`crate::current_application`] while its script runs.
+    pub fn id(&self) -> Option<u64> {
+        self.view_type.application.as_ref().map(|application| application.id())
+    }
+}
+
+impl ScriptView {
+    /// [`LoadedApplication::id`] of the application it is from, if that is one of `runtime`'s.
+    pub fn application_of(&self, runtime: &Rc<ShellRuntime>) -> Option<u64> {
+        if !Rc::ptr_eq(&self.runtime(), runtime) {
+            return None;
+        }
+        self.application_generation().map(|application| application.id())
+    }
+}
+
 impl ShellRuntime {
     /// An isolated runtime under the host's `options`.
     pub fn new_embedded(options: &EmbedOptions) -> Result<Rc<Self>> {
@@ -203,15 +220,17 @@ impl ShellRuntime {
     }
 
     /// Calls `globalThis.__deckhand[function](argument)`, as `view`'s script when it names one, then
-    /// runs the promise jobs it queued. The string it returned, if it did.
-    pub fn call_host_hook(self: &Rc<Self>, function: &str, argument: &str, view: Option<Entity<ScriptView>>, policy: Rc<Policy>, window: &mut Window, cx: &mut App) -> Result<Option<String>> {
+    /// runs the promise jobs it queued. The string it returned, if it did. Whose an error is,
+    /// the hook's own script knows: it is returned and not reported.
+    pub fn call_host_hook(self: &Rc<Self>, function: &str, argument: &str, view: Option<Entity<ScriptView>>, policy: Rc<Policy>, window: &mut Window, cx: &mut App) -> std::result::Result<Option<String>, ScriptError> {
         let (_scope, _) = scope::enter_with_runtime(self, window, cx, ScopePhase::Event, view, policy);
-        let result = self.with_js(|ctx| {
+        let result = self.with_js_unreported(|ctx| {
             let hooks: Object = ctx.globals().get("__deckhand")?;
             let hook: Function = hooks.get(function)?;
             let value: Value = hook.call((argument,))?;
             value.as_string().map(|text| text.to_string()).transpose()
         });
+        let result = result.map_err(|error| ScriptError { message: format!("{error:#}"), phase: scope::current_phase(), view: None, stopped: sandbox::take_stopped() });
         scheduler::drain_runtime_jobs(self, window, cx);
         result
     }
@@ -260,8 +279,9 @@ const LOCK_DOWN: &str = r##"
     slider_state_new slider_value slider_set_value slider_bounds slider_on slider_release slider_element slider_track_element
     slider_indicator_element slider_thumb_element
     window_rem_size window_line_height window_viewport_size window_appearance window_is_active`.split(/\s+/).map((n) => "__" + n));
-  // Not on an element either: they reach past it (the whole window's mouse, the title bar, files, URLs).
-  const BEHAVIORS = new Set(["href", "drag_paths", "on_window_mouse_move", "on_window_mouse_up", "window_control_area"]);
+  // DECKHAND: not on an element either: they reach past it (the whole window's mouse, a press anywhere
+  // outside, the title bar, the paths of files, URLs).
+  const BEHAVIORS = new Set(["href", "drag_paths", "on_drop", "on_window_mouse_move", "on_window_mouse_up", "on_mouse_down_out", "window_control_area"]);
 
   const refuse = (what) => {
     throw new TypeError(`${what} is not available to a mod`);

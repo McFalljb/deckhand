@@ -1,9 +1,10 @@
 # Changing Deckhand's window
 
 For a coding agent, or a person, who edits the window: its colours, its keys, where things are and
-what is in them. Deckhand writes this file and the three `*.d.ts` beside it at every launch. The
-rest of the folder is yours. In Deckhand's own repository the same files are in `window/defaults/`,
-with the types in `types/`.
+what is in them. Deckhand writes this file, the three `*.d.ts` beside it and `lib/store.d.ts` at every
+launch, and a `tsconfig.json` when there is none, so `tsc -p .` checks your panels. The rest of the
+folder is yours. In Deckhand's own repository the same files are in `window/defaults/`, with the types
+in `types/`.
 
 | File | What it is |
 |---|---|
@@ -154,9 +155,12 @@ same way, but it is not trusted as you are:
 - It runs only as it was approved: a changed file has to be approved again.
 - It has a context of its own, 64 MB, and 100 ms for a `render`. One that is stopped three times is
   not run again until it is reloaded.
-- `action(id)` runs one of its own actions, and that is all it can do. `command`, `run`, `toast`,
+- `action(id)` runs one of its own actions, and that is all it can do; and only when the user asks for
+  it, in the handler of a click, a key or a submit and before its first `await`. `command`, `run`, `toast`,
   `Surface` and `ModSlot` are not for it, nor are dialogs, page shells, the clipboard and links.
   `setUi` changes the `ui` slice of its own panes only.
+- It cannot take the keyboard: its `InputState` and `TextAreaState` have no `focus()`. Nor does it draw
+  or hear of the mouse outside its pane: no `on_mouse_down_out`, no `on_drop`.
 - Some of the state is left out: the library, queued answers, the text of diffs, search results.
 
 A panel shows it with `ModSlot.new(id, { mod: "tidy", pane: "main" })`. The window marks it as the

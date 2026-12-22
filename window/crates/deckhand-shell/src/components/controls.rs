@@ -1,8 +1,8 @@
 //! Tier 1: layout with the theme's spacing, text, and controls.
 
 use deckhand_kit::{
-    Badge, Button, ButtonVariant, Checkbox, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea, SearchInput, SectionHeader, SegmentedControl, Select,
-    StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
+    Badge, Button, ButtonVariant, Checkbox, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea, SearchInput, SectionHeader, SegmentedControl,
+    Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
 };
 use gpui_kit::{
     AnyElement, App, Div, Entity, FontWeight,
@@ -67,7 +67,6 @@ fn spaced(built: &Said, mut this: Div, cx: &App) -> Div {
         _ => this,
     }
 }
-
 
 fn boxed(mut built: Built, make: impl FnOnce(&Said, &App) -> Div) -> anyhow::Result<AnyElement> {
     let this = built.themed(|said, cx| spaced(said, make(said, cx), cx))?;
@@ -243,17 +242,11 @@ pub(super) fn all() -> Vec<ComponentDescriptor> {
             let this = built.themed(styled_text)?;
             built.finish(this)
         }),
-        component(
-            "HighlightedText",
-            "A line of text with the parts a search matched in the accent ink.",
-            vec![text("text"), text("query")],
-            vec![],
-            |built| {
-                let (text, query) = (built.arg_text(0), built.arg_text(1));
-                let spans = fuzzy_match(&query, &text).map(|found| found.spans).unwrap_or_default();
-                built.finish_in_box(HighlightedText::new(text, spans))
-            },
-        ),
+        component("HighlightedText", "A line of text with the parts a search matched in the accent ink.", vec![text("text"), text("query")], vec![], |built| {
+            let (text, query) = (built.arg_text(0), built.arg_text(1));
+            let spans = fuzzy_match(&query, &text).map(|found| found.spans).unwrap_or_default();
+            built.finish_in_box(HighlightedText::new(text, spans))
+        }),
         component(
             "Button",
             "A button. Say what it does with a verb: \"Create job\".",
@@ -261,9 +254,13 @@ pub(super) fn all() -> Vec<ComponentDescriptor> {
             button_methods(vec![method("label", "Its words.", vec![text("label")]), method("icon", "An icon before the words, by its file's name in `assets/icons`.", vec![text("name")])]),
             |built| button(Button::new(built.arg_text(0)), built),
         ),
-        component("IconButton", "A button that is only an icon. `label` is its tooltip and what a screen reader says.", vec![text("id"), text("icon"), text("label")], button_methods(vec![]), |built| {
-            button(IconButton::new(built.arg_text(0), icon(&built.arg_text(1)), built.arg_text(2)), built)
-        }),
+        component(
+            "IconButton",
+            "A button that is only an icon. `label` is its tooltip and what a screen reader says.",
+            vec![text("id"), text("icon"), text("label")],
+            button_methods(vec![]),
+            |built| button(IconButton::new(built.arg_text(0), icon(&built.arg_text(1)), built.arg_text(2)), built),
+        ),
         component("Badge", "A count or a word, tinted.", vec![text("text")], vec![method("tone", "Its colour by meaning.", vec![one_of("tone", TONES)])], |built| {
             let this = Badge::new(built.arg_text(0)).tone(tone(&built.text("tone").unwrap_or_default()));
             built.finish_in_box(this)
@@ -363,12 +360,15 @@ pub(super) fn all() -> Vec<ComponentDescriptor> {
             },
         ),
         component("Divider", "A hairline between groups.", vec![], vec![switch("vertical", "Between things in a row.")], |built| {
-            let this = if built.on("vertical") { Divider::vertical() } else { Divider::horizontal() };
-            built.finish_in_box(this)
+            if built.on("vertical") {
+                // as high as its row, whatever the row does with its other children
+                return built.finish(div().flex().flex_none().self_stretch().child(Divider::vertical()));
+            }
+            built.finish_in_box(Divider::horizontal())
         }),
         component("EmptyState", "What a place shows when it has nothing: what belongs here, and the way to add it.", vec![text("title")], empty_state_methods(), |mut built| {
             let this = empty_state(&mut built)?;
-            built.finish_in_box(this)
+            built.finish(div().size_full().child(this))
         }),
         component("ScrollArea", "Children in a column that scrolls, filling the space there is.", vec![text("id")], vec![], |mut built| {
             let this = ScrollArea::new(built.arg_text(0)).children(built.request.take_children()?);

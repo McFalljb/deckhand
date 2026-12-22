@@ -6,7 +6,7 @@ use gpui_kit::{AnyElement, App, IntoElement as _, Window, div};
 
 use crate::{
     files, layout,
-    provider::{Link, Provider, Sources},
+    provider::{Link, Provider, Sources, own_sources},
     shell::{Shell, check_theme, key_sources},
     surface::{HostApi, SurfaceHost, SurfaceMount},
     trust::{Request, Trust},
@@ -84,7 +84,7 @@ fn check(report: &mut Report, root: &str, trust: Trust, files: &Sources, shipped
         report.add(format!("{root}/keys.json"), crate::keys::Keys::parse(keys).map(drop));
     }
 
-    let own = Rc::new(files.clone());
+    let own = Rc::new(own_sources(files, shipped.unwrap_or(files)));
     let provider = Provider::new(trust, shipped.unwrap_or(files), &Link::new(Rc::new(Nobody)));
     let panels = layout::panels(files);
     let provider = match provider {

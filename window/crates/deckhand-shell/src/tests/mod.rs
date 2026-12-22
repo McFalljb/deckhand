@@ -205,7 +205,8 @@ impl Rig {
     }
 }
 
-/// A mod as `mods.ui_bundle` has it, with one pane, `main`.
+/// A mod as `mods.ui_bundle` has it (`mods_ui_bundle_json`, src/core/mod_host.odin), with one pane,
+/// `main`: its entry is a path in the mod, its files' are in the mod's `ui/`.
 fn a_mod(id: &str, hash: &str, files: &[(&str, &str)]) -> Value {
     use sha2::Digest as _;
     let files: Vec<Value> = files
@@ -215,7 +216,7 @@ fn a_mod(id: &str, hash: &str, files: &[(&str, &str)]) -> Value {
             json!({ "path": path, "sha256": hash, "source": source })
         })
         .collect();
-    let pane = json!({ "id": "main", "title": id, "kind": "gpui", "placement": "split", "entry": "main.js" });
+    let pane = json!({ "id": "main", "title": id, "kind": "gpui", "placement": "split", "entry": "ui/main.js" });
     json!({ "id": id, "hash": hash, "caps": ["display"], "files": files, "contributes": { "panes": [pane] } })
 }
 
@@ -314,4 +315,70 @@ fn surfaces_and_origin_labels_are_the_hosts() {
     // what is no longer drawn has no label
     rig.edit(&[("panels/mine/main.js", ""), ("panels/mine/panel.json", "")]);
     assert_eq!(rig.update(|shell, _, _| shell.origin_labels()).len(), 1);
+}
+
+#[test]
+fn only_what_the_layout_follows_draws_it_again() {
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("this.n = watch((s) => s.jobs.unread);", "text(`own ${this.n.value}`)")), &[]);
+    rig.full(json!({ "desk": { "left_open": false, "left_width": 300, "other": 1 }, "jobs": { "unread": 1 } }));
+    let told = Rc::<std::cell::Cell<u32>>::default();
+    let (count, shell) = (told.clone(), rig.shell.clone());
+    rig.cx.update(|cx| cx.observe(&shell, move |_, _| count.set(count.get() + 1)).detach());
+    let after = |rig: &mut Rig, rev: u64, views: Value| {
+        told.set(0);
+        rig.delta(rev, views);
+        told.get()
+    };
+    assert_eq!(after(&mut rig, 2, json!({ "jobs": { "unread": 2 } })), 0, "a panel's own");
+    assert!(rig.tree("own").contains("own 2"));
+    assert_eq!(after(&mut rig, 3, json!({ "desk": { "left_open": false, "left_width": 300, "other": 2 } })), 0, "a field nothing follows");
+    assert_eq!(after(&mut rig, 4, json!({ "desk": { "left_open": true, "left_width": 300, "other": 2 } })), 1);
+    assert_eq!(after(&mut rig, 5, json!({ "desk": { "left_open": true, "left_width": 320, "other": 2 } })), 1);
+    let set = |rig: &mut Rig, ui: Value| {
+        told.set(0);
+        rig.update(|shell, _, cx| shell.set_ui(serde_json::from_value(ui).unwrap(), cx));
+        told.get()
+    };
+    assert_eq!(set(&mut rig, json!({ "typed": "x" })), 0);
+    assert_eq!(set(&mut rig, json!({ "ide_open": true })), 1);
+    assert_eq!(set(&mut rig, json!({ "ide_open": true })), 0);
+    told.set(0);
+    rig.mods(json!([]));
+    assert_eq!(told.get(), 1, "the mods that run");
+}
+
+#[test]
+fn what_mods_may_see_is_made_once_for_all_of_them() {
+    let mut rig = Rig::new(&[], &[]);
+    rig.full(json!({ "jobs": { "unread": 1 } }));
+    let source = panel("this.n = watch((s) => s.jobs.unread);", "text(`mod ${this.n.value}`)");
+    rig.mods(["a", "b", "c", "d"].iter().map(|id| a_mod(id, "h", &[("main.js", &source)])).collect());
+    let before = views::REDACTED.get();
+    rig.delta(2, json!({ "jobs": { "unread": 2 } }));
+    assert_eq!(views::REDACTED.get() - before, 1);
+    let shell = rig.shell.clone();
+    for id in ["a", "b", "c", "d"] {
+        let Some(Pane::View(view)) = rig.cx.update(|cx| shell.read(cx).pane(id, "main")) else { panic!("{id}") };
+        rig.cx.update_window(rig.window, |_, window, cx| gpui_shell::ShellRuntime::trial_render(&view, window, cx)).unwrap().unwrap();
+        assert!(rig.pane(id, "main").contains("mod 2"), "{id}: {}", rig.pane(id, "main"));
+    }
+}
+
+#[test]
+fn a_closed_shell_leaves_nothing_behind() {
+    let source = panel("this.modal = ui.OverlayState.new('modal'); this.modal.open();", "ui.FormModal.new(this.modal, 'One')");
+    let mut rig = Rig::new(&in_slot("own", "work", &source), &[]);
+    assert_eq!(rig.problems(), json!({}));
+    let overlays = rig.update(|shell, _, _| shell.overlays().downgrade());
+    let count = |cx: &App| cx.global::<crate::components::WindowOverlays>().count();
+    assert_eq!(rig.cx.update(|cx| count(cx)), 1);
+    let Rig { mut cx, window, shell, host: _host, events: _events, defaults: _defaults, user: _user } = rig;
+    let weak = shell.downgrade();
+    cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    drop(shell);
+    cx.run_until_parked();
+    // any update of the app drops what nothing holds
+    cx.update(|cx| drop(cx.new(|_| ())));
+    assert!(weak.upgrade().is_none() && overlays.upgrade().is_none(), "{} {}", weak.upgrade().is_none(), overlays.upgrade().is_none());
+    assert_eq!(cx.update(|cx| count(cx)), 0);
 }

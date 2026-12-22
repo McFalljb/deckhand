@@ -183,13 +183,14 @@ export default class Settings extends View {
   follow(s) {
     const [was, now] = [this.place, placeOf(s)];
     const asked = now.asked && !was.asked;
-    if (now.focused && !asked && this.pointed === "") return; // it was closed here, and the core has yet to hear
+    if (now.focused && !asked && this.pointed === "") return this.up ? `${this.page}:${this.harness}:${this.tab}` : ""; // it was closed here, and the core has yet to hear
     this.place = now;
     if (asked || (now.focused && (now.widget !== was.widget || now.target !== was.target))) this.enter(s);
     else if (this.up && elsewhere(was, now, this.pointed === "settings")) this.drop();
-    if (!this.up) return;
+    if (!this.up) return "";
     if (now.settings !== was.settings || now.status !== was.status) this.sync(s);
     if (now.projects !== was.projects) this.offerScopes(s);
+    return `${this.page}:${this.harness}:${this.tab}`;
   }
 
   /** Opens it, or goes to what the core points at now. */
@@ -239,7 +240,9 @@ export default class Settings extends View {
     this.search.set_value("");
     const now = store.getState();
     if (now.ui?.settings_open) setUi({ settings_open: false });
-    if ((this.pointed ?? (focused(now) ? "settings" : "")) !== "") this.point("");
+    const otherFocus = Boolean(now.navigation?.focus_widget) && !focused(now);
+    if (!otherFocus && (this.pointed ?? (focused(now) ? "settings" : "")) !== "") this.point("");
+    else if (otherFocus && this.pointed === "settings") this.pointed = undefined;
   }
 
   /** Tells the core to have its focus on Settings, or on nothing. Its answer comes after the change it made. */

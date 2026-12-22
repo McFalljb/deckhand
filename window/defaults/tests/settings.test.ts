@@ -493,10 +493,23 @@ describe("open and closed", () => {
       expect([widget, focuses(), now.navigation.focus_widget]).toEqual([widget, [""], ""]);
       closed();
     }
-    // from one to the other while it is open
+    // from one to the other while it is open — must invalidate the GPUI view
     focus("settings_crew");
+    const before = redrawn;
     focus("settings_mods");
-    expect(view.tab).toBe(4);
+    expect([view.tab, redrawn > before]).toEqual([4, true]);
+  });
+
+  test("moving focus elsewhere while set_focus('settings') is in flight does not clobber the new focus", async () => {
+    const release = hold("set_focus");
+    sent = [];
+    setUi({ settings_open: true });
+    expect(focuses()).toEqual(["settings"]);
+    // external focus moves to palette before set_focus("settings") resolves
+    focus("palette");
+    await settle();
+    expect(focuses()).toEqual(["settings"]); // never sent set_focus("") over "palette"
+    await release({ ok: true });
   });
 
   test("the window's own flag has the core look at Settings too, which is when it gathers the lists", async () => {

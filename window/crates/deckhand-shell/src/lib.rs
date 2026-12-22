@@ -29,6 +29,7 @@ mod layout;
 mod provider;
 mod shell;
 mod surface;
+mod telemetry;
 mod trust;
 mod views;
 

@@ -400,6 +400,72 @@ fn a_page_over_the_window_is_told_of_as_it_comes_and_goes() {
 }
 
 #[test]
+fn the_window_writes_down_how_long_it_takes() {
+    let main = panel(
+        "this.n = watch((s) => s.jobs.unread); this.ask = (type) => command({ type }).then(() => {}); this.ask('one'); this.ask('one'); this.ask('never');",
+        "text(`n ${this.n.value} ${JSON.stringify(deckhand.perfSnapshot())}`)",
+    );
+    let other = panel("this.on = watch((s) => s.other?.on);", "div().w_full().h(20).bg(this.on.value ? '#ff0000' : '#00ff00')");
+    let mut rig = Rig::new(&in_slot("own", "work", &main), &[in_slot("theirs", "sidebar", &other), in_slot("bar", "status_bar", &other)].concat());
+    assert_eq!(rig.problems(), json!({}));
+    let now = |rig: &mut Rig| rig.update(|shell, _, _| shell.perf_snapshot());
+    let drawn = |shot: &Value, name: &str| shot["panels"].as_array().unwrap().iter().find(|one| one["name"] == name).map_or(0, |one| one["count"].as_u64().unwrap());
+
+    assert_eq!(now(&mut rig)["frames"]["count"], 0);
+    rig.full(json!({ "desk": { "left_open": true }, "jobs": { "unread": 0 } }));
+    let before = now(&mut rig);
+    assert!(drawn(&before, "own") > 0 && drawn(&before, "theirs") > 0, "{before}");
+    rig.delta(2, json!({ "jobs": { "unread": 1 } }));
+    let after = now(&mut rig);
+    assert_eq!((drawn(&after, "own"), drawn(&after, "theirs")), (drawn(&before, "own") + 1, drawn(&before, "theirs")), "only the one that was drawn again");
+    assert_eq!(after["frames"]["count"], 2);
+    assert!(after["frames"]["last_ms"].as_f64() > Some(0.) && after["panels"][1]["last_ms"].as_f64() > Some(0.), "{after}");
+    assert_eq!(now(&mut rig), after, "asking draws nothing");
+    // GPUI draws a panel whose layout stays without anything around it
+    rig.delta(3, json!({ "other": { "on": true } }));
+    let colored = now(&mut rig);
+    assert_eq!(["own", "theirs", "bar"].map(|name| drawn(&colored, name) - drawn(&after, name)), [0, 1, 1]);
+    // two messages of one turn are one
+    rig.update(|shell, _, cx| {
+        for rev in [4, 5] {
+            shell.view_message(false, &json!({ "rev": rev, "views": { "jobs": { "unread": rev } } }).to_string(), cx).unwrap();
+        }
+    });
+    assert_eq!(now(&mut rig)["frames"]["count"], 4);
+
+    assert_eq!(after["commands"], json!([]), "nothing is answered yet");
+    let ids: Vec<u64> = rig.host.sent.borrow().iter().map(|(id, _)| *id).collect();
+    std::thread::sleep(std::time::Duration::from_millis(51));
+    rig.update(|shell, _, _| {
+        shell.answered(ids[0]);
+        shell.answered(ids[0]); // its result, later
+        shell.reply(ids[0], r#"{"ok":true}"#);
+        shell.reply(ids[1], r#"{"ok":false}"#); // the core never had it
+        shell.command_took("window", std::time::Duration::from_millis(7));
+        shell.link_lost();
+        shell.answered(ids[2]);
+    });
+    let commands = now(&mut rig)["commands"].take();
+    assert_eq!(commands.as_array().unwrap().len(), 2, "{commands}");
+    assert_eq!((&commands[0]["type"], &commands[0]["count"], &commands[0]["slow_count"]), (&json!("one"), &json!(1), &json!(1)));
+    assert!(commands[0]["last_ms"].as_f64() > Some(50.), "{commands}");
+    assert_eq!((&commands[1]["type"], &commands[1]["last_ms"], &commands[1]["slow_count"]), (&json!("window"), &json!(7.), &json!(0)));
+    // a script gets the same
+    let tree = rig.tree("own");
+    assert!(tree.contains("n 5") && tree.contains("frames") && tree.contains("slow_count"), "{tree}");
+}
+
+#[test]
+fn a_mod_does_not_hear_how_long_the_window_takes() {
+    let source = panel("try { this.said = JSON.stringify(deckhand.perfSnapshot()); } catch (e) { this.said = String(e); }", "text(this.said)");
+    let user = in_slot("mine", "sidebar", &source);
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &user);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    assert!(rig.pane("tidy", "main").contains("the mod tidy may not see how long the window takes"), "{}", rig.pane("tidy", "main"));
+    assert!(rig.tree("mine").contains("frames"), "the user's own may: {}", rig.tree("mine"));
+}
+
+#[test]
 fn a_panel_asks_for_a_mods_review_only_as_the_user_clicks() {
     let init = "this.said = []; this.ask = async (when) => { try { await command({ type: 'review_mod', id: 'tidy' }); this.said.push(when); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
     let body = "div().id('all').size_full().on_click(() => { this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";

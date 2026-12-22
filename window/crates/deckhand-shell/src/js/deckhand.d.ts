@@ -42,6 +42,29 @@ declare module "deckhand" {
   /** A passing message in the window's corner. Not for a mod. */
   export function toast(text: string, tone?: "neutral" | "accent" | "success" | "warning" | "danger" | "info"): void;
 
+  /** Times in milliseconds: the last one, and what the last 128 were. `count` and `slow_count` are of all since the window opened. */
+  export interface PerfStats {
+    readonly p50_ms: number;
+    readonly p95_ms: number;
+    readonly max_ms: number;
+    readonly last_ms: number;
+    readonly count: number;
+    /** Over 16 ms, a command over 50 ms. */
+    readonly slow_count: number;
+  }
+
+  export interface PerfSnapshot {
+    /** What the core said in one turn, until every panel and mod has heard of it. */
+    readonly frames: PerfStats;
+    /** Each frame that drew the panel again. */
+    readonly panels: Array<PerfStats & { readonly name: string }>;
+    /** By the command's type: until the core's first answer. */
+    readonly commands: Array<PerfStats & { readonly type: string }>;
+  }
+
+  /** How long the window took lately. Ask when you want it: no `watch()` hears of a change. Not for a mod. */
+  export function perfSnapshot(): PerfSnapshot;
+
   /**
    * A place the window fills: a terminal, an editor, a page. It is as large as what it is in. The same
    * `id` keeps the same surface from one draw to the next. Not for a mod.

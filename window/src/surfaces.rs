@@ -230,7 +230,8 @@ struct SettingsSection {
 #[serde(default)]
 struct SettingsRow {
     agent_name: String,
-    dim_panes: bool,
+    /// as the core has it: they are dimmed unless the user turned that off
+    dim_panes_off: bool,
     home_dir: String,
     folders: FoldersRow,
 }
@@ -238,15 +239,8 @@ struct SettingsRow {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct FoldersRow {
-    atlas: FolderRow,
-}
-
-/// `custom`: the user gave it a place of its own, outside the main folder.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct FolderRow {
-    path: String,
-    custom: bool,
+    /// the user's own place for it, "" in the main folder
+    atlas: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -1437,9 +1431,8 @@ impl Surfaces {
                 "settings" => {
                     let Some(SettingsSection { settings }) = read(name, section) else { continue };
                     self.browsers.update(cx, |b, cx| b.set_agent_name(&settings.agent_name, cx));
-                    self.dim_panes = settings.dim_panes;
-                    let atlas = settings.folders.atlas;
-                    self.atlas_folder = AtlasFolder { own: if atlas.custom { atlas.path } else { String::new() }, main: settings.home_dir };
+                    self.dim_panes = !settings.dim_panes_off;
+                    self.atlas_folder = AtlasFolder { own: settings.folders.atlas, main: settings.home_dir };
                 }
                 "docs" => {
                     let Some(rows) = read::<DocsSection>(name, section) else { continue };
@@ -3390,7 +3383,7 @@ pub mod tests {
         assert_eq!(desk.cx.update(|cx| on_screen(cx, &later)), edited);
     }
 
-    /// `settings.dim_panes`: a pane without the keyboard is dimmed, never what shares the pane that has it.
+    /// `settings.dim_panes_off`: a pane without the keyboard is dimmed, never what shares the pane that has it.
     #[test]
     fn a_pane_without_the_keyboard_is_dimmed_when_the_user_wants_it() {
         let mut desk = Desk::new();
@@ -3403,24 +3396,35 @@ pub mod tests {
         let active = desk.with(|s, _, _| s.active_tab());
         assert_eq!(active, 7);
         let mut dimmed = |on: bool| {
-            desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"settings": {"settings": {"dim_panes": on}}}}));
+            desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"settings": {"settings": {"dim_panes_off": !on}}}}));
             desk.with(|s, _, _| [7, 8, 9, 99].map(|tab| s.is_dimmed(tab)))
         };
         assert_eq!(dimmed(true), [false, false, true, false]);
         assert_eq!(dimmed(false), [false; 4]);
     }
 
-    /// As the core writes them (`folders`, src/core/json_write.odin): a path that is not the user's own
-    /// is only what the main folder makes it.
+    /// `state.delta` as the core writes it (`wire_write` of `Settings`, src/core/state_wire.odin): what is
+    /// off is said to be off, and a folder is a path, "" while it is in the main one.
     #[test]
-    fn atlas_folder_is_the_users_own_or_in_the_main_one() {
+    fn the_settings_are_read_as_the_core_writes_them() {
         let mut desk = Desk::new();
-        let mut folder = |path: &str, custom: bool| {
-            let settings = json!({"home_dir": "/n", "folders": {"chats": {"path": "/n/chats", "custom": false}, "atlas": {"path": path, "custom": custom}}});
-            desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"settings": {"settings": settings}}}));
-            desk.with(|s, _, _| s.atlas_folder().clone())
+        let mut tab = shell(8);
+        tab["pane"] = 2.into();
+        desk.state(json!([shell(7), tab]));
+        // a page Deckhand's agent opened says who that is
+        let caller = json!({"kind": "control"});
+        desk.hear(json!({"type": "tab_host.call", "id": "h1", "request_id": 0, "tab_id": 12, "caller": caller, "command": {"browser_open": {"session": 10, "url": "https://a.test"}}}));
+        desk.sent();
+        let mut hear = |off: bool, name: &str, atlas: &str| {
+            let text = format!(
+                r#"{{"type":"state.delta","version":2,"sections":{{"settings":{{"settings":{{"confirm":{{}},"theme":"graphite","term_text_pt":0,"reduce_motion":false,"dim_panes_off":{off},"agent_name":"{name}","bell_off":[],"home_dir":"/n","folders":{{"jobs":"","memory":"","atlas":"{atlas}","chats":""}},"jobs_paused":false}}}}}}}}"#
+            );
+            desk.hear(serde_json::from_str(&text).unwrap());
+            let named = desk.sent().iter().any(|m| m["type"] == "window.tab_facts" && m.to_string().contains(&format!(r#""who":"{name}""#)));
+            desk.with(|s, _, _| (s.is_dimmed(8), named, s.atlas_folder().clone()))
         };
-        assert_eq!(folder("/n/atlas", false), AtlasFolder { own: String::new(), main: "/n".into() });
-        assert_eq!(folder("/my/atlas", true), AtlasFolder { own: "/my/atlas".into(), main: "/n".into() });
+        let folder = |own: &str| AtlasFolder { own: own.into(), main: "/n".into() };
+        assert_eq!(hear(false, "Pilot", "/custom/atlas"), (true, true, folder("/custom/atlas")));
+        assert_eq!(hear(true, "Mate", ""), (false, true, folder("")));
     }
 }

@@ -1,13 +1,13 @@
 // The Explorer: the files of the checkout as a tree that has the keyboard, a selection and a menu. What is
 // done to files is in ops.js, what there is to show in tree.js.
 
-import { Button, ContextMenu, EmptyState, FormModal, Icon, IconButton, Input, InputState, MenuState, OverlayState, Row, SearchInput, Stack, Text, TreeList, TreeRow, TreeState } from "deckhand-ui";
+import { Button, ContextMenu, EmptyState, FormModal, IconButton, Input, InputState, MenuState, OverlayState, Row, SearchInput, Stack, Text, TreeList, TreeRow, TreeState } from "deckhand-ui";
 import { copiedFiles, copyFiles, setUi, toast } from "deckhand";
 import { store } from "../../lib/store.js";
 import { pathsToType } from "../../lib/paths.js";
 import { inIde, isAgent, panesOf, sessionOf, splitOf, tabsOf, treeOf } from "../work/model.js";
 import { baseName, fileIcon, folderOf, pathProblem, sessionHere, sessionOn, statusByPath, statusMark, withinDir } from "./model.js";
-import { Ops, freeName, outermost, placeProblem, placesIn } from "./ops.js";
+import { Ops, freeName, placeProblem, placesIn } from "./ops.js";
 import { Tree } from "./tree.js";
 
 /** The core takes a filter of this many bytes. */
@@ -17,8 +17,10 @@ const TYPING = 180;
 /** Letters that come sooner after each other are of one name. */
 const JUMPING = 800;
 /** Rows that are drawn on each side of those in view. */
-const AROUND = 40;
+const AROUND = 20;
 const ROW = 24;
+/** The core takes this many files at a time. */
+const TOGETHER_MAX = 500;
 /** What the window or its menus would have otherwise. */
 const KEYS = ["cmd-n", "cmd-backspace", "cmd-enter", "cmd-d", "alt-cmd-c", "shift-alt-cmd-c", "cmd-up", "cmd-down"];
 
@@ -71,7 +73,7 @@ export class Explorer {
     this.place = 0;
     /** The rows that are drawn. */
     this.first = 0;
-    this.end = 2 * AROUND;
+    this.end = 3 * AROUND;
     /** What was cut, while the clipboard has it. @type {string[]} */
     this.cut = [];
 
@@ -80,6 +82,7 @@ export class Explorer {
     this.name = InputState.new("Name");
     this.name.on("change", (_, cx) => {
       if (this.naming) this.naming.error = pathProblem(this.name.value().trim() || "a");
+      this.lines = null;
       cx.notify();
     });
     this.name.on("submit", () => void this.finishNaming(true));
@@ -104,7 +107,7 @@ export class Explorer {
       this.cursor = this.anchor = "";
       this.chosen = new Set();
       this.place = this.first = 0;
-      this.end = 2 * AROUND;
+      this.end = 3 * AROUND;
     }
     let text = this.filter.value().trim();
     while (new TextEncoder().encode(text).length > FILTER_MAX) text = text.slice(0, -1);
@@ -124,14 +127,14 @@ export class Explorer {
       if (at >= 0) this.place = at;
       if (!this.tree.state().loading) this.chosen = new Set([...this.chosen].filter((path) => this.at(path) >= 0));
     }
-    this.list.set_dragged(this.targets());
+    this.carry();
     // the keyboard was here before the files were
     if (!this.cursor && rows.length > 0 && this.list.is_focused()) this.step(1, false);
     if (this.best && this.best === this.tree.found.text) this.openBest();
     this.cx.notify();
   }
 
-  /** The files, with the row a new one is named in. */
+  /** The files, with the row a new one is named in, and what is wrong with a name under it. */
   rows() {
     if (this.lines) return this.lines;
     const rows = [...this.tree.rows()];
@@ -140,6 +143,10 @@ export class Explorer {
       const under = rows.findIndex((one) => one.path === naming.base);
       const depth = under < 0 ? 0 : rows[under].depth + 1;
       rows.splice(under + 1, 0, { path: "", rel: "", name: "", dir: naming.op === "folder", depth, naming: true });
+    }
+    if (naming?.error) {
+      const named = rows.findIndex((one) => one.naming || one.path === naming.from);
+      rows.splice(named + 1, 0, { path: "", rel: "", name: naming.error, dir: false, depth: rows[named]?.depth ?? 0, wrong: true });
     }
     this.places = new Map(rows.map((one, i) => [one.path, i]));
     return (this.lines = rows);
@@ -155,9 +162,31 @@ export class Explorer {
     return this.rows()[this.at(path)];
   }
 
-  /** What an operation is for: all that is chosen, from the top. */
+  /** What an operation is for: all that is chosen, from the top, without what is in a folder that is chosen too. */
   targets() {
-    return outermost(this.chosen.size > 0 ? [...this.chosen].sort((a, b) => this.at(a) - this.at(b)) : [this.cursor]);
+    if (this.chosen.size <= 1) return this.chosen.size > 0 ? [...this.chosen] : this.cursor ? [this.cursor] : [];
+    const paths = [];
+    let folder = ""; // the last one, whose files come after it
+    for (const { path } of this.rows()) {
+      if (!this.chosen.has(path) || (folder && path.startsWith(folder))) continue;
+      paths.push(path);
+      folder = `${path}/`;
+    }
+    return paths;
+  }
+
+  /** The same, of as many as go together; none, and it is said, when there are more. */
+  together() {
+    const paths = this.targets();
+    if (paths.length <= TOGETHER_MAX) return paths;
+    toast(`${paths.length} items are too many at once: choose up to ${TOGETHER_MAX}`, "warning");
+    return [];
+  }
+
+  /** What goes along when a chosen row is dragged. */
+  carry() {
+    const paths = this.targets();
+    this.list.set_dragged(paths.length <= TOGETHER_MAX ? paths : []);
   }
 
   /** The folder something new goes in: the one that is chosen, or that of the file. */
@@ -183,7 +212,7 @@ export class Explorer {
     this.cursor = path;
     this.place = at;
     if (reveal) this.list.reveal(at);
-    this.list.set_dragged(this.targets());
+    this.carry();
     this.cx.notify();
   }
 
@@ -192,7 +221,7 @@ export class Explorer {
     if (there.length === 0) return;
     this.choose(there[0]);
     this.chosen = new Set(there);
-    this.list.set_dragged(outermost(there));
+    this.carry();
   }
 
   /** Steps over rows that are no files. */
@@ -257,7 +286,7 @@ export class Explorer {
 
   chooseEvery() {
     this.chosen = new Set(this.rows().map((one) => one.path).filter(Boolean));
-    this.list.set_dragged(this.targets());
+    this.carry();
     this.cx.notify();
   }
 
@@ -424,13 +453,14 @@ export class Explorer {
 
   // ---- files ----
 
-  async trash(paths = this.targets()) {
+  async trash(paths = this.together()) {
     if (paths.length === 0) return;
     if (await this.ops.trash(this.root, paths)) toast(`${plural(paths.length, baseName(paths[0]))} moved to the Trash. ⌘Z in the Explorer brings ${paths.length === 1 ? "it" : "them"} back.`, "info");
     await this.refresh();
   }
 
-  async duplicate(paths = this.targets()) {
+  async duplicate(paths = this.together()) {
+    if (paths.length === 0) return;
     this.shown(await this.ops.copy(this.root, paths.map((path) => ({ from: path, to: path, unique: true }))));
   }
 
@@ -451,7 +481,7 @@ export class Explorer {
 
   /** On the clipboard, the Finder's too. A cut one stays where it is until it is pasted. */
   copy(cut) {
-    const paths = this.targets();
+    const paths = this.together();
     if (paths.length === 0) return;
     copyFiles(paths);
     this.cut = cut ? paths : [];
@@ -591,13 +621,13 @@ export class Explorer {
       { id: "cut", label: "Cut", shortcut: "cmd-x", separated: true, on: () => this.copy(true) },
       { id: "copy", label: "Copy", shortcut: "cmd-c", icon: "copy", on: () => this.copy(false) },
       { id: "paste", label: "Paste", shortcut: "cmd-v", disabled: !pasting, on: () => void this.paste(folder) },
-      { id: "duplicate", label: "Duplicate", shortcut: "cmd-d", on: () => void this.duplicate(paths) },
+      { id: "duplicate", label: "Duplicate", shortcut: "cmd-d", on: () => void this.duplicate() },
       { id: "copy-path", label: one ? "Copy path" : "Copy paths", shortcut: "alt-cmd-c", separated: true, on: (cx) => this.copyPaths(cx, false) },
       { id: "copy-relative", label: one ? "Copy relative path" : "Copy relative paths", shortcut: "shift-alt-cmd-c", on: (cx) => this.copyPaths(cx, true) },
       { id: "reveal", label: "Reveal in Finder", icon: "external-link", disabled: !one, on: () => void send({ type: "reveal_in_finder", path }) },
       { id: "prompt", label: "Add to the prompt", icon: "bot", disabled: !agentHere(store.getState()), on: () => void this.addToPrompt(paths) },
       { id: "rename", label: "Rename", shortcut: "f2", icon: "pencil", disabled: !one, separated: true, on: () => this.rename(path) },
-      { id: "trash", label: one ? "Move to Trash" : `Move ${paths.length} items to Trash`, shortcut: "cmd-backspace", icon: "delete", danger: true, on: () => void this.trash(paths) },
+      { id: "trash", label: one ? "Move to Trash" : `Move ${paths.length} items to Trash`, shortcut: "cmd-backspace", icon: "delete", danger: true, on: () => void this.trash() },
     ];
   }
 
@@ -662,6 +692,7 @@ export class Explorer {
 
   row(file, focused, cut) {
     if (file.more) return TreeRow.new("file-more", "", "ellipsis").note(file.more);
+    if (file.wrong) return TreeRow.new("file-wrong", file.name, "circle-alert").depth(file.depth).ink("danger");
     if (file.naming) return TreeRow.new("file-new", this.naming.op === "folder" ? "New folder" : "New file", file.dir ? "folder" : "file").depth(file.depth).field(this.nameField());
     const { path, rel, name, dir, depth, expanded = false, ignored } = file;
     const folder = dir ? path : folderOf(path);
@@ -752,10 +783,8 @@ export class Explorer {
       .on_menu((x, y) => void this.showMenu("", x, y))
       .on_drop((paths, copy) => void this.drop(paths, this.root, copy))
       .children(rows.slice(first, this.end).map((file) => this.row(file, focused, cut)));
-    const error = this.naming?.error ?? "";
     return [
       this.toolbar(),
-      ...(error ? [Row.new().flex_none().spacing("xs").inset("md", "xs").child(Icon.new("circle-alert").size("sm").ink("danger")).child(Text.new(error).size("sm").ink("danger").wrap())] : []),
       ...(count === 0 ? [Stack.new().flex_none().child(this.nothing())] : []),
       Stack.new().flex_1().min_h_0().w_full().inset("xs", "none").child(list),
     ];
@@ -775,14 +804,14 @@ export class Explorer {
     };
     return [
       ContextMenu.new(this.menu).on_run((id, cx) => void this.items.find((item) => item.id === id)?.on(cx)),
-      FormModal.new(this.asking, one ? `${names} is there already` : `${clashes.length} names are there already`)
-        .description(`${one ? "" : `${names}${clashes.length > 3 ? ` and ${clashes.length - 3} more` : ""}. `}In ${where}. What is replaced goes to the Trash.`)
+      FormModal.new(this.asking, one ? `${names} is in ${where} already` : `${clashes.length} names are in ${where} already`)
+        .child(Text.new(`${one ? "" : `${names}${clashes.length > 3 ? ` and ${clashes.length - 3} more` : ""}. `}What is replaced goes to the Trash.`).ink("muted").wrap())
         .width(480)
         .footer_action(
           Row.new()
             .spacing("xs")
-            .child(Button.new("clash-replace").label("Replace").variant("danger").on_click(say("replace")))
-            .when(count > clashes.length || !one, (row) => row.child(Button.new("clash-skip").label(one ? "Skip it" : "Skip them").on_click(say("skip")))),
+            .child(Button.new("clash-replace").label("Replace").variant("danger").size("lg").on_click(say("replace")))
+            .when(count > clashes.length || !one, (row) => row.child(Button.new("clash-skip").label(one ? "Skip it" : "Skip them").size("lg").on_click(say("skip")))),
         )
         .submit_label(one ? "Keep both" : "Keep all")
         .on_submit((cx) => say("keep")(null, cx))

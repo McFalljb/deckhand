@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use gpui_kit::{AnyElement, App, Div, ExternalPaths, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, Styled, Window};
+use gpui_kit::{AnyElement, App, Div, ExternalPaths, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, StyleRefinement, Styled, Window};
 use gpui_shell::{
     ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument, ComponentCallback, ComponentCallbackArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload,
     ComponentRegistry, ConstructorDescriptor, DraggedPaths, FrozenComponentRegistry, MaterializeRequest, MethodDescriptor,
@@ -295,8 +295,8 @@ fn files_dropped() -> MethodDescriptor {
     )
 }
 
-/// Has `element` take files, and show that it does while they are over it.
-fn takes_files(element: Stateful<Div>, handler: Option<Handler>, tint: Hsla) -> Stateful<Div> {
+/// Has `element` take files, and show that it does while they are over it, where `shows` says so.
+fn takes_files(element: Stateful<Div>, handler: Option<Handler>, tint: Hsla, shows: impl Fn(&Window) -> bool + Clone + 'static) -> Stateful<Div> {
     let Some(handler) = handler else { return element };
     let outside = handler.clone();
     let tell = |handler: &Handler, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut App| {
@@ -305,9 +305,11 @@ fn takes_files(element: Stateful<Div>, handler: Option<Handler>, tint: Hsla) -> 
         let paths = paths.iter().map(|path| ComponentCallbackArgument::String(path.to_string_lossy().into_owned())).collect();
         handler.call(&[ComponentCallbackArgument::Array(paths), ComponentCallbackArgument::Boolean(window.modifiers().alt)], window, cx);
     };
+    let tinted = move |style: StyleRefinement, window: &Window| if shows(window) { style.bg(tint) } else { style };
+    let same = tinted.clone();
     element
-        .drag_over::<DraggedPaths>(move |style, _, _, _| style.bg(tint))
-        .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tint))
+        .drag_over::<DraggedPaths>(move |style, _, window, _| tinted(style, window))
+        .drag_over::<ExternalPaths>(move |style, _, window, _| same(style, window))
         .on_drop(move |dragged: &DraggedPaths, window, cx| tell(&handler, dragged.paths(), window, cx))
         .on_drop(move |dragged: &ExternalPaths, window, cx| tell(&outside, dragged.paths(), window, cx))
 }

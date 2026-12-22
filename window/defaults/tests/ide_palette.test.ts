@@ -925,11 +925,14 @@ describe("the explorer's files", () => {
 
     test("ten thousand files are a page of rows, and the last is a key away", async () => {
       await open(Array.from({ length: 10_000 }, (_, i) => `f${String(i).padStart(5, "0")}`));
-      expect([last(named("TreeList")[0], "rows"), rows().length]).toEqual([10_000, 80]);
+      expect([last(named("TreeList")[0], "rows"), rows().length]).toEqual([10_000, 60]);
       await key("end");
       expect(view.explorer.list.revealed).toBe(9_999);
       last(named("TreeList")[0], "on_range")(9_980, 10_000, cx);
-      expect([listed().at(-1), rows().length, cursor()]).toEqual(["f09999", 60, "f09999"]);
+      expect([listed().at(-1), rows().length, cursor()]).toEqual(["f09999", 40, "f09999"]);
+      // more than the core takes together, or the window's bridge
+      await key("cmd-a", "cmd-backspace", "cmd-c", "cmd-d");
+      expect([changes(), board, view.explorer.list.dragged, toasts.length]).toEqual([[], [], [], 3]);
     });
   });
 

@@ -13,7 +13,7 @@ const READING = 400;
 const isSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** @typedef {{ hash: string, entries: { name: string, kind: string, ignored?: boolean }[], error: string }} Folder */
-/** `more`: words in the place of a file. `naming`: a new one, whose name is being written. @typedef {{ path: string, rel: string, name: string, dir: boolean, depth: number, expanded?: boolean, ignored?: boolean, more?: string, naming?: boolean }} File */
+/** `more`: words in the place of a file. `naming`: a new one, whose name is being written. `wrong`: what is wrong with that name. @typedef {{ path: string, rel: string, name: string, dir: boolean, depth: number, expanded?: boolean, ignored?: boolean, more?: string, naming?: boolean, wrong?: boolean }} File */
 
 export class Tree {
   /**

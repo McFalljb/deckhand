@@ -35,7 +35,6 @@ ALLOWED: dict[str, str] = {
     # nothing the window's host or a panel can do yet
     "agent_prompt": "Not carried over: the window's host has nothing to do for it. ATLAS.md is a file in the main folder's Atlas folder; open it from the Explorer.",
     "claude_status_dismiss": "Internal to the core (who = .Internal), so no panel may send it. Dismiss in the work notices hides that warning in the panel, until its text changes or the UI reloads.",
-    "files_refresh": "Refresh asks the Explorer to read again (list_dir and changes_list); it reads again by itself too.",
     "goto_symbol": "Not carried over: the core sends a file's symbols to a browser only (doc_syntax_outline). Go to file takes a line, :120.",
     # the Explorer reads, filters and keeps its tree itself, and does these from its list
     "explorer_page": "The Explorer reads each open folder whole (list_dir) and draws the rows in view: there are no pages.",

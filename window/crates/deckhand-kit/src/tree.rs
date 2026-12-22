@@ -79,6 +79,11 @@ pub struct TreeScroll {
 }
 
 impl TreeScroll {
+    /// Whether a place in the window is under the last of `count` rows, on none of them.
+    pub fn is_under_rows(&self, at: Point<Pixels>, count: usize) -> bool {
+        f32::from(at.y - self.bounds.get().top() - self.handle.offset().y) >= count as f32 * f32::from(ControlSize::Sm.height())
+    }
+
     /// Brings the row at `index` into view at the next draw: no further than it takes, or to the middle
     /// when it is far.
     pub fn reveal(&self, index: usize) {

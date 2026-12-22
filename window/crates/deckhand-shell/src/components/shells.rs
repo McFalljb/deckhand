@@ -348,7 +348,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             |mut built| {
                 let dropped = built.handler("on_drop")?;
                 let tint = built.themed(|_, cx| drop_tint(cx).opacity(0.5))?;
-                let over = takes_files(div().id(built.arg_text(0)).absolute().inset_0(), dropped, tint);
+                let over = takes_files(div().id(built.arg_text(0)).absolute().inset_0(), dropped, tint, |_| true);
                 let children = built.request.take_children()?;
                 built.finish(div().relative().size_full().children(children).child(over))
             },
@@ -375,15 +375,18 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     this = this.on_menu(at_point(handler));
                 }
                 let dropped = built.handler("on_drop")?;
+                let mut count = 0;
                 if let Some(rows) = built.call("rows") {
                     let rows = [0, 1].map(|at| as_number(given(rows, at)).unwrap_or_default().max(0.) as usize);
+                    count = rows[0];
                     this = this.rows(rows[0], rows[1]);
                 }
                 if let Some(handler) = built.handler("on_range")? {
                     this = this.on_range(move |rows, window, cx| handler.call_unasked(&[rows.start, rows.end].map(|row| ComponentCallbackArgument::Number(row as f64)), window, cx));
                 }
                 let tint = built.themed(|_, cx| drop_tint(cx))?;
-                let this = this.dress(move |this| takes_files(this, dropped, tint)).children(built.request.take_children()?);
+                let scroll = slot.scroll.clone(); // (a row says by itself that it takes them)
+                let this = this.dress(move |this| takes_files(this, dropped, tint, move |window| scroll.is_under_rows(window.mouse_position(), count))).children(built.request.take_children()?);
                 built.finish(div().flex_1().min_h_0().w_full().child(this))
             },
         ),
@@ -445,7 +448,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     let this = this
                         .when_some(click, |this, click| this.on_click(move |event, window, cx| click.invoke(event, window, cx)))
                         .when_some(dragged, |this, dragged| this.on_drag(dragged, |paths, from, _, cx| cx.new(|_| DraggedPathsPreview::new(paths, from))));
-                    takes_files(this, dropped, tint)
+                    takes_files(this, dropped, tint, |_| true)
                 }))
             },
         ),

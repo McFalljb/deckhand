@@ -56,7 +56,7 @@ const TREE: &str = r#"ui.Stack.new().size_full()
         .on_menu((x, y, cx) => { this.menu.open([{ id: "off", label: "Not now", disabled: true }, { id: `open ${at}`, label: "Open", shortcut: "enter" }, { id: "trash", label: "Move to Trash", danger: true, separated: true }], x, y); cx.notify(); })
         .on_drop((paths, copy, cx) => { this.said = `${paths} on ${at} ${copy}`; cx.notify(); }))))
   .child(ui.ContextMenu.new(this.menu).on_run((id, cx) => { this.said = `ran ${id}`; cx.notify(); }))
-  .child(ui.DropArea.new("drop").on_drop(() => {}).h(20).child(text("drop here")))
+  .child(ui.DropArea.new("drop").on_drop((paths, copy, cx) => { this.said = `${paths} in the area`; cx.notify(); }).h(20).child(ui.Button.new("under").label("under it").on_click((_, cx) => { this.said = "pressed"; cx.notify(); })))
   .child(text(`said ${this.said}. rows ${this.first} to ${this.end}.`))"#;
 
 const INIT: &str = r#"
@@ -218,6 +218,11 @@ fn a_tree_has_the_keyboard_for_its_rows_and_a_menu_at_the_pointer() {
     let finder = [FileDropEvent::Entered { position, paths: ExternalPaths(["/d/pic.png".into()].into_iter().collect()) }, FileDropEvent::Pending { position }, FileDropEvent::Submit { position }];
     rig.events(finder.map(PlatformInput::FileDrop));
     said(&mut rig, "/d/pic.png on 6 false");
+    // what is under a place to drop on is pressed as ever
+    rig.press(30., 770.);
+    said(&mut rig, "pressed");
+    rig.carry(row(3.), 770.);
+    said(&mut rig, "/p/3 in the area");
     // a row far away is drawn once it is in view, with those around it
     assert!(rig.tree("page").contains("rows 0 to "));
     rig.key("end");

@@ -3241,6 +3241,11 @@ mod link_tests {
         // a project's tools are a page that only this window knows of: Settings opens on it, and takes the request back
         assert_eq!(desk.run("show_tools")[0], json!({"type": "set_focus", "widget": "settings"}));
         assert_eq!((desk.ui("settings_open"), desk.ui("settings_page")), (json!(true), Value::Null));
+        // the file on screen is shown in the Explorer
+        assert_eq!(desk.enabled(&["files_reveal_active"]), [false], "a terminal is no file");
+        desk.tabs(json!([[7, "editor_tab", {"path": FILE}]]));
+        desk.run("files_reveal_active");
+        assert_eq!((desk.ui("ide_open"), desk.ui("ide_tab"), desk.ui("explorer_ask")["what"].clone()), (json!(true), json!("tree"), json!("reveal")));
     }
 
     // Every request that wants an answer gets one, and what this window doesn't do is never ok:

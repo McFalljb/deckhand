@@ -26,6 +26,8 @@ const NAMING = {
   folder: { icon: "folder", label: "New folder", verb: "Create" },
   rename: { icon: "pencil", label: "Rename or move", verb: "Rename" },
 };
+/** As wide as the widest of git's letters: the names under each other start at one place. */
+const LETTER = 22;
 /** The core takes a filter of this many bytes. */
 const FILTER_MAX = 200;
 
@@ -90,7 +92,10 @@ export default class Ide extends View {
     this.asking = false;
     this.busy = ""; // the change git works on: "stage src/a.rs", "commit"
     this.keys = cx.focus_handle(); // of the list of changes: its arrow keys
-    /** The change that is on its way to the big area: `{ path, staged }`. Once it is there the core says which it is. */
+    /**
+     * The change on its way to the big area: `{ path, staged }`, and once the core took it, `before`: the
+     * view of then. Each later one says itself which change is there.
+     */
     this.choosing = null;
     /** The one chosen last, and its place in the list: the arrow keys go on from it. */
     this.chosen = { path: "", staged: false, index: 0 };
@@ -205,9 +210,9 @@ export default class Ide extends View {
     this.cx.notify();
     const tab_id = await this.changesTab(true, path);
     if (this.choosing !== mine) return;
-    if (tab_id) await send({ type: "changes_select", tab_id, path, scope, status, staged });
+    const taken = tab_id && (await send({ type: "changes_select", tab_id, path, scope, status, staged })).ok;
     if (this.choosing !== mine) return;
-    this.choosing = null;
+    this.choosing = taken ? { ...mine, before: this.files.value?.changes } : null;
     this.cx.notify();
   }
 
@@ -524,11 +529,18 @@ export default class Ide extends View {
       .label(path)
       .selected(selected)
       .on_click(() => void this.select(row))
-      .child(Badge.new(letter).tone(tone))
-      .child(Text.new(name).size("sm").flex_none())
-      .child(muted(folders.reverse().join("/")).flex_1().min_w_0().truncate())
-      .when(file.added >= 0 && !file.binary, (row) => row.child(Text.new(`+${file.added}`).size("xs").ink("success").mono()))
-      .when(file.removed >= 0 && !file.binary, (row) => row.child(Text.new(`-${file.removed}`).size("xs").ink("danger").mono()))
+      .child(Stack.new().w(LETTER).flex_none().align("center").child(Badge.new(letter).tone(tone)))
+      .child(
+        Row.new()
+          .flex_1()
+          .min_w_0()
+          .spacing("xs")
+          .child(Text.new(name).size("sm").min_w_0())
+          // the folder gives way before the name does
+          .child(muted(folders.reverse().join("/")).flex_1().flex_basis(0).min_w_0()),
+      )
+      .when(file.added > 0 && !file.binary, (row) => row.child(Text.new(`+${file.added}`).size("xs").ink("success").mono()))
+      .when(file.removed > 0 && !file.binary, (row) => row.child(Text.new(`-${file.removed}`).size("xs").ink("danger").mono()))
       .when(group === "staged", (row) => row.child(act("unstage", "minus", "Unstage", "unstage", { type: "changes_unstage" })))
       .when(group !== "staged", (row) =>
         row.child(act("revert", "undo-2", "Revert", "revert", { type: "changes_discard" })).child(act("stage", "plus", "Stage", "stage", { type: "changes_stage" })),
@@ -539,7 +551,9 @@ export default class Ide extends View {
   changeList(files) {
     const rows = changeRows(files);
     const shown = files.find((file) => file.selected);
-    const chosen = findChange(rows, this.choosing ?? (shown && { path: shown.path, staged: shown.showing_staged === true }));
+    const { choosing } = this;
+    const coming = choosing && (!("before" in choosing) || choosing.before === this.files.value?.changes) ? choosing : null;
+    const chosen = findChange(rows, coming ?? (shown && { path: shown.path, staged: shown.showing_staged === true }));
     const drawn = [];
     let reveal = -1;
     for (const group of changeGroups(files)) {

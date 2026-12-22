@@ -271,7 +271,6 @@ impl DiffView {
         let mode_button = |id: &'static str, label: &'static str, to: DiffMode, cx: &mut Context<Self>| {
             Button::new(id).xsmall().ghost().label(label).selected(mode == to).on_click(cx.listener(move |this, _, _, cx| this.set_mode(to, cx)))
         };
-        let (added, removed) = self.state.read(cx).files().iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
         let n = self.hunks.len();
         let place: SharedString = match self.current {
             Some(ix) => format!("{} of {n}", ix + 1).into(),
@@ -289,8 +288,6 @@ impl DiffView {
             .child(mode_button("unified", "Unified", DiffMode::Unified, cx))
             .child(mode_button("split", "Split", DiffMode::Split, cx))
             .child(div().flex_1())
-            .child(div().text_color(cx.theme().success).child(format!("+{added}")))
-            .child(div().text_color(cx.theme().danger).child(format!("−{removed}")))
             .child(div().pl_2().text_color(cx.theme().muted_foreground).child(place))
             .child(Button::new("previous-hunk").xsmall().ghost().label("‹").tooltip("Previous change").on_click(cx.listener(|this, _, _, cx| this.previous_hunk(cx))))
             .child(Button::new("next-hunk").xsmall().ghost().label("›").tooltip("Next change").on_click(cx.listener(|this, _, _, cx| this.next_hunk(cx))))
@@ -314,13 +311,11 @@ impl Render for DiffView {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextHunk, _, cx| this.next_hunk(cx)))
             .on_action(cx.listener(|this, _: &PreviousHunk, _, cx| this.previous_hunk(cx)));
-        if let Some((path, why)) = self.message.clone() {
-            let muted = cx.theme().muted_foreground;
-            return root.items_center().justify_center().gap_1().p_4().text_color(muted).child(div().text_color(cx.theme().foreground).child(path)).child(why);
-        }
-        let nothing = self.error.clone().or_else(|| self.state.read(cx).files().is_empty().then(|| "No changes".into()));
-        if let Some(text) = nothing {
-            return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).child(text);
+        let said = self.message.clone().map(|(path, why)| (Some(path), why));
+        let nothing = said.or_else(|| Some((None, self.error.clone().or_else(|| self.state.read(cx).files().is_empty().then(|| "No changes".into()))?)));
+        if let Some((path, text)) = nothing {
+            let ink = cx.theme().foreground;
+            return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).children(path.map(|path| div().text_color(ink).child(path))).child(text);
         }
         let mut diff = Diff::new(&self.state).border_0();
         if !self.actions.is_empty() {

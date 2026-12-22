@@ -968,11 +968,18 @@ describe("the changes", () => {
     await settle();
     const select = { type: "changes_select", tab_id: 30, path: "src/a.rs", scope: "uncommitted", status: "M" };
     expect(sent).toEqual([{ ...select, staged: true }, { ...select, staged: false }]);
+    expect(marked()).toEqual(["unstaged:M:src/a.rs"]); // taken, and the view that says so is yet to come
     // then it is marked as the core has it
     show({ files: chosen("src/a.rs", { showing_staged: true, diff: "@@ -1 +1 @@\n-old\n+new" }) });
     expect(marked()).toEqual(["staged:M:src/a.rs"]);
-    expect(named("Text").filter((one) => String(one.args[0]).includes("new\n") || one.args[0] === "+new")).toEqual([]);
-    show({ files: FILES });
+    expect(named("Text", "+new")).toEqual([]);
+    show({ files: { ...FILES, changes: { ...FILES.changes } } });
+    expect(marked()).toEqual([]);
+    // one that is refused is not marked
+    answers.changes_select = () => ({ ok: false, error: "that file no longer has changes" });
+    last(row("new.md"), "on_click")({}, cx);
+    expect(marked()).toEqual(["untracked:untracked:new.md"]);
+    await settle();
     expect(marked()).toEqual([]);
   });
 

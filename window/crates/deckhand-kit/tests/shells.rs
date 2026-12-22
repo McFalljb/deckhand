@@ -1319,9 +1319,7 @@ fn a_scroll_area_shows_the_child_that_is_chosen_and_then_leaves_the_scroll_to_th
     // drawn again with the same one: the wheel's place is kept
     let delta = gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-4000.)));
     desk.cx
-        .update_window(desk.window, |_, window, cx| {
-            window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent { position: point(px(50.), px(50.)), delta, ..Default::default() }), cx)
-        })
+        .update_window(desk.window, |_, window, cx| window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent { position: point(px(50.), px(50.)), delta, ..Default::default() }), cx))
         .unwrap();
     choose(&mut desk, Some(0));
     assert_eq!(seen.get().bottom(), page);

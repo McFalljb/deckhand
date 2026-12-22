@@ -38,19 +38,29 @@ export function surfaceKindOf(tab) {
 
 /**
  * What a tab wants of the user, as its mark: an icon, its ink and its words.
- * @returns {{ icon: string, ink: "warning" | "danger" | "info", text: string } | null}
+ * @returns {{ icon: string, ink: "warning" | "danger" | "info" | "success", text: string } | null}
  */
 export function markOf(tab) {
   if (tab.waiting) return { icon: "circle-alert", ink: "warning", text: "waiting for you" };
   if (tab.agent === "error") return { icon: "triangle-alert", ink: "danger", text: "stopped with an error" };
   if (tab.question) return { icon: "info", ink: "warning", text: "asked a question" };
-  if (tab.unseen) return { icon: "bell", ink: "info", text: "unread" };
+  if (tab.unseen) return { icon: "bell", ink: "info", text: tab.done ? "finished, unread" : "unread" };
+  if (tab.done) return { icon: "check", ink: "success", text: "finished" };
   return null;
 }
 
 /** Everything its strip shows of a tab, for a screen reader. */
 export const describe = (tab) =>
-  [titleOf(tab), tab.dirty && "unsaved changes", tab.preview && "preview", tab.pinned && "pinned", tab.status === "exited" && "exited", markOf(tab)?.text].filter(Boolean).join(", ");
+  [
+    titleOf(tab), tab.dirty && "unsaved changes", tab.preview && "preview", tab.pinned && "pinned", tab.status === "exited" && "exited", markOf(tab)?.text, tab.peer_muted && "peer messages muted",
+    tab.opened_by_mod && `opened by mod ${tab.opened_by_mod}`,
+  ].filter(Boolean).join(", ");
+
+/** What the pointer on a tab says: why it ended, its agent's model, else its whole name, which the strip cuts off. */
+export const tipOf = (tab) =>
+  [tab.exit_message || (tab.model ? `${HARNESSES[tab.harness] ?? titleOf(tab)} · model ${tab.model}` : titleOf(tab)), tab.opened_by_mod && `Opened by mod ${tab.opened_by_mod}`].filter(Boolean).join(" · ");
+
+export const bytesText = (n = 0) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
 
 // ---- the session on screen ----
 
@@ -118,16 +128,51 @@ export function panesOf(tree, tabs, ide) {
 export const modPanesOf = (s) =>
   s.mods.items.flatMap((mod) => (mod.contributes?.panes ?? []).filter(({ kind, placement }) => kind === "gpui" && placement === "tab").map(({ id, title }) => ({ mod: mod.id, pane: id, title: title || id })));
 
-/** Its project's name and its checkout's branch. For `shallow`. */
+/**
+ * Its project's name, its checkout's branch, and where it is when that is not plain: another machine, and
+ * how its panes are split. For `shallow`.
+ */
 export function placeOf(s) {
   const session = rowOf(s);
   const project = s.workspaces.items?.find((one) => one.id === session?.project);
   const checkout = s.files?.worktrees?.find((one) => one.current);
+  const tree = treeOf(s);
+  const panes = tree?.panes?.length ?? 0;
   return {
     project: s.desk.workspace || (project?.group === "chats" ? "Chats" : project?.name || project?.label) || "",
     branch: checkout ? checkout.branch || "Detached HEAD" : project?.branch || "",
     worktree: checkout ? !checkout.main : false,
+    chat: project?.group === "chats",
+    at: [machineOf(s)?.name, tree?.zoomed ? "Zoomed" : panes > 1 && `${panes} panes`].filter(Boolean).join(" · "),
   };
+}
+
+/** The other machine the session is on; null for one of this Mac's. */
+export function machineOf(s) {
+  const no = rowOf(s)?.machine;
+  return no ? (s.workspaces.machines?.find((one) => one.no === no) ?? null) : null;
+}
+
+/** Whether what it shows is of before: its machine is not connected. */
+export const isAway = (machine) => Boolean(machine) && machine.status !== "online";
+
+/** The modes of a project, by what each opens; the count of each is the core's, where it has one. For `shallow`. */
+export function modesOf(s) {
+  const { project_sessions, project_jobs, project_tools } = s.tabs ?? {};
+  const label = (name, count) => (count > 0 ? `${name} ${count}` : name);
+  return [label("Session", project_sessions), "IDE", label("Jobs", project_jobs), label("Tools", project_tools), "Settings"];
+}
+
+/** Where its project's name leads: the other sessions of the project, and the last one of each other project. */
+export function placesOf(s) {
+  const session = rowOf(s);
+  const open = (s.sessions.open ?? NONE).filter((one) => !one.home);
+  const last = (project) => open.filter((one) => one.project === project).reduce((best, one) => ((one.shown_at ?? 0) > (best?.shown_at ?? -1) ? one : best), null);
+  const others = (s.workspaces.items ?? NONE).filter((one) => one.id !== session?.project).map((one) => ({ project: one, session: last(one.id) })).filter((one) => one.session);
+  return [
+    ...open.filter((one) => one.project === session?.project).map((one) => ({ id: one.id, label: one.title || "Untitled session", section: "Sessions of this project", detail: one.id === session?.id ? "on screen" : "" })),
+    ...others.map(({ project, session }) => ({ id: session.id, label: project.group === "chats" ? "Chats" : project.name || project.label, section: "Other projects", detail: session.title || "" })),
+  ];
 }
 
 /**
@@ -165,34 +210,62 @@ export const canArrange = (session) => !session.home && !session.machine;
 /** Whether a tab closes on its own and moves in its strip: `main` closes with its session, and stays first. */
 export const isLoose = (tab, main) => !tab.pinned && tab.id !== main;
 
+/** The agents whose process starts again on the same conversation. */
+const RESTARTS = new Set(["pi", "claude"]);
+
+/** How the agent of a tab starts again. The core asks first while it works. @returns {{ label: string, command: import("deckhand").Command }} */
+export function restartOf(session, tab) {
+  if (tab.status === "exited") return { label: "Resume session", command: { type: tab.kind === "pi" ? "pi_restart" : "claude_restart", tab_id: tab.id } };
+  return { label: tab.agent === "working" ? "Stop and restart" : "Restart session", command: { type: "restart_session", session: session.id, tab_id: tab.id } };
+}
+
+/** What a split of `pane` sends, with `tab` in the new pane, or with none a new shell; null when nothing can go there. */
+export function splitOf(pane, ide, direction, tab) {
+  const alone = !(pane?.tabs.length > 1);
+  // a pane's only tab stays, and a shell is no neighbour of a file
+  if (!pane || (alone && ide)) return null;
+  return /** @type {import("deckhand").Command} */ ({ type: "split_pane", direction, ...(pane.id && { pane: pane.id }), ...(!alone && tab && { tab_id: tab.id }) });
+}
+
 /**
  * The menu of a tab in `pane` (one of `panesOf`): each entry with the commands it sends, one after the
  * other. The core has no pin for a tab, but a preview can be kept.
  * @returns {{ id: string, label: string, section: string, disabled: boolean, commands: import("deckhand").Command[] }[]}
  */
-export function tabActionsOf(session, tree, pane, tab, main) {
+export function tabActionsOf(session, tree, pane, tab, main, ide) {
   const tab_id = tab.id;
   const at = pane.tabs.indexOf(tab);
   const loose = (one) => one && isLoose(one, main);
   const others = pane.tabs.filter((one) => one !== tab && loose(one));
   const entry = (section, id, label, enabled, ...commands) => ({ id, label, section, disabled: !enabled, commands });
-  const split = (direction) => ({ type: "split_pane", direction, ...(pane.id && { pane: pane.id }), tab_id });
+  const split = (id, label, direction) => {
+    const command = splitOf(pane, ide, direction, tab);
+    return entry("Pane", id, label, command !== null, ...(command ? [command] : []));
+  };
   const step = (by) => ({ type: "move_tab", tab_id, pane: pane.id, index: at + by });
-  const near = tree?.panes?.find((one) => one.id === pane.id) ?? {};
+  const panes = tree?.panes ?? [];
+  const near = panes.find((one) => one.id === pane.id) ?? {};
+  const next = panes.length > 1 ? panes[(panes.indexOf(near) + 1) % panes.length].id : 0;
+  const restart = RESTARTS.has(tab.kind) ? restartOf(session, tab) : null;
+  const closes = tab_id === main && !session.home && session.id;
   return [
     ...(canArrange(session)
       ? [
-          // a pane's only tab has nothing to split from
-          entry("Move", "split-right", "Move to split right", pane.tabs.length > 1, split("right")),
-          entry("Move", "split-down", "Move to split down", pane.tabs.length > 1, split("down")),
+          split("split-right", "Split right", "right"),
+          split("split-down", "Split down", "down"),
+          entry("Move", "move-next", "Move to next pane", next !== 0, { type: "move_tab", tab_id, pane: next }),
+          ...(panes.length > 2 ? Object.keys(SIDES).filter((side) => near[side]).map((side) => entry("Move", `pane-${side}`, `Move to the pane ${SIDES[side]}`, true, { type: "move_tab", tab_id, pane: near[side] })) : []),
           entry("Move", "move-left", "Move left", pane.id && loose(tab) && loose(pane.tabs[at - 1]), step(-1)),
           entry("Move", "move-right", "Move right", pane.id && loose(tab) && at < pane.tabs.length - 1, step(1)),
-          ...Object.keys(SIDES).filter((side) => near[side]).map((side) => entry("Move", `pane-${side}`, `Move to the pane ${SIDES[side]}`, true, { type: "move_tab", tab_id, pane: near[side] })),
         ]
       : []),
     ...(tab.preview ? [entry("Tab", "keep", "Keep open", true, { type: "keep_tab", tab_id })] : []),
-    entry("Tab", "close", "Close", loose(tab), { type: "close_tab", tab_id }),
-    entry("Tab", "close-others", "Close others", others.length > 0, ...others.map((one) => ({ type: "close_tab", tab_id: one.id }))),
+    // (newer than the released commands the types are of: inspector/peers.js)
+    ...(tab.peer_supported ? [entry("Tab", "mute", tab.peer_muted ? "Unmute peer messages" : "Mute peer messages", true, /** @type {any} */ ({ type: "peer_set_mute", tab_id, muted: !tab.peer_muted }))] : []),
+    ...(restart ? [entry("Tab", "restart", restart.label, true, restart.command)] : []),
+    // the main tab closes with its session alone
+    ...(closes ? [entry("Close", "close-session", "Close session", true, { type: "close_session", session: session.id })] : [entry("Close", "close", "Close tab", loose(tab), { type: "close_tab", tab_id })]),
+    entry("Close", "close-others", "Close other tabs", others.length > 0, ...others.map((one) => ({ type: "close_tab", tab_id: one.id }))),
   ];
 }
 

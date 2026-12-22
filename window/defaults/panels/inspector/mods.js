@@ -1,8 +1,13 @@
 // The running mods and their panes.
 
-import { Badge, Button, Card, EmptyState, Row, Section, Stack, Text } from "deckhand-ui";
+import { div } from "gpui-kit";
+import { Badge, Button, Card, EmptyState, Row, Stack, Text } from "deckhand-ui";
 import { ModSlot, run } from "deckhand";
 import { panesOf } from "./model.js";
+
+/** A mod's pane beside the work. It is as high as what is in it, within bounds: that is the mod's. */
+export const modPane = (view, { mod, pane, title }) =>
+  view.group(`mod-${mod}-${pane}`, title, mod, [div().id(`mod-pane-${mod}-${pane}`).w_full().min_h(96).max_h(480).overflow_y_scroll().child(ModSlot.new(`mod-${mod}-${pane}`, { mod, pane }))]);
 
 export function modsTab(view) {
   const mods = view.mods.value ?? [];
@@ -13,14 +18,7 @@ export function modsTab(view) {
   return Stack.new()
     .spacing("lg")
     .inset("md")
-    .children(
-      panesOf(mods).map(({ mod, pane, title }) =>
-        Section.new(title)
-          .action(Badge.new(mod))
-          // its place has a height of its own: what is in it is the mod's, and may be as large as it is let
-          .child(Stack.new().h(280).child(ModSlot.new(`mod-${mod}-${pane}`, { mod, pane }))),
-      ),
-    )
+    .children(panesOf(mods).map((pane) => modPane(view, pane)))
     .child(view.group("mods", "Running mods", mods.length, [...mods.map(running), Row.new().child(manage)]));
 }
 

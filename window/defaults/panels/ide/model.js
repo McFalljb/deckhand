@@ -1,6 +1,10 @@
 // What the IDE drawer works out from the core's views before it draws: no elements and no commands.
 
-export const TABS = ["explorer", "changes", "search"];
+/**
+ * `ui.ide_tab` of each tab. The Explorer has another name too, "explorer": with that one the overlays turn
+ * the core's Files tab on, which shows the project's files in the place of the session on screen.
+ */
+export const TABS = ["tree", "changes", "search"];
 
 export const baseName = (path) => path.replace(/[/\\]+$/, "").split(/[/\\]/).pop();
 
@@ -14,15 +18,24 @@ export function pathProblem(path) {
 
 /**
  * The checkout on screen: its folder, its name and its branch. The core names it whole only while its
- * Explorer or its palette is on; its list of worktrees and its projects say it otherwise.
+ * Explorer or its palette is on; its list of worktrees, the session and its project say it otherwise.
  */
 export function checkout(state) {
-  const { files = {}, desk = {}, workspaces = {} } = state;
+  const { files = {}, desk = {}, workspaces = {}, sessions = {} } = state;
   const worktree = (files.worktrees ?? []).find((one) => one.current);
   const project = (workspaces.items ?? []).find((one) => one.id === (desk.session_project || workspaces.selected) && one.machine === 0);
-  const root = files.root || worktree?.path || desk.workspace_path || project?.cwd || "";
-  return { root, name: root ? baseName(root) : "", branch: worktree?.branch ?? "" };
+  // a session may be in a folder of its own (`uv_files_base`, src/core/ui_view_files.odin)
+  const session = (sessions.open ?? []).find((one) => one.id === desk.current_session && !one.home && !one.machine);
+  const root = files.root || worktree?.path || desk.workspace_path || session?.cwd || project?.cwd || "";
+  return { root, name: root ? baseName(root) : "", branch: worktree ? branchOf(worktree) : files.branch || project?.branch || "" };
 }
+
+/** What a checkout is called: by its branch. */
+export const branchOf = (tree) => tree.branch || "Detached HEAD";
+
+/** How a checkout is, in a few words. */
+export const checkoutState = ({ missing, prunable, ahead, behind, dirty, merged, locked, main }) =>
+  [main && "main checkout", missing && "missing", prunable && "prunable", ahead > 0 && `↑${ahead}`, behind > 0 && `↓${behind}`, dirty > 0 && `${dirty} changed`, merged && "merged", locked && "locked"].filter(Boolean).join(" · ");
 
 /** Whether a folder is `root` or in it, as the core's `within_dir` has it. */
 const withinDir = (path, root) => root !== "" && (path === root || path.startsWith(`${root}/`));

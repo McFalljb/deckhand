@@ -4,12 +4,14 @@
 
 import { View } from "gpui-kit";
 import {
-  Badge, Button, Checkbox, Divider, EmptyState, HighlightedText, Icon, IconButton, Input, InputState, Panel, Row, ScrollArea, SearchInput, Section, Stack, StatusPill, Switch, Tabs, Text, TextArea,
+  Badge, Button, Checkbox, Divider, EmptyState, HighlightedText, Icon, IconButton, Input, InputState, Panel, Row, ScrollArea, SearchInput, Section, Stack, Switch, Tabs, Text, TextArea,
   TextAreaState,
 } from "deckhand-ui";
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
+import { Checkouts } from "./checkouts.js";
 import { TABS, baseName, changeGroups, checkout, excerpt, fileIcon, folderOf, hitsByFile, pathProblem, repoRoot, searchPlan, statusBadge, statusByPath, uncommitted } from "./model.js";
+import { Tree } from "./tree.js";
 
 /** How often git's word is asked for while no Changes tab has the core say it by itself. */
 const ASK_EVERY = 4000;
@@ -47,7 +49,10 @@ export default class Ide extends View {
     this.at = watch(checkout, shallow);
     this.tab = watch((s) => Math.max(0, TABS.indexOf(String(s.ui.ide_tab))));
     this.files = watch((s) => s.files);
-    this.leftTab = watch((s) => s.desk.left_tab);
+    /** Whether the core streams its file tree: it does for its own Files tab only. */
+    this.streams = watch((s) => s.desk.left_tab === "files");
+    this.tree = new Tree(cx);
+    this.checkouts = new Checkouts(send);
     // Moves when the drawer opens and when its search is asked for again. The openings are counted here:
     // while it is closed nothing of it is drawn, so no draw sees that it was.
     let [open, times] = [false, 0];
@@ -104,6 +109,7 @@ export default class Ide extends View {
   async ask() {
     const { root } = this.at.value;
     const { ide_open, ide_tab } = store.getState().ui;
+    if (ide_open && !this.streams.value && !["changes", "search"].includes(String(ide_tab))) this.reread();
     if (this.asking || !ide_open || !root || ide_tab === "search" || this.streamed()) return;
     this.asking = true;
     // (a folder that is no repository is refused: that is not worth a message every time)
@@ -178,7 +184,19 @@ export default class Ide extends View {
   sendFilter() {
     let text = this.filter.value().trim();
     while (new TextEncoder().encode(text).length > FILTER_MAX) text = text.slice(0, -1);
-    send({ type: "set_files_filter", text });
+    if (this.streams.value) send({ type: "set_files_filter", text });
+    else this.reread();
+  }
+
+  /** Opens or closes a folder of the tree on screen. */
+  expand(path, expanded) {
+    if (this.streams.value) send({ type: "files_expand", path, expanded });
+    else this.tree.expand(path, expanded);
+  }
+
+  collapse() {
+    if (this.streams.value) send({ type: "files_collapse_all", root: this.at.value.root });
+    else this.tree.collapse();
   }
 
   open(path, line) {
@@ -187,7 +205,7 @@ export default class Ide extends View {
 
   /** The files again: their page of the core, and git's word on them. */
   refresh() {
-    send({ type: "explorer_page", page: this.files.value?.page ?? 0 });
+    if (this.streams.value) send({ type: "explorer_page", page: this.files.value?.page ?? 0 });
     this.ask();
   }
 
@@ -214,10 +232,16 @@ export default class Ide extends View {
     naming.sending = false;
     if (ok && this.naming === naming && this.at.value.root === root && store.getState().ui.ide_open) {
       this.naming = null;
-      if (folded) send({ type: "files_expand", path: base, expanded: true });
+      if (folded) this.expand(base, true);
       if (op === "file") this.open(data?.path ?? path);
     }
+    if (ok) this.reread();
     this.cx.notify();
+  }
+
+  /** What was done to the files shows at once: the core's own tree follows by itself. */
+  reread() {
+    if (!this.streams.value) void this.tree.refresh(this.at.value.root, this.filter.value().trim());
   }
 
   /** One copy or Trash at a time, as the core has it. */
@@ -228,6 +252,7 @@ export default class Ide extends View {
     const result = await send(request);
     this.acting = "";
     if (result.ok && this.unfolded === path) this.unfolded = "";
+    if (result.ok) this.reread();
     this.cx.notify();
     return result;
   }
@@ -253,6 +278,7 @@ export default class Ide extends View {
     const { ok } = await send({ type: "restore_path", id: trashed.id });
     // its place may be taken: it can be asked for again once that is free
     if (!ok) this.trashed ??= trashed;
+    else this.reread();
     this.cx.notify();
   }
 
@@ -312,14 +338,20 @@ export default class Ide extends View {
         row.child(act("file-new", "file", "New file in", () => this.startNaming("file", inside))).child(act("folder-new", "folder", "New folder in", () => this.startNaming("folder", inside))),
       )
       .child(act("file-rename", "pencil", "Rename or move", () => this.startNaming("rename", { base: folderOf(path), from: path })))
-      .child(act("file-duplicate", "copy", "Duplicate", () => void this.duplicate(path)))
+      .child(act("file-duplicate", "gallery-vertical-end", "Duplicate", () => void this.duplicate(path)))
+      .child(act("file-reveal", "external-link", "Reveal in Finder:", () => void send({ type: "reveal_in_finder", path })))
+      .child(
+        act("file-copy-path", "copy", "Copy the path of", (_, cx) => {
+          cx.write_to_clipboard(path);
+          toast("Path copied", "success");
+        }),
+      )
       .child(act("file-trash", "delete", "Move to the Trash:", () => void this.trash(path)));
   }
 
-  fileRow(file, status) {
-    const { path, rel, name, dir, expanded, ignored, error, more, preview_tab } = file;
-    if (more) return Row.new().inset("md", "xs").child(muted(`${more} more: filter to find them`));
-    const filtering = this.files.value.filter !== "";
+  fileRow(file, status, filtering) {
+    const { path, rel, name, dir, expanded, ignored, error, more, note: said, preview_tab } = file;
+    if (more) return Row.new().inset("md", "xs").child(muted(said ?? `${more} more: filter to find them`));
     const depth = filtering ? 0 : rel.split("/").length - 1;
     const [tone, letter] = status === undefined || status === "folder" ? [] : statusBadge(status);
     return Row.new()
@@ -327,7 +359,7 @@ export default class Ide extends View {
       .inset("sm", "xxs")
       .label(dir ? `${name}, folder` : name)
       .selected(preview_tab !== undefined)
-      .on_click(() => void (dir ? send({ type: "files_expand", path, expanded: !expanded }) : this.open(path)))
+      .on_click(() => void (dir ? this.expand(path, !expanded) : this.open(path)))
       .child(Stack.new().w(depth * 12).flex_none())
       .child(Icon.new(expanded ? "chevron-down" : "chevron-right").size("sm").ink("muted").opacity(dir ? 1 : 0))
       .child(Icon.new(fileIcon(file)).size("sm").ink(ignored ? "muted" : dir ? "accent" : "secondary"))
@@ -351,11 +383,17 @@ export default class Ide extends View {
       );
   }
 
+  async showIgnored(on) {
+    if ((await send({ type: "set_files_hide_ignored", hide: !on })).ok) this.reread();
+  }
+
   explorer() {
-    const files = this.files.value ?? {};
     const { root } = this.at.value;
+    const hidden = this.files.value?.hide_ignored === true;
+    /** @type {any} */
+    const files = this.streams.value ? (this.files.value ?? {}) : this.tree.view();
     const rows = (files.visible ?? []).filter((file) => file.rel !== "" || file.more);
-    const { page = 0, pages = 0 } = files;
+    const { page = 0, pages = 0, filter = "" } = files;
     const status = statusByPath(this.changes().files);
     const turn = (to) => () => void send({ type: "explorer_page", page: to });
     return [
@@ -369,23 +407,20 @@ export default class Ide extends View {
             .child(SearchInput.new(this.filter).label("Filter files").clearable().size("sm").flex_1().min_w_0())
             .child(IconButton.new("files-new-file", "file", "New file").size("sm").on_click(() => this.startNaming("file", { base: root })))
             .child(IconButton.new("files-new-folder", "folder", "New folder").size("sm").on_click(() => this.startNaming("folder", { base: root })))
-            .child(IconButton.new("files-collapse", "folder-closed", "Collapse all folders").size("sm").on_click(() => void send({ type: "files_collapse_all", root })))
+            .child(IconButton.new("files-collapse", "folder-closed", "Collapse all folders").size("sm").on_click(() => this.collapse()))
             .child(IconButton.new("files-refresh", "refresh-cw", "Refresh").size("sm").loading(this.listed.loading).on_click(() => this.refresh())),
         )
-        .child(Switch.new("files-ignored").label("Show ignored").checked(files.hide_ignored !== true).on_change((on) => void send({ type: "set_files_hide_ignored", hide: !on })))
+        .child(Switch.new("files-ignored").label("Show ignored").checked(!hidden).on_change((on) => void this.showIgnored(on)))
         .children(this.fileNotices()),
-      this.leftTab.value !== "files"
-        ? // the core lists files for its own Files tab only
-          EmptyState.new("The file tree is not on")
-            .icon("folder")
-            .action(Button.new("files-show").label("Show files").on_click(() => void send({ type: "set_left_tab", tab: "files", keep_layout: true })))
-        : rows.length > 0
-          ? ScrollArea.new("files").flex_1().min_h_0().children(rows.flatMap((file) => [this.fileRow(file, status.get(file.rel)), ...(this.unfolded === file.path && !file.more ? [this.fileActions(file)] : [])]))
-          : files.loading || files.filter_pending
-            ? EmptyState.new("Reading the files…").icon("folder")
-            : files.filter
-              ? EmptyState.new(`No file matches “${files.filter}”`).icon("search")
-              : EmptyState.new("No files here").icon("folder").description(files.hide_ignored ? "Ignored files are hidden." : ""),
+      rows.length > 0
+        ? ScrollArea.new("files").flex_1().min_h_0().children(rows.flatMap((file) => [this.fileRow(file, status.get(file.rel), filter !== ""), ...(this.unfolded === file.path && !file.more ? [this.fileActions(file)] : [])]))
+        : files.loading || files.filter_pending
+          ? EmptyState.new("Reading the files…").icon("folder")
+          : files.error
+            ? EmptyState.new("The files could not be read").icon("folder").description(files.error)
+            : filter
+              ? EmptyState.new(`No file matches “${filter}”`).icon("search")
+              : EmptyState.new("No files here").icon("folder").description(hidden ? "Ignored files are hidden." : ""),
       ...(pages > 1
         ? [
             Row.new()
@@ -589,15 +624,19 @@ export default class Ide extends View {
     const { root } = this.at.value;
     const tab = TABS[this.tab.value];
     const called = this.called.value;
-    if (this.seen?.root === root && this.seen.tab === tab && this.seen.called === called) return;
+    const streams = this.streams.value;
+    if (this.seen?.root === root && this.seen.tab === tab && this.seen.called === called && this.seen.streams === streams) return;
     const moved = this.seen !== undefined && this.seen.root !== root;
-    this.seen = { root, tab, called };
+    // the words in the filter are for whichever tree is on screen now
+    const other = streams && this.seen?.streams === false && this.filter.value().trim() !== (this.files.value?.filter ?? "");
+    this.seen = { root, tab, called, streams };
     Promise.resolve().then(() => {
       if (tab === "search") this.query.focus();
       if (moved) {
         this.asked = ""; // the core let its search go with the checkout
         this.search();
       }
+      if (other) this.sendFilter();
       this.ask();
     });
   }
@@ -618,12 +657,18 @@ export default class Ide extends View {
           .spacing("sm")
           .inset("md", "sm")
           .child(Text.new(name || "IDE").weight("semibold").min_w_0().truncate())
-          .when(branch, (row) => row.child(StatusPill.new("neutral", branch)))
-          .child(Stack.new().flex_1())
+          .child(
+            Row.new()
+              .flex_1()
+              .min_w_0()
+              .overflow_hidden()
+              .when(branch !== "", (row) => row.child(Button.new("ide-checkout").label(branch).icon("worktree").tooltip("Other checkouts, and what to do in this one").size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name)))),
+          )
           .child(IconButton.new("ide-close", "close", "Close the IDE").size("sm").on_click(() => setUi({ ide_open: false }))),
       )
       .child(Stack.new().flex_none().inset("md", "none").child(Tabs.new("ide-tabs", ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "Search"]).index(tab).on_select((index) => setUi({ ide_tab: TABS[index] }))))
       .child(Divider.new())
-      .children(root ? [this.explorer, this.changed, this.found][tab].call(this) : [none]);
+      .children(root ? [this.explorer, this.changed, this.found][tab].call(this) : [none])
+      .children(this.checkouts.render());
   }
 }

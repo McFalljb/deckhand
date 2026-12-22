@@ -84,6 +84,8 @@ export default class DryDocks extends View {
     this.modal = OverlayState.new("modal");
     this.question = OverlayState.new("modal"); // whether to leave a draft for `next`
     this.next = () => {};
+    this.cancelling = false;
+    this.createGen = 0;
     // while it is closed no change draws it. One with a draft stays open though it is not wanted any more
     const shown = (read) => (s) => (isWanted(s) || this.modal.is_open() ? read(s) : null);
     this.docks = follow(shown((s) => s.workspaces.docks), (docks) => this.arrived(docks ?? []));
@@ -92,8 +94,18 @@ export default class DryDocks extends View {
     this.allowed = watch(shown((s) => s.workspaces.allowed));
     this.sessions = watch(shown((s) => s.sessions.open));
 
-    const wanted = follow(isWanted, (open) => (open ? this.modal.open() : this.unwanted()));
-    if (wanted.value) this.modal.open();
+    const wanted = follow(
+      (s) => (s.ui.dry_dock_open === true ? 1 : 0) | (s.navigation.focus_widget === "dry_dock" ? 2 : 0),
+      (mask) => {
+        if (mask & 1) this.cancelling = false;
+        if ((mask & 2) && !this.cancelling && store.getState().ui.dry_dock_pending === true) {
+          Promise.resolve().then(() => setUi({ dry_dock_pending: null }));
+        }
+        if (mask > 0 && !(this.cancelling && (mask & 1) === 0)) this.modal.open();
+        else if (mask === 0) this.unwanted();
+      },
+    );
+    if (wanted.value > 0) this.modal.open();
 
     this.find = InputState.new("Find a dock or a folder");
     this.find.on("change", (_, cx) => cx.notify());
@@ -188,6 +200,7 @@ export default class DryDocks extends View {
   }
 
   reset() {
+    this.createGen++;
     this.release(...this.folders, ...(this.adding ? [this.adding] : []));
     Object.assign(this, { folders: [], recipe: null, sending: false, asked: null, adding: null });
     for (const state of [this.name, this.description, this.offer]) state.set_value("");
@@ -197,10 +210,12 @@ export default class DryDocks extends View {
     const [name, folders] = [text(this.name), this.folders.map(this.given)];
     if (this.sending || setupProblems(name, folders).hint) return;
     const had = new Set((this.docks.value ?? []).map((dock) => dock.id));
+    const gen = ++this.createGen;
     this.set(cx, { sending: true, asked: null });
     cx.spawn(async (cx) => {
       const from = (this.recipes.value ?? []).some((one) => one.id === this.recipe) ? { recipe_id: this.recipe } : {};
       const result = await send({ type: "dry_dock_create", name, resources: folders.map(resource), open: true, ...from });
+      if (gen !== this.createGen) return;
       if (result.ok) return this.finish(name);
       // a dock that reaches originals is asked about first; the draft stays until it is there
       this.set(cx, { sending: false, asked: result.needs_confirmation ? { name, had } : null });
@@ -225,8 +240,14 @@ export default class DryDocks extends View {
     this.reset();
     this.find.set_value("");
     this.set(cx, { opened: "" });
-    setUi({ dry_dock_open: false });
-    if (store.getState().navigation.focus_widget === "dry_dock") void send({ type: "set_focus", widget: "" });
+    const state = store.getState();
+    const focused = state.navigation.focus_widget === "dry_dock";
+    const pending = state.ui.dry_dock_pending === true;
+    setUi({ dry_dock_open: false, ...(pending ? { dry_dock_pending: null } : {}) });
+    if (focused || pending) {
+      if (pending && !focused) this.cancelling = true;
+      void send({ type: "set_focus", widget: "" }).finally(() => (this.cancelling = false));
+    }
   }
 
   async saveTemplate(name, description, resources) {

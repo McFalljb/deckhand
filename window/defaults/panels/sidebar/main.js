@@ -206,6 +206,12 @@ export default class Sidebar extends View {
 
   /** The user opened it, so one whose agent has exited starts again. */
   focusSession(s) {
+    const ui = store.getState().ui;
+    const hadPending = ui.jobs_pending === true || ui.mods_pending === true;
+    if (ui.jobs_open || ui.mods_open || ui.atlas_open || hadPending) {
+      setUi({ jobs_open: false, mods_open: false, atlas_open: false, ...(ui.jobs_pending ? { jobs_pending: null } : {}), ...(ui.mods_pending ? { mods_pending: null } : {}) });
+    }
+    if (hadPending) void send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
     // `reopen` is the window's own, and so not in the table that the types are made of (Focus_Session, commands.odin)
     send(/** @type {any} */ ({ type: "focus_session", session: s.id, reopen: true }));
   }
@@ -666,8 +672,8 @@ export default class Sidebar extends View {
     const { jobs, jobsUnread, mods, modsNeed, running, failed } = this.numbers.value;
     const left = this.leftTab.value;
     const page = (tab) => () => {
-      if (tab === "all_jobs") setUi({ jobs_open: true, mods_open: false });
-      else if (tab === "mods") setUi({ mods_open: true, jobs_open: false });
+      if (tab === "all_jobs") setUi({ jobs_open: true, jobs_pending: true, mods_open: false, atlas_open: false });
+      else if (tab === "mods") setUi({ mods_open: true, mods_pending: true, jobs_open: false, atlas_open: false });
       else if (tab === "services") setUi({ jobs_open: false, mods_open: false });
       void send({ type: "set_left_tab", tab, keep_layout: true });
     };

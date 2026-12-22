@@ -79,6 +79,7 @@ export default class Jobs extends View {
 
     this.asked = false;
     this.wantsNew = false;
+    this.cancelling = false; // dismissed while an optimistic set_left_tab("all_jobs") is still in flight
     this.was = null; // what `follow` read last
     watch(
       ({ navigation: at, atlas, ui, sessions }) => [at.focus_widget, at.focus_target, at.left_tab, atlas.open, ui.atlas_open, ui.jobs_open, ui.mods_open, sessions.current ?? 0].join(" "),
@@ -117,7 +118,11 @@ export default class Jobs extends View {
   /** Where the window went, and whether the core wants a new job. It hears of that in the middle of a change of the store: what it wants done waits for its end. */
   follow() {
     const state = store.getState();
+    if (state.ui.jobs_open === true) this.cancelling = false;
     const { focus_widget: widget, focus_target: target, left_tab: left } = state.navigation;
+    if (LEFT.includes(left) && !this.cancelling && state.ui.jobs_pending === true) {
+      Promise.resolve().then(() => setUi({ jobs_pending: null }));
+    }
     const { was } = this;
     const now = {
       focus: `${widget}:${target ?? ""}`,
@@ -210,10 +215,16 @@ export default class Jobs extends View {
   // ---- what it does ----
 
   close() {
-    const { navigation } = store.getState();
-    setUi({ jobs_open: false });
+    const state = store.getState();
+    const { navigation } = state;
+    const pending = state.ui.jobs_pending === true;
+    const onJobs = LEFT.includes(navigation.left_tab);
+    setUi({ jobs_open: false, ...(pending ? { jobs_pending: null } : {}) });
     if (navigation.focus_widget === "jobs") ask(this.cx, { type: "set_focus", widget: "" });
-    if (LEFT.includes(navigation.left_tab)) ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
+    if (onJobs || pending) {
+      if (pending && !onJobs) this.cancelling = true;
+      ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true }, () => (this.cancelling = false), () => (this.cancelling = false));
+    }
   }
 
   create() {
@@ -284,7 +295,7 @@ export default class Jobs extends View {
   // ---- drawing ----
 
   render() {
-    if (!this.shown.value) {
+    if (!this.shown.value || this.cancelling) {
       // a form that is open holds a draft: it is finished first, over whatever came in the page's place
       const drafts = this.form.overlay.is_open() || this.reassign.is_open();
       return drafts ? div().child(this.form.render()).child(this.ownerForm()) : div().hidden();

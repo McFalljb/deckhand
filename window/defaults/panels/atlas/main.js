@@ -50,7 +50,7 @@ export default class Atlas extends View {
     // What decides whether it shows, for a new draw. `follow` changes the store itself, so it waits for
     // the end of the change it hears of: that is still before the draw.
     watch(
-      (s) => JSON.stringify([s.ui.atlas_open, s.ui.atlas_tab, s.atlas.open, focusOf(s), s.navigation.left_tab]),
+      (s) => JSON.stringify([s.ui.atlas_open, s.ui.atlas_tab, s.atlas.open, focusOf(s), s.navigation.left_tab, s.ui.mods_open, s.sessions.current ?? 0]),
       (was, now) => was === now || (void Promise.resolve().then(() => this.follow()), false),
     );
     this.state = watch((s) => s.atlas);
@@ -76,7 +76,16 @@ export default class Atlas extends View {
   read() {
     const state = store.getState();
     const { was } = this;
-    const now = { focus: focusOf(state), left: state.navigation.left_tab, home: state.atlas.open === true, wants: wanted(state), asked: state.ui.atlas_open === true, tab: String(state.ui.atlas_tab) };
+    const now = {
+      focus: focusOf(state),
+      left: state.navigation.left_tab,
+      home: state.atlas.open === true,
+      wants: wanted(state),
+      asked: state.ui.atlas_open === true,
+      mods: state.ui.mods_open === true,
+      session: state.sessions.current ?? 0,
+      tab: String(state.ui.atlas_tab),
+    };
     this.was = now;
     if (was.home && !now.home) this.aside = false;
 
@@ -85,8 +94,13 @@ export default class Atlas extends View {
     else if (now.wants && now.wants !== was.wants) this.tab = now.wants;
     if (IDS.includes(now.tab) && (now.tab !== was.tab || (now.asked && !was.asked))) this.tab = now.tab;
 
-    // the core went on to Jobs, which is under this page
-    if (was.focus !== undefined && now.left !== was.left && JOBS.includes(now.left)) return this.away();
+    // the core went on to Jobs, Mods, or a session, which are under this page
+    const leftCanvas =
+      was.focus !== undefined &&
+      ((now.left !== was.left && (JOBS.includes(now.left) || now.left === "mods")) ||
+        (now.mods && !was.mods) ||
+        (now.session !== was.session && now.session > 0));
+    if (leftCanvas) return this.away();
     if (now.focus === CHAT && was.focus !== CHAT) return this.chat();
     this.show(now.asked || now.wants || (now.home && !this.aside) ? this.tab : "");
   }

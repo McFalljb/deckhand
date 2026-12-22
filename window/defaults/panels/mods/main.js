@@ -40,6 +40,7 @@ export default class Mods extends View {
     this.adds = null; // what it said: `mod_list` alone has what a mod adds
     this.problem = "";
     this.folder = ""; // where the mods are
+    this.cancelling = false; // dismissed while an optimistic set_left_tab("mods") is still in flight
 
     // the core's own word for which mod is shown: a mod's card sets it
     const named = follow(shown((s) => (s.navigation.page_detail?.page === "mods" ? s.navigation.page_detail.id : "")), (id) => void (this.chosen = id || this.chosen));
@@ -49,6 +50,10 @@ export default class Mods extends View {
 
     let place = placeOf(store.getState());
     watch((s) => {
+      if (s.ui.mods_open === true) this.cancelling = false;
+      if (s.navigation.left_tab === "mods" && !this.cancelling && s.ui.mods_pending === true) {
+        Promise.resolve().then(() => setUi({ mods_pending: null }));
+      }
       const was = place;
       place = placeOf(s);
       if (elsewhere(was, place)) this.away();
@@ -121,9 +126,17 @@ export default class Mods extends View {
   }
 
   close() {
-    const { left_tab } = store.getState().navigation;
-    setUi({ mods_open: false });
-    if (left_tab === "mods") send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
+    const state = store.getState();
+    const { left_tab } = state.navigation;
+    const pending = state.ui.mods_pending === true;
+    setUi({ mods_open: false, ...(pending ? { mods_pending: null } : {}) });
+    if (left_tab === "mods" || pending) {
+      if (pending && left_tab !== "mods") this.cancelling = true;
+      void send({ type: "set_left_tab", tab: "sessions", keep_layout: true }).finally(() => {
+        this.cancelling = false;
+        this.cx.notify();
+      });
+    }
   }
 
   /**
@@ -227,7 +240,7 @@ export default class Mods extends View {
 
   render() {
     // closed, it is nothing at all, and takes no click
-    if (!this.shown.value) return div().hidden();
+    if (!this.shown.value || this.cancelling) return div().hidden();
     this.arrive();
     const mods = this.mods();
     const counts = countsOf(mods);

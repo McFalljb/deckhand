@@ -100,16 +100,27 @@ let ran: string[] = [];
 let toasts: string[] = [];
 let answers: Record<string, any> = {};
 let tasks: Promise<unknown>[] = [];
+let timers: (() => void)[] = [];
 const cx: any = {
   theme: () => ({ colors: { background: "the theme's" } }),
   notify() {},
   stop_propagation() {},
   sleep: async () => {},
+  timer: {
+    after: (_ms: number, body: (cx: any) => unknown) => {
+      let gone = false;
+      timers.push(() => !gone && body(cx));
+      return { cancel: () => (gone = true) };
+    },
+  },
   spawn: (body: (cx: any) => Promise<unknown>) => ({ task: tasks.push(body(cx)) }),
 };
 const settled = async () => {
-  for (let i = 0; i < 5; i++) await Promise.resolve();
-  while (tasks.length > 0) await Promise.all(tasks.splice(0));
+  for (let i = 0; i < 8; i++) {
+    while (timers.length > 0) timers.shift()!();
+    await Promise.resolve();
+    while (tasks.length > 0) await Promise.all(tasks.splice(0));
+  }
   flush();
 };
 
@@ -275,7 +286,7 @@ const change = (edit: (views: any) => void) => {
 const focus = (name: string) => change((v) => ([v.navigation.focus_widget, v.navigation.focus_target] = name.split(":")));
 
 function show(edit = (_: any) => {}) {
-  [sent, ran, toasts, tasks, effects, watching] = [[], [], [], [], [], []];
+  [sent, ran, toasts, tasks, timers, effects, watching] = [[], [], [], [], [], [], []];
   answers = { list_worktrees: { ok: true, data: { worktrees: [{ path: "/me/website", branch: "next" }], loading: false } } };
   store.setState(createDeckhandStore().getState(), true);
   views = VIEWS();
@@ -287,6 +298,7 @@ function show(edit = (_: any) => {}) {
 const opened = async (name: string, edit?: (views: any) => void) => {
   show(edit);
   setUi({ [`${name}_open`]: true });
+  draw();
   await settled();
   sent = [];
 };
@@ -552,6 +564,8 @@ describe("the projects", () => {
     let late: (answer: any) => void = () => {};
     answers.list_worktrees = new Promise((answer) => (late = answer));
     setUi({ projects_open: true });
+    draw();
+    while (timers.length > 0) timers.shift()!();
     await Promise.resolve();
     escape();
     late({ ok: true, data: { worktrees: [{ path: "/me/website", branch: "late" }], loading: true } });
@@ -710,4 +724,36 @@ describe("the notifications", () => {
     change((v) => (v.notifications.items = []));
     expect([named("EmptyState").map((one) => one.args[0]), pressable(button("notices-clear"))]).toEqual([["No notifications"], false]);
   });
+
+  test("early Escape on an optimistic open cancels core focus and ignores the late echo", async () => {
+    show();
+    let resolveCancel!: (v: any) => void;
+    answers.set_focus = new Promise((r) => (resolveCancel = r));
+    setUi({ notifications_open: true, notifications_pending: true });
+    draw();
+    expect(open()).toEqual(["Notifications"]);
+    // Escape before core echoes focus_widget: "notifications"
+    escape();
+    expect([open(), sent]).toEqual([[], [{ type: "set_focus", widget: "" }]]);
+    // Core's intermediate echo of the original optimistic set_focus arrives
+    change((v) => (v.navigation.focus_widget = "notifications"));
+    draw();
+    expect(open()).toEqual([]);
+    // Cancel finishes and core clears focus
+    change((v) => (v.navigation.focus_widget = ""));
+    resolveCancel({ ok: true });
+    await settled();
+    expect(open()).toEqual([]);
+  });
+});
+
+test("Projects schedules worktree loading from render via cx.timer.after, not from the store hook", async () => {
+  show();
+  setUi({ projects_open: true });
+  // Before render(), nothing was sent from the store follow() callback
+  expect(sent).toEqual([]);
+  draw();
+  expect(timers.length).toBeGreaterThan(0);
+  await settled();
+  expect(sent.some((cmd) => cmd.type === "list_worktrees")).toBe(true);
 });

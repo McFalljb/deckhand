@@ -751,8 +751,9 @@ impl DeckhandApp {
             Does::Command(command) => match script.as_ref().and_then(|_| host::refusal(&command)) {
                 Some(why) => self.toast(Tone::Danger, why, cx),
                 None => {
-                    if let Some(flag) = optimistic_open(&command) {
-                        self.set_ui(flag, true.into(), cx);
+                    if let Some((flag, pending)) = optimistic_open(&command) {
+                        let partial = serde_json::Map::from_iter([(flag.into(), true.into()), (pending.into(), true.into())]);
+                        self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
                     }
                     let origin = script.unwrap_or(deckhand_shell::Origin::Bundled);
                     let id = self.command_of(origin.clone(), &command, After::Nothing, cx);
@@ -1622,20 +1623,21 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
     });
 }
 
-/// The local `ui.*_open` flag that lets a panel or dialog paint on frame 1 while the core command is in flight.
-fn optimistic_open(command: &Value) -> Option<&'static str> {
+/// The local `ui.*_open` and `ui.*_pending` flags that let a panel or dialog paint on frame 1 while the
+/// core command is in flight, and cancel cleanly if dismissed before core echoes back.
+fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
     match command["type"].as_str()? {
         "set_focus" => match command["widget"].as_str()? {
-            "settings" => Some("settings_open"),
-            "notifications" => Some("notifications_open"),
-            "usage" => Some("usage_open"),
-            "fleet" => Some("fleet_open"),
-            "dry_dock" => Some("dry_dock_open"),
+            "settings" => Some(("settings_open", "settings_pending")),
+            "notifications" => Some(("notifications_open", "notifications_pending")),
+            "usage" => Some(("usage_open", "usage_pending")),
+            "fleet" => Some(("fleet_open", "fleet_pending")),
+            "dry_dock" => Some(("dry_dock_open", "dry_dock_pending")),
             _ => None,
         },
         "set_left_tab" => match command["tab"].as_str()? {
-            "all_jobs" | "jobs" => Some("jobs_open"),
-            "mods" => Some("mods_open"),
+            "all_jobs" | "jobs" => Some(("jobs_open", "jobs_pending")),
+            "mods" => Some(("mods_open", "mods_pending")),
             _ => None,
         },
         _ => None,

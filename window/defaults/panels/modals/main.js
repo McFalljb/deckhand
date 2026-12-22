@@ -25,12 +25,17 @@ export function askers(s, name) {
 export default class Modals extends View {
   init(_, cx) {
     this.open = new Set();
+    this.cancelling = new Set();
     this.pages = { projects: new Projects(this, cx), chats: new Chats(this), fleet: new Fleet(this), usage: new Usage(this), notifications: new Notifications(this) };
     for (const name of NAMES) {
       let before = 0;
       const asked = (now) => {
         // by one that did not ask yet: the core may still tell of the focus that was just given back
-        if (now & ~before) this.show(name);
+        if (now & 1) this.cancelling.delete(name);
+        if ((now & 2) && !this.cancelling.has(name) && store.getState().ui[`${name}_pending`] === true) {
+          Promise.resolve().then(() => setUi({ [`${name}_pending`]: null }));
+        }
+        if ((now & ~before) && !(this.cancelling.has(name) && (now & 1) === 0)) this.show(name);
         else if (now === 0) this.end(name);
         before = now;
       };
@@ -53,11 +58,15 @@ export default class Modals extends View {
   /** It is closed, by whomever: its own layer goes, and what asked for it. */
   end(name) {
     if (!this.open.delete(name)) return;
-    const [page, asked] = [this.pages[name], askers(store.getState(), name)];
+    const state = store.getState();
+    const [page, asked, pending] = [this.pages[name], askers(state, name), state.ui[`${name}_pending`] === true];
     page.closed?.();
     page.modal.dismiss();
-    if (asked & 1) setUi({ [`${name}_open`]: null });
-    if (asked & 2) void send({ type: "set_focus", widget: "" });
+    if ((asked & 1) || pending) setUi({ ...(asked & 1 ? { [`${name}_open`]: null } : {}), ...(pending ? { [`${name}_pending`]: null } : {}) });
+    if ((asked & 2) || pending) {
+      if (pending && !(asked & 2)) this.cancelling.add(name);
+      void send({ type: "set_focus", widget: "" }).finally(() => this.cancelling.delete(name));
+    }
   }
 
   /** Closes one for what is done next. The focus is given back before that, which may take it again. */

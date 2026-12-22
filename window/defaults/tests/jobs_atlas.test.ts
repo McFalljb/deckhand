@@ -1832,4 +1832,33 @@ describe("Audit Log", () => {
     await press("log-verdict");
     expect(take()).toEqual([{ type: "adoption_restore", id: "ad1" }, { type: "ledger_check" }]);
   });
+
+  test("Atlas leaves when switching to Mods or focusing a session", async () => {
+    await atlas("overview");
+    expect(store.getState().ui.atlas_open).toBe(true);
+    setUi({ mods_open: true });
+    await settle();
+    expect(store.getState().ui.atlas_open).toBe(false);
+    await atlas("memory");
+    expect(store.getState().ui.atlas_open).toBe(true);
+    slice("sessions", { current: 42 });
+    await settle();
+    expect(store.getState().ui.atlas_open).toBe(false);
+  });
+
+  test("early Close on optimistic Jobs cancels set_left_tab and ignores intermediate all_jobs echo", async () => {
+    let finishCancel!: (v: any) => void;
+    answers.set_left_tab = () => new Promise((r) => (finishCancel = r));
+    await open(Jobs, { jobs_open: true, jobs_pending: true }, { navigation: { left_tab: "sessions" } });
+    expect(isClosed()).toBe(false);
+    await press("jobs-close");
+    expect(take()).toEqual([{ type: "set_left_tab", tab: "sessions", keep_layout: true }]);
+    // Core echoes the original optimistic all_jobs before our cancel runs
+    slice("navigation", { left_tab: "all_jobs" });
+    expect(isClosed()).toBe(true);
+    slice("navigation", { left_tab: "sessions" });
+    finishCancel({ ok: true });
+    await settle();
+    expect(isClosed()).toBe(true);
+  });
 });

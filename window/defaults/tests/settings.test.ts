@@ -49,11 +49,18 @@ function state(kind: string, args: any[]) {
   const initial = { InputState: args[1], TextAreaState: args[1], SelectState: args[2], InlineEditState: args[1] }[kind] ?? "";
   const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
   const self: any = {
-    kind, args, options: [] as any[], current: initial,
+    kind, args,
+    options: kind === "SelectState" ? (args[0] ?? []).map((value: string, i: number) => ({ value, label: args[1]?.[i] ?? value })) : ([] as any[]),
+    current: initial,
     fire: (event: string) => (heard[event] ?? []).forEach((handler) => handler({}, cx)),
     value: () => self.current,
     set_value(value: string) {
       if (typeof value !== "string") throw new Error(`${kind} takes text, not ${typeof value}`);
+      // mirror real GPUI SelectState: unknown values not in options clear selection
+      if (kind === "SelectState" && !self.options.some((opt: any) => opt.value === value)) {
+        self.current = "";
+        return;
+      }
       self.current = value;
       self.fire("change");
     },
@@ -2231,5 +2238,47 @@ describe("what is worked out", () => {
     expect(labels("kt gllry")).toEqual(["Kit Gallery"]);
     expect([labels("  "), labels("zzzq")]).toEqual([[], []]);
     expect(labels("a").length).toBeLessThanOrEqual(40);
+  });
+
+  test("Open in Tool Library from Project Settings keeps the project selected before visiting Tools", async () => {
+    await start({ ...CORE, navigation: { focus_widget: "settings", focus_target: "project_files" } });
+    expect(view.page).toBe("project");
+    await press("project-tools-library");
+    expect([view.page, view.scope.value()]).toEqual(["tools", "1"]);
+  });
+
+  test("a refused edit resets after switching away and back to its page", async () => {
+    await open("atlas");
+    view.turn(cx, { tab: 2 });
+    const refuse = hold("set_pi_path");
+    const save = last(named("InlineEditRow").find((el) => el.args[0] === view.edits.pi_path)!, "on_save");
+    view.edits.pi_path.set_value("relative/pi");
+    save("relative/pi", cx);
+    view.show("appearance", cx);
+    await refuse({ ok: false, error: "must be absolute" });
+    view.show("atlas", cx);
+    expect(view.edits.pi_path.value()).toBe(settings.pi_path);
+  });
+
+  test("early Escape on Settings opened over Atlas cancels in-flight set_focus and ignores late echo", async () => {
+    await start({ ...CORE, navigation: { focus_widget: "atlas", focus_target: "" } });
+    const finishOpen = hold("set_focus");
+    const finishClose = hold("set_focus");
+    setUi({ settings_open: true, settings_pending: true });
+    draw();
+    expect(view.shell.is_open()).toBe(true);
+    // Close before core echoes focus_widget: "settings"
+    view.shell.dismiss();
+    view.closed();
+    await settle();
+    expect(sent.at(-1)).toEqual({ type: "set_focus", widget: "" });
+    expect(view.shell.is_open()).toBe(false);
+    // Late echo of "settings" must not reopen Settings
+    update({ navigation: { focus_widget: "settings", focus_target: "" } });
+    expect(view.shell.is_open()).toBe(false);
+    await finishOpen({ ok: true });
+    update({ navigation: { focus_widget: "", focus_target: "" } });
+    await finishClose({ ok: true });
+    expect(view.shell.is_open()).toBe(false);
   });
 });

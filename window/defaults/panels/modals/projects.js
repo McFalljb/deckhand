@@ -37,6 +37,7 @@ export class Projects {
     this.chosen = 0; // the project whose detail is shown; 0: the core's selected one
     this.git = new Map(); // the checkouts of those that were asked for, by project
     this.turn = 0; // which opening this is: what an earlier one asked for is not wanted any more
+    this.stale = false; // worktrees are asked for from render() so cx.notify() targets Modals
     this.search = InputState.new("Search projects");
     this.search.on("change", (_, cx) => {
       this.limit = PAGE;
@@ -47,15 +48,27 @@ export class Projects {
 
   opened() {
     this.search.focus();
-    const turn = ++this.turn;
-    this.cx.spawn(async (cx) => {
-      // one after the other, for each runs git
-      for (const { project } of this.rows(read(store.getState())).slice(0, ASKED)) if (turn === this.turn) await this.look(cx, project);
+    this.turn++;
+    this.stale = true;
+  }
+
+  /** Starts the worktree scan from render() so `cx.timer.after(0)` owns the Modals view. */
+  arrive() {
+    if (!this.stale) return;
+    this.stale = false;
+    const { turn } = this;
+    this.cx.timer.after(0, (cx) => {
+      if (turn !== this.turn || !this.modal.is_open()) return;
+      cx.spawn(async (cx) => {
+        // one after the other, for each runs git
+        for (const { project } of this.rows(read(store.getState())).slice(0, ASKED)) if (turn === this.turn) await this.look(cx, project);
+      });
     });
   }
 
   closed() {
     this.turn++;
+    this.stale = false;
     this.prompt.modal.dismiss();
     this.chosen = 0;
     this.search.set_value("");
@@ -188,6 +201,7 @@ export class Projects {
   }
 
   draw() {
+    this.arrive();
     const { items, selected, folders, forget } = this.state.value;
     const rows = this.rows(this.state.value);
     const shown = rows.find(({ project }) => project.id === (this.chosen || selected)) ?? rows[0];

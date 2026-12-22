@@ -121,6 +121,7 @@ export default class Settings extends View {
     this.pointGen = 0; // of where the core is told to have its focus
     /** @type {string | undefined} */
     this.pointed = undefined; // where it was told to, until it answers
+    this.priorFocus = ""; // the core's focus when Settings opened, so early Escape still cancels in-flight set_focus("settings")
 
     // drawn again when any of these changes, while it is open: closed they are all null
     const shown = (select) => watch((s) => (isOpen(s) || this.shell.is_open() ? select(s) : null));
@@ -323,12 +324,12 @@ export default class Settings extends View {
       this.up = true;
       this.openGen += 1;
       this.planFor = this.planTarget.id;
+      this.priorFocus = s.navigation?.focus_widget ?? "";
       this.sync(s, true);
-      if (this.page === "tools" || this.page === "safety") this.offerScopes(s);
+      this.offerScopes(s);
       this.shell.open();
     } else if (was !== this.where) {
       this.sync(s);
-      if (this.page === "tools" || this.page === "safety") this.offerScopes(s);
     }
     // the core gathers what the pages show (models, skills, plugins, subagents) only while it has its focus here
     if (now.widget === "shortcuts" || (opens && (this.pointed ?? (focused(s) ? "settings" : "")) === "")) this.point("settings");
@@ -364,10 +365,13 @@ export default class Settings extends View {
     this.search.set_value("");
     this.finder.set_value("");
     const now = store.getState();
-    if (now.ui?.settings_open) setUi({ settings_open: false });
-    const otherFocus = Boolean(now.navigation?.focus_widget) && !focused(now);
-    if (!otherFocus && (this.pointed ?? (focused(now) ? "settings" : "")) !== "") this.point("");
+    const pending = now.ui?.settings_pending === true;
+    if (now.ui?.settings_open || pending) setUi({ settings_open: false, ...(pending ? { settings_pending: null } : {}) });
+    const nowFocus = now.navigation?.focus_widget ?? "";
+    const otherFocus = Boolean(nowFocus) && !focused(now) && nowFocus !== this.priorFocus;
+    if (!otherFocus && ((this.pointed ?? (focused(now) ? "settings" : "")) !== "" || pending)) this.point("");
     else if (otherFocus && this.pointed === "settings") this.pointed = undefined;
+    this.priorFocus = "";
   }
 
   /** Tells the core to have its focus on Settings, or on nothing. Its answer comes after the change it made. */
@@ -470,7 +474,10 @@ export default class Settings extends View {
       if (!result.ok && !result.needs_confirmation && !dealt) toast(result.error || "The core refused it", "danger");
       if (!here) return;
       if (result.ok) then?.(result.data ?? {}, cx);
-      else this.sync(store.getState(), true);
+      else {
+        this.synced = {};
+        this.sync(store.getState(), true);
+      }
       this.refresh();
       cx.notify();
     });

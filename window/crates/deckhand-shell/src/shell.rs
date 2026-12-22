@@ -948,7 +948,7 @@ impl Shell {
     /// What is in `node`, as large as the place it is given.
     fn content(&self, node: &Node, fixed: bool, cx: &Context<Self>) -> Option<AnyElement> {
         Some(match node.kind() {
-            Kind::Slot(slot) if node.stack => div().relative().size_full().children(self.stacked(slot, cx)?).into_any_element(),
+            Kind::Slot(slot) if node.is_stacked() => div().relative().size_full().children(self.stacked(slot, cx)?).into_any_element(),
             Kind::Slot(slot) => self.slot(slot, fixed, cx)?,
             Kind::Row(nodes) => {
                 let line = || div().flex_none().w(px(1.)).h_full().bg(cx.kit().palette().border.subtle.hsla()).into_any_element();

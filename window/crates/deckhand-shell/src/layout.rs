@@ -40,9 +40,10 @@ pub struct Node {
     /// It stays there while `when` is not so, this large: the panel in it draws what fits.
     collapsed_size: Option<f32>,
     /// The panels of its slot are each over the last, as large as the slot, not below each other. It
-    /// needs a size or `grow`: nothing in it says how large it is.
+    /// needs a size or `grow`: nothing in it says how large it is. When omitted, `work` defaults to true
+    /// so user layouts without `"stack"` keep the workspace at full height under Jobs/Mods/Atlas.
     #[serde(default)]
-    pub stack: bool,
+    stack: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize)]
@@ -71,6 +72,11 @@ impl Node {
             (_, Some(row), _) => Kind::Row(row),
             (.., column) => Kind::Column(column.as_deref().unwrap_or_default()),
         }
+    }
+
+    /// Whether this slot stacks its panels over each other instead of dividing height.
+    pub fn is_stacked(&self) -> bool {
+        self.stack.unwrap_or_else(|| matches!(self.kind(), Kind::Slot("work")))
     }
 
     /// `look` finds a field by its path.
@@ -129,7 +135,7 @@ impl Node {
         if self.collapsed_size.is_some_and(|size| size <= 0. || self.when.is_none()) {
             return Err("a `collapsed_size` is more than 0, and for a node with a `when`".into());
         }
-        if self.stack && self.slot.is_none() {
+        if self.stack.is_some() && self.slot.is_none() {
             return Err("a `stack` is for a `slot`".into());
         }
         match &self.size {
@@ -279,6 +285,15 @@ mod tests {
         let open = |is: bool| move |_: &str| Some(Value::Bool(is));
         assert_eq!([true, false].map(|is| node(json!({})).room(&open(is))), [Some(Some(280.)), None]);
         assert_eq!([true, false].map(|is| node(json!({"collapsed_size": 48})).room(&open(is))), [Some(Some(280.)), Some(Some(48.))]);
+    }
+
+    #[test]
+    fn work_slot_stacks_by_default_unless_explicitly_disabled() {
+        let parse = |v: Value| serde_json::from_value::<Node>(v).unwrap().is_stacked();
+        assert!(parse(json!({"slot": "work"})));
+        assert!(!parse(json!({"slot": "work", "stack": false})));
+        assert!(!parse(json!({"slot": "sidebar"})));
+        assert!(parse(json!({"slot": "sidebar", "stack": true})));
     }
 
     #[test]

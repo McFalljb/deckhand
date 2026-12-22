@@ -1,56 +1,127 @@
-// The session on screen: what it is, what can be done with it, and what its agents ask and run.
+// What is in front: the document, or the session with what its agents ask and run.
 
 import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRow, Row, Stack, StatusPill, Switch, Text } from "deckhand-ui";
 import { run, setUi, toast } from "deckhand";
-import { ENDS, actionsOf, badgeText, entriesOf, factsOf, harnessIcon, harnessName, isDone, isTodos, panelTitle, processName, rowTone, statusOf } from "./model.js";
+import { meter } from "./meter.js";
+import {
+  ENDS, actionsOf, badgeText, crewCount, crewFacts, crewOf, crewState, elapsedOf, entriesOf, factsOf, fillTone, harnessIcon, harnessName, inFront, isDone, metaOf, nameOf, panelKind, panelTitle, panesOf,
+  processName, rowTone, shellFacts, shellsOf,
+} from "./model.js";
+import { modPane } from "./mods.js";
 
-/** How many rows of an agent's panel are drawn before the user asks for the rest. */
+/** How many rows of an agent's panel are drawn before the user asks for the rest, and how many runs of its crew. */
 const SHOWN = 6;
+const RUNS_SHOWN = 3;
 /** How much of a task or an output is drawn, from its end. */
-const TEXT_MAX = 4000;
+export const TEXT_MAX = 4000;
+/** The order of an agent's panels. */
+const KINDS = ["todos", "crew", "shells", "other"];
 
-export function sessionTab(view) {
+export function sessionTab(view, cx) {
   const session = view.session.value;
-  if (!session) {
+  const doc = view.doc.value;
+  if (!session && !doc) {
     return EmptyState.new("No session on screen").icon("terminal").description("What a session is, and what its agents ask and run, is shown here.").action(Button.new("session-new").label("New session").variant("primary").on_click(() => run("new_session")));
   }
-  const agents = session.offline ? [] : view.agents.value;
+  const agents = !session || session.offline ? [] : view.agents.value;
+  // over a file of the project's the workers of its agents are out of place
+  const panels = doc && !doc.own ? [] : inFront(agents, session?.tab).flatMap((agent) => (agent.panels ?? []).map((panel) => ({ agent, panel, kind: panelKind(panel) })));
   return Stack.new()
     .spacing("lg")
     .inset("md")
-    .child(heading(view, session))
+    .children(session ? [heading(view, session)] : [])
+    .children(doc ? document(view, doc) : [])
     .children(questions(view, agents))
-    .children(agents.flatMap((agent) => (agent.panels ?? []).map((panel) => panelGroup(view, agent, panel))))
-    .child(view.group("details", "Details", null, details(view, session)))
-    .children(session.dock ? [dock(view, session.dock)] : [])
-    .children(session.handoff?.length > 0 ? [handoff(view, session.handoff)] : []);
+    .children(KINDS.flatMap((kind) => panels.filter((one) => one.kind === kind).map(({ agent, panel }) => GROUPS[kind](view, cx, agent, panel))))
+    .children(outline(view))
+    .children(doc ? tools(view) : [])
+    .children(session?.dock ? [dock(view, session.dock)] : [])
+    .children(session?.handoff?.length > 0 ? [handoff(view, session.handoff)] : [])
+    .children(panesOf(view.mods.value ?? []).map((pane) => modPane(view, pane)))
+    .children(session ? [view.group("details", "Details", null, details(view, session))] : []);
 }
 
 function heading(view, session) {
-  const [tone, status] = session.offline ? ["neutral", "Offline"] : statusOf(session);
   const local = session.machine === "" && session.cwd !== "";
-  const waiting = view.needing.value ?? 0;
   // a session is read once each of its unread tabs is, and unread by the tab on screen
   const unseen = view.unseen.value ?? [];
   const read = unseen.length > 0;
   const mark = () => (read ? unseen : [session.tab]).forEach((tab_id) => view.send({ type: "set_unread", tab_id, unread: !read }));
-  const act = (id, icon, label, on_click) => IconButton.new(id, icon, label).on_click(on_click);
+  const act = (id, icon, label, on_click) => IconButton.new(id, icon, label).size("sm").variant("ghost").on_click(on_click);
+  // ("tree" is the Explorer over the session's own panes: panels/ide/model.js)
+  const files = () => setUi(view.ide.value ? { ide_open: false } : { ide_open: true, ide_tab: "tree" });
   return Stack.new()
-    .spacing("sm")
-    .child(Row.new().spacing("sm").child(Icon.new(harnessIcon(session.harness))).child(Text.new(session.title).weight("semibold").flex_1().min_w_0()).child(StatusPill.new(/** @type {any} */ (tone), status)))
+    .spacing("xs")
     .child(
       Row.new()
-        .spacing("xs")
-        .child(act("session-ide", "file-text", view.ide.value ? "Close the IDE" : "Open the IDE", () => setUi({ ide_open: !view.ide.value })).selected(view.ide.value === true).disabled(!local))
+        .spacing("xxs")
+        .child(Text.new(session.title).weight("medium").flex_1().min_w_0())
+        .child(act("session-ide", "file-text", view.ide.value ? "Close the files" : "Show the files", files).selected(view.ide.value === true).disabled(!local))
         .child(act("session-copy", "copy", "Copy the folder's path", (_, cx) => {
           cx.write_to_clipboard(session.cwd);
           toast("Path copied", "success");
         }).disabled(session.cwd === ""))
         .child(act("session-reveal", "folder-open", "Show the folder in Finder", () => view.send({ type: "reveal_in_finder", path: session.cwd })).disabled(!local))
-        .child(act("session-read", read ? "check" : "bell", read ? "Mark read" : "Mark unread", mark).disabled(!read && !session.marks))
-        .when(waiting > 0, (el) => el.child(Button.new("session-next").label(`Needs you: ${waiting}`).size("sm").on_click(() => run("next_needing_you")))),
+        .child(act("session-read", read ? "check" : "bell", read ? "Mark read" : "Mark unread", mark).disabled(!read && !session.marks)),
     )
     .when(session.offline, (el) => el.child(Text.new(`${session.machine} is offline. Connect it again to see what runs now.`).size("sm").ink("muted").wrap()));
+}
+
+// ---- a document ----
+
+function document(view, { name, kind, dirty, open, unsaved }) {
+  return [
+    Stack.new()
+      .spacing("xxs")
+      .child(
+        Row.new()
+          .spacing("sm")
+          .child(Icon.new(kind === "markdown" ? "book-open" : kind === "changes" ? "replace" : "file-text").size("sm").ink("muted"))
+          .child(Text.new(name).weight("medium").flex_1().min_w_0())
+          .when(dirty, (el) => el.child(Badge.new("Modified").tone("accent"))),
+      )
+      .when(open > 0, (el) => el.child(Text.new(`${open} open · ${unsaved} unsaved`).size("sm").ink("muted"))),
+  ];
+}
+
+/** The outline of the document in front: a click goes to its line. */
+function outline(view) {
+  const symbols = view.outline.value ?? [];
+  const { tab } = view.session.value ?? { tab: view.doc.value?.id };
+  if (symbols.length === 0) return [];
+  return [
+    view.group("outline", "Outline", symbols.length, [
+      Stack.new().children(
+        symbols.map(({ name, line, depth }) =>
+          Row.new()
+            .spacing("sm")
+            .inset("xs", "xxs")
+            .label(`${name}, line ${line}`)
+            .on_click(() => view.send({ type: "goto", tab_id: view.doc.value?.id ?? tab, line }))
+            .child(Text.new(name).size("sm").ink(depth > 0 ? "secondary" : "primary").flex_1().min_w_0().pl(12 * Math.min(depth ?? 0, 4)))
+            .child(Text.new(String(line)).size("xs").ink("muted").mono()),
+        ),
+      ),
+    ]),
+  ];
+}
+
+/** The tools that are on where the document is. */
+function tools(view) {
+  const on = view.tools.value ?? [];
+  if (on.length === 0) return [];
+  return [
+    view.group("tools", "Project tools", on.length, [
+      ...on.map((tool) =>
+        Row.new()
+          .spacing("sm")
+          .inset("xs", "xxs")
+          .child(Text.new(tool.name || tool.id).size("sm").flex_1().min_w_0())
+          .when(Boolean(tool.here.source), (el) => el.child(Text.new(tool.here.source).size("xs").ink("muted"))),
+      ),
+      Row.new().child(Button.new("tools-manage").label("Project tools…").size("sm").variant("ghost").on_click(() => run("show_tools"))),
+    ]),
+  ];
 }
 
 function details(view, session) {
@@ -79,22 +150,32 @@ export const muteSwitch = (view, tab, muted) => Switch.new(`mute-${tab}`).label(
 function questions(view, agents) {
   const all = agents.flatMap((agent) => (agent.action_items ?? []).map((item) => ({ agent, item })));
   if (all.length === 0) return [];
-  return [view.group("questions", "Action items", all.filter(({ item }) => item.status === "open").length, all.map(({ agent, item }) => question(view, agent, item)))];
+  return [view.group("questions", "Action items", `${all.filter(({ item }) => item.status === "open").length} open`, all.map(({ agent, item }) => question(view, agent, item)))];
 }
 
+/** What a question's draft is kept by: another revision of it is another question. */
+export const fieldOf = (agent, item) => `item-${agent.tab}-${item.id}-${item.rev}`;
+
+/** The answer that waits for the agent, if one does. */
+export const queuedOf = (view, agent, item) => view.queued.value?.[`${agent.tab}:${item.id}:${item.rev}`];
+
+/** @param {number[]} selected @returns {import("deckhand").Command} */
+export const answerTo = (agent, item, selected, text) => ({ type: "action_item_answer", tab_id: agent.tab, item_id: item.id, rev: item.rev, selected: selected.length > 0 ? selected : undefined, text: text || undefined });
+
 /**
- * An agent's question. An answer waits for the end of its turn, and until then can be given again: as a
+ * An agent's question, with the short way to answer it: a choice is sent at once. "Answer…" opens all of
+ * it, where nothing goes before Submit. An answer waits for the end of its turn, and until then can be given again: as a
  * whole, so what was chosen and written before goes with every change of it.
  */
 function question(view, agent, item) {
   const key = `${agent.tab}-${item.id}-${item.rev}`;
-  const field = `item-${key}`;
+  const field = fieldOf(agent, item);
   const many = item.mode === "multi";
   const writing = view.writing?.key === field;
   // (as they are when it is sent, not when the field was opened)
-  const queued = () => view.queued.value?.[`${agent.tab}:${item.id}:${item.rev}`];
+  const queued = () => queuedOf(view, agent, item);
   const chosen = () => view.chosen.get(field) ?? new Set(queued()?.selected);
-  const answer = (selected, text) => ({ type: "action_item_answer", tab_id: agent.tab, item_id: item.id, rev: item.rev, selected: selected.length > 0 ? selected : undefined, text: text || undefined });
+  const answer = (selected, text) => answerTo(agent, item, selected, text);
   const picked = () => [...chosen()].sort((a, b) => a - b);
   /** Sends the choice with the note that is seen beside it: the open field's, else the one that waits. */
   const give = (cx, selected) => view.deliver(cx, field, answer(selected, writing ? view.field.value().trim() : queued()?.text));
@@ -109,7 +190,7 @@ function question(view, agent, item) {
   const options = item.options ?? [];
   // hidden from this viewer in part: sent back, it would replace what the user wrote
   const redacted = queued()?.redacted === true;
-  const off = redacted || view.sending;
+  const off = redacted || view.sending || !view.mayAnswer.value;
   const option = ({ label, description }, i) => {
     const on = chosen().has(i);
     // the one choice is the answer, unless a note is being written that goes with it
@@ -122,7 +203,7 @@ function question(view, agent, item) {
   const about = redacted
     ? "This answer has text that is hidden here. Change it on the Mac it was written on."
     : `The agent has not received this answer yet. ${queued() ? "Answer again to change it." : "Another answer replaces it."}`;
-  const write = options.length > 0 ? (note ? "Edit note" : "Add a note") : note ? "Edit answer" : "Reply";
+  const write = options.length > 0 ? (note ? "Edit note" : "Add a note") : note ? "Edit reply" : "Reply";
   return Card.new()
     .child(Text.new(item.title).weight("medium").wrap())
     .when(Boolean(item.context), (el) => el.child(Text.new(item.context).size("sm").ink("secondary").wrap()))
@@ -134,7 +215,8 @@ function question(view, agent, item) {
         .spacing("xs")
         .flex_wrap()
         .when(many, (el) => el.child(Button.new(`answer-${key}`).label("Submit").variant("primary").size("sm").disabled(off || chosen().size === 0).on_click((_, cx) => give(cx, picked()))))
-        .when(!redacted && (item.free_text || item.mode === "open"), (el) => el.child(view.composer(field, write, (text) => answer(picked(), text), note, () => chosen().size > 0)))
+        .when(!off && (item.free_text || item.mode === "open"), (el) => el.child(view.composer(field, write, (text) => answer(picked(), text), note, () => chosen().size > 0)))
+        .child(Button.new(`open-${key}`).label(item.status === "open" ? "Answer…" : "Edit answer…").size("sm").disabled(off).on_click((_, cx) => view.answer.open(cx, agent, item)))
         .child(jump(view, agent.tab, `item-tab-${key}`)),
     );
 }
@@ -143,21 +225,121 @@ const jump = (view, tab, id) => IconButton.new(id, "arrow-right", "Show the tab"
 
 // ---- todos, crew, shells and other panels ----
 
-function panelGroup(view, agent, panel) {
-  const key = `panel-${agent.tab}-${panel.id}`;
-  const entries = entriesOf(panel);
-  const todos = isTodos(panel);
-  const done = entries.filter(({ row }) => isDone(row));
-  const listed = todos ? entries.filter(({ row }) => !isDone(row)) : entries;
-  const whole = view.has(`all:${key}`);
-  const shown = whole ? entries : todos ? listed : listed.slice(0, SHOWN);
-  const hidden = entries.length - (todos ? listed : listed.slice(0, SHOWN)).length;
-  const more = whole ? "Show fewer" : todos ? `Show ${done.length} completed` : `Show all ${entries.length}`;
-  return view.group(key, panelTitle(panel), listed.length, [
-    ...(todos && entries.length > 0 ? [Text.new(`${done.length} of ${entries.length} done`).size("sm").ink("muted")] : []),
-    ...shown.map((entry) => panelRow(view, agent, panel, entry)),
-    ...(hidden > 0 ? [Row.new().child(Button.new(`all-${key}`).label(more).size("sm").variant("ghost").on_click((_, cx) => view.toggle(cx, `all:${key}`)))] : []),
-  ]);
+/** The button that shows the rest of a long list, and puts it away again. */
+const more = (view, key, label) => Row.new().child(Button.new(`all-${key}`).label(label).size("sm").variant("ghost").on_click((_, cx) => view.toggle(cx, `all:${key}`)));
+
+const groupKey = (agent, panel) => `panel-${agent.tab}-${panel.id}`;
+
+const GROUPS = {
+  todos(view, cx, agent, panel) {
+    const key = groupKey(agent, panel);
+    const entries = entriesOf(panel);
+    const open = entries.filter(({ row }) => !isDone(row));
+    const done = entries.length - open.length;
+    const whole = view.has(`all:${key}`);
+    return view.group(key, panelTitle(panel), `${done}/${entries.length}`, [
+      ...(entries.length > 0 ? [meter(cx, done / entries.length, "success")] : []),
+      ...(whole ? entries : open).map((entry) => panelRow(view, agent, panel, entry)),
+      ...(done > 0 ? [more(view, key, `${whole ? "Hide" : "Show"} ${done} completed`)] : []),
+    ]);
+  },
+
+  crew(view, cx, agent, panel) {
+    const key = groupKey(agent, panel);
+    const { runs, more: lines } = crewOf(panel);
+    const whole = view.has(`all:${key}`);
+    const done = runs.filter(({ row }) => crewState(row)[0] === "success").length;
+    return view.group(key, panelTitle(panel), crewCount(runs), [
+      ...(whole ? runs : runs.slice(0, RUNS_SHOWN)).map((entry) => Card.new().inset("none").spacing("none").children(workers(view, cx, agent, entry))),
+      ...lines.map((line) => Text.new(line).size("sm").ink("muted").wrap()),
+      ...(runs.length > RUNS_SHOWN ? [more(view, key, whole ? "Show fewer" : `View all ${runs.length}${done > 0 ? ` · ${done} done` : ""}`)] : []),
+    ]);
+  },
+
+  shells(view, _cx, agent, panel) {
+    const { shells, rest } = shellsOf(panel);
+    return view.group(groupKey(agent, panel), panelTitle(panel), shells.length, [Stack.new().children([...shells.map((entry) => shell(view, agent, entry)), ...rest.map((entry) => panelRow(view, agent, panel, entry))])]);
+  },
+
+  other(view, _cx, agent, panel) {
+    const key = groupKey(agent, panel);
+    const entries = entriesOf(panel);
+    const whole = view.has(`all:${key}`);
+    return view.group(key, panelTitle(panel), entries.length, [
+      ...(whole ? entries : entries.slice(0, SHOWN)).map((entry) => panelRow(view, agent, panel, entry)),
+      ...(entries.length > SHOWN ? [more(view, key, whole ? "Show fewer" : `Show all ${entries.length}`)] : []),
+    ]);
+  },
+};
+
+/** A run and, under it, its steps. */
+const workers = (view, cx, agent, entry) => [worker(view, cx, agent, entry), ...entry.steps.flatMap((step) => workers(view, cx, agent, step))];
+
+/** One worker: who, for how long, how it is and what it works on. A click opens its details. */
+function worker(view, cx, agent, { key, row }) {
+  const name = nameOf(row);
+  const { used, limit, ratio } = crewFacts(row);
+  const [tone, status] = crewState(row);
+  const elapsed = elapsedOf(row);
+  const meta = metaOf(row);
+  const tight = ratio >= 0.8;
+  return Row.new()
+    .label(`Details for ${name}`)
+    .inset("sm")
+    .pl(8 + 16 * Math.min(row.indent ?? 0, 4))
+    .align("start")
+    .on_click((_, cx) => view.inspect(cx, `${agent.tab}:${key}`))
+    .child(
+      Stack.new()
+        .flex_1()
+        .min_w_0()
+        .spacing("xs")
+        .child(
+          Row.new()
+            .spacing("sm")
+            .child(Icon.new(harnessIcon(agent.harness)).size("sm"))
+            .child(Text.new(name).weight("medium").flex_1().min_w_0())
+            .when(elapsed !== "", (el) => el.child(Text.new(elapsed).size("xs").ink("muted").mono().flex_none())),
+        )
+        .when(status !== "" || meta !== "", (el) =>
+          el.child(
+            Row.new()
+              .spacing("sm")
+              .when(status !== "", (line) => line.child(StatusPill.new(tone, status)))
+              .when(meta !== "", (line) => line.child(Text.new(meta).size("sm").ink("muted").flex_1().min_w_0())),
+          ),
+        )
+        .when(Boolean(row.subtitle), (el) => el.child(Text.new(row.subtitle).size("sm").ink("secondary")))
+        .when(ratio > 0, (el) =>
+          el.child(
+            Row.new()
+              .spacing("sm")
+              .child(Stack.new().flex_1().min_w_0().child(meter(cx, ratio, fillTone(ratio))))
+              .child(Text.new(`${used} / ${limit}`).size("xs").ink(tight ? /** @type {any} */ (fillTone(ratio)) : "muted").mono().flex_none()),
+          ),
+        ),
+    );
+}
+
+/** One background shell: its command, and how it is. A click opens its details. */
+function shell(view, agent, entry) {
+  const { command, status, tone, runtime, watching } = shellFacts(entry);
+  const caption = [status, runtime, watching].filter(Boolean).join(" · ");
+  return Row.new()
+    .label(`Details for ${command}`)
+    .spacing("sm")
+    .inset("xs")
+    .align("start")
+    .on_click((_, cx) => view.inspect(cx, `${agent.tab}:${entry.key}`))
+    .child(Icon.new("terminal").size("sm").ink(tone === "neutral" ? "muted" : tone).mt(3))
+    .child(
+      Stack.new()
+        .flex_1()
+        .min_w_0()
+        .spacing("xxs")
+        .child(Text.new(command).size("sm").mono())
+        .when(caption !== "", (el) => el.child(Text.new(caption).size("sm").ink(tone === "warning" ? "warning" : "muted"))),
+    );
 }
 
 function panelRow(view, agent, panel, { key: entry, row, notes }) {
@@ -197,12 +379,13 @@ function opened(view, agent, panel, key, row, notes, facts, actions) {
           .flex_wrap()
           .children(
             actions.map((action) =>
-              action.prompt
+              action.prompt && view.mayAct.value
                 ? view.composer(`row-${key}-${action.id}`, action.label, (text) => act(action, { text }))
                 : Button.new(`row-${key}-${action.id}`)
                     .label(action.asks ? `${action.label}…` : action.label)
                     .size("sm")
                     .variant(ENDS.has(action.id) ? "danger" : "secondary")
+                    .disabled(!view.mayAct.value)
                     .on_click(() => view.send(act(action))),
             ),
           ),

@@ -1,6 +1,6 @@
 // The bell's feed, newest first, and which browsers can show this desk.
 
-import { Button, EmptyState, IconButton, Row, Stack, StatusPill, Text } from "deckhand-ui";
+import { Button, Divider, EmptyState, IconButton, Row, Stack, StatusPill, Text } from "deckhand-ui";
 import { run } from "deckhand";
 import { clock, kindOf } from "./model.js";
 
@@ -12,7 +12,7 @@ export function notificationsTab(view) {
   const unread = view.unread.value;
   const web = webStatus(view);
   if (notices.length === 0) {
-    return Stack.new().size_full().spacing("md").inset("md").children(web).child(EmptyState.new("No notifications").icon("bell").description("What agents and jobs finish, and what they need, is listed here."));
+    return Stack.new().size_full().spacing("md").inset("md").children(web).child(EmptyState.new("No notifications").icon("bell").description("What agents and jobs finish, and what they need, is listed here.")).children(webFooter(view));
   }
   const all = view.has("all:notices");
   return Stack.new()
@@ -30,7 +30,14 @@ export function notificationsTab(view) {
         .child(Button.new("sessions-read").label("Mark all sessions as read").size("sm").variant("ghost").on_click(() => view.send({ type: "mark_all_read" }))),
     )
     .child(Stack.new().spacing("xs").children((all ? notices : notices.slice(0, SHOWN)).map((notice) => row(view, notice))))
-    .when(!all && notices.length > SHOWN, (el) => el.child(Button.new("notices-all").label(`Show all ${notices.length}`).variant("ghost").on_click((_, cx) => view.toggle(cx, "all:notices"))));
+    .when(!all && notices.length > SHOWN, (el) => el.child(Button.new("notices-all").label(`Show all ${notices.length}`).variant("ghost").on_click((_, cx) => view.toggle(cx, "all:notices"))))
+    .children(webFooter(view));
+}
+
+/** Where else notifications could go, while they cannot. */
+function webFooter(view) {
+  if (view.web.value?.listening !== false) return [];
+  return [Divider.new(), Text.new("Web access is off. Turn it on to use Web Push on browsers and phones.").size("sm").ink("muted").wrap()];
 }
 
 /**
@@ -72,7 +79,7 @@ function row(view, notice) {
     );
 }
 
-/** Which browsers may show this desk, and the one that does; nothing while web access is off. */
+/** Which browsers may show this desk, and the one that does; nothing while web access is off: the footer says that. */
 function webStatus(view) {
   const { listening, devices, viewer } = view.web.value ?? {};
   if (!listening && !viewer) return [];

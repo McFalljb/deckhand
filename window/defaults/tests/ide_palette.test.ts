@@ -12,7 +12,7 @@ const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const KIT = read("types/deckhand-ui.d.ts");
 const DECKHAND = read("types/deckhand.d.ts");
 const PROTOCOL = read("../../docs/PROTOCOL.md");
-const SCRIPTS = ["ide/main.js", "ide/model.js", "overlays/main.js", "overlays/model.js"];
+const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/checkouts.js", "overlays/main.js", "overlays/model.js"];
 const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
 const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
@@ -116,8 +116,10 @@ function state(kind: string, args: any[]) {
 }
 
 const timers = new Set<() => void>();
+let copied = "";
 const cx = {
   notify() {},
+  write_to_clipboard: (text: string) => void (copied = text),
   stop_propagation() {},
   spawn: (body: any) => body(cx),
   timer: {
@@ -305,7 +307,7 @@ describe("the explorer", () => {
   test("the header names the checkout, closes, and has the tab `ui` says", async () => {
     await open();
     expect(named("Text", "deckhand")).toHaveLength(1);
-    expect(named("StatusPill").map((one) => one.args[1])).toEqual(["main"]);
+    expect(last(button("ide-checkout"), "label")).toBe("main");
     const tabs = () => named("Tabs", "ide-tabs")[0];
     expect(tabs().args[1]).toEqual(["Explorer", "Changes 3", "Search"]);
     last(tabs(), "on_select")(2, cx);
@@ -358,13 +360,188 @@ describe("the explorer", () => {
     expect(titles()).toEqual(["Reading the files…"]);
     show({ files: { ...FILES, visible: [], filter: "zzz" } });
     expect(titles()).toEqual(["No file matches “zzz”"]);
-    show({ desk: { ...VIEWS.desk, left_tab: "jobs" } });
-    press("files-show");
-    expect(sent.at(-1)).toEqual({ type: "set_left_tab", tab: "files", keep_layout: true });
     show(NOTHING);
     expect(titles()).toEqual(["No project is open"]);
     press("ide-add");
     expect(store.getState().ui.new_menu_open).toBe(true);
+  });
+});
+
+describe("the explorer beside a session", () => {
+  // the core streams its tree for its Files tab alone, and that tab puts the project's files in the session's place
+  const DESK = { ...VIEWS.desk, left_tab: "sessions", current_session: 7 };
+  const { visible, ...REST } = FILES;
+  const BESIDE = { ...VIEWS, desk: DESK, files: { ...REST, root: "" } };
+  const DIRS: Record<string, any[]> = {
+    [REPO]: [{ name: "src", kind: "dir" }, { name: "README.md", kind: "file" }, { name: "out.log", kind: "file", ignored: true }],
+    [`${REPO}/src`]: [{ name: "core", kind: "dir" }, { name: "main.rs", kind: "file" }],
+    [`${REPO}/src/core`]: [{ name: "a.odin", kind: "file" }],
+    "/work/site": [{ name: "index.html", kind: "file" }],
+  };
+  const open = async (views: any = BESIDE) => {
+    answers.list_dir = ({ path, since }) => (since === path ? { ok: true, data: { path, hash: path, same: true } } : DIRS[path] ? { ok: true, data: { path, hash: path, entries: DIRS[path] } } : { ok: false, error: "no such folder" });
+    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    start(Ide, { ide_open: true, ide_tab: "tree" }, views);
+    await settle();
+  };
+  const listed = () => named("Row").map((one) => last(one, "label")).filter(Boolean);
+  const click = async (label: string) => (last(row(label), "on_click")({}, cx), settle());
+
+  test("lists the folders itself, and leaves the core's left tab as it is", async () => {
+    await open();
+    expect(sent[0]).toEqual({ type: "list_dir", path: REPO, ignored: true });
+    expect(listed()).toEqual(["src, folder", "README.md", "out.log"]);
+    await click("src, folder");
+    await click("core, folder");
+    expect(listed()).toEqual(["src, folder", "core, folder", "a.odin", "main.rs", "README.md", "out.log"]);
+    await click("README.md");
+    expect(sent.at(-1)).toEqual({ type: "open_file", path: `${REPO}/README.md`, preview: true });
+    await click("src, folder");
+    expect(listed()).toEqual(["src, folder", "README.md", "out.log"]);
+    await click("src, folder"); // what was open in it is closed too
+    press("files-collapse");
+    expect(listed()).toHaveLength(3);
+    expect(["set_left_tab", "files_expand", "files_collapse_all", "explorer_page"].flatMap(of)).toEqual([]);
+    // the tab leads back to this one, not to the name that turns the core's on
+    last(named("Tabs", "ide-tabs")[0], "on_select")(0, cx);
+    expect(store.getState().ui.ide_tab).toBe("tree");
+  });
+
+  test("asks again with what it knows, and at once after a change of its own", async () => {
+    await open();
+    sent.length = 0;
+    press("files-refresh");
+    await settle();
+    expect(of("list_dir")).toEqual([{ type: "list_dir", path: REPO, ignored: true, since: REPO }]);
+    expect(listed()).toHaveLength(3);
+    sent.length = 0;
+    press("files-new-folder");
+    view.name.set_value("lib");
+    view.name.fire("submit");
+    await settle();
+    expect(sent.map((one) => one.type).slice(0, 2)).toEqual(["create_dir", "list_dir"]);
+  });
+
+  test("the filter finds files in all of the checkout, and an older answer is dropped", async () => {
+    await open();
+    const waiting: ((said: any) => void)[] = [];
+    answers.find_files = () => new Promise((done) => waiting.push(done));
+    view.filter.set_value("a");
+    await typed();
+    view.filter.set_value("a.od");
+    await typed();
+    expect([of("find_files").map(({ root, query }) => [root, query]), titles(), of("set_files_filter")]).toEqual([[[REPO, "a"], [REPO, "a.od"]], ["Reading the files…"], []]);
+    waiting[1]({ ok: true, data: { paths: ["src/core/a.odin"], more: true } });
+    waiting[0]({ ok: true, data: { paths: ["README.md"] } });
+    await settle();
+    expect([listed(), named("Text", "There are others: use more words").length]).toEqual([["a.odin"], 1]);
+    expect(named("Text", "src/core/a.odin")).toHaveLength(1);
+    // a cold index is asked again
+    view.filter.set_value("zzz");
+    await typed();
+    waiting[2]({ ok: true, data: { loading: true } });
+    await settle();
+    await typed();
+    waiting[3]({ ok: true, data: { paths: [] } });
+    await settle();
+    expect(titles()).toEqual(["No file matches “zzz”"]);
+    view.filter.set_value("");
+    await typed();
+    expect(listed()).toHaveLength(3);
+  });
+
+  test("another checkout is another tree; what cannot be read says why", async () => {
+    await open();
+    await click("src, folder");
+    show({ files: { ...BESIDE.files, worktrees: [{ path: "/work/site", branch: "gh-pages", current: true }] } });
+    await settle();
+    expect([listed(), last(button("ide-checkout"), "label")]).toEqual([["index.html"], "gh-pages"]);
+    show({ files: { ...BESIDE.files, worktrees: [{ path: "/work/gone", branch: "x", current: true }] } });
+    await settle();
+    expect([titles(), last(named("EmptyState")[0], "description")]).toEqual([["The files could not be read"], "no such folder"]);
+    // a session in a folder without git is where it says
+    show({ files: { ...BESIDE.files, worktrees: [] }, sessions: { open: [{ ...SESSIONS[0], cwd: "/work/site" }] } });
+    await settle();
+    expect([listed(), button("ide-checkout")]).toEqual([["index.html"], undefined]);
+  });
+
+  test("ignored files go and come with the switch", async () => {
+    await open();
+    answers.set_files_hide_ignored = ({ hide }) => (show({ files: { ...BESIDE.files, hide_ignored: hide } }), { ok: true });
+    last(named("Switch", "files-ignored")[0], "on_change")(false, cx);
+    await settle();
+    expect(of("list_dir").at(-1)).toEqual({ type: "list_dir", path: REPO, ignored: false });
+  });
+
+  test("the core's tree is drawn once its Files tab is on, with the same filter", async () => {
+    await open();
+    answers.find_files = () => ({ ok: true, data: { paths: [] } });
+    view.filter.set_value("READ");
+    await typed();
+    show({ desk: { ...DESK, left_tab: "files" }, files: FILES });
+    await settle();
+    expect(of("set_files_filter")).toEqual([{ type: "set_files_filter", text: "READ" }]);
+    expect(listed()).toEqual(["src, folder", "README.md", "out.log"]);
+  });
+});
+
+describe("the checkouts", () => {
+  const TREES = [{ path: REPO, branch: "main", current: true, main: true }, { path: "/work/fix", branch: "fix/parser", dirty: 2, ahead: 1 }, { path: "/work/old", branch: "", missing: true }, { path: "/work/bare", bare: true }];
+  const menu = (which: "menu" | "more" = "menu") => view.checkouts[which];
+  const ids = (which: "menu" | "more" = "menu") => menu(which).items.filter((one: any) => !one.disabled).map((one: any) => one.id);
+  const choose = async (id: string, which: "menu" | "more" = "menu") => {
+    expect([menu(which).shown, ids(which)]).toEqual([true, expect.arrayContaining([id])]);
+    menu(which).shown = false;
+    last(named("CommandPalette", menu(which))[0], "on_run")(id, cx);
+    await settle();
+    return sent.splice(0);
+  };
+  const ask = async (more: any = {}, desk: any = {}) => {
+    start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, desk: { ...VIEWS.desk, current_session: 7, ...desk }, files: { ...FILES, worktrees: TREES, ...more } });
+    await settle();
+    sent.length = 0;
+    press("ide-checkout");
+    await settle();
+  };
+
+  test("the drawer goes to another one", async () => {
+    await ask();
+    const item = (id: string) => menu().items.find((one: any) => one.id === id);
+    expect([item("switch:/work/fix").label, item("switch:/work/fix").detail, item("switch:/work/old").disabled]).toEqual(["fix/parser", "↑1 · 2 changed", true]);
+    expect(menu().items.some((one: any) => one.id.includes("bare") || one.id === `switch:${REPO}`)).toBe(false);
+    expect(await choose("switch:/work/fix")).toEqual([{ type: "files_set_root", path: "/work/fix" }]);
+    await ask({ worktree_switchable: false });
+    expect(ids().filter((id: string) => id.startsWith("switch:"))).toEqual([]);
+  });
+
+  test("a terminal, the changes, a session and the path are of this one", async () => {
+    await ask();
+    const run = async (id: string) => (await ask(), choose(id));
+    expect(await run("terminal")).toEqual([{ type: "new_shell_tab", session: 7, cwd: REPO }]);
+    expect(await run("changes")).toEqual([{ type: "changes_open", session: 7, path: REPO }]);
+    expect(await run("session:pi")).toEqual([{ type: "worktree_session", project_id: 1, path: REPO }]);
+    expect(await run("session:claude")).toEqual([{ type: "new_claude_session", project_id: 1, cwd: REPO }]);
+    expect(await run("reveal")).toEqual([{ type: "reveal_in_finder", path: REPO }]);
+    expect([await run("copy-path"), copied]).toEqual([[], REPO]);
+    expect([await run("copy-branch"), copied]).toEqual([[], "main"]);
+    await ask({}, { current_session: 0 });
+    expect(ids()).not.toContain("terminal"); // it needs a session to be in
+    expect(ids()).not.toContain("session:codex"); // it is not installed
+  });
+
+  test("the same is done in another one without going there", async () => {
+    await ask();
+    expect(ids().filter((id: string) => id.startsWith("more:"))).toEqual(["more:/work/fix"]);
+    expect(await choose("more:/work/fix")).toEqual([]);
+    expect(await choose("terminal", "more")).toEqual([{ type: "new_shell_tab", session: 7, cwd: "/work/fix" }]);
+  });
+
+  test("the core is asked for them where its view has none", async () => {
+    answers.list_worktrees = () => ({ ok: true, data: { worktrees: TREES.map(({ current, ...tree }) => tree) } });
+    await ask({ worktrees: [], branch: "main" });
+    expect(sent).toEqual([{ type: "list_worktrees", path: REPO }]);
+    expect(ids()).toContain("switch:/work/fix");
+    expect(menu().items.some((one: any) => one.id === `switch:${REPO}`)).toBe(false);
   });
 });
 
@@ -499,6 +676,14 @@ describe("the explorer's files", () => {
     expect(sent).toEqual([{ type: "fs_copy", from: `${REPO}/README.md`, to: `${REPO}/README.md`, unique: true }]);
     expect(toasts).toEqual([["Left out of the copy: .env", "warning"]]);
     expect(button(`file-trash:${REPO}/README.md`)).toBeUndefined();
+  });
+
+  test("a row is shown in Finder, and its path copied", async () => {
+    await open();
+    more("src");
+    press(`file-reveal:${REPO}/src`);
+    press(`file-copy-path:${REPO}/src`);
+    expect([sent, copied]).toEqual([[{ type: "reveal_in_finder", path: `${REPO}/src` }], `${REPO}/src`]);
   });
 
   test("what goes to the Trash can be brought back, until it is in its place", async () => {

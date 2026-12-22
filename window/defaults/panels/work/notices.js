@@ -1,9 +1,11 @@
-// What the work area says over its panes: files an agent read that changed, a newer pi or Claude Code,
-// comments the agent has not got, and what is wrong with the agent in front. Nothing while there is nothing.
+// What the work area says over its panes: that the desk or the session is shown or runs elsewhere, files an
+// agent read that changed, a newer pi or Claude Code, messages of other agents and comments that wait, and
+// what is wrong with the tab in front. Nothing while there is nothing.
 
 import { Button, IconButton, Row, Stack, Text, TextArea, TextAreaState } from "deckhand-ui";
 import { toast, watch } from "deckhand";
-import { isAgent } from "./model.js";
+import { HARNESSES, bytesText, isAgent, isAway, machineOf } from "./model.js";
+import { shallow } from "../../lib/store.js";
 import { send } from "./send.js";
 
 /** @typedef {import("deckhand").Command} Command */
@@ -28,6 +30,9 @@ export class Notices {
     this.reloads = RELOADS.map(([key]) => watch((s) => s.tabs?.[key] ?? null));
     this.pending = watch((s) => s.tabs?.pending_comments ?? 0);
     this.ofSession = watch((s) => s.tabs?.session_comments ?? NONE);
+    this.machine = watch(machineOf, shallow);
+    /** The browser that has the desk now. */
+    this.viewer = watch((s) => s.notifications?.web?.viewer ?? "");
     this.details = ""; // the notice whose details are shown
     this.listing = false; // the comments are shown
     this.editing = 0; // the comment that is being written again
@@ -41,11 +46,43 @@ export class Notices {
   /** @param {any} session @param {any} tab the tab in front */
   render(session, tab) {
     const rows = [
+      ...(session ? this.elsewhere(session) : []),
       ...RELOADS.flatMap(([key, ...words], i) => (this.reloads[i].value ? this.reload(key, this.reloads[i].value, words) : [])),
-      ...(tab ? [...this.ownReload(tab), ...this.warnings(tab), ...this.held(tab)] : []),
+      ...(tab ? [...this.ended(tab), ...this.ownReload(tab), ...this.warnings(tab), ...this.held(tab), ...this.peers(tab)] : []),
       ...(session ? this.comments(session, tab) : []),
     ];
     return rows.length > 0 ? Stack.new().flex_none().spacing("xs").inset("md", "xs").children(rows) : null;
+  }
+
+  // ---- elsewhere ----
+
+  elsewhere(session) {
+    const machine = this.machine.value;
+    const viewer = this.viewer.value;
+    const rows = [];
+    if (viewer) rows.push(line(`Viewed in ${viewer}`).child(act("viewer-take-back", "Take Back", { type: "focus_session", session: session.id })));
+    if (isAway(machine)) {
+      const { no, name, status, action, label } = machine;
+      const again = { offline: "Reconnect", taken: "Take Back" }[status] ?? action;
+      const request = status === "needs_login" ? { type: "machine_login", no } : { type: "machine_connect", no };
+      rows.push(
+        line(`On ${name} · ${(label || status).toLowerCase()}`, "warning")
+          // (what installs or updates it is asked on its own page)
+          .when(["offline", "taken", "needs_login", "refused"].includes(status) && Boolean(again), (row) => row.child(act("machine-again", again, /** @type {Command} */ (request)))),
+      );
+    }
+    return rows;
+  }
+
+  /** Why the process of the tab in front is gone, and how it starts again. */
+  ended(tab) {
+    if (!tab.exit_message) return [];
+    const type = tab.kind === "pi" ? "pi_restart" : "claude_restart";
+    return [
+      line(tab.exit_message, "warning")
+        .when(tab.status === "exited" && isAgent(tab), (row) => row.child(act("exit-restart", "Restart", { type, tab_id: tab.id })))
+        .when(tab.pick_model === true, (row) => row.child(act("exit-restart-model", "Restart with model…", { type, tab_id: tab.id, pick_model: true }).variant("ghost"))),
+    ];
   }
 
   // ---- reloads ----
@@ -112,6 +149,26 @@ export class Notices {
     if (count === 0) return [];
     const words = message || `${plural(count, "message")} from ${who || "Atlas"} waiting`;
     return [line(words).child(act("held-send", "Send now", { type: "claude_held", tab_id: tab.id, op: "send" })).child(act("held-drop", "Drop", { type: "claude_held", tab_id: tab.id, op: "drop" }).variant("ghost"))];
+  }
+
+  /** Messages of other agents to the one in front: who asks and how much. The core never shows what they say. */
+  peers(tab) {
+    return (tab.peer_notices ?? NONE).map(({ mail_id, ask_id, from_tab, from_harness, from_title, awaiting, bytes }) => {
+      const harness = HARNESSES[from_harness] ?? (from_harness || "agent");
+      const from = from_title && from_title !== harness ? `${from_title} (${harness}, tab ${from_tab})` : `${harness} (tab ${from_tab})`;
+      // (newer than the released commands the types are of: inspector/peers.js)
+      const answer = (type) => /** @type {any} */ ({ type, mail_id });
+      return line(`Peer ${ask_id ? "ask" : "message"} from ${from} · ${bytesText(bytes)} · ${awaiting ? "Awaiting approval" : "Queued"}`, awaiting ? "warning" : "secondary")
+        .when(awaiting === true, (row) =>
+          row.child(
+            act(`peer-approve-${mail_id}`, "Approve", answer("peer_approve"))
+              .variant("primary")
+              .disabled(tab.peer_muted === true)
+              .tooltip(tab.peer_muted ? "Unmute this tab before approving" : "The agent gets it once it is ready"),
+          ),
+        )
+        .child(act(`peer-drop-${mail_id}`, "Drop", answer("peer_drop")).variant("ghost"));
+    });
   }
 
   // ---- comments the agent has not got ----

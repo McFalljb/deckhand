@@ -86,7 +86,7 @@ let toasted: any[][];
 let answers: Record<string, any>;
 let pending: Promise<unknown>[];
 
-const cx: any = { notify() {}, spawn: (task: (cx: any) => Promise<unknown>) => void pending.push(task(cx)) };
+const cx: any = { notify() {}, theme: () => ({ colors: { primary: "primary", border: "border" } }), spawn: (task: (cx: any) => Promise<unknown>) => void pending.push(task(cx)) };
 const setUi = (partial: any) => store.setState((s: any) => ({ ui: { ...s.ui, ...partial } }));
 
 /** As src/js/deckhand.js of the shell has it: asks each selector, then its equality, and refreshes. */
@@ -128,6 +128,10 @@ const COMMANDS = new Map([...HOST.matchAll(/^    "([\w.]+)": \{(.*)\};$/gm)].map
 const ACTIONS = new Set([...HOST.slice(HOST.indexOf("type ActionId")).split(";")[0].matchAll(/"(\w+)"/g)].map(([, id]) => id));
 /** What the core's parser takes and its list does not say (`harness_ct`, src/core/claude.odin). */
 const UNLISTED: Record<string, string[]> = { new_claude_tab: ["harness"] };
+/** The commands the panel sends that are newer than that list, with their fields: the core's table has them, for the user here. */
+const SINCE = { peer_approve: ["mail_id"], peer_drop: ["mail_id"], peer_set_mute: ["tab_id", "muted"] };
+const TABLE = readFileSync(`${ROOT}../../src/core/command_table.odin`, "utf8").split("\n");
+for (const [type, fields] of Object.entries(SINCE)) COMMANDS.set(type, fields.map((name) => ({ name, optional: false })));
 
 /** What is wrong with a command, by the core's list. */
 function faults({ type, ...given }: any): string[] {
@@ -217,6 +221,23 @@ async function submit(form: string, title: string) {
 }
 /** What was sent since the last look. */
 const took = () => sent.splice(0);
+/** What the menu that was opened last offers, and what of it can be chosen. */
+const items = () => work.menus.palette.options as any[];
+const offered = () => items().filter((one) => !one.disabled).map((one) => one.id);
+/** Runs an entry of the open menu. */
+async function run(entry: string) {
+  last(named("CommandPalette")[0], "on_run")(entry, cx);
+  work.menus.palette.shown = false;
+  await settle();
+}
+/** Opens the menu of a button and chooses from it. */
+async function pick(id: string, entry: string) {
+  await press(id);
+  expect([work.menus.palette.shown, offered()]).toEqual([true, expect.arrayContaining([entry])]);
+  await run(entry);
+}
+/** The tabs in front, as they are called. */
+const inFront = () => named("Row").map((one) => String(last(one, "label") ?? "")).filter((said) => said.endsWith(", in front")).map((said) => said.replace(", in front", ""));
 
 beforeEach(() => {
   [sent, wrong, ran, toasted, pending, answers] = [[], [], [], [], [], {}];
@@ -250,6 +271,10 @@ describe("the panel's files", () => {
     expect(faults({ type: "close_tab", tab_id: 1 })).toEqual([]);
     expect(faults({ type: "no_such" })).toEqual(["no command no_such"]);
     expect(faults({ type: "close_tab", tab: 1 })).toEqual(["close_tab without tab_id", "close_tab with tab: 1"]);
+    for (const [type, fields] of Object.entries(SINCE)) {
+      const row = TABLE.find((line) => line.includes(`type = "${type}"`))!;
+      expect([type, row.includes("who = .User_Here"), fields.every((name) => row.match(/args = "(.*?)"/)![1].includes(name))]).toEqual([type, true, true]);
+    }
   });
 });
 
@@ -307,14 +332,14 @@ describe("what a tab shows", () => {
 describe("the panes", () => {
   test("one pane fills the area and has no controls of a split", () => {
     expect(box("pane-1")).toBeDefined();
-    expect(["close-pane-1", "zoom-1"].filter(has)).toEqual([]);
+    expect(named("Panel")).toEqual([]); // it is on the window's own ground
     expect(draw().some((one) => String(last(one, "id")).startsWith("split-"))).toBe(false);
   });
 
   test("a session that never split has one pane, and one without tabs says so", async () => {
     put({ panes: {} });
     expect(named("Surface").map((one) => one.args[0])).toEqual(["tab-70"]);
-    await press("new-shell-0");
+    await pick("new-tab-0", "shell");
     expect(took()).toEqual([{ type: "new_shell_tab", session: 7 }]);
     put({ tabs: { items: [] } });
     await press("empty-shell");
@@ -332,29 +357,36 @@ describe("the panes", () => {
     expect(shares("split-51")).toEqual([0.3, 0.7]);
     // each strip has the tabs of its own pane
     for (const [pane, titles] of [[1, ["Fix the release", "zsh"]], [2, ["localhost"]], [3, ["PLAN.md"]]] as const) {
-      expect(last(box(`tabs-${pane}`), "children").map((one: any) => String(last(all(one).find((it) => last(it, "label"))!, "label")))).toEqual([...titles]);
+      expect(last(box(`tabs-${pane}`), "children").map((one: any) => String(last(all(one).find((it) => last(it, "label"))!, "label")).replace(", in front", ""))).toEqual([...titles]);
     }
   });
 
   test("splitting, zooming and closing a pane name that pane", async () => {
-    await press("header-split-h");
-    await press("header-split-v");
+    await pick("session-menu", "split-right");
+    await pick("session-menu", "split-down");
     expect(took()).toEqual([{ type: "split_pane", direction: "right", pane: 1 }, { type: "split_pane", direction: "down", pane: 1 }]);
+    expect(offered()).not.toContain("zoom"); // of one pane
+    await press("tab-menu-1");
+    expect(items().map((one) => one.id)).not.toContain("close-pane");
     putPanes({ ...SPLIT, focused: 2 });
-    await press("header-split-h");
-    await press("pane-3-split-v");
-    await press("zoom-3");
-    await press("close-pane-2");
+    await pick("session-menu", "split-right");
+    await pick("tab-menu-3", "split-down"); // its only tab stays: a shell goes beside it
+    await pick("tab-menu-3", "zoom");
+    await pick("tab-menu-2", "close-pane");
     expect(took()).toEqual([
       { type: "split_pane", direction: "right", pane: 2 }, { type: "split_pane", direction: "down", pane: 3 }, { type: "zoom_pane", pane: 3, zoom: true }, { type: "close_pane", pane: 2 },
     ]);
   });
 
   test("a zoomed pane is alone until it is not", async () => {
-    putPanes({ ...SPLIT, zoomed: 3 });
+    putPanes({ ...SPLIT, focused: 3, zoomed: 3 });
     expect(named("Surface").map((one) => one.args[0])).toEqual(["tab-73"]);
-    await press("zoom-3");
-    expect(took()).toEqual([{ type: "zoom_pane", pane: 3, zoom: false }]);
+    expect(named("Text", "Zoomed")).toHaveLength(1);
+    await pick("tab-menu-3", "zoom");
+    await press("session-menu");
+    expect(items().find((one) => one.id === "zoom").label).toBe("Unzoom");
+    await run("zoom");
+    expect(took()).toEqual(Array(2).fill({ type: "zoom_pane", pane: 3, zoom: false }));
   });
 
   test("a press in another pane focuses it, one in the focused pane sends nothing", () => {
@@ -392,24 +424,28 @@ describe("the session's files", () => {
   test("are a set of panes of their own, as the core decides", async () => {
     const s = (left_tab: string, more = {}) => inIde({ desk: { current_session: 7, left_tab }, sessions: { open: [{ ...SESSION, ...more }] }, tabs: { items: TABS } });
     expect([s("files"), s("sessions"), s("jobs"), s("jobs", { active_tab: 80 }), s("files", { home: true }), s("files", { machine: 2 }), s("sessions", { agent: "files" }), s("sessions", { active_tab: 80 })]).toEqual([true, false, false, true, false, false, true, false]);
-    last(named("SegmentedControl", "set")[0], "on_select")(1, cx);
+    last(named("SegmentedControl", "mode")[0], "on_select")(1, cx);
     expect(took()).toEqual([{ type: "set_left_tab", tab: "files", keep_layout: true }]);
     showSet("files");
-    expect(last(named("SegmentedControl", "set")[0], "index")).toBe(1);
+    expect(last(named("SegmentedControl", "mode")[0], "index")).toBe(1);
     expect(label("logo.png")).toBeDefined();
     expect(label("zsh")).toBeUndefined();
-    expect(["new-shell-5", "new-browser-5"].filter(has)).toEqual([]);
+    await press("new-tab-5"); // a shell is no neighbour of a file
+    expect(offered()).toEqual(["changes", "editor", "markdown"]);
+    last(named("SegmentedControl", "mode")[0], "on_select")(0, cx);
+    expect(took()).toEqual([{ type: "set_left_tab", tab: "sessions", keep_layout: true }]);
   });
 
   test("a split there takes the tab in front along, and needs another to stay", async () => {
     showSet("files");
-    await press("header-split-h");
+    await pick("session-menu", "split-right");
     expect(took()).toEqual([{ type: "split_pane", direction: "right", pane: 5, tab_id: 80 }]);
     put({ tabs: { main_tab: 70, items: TABS.filter((one) => one.id !== 81) } });
-    expect(last(button("header-split-h"), "disabled")).toBe(true);
+    await press("session-menu");
+    expect(offered()).not.toContain("split-right");
     put({ tabs: { main_tab: 70, items: [] }, panes: {} });
     await press("empty-explorer");
-    expect((store.getState() as any).ui).toEqual({ ide_open: true, ide_tab: "explorer" });
+    expect((store.getState() as any).ui).toEqual({ ide_open: true, ide_tab: "tree" });
   });
 });
 
@@ -428,7 +464,7 @@ describe("a folder that is no project", () => {
     start(FOLDER);
     expect(named("EmptyState")).toEqual([]);
     expect(named("Text", "Files")).toHaveLength(1);
-    expect(named("Badge").map((one) => one.args[0])).toEqual(["scratch"]);
+    expect(last(button("project"), "label")).toBe("scratch");
     for (const [kind, title, surface] of [["editor", "main.odin", "editor"], ["editor", "main.odin ↔ HEAD", "diff"], ["markdown", "PLAN.md", "markdown"], ["editor", "logo.svg", "image"]]) {
       putTab(10, { kind, title });
       expect(named("Surface").map((one) => one.args)).toEqual([["tab-10", { kind: surface, tab: 10, session: 9 }]]);
@@ -436,9 +472,12 @@ describe("a folder that is no project", () => {
     }
     await press("back");
     await press("close-10");
-    await press("close-session");
+    await pick("session-menu", "close-session");
     expect(took()).toEqual([{ type: "focus_session", session: 2 }, { type: "close_tab", tab_id: 10 }, { type: "close_session", session: 9 }]);
-    expect(["handoff", "rename", "new-shell-4"].filter(has)).toEqual([]);
+    expect(offered()).not.toContain("handoff");
+    expect(has("rename")).toBe(false);
+    last(named("SegmentedControl", "mode")[0], "on_select")(0, cx); // it has no panes of its own to show
+    expect(took()).toEqual([{ type: "focus_session", session: 2 }]);
   });
 
   test("is there by its tabs alone", () => {
@@ -449,7 +488,8 @@ describe("a folder that is no project", () => {
   test("before a file of it is open it has no session", async () => {
     start({ ...FOLDER, desk: { ...FOLDER.desk, current_session: 0 }, tabs: { items: [] }, panes: { sessions: [] } });
     expect(named("EmptyState").map((one) => one.args[0])).toEqual(["No file is open"]);
-    expect(has("close-session")).toBe(false);
+    await press("session-menu");
+    expect(offered()).not.toContain("close-session");
     await press("back");
     expect(took()).toEqual([{ type: "focus_session", session: 2 }]);
   });
@@ -472,17 +512,38 @@ describe("a session of another machine", () => {
 
   test("a new shell names no pane, as the one here is made up", async () => {
     mirrored();
-    await press("new-shell-7");
+    await pick("new-tab-7", "shell");
     expect(took()).toEqual([{ type: "new_shell_tab", session: 7 }]);
   });
 
   test("nothing of it splits or moves", async () => {
-    expect(has("header-split-h")).toBe(true);
+    await press("session-menu");
+    expect(offered()).toContain("split-right");
     mirrored();
-    expect(draw().filter((one) => one.component === "IconButton" && String(one.args[2]).startsWith("Split"))).toEqual([]);
+    await press("session-menu");
+    expect(items().map((one) => one.id)).toEqual(["handoff", "restart", "close-session"]);
     expect(draw().flatMap((one) => one.calls).filter((call) => ["drag_paths", "on_drop"].includes(call.name))).toEqual([]);
     await press("tab-menu-7");
-    expect(work.tabMenu.options.map((one: any) => one.id)).toEqual(["close", "close-others"]);
+    expect(items().map((one) => one.id)).toEqual(["restart", "close-session", "close-others"]);
+  });
+
+  test("its machine is named, and one that is not connected says so over the panes", async () => {
+    mirrored();
+    const machine = (more: any) => put({ workspaces: { items: [{ id: 2, name: "deckhand", group: "projects" }], machines: [{ no: 2, name: "Studio", status: "online", label: "Online", action: "", ...more }] } });
+    machine({});
+    expect([named("Text", "Studio").length, named("Surface").length, has("machine-again")]).toEqual([1, 1, false]);
+    for (const [status, label_, action, words, request] of [
+      ["offline", "Offline", "Connect", "Reconnect", { type: "machine_connect", no: 2 }], ["taken", "In use there", "Take back", "Take Back", { type: "machine_connect", no: 2 }],
+      ["needs_login", "Needs you to log in", "Log in…", "Log in…", { type: "machine_login", no: 2 }],
+    ] as const) {
+      machine({ status, label: label_, action });
+      expect([named("Text", `On Studio · ${label_.toLowerCase()}`).length, named("EmptyState", "Output unavailable").length, named("Surface").length]).toEqual([1, 1, 0]);
+      expect(last(button("machine-again"), "label")).toBe(words);
+      await press("machine-again");
+      expect(took()).toEqual([request]);
+    }
+    machine({ status: "connecting", label: "Connecting…" });
+    expect(has("machine-again")).toBe(false);
   });
 });
 
@@ -493,7 +554,7 @@ describe("the mods' panes", () => {
   const MODS = { items: [mod("notes", pane("board"), pane("side", { placement: "split" }), pane("ask", { placement: "modal" }), { id: "log", title: "Log", kind: "command", placement: "tab", command: "git", args: ["log"], cwd: "" }), { id: "quiet", hash: "h", caps: [] }] };
   const slots = () => named("ModSlot").map((one) => one.args);
   const click = (title: string) => last(label(title), "on_click")({ click_count: 1 }, cx);
-  const selected = () => named("Row").filter((one) => last(one, "label") && last(one, "selected")).map((one) => last(one, "label"));
+  const selected = inFront;
 
   test("one that is made to be a tab is in the strip, and opens there", () => {
     expect(label("BOARD")).toBeUndefined();
@@ -544,26 +605,26 @@ describe("the mods' panes", () => {
     expect(slots()).toHaveLength(1);
   });
 
-  test("the menu of the tab under it is not there, and an open one closes", () => {
+  test("the menu of its strip has nothing of the tab under it", async () => {
     put({ mods: MODS });
     putPanes(SPLIT);
-    const menus = () => [1, 2, 3].filter((id) => has(`tab-menu-${id}`));
-    expect(menus()).toEqual([1, 2, 3]);
-    last(button("tab-menu-1"), "on_click")({ click_count: 1 }, cx);
-    const opened = work.tabMenu;
-    expect(opened.shown).toBe(true);
+    await press("tab-menu-1");
+    expect(offered()).toContain("restart");
     click("BOARD");
-    expect([opened.shown, work.tabMenu.shown, menus()]).toEqual([false, false, [2, 3]]);
-    expect(named("CommandPalette")[0].args).toEqual([work.tabMenu]);
+    await run("restart"); // it was open meanwhile
+    expect(took()).toEqual([]);
+    await press("tab-menu-1");
+    expect(offered()).toEqual(["zoom", "close-pane"]);
     click("Fix the release");
-    expect(menus()).toEqual([1, 2, 3]);
+    await press("tab-menu-1");
+    expect(offered()).toContain("restart");
     took();
   });
 
   test("it is in one pane only, and goes with its mod", () => {
     put({ mods: MODS });
     putPanes(SPLIT);
-    const tabs = () => named("Row").filter((one) => last(one, "label") === "BOARD, mod notes").length;
+    const tabs = () => named("Row").filter((one) => String(last(one, "label")).startsWith("BOARD, mod notes")).length;
     click("BOARD");
     expect([tabs(), slots().length, named("Surface").map((one) => one.args[0])]).toEqual([1, 1, ["tab-72", "tab-73"]]);
     putPanes({ ...SPLIT, zoomed: 3 });
@@ -576,17 +637,13 @@ describe("the mods' panes", () => {
 });
 
 describe("what can be done with a tab", () => {
-  const items = () => work.tabMenu.options as any[];
-  const offered = () => items().filter((one) => !one.disabled).map((one) => one.id);
   /** A right click on the tab, then the entry. */
   const choose = async (id: number, entry: string) => {
     const [button_, open] = box(`strip-tab-${id}`).calls.find((call) => call.name === "on_mouse_down")!.args;
     expect(button_).toBe("right");
     open({}, cx);
-    expect([work.tabMenu.shown, offered()]).toEqual([true, expect.arrayContaining([entry])]);
-    last(named("CommandPalette")[0], "on_run")(entry, cx);
-    work.tabMenu.shown = false;
-    await settle();
+    expect([work.menus.palette.shown, offered()]).toEqual([true, expect.arrayContaining([entry])]);
+    await run(entry);
     return took();
   };
   const FOUR = [70, 71, 74, 75].map((id) => tab(id, id === 70 ? "claude" : "shell", `t${id}`));
@@ -609,15 +666,30 @@ describe("what can be done with a tab", () => {
     expect(await choose(71, "pane-right")).toEqual([{ type: "move_tab", tab_id: 71, pane: 2 }]);
     expect(await choose(72, "pane-down")).toEqual([{ type: "move_tab", tab_id: 72, pane: 3 }]);
     expect(items().map((one) => one.id)).not.toContain("keep");
-    // alone in its pane, there is nothing to split it from
-    expect(offered()).toEqual(["pane-left", "pane-down", "close"]);
+    expect(offered()).toEqual(["split-right", "split-down", "move-next", "pane-left", "pane-down", "close"]);
+    expect(await choose(72, "move-next")).toEqual([{ type: "move_tab", tab_id: 72, pane: 3 }]);
+    expect(await choose(73, "move-next")).toEqual([{ type: "move_tab", tab_id: 73, pane: 1 }]); // round again
+    // alone in its pane it stays there, and a shell is beside it
+    expect(await choose(72, "split-right")).toEqual([{ type: "split_pane", direction: "right", pane: 2 }]);
+  });
+
+  test("an agent's tab restarts, and hears other agents or not", async () => {
+    putTab(70, { peer_supported: true, peer_muted: false });
+    expect(await choose(70, "mute")).toEqual([{ type: "peer_set_mute", tab_id: 70, muted: true }]);
+    putTab(70, { peer_muted: true });
+    expect(await choose(70, "mute")).toEqual([{ type: "peer_set_mute", tab_id: 70, muted: false }]);
+    expect(await choose(70, "restart")).toEqual([{ type: "restart_session", session: 7, tab_id: 70 }]);
+    await choose(71, "close");
+    expect(items().map((one) => one.id).filter((id) => ["mute", "restart"].includes(id))).toEqual([]);
   });
 
   test("the main tab and a pinned one stay first and open", async () => {
     put({ tabs: { main_tab: 70, items: FOUR } });
     putTab(71, { pinned: true });
     await press("tab-menu-1"); // of the tab in front
-    expect(offered()).toEqual(["split-right", "split-down", "close-others"]);
+    expect(offered()).toEqual(["split-right", "split-down", "restart", "close-session", "close-others"]);
+    await run("close-session"); // which is how the main tab closes
+    expect(took()).toEqual([{ type: "close_session", session: 7 }]);
     expect(await choose(70, "close-others")).toEqual([{ type: "close_tab", tab_id: 74 }, { type: "close_tab", tab_id: 75 }]);
     await choose(74, "move-right");
     expect(offered()).not.toContain("move-left");
@@ -627,9 +699,7 @@ describe("what can be done with a tab", () => {
 
   test("it goes by what is so when it is chosen", async () => {
     put({ tabs: { main_tab: 70, items: FOUR } });
-    await press("tab-menu-1");
-    work.menuTab = 74;
-    const run = (id: string) => (last(named("CommandPalette")[0], "on_run")(id, cx), settle());
+    box("strip-tab-74").calls.find((call) => call.name === "on_mouse_down")!.args[1]({}, cx);
     put({ tabs: { main_tab: 70, items: [FOUR[0], FOUR[2], FOUR[3]] } });
     await run("move-right");
     expect(took()).toEqual([{ type: "move_tab", tab_id: 74, pane: 1, index: 2 }]);
@@ -647,7 +717,7 @@ describe("what can be done with a tab", () => {
     expect(toasted).toEqual([]);
   });
 
-  test("a tab is dragged to a place in a strip, to another pane and to a split", () => {
+  test("a tab is dragged to a place in a strip and to another pane", () => {
     putPanes(SPLIT);
     const drag = (id: number) => last(box(`strip-tab-${id}`), "drag_paths");
     const drop = (id: string, paths: string[]) => (last(box(id), "on_drop")({ paths }, cx), took());
@@ -657,8 +727,6 @@ describe("what can be done with a tab", () => {
     expect(drop("strip-tab-72", drag(71))).toEqual([{ type: "move_tab", tab_id: 71, pane: 2, index: 0 }]);
     expect(drop("tabs-3", drag(71))).toEqual([{ type: "move_tab", tab_id: 71, pane: 3 }]);
     expect(drop("body-2", drag(71))).toEqual([{ type: "move_tab", tab_id: 71, pane: 2 }]);
-    expect(drop("pane-2-split-v-drop", drag(71))).toEqual([{ type: "split_pane", direction: "down", pane: 2, tab_id: 71 }]);
-    expect(drop("header-split-h-drop", drag(71))).toEqual([{ type: "split_pane", direction: "right", pane: 1, tab_id: 71 }]);
     // on itself, where it is, one that is gone, and a file from the desktop
     expect([drop("strip-tab-71", drag(71)), drop("body-1", drag(71)), drop("tabs-1", ["/deckhand-tab/999/x"]), drop("tabs-1", ["/Users/me/71/a.txt"])]).toEqual([[], [], [], []]);
   });
@@ -675,18 +743,32 @@ describe("the strip", () => {
     expect(took()).toEqual([{ type: "focus_tab", tab_id: 71 }, { type: "focus_tab", tab_id: 71 }, { type: "focus_tab", tab_id: 71 }, { type: "keep_tab", tab_id: 71 }]);
   });
 
-  test("the tab in front is marked, and follows the core", () => {
-    const front = () => named("Row").filter((one) => last(one, "label") && last(one, "selected")).map((one) => last(one, "label"));
-    expect(front()).toEqual(["Fix the release"]);
+  test("the tab in front has a line under it, and follows the core", () => {
+    const lines = () => TABS.filter((one) => box(`strip-tab-${one.id}`)).filter((one) => all({ drawn: box(`strip-tab-${one.id}`) }).some((it) => last(it, "h") === 2 && last(it, "bg") === "primary")).map((one) => one.title);
+    expect([inFront(), lines()]).toEqual([["Fix the release"], ["Fix the release"]]);
     putPanes({ ...ONE, active: 71, panes: [{ id: 1, active: 71 }] });
-    expect(front()).toEqual(["zsh"]);
+    expect([inFront(), lines()]).toEqual([["zsh"], ["zsh"]]);
     expect(named("Surface").map((one) => one.args[0])).toEqual(["tab-71"]);
+    expect(named("Row").filter((one) => last(one, "selected"))).toEqual([]); // no pill
+  });
+
+  test("what is known of a tab is on it, or under the pointer", () => {
+    const inside = (id: number) => all({ drawn: box(`strip-tab-${id}`) });
+    const badges = (id: number) => inside(id).filter((one) => one.component === "Badge").map((one) => one.args[0]);
+    const tip = (id: number) => inside(id).find((one) => one.component === "Tooltip")!.args[0];
+    expect([badges(70), badges(71), tip(71)]).toEqual([["Primary"], [], "zsh"]);
+    putTab(70, { peer_muted: true, model: "gpt-5" });
+    expect([badges(70), tip(70)]).toEqual([["Primary", "Muted"], "Codex · model gpt-5"]);
+    putTab(71, { opened_by_mod: "clock", exit_message: "It ended" });
+    expect([tip(71), last(label("zsh"), "label")]).toEqual(["It ended · Opened by mod clock", "zsh, opened by mod clock"]);
+    putTab(71, { done: true });
+    expect(inside(71).filter((one) => one.component === "Icon").map((one) => [one.args[0], last(one, "ink")])).toContainEqual(["check", "success"]);
   });
 
   test("unsaved, preview and pinned are seen and said", () => {
     const inside = () => all({ drawn: label("zsh") });
     const title = () => inside().find((one) => one.component === "Text" && one.args[0] === "zsh")!;
-    const seen = () => [inside().some((one) => one.args[0] === "●"), title().calls.some((call) => call.name === "italic"), inside().some((one) => one.args[0] === "star-fill"), last(label("zsh"), "label")];
+    const seen = () => [inside().some((one) => one.args[0] === "●"), title().calls.some((call) => call.name === "italic"), inside().some((one) => one.args[0] === "star-fill"), last(label("zsh"), "label").replace(", in front", "")];
     expect(seen()).toEqual([false, false, false, "zsh"]);
     putTab(71, { dirty: true });
     expect(seen()).toEqual([true, false, false, "zsh, unsaved changes"]);
@@ -711,33 +793,87 @@ describe("the strip", () => {
     expect(has("close-71")).toBe(false);
   });
 
-  test("new shells, browsers and chats", async () => {
+  test("everything new is behind one +", async () => {
     putPanes(SPLIT);
-    await press("new-shell-2");
-    await press("new-browser-1");
-    expect(took()).toEqual([{ type: "new_shell_tab", session: 7, pane: 2 }, { type: "browser_open", session: 7, url: "" }]);
+    await press("new-tab-1");
+    expect(items().map((one) => one.label)).toEqual(["Shell", "Claude Code", "Codex", "Antigravity", "Copilot", "Browser", "App…", "Changes", "Editor…", "Markdown…", "New pi session"]);
+    expect(offered()).not.toContain("agy"); // it is not installed
+    await pick("new-tab-2", "shell");
+    await pick("new-tab-1", "browser");
+    await pick("new-tab-1", "claude");
+    await pick("new-tab-1", "codex");
+    await pick("new-tab-1", "changes");
+    await pick("new-tab-1", "pi");
+    expect(took()).toEqual([
+      { type: "new_shell_tab", session: 7, pane: 2 }, { type: "browser_open", session: 7, url: "" }, { type: "new_claude_tab", session: 7 }, { type: "new_claude_tab", session: 7, harness: "codex" },
+      { type: "changes_open", session: 7 }, { type: "new_chat", project_id: 2 },
+    ]);
     // it opens where the focus is, so the focus goes first; and not at all when that is refused
-    await press("new-browser-2");
+    await pick("new-tab-2", "browser");
     expect(took()).toEqual([{ type: "focus_pane", pane: 2 }, { type: "browser_open", session: 7, url: "" }]);
     answers.focus_pane = { ok: false, error: "gone" };
-    await press("new-browser-2");
+    await pick("new-tab-2", "browser");
     expect(took()).toEqual([{ type: "focus_pane", pane: 2 }]);
     expect(toasted).toEqual([["gone", "danger"]]);
-    await press("new-chat-1");
-    expect((store.getState() as any).ui.new_menu_open).toBe(true);
+  });
+
+  test("the changes say how many files they are", async () => {
+    put({ files: { changes: { count: 3 } } });
+    await press("new-tab-1");
+    expect(items().find((one) => one.id === "changes").detail).toBe("3 changed");
+  });
+
+  test("an editor and a Markdown page ask for a path first", async () => {
+    for (const [entry, title, type] of [["editor", "Open in an editor", "open_file"], ["markdown", "Open as Markdown", "markdown_open"]]) {
+      await pick("new-tab-1", entry);
+      expect([work.adding.fileForm.shown, took()]).toEqual([true, []]);
+      expect(last(named("FormModal").find((one) => one.args[1] === title)!, "submit_disabled")).toBe(true);
+      work.adding.path.set_value(" docs/A.md ");
+      answers[type] = { ok: false, error: "no such file" };
+      await submit("FormModal", title);
+      expect([work.adding.fileForm.shown, work.adding.path.value()]).toEqual([true, " docs/A.md "]);
+      answers = {};
+      await submit("FormModal", title);
+      expect(work.adding.fileForm.shown).toBe(false);
+      expect(took()).toEqual(Array(2).fill({ type, session: 7, path: "docs/A.md" }));
+    }
   });
 });
 
 describe("the header", () => {
-  test("says the harness, the project, the branch and what the session does", () => {
+  test("says the harness, the project with its branch, and how the panes are split", () => {
     expect(named("Icon")[0].args).toEqual(["codex"]);
-    expect(named("Badge").map((one) => one.args[0])).toEqual(["deckhand", "feat/x"]);
-    expect(named("Tooltip").map((one) => one.args[0])).toEqual(["Worktree"]);
-    expect(named("StatusPill")[0].args).toEqual(["info", "Running"]);
-    putSession({ working: false, waiting: true });
-    expect(named("StatusPill")[0].args).toEqual(["warning", "Waiting"]);
+    expect([last(button("project"), "label"), last(button("project"), "tooltip")]).toEqual(["deckhand", "Worktree feat/x"]);
+    expect(named("Text", "3 panes")).toEqual([]);
+    putPanes(SPLIT);
+    expect(named("Text", "3 panes")).toHaveLength(1);
     put({ files: {} });
-    expect(named("Badge").map((one) => one.args[0])).toEqual(["deckhand"]);
+    expect(last(button("project"), "tooltip")).toBe("deckhand");
+  });
+
+  test("the project's name leads to its other sessions, and to the last one of the others", async () => {
+    put({
+      workspaces: { items: [{ id: 2, name: "deckhand" }, { id: 3, name: "site" }, { id: 4, name: "empty" }] },
+      sessions: { open: [SESSION, { id: 8, title: "Docs", project: 2 }, { id: 9, title: "Old", project: 3, shown_at: 1 }, { id: 10, title: "New", project: 3, shown_at: 2 }, { id: 11, home: true, project: 2 }] },
+    });
+    await press("project");
+    expect(items().map(({ id, label }) => [id, label])).toEqual([["session-7", "Fix the release"], ["session-8", "Docs"], ["session-10", "site"], ["new", "New session…"], ["open", "Open project…"]]);
+    await run("session-10");
+    expect(took()).toEqual([{ type: "focus_session", session: 10 }]);
+    await run("new");
+    await run("open");
+    expect([(store.getState() as any).ui.new_menu_open, ran]).toEqual([true, ["add_project"]]);
+  });
+
+  test("the modes of the project are there without a file open, with the counts the core has", () => {
+    const modes = () => named("SegmentedControl", "mode")[0];
+    put({ tabs: { main_tab: 70, items: TABS.filter((one) => one.set !== "ide"), project_sessions: 3, project_jobs: 0, project_tools: 2 } });
+    expect(modes().args[1]).toEqual(["Session 3", "IDE", "Jobs", "Tools 2", "Settings"]);
+    expect(last(modes(), "index")).toBe(0);
+    for (const index of [2, 3, 4]) last(modes(), "on_select")(index, cx);
+    expect(ran).toEqual(["show_jobs", "show_tools", "show_project_settings"]);
+    put({ desk: { home_open: true }, sessions: { home: 7, open: [{ ...SESSION, home: true }] } });
+    expect(modes()).toBeUndefined();
   });
 
   test("the most pressing state wins", () => {
@@ -755,7 +891,8 @@ describe("the header", () => {
 
   test("the sides, the pin and the handoff", async () => {
     await press("ide");
-    expect((store.getState() as any).ui.ide_open).toBe(true);
+    // beside the session's own panes: the core's Files tab would put the project's in their place
+    expect([(store.getState() as any).ui, took()]).toEqual([{ ide_open: true, ide_tab: "tree" }, []]);
     expect(last(button("ide"), "selected")).toBe(true);
     await press("ide");
     expect((store.getState() as any).ui.ide_open).toBe(false);
@@ -765,27 +902,37 @@ describe("the header", () => {
     putSession({ pinned: true });
     await press("pin");
     expect(took()).toEqual([{ type: "set_pinned", pi_session_id: "abc", pinned: true }, { type: "set_pinned", pi_session_id: "abc", pinned: false }]);
-    await press("handoff");
+    await pick("session-menu", "handoff");
     expect((store.getState() as any).ui.handoff_open).toBe(true);
   });
 
   test("an agent is stopped, restarted or resumed by what it does now", async () => {
-    const press_ = async (words: string) => (expect(button("restart").args[2]).toBe(words), await press("restart"), took()[0]);
+    const press_ = async (words: string) => {
+      await press("session-menu");
+      expect(items().find((one) => one.id === "restart").label).toBe(words);
+      await run("restart");
+      return took()[0];
+    };
     expect(await press_("Stop and restart")).toEqual({ type: "restart_session", session: 7, tab_id: 70 });
     putTab(70, { agent: "idle" });
-    expect(await press_("Restart")).toEqual({ type: "restart_session", session: 7, tab_id: 70 });
+    expect(await press_("Restart session")).toEqual({ type: "restart_session", session: 7, tab_id: 70 });
     putTab(70, { status: "exited" });
-    expect(await press_("Resume")).toEqual({ type: "claude_restart", tab_id: 70 });
+    expect(await press_("Resume session")).toEqual({ type: "claude_restart", tab_id: 70 });
     putTab(70, { kind: "pi" });
-    expect(await press_("Resume")).toEqual({ type: "pi_restart", tab_id: 70 });
+    expect(await press_("Resume session")).toEqual({ type: "pi_restart", tab_id: 70 });
+    expect(items().map((one) => one.id)).not.toContain("restart-model");
+    putTab(70, { pick_model: true });
+    await pick("session-menu", "restart-model");
+    expect(took()).toEqual([{ type: "pi_restart", tab_id: 70, pick_model: true }]);
   });
 
   test("a loading page is stopped and an app restarted", async () => {
-    expect(["stop", "restart-app"].filter(has)).toEqual([]);
+    await press("session-menu");
+    expect(offered().filter((id) => ["stop", "restart-app"].includes(id))).toEqual([]);
     putTab(70, { kind: "browser", loading: true });
-    await press("stop");
+    await pick("session-menu", "stop");
     putTab(70, { kind: "app" });
-    await press("restart-app");
+    await pick("session-menu", "restart-app");
     expect(took()).toEqual([{ type: "browser_stop", tab_id: 70 }, { type: "app_restart", tab_id: 70 }]);
   });
 
@@ -840,28 +987,30 @@ describe("the header", () => {
     }
   });
 
-  test("home has no name, pin, split, handoff or close of its own", () => {
+  test("home has no name, pin, split, handoff or close of its own", async () => {
     put({ desk: { home_open: true }, sessions: { home: 7, open: [{ ...SESSION, home: true }] } });
-    expect(["rename", "pin", "handoff", "close-session", "header-split-h"].filter(has)).toEqual([]);
+    expect(["rename", "pin"].filter(has)).toEqual([]);
+    await press("session-menu");
+    expect(items().map((one) => one.id)).toEqual(["restart"]);
     expect(["ide", "inspector"].every(has)).toBe(true);
   });
 });
 
 describe("closing", () => {
   test("a refusal is said, unless the window asks about it", async () => {
-    await press("close-session");
+    await pick("session-menu", "close-session");
     expect(took()).toEqual([{ type: "close_session", session: 7 }]);
     answers.close_session = { ok: false, needs_confirmation: { summary: "It works", by: "", token: "" } };
-    await press("close-session");
+    await pick("session-menu", "close-session");
     expect(toasted).toEqual([]);
     answers.close_session = { ok: false, error: "not now" };
-    await press("close-session");
+    await pick("session-menu", "close-session");
     expect(toasted).toEqual([["not now", "danger"]]);
   });
 
   test("a session with unsent comments asks first", async () => {
     answers.close_session = { ok: false, error: "pending_comments" };
-    await press("close-session");
+    await pick("session-menu", "close-session");
     expect([work.unsent.shown, toasted]).toEqual([true, []]);
     answers = {};
     took();
@@ -908,6 +1057,36 @@ describe("the notices", () => {
 
   test("there are none while the core has nothing to say", () => {
     expect(work.notices.render(work.session.value, work.focusedTab())).toBeNull();
+  });
+
+  test("why the tab in front ended is said, with the ways to start it again", async () => {
+    putTab(70, { exit_message: "Codex ended: exit code 1", status: "exited" });
+    expect([says("Codex ended: exit code 1"), has("exit-restart-model")]).toEqual([true, false]);
+    await press("exit-restart");
+    putTab(70, { kind: "pi", pick_model: true });
+    await press("exit-restart-model");
+    expect(took()).toEqual([{ type: "claude_restart", tab_id: 70 }, { type: "pi_restart", tab_id: 70, pick_model: true }]);
+    putPanes({ ...ONE, active: 71, panes: [{ id: 1, active: 71 }] });
+    expect(says("Codex ended: exit code 1")).toBe(false);
+  });
+
+  test("what other agents ask of the tab in front is approved or dropped", async () => {
+    const ask = { mail_id: "m1", ask_id: "a", from_tab: 80, from_harness: "pi", from_title: "Reviewer", awaiting: true, bytes: 2048 };
+    putTab(70, { peer_notices: [ask, { mail_id: "m2", from_tab: 81, from_harness: "codex", from_title: "Codex", awaiting: false, bytes: 12 }] });
+    expect(["Peer ask from Reviewer (pi, tab 80) · 2.0 KB · Awaiting approval", "Peer message from Codex (tab 81) · 12 B · Queued"].map(says)).toEqual([true, true]);
+    expect(has("peer-approve-m2")).toBe(false);
+    await press("peer-approve-m1");
+    await press("peer-drop-m2");
+    expect(took()).toEqual([{ type: "peer_approve", mail_id: "m1" }, { type: "peer_drop", mail_id: "m2" }]);
+    putTab(70, { peer_muted: true });
+    expect(last(button("peer-approve-m1"), "disabled")).toBe(true);
+  });
+
+  test("a browser that has the desk is said, and it is taken back", async () => {
+    put({ notifications: { web: { listening: true, viewer: "Safari" } } });
+    expect(says("Viewed in Safari")).toBe(true);
+    await press("viewer-take-back");
+    expect(took()).toEqual([{ type: "focus_session", session: 7 }]);
   });
 
   test("each reload and update has its own commands, on a session and without one", async () => {
@@ -1078,46 +1257,63 @@ describe("the notices", () => {
 });
 
 describe("the project's apps", () => {
-  const menu = () => named("CommandPalette", work.appMenu)[0];
+  const form = () => named("FormModal").find((one) => one.args[1] === "New app tab")!;
+  const rows = () => all({ drawn: form() }).filter((one) => one.component === "Row").map((one) => last(one, "label"));
+  const APPS = [{ name: "board", argv: ["bun", "board.ts"] }, { name: "docs", argv: ["docs"] }, { name: "board", argv: ["rm", "board.ts"] }];
 
-  test("are read when asked for, and the one chosen opens in the session they were read for", async () => {
-    answers.app_declared = { ok: true, data: { apps: [{ name: "board", argv: ["bun", "board.ts"] }] } };
-    await press("new-app-1");
-    expect([work.appMenu.shown, work.appMenu.options]).toEqual([true, [{ id: "board", label: "board", section: "Apps", detail: "bun board.ts" }]]);
-    last(menu(), "on_run")("board", cx);
-    await settle();
-    expect(took()).toEqual([{ type: "app_declared", session: 7 }, { type: "new_app_tab", session: 7, name: "board" }]);
-  });
-
-  test("of two with one name only the first is offered: the core opens that one for either", async () => {
-    answers.app_declared = { ok: true, data: { apps: [{ name: "board", argv: ["bun", "board.ts"] }, { name: "docs", argv: ["docs"] }, { name: "board", argv: ["rm", "board.ts"] }] } };
-    await press("new-app-1");
-    expect(work.appMenu.options.map(({ id, detail }: any) => [id, detail])).toEqual([["board", "bun board.ts"], ["docs", "docs"]]);
-  });
-
-  test("none, a refusal and another session open nothing", async () => {
-    answers.app_declared = { ok: true, data: { apps: [] } };
-    await press("new-app-1");
-    expect(toasted[0][0]).toContain(".deckhand/apps.json");
-    answers.app_declared = { ok: false, error: "bad apps.json" };
-    await press("new-app-1");
-    expect(toasted[1]).toEqual(["bad apps.json", "danger"]);
-    let answer!: (result: any) => void;
-    answers.app_declared = new Promise((done) => (answer = done));
-    await press("new-app-1");
+  test("are read when asked for; the first that fits opens in the session they were read for", async () => {
+    answers.app_declared = { ok: true, data: { apps: APPS } };
+    await pick("new-tab-1", "app");
+    // of two with one name only the first is offered: the core opens that one for either
+    expect([work.adding.appForm.shown, rows()]).toEqual([true, ["board, bun board.ts", "docs, docs"]]);
+    work.adding.app.set_value("DO");
+    expect([rows(), last(form(), "submit_label")]).toEqual([["docs, docs", "Run as a command, DO"], "Open docs"]);
     put({ desk: { current_session: 8 } });
-    answer({ ok: true, data: { apps: [{ name: "board" }] } });
+    await submit("FormModal", "New app tab");
+    expect(took()).toEqual([{ type: "app_declared", session: 7 }, { type: "new_app_tab", session: 7, name: "docs" }]);
+    expect(work.adding.appForm.shown).toBe(false);
+  });
+
+  test("a command opens one where none is declared", async () => {
+    answers.app_declared = { ok: true, data: { apps: [] } };
+    await pick("new-tab-1", "app");
+    expect([last(form(), "submit_disabled"), rows()]).toEqual([true, []]);
+    work.adding.app.set_value(" bun x.ts ");
+    expect(last(form(), "submit_label")).toBe("Run command");
+    answers.new_app_tab = { ok: false, error: "not found" };
+    await submit("FormModal", "New app tab");
+    expect([work.adding.appForm.shown, work.adding.app.value(), toasted]).toEqual([true, " bun x.ts ", [["not found", "danger"]]]);
+    answers = {};
+    await submit("FormModal", "New app tab");
+    expect(took().slice(1)).toEqual(Array(2).fill({ type: "new_app_tab", session: 7, command: "bun x.ts" }));
+  });
+
+  test("an answer for a form that was left is not for the one after it", async () => {
+    const waiting: ((said: any) => void)[] = [];
+    const ask = async () => { // (`press` would wait for the answer)
+      answers.app_declared = new Promise((done) => waiting.push(done));
+      last(button("new-tab-1"), "on_click")({ click_count: 1 }, cx);
+      last(named("CommandPalette")[0], "on_run")("app", cx);
+      draw();
+    };
+    await ask();
+    work.adding.appForm.close();
+    await ask();
+    waiting[0]({ ok: true, data: { apps: APPS } });
+    await new Promise((done) => setTimeout(done, 0));
+    expect(rows()).toEqual([]);
+    waiting[1]({ ok: true, data: { apps: APPS.slice(1, 2) } });
     await settle();
-    expect(work.appMenu.shown).toBe(false);
+    expect(rows()).toEqual(["docs, docs"]);
     putSession({ machine: 1 });
-    put({ desk: { current_session: 7 } });
-    expect(last(button("new-app-1"), "disabled")).toBe(true);
+    await press("new-tab-1");
+    expect(offered()).not.toContain("app");
   });
 });
 
 describe("nothing on screen", () => {
-  test("offers a chat, a shell, a project and the palette", async () => {
-    start({ desk: {}, sessions: { open: [{ id: 3, shown_at: 5 }, { id: 4, shown_at: 9 }, { id: 5, home: true, shown_at: 20 }] } });
+  test("offers a session, a project and the palette while nothing is open", async () => {
+    start({ desk: {}, sessions: { open: [{ id: 5, home: true, shown_at: 20 }] } });
     expect(named("EmptyState", "Nothing is open")).toHaveLength(1);
     expect(named("Surface")).toEqual([]);
     await press("home-chat");
@@ -1125,16 +1321,52 @@ describe("nothing on screen", () => {
     expect((store.getState() as any).ui).toEqual({ new_menu_open: true, palette_open: true });
     await press("home-project");
     expect(ran).toEqual(["add_project"]);
-    await press("home-shell");
-    expect(took()).toEqual([{ type: "new_shell_tab", session: 4 }]); // the one shown last
   });
 
-  test("a shell needs a session, and an empty store draws", () => {
+  test("an empty store draws", () => {
     store = createDeckhandStore();
     watching = [];
     work = new Work();
     work.init(undefined, cx);
-    expect(last(button("home-shell"), "disabled")).toBe(true);
+    expect(named("EmptyState", "Nothing is open")).toHaveLength(1);
+  });
+
+  const DECK = [
+    { id: 1, home: true, title: "Atlas" }, { id: 3, title: "Idle", project: 2, agent: "pi" }, { id: 4, title: "Busy", project: 2, agent: "claude", working: true, question: true, pi_session_id: "b", pinned: true },
+    { id: 5, title: "Asks", agent: "claude", harness: "codex", waiting: true, machine: 1 }, { id: 6, title: "", project: 2, agent: "pi", unseen: true, done: true },
+  ];
+  const open = () => start({ desk: { current_session: 0, home_open: false }, sessions: { open: DECK }, workspaces: { items: [{ id: 2, name: "deckhand" }], machines: [{ no: 1, name: "Studio" }] } });
+
+  test("the open sessions are the deck, each once, those that need the user first", () => {
+    open();
+    expect(named("EmptyState")).toEqual([]);
+    const groups = named("Section").map((one) => [one.args[0], last(one, "count"), all({ drawn: one }).filter((it) => it.component === "Row" && last(it, "label")).map((it) => last(it, "label"))]);
+    expect(groups).toEqual([
+      ["Needs you", 2, ["Asks, Chats · Studio, Waiting", "Untitled session, deckhand, Done"]], ["Working", 1, ["Busy, deckhand, Blocked"]], ["Other sessions", 1, ["Idle, deckhand, Idle"]],
+    ]);
+    expect(named("Icon").map((one) => one.args[0])).toEqual(["codex", "pi", "claude", "pi"]);
+    expect(named("Badge").map((one) => one.args[0])).toEqual(["Unread"]);
+    // it goes once one of them is on screen, or Atlas is
+    put({ desk: { current_session: 3 } });
+    expect(named("Section")).toEqual([]);
+  });
+
+  test("a card focuses, pins and closes its session, and a new one is at hand", async () => {
+    open();
+    last(label("Busy"), "on_click")({}, cx);
+    await press("deck-focus-3");
+    await press("deck-pin-4");
+    await press("deck-close-5");
+    expect(took()).toEqual([
+      { type: "focus_session", session: 4 }, { type: "focus_session", session: 3 }, { type: "set_pinned", pi_session_id: "b", pinned: false }, { type: "close_session", session: 5 },
+    ]);
+    expect(has("deck-pin-3")).toBe(false); // it has nothing to be pinned by
+    await press("deck-new");
+    expect((store.getState() as any).ui.new_menu_open).toBe(true);
+    // unsent comments are asked about here too
+    answers.close_session = { ok: false, error: "pending_comments" };
+    await press("deck-close-4");
+    expect(work.unsent.shown).toBe(true);
   });
 });
 

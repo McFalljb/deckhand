@@ -77,6 +77,9 @@ export function owner(job) {
 /** What names a job here: an id is its machine's, and a note can have none, or that of another one (`nth`). */
 export const keyOf = (job) => `${job.machine ?? 0}:${job.id}${job.nth ? `#${job.nth}` : ""}`;
 
+/** Whether its id is its own: a command by it then reaches this job and no other, also while its note is not right. */
+export const alone = (job) => !!job.id && job.twins === 1;
+
 /**
  * Why nothing may be done to this job by its id, "" when it may. The core does what it is told to the
  * first job that has the id, and to every job when it is told none.
@@ -84,7 +87,8 @@ export const keyOf = (job) => `${job.machine ?? 0}:${job.id}${job.nth ? `#${job.
 export function unnamed(job) {
   if (!job.id) return "Its note has no id, so nothing can be done to this job alone. Give it an id of its own.";
   if (job.nth > 0) return "Its note has the id of another job: whatever is done to it would be done to that one. Give it an id of its own.";
-  return job.broken ? "Its note is not right, so nothing can be done with the job until it is." : "";
+  if (!job.broken) return "";
+  return job.running && alone(job) ? "Its note is not right. The run that goes on can be stopped; nothing else can be done with the job until the note is." : "Its note is not right, so nothing can be done with the job until it is.";
 }
 
 export const SCOPES = [["all", "All owners"], ["project", "This project"], ["projects", "Projects"], ["docks", "Dry Docks"], ["other", "Standalone"], ["atlas", "Atlas"], ["chats", "Chats"]];

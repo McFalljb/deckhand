@@ -23,8 +23,20 @@ export const BLANK = {
   ...Object.fromEntries(MORE.map(([key]) => [key, ""])),
 };
 
-const STEP = /^## (?:script|check|prompt|follow-up|handoff)(?:\s*:\s*(?!\d+\s*$)[A-Za-z0-9_-]{1,32})?\s*$/i;
-const RECENT = /^## recent runs\s*$/i;
+// The headings the core splits a note at, wherever they are, in a fence too (note_known_heading in
+// jobs_note.odin): "## " and then a name, with any whitespace of the core's (GAP) around it.
+const GAP = "(?:(?!\\uFEFF)\\s|\\x85)*";
+const STEP = new RegExp(`^## ${GAP}(?:script|check|prompt|follow-up|handoff)${GAP}(?::${GAP}(?!\\d+${GAP}$)[a-z0-9_-]{1,32}${GAP})?$`, "iu");
+const RECENT = new RegExp(`^## ${GAP}recent runs${GAP}$`, "iu");
+/**
+ * Whether a prompt holds one of them: a script under it would run, whatever the job's access. More than
+ * the core's own are refused, however they are indented or spaced: the prompt is trimmed when it is written.
+ */
+const holdsHeading = (prompt) =>
+  prompt.split(/\r\n?|\n/).some((line) => {
+    const heading = line.trim().replace(/^##[\s\x85]+/, "## ");
+    return STEP.test(heading) || RECENT.test(heading);
+  });
 
 /** An id for a new job, as the core makes them. */
 export const newId = () => Math.floor(Math.random() * 0x1000000).toString(16).padStart(6, "0");
@@ -197,8 +209,7 @@ export function formErrors(form) {
     prompt: !form.prompt.trim() ? "Say what the job should do." : "",
     ...Object.fromEntries(CHECKS.map(([key, good, why]) => [key, form[key].trim() && !good(form[key].trim()) ? why : ""])),
   };
-  const lines = form.prompt.split(/\r?\n/);
-  if (!found.prompt && form.plain && lines.some((line) => STEP.test(line) || RECENT.test(line))) found.prompt = "It cannot hold a step’s heading, such as ## Script. Add steps in the note.";
+  if (!found.prompt && form.plain && holdsHeading(form.prompt)) found.prompt = "It cannot hold a step’s heading, such as ## Script. Add steps in the note.";
   if (!found.prompt && !form.plain && !STEP.test(form.prompt.trim().split(/\r?\n/)[0])) found.prompt = "Start with a step’s heading: ## Prompt or ## Script.";
   return Object.fromEntries(Object.entries(found).filter(([, why]) => why));
 }

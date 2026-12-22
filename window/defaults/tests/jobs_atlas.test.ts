@@ -574,6 +574,40 @@ describe("Jobs", () => {
     expect([Object.keys(disk).length, form.overlay.shown, form.overlay.committed, panel.chosen]).toEqual([1, false, true, `0:${id}`]);
   });
 
+  test("a prompt cannot bring in a step, new or edited: a script in it would run, whatever the access", async () => {
+    const fence = "```sh\ntouch /tmp/ran\n```";
+    const headings = [
+      "## Script", "##  Script", "##\tscript", "##   SCRIPT  ", "## \t Script\t", "  ## Script", "\t##  Script", "\uFEFF## Script", "## \u00A0Script", "## \u0085Script\u0085", "## Script\r", "## Script : found", "##  script:found",
+      "## Chec\u212A", "##  Check", "##  Prompt", "##  Follow-up", "## HANDOFF ", "##  Recent runs", "## Recent Runs\t",
+    ];
+    const prompts = headings.flatMap((heading) => [`${heading}\n${fence}`, `Look.\n\n${heading}\n${fence}\nMore.`, `Look.\r\n${heading}\r\n${fence}`, `Look.\r${heading}\r${fence}`, `Like this:\n\`\`\`md\n${heading}\n${fence}\n\`\`\``, `Look.\n${heading}`]);
+    const path = "~/notes/jobs/a1.md";
+    const before = "---\nid: a1\nschedule: manual\naccess: read\n---\n# A\n\n## Prompt\nOne\n";
+    const disk: Record<string, string> = { [path]: before };
+    notes(disk);
+    await jobs();
+    const { form } = panel;
+    for (const way of ["jobs-new", "job-edit"]) {
+      await press(way);
+      form.name.set_value("A");
+      for (const prompt of prompts) {
+        form.prompt.set_value(prompt);
+        await modal("FormModal", "on_submit");
+        expect([way, prompt, form.overlay.shown, form.sending, texts().some((text) => text.startsWith("It cannot hold a step’s heading"))]).toEqual([way, prompt, true, false, true]);
+      }
+      expect(everything.filter((one) => one.type === "job_save")).toEqual([]);
+      await cancel(form.overlay);
+    }
+    expect(disk).toEqual({ [path]: before });
+
+    // what the core reads as a prompt's own text is written, and stays one prompt (jobs_steps_test.odin)
+    const own = "Answer with:\n## Notes\n##  Setup\n## Prompts\n## Followup\n## Follow up\n## Script: what to run\n## Prompt: 2\n## Prompt:\n### Script\n##Script\n# Script\nsee ## Script";
+    await press("job-edit");
+    form.prompt.set_value(own);
+    await modal("FormModal", "on_submit");
+    expect(Note.readNote(disk[path]).form).toMatchObject({ plain: true, prompt: own });
+  });
+
   test("a new note has the keys of the core's own template", () => {
     const [, template] = read(`${CORE}jobs_note.odin`).match(/^job_template ::[\s\S]*?fmt\.tprintf\(`(---\n[\s\S]*?)`/m)!;
     const keys = (text: string) => [...text.split("\n---\n")[0].matchAll(/^(?:%s)?(\w+):/gm)].map(([, key]) => key);
@@ -727,6 +761,44 @@ describe("Jobs", () => {
     expect(Note.readNote(disk["~/notes/jobs/new.md"]).form).toMatchObject({ prompt: "Five", folder: "~/work/deckhand" });
   });
 
+  test("a field that is cleared or chosen anew while a new job is on its way is not put back", async () => {
+    answers.get_state = { settings: { folders: { chats: { path: "/Users/me/Chats" } } } };
+    const cases: [string, (form: any) => void, any, any][] = [
+      // [the folder it was sent with, the change, what the form then has, what the next save writes]
+      ["/srv/old", (form) => form.folder.set_value(""), { folder: "" }, { folder: "~/work/deckhand" }], // empty: its owner's
+      ["", (form) => form.folder.set_value("/srv/new"), { folder: "/srv/new" }, { folder: "/srv/new" }],
+      ["", (form) => form.owner.set_value("chats"), { folder: "", for_project: "chats" }, { folder: "/Users/me/Chats", for_project: "chats" }],
+      ["/srv/old", (form) => form.extra.max_cost.set_value(""), { folder: "/srv/old", max_cost: "" }, { folder: "/srv/old", max_cost: "" }],
+      ["/srv/old", (form) => form.access.set_value("full"), { access: "full" }, { access: "full" }],
+    ];
+    for (const [folder, change, kept, written] of cases) {
+      const disk: Record<string, string> = {};
+      notes(disk);
+      const write = answers.job_save;
+      await jobs();
+      const { form } = panel;
+      await press("jobs-new");
+      form.name.set_value("A");
+      form.prompt.set_value("B");
+      form.folder.set_value(folder);
+      form.extra.max_cost.set_value("0.50");
+      const answer = hold("job_save");
+      await modal("FormModal", "on_submit");
+      change(form);
+      await answer(0, write(everything.at(-1)));
+      const [path, first] = Object.entries(disk)[0];
+      expect(Note.readNote(first).form).toMatchObject({ folder: folder || "~/work/deckhand", for_project: "~/work/deckhand", max_cost: "0.50", access: "read" });
+      expect([form.overlay.shown, form.overlay.committed, form.overlay.dirty, form.sending]).toEqual([true, false, true, false]);
+      expect(form.values()).toMatchObject({ name: "A", prompt: "B", ...kept });
+      // the rest is an edit of the note that is there now
+      answers.job_save = write;
+      await modal("FormModal", "on_submit");
+      expect(everything.at(-1)).toMatchObject({ type: "job_save", path, based_on: Note.noteHash(first) });
+      expect([form.overlay.shown, Object.keys(disk)]).toEqual([false, [path]]);
+      expect(Note.readNote(disk[path]).form).toMatchObject({ name: "A", prompt: "B", ...written });
+    }
+  });
+
   test("a note loaded again does not take what was typed since", async () => {
     notes({ a: "---\nid: a1\nschedule: manual\n---\n# A\n\n## Prompt\nOne\n" }).why = "the note changed on disk since you opened it";
     await jobs();
@@ -784,6 +856,23 @@ describe("Jobs", () => {
     answers.job_list = { jobs: [{ id: "a4", name: "Another", path: "x" }] };
     await press("job-fix");
     expect([take(), toasts]).toEqual([[{ type: "job_list" }], ["The notes changed meanwhile. Choose the job again."]]);
+  });
+
+  test("a run that goes on can be stopped though its note is not right, by an id that is its own", async () => {
+    const broken = { broken: true, running: true, error: "schedule: no" };
+    const items = [job("a4", "Unreadable", broken), job("a5", "Idle", { ...broken, running: false }), job("", "Nameless", broken), job("a6", "First", broken), job("a6", "Second", broken)];
+    // another machine's job may have the id: it is no twin of this one
+    await jobs({}, { jobs: { ...VIEWS().jobs, items, remote: [job("a4", "Elsewhere", { machine: 2 })] } });
+    const offered = () => draw().filter((one) => ["Button", "IconButton", "Switch", "Tabs"].includes(one.component) && /^job-(?!form-)/.test(one.args[0])).map((one) => one.args[0]);
+    await row("Unreadable, Running");
+    expect([offered(), texts().includes("schedule: no")]).toEqual([["job-stop", "job-fix"], true]);
+    take();
+    await press("job-stop");
+    expect(take()).toEqual([{ type: "job_stop", job: "a4" }]);
+    for (const label of ["Idle, Invalid note", "Nameless, Running", "First, Running", "Second, Running"]) {
+      await row(label);
+      expect([label, offered()]).toEqual([label, ["job-fix"]]);
+    }
   });
 
   test("a draft outlives what closes the page under it", async () => {
@@ -888,6 +977,13 @@ describe("a job's note", () => {
       expect([written.includes(text.match(/id: \w/)![0]), written.includes("- one")]).toEqual([true, text.includes("- one")]);
     }
     expect(Note.readNote(notes[1]).form).toMatchObject({ plain: false, prompt: steps });
+  });
+
+  test("its steps are found where the core finds them", () => {
+    const note = (heading: string) => `---\nid: a\n---\n# A\n\n## Prompt\nOne\n\n${heading}\n\`\`\`sh\nls\n\`\`\`\n`;
+    for (const heading of ["##  Script", "## \tSCRIPT ", "## script :  found", "## \u0085Check"]) expect(Note.readNote(note(heading)).form).toMatchObject({ plain: false });
+    for (const heading of ["##\tScript", " ## Script", "## \uFEFFScript", "## Script: two words"]) expect(Note.readNote(note(heading)).form).toMatchObject({ plain: true });
+    expect(Note.readNote("---\nid: a\n---\n## Prompt\nOne\n\n##  Recent  runs\n##  Recent runs\n- r1\n").form.prompt).toBe("One\n\n##  Recent  runs");
   });
 
   test("a note the form cannot hold is left alone", () => {
@@ -1277,6 +1373,41 @@ describe("Memory", () => {
       await settle();
     }
     expect(take().map((one) => one.kind ?? "")).toEqual(known);
+  });
+
+  test("what was found within one kind is not shown for the same words within another", async () => {
+    answers = { memory_search: ({ kind = "all" }: any) => ({ total: 1, hits: [{ id: kind, kind: "skill", title: `Of ${kind}`, excerpt: "…" }] }) };
+    await atlas("memory");
+    const { memory } = panel.pages;
+    const within = async (kind: string) => {
+      const select = named("Select", memory.within)[0];
+      memory.within.set_value(kind);
+      last(select, "on_change")(kind, cx);
+      await settle();
+    };
+    memory.search.set_value("clang");
+    await within("skill");
+    await press("memory-find");
+    expect([take(), rows().includes("Of skill")]).toEqual([[{ type: "memory_search", query: "clang", limit: 30, kind: "skill" }], true]);
+    await press("memory-clear");
+    memory.search.set_value("clang");
+    expect([memory.within.value(), rows().includes("Of skill")]).toEqual(["", false]);
+    await press("memory-find"); // it is offered: nothing is found for these words yet
+    expect([take(), rows().includes("Of all"), rows().includes("Of skill")]).toEqual([[{ type: "memory_search", query: "clang", limit: 30 }], true, false]);
+
+    // the kind chosen while other words were there
+    memory.search.set_value("gcc");
+    await within("skill");
+    memory.search.set_value("clang");
+    expect([take(), rows().includes("Of all"), !!control("memory-find")]).toEqual([[], false, true]);
+
+    // cleared before it was answered, then searched for again: the first answer is of what was cleared
+    const answer = hold("memory_search");
+    await press("memory-find");
+    await press("memory-clear");
+    memory.search.set_value("clang");
+    await answer(0, { hits: [{ id: "late", kind: "skill", title: "Of before", excerpt: "…" }] });
+    expect([rows().includes("Of before"), !!control("memory-find")]).toEqual([false, true]);
   });
 
   test("a search, a page and a hit that are answered late are not taken for the last one", async () => {

@@ -38,7 +38,7 @@ export class JobForm {
     this.closed = closed;
     this.turn = 0; // of what was begun last: an answer to anything before it is of a draft that is gone
     this.overlay = OverlayState.new("modal");
-    this.note = null; // {id, path, text, hash} of the job that is edited
+    this.note = null; // {id, path, text, hash} of the job that is edited, `made` when this form made it
     this.id = ""; // what a new job will have, the same at every try: the core writes no second note with it
     this.projects = [];
     this.first = /** @type {Record<string, any>} */ ({ ...BLANK });
@@ -171,9 +171,11 @@ export class JobForm {
       this.sending = false;
       this.refusal = why;
     };
-    if (this.note) this.save(cx, this.note, form, refused);
     // the core reads all of a new note before it writes any of it: a job is there as it was asked for, or not at all
-    else this.runsIn(cx, form, (folder, cx) => this.save(cx, { id: this.id, text: newNote(this.id, form.name) }, { ...form, folder }, refused), refused);
+    const note = this.note ?? { id: this.id, text: newNote(this.id, form.name), made: true };
+    // a new job's empty folder is its owner's for as long as its form is open, also once its note is there
+    if (note.made) this.runsIn(cx, form, (folder, cx) => this.save(cx, note, form, refused, folder), refused);
+    else this.save(cx, note, form, refused);
     cx.notify();
   }
 
@@ -192,19 +194,17 @@ export class JobForm {
     );
   }
 
-  /** Writes `values` into the note; one without a path is a new one. */
-  save(cx, /** @type {{ id: string, text: string, path?: string, hash?: string }} */ { id, path, text: before, hash }, values, refused) {
-    const text = writeNote(before, values);
+  /** Writes `form` into the note, with the folder it runs in; a note without a path is a new one. */
+  save(cx, /** @type {{ id: string, text: string, path?: string, hash?: string, made?: boolean }} */ { id, path, text: before, hash, made }, form, refused, folder = form.folder) {
+    const text = writeNote(before, { ...form, folder });
     const done = (path, cx) => {
       this.sending = false;
-      // a new one says its folder from now on, as its note does
-      if (!hash && ["", values.folder].includes(this.folder.value().trim())) this.folder.set_value(values.folder);
-      if (same(this.values(), values)) {
+      if (same(this.values(), form)) {
         this.overlay.set_dirty(false);
         this.overlay.commit();
       } else {
-        // it was typed on meanwhile: what was saved is what the rest is a change of
-        Object.assign(this, { note: { id, path, text, hash: noteHash(text) }, first: values });
+        // it was changed meanwhile, or a field cleared: that stays, as a change of what was saved
+        Object.assign(this, { note: { id, path, text, hash: noteHash(text), made }, first: form });
         this.changed(cx);
       }
       this.saved(id, cx);

@@ -10,7 +10,7 @@ import {
 import { setUi, store, toast, watch } from "deckhand";
 import { ask, unlisted } from "./ask.js";
 import { JobForm } from "./form.js";
-import { ACTIVITIES, SCOPES, count, duration, keyOf, machines, moment, needsYou, owner, plural, result, schedule, sentence, status, unnamed } from "./words.js";
+import { ACTIVITIES, SCOPES, alone, count, duration, keyOf, machines, moment, needsYou, owner, plural, result, schedule, sentence, status, unnamed } from "./words.js";
 
 const TABS = ["Overview", "Runs"];
 const RUNS_SHOWN = 50;
@@ -398,17 +398,25 @@ export default class Jobs extends View {
     );
   }
 
-  /** A job that a command would miss, or take another one for: there is only its note to open. */
+  /** A job that a command would miss, or take another one for: there is only its note to open, and its run to stop when its id is its own. */
   broken(job) {
+    const bar = [
+      ...(job.running && alone(job) ? [this.stopRun(job)] : []),
+      Button.new("job-fix").label("Open its note").icon("file-text").variant("primary").on_click((_, cx) => this.openNote(cx, job)),
+    ];
     return ScrollArea.new("jobs-broken").child(
       Stack.new()
         .spacing("lg")
         .inset("lg")
-        .child(this.heading(job, Button.new("job-fix").label("Open its note").icon("file-text").variant("primary").on_click((_, cx) => this.openNote(cx, job))))
+        .child(this.heading(job, ...bar))
         .child(Text.new(unnamed(job)).ink("warning").wrap())
         .when(job.error, (el) => el.child(Text.new(job.error).ink("danger").wrap()))
         .child(Card.new().child(KeyValueRow.new("Belongs to", owner(job))).child(KeyValueRow.new("Schedule", job.schedule || "Not set").mono())),
     );
+  }
+
+  stopRun(job) {
+    return Button.new("job-stop").label("Stop run").icon("square").variant("danger").on_click((_, cx) => ask(cx, { type: "job_stop", job: job.id }));
   }
 
   detail(job) {
@@ -416,7 +424,7 @@ export default class Jobs extends View {
     const paused = this.jobs.value.paused === true;
     const bar = [
       job.running
-        ? press("job-stop", "Stop run", "square", { type: "job_stop", job: job.id }).variant("danger")
+        ? this.stopRun(job)
         : press("job-run", "Run now", "play", { type: "job_run_now", job: job.id }).variant("primary").disabled(paused).tooltip(paused ? "All jobs are paused. Resume them first." : "Run it at once"),
       job.paused ? press("job-resume", "Resume", "play", { type: "jobs_resume", job: job.id }) : press("job-pause", "Pause", "pause", { type: "jobs_pause", job: job.id }).tooltip(PAUSING),
       Button.new("job-edit").label("Edit").icon("pencil").on_click((_, cx) => this.form.edit(cx, job, this.projects())),

@@ -33,7 +33,7 @@ export class Memory {
     this.pages = []; // of notes, after the ones the core shows by itself
     this.next = null; // where the page after those starts
     this.reads = 0; // of the times `pages` was begun again: an answer from before is of old ones
-    this.asked = ""; // the words `found` answers
+    this.asked = null; // {query, kind} that `found` answers
     this.finds = 0; // of the searches, the last one
     this.found = null;
     this.around = null; // {id, content} of the hit that is read
@@ -57,9 +57,9 @@ export class Memory {
   find(cx) {
     const query = this.search.value().trim();
     if (!query) return;
-    Object.assign(this, { asked: query, found: null });
-    const turn = ++this.finds;
     const kind = this.within.value();
+    Object.assign(this, { asked: { query, kind }, found: null });
+    const turn = ++this.finds;
     ask(
       cx,
       { type: "memory_search", query, limit: HITS, ...(kind && { kind }) },
@@ -68,7 +68,7 @@ export class Memory {
       },
       (why) => {
         if (turn !== this.finds) return;
-        this.asked = "";
+        this.asked = null;
         this.atlas.refused(why);
       },
     );
@@ -129,7 +129,8 @@ export class Memory {
     const state = this.state.value ?? {};
     const notes = this.notes();
     const query = this.search.value().trim();
-    const hits = this.asked && this.asked === query ? (this.found?.hits ?? []) : [];
+    const asked = query !== "" && this.asked?.query === query && this.asked.kind === this.within.value();
+    const hits = asked ? (this.found?.hits ?? []) : [];
     const chosen = notes.find((one) => one.id === this.chosen) ?? hits.find((one) => one.id === this.chosen);
     const cursor = this.next ?? state;
     const choose = (id) => (cx) => ((this.chosen = id), cx.notify());
@@ -140,14 +141,14 @@ export class Memory {
       .list_width(340, 280, 520)
       .filter(SegmentedControl.new("memory-tier", TIERS.map(sentence)).index(this.tier).on_select((tier, cx) => ((this.tier = tier), cx.notify())))
       .filter(Select.new(this.kind).label("Kind").size("sm").on_change((_, cx) => cx.notify()))
-      .when(query, (el) => el.filter(Select.new(this.within).label("Search in").size("sm").on_change((_, cx) => (this.asked === query ? this.find(cx) : cx.notify()))))
+      .when(query, (el) => el.filter(Select.new(this.within).label("Search in").size("sm").on_change((_, cx) => (this.asked?.query === query ? this.find(cx) : cx.notify()))))
       .when(filtered, (el) => el.filter(press("memory-clear", "Clear filters", (cx) => this.clear(cx)).size("sm").variant("ghost")));
     shell.row(entry("About Atlas’s memory", !chosen, choose(ABOUT), note("Switches, a new note, timelines")));
     for (const one of notes) shell.row(this.row(one, one === chosen, choose(one.id)));
     if (notes.length === 0) shell.row(Row.new().inset("sm").child(note(filtered ? "No note matches." : "No notes yet.")));
     if (cursor.has_more && cursor.next_cursor) shell.row(Row.new().inset("sm").child(press("memory-more", "Load more notes", (cx) => this.more(cx, cursor.next_cursor)).size("sm")));
-    if (query && this.asked !== query) shell.row(Row.new().inset("sm").child(press("memory-find", "Search conversations too", (cx) => this.find(cx)).icon("search").size("sm")));
-    if (query && this.asked === query) {
+    if (query && !asked) shell.row(Row.new().inset("sm").child(press("memory-find", "Search conversations too", (cx) => this.find(cx)).icon("search").size("sm")));
+    if (asked) {
       shell.row(Row.new().inset("sm").child(note(this.found ? `${plural(this.found.total ?? hits.length, "result")} in conversations and notes${this.found.partial || this.found.indexing ? ", still indexing" : ""}` : "Searching…")));
       for (const hit of hits) shell.row(entry(hit.title || sentence(hit.kind), hit === chosen, choose(hit.id), note(hit.excerpt.slice(0, 120)), note([sentence(hit.kind), hit.harness, hit.project, hit.date].filter(Boolean).join(" · "))));
     }
@@ -155,6 +156,7 @@ export class Memory {
   }
 
   clear(cx) {
+    Object.assign(this, { asked: null, found: null, finds: this.finds + 1 }); // a search on its way is of what is cleared
     this.search.set_value("");
     this.kind.set_value("all");
     this.within.set_value("");

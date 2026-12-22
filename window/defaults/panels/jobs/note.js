@@ -1,45 +1,21 @@
-// A job is a note: flat frontmatter, a title, and its steps. The form changes only the lines whose
-// value it changed, so what it does not show (other keys, comments, Recent runs) stays as written.
+// A job is a note: flat frontmatter, a title, and its steps (steps.js). The form changes only the lines
+// whose value it changed, so what it does not show (other keys, comments, Recent runs) stays as written.
 // The core reads the note again before it writes it: these checks say sooner what it would refuse.
 
-/** The settings under "More settings": the note's key, its label and what an empty field shows. */
-export const MORE = [
-  ["hours", "Active hours", "07-22"],
-  ["max_cost", "Max cost", "USD"],
-  ["touches", "Touches", "Paths, separated by commas"],
-  ["worktree", "Fresh worktree", "true or false"],
-  ["script_timeout", "Script timeout", "5m"],
-  ["script_env", "Script environment", "Names, separated by commas"],
-  ["max_sessions", "Handoff sessions", "5"],
-  ["handoff_model", "Handoff model", "pi default"],
-];
+import { readSteps, stepErrors, trim, unlistable, writeSteps } from "./steps.js";
+
+/** @typedef {import("./steps.js").Kind} Kind */
+/** @typedef {import("./steps.js").Step} Step */
+
 const LISTS = new Set(["touches", "script_env"]);
 /** Every key the form writes, in the order new ones are added. */
-const KEYS = ["enabled", "schedule", "folder", "for_project", "access", "notify", "model", "timeout", "max_turns", ...MORE.map(([key]) => key)];
+export const KEYS = ["enabled", "schedule", "folder", "for_project", "access", "notify", "model", "timeout", "max_turns", "hours", "max_cost", "touches", "worktree", "script_timeout", "script_env", "max_sessions", "handoff_model"];
 
-/** What a new job is until the user says otherwise. */
-export const BLANK = {
-  name: "", prompt: "", plain: true, enabled: "true", schedule: "manual", folder: "", for_project: "none", access: "read", notify: "always", model: "", timeout: "", max_turns: "",
-  ...Object.fromEntries(MORE.map(([key]) => [key, ""])),
-};
+/** @param {Kind} kind @returns {Step} */
+export const newStep = (kind, text = "") => ({ kind, name: "", text, from: 0, was: text });
 
-// The headings the core splits a note at, wherever they are, in a fence too (note_known_heading in
-// jobs_note.odin): "## " and then a name, with any whitespace of the core's (GAP) around it.
-const GAP = "(?:(?!\\uFEFF)\\s|\\x85)*";
-const STEP = new RegExp(`^## ${GAP}(?:script|check|prompt|follow-up|handoff)${GAP}(?::${GAP}(?!\\d+${GAP}$)[a-z0-9_-]{1,32}${GAP})?$`, "iu");
-const RECENT = new RegExp(`^## ${GAP}recent runs${GAP}$`, "iu");
-// Match Odin's strings.to_lower / strings.equal_fold simple 1:1 Unicode case folding (İ->i, K->k, ſ->s).
-const fold = (s) => s.replace(/\u0130/g, "i").replace(/\u212a/gi, "k").replace(/\u017f/gi, "s").toLowerCase();
-const isHeading = (line) => {
-  const heading = fold(line.trim().replace(/^##[\s\x85]+/, "## "));
-  return STEP.test(heading) || RECENT.test(heading);
-};
-/**
- * Whether a prompt holds one of them: a script under it would run, whatever the job's access. More than
- * the core's own are refused, however they are indented, spaced or line-broken: Odin splits on `\n` only
- * (so `## \rScript` stays one line with `\r` trimmed as space), and the prompt is trimmed when written.
- */
-const holdsHeading = (prompt) => prompt.split("\n").some(isHeading) || prompt.split(/\r\n?|\n/).some(isHeading);
+/** What a new job is until the user says otherwise. @type {Record<string, any>} */
+export const BLANK = { ...Object.fromEntries(KEYS.map((key) => [key, ""])), name: "", steps: [newStep("prompt")], enabled: "true", schedule: "manual", for_project: "none", access: "read", notify: "always" };
 
 /** An id for a new job, as the core makes them. */
 export const newId = () => Math.floor(Math.random() * 0x1000000).toString(16).padStart(6, "0");
@@ -89,76 +65,98 @@ function scalar(raw) {
 }
 
 const quote = (text) => (/^[^\s\-?#:"'[\]{}|>&*!%@`,\\]([^#:"'[\]{}|>&*!%@`,\\]*[^\s#:"'[\]{}|>&*!%@`,\\])?$/.test(text) ? text : `"${text.replace(/[\\"]/g, "\\$&")}"`);
-const items = (text) => text.split(",").map((one) => one.trim()).filter(Boolean);
 
-/** Where things are in a note's lines, `null` without frontmatter. */
-function places(lines) {
-  const end = lines[0]?.trimEnd() === "---" ? lines.findIndex((line, i) => i > 0 && line.trimEnd() === "---") : -1;
-  if (end < 0) return null;
-  const section = lines.findIndex((line, i) => i > end && line.startsWith("## "));
-  const title = lines.findIndex((line, i) => i > end && (section < 0 || i < section) && line.startsWith("# "));
-  const steps = lines.flatMap((line, i) => (i > end && STEP.test(line) ? [i] : []));
-  const recent = lines.findIndex((line, i) => i > end && RECENT.test(line));
-  return { end, title, steps, recent, last: recent < 0 ? lines.length : recent };
+/** The things in a list as the form has it: separated by commas, one with a comma of its own in quotes. */
+export function splitItems(text) {
+  const found = [...text.matchAll(/\s*(?:"((?:[^"]|"")*)"[^,]*|([^,]*))(?:,|$)/g)].map(([, quoted, plain = ""]) => quoted?.replaceAll('""', '"') ?? plain.trim());
+  return found.filter(Boolean);
+}
+const joinItems = (items) => items.map((one) => (/[,"]/.test(one) || one !== one.trim() ? `"${one.replaceAll('"', '""')}"` : one)).join(", ");
+/** A list as a note has it on one line: `[a, "b, c"]`. */
+function listed(raw) {
+  const text = raw.trim();
+  if (!text.startsWith("[")) return [scalar(text)].filter(Boolean);
+  const found = [];
+  for (const [, item, end] of text.slice(1).matchAll(/\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,\]]*)\s*([,\]]|$)/g)) {
+    found.push(scalar(item));
+    if (end !== ",") break;
+  }
+  return found.filter(Boolean);
 }
 
-/**
- * The form of a note, or why it has none. `plain`: it has one unnamed Prompt and `prompt` is its text;
- * otherwise `prompt` is all of its steps, headings included.
- */
+/** The lines of a note's frontmatter and of its body, each with its `\r` when it has one; nothing without frontmatter. */
+function parts(text) {
+  const lines = text.split("\n");
+  const end = lines[0].trimEnd() === "---" ? lines.findIndex((line, i) => i > 0 && line.trimEnd() === "---") : -1;
+  return end < 0 ? null : { head: lines.slice(0, end + 1), body: lines.slice(end + 1) };
+}
+
+/** Where a note's title is in its body. */
+function titleAt(body) {
+  const at = body.findIndex((line) => /^##? /.test(line));
+  return at >= 0 && body[at].startsWith("# ") ? at : -1;
+}
+
+/** The form of a note, or why it has none. @returns {{ form?: Record<string, any>, error?: string }} */
 export function readNote(text) {
-  const lines = text.split(/\r?\n/);
-  const at = places(lines);
-  if (!at) return { error: "The note has no frontmatter. Edit it as a note." };
-  if (at.recent >= 0 && at.steps.some((step) => step > at.recent)) return { error: "The note has steps after its Recent runs. Edit it as a note." };
-  const form = { ...BLANK, enabled: "false", for_project: "", schedule: "" };
+  const note = parts(text);
+  if (!note) return { error: "The note has no frontmatter. Edit it as a note." };
+  const error = unlistable(note.body);
+  if (error) return { error };
+  /** @type {Record<string, any>} */
+  const form = { ...BLANK, enabled: "false", for_project: "", schedule: "", steps: readSteps(note.body) };
   let summary = "";
   let list = ""; // the key whose list goes on over the next lines
-  for (const line of lines.slice(1, at.end)) {
-    const [, item] = /^\s*-\s+(.*)$/.exec(line) ?? [];
-    if (list && item) form[list] = [...items(form[list]), scalar(item)].join(", ");
-    const [, key, raw] = /^([\w-]+):(.*)$/.exec(line) ?? [];
+  for (const line of note.head.slice(1, -1)) {
+    const [, item] = /^\s*-\s+(.*?)\r?$/.exec(line) ?? [];
+    if (list && item) form[list] = joinItems([...splitItems(form[list]), scalar(item)]);
+    const [, key, raw] = /^([\w-]+):(.*?)\r?$/.exec(line) ?? [];
     if (key) list = LISTS.has(key) && !scalar(raw) ? key : "";
     if (key === "summary") summary = scalar(raw);
-    if (KEYS.includes(key)) form[key] = LISTS.has(key) ? items(raw.trim().replace(/^\[|\]\s*(?:#.*)?$/g, "")).map(scalar).join(", ") : scalar(raw);
+    if (KEYS.includes(key)) form[key] = LISTS.has(key) ? joinItems(listed(raw)) : scalar(raw);
   }
-  form.name = at.title < 0 ? summary : lines[at.title].slice(2).trim();
-  form.plain = at.steps.length === 0 || (at.steps.length === 1 && /^## prompt\s*$/i.test(lines[at.steps[0]]));
-  if (at.steps.length > 0) form.prompt = lines.slice(at.steps[0] + (form.plain ? 1 : 0), at.last).join("\n").trim();
+  const title = titleAt(note.body);
+  form.name = title < 0 ? summary : note.body[title].slice(2).trim();
   return { form };
 }
 
+/** Whether two lists of steps say the same, of the same steps of a note. */
+export const sameSteps = (a, b) => a.length === b.length && a.every((step, i) => step.kind === b[i].kind && step.from === b[i].from && trim(step.name) === trim(b[i].name) && trim(step.text) === trim(b[i].text));
+
 /** `text` with what differs from its own form written into it. */
 export function writeNote(text, form) {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const lines = text.split(/\r?\n/);
-  const { form: old } = readNote(text);
-  let at = places(lines);
-  if (form.prompt.trim() !== old.prompt) {
-    const [from, to] = at.steps.length > 0 ? [at.steps[0], at.last] : [at.last, at.last];
-    const gap = lines[from - 1].trim() ? [""] : [];
-    lines.splice(from, to - from, ...gap, ...(form.plain ? ["## Prompt"] : []), ...form.prompt.trim().split(/\r?\n/), "");
+  const { form: old = BLANK } = readNote(text);
+  let { head, body } = parts(text) ?? { head: [], body: [] };
+  const cr = head[0].endsWith("\r") ? "\r" : "";
+  if (!sameSteps(form.steps, old.steps)) {
+    // its last line gets an end as the others have, for what may come after it
+    const last = body.pop();
+    body = writeSteps([...body, ...(last ? [last.replace(/\r?$/, cr)] : []), cr], form.steps, cr);
+    if (trim(body[body.length - 1] ?? "")) body.push("");
+    else body[Math.max(0, body.length - 1)] = "";
   }
-  if (form.name.trim() !== old.name) {
-    if (at.title < 0) lines.splice(at.end + 1, 0, `# ${form.name.trim()}`, "");
-    else lines[at.title] = `# ${form.name.trim()}`;
+  const name = form.name.trim();
+  if (name !== old.name) {
+    const title = titleAt(body);
+    if (title < 0) body.unshift(`# ${name}${cr}`, cr);
+    else body[title] = `# ${name}${cr}`;
     // a summary that only repeated the name follows it
-    const summary = lines.findIndex((line, i) => i < at.end && line.startsWith("summary:") && scalar(line.slice(8)) === old.name);
-    if (summary >= 0) lines[summary] = `summary: ${quote(form.name.trim())}`;
+    const summary = head.findIndex((line) => line.startsWith("summary:") && scalar(line.slice(8)) === old.name);
+    if (summary >= 0) head[summary] = `summary: ${quote(name)}${cr}`;
   }
   for (const key of KEYS) {
     const value = form[key].trim();
-    if (value === old[key]) continue;
-    at = places(lines);
-    const line = LISTS.has(key) ? `${key}: [${items(value).map(quote).join(", ")}]` : `${key}: ${quote(value)}`;
-    const had = lines.findIndex((one, i) => i > 0 && i < at.end && one.startsWith(`${key}:`));
+    const items = LISTS.has(key) ? splitItems(value) : [];
+    if (value === old[key] || (LISTS.has(key) && joinItems(items) === old[key])) continue;
+    const line = `${key}: ${LISTS.has(key) ? `[${items.map(quote).join(", ")}]` : quote(value)}${cr}`;
+    const had = head.findIndex((one, i) => i > 0 && one.startsWith(`${key}:`));
     // a list over several lines goes with its key
     let rest = had + 1;
-    while (had >= 0 && LISTS.has(key) && /^\s*-(\s|$)/.test(lines[rest]) && rest < at.end) rest++;
-    if (had >= 0) lines.splice(had, rest - had, ...(value ? [line] : []));
-    else if (value) lines.splice(at.end, 0, line);
+    while (had >= 0 && LISTS.has(key) && /^\s*-(\s|$)/.test(head[rest]) && rest < head.length - 1) rest++;
+    if (had >= 0) head.splice(had, rest - had, ...(value ? [line] : []));
+    else if (value) head.splice(head.length - 1, 0, line);
   }
-  return lines.join(eol);
+  return [...head, ...body].join("\n");
 }
 
 /** @type {[string, number, number][]} */
@@ -191,28 +189,36 @@ export function scheduleError(schedule) {
 }
 
 const MODEL = /^[^\s/]+\/\S+$/;
+const TIME = /^0*[1-9]\d*[smhd]$/;
 /** What is wrong with a field that has words in it, and may have none. @type {[string, (text: string) => boolean, string][]} */
 const CHECKS = [
-  ["timeout", (text) => /^0*[1-9]\d*[smhd]$/.test(text), "Write a time: 20m."],
-  ["script_timeout", (text) => /^0*[1-9]\d*[smhd]$/.test(text), "Write a time: 5m."],
+  ["timeout", (text) => TIME.test(text), "Write a time: 20m."],
+  ["script_timeout", (text) => TIME.test(text), "Write a time: 5m."],
   ["max_turns", (text) => /^0*[1-9]\d*$/.test(text), "Write a whole number."],
   ["max_sessions", (text) => /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 20, "Write a number from 1 to 20."],
-  ["max_cost", (text) => Number(text) > 0, "Write an amount: 0.50."],
+  ["max_cost", (text) => Number(text.replace(/^\$/, "")) > 0, "Write an amount: 0.50."],
   ["folder", (text) => /^(~$|~\/|\/)/.test(text), "Write a whole path: ~/work or /srv."],
   ["model", (text) => MODEL.test(text), "Write provider/model."],
   ["handoff_model", (text) => MODEL.test(text) && !text.startsWith("-"), "Write provider/model."],
   ["hours", (text) => /^\d+-\d+$/.test(text) && text.split("-").every((hour) => Number(hour) < 24), "Write two hours: 07-22."],
+  ["script_env", (text) => splitItems(text).every((one) => /^[A-Za-z_]\w*$/.test(one) && !/^(DECKHAND|PI_DESK)_/.test(one)), "Write names only, without values: GH_TOKEN. Those of Deckhand itself are not passed on."],
+  ["worktree", (text) => text === "false", "Deckhand cannot do that yet. Clear it."],
+  ["access", (text) => ["read", "full"].includes(text), "Choose Read only or Full."],
+  ["notify", (text) => ["always", "attention", "never"].includes(text), "Choose when it tells you."],
 ];
 
-/** What keeps the form from being saved, by field. */
+/** What keeps the form from being saved, by field; of its steps, `stepErrors`. @returns {Record<string, any>} */
 export function formErrors(form) {
+  const steps = stepErrors(form.steps);
+  const [lister, last] = form.steps.slice(-2);
+  /** @type {Record<string, any>} */
   const found = {
     name: !form.name.trim() ? "A job needs a name." : "",
     schedule: scheduleError(form.schedule),
-    prompt: !form.prompt.trim() ? "Say what the job should do." : "",
     ...Object.fromEntries(CHECKS.map(([key, good, why]) => [key, form[key].trim() && !good(form[key].trim()) ? why : ""])),
+    steps: steps.length > 0 ? steps : "",
   };
-  if (!found.prompt && form.plain && holdsHeading(form.prompt)) found.prompt = "It cannot hold a step’s heading, such as ## Script. Add steps in the note.";
-  if (!found.prompt && !form.plain && !STEP.test(form.prompt.trim().split(/\r?\n/)[0])) found.prompt = "Start with a step’s heading: ## Prompt or ## Script.";
+  // pi writes down what is handed off
+  if (last?.kind === "handoff" && lister.kind !== "script" && form.access === "read") found.access = "Its Handoff comes after a prompt, which has to write a list of items: choose Full.";
   return Object.fromEntries(Object.entries(found).filter(([, why]) => why));
 }

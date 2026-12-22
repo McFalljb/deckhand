@@ -1,4 +1,5 @@
 // Subagent sidebar cards, status cache, path resolution hardening, Atlas session dirs, and panels extension actions.
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -72,7 +73,7 @@ function writeRunStatus(root: string, runId: string, body: unknown): string {
 }
 
 const agyLine = (totalTokens: number, provider = "antigravity", api = "antigravity-acp") =>
-	JSON.stringify({ type: "message", message: { role: "assistant", provider, api, usage: { input: 200_000, cacheRead: 2_456_745, totalTokens } } });
+	JSON.stringify({ type: "message", message: { role: "assistant", provider, api, usage: { input: 200_000, cacheRead: 2_456_745, totalTokens, cost: { total: 0.42 } } } });
 
 /** Pure read-only structural invariant checker for built subagent card rows. */
 function checkSubagentRowsInvariants(rows: any[]) {
@@ -500,6 +501,13 @@ test("SubagentStatusCache & resolveSubagentFile: caching, Antigravity window/pea
 		writeRunStatus(asyncRoot, "run-claude", { mode: "single", steps: [{ agent: "worker", model: "anthropic/claude-sonnet-4-5", contextLimit: 200_000, tokens: { window: 90_000 }, sessionFile: normalSess }] });
 		writeRunStatus(asyncRoot, "run-outside", { mode: "single", steps: [{ agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_500_000 }, sessionFile: outsideSess }] });
 		writeRunStatus(asyncRoot, "run-symlink", { mode: "single", steps: [{ agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_500_000 }, sessionFile: escapeLink }] });
+		// The same worker as a workflow's: the workflow names its run and nothing else of it.
+		writeRunStatus(asyncRoot, "run-wf-over", { mode: "workflow", steps: [{ workflowKey: "task-1", agent: "worker", runId: "run-over" }] });
+		// A run folder that is a link to another place is not a run.
+		const elsewhere = path.join(tmp, "elsewhere");
+		writeRunStatus(elsewhere, "real", { mode: "single", steps: [{ agent: "worker", model: "secret/model", tokens: { window: 1 } }] });
+		fs.symlinkSync(path.join(elsewhere, "real"), path.join(asyncRoot, "run-linked"));
+		writeRunStatus(asyncRoot, "run-wf-linked", { mode: "workflow", steps: [{ workflowKey: "task-1", agent: "worker", runId: "run-linked" }] });
 		writeRunStatus(asyncRoot, "run-big", { mode: "single", steps: [{ agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 3_000_000 }, sessionFile: bigSess }] });
 
 		const origOpen = fs.openSync;
@@ -534,6 +542,14 @@ test("SubagentStatusCache & resolveSubagentFile: caching, Antigravity window/pea
 		assert.equal(agyCache.sync(["run-big"]).get("run-big")?.steps?.[0]?.tokens?.window, 245_000);
 		assert.equal(opened.filter((p) => p.endsWith("big.jsonl")).length, bigOpens1 + 1, "re-read on growth");
 		assert.equal(reads2, 9, "status.json stayed cached");
+
+		const wf = new SubagentStatusCache(asyncRoot, undefined, sessionsDir).sync(["run-over", "run-wf-over", "run-linked", "run-wf-linked"]);
+		const [alone, inWorkflow] = ["run-over", "run-wf-over"].map((id) => wf.get(id)?.steps?.[0]);
+		assert.equal(alone?.tokens?.window, 114_797);
+		assert.equal(alone?.costUsd, 0.84);
+		assert.deepEqual([inWorkflow?.tokens?.window, inWorkflow?.costUsd], [114_797, 0.84], "one worker, one context and cost, wherever it is shown");
+		assert.equal(wf.get("run-linked"), undefined, "a linked run folder is not read");
+		assert.equal(wf.get("run-wf-linked")?.steps?.[0]?.model, undefined, "nor for a workflow's step");
 
 		const now = 1_700_000_100_000;
 		const { rows } = subagentCardRows({
@@ -987,6 +1003,45 @@ test("card details: the whole task, output's last lines, skills, token split and
 		} finally {
 			(fs as any).readSync = orig;
 		}
+	});
+});
+
+test("a workflow's steps take their model and context from their own runs, and a run of its own has its label in its name", () => {
+	withScopeSync((s) => {
+		const now = 2_000_000_000_000;
+		const tmp = s.tempDir("dh-sub-children-");
+		const asyncRoot = path.join(tmp, "async-subagent-runs");
+		const step = (workflowKey: string, runId: string, more = {}) => ({ agent: "worker", label: workflowKey, workflowKey, runId, status: "running", ...more });
+		// as pi-subagents writes them: the workflow's file names each step's run, and only that run's file has the numbers
+		writeRunStatus(asyncRoot, "wf", { mode: "workflow", steps: [step("one", "run-1"), step("two", "run-2", { tokens: { input: 9_000, output: 1_000, total: 10_000 } }), step("gone", "run-3"), step("out", "../wf"), step("chain", "run-4")] });
+		const child = (window: number) => ({ mode: "single", totalTokens: { window }, steps: [{ agent: "worker", label: "Fix the list", model: "claude-opus-5-6", thinking: "high", contextLimit: 1_000_000, tokens: { window, input: 14, output: 900, total: 914 } }] });
+		const file = writeRunStatus(asyncRoot, "run-1", child(144_000));
+		writeRunStatus(asyncRoot, "run-2", child(300_000));
+		writeRunStatus(asyncRoot, "run-4", { mode: "chain", totalTokens: { window: 5 }, steps: [{ agent: "a" }, { agent: "b" }] });
+		let reads = 0;
+		const cache = new SubagentStatusCache(asyncRoot, () => { reads += 1; }, path.join(tmp, "sessions"));
+		const kid = (id: string): Run => ({ id, kind: "step", label: id, agent: "worker", state: "running", startedAt: now - 5_000 });
+		const runs: Run[] = [{ id: "wf", kind: "workflow", state: "running", startedAt: now - 5_000, children: ["one", "two", "gone", "out", "chain"].map(kid) }, singleRun({ id: "run-1", agent: "worker", state: "running", startedAt: now - 5_000 })];
+		const contexts = () => {
+			const { rows } = subagentCardRows({ runs, todos: [], shells: [], statuses: cache.sync(["wf", "run-1"]) }, now);
+			checkSubagentRowsInvariants(rows);
+			return Object.fromEntries(rows.filter((r) => r.id && !r.id.startsWith("group:")).map((r) => [r.title, [r.context_tokens, r.context_limit, r.thinking]]));
+		};
+		const unknown = [undefined, undefined, undefined];
+		assert.deepEqual(contexts(), {
+			"worker · one": [144_000, 1_000_000, "high"],
+			"worker · two": [300_000, 1_000_000, "high"], // what it holds now, not all it ever used
+			"worker · gone": unknown,
+			"worker · out": unknown,
+			"worker · chain": unknown, // several agents: no one context
+			"worker · Fix the list": [144_000, 1_000_000, "high"],
+		});
+		const before = reads;
+		contexts();
+		assert.equal(reads, before, "unchanged runs are not read again");
+		fs.writeFileSync(file, JSON.stringify(child(194_000)));
+		assert.equal(contexts()["worker · one"][0], 194_000, "a step's context follows its run");
+		assert.equal(reads, before + 1);
 	});
 });
 

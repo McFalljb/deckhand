@@ -2,9 +2,10 @@
 // panes, and in the panes the terminals, editors and pages, which the window draws itself.
 
 import { View, div } from "gpui-kit";
-import { Badge, Button, Divider, EmptyState, FormModal, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, Text, Tooltip } from "deckhand-ui";
+import { Area, Badge, Button, Divider, EmptyState, FormModal, HeaderBar, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { ModSlot, Surface, run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
+import { bar, waitsOf } from "../atlas/bar.js";
 import { deck, deckOf } from "./deck.js";
 import { Handoff } from "./handoff.js";
 import { Menus } from "./menu.js";
@@ -19,14 +20,15 @@ import { follow, reopen, send } from "./send.js";
 
 const HEADER = 44;
 const STRIP = 36;
-const UNDERLINE = 2;
+const UNDERLINE = 2; // as high as the accent's own (`Divider`)
 const TITLE_MIN = 120;
 const DIVIDER = 5;
 
 const sameRows = (a, b) => a.length === b.length && a.every((one, i) => shallow(one, b[i]));
 
 export default class Work extends View {
-  init() {
+  init(_, cx) {
+    this.cx = cx; // good across an `await`, which a handler's is not
     this.session = watch(sessionOf, shallow);
     this.place = watch(placeOf, shallow);
     this.tabs = watch(tabsOf, shallow);
@@ -41,6 +43,8 @@ export default class Work extends View {
     this.machine = watch(machineOf, shallow);
     this.changes = watch((s) => s.files?.changes?.count ?? 0);
     this.sessions = watch(deckOf, sameRows); // while none of them is on screen
+    this.atlas = watch((s) => (s.desk.home_open ? { name: s.atlas.name, waits: waitsOf(s) } : null), shallow); // while it is on screen
+    this.ideNote = watch((s) => /** @type {any} */ (s.ui.ide_note) ?? null); // why the IDE cannot show a change here
 
     this.renaming = OverlayState.new("modal");
     this.name = InputState.new("Name");
@@ -83,30 +87,64 @@ export default class Work extends View {
     // on the window's own ground: the panes have theirs
     const work = Stack.new().spacing("none").flex_1().min_w_0().h_full();
     const notices = this.notices.render(session, session && this.focusedTab());
-    if (session) work.child(this.header(session)).child(Divider.new());
+    if (session && !session.home) work.child(this.header(session));
     if (notices) work.child(notices).child(Divider.new());
-    work.child(session ? this.panes(session) : deck(this.sessions.value, (what) => void this.close(what)));
+    const note = this.ideNote.value;
+    if (note) work.child(EmptyState.new(note.title).icon("replace").description(note.text).action(Button.new("note-explorer").label("Show the explorer").on_click(() => setUi({ ide_tab: "tree" }))));
+    else work.child(session ? this.panes(session) : deck(this.sessions.value, (what) => void this.close(what)));
     work.child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments()).child(this.adding.appDialog()).child(this.adding.fileDialog()).child(this.menus.render());
     const shut = session && this.rail.value;
-    return div()
-      .size_full()
+    const row = div()
+      .flex_1()
+      .min_h_0()
+      .w_full()
       .flex()
       .flex_row()
       .child(work)
       .children(shut ? [div().flex_none().w(1).h_full().bg(this.colors.border), rail(shut, () => this.menus.show(() => railNotices(store.getState())))] : []);
+    return Area.new(session?.home ? "atlas" : this.place.value.dock ? "dock" : "none")
+      .size_full()
+      .when(session?.home === true, (it) => it.child(this.atlasBar(session)))
+      .child(row);
+  }
+
+  // ---- Atlas ----
+
+  /** Over all of the work, the rail too, as over Atlas's pages. */
+  atlasBar(session) {
+    const { name, waits } = this.atlas.value ?? { waits: 0 };
+    const chat = this.mainTab.value;
+    const pane = this.focusedPane();
+    return bar(
+      {
+        name,
+        waits,
+        on: pane?.active === chat && !this.modOver(pane) ? "chat" : "",
+        go: (id) => (id === "chat" ? this.bringForward(chat) : setUi({ atlas_open: true, atlas_tab: id })),
+        back: () => void send({ type: "set_home", open: false }),
+      },
+      IconButton.new("atlas-new-tab", "plus", "New tab").variant("ghost").on_click(() => this.menus.show(() => this.newTabs(session, pane, true))),
+      IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show(() => this.sessionActions(this.session.value))),
+      IconButton.new("inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")),
+    );
+  }
+
+  bringForward(tab_id) {
+    this.modFront = null;
+    this.cx.notify();
+    void send({ type: "focus_tab", tab_id });
   }
 
   // ---- the session ----
 
   /** Where the session is, the modes of its project, and what is done with all of it. */
   header(session) {
-    const { project, branch, worktree, at } = this.place.value;
+    const { project, branch, worktree, at, dock } = this.place.value;
     const back = this.backSession.value;
     const title = session.title || (session.agent === "files" ? "Files" : "Untitled session");
-    const where = branch ? `${worktree ? "Worktree" : "Branch"} ${branch}` : project;
-    return Row.new()
+    const where = `${dock ? "Dry Dock · " : ""}${branch ? `${worktree ? "Worktree" : "Branch"} ${branch}` : project}`;
+    return HeaderBar.new()
       .h(HEADER)
-      .flex_none()
       .inset("sm", "none")
       .spacing("sm")
       .child(
@@ -117,6 +155,7 @@ export default class Work extends View {
           .spacing("xs")
           .when(back !== 0, (row) => row.child(IconButton.new("back", "arrow-left", "Back to the session you came from").variant("ghost").on_click(() => void send({ type: "focus_session", session: back }))))
           .child(Icon.new(iconOf({ kind: session.agent, harness: harnessOf(session) })).flex_none())
+          .when(dock, (row) => row.child(Icon.new("dry-dock").ink("accent").flex_none()))
           .when(project !== "", (row) =>
             row.child(Button.new("project").label(project).tooltip(where).variant("ghost").size("sm").on_click(() => this.menus.show(() => this.places()))).child(Text.new("/").ink("muted").flex_none().mr(4)),
           )
@@ -175,14 +214,15 @@ export default class Work extends View {
   }
 
   actions(session) {
-    const away = Boolean(session.machine || session.home);
+    const away = Boolean(session.machine);
     const [, , jobsLabel = "Jobs", toolsLabel = "Tools"] = this.modes.value;
     return Row.new()
       .spacing("xxs")
       .flex_none()
       .justify("end")
-      .when(!session.home, (row) =>
-        row
+      .child(
+        Row.new()
+          .spacing("xxs")
           .when(!away, (r) => r.child(IconButton.new("mode-ide", "square-code", this.ide.value ? "Return to session" : "Open IDE").variant("ghost").selected(this.ide.value === true).on_click(() => this.toggleIde(session))))
           .child(IconButton.new("mode-jobs", "calendar", jobsLabel).variant("ghost").on_click(() => run("show_jobs")))
           .child(IconButton.new("mode-tools", "wrench", toolsLabel).variant("ghost").on_click(() => run("show_tools")))
@@ -190,7 +230,7 @@ export default class Work extends View {
           .child(Divider.new().vertical()),
       )
       .child(IconButton.new("inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")))
-      .when(Boolean(session.pi_session_id) && !session.home, (row) =>
+      .when(Boolean(session.pi_session_id), (row) =>
         row.child(
           IconButton.new("pin", session.pinned ? "star-fill" : "star", session.pinned ? "Unpin session" : "Pin session")
             .variant("ghost")
@@ -214,7 +254,10 @@ export default class Work extends View {
     /** @type {import("./menu.js").Item[]} */
     const items = canArrange(session) ? [item("Pane", "split-right", "Split right", split("right")), item("Pane", "split-down", "Split down", split("down")), this.zoom(pane)] : [];
     if (tab?.kind === "browser" && tab.loading) items.push(item("Tab", "stop", "Stop loading", { type: "browser_stop", tab_id: tab.id }));
-    if (tab?.kind === "app") items.push(item("Tab", "restart-app", "Restart the app", { type: "app_restart", tab_id: tab.id }));
+    if (tab?.kind === "app") {
+      items.push(item("Tab", "restart-app", "Restart the app", { type: "app_restart", tab_id: tab.id }));
+      items.push(item("Tab", "inspect-app", "Show the app's boxes", { type: "app_inspect", tab_id: tab.id, on: true }));
+    }
     if (session.agent !== "files" && !session.home) items.push({ id: "handoff", label: "Hand off…", section: "Session", on: () => setUi({ handoff_open: true }) });
     if (agent) {
       const { label, command } = restartOf(session, agent);
@@ -333,8 +376,7 @@ export default class Work extends View {
       .flex()
       .flex_col()
       .when(!focused, (box) => box.on_mouse_down("left", () => void send({ type: "focus_pane", pane: pane.id })))
-      .child(this.strip(session, pane, focused, front))
-      .child(Divider.new())
+      .children(this.strip(session, pane, focused, front))
       .child(
         div()
           .id(`body-${pane.id}`)
@@ -376,10 +418,21 @@ export default class Work extends View {
 
   // ---- a pane's strip ----
 
+  newTabs(session, pane, focused) {
+    return this.adding.items({ session, pane, focused, ide: this.ide.value, changes: this.changes.value, chat: this.place.value.chat });
+  }
+
+  /**
+   * The tabs of a pane; `front`: the mod's pane that is over them. Atlas's chat is in Atlas's bar, so of its
+   * one pane only the others are here, and without any there is no strip.
+   */
   strip(session, pane, focused, front) {
+    const inBar = (tab) => session.home && this.paneList().length === 1 && tab.id === this.mainTab.value;
+    const tabs = pane.tabs.filter((tab) => !inBar(tab));
+    const mods = this.hasMods(pane) ? this.modPanes.value : [];
+    if (session.home && tabs.length + mods.length === 0) return [];
     const small = (id, icon, label) => IconButton.new(`${id}-${pane.id}`, icon, label).variant("ghost").size("sm");
-    const adding = () => this.adding.items({ session, pane, focused, ide: this.ide.value, changes: this.changes.value, chat: this.place.value.chat });
-    return Row.new()
+    const strip = Row.new()
       .h(STRIP)
       .flex_none()
       .inset("xs", "none")
@@ -394,12 +447,13 @@ export default class Work extends View {
           .overflow_x_scroll()
           .when(Boolean(pane.id) && canArrange(session), (box) => box.on_drop(({ paths }) => this.dropped(paths, (tab) => ({ type: "move_tab", tab_id: tab.id, pane: pane.id }))))
           .children([
-            ...pane.tabs.map((tab, i) => this.tab(session, pane, tab, i, !front && tab.id === pane.active, focused)),
-            ...(this.hasMods(pane) ? this.modPanes.value.map((one) => this.modTab(pane, one, one === front, focused)) : []),
+            ...tabs.map((tab) => this.tab(session, pane, tab, pane.tabs.indexOf(tab), !front && tab.id === pane.active, focused)),
+            ...mods.map((one) => this.modTab(pane, one, one === front, focused)),
           ]),
       )
-      .child(small("new-tab", "plus", "New tab").on_click(() => this.menus.show(adding)))
+      .when(!session.home, (row) => row.child(small("new-tab", "plus", "New tab").on_click(() => this.menus.show(() => this.newTabs(session, pane, focused)))))
       .child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.menus.show(() => this.paneActions(pane.id))));
+    return [strip, Divider.new()];
   }
 
   /** The `⋯` of a strip, by what is so when it is asked: what its tab in front has, and the pane. @returns {import("./menu.js").Item[]} */
@@ -459,7 +513,7 @@ export default class Work extends View {
       .flex_none()
       .h_full()
       .max_w(260)
-      .when(active, (box) => box.child(div().absolute().bottom_0().left_0().right_0().h(UNDERLINE).bg(focused ? this.colors.primary : this.colors.border)));
+      .when(active, (box) => box.child(div().absolute().bottom_0().left_0().right_0().h(UNDERLINE).child(focused ? Divider.new().accent() : div().size_full().bg(this.colors.border))));
   }
 
   /** A mod's pane among the tabs. It is there while its mod runs, so it has no close and no menu. */

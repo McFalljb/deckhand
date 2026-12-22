@@ -137,6 +137,11 @@ impl AppTabs {
         self.tabs.values().any(|t| t.read(cx).live(cx))
     }
 
+    /// What the apps are told of the window's screen: its maximum frames per second and scale.
+    pub fn display(&self) -> (u32, f32) {
+        self.shared.options.borrow().display
+    }
+
     /// The window's screen changed: its maximum frames per second and scale, told to every app.
     pub fn set_display(&mut self, fps: u32, scale: f32, cx: &mut Context<Self>) {
         self.shared.options.borrow_mut().display = (fps, scale);

@@ -45,10 +45,12 @@ shortcuts until the next save. No file can take that key.
 
 ## Themes
 
-Copy a shipped theme (`window/defaults/themes/*.json`): every value has to be there. `name` is the
+Copy a shipped theme (`window/defaults/themes/*.json`): every value has to be there but `area`. `name` is the
 file's name without `.json`. `dark` and `light` have the same
 colours each, as `#rrggbb` or `#rrggbbaa`. A theme with a value missing or
-wrong is refused. Keep text readable on `bg.base`, `bg.panel` and `bg.elevated`: that is not checked
+wrong is refused. `area` is how Atlas and the Dry Docks are told from the rest: for `atlas` and
+`dock` each, an `accent`, the `band` of a header, what is `selected`, and a `line`. Without it they
+are in the theme's own accent. Keep text readable on `bg.base`, `bg.panel` and `bg.elevated`: that is not checked
 for you. The browser client and the terminals' colours come from
 the same files (`web/tools/theme.mjs`, `tools/theme-sync.py`).
 
@@ -116,6 +118,8 @@ your own files by a relative path. There is no npm, no network and no file acces
 - Use `deckhand-ui`'s controls and tokens instead of colours and pixels of your own. For
   Deckhand's own panels, `scripts/check-ui-kit.mjs` enforces that. **Edit UI…** in the palette
   opens the kit gallery, which shows every control in its states.
+- `Area.new("atlas" | "dock")` around a place puts it in that area's colours: its header (`HeaderBar`,
+  or a page's own), primary buttons, chosen rows and accents. Nothing in it is coloured by hand.
 - `Surface.new(id, { kind })` is a place the window fills with a native view: a terminal, an
   editor, a diff, a page. JavaScript never sees what is in it.
 

@@ -40,7 +40,7 @@ use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
 use crate::surfaces::{self, CoreLink, EditorAct, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
-/// What apps are told the screen shows a second at most: GPUI does not say what it does.
+/// What apps are told of a screen whose rate the system does not say.
 const DISPLAY_FPS: u32 = 60;
 
 const DEFAULT_SHOT_PATH: &str = "deckhand-shot.png";
@@ -279,6 +279,8 @@ enum Does {
     Match(bool),
     Close,
     Gallery,
+    /// the tools of the project on screen, a page of Settings
+    ProjectTools,
     InspectUi,
     /// the file of the user's that this action is for opens, once the disk said where it is
     UserFile(String),
@@ -407,7 +409,7 @@ impl DeckhandApp {
     /// app's own UI files.
     fn open(launch: Launch, setup: Setup, window: &mut Window, cx: &mut App) -> anyhow::Result<(Entity<Self>, Entity<ProtectedHostLayer>)> {
         let link = Rc::new(CoreLink::default());
-        link.set_facts(|f| *f = window_facts(window));
+        link.set_facts(|f| *f = window_facts(window, cx));
         let host = Rc::new(Host::new(link.clone()));
         let shell = Shell::open(setup.shell, host.clone(), window, cx)?;
         let layer = cx.new(|cx| ProtectedHostLayer::new(shell.clone(), window, cx));
@@ -421,6 +423,7 @@ impl DeckhandApp {
             })
             .detach();
             cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
+            cx.observe_window_display(window, Self::window_changed).detach(); // another screen, or its rate
             cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
             cx.observe_window_appearance(window, |this, window, _| {
                 this.system_light = is_light(window);
@@ -626,8 +629,12 @@ impl DeckhandApp {
         } else if places.has(tab)
             && let Some(focus) = surfaces.read(cx).focus_handle(tab, cx)
         {
-            self.focused = tab;
-            window.focus(&focus, cx);
+            let before = surfaces.read(cx).focus_handle(std::mem::replace(&mut self.focused, tab), cx);
+            // a change is chosen in a list, whose arrow keys go on to the next one
+            let in_a_list = surfaces.read(cx).is_changes(tab) && window.focused(cx).is_some_and(|now| before.is_none_or(|tab| !tab.contains(&now, window)));
+            if !in_a_list {
+                window.focus(&focus, cx);
+            }
         }
     }
 
@@ -731,6 +738,7 @@ impl DeckhandApp {
         match id {
             "quit" => return Some(Does::Close),
             "edit_ui" => return Some(Does::Gallery),
+            "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
@@ -814,6 +822,11 @@ impl DeckhandApp {
             Does::Gallery => {
                 let open = !self.gallery_open(cx);
                 self.set_ui("kit_gallery", open.into(), cx);
+            }
+            // (the core has no focus for that page: Settings takes the field back once it is there)
+            Does::ProjectTools => {
+                let partial = serde_json::Map::from_iter([("settings_open".into(), true.into()), ("settings_page".into(), "project_tools".into())]);
+                self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
             }
             Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),
             Does::UserFile(id) => {
@@ -984,9 +997,8 @@ impl DeckhandApp {
             let title = pane["title"].as_str().filter(|title| !title.is_empty()).unwrap_or(id).to_string();
             return self.command(&command, After::Type { text: host::command_line(pane), title }, cx);
         }
-        let mut ui = json!({ "mod_pane": { "mod": mod_id, "pane": id } });
+        let ui = json!({ "mod_pane": { "mod": mod_id, "pane": id } });
         if pane["placement"] == "split" {
-            ui["inspector_tab"] = "mods".into();
             self.command(&json!({ "type": "set_layout", "right_open": true }), After::Nothing, cx);
         } else {
             self.command(&json!({ "type": "set_page_detail", "page": "mods", "id": mod_id }), After::Nothing, cx);
@@ -1142,14 +1154,14 @@ impl DeckhandApp {
     }
 
     pub fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut facts = window_facts(window);
+        let mut facts = window_facts(window, cx);
         #[cfg(all(feature = "test-hooks", unix))]
         self.script.set_seen(&mut facts);
         let visible = !facts.hidden;
         if let Some(surfaces) = &self.surfaces {
             let theirs = surfaces.read(cx).window_facts(cx);
             (facts.frames_service, facts.frames_device, facts.unsaved) = (theirs.frames_service, theirs.frames_device, theirs.unsaved);
-            surfaces.update(cx, |s, cx| s.set_display(DISPLAY_FPS, facts.scale, cx));
+            surfaces.update(cx, |s, cx| s.set_display(display_fps(window, cx), facts.scale, cx));
         }
         self.link.set_facts(|f| *f = facts);
         if let Some(places) = &self.places {
@@ -1335,6 +1347,11 @@ impl DeckhandApp {
         }
         if full || changed.contains("atlas") {
             self.sync_prompts(cx);
+        }
+        if (full || changed.contains("files"))
+            && let (Some(surfaces), Some(files)) = (&self.surfaces, self.shell.read(cx).views().get("files"))
+        {
+            surfaces.update(cx, |s, cx| s.set_changes(&files.value["changes"], cx));
         }
         if full || Now::VIEWS.iter().any(|name| changed.contains(*name)) {
             self.update_menus(cx);
@@ -1527,14 +1544,21 @@ fn format_command_result(result: &CommandResult) -> String {
     }
 }
 
+/// The most frames a second the window's screen shows: apps have no display link and pace to this
+/// (docs/ENGINE-BRIDGE.md, "Display rate").
+fn display_fps(window: &Window, cx: &App) -> u32 {
+    window.refresh_interval(cx).map_or(DISPLAY_FPS, |every| (1.0 / every.as_secs_f64()).round() as u32)
+}
+
 /// What only the window knows (client_facts, client_layout_facts in src/client*.odin). The whole
 /// content is the panes' area until this window has a sidebar.
-fn window_facts(window: &Window) -> WindowFacts {
+fn window_facts(window: &Window, cx: &App) -> WindowFacts {
     let scale = window.scale_factor();
     let content = window.viewport_size();
     WindowFacts {
         active: window.is_window_active(),
         dpi: scale,
+        fps: display_fps(window, cx).into(),
         scale,
         frames_device: metal_device_registry_id(),
         centre: [f32::from(content.width) * scale, f32::from(content.height) * scale, scale],
@@ -1629,15 +1653,24 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         let setup = Setup { shell: ShellOptions { defaults_dir, user_dir, watch }, data_dir };
 
         let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
-        let opts =
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))), focus: true, show: true, ..Default::default() };
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))),
+            focus: true,
+            show: true,
+            // GPUI's own limits are 30 frames a second while another app is in front, and 60 on a hot
+            // Mac: an app tab that is on screen shows every frame. Nothing is drawn that did not change.
+            inactive_frame_interval: None,
+            thermal_frame_interval: None,
+            ..Default::default()
+        };
 
         #[cfg(unix)]
         let queue = BridgeQueue::new();
         #[cfg(unix)]
         quit_with_last_window(queue.clone(), cx);
         let opening = open_desk(opts, launch, setup, cx, |app, window, cx| {
-            app.start_surfaces(SurfacesOptions::of_this_user((DISPLAY_FPS, window.scale_factor()), WINDOW_SIZE), window, cx);
+            app.start_surfaces(SurfacesOptions::of_this_user((display_fps(window, cx), window.scale_factor()), WINDOW_SIZE), window, cx);
             app.start_menus(cx);
             app.start_machine(Env::process(TEST_HOOKS).autotest(), cx);
         });
@@ -2985,6 +3018,41 @@ mod link_tests {
         assert_eq!(cx.read_entity(&view, |v, _| v.machine.did.clone()), ["notify (front) t - b"]);
     }
 
+    /// The core streams the change that is chosen in the IDE in its view of the files, and nowhere else.
+    #[test]
+    fn a_change_that_is_chosen_is_in_its_tab_and_the_list_keeps_the_keyboard() {
+        let mut desk = Desk::new(json!([[9, "changes_tab", {"root": "/p"}], [7, "shell_tab", {}]]));
+        let choose = |desk: &mut Desk, files: Value| {
+            desk.rev += 1;
+            let changes = json!({"selected": 9, "root": "/p", "files": files});
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev, "views": {"files": {"changes": changes}}}).to_string()]);
+            desk.settle();
+        };
+        choose(&mut desk, json!([{"path": "a.rs", "scope": "uncommitted", "status": "M", "selected": true, "diff_loading": false, "diff": "@@ -1 +1 @@\n-a\n+b\n"}]));
+        let surfaces = desk.surfaces.clone();
+        let view = desk.cx.update(|cx| surfaces.update(cx, |s, cx| s.mount_diff(9, cx)));
+        assert_eq!(desk.cx.read_entity(&view, |v, _| v.hunks().len()), 1);
+
+        // the tab comes in front of a terminal: with the keyboard in the terminal it has it now, from a list it does not
+        let (shell_in_front, changes_in_front) = (json!([[7, "shell_tab", {}], [9, "changes_tab", {"root": "/p"}]]), json!([[9, "changes_tab", {"root": "/p"}], [7, "shell_tab", {}]]));
+        desk.tabs(shell_in_front.clone());
+        assert!(desk.focused(7));
+        desk.tabs(changes_in_front.clone());
+        assert!(desk.focused(9));
+        desk.tabs(shell_in_front.clone());
+        let list = desk.cx.update_window(desk.handle, |_, window, cx| {
+            let list = cx.focus_handle();
+            window.focus(&list, cx);
+            list
+        });
+        desk.tabs(changes_in_front);
+        assert!(!desk.focused(9));
+        assert!(desk.cx.update_window(desk.handle, |_, window, _| list.unwrap().is_focused(window)).unwrap(), "the list has it still");
+        // any other tab takes it as ever
+        desk.tabs(shell_in_front);
+        assert!(desk.focused(7));
+    }
+
     #[test]
     fn the_users_own_files_open_in_the_session_on_screen() {
         let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
@@ -3160,8 +3228,11 @@ mod link_tests {
             desk.run("edit_ui");
             assert_eq!(desk.ui("kit_gallery"), false);
         }
-        assert_eq!(desk.run("show_tools"), [json!({"type": "set_focus", "widget": "settings_tools"})]);
+        assert_eq!(desk.run("show_tool_library"), [json!({"type": "set_focus", "widget": "settings_tools"})]);
         assert_eq!(desk.run("show_project_settings"), [json!({"type": "set_focus", "widget": "settings:project_files"})]);
+        // a project's tools are a page that only this window knows of: Settings opens on it, and takes the request back
+        assert_eq!(desk.run("show_tools")[0], json!({"type": "set_focus", "widget": "settings"}));
+        assert_eq!((desk.ui("settings_open"), desk.ui("settings_page")), (json!(true), Value::Null));
     }
 
     // Every request that wants an answer gets one, and what this window doesn't do is never ok:
@@ -3235,6 +3306,17 @@ mod link_tests {
 
         cx.update_window(handle, |_, window, cx| window.bounds_changed(cx)).unwrap();
         assert!(link.sent().is_empty(), "nothing changed, nothing sent");
+
+        // its screen's rate: an app tab's hello has it from here, and a running app is told
+        assert_eq!(first[0].fps, 60, "a screen that does not say");
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let screen = cx.update_window(handle, |_, window, cx| window.display(cx).unwrap().id()).unwrap();
+        for hertz in [240, 120, 144] {
+            cx.simulate_display_refresh_interval_change(screen, Some(Duration::from_secs_f64(1.0 / f64::from(hertz))));
+            cx.run_until_parked();
+            assert_eq!(facts(link.sent()).iter().map(|f| f.fps).collect::<Vec<_>>(), [i64::from(hertz)]);
+            assert_eq!(cx.read_entity(&surfaces, |s, cx| s.app_display(cx)), (hertz, 1.0));
+        }
         // a new link's core has none of them
         let link = AppLink::connect(&mut cx, &view);
         assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 1.0, 1.0, [500.0, 250.0, 1.0])]);
@@ -3712,7 +3794,7 @@ mod link_tests {
         assert!(commands(&link.sent()).is_empty());
 
         assert_eq!(commands(&open(&mut cx, &panes[1])), [json!({ "type": "set_layout", "right_open": true })]);
-        assert_eq!((&ui(&cx)["mod_pane"], &ui(&cx)["inspector_tab"]), (&json!({ "mod": "tidy", "pane": "side" }), &json!("mods")));
+        assert_eq!(ui(&cx)["mod_pane"], json!({ "mod": "tidy", "pane": "side" }));
         assert_eq!(commands(&open(&mut cx, &panes[2])), [json!({ "type": "set_page_detail", "page": "mods", "id": "tidy" }), json!({ "type": "set_left_tab", "tab": "mods", "keep_layout": true })]);
         assert_eq!(ui(&cx)["mod_pane"], json!({ "mod": "tidy", "pane": "tab" }));
     }

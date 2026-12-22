@@ -1,4 +1,4 @@
-// Audit Log: every change Atlas and the agents made to what Deckhand keeps, newest first, with its undo.
+// Activity & Audit: every change Atlas and the agents made to what Deckhand keeps, newest first, with its undo.
 
 import { Badge, Card, ConfirmModal, InputState, ListDetailShell, OverlayState, Row, ScrollArea, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
 import { toast, watch } from "deckhand";

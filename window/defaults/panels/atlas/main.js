@@ -1,46 +1,45 @@
-// Atlas: the home agent's inbox, memory and log, and the services of the desk. It is over the work area
-// while something asks for one of its pages. Atlas's chat is not one of them: Home's terminal is in the
-// work area, and this page steps aside for it. Fleet and Usage are windows of their own.
+// Atlas's pages: its inbox, its memory and its log. They are over the work area while something asks for
+// one of them. Atlas's chat is not one of them: Home's terminal is in the work area, under the same bar
+// (`bar.js`), and this page steps aside for it.
 
 import { View, div } from "gpui-kit";
-import { Button, IconButton, Row, Stack, StatusPill, Tabs, WorkspacePage } from "deckhand-ui";
-import { setUi, store, toast, watch } from "deckhand";
+import { Area, IconButton, Row, Stack, WorkspacePage } from "deckhand-ui";
+import { run, setUi, store, toast, watch } from "deckhand";
 import { ask } from "./ask.js";
+import { TABS, bar, pageOf } from "./bar.js";
 import { Inbox } from "./inbox.js";
 import { Log } from "./log.js";
 import { Memory } from "./memory.js";
-import { Services } from "./services.js";
 import { line } from "./words.js";
 
-/** Each tab: its id in `ui.atlas_tab`, its name, and the focus that makes the core gather what it shows. */
-export const TABS = [
-  ["overview", "Overview", "atlas:inbox"],
-  ["memory", "Memory", "atlas:memory"],
-  ["services", "Services", ""],
-  ["log", "Audit Log", "atlas:log"],
-];
 const IDS = TABS.map(([id]) => id);
 const CHAT = "atlas:chat";
-const JOBS = ["jobs", "all_jobs"]; // the left columns that are the Jobs page
+const PAGES = ["jobs", "all_jobs", "services"]; // the left columns that are a page under this one
 
 /** The core's focus as `set_focus` takes it. */
 const focusOf = ({ navigation }) => [navigation.focus_widget, navigation.focus_target].filter(Boolean).join(":");
 
-/** The tab the core asks for, "" for none of them. */
+/** The page the core asks for, "" for none of them. */
 export function wanted(s) {
   const focus = focusOf(s);
   if (focus === CHAT) return "";
-  const [id] = TABS.find(([, , widget]) => widget && widget === focus) ?? [];
-  if (id) return id;
-  const { focus_widget: widget, left_tab: left } = s.navigation;
-  if (widget === "atlas") return "overview";
-  return widget === "services" || left === "services" ? "services" : "";
+  return TABS.find(([, , widget]) => widget === focus)?.[0] ?? (s.navigation.focus_widget === "atlas" ? "inbox" : "");
+}
+
+/** The tab in front in Atlas's session. */
+const activeOf = ({ sessions }) => sessions.open?.find((one) => one.id === sessions.home)?.active_tab;
+
+/** The page whose tab is in front in Atlas's session, "" for any other tab. */
+function frontOf(s) {
+  const { tabs } = /** @type {any} */ (s);
+  const active = activeOf(s);
+  return active ? pageOf(tabs?.items?.find((tab) => tab.id === active)) : "";
 }
 
 export default class Atlas extends View {
   init(_, cx) {
     this.cx = cx;
-    this.tab = "overview"; // the one that was asked for last
+    this.tab = "inbox"; // the one that was asked for last
     this.on = ""; // the one that is shown, "" while this is closed
     this.aside = false; // Home stays on screen without this page over it, until it is left
     this.told = store.getState().ui.atlas_aside === true; // what the window was told last of that
@@ -49,7 +48,7 @@ export default class Atlas extends View {
 
     // What decides whether it shows, for a new draw. `follow` changes the store itself, so it waits for
     // the end of the change it hears of: that is still before the draw.
-    const followOf = (s) => JSON.stringify([s.ui.atlas_open, s.ui.atlas_tab, s.atlas.open, focusOf(s), s.navigation.left_tab, s.ui.mods_open, s.sessions.current ?? 0]);
+    const followOf = (s) => JSON.stringify([s.ui.atlas_open, s.ui.atlas_tab, s.atlas.open, focusOf(s), s.navigation.left_tab, s.ui.mods_open, s.sessions.current ?? 0, frontOf(s)]);
     let followKey = followOf(store.getState());
     watch((s) => {
       const next = followOf(s);
@@ -63,7 +62,7 @@ export default class Atlas extends View {
     this.state = watch((s) => s.atlas);
     this.settings = watch((s) => s.settings);
 
-    this.pages = { overview: new Inbox(this, cx), memory: new Memory(this, cx), services: new Services(this, cx), log: new Log(this) };
+    this.pages = { inbox: new Inbox(this, cx), memory: new Memory(this, cx), log: new Log(this) };
     this.follow();
   }
 
@@ -88,6 +87,7 @@ export default class Atlas extends View {
       left: state.navigation.left_tab,
       home: state.atlas.open === true,
       wants: wanted(state),
+      front: frontOf(state),
       asked: state.ui.atlas_open === true,
       mods: state.ui.mods_open === true,
       session: state.sessions.current ?? 0,
@@ -96,17 +96,23 @@ export default class Atlas extends View {
     this.was = now;
     if (was.home && !now.home) this.aside = false;
 
+    if (now.home && was.home && now.front !== was.front) {
+      if (now.front) Object.assign(this, { tab: now.front, aside: false });
+      else if (!this.aside) return this.chat(false); // from a page's tab to another of Atlas's own
+    }
+
     const mine = now.focus === was.focus ? -1 : this.claimed.lastIndexOf(now.focus);
     if (mine >= 0) this.claimed.splice(0, mine + 1);
     else if (now.wants && now.wants !== was.wants) this.tab = now.wants;
     if (IDS.includes(now.tab) && (now.tab !== was.tab || (now.asked && !was.asked))) this.tab = now.tab;
 
-    // the core went on to Jobs, Mods, or a non-Home session, which are under this page
+    // the core went on to Jobs, Services, Mods, or a non-Home session, which are under this page
     const isHome = now.home || state.sessions.open?.some((one) => one.id === now.session && one.home === true);
-    const otherTab = was.focus !== undefined && ((now.left !== was.left && (JOBS.includes(now.left) || now.left === "mods")) || (now.mods && !was.mods));
+    const otherTab = was.focus !== undefined && ((now.left !== was.left && [...PAGES, "mods"].includes(now.left)) || (now.focus !== was.focus && now.focus === "services") || (now.mods && !was.mods));
     const otherSession = was.focus !== undefined && now.session !== was.session && now.session > 0 && !isHome && !now.wants;
-    if (otherTab) return this.away(false);
-    if (otherSession) return this.away(true);
+    // ⌘J, or the Deck view, with a page of its bar over it: no other session may say so
+    const leftHome = was.home && !now.home && was.asked && !now.wants;
+    if (otherTab || otherSession || leftHome) return this.away();
     if (now.focus === CHAT && was.focus !== CHAT) return this.chat();
     this.show(now.asked || now.wants || (now.home && !this.aside) ? this.tab : "");
   }
@@ -118,8 +124,8 @@ export default class Atlas extends View {
     this.on = tab;
     if (before) this.pages[before].hidden();
     if (!tab) return;
-    // Jobs is not left open under this: it would come back when this closes, and the core would take asking for it as nothing new
-    if (!before && JOBS.includes(store.getState().navigation.left_tab)) ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
+    // Jobs or Services is not left open under this: it would come back when this closes, and the core would take asking for it as nothing new
+    if (!before && PAGES.includes(store.getState().navigation.left_tab)) ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
     this.pages[tab].shown(this.cx);
     // the core gathers most of this only for who has its focus; a field or a prompt that has it keeps it
     if (before || !focusOf(store.getState())) this.claim(TABS.find(([id]) => id === tab)[2]);
@@ -145,32 +151,29 @@ export default class Atlas extends View {
     toast(why, "danger");
   }
 
-  pick(index) {
-    const id = IDS[index];
-    const { left_tab: left } = store.getState().navigation;
+  /** @param {string} id one of `IDS` of the bar */
+  pick(id) {
+    if (id === "chat") return this.chat();
     this.tab = id;
-    // before the page claims its focus: this takes one of Atlas's away
-    if (left === "services" && id !== "services") ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
     setUi({ atlas_open: true, atlas_tab: id });
     this.follow();
   }
 
-  /** Takes back everything that keeps it open; `home`: what to do about Home being on screen; `leaveTab`: clear `services` left_tab too. */
-  close(home = true, leaveTab = true) {
-    const { navigation, atlas } = store.getState();
-    const focused = focusOf(store.getState());
+  /** Takes back everything that keeps it open; `home`: whether Home goes with it. */
+  close(home = true) {
+    const state = store.getState();
+    const { navigation, atlas } = state;
     setUi({ atlas_open: false });
-    if (wanted({ navigation: { ...navigation, left_tab: "" } }) || focused === CHAT || (this.claimed.length > 0 && navigation.focus_widget !== "jobs")) {
+    if (wanted(state) || focusOf(state) === CHAT || (this.claimed.length > 0 && !["jobs", "services"].includes(navigation.focus_widget))) {
       this.claimed = [];
       ask(this.cx, { type: "set_focus", widget: "" });
     }
-    if (leaveTab && navigation.left_tab === "services") ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
     if (home && atlas.open === true) ask(this.cx, { type: "set_home", open: false });
   }
 
   /** Closes it for something else, and leaves Home as it is. */
-  away(leaveTab = true) {
-    this.close(false, leaveTab);
+  away() {
+    this.close(false);
     this.step(store.getState().atlas.open === true);
   }
 
@@ -180,14 +183,18 @@ export default class Atlas extends View {
     ask(this.cx, request);
   }
 
-  /** Atlas's chat: Home's session, in the work area. */
-  chat() {
+  /** Atlas's chat: Home's session, in the work area. `front`: the chat's own tab too, not the one that is there. */
+  chat(front = true) {
     this.close(false);
     this.step(true);
     ask(this.cx, { type: "set_home", open: true }, undefined, (why) => {
       this.step(false);
       this.refused(why);
     });
+    const state = store.getState();
+    const { tab } = state.atlas;
+    const active = activeOf(state);
+    if (front && tab && active && active !== tab) ask(this.cx, { type: "focus_tab", tab_id: tab });
   }
 
   /** Whether Home may be on screen without this page over it. */
@@ -201,27 +208,25 @@ export default class Atlas extends View {
 
   render() {
     if (!this.on) return div().hidden();
-    const { name, notes_warning: warning, tab: running } = this.state.value;
+    const { name, notes_warning: warning } = this.state.value;
     const page = this.pages[this.on];
-    const waits = this.pages.overview.waiting().count;
     const keep = (_, cx) => cx.stop_propagation(); // what is under the page hears nothing of the mouse
-    const [, title] = TABS.find(([id]) => id === this.on);
+    const top = bar(
+      { name, on: this.on, waits: this.pages.inbox.waiting().count, go: (id) => this.pick(id), back: () => this.close() },
+      IconButton.new("atlas-inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")),
+    );
     return div()
       .size_full()
       .on_mouse_down("left", keep)
       .on_mouse_down("right", keep)
       .on_scroll_wheel(keep)
       .child(
-        Stack.new()
+        Area.new("atlas")
           .size_full()
-          .spacing("none")
           .child(
-            WorkspacePage.new("atlas-page", [name || "Atlas", title])
-              .when(waits > 0, (el) => el.status(StatusPill.new("warning", waits === 1 ? "1 waits for you" : `${waits} wait for you`)))
-              .modes(Tabs.new("atlas-tabs", TABS.map(([, label]) => label)).index(IDS.indexOf(this.on)).on_select((index) => this.pick(index)))
-              .action(Button.new("atlas-chat").label(running ? "Open chat" : `Start ${name || "Atlas"}`).icon("bot").on_click(() => this.chat()))
-              .action(IconButton.new("atlas-close", "close", "Close").on_click(() => this.close()))
-              .when(this.on === "overview", (el) => el.right_rail(this.pages.overview.rail(), 280))
+            WorkspacePage.new("atlas-page", [])
+              .top_bar(top)
+              .when(this.on === "inbox", (el) => el.right_rail(this.pages.inbox.rail(), 280))
               .child(
                 Stack.new()
                   .size_full()

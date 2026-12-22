@@ -140,6 +140,8 @@ pub struct DiffView {
     /// The hunk last gone to; none after a scroll by hand.
     current: Option<usize>,
     error: Option<SharedString>,
+    /// In the place of a diff: of which file, and why there is none.
+    message: Option<(SharedString, SharedString)>,
     focus: FocusHandle,
     _scrolled: Subscription,
 }
@@ -152,7 +154,7 @@ impl DiffView {
                 this.current = None;
             }
         });
-        let mut this = Self { state, hunks: Rc::default(), actions: Rc::default(), current: None, error: None, focus: cx.focus_handle(), _scrolled: scrolled };
+        let mut this = Self { state, hunks: Rc::default(), actions: Rc::default(), current: None, error: None, message: None, focus: cx.focus_handle(), _scrolled: scrolled };
         this.set_patch(patch, cx);
         this
     }
@@ -168,7 +170,18 @@ impl DiffView {
         self.show(Some(path), patch, cx);
     }
 
+    /// Says why there is no diff of the file at `path` ("": of none), in its place.
+    pub fn set_message(&mut self, path: &str, text: &str, cx: &mut Context<Self>) {
+        self.show(None, "", cx);
+        self.message = Some((path.to_owned().into(), text.to_owned().into()));
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(_, text)| text.as_ref())
+    }
+
     fn show(&mut self, path: Option<&str>, patch: &str, cx: &mut Context<Self>) {
+        self.message = None;
         let patch = &*with_header(path, patch);
         let (files, error) = match DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true)) {
             Ok(files) => (files, None),
@@ -258,7 +271,6 @@ impl DiffView {
         let mode_button = |id: &'static str, label: &'static str, to: DiffMode, cx: &mut Context<Self>| {
             Button::new(id).xsmall().ghost().label(label).selected(mode == to).on_click(cx.listener(move |this, _, _, cx| this.set_mode(to, cx)))
         };
-        let (added, removed) = self.state.read(cx).files().iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
         let n = self.hunks.len();
         let place: SharedString = match self.current {
             Some(ix) => format!("{} of {n}", ix + 1).into(),
@@ -276,8 +288,6 @@ impl DiffView {
             .child(mode_button("unified", "Unified", DiffMode::Unified, cx))
             .child(mode_button("split", "Split", DiffMode::Split, cx))
             .child(div().flex_1())
-            .child(div().text_color(cx.theme().success).child(format!("+{added}")))
-            .child(div().text_color(cx.theme().danger).child(format!("−{removed}")))
             .child(div().pl_2().text_color(cx.theme().muted_foreground).child(place))
             .child(Button::new("previous-hunk").xsmall().ghost().label("‹").tooltip("Previous change").on_click(cx.listener(|this, _, _, cx| this.previous_hunk(cx))))
             .child(Button::new("next-hunk").xsmall().ghost().label("›").tooltip("Next change").on_click(cx.listener(|this, _, _, cx| this.next_hunk(cx))))
@@ -301,9 +311,11 @@ impl Render for DiffView {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextHunk, _, cx| this.next_hunk(cx)))
             .on_action(cx.listener(|this, _: &PreviousHunk, _, cx| this.previous_hunk(cx)));
-        let nothing = self.error.clone().or_else(|| self.state.read(cx).files().is_empty().then(|| "No changes".into()));
-        if let Some(text) = nothing {
-            return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).child(text);
+        let said = self.message.clone().map(|(path, why)| (Some(path), why));
+        let nothing = said.or_else(|| Some((None, self.error.clone().or_else(|| self.state.read(cx).files().is_empty().then(|| "No changes".into()))?)));
+        if let Some((path, text)) = nothing {
+            let ink = cx.theme().foreground;
+            return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).children(path.map(|path| div().text_color(ink).child(path))).child(text);
         }
         let mut diff = Diff::new(&self.state).border_0();
         if !self.actions.is_empty() {

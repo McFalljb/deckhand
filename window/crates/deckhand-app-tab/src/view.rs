@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use deckhand_kit::{Button, ButtonVariant, KitThemeExt as _};
+use deckhand_kit::{Button, KitThemeExt as _};
 use deckhand_surfaces::{FrameRing, Polled, SurfaceLayout, SurfaceSlot, frame_service};
 use deckhand_wire::commands::AppSocketOp;
 use deckhand_wire::facts::{AppView, TabFacts};
@@ -1127,7 +1127,10 @@ impl AppTabView {
         cx.notify();
     }
 
-    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What is wrong with the app and what can be done about it, over the top of its frame; while its boxes
+    /// are shown, the way out of that, in the corner. None while it just runs: the frame has all of the pane,
+    /// and keeps its size when this comes and goes.
+    fn bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let title = &self.launch.title;
         let text = match self.status {
             AppStatus::Exited if self.exit_code < 0 => Some("App stopped when the window closed".to_string()),
@@ -1141,12 +1144,19 @@ impl AppTabView {
         };
         let restart = matches!(self.status, AppStatus::Exited | AppStatus::NotResponding);
         let (tab_id, inspect) = (self.launch.tab_id, self.inspect);
+        if text.is_none() && !inspect {
+            return None;
+        }
         let kit = cx.kit();
         let (palette, spacing, typography) = (kit.palette(), kit.spacing(), kit.typography());
         let dot = if self.status == AppStatus::Stalled { palette.status.warning } else { palette.status.danger };
-        div()
+        let bar = div()
+            .id("app-bar")
+            .absolute()
+            .top_0()
+            .right_0()
+            .occlude()
             .flex()
-            .flex_none()
             .items_center()
             .h(px(32.0))
             .px(px(spacing.md))
@@ -1154,22 +1164,21 @@ impl AppTabView {
             .bg(palette.bg.elevated.hsla())
             .border_b_1()
             .border_color(palette.border.default.hsla())
+            .map(|bar| if text.is_some() { bar.left_0() } else { bar.border_l_1().rounded_bl(kit.radius_sm()) })
             .text_size(px(typography.md))
             .text_color(palette.text.primary.hsla())
             .when_some(text.clone(), |bar, text| bar.child(div().flex_none().size(px(8.0)).rounded_full().bg(dot.hsla())).child(div().min_w_0().truncate().child(text)))
             .child(div().flex_1())
             .when(inspect, |bar| bar.child(div().flex_none().text_color(palette.text.muted.hsla()).child(format!("{} boxes", self.boxes.len()))))
-            .child(
-                Button::new("app-inspect")
-                    .label("Inspect")
-                    .variant(if inspect { ButtonVariant::Primary } else { ButtonVariant::default() })
-                    .on_click(cx.listener(move |tab, _, _, _| tab.command(json!({ "type": "app_inspect", "tab_id": tab_id, "on": !tab.inspect })))),
-            )
+            .when(inspect, |bar| {
+                bar.child(Button::new("app-inspect").label("Stop inspecting").on_click(cx.listener(move |tab, _, _, _| tab.command(json!({ "type": "app_inspect", "tab_id": tab_id, "on": false })))))
+            })
             .when(self.status == AppStatus::NotResponding, |bar| bar.child(Button::new("app-wait").label("Wait").on_click(cx.listener(|tab, _, _, cx| tab.wait(cx)))))
             .when(text.is_some(), |bar| bar.child(Button::new("app-log").label("Log").on_click(cx.listener(|tab, _, _, cx| cx.emit(AppTabEvent::OpenLog(tab.log_path()))))))
             .when(restart, |bar| {
                 bar.child(Button::new("app-restart").label("Restart").primary().on_click(cx.listener(move |tab, _, _, _| tab.command(json!({ "type": "app_restart", "tab_id": tab_id })))))
-            })
+            });
+        Some(bar)
     }
 
     /// What a program that ended printed last, over its last frame.
@@ -1289,7 +1298,7 @@ impl Render for AppTabView {
             let tab = cx.entity();
             canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |_, over, window, _| listen(tab, over, window)).absolute().inset_0()
         });
-        div().size_full().flex().flex_col().bg(cx.kit().palette().bg.base.hsla()).child(self.bar(cx)).child(
+        div().size_full().flex().flex_col().bg(cx.kit().palette().bg.base.hsla()).child(
             div()
                 .id(("app-tab", self.launch.tab_id))
                 .key_context(KEY_CONTEXT)
@@ -1316,7 +1325,8 @@ impl Render for AppTabView {
                 .children(surface)
                 .children(self.overlay(cx))
                 .children(mouse)
-                .children(self.last_words(cx)),
+                .children(self.last_words(cx))
+                .children(self.bar(cx)),
         )
     }
 }

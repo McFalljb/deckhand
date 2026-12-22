@@ -21,7 +21,7 @@ type Drawn = { component: string; args: any[]; calls: Call[] };
  * The icons of the library's that the panels use, each one of `default-icons.txt` of gpui-kit-assets:
  * the window has only those built in, and draws nothing for another name.
  */
-const LIBRARY_ICONS = ["arrow-down", "arrow-right", "bell", "book-open", "bot", "check", "chevron-down", "chevron-right", "circle-check", "circle-x", "close", "copy", "external-link", "eye", "file-text", "folder-open", "layout-dashboard", "network", "panel-right", "refresh-cw", "replace", "square", "triangle-alert"];
+const LIBRARY_ICONS = ["arrow-down", "arrow-right", "bell", "book-open", "bot", "check", "chevron-down", "chevron-right", "circle-check", "circle-x", "close", "copy", "external-link", "eye", "file-text", "folder-open", "inbox", "layout-dashboard", "list-checks", "network", "panel-right", "refresh-cw", "replace", "square", "triangle-alert", "users"];
 const OWN_ICONS = readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""));
 const badIcons = new Set<string>();
 
@@ -67,9 +67,8 @@ let answer: any = { ok: true };
 let watchers: { select: any; equal: any; value: any }[] = [];
 let listeners: { select: any; hear: any; value: any }[] = [];
 let spawned: Promise<void>[] = [];
-let copied = "";
 const tell = (what: string, result?: () => any) => (...args: any[]) => (told.push({ what, args }), result?.());
-const cx: any = { notify() {}, spawn: (work: any) => void spawned.push(work(cx)), write_to_clipboard: (text: string) => void (copied = text), theme: () => ({ colors: { border: "border" } }) };
+const cx: any = { notify() {}, spawn: (work: any) => void spawned.push(work(cx)), theme: () => ({ colors: { border: "border" } }) };
 
 const make = (names: string[], of: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => of(name, args) }]));
 const MODULES: Record<string, any> = {
@@ -97,15 +96,16 @@ const MODULES: Record<string, any> = {
  * A panel's class, with the window's modules as they are here. Not `mock.module`: that is one for all
  * test files of the run, with the exports the first of them gave it.
  */
-async function load(name: string) {
-  const { outputs } = await Bun.build({ entrypoints: [`${ROOT}panels/${name}/main.js`], external: Object.keys(MODULES), format: "cjs" });
+async function load(name: string, file = "main") {
+  const { outputs } = await Bun.build({ entrypoints: [`${ROOT}panels/${name}/${file}.js`], external: Object.keys(MODULES), format: "cjs" });
   const module = { exports: {} as any };
   new Function("module", "exports", "require", await outputs[0].text())(module, module.exports, (id: string) => MODULES[id]);
-  return module.exports.default;
+  return module.exports;
 }
-const Inspector = await load("inspector");
-const UpdateBar = await load("update_bar");
-const StatusBar = await load("status_bar");
+const { default: Inspector } = await load("inspector");
+const { default: UpdateBar } = await load("update_bar");
+const { default: StatusBar } = await load("status_bar");
+const Rail = await load("work", "rail"); // the agent sidebar while it is shut
 
 /** The views change as deltas do: only the slices given are new. True when the panel would draw again. */
 function change(slices: any): boolean {
@@ -175,17 +175,15 @@ async function write(id: string, text: string) {
 
 const SESSION = { id: 7, title: "Fix the parser", project: "p1", harness: "claude", cwd: "/work/app-fix", tabs: 2, active_tab: 70, unseen: true };
 const TABS = [
-  { id: 70, session: 7, kind: "claude", title: "Claude", status: "running", unseen: true, harness: "claude", model: "opus", peer_supported: true, peer_muted: false, peer_notices: [] },
-  { id: 80, session: 8, kind: "pi", title: "pi", status: "running", harness: "pi", peer_supported: true, peer_muted: false, peer_notices: [] },
+  { id: 70, session: 7, kind: "claude", title: "Claude", status: "running", unseen: true, harness: "claude", model: "opus" },
+  { id: 80, session: 8, kind: "pi", title: "pi", status: "running", harness: "pi" },
 ];
 const AGENT = { session: 7, tab: 70, harness: "claude", model: "opus-5", state: "idle", status: "running" };
-const HELD = { mail_id: "m1", ask_id: "a1", from_tab: 80, from_harness: "pi", from_title: "Reviewer", awaiting: true, bytes: 2048 };
 
 beforeEach(() => {
   told = [];
   spawned = [];
   answer = { ok: true };
-  copied = "";
   views = Object.fromEntries(["workspaces", "sessions", "tabs", "agents", "files", "usage", "settings", "desk", "navigation", "atlas", "mods", "notifications", "attention", "ui"].map((name) => [name, {}]));
   change({
     workspaces: { items: [{ id: "p1", label: "App" }] },
@@ -219,195 +217,48 @@ describe("the panels' files", () => {
     }
   }
 
-  test("every command they name is declared; the peer ones are the core's, for the user here", () => {
+  test("every command they name is declared", () => {
     const sources = PANELS.flatMap((name) => readdirSync(`${ROOT}panels/${name}`).filter((one) => one.endsWith(".js")).map((file) => read(`${ROOT}panels/${name}/${file}`))).join("\n");
-    const types = new Set([...sources.matchAll(/type: "([\w.]+)"|does\("(\w+)"|peerCommand\("(\w+)"/g)].map((found) => found[1] ?? found[2] ?? found[3]));
-    expect(types.size).toBeGreaterThan(15);
-    const undeclared = [...types].filter((type) => !API.includes(`"${type}": {`));
-    expect(undeclared.sort()).toEqual([]);
-    const table = read(`${REPO}src/core/command_table.odin`).split("\n");
-    for (const type of undeclared) expect(table.find((line) => line.includes(`type = "${type}"`))).toContain("who = .User_Here");
+    const types = new Set([...sources.matchAll(/type: "([\w.]+)"|does\("(\w+)"/g)].map((found) => found[1] ?? found[2]));
+    expect(types.size).toBeGreaterThan(5);
+    expect([...types].filter((type) => !API.includes(`"${type}": {`))).toEqual([]);
     const actions = [...sources.matchAll(/\brun\("(\w+)"\)/g)].map(([, id]) => id);
     expect([...actions, "settings", "atlas_tab_chat"].filter((id) => !API.includes(`| "${id}"`))).toEqual([]);
   });
 });
 
 describe("the inspector", () => {
-  test("has a header, a close button and its tabs, with what waits in them", async () => {
-    open(Inspector, { notifications: { unread: 3 }, tabs: { items: [{ ...TABS[0], peer_notices: [HELD] }, TABS[1]] } });
-    expect(named("Tabs")[0].args[1]).toEqual(["Session", "Peers 1", "Notifications 3", "Mods"]);
+  test("has a way to shut it", async () => {
+    open(Inspector);
     expect(await ran("inspector-close")).toEqual(["toggle_right"]);
   });
 
-  /** What the header says: its icon, its words, and its pill if it has one. */
-  const head = () => {
-    const drawn = draw();
-    const at = drawn.findIndex((one) => one.component === "Icon");
-    const pill = drawn.slice(at, at + 4).find((one) => one.component === "StatusPill");
-    return [drawn[at].args[0], drawn[at + 1].args[0], pill?.args[1]];
-  };
-
-  test("the header names what is in front, on every tab, over what scrolls", () => {
-    open(Inspector);
-    for (const inspector_tab of ["session", "peers", "notifications", "mods"]) {
-      change({ ui: { inspector_tab } });
-      expect(head()).toEqual(["claude", "Claude · Claude Code · opus-5", "Finished"]);
-      // it is beside the part that scrolls, not in it
-      expect(all(last(panel.render(cx).drawn, "child")).some((one) => one.component === "Tabs")).toBe(false);
-    }
-    change({ ui: { inspector_tab: "session" } });
-    const front = (tab: any, more: any = {}) => {
-      change({ tabs: { items: [{ id: 70, session: 7, ...tab }] }, agents: { items: [] }, desk: { active_tab: 70, current_session: 7 }, ...more });
-      return head();
-    };
-    expect(front({ kind: "shell", title: "zsh", status: "running" })).toEqual(["terminal", "Shell · zsh", "Running"]);
-    expect(front({ kind: "editor", set: "ide", title: "a.js", dirty: true })).toEqual(["file-text", "Document", "Modified"]);
-    expect(front({ kind: "changes", set: "ide" })).toEqual(["replace", "Changes", undefined]);
-    expect(front({ kind: "pi" }, { sessions: { open: [{ ...SESSION, home: true }] } })).toEqual(["bot", "Atlas", undefined]);
-    change({ sessions: { open: [{ id: 7, title: "Dock", project: "d1", active_tab: 70 }] }, workspaces: { docks: [{ project: "d1", name: "Parts" }] }, tabs: { items: [] } });
-    expect(head().slice(0, 2)).toEqual(["dry-dock", "Dry Dock · Parts"]);
-  });
-
-  test("Needs you counts the others that wait, and goes to the next", async () => {
-    const count = (attention: any, row: any = {}) => {
-      open(Inspector, { attention, sessions: { open: [{ ...SESSION, ...row }] } });
-      return ids().includes("needs-you") ? last(control("needs-you"), "label") : null;
-    };
-    expect(count({ waiting: 0, needing_you: 2 })).toBe("Needs you (2) →");
-    expect(await ran("needs-you")).toEqual(["next_needing_you"]);
-    expect(count({ waiting: 3, needing_you: 0 })).toBeNull(); // where Next goes, not only what waits
-    expect(count({ waiting: 3, needing_you: undefined })).toBe("Needs you (3) →");
-    expect(count({ needing_you: 2 }, { waiting: true })).toBe("Needs you (1) →"); // not the one on screen
-    expect(count({ needing_you: 1 }, { waiting: true })).toBeNull();
-  });
-
-  test("the tab is `ui.inspector_tab`; one that is not there is the first", () => {
-    open(Inspector);
-    const chosen = ["session", "peers", "notifications", "mods"].map((_, i) => {
-      told = [];
-      last(named("Tabs")[0], "on_select")(i, cx);
-      return told[0].args[0].inspector_tab;
-    });
-    expect(chosen).toEqual(["session", "peers", "notifications", "mods"]);
-    for (const [i, tab] of chosen.entries()) {
-      expect(change({ ui: { inspector_tab: tab } })).toBe(true);
-      expect(last(named("Tabs")[0], "index")).toBe(i);
-    }
-    change({ ui: { inspector_tab: "gone" } });
-    expect(last(named("Tabs")[0], "index")).toBe(0);
-  });
-
-  test("View > Notifications has a window of its own: the inspector neither opens nor moves, nor takes the focus back", () => {
-    const notices = { items: [{ id: 1, kind: "error", title: "It broke" }] };
-    const asked = { navigation: { focus_widget: "notifications" } };
-    for (const right_open of [true, false]) {
-      change({ navigation: { focus_widget: "" } });
-      open(Inspector, { desk: { right_open }, ui: { inspector_tab: "session" }, notifications: notices });
-      expect(listeners).toEqual([]); // one on the store would outlive the panel
-      told = [];
-      change(asked);
-      expect([last(named("Tabs")[0], "index"), views.desk.right_open, views.ui.inspector_tab, told]).toEqual([0, right_open, "session", []]);
-      // nor by what was there before the panel
-      open(Inspector);
-      expect([last(named("Tabs")[0], "index"), told]).toEqual([0, []]);
-    }
-    // the user's click shows them here all the same
-    last(named("Tabs")[0], "on_select")(2, cx);
-    expect([last(named("Tabs")[0], "index"), said().includes("It broke")]).toEqual([2, true]);
-  });
-
-  test("each tab without anything says so", () => {
-    const nothing = { sessions: { open: [] }, tabs: { items: [] }, agents: { items: [] }, desk: { current_session: 0 } };
-    const titles = { session: "No session on screen", peers: "No live agents", notifications: "No notifications", mods: "No mods are running" };
-    for (const [tab, title] of Object.entries(titles)) {
-      open(Inspector, { ...nothing, ui: { inspector_tab: tab } });
-      expect(named("EmptyState").map((one) => one.args[0])).toEqual([title]);
-    }
-  });
-
-  test("every tab draws before the first view, and drawing does nothing but draw", () => {
+  test("draws before the first view, and drawing does nothing but draw", () => {
     for (const slice of Object.keys(views)) views[slice] = {};
-    for (const tab of ["session", "peers", "notifications", "mods"]) {
-      open(Inspector, { ui: { inspector_tab: tab } });
-      expect(named("EmptyState")).toHaveLength(1);
-    }
-    expect(told).toEqual([]);
+    open(Inspector);
+    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["No session on screen"]);
+    expect([told, listeners]).toEqual([[], []]); // a listener on the store would outlive the panel
   });
 
-  test("what the shown tab has no use for does not draw it again", () => {
-    for (const tab of ["session", "peers", "notifications", "mods"]) {
-      open(Inspector, { ui: { inspector_tab: tab } });
-      expect(change({ usage: { items: [1] }, files: { entries: [{ path: "a" }], worktrees: [...views.files.worktrees] }, settings: { theme: "x" } })).toBe(false);
-      // a view that comes again with the same rows
-      expect(change({ sessions: { open: [...views.sessions.open] }, desk: { left_width: 9 } })).toBe(false);
-    }
-    expect(change({ agents: { items: [{ ...AGENT, panels: [] }] }, tabs: { items: [...TABS] } })).toBe(false); // the mods' tab
-    expect(change({ agents: { items: [{ ...AGENT, state: "working" }] } })).toBe(true); // the header's
-    change({ ui: { inspector_tab: "session" } });
+  test("what it has no use for does not draw it again", () => {
+    open(Inspector);
+    expect(change({ usage: { items: [1] }, files: { entries: [{ path: "a" }] }, settings: { theme: "x" }, notifications: { unread: 2 } })).toBe(false);
+    // a view that comes again with the same rows, and what the session's own row says of it
+    expect(change({ sessions: { open: views.sessions.open.map((row: any) => ({ ...row, working: true, title: "Other" })) }, tabs: { items: [...TABS] }, desk: { left_width: 9 } })).toBe(false);
     expect(change({ agents: { items: [{ ...AGENT, state: "error" }] } })).toBe(true);
     expect(change({ agents: { items: [...views.agents.items, { session: 8, tab: 80 }] } })).toBe(false); // another session's
   });
 });
 
-describe("the session's tab", () => {
-  test("says what the session is, and leaves out what is not known", () => {
-    open(Inspector);
-    const rows = () => Object.fromEntries(named("KeyValueRow").map((one) => one.args));
-    expect(rows()).toEqual({ Harness: "Claude Code", Model: "opus-5", Version: "2.1.0", Project: "App", Worktree: "fix/parser", Folder: "/work/app-fix", Tabs: "2", "Active tab": "Claude", Process: "Running" });
-    expect(named("StatusPill")[0].args).toEqual(["accent", "Finished"]);
-    change({ files: { worktrees: [] }, agents: { items: [] }, tabs: { items: [] }, sessions: { open: [{ id: 7, title: "Bare" }] } });
-    expect(rows()).toEqual({ Tabs: "0" });
-  });
-
-  test("the quick actions", async () => {
-    open(Inspector);
-    expect(await press("session-ide")).toEqual([{ what: "setUi", args: [{ ide_open: true, ide_tab: "tree" }] }]);
-    expect(await press("session-ide")).toEqual([{ what: "setUi", args: [{ ide_open: false }] }]);
-    await press("session-copy");
-    expect(copied).toBe("/work/app-fix");
-    expect(await sends("session-reveal")).toEqual({ type: "reveal_in_finder", path: "/work/app-fix" });
-    expect(await sends("session-read")).toEqual({ type: "set_unread", tab_id: 70, unread: false });
-  });
-
-  test("read and unread are of the tabs that can be either", async () => {
-    const [main, other] = [{ ...TABS[0], unseen: false }, TABS[1]];
-    const show = (items: any[], active_tab = 70, home = false) => open(Inspector, { tabs: { items: [...items, other] }, sessions: { open: [{ ...SESSION, home, unseen: items.some((tab) => tab.unseen) }] }, desk: { active_tab } });
-    const button = () => [control("session-read").args[2], last(control("session-read"), "disabled")];
-    const marks = async () => (await press("session-read")).map(({ args: [{ type, tab_id, unread }] }) => [type, tab_id, unread]);
-    const shell = { id: 71, session: 7, kind: "shell" };
-
-    // the tab on screen is read, the ones behind it are not
-    show([main, { ...shell, unseen: true }, { ...shell, id: 72, unseen: true }]);
-    expect(button()).toEqual(["Mark read", false]);
-    expect(await marks()).toEqual([["set_unread", 71, false], ["set_unread", 72, false]]);
-    expect(change({ tabs: { items: [main, shell, other] } })).toBe(true);
-    expect(button()).toEqual(["Mark unread", false]);
-    expect(await marks()).toEqual([["set_unread", 70, true]]);
-
-    // a file has no such mark, but its session's agent has
-    for (const kind of ["editor", "markdown", "changes", "browser", "atlas_view"]) {
-      show([main, { id: 73, session: 7, kind }], 73);
-      expect(button()).toEqual(["Mark unread", true]);
-      show([{ ...main, unseen: true }, { id: 73, session: 7, kind }], 73);
-      expect(await marks()).toEqual([["set_unread", 70, false]]);
-    }
-
-    // Atlas's main tab is refused, whatever it says; a shell beside it is not
-    show([{ ...main, kind: "pi", unseen: true }, shell], 70, true);
-    expect(button()).toEqual(["Mark unread", true]);
-    show([{ ...main, kind: "pi" }, { ...shell, unseen: true }], 70, true);
-    expect(await marks()).toEqual([["set_unread", 71, false]]);
-    show([{ ...main, kind: "pi" }, shell], 71, true);
-    expect(await marks()).toEqual([["set_unread", 71, true]]);
-
-    show([], 0); // no tab at all
-    expect(button()).toEqual(["Mark unread", true]);
-  });
-
-  test("another machine's folder is not opened here", () => {
-    open(Inspector, { workspaces: { machines: [{ no: 1, name: "Studio", status: "offline" }] }, sessions: { open: [{ ...SESSION, machine: 1 }] } });
-    expect(["session-ide", "session-reveal"].map((id) => last(control(id), "disabled"))).toEqual([true, true]);
-    expect(named("StatusPill")[0].args[1]).toBe("Offline");
+describe("the session on screen", () => {
+  test("of a machine that is offline nothing is shown as if it ran", () => {
+    const panels = [{ id: "todos", rows: [{ id: "1", text: "Write" }] }];
+    const machines = (status: string) => open(Inspector, { workspaces: { machines: [{ no: 1, name: "Studio", status }] }, sessions: { open: [{ ...SESSION, machine: 1 }] }, agents: { items: [{ ...AGENT, panels }] } });
+    machines("connected");
+    expect(said()).toContain("Write");
+    machines("offline");
+    expect(said()).not.toContain("Write");
+    expect(said().some((text) => text.startsWith("Studio is offline."))).toBe(true);
   });
 
   test("continues on another machine, where that can take it", async () => {
@@ -537,7 +388,7 @@ describe("the session's tab", () => {
   const stop = { id: "stop-run", label: "Stop run" };
   const RUN = { id: "a", title: "Scout", text: "Scout · 2m14s", badge: "running", chips: ["sonnet-5", "high", "3 steps", "18 tools", "168k/200k"].map((label) => ({ label })), subtitle: "Reads", task: "Read it all", output: "line 1", cost: "$0.42", actions: [stop] };
   const STEP = { id: "a1", title: "Reader", badge: "done", indent: 1, actions: [stop, { id: "open", label: "Open" }] };
-  const crew = (rows: any[], more: any = {}) => open(Inspector, { agents: { items: [{ ...AGENT, panels: [{ id: "subagents", rows }] }] }, desk: { allowed: { "panel.action": true } }, ...more });
+  const crew = (rows: any[], more: any = {}) => open(Inspector, { agents: { items: [{ ...AGENT, harness: "pi", panels: [{ id: "subagents", rows }] }] }, desk: { allowed: { "panel.action": true } }, ...more });
 
   test("the crew: a run with its steps, its time, its context, and how many there are", async () => {
     crew([RUN, STEP, { id: "b", title: "Critic", badge: "waiting", chips: [{ label: "opus-5" }, { label: "196k/200k" }] }]);
@@ -546,6 +397,13 @@ describe("the session's tab", () => {
     expect([ink("168k / 200k"), ink("196k / 200k")]).toEqual(["warning", "danger"]);
     expect(named("div").map((one) => last(one, "w")).filter((width) => /%$/.test(width))).toEqual(["84%", "98%"]);
     expect(ids().filter((id) => id.startsWith("all-"))).toEqual([]);
+    expect(said()).not.toContain("Reads"); // the start of its prompt: its details have it
+    // by its label, which a narrow card would cut off after its kind
+    crew([{ id: "w", title: "deckhand.worker · Fix the list", badge: "running", chips: [{ label: "opus-5" }] }, { id: "g", title: "workflow · 2 agents", badge: "running" }, { ...STEP, title: "worker" }]);
+    expect(said()).toEqual(expect.arrayContaining(["Fix the list", "worker · opus-5", "workflow · 2 agents", "worker"]));
+    // Claude Code's few words for one
+    open(Inspector, { agents: { items: [{ ...AGENT, harness: "claude", panels: [{ id: "crew", rows: [{ id: "c", title: "Explore", subtitle: "Find the parser", badge: "Running", context_tokens: 52_000 }] }] }] } });
+    expect(said()).toEqual(expect.arrayContaining(["Explore", "Find the parser", "52k tokens"]));
 
     crew([1, 2, 3, 4, 5].map((n) => ({ id: `r${n}`, title: `Run ${n}`, badge: n > 3 ? "done" : "running" })));
     expect(said()).not.toContain("Run 4");
@@ -630,6 +488,9 @@ describe("the session's tab", () => {
     expect(said()).toEqual(expect.arrayContaining(["README.md", "Modified", "2 open · 1 unsaved", "Outline", "Install", "Project tools", "Search"]));
     expect(said()).not.toContain("Off");
     expect(said()).not.toContain("Mine"); // an agent's workers are not a file's
+    change({ tabs: { items: [...views.tabs.items, { id: 92, session: 7, kind: "changes", set: "ide", title: "Changes" }] }, desk: { active_tab: 92 } });
+    expect(said()).toContain("Mine"); // but its changes are looked at while it works
+    change({ desk: { active_tab: 90 } });
     told = [];
     pick("On a Mac, line 20");
     expect(told[0].args).toEqual([{ type: "goto", tab_id: 90, line: 20 }]);
@@ -641,128 +502,63 @@ describe("the session's tab", () => {
     expect(said()).not.toContain("Install");
   });
 
-  test("a mod's pane is among the session's", () => {
-    open(Inspector, { mods: { items: [{ id: "clock", contributes: { panes: [{ id: "main", title: "Clock", kind: "gpui" }] } }] } });
+  test("the panes of mods that go beside the work are under it", () => {
+    const panes = [{ id: "main", title: "Clock", kind: "gpui" }, { id: "page", kind: "gpui", placement: "tab" }, { id: "old", kind: "lua" }];
+    open(Inspector, { mods: { items: [{ id: "clock", contributes: { panes } }, { id: "quiet" }] } });
     expect(named("ModSlot").map((one) => one.args)).toEqual([["mod-clock-main", { mod: "clock", pane: "main" }]]);
   });
 });
 
-describe("the peers' tab", () => {
-  const show = (to: any = {}, more: any = {}) => open(Inspector, { ui: { inspector_tab: "peers" }, tabs: { items: [{ ...TABS[0], peer_notices: [HELD], ...to }, TABS[1]] }, ...more });
-
-  test("lists the live agents, with what each is doing", async () => {
-    show({}, { agents: { items: [{ ...AGENT, state: "working" }] } });
-    expect(named("StatusPill").map((one) => one.args[1])).toEqual(["Working", "Needs approval", "Working", "Idle"]); // the header's first
-    expect(await sends("peer-tab-80")).toEqual({ type: "focus_tab", tab_id: 80 });
-    last(control("mute-80"), "on_change")(true, cx);
-    expect(told.at(-1)!.args[0]).toEqual({ type: "peer_set_mute", tab_id: 80, muted: true });
-  });
-
-  test("a held message is approved, dropped or answered", async () => {
-    show();
-    expect(said()).toContain("Asks Claude · 2.0 KB · expects a reply");
-    expect(await sends("approve-m1")).toEqual({ type: "peer_approve", mail_id: "m1" });
-    expect(await sends("drop-m1")).toEqual({ type: "peer_drop", mail_id: "m1" });
-    expect(await write("write-reply-m1", "Use B")).toEqual({ type: "pi_prompt", tab_id: 80, text: "Use B" });
-    show({ peer_muted: true });
-    expect(last(control("approve-m1"), "disabled")).toBe(true);
-    show({ peer_notices: [{ ...HELD, awaiting: false }] });
-    expect(ids()).not.toContain("approve-m1");
-  });
-
-  test("a message goes to the peer's tab as its harness takes it, once", async () => {
-    show();
-    expect(await write("write-peer-70", "  ")).toBeUndefined();
-    panel.field.set_value("Hello");
-    panel.field.submit();
-    panel.field.submit();
-    await settle();
-    expect(told.filter(({ what }) => what === "command").map(({ args }) => args[0])).toEqual([{ type: "claude_prompt", tab_id: 70, text: "Hello" }]);
-    expect(ids()).toContain("write-peer-70"); // the field is put away
-  });
-
-  test("what was refused stays in the field, and each peer keeps its draft", async () => {
-    show();
-    answer = { ok: false, error: "it waits for you" };
-    await write("write-peer-80", "Hello");
-    expect(told.find(({ what }) => what === "toast")!.args).toEqual(["it waits for you", "danger"]);
-    expect(panel.field.value()).toBe("Hello");
-    await press("write-peer-70");
-    expect(panel.field.value()).toBe("");
-    await press("write-peer-80");
-    expect(panel.field.value()).toBe("Hello");
-  });
-
-  test("Atlas's proposals are reviewed on its page, or dismissed", async () => {
-    show({}, { atlas: { inbox: { items: [{ id: "x", summary: "Remember this" }] } } });
-    expect(await ran("proposal-review-x")).toEqual(["atlas_tab_inbox"]);
-    expect(await sends("proposal-dismiss-x")).toEqual({ type: "proposal_dismiss", id: "x" });
-  });
-});
-
-describe("the notifications' tab", () => {
-  const NOTICES = [{ id: 2, kind: "error", title: "It broke", place: "App", tab: 80, session: 8, at: 1700000000 }, { id: 1, kind: "job_finished", title: "Nightly", read: true, job: "j" }];
-  const show = (more: any = {}) => open(Inspector, { ui: { inspector_tab: "notifications" }, notifications: { items: NOTICES, unread: 1, ...more } });
-
-  test("the feed with its kinds, times and marks", async () => {
-    show();
-    expect(named("StatusPill").slice(1).map((one) => one.args)).toEqual([["accent", "1 unread"], ["danger", "Error"], ["success", "Job finished"]]);
-    expect(said().some((text) => /^App · Nov 1\d, \d\d:\d\d$/.test(text))).toBe(true);
-    expect(await sends("notices-read")).toEqual({ type: "notifications_mark_read", all: true });
-    expect(await sends("sessions-read")).toEqual({ type: "mark_all_read" });
-    expect(await sends("notices-clear")).toEqual({ type: "notifications_clear" });
-    expect(await sends("notice-read-2")).toEqual({ type: "notifications_mark_read", id: 2 });
-    expect(ids()).not.toContain("notice-read-1");
-    show({ unread: 0 });
-    expect(last(control("notices-read"), "disabled")).toBe(true);
-  });
-
-  test("opening one shows its tab and marks it read", async () => {
-    show();
-    expect((await press("notice-open-2")).map(({ args }) => args[0])).toEqual([{ type: "notifications_mark_read", id: 2 }, { type: "focus_tab", tab_id: 80 }]);
-    expect(await press("notice-open-1")).toEqual([{ what: "run", args: ["atlas_tab_jobs"] }]);
-  });
-
-  test("a long feed is shown in part until asked", async () => {
-    show({ items: Array.from({ length: 60 }, (_, i) => ({ id: i + 1, kind: "finished", read: true })) });
-    expect(named("StatusPill")).toHaveLength(42);
-    await press("notices-all");
-    expect(named("StatusPill")).toHaveLength(62);
-  });
-
-  test("web access, while it is on; that it is off is said under the feed", async () => {
-    show();
-    const off = () => said().some((text) => text.startsWith("Web access is off."));
-    expect([said().includes("Web access on"), off()]).toEqual([false, false]); // not known yet
-    for (const items of [NOTICES, []]) {
-      show({ items, web: { listening: false } });
-      expect(off()).toBe(true);
-    }
-    show({ web: undefined });
-    change({ notifications: { web: { listening: true, devices: 2 } } });
-    expect(said()).toEqual(expect.arrayContaining(["Web access on", "2 paired"]));
-    change({ notifications: { web: { listening: true, devices: 2, viewer: "Safari" } } });
-    expect(said()).toContain("Viewed in Safari");
-    expect(await sends("web-take-back")).toEqual({ type: "focus_session", session: 7 });
-  });
-});
-
-test("the mods' tab mounts the panes that go beside the work, and names the mods", async () => {
-  const panes = [{ id: "main", title: "Clock", kind: "gpui" }, { id: "page", kind: "gpui", placement: "tab" }, { id: "old", kind: "lua" }];
-  open(Inspector, { ui: { inspector_tab: "mods" }, mods: { items: [{ id: "clock", hash: "0123456789abcdef", caps: ["net"], contributes: { panes } }, { id: "quiet" }] } });
-  expect(named("ModSlot").map((one) => one.args)).toEqual([["mod-clock-main", { mod: "clock", pane: "main" }]]);
-  expect(said()).toEqual(expect.arrayContaining(["Clock", "01234567", "net", "quiet", "No capabilities"]));
-  expect(said()).not.toContain("0123456789abcdef");
-  expect(await ran("mods-manage")).toEqual(["show_mods"]);
-});
-
-test("no two controls of a tab share an id", () => {
+test("no two of its controls share an id", () => {
   const items = [{ ...AGENT, panels: [{ id: "todos", rows: [{ id: "1", text: "a" }, { id: "1", text: "b", badge: "x" }] }], action_items: [{ id: "q", rev: 1, title: "?", mode: "multi", status: "open", options: [{ label: "A" }] }] }];
-  for (const tab of ["session", "peers", "notifications", "mods"]) {
-    open(Inspector, { ui: { inspector_tab: tab }, agents: { items }, tabs: { items: [{ ...TABS[0], peer_notices: [HELD, { ...HELD, mail_id: "m2" }] }, TABS[1]] }, notifications: { items: [{ id: 1, tab: 70 }, { id: 2, tab: 70 }] }, mods: { items: [{ id: "a" }, { id: "b" }] } });
-    const drawn = ids();
-    expect(drawn.filter((id, i) => drawn.indexOf(id) !== i)).toEqual([]);
-  }
+  open(Inspector, { agents: { items } });
+  const drawn = ids();
+  expect(drawn.filter((id, i) => drawn.indexOf(id) !== i)).toEqual([]);
+});
+
+describe("the rail, while the agent sidebar is shut", () => {
+  const NOTICES = [{ id: 3, kind: "waiting", title: "Which one?", session: 7, tab: 71 }, { id: 2, kind: "finished", title: "Done", session: 7, tab: 70, read: true }, { id: 1, kind: "error", title: "It broke", session: 8, tab: 80 }];
+  const rows = (tones: any) => Object.entries<string>(tones).map(([id, badge]) => ({ id, title: id, badge }));
+  const panels = [{ id: "todos", rows: [{ id: "1", text: "Write" }, { id: "2", text: "Read", badge: "done" }] }, { id: "subagents", rows: rows({ a: "running", b: "waiting", c: "done" }) }, { id: "background", rows: [{ text: "● bash · cargo build" }, { text: "✓ bash · ls" }] }];
+  const agent = { ...AGENT, panels, action_items: [{ id: "q", status: "open" }, { id: "p", status: "answered_pending" }] };
+  const other = { session: 8, tab: 80, action_items: [{ id: "z", status: "open" }] };
+
+  test("is there while the sidebar is shut and there is a session, and counts that session's alone", () => {
+    change({ notifications: { items: NOTICES, unread: 2 }, agents: { items: [agent, other] } });
+    expect(Rail.railOf(views)).toEqual({ unread: 1, asks: 1, todos: 2, done: 1, crew: 3, working: 1, waiting: 1, shells: 2, running: 1 });
+    change({ desk: { right_open: true } });
+    expect(Rail.railOf(views)).toBeNull();
+    change({ desk: { right_open: false, current_session: 0 } });
+    expect(Rail.railOf(views)).toBeNull();
+  });
+
+  test("the bell opens its menu; everything else opens the sidebar", () => {
+    let bells = 0;
+    const drawn = all(Rail.rail(Rail.railOf(views), () => void bells++));
+    const presses = drawn.map((one) => last(one, "on_click")).filter(Boolean);
+    const did = presses.map((go) => {
+      [told, bells] = [[], 0];
+      go({}, cx);
+      return bells > 0 ? "bell" : told[0].args[0];
+    });
+    expect(did).toEqual(["toggle_right", "bell", "toggle_right", "toggle_right", "toggle_right", "toggle_right"]);
+  });
+
+  test("a notification of the session shows its tab and is read; the others are in their window", () => {
+    change({ notifications: { items: NOTICES } });
+    const items = Rail.railNotices(views);
+    expect(items.map((one: any) => one.id)).toEqual(["notice-3", "notice-2", "all"]);
+    const does = (at: number) => {
+      told = [];
+      items[at].on();
+      return told.map(({ args }) => args[0]);
+    };
+    expect(does(0)).toEqual([{ type: "notifications_mark_read", id: 3 }, { type: "focus_tab", tab_id: 71 }]);
+    expect(does(1)).toEqual([{ type: "focus_tab", tab_id: 70 }]);
+    expect(does(2)).toEqual(["notifications"]);
+    change({ notifications: { items: [] } });
+    expect(Rail.railNotices(views).map((one: any) => [one.id, one.disabled === true])).toEqual([["none", true], ["all", false]]);
+  });
 });
 
 describe("the update bar", () => {

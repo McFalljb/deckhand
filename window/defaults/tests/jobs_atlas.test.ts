@@ -71,7 +71,7 @@ function state(kind: string, args: any[]) {
   const heard: [string, (event: any, cx: any) => void][] = [];
   const self = {
     kind, args, shown: false, dirty: false, committed: false, rows: [] as any[], options: [] as any[], empty: "",
-    current: ({ InputState: args[1], TextAreaState: args[1], CodeEditorState: args[2], SelectState: args[2] }[kind] ?? "") as string,
+    current: ({ InputState: args[1], TextAreaState: args[1], CodeEditorState: String(args[2] ?? "").replaceAll("\t", " "), SelectState: args[2] }[kind] ?? "") as string, // (an editor shows a tab as a space)
     value: () => self.current,
     set_value: (value: string) => ((self.current = value), self.emit("change")),
     set_options: (options: any[]) => void (self.options = options),
@@ -86,6 +86,8 @@ function state(kind: string, args: any[]) {
     commit: () => ((self.shown = false), (self.committed = true)),
     close: () => void (self.shown = false),
     dismiss: () => void (self.shown = false),
+    release: () => (self.released = true),
+    released: false,
   };
   return self;
 }
@@ -150,24 +152,28 @@ const setUi = (partial: any) => {
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 // Another test's mock of the same module cannot be given a new export, whichever file comes first: the
-// two panels get modules of their own.
+// panels here get modules of their own.
 plugin({
   name: "jobs-atlas",
-  setup: (build) => void build.onLoad({ filter: /\/panels\/(jobs|atlas)\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: read(path).replace(/ from "(gpui-kit|deckhand-ui|deckhand)";/g, ' from "jobs-atlas/$1";').replace('"../modals/folder.js"', '"jobs-atlas/folder"') })),
+  setup: (build) => void build.onLoad({ filter: /\/panels\/(jobs|atlas|services)\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: read(path).replace(/ from "(gpui-kit|deckhand-ui|deckhand)";/g, ' from "jobs-atlas/$1";').replace(/"\.\.\/modals\/(folder|chrome)\.js"/g, '"jobs-atlas/$1"') })),
 });
 mock.module("jobs-atlas/gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
 mock.module("jobs-atlas/deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
 mock.module("jobs-atlas/deckhand", () => ({ store: { getState: () => store.getState() }, setUi, command, pickFolder: async () => null, toast: (text: string) => void toasts.push(text), run() {}, watch }));
 
-// the button for a folder is other panels' too: these get a copy of it that has their stand-ins
-const folder = `${mkdtempSync(`${tmpdir()}/folder-`)}/folder.js`;
-writeFileSync(folder, read(`${ROOT}panels/modals/folder.js`).replace(/ from "(deckhand-ui|deckhand)";/g, ' from "jobs-atlas/$1";'));
-mock.module("jobs-atlas/folder", () => require(folder));
+// what other panels share: these get a copy of it that has their stand-ins
+const shared = mkdtempSync(`${tmpdir()}/shared-`);
+for (const name of ["folder", "chrome"]) {
+  writeFileSync(`${shared}/${name}.js`, read(`${ROOT}panels/modals/${name}.js`).replace(/ from "(deckhand-ui|deckhand)";/g, ' from "jobs-atlas/$1";'));
+  mock.module(`jobs-atlas/${name}`, () => require(`${shared}/${name}.js`));
+}
 
 const { default: Jobs } = (await import("../panels/jobs/main.js")) as any;
-const { default: Atlas, TABS } = (await import("../panels/atlas/main.js")) as any;
+const { default: Atlas } = (await import("../panels/atlas/main.js")) as any;
+const { IDS, TABS } = (await import("../panels/atlas/bar.js")) as any;
 const Note = (await import("../panels/jobs/note.js")) as any;
-const { offers } = (await import("../panels/atlas/services.js")) as any;
+const { addable } = (await import("../panels/jobs/steps.js")) as any;
+const { default: Services, offers } = (await import("../panels/services/main.js")) as any;
 
 // ---- what is drawn ----
 
@@ -181,7 +187,7 @@ let panel: any;
 const draw = () => all(panel.render(cx));
 const last = (one: Drawn, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
 const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
-const control = (id: string) => draw().find((one) => ["Button", "IconButton", "Switch", "Tabs", "SegmentedControl"].includes(one.component) && one.args[0] === id)!;
+const control = (id: string) => draw().find((one) => ["Button", "IconButton", "Switch", "Tabs", "HeaderTabs", "SegmentedControl"].includes(one.component) && one.args[0] === id)!;
 const texts = () => draw().flatMap((one) => one.args.filter((arg) => typeof arg === "string"));
 const rows = () => draw().filter((one) => one.component === "Row" && last(one, "label") && last(one, "on_click")).map((one) => last(one, "label"));
 const isClosed = () => draw().length === 1 && draw()[0].component === "div" && draw()[0].calls.map(({ name }) => name).join() === "hidden";
@@ -237,6 +243,17 @@ async function submit() {
   last(control("job-form-save"), "on_click")({}, cx);
   await settle();
 }
+/** What the steps of a note say, one after the other. */
+const steps = (text: string) => Note.readNote(text).form.steps.map((step: any) => step.text).join(" / ");
+/** What the settings that are shown say is wrong with them. */
+const faults = () => draw().map((one) => last(one, "error")).filter(Boolean);
+/** The ways out of a job that is edited, besides Cancel. */
+const crumb = async () => (last(named("WorkspacePage")[0], "on_crumb")(0, cx), settle());
+async function newFromCore() {
+  slice("navigation", { focus_widget: "", focus_target: "" });
+  slice("navigation", { focus_widget: "jobs", focus_target: "new" });
+  await settle();
+}
 /** Answers "Discard unsaved changes?", which has to be asked. */
 async function discard(yes: boolean) {
   const question = named("ConfirmModal", panel.discard)[0];
@@ -255,7 +272,7 @@ function sameStateTwice(): any[] {
   return given.filter((one, i) => given.indexOf(one) !== i).map(({ kind, args }) => [kind, args[0]]);
 }
 function sameIdTwice(): string[] {
-  const ids = draw().filter((one) => ["Button", "IconButton", "Switch", "Tabs", "SegmentedControl", "ScrollArea", "ListDetailShell"].includes(one.component)).map((one) => one.args[0]);
+  const ids = draw().filter((one) => ["Button", "IconButton", "Switch", "Tabs", "HeaderTabs", "SegmentedControl", "ScrollArea", "ListDetailShell"].includes(one.component)).map((one) => one.args[0]);
   return ids.filter((id, i) => ids.indexOf(id) !== i);
 }
 /** The rows of a table by one of its columns, as the kit orders them. */
@@ -334,6 +351,11 @@ async function add(Panel: any) {
   await settle();
 }
 const atlas = (atlas_tab: string) => open(Atlas, { atlas_open: true, atlas_tab });
+const services = (more: any = {}) => open(Services, {}, { navigation: { focus_widget: "", left_tab: "services" }, ...more });
+/** What Atlas's bar has as shown, "" while Atlas has no page on screen. */
+const page = () => (isClosed() ? "" : IDS[last(control("atlas-tabs"), "index")]);
+/** Presses one of Atlas's bar. */
+const go = (id: string) => choose("atlas-tabs", IDS.indexOf(id));
 
 /**
  * The notes of jobs as the core keeps them (doc_service.odin, job_note_save): a document keeps the text
@@ -414,7 +436,7 @@ afterEach(() => {
 // ---- both ----
 
 describe("the panels' files", () => {
-  for (const [name, order] of [["jobs", 40], ["atlas", 50]] as const) {
+  for (const [name, order] of [["jobs", 40], ["services", 47], ["atlas", 50]] as const) {
     test(`${name}: over the work area, beside the sidebar, and the kit's rules with no exception`, () => {
       const dir = `${ROOT}panels/${name}`;
       expect(JSON.parse(read(`${dir}/panel.json`))).toEqual({ slot: "work", order });
@@ -436,8 +458,8 @@ describe("the panels' files", () => {
   });
 });
 
-test("closed, both are an empty box, and ask the core for nothing", async () => {
-  for (const Panel of [Jobs, Atlas]) {
+test("closed, each is an empty box, and asks the core for nothing", async () => {
+  for (const Panel of [Jobs, Services, Atlas]) {
     for (const navigation of [{}, { focus_widget: "settings", left_tab: "sessions" }, { focus_widget: "palette" }]) {
       await open(Panel, { atlas_tab: "usage" }, { navigation });
       expect(isClosed()).toBe(true);
@@ -487,7 +509,7 @@ describe("Jobs", () => {
 
   test("the list: every machine's jobs, what each does, and the filters", async () => {
     await jobs();
-    const names = () => rows().filter((label) => !label.startsWith("Hide"));
+    const names = () => rows().filter((label) => !/^(Hide|Edit step)/.test(label));
     expect(names()).toEqual(["Morning review, Needs you", "Benchmark, Running", "Digest, Failed", "Disk check, Passed"]);
     expect(rows()).toContain("Hide the jobs on build-box");
     const shown: any = { 1: ["Benchmark, Running"], 2: ["Morning review, Needs you", "Digest, Failed"], 3: ["Digest, Failed"] };
@@ -670,20 +692,20 @@ describe("Jobs", () => {
   test("a job is edited in the place of its details, as code", async () => {
     const { disk, path, form } = await editable();
     await press("job-edit");
-    expect(draw().filter((one) => one.component === "FormModal")).toEqual([]);
-    const detail = last(named("ListDetailShell")[0], "detail");
-    const shown = all(detail);
-    const [editor] = shown.filter((one) => one.component === "CodeEditor");
-    expect([editor.args[0], form.prompt.args[0], last(editor, "label"), last(editor, "height") >= 300]).toEqual([form.prompt, "markdown", "Prompt", true]);
-    for (const label of ["Name", "Belongs to", "Harness", "Schedule", "Max turns", "Timeout", "Access", "Notify", "Enabled"]) expect([label, shown.some((one) => last(one, "label") === label)]).toEqual([label, true]);
-    expect(["job-run", "job-delete", "job-tabs", "job-form-note", "job-form-cancel", "job-form-save", "job-form-more"].map((id) => !!control(id))).toEqual([false, false, false, true, true, true, true]);
+    expect(draw().filter((one) => ["FormModal", "ListDetailShell"].includes(one.component))).toEqual([]);
+    expect([named("CodeEditor", form.steps[0].text).length, form.steps[0].text.args[0]]).toEqual([1, "markdown"]);
+    expect(["job-run", "job-delete", "job-tabs", "jobs-new", "job-form-note", "job-form-cancel", "job-form-save", "job-form-add"].map((id) => !!control(id))).toEqual([false, false, false, false, true, true, true, true]);
+    await row("Settings");
+    const labels = draw().map((one) => last(one, "label"));
+    for (const label of ["Name", "Belongs to", "Runs in", "Schedule", "Max turns", "Timeout", "Access", "Notify", "Model"]) expect(labels).toContain(label);
+    expect([named("CodeEditor").length, !!control("job-form-enabled")]).toEqual([0, true]);
 
-    // what is wrong is said after a try, and the way to save it comes back once it is not
+    // what is wrong is said after a try
     form.name.set_value("");
     await press("job-form-save");
-    expect([texts().includes("A job needs a name."), last(control("job-form-save"), "disabled")]).toEqual([true, true]);
+    expect([texts().includes("A job needs a name."), everything.some((one) => one.type === "job_save")]).toEqual([true, false]);
     form.name.set_value("Evening review");
-    form.prompt.set_value("Two");
+    form.steps[0].text.set_value("Two");
     const answer = hold("job_save");
     await press("job-form-save");
     expect(last(control("job-form-save"), "loading")).toBe(true);
@@ -691,11 +713,131 @@ describe("Jobs", () => {
     disk[path] = text;
     await answer(0, { path });
     await settle();
-    expect(Note.readNote(text).form).toMatchObject({ name: "Evening review", prompt: "Two" });
+    expect(Note.readNote(text).form).toMatchObject({ name: "Evening review", steps: [{ text: "Two" }] });
     expect([form.is_open(), !!control("job-run"), panel.chosen]).toEqual([false, true, "0:a1"]);
   });
 
-  test("a draft in place is not lost to another job, a new one, Cancel or the page's end without a word", async () => {
+  /** A job with a script, a prompt and a follow-up, opened to be edited. */
+  const several = async () => {
+    const path = "~/notes/jobs/a1.md";
+    const disk: Record<string, string> = { [path]: "---\nid: a1\nschedule: manual\naccess: full\n---\n# A\n\n## Script: list\nWhy it is here.\n```bash\nls\n```\n\n## Prompt\nRead {list}.\n\n## Follow-up\nSum it up.\n\n## Recent runs\n- r1\n" };
+    notes(disk);
+    answers.doc_compare = () => ({ against: "disk", text: disk[path] });
+    await jobs({}, { jobs: { ...VIEWS().jobs, items: [job("a1", "A", { steps: 3, prompt: "Read {list}." })] } });
+    const { form } = panel;
+    const list = () => form.steps.map((step: any) => [step.kind, step.name.value(), step.text.value()].join("|"));
+    return { disk, path, form, list };
+  };
+
+  test("the steps of a job are listed from its file, and one that is pressed is edited", async () => {
+    const { disk, path, form } = await several();
+    const shown = () => rows().filter((label) => label.startsWith("Edit step"));
+    expect(take()).toEqual([{ type: "job_list" }, { type: "doc_open", path }, { type: "doc_compare", doc_id: 1, against: "disk" }]);
+    expect(shown()).toEqual(["Edit step 1: list", "Edit step 2: Prompt", "Edit step 3: Follow-up"]);
+    slice("jobs", { unread: 9 });
+    await settle();
+    expect(take()).toEqual([]); // nothing of the job moved
+    await row("Edit step 3: Follow-up");
+    expect([form.editing, form.chosen(), named("CodeEditor", form.steps[2].text).length]).toEqual(["0:a1", 2, 1]);
+    form.steps[2].text.set_value("Sum it up twice.");
+    await submit();
+    expect([steps(disk[path]), texts().includes("Sum it up twice.")]).toEqual(["ls / Read {list}. / Sum it up twice.", true]);
+
+    // one that cannot be listed says what the core knows of it
+    disk[path] = disk[path].replace("## Recent runs", "## Handoff\nx\n## Handoff\ny\n## Recent runs");
+    slice("jobs", { items: [job("a1", "A", { steps: 5, prompt: "Read {list}." })] });
+    await settle();
+    expect([shown(), texts().includes("It has 5 steps. This is its first prompt.")]).toEqual([["Edit step 1: Prompt"], true]);
+    await press("job-edit");
+    expect([form.is_open(), toasts.at(-1)]).toEqual([false, "The note has two Handoffs. Edit it as a note."]);
+  });
+
+  test("steps are added, copied, moved, removed and put back, and only they are written", async () => {
+    const { disk, path, form, list } = await several();
+    const before = disk[path];
+    await press("job-edit");
+    expect(form.chosen()).toBe(0);
+    await press("job-form-add");
+    expect(rows().filter((label) => /^(Prompt|Script|Follow-up|Handoff)$/.test(label))).toEqual(["Prompt", "Script", "Follow-up", "Handoff"]);
+    await row("Handoff");
+    expect([list().at(-1), form.chosen(), form.adding]).toEqual(["handoff||", 3, false]);
+    form.steps[3].text.set_value("Do {title}.");
+    // the last step stays the last, and is there once
+    await press("job-form-add");
+    expect(rows()).not.toContain("Handoff");
+    await row("Prompt");
+    expect([form.chosen(), last(control("job-form-down"), "disabled")]).toEqual([3, true]);
+    form.steps[3].text.set_value("Think.");
+    await press("job-form-up");
+    expect([list(), form.chosen()]).toEqual([["script|list|ls", "prompt||Read {list}.", "prompt||Think.", "follow-up||Sum it up.", "handoff||Do {title}."], 2]);
+    await press("job-form-copy");
+    expect(list()[3]).toBe("prompt||Think.");
+    const [gone] = form.steps.slice(3, 4);
+    await press("job-form-remove");
+    await press("job-form-restore");
+    expect([list()[3], form.steps[3] === gone, gone.text.released]).toEqual(["prompt||Think.", true, false]);
+    await press("job-form-copy");
+    const [left] = form.steps.slice(4, 5);
+    await press("job-form-remove");
+    await submit();
+    expect(disk[path]).toBe(before.replace("## Follow-up\nSum it up.\n", "## Prompt\nThink.\n\n## Prompt\nThink.\n\n## Follow-up\nSum it up.\n\n## Handoff\nDo {title}.\n"));
+    expect([form.editing, ...[gone, left].flatMap(({ name, text }: any) => [name.released, text.released])]).toEqual(["", true, true, true, true]); // no field is left behind
+  });
+
+  test("what is wrong is said at the step or the setting that has it, and saving goes there", async () => {
+    const { form } = await several();
+    await press("job-edit");
+    await row("Settings");
+    form.steps[1].text.set_value("");
+    expect(rows()).toContain("Step 2: Prompt"); // it is still being written
+    await submit();
+    expect([form.chosen(), rows().filter((label) => label.endsWith("not right yet")), texts().includes("Write what it says, or remove the step.")]).toEqual([1, ["Step 2: Prompt, not right yet"], true]);
+    form.steps[1].text.set_value("Read {list}.");
+    form.typed.model.set_value("opus");
+    await submit();
+    expect([form.at, rows().includes("Settings, not right yet"), faults()]).toEqual(["", true, ["Write provider/model."]]);
+    form.typed.model.set_value("");
+    form.typed.schedule.set_value("soon");
+    await submit();
+    expect([form.at, form.custom, named("Input", form.typed.schedule).length]).toEqual(["", true, 1]);
+    form.typed.schedule.set_value("manual");
+    // the core counts them as the form does
+    answers.job_save = new Error("step 3 (Follow-up): it is too long");
+    form.steps[0].text.set_value("ls -l");
+    await submit();
+    expect([form.chosen(), texts().includes("step 3 (Follow-up): it is too long")]).toEqual([2, true]);
+    expect(everything.filter((one) => one.type === "job_save")).toHaveLength(1);
+  });
+
+  test("the keys of the form: the next step, this one elsewhere, and save", async () => {
+    const { disk, path, form, list } = await several();
+    await press("job-edit");
+    const key = async (keystroke: string) => {
+      const heard = draw().find((one) => one.component === "div" && last(one, "on_key_down"))!;
+      last(heard, "on_key_down")({ keystroke }, cx);
+      await settle();
+    };
+    await key("ctrl-alt-up");
+    expect(form.at).toBe(""); // over the first there are the settings
+    await key("ctrl-alt-down");
+    await key("ctrl-alt-down");
+    expect(form.chosen()).toBe(1);
+    await key("ctrl-alt-shift-up");
+    expect([list()[0], form.chosen()]).toEqual(["prompt||Read {list}.", 0]);
+    await key("ctrl-alt-shift-up"); // there is no place over the first
+    await key("ctrl-alt-shift-down");
+    form.steps[1].text.set_value("Read {list} well.");
+    await key("cmd-enter");
+    expect([steps(disk[path]), form.editing]).toEqual(["ls / Read {list} well. / Sum it up.", ""]);
+    await press("job-edit");
+    form.name.set_value("B");
+    await key("escape");
+    expect([panel.discard.shown, form.editing]).toEqual([true, "0:a1"]);
+    await discard(true);
+    expect(form.editing).toBe("");
+  });
+
+  test("a draft in place is not lost to the way back, a new job, Cancel or the page's end without a word", async () => {
     const { form } = await editable();
     // with nothing typed there is nothing to ask
     await press("job-edit");
@@ -703,25 +845,23 @@ describe("Jobs", () => {
     expect([panel.discard.shown, form.is_open(), !!control("job-edit")]).toEqual([false, false, true]);
 
     const ways: [string, () => Promise<void>, () => boolean][] = [
-      ["another job", () => row("Digest, Failed"), () => panel.chosen === "0:a3"],
+      ["the way back", crumb, () => !!control("job-edit")],
       ["cancel", () => press("job-form-cancel"), () => !!control("job-edit")],
-      ["a new job", () => press("jobs-new"), () => form.overlay.shown],
+      ["a new job", newFromCore, () => form.overlay.shown],
       ["the page's end", () => press("jobs-close"), isClosed],
     ];
     for (const [way, leave, left] of ways) {
       const { form: own } = await editable();
       await press("job-edit");
-      own.prompt.set_value("Mine");
-      await row("Morning review, Needs you"); // its own row is no way out
-      expect([way, panel.discard.shown]).toEqual([way, false]);
+      own.steps[0].text.set_value("Mine");
       await leave();
       expect([way, panel.discard.shown, own.editing, texts().includes("Discard unsaved changes?")]).toEqual([way, true, "0:a1", true]);
       await discard(false);
-      expect([way, own.editing, own.prompt.value(), named("CodeEditor", own.prompt).length]).toEqual([way, "0:a1", "Mine", 1]);
+      expect([way, own.editing, own.steps[0].text.value(), named("CodeEditor", own.steps[0].text).length]).toEqual([way, "0:a1", "Mine", 1]);
       await leave();
       await discard(true);
       expect([way, own.editing]).toEqual([way, ""]);
-      if (way === "a new job") expect([own.overlay.shown, own.prompt.value(), own.note]).toEqual([true, "", null]);
+      if (way === "a new job") expect([own.overlay.shown, own.steps[0].text.value(), own.note]).toEqual([true, "", null]);
       else expect([way, left()]).toEqual([way, true]);
     }
     expect(everything.filter((one) => one.type === "job_save")).toEqual([]);
@@ -730,16 +870,16 @@ describe("Jobs", () => {
   test("a draft in place is there again when its page is, whatever the filters leave", async () => {
     const { form } = await editable();
     await press("job-edit");
-    form.prompt.set_value("Mine");
+    form.steps[0].text.set_value("Mine");
     panel.search.set_value("digest");
     await settle();
-    expect(named("CodeEditor", form.prompt)).toHaveLength(1);
+    expect(named("CodeEditor", form.steps[0].text)).toHaveLength(1);
     setUi({ jobs_open: false });
     await settle();
     expect([isClosed(), form.dirty()]).toEqual([true, true]);
     setUi({ jobs_open: true });
     await settle();
-    expect([named("CodeEditor", form.prompt).length, form.prompt.value()]).toEqual([1, "Mine"]);
+    expect([named("CodeEditor", form.steps[0].text).length, form.steps[0].text.value()]).toEqual([1, "Mine"]);
     // one with nothing typed is only its note, which is read again
     await press("job-form-cancel");
     await discard(true);
@@ -751,66 +891,66 @@ describe("Jobs", () => {
 
   test("a change that is undone while it is saved is not lost: leaving asks, and the undo is a change of what was saved", async () => {
     const ways: [string, () => Promise<void>][] = [
-      ["another job", () => row("Digest, Failed")],
+      ["the way back", crumb],
       ["cancel", () => press("job-form-cancel")],
-      ["a new job", () => press("jobs-new")],
+      ["a new job", newFromCore],
       ["the page's end", () => press("jobs-close")],
     ];
     for (const [way, leave] of ways) {
       const { disk, path, form } = await editable("A");
       const write = answers.job_save;
       await press("job-edit");
-      form.prompt.set_value("B");
+      form.steps[0].text.set_value("B");
       const answer = hold("job_save");
       await submit();
-      form.prompt.set_value("A");
+      form.steps[0].text.set_value("A");
       expect([way, form.dirty(), form.sending]).toEqual([way, false, true]);
       await leave();
       expect([way, panel.discard.shown, form.editing]).toEqual([way, true, "0:a1"]);
       await discard(false);
-      await answer(0, write(everything.at(-1)));
+      await answer(0, write(everything.findLast((one) => one.type === "job_save")));
       await settle();
-      expect([way, Note.readNote(disk[path]).form.prompt, form.editing, form.prompt.value(), form.dirty()]).toEqual([way, "B", "0:a1", "A", true]);
+      expect([way, steps(disk[path]), form.editing, form.steps[0].text.value(), form.dirty()]).toEqual([way, "B", "0:a1", "A", true]);
       answers.job_save = write;
       await submit();
-      expect([way, Note.readNote(disk[path]).form.prompt, form.editing]).toEqual([way, "A", ""]);
+      expect([way, steps(disk[path]), form.editing]).toEqual([way, "A", ""]);
     }
 
     // what closes the page under it asks nothing: the undo is there when the page is again
     const { path, form } = await editable("A");
     await press("job-edit");
-    form.prompt.set_value("B");
+    form.steps[0].text.set_value("B");
     const answer = hold("job_save");
     await submit();
-    form.prompt.set_value("A");
+    form.steps[0].text.set_value("A");
     setUi({ jobs_open: false });
     await answer(0, { path });
     await settle();
     setUi({ jobs_open: true });
     await settle();
-    expect([form.editing, form.prompt.value(), form.dirty()]).toEqual(["0:a1", "A", true]);
+    expect([form.editing, form.steps[0].text.value(), form.dirty()]).toEqual(["0:a1", "A", true]);
 
     // given up while it is saved: whatever the answer is, nobody hears it
     for (const said of [{ path }, new Error("the disk is full")]) {
       const { form } = await editable("A");
       await press("job-edit");
-      form.prompt.set_value("B");
+      form.steps[0].text.set_value("B");
       const answer = hold("job_save");
       await submit();
-      form.prompt.set_value("A");
-      await row("Digest, Failed");
+      form.steps[0].text.set_value("A");
+      await crumb();
       await discard(true);
       await answer(0, said);
       await settle();
-      expect([panel.chosen, form.editing, form.sending, form.refusal, panel.discard.shown]).toEqual(["0:a3", "", false, "", false]);
+      expect([form.editing, form.sending, form.refusal, panel.discard.shown]).toEqual(["", false, "", false]);
     }
   });
 
   test("a save that goes through takes the question about its draft with it, one that does not leaves it", async () => {
-    for (const leave of [() => press("job-form-cancel"), () => row("Digest, Failed"), () => press("jobs-new"), () => press("jobs-close")]) {
+    for (const leave of [() => press("job-form-cancel"), crumb, newFromCore, () => press("jobs-close")]) {
       const { path, form } = await editable();
       await press("job-edit");
-      form.prompt.set_value("Two");
+      form.steps[0].text.set_value("Two");
       let answer = hold("job_save");
       await submit();
       await leave();
@@ -851,20 +991,19 @@ describe("Jobs", () => {
     const { form } = panel;
     expect([form.overlay.shown, form.overlay.dirty, form.owner.value()]).toEqual([true, false, "~/work/deckhand"]);
     await modal("FormModal", "on_submit");
-    expect(texts()).toEqual(expect.arrayContaining(["A job needs a name.", "Say what the job should do."]));
-    expect(last(named("FormModal", form.overlay)[0], "submit_disabled")).toBe(true);
+    expect(texts()).toEqual(expect.arrayContaining(["A job needs a name.", "Write what it says, or remove the step."]));
 
     form.name.set_value("Tidy: up");
     expect(form.overlay.dirty).toBe(true);
-    form.prompt.set_value("Tidy up.");
-    form.schedule.set_value("every 2h");
-    form.extra.max_cost.set_value("0.50");
-    form.model.set_value("opus");
+    form.steps[0].text.set_value("Tidy up.");
+    form.typed.schedule.set_value("every 2h");
+    form.typed.max_cost.set_value("0.50");
+    form.typed.model.set_value("opus");
     await modal("FormModal", "on_submit");
-    expect([take(), texts().includes("Write provider/model.")]).toEqual([[], true]);
+    expect([take(), faults()]).toEqual([[], ["Write provider/model."]]);
 
     // the core has the last word, and nothing is there after it said no
-    form.model.set_value("anthropic/opus");
+    form.typed.model.set_value("anthropic/opus");
     core.why = "model: not one of yours";
     await modal("FormModal", "on_submit");
     expect([disk, form.overlay.shown, texts().includes(core.why)]).toEqual([{}, true, true]);
@@ -876,7 +1015,7 @@ describe("Jobs", () => {
     expect(tries[0].text).toBe(tries[1].text); // its id too: a try whose answer was lost makes no second job
     const [text] = Object.values(disk);
     const [, id] = text.match(/^id: "?([0-9a-f]{6})"?$/m)!;
-    expect(Note.readNote(text).form).toEqual({ ...Note.BLANK, name: "Tidy: up", prompt: "Tidy up.", schedule: "every 2h", folder: "~/work/deckhand", for_project: "~/work/deckhand", max_cost: "0.50", model: "anthropic/opus" });
+    expect(Note.readNote(text).form).toEqual({ ...Note.BLANK, name: "Tidy: up", steps: [{ kind: "prompt", name: "", text: "Tidy up.", from: 1, was: "Tidy up." }], schedule: "every 2h", folder: "~/work/deckhand", for_project: "~/work/deckhand", max_cost: "0.50", model: "anthropic/opus" });
     expect(text).toContain("\n## Recent runs\n");
     expect([Object.keys(disk).length, form.overlay.shown, form.overlay.committed, panel.chosen]).toEqual([1, false, true, `0:${id}`]);
   });
@@ -902,7 +1041,7 @@ describe("Jobs", () => {
       await press(way);
       form.name.set_value("A");
       for (const prompt of prompts) {
-        form.prompt.set_value(prompt);
+        form.steps[0].text.set_value(prompt);
         await submit();
         expect([way, prompt, form.is_open(), form.sending, texts().some((text) => text.startsWith("It cannot hold a step’s heading"))]).toEqual([way, prompt, true, false, true]);
       }
@@ -915,9 +1054,9 @@ describe("Jobs", () => {
     // what the core reads as a prompt's own text is written, and stays one prompt (jobs_steps_test.odin)
     const own = "Answer with:\n## Notes\n##  Setup\n## Prompts\n## Followup\n## Follow up\n## Script: what to run\n## Prompt: 2\n## Prompt:\n### Script\n##Script\n# Script\nsee ## Script";
     await press("job-edit");
-    form.prompt.set_value(own);
+    form.steps[0].text.set_value(own);
     await submit();
-    expect(Note.readNote(disk[path]).form).toMatchObject({ plain: true, prompt: own });
+    expect(Note.readNote(disk[path]).form).toMatchObject({ steps: [{ kind: "prompt", text: own }] });
   });
 
   test("a new note has the keys of the core's own template", () => {
@@ -936,18 +1075,18 @@ describe("Jobs", () => {
       for (const path of Object.keys(disk)) delete disk[path];
       await press("jobs-new");
       panel.form.name.set_value("A");
-      panel.form.prompt.set_value("B");
+      panel.form.steps[0].text.set_value("B");
       panel.form.owner.set_value(owner);
       await modal("FormModal", "on_submit");
       expect(Note.readNote(Object.values(disk)[0]).form).toMatchObject({ folder, for_project: owner });
     }
     await press("jobs-new");
     panel.form.name.set_value("A");
-    panel.form.prompt.set_value("B");
+    panel.form.steps[0].text.set_value("B");
     panel.form.owner.set_value("atlas");
     take();
     await modal("FormModal", "on_submit");
-    expect([take(), panel.form.sending, texts()]).toEqual([[{ type: "get_state" }], false, expect.arrayContaining(["Its owner has no folder yet. Say where it runs, under More settings."])]);
+    expect([take(), panel.form.sending, texts()]).toEqual([[{ type: "get_state" }], false, expect.arrayContaining(["Its owner has no folder yet. Say where it runs, under Settings."])]);
   });
 
   test("an edit starts from the note, not from what the list shows of it, and writes only what changed", async () => {
@@ -958,17 +1097,17 @@ describe("Jobs", () => {
     await jobs();
     await press("job-edit");
     const { form } = panel;
-    expect([form.prompt.value(), form.extra.touches.value(), form.dirty()]).toEqual(["Read the secret list.", "src", false]);
-    form.schedule.set_value("61 7 * * *");
+    expect([form.steps[0].text.value(), form.typed.touches.value(), form.dirty()]).toEqual(["Read the secret list.", "src", false]);
+    form.typed.schedule.set_value("61 7 * * *");
     await submit();
-    expect(texts()).toContain("Its minute is not right.");
-    form.schedule.set_value("0 8 * * *");
+    expect(faults()).toEqual(["Its minute is not right."]);
+    form.typed.schedule.set_value("0 8 * * *");
     await submit();
     const saved = text.replace('"0 7 * * *"', '"0 8 * * *"');
     expect(everything.filter((one) => one.type === "job_save")).toEqual([{ type: "job_save", path, based_on: Note.noteHash(text), text: saved }]);
     // the next one starts from what this one wrote, though the core has the note open
     await press("job-edit");
-    expect(form.schedule.value()).toBe("0 8 * * *");
+    expect(form.typed.schedule.value()).toBe("0 8 * * *");
   });
 
   test("a note that changed meanwhile is not written over: it is read from its file again", async () => {
@@ -979,16 +1118,16 @@ describe("Jobs", () => {
     await jobs();
     await press("job-edit");
     const { form } = panel;
-    form.prompt.set_value("Two");
+    form.steps[0].text.set_value("Two");
     disk[path] = note("Three");
     await submit();
-    expect([form.editing, form.prompt.value(), disk[path]]).toEqual(["0:a1", "Two", note("Three")]);
+    expect([form.editing, form.steps[0].text.value(), disk[path]]).toEqual(["0:a1", "Two", note("Three")]);
     take();
     await press("job-form-reload");
     // doc_open alone gives the text of the first time (doc_service.odin)
     expect(take()).toEqual([{ type: "doc_open", path }, { type: "doc_reload", doc_id: 1 }, { type: "doc_open", path }]);
-    expect([form.prompt.value(), form.dirty()]).toEqual(["Three", false]);
-    form.prompt.set_value("Four");
+    expect([form.steps[0].text.value(), form.dirty()]).toEqual(["Three", false]);
+    form.steps[0].text.set_value("Four");
     await submit();
     expect([disk[path], form.editing, form.overlay.shown]).toEqual([note("Four"), "", false]);
 
@@ -1025,7 +1164,7 @@ describe("Jobs", () => {
     for (const said of [{ path }, new Error("the disk is full")]) {
       const answer = hold("job_save");
       await press("job-edit");
-      form.prompt.set_value("Two");
+      form.steps[0].text.set_value("Two");
       await submit();
       await press("job-form-cancel");
       await discard(true);
@@ -1055,33 +1194,33 @@ describe("Jobs", () => {
     const late = async (typed: string) => {
       const answer = hold("job_save");
       await submit();
-      form.prompt.set_value(typed);
+      form.steps[0].text.set_value(typed);
       await answer(0, write(everything.at(-1)));
-      expect([form.is_open(), form.dirty(), form.prompt.value(), form.sending]).toEqual([true, true, typed, false]);
+      expect([form.is_open(), form.dirty(), form.steps[0].text.value(), form.sending]).toEqual([true, true, typed, false]);
       answers.job_save = write;
       await submit();
       expect(form.is_open()).toBe(false);
     };
     await press("job-edit");
-    form.prompt.set_value("Two");
+    form.steps[0].text.set_value("Two");
     await late("Three");
-    expect(Note.readNote(disk[path]).form.prompt).toBe("Three");
+    expect(steps(disk[path])).toBe("Three");
     await press("jobs-new");
     form.name.set_value("B");
-    form.prompt.set_value("Four");
+    form.steps[0].text.set_value("Four");
     await late("Five");
     expect(Object.keys(disk)).toHaveLength(2);
-    expect(Note.readNote(disk["~/notes/jobs/new.md"]).form).toMatchObject({ prompt: "Five", folder: "~/work/deckhand" });
+    expect(Note.readNote(disk["~/notes/jobs/new.md"]).form).toMatchObject({ steps: [{ text: "Five" }], folder: "~/work/deckhand" });
   });
 
   test("a field that is cleared or chosen anew while a new job is on its way is not put back", async () => {
     answers.get_state = { settings: { folders: { chats: { path: "/Users/me/Chats" } } } };
     const cases: [string, (form: any) => void, any, any][] = [
       // [the folder it was sent with, the change, what the form then has, what the next save writes]
-      ["/srv/old", (form) => form.folder.set_value(""), { folder: "" }, { folder: "~/work/deckhand" }], // empty: its owner's
-      ["", (form) => form.folder.set_value("/srv/new"), { folder: "/srv/new" }, { folder: "/srv/new" }],
+      ["/srv/old", (form) => form.typed.folder.set_value(""), { folder: "" }, { folder: "~/work/deckhand" }], // empty: its owner's
+      ["", (form) => form.typed.folder.set_value("/srv/new"), { folder: "/srv/new" }, { folder: "/srv/new" }],
       ["", (form) => form.owner.set_value("chats"), { folder: "", for_project: "chats" }, { folder: "/Users/me/Chats", for_project: "chats" }],
-      ["/srv/old", (form) => form.extra.max_cost.set_value(""), { folder: "/srv/old", max_cost: "" }, { folder: "/srv/old", max_cost: "" }],
+      ["/srv/old", (form) => form.typed.max_cost.set_value(""), { folder: "/srv/old", max_cost: "" }, { folder: "/srv/old", max_cost: "" }],
       ["/srv/old", (form) => form.access.set_value("full"), { access: "full" }, { access: "full" }],
     ];
     for (const [folder, change, kept, written] of cases) {
@@ -1092,9 +1231,9 @@ describe("Jobs", () => {
       const { form } = panel;
       await press("jobs-new");
       form.name.set_value("A");
-      form.prompt.set_value("B");
-      form.folder.set_value(folder);
-      form.extra.max_cost.set_value("0.50");
+      form.steps[0].text.set_value("B");
+      form.typed.folder.set_value(folder);
+      form.typed.max_cost.set_value("0.50");
       const answer = hold("job_save");
       await modal("FormModal", "on_submit");
       change(form);
@@ -1102,13 +1241,13 @@ describe("Jobs", () => {
       const [path, first] = Object.entries(disk)[0];
       expect(Note.readNote(first).form).toMatchObject({ folder: folder || "~/work/deckhand", for_project: "~/work/deckhand", max_cost: "0.50", access: "read" });
       expect([form.overlay.shown, form.overlay.committed, form.overlay.dirty, form.sending]).toEqual([true, false, true, false]);
-      expect(form.values()).toMatchObject({ name: "A", prompt: "B", ...kept });
+      expect(form.values()).toMatchObject({ name: "A", steps: [{ text: "B" }], ...kept });
       // the rest is an edit of the note that is there now
       answers.job_save = write;
       await modal("FormModal", "on_submit");
       expect(everything.at(-1)).toMatchObject({ type: "job_save", path, based_on: Note.noteHash(first) });
       expect([form.overlay.shown, Object.keys(disk)]).toEqual([false, [path]]);
-      expect(Note.readNote(disk[path]).form).toMatchObject({ name: "A", prompt: "B", ...written });
+      expect(Note.readNote(disk[path]).form).toMatchObject({ name: "A", steps: [{ text: "B" }], ...written });
     }
   });
 
@@ -1116,15 +1255,228 @@ describe("Jobs", () => {
     notes({ a: "---\nid: a1\nschedule: manual\n---\n# A\n\n## Prompt\nOne\n" }).why = "the note changed on disk since you opened it";
     await jobs();
     await press("job-edit");
-    panel.form.prompt.set_value("Two");
+    panel.form.steps[0].text.set_value("Two");
     await submit();
     const answer = hold("doc_reload");
     await press("job-form-reload");
-    panel.form.prompt.set_value("Three");
+    panel.form.steps[0].text.set_value("Three");
     await answer(0, {});
     await settle();
-    expect([panel.form.prompt.value(), panel.form.dirty()]).toEqual(["Three", true]);
+    expect([panel.form.steps[0].text.value(), panel.form.dirty()]).toEqual(["Three", true]);
   });
+
+  test("a step that comes back after a save without it has all of its section again, and no other's", async () => {
+    const path = "~/notes/jobs/a1.md";
+    const script = (name: string) => `## Script: ${name}\nWhat ${name} is for.\n\`\`\`sh\nrun-${name}\n\`\`\`\n`;
+    const disk = { [path]: `---\nid: a1\nschedule: manual\n---\n# A\n\n${script("one")}\n${script("two")}` };
+    notes(disk);
+    const write = answers.job_save;
+    await jobs();
+    const { form } = panel;
+    // gone while a save is on its way, and gone before it
+    for (const early of [false, true]) {
+      await press("job-edit");
+      form.move(cx, 0, 1);
+      if (early) form.remove(cx, 0);
+      const answer = hold("job_save");
+      await submit();
+      if (early) form.name.set_value("B");
+      else form.remove(cx, 0);
+      await answer(0, write(everything.at(-1)));
+      await settle();
+      form.restore(cx);
+      answers.job_save = write;
+      const order = form.steps.map(({ name }: any) => name.value());
+      await submit();
+      expect([form.editing, disk[path].slice(disk[path].indexOf("## ")).trimEnd()]).toEqual(["", order.map(script).join("\n").trimEnd()]);
+    }
+  });
+
+  test("a refusal that names a step goes to the one it was sent for, wherever that is by then", async () => {
+    // the first is removed by then: the page stays where it is when that is the one it says
+    for (const [said, there] of [[2, 1], [1, 2]]) {
+      const { form } = await several();
+      await press("job-edit");
+      form.steps[2].text.set_value("Sum it up twice.");
+      const keys = form.steps.map(({ key }: any) => key);
+      const answer = hold("job_save");
+      await submit();
+      form.remove(cx, 0);
+      form.choose(cx, keys[2]);
+      await answer(0, new Error(`step ${said} (Prompt): it is too long`));
+      await settle();
+      expect([said, keys.indexOf(form.at)]).toEqual([said, there]);
+    }
+  });
+
+  test("a copy of a step has its text as the note has it, not as the editor shows it", async () => {
+    const path = "~/notes/jobs/a1.md";
+    const disk = { [path]: "---\nid: a1\nschedule: manual\n---\n# A\n\n## Script\n```sh\nif a; then\n\tb\nfi\n```\n" };
+    notes(disk);
+    await jobs();
+    await press("job-edit");
+    await press("job-form-copy");
+    expect(panel.form.steps[1].text.value()).toBe("if a; then\n b\nfi");
+    await submit();
+    expect(steps(disk[path])).toBe("if a; then\n\tb\nfi / if a; then\n\tb\nfi");
+  });
+
+  /**
+   * One user at the steps of one note, for a while: each edit is one the form offers. What a section holds
+   * that the form does not show has words of its own, so that it is told which are gone, twice or elsewhere.
+   */
+  async function editSteps(seed: number, ways: Record<string, number>) {
+    let at = seed * 7919;
+    const below = (n: number) => ((at = (Math.imul(at, 1103515245) + 12345) & 0x7fffffff), Math.floor((at / 0x80000000) * n));
+    const one = <T>(list: readonly T[]): T => list[below(list.length)];
+    const went = (way: string) => void (ways[way] = (ways[way] ?? 0) + 1);
+    let words = 0;
+    const word = (what: string) => `${what}-${++words}-`;
+
+    const WORD: Record<string, string> = { script: one(["Script", "Script", "Check"]), prompt: "Prompt", "follow-up": "Follow-up", handoff: "Handoff" };
+    /** A step as the user knows it, and the words around its command, which only the note shows. */
+    type Known = { kind: string; name: string; text: string; around: string[] };
+    const section = (kind: string, name = ""): string => {
+      const head = `## ${WORD[kind]}${name && `: ${name}`}\n`;
+      if (kind !== "script") return `${head}${one(["", "\n"])}${word("ask")}\n### More\n- ${word("item")}\n\n`;
+      const command = `\`\`\`bash\n${word("run")}\n\`\`\`\n`;
+      const open = one(["", `\`\`\`sh\n${word("half")}\n`]);
+      const about = `${word("why")}\n`;
+      return `${head}${about}${old && below(2) ? open : command}${open ? "" : `\n## Notes\n${word("mine")}\n`}\n`;
+    };
+    const old = below(2) === 0;
+    const kinds = old ? one([["script", "prompt"], ["prompt", "script"], ["script", "prompt", "handoff"], ["handoff", "script", "prompt"], ["script"]]) : one([["script", "script"], ["script", "prompt", "follow-up"], ["prompt", "script", "script", "handoff"], ["prompt", "prompt", "script"]]);
+    const front = "---\nid: a1\nschedule: manual\naccess: full\n# front-0-\n---\n# A\n\nintro-0-\n\n";
+    const recent = one(["", "## Recent runs\nrecent-0-\n\n"]);
+    const runsAt = old && below(4) === 0 ? below(kinds.length) : -1; // over which step an old note has its runs, -1 for under all
+    const eol = one(["\n", "\n", "\r\n"]);
+    const path = "~/notes/jobs/a1.md";
+    const disk: Record<string, string> = { [path]: (front + kinds.map((kind, i) => (i === runsAt ? recent : "") + section(kind, old ? "" : `n${i}`)).join("") + (runsAt < 0 ? recent : "")).replaceAll("\n", eol) };
+    if (old) went("old note");
+
+    const RANK = ["script", "prompt", "follow-up", "handoff"];
+    /** The steps of the note as they run, by a reading of its own; `rest`: what is in none. */
+    const written = () => {
+      const text = disk[path].replaceAll("\r\n", "\n");
+      const found: (Known & { all: string })[] = [];
+      let rest = "";
+      for (const part of text.split(/^(?=## (?:Script|Check|Prompt|Follow-up|Handoff|Recent runs)\b)/m)) {
+        const [, title, name = "", all] = /^## (Script|Check|Prompt|Follow-up|Handoff)(?:: (\S+))?\n([^]*)$/.exec(part) ?? [];
+        if (!title) {
+          rest += part;
+          continue;
+        }
+        const kind = title === "Check" ? "script" : title.toLowerCase();
+        const command = /^```.*\n([^]*?)^```/m.exec(all)?.[1] ?? "";
+        const around = kind === "script" ? (all.match(/\b(?:why|mine|half)-\d+-/g) ?? []) : [];
+        found.push({ kind, name, text: (kind === "script" ? command : all).trim(), around, all });
+      }
+      const plain = found.every(({ kind, name }, i) => !name && kind !== "follow-up" && found.findIndex((other) => other.kind === kind) === i);
+      return { steps: plain ? found.sort((a, b) => RANK.indexOf(a.kind) - RANK.indexOf(b.kind)) : found, rest, text };
+    };
+
+    notes(disk);
+    const write = answers.job_save;
+    await jobs();
+    panels = []; // nothing here is about what is drawn
+    const { form } = panel;
+    const log: string[] = [disk[path]];
+    /** What is around the command of each step there is, or was. */
+    let around = new Map<string, string[]>();
+    const shown = (): Known[] => form.steps.map(({ key, kind, name, text }: any) => ({ kind, name: name.value().trim(), text: text.value().trim(), around: around.get(key) ?? [] }));
+    const check = (steps: Known[]) => {
+      const { steps: found, rest, text } = written();
+      expect({ log, steps: found.map(({ all, ...step }) => step) }).toEqual({ log, steps });
+      const hidden = [...steps.flatMap((step) => step.around), "front-0-", "intro-0-", ...(recent ? ["recent-0-"] : [])];
+      expect({ log, twice: hidden.filter((one) => text.split(one).length !== 2) }).toEqual({ log, twice: [] });
+      expect({ log, rest: rest.replace(/\n+/g, "\n") }).toEqual({ log, rest: (front + recent).replace(/\n+/g, "\n") });
+      expect({ log, mixed: eol === "\r\n" && /[^\r]\n/.test(disk[path]) }).toEqual({ log, mixed: false });
+    };
+    const start = async () => {
+      form.edit(cx, { id: "a1" }, []);
+      await settle();
+      // an old note with its runs over a step cannot be listed once it is none: the core has it so too
+      if (runsAt >= 0 && !form.editing) return;
+      const { steps } = written();
+      around = new Map(form.steps.map(({ key }: any, i: number) => [key, steps[i].around]));
+      expect({ log, shown: shown() }).toEqual({ log, shown: steps.map(({ all, ...step }) => step) });
+    };
+    await start();
+
+    let removedAt = 0; // how many saves there were by then
+    let saves = 0;
+    let sending = false;
+    const edit = () => {
+      const { steps } = form;
+      const i = below(steps.length || 1);
+      const says = (kind: string) => word(kind === "script" ? "run" : "ask");
+      const ways: Record<string, () => void> = {
+        add: () => {
+          const kind = one(addable(steps));
+          if (!kind) return;
+          form.add(cx, kind);
+          form.steps[form.chosen()].text.set_value(says(kind));
+        },
+        remove: () => steps[i] && (form.remove(cx, i), (removedAt = sending ? -1 : saves)),
+        undo: () => {
+          if (!form.removed || steps.length >= 12) return;
+          went(sending ? "undo during a save" : removedAt < 0 ? "undo after a save" : removedAt < saves ? "undo of one gone before a save" : "undo");
+          form.restore(cx);
+        },
+        move: () => form.move(cx, i, one([-1, 1])),
+        copy: () => steps[i] && steps[i].kind !== "handoff" && steps.length < 12 && form.duplicate(cx, i),
+        rename: () => steps[i]?.name.set_value(one(["", `x${++words}`, `x${++words}`])),
+        type: () => steps[i]?.text.set_value(says(steps[i].kind)),
+      };
+      const way = one(["add", "remove", "remove", "undo", "undo", "move", "move", "copy", "rename", "type", "type"]);
+      ways[way]();
+      log.push(`${sending ? "  while it is saved: " : ""}${way} ${i}: ${form.steps.map(({ kind, name, text }: any) => `${kind}:${name.value()}:${text.value().split("\n")[0]}`).join(" ")}`);
+    };
+    for (let turn = 0; turn < 8; turn++) {
+      for (let n = below(5); n > 0; n--) edit();
+      if (Object.keys(Note.formErrors(form.values())).length > 0) continue;
+      const [sent, before] = [shown(), written()];
+      const count = everything.length;
+      const answer = hold("job_save");
+      form.submit(cx);
+      await settle();
+      const command = everything.slice(count).find(({ type }) => type === "job_save");
+      if (command) {
+        sending = true;
+        for (let n = below(4); n > 0; n--) edit();
+        const refused = below(4) === 0;
+        log.push(refused ? "refused" : "saved");
+        await answer(0, refused ? new Error("the disk is full") : write(command));
+        await settle();
+        sending = false;
+        if (refused) {
+          went("refused");
+          expect({ log, text: written().text, sending: form.sending }).toEqual({ log, text: before.text, sending: false });
+          continue;
+        }
+        saves++;
+        went("saved");
+        const names = (steps: Known[]) => steps.flatMap((step) => step.around);
+        if (names(sent).join() !== names(before.steps).filter((one) => names(sent).includes(one)).join()) went("order changed");
+        if (sent.some(({ text }, i) => text && sent.findIndex((other) => other.text === text) < i)) went("copy saved");
+        if (before.steps.some((step) => !step.text && sent.some(({ text, around }) => text && around.join() === step.around.join()))) went("idle script written");
+      }
+      check(sent);
+      expect({ log, released: form.steps.some(({ name, text }: any) => name.released || text.released) }).toEqual({ log, released: false });
+      if (form.editing) continue;
+      went("saved and closed");
+      await start();
+      if (!form.editing) break;
+    }
+    form.stop();
+  }
+
+  test("whatever is done to the steps, and however its saves are answered, a note keeps all that was not touched, once and where it was", async () => {
+    const ways: Record<string, number> = {};
+    for (let seed = 1; seed <= Number(process.env.JOB_FORM_SEEDS ?? 160); seed++) await editSteps(seed, ways);
+    // each way was gone, and often
+    for (const way of ["old note", "undo", "undo after a save", "undo during a save", "undo of one gone before a save", "idle script written", "copy saved", "order changed", "refused", "saved", "saved and closed"]) expect([way, (ways[way] ?? 0) >= 5 || ways]).toEqual([way, true]);
+  }, 60_000);
 
   test("a run's output is the one that was opened last, though another job has a run of that name", async () => {
     answers = { job_runs: { runs: RUNS } };
@@ -1263,7 +1615,6 @@ describe("Jobs", () => {
     answers = { job_runs: { runs: RUNS }, job_run_report: { summary: "x" } };
     await jobs();
     await press("jobs-new");
-    panel.form.more = true;
     for (const label of ["Morning review, Needs you", "Benchmark, Running", "Disk check, Passed"]) {
       await row(label);
       for (const tab of [0, 1]) {
@@ -1284,32 +1635,17 @@ describe("a job's note", () => {
     expect(Note.noteHash("é")).not.toBe(Note.noteHash("e"));
   });
 
-  test("written without a change it is itself, and what is written is what is read", () => {
-    const steps = "## Script\necho 1\n\n## Prompt: write\nWrite it.";
-    const notes = ["---\nid: x\nmodel: 'a/b' # why\ntouches: [src, \"a b\"]\n---\n\n# X\n\nWords.\n\n## Prompt\nGo.\n\n## Recent runs\n- one\n", `---\r\nid: y\r\n---\r\n# Y\r\n\r\n${steps.replaceAll("\n", "\r\n")}\r\n`, "---\nid: z\n---\n"];
-    const other = { name: "Another: name", prompt: "Do\nthis", schedule: "at 2027-01-31 09:00", model: "p/m", touches: "src, docs", timeout: "20m", enabled: "false", hours: "07-22", for_project: "atlas" };
+  test("the form changes the lines of what it changed, and leaves the rest", () => {
+    const notes = ["---\nid: x\nmodel: 'a/b' # why\ntouches: [src, \"a b\"]\n---\n\n# X\n\nWords.\n\n## Prompt\nGo.\n\n## Recent runs\n- one\n", "---\r\nid: y\r\n---\r\n# Y\r\n\r\n## Prompt\r\nWrite it.\r\n", "---\nid: z\n---\n"];
+    const other = { name: "Another: name", schedule: "at 2027-01-31 09:00", model: "p/m", touches: "src, docs", timeout: "20m", enabled: "false", hours: "07-22", for_project: "atlas" };
     for (const text of notes) {
       const { form } = Note.readNote(text);
       expect(Note.writeNote(text, form)).toBe(text);
-      const changed = { ...form, ...other, prompt: form.plain ? other.prompt : "## Prompt\nOnly this" };
-      const written = Note.writeNote(text, changed);
-      expect(Note.readNote(written).form).toEqual({ ...changed, plain: true, prompt: form.plain ? other.prompt : "Only this" });
+      const written = Note.writeNote(text, { ...form, ...other });
+      expect(Note.readNote(written).form).toEqual({ ...form, ...other });
       expect(written.includes("\r\n")).toBe(text.includes("\r\n"));
       expect([written.includes(text.match(/id: \w/)![0]), written.includes("- one")]).toEqual([true, text.includes("- one")]);
     }
-    expect(Note.readNote(notes[1]).form).toMatchObject({ plain: false, prompt: steps });
-  });
-
-  test("its steps are found where the core finds them", () => {
-    const note = (heading: string) => `---\nid: a\n---\n# A\n\n## Prompt\nOne\n\n${heading}\n\`\`\`sh\nls\n\`\`\`\n`;
-    for (const heading of ["##  Script", "## \tSCRIPT ", "## script :  found", "## \u0085Check"]) expect(Note.readNote(note(heading)).form).toMatchObject({ plain: false });
-    for (const heading of ["##\tScript", " ## Script", "## \uFEFFScript", "## Script: two words"]) expect(Note.readNote(note(heading)).form).toMatchObject({ plain: true });
-    expect(Note.readNote("---\nid: a\n---\n## Prompt\nOne\n\n##  Recent  runs\n##  Recent runs\n- r1\n").form.prompt).toBe("One\n\n##  Recent  runs");
-  });
-
-  test("a note the form cannot hold is left alone", () => {
-    expect(Note.readNote("# No frontmatter").error).toBeString();
-    expect(Note.readNote("---\nid: a\n---\n## Recent runs\n## Prompt\nx").error).toBeString();
   });
 
   test("schedules, as the core takes them", () => {
@@ -1320,10 +1656,10 @@ describe("a job's note", () => {
   });
 
   test("what a form may hold", () => {
-    const form = { ...Note.BLANK, name: "A", prompt: "B" };
+    const form = { ...Note.BLANK, name: "A", steps: [Note.newStep("prompt", "B")] };
     expect(Note.formErrors(form)).toEqual({});
     for (const [key, value] of Object.entries({ model: "a/b:high", handoff_model: "a/b/c", hours: "07-22", max_sessions: "20", script_timeout: "5m" })) expect(Note.formErrors({ ...form, [key]: value })).toEqual({});
-    const bad: any = { model: "opus", handoff_model: "-a/b", hours: "7-24", max_sessions: "21", script_timeout: "5", name: " ", prompt: "x\n## Script\ny", schedule: "soon", timeout: "20", max_turns: "0", max_cost: "-1", folder: "work" };
+    const bad: any = { model: "opus", handoff_model: "-a/b", hours: "7-24", max_sessions: "21", script_timeout: "5", name: " ", steps: [Note.newStep("prompt", "x\n## Script\ny")], schedule: "soon", timeout: "20", max_turns: "0", max_cost: "-1", folder: "work" };
     for (const [key, value] of Object.entries(bad)) expect(Object.keys(Note.formErrors({ ...form, [key]: value }))).toEqual([key]);
   });
 });
@@ -1331,73 +1667,69 @@ describe("a job's note", () => {
 // ---- Atlas ----
 
 describe("Atlas opens and closes", () => {
-  const tab = () => (isClosed() ? "" : TABS[last(control("atlas-tabs"), "index")][0]);
-
   test("for each that asks for one of its pages, on that page", async () => {
     const asks: [any, any, any, string][] = [
-      [{ atlas_open: true }, {}, {}, "overview"],
+      [{ atlas_open: true }, {}, {}, "inbox"],
       [{ atlas_open: true, atlas_tab: "log" }, {}, {}, "log"],
-      [{ atlas_open: true, atlas_tab: "no such tab" }, {}, {}, "overview"],
-      [{}, {}, { open: true }, "overview"],
-      [{}, { focus_widget: "atlas" }, {}, "overview"],
-      [{}, { focus_widget: "atlas", focus_target: "inbox" }, {}, "overview"],
+      [{ atlas_open: true, atlas_tab: "no such tab" }, {}, {}, "inbox"],
+      [{}, {}, { open: true }, "inbox"],
+      [{}, { focus_widget: "atlas" }, {}, "inbox"],
+      [{}, { focus_widget: "atlas", focus_target: "inbox" }, {}, "inbox"],
       [{}, { focus_widget: "atlas", focus_target: "memory" }, {}, "memory"],
       [{}, { focus_widget: "atlas", focus_target: "log" }, {}, "log"],
-      [{}, { focus_widget: "services" }, {}, "services"],
-      [{}, { left_tab: "services" }, {}, "services"],
     ];
     for (const [ui, navigation, atlas, shown] of asks) {
       await open(Atlas, ui, { navigation, atlas: { ...VIEWS().atlas, ...atlas } });
-      expect([ui, navigation, tab()]).toEqual([ui, navigation, shown]);
-      await press("atlas-close");
+      expect([ui, navigation, page()]).toEqual([ui, navigation, shown]);
+      await press("atlas-back");
       // the core does as it was told
       slice("navigation", { focus_widget: "", focus_target: undefined, left_tab: "sessions" });
       slice("atlas", { open: false });
       await settle();
-      expect(tab()).toBe("");
+      expect(page()).toBe("");
     }
   });
 
-  test("Fleet and Usage are not its pages: it does not open for them, and has no tab of theirs", async () => {
-    expect(TABS.map(([id]: string[]) => id)).toEqual(["overview", "memory", "services", "log"]);
+  test("Services, Fleet and Usage are not its pages: it does not open for them", async () => {
+    expect(TABS.map(([, name]: string[]) => name)).toEqual(["Inbox", "Memory", "Activity & Audit"]);
+    for (const navigation of [{ focus_widget: "fleet" }, { focus_widget: "usage" }, { focus_widget: "services" }, { left_tab: "services" }]) {
+      await open(Atlas, {}, { navigation });
+      expect([navigation, isClosed(), everything]).toEqual([navigation, true, []]);
+    }
+    // nor does it go for a window over it, where it is open
     for (const focus_widget of ["fleet", "usage"]) {
-      await open(Atlas, {}, { navigation: { focus_widget } });
-      expect([focus_widget, isClosed(), everything]).toEqual([focus_widget, true, []]);
-      // nor does it go, where it is open
       await open(Atlas, { atlas_open: true, atlas_tab: "log" }, { navigation: {} });
       everything.length = 0;
       slice("navigation", { focus_widget });
       await settle();
-      expect([focus_widget, tab(), everything]).toEqual([focus_widget, "log", []]);
+      expect([focus_widget, page(), everything]).toEqual([focus_widget, "log", []]);
     }
   });
 
   test("closing takes back only what is there to take back", async () => {
-    await atlas("services");
-    sent.length = 0;
-    await press("atlas-close");
-    expect(sent.splice(0)).toEqual([]);
-    await open(Atlas, {}, { navigation: { focus_widget: "services", left_tab: "services" }, atlas: { ...VIEWS().atlas, open: true } });
-    sent.length = 0;
-    await press("atlas-close");
-    expect(sent).toEqual([{ type: "set_focus", widget: "" }, { type: "set_left_tab", tab: "sessions", keep_layout: true }, { type: "set_home", open: false }]);
+    await open(Atlas, { atlas_open: true }, { navigation: { focus_widget: "palette" } });
+    await press("atlas-back");
+    expect(everything).toEqual([]);
+    await open(Atlas, {}, { navigation: { focus_widget: "atlas", focus_target: "inbox" }, atlas: { ...VIEWS().atlas, open: true } });
+    await press("atlas-back");
+    expect(everything).toEqual([{ type: "set_focus", widget: "" }, { type: "set_home", open: false }]);
   });
 
   test("the last that asked chooses the page, and the core's focus follows it", async () => {
     const told = async (focus_target: string) => (slice("navigation", { focus_widget: "atlas", focus_target }), settle());
     await open(Atlas, {}, { navigation: { focus_widget: "atlas", focus_target: "inbox" } });
-    await choose("atlas-tabs", 1);
-    expect([tab(), sent.splice(0)]).toEqual(["memory", [{ type: "set_focus", widget: "atlas:memory" }]]);
-    await choose("atlas-tabs", 3);
+    await go("memory");
+    expect([page(), sent.splice(0)]).toEqual(["memory", [{ type: "set_focus", widget: "atlas:memory" }]]);
+    await go("log");
     await told("memory"); // its own, told late
-    expect(tab()).toBe("log");
+    expect(page()).toBe("log");
     await told("log");
-    expect([tab(), sent.splice(0)]).toEqual(["log", [{ type: "set_focus", widget: "atlas:log" }]]);
+    expect([page(), sent.splice(0)]).toEqual(["log", [{ type: "set_focus", widget: "atlas:log" }]]);
     await told("inbox"); // the user's, from the menu
-    expect(tab()).toBe("overview");
+    expect(page()).toBe("inbox");
     setUi({ atlas_tab: "memory" });
     await settle();
-    expect(tab()).toBe("memory");
+    expect(page()).toBe("memory");
   });
 
   test("the keyboard that is another's is not taken", async () => {
@@ -1407,82 +1739,133 @@ describe("Atlas opens and closes", () => {
 
   test("steps aside for its chat, which Home shows, and comes back when it is asked for", async () => {
     await open(Atlas, {}, { atlas: { ...VIEWS().atlas, open: true } });
-    expect(tab()).toBe("overview");
-    await press("atlas-chat");
+    expect(page()).toBe("inbox");
+    await go("chat");
     expect(everything.at(-1)).toEqual({ type: "set_home", open: true });
     slice("navigation", { focus_widget: "" });
     await settle();
-    expect([tab(), store.getState().atlas.open]).toEqual(["", true]);
-    for (const [atlas_open, shown] of [[true, "overview"], [false, ""]]) {
+    expect([page(), store.getState().atlas.open]).toEqual(["", true]);
+    for (const [atlas_open, shown] of [[true, "inbox"], [false, ""]]) {
       setUi({ atlas_open });
       await settle();
-      expect(tab()).toBe(shown);
+      expect(page()).toBe(shown);
     }
     for (const open of [false, true]) {
       slice("atlas", { open });
       await settle();
     }
-    expect(tab()).toBe("overview");
+    expect(page()).toBe("inbox");
+  });
+
+  test("the tab the core keeps for a page is that page, and its chat is there without it", async () => {
+    // home_ensure_pinned_tabs, src/core/home.odin: the names are the core's
+    const CORE_HOME = read(`${CORE}home.odin`);
+    for (const [, name] of TABS) expect(CORE_HOME).toContain(`return "${name}"`);
+    const front = async (active_tab: number) => {
+      slice("sessions", { open: [{ id: 4, title: "Fix the sidebar" }, { id: 9, home: true, active_tab }] });
+      await settle();
+    };
+    const tabs = { items: [{ id: 91, session: 9, kind: "pi", title: "Atlas" }, ...TABS.map(([, title]: string[], i: number) => ({ id: 92 + i, session: 9, kind: "atlas_view", title })), { id: 99, session: 9, kind: "shell", title: "zsh" }] };
+    await open(Atlas, {}, { tabs, atlas: { ...VIEWS().atlas, open: true }, sessions: { ...VIEWS().sessions, current: 9 } });
+    await front(91);
+    await go("chat");
+    for (const [i, [id]] of TABS.entries()) {
+      await front(92 + i); // ⌘2, or the next tab
+      expect(page()).toBe(id);
+    }
+    everything.length = 0;
+    await front(99);
+    expect([page(), everything.filter((one) => one.type === "focus_tab")]).toEqual(["", []]);
+    // a page over that shell, and Chat is the chat, not the shell under the page
+    setUi({ atlas_open: true, atlas_tab: "log" });
+    await settle();
+    expect(page()).toBe("log");
+    await go("chat");
+    expect([page(), everything.filter((one) => one.type === "focus_tab")]).toEqual(["", [{ type: "focus_tab", tab_id: 91 }]]);
+    // back to the chat from such a tab: the core would show nothing of its own
+    await front(93);
+    everything.length = 0;
+    await go("chat");
+    expect(everything).toContainEqual({ type: "focus_tab", tab_id: 91 });
+    await front(91);
+    expect(page()).toBe("");
   });
 
   test("the core's way to the chat never shows the page, before Home is there or after", async () => {
     await open(Atlas, {}, { navigation: { focus_widget: "atlas", focus_target: "chat" } });
-    expect([tab(), everything]).toEqual(["", [{ type: "set_focus", widget: "" }, { type: "set_home", open: true }]]);
+    expect([page(), everything]).toEqual(["", [{ type: "set_focus", widget: "" }, { type: "set_home", open: true }]]);
     slice("atlas", { open: true });
     await settle();
     slice("navigation", { focus_widget: "", focus_target: undefined });
     await settle();
-    expect(tab()).toBe("");
+    expect(page()).toBe("");
   });
 
   test("the window is told while Home is on screen without the page over it, and no longer", async () => {
     const told = () => [store.getState().atlas.open, store.getState().navigation.focus_widget, store.getState().ui.atlas_aside ?? false];
-    const ways: [string, (core: any) => any][] = [["Open chat", () => press("atlas-chat")], ["the core's way", (core) => core({ type: "set_focus", widget: "atlas:chat" })]];
+    const ways: [string, (core: any) => any][] = [["its bar", () => go("chat")], ["the core's way", (core) => core({ type: "set_focus", widget: "atlas:chat" })]];
     for (const [way, chat] of ways) {
       const core = desk();
       await open(Atlas);
       await core({ type: "set_home", open: true });
-      expect([way, tab(), told()[2]]).toEqual([way, "overview", false]);
+      expect([way, page(), told()[2]]).toEqual([way, "inbox", false]);
       await chat(core);
-      expect([way, tab(), told()]).toEqual([way, "", [true, "", true]]);
+      expect([way, page(), told()]).toEqual([way, "", [true, "", true]]);
       // the page over it again, and away from it
       setUi({ atlas_open: true });
       await settle();
-      expect([way, tab(), told()[2]]).toEqual([way, "overview", false]);
+      expect([way, page(), told()[2]]).toEqual([way, "inbox", false]);
       await chat(core);
-      expect([way, tab(), told()]).toEqual([way, "", [true, "", true]]);
+      expect([way, page(), told()]).toEqual([way, "", [true, "", true]]);
       await core({ type: "set_home", open: false });
-      expect([way, tab(), told()]).toEqual([way, "", [false, "", false]]);
+      expect([way, page(), told()]).toEqual([way, "", [false, "", false]]);
       await core({ type: "set_home", open: true });
-      expect([way, tab(), told()[2]]).toEqual([way, "overview", false]);
+      expect([way, page(), told()[2]]).toEqual([way, "inbox", false]);
+    }
+  });
+
+  test("a page opened from its bar goes with Home, also when no session comes after it", async () => {
+    for (const current of [0, 9]) {
+      await open(Atlas, {}, { atlas: { ...VIEWS().atlas, open: true }, sessions: { current: 9, open: [{ id: 9, home: true }] } });
+      await go("memory");
+      expect([page(), store.getState().ui.atlas_open]).toEqual(["memory", true]);
+      slice("atlas", { open: false });
+      slice("sessions", { current });
+      slice("navigation", { focus_widget: "", focus_target: undefined });
+      await settle();
+      expect([current, page(), store.getState().ui.atlas_open]).toEqual([current, "", false]);
+      slice("atlas", { open: true });
+      await settle();
+      expect(page()).not.toBe("");
     }
   });
 
   test("a chat that does not start is said, and the page is not lost", async () => {
     answers = { set_home: new Error("no pi") };
     await open(Atlas, {}, { atlas: { ...VIEWS().atlas, open: true } });
-    await press("atlas-chat");
-    expect([tab(), toasts, store.getState().ui.atlas_aside]).toEqual(["overview", ["no pi"], false]);
+    await go("chat");
+    expect([page(), toasts, store.getState().ui.atlas_aside]).toEqual(["inbox", ["no pi"], false]);
   });
 
   test("no state and no id is in two places on any page, through every switch", async () => {
-    await atlas("overview");
-    const order = [0, 1, 2, 3, 2, 1, 0, 2, 0, 3, 1, 3];
-    for (const index of order) {
-      await choose("atlas-tabs", index);
-      expect([index, tab(), sameStateTwice(), sameIdTwice()]).toEqual([index, TABS[index][0], [], []]);
+    await atlas("inbox");
+    for (const id of ["inbox", "memory", "log", "memory", "inbox", "log", "inbox", "log"]) {
+      await go(id);
+      expect([id, page(), sameStateTwice(), sameIdTwice()]).toEqual([id, id, [], []]);
     }
     expect(texts()).toContain("Two copies of the notes");
+    await services();
+    expect([sameStateTwice(), sameIdTwice()]).toEqual([[], []]);
   });
 
   test("whatever is pressed on any page is a command the core has", async () => {
     answers = { memory_timeline: { scopes: [{ scope: "atlas", project_id: 0, pending_count: 1, label: "Atlas" }, { scope: "/gone", project_id: 0, pending_count: 2, label: "gone" }], total_pending: 3 }, memory_search: { total: 0, hits: [] } };
-    for (const [id] of TABS) {
-      await atlas(id);
+    for (const show of [...TABS.map(([id]: string[]) => () => atlas(id)), () => services()]) {
+      await show();
       const ids = draw().filter((one) => ["Button", "IconButton"].includes(one.component)).map((one) => one.args[0]);
       expect(ids.length).toBeGreaterThan(2);
       for (const button of ids) {
-        await atlas(id);
+        await show();
         if (last(control(button), "disabled") !== true) await press(button);
         for (const one of named("ConfirmModal")) if (one.args[0].shown) await modal("ConfirmModal", "on_confirm");
       }
@@ -1491,19 +1874,21 @@ describe("Atlas opens and closes", () => {
   });
 });
 
-describe("Jobs and Atlas over the same window", () => {
-  /** Both, as they are in the window: Atlas above Jobs. */
-  async function both(ui: any = {}) {
+describe("Jobs, Services and Atlas over the same window", () => {
+  /** All of them, as they are in the window: Atlas above Services above Jobs. */
+  async function pages(ui: any = {}) {
     const core = desk();
     await open(Jobs, ui);
     const jobs = panel;
+    await add(Services);
+    const under = panel;
     await add(Atlas);
     const atlas = panel;
+    /** What is on screen, the one on top last. */
     const seen = () => {
-      panel = jobs;
-      const under = isClosed() ? "" : "jobs";
+      const shown = [[jobs, "jobs"], [under, "services"]].filter(([one]) => ((panel = one), !isClosed())).map(([, name]) => name);
       panel = atlas;
-      return isClosed() ? under : `${under && "jobs under "}${TABS[last(control("atlas-tabs"), "index")][0]}`;
+      return [...shown, ...(isClosed() ? [] : [page()])].join(" under ");
     };
     /** The form that the core's way to a new job opened. */
     const leave = async () => {
@@ -1514,15 +1899,16 @@ describe("Jobs and Atlas over the same window", () => {
     return { core, seen, leave };
   }
   const JOBS = { type: "set_left_tab", tab: "all_jobs", keep_layout: true };
+  const SERVICES = { type: "set_left_tab", tab: "services", keep_layout: true };
 
-  test("from every page of Atlas, the core's way to Jobs shows Jobs, and closing it shows neither", async () => {
-    for (const [i, [id]] of TABS.entries()) {
-      for (const way of [JOBS, { type: "set_left_tab", tab: "jobs" }, { type: "set_focus", widget: "jobs:new" }]) {
-        const { core, seen, leave } = await both({ atlas_open: true });
-        await choose("atlas-tabs", i);
+  test("from every page of Atlas, the core's way to Jobs or Services shows that, and closing it shows none", async () => {
+    for (const [id] of TABS) {
+      for (const [way, there] of [[JOBS, "jobs"], [{ type: "set_left_tab", tab: "jobs" }, "jobs"], [{ type: "set_focus", widget: "jobs:new" }, "jobs"], [SERVICES, "services"]] as const) {
+        const { core, seen, leave } = await pages({ atlas_open: true });
+        await go(id);
         expect([id, seen()]).toEqual([id, id]);
         await core(way);
-        expect([id, way, seen(), store.getState().ui.atlas_open]).toEqual([id, way, "jobs", false]);
+        expect([id, way, seen(), store.getState().ui.atlas_open]).toEqual([id, way, there, false]);
         await leave();
         await core({ type: "set_left_tab", tab: "sessions" });
         expect([id, way, seen()]).toEqual([id, way, ""]);
@@ -1530,26 +1916,33 @@ describe("Jobs and Atlas over the same window", () => {
     }
   });
 
-  test("a page of Atlas over Jobs does not leave Jobs under it", async () => {
+  test("a page over Jobs or Services does not leave that under it", async () => {
     const asks: [string, (core: any) => any][] = [
       ["memory", (core) => core({ type: "set_focus", widget: "atlas:memory" })],
-      ["services", (core) => core({ type: "set_left_tab", tab: "services", keep_layout: true })],
-      ["overview", (core) => core({ type: "set_home", open: true })],
+      ["inbox", (core) => core({ type: "set_home", open: true })],
       // the keyboard is the palette's, and Atlas does not take it
-      ["overview", async (core) => (await core({ type: "set_focus", widget: "palette" }), core({ type: "set_home", open: true }))],
-      ["services", async () => (setUi({ atlas_open: true, atlas_tab: "services" }), settle())],
+      ["inbox", async (core) => (await core({ type: "set_focus", widget: "palette" }), core({ type: "set_home", open: true }))],
+      ["log", async () => (setUi({ atlas_open: true, atlas_tab: "log" }), settle())],
     ];
     for (const [id, ask] of asks) {
-      for (const ui of [{ jobs_open: true }, {}]) {
-        const { core, seen } = await both(ui);
-        if (!ui.jobs_open) await core(JOBS);
-        expect(seen()).toBe("jobs");
+      for (const [ui, way, there] of [[{ jobs_open: true }, JOBS, "jobs"], [{}, JOBS, "jobs"], [{}, SERVICES, "services"]] as const) {
+        const { core, seen } = await pages(ui);
+        if (!("jobs_open" in ui)) await core(way);
+        expect(seen()).toBe(there);
         await ask(core);
         expect([id, ui, seen(), !!store.getState().ui.jobs_open]).toEqual([id, ui, id, false]);
         // the same way back works again: the core has something to change
-        await core(JOBS);
-        expect([id, ui, seen()]).toEqual([id, ui, "jobs"]);
+        await core(way);
+        expect([id, ui, seen()]).toEqual([id, ui, there]);
       }
+    }
+    for (const ui of [{ jobs_open: true }, {}]) {
+      const { core, seen } = await pages(ui);
+      if (!ui.jobs_open) await core(JOBS);
+      await core(SERVICES);
+      expect([ui, seen()]).toEqual([ui, "services"]);
+      await core(JOBS);
+      expect([ui, seen()]).toEqual([ui, "jobs"]);
     }
   });
 
@@ -1563,7 +1956,7 @@ describe("Jobs and Atlas over the same window", () => {
 
   test("Fleet and Usage are over Jobs, which stays as it is", async () => {
     for (const widget of ["fleet", "usage"]) {
-      const { core, seen } = await both({ jobs_open: true });
+      const { core, seen } = await pages({ jobs_open: true });
       await core({ type: "set_focus", widget });
       expect([widget, seen(), store.getState().ui.jobs_open]).toEqual([widget, "jobs", true]);
     }
@@ -1571,11 +1964,11 @@ describe("Jobs and Atlas over the same window", () => {
 
   test("a panel's way to Jobs, then Atlas's chat: neither is over its terminal", async () => {
     for (const home of [false, true]) {
-      const { core, seen } = await both({ atlas_open: true });
-      if (home) await press("atlas-chat");
+      const { core, seen } = await pages({ atlas_open: true });
+      if (home) await go("chat");
       setUi({ atlas_open: true });
       await settle();
-      await press("atlas-close");
+      await press("atlas-back");
       setUi({ jobs_open: true });
       await settle();
       expect([seen(), store.getState().ui.jobs_open]).toEqual(["jobs", true]);
@@ -1587,20 +1980,14 @@ describe("Jobs and Atlas over the same window", () => {
       expect(seen()).toBe("");
     }
   });
-
-  test("from Services to another page, the core's focus is that page's", async () => {
-    const { core, seen } = await both();
-    await core({ type: "set_left_tab", tab: "services", keep_layout: true });
-    await choose("atlas-tabs", 1);
-    expect([seen(), store.getState().navigation]).toEqual(["memory", { focus_widget: "atlas", focus_target: "memory", left_tab: "sessions" }]);
-  });
 });
 
-describe("Overview", () => {
+describe("Inbox", () => {
   test("Atlas's status and safety, and each thing that waits", async () => {
-    await atlas("overview");
-    expect(texts()).toEqual(expect.arrayContaining(["Its chat is open", "opus", "Balanced", "6 wait for you", "Run the linter", "notes", "bench", "Tidy", "codex · install"]));
+    await atlas("inbox");
+    expect(texts()).toEqual(expect.arrayContaining(["Its chat is open", "opus", "Balanced", "Run the linter", "notes", "bench", "Tidy", "codex · install"]));
     expect(texts()).not.toContain("native");
+    expect(control("atlas-tabs").args[2]).toEqual([0, 6, 0, 0]);
     await press("atlas-restart");
     await press("inbox-undo");
     await press("draft-use-notes");
@@ -1618,7 +2005,7 @@ describe("Overview", () => {
   });
 
   test("a, d and x answer the proposal that is read, and only that one", async () => {
-    await atlas("overview");
+    await atlas("inbox");
     const key = async (keystroke: string) => {
       last(draw().find((one) => last(one, "on_key_down"))!, "on_key_down")({ keystroke }, cx);
       await settle();
@@ -1637,7 +2024,7 @@ describe("Overview", () => {
   });
 
   test("a skill's files are looked at before they are trusted, or left for later", async () => {
-    await atlas("overview");
+    await atlas("inbox");
     await press("files-trust-bench");
     expect(take()).toEqual([]);
     expect(texts().some((text) => text.includes("skills/bench/SKILL.md"))).toBe(true);
@@ -1648,7 +2035,7 @@ describe("Overview", () => {
   });
 
   test("a link to Settings closes the page", async () => {
-    await atlas("overview");
+    await atlas("inbox");
     await press("proposal-link-p1");
     expect([isClosed(), everything.at(-1)]).toEqual([true, { type: "set_focus", widget: "settings:safety" }]);
   });
@@ -1880,6 +2267,39 @@ describe("Memory", () => {
 });
 
 describe("Services", () => {
+  const left = async () => (slice("navigation", { left_tab: "sessions" }), settle());
+  const back = async () => (slice("navigation", { left_tab: "services" }), settle());
+
+  test("is a page of its own: opened by the core, closed by its button, and nothing of Atlas's on it", async () => {
+    for (const [navigation, back_] of [
+      [{ left_tab: "services" }, [{ type: "set_left_tab", tab: "sessions", keep_layout: true }]],
+      [{ focus_widget: "services", left_tab: "sessions" }, [{ type: "set_focus", widget: "" }]],
+    ] as const) {
+      await services({ navigation });
+      expect([isClosed(), named("WorkspacePage")[0].args[1], named("Area"), control("atlas-tabs")]).toEqual([false, ["Services"], [], undefined]);
+      sent.length = 0;
+      await press("services-close");
+      expect(sent.splice(0)).toEqual(back_);
+    }
+    // while it is closed nothing the core says draws it
+    await open(Services);
+    redraws = 0;
+    slice("services", { items: [] });
+    expect(redraws).toBe(0);
+  });
+
+  test("Mods or a page of Atlas that was just asked for is not under it", async () => {
+    await services();
+    for (const flag of ["mods_open", "jobs_open", "atlas_open"]) {
+      setUi({ [flag]: true });
+      await settle();
+      expect([flag, isClosed()]).toEqual([flag, true]);
+      setUi({ [flag]: false });
+      await settle();
+    }
+    expect([isClosed(), everything]).toEqual([false, []]);
+  });
+
   test("what can be done in each status, and why not", () => {
     const able = (status: string, more = {}, state = {}) => Object.entries(offers({ status, open: "x", ...more }, state)).filter(([, on]) => on).map(([name]) => name).join();
     expect(["stopped", "failed", "backoff", "waiting", "starting", "running", "unhealthy", "stopping", "away"].map((one) => able(one))).toEqual(["start", "start", "start,stop", "stop", "stop,restart", "stop,restart,open", "stop,restart", "", ""]);
@@ -1887,7 +2307,7 @@ describe("Services", () => {
   });
 
   test("start, stop, restart, open: the ones to look at come first", async () => {
-    await atlas("services");
+    await services();
     expect(rows()).toEqual(["Database", "Web"]);
     expect(texts()).toContain(":5432");
     await press("service-start");
@@ -1899,13 +2319,13 @@ describe("Services", () => {
     await press("service-restart");
     await press("service-stop");
     await press("service-open");
-    expect(take()).toEqual([{ type: "service_start", id: "u/db" }, { type: "service_restart", id: "u/web" }, { type: "service_stop", id: "u/web" }, { type: "browser_open", url: "http://127.0.0.1:5173/" }]);
+    expect(take()).toEqual([{ type: "service_start", id: "u/db" }, { type: "service_restart", id: "u/web" }, { type: "service_stop", id: "u/web" }, { type: "set_left_tab", tab: "sessions", keep_layout: true }, { type: "browser_open", url: "http://127.0.0.1:5173/" }]);
   });
 
   test("a log is followed while it is shown, and no longer", async () => {
     let n = 0;
     answers = { service_logs: () => ({ text: `line ${++n}\n`, from: 0 }) };
-    await atlas("services");
+    await services();
     const tick = async () => {
       for (const run of timers.splice(0)) run(cx);
       await settle();
@@ -1915,88 +2335,99 @@ describe("Services", () => {
     expect([texts().includes("line 2"), n]).toEqual([true, 2]);
     await press("service-copy");
     expect(copied).toBe("line 2\n");
-    await choose("atlas-tabs", 0);
+    await left();
     await tick();
     await tick();
     expect([n, timers.length]).toEqual([2, 0]);
     answers.service_logs = new Error("Logs are on your Mac");
-    await choose("atlas-tabs", 2);
+    await services();
     await press("service-logs");
     expect([texts().includes("Logs are on your Mac"), timers.length]).toEqual([true, 0]);
   });
 
   test("its text: a new one, a changed one, a refusal that keeps the draft", async () => {
     answers = { service_list: { spec: 'name = "Web"', changed_spec: 'name = "Web 2"' }, service_save: new Error("argv is missing") };
-    await atlas("services");
-    const { services } = panel.pages;
+    await services();
+    const page = panel;
     await press("services-new");
-    expect([services.editor.shown, services.editor.dirty]).toEqual([true, false]);
-    services.text.set_value('name = "New"');
-    expect(services.editor.dirty).toBe(true);
-    await choose("atlas-tabs", 0); // it is over the page: nothing under it moves
-    expect(services.editor.shown && named("FormModal", services.editor).length).toBe(1);
+    expect([page.editor.shown, page.editor.dirty]).toEqual([true, false]);
+    page.text.set_value('name = "New"');
+    expect(page.editor.dirty).toBe(true);
+    await left(); // it is over the page, which stays until it is done
+    expect(page.editor.shown && named("FormModal", page.editor).length).toBe(1);
     await modal("FormModal", "on_submit");
-    expect([services.editor.shown, services.text.value(), texts().includes("argv is missing")]).toEqual([true, 'name = "New"', true]);
+    expect([page.editor.shown, page.text.value(), texts().includes("argv is missing")]).toEqual([true, 'name = "New"', true]);
     answers.service_save = { id: "u/new" };
+    const form = named("FormModal", page.editor)[0];
     await modal("FormModal", "on_submit");
-    last(named("FormModal", services.editor)[0], "on_close")(true, cx);
-    expect([services.editor.shown, panel.on]).toEqual([false, "overview"]);
-    await choose("atlas-tabs", 2);
+    last(form, "on_close")(true, cx);
+    expect([page.editor.shown, isClosed()]).toEqual([false, true]);
+    await back();
     await row("Web");
     await press("service-edit");
-    expect(services.text.value()).toBe('name = "Web 2"');
-    expect(named("CodeEditor").map((one) => [one.args[0] === services.text, one.args[0].args[0]])).toEqual([[true, "toml"]]);
+    expect(page.text.value()).toBe('name = "Web 2"');
+    expect(named("CodeEditor").map((one) => [one.args[0] === page.text, one.args[0].args[0]])).toEqual([[true, "toml"]]);
     await modal("FormModal", "on_submit");
     const save = { type: "service_save", toml: 'name = "New"' };
     expect(take()).toEqual([save, save, { type: "service_list", id: "u/web" }, { type: "service_save", id: "u/web", toml: 'name = "Web 2"' }]);
   });
 
   test("a text or a save that is answered late is not for the draft that is open by then", async () => {
-    await atlas("services");
-    const { services } = panel.pages;
+    await services();
+    const page = panel;
     const list = hold("service_list");
-    const kept = () => [services.editor.shown, services.editor.dirty, services.text.value(), services.edited?.id, services.sending];
-    const begin = async (text: string) => (await press("services-new"), services.text.set_value(text));
+    const kept = () => [page.editor.shown, page.editor.dirty, page.text.value(), page.edited?.id, page.sending];
+    const begin = async (text: string) => (await press("services-new"), page.text.set_value(text));
     await row("Web");
     await press("service-edit");
     await begin("mine");
     await list(0, { spec: "theirs" });
     expect(kept()).toEqual([true, true, "mine", "", false]);
-    await cancel(services.editor);
+    await cancel(page.editor);
 
     const save = hold("service_save");
     for (const [i, said] of [{ id: "u/web" }, new Error("argv is missing")].entries()) {
       await press("service-edit");
       await list(i + 1, { spec: "theirs" });
       await modal("FormModal", "on_submit");
-      await cancel(services.editor);
+      await cancel(page.editor);
       await begin("mine too");
       await save(i, said);
       expect([kept(), texts().includes("argv is missing")]).toEqual([[true, true, "mine too", "", false], false]);
-      await cancel(services.editor);
+      await cancel(page.editor);
     }
 
     // typed on: the rest is an edit of the one that was made
     await begin("one");
     await modal("FormModal", "on_submit");
-    services.text.set_value("two");
+    page.text.set_value("two");
     await save(2, { id: "u/one" });
     expect(kept()).toEqual([true, true, "two", "u/one", false]);
     take();
     await modal("FormModal", "on_submit");
     await save(3, { id: "u/one" });
-    expect([take(), services.editor.shown]).toEqual([[{ type: "service_save", id: "u/one", toml: "two" }], false]);
+    expect([take(), page.editor.shown]).toEqual([[{ type: "service_save", id: "u/one", toml: "two" }], false]);
 
-    // a text that comes once another page is there does not open over it
-    last(named("FormModal", services.editor)[0], "on_close")(true, cx);
+    // the page is asked away while its form is sent: the answer is still for that form
+    await begin("on its way");
+    await modal("FormModal", "on_submit");
+    await left();
+    await save(4, new Error("argv is missing"));
+    expect([kept(), texts().includes("argv is missing"), isClosed()]).toEqual([[true, true, "on its way", "", false], true, false]);
+    await cancel(page.editor);
+    expect(isClosed()).toBe(true);
+    await back();
+
+    // a text that comes once the page is gone does not open over what is there
+    last(named("FormModal", page.editor)[0], "on_close")(true, cx);
     await press("service-edit");
-    await choose("atlas-tabs", 0);
+    await left();
     await list(3, { spec: "theirs" });
-    expect(services.editor.shown).toBe(false);
+    expect(page.editor.shown).toBe(false);
   });
 
   test("a deletion is asked about first", async () => {
-    await atlas("services");
+    await services();
     await press("service-delete");
     expect(take()).toEqual([]);
     await modal("ConfirmModal", "on_confirm");
@@ -2004,14 +2435,14 @@ describe("Services", () => {
   });
 
   test("none, and none that may start", async () => {
-    await open(Atlas, { atlas_open: true, atlas_tab: "services" }, { services: { keep_sessions: false, may_save: true, items: [] } });
+    await services({ services: { keep_sessions: false, may_save: true, items: [] } });
     expect(texts()).toContain("No services");
     await press("services-keep");
     expect(take()).toEqual([{ type: "set_keep_sessions", on: true }]);
   });
 });
 
-describe("Audit Log", () => {
+describe("Activity & Audit", () => {
   test("newest first, filtered by kind and words, with who did it", async () => {
     await atlas("log");
     expect(rows()).toEqual(["Added the lint rule", "Small commits", "Adopted bench"]);
@@ -2045,15 +2476,15 @@ describe("Audit Log", () => {
   });
 
   test("Atlas leaves when switching to Mods or focusing a non-Home session, without undoing Mods or breaking Home", async () => {
-    // Entering Home (⌘J changes sessions.current to Home's id) keeps Atlas Overview visible
+    // Entering Home (⌘J changes sessions.current to Home's id) keeps Atlas's page visible
     await open(Atlas, {}, { sessions: { current: 1, open: [{ id: 1 }, { id: 9, home: true }] } });
     slice("atlas", { open: true });
     slice("sessions", { current: 9, open: [{ id: 1 }, { id: 9, home: true }] });
     await settle();
-    expect(panel.on).toBe("overview");
+    expect(panel.on).toBe("inbox");
 
-    // Switching from Services to Mods must NOT send set_left_tab("sessions") behind Mods
-    await open(Atlas, {}, { navigation: { left_tab: "services" } });
+    // Switching to Mods must NOT send set_left_tab("sessions") behind Mods
+    await atlas("memory");
     take();
     setUi({ mods_open: true });
     await settle();

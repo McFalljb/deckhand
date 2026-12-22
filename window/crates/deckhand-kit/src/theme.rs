@@ -5,7 +5,7 @@
 //! global that kit elements read with [`KitThemeExt::kit`]. `tools/theme-sync.py` copies the same
 //! files' terminal palettes into the Odin core.
 
-use std::{fmt, rc::Rc, str::FromStr, sync::Arc};
+use std::{cell::Cell, fmt, rc::Rc, str::FromStr, sync::Arc};
 
 use gpui_kit::{
     App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, TextSystem,
@@ -133,6 +133,11 @@ tokens! {
         danger_solid_active: Color,
         on_danger: Color,
     }
+    /// One area's own colours: the ink and fill of its accent, the ground of its header, the row that
+    /// is chosen, and the line under its header.
+    AreaColors { accent: Color, band: Color, selected: Color, line: Color }
+    /// `area.*`: the parts of Deckhand that are known by their colour ([`Area`]).
+    AreaTokens { atlas: AreaColors, dock: AreaColors }
     /// `selection.*`: selected text.
     SelectionTokens { background: Color }
     /// `syntax.*`: code inks, the terminal's ANSI hues moved just far enough to read on the active
@@ -151,6 +156,8 @@ tokens! {
         border: BorderTokens,
         accent: AccentTokens,
         status: StatusTokens,
+        /// None in a look from before there were any: its areas have its own accent.
+        area: Option<AreaTokens>,
         selection: SelectionTokens,
         syntax: SyntaxTokens,
         elevation: ElevationTokens,
@@ -201,10 +208,32 @@ impl Palette {
             ("status.danger_solid_active", status.danger_solid_active),
             ("terminal.bg", terminal.bg),
         ];
-        match grounds.into_iter().find(|(_, color)| color.alpha() != 255) {
+        let areas = Area::ALL.into_iter().filter_map(|area| Some((area, self.area(area)?)));
+        let areas = areas.flat_map(|(area, own)| [("accent", own.accent), ("band", own.band), ("selected", own.selected)].map(|(token, color)| (format!("area.{}.{token}", area.name()), color)));
+        match grounds.into_iter().map(|(token, color)| (token.to_string(), color)).chain(areas).find(|(_, color)| color.alpha() != 255) {
             Some((token, color)) => Err(format!("{token} must be opaque, not {color}")),
             None => Ok(()),
         }
+    }
+
+    /// The colours `area` has of its own.
+    pub fn area(&self, area: Area) -> Option<&AreaColors> {
+        let areas = self.area.as_ref()?;
+        Some(match area {
+            Area::Atlas => &areas.atlas,
+            Area::Dock => &areas.dock,
+        })
+    }
+
+    /// This palette inside `area`: its accent and what is chosen are the area's, the rest is as it was.
+    pub fn within(&self, area: Area) -> Self {
+        let mut this = self.clone();
+        if let Some(&AreaColors { accent, band, selected, .. }) = self.area(area) {
+            let toward_band = |alpha| Color([accent.0[0], accent.0[1], accent.0[2], alpha]).over(band);
+            this.accent = AccentTokens { primary: accent, hover: toward_band(0xe6), active: toward_band(0xd0), subtle: selected, text: accent, ..self.accent.clone() };
+            (this.text.on_accent, this.bg.selected) = (band, selected);
+        }
+        this
     }
 
     /// Every syntax name the kit colours, and its ink.
@@ -411,6 +440,26 @@ impl DeckhandTheme {
     }
 }
 
+/// A part of Deckhand that is known by its colour, whichever look is on: Atlas, and the Dry Docks. What
+/// is drawn in one ([`AreaScope`](crate::AreaScope)) takes its accent and its selection from
+/// [`Palette::within`], and a header there is on its band.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Area {
+    Atlas,
+    Dock,
+}
+
+impl Area {
+    pub const ALL: [Self; 2] = [Self::Atlas, Self::Dock];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Atlas => "atlas",
+            Self::Dock => "dock",
+        }
+    }
+}
+
 /// Dark or light, once "follow the system" is resolved.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ThemeAppearance {
@@ -530,13 +579,34 @@ pub struct ActiveTheme {
     pub appearance: ThemeAppearance,
     pub preferences: Preferences,
     typography: TypographyTokens,
+    /// What is drawn now is in this area. A cell: a draw changes it on its way in and out, which is no
+    /// change of the look for anybody to hear of.
+    area: Rc<Cell<Option<Area>>>,
+    /// The look's colours in each of [`Area::ALL`].
+    within: Rc<[Palette; 2]>,
+}
+
+/// Whatever is drawn from here on is in `area`, or in none. Gives back where it was: go back there with
+/// another call before the draw ends, as [`AreaScope`](crate::AreaScope) does. It is the kit's own colours
+/// that change: a library's control the kit does not colour stays in the look's accent.
+pub fn enter_area(area: Option<Area>, cx: &App) -> Option<Area> {
+    cx.kit().area.replace(area)
 }
 
 impl Global for ActiveTheme {}
 
 impl ActiveTheme {
+    /// The look's colours, in the area that is being drawn.
     pub fn palette(&self) -> &Palette {
-        self.theme.palette(self.appearance)
+        match self.area.get() {
+            Some(area) => &self.within[area as usize],
+            None => self.theme.palette(self.appearance),
+        }
+    }
+
+    /// The own colours of the area that is being drawn.
+    pub fn area(&self) -> Option<&AreaColors> {
+        self.palette().area(self.area.get()?)
     }
 
     pub fn spacing(&self) -> &SpacingTokens {
@@ -635,7 +705,8 @@ pub fn set_preferences(change: impl FnOnce(&mut Preferences), cx: &mut App) {
 fn show(theme: Arc<DeckhandTheme>, appearance: ThemeAppearance, preferences: Preferences, cx: &mut App) {
     let typography = preferences.typography(&theme, cx.text_system());
     let (dark, light) = (theme.component_config(ThemeAppearance::Dark, &typography), theme.component_config(ThemeAppearance::Light, &typography));
-    cx.set_global(ActiveTheme { theme, appearance, preferences, typography });
+    let within = Rc::new(Area::ALL.map(|area| theme.palette(appearance).within(area)));
+    cx.set_global(ActiveTheme { theme, appearance, preferences, typography, area: Rc::default(), within });
     cx.set_reduce_motion(preferences.reduce_motion || preferences.system_reduces_motion); // every animation asks this, a terminal's shine too
     Theme::update(cx, |component| {
         component.dark_theme = Rc::new(dark);
@@ -720,6 +791,47 @@ mod tests {
         theme.dark.bg.subtle = "#26303c80".parse().unwrap();
         theme.component_config(ThemeAppearance::Dark, &theme.typography);
         assert!(contrast::audit(&theme.dark).unwrap_err().contains("bg.subtle"));
+    }
+
+    /// A user's look from before the areas had colours still loads: its areas are in its own accent.
+    #[test]
+    fn a_look_without_areas_has_them_in_its_own_accent() {
+        let mut source: Value = serde_json::from_str(BUILTIN[1]).unwrap();
+        for appearance in ThemeAppearance::ALL {
+            source[appearance.name()].as_object_mut().unwrap().remove("area");
+        }
+        let theme = DeckhandTheme::from_json(&source.to_string()).unwrap();
+        assert_eq!(theme.dark.within(Area::Atlas), theme.dark);
+        for theme in ThemeRegistry::builtin().themes() {
+            for appearance in ThemeAppearance::ALL {
+                let palette = theme.palette(appearance);
+                let [atlas, dock] = Area::ALL.map(|area| palette.within(area).accent.primary);
+                assert!(atlas != dock && atlas != palette.accent.primary && dock != palette.accent.primary, "{}", theme.name);
+            }
+        }
+    }
+
+    /// In an area the kit's accent is the area's, and outside again it is not.
+    #[test]
+    fn an_area_is_entered_and_left() {
+        let mut cx = gpui_kit::HeadlessAppContext::new(Arc::new(gpui_kit::NoopTextSystem::new()));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            for appearance in ThemeAppearance::ALL {
+                apply_theme("warm", appearance, cx);
+                let now = |cx: &App| (cx.kit().palette().accent.primary, cx.kit().area().map(|own| own.band));
+                let own = cx.kit().theme.palette(appearance).clone();
+                let inside = |area| own.area(area).map(|own| (own.accent, Some(own.band))).unwrap();
+                assert_eq!(now(cx), (own.accent.primary, None));
+                assert_eq!(enter_area(Some(Area::Atlas), cx), None);
+                assert_eq!(now(cx), inside(Area::Atlas));
+                assert_eq!(enter_area(Some(Area::Dock), cx), Some(Area::Atlas));
+                assert_eq!(now(cx), inside(Area::Dock));
+                assert_eq!(enter_area(None, cx), Some(Area::Dock));
+                assert_eq!(now(cx), (own.accent.primary, None));
+            }
+        });
     }
 
     #[test]

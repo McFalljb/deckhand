@@ -1,7 +1,7 @@
 // Shared LIFO fixture, env, temp-dir, witness, and ACP stream test harness for integrations/pi/test/.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -131,7 +131,6 @@ export function createWitnesses<const K extends string = string>(names: readonly
 }
 
 export const FAKE_AGY = path.join(path.dirname(new URL(import.meta.url).pathname), "fake-agy.mjs");
-chmodSync(FAKE_AGY, 0o755);
 
 let msgClock = 1_000;
 export const nextClock = () => msgClock++;

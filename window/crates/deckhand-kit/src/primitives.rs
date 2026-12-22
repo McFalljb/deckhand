@@ -7,8 +7,8 @@ use std::{collections::HashMap, ops::Range, rc::Rc};
 
 pub use gpui_kit::component::{Icon, IconName, IndexPath, checkbox::Checkbox, switch::Switch, tooltip::Tooltip};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hsla, IntoElement, KeyBinding, Keystroke, ParentElement, Pixels, RenderOnce,
-    ScrollHandle, SharedString, Styled, StyledText, Window, actions,
+    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hsla, IntoElement, KeyBinding, Keystroke, ParentElement, Pixels,
+    RenderOnce, ScrollHandle, SharedString, Styled, StyledText, Window, actions, base as gc_base,
     component::{
         self as gc, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Size, WindowExt as _,
         button::{ButtonCustomVariant, ButtonVariants as _},
@@ -19,7 +19,7 @@ use gpui_kit::{
         select::SelectState,
         v_flex,
     },
-    div,
+    div, point,
     prelude::*,
     px, relative,
 };
@@ -213,15 +213,19 @@ impl RenderOnce for Button {
         let text = self.size.text(cx);
         let p = cx.kit().palette();
         // The library paints a custom variant's resting fill at 20%, which is `accent.subtle`.
+        let own = ButtonCustomVariant::new(cx).color(p.accent.primary.into()).foreground(p.text.on_accent.into()).hover(p.accent.hover.into()).active(p.accent.active.into());
+        let in_area = self.variant == ButtonVariant::Primary && cx.kit().area().is_some();
         let subtle = ButtonCustomVariant::new(cx).color(p.accent.primary.into()).foreground(p.accent.text.into()).hover(p.accent.subtle.into()).active(p.accent.subtle.into());
         gc::button::Button::new(self.id)
             .map(|b| match self.variant {
+                ButtonVariant::Primary if in_area => b.custom(own),
                 ButtonVariant::Primary => b.primary(),
                 ButtonVariant::Secondary => b.secondary(),
                 ButtonVariant::Ghost => b.ghost(),
                 ButtonVariant::Danger => b.danger(),
                 ButtonVariant::Subtle => b.custom(subtle),
             })
+            .when(in_area && !self.disabled, |b| b.bg(p.accent.primary.hsla()))
             .with_size(self.size)
             .h(self.size.height())
             .when(self.label.is_none(), |b| b.w(self.size.height()))
@@ -816,6 +820,67 @@ impl SegmentedControl {
     }
 }
 
+/// The pages of a place, in its header ([`crate::header_bar`]) and as high as that: the one that is shown
+/// has a line on the header's own edge. A page can have a count, of what waits in it.
+#[derive(IntoElement)]
+pub struct HeaderTabs {
+    id: ElementId,
+    pages: Vec<(SharedString, usize)>,
+    selected: Option<usize>,
+    on_select: Option<SelectHandler>,
+}
+
+impl HeaderTabs {
+    /// Each page's name, and its count: 0 for none.
+    pub fn new(id: impl Into<ElementId>, pages: impl IntoIterator<Item = (SharedString, usize)>) -> Self {
+        Self { id: id.into(), pages: pages.into_iter().collect(), selected: None, on_select: None }
+    }
+
+    /// None while something else of the place is shown.
+    pub fn selected(mut self, index: Option<usize>) -> Self {
+        self.selected = index;
+        self
+    }
+
+    /// Runs on every press, on that of the page that is shown too.
+    pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for HeaderTabs {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
+        let (selected, of) = (self.selected, self.pages.len());
+        let ring = BoxShadow { color: p.border.focus.hsla(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: true };
+        gc_base::Tabs::new(self.id).flex().h_full().children(self.pages.into_iter().enumerate().map(|(i, (name, count))| {
+            let handler = self.on_select.clone();
+            let (on, ring) = (Some(i) == selected, ring.clone());
+            let said = if count > 0 { SharedString::from(format!("{name}, {count}")) } else { name.clone() };
+            gc_base::Tab::new(i)
+                .selected(on)
+                .set_position(i + 1, of)
+                .accessibility_label(said)
+                .relative()
+                .flex_none()
+                .h_full()
+                .px(px(s.sm))
+                .gap(px(s.xs))
+                .text_size(px(t.md))
+                .whitespace_nowrap()
+                .text_color(if on { p.accent.text } else { p.text.secondary }.hsla())
+                .when(on, |this| this.font_weight(gpui_kit::FontWeight::MEDIUM))
+                .when(!on, |this| this.hover(|style| style.text_color(p.text.primary.hsla())))
+                .focus_visible(move |style| style.shadow(vec![ring]))
+                .child(name)
+                .when(count > 0, |this| this.child(Badge::count(count).tone(Tone::Warning)))
+                .when(on, |this| this.child(div().absolute().bottom_0().left(px(s.sm)).right(px(s.sm)).h(px(2.)).bg(p.accent.primary.hsla())))
+                .when_some(handler, |this, handler| this.on_click(move |_, window, cx| handler(&i, window, cx)))
+        }))
+    }
+}
+
 /// A shortcut as this OS writes it, from keystroke syntax: `shift-cmd-n`, or a chord with a space
 /// between its strokes. Text that is not a keystroke shows as it is.
 #[derive(IntoElement)]
@@ -849,21 +914,30 @@ impl RenderOnce for Kbd {
 #[derive(IntoElement)]
 pub struct Divider {
     vertical: bool,
+    accent: bool,
 }
 
 impl Divider {
     pub fn horizontal() -> Self {
-        Self { vertical: false }
+        Self { vertical: false, accent: false }
     }
 
     pub fn vertical() -> Self {
-        Self { vertical: true }
+        Self { vertical: true, accent: false }
+    }
+
+    /// The line that marks what is in front, beside or under it: two pixels, in the accent.
+    pub fn accent(mut self) -> Self {
+        self.accent = true;
+        self
     }
 }
 
 impl RenderOnce for Divider {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div().flex_none().bg(cx.kit().palette().border.subtle.hsla()).map(|d| if self.vertical { d.w_px().h_full() } else { d.h_px().w_full() })
+        let p = cx.kit().palette();
+        let (ink, width) = if self.accent { (p.accent.primary, px(2.)) } else { (p.border.subtle, px(1.)) };
+        div().flex_none().bg(ink.hsla()).map(|d| if self.vertical { d.w(width).h_full() } else { d.h(width).w_full() })
     }
 }
 
@@ -918,17 +992,25 @@ impl RenderOnce for EmptyState {
 pub struct ScrollArea {
     id: ElementId,
     handle: Option<ScrollHandle>,
+    reveal: Option<usize>,
     children: Vec<AnyElement>,
 }
 
 impl ScrollArea {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), handle: None, children: Vec::new() }
+        Self { id: id.into(), handle: None, reveal: None, children: Vec::new() }
     }
 
     /// Scroll it from outside: keep the handle, and reveal a child with it.
     pub fn track(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
+        self
+    }
+
+    /// Brings this child (from 0) into view, when it is another one than at the last draw: the chosen
+    /// row of a list that is stepped through with the keyboard. The user scrolls on from there.
+    pub fn reveal(mut self, child: Option<usize>) -> Self {
+        self.reveal = child;
         self
     }
 }
@@ -941,7 +1023,13 @@ impl ParentElement for ScrollArea {
 
 impl RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = self.handle.unwrap_or_else(|| window.use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new()).read(cx).clone());
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| (ScrollHandle::new(), None));
+        let (own, shown) = state.read(cx).clone();
+        let handle = self.handle.unwrap_or(own);
+        if shown != self.reveal {
+            state.update(cx, |state, _| state.1 = self.reveal);
+            self.reveal.into_iter().for_each(|child| handle.scroll_to_item(child));
+        }
         div().relative().flex_1().size_full().min_h_0().child(div().id(self.id).size_full().overflow_y_scroll().track_scroll(&handle).children(self.children)).vertical_scrollbar(&handle)
     }
 }

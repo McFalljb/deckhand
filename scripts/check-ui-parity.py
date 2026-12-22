@@ -33,6 +33,7 @@ WINDOW = Path("window/src")
 # What each of these did, and what does it now. The first group is not carried over whole: say so.
 ALLOWED: dict[str, str] = {
     # nothing the window's host or a panel can do yet
+    "atlas_tab_inbox": "Inbox in the bar over Atlas; while something waits there, its number is beside Atlas in the sidebar.",
     "agent_prompt": "Not carried over: the window's host has nothing to do for it. ATLAS.md is a file in the main folder's Atlas folder; open it from the Explorer.",
     "claude_status_dismiss": "Internal to the core (who = .Internal), so no panel may send it. Dismiss in the work notices hides that warning in the panel, until its text changes or the UI reloads.",
     "files_refresh": "The window's host has nothing to do for it. The Explorer's Refresh sends explorer_page and changes_list; the window's file watcher keeps the listings current.",

@@ -19,8 +19,8 @@ const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([,
 /** Of each command its arguments, and whether each is needed. */
 const COMMANDS = new Map([...API.matchAll(/^    "(\w+)": \{(.*)\};$/gm)].map(([, name, args]) => [name, new Map([...args.matchAll(/"(\w+)"(\??):/g)].map(([, arg, optional]) => [arg, !optional]))]));
 const ACTIONS = new Set([...API.matchAll(/^    \| "(\w+)"/gm)].map(([, id]) => id));
-/** The library's icons that Settings uses (each is in gpui-kit-assets, default-icons.txt), and Deckhand's own. */
-const ICONS = new Set([..."arrow-left arrow-right bell book-open bot check circle-check circle-user close folder folder-open globe layout-dashboard network palette panel-right plus refresh-cw search square-terminal undo-2".split(" "), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
+/** The library's icons that Settings uses (`DeckhandAssets::has_icon` in deckhand-shell has all of lucide's), and Deckhand's own. */
+const ICONS = new Set([..."arrow-left arrow-right bell blocks book-open bot check chevron-down chevron-right circle-check circle-user close copy ellipsis folder folder-open globe layers layout-dashboard message-circle network package palette panel-right plus refresh-cw rotate-ccw search server settings square-terminal undo-2 wrench".split(" "), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
 /** The core's registry of settings. */
 const REGISTRY = [...read("../../src/core/settings_registry.odin").matchAll(/^\t\{id = "(\w+)".* label = "([^"]*)".* kind = \.(\w+)/gm)].map(([, id, label, kind]) => ({ id, label, kind }));
 
@@ -188,7 +188,8 @@ const setUi = (partial: any) => update({ ui: { ...now.ui, ...partial } });
 async function command(request: any) {
   sent.push(request);
   await null; // it is sent when what runs now is done
-  const reply = (await held[request.type]?.shift()) ?? replies[request.type];
+  const known = (await held[request.type]?.shift()) ?? replies[request.type];
+  const reply = request.compare && known?.tools && !known.compare ? { ...known, compare: COMPARED(known.tools) } : known;
   if (request.type === "set_focus" && reply?.ok !== false) focus(request.widget); // a change comes before the result
   return reply?.ok === false ? reply : { ok: true, data: reply, created_id: reply?.created_id };
 }
@@ -233,8 +234,8 @@ const { default: Settings } = (await import("../panels/settings/main.js")) as an
 const { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS } = (await import("../panels/settings/model.js")) as any;
 const { WIDTHS } = (await import(`${shared}/chrome.js`)) as any;
 const { SHORTCUTS } = (await import("../panels/settings/shortcuts.js")) as any;
+const { KINDS } = (await import("../panels/settings/library.js")) as any;
 const { profileChange } = (await import("../panels/settings/tools.js")) as any;
-const { machineCommand } = (await import("../panels/settings/web.js")) as any;
 const { steps } = (await import("../panels/settings/harnesses.js")) as any;
 
 // The setup checklist is the overlays panel's. ide_palette.test.ts loads that with stand-ins of its own, so this is a copy.
@@ -295,6 +296,11 @@ const settings = {
 const EDIT = { path: "/s/review/SKILL.md", hash: "h", version: 3, description: "Reviews", text: "1. Read\n2. Check\n", harnesses: [], projects: [] };
 const PROFILE = { path: "/a/worker.md", role: "worker", scope: "global", project_cwd: "", text: "Work.", frontmatter: "---\nname: worker\n---\n", description: "Works", model: "", thinking: "high", mode: "writer", harnesses: ["pi"], tools: [], skills: [], mcp_servers: [], hash: "h1" };
 const tool = (id: string, kind: string, source = "global") => ({ name: id, owner: "", origin: `/files/${id}`, version: "", local: false, locked: false, resolution: { id, kind, on: true, source, reason: "Because.", global: "on", workspace: "on" } });
+/** The core's own answer: `One` has the model rules by its own choice, and Chats the review. */
+const COMPARED = (tools: any[]) => ({
+  workspaces: ["", "/chats", "/code/one"],
+  tools: tools.map(({ resolution: { id, on, source } }) => ({ id, global_on: on, differs: false, in: ["/chats", "/code/one"].map((cwd) => (`${cwd} ${id}` === "/chats skill:review" ? { on: !on, source: "workspace" } : { on, source })) })),
+});
 const REPLIES = {
   atlas_overview: { paths: { mods_dir: "/home/me/.local/share/deckhand/mods" } },
   get_state: {
@@ -302,6 +308,7 @@ const REPLIES = {
     claude_accounts: [{ label: "claude", dir: "/home/me/.claude", default: true }, { label: "claude-work", dir: "/home/me/.claude-work" }], codex_accounts: [{ label: "codex-work", dir: "/home/me/.codex-work" }], antigravity_accounts: [{ name: "agy-work", label: "Work", dir: "/home/me/.agy-work" }],
   },
   catalog_list: { managed_only_default: false, managed_only_here: "on", managed_only_effective: false, tools: [tool("skill:review", "skills"), tool("skill:draft", "skills", "lock"), tool("subagent:worker", "subagents"), tool("profile:project:mine", "subagents"), tool("prompt:pi:go", "prompts"), tool("extension:x", "extensions"), tool("extension:model-rules", "extensions", "workspace")] },
+  set_pi_extension: {},
   adoption_list: { adoptions: [{ id: "b1", kind: "skill_removed", source_path: "/s/lost", restored: false }] },
   skill_list: { edit: EDIT },
   subagent_profiles_get: { edit: PROFILE },
@@ -321,6 +328,7 @@ const REPLIES = {
     groups: [{ id: 9, grant: 7, target: "skill:review", commits: 2, last_ts: 4, state: "closed" }], propose_only: ["mods"],
   },
 };
+const CHATS = 50;
 const CORE = {
   settings,
   status: { left_open: true, right_open: true, right_width: 320 },
@@ -337,7 +345,7 @@ const CORE = {
       links: [{ project: 2, label: "Two", template: "t1", mode: "live", pinned_rev: 0, applied_rev: 2, preview: { rev: 3, items: [{ id: "skill:review", mode: "on", status: "applies" }, { id: "extension:x", mode: "off", status: "missing", reason: "not installed" }] } }],
     },
   },
-  workspaces: { selected: 1, items: [{ id: 1, name: "one", label: "One", group: "projects", cwd: "/code/one" }, { id: 2, name: "two", label: "Two", group: "projects", cwd: "/code/two" }] },
+  workspaces: { selected: 1, items: [{ id: 1, name: "one", label: "One", group: "projects", cwd: "/code/one" }, { id: 2, name: "two", label: "Two", group: "projects", cwd: "/code/two" }, { id: CHATS, name: "chats", label: "Chats", group: "chats", cwd: "/chats" }] },
   sessions: { current: 9, open: [{ id: 9, title: "Fix the build", project: 1 }] },
   atlas: {
     mods: { items: [{ id: "m", name: "M", status: "pending_approval", waiting_approval: true, hash: "mh", pending_caps: ["exec"], caps: [], has_previous: true }, { id: "n", name: "N", status: "loaded", caps: ["ui"] }, { id: "o", name: "O", status: "disabled", hold: "disabled", caps: [], hash: "oh" }, { id: "p", name: "P", status: "disabled_blame", hold: "blamed", caps: [], hash: "ph" }] },
@@ -423,12 +431,17 @@ const escape = async () => (view.shell.close(), await settle());
 
 /** The pages and their tabs: how each is reached. */
 const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
+  page === "project_tools" ? KINDS.map(([, name]: string[], tab: number) => [`${page}: ${name}`, () => void view.set(cx, { page, tab })]) :
+  page === "library" ? [
+    ...KINDS.map(([, name]: string[], kind: number) => [`library: ${name}`, () => void view.set(cx, { page, by: "tool", kind, chosen: "" })]),
+    ...[0, 2, CHATS].map((placed) => [`library: place ${placed}`, () => void view.set(cx, { page, by: "place", kind: 0, placed })]),
+  ] :
   page === "harnesses" ? [...settings.harnesses.map(({ id }) => id), "rules"].map((harness) => [`harnesses: ${harness}`, () => void view.set(cx, { page, harness })]) : (TABS[page] ?? [""]).map((name: string, tab: number) => [name ? `${page}: ${name}` : page, () => void view.set(cx, { page, tab })]),
 );
 /** Goes to a page, and its tab by name. */
 const at = (page: string, tab?: string) => () => view.set(cx, { page, ...(page === "harnesses" ? { harness: tab ?? "" } : { tab: tab ? TABS[page].indexOf(tab) : 0 }) });
 /** What can be unfolded or shown on top of a page. */
-const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { unfolded: "removed" }, { tracing: "skill:review", traced: { tool: "skill:review", in: [] }, unfolded: "skill-0" }, { comparing: true, compared: { workspaces: ["", "/code/one"], tools: [{ id: "skill:review", global_on: true, differs: true, in: [{ on: false, source: "workspace" }] }] } }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
+const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { unfolded: "removed" }, { unfolded: "about" }, { unfolded: "tool-0" }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
 
 async function start(core: any = CORE) {
   [sent, ran, toasts, copied, failed, watches, layers, timers] = [[], [], [], [], [], [], [], []];
@@ -536,7 +549,7 @@ describe("open and closed", () => {
     [redrawn, notified] = [0, 0];
     await settle();
     expect(redrawn).toBeGreaterThan(0); // `cx.notify()` would draw nothing here
-    expect(named("Switch", "skill-0-on")).toHaveLength(1);
+    expect(named("Button", "prompts-0-open")).toHaveLength(1); // of the catalog
   });
 
   test("it is open from the start when the store says so", async () => {
@@ -574,7 +587,7 @@ describe("open and closed", () => {
     const [, body] = read("../../src/core/commands.odin").match(/settings_focus :: proc\(widget: string\) -> bool \{([^}]*)\}/)!;
     const widgets = [...body.matchAll(/== "(\w+)"/g)].map(([, widget]) => widget);
     widgets.push("shortcuts"); // a sheet of its own to the core, and a part of Settings here
-    const PLACES: Record<string, any> = { shortcuts: { page: "alerts" }, settings: { page: "alerts", tab: 1 }, settings_tools: { page: "tools", tab: 0 }, settings_crew: { page: "tools", tab: 3 }, settings_mods: { page: "tools", tab: 4 }, settings_instructions: { page: "instructions" } };
+    const PLACES: Record<string, any> = { shortcuts: { page: "alerts" }, settings: { page: "alerts", tab: 1 }, settings_tools: { page: "library", by: "tool" }, settings_crew: { page: "tools", tab: 3 }, settings_mods: { page: "tools", tab: 4 }, settings_instructions: { page: "instructions" } };
     expect(widgets.sort()).toEqual(Object.keys(PLACES).sort());
     for (const widget of widgets) {
       Object.assign(view, { page: widget === "shortcuts" ? "tools" : "alerts", tab: 1 });
@@ -583,7 +596,7 @@ describe("open and closed", () => {
       await settle();
       // (the core gathers what the other pages show only for a focus on Settings itself)
       expect([widget, view.shell.is_open(), focuses()]).toEqual([widget, true, widget === "shortcuts" ? ["settings"] : []]);
-      expect({ page: view.page, tab: view.tab }).toMatchObject(PLACES[widget]);
+      expect({ page: view.page, tab: view.tab, by: view.by }).toMatchObject(PLACES[widget]);
       await escape();
       expect([widget, focuses().at(-1), now.navigation.focus_widget]).toEqual([widget, "", ""]);
       closed();
@@ -646,10 +659,10 @@ describe("open and closed", () => {
     for (const [name, go, released] of WAYS) {
       for (const typed of ["nothing", "a form", "a row"]) {
         await start();
-        await open(typed === "a form" ? "web/Machines" : "web");
+        await open(typed === "a form" ? "sessions" : "web");
         if (typed === "a form") {
-          await press("machine-add");
-          field("target").set_value("me@box");
+          await press("open-app-go");
+          field("name").set_value("docs");
           expect(view.dialog.dirty).toBe(true);
         }
         if (typed === "a row") {
@@ -674,10 +687,10 @@ describe("open and closed", () => {
   test("what the window opened over it stays, whatever is typed under that", async () => {
     for (const typed of ["nothing", "a form", "a form that is asked about", "a row"]) {
       await start();
-      await open(typed.startsWith("a form") ? "web/Machines" : "web");
+      await open(typed.startsWith("a form") ? "sessions" : "web");
       if (typed.startsWith("a form")) {
-        await press("machine-add");
-        field("target").set_value("me@box");
+        await press("open-app-go");
+        field("name").set_value("docs");
       }
       if (typed === "a form that is asked about") view.dialog.close();
       if (typed === "a row") {
@@ -753,6 +766,8 @@ describe("the pages", () => {
     const titles = () => named("SettingsGroup").map((one) => one.args[0]);
     for (const [name, show] of SCENES) {
       show();
+      view.refresh();
+      await settle();
       expect([name, titles().length > 0]).toEqual([name, true]);
     }
 
@@ -1121,9 +1136,6 @@ describe("what is changed", () => {
     expect(named("Text", "Only in One.")).toHaveLength(1);
     expect(named("Row").filter((one) => last(one, "label") === "The setting you looked for")).toEqual([]); // nobody looked for its files
     sent = [];
-    await flip("project-tool-0-on", false);
-    expect(changes()).toEqual([{ type: "catalog_set_activations", changes: ["1/skill:review=off"] }]);
-    sent = [];
     await press("project-claude-settings-open");
     expect(changes()).toEqual([{ type: "open_file", path: "/code/one/.claude/settings.json" }]);
     // a file that is not there is made when the user says so
@@ -1138,7 +1150,7 @@ describe("what is changed", () => {
     await settle();
     expect(sent).toContainEqual({ type: "catalog_list", project_id: 2 });
     onScreen(null);
-    expect([named("EmptyState").length, ids().filter((id) => id.startsWith("project-tool"))]).toEqual([1, []]);
+    expect([named("EmptyState").length, ids().filter((id) => id.startsWith("project-"))]).toEqual([1, ["project-new-session"]]);
   });
 
   test("Project Settings has the projects on its left, and shows the one that is chosen", async () => {
@@ -1184,19 +1196,6 @@ describe("what is changed", () => {
     expect(changes()[0]).toEqual({ type: "ledger_undo", change_id: 77 });
   });
 
-  test("an extension of Deckhand's has one switch, which says when a project has it otherwise", async () => {
-    await open("tools/Extensions & plugins");
-    const switches = (name: string) => named("Switch").filter((one) => one.args[0].includes(name)).length;
-    expect(named("SettingRow").map(({ args }) => args[1])).not.toContain("extension:model-rules"); // not among the others
-    expect([named("SettingRow").some(({ args }) => args[1] === "extension:x"), switches("model_rules")]).toEqual([true, 1]);
-    expect(ids()).not.toContain("pi_ext_model_rules-inherit");
-    replies.catalog_list = { ...REPLIES.catalog_list, tools: REPLIES.catalog_list.tools.map((one) => ({ ...one, resolution: { ...one.resolution, on: false } })) };
-    await scope("1");
-    expect(last(named("SettingRow", "pi_ext_model_rules")[0], "description")).toContain("Off in One: set for this project");
-    await press("pi_ext_model_rules-inherit");
-    expect(changes()).toEqual([{ type: "catalog_set_activations", changes: ["1/extension:model-rules=inherit"] }]);
-  });
-
   test("the tools are found by name, agent and state", async () => {
     await open("tools");
     const shown = () => named("SettingRow").map(({ args }) => args[0]).filter((id) => /^skill-\d$/.test(id));
@@ -1210,34 +1209,6 @@ describe("what is changed", () => {
     expect(named("Text", "None that the filters leave.").length).toBeGreaterThan(0);
     await press("tools-clear");
     expect(shown()).toHaveLength(4);
-  });
-
-  test("one tool is followed through every project, and the projects are compared", async () => {
-    const of = (on: boolean, source: string, workspace: string) => ({ ...tool("skill:review", "skills", source).resolution, on, workspace, steps: [{ step: "workspace", outcome: "says so" }] });
-    const plain = REPLIES.catalog_list;
-    await open("tools");
-    await scope("1");
-    replies.catalog_list = { ...plain, trace: { in: [{ workspace: "", resolution: of(true, "global", "inherit") }, { workspace: "/code/one", resolution: of(false, "workspace", "off") }] } };
-    view.set(cx, { unfolded: "skill-0" });
-    sent = [];
-    await press("skill-0-trace");
-    expect(sent).toEqual([{ type: "catalog_list", project_id: 1, trace: "skill:review" }]);
-    expect(named("Text", "Why is it off in One?")).toHaveLength(1);
-    expect([1, 2].map((id) => last(named("Switch", `trace-${id}-on`)[0], "checked"))).toEqual([false, true]);
-    await flip("trace-2-on", false);
-    expect(changes()).toEqual([{ type: "catalog_set_activations", changes: ["2/skill:review=off"] }]);
-
-    const cell = (on: boolean, source: string) => ({ on, source });
-    replies.catalog_list = { ...plain, compare: { workspaces: ["", "/code/one"], tools: [{ id: "skill:review", global_on: true, differs: true, in: [cell(false, "workspace")] }, { id: "skill:draft", global_on: true, differs: false, in: [cell(true, "global")] }] } };
-    sent = [];
-    await press("tools-compare-go");
-    expect(sent).toEqual([{ type: "catalog_list", project_id: 1, compare: true }]);
-    const compared = () => named("SettingRow").filter(({ args }) => /^compare-\d/.test(args[0])).map((one) => [one.args[1], last(one, "description")]);
-    expect(compared()).toEqual([["skill:review", "Library: on · One: off (set for this project)"]]);
-    await flip("compare-differing-on", false);
-    expect(compared()).toHaveLength(2);
-    await press("tools-compare-go");
-    expect(compared()).toEqual([]);
   });
 
   test("what a check of a skill says is of the project it was asked for, and of no other", async () => {
@@ -1407,16 +1378,6 @@ describe("what is changed", () => {
     await does("atlas/Jobs", () => save("day", "abc"));
     expect([view.edits.loop_calls.value(), view.edits.day.value()]).toEqual(["5", "5"]); // not what was typed
     await does("safety/Undo history", () => press("undo-last-go"), { type: "ledger_undo", change_id: 41 });
-  });
-
-  test("tools: the library's choice, a project's own, and back to the library's", async () => {
-    await open("tools");
-    await flip("skill-0-on", false);
-    await scope("1");
-    await flip("skill-0-on", true);
-    await press("skill-0-inherit");
-    expect(changes().map(({ type, changes }) => [type, ...changes])).toEqual([["catalog_set_activations", "0/skill:review=off"], ["catalog_set_activations", "1/skill:review=on"], ["catalog_set_activations", "1/skill:review=inherit"]]);
-    expect(last(named("Switch", "skill-1-on")[0], "disabled")).toBe(true); // locked
   });
 
   const FROM = "/n/CLAUDE.md";
@@ -1600,8 +1561,7 @@ describe("what is changed", () => {
   test("tools are only looked at where they cannot be managed", async () => {
     /** What another machine's user or a browser's may do to the mods all the same (`src/core/command_table.odin`): stop them, and look; and take back the last change. */
     const ANYONES = ["set_mods_paused", "mod_check", "restart_without_mods", "ledger_undo"];
-    const local = ["skill-0-inherit", "tools-policy-inherit", "tools-policy-on", "mods-reload", "mods-pause", "mods_enabled-switch", "skill-0-on", "profile-0-on", ...["guardrails", "shell", "agents", "model_rules", "memory", "action_items"].map((name) => `pi_ext_${name}-switch`)];
-    const DISABLED = { "0": local.filter((id) => !id.endsWith("-inherit")), "1": local };
+    const local = ["mods-reload", "mods-pause", "mods_enabled-switch", ...["guardrails", "shell", "agents", "model_rules", "memory", "action_items"].map((name) => `pi_ext_${name}-switch`)];
     for (const scope of ["0", "1"] as const) {
       const off = new Set<string>();
       for (let tab = 0; tab < TABS.tools.length; tab++) {
@@ -1629,8 +1589,25 @@ describe("what is changed", () => {
           }
         }
       }
-      expect(DISABLED[scope].filter((id) => !off.has(id))).toEqual([]);
+      expect(local.filter((id) => !off.has(id))).toEqual([]);
     }
+    // nor is anything switched or added where they are on
+    const off = new Set<string>();
+    for (const [name, show] of SCENES.filter(([name]) => /^(library|project_tools)/.test(name))) {
+      for (const detail of [{}, { unfolded: "about" }]) {
+        await start({ ...CORE, settings: { ...settings, can_manage_tools: false } });
+        replies.catalog_list = { ...REPLIES.catalog_list, tools: [...REPLIES.catalog_list.tools, { ...tool("skill:other", "skills"), resolution: { ...tool("skill:other", "skills").resolution, on: false } }] };
+        await open("library");
+        show();
+        view.refresh();
+        await settle();
+        view.set(cx, detail);
+        for (const one of [...named("Switch"), ...named("Button"), ...named("IconButton")]) if (last(one, "disabled")) off.add(one.args[0]);
+        expect([name, named("Switch").filter((one) => !last(one, "disabled"))]).toEqual([name, []]);
+        expect([name, ids().filter((id) => /^(skill|profile)-\d/.test(id))]).toEqual([name, []]); // nothing to do with the tool itself
+      }
+    }
+    for (const id of ["default-on", "place-1-on", `place-${CHATS}-inherit`, "everywhere-on", "everywhere-inherit", "tool-1-add", "tools-policy-on", "tools-policy-inherit"]) expect([id, off.has(id)]).toEqual([id, true]);
   });
 
   test("a mod is approved in Deckhand's own prompt: here it says so, and shows the way", async () => {
@@ -1706,7 +1683,7 @@ describe("what is changed", () => {
     expect(profileChange(PROFILE, { ...values, harnesses: "", tools: "read, bash", mode: "read-only" })).toEqual({ ...same, mode: "read-only", harnesses: [""], tools: ["read", "bash"] });
   });
 
-  test("the web, pairing and machines", async () => {
+  test("the web, pairing and whether machines are on", async () => {
     await does("web", () => flip("web_access-switch", false), { type: "set_web_access", on: false });
     await does("web", () => save("web_listen", " 127.0.0.1:7433 "), { type: "set_web_listen", address: "127.0.0.1:7433" });
     await does("web", () => press("web-pair-go"), { type: "web_pair" });
@@ -1718,11 +1695,7 @@ describe("what is changed", () => {
     expect(changes()).toEqual([]); // asked first
     await sure();
     expect(changes()).toEqual([{ type: "web_revoke", id: "d1" }]);
-    await does("web/Machines", async () => (await press("machine-add"), fill({ target: "me@box" })), { type: "machine_add", target: "me@box" });
-    expect(machineCommand({ no: 1, action: "Cancel" })).toEqual({ type: "machine_install", no: 1, cancel: true });
-    expect(["Cancel", "Install…", "Update", "Retry", "Log in…", "Keep running…", "Connect", "Take back", "Try again", ""].map((action) => machineCommand({ no: 1, action, status: "offline" })?.type)).toEqual([
-      "machine_install", "machine_install", "machine_install", "machine_install", "machine_login", "machine_linger", "machine_connect", "machine_connect", "machine_connect", undefined,
-    ]);
+    await does("web/Machines", () => flip("remote_machines-switch", false), { type: "set_remote_machines", on: false });
   });
 
   test("a pairing code goes when it is over: too late, used, or web access is off", async () => {
@@ -1748,14 +1721,22 @@ describe("what is changed", () => {
     }
   });
 
-  test("machines that are off are said to be, and nothing is offered for them", async () => {
+  test("the machines are in a window of their own: Settings leads there, and the core's focus on them does not open it", async () => {
     await open("web/Machines");
-    expect(ids().filter((id) => /^machine-\d-/.test(id)).length).toBeGreaterThan(5);
-    update({ settings: { ...settings, machines: { ...settings.machines, enabled: false } } });
-    expect(ids().filter((id) => /^machine-\d-/.test(id))).toEqual([]);
-    expect(named("SettingRow", "machine-1")).toHaveLength(1); // still on the list
-    expect(last(named("Button", "machine-add")[0], "disabled")).toBe(true);
-    expect(named("Text").some(({ args }) => String(args[0]).startsWith("Machines are off, so Deckhand connects to none of them. 3 machines stay"))).toBe(true);
+    await press("machines-show");
+    expect([view.shell.is_open(), now.ui.machines_open]).toEqual([false, true]);
+    await start();
+    for (const target of ["machines", "machine_add"]) {
+      update({ navigation: { focus_widget: "settings", focus_target: target } });
+      await settle();
+      expect([target, view.shell.is_open()]).toEqual([target, false]);
+    }
+    // from Settings the window goes there, and the focus stays where it went
+    await start();
+    await open("web");
+    update({ navigation: { focus_widget: "settings", focus_target: "machine_add" } });
+    await settle();
+    expect([view.shell.is_open(), focuses()]).toEqual([false, []]);
   });
 
   test("a pairing code goes with the page", async () => {
@@ -1798,6 +1779,302 @@ describe("what is changed", () => {
     expect([view.edits.agent_name.value(), view.selects.retention.value(), view.edits.day.value()]).toEqual(["Ada", "0", "12"]);
     await open("appearance");
     expect(chosen("theme")).toEqual(["Ghostty theme"]);
+  });
+});
+
+describe("who has what", () => {
+  const sentTo = () => changes().flatMap(({ type, changes, name, on }) => (type === "catalog_set_activations" ? [changes] : [[type, name, on]]));
+  const words = () => draw().filter(({ component }) => component === "Text").map(({ args }) => args[0]);
+  /** The rows of the list on the left, by what a screen reader has for them; `go` presses one. */
+  const list = () => named("ListDetailShell")[0].calls.filter(({ name }) => name === "row").flatMap(({ args }) => all(args[0])).filter((one) => one.component === "Row" && last(one, "on_click"));
+  const labels = () => list().map((one) => last(one, "label"));
+  const go = async (label: string) => {
+    const row = list().find((one) => last(one, "label") === label);
+    if (!row) throw new Error(`${label} is not in ${labels()}`);
+    last(row, "on_click")({}, cx);
+    await settle();
+  };
+  const on = (id: string) => last(named("Switch", id)[0], "checked");
+  const tools = (press = "project_tools") => (setUi({ settings_open: true, settings_page: press }), settle());
+  const off = (id: string, kind: string, source = "global") => ({ ...tool(id, kind, source), resolution: { ...tool(id, kind, source).resolution, on: false } });
+
+  test("a tool has every place beside it, each with a switch of its own", async () => {
+    await open("library");
+    await go("skill:review, on in 2 of 3");
+    expect(named("Switch").map(({ args }) => args[0])).toEqual(["default-on", `place-${CHATS}-on`, "place-1-on", "place-2-on"]);
+    expect([on("default-on"), on(`place-${CHATS}-on`), on("place-1-on")]).toEqual([true, false, true]);
+    expect(ids().filter((id) => /^place-.*-inherit$/.test(id))).toEqual([`place-${CHATS}-inherit`]); // only what was set there has a way back
+    expect(named("StatusPill", "accent").map(({ args }) => args[1])).toEqual(["Set here"]);
+    await flip("default-on", false);
+    await flip("place-2-on", false); // neither is on screen
+    await flip(`place-${CHATS}-on`, true);
+    await press(`place-${CHATS}-inherit`);
+    expect(sentTo()).toEqual([["0/skill:review=off"], ["2/skill:review=off"], [`${CHATS}/skill:review=on`], [`${CHATS}/skill:review=inherit`]]);
+  });
+
+  test("all of the places at once: only what differs is sent, in one change", async () => {
+    await open("library");
+    await go("skill:review, on in 2 of 3");
+    await press("everywhere-on");
+    await press("everywhere-off");
+    await press("everywhere-inherit");
+    expect(sentTo()).toEqual([[`${CHATS}/skill:review=on`], ["0/skill:review=off"], [`${CHATS}/skill:review=inherit`]]);
+    // one that is locked has nothing to switch, and says so
+    await go("skill:draft, on in 3 of 3");
+    expect(named("Switch").every((one) => last(one, "disabled"))).toBe(true);
+    expect([last(named("Button", "everywhere-off")[0], "disabled"), words().filter((text) => text === "Locked").length]).toEqual([true, 3]);
+  });
+
+  test("what an extension of Deckhand's is by default is its setting; where it is otherwise, the catalog's", async () => {
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [tool("extension:model-rules", "extensions")], compare: { workspaces: ["", "/code/one"], tools: [{ id: "extension:model-rules", in: [{ on: false, source: "workspace" }] }] } };
+    await open("library");
+    await go("Extensions");
+    await flip("default-on", false);
+    await flip("place-1-on", true);
+    await press("everywhere-on");
+    expect(sentTo()).toEqual([["set_pi_extension", "model-rules", false], ["1/extension:model-rules=on"], ["1/extension:model-rules=on"]]);
+  });
+
+  test("one that is for some projects is read in each place the comparison has not, and no answer is another tool's", async () => {
+    const limited = { ...off("skill:review", "skills", "restricted") };
+    const plain = { ...REPLIES.catalog_list, tools: [limited, tool("skill:other", "skills")] };
+    replies.catalog_list = { ...plain, compare: { workspaces: [""], tools: [] } };
+    update({ settings: { ...settings, skills: [{ ...settings.skills[0], projects: ["/code/two"] }] } });
+    const [library, chats, one, two] = [hold("catalog_list"), hold("catalog_list"), hold("catalog_list"), hold("catalog_list")];
+    await open("library");
+    view.chosen = "skill:review";
+    await library(replies.catalog_list);
+    sent = [];
+    expect([on("place-2-on"), last(named("Switch", "place-2-on")[0], "disabled")]).toEqual([false, true]); // not known yet
+    await chats(plain);
+    await one(plain);
+    await two({ tools: [tool("skill:review", "skills")] });
+    expect(sent).toEqual([{ type: "catalog_list", project_id: 1, kind: "skills" }, { type: "catalog_list", project_id: 2, kind: "skills" }]);
+    expect([1, 2, CHATS].map((id) => [on(`place-${id}-on`), last(named("Switch", `place-${id}-on`)[0], "disabled")])).toEqual([[false, true], [true, false], [false, true]]);
+    // what it is for is changed in its own file
+    await press("tool-limit");
+    expect(view.form.title).toBe("Who gets review");
+    view.dialog.dismiss();
+    await settle();
+    // another is chosen while it is read again: nothing more is asked for, and what comes is not that one's
+    const late = hold("catalog_list");
+    view.apart = null;
+    await go("skill:review, on in Some");
+    sent = [];
+    await go("skill:other, on in 3 of 3");
+    await late({ tools: [off("skill:review", "skills")] });
+    expect([sent, on("place-2-on")]).toEqual([[], true]);
+  });
+
+  test("nothing is done to all places before each is known, and one the core refused to tell of is not known", async () => {
+    // on in One and in two that no choice is set in, one of them hidden; the default is no answer for any
+    update({ workspaces: { ...CORE.workspaces, items: [...CORE.workspaces.items, { id: 3, label: "Three", group: "projects", cwd: "/code/three", hidden: true }, { id: 4, label: "Four", group: "projects", cwd: "/code/four", hidden: true }] } });
+    const here = (...tools: any[]) => ({ tools });
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [off("skill:review", "skills", "restricted")], compare: { workspaces: ["", "/chats"], tools: [{ id: "skill:review", in: [{ on: false, source: "restricted" }] }] } };
+    const bulk = () => ["everywhere-on", "everywhere-off"].map((id) => !last(named("Button", id)[0], "disabled"));
+    const [library, ...reads] = Array.from({ length: 5 }, () => hold("catalog_list"));
+    await open("library");
+    await library(replies.catalog_list);
+    const [four, one, three, two] = reads; // by their names
+    await four(here(off("skill:review", "skills", "restricted")));
+    await one(here(tool("skill:review", "skills")));
+    expect([on("place-1-on"), bulk()]).toEqual([true, [false, false]]);
+    await three(here(tool("skill:review", "skills")));
+    await two({ ok: false, error: "busy" });
+    expect([words().includes("On in 2 of 4 · 1 could not be read"), words().includes("Could not be read"), last(named("Switch", "place-2-on")[0], "disabled"), bulk()]).toEqual([true, true, true, [false, false]]);
+    expect(ids().includes("place-4-on")).toBe(false); // hidden, and nothing to switch in it
+    // asked again it is told, and all it is on in are switched
+    const again = Array.from({ length: 4 }, () => hold("catalog_list"));
+    await go("skill:review, on in Some");
+    for (const [i, answer] of again.entries()) {
+      expect(bulk()).toEqual([false, false]);
+      await answer(here(i === 0 ? off("skill:review", "skills", "restricted") : tool("skill:review", "skills")));
+    }
+    expect([words().includes("On in 3 of 4"), bulk()]).toEqual([true, [false, true]]);
+    const stale = hold("catalog_list");
+    await press("everywhere-off");
+    expect(bulk()).toEqual([false, false]); // what it was before is not what it is
+    await stale(replies.catalog_list);
+    expect(sentTo()).toEqual([["1/skill:review=off", "3/skill:review=off", "2/skill:review=off"]]);
+  });
+
+  test("a project that comes while a tool is shown is asked about too", async () => {
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [off("skill:review", "skills", "restricted")], compare: { workspaces: [""], tools: [] } };
+    await open("library");
+    sent = [];
+    update({ workspaces: { ...CORE.workspaces, items: [...CORE.workspaces.items, { id: 5, label: "Five", group: "projects", cwd: "/code/five" }] } });
+    await settle();
+    expect(sent.at(0)).toEqual({ type: "catalog_list", project_id: CHATS, kind: "skills" });
+    expect([sent.some(({ project_id }) => project_id === 5), words().includes("Reading…")]).toEqual([true, false]);
+  });
+
+  test("a prompt of Deckhand's is not said to be on where a project may have its own of that name", async () => {
+    const [bundled, own] = [tool("prompt:pi:go", "prompts"), off("prompt:go", "prompts", "missing")];
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [bundled, own, tool("prompt:pi:other", "prompts")] };
+    update({ workspaces: { ...CORE.workspaces, items: [...CORE.workspaces.items, { id: 3, label: "Three", group: "projects", cwd: "/code/three", hidden: true }] } }); // goes by the default, and is not asked about
+    const [library, two] = [hold("catalog_list"), hold("catalog_list")];
+    await open("library");
+    view.set(cx, { kind: 2, chosen: "prompt:pi:go" });
+    await library(replies.catalog_list);
+    const second = () => [on("place-2-on"), last(named("Switch", "place-2-on")[0], "disabled")];
+    expect([second(), on("place-1-on"), sent.at(-1)]).toEqual([[false, true], true, { type: "catalog_list", project_id: 2, kind: "prompts" }]);
+    await two({ tools: [off("prompt:pi:go", "prompts", "restricted"), tool("prompt:go", "prompts")] });
+    expect([second(), words().includes("Not allowed here"), words().includes("On in 2 of 3"), last(named("Button", "everywhere-off")[0], "disabled")]).toEqual([[false, true], true, true, false]);
+    sent = [];
+    update({ workspaces: { ...now.workspaces } });
+    await settle();
+    expect(sent).toEqual([]);
+    // one that no project has its own of goes by the default without being asked about
+    sent = [];
+    await go("prompt:pi:other, on in 3 of 3");
+    expect([second(), sent]).toEqual([[true, false], []]);
+  });
+
+  test("subagents of one name in two projects are each their own project's", async () => {
+    const id = "profile:project:review";
+    const at = (name: string) => `/code/${name}/.deckhand/agents/review.md`;
+    const profile = (name: string) => ({ id: "review", name: "Review", role: "review", scope: "project", description: `Reviews ${name}`, archived: false, path: at(name), hash: name, project_cwd: `/code/${name}` });
+    const listed = (name: string, one = tool(id, "subagents")) => ({ ...one, origin: at(name) });
+    const gone = { ...settings.subagent_profiles[0], description: "An archived one", archived: true };
+    update({ settings: { ...settings, subagent_profiles: [{ ...settings.subagent_profiles[0], description: "Works" }, profile("one"), profile("two"), gone] } });
+    const answer = async (name: string) => {
+      replies.catalog_list = { ...REPLIES.catalog_list, tools: [listed(name), tool("subagent:worker", "subagents")] };
+      view.refresh();
+      await settle();
+      last(named("Tabs", "place-kinds")[0], "on_select")(1, cx);
+    };
+    await tools();
+    await answer("one");
+    expect(["Reviews one", "Reviews two", "Works", "An archived one"].map((text) => words().includes(text))).toEqual([true, false, true, false]);
+    await go("Two");
+    await answer("two");
+    expect(["Reviews one", "Reviews two"].map((text) => words().includes(text))).toEqual([false, true]);
+    // the library has one row for both, and says so; what is done with a file is done with that one
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [listed("one", off(id, "subagents", "missing"))] };
+    view.show("library", cx);
+    await settle();
+    view.set(cx, { kind: 1, chosen: id, unfolded: "about" });
+    expect(["Reviews one", "Reviews two", "2 projects each have their own"].map((text) => words().includes(text))).toEqual([false, false, true]);
+    for (const [i, name] of [[1, "one"], [2, "two"]] as const) {
+      expect(words().some((text) => String(text).startsWith(at(name)))).toBe(true);
+      sent = [];
+      await press(`profile-${i}-edit`);
+      expect(sent[0]).toEqual({ type: "subagent_profiles_get", edit_path: at(name) });
+      view.dialog.dismiss();
+      await settle();
+    }
+  });
+
+  test("a refusal is said, and the switch is as it was", async () => {
+    await open("library");
+    replies.catalog_set_activations = { ok: false, error: "the file changed" };
+    await flip("default-on", false);
+    expect([toasts, on("default-on")]).toEqual([[["the file changed", "danger"]], true]);
+  });
+
+  test("the other way round: a place, and its tools; the policy too", async () => {
+    await open("library");
+    await choose("library-by", "By project");
+    expect(labels()).toEqual(["All settings", "Add and edit tools", "Defaults", "Chats, 2 set here", "One, 1 set here", "Two"]);
+    sent = [];
+    await go("Two");
+    expect(sent).toEqual([{ type: "catalog_list", project_id: 2, compare: true }]);
+    await flip("tool-1-on", false);
+    await flip("tools-policy-on", true);
+    await press("tools-policy-inherit");
+    await go("Defaults");
+    await flip("tool-1-on", false);
+    expect(changes()).toEqual([
+      { type: "catalog_set_activations", changes: ["2/skill:review=off"] }, { type: "catalog_set_policy", project_id: 2, managed_only: "on" }, { type: "catalog_set_policy", project_id: 2, managed_only: "inherit" },
+      { type: "catalog_set_activations", changes: ["0/skill:review=off"] },
+    ]);
+    // a project that goes while it is shown leaves the defaults
+    await go("Two");
+    update({ workspaces: { ...CORE.workspaces, items: CORE.workspaces.items.filter(({ id }) => id !== 2) } });
+    await settle();
+    expect([view.placed, view.catalog === null]).toEqual([0, false]);
+  });
+
+  test("a project's tools are its own alone: what it has, what was set there, and what it can have", async () => {
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [tool("skill:a", "skills"), off("skill:b", "skills", "workspace"), off("skill:c", "skills"), off("skill:d", "skills", "restricted"), off("skill:e", "skills", "missing")] };
+    await tools();
+    expect([view.page, sent.filter(({ type }) => type === "catalog_list"), now.ui.settings_page]).toEqual(["project_tools", [{ type: "catalog_list", project_id: 1 }], null]);
+    expect(words()).toContain("Tools in One");
+    const said = JSON.stringify(all(named("ListDetailShell")[0].calls.find(({ name }) => name === "detail")!.args[0]).map(({ args }) => args.filter((arg) => typeof arg === "string")));
+    for (const other of ["Two", "Chats", "Add and edit tools"]) expect([other, said.includes(other)]).toEqual([other, false]);
+    expect(named("Switch").map(({ args }) => args[0])).toEqual(["tool-0-on", "tool-1-on", "tool-3-on", "tools-policy-on"]); // `c` is to be added, and `e` is another project's
+    await flip("tool-0-on", false);
+    await press("tool-1-inherit");
+    await press("tool-2-add");
+    expect(sentTo()).toEqual([["1/skill:a=off"], ["1/skill:b=inherit"], ["1/skill:c=on"]]);
+    // one that is not on screen, and Chats
+    await go("Two");
+    await flip("tool-0-on", false);
+    await go("Chats");
+    await flip("tool-0-on", false);
+    expect(sentTo().slice(3)).toEqual([["2/skill:a=off"], [`${CHATS}/skill:a=off`]]);
+    await press("project-tools-library");
+    expect([view.page, view.by]).toEqual(["library", "tool"]);
+  });
+
+  test("they are those of what is on screen: a chat's are Chats', and another machine's are not here", async () => {
+    update({ tools: { ...CORE.tools, project: { id: CHATS, label: "Chats", workspace: "/chats" } } });
+    await tools();
+    expect([words().includes("Tools in Chats"), sent.filter(({ type }) => type === "catalog_list")]).toEqual([true, [{ type: "catalog_list", project_id: CHATS }]]);
+    for (const project of [{ id: 77, label: "Far", workspace: "" }, null]) {
+      update({ tools: { ...CORE.tools, project } });
+      await settle();
+      expect([named("EmptyState").length, named("Switch")]).toEqual([1, []]);
+    }
+  });
+
+  test("Project Settings leads to the tools of the project that is chosen there, and back", async () => {
+    await open("project");
+    await go("Two");
+    await press("project-tools-open");
+    expect([view.page, words().includes("Tools in Two")]).toEqual(["project_tools", true]);
+    await press("project-tools-settings");
+    expect([view.page, view.planTarget.id]).toEqual(["project", 2]);
+  });
+
+  test("a hidden project's tools are its own too, and never those of the project on screen", async () => {
+    update({ workspaces: { ...CORE.workspaces, items: CORE.workspaces.items.map((one) => (one.id === 2 ? { ...one, hidden: true } : one)) } });
+    await open("project");
+    await go("Two");
+    await press("project-tools-open");
+    expect([words().includes("Tools in Two"), list().filter((one) => last(one, "selected")).map((one) => last(one, "label"))]).toEqual([true, ["Two"]]);
+    await flip("tool-1-on", false);
+    expect(sentTo()).toEqual([["2/skill:review=off"]]);
+  });
+
+  test("the last that was pressed is what is shown, whenever the core says where it points", async () => {
+    // the library was pressed, and then a project's tools before the core had heard
+    const answer = hold("set_focus");
+    await tools();
+    focus("settings_tools");
+    await settle();
+    expect(view.page).toBe("project_tools");
+    focus("settings");
+    await answer();
+    expect(view.page).toBe("project_tools");
+    // pressed the other way round, it is what the core points at when it has done both
+    const both = hold("set_focus");
+    await tools();
+    focus("settings_tools");
+    await both({ ok: false }); // (so that the answer changes nothing itself)
+    expect(view.page).toBe("library");
+    // open on another page, and pressed twice
+    await tools();
+    expect(view.page).toBe("project_tools");
+    view.show("web", cx);
+    await tools();
+    expect(view.page).toBe("project_tools");
+    focus("settings_tools");
+    await settle();
+    expect(view.page).toBe("library");
+    // closed, nothing of it is left to open it again
+    await escape();
+    expect([now.ui.settings_open, now.ui.settings_page, view.shell.is_open()]).toEqual([false, null, false]);
   });
 });
 
@@ -1955,15 +2232,15 @@ describe("an answer that comes late", () => {
 });
 
 describe("the forms", () => {
-  beforeEach(() => open("web/Machines"));
+  beforeEach(() => open("sessions"));
   const submit = () => named("FormModal", view.dialog)[0];
 
   test("ask before what was typed is lost, and cannot be sent half filled", async () => {
-    await press("machine-add");
+    await press("open-app-go");
     expect([view.dialog.dirty, last(submit(), "submit_disabled")]).toEqual([false, true]);
-    field("target").set_value("me@box");
+    field("name").set_value("docs");
     expect([view.dialog.dirty, last(submit(), "submit_disabled")]).toEqual([true, false]);
-    field("target").set_value("");
+    field("name").set_value("");
     expect(view.dialog.dirty).toBe(false);
     last(submit(), "on_submit")(cx);
     await settle();
@@ -1971,12 +2248,12 @@ describe("the forms", () => {
   });
 
   test("stay open with the reason when the core refuses, and close when it does not", async () => {
-    await press("machine-add");
-    replies.machine_add = { ok: false, error: "Already added" };
-    await fill({ target: "me@box" });
+    await press("open-app-go");
+    replies.new_app_tab = { ok: false, error: "Already added" };
+    await fill({ name: "docs" });
     expect(view.dialog.is_open()).toBe(true);
     expect(named("Text", "Already added")).toHaveLength(1);
-    delete replies.machine_add;
+    delete replies.new_app_tab;
     last(submit(), "on_submit")(cx);
     last(submit(), "on_submit")(cx); // once is enough
     await settle();
@@ -2061,9 +2338,10 @@ describe("a library with much in it", () => {
     replies.catalog_list = {
       ...REPLIES.catalog_list,
       tools: many(200 * size, (i) => tool(["skill:s", "prompt:pi:p", "extension:e", "subagent:a"][i % 4] + (i >> 2), KINDS[i % 4])),
-      compare: { workspaces: ["", "/code/one"], tools: many(200 * size, (i) => ({ id: ["skill:s", "prompt:pi:p", "extension:e", "subagent:a"][i % 4] + (i >> 2), global_on: true, differs: true, in: [{ on: false, source: "workspace" }] })) },
+      compare: { workspaces: ["", ...many(30, (i) => `/code/p${i}`)], tools: many(200 * size, (i) => ({ id: ["skill:s", "prompt:pi:p", "extension:e", "subagent:a"][i % 4] + (i >> 2), global_on: true, differs: true, in: many(30, () => ({ on: false, source: "workspace" })) })) },
     };
     update({
+      workspaces: { selected: 1, items: [...CORE.workspaces.items, ...many(30, (i) => ({ id: 100 + i, name: `p${i}`, label: `p${i}`, group: "projects", cwd: `/code/p${i}` }))] },
       settings: {
         ...settings,
         skills: [...many(half, (i) => skill(i, { source: "deckhand" })), ...many(half, (i) => skill(half + i, { source: "native" }))],
@@ -2074,26 +2352,30 @@ describe("a library with much in it", () => {
       },
     });
   };
+  /** How many tools of a place are shown. */
+  const switched = () => named("Switch").filter(({ args }) => /^tool-\d+-on$/.test(args[0])).length;
   /** Of each card, how many rows of a list it has. */
   const listed = () => Object.fromEntries(named("SettingsGroup").map((card) => [card.args[0], card.calls.flatMap(({ args }) => args.flat()).filter((one) => one?.drawn?.component === "SettingRow" && /-\d+$/.test(one.drawn.args[0])).length]));
-  const PLACES = ["tools", "tools/MCP servers", "tools/Extensions & plugins", "tools/Subagents", "project"];
+  const PLACES = ["tools", "tools/MCP servers", "tools/Extensions & plugins", "tools/Subagents", "project", "library", "project_tools"];
 
   test("shows no more than a page of any list, and one row for all that was removed", async () => {
     load();
     await open("tools");
     expect(listed()).toMatchObject({ "Shared skills": 25, "In the agents' own folders": 25, Removed: 0, Prompts: 25 });
     expect(named("SettingRow").filter(({ args }) => String(args[0]).startsWith("removed")).map(({ args }) => args[1])).toEqual(["Removed backups (100)"]);
-    await press("tools-compare-go");
-    expect(listed()["Projects compared"]).toBe(25);
     await open("tools/MCP servers");
     expect(listed()["Claude Code's MCP servers"]).toBe(25);
     await open("tools/Extensions & plugins");
-    expect(listed()).toMatchObject({ "Other extensions": 25, Plugins: 25 });
+    expect(listed()).toMatchObject({ Plugins: 25 });
     await open("tools/Subagents");
     expect(listed()).toMatchObject({ Subagents: 25, "In the agents' own folders": 25 });
-    await open("project");
-    expect(listed().Skills).toBe(25);
-    expect(named("Tabs", "project-tool-kinds")[0].args[1][0]).toBe("Skills (50)");
+    await open("project_tools");
+    expect([switched(), named("Tabs", "place-kinds")[0].args[1][0]]).toEqual([25, "Skills 50"]);
+    await open("library");
+    const inList = () => named("Row").filter((one) => /, on in /.test(last(one, "label") ?? "")).length;
+    expect(inList()).toBe(25);
+    await press("page-library-0");
+    expect(inList()).toBe(50);
   });
 
   test("shows more when asked, and starts again for another tab, project or filter", async () => {
@@ -2134,12 +2416,12 @@ describe("a library with much in it", () => {
     await press("removed-more");
     expect(listed().Removed).toBe(0);
 
-    await open("project");
-    await press("page-project-tools");
-    expect(listed().Skills).toBe(50);
-    last(named("Tabs", "project-tool-kinds")[0], "on_select")(4, cx);
-    last(named("Tabs", "project-tool-kinds")[0], "on_select")(0, cx);
-    expect(listed().Skills).toBe(25);
+    await open("project_tools");
+    await press("page-place-tools");
+    expect(switched()).toBe(50);
+    last(named("Tabs", "place-kinds")[0], "on_select")(4, cx);
+    last(named("Tabs", "place-kinds")[0], "on_select")(0, cx);
+    expect(switched()).toBe(25);
   });
 
   test("a draw asks the window for no more, however much there is, and is quick", async () => {
@@ -2150,7 +2432,7 @@ describe("a library with much in it", () => {
       await open(place);
       await scopeTo(place);
       let asked = 0;
-      for (const one of [view.finder, view.scope, view.filters.state, view.filters.harness]) {
+      for (const one of [view.finder, view.projectSearch, view.scope, view.filters.state, view.filters.harness]) {
         const { value } = one;
         one.value = () => (asked++, value());
       }
@@ -2260,7 +2542,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink", "instruction_plan", "instructions_adopt", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
     "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
     "set_permission_level", "set_safety_dial", "set_confirm_policy", "set_close_confirm", "set_job_limits", "jobs_pause", "set_memory_fts_retention", "set_project_memory_link", "set_atlas_learns", "set_prompt_recall", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
-    "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable", "machine_add", "machine_connect", "machine_install", "machine_login", "machine_open_page", "machine_rename", "machine_remove",
+    "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable",
     "new_claude_session", "new_chat", "open_file", "create_file", "reveal_in_finder", "copy_control_token", "set_notifications", "set_notify", "update_check", "update_download", "update_later", "update_skip", "set_update_check",
   ])
     expect([type, types.has(type)]).toEqual([type, true]);
@@ -2301,17 +2583,6 @@ describe("what is worked out", () => {
     expect(labels("kt gllry")).toEqual(["Kit Gallery"]);
     expect([labels("  "), labels("zzzq")]).toEqual([[], []]);
     expect(labels("a").length).toBeLessThanOrEqual(40);
-  });
-
-  test("Open in Tool Library from Project Settings keeps the project selected before visiting Tools", async () => {
-    await start(CORE);
-    expect(view.shell.is_open()).toBe(false);
-    // Focus Project Settings without replacing workspaces so enter() alone populates scopes
-    update({ navigation: { focus_widget: "settings", focus_target: "project_files" } });
-    draw();
-    expect(view.page).toBe("project");
-    await press("project-tools-library");
-    expect([view.page, view.scope.value()]).toEqual(["tools", "1"]);
   });
 
   test("settings_pending clears on ack and clicking an Atlas notification preserves its new inbox focus", async () => {

@@ -58,6 +58,13 @@ export function duration(seconds) {
   return s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s` : `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
 }
 
+/** The first line of a text that says something. A script's comments and its `set -e` say nothing of what it does. */
+export function firstLine(text, script = false) {
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  const line = (script && lines.find((line) => !/^(#|set\s+[-+])/.test(line))) || lines[0] || "";
+  return (script ? line.replace(/\s*\\$/, "") : line.replace(/^#+\s+/, "")).slice(0, 200);
+}
+
 export const count = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 

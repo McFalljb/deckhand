@@ -83,11 +83,22 @@ mod tests {
     use std::pin::pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Wake as _};
+    use std::time::{Duration, Instant};
 
     struct Count(AtomicUsize);
     impl std::task::Wake for Count {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    impl Count {
+        /// Another test's ring may have taken a waker and be about to wake it.
+        fn reaches(&self, n: usize) -> bool {
+            let late = Instant::now() + Duration::from_secs(5);
+            while self.0.load(Ordering::SeqCst) < n && Instant::now() < late {
+                std::thread::yield_now();
+            }
+            self.0.load(Ordering::SeqCst) >= n
         }
     }
 
@@ -102,11 +113,11 @@ mod tests {
         dh_surfaces_wake();
         assert!(pin!(wake.arrived()).poll(&mut cx).is_ready());
         let mut next = pin!(wake.arrived());
+        let before = count.0.load(Ordering::SeqCst);
         // (the other tests of this process may ring too: at most a spurious look)
         if next.as_mut().poll(&mut cx).is_pending() {
-            let before = count.0.load(Ordering::SeqCst);
             std::thread::spawn(|| dh_surfaces_wake()).join().unwrap();
-            assert!(count.0.load(Ordering::SeqCst) > before, "the waiter is woken");
+            assert!(count.reaches(before + 1), "the waiter is woken");
             assert!(next.as_mut().poll(&mut cx).is_ready());
         }
         count.clone().wake();
@@ -125,7 +136,7 @@ mod tests {
         }
         let first = Arc::downgrade(&wakes[0].0);
         dh_surfaces_wake();
-        assert!(count.0.load(Ordering::SeqCst) >= wakes.len());
+        assert!(count.reaches(wakes.len()));
         assert!(wakes.iter().all(|w| lock(&w.0).arrived));
         drop(wakes);
         dh_surfaces_wake();

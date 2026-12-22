@@ -40,7 +40,7 @@ fn size() -> MethodDescriptor {
     method("size", "Its height: 24, 28 (`md`, as it comes) or 34 px.", vec![one_of("size", SIZES)])
 }
 
-fn spacing_methods() -> Vec<MethodDescriptor> {
+pub(super) fn spacing_methods() -> Vec<MethodDescriptor> {
     vec![
         method("spacing", "The gap between its children.", vec![one_of("space", SPACES)]),
         method("inset", "The space inside its edges: all four, or left and right, then top and bottom.", vec![one_of("space", SPACES), optional(one_of("vertical", SPACES))]),
@@ -50,7 +50,7 @@ fn spacing_methods() -> Vec<MethodDescriptor> {
 }
 
 /// The layout methods, over a box that may have a spacing and an inset of its own.
-fn spaced(built: &Said, mut this: Div, cx: &App) -> Div {
+pub(super) fn spaced(built: &Said, mut this: Div, cx: &App) -> Div {
     if let Some(name) = built.text("spacing") {
         this = this.gap(space(&name, cx));
     }
@@ -76,7 +76,7 @@ fn spaced(built: &Said, mut this: Div, cx: &App) -> Div {
     }
 }
 
-fn boxed(mut built: Built, make: impl FnOnce(&Said, &App) -> Div) -> anyhow::Result<AnyElement> {
+pub(super) fn boxed(mut built: Built, make: impl FnOnce(&Said, &App) -> Div) -> anyhow::Result<AnyElement> {
     let this = built.themed(|said, cx| spaced(said, make(said, cx), cx))?;
     built.finish(this)
 }
@@ -369,8 +369,11 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 built.finish_in_box(DrawnSelect { slot, select: this })
             },
         ),
-        component("Switch", "A setting that applies at once.", vec![text("id")], toggle_methods(), |built| {
+        component("Switch", "A setting that applies at once.", vec![text("id")], toggle_methods(), |mut built| {
             let mut this = Switch::new(built.arg_text(0)).checked(built.on("checked")).disabled(built.request.disabled());
+            if let Some(own) = built.themed(|_, cx| cx.kit().area().map(|own| own.accent.hsla()))? {
+                this = this.color(own);
+            }
             if let Some(label) = built.text("label") {
                 this = this.label(label);
             }
@@ -414,21 +417,36 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 built.finish_in_box(this)
             },
         ),
-        component("Divider", "A hairline between groups.", vec![], vec![switch("vertical", "Between things in a row.")], |built| {
-            if built.on("vertical") {
-                // as high as its row, whatever the row does with its other children
-                return built.finish(div().flex().flex_none().self_stretch().child(Divider::vertical()));
-            }
-            built.finish_in_box(Divider::horizontal())
-        }),
+        component(
+            "Divider",
+            "A hairline between groups.",
+            vec![],
+            vec![switch("vertical", "Between things in a row."), switch("accent", "The line that marks what is in front, beside or under it: two pixels, in the accent.")],
+            |built| {
+                let this = if built.on("vertical") { Divider::vertical() } else { Divider::horizontal() };
+                let this = if built.on("accent") { this.accent() } else { this };
+                if built.on("vertical") {
+                    // as high as its row, whatever the row does with its other children
+                    return built.finish(div().flex().flex_none().self_stretch().child(this));
+                }
+                built.finish_in_box(this)
+            },
+        ),
         component("EmptyState", "What a place shows when it has nothing: what belongs here, and the way to add it.", vec![text("title")], empty_state_methods(), |mut built| {
             let this = empty_state(&mut built)?;
             built.finish(div().size_full().child(this))
         }),
-        component("ScrollArea", "Children in a column that scrolls, filling the space there is.", vec![text("id")], vec![], |mut built| {
-            let this = ScrollArea::new(built.arg_text(0)).children(built.request.take_children()?);
-            built.finish(div().flex_1().min_h_0().size_full().child(this))
-        }),
+        component(
+            "ScrollArea",
+            "Children in a column that scrolls, filling the space there is.",
+            vec![text("id")],
+            vec![method("reveal", "Brings this child (from 0; -1 for none) into view when it is another one than before: the chosen row of a list.", vec![number("child")])],
+            |mut built| {
+                let shown = built.number("reveal").filter(|child| *child >= 0.).map(|child| child as usize);
+                let this = ScrollArea::new(built.arg_text(0)).reveal(shown).children(built.request.take_children()?);
+                built.finish(div().flex_1().min_h_0().size_full().child(this))
+            },
+        ),
         component("Tooltip", "What pointing at its children shows.", vec![text("text")], vec![method("id", "An identifier for this tooltip.", vec![text("id")])], |built| {
             let (text, id) = (built.arg_text(0), built.request.element_id().clone());
             built.finish(div().id(id).tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)))

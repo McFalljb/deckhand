@@ -6,9 +6,9 @@ import { memoryLinks } from "./atlas.js";
 import { openFile } from "./files.js";
 import { projectChoices } from "./harnesses.js";
 import { projectFiles } from "./instructions.js";
-import { HARNESSES, facts, harnessName } from "./model.js";
-import { beside, button, group, hero, lead, line, paged, parts, row, said, spot, wide } from "./parts.js";
-import { activation, reading, why } from "./tools.js";
+import { counted } from "./library.js";
+import { HARNESSES, harnessName } from "./model.js";
+import { button, group, hero, lead, line, row, said, spot, wide } from "./parts.js";
 
 /** The project's own files of the agents, from its folder. */
 const FILES = [
@@ -58,40 +58,18 @@ const files = (v, { workspace }) =>
     ),
   );
 
-/** The tools of a kind at a time: what is on here, and why. */
-const KINDS = [["skills", "Skills"], ["subagents", "Subagents"], ["extensions", "Extensions"], ["prompts", "Prompts"], ["mcp", "MCP servers"]];
-
-function tools(v, { id }) {
-  const now = reading(v);
-  const { catalog } = now;
-  /** The tools of each kind, in the order of `KINDS`. @type {any[][]} */
-  const all = KINDS.map(() => []);
-  for (const tool of catalog?.tools ?? []) all[KINDS.findIndex(([own]) => own === tool.resolution.kind)]?.push(tool);
-  const kind = KINDS[v.tab] ? v.tab : 0;
-  return [
-    group(
-      "Tools",
-      "On or off here. What this project does not choose follows the library.",
-      row(
-        "project-tools",
-        "Everything about them",
-        "Their files, who gets them, and other projects.",
-        button("project-tools-library", "Open in Tool Library", (cx) => {
-          v.scope.set_value(String(id));
-          v.show("tools", cx);
-        }),
-      ),
-      catalog?.error && said(catalog.error, "danger"),
+/** How many tools it has, and the way to them. */
+const tools = (v) =>
+  group(
+    "Tools",
+    "",
+    row(
+      "project-tools",
+      counted(v).said || (v.catalog?.error ?? "Reading them…"),
+      "Skills, subagents, prompts and extensions that agents have here.",
+      button("project-tools-open", "Tools…", (cx) => v.show("project_tools", cx), { icon: "wrench" }),
     ),
-    parts("project-tool-kinds", KINDS.map(([, label], i) => `${label} (${all[i].length})`), kind, (tab, cx) => v.set(cx, { tab, pages: {} })),
-    group(
-      KINDS[kind][1],
-      "",
-      all[kind].length === 0 && said(catalog ? "None." : "Reading them…"),
-      paged(v, "project-tools", all[kind], (tool, i) => row(`project-tool-${i}`, tool.name, facts(tool.owner, why(now, tool.resolution.id)), beside(activation(v, now, `project-tool-${i}`, tool.resolution.id)))),
-    ),
-  ];
-}
+  );
 
 export function project(v) {
   const here = v.planTarget;
@@ -106,5 +84,5 @@ export function project(v) {
         })),
     ];
   }
-  return [lead(start(v, here)), harnesses(v, here), files(v, here), projectFiles(v, "project-instructions"), memoryLinks(v, "project-memory"), ...tools(v, here)];
+  return [lead(start(v, here)), tools(v), harnesses(v, here), files(v, here), projectFiles(v, "project-instructions"), memoryLinks(v, "project-memory")];
 }

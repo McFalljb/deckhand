@@ -4,7 +4,7 @@
 
 import { View } from "gpui-kit";
 import {
-  Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, DataTable, Divider, EmptyState, FormModal, FormSheet, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
+  Area, Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, DataTable, Divider, EmptyState, FormModal, FormSheet, HeaderBar, HeaderTabs, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
   InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
   SettingsGroup, SettingsShell, Stack, StatusPill, Switch, TableState, Tabs, Text, TextArea, TextAreaState, Tooltip, WorkspacePage,
 } from "deckhand-ui";
@@ -31,6 +31,7 @@ export const SECTIONS = [
       ["divider", "Divider", "hairline vertical horizontal separator"],
       ["icons", "Icons", "icon svg logo pi claude codex copilot antigravity terminal browser worktree dry-dock pencil split"],
       ["brand", "Brand", "brandmark skipper logo mark deckhand app icon"],
+      ["areas", "Areas", "area headerbar headertabs atlas dry dock violet green colour color tint band header"],
     ],
   },
   {
@@ -167,6 +168,9 @@ const BRAND_SIZES = ["sm", "md", "lg", "xl"];
 /** @type {("primary" | "secondary" | "subtle" | "ghost" | "danger")[]} */
 const VARIANTS = ["primary", "secondary", "subtle", "ghost", "danger"];
 
+/** @type {["none" | "atlas" | "dock", string, string][]} */
+const AREAS = [["none", "folder", "No area"], ["atlas", "bot", "Atlas"], ["dock", "dry-dock", "Dry Dock"]];
+
 const SETTINGS_PAGES = [["appearance", "Appearance", "palette", "theme dark light"], ["sessions", "Sessions", "terminal", "restore shell"], ["keyboard", "Keyboard", "case-sensitive", "shortcuts"]];
 
 const PROMPT = "Check every lockfile for advisories.\nOpen one pull request per fix, and say what changed.";
@@ -208,6 +212,7 @@ export default class KitGallery extends View {
     // selection
     this.segment = 1;
     this.tab = 0;
+    this.areaTab = 0;
     this.harness = "claude";
     this.notify = true;
     this.telemetry = false;
@@ -326,8 +331,33 @@ export default class KitGallery extends View {
         .spacing("sm")
         .flex_1()
         .child(Row.new().spacing("sm").child(word("main")).child(Divider.new().vertical()).child(word("3 ahead")).child(Divider.new().vertical()).child(word("clean")))
-        .child(Divider.new()),
+        .child(Divider.new())
+        .child(Divider.new().accent()),
     );
+  }
+
+  /** The same place in no area, and in each there is. */
+  areas() {
+    const place = ([area, icon, name]) =>
+      Area.new(area)
+        .w_full()
+        .child(
+          HeaderBar.new()
+            .h(36)
+            .inset("sm", "none")
+            .spacing("sm")
+            .child(Icon.new(icon).size("sm").ink("accent"))
+            .child(HeaderTabs.new(`area-tabs-${area}`, ["Chat", "Inbox", "Memory"], [0, 2, 0]).index(this.areaTab).on_select((areaTab, cx) => this.set(cx, { areaTab }))),
+        )
+        .child(
+          Row.new()
+            .inset("sm")
+            .spacing("sm")
+            .child(Row.new().id(`area-row-${area}`).flex_1().min_w_0().inset("sm", "xs").selected(true).on_click(() => {}).child(Text.new(name).truncate()))
+            .child(Badge.new("Accent").tone("accent"))
+            .child(Button.new(`area-new-${area}`).label("New").size("sm").variant("primary")),
+        );
+    return specimen("Areas", Stack.new().spacing("sm").flex_1().min_w_0().children(AREAS.map((one) => Card.new().inset("none").spacing("none").overflow_hidden().child(place(one)))));
   }
 
   icons() {

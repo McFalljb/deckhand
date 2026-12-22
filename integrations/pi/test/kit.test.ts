@@ -1,4 +1,5 @@
 // Tests of bundled guardrails and shell pure/OS libraries (lib/guardrails.ts, lib/shell.ts; never runs pi).
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs, { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -15,6 +16,9 @@ import {
 	isShellLog,
 	loadRules,
 	makeScratch,
+	SCRATCH_TMP_MAX,
+	scratchRoot,
+	scratchTmp,
 	mergeLayers,
 	mutatingReason,
 	parseConfig,
@@ -753,6 +757,37 @@ test("read-only scanner: full table, wrapper preservation laws, redaction/clippi
 
 // ---- Read-only scratch folder security boundaries, makeScratch, and session lifecycle ----
 
+test("a test file run on its own reaches nothing of the user's: not their scratch folders, home, desk or git repository", () => {
+	withScopeSync((s) => {
+		const files = fs.readdirSync(import.meta.dirname).filter((f) => f.endsWith(".test.ts"));
+		assert.ok(files.length > 10);
+		const first = (f: string) => /^import (?:.* from )?"(.*)";/m.exec(fs.readFileSync(path.join(import.meta.dirname, f), "utf8"))?.[1];
+		assert.equal(first("temp-home.ts"), "./subagent-env.ts");
+		for (const f of files) assert.match(first(f) ?? "", /^\.\/(?:subagent-env|temp-home)\.ts$/, `${f}: its first import gives it an environment of its own`);
+
+		// As a process a git hook in a desk's tab starts, with macOS's long TMPDIR; and in a session with a scratch folder.
+		const real = s.tempDir("u-");
+		const outer = { PATH: process.env.PATH, HOME: real, TMPDIR: `/var/folders/${"x".repeat(40)}/T`, GIT_DIR: real, GIT_WORK_TREE: real, GIT_INDEX_FILE: `${real}/index`, DECKHAND_SOCKET: `${real}/sock`, DECKHAND_TOKEN: "t", PI_KIT_NOTES_DIR: real, PI_CODING_AGENT_DIR: real, SSH_AUTH_SOCK: `${real}/agent`, PI_SUBAGENTS_DIR: "/subagents", PI_PACKAGE_DIR: "/pi" };
+		const show = `await import(${JSON.stringify(path.join(import.meta.dirname, "subagent-env.ts"))});
+			const { makeScratch } = await import(${JSON.stringify(path.join(import.meta.dirname, "../lib/guardrails.ts"))});
+			const env = Object.entries(process.env).filter(([k, v]) => /^(?:DECKHAND|PI|GIT)_/.test(k) || v.includes(${JSON.stringify(real)}));
+			console.log(JSON.stringify({ tmp: process.env.TMPDIR, made: makeScratch("id"), env: env.map(([k]) => k).sort(), home: process.env.HOME, agent: process.env.PI_CODING_AGENT_DIR }));`;
+		const inScratch = path.dirname(path.dirname(real)) !== "/tmp"; // this test itself: perhaps it can't write in /tmp
+		for (const DECKHAND_SCRATCH of [s.tempDir("a-session-id-of-the-usual-length-"), ...(inScratch ? [] : [undefined, `${real}/gone`])]) {
+			const r = spawnSync(process.execPath, ["--input-type=module", "-e", show], { env: { ...outer, DECKHAND_SCRATCH }, encoding: "utf8" });
+			assert.equal(r.status, 0, r.stderr);
+			const got = JSON.parse(r.stdout);
+			const own = DECKHAND_SCRATCH && fs.existsSync(DECKHAND_SCRATCH) ? DECKHAND_SCRATCH : "/tmp";
+			assert.equal(path.dirname(got.tmp), own);
+			assert.deepEqual([got.made, got.home, got.agent], [`${got.tmp}/deckhand-scratch/id`, `${got.tmp}/home`, `${got.tmp}/home/.pi/agent`]);
+			assert.deepEqual(got.env.filter((k: string) => own === "/tmp" || !["HOME", "TMPDIR"].includes(k)), ["PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "PI_SUBAGENTS_DIR", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID"]);
+			assert.equal(fs.existsSync(got.tmp), false, "removed at exit");
+		}
+		assert.deepEqual(fs.readdirSync(real), []);
+		assert.throws(() => s.env({ TMPDIR: "/tmp" }), /refusing to run/);
+	});
+});
+
 test("read-only scratch folder: allowed ops, security review round 1+2 bypasses, refusal hint, makeScratch hardening, and session export", async () => {
 	// 1. Allowed scratch writes, escapes, round-1 & round-2 bypasses, and refusal hint.
 	withScopeSync((s) => {
@@ -820,6 +855,11 @@ test("read-only scratch folder: allowed ops, security review round 1+2 bypasses,
 			"mv $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/e; echo pwn | tee $DECKHAND_SCRATCH/e/out/x",
 			"mkdir $DECKHAND_SCRATCH/q; mv $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/q/; rm -rf $DECKHAND_SCRATCH/q/d/out/dir",
 		]) assert.ok(mutatingReason(c, { scratch: S }), `round-2 allowed: ${c}`);
+
+		// Through a variable or a cd: the text guard follows neither, so it refuses them all. Confined
+		// commands need no such answer (test/confine.test.ts runs them).
+		const corpus = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "scratch-commands.json"), "utf8"));
+		for (const c of [...corpus.allowed, ...corpus.refused]) assert.ok(mutatingReason(c.replaceAll("<scratch>", S), { scratch: S }), `allowed: ${c}`);
 
 		const realTmp = s.tempDir("r-", rootTmp);
 		const longTmp = path.join(rootTmp, "a-much-longer-name-for-the-same-temporary-folder");
@@ -895,31 +935,54 @@ test("read-only scratch folder: allowed ops, security review round 1+2 bypasses,
 		assert.equal(fs.existsSync(later), false);
 	});
 
-	// 3. guardrails(readonly) session lifecycle: writer gets none, readonly exports DECKHAND_SCRATCH, recreates & refreshes mtime.
+	// 3. Session lifecycle: every session, writers too, gets its folder; its bash commands run with it as
+	// DECKHAND_SCRATCH and TMPDIR (pi's own environment keeps neither); recreated & mtime refreshed.
 	await withScope(async (s) => {
 		const tmp = s.tempDir("dh-tmpdir-");
 		s.env({ TMPDIR: tmp, DECKHAND_SCRATCH: undefined });
-		const start = async (readonly: boolean) => {
+		const start = async (readonly: boolean, id = "abc-123") => {
 			const handlers = new Map<string, any[]>();
 			const pi = { on: (ev: string, fn: any) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]), registerCommand() {}, getCommands: () => [], events: { on() {}, emit() {} } };
 			guardrails(readonly)(pi as any);
-			const ctx = { cwd: tmp, hasUI: false, ui: { notify() {}, confirm: async () => false }, sessionManager: { getSessionId: () => "abc-123" } };
+			const ctx = { cwd: tmp, hasUI: false, ui: { notify() {}, confirm: async () => false }, sessionManager: { getSessionId: () => id } };
 			for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
-			return async (command: string) => {
+			const call = async (input: { command: string }) => {
 				for (const fn of handlers.get("tool_call") ?? []) {
-					const r = await fn({ toolName: "bash", input: { command } }, ctx);
+					const r = await fn({ toolName: "bash", input }, ctx);
 					if (r) return r;
 				}
 			};
+			/** What the command prints when it runs as pi would run it. */
+			const output = async (command: string) => {
+				const input = { command };
+				assert.equal(await call(input), undefined);
+				return execFileSync("bash", ["-c", input.command], { cwd: tmp, encoding: "utf8" });
+			};
+			return { bash: (command: string) => call({ command }), output };
 		};
-		await start(false);
+		const root = path.join(tmp, "deckhand-scratch");
+		const show = 'echo "$DECKHAND_SCRATCH $TMPDIR"; [ -d "$TMPDIR" ] && echo made';
+		const writer = await start(false, "writer's");
+		const other = await start(false, "other");
+		assert.equal(await writer.output(show), `${root}/writer_s ${root}/writer_s\nmade\n`);
+		assert.equal(await other.output(show), `${root}/other ${root}/other\nmade\n`, "sessions in one process keep their own");
+		assert.equal(await writer.output(show), `${root}/writer_s ${root}/writer_s\nmade\n`);
 		assert.equal(process.env.DECKHAND_SCRATCH, undefined);
-		const bash = await start(true);
-		const dir = path.join(tmp, "deckhand-scratch", "abc-123");
-		assert.equal(process.env.DECKHAND_SCRATCH, dir);
+		assert.equal(process.env.TMPDIR, tmp, "pi-subagents finds its runs through pi's own TMPDIR");
+
+		const { bash, output } = await start(true);
+		const dir = path.join(root, "abc-123");
+		assert.equal(await output(show), `${dir} ${dir}\nmade\n`);
+		assert.equal(await output('mkdir -p "$DECKHAND_SCRATCH/v"; echo hi > "$DECKHAND_SCRATCH/v/f"; cat "$DECKHAND_SCRATCH/v/f"'), "hi\n");
 		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
 		assert.equal(await bash("mkdir -p $DECKHAND_SCRATCH/x && echo hi > $DECKHAND_SCRATCH/x/y"), undefined);
 		assert.equal((await bash("echo hi > /tmp/x"))?.block, true);
+
+		// A long $TMPDIR (macOS's own) leaves no room for a socket's path under a session's folder: /tmp then.
+		// (Only the choice: making one there would prune the user's real sessions' folders.)
+		assert.equal(scratchTmp(`/var/folders/${"x".repeat(40)}/T`, SCRATCH_TMP_MAX), "/tmp");
+		assert.equal(scratchTmp("/tmp/short", SCRATCH_TMP_MAX), "/tmp/short");
+		assert.deepEqual([scratchRoot("/tmp", 501), scratchRoot("/tmp/short", 501)], ["/tmp/deckhand-scratch-501", "/tmp/short/deckhand-scratch"]);
 		rmSync(dir, { recursive: true, force: true });
 		assert.equal(await bash("echo hi > $DECKHAND_SCRATCH/y"), undefined);
 		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);

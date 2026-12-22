@@ -66,7 +66,7 @@ Drag a column divider to resize it; double-click to reset its width.
   Opening either library leaves your current session running. **Folders** lists recent folders
   you opened without adding them as projects.
 - **New…** (⌘N) starts work. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
-  **Memory** and **Ship's Log**. Press ⌘J again to return.
+  **Memory** and **Activity & Audit**. Press ⌘J again to return.
 - While sessions need you, a line under New… says how many (**2 need you**): click it for
   **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
   opens [Notifications](#notifications), a history of events.
@@ -74,8 +74,8 @@ Drag a column divider to resize it; double-click to reset its width.
   The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
-Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**, **Open in IDE**,
-**All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
+Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**,
+[**Machines**](#work-on-another-machine), **Open in IDE**, **All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
 for their names. **Mods** shows how many mods are installed, and a dot while any needs you.
 **Services** shows how many services are running, and a red dot while any has failed.
 
@@ -91,7 +91,7 @@ raised, and an underline marks the active tab. The **View** menu calls these **S
 | **Session** | Talk to the agent. Use **+** to add a shell, browser or app tab. |
 | **IDE** (⇧⌘E) | Browse files, edit code, preview Markdown beside it or review Changes. The branch beside **Changes** opens the [checkout picker](#worktrees). |
 | **Jobs** | See [jobs for this project](#the-jobs-tab). Choose **All jobs** in the Bridge to see other projects and machines. |
-| **Tools** | [Assign tools](#assign-tools) and edit project instructions. Choose **Workspace** for this project or **Library** for shared defaults. |
+| **Tools** (the wrench) | [Choose which tools](#assign-tools) this project has. In a chat, it shows the tools of Chats. |
 | **Settings** | See where the project's launch defaults, instructions, environment and tools come from. For app-wide preferences, use **⌘,** instead. |
 
 **Session and IDE have separate tabs and splits.** Opening a file from Explorer, ⌘P or a
@@ -114,19 +114,20 @@ project title bar. Close it with **Hide Inspector** or ⌥⌘B. In a narrow wind
 as a sheet; press Esc to close it.
 **Inspect UI** in the title bar is different: it [annotates Deckhand's interface](#inspect-ui).
 
-The heading follows the selected tab. **Process: Running** means the process is alive, not
-necessarily busy. Even on a shell tab, **Action items**, **Todos**, **Crew**, **Background shells**
-and other panels describe the session. Fold each section independently. **Needs you** jumps
-to the next session that needs you. Only the phone has a **Context** section for the harness,
+It shows the session on screen: its **Action items**, **Todos**, **Crew**, **Background shells**
+and any other panels of its agents and mods, also while a shell or the Changes tab is in front. Fold
+each section independently. While the Inspector is closed, a slim strip at the right edge counts
+them: click one to open it. The strip's bell lists this session's notifications, and
+**All notifications…** has the rest. Only the phone has a **Context** section for the harness,
 model and project tools. On a phone, **Usage** and **Notifications** also appear in the Inspector
 when there is information to show.
 
 - **Crew** shows subagents. Each card has the agent's name and time, its status (**Working**
   in blue, **Done** in green, a waiting status in amber), the model, thinking level and context
-  use the harness reports, its cost when known, and the task. A thin bar under the card shows
+  use the harness reports, and its cost when known. A thin bar under the card shows
   how full the context is: amber from 80%, red from 95%. Working and waiting counts are separate. Choose **View
   all** if there are more than three cards.
-- Choose a card for its details: the whole task, however long (the details scroll), model,
+- Choose a card for its details: the whole task it was given, however long (the details scroll), model,
   thinking, context, tokens in, out and cached, cost, skills, start time, current tool, a
   workflow's steps (choose one for its own details), Claude Code's todo list for that subagent
   and the agent's latest output. Each shows when the harness reports it; Claude Code's tokens,
@@ -802,7 +803,7 @@ or New session is shortened to fit the dialog.
   match either state. **Pinned** narrows those results. With two filters on, the control says
   so (**Working +1**). On a phone, open **Sessions**.
 - Beside **Sessions**, use **Sort** for **Recent**, **Name**, **Created** or **Needs you first**.
-  Choose **Compact rows** to fit more sessions. **Group by project** is available when no
+  Choose **Compact rows** to fit more sessions. **Group by project** is on by itself once
   other machines are listed. The eye toggles **Show hidden**; **…** acts on the current session.
 - Right-click a card or use its **…** menu for [session actions](#everyday-tasks).
   To rename a project, right-click its heading and choose **Rename…**, then **Save**.
@@ -811,50 +812,51 @@ or New session is shortened to fit the dialog.
 
 ### Work on another machine
 
-**Other machines** (with **Machines over SSH** on, as it is by default). **+ Add a machine…** at
-the end of the sidebar (or **Add a machine…** in the palette) opens the add field in Settings ›
-Machines. Type how you reach it with ssh, `user@host` or a name from `~/.ssh/config`, then Enter
-(for another port, add a `Host` entry with its `Port` to `~/.ssh/config` and type that name).
-Deckhand calls it by its host's name (`nuc` for `me@nuc.local`; **Rename…** changes it). Once it
-is added, Settings closes and you are back at your session, with the machine in the sidebar (an
-add started on the Settings page stays there). If the add fails, Settings keeps the address and
-name and shows the error below them so you can correct it and try again.
+**Machines**, below the session list, opens a window with the other computers you work on, and the
+number beside it says how many there are. **Add machine** (or **Add a machine…** in the palette)
+asks for the address you use with ssh, `user@host` or a name from `~/.ssh/config`, and a name if you
+want another one than the address's (for another port, add a `Host` entry with its `Port` to
+`~/.ssh/config` and type that name). Deckhand calls a machine by its host's name (`nuc` for
+`me@nuc.local`). If it can't be added, the form keeps what you typed and says why.
 
-Even with no machines added yet, **+ Add a machine…** is at the end of the Sessions list.
-With **Machines over SSH** off, the headings disappear. Add opens **Machines settings…**
-with **Machines over SSH is off** and the switch; your list is kept. On a phone, tap
-**Machines** below the session tabs for the same tree. In a paired browser, controls marked
-*at your Mac · host* are visible but disabled: add, rename, remove, log in, install or update,
-keep running, open a forwarded web page and continue a pi conversation at the named Mac.
-You can connect, select a project, start a fresh session and add a folder from the browser.
+**In that window** each machine has its state, address, Deckhand version, system and how many
+sessions are open there, and what is wrong with it in plain words and in ssh's own. Its button is
+there when there is something to do: **Log in…** (ssh wants a password, a host key or a code: a
+shell tab here runs `ssh` to it so you can answer, in a new chat if no session is open, and the
+link connects once you are in), **Connect**, **Take back**, **Try again**, **Install…**, **Retry**
+(a failed install), **Update** or **Keep running…** (see
+[Installing and updating other machines](#installing-and-updating-other-machines)), and **Cancel**
+while an install runs. The icons beside it connect again, open a web page of the machine, rename it
+and remove it.
 
-**Its header.** This Mac's open sessions have their own header:
-a green dot, this Mac's name and *this Mac*. Each machine follows under its name, with a dot
-(green online, amber when it needs you, red when its install failed, grey offline) and its status
-in a word or two (*Online*, *Offline*, *Connecting…*, *Needs you to log in*: the Jobs tab and
-Settings use the same words), or a note of up to two lines that says what is wrong. Point at its
-name for why, and ssh's own words. Its button, when there is something to do: **Log in…** (ssh
-wants a password, a host key or a code: a shell tab here runs `ssh` to it so you can answer, in a
-new chat if no session is open, and the link connects once you are in), **Connect**, **Take
-back**, **Try again**, **Install…**, **Retry** (a failed install), **Update** or **Keep
-running…** (see [Installing and updating other machines](#installing-and-updating-other-machines)),
-and **Cancel** while an install runs. Its **…** (shown while you point at the heading) or a right click has **Connect**, **Log in…** or
-**Take back**, **Add folder on nuc…**, **Open web page…**, **Rename…**, **Remove…** and
-**Machines settings…**; this Mac's **…** has **Add a machine…** and **Machines settings…**. Click
-a header (this Mac's too) to fold it: a folded machine shows only its sessions that wait for you,
-and its header counts its open sessions. With more than one machine, the session's second
-line names it in **Pinned**, **Recent**, **Needs you** and search results too.
-This Mac's fold is saved; other machines' last until
-Deckhand quits. A machine that refuses this Mac says to turn on **Allow other machines to
-connect** on it, and one that is not a Mac or Linux says so; fix it there, then click **Try
-again**. Deckhand retries an offline machine on its own, less and less often, but never one that
-needs you (to log in, or to allow this Mac) until you click.
+Machines are on by default. Turned off, your list is kept, no machine is connected to, and the
+sidebar has only this Mac: the window says **Machines are off**, with **Turn on machines**. On a
+phone, tap **Machines** below the session tabs. In a paired browser, controls marked *at your
+Mac · host* are visible but disabled: add, rename, remove, log in, install or update, keep running,
+open a forwarded web page and continue a pi conversation at the named Mac. You can connect, select
+a project, start a fresh session and add a folder from the browser.
+
+**In the sidebar** the open sessions are a tree: this Mac first, then each other machine, and in
+each its **Sessions**, **Chats** and **Dry Docks**. Only what has something open is there. Without
+another machine there is no line for this Mac: the three sections are the top of the list. A
+machine's line has its state (*Online*, *Offline*, *Connecting…*, *Needs you to log in*), how many
+sessions are open, and its button as an icon: point at it for its name. What is wrong is on the line
+below. Its **…** has the same button, **Add folder on nuc…**, **Open web page…**, **Rename…**,
+**Remove…** and **All machines…**. Click a line or a heading to fold it: what waits for you stays in
+sight, unless its machine is offline. Folds last until Deckhand quits. The filter of **Sessions** is
+the same on every machine; **Chats** and **Dry Docks** have one on each. When a filter is on and its
+heading is not in sight, a line below the list names it, with **Clear**.
+
+A machine that refuses this Mac says to turn on **Allow other machines to connect** on it, and one
+that is not a Mac or Linux says so; fix it there, then click **Try again**. Deckhand retries an
+offline machine on its own, less and less often, but never one that needs you (to log in, or to
+allow this Mac) until you click.
 
 **Its sessions and projects.** The desktop Bridge shows open sessions under the machine
 header. It doesn't repeat the project library. Open **Projects** and choose **Remote** to
 browse the machine's projects and saved sessions. Its projects are the folders where pi or Claude Code have
-sessions there, and the folders you add with **Add folder on nuc…** (its **…** menu, and under a
-machine with no projects yet): type the folder's path on that machine in the field
+sessions there, and the folders you add with **Add folder on nuc…** (its **…** menu, and the **+** under
+a machine with no projects yet): type the folder's path on that machine in the field
 (`~/code/app` or `/srv/app`; there is no file browser of another machine). That machine's
 Deckhand checks it is a folder there and keeps the project as if you had added it at its own
 window; it is offered only while both Deckhands are new enough. The palette names the machine of
@@ -1395,7 +1397,8 @@ example, work on an app and its API together without moving either source folder
 Select **Dry Docks** in the Bridge to browse the yard. On a phone, scroll past the session
 list to reach the yard, then scroll within the yard to browse docks. Search **Docks** or
 **Templates** by name, folder alias, method, agent or session title. Select a dock to see its
-folders, which writes are live, and the **Resources** and **Tools** counts. **Open →** and
+folders, which writes are live, and the **Resources** and **Tools** counts. The yard is green, and so
+is the bar over a session that is in a dock, with the dock's mark in it. **Open →** and
 **Open session** return to the current or most recently shown open session. Otherwise they
 resume the newest recent session, including indexed pi sessions even when another project is
 selected. Wait for **Loading recent sessions…** to finish. If no sessions are found, **Open →**
@@ -1467,12 +1470,13 @@ your previous tab.
   entries and press Enter to launch the selected app. To run a command you typed instead, choose
   **Run command** explicitly. It runs in the session's folder; its output goes to a log. Keys, clicks and the wheel go to the app while it is on
   screen and nothing else has the keyboard. A drag that starts in the app stays with it until
-  you release the button, even outside the tab. If the app exits, its last picture stays, dimmed,
-  under a bar with **Restart** and **Log**; if it stops drawing, the bar says "No frames for Ns",
-  or "not responding" with **Restart** and **Wait**. The bar's **Inspect** button (or **Inspect
-  app boxes** in the palette) draws the boxes the app reports (its entities, panels…) over it:
-  point at one to see its label, click one to write a comment on it for the agent ([Comments for
-  the agent](#comments-for-the-agent)). While Inspect is on, the mouse over the tab is Deckhand's; keys still go
+  you release the button, even outside the tab. While it runs, the app has all of the tab. If it
+  exits, its last picture stays, dimmed, under a bar with **Restart** and **Log**; if it stops
+  drawing, the bar says "No frames for Ns", or "not responding" with **Restart** and **Wait**.
+  **Show the app's boxes** in the title bar's **⋯** (or **Inspect app boxes** in the palette) draws
+  the boxes the app reports (its entities, panels…) over it: point at one to see its label, click
+  one to write a comment on it for the agent ([Comments for
+  the agent](#comments-for-the-agent)). Until **Stop inspecting**, the mouse over the tab is Deckhand's; keys still go
   to the app. Agents drive it with `app_call` (any method the app offers; they ask it
   with `tab.describe`), `app_input`, `app_events` and `app_screenshot` (see PROTOCOL.md).
 - **To open a Claude tab** (Claude Code in a terminal), pick **New Claude tab** in the **+**
@@ -2024,8 +2028,7 @@ separate notice bar above the active tab whenever messages or asks are awaiting 
 **Strict** permission level) or queued for delivery. The bar shows only safe headers (sender,
 harness, tab, ask or message, byte count, and status—never untrusted message bodies) with per-item
 **Approve** (`peer_approve`, under Strict) and **Drop** (`peer_drop`) buttons on your Mac. Live
-local agent tabs also offer a **Mute peer messages** toggle in the session **Inspector** (for both
-project sessions and Atlas) and **Mute peer messages** / **Unmute peer messages** in the tab's
+local agent tabs also offer **Mute peer messages** / **Unmute peer messages** in the tab's
 right-click menu (`peer_set_mute`), with a **Muted** badge on the tab strip when muted. In a paired
 browser, peer notices and mute state appear read-only (**Manage on Mac**).
 
@@ -2653,10 +2656,22 @@ why switching is disabled; the browser doesn’t list the other checkouts.
 
 ## The Changes tab
 
-What a session changed in its git checkout, and what to do about it. In the IDE, the
-Changes controls belong to the active diff, not the Explorer. Select a file to see its
-changes. **Draft commit message…** lets you prepare a message before staging; **Commit**
-becomes available when files are staged and the message isn't blank.
+What a session changed in its git checkout, and what to do about it.
+
+In the Mac window, the IDE's **Changes** lists the changed files under **Staged**, **Unstaged** and
+**Untracked**. Click one, or go through them with **↑** / **↓**, and its diff is shown in the big area
+to the right, always in the same Changes tab; **Enter** shows the chosen one again. The keyboard stays
+in the list. A partly staged file is listed twice, once for each half. A binary or credentials file
+says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row, and
+the commit message is under the list.
+
+With no session of this Mac on screen, choosing a file goes to an open session of that folder. If the
+folder has none, the file also opens in an editor tab, beside the Changes tab, and both stay open. When
+only deleted, binary or credentials files changed, the big area asks you to open one of the folder's
+files in the Explorer or start a session there first.
+
+**Commit** becomes available when files are staged and the message isn't blank. The rest of this
+section is about the Changes tab in a browser.
 
 - **To open it**, click **Changes** on the IDE's checkout line ([The Files tab](#the-files-tab)),
   run **Show changes** from the palette or pick View › Show changes. One Changes tab per session
@@ -2730,7 +2745,7 @@ The rail has eleven sections: **Workspace** (**Appearance**, **Inspector**, **No
 **Sessions & files**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
 **Atlas & automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
 Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnesses** for
-templates and defaults; **Tool library** for skills and Crew; **Machines** for Web & Phone; or **Safety** for agent
+templates and defaults; **Tool Library** for what is on in each project; **Machines** for Web & Phone; or **Safety** for agent
 access and mods. The search box on top searches every setting by its label and section
 names and jumps straight to matching sections. **Instructions** edits the file in the same editor
 as an editor tab (one document, never a second copy), in Settings’ place: **‹ Instructions**
@@ -2801,17 +2816,24 @@ list only your global harness files. A project’s own, such as its
 
 #### Assign tools
 
-- **From Settings:** open **Tool library** (also **View › Tool library** or the command
-  palette). Pick a skill, Crew profile, prompt or extension. Under **Where it applies**,
-  check the projects you want and choose **Save projects**. Search for any project by name.
-  **All projects** turns on the library default, including for future projects. **Only the
-  projects I choose** turns it off. Changing the default asks first. Projects you turned
-  on will follow the new **All projects** default. Returning a switch to the library default
-  clears that project’s choice, except when overriding a setup template.
-- **From a project:** open **Tools**, or **Project settings → Instructions & tools** below
-  **Harnesses**. Turn a tool on or off here, or choose **Add from library…** to turn
-  several on together. **… → Use library default** removes this project’s choice. **Where
-  else it’s on** shows the other projects. **Library** opens global settings.
+A tool is on or off by default. Chats and each project can have it otherwise. **Default** beside
+a switch means it follows the default; **Set here** means it was chosen for that place. The arrow
+beside **Set here** takes it back to the default.
+
+- **Everywhere:** open **Settings → Tool Library** (also in the **View** menu and the command
+  palette). **By tool** lists every skill, subagent, prompt, extension, MCP server and plugin, with
+  how many places it is on in. Choose one to see a switch for the default, for Chats and for every
+  project. **On everywhere** and **Off everywhere** change the default and all of them;
+  **Back to default** drops what was set for each. **By project** is the other way round: choose
+  **Defaults**, **Chats** or a project, and switch its tools.
+- **In one project:** choose the wrench above the work, or **Tools…** in **Project settings**. It shows
+  that project’s tools and no other’s. What is off is under **From the library**: choose **Add**.
+  Press a tool’s name to see why it is on or off. **Tool Library** opens the page above.
+
+A switch that can’t be used says why, such as **Locked** or **Not allowed here**. A skill or subagent
+made for some projects only has **Who gets it…** in place of a default. Atlas has what is on by default.
+To make, edit, copy in or remove a tool, choose **Add and edit tools** at the top of the list, or
+**⋯** at the top of a tool’s own page.
 
 A batch is one change (`catalog_set_activations`); **Undo** reverses it (`ledger_undo`).
 **Existing Off choices now take effect** when you start a new agent, including choices
@@ -2822,8 +2844,8 @@ in every project.
 
 **Only what Deckhand assigns** (`catalog_set_policy`) is an opt-in isolation policy, off by
 default, that hides unmanaged user customizations at launch while preserving sign-in and
-session history. Turn on the library default in **Tool library**, or set **Inherit / On / Off**
-per project in **Tools**. Toggling it updates running-tab reload/restart bars and can be
+session history. Turn it on for every project in **Tool Library → By project → Defaults**, or
+per project in **Tools**, at the end of the list. Toggling it updates running-tab reload/restart bars and can be
 reversed with **Undo**. What each harness isolates (and its CLI limits):
 
 - **pi:** passes `--no-skills --no-prompt-templates --no-mcp` on non-Atlas tabs, hiding
@@ -2846,19 +2868,11 @@ reversed with **Undo**. What each harness isolates (and its CLI limits):
   is on, Deckhand stops linking `~/.gemini` skills and rules into managed profiles (applies
   library-wide across projects; in-place user folders such as `~/.gemini` are never modified).
 
-**Filter** by harness or by **Library**, **Project only**, **Off by default** or
-**Set differently in a project**.
-In project tools, **Show** also offers **On here** and **Off here**.
+In **Add and edit tools**, narrow the list by agent, or to **Library**, **Project only**,
+**Needs review** or **Archived**.
 
-Check **Compare projects** before starting work. It opens with **Only differences**
-selected; you can filter **Projects**, **Dry Docks** or
-**Overrides**, trace one item, or select a cell to edit a registered project. The command palette’s
-**Compare projects’ tools** opens the same comparison. On a phone, pick an item instead
-of scrolling a wide table. **Why is it on?** shows the steps that determined the result.
-
-**On here** is a choice, not evidence of a running tab. **Loaded** means Deckhand has
-confirmation. **Reload to use**, **Restart to use**, **Not running here** and **Not checked**
-explain the other states. **On for new pi tabs** sets a pi extension’s default.
+A switch is a choice, not evidence of a running tab. **Loaded** means Deckhand has
+confirmation. **Reload to use** and **Restart to use** say what a running tab still needs.
 **MCP servers** and plugins belong to the account that lists them; **Open settings file**
 opens the source at the Mac. Listing a server doesn’t prove it’s connected. **Mods** affect
 Deckhand itself: use **Turn on**, **Turn off** or **Edit files**, not project switches. **Turn
@@ -2871,7 +2885,7 @@ for pi or Claude Code). Choose **Save to**. A skill made for a project is saved 
 library and limited to that project. A project Crew profile lives in `.deckhand/agents/`.
 Library prompts live in `<notes root>/instructions/prompts/<name>.md` and project prompts
 live in `<project>/.deckhand/prompts/<name>.md`; both belong to your Deckhand library,
-can be turned on or off per project under **Where it applies**, and are delivered at launch
+can be turned on or off per project, and are delivered at launch
 to pi (`--prompt-template`) and Claude Code (staged plugin `commands/`). Prompt files placed
 directly in pi’s `prompts/` or Claude Code’s `commands/` folders remain read-only discovery
 and can’t be turned off per project in Deckhand. Choose **Edit** after creating one. Creation
@@ -2890,8 +2904,7 @@ returns to editing. Look in **More…** when space is tight. The status bar show
 column, language and encoding. **Save** (⌘S) keeps the file open. Skills and Crew still
 check the file for conflicting changes before saving. If the read fails, **Retry** reads the same file;
 any previous successful read is shown read-only. Resolve a change made in another editor
-before saving. Large files open in the full editor. **Back to Tool library** returns to the
-selected item; **Done** closes Settings.
+before saving. Large files open in the full editor.
 
 **Harnesses** changes which harnesses can use the definition. **Edit → Limit** also lets
 you restrict it to named repositories and their linked worktrees. A limit is written in
@@ -2900,11 +2913,11 @@ review. Select **All projects** or **All harnesses** explicitly to remove that l
 A project profile stays in its own project. Save skill content and limits separately;
 Crew saves the prompt, profile and limits together.
 
-A browser or phone can compare, trace and preview. **At your Mac · _host_** marks changes
+Tools are switched only at the Mac that Deckhand runs on; from another machine you can look at them.
+**At your Mac · _host_** marks changes
 that require the named Mac. Available project files still open through Files, including
 **Create** when offered. If the host permits skill proposals, **New skill…** is saved as
-an agent write under its Safety dial. On a phone, tap an item, then **Where it applies**;
-close the sheet and use **‹ Tool library** to return to the list.
+an agent write under its Safety dial.
 
 - **Every control runs what it ran before**: the same action as its row in the palette
   or the menu bar, with the same confirmations. The page adds no settings of its own.
@@ -3034,8 +3047,8 @@ updates. On a phone, the list and the details are separate pages; tap **‹ Harn
   **Setup templates** manage tool choices. Each setup first says how this project follows
   it: **Live** (its later edits apply; **Synced** or **Sync pending**) or **Pinned** (one
   revision), then what each choice would do here. **Apply · Live**, **Apply · Pinned**,
-  **Sync … Live projects** and **Unlink project** sit together below that. **Project settings → Instructions & tools** has
-  the same files and switches as Project tools.
+  **Sync … Live projects** and **Unlink project** sit together below that. **Project settings** says how
+  many tools the project has, and **Tools…** opens them.
 - **Install & updates.** Review the command before **Copy command**, **Install** or **Update**.
   Setup opens to show a running install. **Check again** refreshes the checklist. **More** also
   opens the **Setup checklist…**, **Reload all pi tabs**, **Restart all Claude Code tabs…** or
@@ -3087,14 +3100,38 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
 
 - **Guardrails** (`guardrails`, on by default): your ask/block rules on shell commands (config
   files: `~/.pi/agent/extensions/guardrails/config.json`, a project's
-  `.pi/guardrails.json`; with no rules nothing asks), read-only sessions enforced (blocks `edit`,
-  `write`, background shell tools, and mutating `bash` commands), secret-looking
+  `.pi/guardrails.json`; with no rules nothing asks), read-only sessions enforced (files change
+  only in the session's scratch folder; no background shell tools), secret-looking
   strings redacted from tool output, file reads included: the agent sees `[REDACTED]` where a key
   or token is. So that a file it read is never saved with the marker in place of the real value,
   a write or edit carrying `[REDACTED]` is refused once something was redacted in that session.
-  In a read-only session (`PI_KIT_READONLY=1`, read-only subagents and jobs), shell commands are
-  checked by an accident guard (not a sandbox), and every refusal names the reason in parentheses
-  (and fails closed on syntax the scanner cannot parse with confidence):
+  In a read-only session (`PI_KIT_READONLY=1`, read-only subagents such as the reviewer), pi's
+  `write` and `edit` are refused, and the operating system limits each `bash` command, and
+  everything it starts, to writing files in the session's scratch folder: macOS's `sandbox-exec`,
+  or `bwrap` (bubblewrap) on Linux where it is installed, not setuid, and allowed to work. Reading,
+  the network and running programs stay as they are. A refused write fails as `Operation not
+  permitted` (`Read-only file system` on Linux) with a note that writes are only allowed under
+  `$DECKHAND_SCRATCH`. So builds and tests need their output there (`-out:"$DECKHAND_SCRATCH/x"`),
+  and so does `mktemp` on macOS (`mktemp "$TMPDIR/x.XXXX"`); npm's cache is there too, so `npx`
+  works. On macOS a command also can't `open` an app, file or link, send Apple Events
+  (`osascript` telling an app what to do) or change preferences (`defaults write`). On Linux it
+  sees only its own processes, what it leaves in the background ends with it, and `/run/user` is
+  empty but for the socket of your `ssh` agent, when `SSH_AUTH_SOCK` names one there.
+  This stops an agent's mistakes and careless commands. It is not a sandbox for hostile code. Not
+  covered:
+  - what a program that already runs does when asked: a tmux or Docker server, Deckhand itself,
+    Linux system services;
+  - on macOS, stopping the user's other processes (`kill`), and two kinds of temporary files outside
+    the scratch folder, `/private/var/tmp/sh-thd-<number>` from bash and `/private/tmp/diff.<letters>`
+    from Apple's `diff` command: those programs always use these names, so any command may make,
+    change or remove files named so;
+  - reading files, the network, and other machines.
+
+  Before a command runs, a check of its text (an accident guard, not a sandbox) refuses what acts
+  elsewhere: `git push`, `sudo`, `scp`, `rsync` to a host, changes through `ssh`, and syntax it
+  cannot parse. Where the system can't limit commands (another system, no working `bwrap`, a `bash`
+  tool of another extension), the session says so once and that check alone decides, as below. Every
+  refusal names the reason in parentheses:
   - **In scope:** output redirections to a file (other than `/dev/null`, `/dev/stdout`,
     `/dev/stderr`, and fd duplications like `2>&1`); mutating command words (also behind
     transparent wrappers); `git` subcommands per the read-only/mutating rules; in-place flags
@@ -3108,22 +3145,22 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
     `tar`, `make`, package managers, `docker`, `kubectl`, editors); input the guard cannot see
     (script files, stdin into groups/compounds, `<` file or process-substitution stdin into a
     shell, plain `$VAR` command words); and interpreters (`python3 -c`, `node -e`, `ruby -e`).
-  - **Scratch folder:** a read-only pi session gets its own folder,
-    `$TMPDIR/deckhand-scratch/<session-id>` (mode 0700, made when the session starts), as
-    `DECKHAND_SCRATCH` in its shell environment. There, output redirections and `mkdir`, `rm`,
-    `touch`, `tee` and `cp` of plain files (no `-r`, `-R`, `-a` or `-P`; no `mv`) are allowed
-    when every path is under that folder: written as `$DECKHAND_SCRATCH/...`,
-    `${DECKHAND_SCRATCH}/...` or the folder's literal path, with no `..`, no glob, no `{ }`, no
-    `$'...'` quoting and no symlink leading out of it, and not run through `xargs`, `parallel`,
-    `find -exec` or `fd -x`. It holds only in the command's own shell, never in text another
-    shell runs (`bash -c`, `eval`, `ssh`, a heredoc fed to a shell), and not for a command that
-    sets, unsets or exports `DECKHAND_SCRATCH` (or mentions it other than as
-    `$DECKHAND_SCRATCH`) or touches `IFS`. `rm` of the folder itself is refused. A refused write
-    says where scratch files go. The reviewer, researcher and simplifier subagents are told to
-    keep scratch files there. Everything else stays blocked. Folders not used for 7 days are
-    removed when a later read-only session starts; a session whose folder is gone gets it back
-    at its next command. Interpreters and scripts (including one written to the scratch folder
-    and then run) can still write anywhere: the read-only guard is best effort, not a sandbox.
+  - **Scratch folder:** every pi session and subagent gets its own folder,
+    `$TMPDIR/deckhand-scratch/<session-id>` (mode 0700, made when the session starts;
+    `/tmp/deckhand-scratch-<uid>/<session-id>` when `$TMPDIR` is long, as macOS's is), as
+    `DECKHAND_SCRATCH` and `TMPDIR` in the shells its agent runs. Where the
+    system can't limit a read-only session's commands, it may write there with output redirections
+    and `mkdir`, `rm`, `touch`, `tee` and `cp` of plain files (no `-r`, `-R`, `-a` or `-P`; no
+    `mv`), when every path is written as `$DECKHAND_SCRATCH/...`, `${DECKHAND_SCRATCH}/...` or the
+    folder's literal path, with no `..`, no glob, no `{ }`, no `$'...'` quoting and no symlink
+    leading out of it, and not run through `xargs`, `parallel`, `find -exec` or `fd -x`. It holds
+    only in the command's own shell, never in text another shell runs (`bash -c`, `eval`, `ssh`, a
+    heredoc fed to a shell), and not for a command that sets, unsets or exports `DECKHAND_SCRATCH`
+    (or mentions it other than as `$DECKHAND_SCRATCH`) or touches `IFS`. `rm` of the folder itself
+    is refused. A refused write says where scratch files go. Interpreters and scripts can still
+    write anywhere there. The reviewer, researcher and simplifier subagents are told to keep
+    scratch files in the folder. Folders not used for 7 days are removed when a later session
+    starts; a session whose folder is gone gets it back at its next command.
   `/guardrails` lists the rules.
   It also smooths tool calls the agent sends together in one message (in subagent workers too, and
   even when pi-kit's guardrails rules apply instead): a `read` of a file that a `bash` call in the
@@ -3391,15 +3428,11 @@ harness’s profile (`cross_harness_collision`).
 ### Machines
 
 **Machines over SSH** (on by default) shows other machines' sessions over `ssh`. Turn it off and
-Deckhand keeps no link to any machine, and the section says *Machines over SSH is off* with
-**Turn on**: your machines are kept. Until you add a machine nothing happens: no `ssh`, no process. **Your machines** lists each one you added
-with what is wrong and what to do in plain words, or its status (*Online* and its Deckhand
-version); point at it for its ssh address and ssh's own words. Its button is the sidebar's:
-**Connect** tries now, **Log in…**, **Take back** takes it from whoever showed it last, and so on.
-**Rename…** opens the page's name field. The **×** removes it after you confirm: nothing on it is
-deleted, and its sessions keep running there. **Add a machine…**: type `user@host` or a name from
-`~/.ssh/config` in the page's field, then Enter (a pasted `ssh me@nuc.local` or
-`ssh://me@nuc.local` works too). Deckhand runs your own `ssh` with your `~/.ssh/config` (never
+Deckhand keeps no link to any machine; your machines are kept. Until you add a machine nothing
+happens: no `ssh`, no process. **Open Machines** leads to the window where you see, add, rename and
+remove them ([Work on another machine](#work-on-another-machine)). To remove one asks first: nothing
+on it is deleted, and its sessions keep running there. An address can be pasted as
+`ssh me@nuc.local` or `ssh://me@nuc.local` too. Deckhand runs your own `ssh` with your `~/.ssh/config` (never
 edited), without prompts (`BatchMode`), and starts that machine's Deckhand there. The newest
 connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed from
 <this Mac>** with **Take Back**; its sessions keep running either way. A remote machine can never
@@ -3420,12 +3453,6 @@ here (a page's question in a browser tab's bar, a download, a popup, a mod's pro
 holder to keep), or switch this Mac to its previous core: its machine **Update** still hands this
 Mac's sessions over to the new core. A browser you paired can't do any of these either. Allow only
 machines you trust as yourself.
-
-**In the Settings dialog** (**Machines & SSH**) each machine has **Connect** (**Reconnect** once
-it is online), **Log in** when it needs you to log in, **Open page…** (a port on that machine,
-digits only, then **Open**; off while the machine is offline) and **Remove** (it asks first).
-When **Update** is offered, its tooltip explains that it installs this Mac’s version there while
-the remote sessions keep running. These controls are this Mac's alone: in a browser they show disabled.
 
 #### Web access
 
@@ -3815,25 +3842,24 @@ when the build session finishes").
 - **To switch to or from Atlas**, click **Atlas** on The Bridge or press ⌘J (pressing ⌘J again
   returns to your previous session). From ⌘K you can also go straight to a section: **Atlas:
   Chat**, **Atlas: Inbox**, **Atlas: Memory**,
-  and **Atlas: Activity & Audit** (the Ship's Log); **Atlas: Instructions & Skills**, **Atlas: Mods** and
+  and **Atlas: Activity & Audit**; **Atlas: Instructions & Skills**, **Atlas: Mods** and
   **Atlas: Jobs** open those sections too. Selecting any project or session in the navigator
   switches straight back to it.
-- **The Control Center**: Atlas is one violet-accented page with **← Back** and four tabs:
-  **Chat** (Atlas's own pi terminal, or **Start Atlas**), **Inbox**, **Memory**, and **Ship's Log** (the change ledger: who made each change,
-  **Undo**, confirmed Mac-only **Undo since**, and **Restore** for dismissed items). Mods, Tools,
-  Settings and Jobs are managed in **Settings** and the main workspace rather than duplicated
-  inside Atlas. On a phone the sections are a strip of short names over one section. Files you
-  open from Atlas open as ordinary tabs of its Home session, which keeps its own tab strip and
-  split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the active tab, never Atlas itself).
-- **Tabs opened in Atlas** follow the four sections in its tab bar: files and Markdown previews,
-  files Atlas shows you (`desk_show`), shells and browser pages. Click one to show it in place of
-  the section, its **×** to close it, or a section to go back. The tab in front keeps its own
-  tools above the page (**Source**, **Keep open**, **Send comments**, **Reload**), and closing a
-  page with unsent comments asks first. Clicking a tab or a section brings Atlas's session to the
-  front: if Atlas never started since Deckhand opened, that starts it (nothing is sent to it).
-  Atlas has no IDE, so nothing opened in it is kept there; a workspace saved by an older Deckhand
-  with Atlas files in its IDE brings them back in this strip.
-- **Files opened from Atlas**: clicking `USER.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `worker/main.js`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
+- **One bar for all of Atlas**: whether you are in its chat or on one of its pages, the same violet
+  bar is at the top, with **← Back to your work**, its name and **Chat** (Atlas's own pi terminal),
+  **Inbox** (with how many decisions wait for you), **Memory** and **Activity & Audit** (who changed
+  what, **Undo**, confirmed Mac-only **Undo since**, and **Restore** for dismissed items). Mods,
+  Tools, Settings, Jobs and [Services](#services) are not part of Atlas and have pages of their own.
+  On a phone the sections are a strip of short names over one section.
+- **Tabs opened in Atlas**: files and Markdown previews, files Atlas shows you (`desk_show`), shells
+  and browser pages are ordinary tabs of its session, with split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W
+  closes the active tab, never Atlas itself). A strip of them is under the bar once there is one;
+  **Chat** in the bar goes back to the terminal. The tab in front keeps its own tools above the page
+  (**Source**, **Keep open**, **Send comments**, **Reload**), and closing a page with unsent
+  comments asks first. If Atlas never started since Deckhand opened, going to its chat starts it
+  (nothing is sent to it). Atlas has no IDE, so nothing opened in it is kept there; a workspace
+  saved by an older Deckhand with Atlas files in its IDE brings them back in this strip.
+- **Files opened from Atlas**: clicking `USER.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `worker/main.js`, or a job definition opens the file as a regular editor tab right in Atlas's tab strip—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
@@ -3856,8 +3882,7 @@ when the build session finishes").
   Atlas's terminal says so and its next start resumes the old conversation where it was.
 
 ### The Atlas tabs
-The Control Center's sections, in detail. **Ship's Log** is
-Activity & Audit; **Tools & Instructions** and **Mods** are the same views as in Settings.
+What is in each, in the order of the bar.
 
 Every Atlas section loads its sections from a separate core without blocking the window, showing **Loading…** while waiting for a reply and a short error (keeping any rows already loaded) with **Refresh** (or **Search** / clicking a hit in Memory Search) to retry if a load fails or times out. After you change a row (approve, dismiss, restore, turn on or off, undo), its buttons show **Updating…** and take no further clicks until the refreshed data arrives.
 
@@ -3924,7 +3949,7 @@ These settings apply beyond Atlas. Choose what you want to change:
   without project restrictions, not project-only agents.
 - **Which skills are available:** [Settings → Tool library → Skills](#skills). Review changes
   to sibling files before trusting them individually (`skill_trust_assets`) or together
-  (`skills_trust_all`). [Compare projects](#assign-tools) to check exceptions.
+  (`skills_trust_all`). See [where each is on](#assign-tools) in the Tool Library.
 
 **What can change without approval?** With **Permission level** on **Free** (in **Settings → Safety**), Atlas
 and local pi tabs can make customization changes directly. **Balanced** and **Strict** queue
@@ -3962,7 +3987,7 @@ hash. **Mods may hide rows** is off by default. For harness changes, use
 ask first. See [Atlas customizations](ATLAS.md#6a-memory-and-customizations) and
 [harness overlays](HARNESSES.md#6a-harness-rule-overlays) for safeguards and limits.
 
-#### Ship's Log (Activity & Audit)
+#### Activity & Audit tab
 The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**
 (`ledger_undo`) to reverse a change or **Undo since…** to undo a series of changes after
 confirmation. **Undo since…** skips project harness settings. Undo those changes individually
@@ -4022,7 +4047,8 @@ In short, Atlas can:
 - open **peer Pi tabs** behind your view (`pi_tab_open`, `pi_tab_status`, `pi_tab_send`,
   `pi_tab_close`), as any pi tab can: in any of this Mac's projects or a git worktree of one
   (never inside `.git`), each a fresh session it can monitor and prompt even if you watch or type
-  in it (once you type or prompt in a peer tab, only you can close it; switching it to another
+  in it; its background shells and subagents count as work, so it is not reported idle while they
+  run (once you type or prompt in a peer tab, only you can close it; switching it to another
   conversation with `/resume` or `/new` detaches it from the coordinator); a peer tab cannot open
   peers of its own;
 - tell you **what happened while you were away**, from the bell's entries (`desk_events`);
@@ -4073,8 +4099,8 @@ and says so.
 Use **Jobs** in a project (palette: **Show jobs**) or **All jobs** in the Bridge. Job notes
 live in `<main folder>/jobs/`. Choose **New job…** to open the [job sheet](#the-job-sheet).
 **Pause all jobs** / **Resume all jobs** affects the named host, including jobs outside your
-current filters. Other machines are unaffected. On the desktop All jobs page, this control sits
-below the list. Hover over a shortened host name to see it in full. See **Settings › Job defaults** for limits.
+current filters. Other machines are unaffected. On the desktop All jobs page, this control is at
+the top, beside **New job** (**Pause all**, **Resume all**). Hover over a shortened host name to see it in full. See **Settings › Job defaults** for limits.
 
 **Other machines' jobs** run on their own machine, on its schedule, even while this Mac sleeps.
 They are listed after this Mac's, under each machine's name (greyed while it is not online, with its
@@ -4088,32 +4114,28 @@ Mac's name, *this Mac*, and their count. Click a machine's header (this Mac's to
 group folds. On the desktop All jobs page, machine headers appear only when jobs from more than one
 machine are listed.
 
-On desktop, **All jobs** keeps the Bridge on the left. The next column lists jobs by machine
-and owner. Search by job, owner, host or folder, use **Running**, **Attention** or **Paused**,
-or choose **Filter by owner** beside the search box. **Attention** includes broken notes,
-failed runs and jobs waiting for you. Select a local job to see its name, status and schedule
-in plain words (*Daily at 09:00*), with **Run now** or **Stop run**, **Pause job** or **Resume
-job** and, on the Mac, **Edit** beside it, then its **Overview**, **Runs** and **Note**. When a
-run finishes with **Needs you**, a **Needs you** callout appears at the top with the flagged items
-and three actions: **Ask Atlas** (opens Atlas with the run's context prefilled so you can discuss
-or act on it), **View output** (renders the run's report inline on the Jobs page) and **Mark
-handled** (clears the waiting status while keeping the run history). **Overview**
-shows the steps, then the schedule (with **Enabled**), the workspace, the run settings and the
-latest run (with **View output**). **Runs** lists each run's time, result, duration, cost (when the run had one) and
-headline; click any run (or **View last output**) to read its markdown output right inside the Jobs
-page without leaving to an editor tab. A schedule the words can't describe exactly stays as written. The job's **⋯** menu has
-**Edit as note…** (opens the raw note inline in the Jobs editor; **View job…** on web), **Reassign
-owner…** and **Delete job…**.
+On desktop, **All jobs** lists the jobs by machine, each with its schedule, its owner and how it is
+doing. Search by job, owner, host or folder, use **Running**, **Attention** or **Paused**, or
+choose an owner under them. **Attention** includes broken notes, failed runs and jobs waiting for
+you. Select a job of this Mac to see it beside the list: its name, status, schedule in plain words
+(*Daily at 09:00*), owner and folder, with **Run now** or **Stop run**, **Edit**, and buttons to pause
+or resume it, edit it as a note, change its owner and delete it (hover over one to see what it does).
+A schedule the words can't describe exactly stays as written.
 
-On the Mac you edit a job right there: **Edit**, or **Edit note** on the **Note** tab, turns that
-same column into the job's form, the cursor in **Name**, with **Save** and **Cancel** at the top;
-**Edit as note** in it shows the whole note as text. After **Save** or **Cancel** the details come
-back. **New job** uses the same space. The form holds the window while it is open, as a sheet
-does: **⌘S** saves it and **Esc** cancels it, and a click anywhere outside it (another job, **Back**,
-the sidebar) closes a form you haven't changed, or asks before discarding your changes (**Keep
-editing** returns to the form; nothing else happens until you choose). While it has unsaved
-changes Deckhand refuses to quit and tells you to save or discard them first. Editing loads
-the complete saved definition, never the shortened list preview. **Back** returns to the desk without changing your sidebars. Folding lasts until Deckhand quits.
+When a run finishes with **Needs you**, a **Needs you** callout appears at the top with the flagged items
+and three actions: **Ask Atlas** (opens Atlas with the run's context prefilled so you can discuss
+or act on it), **View output** (shows the run's report on the Jobs page) and **Mark
+handled** (clears the waiting status while keeping the run history).
+
+**Overview** shows when it runs next (with a switch for its schedule), how the last run went (with
+**View output**), the steps from the first to the last, and the main settings. Click a step to edit
+it. **Runs** lists each run's time, result, duration, turns, tokens, cost and headline; click one to
+read its output under the list, with how each of its steps ended when it had several.
+
+**Edit** opens the job in the room of the whole page, and **New job** opens the same form in a
+dialog: see [the job sheet](#the-job-sheet). **Cancel**, **Esc** or **Jobs** at the top goes back,
+and asks before it discards changes. What you typed is still there when something else covers the page
+and you come back to it. Editing loads the complete saved definition, never the shortened preview.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
@@ -4145,55 +4167,45 @@ Use **View last output** (or click a run) to read the report inline. **Clear fil
 ### The job sheet
 
 On the Mac, **New job…** (including from **⌘K**) opens the job form directly. To change a job,
-choose **Edit** in its details in All jobs (the form takes the place of the details: **Save job**,
-**Cancel**, or **Edit as note** for the whole file; leaving it with changes asks first) or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
+choose **Edit** in its details in All jobs (**Edit as note** in it opens the whole file in an editor
+tab) or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
 job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
-complete note. The full form, note preview
-and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
+complete note. On a phone, manage existing jobs.
 
-- Enter a **Name** and describe the task under **Steps**. The default **Manual** schedule
-  runs only when you choose **Run now**. Steps are edited as code: line numbers, folding, **Wrap** (⌥Z),
-  **Find** (⌘F) and several cursors (⌘D), as are a service's text, Atlas's notes, shared instructions
-  and a handoff note. Choose **Create**, or **Save** for an existing job.
-  **Cancel** asks before discarding edits. If the note changed on disk, the form keeps your draft.
-- **Belongs to** (a project, Atlas, Chats or Standalone: click it to choose); **Runs in** (the run folder,
-  which defaults to the owner's folder). Select an owner before overriding the folder for a new
-  job. Changing an existing job's owner leaves its run folder alone.
-- **Schedule**: choose a **Repeat** preset or choose **Edit** beside **Custom schedule** to enter a cron line, `every 30m` or `at 2026-11-03 09:00`.
-  **Every N hours** takes a count. **Daily** and **Weekdays** take a time (`HH:MM`).
-  Changing the field shows the next run or explains the error.
-- **Model**: type part of the name to filter configured models, or enter `provider/model`
-  and choose **Use custom** (**Pick…** opens the list). Then choose **Thinking**.
-  Leave it blank for pi's default.
-- **Access** (read or full) and **Notify** (always, attention or never).
-- **Enabled** is under **Schedule** when editing an existing job. New jobs start enabled.
-- **Advanced** (**Show** beside it): active hours, max cost,
-  timeout, max turns, touches (comma-separated paths; quote a path that holds a comma,
-  as in `"src/a,b", docs/`), worktree, and the scripts' and handoff's settings:
-  - **Script timeout** (`script_timeout`, default 5m, for each script step) and **Script env**
-    (`script_env`: the names of the environment variables the scripts get from Deckhand's
-    environment, comma-separated, as in `WIZ_CLIENT_ID, WIZ_CLIENT_SECRET`). Only names: a value
-    is never in the note, and the sheet never shows one.
-  - **Max sessions** (`max_sessions`, 1 to 20, default 5) and **Handoff model** (`handoff_model`:
-    pick a model, type a custom ID or leave it blank for pi's default).
-
-  The form checks your changes as you type and shows each step’s available placeholders.
-  The parser reports errors such as:
-  a `## Handoff` with neither a script nor a prompt, a handoff and a prompt with `access: read`
-  (the agent could not write its items), `max_sessions` past 20, a misspelled model.
-- **Steps** lists the job's [steps](#steps) in the order they run, one card each: its number and
-  kind (*1. Script*), an optional **Name** (letters, digits, `_` and `-`, not only digits, once in
-  the job; not `prev`, `out`, `script_output`, `key`, `folder`, `title` or `item_file`), a **⋯**
-  menu with **Move up**, **Move down** and **Remove step**, and its text: a **Script**'s command (several lines are fine; no
-  ```` ``` ```` lines: the sheet writes the fence), a **Prompt**'s, a **Follow-up**'s or the
-  **Handoff**'s text. Choose **Add step**, then **Script**, **Prompt**, **Follow-up** or
-  **Handoff**. A new job starts with one Prompt. Keep a Handoff last.
-  A script and prompt without names run script first; name a step to run them in another order.
-- **Preview note** checks the fields and shows the Markdown that the form generates.
-  **Edit as note** lets you edit that Markdown. **Back to form** keeps those changes.
-  For an existing job, **Open in Editor** opens the saved note in an editor tab instead.
-  **Run history** shows the latest runs without leaving the form.
-- **Create** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
+- The **name** is at the top, with **Cancel** and **Save** (or **Create job**; **⌘Return** does the
+  same). On the left are **Settings** and, under them, the job's [steps](#steps) in the order they run.
+  What you choose there is beside it.
+- **Steps**: each has its number, its kind and its name, or its first line. Its text has the rest of
+  the window, as code: line numbers, **Wrap** (⌥Z), **Find** (⌘F) and several cursors (⌘D). Write a
+  **Script**'s command alone, without ```` ``` ```` lines: Deckhand writes the fence. Under a prompt is
+  what it can say in braces, such as `{prev}` for the output of the step above.
+- **Add step** offers the kinds that can be added, each with what it does: **Prompt**, **Script**,
+  **Follow-up** (once there is a Prompt) and **Handoff** (one, always the last). A job has at most 12
+  steps; a new one starts with one Prompt.
+- Over a step's text are its **name** (optional: letters, digits, `_` and `-`, not only digits, once in
+  the job; not `prev`, `out`, `script_output`, `key`, `folder`, `title` or `item_file`) and buttons to
+  move it up or down, duplicate it and remove it. **Undo** under the steps puts the one you removed last
+  back. **⌃⌥↑** and **⌃⌥↓** go to the step above or below; with **⇧** they move this one there.
+  A Script after a Prompt gets a name (*script*) when none of the steps has one: without it, the
+  Script would run first.
+- **Settings › When it runs**: a **Schedule** from the list, or **Another schedule** to type a cron line,
+  `every 30m` or `at 2026-11-03 09:00`; **Active hours**; and **Enabled**, for a job there is already. A new
+  job runs only when you choose **Run now**, until you give it a schedule.
+- **Where it runs**: **Belongs to** (a project, Atlas, Chats or Standalone), **Runs in** (the run folder,
+  which defaults to the owner's folder in a new job; **Browse…** chooses one) and **Touches**
+  (comma-separated paths; quote a path that holds a comma, as in `"src/a,b", docs/`). Changing an
+  existing job's owner leaves its run folder alone.
+- **What it may do**: **Access** (read only or full), **Notify** (always, needs attention or never) and
+  **Model** (`provider/model`, or blank for pi's default). A job with a script also has **Script
+  environment** (`script_env`: the names of the environment variables the scripts get from Deckhand's
+  environment, comma-separated, as in `WIZ_CLIENT_ID, WIZ_CLIENT_SECRET`; only names, a value is never
+  in the note), one with a handoff has **Handoff model** (`handoff_model`).
+- **Limits**: **Timeout**, **Max turns**, **Max cost**, **Script timeout** (`script_timeout`, default 5m,
+  for each script step) and **Handoff sessions** (`max_sessions`, 1 to 20, default 5).
+- What is not right is marked at its step or at **Settings**, and saving takes you to it: a step without
+  text, a heading such as `## Script` inside a step's text, a `{name}` of a step that has not run by then,
+  a handoff after a prompt with read-only access (the agent could not write its items), a misspelled model.
+- **Create job** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
   form shows, the title and the steps, and of those only what you changed (other settings, such
   as `run_agent`, any text of yours outside the steps, and `## Recent runs` stay as they are, in
   their order). A step you did not change keeps its text and heading as written (a `## Check`
@@ -4204,21 +4216,18 @@ and live schedule checks run on the Mac named in the sheet. On a phone, manage e
   with its section; an empty `## Prompt` or `## Handoff` the note had goes. Only when you move
   steps into another order than the note's are the steps written again, together, in the list's
   order, where the first one was. A job of at most one script, one prompt and one handoff, as jobs
-  were before steps, lists them in the order they run (script, prompt, handoff), may not be put
-  in another order while no step is named (it would not run in it), and is saved as it is
+  were before steps, lists them in the order they run (script, prompt, handoff), and is saved as it is
   written until you add or name a step (then they are written in the list's order, the order
-  they then run in). Use **Open in IDE** for a note the form cannot represent: two `## Handoff` sections, or
+  they then run in). Use **Edit as note** for a note the form cannot represent: two `## Handoff` sections, or
   both a `## Script` and a `## Check` (the form could not tell which one you mean), a
   `## Recent runs` between two steps, or more than 12 steps. A `summary:` of its own stays too;
-  one that was the title follows the name. When a run or another editor changed the note while the sheet was open, Save is refused:
-  the sheet keeps your draft and says why. Copy any changes you want to keep before choosing
-  **Reload** to read the latest revision. **Cancel** (Esc), **Reload** and **Open in Editor**
-  ask before discarding edits. Save or discard changes before quitting. **⌘S** creates or saves
-  the job.
+  one that was the title follows the name. When a run or another editor changed the note while the form was open, saving is refused:
+  the form keeps your draft and says why. Copy any changes you want to keep before choosing
+  **Load the note again** to read the latest revision.
 
 ### A job is a note
 
-The [job sheet](#the-job-sheet)'s **Create** (and Atlas's `job_create`) writes a note in the
+The [job sheet](#the-job-sheet)'s **Create job** (and Atlas's `job_create`) writes a note in the
 jobs folder (`<main folder>/jobs/`):
 
 ```markdown
@@ -4698,7 +4707,7 @@ On the Mac, type a machine name to connect, log in or remove it. For an online m
 web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
 on that machine when supported. The **Default flags…** actions include the harness name in the
 palette (for example, **Default Codex flags…**) and open **Launch options** on that page.
-**Add a machine** and **Machines settings** jump to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
+**Open Machines**, **Add a machine…** and **Machines settings…** open the [Machines window](#work-on-another-machine). ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
 
 On desktop web outside macOS, use **Ctrl+K**.
@@ -5398,7 +5407,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | New browser tab |  | a blank page, its address field ready |
 | New Workspace… |  | adds a project (the palette: **Add project…**) |
 | New Dry Dock… |  | **Create Dry Dock**: one session with folders from several places ([Dry Docks](#dry-docks)) |
-| Add a machine… |  | the add field in Settings › Machines; with Machines over SSH off, its row there, to turn it on |
+| Add a machine… |  | the form in the [Machines window](#work-on-another-machine); with machines off, the button there that turns them on |
 | Open file… | ⌘P | the current project's files |
 | Close tab | ⌘W | the pi tab: close the session, asks first; in Atlas: closes the active dynamic tab (pinned tabs stay open) |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
@@ -5577,8 +5586,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Browser: open the blocked popup |  | the popup the page tried to open, in a new tab of the same session |
 | Browser: show downloads folder |  | the folder downloads go to, in Finder |
 | Browser: take over from the agent, Browser: hand back to the agent, Browser: stop the agent |  | the agent's strip on the browser tab on screen ([Browser tabs](#browser-tabs)) |
-| Add a machine… |  | the add field in Settings › Machines (Machines over SSH off: its row there, to turn it on) |
-| Machines settings… |  | the Settings page, at Machines |
+| Add a machine… |  | the form in the [Machines window](#work-on-another-machine) (machines off: the button there that turns them on) |
+| Machines settings… |  | the [Machines window](#work-on-another-machine) |
 | Connect to, Take back, Log in to, Remove machine |  | manage a machine by name; removal asks first |
 | Open web page on, Add folder on |  | open a port or add a folder on the named online machine |
 | Inspect app boxes |  | the app tab's **Inspect**: its boxes and their labels over it |
@@ -5695,8 +5704,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Diff with HEAD |  | |
 | Files | ⇧⌘E | the Files tab |
 | Sessions and projects |  | return to Session mode |
-| Project tools, Project settings |  | the current project’s tools or session defaults and tools |
-| Tool library |  | View → Tool library opens shared definitions and project assignments |
+| Project tools, Project settings |  | the current project’s tools, or its session defaults and files |
+| Tool library |  | View → Tool library shows every tool, and where each is on |
 | Fleet |  | every agent and subagent running |
 | Edit UI… |  | the kit gallery ([Change the window](#change-the-window)) |
 | New Dry Dock… |  | Create Dry Dock ([Dry Docks](#dry-docks)) |

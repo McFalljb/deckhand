@@ -1,8 +1,5 @@
-// What the inspector shows of the store, as plain functions of it: which rows, their words and tones.
+// What the agent sidebar shows of the store, as plain functions of it: which rows, their words and tones.
 // Field names are those of src/core/ui_view*.odin.
-
-/** The tabs in their order: `ui.inspector_tab`, and its label. */
-export const TABS = [["session", "Session"], ["peers", "Peers"], ["notifications", "Notifications"], ["mods", "Mods"]];
 
 const HARNESSES = { pi: "pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "Copilot" };
 const HARNESS_ICONS = { pi: "pi", claude: "claude", codex: "codex", agy: "antigravity", copilot: "copilot" };
@@ -13,106 +10,41 @@ const NONE = Object.freeze([]);
 const capital = (word) => (word ? word[0].toUpperCase() + word.slice(1) : "");
 const find = (rows, id, key = "id") => (id ? rows?.find((row) => row[key] === id) : undefined);
 
-/** The tab that is shown; one that is not there is the first. */
-export const tabOf = (s) => (TABS.some(([id]) => id === s.ui.inspector_tab) ? s.ui.inspector_tab : TABS[0][0]);
-
-/** `select` while `tab` is shown, else nothing: what a hidden tab has never draws the panel again. */
-export const on = (tab, select) => (s) => (tabOf(s) === tab ? select(s) : null);
-
 // ---- the session ----
 
 /** The session on screen: Atlas's own while Atlas is over another one. */
 export const currentSession = (s) => (s.desk.atlas_focus && !s.desk.home_open ? s.sessions.home : (s.desk.current_session ?? s.sessions.current)) ?? 0;
 
-/** The session on screen and its active tab in one flat record, for `shallow`; null without one. */
+/** What the sidebar needs of the session on screen in one flat record, for `shallow`; null without one. */
 export function sessionOf(s) {
   const id = currentSession(s);
   const row = find(s.sessions.open, id);
   if (!row) return null;
-  const tabId = (s.desk.current_session === id && s.desk.active_tab) || row.active_tab;
-  const tab = find(s.tabs?.items, tabId);
-  const agents = (s.agents?.items ?? NONE).filter((agent) => agent.session === id);
-  const agent = find(agents, tabId, "tab") ?? agents[0];
-  const harness = agent?.harness || row.harness || (row.agent === "files" ? "" : row.agent);
-  const project = find(s.workspaces.items, row.project);
   const machine = find(s.workspaces.machines, row.machine, "no");
-  const checkout = s.files?.worktrees?.find((one) => one.path === row.cwd);
-  const changes = s.files?.changes;
   return {
-    id,
-    title: row.title || "Untitled session",
-    home: row.home === true,
-    harness,
-    model: agent?.model ?? "",
-    version: find(s.settings.harnesses, harness)?.version ?? "",
-    project: project?.display || project?.label || "",
     dock: find(s.workspaces.docks, row.project, "project"),
-    branch: checkout?.branch || (row.cwd && changes?.root === row.cwd ? changes.branch : "") || "",
-    worktree: checkout ? !checkout.main : false,
-    cwd: row.cwd ?? "",
-    tabs: row.tabs ?? 0,
-    tab: tabId ?? 0,
-    tab_title: tab?.title ?? "",
-    process: tab?.status ?? agent?.status ?? "",
-    peer: tab?.peer_supported === true,
-    muted: tab?.peer_muted === true,
-    marks: Boolean(tab) && marksOf(s, id).includes(tab),
+    tab: (s.desk.current_session === id && s.desk.active_tab) || row.active_tab || 0,
     machine: row.machine ? machine?.name || `Machine ${row.machine}` : "",
     offline: row.machine > 0 && machine?.status === "offline",
-    waiting: row.waiting === true,
-    question: row.question === true,
-    error: row.error === true,
-    working: row.working === true,
-    unseen: row.unseen === true,
-    done: row.done === true,
     handoff: row.handoff,
   };
 }
 
 /** The active tab of the session on screen. */
-export function activeTab(s) {
+function activeTab(s) {
   const id = currentSession(s);
   const row = find(s.sessions.open, id);
   return find(s.tabs?.items, (s.desk.current_session === id && s.desk.active_tab) || row?.active_tab);
 }
 
-const DOCUMENTS = { editor: "file-text", markdown: "book-open", changes: "replace" };
+const DOCUMENTS = new Set(["editor", "markdown"]);
 
-/**
- * What the header says, whatever tab of the inspector is shown: what is in front, what it is doing, and
- * how many other sessions wait for the user. Flat, for `shallow`.
- */
-export function headOf(s) {
-  const id = currentSession(s);
-  const row = find(s.sessions.open, id);
-  const tab = activeTab(s);
-  const agent = tab && (s.agents?.items ?? NONE).find((one) => one.tab === tab.id);
-  const count = s.attention?.needing_you ?? s.attention?.waiting ?? 0;
-  const others = Math.max(0, count - (row && (row.waiting || row.error || row.question) ? 1 : 0));
-  /** @param {string} icon @param {string[]} words @param {[Tone, string]} [status] */
-  const says = (icon, words, status = ["neutral", ""]) => ({ icon, title: words.filter(Boolean).join(" · "), tone: status[0], status: status[1], others });
-  const machine = row?.machine ? find(s.workspaces.machines, row.machine, "no") : null;
-  if (machine?.status === "offline") return says(harnessIcon(row.harness || row.agent), [tab?.title || row.title, machine.name], ["neutral", "Offline"]);
-  if (row?.home || s.desk.home_open) return says("bot", ["Atlas"], agent && statusOf({ ...agent, unseen: tab.unseen }));
-  if (agent) {
-    const harness = harnessName(agent.harness);
-    const named = tab.title && tab.title.toLowerCase() !== harness.toLowerCase() ? tab.title : "";
-    return says(harnessIcon(agent.harness), [named, harness, agent.model], statusOf({ ...agent, waiting: agent.waiting || tab.waiting, question: agent.question || tab.question, unseen: tab.unseen, done: tab.done }));
-  }
-  if (DOCUMENTS[tab?.kind]) return says(DOCUMENTS[tab.kind], [tab.kind === "changes" ? "Changes" : "Document"], tab.dirty ? ["accent", "Modified"] : undefined);
-  if (tab?.kind === "shell") return says("terminal", ["Shell", tab.title], [tab.status === "running" ? "success" : "neutral", processName(tab.status)]);
-  const dock = row && find(s.workspaces.docks, row.project, "project");
-  if (dock) return says("dry-dock", ["Dry Dock", dock.name]);
-  return says(row ? "layout-dashboard" : "panel-right", [row ? tab?.title || row.title || "Session details" : "Inspector"]);
-}
-
-/** The document in front, of the session's files; null while there is none. Flat, for `shallow`. */
+/** The document in front, of the session's files; null while there is none: over the changes the agents' work stays. Flat, for `shallow`. */
 export function docOf(s) {
   const tab = activeTab(s);
-  if (!DOCUMENTS[tab?.kind]) return null;
-  const docs = (s.tabs?.items ?? NONE).filter((one) => one.session === tab.session && (one.kind === "editor" || one.kind === "markdown") && one.set === tab.set);
-  const change = tab.kind === "changes" ? s.files?.changes?.files?.find((file) => file.selected)?.path || "Select a changed file" : "";
-  return { id: tab.id, kind: tab.kind, own: tab.set !== "ide", name: change || tab.title || "Untitled", dirty: tab.dirty === true, open: docs.length, unsaved: docs.filter((one) => one.dirty).length };
+  if (!DOCUMENTS.has(tab?.kind)) return null;
+  const docs = (s.tabs?.items ?? NONE).filter((one) => one.session === tab.session && DOCUMENTS.has(one.kind) && one.set === tab.set);
+  return { id: tab.id, kind: tab.kind, own: tab.set !== "ide", name: tab.title || "Untitled", dirty: tab.dirty === true, open: docs.length, unsaved: docs.filter((one) => one.dirty).length };
 }
 
 /** The headings, or the symbols, of the document in front. */
@@ -121,37 +53,7 @@ export const outlineOf = (s) => (docOf(s) ? (s.files?.outline_symbols ?? NONE) :
 /** The tools that are on for the project of the document in front. */
 export const toolsOf = (s) => (docOf(s) ? (s.tools?.catalog?.items ?? NONE).filter((tool) => tool.here?.on) : NONE);
 
-/** The kinds of tabs that run in a terminal (`tab_is_terminal`, src/core/agent_status.odin). */
-const TERMINALS = new Set(["pi", "claude", "shell"]);
-
-/** The tabs of a session that can be marked unread: `set_unread` refuses the others, and Atlas's main tab, its first. */
-function marksOf(s, session) {
-  const tabs = (s.tabs?.items ?? NONE).filter((tab) => tab.session === session);
-  const home = find(s.sessions.open, session)?.home === true;
-  return tabs.filter((tab, i) => TERMINALS.has(tab.kind) && !(home && i === 0));
-}
-
-/** The unread tabs of the session on screen, by their ids: a session is unread while one of them is. */
-export const unseenOf = (s) => marksOf(s, currentSession(s)).filter((tab) => tab.unseen).map((tab) => tab.id);
-
 /** @typedef {"neutral" | "accent" | "success" | "warning" | "danger" | "info"} Tone */
-
-/**
- * What a session, or an agent's tab, is doing: the strongest first.
- * @returns {[Tone, string]}
- */
-export function statusOf(row) {
-  if (row.process === "exited" || row.status === "exited") return ["neutral", "Stopped"];
-  if (row.waiting) return ["warning", "Needs you"];
-  if (row.error || row.state === "error") return ["danger", "Error"];
-  if (row.working || row.state === "working") return ["info", "Working"];
-  if (row.question) return ["warning", "Question"];
-  if (row.unseen) return ["accent", "Finished"];
-  return row.done || row.state === "done" ? ["success", "Done"] : ["neutral", "Idle"];
-}
-
-const PROCESS = { running: "Running", exited: "Stopped", not_started: "Not started" };
-export const processName = (status) => PROCESS[status] ?? "";
 
 /** The agents of the session on screen, with their action items and panels. */
 export const agentsOf = (s) => (s.agents?.items ?? NONE).filter((agent) => agent.session === currentSession(s));
@@ -420,16 +322,6 @@ export function shellDetails(entry) {
   ];
   return known.filter(([, value]) => value);
 }
-
-// ---- peers ----
-
-/** The live tabs that can be written to, and any with a message held for it. */
-export const peersOf = (s) => (s.tabs?.items ?? NONE).filter((tab) => tab.peer_supported || tab.peer_notices?.length > 0);
-
-/** The messages that wait on the user or on their tab, with the tab they are for: those to approve first. */
-export const noticesOf = (tabs) => tabs.flatMap((to) => (to.peer_notices ?? NONE).map((notice) => ({ notice, to }))).sort((a, b) => Number(b.notice.awaiting) - Number(a.notice.awaiting));
-
-export const bytesText = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n ?? 0} B`);
 
 // ---- notifications ----
 

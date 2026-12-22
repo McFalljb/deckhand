@@ -29,7 +29,8 @@ const SHELLS: &str = r#"(() => {
     .row(ui.Row.new().inset("md", "sm").child(ui.Text.new("First")).selected(true).on_click(() => {})).row(ui.Row.new().inset("md", "sm").child(ui.Text.new("Second")).on_click(() => {}))
     .detail(ui.DataTable.new(this.table, "Runs").density("compact").on_select(() => {}).on_open(() => {})).list_width(260, 200, 400).empty_list("No jobs").empty_detail("Choose a job");
   const rail = ui.InspectorPanel.new("rail", "Details").section("a", "Facts", ui.KeyValueRow.new("Runs", "2"), "2").section("b", "More", ui.Text.new("Hidden"), null, "closed").on_close(() => {});
-  return ui.WorkspacePage.new("page", ["Desk", "Jobs"]).status(ui.StatusPill.new("info", "2 running")).modes(ui.SegmentedControl.new("m", ["A", "B"]).index(0)).action(ui.Button.new("x").label("Act")).right_rail(rail, 280).on_crumb(() => {}).child(list);
+  const places = ui.Area.new("atlas").child(ui.HeaderBar.new().h(36).spacing("md").inset("md", "none").child(ui.Icon.new("bot").ink("accent")).child(ui.HeaderTabs.new("places", ["Chat", "Inbox", "Memory"], [0, 2, 0]).index(1).on_select(() => {})));
+  return ui.WorkspacePage.new("page", ["Desk", "Jobs"]).status(ui.StatusPill.new("info", "2 running")).modes(ui.SegmentedControl.new("m", ["A", "B"]).index(0)).action(ui.Button.new("x").label("Act")).right_rail(rail, 280).on_crumb(() => {}).child(ui.Stack.new().size_full().child(ui.Stack.new().h(80).child(ui.WorkspacePage.new("own", []).top_bar(places))).child(ui.Stack.new().flex_1().min_h_0().child(list)));
 })()"#;
 
 const SETTINGS: &str = r#"ui.SettingsShell.new("settings", [["looks", "Appearance"], ["keys", "Keyboard"]], "looks", this.find).scope("This Mac").dirty().action(ui.Button.new("save").label("Save")).on_select(() => {})
@@ -118,6 +119,39 @@ fn every_component_draws_from_a_script() {
         assert_eq!(rig.problems(), json!({}), "{name}");
         assert!(!rig.tree("page").contains("\nerror: "), "{}", rig.tree("page"));
         rig.picture(name);
+    }
+}
+
+/// What a script puts in an area is in its colours, whenever that is made: a row when the script's elements
+/// are, a button only as it is drawn. What is beside it is not, nor what was drawn after it.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_area_colours_what_is_in_it_and_nothing_else() {
+    use deckhand_kit::{Area, Color, KitThemeExt as _};
+    let place = |area: &str| {
+        format!(
+            "ui.Area.new('{area}').flex_1().child(ui.HeaderBar.new().h(100)).child(ui.Row.new().h(100).selected(true).on_click(() => {{}})).child(ui.Button.new('{area}').variant('primary').on_click(() => {{}})).child(ui.Divider.new().accent().h(100))"
+        )
+    };
+    let (mut rig, _gpu) = drawn(&panel("", &format!("ui.Row.new().size_full().align('start').children([{}, {}, {}])", place("atlas"), place("none"), place("dock"))));
+    assert_eq!(rig.problems(), json!({}));
+    let image = rig.cx.capture_screenshot(rig.window).unwrap();
+    let scale = image.width() / 1200;
+    let palette = rig.update(|_, _, cx| cx.kit().palette().clone());
+    let at = |x: u32, y: u32| image.get_pixel(x * scale, y * scale).0;
+    let near = |[r, g, b, _]: [u8; 4], color: Color| {
+        let [cr, cg, cb] = [16, 8, 0].map(|by| (u32::from_str_radix(&color.to_string()[1..7], 16).unwrap() >> by) as u8);
+        [(r, cr), (g, cg), (b, cb)].into_iter().all(|(a, b)| a.abs_diff(b) <= 3)
+    };
+    for (left, area) in [(0, Some(Area::Atlas)), (400, None), (800, Some(Area::Dock))] {
+        let x = left + 5; // in the button, which is a small square, clear of its corners
+        let (own, inside) = (area.map(|area| palette.area(area).unwrap()), area.map_or(palette.clone(), |area| palette.within(area)));
+        if let Some(own) = own {
+            assert!(near(at(x, 50), own.band), "{area:?} header {:?}", at(x, 50));
+        }
+        assert!(near(at(x, 150), inside.bg.selected.over(inside.bg.base)), "{area:?} row {:?}", at(x, 150));
+        assert!(near(at(x, 214), inside.accent.primary), "{area:?} button {:?}", at(x, 214));
+        assert!(near(at(x, 229), inside.accent.primary), "{area:?} line {:?}", at(x, 229));
     }
 }
 
@@ -424,11 +458,12 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
 #[test]
 fn a_job_is_edited_in_the_place_of_its_details() {
     let _gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
-    let shipped = ["jobs/panel.json", "jobs/main.js", "jobs/form.js", "jobs/note.js", "jobs/words.js", "jobs/ask.js", "modals/folder.js"].map(|name| {
-        let path = format!("panels/{name}");
-        let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
-        (path, text)
-    });
+    let shipped =
+        ["jobs/panel.json", "jobs/main.js", "jobs/form.js", "jobs/editor.js", "jobs/steps.js", "jobs/note.js", "jobs/words.js", "jobs/ask.js", "modals/folder.js", "modals/chrome.js"].map(|name| {
+            let path = format!("panels/{name}");
+            let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
+            (path, text)
+        });
     let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
     let mut rig = Rig::on(cx, &shipped, &[], Watch::Nothing);
     let job = |id: &str, name: &str| json!({ "id": id, "name": name, "schedule": "manual", "enabled": true, "harness": "pi", "owner_kind": "none", "owner": "", "steps": 1, "prompt": "One", "last_status": "" });
@@ -441,7 +476,7 @@ fn a_job_is_edited_in_the_place_of_its_details() {
     rig.picture("jobs");
     let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len());
     let note = "---\nid: a1\nschedule: manual\n---\n# Morning review\n\n## Prompt\nRead the list, and say what is new.\n\n- one\n- two\n";
-    rig.press(1092., 74.); // Edit
+    rig.press(1030., 84.); // Edit
     let answers = [
         ("job_list", json!({ "jobs": [{ "id": "a1", "path": "/n/a1.md" }] })),
         ("doc_open", json!({ "doc_id": 1, "text": note })),
@@ -458,24 +493,30 @@ fn a_job_is_edited_in_the_place_of_its_details() {
     assert_eq!((rig.problems(), layers(&mut rig)), (json!({}), 0), "it is no dialog");
 
     // typed in the prompt: Cancel asks, and Escape on the question keeps the draft
-    rig.press(540., 466.);
+    rig.press(700., 400.);
     rig.key("cmd-up");
     rig.key("x");
     rig.key("cmd-f");
     rig.picture("jobs-find");
     rig.key("escape");
-    rig.press(1078., 80.);
+    rig.press(1097., 66.);
     assert_eq!(layers(&mut rig), 1);
     rig.picture("jobs-discard");
     rig.key("escape");
     assert_eq!(layers(&mut rig), 0);
-    rig.press(1148., 80.); // Save job
+    // the keys are the form's with the keyboard in the code: to the settings and back, and save
+    rig.key("ctrl-alt-up");
+    assert!(rig.tree("jobs").contains("SettingRow") && !rig.tree("jobs").contains("CodeEditor"));
+    rig.picture("jobs-settings");
+    rig.key("ctrl-alt-down");
+    assert!(rig.tree("jobs").contains("CodeEditor"));
+    rig.key("cmd-enter");
     let sent = rig.sent();
     assert_eq!((sent.len(), &sent[4]["type"], &sent[4]["path"]), (5, &json!("job_save"), &json!("/n/a1.md")));
     assert_eq!(sent[4]["text"], json!(note.replace("Read the", "xRead the")));
 
     // Cancel while it is saved asks; the save that goes through ends the edit, and the question with it
-    rig.press(1078., 80.);
+    rig.press(1097., 66.);
     assert_eq!(layers(&mut rig), 1);
     let save = rig.host.sent.borrow().last().unwrap().0;
     rig.update(|shell, _, _| shell.reply(save, &json!({ "ok": true, "data": { "path": "/n/a1.md" } }).to_string()));

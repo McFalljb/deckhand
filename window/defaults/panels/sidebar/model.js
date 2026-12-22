@@ -60,6 +60,9 @@ export function markOf(s, online = true) {
   return MARKED.has(status[1]) ? status : null;
 }
 
+/** A session's number, for the ids of its buttons: each machine counts its own. */
+export const sessionKey = ({ machine, id }) => (machine ? `m${machine}-${id}` : String(id));
+
 /** Whether a row has the `!`: it waits for the user, or asked something. */
 export const isAsking = (s, online = true) => online && (isWaiting(s) || !!s.question);
 
@@ -100,19 +103,22 @@ export function placesOf(items = [], docks = []) {
   );
 }
 
+/** Whether a session is shown though it is hidden: it waits for the user, or failed. */
+export const isUrgent = (s, online = true) => online && (isWaiting(s) || !!s.error);
+
 /**
- * The open sessions the filters leave. One that waits for the user is shown though it is hidden.
- * @param {{ open: readonly any[], places: Map<number, any>, machines: Map<number, any>, enabled: boolean, query: string, running?: boolean, waiting?: boolean, pinned?: boolean, hidden?: boolean }} given
+ * The open sessions the filters leave. What was last heard of one that is not `online` is no wait and no work.
+ * @param {{ open: readonly any[], places: Map<number, any>, machines: Map<number, any>, enabled: boolean, online: (s: any) => boolean, query: string, running?: boolean, waiting?: boolean, pinned?: boolean, hidden?: boolean }} given
  */
-export function shownSessions({ open, places, machines, enabled, query, running, waiting, pinned, hidden }) {
+export function shownSessions({ open, places, machines, enabled, online, query, running, waiting, pinned, hidden }) {
   return open.filter(
     (s) =>
       !s.home &&
       (enabled || !s.machine) &&
-      (!s.hidden || hidden || isWaiting(s) || s.error) &&
+      (!s.hidden || hidden || isUrgent(s, online(s))) &&
       (!pinned || s.pinned) &&
-      (!(running || waiting) || (running && isWorking(s)) || (waiting && isWaiting(s))) &&
-      matches(query, titleOf(s), places.get(s.project)?.name ?? "Chats", s.cwd, machines.get(s.machine)?.name, harness(s)[1], statusOf(s)[1]),
+      (!(running || waiting) || (online(s) && ((running && isWorking(s)) || (waiting && isWaiting(s))))) &&
+      matches(query, titleOf(s), places.get(s.project)?.name ?? "Chats", s.cwd, machines.get(s.machine)?.name, harness(s)[1], statusOf(s, online(s))[1]),
   );
 }
 
@@ -128,16 +134,27 @@ export function filterLabel(filter) {
 }
 
 /** Whether the user is what a session waits for: the first of the core's ranks. */
-export const needsUser = (s) => (s.attention_rank ? s.attention_rank === 1 : isAsking(s) || !!s.error);
+export const needsUser = (s, online = true) => online && (s.attention_rank ? s.attention_rank === 1 : isAsking(s) || !!s.error);
 
-/** Open sessions by the section they are in. One outside of any project is a chat. */
-export function kindsOf(open, places) {
-  const kinds = { sessions: [], chats: [], docks: [] };
-  for (const s of open) {
-    const place = places.get(s.project);
-    kinds[!place || place.chats ? "chats" : place.dock ? "docks" : "sessions"].push(s);
-  }
-  return kinds;
+/** The sections of a machine, in their order: a key, and its name. */
+export const KINDS = [["sessions", "Sessions"], ["chats", "Chats"], ["docks", "Dry Docks"]];
+
+/** Which of them a session is in. One outside of any project is a chat. */
+function kindOf(s, places) {
+  const place = places.get(s.project);
+  return !place || place.chats ? "chats" : place.dock ? "docks" : "sessions";
+}
+
+/**
+ * The open sessions as a tree: this Mac and then each other machine, with its sessions by their kind.
+ * @param {{ open: readonly any[], places: Map<number, any>, machines: Map<number, any>, host: string }} given
+ * @returns {{ machine: any, prefix: string, kinds: Record<string, any[]> }[]} `prefix`: what the keys of its parts start with, none for this Mac
+ */
+export function machineTree({ open, places, machines, host }) {
+  const all = [{ no: 0, name: host, label: "This Mac", status: "online" }, ...machines.values()];
+  const tree = new Map(all.map((machine) => [machine.no, { machine, prefix: machine.no ? `m${machine.no}-` : "", kinds: { sessions: [], chats: [], docks: [] } }]));
+  for (const s of open) if (!s.home) tree.get(s.machine ?? 0)?.kinds[kindOf(s, places)].push(s);
+  return [...tree.values()];
 }
 
 /** By the core's own ranks, which it sends for each order. */
@@ -146,47 +163,29 @@ const byPin = (a, b) => (a.pin_index ?? 0) - (b.pin_index ?? 0);
 
 /** What needs the user, as `attention_rank` numbers it from 1. */
 const TIERS = [["needs", "Needs you"], ["finished", "Finished"], ["working", "Working"], ["idle", "Idle"]];
-/** How many sessions of all machines are under "Recent". */
-const RECENT = 5;
-
 /** @typedef {{ key: string, title: string, rows: any[], project?: any }} Group */
 
-/** Sessions by their project, or in one group. `project`: whose heading it is, to act on. @returns {Group[]} */
-function groupsOf(rows, prefix, { sort, grouped, places }) {
+/**
+ * The sessions of one machine in their groups: by what needs the user, or the pinned and then the others, by
+ * their project or in one group. `project`: whose heading it is, to act on.
+ * @param {readonly any[]} rows
+ * @param {{ attention: boolean, sort: string, grouped: boolean, places: Map<number, any>, prefix: string }} how
+ * @returns {Group[]}
+ */
+export function groupsOf(rows, { attention, sort, grouped, places, prefix }) {
+  const some = (groups) => groups.filter((group) => group.rows.length > 0);
+  if (attention) {
+    const all = ranked(rows, "attention");
+    return some(TIERS.map(([key, title], i) => ({ key: prefix + key, title, rows: all.filter((s) => (s.attention_rank ?? 4) === i + 1) })));
+  }
   const groups = new Map();
-  for (const s of ranked(rows, sort)) {
+  for (const s of ranked(rows.filter((s) => !s.pinned), sort)) {
     const place = places.get(s.project);
     const [key, title, project] = grouped ? [`project-${s.project}`, place?.name ?? "Project", place?.project] : ["active", "Active"];
     if (!groups.has(key)) groups.set(key, { key: prefix + key, title, rows: [], project });
     groups.get(key).rows.push(s);
   }
-  return [...groups.values()];
-}
-
-/**
- * The session list: the groups at its top, and with other machines each machine with its own groups.
- * By what needs the user it is one list of all machines.
- * @param {readonly any[]} shown
- * @param {{ attention: boolean, sort: string, grouped: boolean, places: Map<number, any>, machines: Map<number, any>, host: string, current: number, narrowed: boolean }} how
- * @returns {{ groups: Group[], hosts: { machine: any, rows: any[], groups: Group[] }[] }}
- */
-export function sessionTree(shown, { attention, sort, grouped, places, machines, host, current, narrowed }) {
-  const some = (groups) => groups.filter(({ rows }) => rows.length > 0);
-  if (attention) {
-    const all = ranked(shown, "attention");
-    return { groups: some(TIERS.map(([key, title], i) => ({ key, title, rows: all.filter((s) => (s.attention_rank ?? 4) === i + 1) }))), hosts: [] };
-  }
-  const pinned = { key: "pinned", title: "Pinned", rows: shown.filter((s) => s.pinned).sort(byPin) };
-  const others = shown.filter((s) => !s.pinned);
-  if (machines.size === 0) return { groups: some([pinned, ...groupsOf(others, "", { sort, grouped, places })]), hosts: [] };
-
-  const recent = { key: "recent", title: "Recent", rows: ranked(others, "recent").filter((s) => s.shown_at > 0 && s.id !== current).slice(0, RECENT) };
-  const left = others.filter((s) => !recent.rows.includes(s));
-  const hosts = [{ no: 0, name: host || "this Mac", label: "this Mac", status: "online" }, ...machines.values()].map((machine) => {
-    const rows = left.filter((s) => (s.machine ?? 0) === machine.no);
-    return { machine, rows, groups: groupsOf(rows, `${machine.no}-`, { sort, grouped: true, places }) };
-  });
-  return { groups: some([pinned, recent]), hosts: narrowed ? some(hosts) : hosts };
+  return some([{ key: `${prefix}pinned`, title: "Pinned", rows: rows.filter((s) => s.pinned).sort(byPin) }, ...groups.values()]);
 }
 
 // ---- saved sessions ----
@@ -283,30 +282,34 @@ export function gitNotes(checkout) {
 
 // ---- machines ----
 
-/** The command of a machine's one button, by the button's words (`machine_action_label`). */
+/** What a machine's one button does, by the core's words for it (`machine_action_label`): its command, and its icon. */
 const MACHINE_ACTIONS = {
-  Connect: "machine_connect",
-  "Try again": "machine_connect",
-  "Take back": "machine_connect",
-  "Log in…": "machine_login",
-  "Keep running…": "machine_linger",
-  "Install…": "machine_install",
-  Update: "machine_install",
-  Retry: "machine_install",
-  Cancel: "machine_install",
+  Connect: { type: "machine_connect", icon: "plug" },
+  "Try again": { type: "machine_connect", icon: "refresh-cw" },
+  "Take back": { type: "machine_connect", icon: "undo-2" },
+  "Log in…": { type: "machine_login", icon: "log-in" },
+  "Keep running…": { type: "machine_linger", icon: "play" },
+  "Install…": { type: "machine_install", icon: "download" },
+  Update: { type: "machine_install", icon: "download" },
+  Retry: { type: "machine_install", icon: "refresh-cw" },
+  Cancel: { type: "machine_install", icon: "circle-x" },
 };
 
 /** @returns {import("deckhand").Command | null} */
 export function machineCommand({ no, action }) {
-  const type = MACHINE_ACTIONS[action];
+  const type = MACHINE_ACTIONS[action]?.type;
   if (!type) return null;
   return action === "Cancel" ? { type, no, cancel: true } : { type, no };
 }
 
-/** The tone of a machine's state. @returns {"success" | "accent" | "neutral" | "warning" | "danger"} */
+/** The icon of that button. */
+export const machineIcon = ({ action }) => MACHINE_ACTIONS[action]?.icon ?? "refresh-cw";
+
+/** The tone of a machine's state. @returns {"success" | "info" | "neutral" | "warning" | "danger"} */
 export function machineTone({ status, action }) {
   if (action === "Retry") return "danger";
-  return { online: "success", connecting: "accent", offline: "neutral", taken: "neutral" }[status] ?? "warning";
+  if (action === "Cancel") return "info"; // it is being installed or updated
+  return { online: "success", connecting: "info", offline: "neutral", taken: "neutral" }[status] ?? "warning";
 }
 
 /** What is typed to open a machine's page, `3000/docs`: its port and path. `null`: it is none. */

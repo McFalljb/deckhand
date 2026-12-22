@@ -1,6 +1,7 @@
 //! `deckhand-kit`: Deckhand's design system over `gpui-component`.
 //!
 //! - [`theme`]: 4 looks × dark/light from `window/defaults/themes`, checked by [`contrast`].
+//! - [`area`]: Atlas and the Dry Docks in colours of their own.
 //! - [`primitives`]: tier 1, controls.
 //! - [`brand`]: Skipper, the mark in full colour.
 //! - [`shells`] and [`palette`]: tier 2, whole surfaces. A panel picks one instead of laying out its
@@ -14,6 +15,7 @@
 #![recursion_limit = "512"]
 
 pub mod actions;
+pub mod area;
 pub mod brand;
 pub mod contrast;
 pub mod fuzzy;
@@ -24,13 +26,17 @@ pub mod shells;
 pub mod theme;
 
 pub use actions::{ACTIONS, ActionCategory, ActionSpec, action};
+pub use area::{AreaScope, header_bar};
 pub use brand::{BrandMark, BrandMarkSize};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
 pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
 pub use palette::{CommandPalette, PaletteEvent, PaletteItem};
 pub use primitives::*;
 pub use shells::*;
-pub use theme::{ActiveTheme, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, Palette, Preferences, TextSize, ThemeAppearance, ThemeRegistry, apply_theme, installed_mono, set_preferences};
+pub use theme::{
+    ActiveTheme, Area, AreaColors, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, Palette, Preferences, TextSize, ThemeAppearance, ThemeRegistry, apply_theme, enter_area, installed_mono,
+    set_preferences,
+};
 
 /// Registers the shipped looks and the kit's keys, and shows the default look.
 pub fn init(cx: &mut gpui_kit::App) {

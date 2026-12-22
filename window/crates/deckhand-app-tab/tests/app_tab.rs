@@ -33,7 +33,7 @@ const GROUND: [u8; 3] = [0x20, 0x28, 0x30];
 const SQUARE: [u8; 3] = [0xFF, 0x40, 0x40];
 const WALL: [u8; 3] = [0x40, 0xA0, 0x40];
 const COIN: [u8; 3] = [0xF0, 0xD0, 0x20];
-/// The bar above the frame.
+/// The bar over the top of the frame, when there is one.
 const BAR: u32 = 32;
 
 fn fake_app() -> PathBuf {
@@ -406,7 +406,7 @@ impl Desk {
         assert_eq!(reply["data"]["value"], json!({"x":x,"y":y,"w":40,"h":40,"moving":false}));
         self.until("the square there", |desk| {
             let img = desk.shot();
-            near(&img, x as u32 + 2, y as u32 + 2 + BAR, SQUARE) && near(&img, x as u32 + 37, y as u32 + 37 + BAR, SQUARE)
+            near(&img, x as u32 + 2, y as u32 + 2, SQUARE) && near(&img, x as u32 + 37, y as u32 + 37, SQUARE)
         });
     }
 
@@ -467,10 +467,10 @@ fn the_app_is_on_screen_and_answers() {
     let id = take_bgra_surface_iosurface_id();
     assert_ne!(id, 0);
     assert_eq!(desk.read(|v| v.surface().unwrap().ring().surface_id()), Some(id), "the shader sampled the ring's surface");
-    // the frame begins under the bar, one of its pixels to one of the window's
+    // the frame has all of the pane while the app runs, one of its pixels to one of the window's
     for (x, y, want, what) in [
         (0, 0, GROUND, "the first pixel"),
-        (399, 299 - BAR, GROUND, "the last pixel"),
+        (399, 299, GROUND, "the last pixel"),
         (99, 60, GROUND, "left of the square"),
         (100, 60, SQUARE, "the square's first pixel"),
         (139, 99, SQUARE, "its last"),
@@ -482,9 +482,9 @@ fn the_app_is_on_screen_and_answers() {
         (315, 215, COIN, "its last pixel"),
         (316, 215, GROUND, "right of it"),
     ] {
-        assert_px(&img, x, y + BAR, want, what);
+        assert_px(&img, x, y, want, what);
     }
-    assert!(!near(&img, 200, 10, GROUND) && !near(&img, 400, 100, GROUND), "only in its pane");
+    assert!(!near(&img, 200, 300, GROUND) && !near(&img, 400, 100, GROUND), "only in its pane");
 
     let get = |params: &str, method: &str| json!({"app_call":{"tab_id":TAB,"method":method,"params":params,"timeout_ms":2000}});
     assert_eq!(desk.result(get(r#"{"path":"display"}"#, "game.get"))["data"]["value"]["fps"], 120, "tab.display reached it");
@@ -496,12 +496,12 @@ fn the_app_is_on_screen_and_answers() {
 
     let whole = desk.result(json!({"app_screenshot":{"tab_id":TAB,"rect":{"x":0.0,"y":0.0,"w":0.0,"h":0.0},"has_rect":false}}));
     let data = &whole["data"];
-    assert_eq!((data["w"].as_u64(), data["h"].as_u64(), data["visible"].as_bool()), (Some(400), Some(300 - u64::from(BAR)), Some(true)), "{whole}");
+    assert_eq!((data["w"].as_u64(), data["h"].as_u64(), data["visible"].as_bool()), (Some(400), Some(300), Some(true)), "{whole}");
     let path = Path::new(data["path"].as_str().unwrap());
     assert!(path.starts_with(desk.dir.path().join("data/apps/shots")));
     assert_eq!(path.metadata().unwrap().len(), data["bytes"].as_u64().unwrap());
     let png = image::open(path).unwrap().to_rgba8();
-    let window = image::imageops::crop_imm(&img, 0, BAR, 400, 300 - BAR).to_image();
+    let window = image::imageops::crop_imm(&img, 0, 0, 400, 300).to_image();
     assert_eq!(png.dimensions(), window.dimensions());
     assert!(png.pixels().zip(window.pixels()).all(|(a, b)| a.0[..3].iter().zip(&b.0[..3]).all(|(a, b)| a.abs_diff(*b) <= 1)), "the PNG is the frame on screen");
     let part = desk.result(json!({"app_screenshot":{"tab_id":TAB,"rect":{"x":130.0,"y":90.0,"w":20.0,"h":20.0},"has_rect":true}}));
@@ -571,7 +571,7 @@ fn the_ring_follows_the_pane() {
         }
         let current = desk.read(|v| v.surface().unwrap().ring().current());
         assert_eq!(current, generation, "no ring while the size changes");
-        let (w, h) = (360 + i as u32 * 37 + 45, 280 + i as u32 * 13 + 25 - BAR);
+        let (w, h) = (360 + i as u32 * 37 + 45, 280 + i as u32 * 13 + 25);
         let want = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
         desk.until("a frame of the pane's size", |desk| {
             desk.shot();
@@ -581,10 +581,9 @@ fn the_ring_follows_the_pane() {
         assert_eq!(next, generation + 1, "a drag is one new ring");
         generation = next;
         let img = desk.shot();
-        let bar = (BAR as f32 * scale) as u32;
-        assert_px(&img, want.0 - 1, want.1 - 1 + bar, GROUND, "the pane's last pixel");
-        assert!(!near(&img, want.0, want.1 - 1 + bar, GROUND));
-        assert_px(&img, (20.0 * scale) as u32, (120.0 * scale) as u32 + bar, WALL, "drawn at the ring's scale");
+        assert_px(&img, want.0 - 1, want.1 - 1, GROUND, "the pane's last pixel");
+        assert!(!near(&img, want.0, want.1 - 1, GROUND));
+        assert_px(&img, (20.0 * scale) as u32, (120.0 * scale) as u32, WALL, "drawn at the ring's scale");
         assert!(desk.frames() > frames);
         desk.until("the old rings to go", |desk| desk.read(|v| v.surface().unwrap().ring().surface_count()) == 3);
     }
@@ -601,7 +600,7 @@ fn key(name: &'static str, text: Option<&str>) -> Keystroke {
 fn input_reaches_the_app() {
     let mut desk = Desk::open();
     desk.start(&["--fps", "30"]);
-    let at = |x: f32, y: f32| point(px(x), px(y + BAR as f32));
+    let at = |x: f32, y: f32| point(px(x), px(y));
     let down = |s: Keystroke, is_held| PlatformInput::KeyDown(KeyDownEvent { keystroke: s, is_held, prefer_character_input: false });
     let up = |s| PlatformInput::KeyUp(KeyUpEvent { keystroke: s });
     let mods = |modifiers| PlatformInput::ModifiersChanged(ModifiersChangedEvent { modifiers, ..Default::default() });
@@ -696,37 +695,42 @@ fn inspecting_draws_the_apps_boxes() {
     let accent = desk.cx.update(|cx| deckhand_kit::KitThemeExt::kit(cx).palette().accent.text.0);
     let accent = [accent[0], accent[1], accent[2]];
     let plain = desk.shot();
-    assert_px(&plain, 20, 130 + BAR, WALL, "no boxes yet");
+    let ring = desk.read(|v| v.surface().unwrap().ring().current());
+    assert_px(&plain, 20, 130, WALL, "no boxes yet");
     let inputs = desk.inputs().len();
     assert_eq!(desk.result(json!({"app_inspect":{"tab_id":TAB,"on":true}}))["ok"], true);
     let img = desk.shot();
     for (x, y, want) in
         [(20, 120, accent), (219, 139, accent), (20, 130, accent), (21, 130, WALL), (218, 138, WALL), (220, 130, GROUND), (100, 60, accent), (139, 99, accent), (120, 80, SQUARE), (300, 200, accent)]
     {
-        assert_px(&img, x, y + BAR, want, "one pixel around each box");
+        assert_px(&img, x, y, want, "one pixel around each box");
     }
     // the first thing the mouse does here is a press: nothing told of its coming
-    let (button, position) = (MouseButton::Left, point(px(305.0), px(205.0 + BAR as f32)));
+    let (button, position) = (MouseButton::Left, point(px(305.0), px(205.0)));
     desk.dispatch([
         PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }),
         PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }),
     ]);
     assert!(matches!(&desk.events.take()[..], [AppTabEvent::BoxPicked(b)] if b.label == "coin"));
-    let position = point(px(110.0), px(70.0 + BAR as f32));
+    let position = point(px(110.0), px(70.0));
     desk.dispatch([PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() })]);
     assert_eq!(desk.read(|v| v.hovered_box().map(|b| b.label.clone())).as_deref(), Some("square"));
     let hovered = desk.shot();
-    assert!(!near(&hovered, 120, 80 + BAR, SQUARE), "the hovered box is tinted");
-    assert_ne!(hovered.get_pixel(104, 50 + BAR), plain.get_pixel(104, 50 + BAR), "its label above it");
+    assert!(!near(&hovered, 120, 80, SQUARE), "the hovered box is tinted");
+    assert_ne!(hovered.get_pixel(104, 50), plain.get_pixel(104, 50), "its label above it");
     desk.click(position);
     assert!(matches!(&desk.events.borrow()[..], [AppTabEvent::BoxPicked(b)] if b.id == "e:1:1" && b.rect == [100.0, 60.0, 40.0, 40.0]));
     // another place: the boxes follow
     desk.fix_square(200, 60);
     let img = desk.shot();
-    assert_px(&img, 200, 80 + BAR, accent, "the box went with it");
-    assert_px(&img, 100, 80 + BAR, GROUND, "and is not where it was");
-    assert_eq!(desk.result(json!({"app_inspect":{"tab_id":TAB,"on":false}}))["ok"], true);
-    assert_px(&desk.shot(), 20, 130 + BAR, WALL, "no boxes any more");
+    assert_px(&img, 200, 80, accent, "the box went with it");
+    assert_px(&img, 100, 80, GROUND, "and is not where it was");
+    // the way out is in the corner, over the frame: it has the size it had, and a click there is no box's
+    assert_eq!(desk.read(|v| v.surface().unwrap().ring().current()), ring, "no other ring");
+    desk.events.take();
+    desk.click(point(px(400.0 - 40.0), px(BAR as f32 / 2.0)));
+    assert!(!desk.read(|v| v.inspecting()) && desk.events.take().is_empty());
+    assert_px(&desk.shot(), 20, 130, WALL, "no boxes any more");
     let heard: Vec<Value> = desk.inputs().split_off(inputs).into_iter().filter(|e| e["event"] != "focus").collect();
     assert_eq!(heard, [json!(null); 0]);
     desk.close();

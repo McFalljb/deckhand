@@ -49,10 +49,17 @@ export default class Atlas extends View {
 
     // What decides whether it shows, for a new draw. `follow` changes the store itself, so it waits for
     // the end of the change it hears of: that is still before the draw.
-    watch(
-      (s) => JSON.stringify([s.ui.atlas_open, s.ui.atlas_tab, s.atlas.open, focusOf(s), s.navigation.left_tab, s.ui.mods_open, s.sessions.current ?? 0]),
-      (was, now) => was === now || (void Promise.resolve().then(() => this.follow()), false),
-    );
+    const followOf = (s) => JSON.stringify([s.ui.atlas_open, s.ui.atlas_tab, s.atlas.open, focusOf(s), s.navigation.left_tab, s.ui.mods_open, s.sessions.current ?? 0]);
+    let followKey = followOf(store.getState());
+    watch((s) => {
+      const next = followOf(s);
+      if (next !== followKey) {
+        followKey = next;
+        void Promise.resolve().then(() => this.follow());
+      }
+      // Closed and staying closed: return one constant so switching sessions does not redraw Atlas.
+      return this.on || s.ui.atlas_open === true || s.atlas.open === true || wanted(s) ? next : "";
+    });
     this.state = watch((s) => s.atlas);
     this.settings = watch((s) => s.settings);
 

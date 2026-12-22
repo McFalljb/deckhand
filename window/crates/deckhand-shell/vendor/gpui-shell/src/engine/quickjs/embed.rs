@@ -176,7 +176,10 @@ impl ScriptView {
 impl ShellRuntime {
     /// An isolated runtime under the host's `options`.
     pub fn new_embedded(options: &EmbedOptions) -> Result<Rc<Self>> {
-        let runtime = JitRuntime::builder().config(shell_jit_config()?).build().map_err(|error| anyhow!("failed to start the JavaScript JIT runtime: {error}"))?;
+        // DECKHAND: UI panels and mods run on the plain QuickJS interpreter without the JIT's
+        // feedback/snapshot/compile backend, which otherwise stalls first renders by 200-500ms
+        // and slows polymorphic UI builders 3x even when warm.
+        let runtime = JitRuntime::builder().build_interpreter().map_err(|error| anyhow!("failed to start the JavaScript runtime: {error}"))?;
         Self::new_isolated_with_components_dependency_store_and_runtime(options.components.clone(), GitDependencyStore::new(std::path::PathBuf::new()), runtime, Some(options))
     }
 

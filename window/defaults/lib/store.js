@@ -65,15 +65,34 @@ function apply(views, rev, target) {
  */
 function share(previous, next) {
   if (typeof next !== "object" || next === null) return next;
-  const list = Array.isArray(next);
-  const before = typeof previous === "object" && previous !== null && Array.isArray(previous) === list ? previous : list ? [] : {};
-  const keys = Object.keys(next);
-  let same = before === previous && keys.length === Object.keys(before).length;
-  const out = list ? [] : {};
-  for (const key of keys) {
-    const had = Object.hasOwn(before, key);
-    out[key] = share(had ? before[key] : undefined, next[key]);
-    same &&= had && Object.is(out[key], before[key]);
+  if (Array.isArray(next)) {
+    const prev = Array.isArray(previous) ? previous : null;
+    const len = next.length;
+    let same = prev !== null && prev.length === len;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const value = share(prev !== null && i < prev.length ? prev[i] : undefined, next[i]);
+      out[i] = value;
+      if (same && !Object.is(value, prev[i])) same = false;
+    }
+    return same ? prev : out;
   }
-  return same ? previous : out;
+  const prev = typeof previous === "object" && previous !== null && !Array.isArray(previous) ? previous : null;
+  let same = prev !== null;
+  let count = 0;
+  const out = {};
+  for (const key in next) {
+    if (!Object.hasOwn(next, key)) continue;
+    count++;
+    const had = prev !== null && Object.hasOwn(prev, key);
+    const value = share(had ? prev[key] : undefined, next[key]);
+    out[key] = value;
+    if (same && (!had || !Object.is(value, prev[key]))) same = false;
+  }
+  if (same) {
+    let prevCount = 0;
+    for (const key in prev) if (Object.hasOwn(prev, key)) prevCount++;
+    if (prevCount !== count) same = false;
+  }
+  return same ? prev : out;
 }

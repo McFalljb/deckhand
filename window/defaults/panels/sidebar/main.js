@@ -10,7 +10,8 @@ import { browse, count, follow, inner, lookAt, send, short, startIn } from "./ac
 import { Info, Prompt } from "./dialogs.js";
 import { addFolder, bridgeMenu, filterMenu, folderMenu, machineMenu, newChat, newMenu, newProject, projectMenu, savedMenu, sessionMenu } from "./menus.js";
 import {
-  ago, branchOf, gitNotes, harness, isAsking, isWaiting, machineCommand, machineTone, markOf, placesOf, projectRows, ranked, savedId, savedSessions, sessionTree, shownSessions, statusOf, titleOf,
+  ago, branchOf, gitNotes, harness, isAsking, isWaiting, machineCommand, machineTone, markOf, matchingSaved, placesOf, projectCount, projectRows, ranked, savedId, savedSessions, sessionTree,
+  shownSessions, statusOf, titleOf,
 } from "./model.js";
 
 /** The core's tabs that are about a project: the projects are what goes with them. */
@@ -362,12 +363,16 @@ export default class Sidebar extends View {
   }
 
   /** The saved sessions and the saved chats, for as far as the filters are about them. */
-  saved(at) {
+  saved(at, sortFolded = true) {
     // a saved session neither runs nor waits
     if (at.running || at.waiting || at.attention) return [];
     const sort = at.sessions.sort;
     return [["saved", "Saved sessions", at.history], ["chats", "Saved chats", at.chats]]
-      .map(([key, title, all]) => ({ key, title, rows: savedSessions(all, { ...at, sort }) }))
+      .map(([key, title, all]) => {
+        const folded = !sortFolded && !at.query && this.folded.has(key);
+        const rows = folded ? matchingSaved(all, at) : savedSessions(all, { ...at, sort });
+        return { key, title, rows };
+      })
       .filter(({ rows }) => rows.length > 0);
   }
 
@@ -388,7 +393,7 @@ export default class Sidebar extends View {
     const shown = shownSessions(at);
     const narrowed = at.running || at.waiting || at.pinned || attention;
     const { groups, hosts } = sessionTree(shown, { ...at, sort: sessions.sort ?? "recent", grouped: this.grouped, current: sessions.current, narrowed });
-    const saved = this.saved(at);
+    const saved = this.saved(at, false);
     const list = Stack.new().spacing("xs").inset("xs");
     if (shown.length === 0 && hosts.length === 0 && !(narrowed && saved.length > 0)) list.child(this.noSessions({ narrowed, online: sessions.open !== undefined, some: open.some((s) => !s.home), hidden }));
     else if (shown.length > 0) list.child(this.heading("sessions", "Sessions", shown.length));
@@ -581,7 +586,7 @@ export default class Sidebar extends View {
     const open = ranked(shownSessions(at), attention ? "attention" : (sessions.sort ?? "recent"));
     // a project neither runs nor waits
     const projects = running || waiting || attention ? [] : projectRows({ ...at, machine: "all", sort: this.workspaces.value.sort }).filter(({ project }) => !pinned || project.pinned);
-    const saved = this.saved(at);
+    const saved = this.saved(at, false);
     const resumable = saved.flatMap(({ rows }) => rows).find((s) => !s.gone);
     this.first = open[0]
       ? () => this.focusSession(open[0])
@@ -678,7 +683,7 @@ export default class Sidebar extends View {
       void send({ type: "set_left_tab", tab, keep_layout: true });
     };
     const docks = (this.workspaces.value.docks ?? []).length;
-    const projects = projectRows({ ...at, open: [], history: [], query: "", machine: "all", sort: "recent" }).length;
+    const projects = projectCount(at.places, at.hidden);
     const chats = at.chats.length + at.open.filter((s) => !s.home && !s.machine && at.places.get(s.project)?.chats).length;
     /** @typedef {Parameters<ReturnType<typeof Icon.new>["ink"]>[0]} Ink */
     /** @type {(icon: string, ink: Ink, label: string, n: number, go: (cx: any) => void, more?: { on?: boolean, mark?: false | [Ink, string], fresh?: boolean, end?: any[] }) => any} */

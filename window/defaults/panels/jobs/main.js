@@ -81,11 +81,17 @@ export default class Jobs extends View {
     this.wantsNew = false;
     this.cancelling = false; // dismissed while an optimistic set_left_tab("all_jobs") is still in flight
     this.was = null; // what `follow` read last
-    watch(
-      ({ navigation: at, atlas, ui, sessions }) => [at.focus_widget, at.focus_target, at.left_tab, atlas.open, ui.atlas_open, ui.jobs_open, ui.mods_open, sessions.current ?? 0].join(" "),
-      (was, now) => was === now || (this.follow(), false),
-    );
+    const followOf = ({ navigation: at, atlas, ui, sessions }) => [at.focus_widget, at.focus_target, at.left_tab, atlas.open, ui.atlas_open, ui.jobs_open, ui.mods_open, sessions.current ?? 0].join(" ");
+    let followKey = followOf(store.getState());
     this.follow();
+    watch((s) => {
+      const next = followOf(s);
+      if (next !== followKey) {
+        followKey = next;
+        this.follow();
+      }
+      return isOpen(s) ? (this.wantsNew ? "new" : "open") : "";
+    });
   }
 
   set(cx, fields) {

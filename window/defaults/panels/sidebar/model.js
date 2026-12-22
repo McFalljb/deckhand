@@ -27,6 +27,7 @@ export const titleOf = (session) => session.title || "Untitled session";
 
 /** Whether every word is in one of the texts. */
 export function matches(query, ...texts) {
+  if (!query) return true;
   const text = texts.filter(Boolean).join("\n").toLowerCase();
   return query.toLowerCase().split(/\s+/).every((word) => text.includes(word));
 }
@@ -171,14 +172,18 @@ export function sessionTree(shown, { attention, sort, grouped, places, machines,
 /** What a saved session is resumed and pinned by. */
 export const savedId = (saved) => saved.resume_id ?? saved.id;
 
+/** Saved sessions or chats that match the filters, without sorting (for folded counts). */
+export function matchingSaved(saved, { places, query, pinned, hidden }) {
+  return saved.filter((s) => (hidden || !s.hidden) && (!pinned || s.pinned) && matches(query, titleOf(s), places.get(s.project_id)?.name, harness(s)[1]));
+}
+
 /** Saved sessions or chats that are not open: the pinned first, and then in the order `sort`, else the newest. */
 export function savedSessions(saved, { places, query, pinned, hidden, sort = "recent" }) {
   const order = {
     name: (a, b) => titleOf(a).toLowerCase().localeCompare(titleOf(b).toLowerCase()),
     created: (a, b) => (b.created ?? "").localeCompare(a.created ?? ""),
   }[sort] ?? ((a, b) => (b.updated_ts ?? 0) - (a.updated_ts ?? 0));
-  return saved
-    .filter((s) => (hidden || !s.hidden) && (!pinned || s.pinned) && matches(query, titleOf(s), places.get(s.project_id)?.name, harness(s)[1]))
+  return matchingSaved(saved, { places, query, pinned, hidden })
     .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (a.pinned ? byPin(a, b) : order(a, b)));
 }
 
@@ -199,6 +204,15 @@ function listed(project, searching, hidden) {
   if (project.group === "chats" || project.kind === "chat") return false;
   if (hidden) return true;
   return searching ? !project.hidden : (project.listed ?? !(project.hidden || project.tidied));
+}
+
+/** How many listed non-chat projects exist in `places`, without sorting them. */
+export function projectCount(places, hidden = false) {
+  let n = 0;
+  for (const { project, chats } of places.values()) {
+    if (!chats && listed(project, false, hidden)) n++;
+  }
+  return n;
 }
 
 /**

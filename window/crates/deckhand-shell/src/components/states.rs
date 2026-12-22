@@ -20,7 +20,7 @@ use gpui_kit::{
     },
     px,
 };
-use gpui_shell::{ComponentDataValue, ComponentRegistry, StateDescriptor, StateMethodDescriptor};
+use gpui_shell::{ComponentDataValue, ComponentRegistry, ScriptView, StateDescriptor, StateMethodDescriptor};
 
 use super::*;
 
@@ -175,6 +175,7 @@ pub(super) struct OverlaySlot {
     kind: OverlayKind,
     pub open: Rc<RefCell<Option<OverlayId>>>,
     pub on_close: Slot,
+    view: Option<WeakEntity<ScriptView>>,
     _subscriptions: Rc<[Subscription; 2]>,
     _owner: Entity<LayerOwner>,
 }
@@ -436,10 +437,14 @@ fn overlay() -> StateDescriptor {
         let overlays = overlays(window, cx)?;
         let kind = if initial(arguments, 0) == "sheet" { OverlayKind::Sheet } else { OverlayKind::Modal };
         let (open, on_close) = (Rc::new(RefCell::new(None)), Slot::default());
-        let own = (open.clone(), on_close.clone());
+        let view = gpui_shell::current_view().map(|view| view.downgrade());
+        let own = (open.clone(), on_close.clone(), view.clone());
         let subscription = window.subscribe(&overlays, cx, move |overlays, OverlayEvent::Closed { id, committed, .. }, window, cx| {
             if *own.0.borrow() == Some(*id) {
                 own.0.replace(None);
+                if let Some(view) = &own.2 {
+                    view.update(cx, |view, cx| view.refresh(cx)).ok();
+                }
                 let Some(handler) = own.1.borrow().clone() else { return };
                 let arguments = [ComponentCallbackArgument::Boolean(*committed)];
                 if cx.try_global::<ClosedByScript>().is_some_and(|closed| closed.0.contains(&(overlays.entity_id(), *id))) {
@@ -450,10 +455,13 @@ fn overlay() -> StateDescriptor {
             }
         });
         // the panel draws the layer, so whatever happens to it (Escape's question, its end) is drawn
-        // only when the panel is
-        let view = gpui_shell::current_view().map(|view| view.downgrade());
+        // only when the panel is — and only while this layer is open, so another panel's overlay never
+        // redraws closed ones
+        let (open_for_redraw, view_for_redraw) = (open.clone(), view.clone());
         let redraw = cx.observe(&overlays, move |_, cx| {
-            if let Some(view) = &view {
+            if open_for_redraw.borrow().is_some()
+                && let Some(view) = &view_for_redraw
+            {
                 view.update(cx, |view, cx| view.refresh(cx)).ok();
             }
         });
@@ -466,7 +474,7 @@ fn overlay() -> StateDescriptor {
             }
         })
         .detach();
-        Ok(Box::new(OverlaySlot { overlays, kind, open, on_close, _subscriptions: Rc::new([subscription, redraw]), _owner: owner }))
+        Ok(Box::new(OverlaySlot { overlays, kind, open, on_close, view, _subscriptions: Rc::new([subscription, redraw]), _owner: owner }))
     })
     .with_documentation("Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty; so does `close()`, with every layer over it. `dismiss()` ends this one alone and asks nothing.")
     .with_methods(vec![
@@ -474,6 +482,9 @@ fn overlay() -> StateDescriptor {
             if slot.open.borrow().is_none() {
                 let id = slot.overlays.update(cx, |overlays, cx| overlays.open(slot.kind, window, cx));
                 slot.open.replace(Some(id));
+                if let Some(view) = &slot.view {
+                    view.update(cx, |view, cx| view.refresh(cx)).ok();
+                }
             }
             NOTHING
         }),

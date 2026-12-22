@@ -321,3 +321,35 @@ fn a_component_has_the_room_its_place_gives_it() {
         assert_eq!(place(true), place(false), "{dialog}");
     }
 }
+
+#[test]
+fn opening_an_overlay_does_not_redraw_panels_with_closed_overlays() {
+    let opener = panel(
+        "this.modal = ui.OverlayState.new('modal'); watch((s) => s.ui.open, (was, now) => { if (was === now) return true; now ? this.modal.open() : this.modal.dismiss(); return false; });",
+        "ui.Stack.new().child(ui.FormModal.new(this.modal, 'One')).child(text(`opener ${renders} ${this.modal.is_open()}`))",
+    );
+    let bystander = panel("this.modal = ui.OverlayState.new('modal');", "ui.Stack.new().child(ui.FormModal.new(this.modal, 'Other')).child(text(`bystander ${renders}`))");
+    let mut files = Vec::new();
+    files.extend(in_slot("opener", "overlays", &opener));
+    files.extend(in_slot("bystander", "work", &bystander));
+    let mut rig = Rig::new(&files, &[]);
+    assert_eq!(rig.problems(), json!({}));
+
+    let count = |rig: &mut Rig, name: &str| -> usize {
+        let tree = rig.tree(name);
+        tree.split_once(&format!("{name} ")).and_then(|(_, rest)| rest.split([' ', '"']).next()?.parse().ok()).unwrap_or_else(|| panic!("{name}: {tree}"))
+    };
+    let bystander_before = count(&mut rig, "bystander");
+    let opener_before = count(&mut rig, "opener");
+
+    rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("open".into(), true.into())]), cx));
+    assert!(rig.tree("opener").contains("true"), "{}", rig.tree("opener"));
+    assert!(count(&mut rig, "opener") > opener_before, "opener redrew when its modal opened");
+    assert_eq!(count(&mut rig, "bystander"), bystander_before, "bystander with a closed OverlayState must not redraw");
+
+    let opener_open = count(&mut rig, "opener");
+    rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("open".into(), false.into())]), cx));
+    assert!(rig.tree("opener").contains("false"), "{}", rig.tree("opener"));
+    assert!(count(&mut rig, "opener") > opener_open, "opener redrew when its modal closed");
+    assert_eq!(count(&mut rig, "bystander"), bystander_before, "bystander must still not redraw on close");
+}

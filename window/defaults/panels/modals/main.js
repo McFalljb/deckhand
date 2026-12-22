@@ -66,11 +66,11 @@ export default class Modals extends View {
     next();
   }
 
-  render() {
+  render(cx) {
     const open = NAMES.filter((name) => this.open.has(name));
     // what a page asks for is beside its dialog, not in it: Enter there is not the dialog's
     return Stack.new()
-      .children(open.map((name) => this.pages[name].draw().on_close(() => this.end(name))))
+      .children(open.map((name) => this.pages[name].draw(cx).on_close(() => this.end(name))))
       .children(open.flatMap((name) => this.pages[name].prompt?.draw() ?? []));
   }
 }

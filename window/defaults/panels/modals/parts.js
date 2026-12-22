@@ -1,7 +1,8 @@
 // What the dialogs share: how they write a number, and a row for a session.
 
-import { Icon, Row, Stack, StatusPill, Text } from "deckhand-ui";
+import { Icon, StatusPill, Text } from "deckhand-ui";
 import { harness, statusOf, titleOf } from "../sidebar/model.js";
+import { row } from "./chrome.js";
 
 /** @typedef {"neutral" | "accent" | "info" | "success" | "warning" | "danger"} Tone */
 
@@ -24,16 +25,10 @@ export const focusOn = (session) => /** @type {any} */ ({ type: "focus_session",
  */
 export function sessionRow(s, { about, verb, go, online = true, saved = false, selected = false }, ...actions) {
   const [[icon, runs, ink], title] = [harness(s), titleOf(s)];
-  return Row.new()
-    .spacing("sm")
-    .inset("sm", "xs")
-    .label(`${verb} ${title}, ${runs}`)
-    .selected(selected)
-    .disabled(!!s.gone)
-    .on_click((_, cx) => go(cx))
-    .child(Icon.new(icon).ink(saved || !online ? "muted" : ink))
-    .child(Stack.new().flex_1().min_w_0().child(Text.new(title).weight(s.unseen ? "medium" : "normal")).child(note(about || runs).size("xs")))
-    .when(!!s.pinned, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")))
-    .when(!saved || !!s.gone, (row) => row.child(saved ? StatusPill.new("danger", "Missing") : StatusPill.new(...statusOf(s, online))))
-    .children(actions);
+  return row(
+    { icon: Icon.new(icon).ink(saved || !online ? "muted" : ink), name: title, about: about || runs, label: `${verb} ${title}, ${runs}`, strong: !!s.unseen, selected, disabled: !!s.gone, go },
+    !!s.pinned && Icon.new("star-fill").size("sm").ink("muted"),
+    saved ? !!s.gone && StatusPill.new("danger", "Missing") : StatusPill.new(...statusOf(s, online)),
+    ...actions,
+  );
 }

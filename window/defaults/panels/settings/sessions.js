@@ -1,9 +1,8 @@
 // Sessions & Files: what is kept, where Deckhand keeps it, the agents' own files, and what puts things right.
 
-import { Text } from "deckhand-ui";
 import { FILES, openOwn } from "./files.js";
-import { facts, harnessName, titled } from "./model.js";
-import { beside, button, group, line, pill, row, said, spot, wide } from "./parts.js";
+import { HARNESSES, harnessName, titled } from "./model.js";
+import { beside, button, dim, group, hero, line, note, pill, row, said, slim, spot, wide } from "./parts.js";
 import { setting } from "./switches.js";
 
 /** The folders in the main one: what each is for. */
@@ -51,22 +50,19 @@ const askFolder = (v, cx, kind, path) =>
     run: ({ path }) => ({ type: "set_folder", kind, path }),
   });
 
-/** A folder in the main one: where it is now, and whether that is the default. */
+/** A folder in the main one, on a line: where it is now, and whether that is the default. */
 function folder(v, kind) {
   const { path = "", custom = false } = v.core?.settings?.folders?.[kind] ?? {};
   const id = `folder-${kind}`;
-  const known = v.core?.settings !== undefined;
   const quiet = /** @type {const} */ ({ variant: "ghost" });
-  const one = row(
+  const one = slim(
     id,
     titled(kind),
-    known ? facts(FOLDERS[kind], path || "Choose a main folder first") : FOLDERS[kind],
-    beside(
-      known && pill(custom ? ["info", "Custom"] : ["neutral", "Default"]),
-      path && button(`${id}-reveal`, "Reveal", (cx) => v.do(cx, { type: "reveal_in_finder", path }), quiet),
-      custom && button(`${id}-reset`, "Reset", (cx) => v.do(cx, { type: "set_folder", kind, path: "" }), quiet),
-      button(`${id}-change`, "Change…", (cx) => askFolder(v, cx, kind, custom ? path : "")),
-    ),
+    path ? dim(path, true) : dim(v.core?.settings ? "Choose a main folder first" : FOLDERS[kind]),
+    custom && pill(["info", "Custom"]),
+    path && button(`${id}-reveal`, "Reveal", (cx) => v.do(cx, { type: "reveal_in_finder", path }), quiet),
+    custom && button(`${id}-reset`, "Reset", (cx) => v.do(cx, { type: "set_folder", kind, path: "" }), quiet),
+    button(`${id}-change`, "Change…", (cx) => askFolder(v, cx, kind, custom ? path : ""), { ...quiet, tip: `${FOLDERS[kind]}.` }),
   );
   return kind === "chats" ? spot("chats_dir", one) : kind === "jobs" ? spot("subfolders", one) : one;
 }
@@ -75,16 +71,13 @@ function folders(v) {
   const main = v.item("main_folder").value;
   const former = v.formerHome !== main && v.formerHome;
   return group(
-    "Folders",
-    "Each is in the main folder unless you say otherwise.",
-    row(
+    "Storage",
+    "What Deckhand keeps for you. Each folder is in the main one unless you say otherwise.",
+    hero(
       "main_folder",
-      "Main folder",
-      main || "Not set. Jobs, memory, Atlas and chats live in it.",
-      beside(
-        main && button("main-folder-reveal", "Reveal", (cx) => v.do(cx, { type: "reveal_in_finder", path: main }), { variant: "ghost" }),
-        button("main-folder-change", main ? "Change…" : "Choose…", (cx) => askMainFolder(v, cx)),
-      ),
+      { icon: "folder", title: "Main folder", about: main || "Not set. Jobs, memory, Atlas and chats live in it.", mono: Boolean(main) },
+      main && button("main-folder-reveal", "Reveal", (cx) => v.do(cx, { type: "reveal_in_finder", path: main }), { variant: "ghost" }),
+      button("main-folder-change", main ? "Change…" : "Choose…", (cx) => askMainFolder(v, cx), { variant: main ? "secondary" : "primary" }),
     ),
     former && row("main-folder-former", "Your previous main folder", `${former} is as it was: nothing was moved.`, button("main-folder-former-reveal", "Reveal", (cx) => v.do(cx, { type: "reveal_in_finder", path: former }), { variant: "ghost" })),
     v.core?.error && said(v.core.error, "danger"),
@@ -93,27 +86,31 @@ function folders(v) {
 }
 
 export const sessions = (v) => [
+  folders(v),
+  group(
+    "Global agent config files",
+    "What the agents read in every project. Each opens in an editor tab.",
+    wide(line(FILES.map((file) => spot(file.id, button(`${file.id}-open`, `${file.harness === "claude" ? "Claude" : harnessName(file.harness)} ${file.name}`, () => openOwn(v, file.action), { icon: HARNESSES[file.harness].icon, tip: file.hint }))))),
+  ),
   group(
     "Sessions",
     "",
     setting(v, "keep_sessions"),
     setting(v, "tidy_projects"),
-    row("open-page", "Browser tab", "", button("open-page-go", "Open a page…", (cx) => askPage(v, cx))),
-    row("open-app", "App tab", "An app the project on screen declares.", button("open-app-go", "Open an app…", (cx) => askApp(v, cx))),
-  ),
-  folders(v),
-  group(
-    "Agents' own files",
-    "For every project. Each opens in an editor tab. Project Settings has the ones of a project.",
-    FILES.map((file) => row(file.id, `${harnessName(file.harness)}: ${file.name}`, file.hint, button(`${file.id}-open`, "Edit", () => openOwn(v, file.action), { variant: "ghost" }))),
+    row("open-page", "Open in a tab", "A web page, or an app the project on screen declares.", beside(button("open-page-go", "Web page…", (cx) => askPage(v, cx)), button("open-app-go", "App…", (cx) => askApp(v, cx)))),
   ),
   group(
     "Set up and repair",
     "",
-    row("setup", "Set up Deckhand", "Coding agents, main folder, chats.", button("setup-open", "Set up…", (cx) => v.do(cx, { type: "setup_sheet", open: true }, () => v.leave()))),
-    row("rescan", "Rescan sessions", "Looks for projects, sessions and accounts again.", button("rescan-go", "Rescan", (cx) => v.do(cx, { type: "rescan" }))),
-    row("refresh_shell_env", "Refresh the shell environment", "Your login shell's PATH and variables, for new tabs.", button("shell-env-go", "Refresh", (cx) => v.do(cx, { type: "refresh_shell_env" }))),
-    row("reload_all_pi", "Reload all pi tabs", "pi reads its settings again: idle tabs now, busy ones after.", button("reload-pi-go", "Reload", (cx) => v.do(cx, { type: "pi_reload_all" }))),
-    row("restart_all_claude", "Restart all Claude tabs", "Each resumes its conversation: idle tabs now, busy ones after.", button("restart-claude-go", "Restart", (cx) => v.do(cx, { type: "claude_restart_changed", all: true }))),
+    row("setup", "Setup checklist", "Coding agents, main folder, chats.", button("setup-open", "Set up…", (cx) => v.do(cx, { type: "setup_sheet", open: true }, () => v.leave()))),
+    wide(
+      note("When something looks out of date. A busy tab is left alone until it is idle."),
+      line(
+        spot("rescan", button("rescan-go", "Rescan sessions", (cx) => v.do(cx, { type: "rescan" }), { icon: "refresh-cw", tip: "Looks for projects, sessions and accounts again" })),
+        spot("refresh_shell_env", button("shell-env-go", "Refresh shell environment", (cx) => v.do(cx, { type: "refresh_shell_env" }), { icon: "square-terminal", tip: "Your login shell's PATH and variables, for new tabs" })),
+        spot("reload_all_pi", button("reload-pi-go", "Reload pi tabs", (cx) => v.do(cx, { type: "pi_reload_all" }), { icon: "pi", tip: "pi reads its settings again: idle tabs now, busy ones after" })),
+        spot("restart_all_claude", button("restart-claude-go", "Restart Claude tabs", (cx) => v.do(cx, { type: "claude_restart_changed", all: true }), { icon: "claude", tip: "Each resumes its conversation: idle tabs now, busy ones after" })),
+      ),
+    ),
   ),
 ];

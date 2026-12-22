@@ -2,7 +2,7 @@
 // project can say otherwise; the catalog says which, and why. MCP servers and plugins are their harness's
 // own: Deckhand has no command that changes them, so they are listed with the way to do it there.
 
-import { Input, Select, Text } from "deckhand-ui";
+import { SearchInput, Select, Stack, Text, Tooltip } from "deckhand-ui";
 import { run, toast } from "deckhand";
 import { openFile } from "./files.js";
 import { HARNESSES, TABS, facts, harnessName, nameOf, plural, titled } from "./model.js";
@@ -71,13 +71,11 @@ const clear = (v, cx) => {
   v.sift(cx);
 };
 
-const filters = (v, now) =>
-  line(
-    Input.new(v.finder).label("Find a tool").clearable().w(240),
-    Select.new(v.filters.harness).label("Harness").w(150).on_change((_, cx) => void v.sift(cx)),
-    Select.new(v.filters.state).label("Show").w(140).on_change((_, cx) => void v.sift(cx)),
-    now.filtered && button("tools-clear", "Clear filters", (cx) => clear(v, cx), { variant: "ghost" }),
-  );
+const filters = (v) => [
+  SearchInput.new(v.finder).label("Find a tool").flex_1().min_w(180),
+  Select.new(v.filters.harness).label("Harness").w(150).on_change((_, cx) => void v.sift(cx)),
+  Select.new(v.filters.state).label("Show").w(140).on_change((_, cx) => void v.sift(cx)),
+];
 
 /** What a card says when it has nothing: that there is none, or that the filters hide them. */
 const none = (now, text) => said(now.filtered ? "None that the filters leave." : text);
@@ -811,44 +809,44 @@ function mods(v) {
   ];
 }
 
-/** Which project the page is about, and what goes for all its tools. */
-function where(v, now) {
+/** The bar over the lists: which project they are of, what they are cut down to, and what goes for all the tools there. */
+function bar(v, now) {
   const { project, catalog } = now;
   const managed = project ? catalog?.managed_only_here : catalog?.managed_only_default ? "on" : "off";
   const policy = (cx, managed_only) => v.do(cx, { type: "catalog_set_policy", project_id: project, managed_only });
+  const lists = v.tab < 4; // the setups are no tools: nothing sifts or compares them
   return group(
-    "Where",
-    v.manages ? "" : "Tools can be changed only at the Mac that Deckhand runs on.",
-    row(
-      "tools-scope",
-      "Show for",
-      "Everything on this page is listed, made, copied and checked for it.",
-      Select.new(v.scope).label("Show the tools for").w(240).on_change((_, cx) => void v.turn(cx, {})),
-    ),
-    catalog?.error
-      ? spot("tools-policy", said(catalog.error, "danger"))
-      : row(
+    "",
+    "",
+    wide(line(Text.new("Show for").size("sm").ink("muted"), Select.new(v.scope).label("Show the tools for").w(200).on_change((_, cx) => void v.turn(cx, {})), lists && filters(v))),
+    wide(
+      line(
+        spot(
           "tools-policy",
-          "Only what Deckhand assigns",
-          "Agents leave out the tools they find by themselves.",
-          beside(
-            project > 0 && managed !== "inherit" && button("tools-policy-inherit", "Use the library's", (cx) => policy(cx, "inherit"), { variant: "ghost", disabled: !v.manages }),
-            toggle("tools-policy-on", catalog?.managed_only_effective, (on, cx) => policy(cx, on ? "on" : "off"), !v.manages),
+          catalog?.error
+            ? note(catalog.error, "danger")
+            : Tooltip.new("Agents leave out the tools they find by themselves").child(toggle("tools-policy-on", catalog?.managed_only_effective, (on, cx) => policy(cx, on ? "on" : "off"), !v.manages).label("Only what Deckhand assigns")),
+        ),
+        !catalog?.error && project > 0 && managed !== "inherit" && button("tools-policy-inherit", "Use the library's", (cx) => policy(cx, "inherit"), { variant: "ghost", disabled: !v.manages }),
+        Stack.new().flex_1(),
+        lists && now.filtered && button("tools-clear", "Clear filters", (cx) => clear(v, cx), { variant: "ghost" }),
+        lists &&
+          spot(
+            "tools-compare",
+            button(
+              "tools-compare-go",
+              v.comparing ? "Stop comparing" : "Compare projects",
+              (cx) => {
+                if (v.comparing) return v.set(cx, { comparing: false, compared: null });
+                v.compare();
+                cx.notify();
+              },
+              { variant: v.comparing ? "subtle" : "ghost" },
+            ),
           ),
-        ),
-    v.tab < 4 && spot(
-      "tools-compare",
-      wide(
-        line(
-          filters(v, now),
-          button("tools-compare-go", v.comparing ? "Stop comparing" : "Compare projects", (cx) => {
-            if (v.comparing) return v.set(cx, { comparing: false, compared: null });
-            v.compare();
-            cx.notify();
-          }, { variant: "ghost" }),
-        ),
       ),
     ),
+    !v.manages && said("Tools can be changed only at the Mac that Deckhand runs on."),
   );
 }
 
@@ -856,7 +854,7 @@ export function tools(v) {
   const now = reading(v);
   return [
     parts("tool-kinds", TABS.tools, v.tab, (tab, cx) => v.turn(cx, { tab })),
-    v.tab !== 4 && where(v, now), // mods are not a project's
+    v.tab !== 4 && bar(v, now), // mods are not a project's
     [skills, mcp, plugins, subagents, mods, setups][v.tab](v, now),
   ];
 }

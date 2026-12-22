@@ -1,10 +1,10 @@
 // Appearance: the look, the text, and what moves. Inspector & Layout: the columns, and the window's own files.
 
-import { Kbd, Select, Text } from "deckhand-ui";
+import { Badge, Card, Icon, Kbd, Select, Stack, Text } from "deckhand-ui";
 import * as deckhand from "deckhand";
 import { setUi, toast } from "deckhand";
-import { facts, plural, stepText } from "./model.js";
-import { beside, button, group, pick, row, said, spot } from "./parts.js";
+import { LOOKS, lookNow, stepText, titled } from "./model.js";
+import { beside, block, button, columns, dim, group, line, note, option, pick, row, said, slim, spot, toggle } from "./parts.js";
 import { setting } from "./switches.js";
 
 const MODES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
@@ -27,34 +27,48 @@ const openUiFolder = (v, cx) =>
     toast("The folder's path is on the clipboard: open it with Open in IDE…");
   });
 
+/** The themes as they are to choose from, the one that is on marked; it is offered too when it is the user's own. */
+function themes(v) {
+  const now = lookNow(v.s.theme);
+  const all = !now || LOOKS.some(([name]) => name === now) ? LOOKS : [...LOOKS, [now, titled(now), "Your own, from your UI folder."]];
+  return columns(
+    300,
+    all.map(([name, label, about]) =>
+      option(
+        `${label} theme`,
+        name === now,
+        (cx) => v.do(cx, { type: "set_theme", name }),
+        Stack.new().flex_1().min_w_0().spacing("xxs").child(Text.new(label).weight("medium")).child(note(about)),
+        name === now && [Badge.new("Active").tone("accent"), Icon.new("check").ink("accent")],
+      ),
+    ),
+  );
+}
+
 export function appearance(v) {
   const { s } = v;
   const pt = s.term_text_pt ?? 0;
   const resize = (by) => (cx) => v.do(cx, { type: "set_terminal_text_size", pt: by === 0 ? 0 : stepText(pt, by) });
   return [
+    block("Theme", "The window, terminals and editor follow it.", spot("look", themes(v))),
+    group("", "", row("appearance", "Mode", "System follows macOS.", pick("appearance-mode", MODES, s.appearance ?? "system", (mode, cx) => v.do(cx, { type: "set_appearance", mode })))),
     group(
-      "Look",
-      "The window, terminals and editor follow it.",
-      row("look", "Theme", "", Select.new(v.selects.look).label("Theme").w(200).on_change((name, cx) => void v.do(cx, { type: "set_theme", name }))),
-      row("appearance", "Mode", "System follows macOS.", pick("appearance-mode", MODES, s.appearance ?? "system", (mode, cx) => v.do(cx, { type: "set_appearance", mode }))),
-    ),
-    group(
-      "Text",
+      "Typography",
       "",
-      row("text_size", "Text size", "Sidebar, tabs, menus and panels.", pick("text-size", SIZES, s.text_size ?? "default", (size, cx) => v.do(cx, { type: "set_text_size", size }))),
+      row("text_size", "Interface", "Sidebar, tabs, menus and panels.", pick("text-size", SIZES, s.text_size ?? "default", (size, cx) => v.do(cx, { type: "set_text_size", size }))),
       row(
         "term_text",
-        "Terminal and editor text",
+        "Terminal and editor",
         "9 to 28 points.",
         beside(
-          button("term-text-reset", "Reset", resize(0), { variant: "ghost", disabled: pt === 0 }),
           button("term-text-less", "−", resize(-1), { disabled: pt === 0 }),
-          Text.new(pt ? `${pt} pt` : "The theme's"),
+          Text.new(pt ? `${pt} pt` : "The theme's").mono(),
           button("term-text-more", "+", resize(1), { disabled: pt >= 28 }),
+          button("term-text-reset", "Reset", resize(0), { variant: "ghost", disabled: pt === 0 }),
         ),
       ),
     ),
-    group("Motion and focus", "", setting(v, "reduce_motion"), setting(v, "dim_panes")),
+    group("Comfort", "", setting(v, "reduce_motion"), setting(v, "dim_panes")),
   ];
 }
 
@@ -70,19 +84,28 @@ export const measured = () => /** @type {any} */ (deckhand).perfSnapshot?.() ?? 
 const FRAME = 16;
 const SLOWEST = 5;
 
-const slowestFirst = (all) => (all ?? []).toSorted((a, b) => b.max_ms - a.max_ms);
-const times = ({ p50_ms, p95_ms, max_ms }) => Text.new(`p50 ${p50_ms.toFixed(1)} · p95 ${p95_ms.toFixed(1)} · max ${max_ms.toFixed(1)} ms`).size("sm").mono();
+const slowest = (all) => (all ?? []).toSorted((a, b) => b.max_ms - a.max_ms).slice(0, SLOWEST);
+const inkOf = (ms) => (ms > FRAME ? "warning" : "primary");
+
+/** A number, large, under what it is. */
+const metric = (label, value, ink = /** @type {"primary" | "warning"} */ ("primary")) => Card.new().spacing("xxs").child(dim(label)).child(Text.new(value).size("xl").weight("semibold").ink(ink));
+
+/** What took longest at most, and how long it takes as a rule. */
+const timed = (id, name, { p95_ms, max_ms }) => slim(id, name, null, dim(`p95 ${p95_ms.toFixed(1)}`, true), Text.new(`${max_ms.toFixed(1)} ms`).size("sm").mono().ink(inkOf(max_ms)).flex_none());
 
 function telemetry(v) {
-  const { perf } = v;
-  if (!perf) return group("Frontend performance", "", spot("perf", said("Telemetry available in the desktop window.")));
-  return group(
+  const { frames, panels, commands } = v.perf ?? {};
+  if (!frames) return group("Frontend performance", "", spot("perf", said("Telemetry available in the desktop window.")));
+  return block(
     "Frontend performance",
-    `How long the window takes. A panel that took over ${FRAME} ms held up a frame.`,
-    row("perf", "Measured when you came to this page", "", button("perf-refresh", "Refresh", (cx) => v.set(cx, { perf: measured() }))),
-    row("perf-frames", "Frames", `${perf.frames.count} drawn`, times(perf.frames)),
-    slowestFirst(perf.panels).map((panel, i) => row(`perf-panel-${i}`, panel.name, facts("Panel", plural(panel.count, "draw")), times(panel).ink(panel.max_ms > FRAME ? "warning" : "secondary"))),
-    slowestFirst(perf.commands).slice(0, SLOWEST).map((command, i) => row(`perf-command-${i}`, command.type, facts("Core command", `${command.count} sent`), times(command))),
+    `As it was when you came to this page. A panel that takes over ${FRAME} ms holds up a frame.`,
+    spot("perf", columns(150, metric("Frame, usual", `${frames.p50_ms.toFixed(1)} ms`), metric("Frame, p95", `${frames.p95_ms.toFixed(1)} ms`, inkOf(frames.p95_ms)), metric("Frame, longest", `${frames.max_ms.toFixed(1)} ms`, inkOf(frames.max_ms)), metric("Frames drawn", String(frames.count)))),
+    columns(
+      300,
+      panels?.length > 0 && group("Slowest panels", "", slowest(panels).map((panel, i) => timed(`perf-panel-${i}`, panel.name, panel))),
+      commands?.length > 0 && group("Slowest core commands", "", slowest(commands).map((command, i) => timed(`perf-command-${i}`, command.type, command))),
+    ),
+    line(button("perf-refresh", "Refresh", (cx) => v.set(cx, { perf: measured() }), { icon: "refresh-cw" })),
   );
 }
 
@@ -91,26 +114,23 @@ export function layout(v) {
   const set = (request) => (cx) => v.do(cx, { type: "set_layout", ...request });
   return [
     group(
-      "Inspector",
-      "The panel beside your work, with a session's details and tools.",
-      row("inspector", "Show the Inspector", "", button("inspector-toggle", right ? "Hide" : "Show", set({ right_open: !right }))),
-      row("inspector-width", "Width", "Or drag its edge.", Select.new(v.selects.width).label("Inspector width").w(120).on_change((width, cx) => void v.do(cx, { type: "set_layout", right_width: Number(width) }))),
-      row("inspector-reset", "Reset Inspector", "Shown, at its first width. The rest of the window stays as it is.", button("inspector-reset-go", "Reset Inspector", set({ right_open: true, right_width: INSPECTOR }))),
-    ),
-    group(
-      "Whole window",
+      "Workspace columns",
       "",
+      row("inspector", "Inspector", "A session's details and tools, beside your work.", toggle("inspector-toggle", right, (right_open, cx) => set({ right_open })(cx))),
+      row("inspector-width", "Inspector width", "Or drag its edge.", Select.new(v.selects.width).label("Inspector width").w(120).on_change((width, cx) => void v.do(cx, { type: "set_layout", right_width: Number(width) }))),
+      row("inspector-reset", "Reset the Inspector", `Shown, ${INSPECTOR} px wide. The rest of the window stays as it is.`, button("inspector-reset-go", "Reset Inspector", set({ right_open: true, right_width: INSPECTOR }))),
       row(
         "layout-reset",
-        "Reset layout",
-        "Both columns shown, and Atlas unpinned, all at their first widths.",
+        "Reset the layout",
+        `The sidebar at ${SIDEBAR} px and the Inspector at ${INSPECTOR} px, both shown, and Atlas unpinned.`,
         button("layout-reset-go", "Reset layout", set({ left_open: true, right_open: true, left_width: SIDEBAR, right_width: INSPECTOR, drawer_width: 420, drawer_pinned: false })),
       ),
     ),
     group(
-      "Edit the UI",
-      "Your own themes, keys, layouts and panels are files. Save one and the window takes it over at once.",
-      spot("edit_ui", row("ui-folder", "Your UI folder", "Opens in the Files tab. AGENTS.md in it says what each file is for.", button("ui-folder-open", "Open UI folder", (cx) => openUiFolder(v, cx)))),
+      "Customize Deckhand",
+      "",
+      spot("edit_ui", row("ui-folder", "Your UI folder", "Your own themes, keys, layouts and panels. Save a file and the window takes it over at once.", button("ui-folder-open", "Open UI folder", (cx) => openUiFolder(v, cx), { icon: "folder-open" }))),
+      row("panel-problems", "When a file is wrong", "Nothing changes: the last good one stays, and the reason is beside it, in <name>.error.", button("panel-problems-open", "Look for .error files", (cx) => openUiFolder(v, cx), { variant: "ghost" })),
       row(
         "kit-gallery",
         "Kit Gallery",
@@ -120,8 +140,7 @@ export function layout(v) {
           v.leave();
         }),
       ),
-      row("panel-problems", "Panel problems", "A file that is wrong changes nothing: the last good one stays, and the reason is beside it, in <name>.error.", button("panel-problems-open", "Look for .error files", (cx) => openUiFolder(v, cx), { variant: "ghost" })),
-      row("ui-reset", "Back to the shipped layout and keys", "Works whatever is on screen, until the next save of a file of yours. Your files stay.", Kbd.new("ctrl-alt-shift-escape")),
+      row("ui-reset", "Emergency reset", "Back to the shipped layout and keys, until the next save of a file of yours. Your files stay.", Kbd.new("ctrl-alt-shift-escape")),
     ),
     telemetry(v),
   ];

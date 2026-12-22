@@ -353,8 +353,11 @@ const LOOKS: [string, () => void][] = [
     show(DryDocks);
     panel.opened = "checkout";
     panel.adding = panel.folder(cx);
-    press("use-full");
-    panel.adding = panel.folder(cx);
+  }],
+  ["a new dock", () => {
+    setUi({ dry_dock_open: true });
+    show(DryDocks);
+    click("Use the template Full stack");
   }],
   ["the status bar", () => {
     setUi({ core: { state: "offline", detail: "no answer" } });
@@ -1141,6 +1144,8 @@ describe("the Dry Docks", () => {
     question().args[0].commit();
     last(question(), "on_confirm")(cx);
   };
+  /** Starts the form from the template there is. */
+  const use = () => click("Use the template Full stack");
   const changes = () => watching.reduce((n, one) => n + one.changes, 0);
   let closing: any;
   beforeEach(() => {
@@ -1194,26 +1199,48 @@ describe("the Dry Docks", () => {
   });
 
   test("one with a draft stays when it is not wanted any more, with all that is in it", () => {
-    press("use-full");
+    use();
     setUi({ dry_dock_open: false });
     expect([panel.modal.is_open(), question().args[0].is_open()]).toEqual([true, true]);
     expect(rows()).toContain("Checkout, 2 folders");
-    expect(button("use-full")).toBeDefined();
+    expect(rows()).toContain("Use the template Full stack");
     discard();
     expect([panel.modal.is_open(), sent]).toEqual([false, []]);
   });
 
-  test("is a wide dialog over the work: the docks and the templates, and beside them the form", () => {
-    expect([dock().args[0].args, last(dock(), "width"), named("FormSheet")]).toEqual([["modal"], 940, []]);
-    const columns = named("ScrollArea").map((one) => all({ drawn: one }).filter(({ component }) => component === "Section").map(({ args }) => args[0]));
-    expect(columns).toEqual([["Docks", "Templates"], ["New Dry Dock"]]);
+  test("is a dialog from edge to edge: the docks and the templates in a list, and beside it the form or the dock that is chosen", () => {
+    expect([dock().args[0].args, last(dock(), "width"), named("FormSheet"), dock().calls.some(({ name }) => name === "frameless")]).toEqual([["modal"], 960, [], true]);
+    const heading = () => named("Text").filter((one) => last(one, "size") === "lg").map((one) => one.args[0]);
+    expect(rows().slice(0, 4)).toEqual(["New Dry Dock", "Checkout, 2 folders", "Idle, 0 folders", "Use the template Full stack"]);
+    expect([heading(), button("open-checkout")]).toEqual([["New Dry Dock"], undefined]);
+    click("Checkout, 2 folders");
+    expect([heading(), button("create-dock"), last(dock(), "submit_disabled")]).toEqual([["Checkout"], undefined, true]); // Enter makes none from here
+    change((v) => v.workspaces.docks.shift()); // it is gone, by the CLI
+    expect(heading()).toEqual(["New Dry Dock"]);
+  });
+
+  test("the way out asks about a draft, which stays while the docks are looked at", () => {
+    use();
+    click("Checkout, 2 folders");
+    click("New Dry Dock");
+    expect([panel.name.value(), panel.folders.length]).toEqual(["Full stack", 2]);
+    press("docks-close");
+    expect([panel.modal.is_open(), question().args[0].is_open()]).toEqual([true, true]);
+    discard();
+    expect(panel.modal.is_open()).toBe(false);
+    open();
+    closed();
+    open();
+    press("docks-close"); // with none it only closes
+    expect([panel.modal.is_open(), panel.question.is_open()]).toEqual([false, false]);
   });
 
   test("a question about the draft goes with it, when the dock is there after all", async () => {
-    press("use-full");
+    use();
     answers.dry_dock_create = { ok: false, needs_confirmation: { summary: "It is live" } };
     last(dock(), "on_submit")(cx);
     await settled();
+    click("Checkout, 2 folders");
     press("open-checkout");
     expect(question().args[0].is_open()).toBe(true);
     change((v) => v.workspaces.docks.push({ id: "full-stack", name: "Full stack", project: 0, resources: [] }));
@@ -1237,12 +1264,14 @@ describe("the Dry Docks", () => {
   });
 
   test("its actions: open, stop, changes, discard", async () => {
+    click("Checkout, 2 folders");
     press("open-checkout");
     await settled();
     expect(sent).toEqual([{ type: "select_project", project_id: 3 }, { type: "focus_session", session: 3 }]);
     expect(panel.modal.is_open()).toBe(false);
 
     panel.modal.open();
+    click("Idle, 0 folders");
     press("open-idle"); // no project yet, and so no session
     await settled();
     expect([lastSent(), store.getState().ui.new_menu_open]).toEqual([{ type: "add_project", folder_id: "idle" }, true]);
@@ -1259,12 +1288,12 @@ describe("the Dry Docks", () => {
   });
 
   test.each([
-    ["open-checkout", [{ type: "select_project", project_id: 3 }, { type: "focus_session", session: 3 }], undefined],
-    ["open-idle", [{ type: "add_project", folder_id: "idle" }], true],
-    ["changes-checkout-app", [{ type: "changes_open", session: 3, path: "/docks/checkout/app" }, { type: "focus_session", session: 3 }], undefined],
-  ])("with a draft, %s does nothing until the draft is let go", async (id, expected, menu) => {
-    click("Checkout, 2 folders");
-    press("use-full");
+    ["Checkout, 2 folders", "open-checkout", [{ type: "select_project", project_id: 3 }, { type: "focus_session", session: 3 }], undefined],
+    ["Idle, 0 folders", "open-idle", [{ type: "add_project", folder_id: "idle" }], true],
+    ["Checkout, 2 folders", "changes-checkout-app", [{ type: "changes_open", session: 3, path: "/docks/checkout/app" }, { type: "focus_session", session: 3 }], undefined],
+  ])("with a draft, in %s %s does nothing until the draft is let go", async (name, id, expected, menu) => {
+    use();
+    click(name);
     press(id);
     await settled();
     expect([sent, store.getState().ui.new_menu_open, panel.modal.is_open(), question().args[0].is_open()]).toEqual([[], undefined, true, true]);
@@ -1277,8 +1306,8 @@ describe("the Dry Docks", () => {
     expect([sent, store.getState().ui.new_menu_open]).toEqual([[], undefined]);
 
     open();
-    click("Checkout, 2 folders");
-    press("use-full");
+    use();
+    click(name);
     press(id);
     discard();
     await settled();
@@ -1392,7 +1421,7 @@ describe("the Dry Docks", () => {
   });
 
   test("a template fills the form, and is kept and deleted", async () => {
-    press("use-full");
+    use();
     expect([panel.name.value(), ...panel.folders.map((one: any) => one.alias.value())]).toEqual(["Full stack", "app", "api"]);
     press("save-template");
     expect(lastSent()).toMatchObject({ type: "dry_dock_recipe_save", name: "Full stack", description: "App and API", resources: [{ alias: "app", method: "clone", source_path: "/me/app", branch: "main" }, { alias: "api", method: "copy", source_path: "/me/api" }] });
@@ -1409,7 +1438,7 @@ describe("the Dry Docks", () => {
       return sent.findLast(({ type }) => type === "dry_dock_create");
     };
     answers.dry_dock_create = { ok: false, error: "no" };
-    press("use-full");
+    use();
     answers.dry_dock_recipe_delete = { ok: false, error: "it is busy" };
     press("forget-full");
     await settled();
@@ -1421,7 +1450,7 @@ describe("the Dry Docks", () => {
     expect(created()).not.toHaveProperty("recipe_id");
     await settled();
 
-    press("use-full");
+    use();
     expect(created()).toHaveProperty("recipe_id", "full");
     await settled();
     change((v) => (v.workspaces.dock_recipes = [])); // by the CLI
@@ -1430,7 +1459,7 @@ describe("the Dry Docks", () => {
   });
 
   test("one the core refuses keeps its draft; one it asks about ends when it is there", async () => {
-    press("use-full");
+    use();
     answers.dry_dock_create = { ok: false, error: "no such folder" };
     last(dock(), "on_submit")(cx);
     await settled();
@@ -1446,7 +1475,7 @@ describe("the Dry Docks", () => {
   });
 
   test("closing lets go of the draft and its fields", () => {
-    press("use-full");
+    use();
     const fields = panel.folders.flatMap((one: any) => [one.alias, one.source, one.branch]);
     closed();
     expect(fields.every((state: any) => state.released)).toBe(true);
@@ -1455,7 +1484,7 @@ describe("the Dry Docks", () => {
 
   test("with none, it says so", () => {
     change((v) => (v.workspaces.docks = []));
-    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["No Dry Docks yet"]);
+    expect(texts()).toContain("No Dry Docks yet.");
   });
 
   test("a folder's rules are the core's", () => {

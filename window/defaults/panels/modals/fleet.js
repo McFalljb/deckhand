@@ -1,12 +1,13 @@
 // The Fleet: every open session of this Mac and the machines it is linked to, by how much it needs the user.
 
-import { Badge, Button, EmptyState, FormModal, IconButton, OverlayState, Row, ScrollArea, Section, Stack, StatusPill } from "deckhand-ui";
+import { Badge, Button, IconButton, OverlayState, Stack, StatusPill } from "deckhand-ui";
 import { watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { count, inner, send } from "../sidebar/act.js";
 import { markUnread } from "../sidebar/menus.js";
 import { ago, harness, isWaiting, isWorking, machineTone, placesOf, ranked, titleOf } from "../sidebar/model.js";
-import { focusOn, note, sessionRow, words } from "./parts.js";
+import { body, empty, frame, group, header, page, toolbar } from "./chrome.js";
+import { focusOn, sessionRow, words } from "./parts.js";
 
 /** The groups in their order: a name, its tone, and what one session and more of them are called in the summary. @type {[string, string, import("./parts.js").Tone, string, string][]} */
 const GROUPS = [
@@ -37,7 +38,7 @@ export class Fleet {
     this.host.leave("fleet", () => void send(request));
   }
 
-  draw() {
+  draw(cx) {
     const { open = [], current, items, docks, enabled, machines = [], host, needing } = this.state.value;
     const linked = new Map(enabled ? machines.map((one) => [one.no, one]) : []);
     const places = placesOf(items, docks);
@@ -53,35 +54,29 @@ export class Fleet {
         },
         ...(s.unseen ? [IconButton.new(`fleet-read-${s.id}`, "check", `Mark ${titleOf(s)} as read`).size("sm").on_click(inner(() => markUnread(s, false)))] : []),
       );
-    return FormModal.new(this.modal, "Fleet")
-      .description("Every open session, on this Mac and your other machines.")
-      .width(920)
-      .submit_label("Next needing you")
+    const next = () => this.go({ type: "next_needing_you" });
+    return frame(this.modal, "Fleet", "report")
       .submit_disabled(needing === 0)
-      .on_submit(() => this.go({ type: "next_needing_you" }))
-      .footer_action(note(needing === 0 ? "Nothing needs you" : ""))
+      .on_submit(next)
       .child(
-        Stack.new()
-          .h(560)
-          .spacing("md")
-          .child(
-            Row.new()
-              .flex_none()
-              .flex_wrap()
-              .spacing("sm")
-              .children(groups.map(({ tone, called, rows }) => Badge.new(count(rows.length, called[0], called[1])).tone(tone)))
-              .children([...linked.values()].map((one) => StatusPill.new(machineTone(one), words(one.name, one.label || one.status))))
-              .child(Stack.new().flex_1())
-              .child(Button.new("fleet-read-all").label("Mark all read").size("sm").variant("ghost").disabled(!sessions.some((s) => s.unseen)).on_click(() => void send({ type: "mark_all_read" }))),
-          )
-          .child(
-            ScrollArea.new("fleet-list").child(
-              Stack.new()
-                .spacing("lg")
-                .children(groups.map(({ title, rows }) => Section.new(title).count(rows.length).spacing("xxs").children(rows.map(row))))
-                .when(groups.length === 0, (list) => list.child(Stack.new().h(300).flex_none().child(EmptyState.new("No open sessions").icon("layout-dashboard").description("What you start is listed here, on every machine.")))),
-            ),
+        page(
+          cx,
+          header(
+            { id: "fleet", icon: "layout-dashboard", title: "Fleet", about: needing === 0 ? "Nothing needs you." : "Every open session, on this Mac and your other machines.", count: sessions.length, close: () => this.host.end("fleet") },
+            Button.new("fleet-read-all").label("Mark all read").variant("ghost").disabled(!sessions.some((s) => s.unseen)).on_click(() => void send({ type: "mark_all_read" })),
+            Button.new("fleet-next").label("Next needing you").icon("arrow-right").variant("primary").disabled(needing === 0).on_click(next),
           ),
+          (groups.length > 0 || linked.size > 0) &&
+            toolbar(
+              groups.map(({ tone, called, rows }) => Badge.new(count(rows.length, called[0], called[1])).tone(tone)),
+              Stack.new().flex_1(),
+              [...linked.values()].map((one) => StatusPill.new(machineTone(one), words(one.name, one.label || one.status))),
+            ),
+          body("fleet-list", [
+            groups.map(({ title, rows }) => group(title, rows.length, rows.map(row))),
+            groups.length === 0 && empty("layout-dashboard", "No open sessions", "What you start is listed here, on every machine."),
+          ]),
+        ),
       );
   }
 }

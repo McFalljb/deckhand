@@ -50,7 +50,7 @@ function section(d: Dice, kind: string, check: boolean) {
   const head = `## ${word}${d.chance(0.35) ? `:${d.one(["", " ", "  "])}${d.one(NAMES)}` : ""}`;
   const gap = d.one(["", "\n", "\n", "\n\n"]);
   if (kind !== "script") return `${head}\n${d.chance(0.07) ? "" : `${d.one(["", "\n"])}${d.one(TEXTS)}\n`}${gap}`;
-  if (d.chance(0.07)) return `${head}\nTo do.\n${gap}`;
+  if (d.chance(0.25)) return `${head}\n${d.one(["", "To do.\n", "To do.\n\n## Notes\nMine.\n", "To do.\n```sh\nhalf\n", "```\n"])}${gap}`;
   return `${head}\n${d.one(["", "Some prose.\n"])}\`\`\`${d.one(["sh", "bash", ""])}\n${d.one(COMMANDS)}\n\`\`\`\n${d.one(["", "", "More prose.\n", "## Notes\nMine.\n", "```\nnot run\n```\n"])}${gap}`;
 }
 
@@ -101,8 +101,11 @@ function madeCases(count: number, seed: number) {
     }
     let steps: Step[] = form.steps;
     for (let n = d.below(5); n > 0; n--) steps = change(d, steps);
+    if (d.chance(0.8)) steps = steps.map((one) => (one.kind === "script" && one.from > 0 && !one.text ? { ...one, text: d.one(COMMANDS) } : one));
     const after = { ...form, steps, access: d.one(["read", "full"]) };
-    made.push({ note, read: slim(form.steps), steps: slim(steps), untouched: Note.sameSteps(steps, form.steps), access: after.access, out: Note.writeNote(note, after), ok: Object.keys(Note.formErrors(after)).length === 0 });
+    // the core's own form drops what a Script without a command says, once it gets one
+    const filled = steps.some((one) => one.kind === "script" && one.from > 0 && !one.was && one.text.trim());
+    made.push({ note, filled, read: slim(form.steps), steps: slim(steps), untouched: Note.sameSteps(steps, form.steps), access: after.access, out: Note.writeNote(note, after), ok: Object.keys(Note.formErrors(after)).length === 0 });
   }
   return made;
 }
@@ -115,6 +118,7 @@ describe("the steps of a job's note", () => {
     const made: any[] = JSON.parse(`[${cases}]`);
     // each way is there: a note that cannot be listed, a list that can be saved and one that cannot
     for (const some of [made.filter(({ read }) => !read), made.filter(({ ok }) => ok), made.filter(({ ok }) => ok === false)]) expect(some.length).toBeGreaterThan(9);
+    expect(made.filter(({ filled, ok }) => filled && ok).length).toBeGreaterThan(3);
   });
 
   test("written without a change, a note is itself, whatever is in it", () => {
@@ -151,10 +155,18 @@ describe("the steps of a job's note", () => {
       expect(/[^\r]\n/.test(out)).toBe(/[^\r]\n/.test(note));
       // a step that was let be is as it was written, its heading too, but for the blank lines after it
       const own = (text: string, one: { head: number; end: number }) => text.split("\n").slice(one.head, one.end).join("\n").trimEnd();
+      // and a script keeps what is around its command, whatever becomes of that
+      const around = (text: string, one: { head: number; end: number }) => {
+        const lines = text.split(/\r?\n/).slice(one.head + 1, one.end);
+        const [open, close] = lines.flatMap((line, k) => (line.startsWith("```") ? [k] : []));
+        return lines.filter((line, k) => line.trim() && (close === undefined || k < open || k > close));
+      };
       const [was, is] = [Steps.find(note.split("\n")).steps, Steps.find(out.split("\n")).steps];
       steps.forEach((one, i) => {
         const before = was[one.from - 1];
-        if (before && before.name === one.name.trim() && before.text === Steps.trim(one.text)) expect(own(out, is[again[i].from - 1])).toBe(own(note, before));
+        const after = is[again[i].from - 1];
+        if (before && before.name === one.name.trim() && before.text === Steps.trim(one.text)) expect(own(out, after)).toBe(own(note, before));
+        if (before && one.kind === "script") expect([note, out, around(out, after)]).toEqual([note, out, around(note, before)]);
       });
     }
     expect(saved).toBeGreaterThan(500);
@@ -190,6 +202,8 @@ describe("the steps of a job's note", () => {
     expect(whys(at(0, { text: "  " })(read(note).steps))).toEqual(["0 text"]);
     const idle = `${FRONT}## Script\nTo do.\n\n## Prompt\nLook.\n\n${RECENT}`;
     expect([whys(read(idle).steps), edit(idle, at(1, { text: "Look there." }))]).toEqual([[], idle.replace("Look.", "Look there.")]);
+    // one that gets its first command keeps what it says, also a fence that was never closed
+    for (const says of ["To do.\n\n## Notes\nMine.\n", "To do.\n```sh\nhalf\n"]) expect(edit(idle.replace("To do.\n", says), at(0, { text: "ls" }))).toBe(idle.replace("To do.\n", `\`\`\`sh\nls\n\`\`\`\n\n${says}`));
   });
 
   test("a new job has its steps where the template's empty Prompt was", () => {

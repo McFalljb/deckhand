@@ -752,7 +752,7 @@ impl Shell {
         focused
             || ["ui.settings_open", "ui.jobs_open", "ui.atlas_open", "ui.mods_open"].into_iter().any(on)
             || ["jobs", "all_jobs", "services", "mods"].contains(&name("navigation.left_tab").as_str())
-            || on("atlas.open") && !chat
+            || on("atlas.open") && !chat && !on("ui.atlas_aside")
     }
 
     /// Whether a panel's dropdown is open. Its list is over the window, and none of [`Self::overlays`].

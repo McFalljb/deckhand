@@ -3039,6 +3039,7 @@ mod link_tests {
             json!({"type": "mod_approve", "id": "tidy", "hash": "ab"}),
             json!({"type": "mod_propose", "id": "tidy", "manifest_toml": "created_by = \"user\""}),
             json!({"type": "cancel_confirmation", "id": 3}),
+            json!({"type": "mod_ui_prompt_reply", "request_id": 7, "accepted": true, "value": "ok"}),
         ];
         let init = format!(
             "cx.spawn(async () => {{ for (const one of {}) {{ const said = await deckhand.command(one); await deckhand.command({{ type: 'heard', said }}); }} }});",

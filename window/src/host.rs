@@ -53,7 +53,7 @@ impl Host {
 /// mod from this window as the user's own, and approved.
 fn refusal(command: &Value) -> Option<String> {
     let kind = command["type"].as_str().unwrap_or_default();
-    if matches!(kind, "mod_approve" | "mod_propose" | "cancel_confirmation") {
+    if matches!(kind, "mod_approve" | "mod_propose" | "cancel_confirmation" | "mod_ui_prompt_reply") {
         return Some(format!("a script may not send `{kind}`: the user answers in Deckhand's own prompt"));
     }
     let token = ["confirm", "confirm_token"].into_iter().find(|key| command.get(key).is_some())?;

@@ -1286,3 +1286,43 @@ fn a_disabled_code_editor_has_no_find_and_no_wrap() {
     h.keys("cmd-f alt-cmd-f cmd-shift-f cmd-d cmd-d alt-z x");
     assert_eq!(now(&mut h), still);
 }
+
+struct Rows {
+    chosen: Option<usize>,
+    last: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Render for Rows {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let row = |i| div().h(px(40.)).w_full().flex_none().relative().children((i == 99).then(|| place(&self.last)));
+        div().size_full().child(ScrollArea::new("rows").reveal(self.chosen).children((0..100).map(row)))
+    }
+}
+
+#[test]
+fn a_scroll_area_shows_the_child_that_is_chosen_and_then_leaves_the_scroll_to_the_user() {
+    let last = Rc::new(Cell::new(Bounds::default()));
+    let (seen, page) = (last.clone(), px(720.));
+    let mut desk = Harness::open(|_, _| Rows { chosen: None, last });
+    let choose = |desk: &mut Harness<Rows>, chosen| {
+        desk.update(|rows, _, cx| {
+            rows.chosen = chosen;
+            cx.notify();
+        });
+        desk.settle();
+    };
+    assert!(seen.get().top() > page, "far below: {:?}", seen.get());
+    choose(&mut desk, Some(99));
+    assert_eq!(seen.get().bottom(), page);
+    choose(&mut desk, Some(0));
+    assert!(seen.get().top() > page);
+    // drawn again with the same one: the wheel's place is kept
+    let delta = gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-4000.)));
+    desk.cx
+        .update_window(desk.window, |_, window, cx| {
+            window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent { position: point(px(50.), px(50.)), delta, ..Default::default() }), cx)
+        })
+        .unwrap();
+    choose(&mut desk, Some(0));
+    assert_eq!(seen.get().bottom(), page);
+}

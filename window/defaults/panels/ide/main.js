@@ -2,7 +2,7 @@
 // reads the files and runs git; this draws what it says and sends what the user asks for.
 // `ui.ide_open` shows it (layouts/main.json), `ui.ide_tab` is its tab.
 
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import {
   Badge, Button, Checkbox, Divider, EmptyState, HighlightedText, Icon, IconButton, Input, InputState, Panel, Row, ScrollArea, SearchInput, Section, Stack, Switch, Tabs, Text, TextArea,
   TextAreaState,
@@ -10,7 +10,10 @@ import {
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { Checkouts } from "./checkouts.js";
-import { TABS, baseName, changeGroups, checkout, excerpt, fileIcon, folderOf, hitsByFile, pathProblem, repoRoot, searchPlan, sessionOn, statusBadge, statusByPath, uncommitted } from "./model.js";
+import {
+  TABS, baseName, changeGroups, changeRows, checkout, excerpt, fileIcon, findChange, folderOf, hitsByFile, onDisk, pathProblem, repoRoot, searchPlan, sessionHere, sessionOn, statusBadge, statusByPath,
+  uncommitted,
+} from "./model.js";
 import { Tree } from "./tree.js";
 
 /** How often git's word is asked for while no Changes tab has the core say it by itself. */
@@ -25,7 +28,6 @@ const NAMING = {
 };
 /** The core takes a filter of this many bytes. */
 const FILTER_MAX = 200;
-const DIFF_LINES = 160;
 
 /**
  * Sends a command and says why when the core refuses it. What the core wants confirmed it asks itself.
@@ -87,6 +89,11 @@ export default class Ide extends View {
     this.listed = { root: "", files: [], error: "", loading: false };
     this.asking = false;
     this.busy = ""; // the change git works on: "stage src/a.rs", "commit"
+    this.keys = cx.focus_handle(); // of the list of changes: its arrow keys
+    /** The change that is on its way to the big area: `{ path, staged }`. Once it is there the core says which it is. */
+    this.choosing = null;
+    /** The one chosen last, and its place in the list: the arrow keys go on from it. */
+    this.chosen = { path: "", staged: false, index: 0 };
     this.message = TextAreaState.new("Commit message");
     this.message.on("change", (_, cx) => cx.notify());
 
@@ -165,18 +172,57 @@ export default class Ide extends View {
   }
 
   /** This checkout's Changes tab, which every change is made through. `front`: it has to be the tab on screen. */
-  async changesTab(front) {
+  async changesTab(front, path = "") {
     const { repos = [], selected } = this.files.value?.changes ?? {};
     const open = repos.find((repo) => repo.root === this.repo())?.tab_id;
     if (open && (!front || open === selected)) return open;
-    const { ok, created_id } = await send({ type: "changes_open", path: this.at.value.root });
+    const { root } = this.at.value;
+    const opener = sessionHere(store.getState()) ? "" : this.opener(path);
+    const file = opener ? await send({ type: "open_file", path: opener, preview: true }) : null;
+    if (file && !file.ok) return 0;
+    const { ok, created_id } = await send({ type: "changes_open", path: root });
+    if (file) void send({ type: "close_tab", tab_id: file.created_id });
     return ok ? created_id : 0;
   }
 
-  /** Has the file's diff read, and its Changes tab in front to show it. `staged` picks the half of a partly staged file. */
-  async select(file, staged) {
-    const tab_id = await this.changesTab(true);
-    if (tab_id) await send({ type: "changes_select", tab_id, path: file.path, scope: file.scope, status: file.status, staged });
+  /**
+   * A tab is in a session, and a folder that is only looked at has none. The core makes it one when a file
+   * of it is opened, so a changed one is, until the Changes tab is there: this one, or another if it is gone.
+   */
+  opener(path) {
+    const files = this.changes().files.filter(onDisk);
+    const file = files.find((one) => one.path === path) ?? files[0];
+    return file ? `${this.repo() || this.at.value.root}/${file.path}` : "";
+  }
+
+  /** Shows a change in the big area, and leaves the keyboard in the list. Of several asked for at once the last is shown. */
+  async select({ file, staged, index }) {
+    const { path, scope, status } = file;
+    const mine = { path, staged };
+    this.choosing = mine;
+    this.chosen = { ...mine, index };
+    this.keys.focus();
+    this.cx.notify();
+    const tab_id = await this.changesTab(true, path);
+    if (this.choosing !== mine) return;
+    if (tab_id) await send({ type: "changes_select", tab_id, path, scope, status, staged });
+    if (this.choosing !== mine) return;
+    this.choosing = null;
+    this.cx.notify();
+  }
+
+  /** The arrow keys go through the changes, and Enter shows the one chosen last again. */
+  changeKey({ keystroke }, cx) {
+    const by = { up: -1, down: 1, enter: 0 }[keystroke];
+    // (Enter on a button of a row is the button's)
+    if (by === undefined || (by === 0 && !this.keys.is_focused())) return;
+    cx.stop_propagation();
+    const rows = changeRows(this.changes().files);
+    const at = findChange(rows, this.chosen);
+    // one that is gone left its place to the next
+    const to = at ? at.index + by : this.chosen.index;
+    const row = rows[Math.min(Math.max(to, 0), rows.length - 1)];
+    if (row && (row !== at || by === 0)) void this.select(row);
   }
 
   /** Has git do one thing at a time; the answer comes when it is done. Whether it was. */
@@ -455,27 +501,29 @@ export default class Ide extends View {
 
   // ---- changes ----
 
-  changeRow(group, file) {
+  changeRow(row, selected) {
+    const { file, group } = row;
     const [tone, letter] = statusBadge(file.status);
     const key = `${group}:${file.status}:${file.path}`;
     const { path, status } = file;
     const act = (id, icon, label, what, request) =>
       IconButton.new(`${id}:${key}`, icon, `${label} ${path}`)
         .size("sm")
+        .variant("ghost")
         .disabled(this.busy !== "")
         .loading(this.busy === `${what} ${key}`)
         .on_click((_, cx) => {
-          cx.stop_propagation(); // the row under it opens the diff
-          this.git(`${what} ${key}`, { ...request, path, status });
+          cx.stop_propagation(); // the row under it shows the diff
+          void this.git(`${what} ${key}`, { ...request, path, status });
         });
     const [name, ...folders] = path.replace(/\/$/, "").split("/").reverse();
-    const selected = file.selected === true && (!(file.staged && file.unstaged) || file.showing_staged === (group === "staged"));
     return Row.new()
+      .id(`change:${key}`)
       .spacing("xs")
-      .inset("xs", "xxs")
+      .inset("sm", "xxs")
       .label(path)
       .selected(selected)
-      .on_click(() => void this.select(file, group === "staged"))
+      .on_click(() => void this.select(row))
       .child(Badge.new(letter).tone(tone))
       .child(Text.new(name).size("sm").flex_none())
       .child(muted(folders.reverse().join("/")).flex_1().min_w_0().truncate())
@@ -487,60 +535,36 @@ export default class Ide extends View {
       );
   }
 
-  /** The chosen file's diff, as far as a drawer shows it. */
-  diff(file) {
-    const { path, status } = file;
-    const lines = (file.diff ?? "").split("\n").filter((line) => !/^(diff --git|index |--- |\+\+\+ )/.test(line));
-    const said = file.diff_loading ? "Reading the diff…" : file.binary ? "A binary file." : file.credential ? "A credentials file is not shown." : file.diff_notice || (file.diff ? "" : "Nothing to show.");
-    const ink = (line) => (line.startsWith("@@") ? "info" : line.startsWith("+") ? "success" : line.startsWith("-") ? "danger" : "secondary");
-    return Stack.new()
-      .flex_none()
-      .h("40%")
-      .child(Divider.new())
-      .child(
-        Row.new()
-          .flex_none()
-          .spacing("sm")
-          .inset("md", "xs")
-          .child(Text.new(path).size("sm").weight("medium").flex_1().min_w_0().truncate())
-          .when(status !== "D", (row) => row.child(Button.new("diff-open").label("Open diff").size("sm").variant("ghost").on_click(() => void this.openDiff(path)))),
-      )
-      .child(
-        ScrollArea.new("diff")
-          .flex_1()
-          .min_h_0()
-          .child(
-            Stack.new()
-              .inset("md", "xs")
-              .children(lines.slice(0, DIFF_LINES).map((line) => Text.new(line || " ").size("xs").mono().ink(ink(line)).truncate()))
-              .when(said, (stack) => stack.child(note(said)))
-              .when(lines.length > DIFF_LINES, (stack) => stack.child(note(`${lines.length - DIFF_LINES} more lines: open the diff to see them.`))),
-          ),
-      );
-  }
-
-  /** The file against HEAD, in the native diff editor. */
-  async openDiff(path) {
-    const { ok, created_id } = await send({ type: "open_file", path: `${this.repo()}/${path}`, preview: true });
-    if (ok) await send({ type: "diff_file", tab_id: created_id, against: "head" });
+  /** The changes under the titles of their groups, with the one that is in the big area marked. @returns {any} */
+  changeList(files) {
+    const rows = changeRows(files);
+    const shown = files.find((file) => file.selected);
+    const chosen = findChange(rows, this.choosing ?? (shown && { path: shown.path, staged: shown.showing_staged === true }));
+    const drawn = [];
+    let reveal = -1;
+    for (const group of changeGroups(files)) {
+      if (group.files.length === 0) continue;
+      drawn.push(Stack.new().inset("sm", "none").child(Section.new(group.title).count(group.files.length)));
+      for (const row of rows.filter((one) => one.group === group.id)) {
+        if (row === chosen) reveal = drawn.length;
+        drawn.push(this.changeRow(row, row === chosen));
+      }
+    }
+    const list = div().flex_1().min_h_0().w_full().track_focus(this.keys).tab_index(0);
+    list.on_key_down((event, cx) => this.changeKey(event, cx));
+    return list.child(ScrollArea.new("changes").reveal(reveal).children(drawn));
   }
 
   changed() {
     const { files, loading, error } = this.changes();
-    const groups = changeGroups(files).filter((group) => group.files.length > 0);
     const staged = files.filter((file) => file.staged).length;
-    const chosen = files.find((file) => file.selected);
     const message = this.message.value().trim();
     const committing = this.busy === "commit";
     if (error) return [EmptyState.new("No changes to show").icon("worktree").description(error)];
     return [
-      groups.length > 0
-        ? ScrollArea.new("changes")
-            .flex_1()
-            .min_h_0()
-            .child(Stack.new().spacing("md").inset("sm").children(groups.map((group) => Section.new(group.title).count(group.files.length).spacing("none").children(group.files.map((file) => this.changeRow(group.id, file))))))
+      files.length > 0
+        ? this.changeList(files)
         : EmptyState.new(loading ? "Reading the changes…" : "No changes").icon("worktree").description(loading ? "" : "Everything here is committed."),
-      ...(chosen ? [this.diff(chosen)] : []),
       Divider.new(),
       Stack.new()
         .flex_none()

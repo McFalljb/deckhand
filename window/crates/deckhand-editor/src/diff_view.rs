@@ -140,6 +140,8 @@ pub struct DiffView {
     /// The hunk last gone to; none after a scroll by hand.
     current: Option<usize>,
     error: Option<SharedString>,
+    /// In the place of a diff: of which file, and why there is none.
+    message: Option<(SharedString, SharedString)>,
     focus: FocusHandle,
     _scrolled: Subscription,
 }
@@ -152,7 +154,7 @@ impl DiffView {
                 this.current = None;
             }
         });
-        let mut this = Self { state, hunks: Rc::default(), actions: Rc::default(), current: None, error: None, focus: cx.focus_handle(), _scrolled: scrolled };
+        let mut this = Self { state, hunks: Rc::default(), actions: Rc::default(), current: None, error: None, message: None, focus: cx.focus_handle(), _scrolled: scrolled };
         this.set_patch(patch, cx);
         this
     }
@@ -168,7 +170,18 @@ impl DiffView {
         self.show(Some(path), patch, cx);
     }
 
+    /// Says why there is no diff of the file at `path` ("": of none), in its place.
+    pub fn set_message(&mut self, path: &str, text: &str, cx: &mut Context<Self>) {
+        self.show(None, "", cx);
+        self.message = Some((path.to_owned().into(), text.to_owned().into()));
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(_, text)| text.as_ref())
+    }
+
     fn show(&mut self, path: Option<&str>, patch: &str, cx: &mut Context<Self>) {
+        self.message = None;
         let patch = &*with_header(path, patch);
         let (files, error) = match DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true)) {
             Ok(files) => (files, None),
@@ -301,6 +314,10 @@ impl Render for DiffView {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextHunk, _, cx| this.next_hunk(cx)))
             .on_action(cx.listener(|this, _: &PreviousHunk, _, cx| this.previous_hunk(cx)));
+        if let Some((path, why)) = self.message.clone() {
+            let muted = cx.theme().muted_foreground;
+            return root.items_center().justify_center().gap_1().p_4().text_color(muted).child(div().text_color(cx.theme().foreground).child(path)).child(why);
+        }
         let nothing = self.error.clone().or_else(|| self.state.read(cx).files().is_empty().then(|| "No changes".into()));
         if let Some(text) = nothing {
             return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).child(text);

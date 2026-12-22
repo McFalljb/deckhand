@@ -425,10 +425,17 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             let this = empty_state(&mut built)?;
             built.finish(div().size_full().child(this))
         }),
-        component("ScrollArea", "Children in a column that scrolls, filling the space there is.", vec![text("id")], vec![], |mut built| {
-            let this = ScrollArea::new(built.arg_text(0)).children(built.request.take_children()?);
-            built.finish(div().flex_1().min_h_0().size_full().child(this))
-        }),
+        component(
+            "ScrollArea",
+            "Children in a column that scrolls, filling the space there is.",
+            vec![text("id")],
+            vec![method("reveal", "Brings this child (from 0; -1 for none) into view when it is another one than before: the chosen row of a list.", vec![number("child")])],
+            |mut built| {
+                let shown = built.number("reveal").filter(|child| *child >= 0.).map(|child| child as usize);
+                let this = ScrollArea::new(built.arg_text(0)).reveal(shown).children(built.request.take_children()?);
+                built.finish(div().flex_1().min_h_0().size_full().child(this))
+            },
+        ),
         component("Tooltip", "What pointing at its children shows.", vec![text("text")], vec![method("id", "An identifier for this tooltip.", vec![text("id")])], |built| {
             let (text, id) = (built.arg_text(0), built.request.element_id().clone());
             built.finish(div().id(id).tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)))

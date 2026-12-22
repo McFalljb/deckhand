@@ -1,0 +1,877 @@
+//! The window's programmable part: its layout, and the panels and mods' panes in it.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, ThemeAppearance, ThemeRegistry, apply_theme};
+use deckhand_wire::ViewStore;
+use gpui_kit::{
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, EntityId, EventEmitter, IntoElement, ParentElement, Pixels, Render, SharedString, StyleRefinement, Styled, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_shell::{ScriptView, anyhow};
+use serde_json::{Map, Value, json};
+use sha2::{Digest as _, Sha256};
+
+use crate::{
+    components::{self, WindowOverlays},
+    files,
+    keys::{self, Keys},
+    layout::{self, Kind, Layout, Manifest, Node},
+    provider::{Failure, Link, Pane, Provider, Sources, own_sources},
+    surface::{HostApi, Marked},
+    trust::{Origin, Trust},
+    views::{self, BundledOnly, ViewMessage},
+};
+
+/// Longer than an editor takes to replace a file, shorter than anyone waits.
+const SETTLE: Duration = Duration::from_millis(60);
+
+#[derive(Clone, Debug)]
+pub struct ShellOptions {
+    /// `window/defaults`, or its copy in the app.
+    pub defaults_dir: PathBuf,
+    /// The user's own files, which need not exist.
+    pub user_dir: Option<PathBuf>,
+    /// Watch the user's files, and with `Watch::Everything` the window's own too (development).
+    pub watch: Watch,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Watch {
+    Nothing,
+    UserFiles,
+    Everything,
+}
+
+/// What the window has to act on.
+#[derive(Clone, PartialEq, Debug)]
+pub enum ShellEvent {
+    /// Bind [`Shell::keys`] again.
+    KeysChanged,
+    /// A script failed. It is contained: this is for the log.
+    ScriptFailed(Failure),
+}
+
+/// One panel in its slot.
+struct Panel {
+    manifest: Manifest,
+    origin: Origin,
+    /// Or why there is nothing to draw.
+    view: Result<Entity<ScriptView>, String>,
+}
+
+struct Mod {
+    /// Of its approved version, as the core has it.
+    hash: String,
+    /// `None`: it failed, or was stopped too often.
+    provider: Option<Provider>,
+}
+
+/// Views a script has not been told of yet.
+#[derive(Default)]
+struct Pending {
+    full: bool,
+    changed: BTreeSet<String>,
+    mods: Option<Value>,
+}
+
+/// See the module's documentation. One per window.
+pub struct Shell {
+    options: ShellOptions,
+    link: Rc<Link>,
+    overlays: Entity<Overlays>,
+    views: ViewStore,
+    bundled_only: BundledOnly,
+    has_views: bool,
+    /// The store's `mods` slice.
+    mods_slice: Value,
+    pending: Option<Pending>,
+
+    defaults: Sources,
+    user: Sources,
+    layout: Layout,
+    keys: Keys,
+    /// The window's own, as they were valid last: what [`Self::reset_to_shipped`] goes back to while
+    /// `defaults` is being edited.
+    shipped: (Layout, Keys),
+    /// The fields `layout` follows, as they were drawn.
+    followed: Vec<Option<Value>>,
+    /// The user's themes that are valid, by their file's name.
+    themes: BTreeMap<String, String>,
+    bundled: Provider,
+    /// Made with the user's first panel.
+    local: Option<Provider>,
+    panels: BTreeMap<String, Panel>,
+    mods: BTreeMap<String, Mod>,
+    /// What is wrong now, by file or script.
+    problems: BTreeMap<String, String>,
+    _watcher: Option<notify::RecommendedWatcher>,
+    _appearance: Subscription,
+}
+
+impl EventEmitter<ShellEvent> for Shell {}
+
+impl Shell {
+    /// Starts the shell of `window`. Call `gpui_kit::init`, `deckhand_kit::init` and
+    /// [`crate::init`] first. An error is one of the window's own files; the user's never are.
+    pub fn open(options: ShellOptions, host: Rc<dyn HostApi>, window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<Self>> {
+        let defaults = files::read(&options.defaults_dir)?;
+        let shipped = |name: &str| defaults.get(name).map(String::as_str).ok_or_else(|| anyhow::anyhow!("{} has no {name}", options.defaults_dir.display()));
+        let layout = Layout::parse(shipped("layouts/main.json")?).map_err(|why| anyhow::anyhow!("layouts/main.json: {why}"))?;
+        shipped("keys.json")?;
+        let keys = Keys::parse(key_sources(&defaults)).map_err(|why| anyhow::anyhow!("keys.json: {why}"))?;
+
+        let link = Link::new(host);
+        link.window.set(Some(window.window_handle()));
+        let bundled = Provider::new(Trust::Bundled, &defaults, &link)?;
+        let overlays = cx.new(Overlays::new);
+        let id = window.window_handle().window_id();
+        cx.default_global::<WindowOverlays>().set(id, &overlays);
+        Ok(cx.new(|cx| {
+            *link.shell.borrow_mut() = cx.weak_entity();
+            cx.on_release(move |this: &mut Self, cx| cx.default_global::<WindowOverlays>().remove(id, &this.overlays)).detach();
+            let appearance = cx.observe_window_appearance(window, Self::follow_theme);
+            let mut this = Self {
+                options,
+                link,
+                overlays,
+                views: ViewStore::new(),
+                bundled_only: BundledOnly::default(),
+                has_views: false,
+                mods_slice: json!({ "items": [] }),
+                pending: None,
+                defaults,
+                user: Sources::new(),
+                shipped: (layout.clone(), keys.clone()),
+                followed: Vec::new(),
+                layout,
+                keys,
+                themes: BTreeMap::new(),
+                bundled,
+                local: None,
+                panels: BTreeMap::new(),
+                mods: BTreeMap::new(),
+                problems: BTreeMap::new(),
+                _watcher: None,
+                _appearance: appearance,
+            };
+            let shipped: BTreeSet<String> = layout::panels(&this.defaults).into_keys().map(String::from).collect();
+            this.load_panels(&shipped, window, cx);
+            this.watch(window, cx);
+            this.reload(window, cx);
+            this
+        }))
+    }
+
+    // ---- what the core says ----
+
+    /// The core's `view.full` or `view.delta`, as it came. The window's own Rust reads the result from
+    /// [`Self::views`]. Panels are told once for all messages of one turn. The selectors that changed.
+    pub fn view_message(&mut self, full: bool, text: &str, cx: &mut Context<Self>) -> Result<BTreeSet<String>, String> {
+        let message: ViewMessage = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if full {
+            self.bundled_only = BundledOnly::new(message.bundled_only);
+            self.has_views = true;
+        }
+        let changed = self.views.apply(full, message.rev, &message.views);
+        self.pend(cx, |pending| {
+            pending.full |= full;
+            pending.changed.extend(changed.iter().cloned());
+        });
+        Ok(changed)
+    }
+
+    /// Everything the core shows this window.
+    pub fn views(&self) -> &ViewStore {
+        &self.views
+    }
+
+    /// The core's `mods.ui_bundle`: the bytes of the mods that run now. No mod's script comes from
+    /// anywhere else.
+    pub fn mods_ui_bundle(&mut self, body: Value, cx: &mut Context<Self>) {
+        self.pend(cx, |pending| pending.mods = Some(body));
+    }
+
+    /// A command's result, for the script that sent it ([`HostApi::send`]).
+    pub fn reply(&self, id: u64, result: &str) {
+        self.link.reply(id, result);
+    }
+
+    /// The core is gone: what waits for a result gets none.
+    pub fn link_lost(&self) {
+        self.link.lost();
+    }
+
+    fn pend(&mut self, cx: &mut Context<Self>, note: impl FnOnce(&mut Pending)) {
+        let first = self.pending.is_none();
+        note(self.pending.get_or_insert_default());
+        if first {
+            let flush = Self::in_window(cx, Self::flush);
+            cx.defer(flush);
+        }
+    }
+
+    /// `body` of this shell in its window.
+    fn in_window(cx: &Context<Self>, body: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> impl FnOnce(&mut App) + 'static {
+        let this = cx.weak_entity();
+        move |cx| {
+            let Some(window) = this.read_with(cx, |this, _| this.link.window.get()).ok().flatten() else { return };
+            window.update(cx, |_, window, cx| this.update(cx, |this, cx| body(this, window, cx))).ok();
+        }
+    }
+
+    /// Tells every context what changed, and none of them what is not for it.
+    pub(crate) fn flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending.take() else { return };
+        if pending.full || !pending.changed.is_empty() {
+            let changed = (!pending.full).then_some(&pending.changed);
+            let function = if pending.full { "full" } else { "delta" };
+            if let Some(text) = views::message(&self.views, changed, &Trust::Bundled, &self.bundled_only) {
+                for provider in std::iter::once(&self.bundled).chain(&self.local) {
+                    provider.call(function, &text, window, cx);
+                }
+            }
+            // the same for each of them, and long
+            let mut redacted = None;
+            for provider in self.mods.values().filter_map(|one| one.provider.as_ref()) {
+                let text = redacted.get_or_insert_with(|| views::message(&self.views, changed, &provider.trust, &self.bundled_only));
+                if let Some(text) = text {
+                    provider.call(function, text, window, cx);
+                }
+            }
+            if pending.full || pending.changed.contains("settings") {
+                self.follow_theme(window, cx);
+            }
+            self.follow_layout(cx);
+        }
+        if let Some(bundle) = pending.mods {
+            self.run_mods(&bundle, window, cx);
+        }
+    }
+
+    /// Draws the layout again when a field it names is another one. The panels draw themselves.
+    fn follow_layout(&self, cx: &mut Context<Self>) {
+        if self.fields() != self.followed {
+            cx.notify();
+        }
+    }
+
+    fn fields(&self) -> Vec<Option<Value>> {
+        self.layout.fields().into_iter().map(|path| self.look(path)).collect()
+    }
+
+    /// Everything a new context has missed.
+    fn catch_up(&self, provider: &Provider, window: &mut Window, cx: &mut App) {
+        if self.has_views
+            && let Some(text) = views::message(&self.views, None, &provider.trust, &self.bundled_only)
+        {
+            provider.call("full", &text, window, cx);
+        }
+        if !provider.trust.is_mod() {
+            provider.call("mods", &self.mods_slice.to_string(), window, cx);
+            let ui = Value::Object(self.link.ui.borrow().clone());
+            provider.call("ui", &ui.to_string(), window, cx);
+        }
+    }
+
+    /// The look the settings name, in the appearance they or the system ask for.
+    fn follow_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.views.get("settings") else { return };
+        let appearance = match settings.value["appearance"].as_str() {
+            Some("light") => ThemeAppearance::Light,
+            Some("dark") => ThemeAppearance::Dark,
+            _ => match window.appearance() {
+                gpui_kit::WindowAppearance::Light | gpui_kit::WindowAppearance::VibrantLight => ThemeAppearance::Light,
+                _ => ThemeAppearance::Dark,
+            },
+        };
+        let name = settings.value["theme"].as_str().unwrap_or(deckhand_kit::DEFAULT_THEME);
+        let wanted = cx.global::<ThemeRegistry>().get(name).cloned();
+        let now = cx.kit();
+        if wanted.is_some_and(|wanted| !Arc::ptr_eq(&wanted, &now.theme)) || now.appearance != appearance {
+            apply_theme(name, appearance, cx);
+        }
+    }
+
+    // ---- the window's own state ----
+
+    /// Changes the `ui` slice every panel sees; `null` takes a field out.
+    pub fn set_ui(&mut self, partial: Map<String, Value>, cx: &mut Context<Self>) {
+        self.merge_ui(partial, None, cx);
+    }
+
+    /// `from` has it already.
+    pub(crate) fn merge_ui(&mut self, partial: Map<String, Value>, from: Option<Trust>, cx: &mut Context<Self>) {
+        let text = Value::Object(partial.clone()).to_string();
+        {
+            let mut ui = self.link.ui.borrow_mut();
+            for (key, value) in partial {
+                if value.is_null() {
+                    ui.remove(&key)
+                } else {
+                    ui.insert(key, value)
+                };
+            }
+        }
+        let tell = Self::in_window(cx, move |this, window, cx| {
+            for provider in std::iter::once(&this.bundled).chain(&this.local) {
+                if Some(&provider.trust) != from.as_ref() {
+                    provider.call("ui", &text, window, cx);
+                }
+            }
+        });
+        cx.defer(tell);
+        self.follow_layout(cx);
+    }
+
+    /// A field by its path: `ui.…` is the window's own, any other a view's.
+    fn look(&self, path: &str) -> Option<Value> {
+        let (view, field) = path.split_once('.')?;
+        if view == "ui" {
+            return self.link.ui.borrow().get(field).cloned();
+        }
+        self.views.get(view)?.value.get(field).cloned()
+    }
+
+    // ---- files ----
+
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let user = self.options.user_dir.as_ref().filter(|_| self.options.watch != Watch::Nothing);
+        let own = (self.options.watch == Watch::Everything).then_some(&self.options.defaults_dir);
+        let dirs: Vec<&PathBuf> = user.into_iter().chain(own).collect();
+        if dirs.is_empty() {
+            return;
+        }
+        let (sender, receiver) = async_channel::bounded(1);
+        let noticed = move |event: notify::Result<notify::Event>| {
+            // the shell's own `.error` files are none of these
+            let ours = |path: &PathBuf| path.extension().is_none_or(|ext| ext == "js" || ext == "json");
+            if event.is_ok_and(|event| !event.kind.is_access() && event.paths.iter().any(ours)) {
+                sender.try_send(()).ok();
+            }
+        };
+        let started = notify::recommended_watcher(noticed).and_then(|mut watcher| {
+            for dir in dirs {
+                std::fs::create_dir_all(dir)?;
+                notify::Watcher::watch(&mut watcher, dir, notify::RecursiveMode::Recursive)?;
+            }
+            Ok(watcher)
+        });
+        match started {
+            Ok(watcher) => self._watcher = Some(watcher),
+            Err(error) => return drop(self.problems.insert("watch".into(), format!("Changes to your files show after a restart: {error}"))),
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            while receiver.recv().await.is_ok() {
+                cx.background_executor().timer(SETTLE).await;
+                receiver.try_recv().ok();
+                if this.update_in(cx, Self::reload).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Takes over what changed in the files. A file that does not load leaves what it replaces on
+    /// screen, and says why in `<name>.error` beside it.
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut touched = BTreeSet::new();
+        if self.options.watch == Watch::Everything {
+            match files::read(&self.options.defaults_dir) {
+                Ok(defaults) => {
+                    let changed = files::changed(&self.defaults, &defaults);
+                    self.defaults = defaults;
+                    touched.extend(self.reload_defaults(&changed, window, cx));
+                }
+                Err(error) => drop(self.problems.insert("defaults".into(), error.to_string())),
+            }
+        }
+        if let Some(dir) = self.options.user_dir.clone() {
+            match files::read(&dir) {
+                Ok(user) => {
+                    self.problems.remove("files");
+                    let changed = files::changed(&self.user, &user);
+                    self.user = user;
+                    touched.extend(self.reload_user(&changed, window, cx));
+                }
+                // what could not be read keeps everything as it is
+                Err(error) => drop(self.problems.insert("files".into(), error.to_string())),
+            }
+        }
+        self.load_panels(&touched, window, cx);
+        self.show_problems(cx);
+        cx.notify();
+    }
+
+    /// The panels to load again.
+    fn reload_defaults(&mut self, changed: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> BTreeSet<String> {
+        let mut touched = files::panels_of(changed);
+        if changed.iter().any(|path| path.starts_with("lib/")) {
+            // the store is evaluated once in a context: a new one is a new context
+            match Provider::new(Trust::Bundled, &self.defaults, &self.link) {
+                Ok(provider) => {
+                    self.catch_up(&provider, window, cx);
+                    self.bundled = provider;
+                    self.local = None;
+                    self.problems.remove("lib");
+                    touched.extend(self.panel_names());
+                }
+                Err(error) => drop(self.problems.insert("lib".into(), format!("{error:#}"))),
+            }
+        }
+        if changed.contains("layouts/main.json") {
+            if let Some(layout) = self.defaults.get("layouts/main.json").and_then(|source| Layout::parse(source).ok()) {
+                self.shipped.0 = layout;
+            }
+            self.load_layout();
+        }
+        if changed.iter().any(|path| path.starts_with("keys")) {
+            if self.defaults.contains_key("keys.json")
+                && let Ok(keys) = Keys::parse(key_sources(&self.defaults))
+            {
+                self.shipped.1 = keys;
+            }
+            self.load_keys(cx);
+        }
+        touched
+    }
+
+    /// The panels to load again.
+    fn reload_user(&mut self, changed: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> BTreeSet<String> {
+        if changed.contains("layouts/main.json") {
+            self.load_layout();
+        }
+        if changed.iter().any(|path| path.starts_with("keys")) {
+            self.load_keys(cx);
+        }
+        if changed.iter().any(|path| path.starts_with("themes/")) {
+            self.load_themes(window, cx);
+        }
+        let mut touched = files::panels_of(changed);
+        if changed.iter().any(|path| path.starts_with("lib/")) {
+            touched.extend(layout::panels(&self.user).into_keys().map(String::from));
+        }
+        touched
+    }
+
+    /// Notes what is wrong with the user's `name`, or that nothing is, here and in `<name>.error`.
+    fn report(&mut self, name: &str, result: Result<(), String>) {
+        let error = result.err();
+        if let Some(dir) = &self.options.user_dir
+            && (error.is_some() || self.problems.contains_key(name) || dir.join(format!("{name}.error")).exists())
+        {
+            files::report(dir, name, error.as_deref());
+        }
+        match error {
+            Some(error) => drop(self.problems.insert(name.into(), error)),
+            None => drop(self.problems.remove(name)),
+        }
+    }
+
+    fn load_layout(&mut self) {
+        let source = self.user.get("layouts/main.json").or(self.defaults.get("layouts/main.json")).cloned().unwrap_or_default();
+        let result = Layout::parse(&source).map(|layout| self.layout = layout);
+        self.report("layouts/main", result);
+    }
+
+    fn load_keys(&mut self, cx: &mut Context<Self>) {
+        let sources = key_sources(&self.defaults).chain(key_sources(&self.user));
+        let result = Keys::parse(sources).map(|keys| {
+            if self.keys != keys {
+                self.keys = keys;
+                cx.emit(ShellEvent::KeysChanged);
+            }
+        });
+        self.report("keys", result);
+    }
+
+    fn load_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut results = Vec::new();
+        let mut good = BTreeMap::new();
+        for (name, source) in files::themes(&self.user) {
+            let result = check_theme(name, source);
+            let source = if result.is_ok() { Some(source.to_string()) } else { self.themes.get(name).cloned() };
+            good.extend(source.map(|source| (name.to_string(), source)));
+            results.push((name.to_string(), result));
+        }
+        for gone in self.themes.keys().filter(|name| !good.contains_key(*name)) {
+            results.push((gone.clone(), Ok(())));
+        }
+        let mut registry = ThemeRegistry::builtin();
+        for source in good.values() {
+            registry.load(source).expect("it was checked");
+        }
+        self.themes = good;
+        cx.set_global(registry);
+        for (name, result) in results {
+            self.report(&name, result);
+        }
+        self.follow_theme(window, cx);
+    }
+
+    fn panel_names(&self) -> BTreeSet<String> {
+        layout::panels(&self.defaults).into_keys().chain(layout::panels(&self.user).into_keys()).map(String::from).collect()
+    }
+
+    /// Loads each of `names` as the files have it now: the user's before the window's own. One that
+    /// fails leaves the panel that is there.
+    fn load_panels(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if names.is_empty() {
+            return;
+        }
+        let shipped = Rc::new(own_sources(&self.defaults, &self.defaults));
+        let user = Rc::new(own_sources(&self.user, &self.defaults));
+        for name in names {
+            let entry = format!("panels/{name}/main.js");
+            if user.contains_key(&entry) {
+                let loaded = self.load_local(name, &entry, &user, window, cx);
+                self.report(&format!("panels/{name}"), loaded);
+                if self.panels.contains_key(name) {
+                    continue;
+                }
+            } else {
+                self.report(&format!("panels/{name}"), Ok(()));
+            }
+            match layout::panels(&shipped).get(name.as_str()) {
+                Some(manifest) => {
+                    let manifest = manifest.ok_or("it has no panel.json".to_string()).and_then(|source| Manifest::parse(source));
+                    let view = self.bundled.mount(&shipped, &entry, &json!({ "panel": name }), window, cx).map_err(|error| format!("{error:#}"));
+                    let problem = format!("defaults/{entry}");
+                    match (&manifest, &view) {
+                        (Err(why), _) | (_, Err(why)) => drop(self.problems.insert(problem, why.clone())),
+                        _ => drop(self.problems.remove(&problem)),
+                    }
+                    let Ok(manifest) = manifest else { continue };
+                    let shows = self.panels.get(name).is_some_and(|panel| panel.origin == Origin::Bundled && panel.view.is_ok());
+                    if view.is_ok() || !shows {
+                        self.replace_panel(name, Some(Panel { manifest, origin: Origin::Bundled, view }), window, cx);
+                    }
+                }
+                None => self.replace_panel(name, None, window, cx),
+            }
+        }
+    }
+
+    fn replace_panel(&mut self, name: &str, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
+        let before = match panel {
+            Some(panel) => self.panels.insert(name.into(), panel),
+            None => self.panels.remove(name),
+        };
+        if let Some(Panel { view: Ok(view), .. }) = before {
+            for provider in std::iter::once(&self.bundled).chain(&self.local) {
+                provider.retire(&view, window, cx);
+            }
+        }
+    }
+
+    fn load_local(&mut self, name: &str, entry: &str, sources: &Rc<Sources>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let manifest = format!("panels/{name}/panel.json");
+        let manifest = sources.get(&manifest).or(self.defaults.get(&manifest)).ok_or("it needs a panel.json that names its slot: {\"slot\": \"inspector\"}")?;
+        let manifest = Manifest::parse(manifest).map_err(|why| format!("panel.json: {why}"))?;
+        if self.local.is_none() {
+            let provider = Provider::new(Trust::User, &self.defaults, &self.link).map_err(|error| format!("{error:#}"))?;
+            self.catch_up(&provider, window, cx);
+            self.local = Some(provider);
+        }
+        let provider = self.local.as_ref().expect("it was just made");
+        let view = provider.mount(sources, entry, &json!({ "panel": name }), window, cx).map_err(|error| format!("{error:#}"))?;
+        self.replace_panel(name, Some(Panel { manifest, origin: Origin::UserOverride, view: Ok(view) }), window, cx);
+        Ok(())
+    }
+
+    /// Back to the shipped layout and keys, until the user's files change: the way out of a layout
+    /// that shows nothing and keys that do nothing (`ctrl-alt-shift-escape`).
+    pub fn reset_to_shipped(&mut self, cx: &mut Context<Self>) {
+        (self.layout, self.keys) = self.shipped.clone();
+        cx.emit(ShellEvent::KeysChanged);
+        cx.notify();
+    }
+
+    // ---- mods ----
+
+    fn run_mods(&mut self, bundle: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.mods_slice = views::mods_slice(bundle);
+        let slice = self.mods_slice.to_string();
+        for provider in std::iter::once(&self.bundled).chain(&self.local) {
+            provider.call("mods", &slice, window, cx);
+        }
+        let running: BTreeMap<&str, &Value> = bundle["mods"].as_array().into_iter().flatten().filter_map(|one| Some((one["id"].as_str()?, one))).collect();
+        let gone: Vec<String> = self.mods.iter().filter(|(id, one)| running.get(id.as_str()).is_none_or(|now| now["hash"] != one.hash.as_str())).map(|(id, _)| id.clone()).collect();
+        for id in gone {
+            self.mods.remove(&id);
+            self.link.panes.borrow_mut().retain(|(own, _), _| *own != id);
+            self.problems.remove(&format!("mod:{id}"));
+        }
+        for (id, one) in running {
+            if !self.mods.contains_key(id) {
+                let provider = self.run_mod(id, one, window, cx);
+                self.mods.insert(id.into(), Mod { hash: one["hash"].as_str().unwrap_or_default().into(), provider });
+            }
+        }
+        self.show_problems(cx);
+        self.redraw_panels(cx);
+    }
+
+    /// Mounts the panes of `one` that are scripts, from the bytes the core sent and no others.
+    fn run_mod(&mut self, id: &str, one: &Value, window: &mut Window, cx: &mut Context<Self>) -> Option<Provider> {
+        let panes: Vec<(&str, &str)> =
+            one["contributes"]["panes"].as_array().into_iter().flatten().filter(|pane| pane["kind"] == "gpui").filter_map(|pane| Some((pane["id"].as_str()?, pane["entry"].as_str()?))).collect();
+        if panes.is_empty() {
+            return None;
+        }
+        let provider = mod_sources(one).and_then(|sources| {
+            let provider = Provider::new(Trust::Mod(id.into()), &self.defaults, &self.link).map_err(|error| format!("{error:#}"))?;
+            Ok((Rc::new(sources), provider))
+        });
+        let (sources, provider) = match provider {
+            Ok(made) => made,
+            Err(why) => {
+                self.problems.insert(format!("mod:{id}"), why.clone());
+                let mut shown = self.link.panes.borrow_mut();
+                shown.extend(panes.into_iter().map(|(pane, _)| ((id.to_string(), pane.to_string()), Pane::Failed(why.clone().into()))));
+                return None;
+            }
+        };
+        self.catch_up(&provider, window, cx);
+        for (pane, entry) in panes {
+            let mounted = mod_entry(entry).map_err(anyhow::Error::msg).and_then(|entry| provider.mount(&sources, entry, &json!({ "pane": pane }), window, cx));
+            let shown = match mounted {
+                Ok(view) => Pane::View(view),
+                Err(error) => {
+                    let why = format!("{error:#}");
+                    self.problems.insert(format!("mod:{id}"), format!("{pane}: {why}"));
+                    Pane::Failed(why.into())
+                }
+            };
+            self.link.panes.borrow_mut().insert((id.into(), pane.into()), shown);
+        }
+        Some(provider)
+    }
+
+    /// A panel may show any mod's pane, or hold the place of one.
+    fn redraw_panels(&self, cx: &mut Context<Self>) {
+        for panel in self.panels.values() {
+            if let Ok(view) = &panel.view {
+                view.update(cx, |_, cx| cx.notify());
+            }
+        }
+        cx.notify();
+    }
+
+    // ---- failures ----
+
+    /// `view`: the panel's own or the pane's, whichever view of it failed.
+    pub(crate) fn script_failed(&mut self, origin: Origin, view: Option<EntityId>, message: String, cx: &mut Context<Self>) {
+        let is = |own: &Entity<ScriptView>| Some(own.entity_id()) == view;
+        let name = match &origin {
+            Origin::Mod(id) => self.link.panes.borrow().iter().find(|((own, _), pane)| own == id && matches!(pane, Pane::View(own) if is(own))).map(|((_, pane), _)| pane.clone()),
+            _ => self.panels.iter().find(|(_, panel)| panel.view.as_ref().is_ok_and(is)).map(|(name, _)| name.clone()),
+        };
+        match (&origin, &name) {
+            (Origin::UserOverride, Some(name)) => self.report(&format!("panels/{name}"), Err(message.clone())),
+            (Origin::Mod(id), _) => {
+                self.problems.insert(format!("mod:{id}"), message.clone());
+                let why = "It took too long, again and again. It runs again when it is reloaded.";
+                if let Some(one) = self.mods.get_mut(id)
+                    && one.provider.as_ref().is_some_and(Provider::is_out)
+                {
+                    one.provider = None;
+                    for ((own, _), pane) in self.link.panes.borrow_mut().iter_mut() {
+                        if own == id {
+                            *pane = Pane::Failed(why.into());
+                        }
+                    }
+                    self.redraw_panels(cx);
+                }
+            }
+            (_, Some(name)) => drop(self.problems.insert(format!("defaults/panels/{name}/main.js"), message.clone())),
+            _ => {}
+        }
+        self.show_problems(cx);
+        cx.emit(ShellEvent::ScriptFailed(Failure { origin, name, message }));
+    }
+
+    /// What is wrong now, by file or script.
+    pub fn problems(&self) -> &BTreeMap<String, String> {
+        &self.problems
+    }
+
+    /// The panels see them as `ui.problems`.
+    fn show_problems(&mut self, cx: &mut Context<Self>) {
+        let problems: Value = self.problems.iter().map(|(name, message)| json!({ "name": name, "message": message })).collect();
+        if self.link.ui.borrow().get("problems").unwrap_or(&json!([])) != &problems {
+            self.merge_ui(Map::from_iter([("problems".to_string(), problems)]), None, cx);
+        }
+    }
+
+    // ---- for the window around it ----
+
+    /// The shortcuts now, for `menubar::install`.
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    /// The window's overlay stack, for dialogs drawn in Rust.
+    pub fn overlays(&self) -> &Entity<Overlays> {
+        &self.overlays
+    }
+
+    /// Whose each thing on screen is that is not the window's own, and where: for
+    /// `ProtectedHostLayer::set_origin_labels`.
+    pub fn origin_labels(&self) -> Vec<(Origin, Bounds<Pixels>)> {
+        self.link.marks.borrow().values().cloned().collect()
+    }
+
+    /// What is on screen, for tests and `deckhand shot`'s log.
+    pub fn state(&self) -> Value {
+        let panels = self.panels.iter().map(|(name, panel)| (name.clone(), json!({ "slot": panel.manifest.slot, "user": panel.origin == Origin::UserOverride, "error": panel.view.as_ref().err() })));
+        let mods = self.mods.iter().map(|(id, one)| (id.clone(), json!({ "hash": one.hash, "running": one.provider.is_some() })));
+        json!({ "layout": self.layout.name, "panels": Map::from_iter(panels), "mods": Map::from_iter(mods), "problems": self.problems, "ui": &*self.link.ui.borrow() })
+    }
+
+    // ---- drawing ----
+
+    fn draw(&self, node: &Node, in_row: bool, cx: &App) -> Option<AnyElement> {
+        let look = |path: &str| self.look(path);
+        if !node.shown(&look) {
+            return None;
+        }
+        let size = node.size(&look);
+        let content = self.content(node, size.is_some() || node.grow, cx)?;
+        let this = div().relative().min_w_0().min_h_0().child(content).map(|this| if node.grow { this.flex_1() } else { this.flex_none() });
+        let this = match (size, in_row) {
+            (Some(size), true) => this.w(px(size)).h_full(),
+            (Some(size), false) => this.h(px(size)).w_full(),
+            (None, true) => this.h_full(),
+            (None, false) => this.w_full(),
+        };
+        Some(this.into_any_element())
+    }
+
+    /// What is in `node`, as large as the place it is given.
+    fn content(&self, node: &Node, fixed: bool, cx: &App) -> Option<AnyElement> {
+        Some(match node.kind() {
+            Kind::Slot(slot) => self.slot(slot, fixed)?,
+            Kind::Row(nodes) => div().size_full().flex().flex_row().children(nodes.iter().filter_map(|node| self.draw(node, true, cx))).into_any_element(),
+            Kind::Column(nodes) => div().size_full().flex().flex_col().children(nodes.iter().filter_map(|node| self.draw(node, false, cx))).into_any_element(),
+        })
+    }
+
+    /// The panels of a slot, in their order.
+    fn panels_in(&self, slot: &str) -> Vec<(&String, &Panel)> {
+        let mut panels: Vec<_> = self.panels.iter().filter(|(_, panel)| panel.manifest.slot == slot).collect();
+        panels.sort_by_key(|(name, panel)| (panel.manifest.order, *name));
+        panels
+    }
+
+    /// The panels of a slot in a column, `None` without any.
+    fn slot(&self, slot: &str, fixed: bool) -> Option<AnyElement> {
+        let panels = self.panels_in(slot);
+        if panels.is_empty() {
+            return None;
+        }
+        let panels = panels.into_iter().map(|(name, panel)| {
+            div().relative().w_full().min_h_0().child(self.panel(name, panel, fixed)).map(|this| match panel.manifest.height {
+                Some(height) => this.flex_none().h(px(height)),
+                None if fixed => this.flex_1(),
+                None => this.flex_none(),
+            })
+        });
+        Some(div().flex().flex_col().when(fixed, |this| this.size_full()).children(panels).into_any_element())
+    }
+
+    /// `fixed`: its size is not its own to say, so it is drawn again only when it or its size changed.
+    fn panel(&self, name: &str, panel: &Panel, fixed: bool) -> AnyElement {
+        let drawn = match &panel.view {
+            Ok(view) if fixed => AnyView::from(view.clone()).cached(StyleRefinement::default().size_full()).into_any_element(),
+            Ok(view) => view.clone().into_any_element(),
+            Err(why) => components::problem(format!("The panel {name} could not start"), why.clone()),
+        };
+        match &panel.origin {
+            Origin::Bundled => drawn,
+            origin => Marked { marks: self.link.marks.clone(), key: SharedString::from(format!("panel:{name}")), origin: origin.clone(), child: drawn }.into_any_element(),
+        }
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (p, t) = (cx.kit().palette(), cx.kit().typography());
+        self.followed = self.fields();
+        let look = |path: &str| self.look(path);
+        let layers = self.layout.layers.iter().filter(|node| node.shown(&look)).filter_map(|node| match node.kind() {
+            Kind::Slot(slot) => {
+                // each over the last: they are over the window, not beside each other
+                let each = self.panels_in(slot).into_iter().map(|(name, panel)| div().absolute().inset_0().child(self.panel(name, panel, true)));
+                Some(div().absolute().inset_0().children(each).into_any_element())
+            }
+            _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
+        });
+        div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers)
+    }
+}
+
+pub(crate) fn key_sources(files: &Sources) -> impl Iterator<Item = &str> {
+    keys::files().into_iter().filter_map(|name| files.get(&name).map(String::as_str))
+}
+
+/// A theme by its file's name without `.json`: `themes/mine`.
+pub(crate) fn check_theme(name: &str, source: &str) -> Result<(), String> {
+    let theme = DeckhandTheme::from_json(source).map_err(|error| error.to_string())?;
+    let own = name.trim_start_matches("themes/");
+    if theme.name != own { Err(format!("its `name` is {:?}; it must be {own:?}, as the file's", theme.name)) } else { Ok(()) }
+}
+
+/// Whether it is a path from a root, as the core writes them: none that is another way to say one.
+fn is_path(path: &str) -> bool {
+    !path.contains(['\\', '\0', ':']) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// A pane's `entry` is a path in the mod (`ui/main.js`), its files' are in the mod's `ui/`.
+fn mod_entry(entry: &str) -> Result<&str, String> {
+    entry.strip_prefix("ui/").filter(|path| path.ends_with(".js") && is_path(path)).ok_or_else(|| format!("its entry {entry:?} is not a .js file in the mod's ui/"))
+}
+
+/// The scripts of a mod in `mods.ui_bundle`, each checked against the hash that came with it.
+fn mod_sources(one: &Value) -> Result<Sources, String> {
+    let files = one["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let scripts = files.iter().filter(|file| file["path"].as_str().is_some_and(|path| path.ends_with(".js")));
+    scripts
+        .map(|file| {
+            let (path, source, hash) = (file["path"].as_str().unwrap_or_default(), file["source"].as_str().unwrap_or_default(), file["sha256"].as_str().unwrap_or_default());
+            let own: String = Sha256::digest(source).iter().map(|byte| format!("{byte:02x}")).collect();
+            if !is_path(path) {
+                return Err(format!("{path:?} is not a path in the mod's ui/"));
+            }
+            if own == hash { Ok((path.to_string(), source.to_string())) } else { Err(format!("{path} is not the file that was approved")) }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+impl Shell {
+    /// What the window's own scripts and the elements made from them have taken so far.
+    pub(crate) fn script_time(&self) -> Duration {
+        self.bundled.script_time()
+    }
+
+    pub(crate) fn panel_view(&self, name: &str) -> Result<Entity<ScriptView>, String> {
+        self.panels.get(name).ok_or("no such panel")?.view.clone()
+    }
+
+    /// How often the mod was stopped, `None` when it does not run.
+    pub(crate) fn strikes(&self, mod_id: &str) -> Option<u32> {
+        Some(self.mods.get(mod_id)?.provider.as_ref()?.strikes())
+    }
+
+    pub(crate) fn pane(&self, mod_id: &str, pane: &str) -> Option<Pane> {
+        self.link.panes.borrow().get(&(mod_id.into(), pane.into())).cloned()
+    }
+}

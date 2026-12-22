@@ -3,6 +3,7 @@ package deckhand_cli
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -415,6 +416,60 @@ show_output :: proc(t: ^testing.T) {
 	o = wire_call(t, {"show", "x"}, `{"type":"show_file","path":"x"}`,
 		`{"ok":false,"error":"no such file: /p/x","data":{"code":"no_such_file"}}`, 1)
 	testing.expect_value(t, get_text(o, "code"), "no_such_file")
+}
+
+@(test)
+shot_runs_the_gpui_window_and_no_other_app :: proc(t: ^testing.T) {
+	dir, made := test_dir(t)
+	if !made do return
+	root, _ := real_path(dir)
+	touch :: proc(root, path: string, executable := true) -> string {
+		at := fmt.aprintf("%s/%s", root, path)
+		os.make_directory_all(filepath.dir(at))
+		_ = os.write_entire_file(at, []u8{'x'})
+		if executable do posix.chmod(strings.clone_to_cstring(at), {.IRUSR, .IWUSR, .IXUSR})
+		return at
+	}
+	// a checkout: the release build, else the debug one, and only what can run
+	cli := touch(root, "co/build/deckhand-cli")
+	testing.expect_value(t, window_bin(cli), "")
+	touch(root, "co/window/target/release/deckhand", false)
+	debug := touch(root, "co/window/target/debug/deckhand")
+	same :: proc(t: ^testing.T, got, want: string, loc := #caller_location) {
+		path, _ := real_path(got)
+		testing.expect_value(t, path, want, loc)
+	}
+	same(t, window_bin(cli), debug)
+	release := touch(root, "co/window/target/release/deckhand")
+	same(t, window_bin(cli), release)
+	// what is only named as the app's is no app's: above the checkout, beside the CLI, in a folder
+	// called MacOS or Contents, in an app without its Info.plist
+	touch(root, "far/MacOS/deckhand-window")
+	odd := touch(root, "far/a/b/co/build/deckhand-cli")
+	testing.expect_value(t, window_bin(odd), "")
+	built := touch(root, "far/a/b/co/window/target/debug/deckhand")
+	same(t, window_bin(odd), built)
+	touch(root, "co/build/deckhand-window")
+	same(t, window_bin(cli), release)
+	for exe in ([]string{"far/MacOS/deckhand-cli", "Contents/MacOS/deckhand-cli", "Half.app/Contents/MacOS/deckhand-cli", "Half.app/MacOS/deckhand-cli", "far/Helpers/Deckhand Core.app/Contents/MacOS/deckhand"}) {
+		loose := touch(root, exe)
+		touch(root, fmt.aprintf("%s/deckhand-window", filepath.dir(exe)))
+		if strings.has_prefix(exe, "far/Helpers") {
+			// a real app, but in no other one
+			touch(root, "far/Helpers/Deckhand Core.app/Contents/Info.plist", false)
+			os.remove(fmt.aprintf("%s/%s/deckhand-window", root, filepath.dir(exe)))
+		}
+		testing.expectf(t, window_bin(loose) == "", "%s: %s", exe, window_bin(loose))
+	}
+	// the app: Deckhand itself is never it
+	touch(root, "Deckhand.app/Contents/Info.plist", false)
+	touch(root, "Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/Info.plist", false)
+	inner := touch(root, "Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand")
+	outer := touch(root, "Deckhand.app/Contents/MacOS/deckhand-cli")
+	touch(root, "Deckhand.app/Contents/MacOS/Deckhand")
+	for exe in ([]string{inner, outer}) do testing.expect_value(t, window_bin(exe), "")
+	window := touch(root, "Deckhand.app/Contents/MacOS/deckhand-window")
+	for exe in ([]string{inner, outer}) do same(t, window_bin(exe), window)
 }
 
 @(test)

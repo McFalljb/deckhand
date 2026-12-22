@@ -1,0 +1,359 @@
+//! Tier 2: whole pages and forms, laid out by the design system so a panel only says what is in them.
+
+use deckhand_kit::{
+    Badge, ConfirmModal, Crumb, DataTable, Density, EmptyState, FormModal, FormSheet, InspectorPanel, InspectorSection, ListDetailShell, SettingRow, SettingsGroup, SettingsNavItem, SettingsShell,
+    WorkspacePage,
+};
+use gpui_kit::{Entity, component::input::InputState, div, prelude::*, px};
+use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, MethodDescriptor};
+
+use super::{
+    states::{InlineEditSlot, OverlaySlot, PaletteSlot, TableSlot},
+    *,
+};
+
+fn action(docs: &'static str) -> MethodDescriptor {
+    method("action", docs, vec![element("element")])
+}
+
+fn description(docs: &'static str) -> MethodDescriptor {
+    method("description", docs, vec![text("text")])
+}
+
+fn form_methods() -> Vec<MethodDescriptor> {
+    vec![
+        description("A sentence under the title."),
+        method("footer_action", "Something at the footer's start: a \"Delete…\" button, a link.", vec![element("element")]),
+        method("submit_label", "The verb on the primary button: \"Create job\", not \"OK\".", vec![text("label")]),
+        switch("submit_disabled", "The form cannot be sent as it is. Say why in it."),
+        switch("submitting", "It has been sent and not answered."),
+        method("width", "Its width in pixels.", vec![number("pixels")]),
+        handler("on_submit", "(cx: Context) => void", "Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`."),
+        handler("on_close", "(committed: boolean, cx: Context) => void", "Runs when it closes: `true` after `state.commit()`, `false` when the user left it."),
+    ]
+}
+
+/// Nothing while its state is closed. The two forms are one type with a parameter the kit keeps to itself.
+macro_rules! form {
+    ($form:ident) => {
+        |mut built| {
+            let slot = built.state::<OverlaySlot>(0)?;
+            slot.on_close.replace(built.handler("on_close")?);
+            let footer = built.element("footer_action")?;
+            let open = *slot.open.borrow();
+            let children = built.request.take_children()?;
+            let Some(id) = open else { return built.finish(div().absolute()) };
+            let mut this = $form::new(&slot.overlays, id, built.arg_text(1)).submit_disabled(built.on("submit_disabled")).submitting(built.on("submitting")).children(children);
+            if let Some(text) = built.text("description") {
+                this = this.description(text);
+            }
+            if let Some(footer) = footer {
+                this = this.footer(footer);
+            }
+            if let Some(label) = built.text("submit_label") {
+                this = this.submit_label(label);
+            }
+            if let Some(width) = built.number("width") {
+                this = this.width(px(width));
+            }
+            if let Some(handler) = built.handler("on_submit")? {
+                this = this.on_submit(move |window, cx| handler.call(&[], window, cx));
+            }
+            built.finish(div().absolute().child(this))
+        }
+    };
+}
+
+/// A list of `[id, label, …]` rows.
+fn text_rows(argument: Option<&ComponentArgument>) -> Vec<Vec<SharedString>> {
+    match argument {
+        Some(ComponentArgument::Array(rows)) => rows.iter().map(|row| as_texts(Some(row))).collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
+    let mut all = vec![
+        component("SettingsGroup", "Settings that belong together, in one card: its children are `SettingRow`s.", vec![text("title")], vec![description("What they are about.")], |mut built| {
+            let mut this = SettingsGroup::new(built.arg_text(0)).children(built.request.take_children()?);
+            if let Some(text) = built.text("description") {
+                this = this.description(text);
+            }
+            built.finish_in_box(this)
+        }),
+        component(
+            "SettingRow",
+            "One setting: what it is, what it does, and its control.",
+            vec![text("id"), text("label"), element("control")],
+            vec![
+                description("What it does."),
+                method("error", "Why its value was refused, and what to do.", vec![text("text")]),
+                handler("on_revert", "(cx: Context) => void", "Marks it as changed and not applied, with a way back."),
+            ],
+            |mut built| {
+                let control = built.said.arg(2).cloned().context("SettingRow has no control")?;
+                let control = built.request.resolve_element(&control)?;
+                let mut this = SettingRow::new(built.arg_text(0), built.arg_text(1), control).error(built.text("error"));
+                if let Some(text) = built.text("description") {
+                    this = this.description(text);
+                }
+                if let Some(handler) = built.handler("on_revert")? {
+                    this = this.on_revert(move |_, window, cx| handler.call(&[], window, cx));
+                }
+                built.finish_in_box(this)
+            },
+        ),
+        component(
+            "DataTable",
+            "Rows and columns over a `TableState`: click a header to sort, arrows to move the selection.",
+            vec![state("state", "TableState"), text("label")],
+            vec![
+                method("density", "How tall its rows are.", vec![one_of("density", &["compact", "regular", "comfortable"])]),
+                handler("on_select", "(id: string, cx: Context) => void", "Runs when a row is chosen."),
+                handler("on_open", "(id: string, cx: Context) => void", "Runs on a double click."),
+            ],
+            |built| {
+                let slot = built.state::<TableSlot>(0)?;
+                slot.on_select.replace(built.handler("on_select")?);
+                slot.on_open.replace(built.handler("on_open")?);
+                let density = match built.text("density").as_deref() {
+                    Some("compact") => Density::Compact,
+                    Some("comfortable") => Density::Comfortable,
+                    _ => Density::Regular,
+                };
+                let this = DataTable::new(&slot.state, built.arg_text(1)).density(density);
+                built.finish(div().size_full().child(this))
+            },
+        ),
+    ];
+    if for_mods {
+        return all;
+    }
+    all.extend([
+        component(
+            "WorkspacePage",
+            "A page: where you are, its modes and actions, the work, and an optional rail on the right.",
+            vec![text("id"), texts("path")],
+            vec![
+                method("status", "A `StatusPill` after the path.", vec![element("element")]),
+                method("modes", "The mode switcher: a `SegmentedControl`.", vec![element("element")]),
+                action("A button at the end of the header. More than one is allowed."),
+                method("right_rail", "What is beside the work, and its width in pixels.", vec![element("element"), number("width")]),
+                handler("on_crumb", "(index: number, cx: Context) => void", "Runs when a step of the path before the last is clicked."),
+            ],
+            |mut built| {
+                let handler = built.handler("on_crumb")?;
+                let path = as_texts(built.arg(1));
+                let last = path.len().saturating_sub(1);
+                let path = path.into_iter().enumerate().map(|(i, label)| match handler.clone() {
+                    Some(handler) if i < last => Crumb::new(label).on_click(move |_, window, cx| handler.call(&[ComponentCallbackArgument::Number(i as f64)], window, cx)),
+                    _ => Crumb::new(label),
+                });
+                let mut this = WorkspacePage::new(built.arg_text(0), path);
+                if let Some(status) = built.element("status")? {
+                    this = this.status(status);
+                }
+                if let Some(modes) = built.element("modes")? {
+                    this = this.modes(modes);
+                }
+                for action in built.elements("action")? {
+                    this = this.action(action);
+                }
+                let width = built.call("right_rail").and_then(|call| as_number(given(call, 1)));
+                if let (Some(rail), Some(width)) = (built.element("right_rail")?, width) {
+                    this = this.right_rail(rail, px(width));
+                }
+                this = this.children(built.request.take_children()?);
+                built.finish(div().size_full().child(this))
+            },
+        ),
+        component(
+            "ListDetailShell",
+            "A list, and the thing chosen in it. The divider between them drags. With an `InputState` there is a search field over the list.",
+            vec![text("id"), text("title"), optional(state("search", "InputState"))],
+            vec![
+                method("count", "How many things are in the list.", vec![number("count")]),
+                action("A button beside the list's title: \"New job\"."),
+                method("filter", "A control under the search field.", vec![element("element")]),
+                method("row", "The next row of the list.", vec![element("element")]),
+                method("empty_list", "What it says without rows: whether a filter hides them, or there are none.", vec![text("title"), optional(text("description"))]),
+                method("detail", "The chosen thing.", vec![element("element")]),
+                method("empty_detail", "What it says with nothing chosen.", vec![text("title"), optional(text("description"))]),
+                method("list_width", "The list's width in pixels, and how far it can be dragged.", vec![number("width"), number("min"), number("max")]),
+            ],
+            |mut built| {
+                fn empty(call: &[ComponentArgument]) -> EmptyState {
+                    let this = EmptyState::new(as_text(given(call, 0)).unwrap_or_default());
+                    match as_text(given(call, 1)) {
+                        Some(text) => this.description(text),
+                        None => this,
+                    }
+                }
+                let mut this = ListDetailShell::new(built.arg_text(0), built.arg_text(1));
+                if let Some(count) = built.number("count") {
+                    this = this.count(count.max(0.) as usize);
+                }
+                if built.arg(2).is_some() {
+                    this = this.search(&built.state::<Entity<InputState>>(2)?);
+                }
+                if let Some(call) = built.call("empty_list") {
+                    this = this.empty_list(empty(call));
+                }
+                if let Some(call) = built.call("empty_detail") {
+                    this = this.empty_detail(empty(call));
+                }
+                if let Some([width, min, max]) = built.call("list_width") {
+                    let pixels = |argument| px(as_number(Some(argument)).unwrap_or_default());
+                    this = this.list_width(pixels(width), pixels(min)..pixels(max));
+                }
+                for action in built.elements("action")? {
+                    this = this.action(action);
+                }
+                for filter in built.elements("filter")? {
+                    this = this.filter(filter);
+                }
+                for row in built.elements("row")? {
+                    this = this.row(row);
+                }
+                this = this.detail(built.element("detail")?);
+                built.finish(div().size_full().child(this))
+            },
+        ),
+        component(
+            "SettingsShell",
+            "Settings: a flat, searchable list of pages, one page (its children), and a sentence saying what it applies to. A page is `[id, label, icon?, keywords?]`.",
+            vec![text("id"), Arg::new("pages", ArgumentSchema::Array(Box::new(ArgumentSchema::Array(Box::new(ArgumentSchema::String))))), text("page"), state("search", "InputState")],
+            vec![
+                method("scope", "Where these settings apply: \"On this Mac, for every project.\"", vec![text("text")]),
+                switch("dirty", "The page holds changes that are not applied yet."),
+                action("A button in the page's header."),
+                handler("on_select", "(page: string, cx: Context) => void", "Runs when another page is chosen."),
+            ],
+            |mut built| {
+                let pages = text_rows(built.arg(1)).into_iter().filter_map(|row| {
+                    let mut item = SettingsNavItem::new(row.first()?.clone(), row.get(1)?.clone());
+                    if let Some(name) = row.get(2).filter(|name| !name.is_empty()) {
+                        item = item.icon(icon(name));
+                    }
+                    Some(match row.get(3) {
+                        Some(words) => item.keywords(words.clone()),
+                        None => item,
+                    })
+                });
+                let search = built.state::<Entity<InputState>>(3)?;
+                let mut this = SettingsShell::new(built.arg_text(0), pages.collect(), built.arg_text(2), &search).dirty(built.on("dirty"));
+                if let Some(text) = built.text("scope") {
+                    this = this.scope(text);
+                }
+                if let Some(handler) = built.handler("on_select")? {
+                    this = this.on_select(move |page, window, cx| handler.text(page, window, cx));
+                }
+                for action in built.elements("action")? {
+                    this = this.action(action);
+                }
+                this = this.children(built.request.take_children()?);
+                built.finish(div().size_full().child(this))
+            },
+        ),
+        component(
+            "FormModal",
+            "A form to finish or leave before anything else, drawn while its `OverlayState` is open.",
+            vec![state("state", "OverlayState"), text("title")],
+            form_methods(),
+            form!(FormModal),
+        ),
+        component(
+            "FormSheet",
+            "A longer form beside the page it is about, drawn while its `OverlayState` is open.",
+            vec![state("state", "OverlayState"), text("title")],
+            form_methods(),
+            form!(FormSheet),
+        ),
+        component(
+            "ConfirmModal",
+            "One question with two answers. `title` asks it; `message` says what will happen. Never for what the core asks to confirm: the window draws that itself.",
+            vec![state("state", "OverlayState"), text("title"), text("message")],
+            vec![
+                method("confirm_label", "The verb that answers yes: \"Delete job\".", vec![text("label")]),
+                method("cancel_label", "The other answer.", vec![text("label")]),
+                switch("danger", "Confirming destroys something."),
+                handler("on_confirm", "(cx: Context) => void", "Runs after yes; it has closed."),
+                handler("on_close", "(committed: boolean, cx: Context) => void", "Runs when it closes: `true` after yes."),
+            ],
+            |built| {
+                let slot = built.state::<OverlaySlot>(0)?;
+                slot.on_close.replace(built.handler("on_close")?);
+                let open = *slot.open.borrow();
+                let Some(id) = open else { return built.finish(div().absolute()) };
+                let mut this = ConfirmModal::new(&slot.overlays, id, built.arg_text(1), built.arg_text(2));
+                if let Some(label) = built.text("confirm_label") {
+                    this = this.confirm_label(label);
+                }
+                if let Some(label) = built.text("cancel_label") {
+                    this = this.cancel_label(label);
+                }
+                if built.on("danger") {
+                    this = this.danger();
+                }
+                if let Some(handler) = built.handler("on_confirm")? {
+                    this = this.on_confirm(move |window, cx| handler.call(&[], window, cx));
+                }
+                built.finish(div().absolute().child(this))
+            },
+        ),
+        component(
+            "InlineEditRow",
+            "A named value that is edited where it is shown: Enter saves, Escape puts the old value back.",
+            vec![state("state", "InlineEditState")],
+            vec![handler("on_save", "(value: string, cx: Context) => void", "Runs when the user saves another value.")],
+            |built| {
+                let slot = built.state::<InlineEditSlot>(0)?;
+                slot.on_save.replace(built.handler("on_save")?);
+                built.finish_in_box(slot.row)
+            },
+        ),
+        component(
+            "CommandPalette",
+            "Everything there is to run, searched by name. Draw it at the end of an overlay panel: it shows while its state is open.",
+            vec![state("state", "PaletteState")],
+            vec![handler("on_run", "(id: string, cx: Context) => void", "Runs with the chosen item's id; it has closed. For an action: `run(id)`.")],
+            |built| {
+                let slot = built.state::<PaletteSlot>(0)?;
+                slot.on_run.replace(built.handler("on_run")?);
+                built.finish_in_box(slot.palette)
+            },
+        ),
+        component(
+            "InspectorPanel",
+            "Facts and controls about what is selected, in sections that fold.",
+            vec![text("id"), text("title")],
+            vec![
+                method(
+                    "section",
+                    "The next section: its id, its title and what is in it. `badge` is a count or a word beside the title.",
+                    vec![text("id"), text("title"), element("content"), optional(text("badge")), optional(one_of("start", &["open", "closed"]))],
+                ),
+                handler("on_close", "(cx: Context) => void", "Shows a close button."),
+            ],
+            |mut built| {
+                let mut this = InspectorPanel::new(built.arg_text(0), built.arg_text(1));
+                if let Some(handler) = built.handler("on_close")? {
+                    this = this.on_close(move |_, window, cx| handler.call(&[], window, cx));
+                }
+                for call in built.said.calls("section") {
+                    let content = built.request.resolve_element(call.get(2).context("a section has no content")?)?;
+                    let mut section = InspectorSection::new(as_text(given(call, 0)).unwrap_or_default(), as_text(given(call, 1)).unwrap_or_default()).child(content);
+                    if let Some(badge) = as_text(given(call, 3)) {
+                        section = section.badge(Badge::new(badge));
+                    }
+                    if as_text(given(call, 4)).as_deref() == Some("closed") {
+                        section = section.collapsed();
+                    }
+                    this = this.section(section);
+                }
+                built.finish(div().size_full().child(this))
+            },
+        ),
+    ]);
+    all
+}

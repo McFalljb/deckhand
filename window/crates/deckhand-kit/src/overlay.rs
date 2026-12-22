@@ -270,7 +270,7 @@ impl Overlays {
 
     /// Takes out the layer of an owner that was dropped while it was open. The focus moves only if
     /// it was in there, to somewhere that is still drawn.
-    pub(crate) fn release(&mut self, id: OverlayId, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn release(&mut self, id: OverlayId, window: &mut Window, cx: &mut Context<Self>) {
         let above = self.stack.position(id).and_then(|i| self.stack.layers.get(i + 1)).map(|l| l.id);
         let asked = self.stack.discard;
         let (Some(layer), Some(gone)) = (self.stack.remove(id), self.focus.remove(&id)) else { return };

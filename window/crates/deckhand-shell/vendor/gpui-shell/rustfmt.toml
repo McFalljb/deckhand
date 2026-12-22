@@ -1,0 +1,2 @@
+# DECKHAND: upstream formats it differently, and `cargo fmt --all` follows path dependencies: its diff against upstream has to stay readable.
+disable_all_formatting = true

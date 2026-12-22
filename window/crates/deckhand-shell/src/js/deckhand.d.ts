@@ -1,0 +1,56 @@
+declare module "deckhand" {
+  import type { DeckhandState, DeckhandStore } from "@lib/store.js";
+
+  /** Everything the core shows this window: `store.getState().sessions`. A mod's has no more than a mod may see. */
+  export const store: DeckhandStore;
+
+  /**
+   * What `selector` says of the store, kept up to date. A change of it draws this view again, and
+   * nothing else does. Call it in the view's `init`; read `.value` in `render`. Pass `shallow` (from
+   * `lib/store.js`) when the selector builds a new list or object.
+   */
+  export function watch<T>(selector: (state: DeckhandState) => T, equality?: (a: T, b: T) => boolean): { readonly value: T };
+
+  /** What the core said to a command. It is always an answer, never an exception: look at `ok`. */
+  export interface Result {
+    readonly ok: boolean;
+    readonly error?: string;
+    readonly data?: any;
+    readonly created_id?: number;
+    readonly needs_confirmation?: { readonly summary: string; readonly by: string; readonly token: string };
+  }
+
+  /**
+   * Sends a command as the user. Not in `render`. A mod may not: it has `action`.
+   *
+   *     await command({ type: "close_session", session: 3 });
+   */
+  export function command(command: Command): Promise<Result>;
+
+  /**
+   * For a mod: runs one of its own actions, as the mod. Only when the user asks for it: in the handler
+   * of a click, a key or a submit, before its first `await`.
+   */
+  export function action(id: string): Promise<Result>;
+
+  /** Runs one of the window's actions, as its shortcut and its menu item do. Not for a mod. */
+  export function run(id: ActionId): void;
+
+  /** Changes the `ui` slice of the store for every panel. `null` takes a field out. */
+  export function setUi(partial: { readonly [field: string]: unknown }): void;
+
+  /** A passing message in the window's corner. Not for a mod. */
+  export function toast(text: string, tone?: "neutral" | "accent" | "success" | "warning" | "danger" | "info"): void;
+
+  /**
+   * A place the window fills: a terminal, an editor, a page. It is as large as what it is in. The same
+   * `id` keeps the same surface from one draw to the next. Not for a mod.
+   *
+   *     div().flex_1().child(Surface.new("term-3-0", { kind: "terminal", session: 3, tab: 0 }))
+   */
+  export const Surface: { new: (id: string, props: { kind: SurfaceKind; [prop: string]: unknown }) => Element };
+
+  /** The place of a mod's pane, which the window labels as the mod's. Not for a mod. */
+  export const ModSlot: { new: (id: string, props: { mod: string; pane: string; [prop: string]: unknown }) => Element };
+
+  type Element = import("gpui-kit").Element;

@@ -1,0 +1,260 @@
+//! Every control and shell as a script uses it, drawn, and pressed as the platform presses it. How
+//! each looks is the kit's own to test (`deckhand-kit/tests/shells.rs`).
+
+use std::sync::{Mutex, MutexGuard};
+
+use gpui_kit::{Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
+
+use super::*;
+
+const CONTROLS: &str = r#"ui.ScrollArea.new("all").child(ui.Stack.new().spacing("md").inset("lg").children([
+  ui.Section.new("Controls").count(3).action(ui.IconButton.new("add", "plus", "Add").tooltip("Add one").variant("ghost").size("sm")),
+  ui.Row.new().spacing("sm").align("center").children([
+    ui.Button.new("go").label("Primary").icon("terminal").variant("primary").on_click(() => {}), ui.Button.new("no").label("Delete").variant("danger").disabled(true), ui.Button.new("wait").label("Working").loading(),
+    ui.Badge.new("New").tone("accent"), ui.StatusPill.new("success", "Running"), ui.Kbd.new("shift-cmd-n"), ui.Icon.new("claude").size("lg").ink("accent"), ui.Tooltip.new("Said on hover").child(ui.Text.new("Hover")),
+  ]),
+  ui.Divider.new(),
+  ui.Row.new().spacing("sm").children([ui.Input.new(this.name).flex_1().label("Name").clearable().prefix(ui.Icon.new("search")), ui.SearchInput.new(this.find), ui.Select.new(this.pick).placeholder("Pick").label("Pick")]),
+  ui.TextArea.new(this.notes).height(60).label("Notes"),
+  ui.Row.new().spacing("md").children([ui.Switch.new("s").checked().label("On"), ui.Checkbox.new("c").checked().label("Checked"), ui.SegmentedControl.new("seg", ["List", "Board"]).index(1), ui.Tabs.new("tabs", ["One", "Two"]).index(0)]),
+  ui.Card.new().spacing("xs").inset("md").children([ui.HighlightedText.new("deckhand shell", "shell"), ui.KeyValueRow.new("Path", "/work/deckhand").mono(), ui.Text.new("Muted, small").size("sm").ink("muted")]),
+  ui.SettingsGroup.new("Group").description("What it is for").child(ui.SettingRow.new("row", "Setting", ui.Switch.new("s2")).description("What it does").error("What is wrong").on_revert(() => {})),
+  ui.InlineEditRow.new(this.edit).on_save(() => {}),
+  ui.Panel.new().child(ui.EmptyState.new("Nothing here").icon("inbox").description("Until there is").action(ui.Button.new("make").label("Make one"))),
+]))"#;
+
+const SHELLS: &str = r#"(() => {
+  const list = ui.ListDetailShell.new("list", "Jobs", this.find).count(2).action(ui.Button.new("n").label("New job")).filter(ui.SegmentedControl.new("f", ["All", "Mine"]).index(0))
+    .row(ui.Row.new().inset("md", "sm").child(ui.Text.new("First")).selected(true).on_click(() => {})).row(ui.Row.new().inset("md", "sm").child(ui.Text.new("Second")).on_click(() => {}))
+    .detail(ui.DataTable.new(this.table, "Runs").density("compact").on_select(() => {}).on_open(() => {})).list_width(260, 200, 400).empty_list("No jobs").empty_detail("Choose a job");
+  const rail = ui.InspectorPanel.new("rail", "Details").section("a", "Facts", ui.KeyValueRow.new("Runs", "2"), "2").section("b", "More", ui.Text.new("Hidden"), null, "closed").on_close(() => {});
+  return ui.WorkspacePage.new("page", ["Desk", "Jobs"]).status(ui.StatusPill.new("info", "2 running")).modes(ui.SegmentedControl.new("m", ["A", "B"]).index(0)).action(ui.Button.new("x").label("Act")).right_rail(rail, 280).on_crumb(() => {}).child(list);
+})()"#;
+
+const SETTINGS: &str = r#"ui.SettingsShell.new("settings", [["looks", "Appearance"], ["keys", "Keyboard"]], "looks", this.find).scope("This Mac").dirty().action(ui.Button.new("save").label("Save")).on_select(() => {})
+  .child(ui.SettingsGroup.new("Theme").child(ui.SettingRow.new("t", "Theme", ui.Select.new(this.pick))))"#;
+
+const DIALOGS: &str = r#"[
+  ui.FormModal.new(this.modal, "New job").description("Runs on a schedule.").submit_label("Create job").footer_action(ui.Button.new("d").label("Delete…")).submit_disabled(false).submitting(false).width(460).on_submit((cx) => { this.said = 'submitted'; cx.notify(); }).on_close((done, cx) => { this.said += done ? ' done' : ' left'; cx.notify(); })
+    .child(ui.Input.new(this.name).label("Name")),
+  ui.FormSheet.new(this.sheet, "Edit job").submit_label("Save").on_submit(() => {}).child(ui.Input.new(this.name).label("Name")),
+  ui.ConfirmModal.new(this.confirm, "Delete it?", "It cannot be undone.").confirm_label("Delete").cancel_label("Keep").danger().on_confirm((cx) => { this.said = 'yes'; cx.notify(); }).on_close((_, cx) => { this.said += ' kept'; cx.notify(); }),
+  ui.CommandPalette.new(this.palette).on_run((id, cx) => { this.said = id; cx.notify(); }),
+]"#;
+
+const INIT: &str = r#"
+  this.name = ui.InputState.new("Name", "nightly"); this.find = ui.InputState.new("Search"); this.notes = ui.TextAreaState.new("Notes", "two\nlines");
+  this.pick = ui.SelectState.new(["a", "b"], ["First", "Second"], "a"); this.edit = ui.InlineEditState.new("Title", "deckhand"); this.said = '';
+  this.table = ui.TableState.new(["Run", "Took"], [200, 90], ["Took"]); this.table.set_rows([{ id: "1", cells: ["First", { text: "2 s", sort: 2 }] }, { id: "2", cells: ["Second", { text: "11 s", sort: 11 }] }]);
+  this.modal = ui.OverlayState.new("modal"); this.sheet = ui.OverlayState.new("sheet"); this.confirm = ui.OverlayState.new("modal"); this.palette = ui.PaletteState.new();
+  this.find.on("change", (_, cx) => cx.notify());
+  this.open = watch((s) => s.jobs.open ?? 'none');"#;
+
+/// The dialogs, over a page; the one `jobs.open` names is opened by a press of the page's button.
+fn dialogs() -> String {
+    panel(
+        INIT,
+        &format!(
+            "ui.Stack.new().size_full().child(ui.Button.new('open').label('Open').w_full().on_click((_, cx) => {{ this[this.open.value].open(); cx.notify(); }})).child(text(`said ${{this.said}}`)).children({DIALOGS})"
+        ),
+    )
+}
+
+/// One headless renderer at a time.
+static GPU: Mutex<()> = Mutex::new(());
+
+/// A window that is painted, with the system's text, where there is a renderer for it.
+pub(super) fn drawn(main: &str) -> (Rig, MutexGuard<'static, ()>) {
+    let gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
+    #[cfg(target_os = "macos")]
+    let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
+    #[cfg(not(target_os = "macos"))]
+    let cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets));
+    (Rig::on(cx, &in_slot("page", "work", main), &[], Watch::Nothing), gpu)
+}
+
+impl Rig {
+    /// `window/target/tmp/shell-<name>.png`, to look at.
+    fn picture(&mut self, name: &str) {
+        if cfg!(target_os = "macos") {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+            fs::create_dir_all(&dir).unwrap();
+            self.cx.capture_screenshot(self.window).unwrap().save(dir.join(format!("shell-{name}.png"))).unwrap();
+        }
+    }
+
+    /// What is painted, where there is a renderer.
+    pub(super) fn pixels(&mut self) -> Vec<u8> {
+        if cfg!(target_os = "macos") { self.cx.capture_screenshot(self.window).unwrap().into_raw() } else { Vec::new() }
+    }
+
+    pub(super) fn press(&mut self, x: f32, y: f32) {
+        let (button, position) = (MouseButton::Left, point(px(x), px(y)));
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }), cx);
+            })
+            .unwrap();
+        self.settle();
+    }
+
+    pub(super) fn key(&mut self, key: &'static str) {
+        let key = Keystroke::parse(key).unwrap();
+        self.cx.update_window(self.window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+        self.settle();
+    }
+}
+
+#[test]
+fn every_component_draws_from_a_script() {
+    let used = [CONTROLS, SHELLS, SETTINGS, DIALOGS].concat();
+    for one in crate::components::registry(false).descriptors() {
+        assert!(used.contains(&format!("ui.{}.new(", one.name())), "{} is not drawn here", one.name());
+    }
+    for (name, body) in [("controls", CONTROLS), ("shells", SHELLS), ("settings", SETTINGS)] {
+        let (mut rig, _gpu) = drawn(&panel(INIT, body));
+        assert_eq!(rig.problems(), json!({}), "{name}");
+        assert!(!rig.tree("page").contains("\nerror: "), "{}", rig.tree("page"));
+        rig.picture(name);
+    }
+}
+
+// where the button is depends on the width of its text
+#[cfg(target_os = "macos")]
+#[test]
+fn a_forms_submit_button_runs_its_handler() {
+    let (mut rig, _gpu) = drawn(&dialogs());
+    rig.full(json!({ "jobs": { "open": "modal" } }));
+    rig.press(600., 12.);
+    rig.press(769., 464.);
+    assert!(rig.tree("page").contains("said submitted"), "{}", rig.tree("page"));
+    assert!(rig.update(|shell, _, cx| shell.overlays().read(cx).stack().top().is_some()), "it is the script's to close");
+}
+
+#[test]
+fn a_press_reaches_the_script_and_a_dialog_takes_its_keys() {
+    for (open, keys, said) in [("modal", "escape", "said  left"), ("confirm", "escape", "said  kept"), ("palette", "enter", "said palette")] {
+        let (mut rig, _gpu) = drawn(&dialogs());
+        assert_eq!(rig.problems(), json!({}));
+        rig.full(json!({ "jobs": { "open": open } }));
+        rig.press(600., 12.);
+        rig.picture(&format!("dialog-{open}"));
+        assert!(rig.update(|shell, _, cx| shell.overlays().read(cx).stack().top().is_some()), "{open} is open");
+        rig.key(keys);
+        let tree = rig.tree("page");
+        assert!(tree.contains(said), "{open} {keys}: {tree}");
+        assert_eq!(rig.problems(), json!({}));
+    }
+}
+
+#[test]
+fn a_dialog_draws_what_escape_does_to_it() {
+    // nothing here calls `cx.notify()` when the dialog changes, and no `on_close` does it
+    let page = |dirty: bool| {
+        panel(
+            "this.modal = ui.OverlayState.new('modal');",
+            &format!(
+                "ui.Stack.new().size_full().child(ui.Button.new('open').label('Open').w_full().on_click(() => {{ this.modal.open(); this.modal.set_dirty({dirty}); }})).child(text(`open ${{this.modal.is_open()}}, renders ${{renders}}`)).child(ui.FormModal.new(this.modal, 'New job'))"
+            ),
+        )
+    };
+    let layers = |rig: &mut Rig| {
+        rig.update(|shell, _, cx| {
+            let stack = shell.overlays().read(cx).stack();
+            (stack.layers().len(), stack.discard_prompt().is_some())
+        })
+    };
+    for dirty in [true, false] {
+        let (mut rig, _gpu) = drawn(&page(dirty));
+        assert_eq!(rig.problems(), json!({}));
+        let empty = rig.pixels();
+        rig.press(600., 12.);
+        assert!(rig.tree("page").contains("open true"), "{}", rig.tree("page"));
+        let open = rig.pixels();
+        rig.key("escape");
+        assert_eq!(layers(&mut rig), if dirty { (1, true) } else { (0, false) });
+        let after = rig.pixels();
+        assert!(rig.tree("page").contains(if dirty { "open true" } else { "open false" }), "{}", rig.tree("page"));
+        if cfg!(target_os = "macos") {
+            let changed = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+            assert!(changed(&empty, &open) > 10_000, "the form is drawn");
+            // the question over it, or nothing of it
+            assert!(changed(&open, &after) > 10_000, "dirty: {dirty}");
+            rig.picture(&format!("escape-{}", if dirty { "asks" } else { "closes" }));
+        }
+        if dirty {
+            // the question takes the keys: Escape keeps the form
+            rig.key("escape");
+            assert_eq!(layers(&mut rig), (1, false));
+            if cfg!(target_os = "macos") {
+                assert!(rig.pixels().iter().zip(&after).any(|(a, b)| a != b), "the question is gone");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reloaded_panel_takes_its_dialogs_with_it() {
+    let page = panel(
+        "this.under = ui.OverlayState.new('modal'); this.over = ui.OverlayState.new('modal'); this.under.open(); this.over.open(); this.over.set_dirty(true);",
+        "ui.Stack.new().children([ui.FormModal.new(this.under, 'Under'), ui.FormModal.new(this.over, 'Over')])",
+    );
+    let mut rig = Rig::new(&[], &in_slot("page", "work", &page));
+    assert_eq!(rig.problems(), json!({}));
+    let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len());
+    assert_eq!(layers(&mut rig), 2);
+    rig.edit(&[("panels/page/main.js", &panel("", "text('new')"))]);
+    rig.settle();
+    assert!(rig.tree("page").contains("new"));
+    assert_eq!(layers(&mut rig), 0, "nothing would draw them, and they would take Escape");
+}
+
+#[test]
+fn a_component_has_the_room_its_place_gives_it() {
+    let slot = |rig: &mut Rig| {
+        assert_eq!(rig.problems(), json!({}));
+        let labels = rig.update(|shell, _, _| shell.origin_labels());
+        assert_eq!(labels.len(), 1);
+        labels[0].1
+    };
+    const MARK: &str = "deckhand.ModSlot.new('mark', { mod: 'none', pane: 'none' })";
+
+    // a hairline is as high as its row, however the row places the others
+    for align in ["start", "center", "end"] {
+        let row =
+            format!("ui.Stack.new().size_full().child(ui.Row.new().align('{align}').w(400).child(div().w(100).h(80)).child(ui.Divider.new().vertical().child({MARK})).child(div().w(100).h(20)))");
+        let (mut rig, _gpu) = drawn(&panel("", &row));
+        assert_eq!(slot(&mut rig).size.height, px(80.), "{align}");
+    }
+    if cfg!(target_os = "macos") {
+        let (mut rig, _gpu) =
+            drawn(&panel("", "ui.Stack.new().size_full().child(ui.Row.new().align('center').w(400).child(div().w(100).h(80)).child(ui.Divider.new().vertical()).child(div().w(100).h(20)))"));
+        let image = rig.cx.capture_screenshot(rig.window).unwrap();
+        let scale = image.width() / 1200;
+        let inked = (0..80 * scale).filter(|y| (90 * scale..120 * scale).any(|x| image.get_pixel(x, *y) != image.get_pixel(300 * scale, *y))).count();
+        assert!(inked as u32 >= 78 * scale, "{inked} of {}", 80 * scale);
+    }
+
+    // nothing here: in the middle of its place
+    let action = {
+        let (mut rig, _gpu) = drawn(&panel("", &format!("div().w(600).h(400).child(ui.EmptyState.new('').action(div().w(100).h(10).child({MARK})))")));
+        slot(&mut rig)
+    };
+    assert_eq!(action.center().x, px(300.));
+    assert!((action.center().y - px(200.)).abs() < px(40.), "{action:?}");
+
+    // an open dialog is over the page, not in it
+    for dialog in ["ui.FormModal.new(this.modal, 'One')", "ui.FormSheet.new(this.sheet, 'One')", "ui.ConfirmModal.new(this.confirm, 'One?', 'Two')"] {
+        let state = dialog.split_once("this.").unwrap().1.split([',', ')']).next().unwrap();
+        let init = |open: bool| if open { format!("this.{state}.open();") } else { String::new() };
+        let body = format!("ui.Stack.new().spacing('lg').size_full().child(div().h(50)).child({dialog}).child(div().h(50).child({MARK}))");
+        let place = |open: bool| {
+            let main = panel(&format!("this.modal = ui.OverlayState.new('modal'); this.sheet = ui.OverlayState.new('sheet'); this.confirm = ui.OverlayState.new('modal'); {}", init(open)), &body);
+            let (mut rig, _gpu) = drawn(&main);
+            assert_eq!(rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len()), usize::from(open));
+            slot(&mut rig)
+        };
+        assert_eq!(place(true), place(false), "{dialog}");
+    }
+}

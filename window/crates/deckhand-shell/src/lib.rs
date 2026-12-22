@@ -1,4 +1,51 @@
-//! The gpui-shell QuickJS-JIT runtime: isolated contexts, layouts and keys.
+//! The programmable part of the window: panels in JavaScript over the design system, each provider's
+//! in a QuickJS-JIT runtime of its own.
 //!
-//! A stub declared in Wave 0 (W0-B) so `window/Cargo.toml` never changes shape; W2-B fills it in
-//! (docs/plans/gpui-frontend-rewrite.md).
+//! [`Shell`] is all of it: a view that draws the layout and the panels in it. The window around it
+//! implements [`HostApi`] (and [`SurfaceHost`], for terminals, editors and pages) and passes on what
+//! the core says:
+//!
+//! ```ignore
+//! gpui_kit::init(cx);
+//! deckhand_kit::init(cx);
+//! deckhand_shell::init(cx);
+//! let shell = Shell::open(options, Rc::new(host), window, cx)?;
+//! let layer = cx.new(|cx| ProtectedHostLayer::new(shell.clone(), window, cx));
+//! // for each message of the core's
+//! shell.update(cx, |shell, cx| shell.view_message(true, text, cx));
+//! ```
+//!
+//! Who may do what is in [`trust`](Trust): the window's own panels and the user's send any command as
+//! the user; a mod's panes run on the bytes in the core's `mods.ui_bundle` alone, see only what a mod
+//! may, and can only ask for the mod's own actions.
+
+mod assets;
+mod check;
+pub mod codegen;
+mod components;
+mod files;
+mod keys;
+mod layout;
+mod provider;
+mod shell;
+mod surface;
+mod trust;
+mod views;
+
+pub use assets::DeckhandAssets;
+pub use check::Report;
+pub use files::install_guides;
+pub use keys::Keys;
+pub use layout::{Layout, Manifest, SLOTS};
+pub use provider::Failure;
+pub use shell::{Shell, ShellEvent, ShellOptions, Watch};
+pub use surface::{HostApi, SurfaceHost, SurfaceKind, SurfaceMount};
+pub use trust::{Origin, Request, Trust};
+
+/// Call it once, after `gpui_kit::init` and `deckhand_kit::init`.
+pub fn init(cx: &mut gpui_kit::App) {
+    gpui_shell::init(cx);
+}
+
+#[cfg(test)]
+mod tests;

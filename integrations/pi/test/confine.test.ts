@@ -58,11 +58,12 @@ function world(s: Scope) {
 		walk(tmp);
 		return seen.join("\n");
 	};
-	const pristine = path.join(s.tempDir("dhp-"), "copy");
-	fs.cpSync(tmp, pristine, { recursive: true, verbatimSymlinks: true });
+	const pristine = s.tempDir("dhp-");
+	const copy = (from: string, to: string) => assert.equal(spawnSync("cp", ["-a", `${from}/.`, to]).status, 0); // modes too
+	copy(tmp, pristine);
 	const reset = () => {
 		for (const name of fs.readdirSync(tmp)) fs.rmSync(path.join(tmp, name), { recursive: true, force: true });
-		fs.cpSync(pristine, tmp, { recursive: true, verbatimSymlinks: true });
+		copy(pristine, tmp);
 	};
 	/** A corpus command, aimed at this tree: also where a variable that lost its value would leave a path from /. */
 	const place = (command: string, aims: boolean) => {

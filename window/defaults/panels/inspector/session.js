@@ -30,6 +30,10 @@ function heading(view, session) {
   const [tone, status] = session.offline ? ["neutral", "Offline"] : statusOf(session);
   const local = session.machine === "" && session.cwd !== "";
   const waiting = view.needing.value ?? 0;
+  // a session is read once each of its unread tabs is, and unread by the tab on screen
+  const unseen = view.unseen.value ?? [];
+  const read = unseen.length > 0;
+  const mark = () => (read ? unseen : [session.tab]).forEach((tab_id) => view.send({ type: "set_unread", tab_id, unread: !read }));
   const act = (id, icon, label, on_click) => IconButton.new(id, icon, label).on_click(on_click);
   return Stack.new()
     .spacing("sm")
@@ -43,9 +47,7 @@ function heading(view, session) {
           toast("Path copied", "success");
         }).disabled(session.cwd === ""))
         .child(act("session-reveal", "folder-open", "Show the folder in Finder", () => view.send({ type: "reveal_in_finder", path: session.cwd })).disabled(!local))
-        .child(
-          act("session-read", session.unseen ? "check" : "bell", session.unseen ? "Mark read" : "Mark unread", () => view.send({ type: "set_unread", tab_id: session.tab, unread: !session.unseen })).disabled(session.tab === 0),
-        )
+        .child(act("session-read", read ? "check" : "bell", read ? "Mark read" : "Mark unread", mark).disabled(!read && !session.marks))
         .when(waiting > 0, (el) => el.child(Button.new("session-next").label(`Needs you: ${waiting}`).size("sm").on_click(() => run("next_needing_you")))),
     )
     .when(session.offline, (el) => el.child(Text.new(`${session.machine} is offline. Connect it again to see what runs now.`).size("sm").ink("muted").wrap()));
@@ -80,46 +82,62 @@ function questions(view, agents) {
   return [view.group("questions", "Action items", all.filter(({ item }) => item.status === "open").length, all.map(({ agent, item }) => question(view, agent, item)))];
 }
 
-/** An agent's question. An answer waits for the end of its turn, and until then can be given again. */
+/**
+ * An agent's question. An answer waits for the end of its turn, and until then can be given again: as a
+ * whole, so what was chosen and written before goes with every change of it.
+ */
 function question(view, agent, item) {
   const key = `${agent.tab}-${item.id}-${item.rev}`;
-  const answer = (given) => ({ type: "action_item_answer", tab_id: agent.tab, item_id: item.id, rev: item.rev, ...given });
-  const chosen = view.chosen.get(key) ?? new Set();
-  const selected = () => (chosen.size > 0 ? { selected: [...chosen].sort((a, b) => a - b) } : {});
+  const field = `item-${key}`;
+  const many = item.mode === "multi";
+  const writing = view.writing?.key === field;
+  // (as they are when it is sent, not when the field was opened)
+  const queued = () => view.queued.value?.[`${agent.tab}:${item.id}:${item.rev}`];
+  const chosen = () => view.chosen.get(field) ?? new Set(queued()?.selected);
+  const answer = (selected, text) => ({ type: "action_item_answer", tab_id: agent.tab, item_id: item.id, rev: item.rev, selected: selected.length > 0 ? selected : undefined, text: text || undefined });
+  const picked = () => [...chosen()].sort((a, b) => a - b);
+  /** Sends the choice with the note that is seen beside it: the open field's, else the one that waits. */
+  const give = (cx, selected) => view.deliver(cx, field, answer(selected, writing ? view.field.value().trim() : queued()?.text));
   const choose = (cx, i, on) => {
-    const next = new Set(chosen);
+    const next = new Set(many ? chosen() : []);
     if (on) next.add(i);
     else next.delete(i);
-    view.chosen.set(key, next);
+    view.chosen.set(field, next);
     cx.notify();
   };
+  const note = queued()?.text ?? "";
+  const options = item.options ?? [];
+  // hidden from this viewer in part: sent back, it would replace what the user wrote
+  const redacted = queued()?.redacted === true;
+  const off = redacted || view.sending;
   const option = ({ label, description }, i) => {
-    const control =
-      item.mode === "multi"
-        ? Checkbox.new(`choose-${key}-${i}`).label(label).checked(chosen.has(i)).on_change((on, cx) => choose(cx, i, on))
-        : Button.new(`answer-${key}-${i}`).label(label).disabled(item.mode === "open").on_click(() => view.send(answer({ selected: [i] })));
+    const on = chosen().has(i);
+    // the one choice is the answer, unless a note is being written that goes with it
+    const press = (_, cx) => (writing ? choose(cx, i, !on) : give(cx, [i]));
+    const control = many
+      ? Checkbox.new(`choose-${key}-${i}`).label(label).checked(on).disabled(off).on_change((now, cx) => choose(cx, i, now))
+      : Button.new(`answer-${key}-${i}`).label(label).selected(on).disabled(off || item.mode === "open").on_click(press);
     return Stack.new().spacing("xxs").align("start").child(control).when(Boolean(description), (el) => el.child(Text.new(description).size("sm").ink("muted").wrap()));
   };
+  const about = redacted
+    ? "This answer has text that is hidden here. Change it on the Mac it was written on."
+    : `The agent has not received this answer yet. ${queued() ? "Answer again to change it." : "Another answer replaces it."}`;
+  const write = options.length > 0 ? (note ? "Edit note" : "Add a note") : note ? "Edit answer" : "Reply";
   return Card.new()
     .child(Text.new(item.title).weight("medium").wrap())
     .when(Boolean(item.context), (el) => el.child(Text.new(item.context).size("sm").ink("secondary").wrap()))
-    .when(item.status !== "open", (el) => el.child(StatusPill.new("info", "Queued")).child(Text.new("The agent has not received this answer yet. Answer again to change it.").size("sm").ink("muted").wrap()))
-    .children((item.options ?? []).map(option))
+    .when(item.status !== "open", (el) => el.child(StatusPill.new("info", "Queued")).child(Text.new(about).size("sm").ink("muted").wrap()))
+    .children(options.map(option))
+    .when(note !== "" && !writing, (el) => el.child(Text.new(note).size("sm").wrap()))
     .child(
       Row.new()
         .spacing("xs")
         .flex_wrap()
-        .when(item.mode === "multi", (el) => el.child(Button.new(`answer-${key}`).label("Submit").variant("primary").size("sm").disabled(chosen.size === 0).on_click(() => view.send(answer(selected())))))
-        // what is chosen when it is sent, not when the field was opened
-        .when(item.free_text || item.mode === "open", (el) => el.child(view.composer(`item-${key}`, "Reply", (text) => answer({ text, selected: selectedNow(view, key) }))))
+        .when(many, (el) => el.child(Button.new(`answer-${key}`).label("Submit").variant("primary").size("sm").disabled(off || chosen().size === 0).on_click((_, cx) => give(cx, picked()))))
+        .when(!redacted && (item.free_text || item.mode === "open"), (el) => el.child(view.composer(field, write, (text) => answer(picked(), text), note, () => chosen().size > 0)))
         .child(jump(view, agent.tab, `item-tab-${key}`)),
     );
 }
-
-const selectedNow = (view, key) => {
-  const chosen = view.chosen.get(key);
-  return chosen?.size > 0 ? [...chosen].sort((a, b) => a - b) : undefined;
-};
 
 const jump = (view, tab, id) => IconButton.new(id, "arrow-right", "Show the tab").size("sm").on_click(() => view.send({ type: "focus_tab", tab_id: tab }));
 

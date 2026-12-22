@@ -53,6 +53,7 @@ let views: any;
 let told: { what: string; args: any[] }[] = [];
 let answer: any = { ok: true };
 let watchers: { select: any; equal: any; value: any }[] = [];
+let listeners: { select: any; hear: any; value: any }[] = [];
 let spawned: Promise<void>[] = [];
 let copied = "";
 const tell = (what: string, result?: () => any) => (...args: any[]) => (told.push({ what, args }), result?.());
@@ -64,7 +65,11 @@ const MODULES: Record<string, any> = {
   "deckhand-ui": { ...make(COMPONENTS, element), ...make(["InputState"], input) },
   deckhand: {
     ...make(["ModSlot"], element),
-    setUi: tell("setUi"),
+    setUi: (partial: any) => (told.push({ what: "setUi", args: [partial] }), void change({ ui: partial })),
+    store: {
+      getState: () => views,
+      subscribeWithSelector: (select: any, hear: any) => void listeners.push({ select, hear, value: select(views) }),
+    },
     toast: tell("toast"),
     run: tell("run"),
     command: tell("command", () => Promise.resolve(answer)),
@@ -93,6 +98,12 @@ const UpdateBar = await load("update_bar");
 function change(slices: any): boolean {
   views = { ...views };
   for (const [name, slice] of Object.entries<any>(slices)) views[name] = { ...views[name], ...slice };
+  for (const one of listeners) {
+    const value = one.select(views);
+    if (Object.is(one.value, value)) continue;
+    one.value = value;
+    one.hear(value);
+  }
   return watchers.filter((one) => {
     const next = one.select(views);
     const same = one.equal(one.value, next);
@@ -103,7 +114,7 @@ function change(slices: any): boolean {
 
 let panel: any;
 function open(Panel: any, slices: any = {}) {
-  watchers = [];
+  [watchers, listeners] = [[], []];
   change(slices);
   panel = new Panel();
   panel.init(undefined, cx);
@@ -151,7 +162,7 @@ async function write(id: string, text: string) {
 
 const SESSION = { id: 7, title: "Fix the parser", project: "p1", harness: "claude", cwd: "/work/app-fix", tabs: 2, active_tab: 70, unseen: true };
 const TABS = [
-  { id: 70, session: 7, kind: "claude", title: "Claude", status: "running", harness: "claude", model: "opus", peer_supported: true, peer_muted: false, peer_notices: [] },
+  { id: 70, session: 7, kind: "claude", title: "Claude", status: "running", unseen: true, harness: "claude", model: "opus", peer_supported: true, peer_muted: false, peer_notices: [] },
   { id: 80, session: 8, kind: "pi", title: "pi", status: "running", harness: "pi", peer_supported: true, peer_muted: false, peer_notices: [] },
 ];
 const AGENT = { session: 7, tab: 70, harness: "claude", model: "opus-5", state: "idle", status: "running" };
@@ -162,7 +173,7 @@ beforeEach(() => {
   spawned = [];
   answer = { ok: true };
   copied = "";
-  views = Object.fromEntries(["workspaces", "sessions", "tabs", "agents", "files", "usage", "settings", "desk", "atlas", "mods", "notifications", "attention", "ui"].map((name) => [name, {}]));
+  views = Object.fromEntries(["workspaces", "sessions", "tabs", "agents", "files", "usage", "settings", "desk", "navigation", "atlas", "mods", "notifications", "attention", "ui"].map((name) => [name, {}]));
   change({
     workspaces: { items: [{ id: "p1", label: "App" }] },
     sessions: { open: [SESSION, { id: 8, title: "Review", project: "p1" }] },
@@ -225,11 +236,43 @@ describe("the inspector", () => {
     });
     expect(chosen).toEqual(["session", "peers", "notifications", "mods"]);
     for (const [i, tab] of chosen.entries()) {
-      expect(change({ ui: { inspector_tab: tab } })).toBe(i > 0);
+      expect(change({ ui: { inspector_tab: tab } })).toBe(true);
       expect(last(named("Tabs")[0], "index")).toBe(i);
     }
     change({ ui: { inspector_tab: "gone" } });
     expect(last(named("Tabs")[0], "index")).toBe(0);
+  });
+
+  test("View > Notifications shows them: the tab, the column it is in, and the next time too", () => {
+    const shown = () => last(named("Tabs")[0], "index");
+    const commands = () => told.filter(({ what }) => what === "command").map(({ args }) => args[0]);
+    const release = { type: "set_focus", widget: "" };
+    open(Inspector, { desk: { right_open: true }, notifications: { items: [{ id: 1, kind: "error", title: "It broke" }] } });
+    for (const _ of ["once", "again"]) {
+      told = [];
+      change({ ui: { inspector_tab: "session" }, navigation: { focus_widget: "notifications" } });
+      expect(shown()).toBe(2);
+      expect(said()).toContain("It broke");
+      expect(commands()).toEqual([release]);
+      change({ navigation: { focus_widget: "" } });
+      expect(shown()).toBe(2); // it stays when the focus moves on
+    }
+    // closed, it is a panel all the same, and opens
+    change({ ui: { inspector_tab: "session" }, desk: { right_open: false } });
+    told = [];
+    change({ navigation: { focus_widget: "notifications" } });
+    expect(shown()).toBe(2);
+    expect(commands()).toEqual([{ type: "set_layout", right_open: true }, release]);
+    // another focus is not its own
+    change({ ui: { inspector_tab: "session" } });
+    told = [];
+    change({ navigation: { focus_widget: "palette" } });
+    expect([shown(), told]).toEqual([0, []]);
+    // one that was there before the panel
+    change({ navigation: { focus_widget: "notifications" } });
+    change({ ui: { inspector_tab: "session" } });
+    open(Inspector);
+    expect(shown()).toBe(2);
   });
 
   test("each tab without anything says so", () => {
@@ -275,13 +318,56 @@ describe("the session's tab", () => {
   });
 
   test("the quick actions", async () => {
-    open(Inspector, { attention: { waiting: 2 } });
+    open(Inspector, { attention: { waiting: 0, needing_you: 2 } });
+    expect(last(control("session-next"), "label")).toBe("Needs you: 2");
     expect(await press("session-ide")).toEqual([{ what: "setUi", args: [{ ide_open: true }] }]);
     await press("session-copy");
     expect(copied).toBe("/work/app-fix");
     expect(await sends("session-reveal")).toEqual({ type: "reveal_in_finder", path: "/work/app-fix" });
     expect(await sends("session-read")).toEqual({ type: "set_unread", tab_id: 70, unread: false });
     expect(await ran("session-next")).toEqual(["next_needing_you"]);
+  });
+
+  test("Needs you counts where Next goes, not only what waits", () => {
+    open(Inspector, { attention: { waiting: 3, needing_you: 0 } });
+    expect(ids()).not.toContain("session-next");
+    open(Inspector, { attention: { waiting: 3, needing_you: undefined } });
+    expect(last(control("session-next"), "label")).toBe("Needs you: 3");
+  });
+
+  test("read and unread are of the tabs that can be either", async () => {
+    const [main, other] = [{ ...TABS[0], unseen: false }, TABS[1]];
+    const show = (items: any[], active_tab = 70, home = false) => open(Inspector, { tabs: { items: [...items, other] }, sessions: { open: [{ ...SESSION, home, unseen: items.some((tab) => tab.unseen) }] }, desk: { active_tab } });
+    const button = () => [control("session-read").args[2], last(control("session-read"), "disabled")];
+    const marks = async () => (await press("session-read")).map(({ args: [{ type, tab_id, unread }] }) => [type, tab_id, unread]);
+    const shell = { id: 71, session: 7, kind: "shell" };
+
+    // the tab on screen is read, the ones behind it are not
+    show([main, { ...shell, unseen: true }, { ...shell, id: 72, unseen: true }]);
+    expect(button()).toEqual(["Mark read", false]);
+    expect(await marks()).toEqual([["set_unread", 71, false], ["set_unread", 72, false]]);
+    expect(change({ tabs: { items: [main, shell, other] } })).toBe(true);
+    expect(button()).toEqual(["Mark unread", false]);
+    expect(await marks()).toEqual([["set_unread", 70, true]]);
+
+    // a file has no such mark, but its session's agent has
+    for (const kind of ["editor", "markdown", "changes", "browser", "atlas_view"]) {
+      show([main, { id: 73, session: 7, kind }], 73);
+      expect(button()).toEqual(["Mark unread", true]);
+      show([{ ...main, unseen: true }, { id: 73, session: 7, kind }], 73);
+      expect(await marks()).toEqual([["set_unread", 70, false]]);
+    }
+
+    // Atlas's main tab is refused, whatever it says; a shell beside it is not
+    show([{ ...main, kind: "pi", unseen: true }, shell], 70, true);
+    expect(button()).toEqual(["Mark unread", true]);
+    show([{ ...main, kind: "pi" }, { ...shell, unseen: true }], 70, true);
+    expect(await marks()).toEqual([["set_unread", 71, false]]);
+    show([{ ...main, kind: "pi" }, shell], 71, true);
+    expect(await marks()).toEqual([["set_unread", 71, true]]);
+
+    show([], 0); // no tab at all
+    expect(button()).toEqual(["Mark unread", true]);
   });
 
   test("another machine's folder is not opened here", () => {
@@ -314,6 +400,73 @@ describe("the session's tab", () => {
 
     asked({ mode: "open", options: [] });
     expect(await write("write-item-70-q-2", " neither ")).toMatchObject({ ...answered, text: "neither" });
+  });
+
+  const waits = (mode: string, given: any, more: any = {}) => {
+    asked({ mode, status: "answered_pending", free_text: true, ...more });
+    change({ queued_answers: { "70:q:2": given } });
+  };
+
+  test("a note on a queued answer goes with what was chosen before", async () => {
+    waits("multi", { selected: [0, 1], text: "" });
+    expect([0, 1].map((i) => last(control(`choose-70-q-2-${i}`), "checked"))).toEqual([true, true]);
+    expect(await write("write-item-70-q-2", "in that order")).toEqual({ ...answered, selected: [0, 1], text: "in that order" });
+    waits("single", { selected: [1], text: "" });
+    expect([0, 1].map((i) => last(control(`answer-70-q-2-${i}`), "selected"))).toEqual([false, true]);
+    expect(await write("write-item-70-q-2", "for now")).toEqual({ ...answered, selected: [1], text: "for now" });
+  });
+
+  test("a choice on a queued answer goes with the note written before", async () => {
+    waits("multi", { selected: [0], text: "later" });
+    expect(said()).toContain("later");
+    last(control("choose-70-q-2-1"), "on_change")(true, cx);
+    expect(await sends("answer-70-q-2")).toEqual({ ...answered, selected: [0, 1], text: "later" });
+    // what was drafted is done with: now the core says what waits
+    change({ queued_answers: { "70:q:2": { selected: [1], text: "sooner" } } });
+    expect([0, 1].map((i) => last(control(`choose-70-q-2-${i}`), "checked"))).toEqual([false, true]);
+    waits("single", { selected: [0], text: "later" });
+    expect(await sends("answer-70-q-2-1")).toEqual({ ...answered, selected: [1], text: "later" });
+  });
+
+  test("the field begins with the queued words, and keeps those of a draft", async () => {
+    waits("open", { selected: [], text: "Use B" }, { options: [] });
+    await press("write-item-70-q-2");
+    expect(panel.field.value()).toBe("Use B");
+    panel.field.set_value("Use B, please");
+    await press("cancel-item-70-q-2");
+    await press("write-item-70-q-2");
+    expect(panel.field.value()).toBe("Use B, please");
+    await press("send-item-70-q-2");
+    change({ queued_answers: { "70:q:2": { selected: [], text: "Use B, please" } } });
+    await press("write-item-70-q-2");
+    expect(panel.field.value()).toBe("Use B, please");
+    panel.field.set_value(" ");
+    expect(await press("send-item-70-q-2")).toEqual([]); // nothing to say
+  });
+
+  test("a single choice and a note are one answer", async () => {
+    asked({ free_text: true });
+    await press("write-item-70-q-2");
+    panel.field.set_value("but slowly");
+    expect(await press("answer-70-q-2-0")).toEqual([]); // chosen, and sent with the note
+    expect(await press("answer-70-q-2-1")).toEqual([]);
+    expect([0, 1].map((i) => last(control(`answer-70-q-2-${i}`), "selected"))).toEqual([false, true]);
+    expect(await sends("send-item-70-q-2")).toEqual({ ...answered, selected: [1], text: "but slowly" });
+    // and the note can be taken back
+    waits("single", { selected: [1], text: "but slowly" });
+    expect(await write("write-item-70-q-2", "")).toEqual({ ...answered, selected: [1] });
+  });
+
+  test("a refused answer stays as it was drafted; one hidden in part is not changed here", async () => {
+    waits("multi", { selected: [0], text: "" });
+    last(control("choose-70-q-2-1"), "on_change")(true, cx);
+    answer = { ok: false, error: "The agent changed this question" };
+    await write("write-item-70-q-2", "both");
+    expect(panel.field.value()).toBe("both");
+    expect(last(control("choose-70-q-2-1"), "checked")).toBe(true);
+    waits("multi", { selected: [0], text: "See PLAN.md", redacted: true });
+    expect(["choose-70-q-2-0", "answer-70-q-2"].map((id) => last(control(id), "disabled"))).toEqual([true, true]);
+    expect(ids()).not.toContain("write-item-70-q-2");
   });
 
   test("todos: the open ones, the others on request; a row's own actions", async () => {
@@ -444,7 +597,21 @@ test("no two controls of a tab share an id", () => {
 
 describe("the update bar", () => {
   const update = (updates: any) => open(UpdateBar, { ui: { core: { state: "connected" } }, settings: { updates } });
+  /** One element with no children, no padding and no height: all it was told is that there are none. */
   const empty = () => expect(draw().map((one) => [one.component, one.calls])).toEqual([["Stack", [{ name: "children", args: [[]] }]]]);
+
+  test("takes the height of what is in it: neither the layout nor its manifest gives it one", () => {
+    const nodes = (node: any): any[] => [node, ...[...(node.row ?? []), ...(node.column ?? [])].flatMap(nodes)];
+    const layout = JSON.parse(read(`${ROOT}layouts/main.json`));
+    const places = [layout.root, ...layout.layers].flatMap(nodes).filter((node) => node.slot === "update_bar");
+    expect(places).toHaveLength(1);
+    // not a share of what is left (`grow`) either
+    for (const field of ["size", "height", "grow"]) expect(places[0]).not.toHaveProperty(field);
+    expect(layout.root.column).toContain(places[0]); // in a column, where a size is a height
+    expect(JSON.parse(read(`${ROOT}panels/update_bar/panel.json`))).not.toHaveProperty("height");
+    open(UpdateBar);
+    empty();
+  });
 
   test("is one element with nothing in it and no size when all is well", () => {
     for (const state of [undefined, "connecting", "connected"]) {

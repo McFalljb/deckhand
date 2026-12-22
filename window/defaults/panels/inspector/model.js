@@ -56,6 +56,7 @@ export function sessionOf(s) {
     process: tab?.status ?? agent?.status ?? "",
     peer: tab?.peer_supported === true,
     muted: tab?.peer_muted === true,
+    marks: Boolean(tab) && marksOf(s, id).includes(tab),
     machine: row.machine ? machine?.name || `Machine ${row.machine}` : "",
     offline: row.machine > 0 && machine?.status === "offline",
     waiting: row.waiting === true,
@@ -67,6 +68,19 @@ export function sessionOf(s) {
     handoff: row.handoff,
   };
 }
+
+/** The kinds of tabs that run in a terminal (`tab_is_terminal`, src/core/agent_status.odin). */
+const TERMINALS = new Set(["pi", "claude", "shell"]);
+
+/** The tabs of a session that can be marked unread: `set_unread` refuses the others, and Atlas's main tab, its first. */
+function marksOf(s, session) {
+  const tabs = (s.tabs?.items ?? NONE).filter((tab) => tab.session === session);
+  const home = find(s.sessions.open, session)?.home === true;
+  return tabs.filter((tab, i) => TERMINALS.has(tab.kind) && !(home && i === 0));
+}
+
+/** The unread tabs of the session on screen, by their ids: a session is unread while one of them is. */
+export const unseenOf = (s) => marksOf(s, currentSession(s)).filter((tab) => tab.unseen).map((tab) => tab.id);
 
 /** @typedef {"neutral" | "accent" | "success" | "warning" | "danger" | "info"} Tone */
 

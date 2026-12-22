@@ -5,9 +5,9 @@
 
 import { View } from "gpui-kit";
 import { Button, IconButton, Input, InputState, Panel, Row, ScrollArea, Section, Tabs, Text } from "deckhand-ui";
-import { command, run, setUi, toast, watch } from "deckhand";
+import { command, run, setUi, store, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
-import { TABS, agentsOf, noticesOf, on, peersOf, sessionOf, tabOf } from "./model.js";
+import { TABS, agentsOf, noticesOf, on, peersOf, sessionOf, tabOf, unseenOf } from "./model.js";
 import { modsTab } from "./mods.js";
 import { notificationsTab } from "./notifications.js";
 import { peersTab } from "./peers.js";
@@ -23,7 +23,10 @@ export default class Inspector extends View {
 
     this.session = watch(on("session", sessionOf), shallow);
     this.agents = watch(on("session", agentsOf), shallow);
-    this.needing = watch(on("session", (s) => s.attention?.waiting));
+    this.needing = watch(on("session", (s) => s.attention?.needing_you ?? s.attention?.waiting));
+    this.unseen = watch(on("session", unseenOf), shallow);
+    /** The answers the agents have yet to receive: `tab:item:rev` to its `selected` and `text`. */
+    this.queued = watch(on("session", (s) => s.queued_answers));
     this.ide = watch(on("session", (s) => s.ui.ide_open === true));
 
     this.peers = watch(on("peers", peersOf), shallow);
@@ -39,14 +42,32 @@ export default class Inspector extends View {
 
     /** Sections that are closed, rows that are open, lists shown whole: by their key. */
     this.toggled = new Set();
-    /** Chosen options of the questions that take more than one. @type {Map<string, Set<number>>} */
+    /** Options chosen and not sent yet, by the key of their question's field. @type {Map<string, Set<number>>} */
     this.chosen = new Map();
     this.field = InputState.new("Write, then press Enter");
     this.field.on("submit", (_, cx) => this.submit(cx));
-    /** What the field is for: its key, and the command of what is written. @type {{ key: string; make: (text: string) => import("deckhand").Command } | null} */
+    /**
+     * What the field is for: its key, the command of what is written, the text it began with, and
+     * whether it is sent without any.
+     * @type {{ key: string; make: (text: string) => import("deckhand").Command; from: string; blank: () => boolean } | null}
+     */
     this.writing = null;
     this.drafts = new Map();
     this.sending = false;
+
+    store.subscribeWithSelector((s) => s.navigation.focus_widget, (widget) => this.asked(widget));
+    this.asked(store.getState().navigation.focus_widget);
+  }
+
+  /**
+   * View > Notifications, its shortcut and the palette put the core's focus on `notifications`. That is
+   * asked once: the focus is given back, so that the next time is a change again.
+   */
+  asked(widget) {
+    if (widget !== "notifications") return;
+    setUi({ inspector_tab: "notifications" });
+    if (store.getState().desk.right_open !== true) this.send({ type: "set_layout", right_open: true });
+    this.send({ type: "set_focus", widget: "" });
   }
 
   // ---- what the tabs share ----
@@ -76,10 +97,13 @@ export default class Inspector extends View {
     return closed ? section : section.children(children);
   }
 
-  /** The button that opens the field for `key`, or the field itself. `make` is the command of its text. */
-  composer(key, label, make) {
+  /**
+   * The button that opens the field for `key`, or the field itself. `make` is the command of its text,
+   * `from` the text it has at first, and `blank` says whether it can be sent without any.
+   */
+  composer(key, label, make, from = "", blank = () => false) {
     if (this.writing?.key !== key) {
-      return Button.new(`write-${key}`).label(label).icon("pencil").size("sm").disabled(this.sending).on_click((_, cx) => this.write(cx, key, make));
+      return Button.new(`write-${key}`).label(label).icon("pencil").size("sm").disabled(this.sending).on_click((_, cx) => this.write(cx, { key, make, from, blank }));
     }
     return Row.new()
       .w_full()
@@ -90,26 +114,37 @@ export default class Inspector extends View {
   }
 
   /** Moves the field, or puts it away. What was written elsewhere is there again on the way back. */
-  write(cx, key = "", make = null) {
-    if (this.writing) this.drafts.set(this.writing.key, this.field.value());
-    this.writing = key ? { key, make } : null;
-    this.field.set_value(this.drafts.get(key) ?? "");
-    if (key) this.field.focus();
+  write(cx, next = null) {
+    const { writing, drafts } = this;
+    if (writing && this.field.value() !== writing.from) drafts.set(writing.key, this.field.value());
+    else if (writing) drafts.delete(writing.key);
+    this.writing = next;
+    this.field.set_value(next ? (drafts.get(next.key) ?? next.from) : "");
+    if (next) this.field.focus();
     cx.notify();
   }
 
   submit(cx) {
     const text = this.field.value().trim();
     const writing = this.writing;
-    if (!writing || this.sending || text === "") return;
+    if (writing && (text !== "" || writing.blank())) this.deliver(cx, writing.key, writing.make(text));
+  }
+
+  /** Sends what was chosen or written for `key`. Once it is taken, what was drafted of it is done with. */
+  deliver(cx, key, request) {
+    if (this.sending) return;
     this.sending = true;
     cx.notify();
     cx.spawn(async (cx) => {
-      const { ok, data } = await this.send(writing.make(text));
+      const { ok, data } = await this.send(request);
       this.sending = false;
       if (ok) {
-        this.field.set_value("");
-        this.write(cx);
+        this.chosen.delete(key);
+        if (this.writing?.key === key) {
+          this.drafts.delete(key);
+          this.writing = null;
+          this.field.set_value("");
+        }
         toast(data?.waits ? `It is sent later: ${data.waits}` : "Sent", "success");
       }
       cx.notify();

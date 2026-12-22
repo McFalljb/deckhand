@@ -18,6 +18,8 @@
 //! What a mod asks the user to type or to pick ([`ModPrompt`]) is one of these prompts too: the text goes
 //! to the mod only when the user sends it, and no panel sees a key of it.
 //!
+//! Inspect UI ([`crate::inspect`]) is drawn over the content too, under the badges and the prompt.
+//!
 //! The provenance badges ([`ProtectedHostLayer::set_origin_labels`]) are drawn after every deferred
 //! layer of the content too, under the prompt.
 //!
@@ -36,11 +38,14 @@ use std::{
 
 use deckhand_kit::theme::{ActiveTheme, DEFAULT_THEME, DeckhandTheme, Palette, ThemeAppearance, ThemeRegistry};
 use gpui_kit::{
-    AnyElement, AnyView, App, BackGestureEvent, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FileDropEvent, FocusHandle, Focusable, FontWeight, Hitbox, HitboxBehavior,
-    Hsla, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Modifiers, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent, PinchEvent,
-    Pixels, Point, PromptLevel, PromptResponse, Role, ScrollEvent, ScrollHandle, Subscription, TouchDragEvent, UTF16Selection, WeakEntity, Window, canvas, deferred, div, point, prelude::*, px,
+    AnyElement, AnyView, App, BackGestureEvent, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FileDropEvent, FocusHandle, Focusable, FontWeight, Hitbox,
+    HitboxBehavior, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, LongPressEvent, Modifiers, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
+    PinchEvent, Pixels, Point, PromptLevel, PromptResponse, Role, ScrollEvent, ScrollHandle, Subscription, TouchDragEvent, UTF16Selection, WeakEntity, Window, canvas, deferred, div, point,
+    prelude::*, px,
 };
 use serde_json::{Value, json};
+
+use crate::inspect::InspectUi;
 
 /// How long a prompt shows before it can be answered: a click or key already on its way when it
 /// appeared, or aimed at the prompt it replaced, is not an answer to it.
@@ -49,7 +54,7 @@ pub const ARM_DELAY: Duration = Duration::from_millis(500);
 const RESET_REPEAT: Duration = Duration::from_secs(1);
 /// GPUI draws deferred layers in rounds, each one's nested layers in the next, and allows this many
 /// (it panics past them). What is last in the last round is over everything the content can draw.
-const DEFERRED_ROUNDS: usize = 10;
+pub const DEFERRED_ROUNDS: usize = 10;
 const CARD_WIDTH: f32 = 540.;
 const MARGIN: f32 = 16.;
 /// A mod's question and its placeholder, in characters (src/core/mod_host.odin's MOD_PROMPT_TEXT_MAX).
@@ -581,6 +586,7 @@ pub struct OriginLabel {
 /// deferred element (see [`DEFERRED_ROUNDS`]), and subscribe to its [`ProtectedEvent`]s.
 pub struct ProtectedHostLayer {
     content: AnyView,
+    inspect: Option<Entity<InspectUi>>,
     focus: FocusHandle,
     /// What had the focus when the first prompt came up, and gets it back after the last.
     focus_before: Option<FocusHandle>,
@@ -634,6 +640,7 @@ impl ProtectedHostLayer {
         });
         Self {
             content: content.into(),
+            inspect: None,
             focus: cx.focus_handle(),
             focus_before: None,
             look: ThemeRegistry::builtin().get(DEFAULT_THEME).expect("the default look ships").clone(),
@@ -653,6 +660,12 @@ impl ProtectedHostLayer {
             after_draw: None,
             _keys: keys,
         }
+    }
+
+    /// Over the content and under every prompt from now on. The pointer is asked for there first, after a prompt.
+    pub fn set_inspect(&mut self, inspect: Entity<InspectUi>, cx: &mut Context<Self>) {
+        self.inspect = Some(inspect);
+        cx.notify();
     }
 
     /// A prompt is up: the window's own actions (menus, shortcuts) should wait.
@@ -1056,6 +1069,11 @@ fn gate<E: MouseEvent>(layer: &WeakEntity<ProtectedHostLayer>, window: &mut Wind
     });
 }
 
+/// `element`, deferred again in each of `rounds`, the last of its round but for a higher priority.
+pub fn on_top(element: AnyElement, rounds: usize, priority: usize) -> AnyElement {
+    (0..rounds).fold(element, |element, _| deferred(element).with_priority(priority).into_any_element())
+}
+
 impl Render for ProtectedHostLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layer = cx.weak_entity();
@@ -1081,11 +1099,11 @@ impl Render for ProtectedHostLayer {
             .labels
             .iter()
             .map(|label| div().absolute().top(label.panel.top()).left(label.panel.left()).w(label.panel.size.width).flex().justify_end().p(px(4.)).child(origin_badge(&label.origin, palette)));
-        // The last child, deferred again in every round: always the last of its round, it is drawn
-        // after whatever the content defers, however deep and at any priority.
+        // The last child, in every round: it is drawn after whatever the content defers, however deep and at
+        // any priority.
         let labels = (!self.labels.is_empty()).then(|| {
             let badges = div().absolute().top_0().left_0().size_full().children(labels).into_any_element();
-            (0..DEFERRED_ROUNDS).fold(badges, |badges, _| deferred(badges).with_priority(usize::MAX).into_any_element())
+            on_top(badges, DEFERRED_ROUNDS, usize::MAX)
         });
         let drawn = self.after_draw.clone().map(|f| canvas(|_, _, _| {}, move |_, _, window, cx| f(window, cx)).absolute());
         div()
@@ -1093,7 +1111,9 @@ impl Render for ProtectedHostLayer {
             .relative()
             .capture_key_down(cx.listener(Self::take_key))
             .capture_key_up(cx.listener(Self::take_key_up))
+            .when_some(self.inspect.clone(), |this, inspect| this.on_modifiers_changed(move |event, window, cx| inspect.update(cx, |inspect, cx| inspect.on_modifiers(event, window, cx))))
             .child(gates.absolute())
+            .children(self.inspect.clone())
             .child(self.content.clone())
             .children(drawn)
             .children(labels)

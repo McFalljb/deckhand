@@ -22,6 +22,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{
     components::{self, OpenSelects, WindowOverlays},
     files,
+    inspect::{Fresh, InspectFrameReset, InspectRecorder, PanelMeta, TabNames},
     keys::{self, Keys},
     layout::{self, Kind, Layout, Manifest, Node},
     provider::{Failure, Link, Pane, Provider, Sources, own_sources},
@@ -143,6 +144,10 @@ pub struct Shell {
     mods: BTreeMap<String, Mod>,
     /// What is wrong now, by file or script.
     problems: BTreeMap<String, String>,
+    /// How often what the files say took the place of what was drawn: [`Self::ui_generation`].
+    generation: u64,
+    /// Some of it did since `generation` was counted.
+    replaced: bool,
     _watcher: Option<notify::RecommendedWatcher>,
     _appearance: Subscription,
 }
@@ -194,6 +199,8 @@ impl Shell {
                 panels: BTreeMap::new(),
                 mods: BTreeMap::new(),
                 problems: BTreeMap::new(),
+                generation: 0,
+                replaced: false,
                 _watcher: None,
                 _appearance: appearance,
             };
@@ -476,8 +483,19 @@ impl Shell {
             }
         }
         self.load_panels(&touched, window, cx);
+        self.count_generation();
         self.show_problems(cx);
         cx.notify();
+    }
+
+    fn count_generation(&mut self) {
+        self.generation += u64::from(std::mem::take(&mut self.replaced));
+    }
+
+    /// Goes up with each hot reload that changed a panel, a mod's pane, the layout or a theme. One that
+    /// failed, and left what was there, does not count.
+    pub fn ui_generation(&self) -> u64 {
+        self.generation
     }
 
     /// The panels to load again.
@@ -547,7 +565,10 @@ impl Shell {
 
     fn load_layout(&mut self) {
         let source = self.user.get("layouts/main.json").or(self.defaults.get("layouts/main.json")).cloned().unwrap_or_default();
-        let result = Layout::parse(&source).map(|layout| self.layout = layout);
+        let result = Layout::parse(&source).map(|layout| {
+            self.layout = layout;
+            self.replaced = true;
+        });
         self.report("layouts/main", result);
     }
 
@@ -578,6 +599,7 @@ impl Shell {
         for source in good.values() {
             registry.load(source).expect("it was checked");
         }
+        self.replaced |= self.themes != good;
         self.themes = good;
         cx.set_global(registry);
         for (name, result) in results {
@@ -630,6 +652,7 @@ impl Shell {
     }
 
     fn replace_panel(&mut self, name: &str, panel: Option<(Manifest, Origin, Result<Entity<ScriptView>, String>)>, window: &mut Window, cx: &mut Context<Self>) {
+        self.replaced |= panel.as_ref().is_none_or(|(_, _, view)| view.is_ok());
         let before = match panel {
             Some((manifest, origin, view)) => {
                 let provider = if origin == Origin::Bundled { Some(&self.bundled) } else { self.local.as_ref() };
@@ -689,9 +712,11 @@ impl Shell {
         for (id, one) in running {
             if !self.mods.contains_key(id) {
                 let provider = self.run_mod(id, one, window, cx);
+                self.replaced |= provider.is_some();
                 self.mods.insert(id.into(), Mod { hash: one["hash"].as_str().unwrap_or_default().into(), provider });
             }
         }
+        self.count_generation();
         self.show_problems(cx);
         self.redraw_panels(cx);
     }
@@ -990,12 +1015,38 @@ impl Shell {
         Some(div().flex().flex_col().when(fixed, |this| this.size_full()).children(panels).into_any_element())
     }
 
+    /// Tells the recorder whose each view is, and what the tabs are called.
+    fn note_inspected(&self, recorder: &InspectRecorder) {
+        let panels = self.panels.iter().filter_map(|(name, panel)| Some((panel.view.as_ref().ok()?.entity_id(), PanelMeta::new(&panel.origin, name))));
+        let rows = |value: &Value, list: &str| value[list].as_array().cloned().unwrap_or_default();
+        let entry = |id: &str, pane: &str| {
+            let one = rows(&self.mods_slice, "items").into_iter().find(|one| one["id"] == id)?;
+            rows(&one["contributes"], "panes").into_iter().find(|own| own["id"] == pane)?["entry"].as_str().map(String::from)
+        };
+        let panes = self.link.panes.borrow();
+        let panes = panes.iter().filter_map(|((id, pane), shown)| match shown {
+            Pane::View(view) => Some((view.entity_id(), PanelMeta::new(&Origin::Mod(id.clone()), entry(id, pane).as_deref().unwrap_or("ui/main.js")))),
+            Pane::Failed(_) => None,
+        });
+        let list = |view: &str, list: &str| self.views.get(view).map(|view| rows(&view.value, list)).unwrap_or_default();
+        let tabs = TabNames {
+            active: self.look("status.active_tab").and_then(|tab| tab.as_u64()).unwrap_or(0),
+            titles: list("tabs", "items").iter().filter_map(|tab| Some((tab["id"].as_u64()?, tab["title"].as_str()?.to_string().into()))).collect(),
+            of_session: list("sessions", "open").iter().filter_map(|one| Some((one["id"].as_u64()?, one["active_tab"].as_u64()?))).collect(),
+        };
+        recorder.note(panels.chain(panes), tabs);
+    }
+
     /// `fixed`: its size is not its own to say, so it is drawn again only when it or its size changed.
     fn panel(&self, name: &str, panel: &Panel, fixed: bool, cx: &App) -> AnyElement {
         let drawn = match (&panel.timed, &panel.view) {
             (Some(timed), _) => {
                 timed.read(cx).alone.set(fixed);
-                if fixed { AnyView::from(timed.clone()).cached(StyleRefinement::default().size_full()).into_any_element() } else { timed.clone().into_any_element() }
+                match fixed {
+                    true if InspectRecorder::is_active(cx) => Fresh::new(timed.clone()).into_any_element(),
+                    true => AnyView::from(timed.clone()).cached(StyleRefinement::default().size_full()).into_any_element(),
+                    false => timed.clone().into_any_element(),
+                }
             }
             (None, view) => components::problem(format!("The panel {name} could not start"), view.as_ref().err().cloned().unwrap_or_default()),
         };
@@ -1016,7 +1067,13 @@ impl Render for Shell {
             Kind::Slot(slot) => self.stacked(slot, cx).map(|each| div().absolute().inset_0().children(each).into_any_element()),
             _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
         });
-        div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers)
+        let root = div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers);
+        let root = root.into_any_element();
+        if !InspectRecorder::is_active(cx) {
+            return root;
+        }
+        self.note_inspected(cx.global::<InspectRecorder>());
+        InspectFrameReset(root).into_any_element()
     }
 }
 

@@ -18,7 +18,7 @@ use gpui_shell::{
 use serde_json::{Map, Value};
 
 use crate::{
-    components,
+    components, inspect,
     shell::Shell,
     surface::{HostApi, Marked, Marks, SurfaceKind, SurfaceMount},
     telemetry::{Telemetry, Timing},
@@ -316,7 +316,9 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         let Some(kind) = SurfaceKind::named(prop(&args, "kind")) else {
             return components::problem(format!("There is no surface `{}`", prop(&args, "kind")), "Its kinds are in deckhand.d.ts.");
         };
-        to.api.mount_surface(SurfaceMount { id: args.id().to_string().into(), kind, origin: origin.clone(), props: json_of(args.props()) }, window, cx)
+        let props = json_of(args.props());
+        let inspected = inspect::surface(args.id(), prop(&args, "kind"), &props, window, cx);
+        inspect::noted(inspected, to.api.mount_surface(SurfaceMount { id: args.id().to_string().into(), kind, origin: origin.clone(), props }, window, cx))
     });
     let to = link.clone();
     module.component("ModSlot", move |args, window, cx| mod_slot(&to, &args, window, cx))

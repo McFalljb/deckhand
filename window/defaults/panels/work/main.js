@@ -193,6 +193,7 @@ export default class Work extends View {
       .justify("end")
       .child(IconButton.new("ide", "folder", "Explorer").variant("ghost").selected(this.ideOpen.value).disabled(away).on_click(explorer))
       .child(IconButton.new("inspector", "panel-right", "Inspector").variant("ghost").selected(this.rightOpen.value).on_click(() => run("toggle_right")))
+      .child(IconButton.new("inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")))
       .when(Boolean(session.pi_session_id) && !session.home, (row) =>
         row.child(
           IconButton.new("pin", session.pinned ? "star-fill" : "star", session.pinned ? "Unpin session" : "Pin session")

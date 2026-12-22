@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
 use crate::host::{self, Host, Now, Places, ProjectFiles, UserFiles};
+use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
@@ -257,6 +258,8 @@ enum After {
     Replied(u64),
     /// a new shell for a mod's command pane: what is typed into it, and the pane's name
     Type { text: String, title: String },
+    /// what Inspect UI waits for, by its ticket
+    Inspect(u64),
 }
 
 /// What an action does in this window now.
@@ -276,6 +279,7 @@ enum Does {
     Match(bool),
     Close,
     Gallery,
+    InspectUi,
     /// the file of the user's that this action is for opens, once the disk said where it is
     UserFile(String),
 }
@@ -301,6 +305,7 @@ pub struct DeckhandApp {
     window: AnyWindowHandle,
     shell: Entity<Shell>,
     layer: WeakEntity<ProtectedHostLayer>,
+    inspect: Entity<InspectUi>,
     host: Rc<Host>,
     /// None: a picture's window (`deckhand shot`), which runs no tab
     pub surfaces: Option<Entity<Surfaces>>,
@@ -406,6 +411,8 @@ impl DeckhandApp {
         let host = Rc::new(Host::new(link.clone()));
         let shell = Shell::open(setup.shell, host.clone(), window, cx)?;
         let layer = cx.new(|cx| ProtectedHostLayer::new(shell.clone(), window, cx));
+        let inspect = cx.new(|cx| InspectUi::new(shell.clone(), layer.downgrade(), window, cx));
+        layer.update(cx, |layer, cx| layer.set_inspect(inspect.clone(), cx));
         let app = cx.new(|cx| {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.window_changed(window, cx);
@@ -429,6 +436,12 @@ impl DeckhandApp {
             let overlays = shell.read(cx).overlays().clone();
             cx.observe_in(&overlays, window, |this, _, window, cx| this.layers_changed(window, cx)).detach();
             cx.observe_in(&shell, window, |this, _, window, cx| this.layers_changed(window, cx)).detach();
+            cx.observe_in(&inspect, window, |this, _, window, cx| this.layers_changed(window, cx)).detach();
+            cx.subscribe(&inspect, |this: &mut Self, _, event, cx| match event {
+                InspectEvent::Send { command, ticket } => this.command(command, ticket.map_or(After::Nothing, After::Inspect), cx),
+                InspectEvent::Say(tone, text) => this.toast(*tone, text.clone(), cx),
+            })
+            .detach();
             cx.subscribe(&shell, |this, shell, event, cx| match event {
                 ShellEvent::KeysChanged if this.menus => {
                     let keys = shell.read(cx).keys().clone();
@@ -456,6 +469,7 @@ impl DeckhandApp {
                 window: window.window_handle(),
                 shell: shell.clone(),
                 layer: layer.downgrade(),
+                inspect: inspect.clone(),
                 host: host.clone(),
                 surfaces: None,
                 places: None,
@@ -532,6 +546,7 @@ impl DeckhandApp {
         .detach();
         let places = Rc::new(Places::new(surfaces.clone(), window.is_visible()));
         self.host.set_places(places.clone());
+        self.inspect.update(cx, |inspect, cx| inspect.set_surfaces(surfaces.clone(), cx));
         (self.surfaces, self.places) = (Some(surfaces), Some(places));
     }
 
@@ -619,18 +634,31 @@ impl DeckhandApp {
     /// Something came over the panes, or went.
     fn layers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shell = self.shell.read(cx);
-        let covered = self.prompting(cx) || !shell.overlays().read(cx).stack().layers().is_empty() || shell.select_open(cx) || shell.page_open() || shell.slot_covers("kit_gallery");
+        let prompting = self.prompting(cx);
+        let covered = prompting
+            || self.inspect.read(cx).is_composing()
+            || !shell.overlays().read(cx).stack().layers().is_empty()
+            || shell.select_open(cx)
+            || shell.page_open()
+            || shell.slot_covers("kit_gallery");
         if let Some(surfaces) = &self.surfaces
             && surfaces.read(cx).is_covered() != covered
         {
             surfaces.update(cx, |s, cx| s.set_covered(covered, cx));
             self.follow_focus(window, cx);
         }
+        if prompting {
+            self.inspect.update(cx, |inspect, cx| inspect.interrupt(cx));
+        }
         self.update_menus(cx);
     }
 
     fn prompting(&self, cx: &App) -> bool {
         self.layer.upgrade().is_some_and(|layer| layer.read(cx).is_active())
+    }
+
+    fn inspect_open(&self, cx: &App) -> bool {
+        self.inspect.read(cx).is_open()
     }
 
     fn gallery_open(&self, cx: &App) -> bool {
@@ -702,7 +730,8 @@ impl DeckhandApp {
         let in_editor = |act: EditorAct| editor.then_some(Does::Editor(true, act));
         match id {
             "quit" => return Some(Does::Close),
-            "edit_ui" | "inspect_ui" => return Some(Does::Gallery),
+            "edit_ui" => return Some(Does::Gallery),
+            "inspect_ui" => return Some(Does::InspectUi),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
             // (nothing comes up: the preview stays, and the keyboard where it is)
@@ -786,6 +815,7 @@ impl DeckhandApp {
                 let open = !self.gallery_open(cx);
                 self.set_ui("kit_gallery", open.into(), cx);
             }
+            Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),
             Does::UserFile(id) => {
                 let atlas = self.surfaces.as_ref().map(|s| s.read(cx).atlas_folder().clone()).unwrap_or_default();
                 let files = self.user_files.clone();
@@ -834,7 +864,8 @@ impl DeckhandApp {
             "toggle_agent" => status["home_open"] == true,
             "reduce_motion" => settings["reduce_motion"] == true,
             "dim_panes" => settings["dim_panes_off"] == false,
-            "edit_ui" | "inspect_ui" => self.gallery_open(cx),
+            "edit_ui" => self.gallery_open(cx),
+            "inspect_ui" => self.inspect_open(cx),
             "files_toggle_ignored" => now.view("files")["hide_ignored"] == true,
             id if now.is_on(id) == Some(true) => true,
             id => id.strip_prefix("look_").is_some_and(|look| settings["theme"] == look) || id.strip_prefix("appearance_").is_some_and(|mode| settings["appearance"] == mode),
@@ -1008,10 +1039,15 @@ impl DeckhandApp {
         }
     }
 
+    fn tell_inspect(&self, ticket: u64, made: Option<u64>, cx: &mut Context<Self>) {
+        self.in_window(cx, move |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.answered(ticket, made, window, cx)));
+    }
+
     /// The core did not take the answer: what it still waits for is asked again.
     fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
         match after {
             After::Nothing | After::Type { .. } => return,
+            After::Inspect(ticket) => return self.tell_inspect(*ticket, None, cx),
             After::Replied(id) => {
                 if self.replied == *id {
                     self.replied = 0;
@@ -1126,9 +1162,11 @@ impl DeckhandApp {
     fn link_lost(&mut self, cx: &mut Context<Self>) {
         self.set_transport(None);
         // an answer about a mod that the core may never have read is asked for again
-        for (_, after) in self.asked.drain() {
-            if let After::Reviewed(id) = after {
-                self.reviewed.remove(&id);
+        for after in std::mem::take(&mut self.asked).into_values() {
+            match after {
+                After::Reviewed(id) => drop(self.reviewed.remove(&id)),
+                After::Inspect(ticket) => self.tell_inspect(ticket, None, cx),
+                _ => {}
             }
         }
         self.sent.clear();
@@ -1299,6 +1337,7 @@ impl DeckhandApp {
         }
         if full || Now::VIEWS.iter().any(|name| changed.contains(*name)) {
             self.update_menus(cx);
+            self.inspect.update(cx, |inspect, cx| inspect.changed(cx));
         }
     }
 
@@ -1394,6 +1433,11 @@ impl DeckhandApp {
         if let (true, After::Type { text, title }) = (result.ok, &after) {
             self.command(&json!({ "type": "send_text", "tab_id": result.created_id, "text": text }), After::Nothing, cx);
             return self.toast(Tone::Info, format!("Press Return to run {title}"), cx);
+        }
+        if let After::Inspect(ticket) = after
+            && (result.ok || result.needs_confirmation.is_some())
+        {
+            return self.tell_inspect(ticket, result.ok.then_some(result.created_id), cx);
         }
         // (one to confirm first comes as a prompt, from the state)
         if !result.ok && result.needs_confirmation.is_none() {
@@ -3109,7 +3153,11 @@ mod link_tests {
         }
         for open in [true, false] {
             desk.press("alt-cmd-u");
-            assert_eq!(desk.ui("kit_gallery"), open);
+            assert_eq!(desk.cx.read_entity(&desk.view, |v, cx| (v.inspect_open(cx), v.gallery_open(cx))), (open, false));
+            desk.run("edit_ui");
+            assert_eq!(desk.ui("kit_gallery"), true);
+            desk.run("edit_ui");
+            assert_eq!(desk.ui("kit_gallery"), false);
         }
         assert_eq!(desk.run("show_tools"), [json!({"type": "set_focus", "widget": "settings_tools"})]);
         assert_eq!(desk.run("show_project_settings"), [json!({"type": "set_focus", "widget": "settings:project_files"})]);
@@ -4611,5 +4659,455 @@ mod link_tests {
         let (link, _core) = core_that_said(&[r#"{"type":"view.full","rev":8,"views":{"sessions":{"count":4}}}"#]);
         populate_shot(&mut cx, &view, true, None, || Ok(link));
         cx.read_entity(&view, |v, _| assert_eq!((v.snapshot.rev, v.snapshot.fulls, v.snapshot.session_count), (8, 1, 4)));
+    }
+
+    // ---- Inspect UI ----
+
+    /// A window with one panel: a button "go" that sends a command and a field, over which Inspect UI works.
+    struct Inspecting {
+        cx: HeadlessAppContext,
+        handle: AnyWindowHandle,
+        view: Entity<DeckhandApp>,
+        link: AppLink,
+        rev: u64,
+        _dirs: [tempfile::TempDir; 2],
+    }
+
+    impl Inspecting {
+        fn new() -> Self {
+            let user = tempfile::tempdir().unwrap();
+            let init = "this.modal = ui.OverlayState.new('modal'); this.name = ui.InputState.new('Name', 'hunter2');";
+            let body = "ui.Panel.new().child(ui.Button.new('go').label('Go').w_full().h(80).on_click(() => deckhand.command({ type: 'mark_all_read' }))).child(ui.Button.new('open').label('Open').w_full().h(60).on_click((_, cx) => { this.modal.open(); cx.notify(); })).child(ui.Input.new(this.name).label('Name')).child(ui.FormModal.new(this.modal, 'New job').child(ui.Text.new('In it')))";
+            super::tests::fixture_view(user.path(), "work", "work", init, body);
+            std::fs::create_dir(user.path().join("layouts")).unwrap();
+            std::fs::write(user.path().join("layouts/main.json"), r#"{"name":"main","root":{"slot":"work"}}"#).unwrap();
+            let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), (900., 600.));
+            let (_, dir) = with_surfaces(&mut cx, handle, &view);
+            cx.update(|cx| view.update(cx, |v, cx| v.start_menus(cx)));
+            cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+            let link = AppLink::connect(&mut cx, &view);
+            let mut this = Self { cx, handle, view, link, rev: 0, _dirs: [user, dir] };
+            this.sessions(
+                5,
+                &[
+                    json!({ "id": 5, "title": "Fix it", "comments": 2 }),
+                    json!({ "id": 6, "title": "Other" }),
+                    json!({ "id": 7, "title": "Files", "agent": "files" }),
+                    json!({ "id": 8, "title": "Far", "machine": 3 }),
+                ],
+            );
+            this
+        }
+
+        /// The core has these sessions now, and `current` is on screen. Session 5 has two comments that wait.
+        fn sessions(&mut self, current: u64, open: &[Value]) {
+            self.rev += 1;
+            let comments =
+                json!([{ "id": 31, "what": "deckhand.work", "text": "wider" }, { "id": 32, "what": "a button", "text": "red" }, { "id": 33, "what": "old", "text": "old", "resolved": true }]);
+            let rows: Vec<Value> =
+                open.iter().map(|s| json!({ "id": s["id"], "machine": s["machine"].as_u64().unwrap_or(0), "comments": if s["id"] == 5 { comments.clone() } else { json!([]) } })).collect();
+            let state = json!({ "sessions": { "open_sessions": rows, "current_session": current }, "tabs:5": [{ "id": 50, "agent": "working", "kind": { "pi_tab": {} } }], "tabs:6": [{ "id": 60, "agent": "idle", "question": true, "kind": { "pi_tab": {} } }] });
+            let views = json!({
+                "sessions": { "current": current, "open": open },
+                "workspaces": { "machines": [{ "no": 3, "name": "studio" }], "items": [{ "id": 11, "name": "deckhand", "machine": 0, "missing": false }, { "id": 12, "name": "gone", "machine": 0, "missing": true }, { "id": 13, "name": "theirs", "machine": 3 }] },
+                "settings": { "last_harness": "claude", "harnesses": [{ "id": "claude", "installed": true }, { "id": "pi", "installed": true }] },
+            });
+            hear(&mut self.cx, &self.view, &[&json!({ "type": "state.full", "state": state }).to_string(), &json!({ "type": "view.full", "rev": self.rev, "views": views }).to_string()]);
+            self.sent();
+        }
+
+        /// The commands sent since the last call, by a window that is drawn.
+        fn sent(&mut self) -> Vec<Value> {
+            let messages = self.messages();
+            commands(&messages)
+        }
+
+        fn messages(&mut self) -> Vec<Value> {
+            for _ in 0..2 {
+                draw(&mut self.cx, self.handle);
+            }
+            self.link.sent()
+        }
+
+        fn run(&mut self, action: &str) {
+            let action = deckhand_kit::action(action).unwrap();
+            self.cx.update(|cx| self.view.update(cx, |v, cx| v.run_action(action, None, cx)));
+            draw(&mut self.cx, self.handle);
+        }
+
+        fn inspect<R>(&self, f: impl FnOnce(&InspectUi, &App) -> R) -> R {
+            let inspect = self.cx.read_entity(&self.view, |v, _| v.inspect.clone());
+            self.cx.read_entity(&inspect, f)
+        }
+
+        fn said(&self) -> (String, &'static str, u64) {
+            let (mode, open, session, _) = self.inspect(|i, cx| i.said(cx));
+            (mode, open, session)
+        }
+
+        fn status(&self) -> &'static str {
+            self.inspect(|i, cx| i.said(cx).3)
+        }
+
+        fn event(&mut self, event: gpui_kit::PlatformInput) {
+            self.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+            draw(&mut self.cx, self.handle);
+        }
+
+        fn moved(&mut self, x: f32, y: f32, pressed: bool, alt: bool) {
+            let modifiers = gpui_kit::Modifiers { alt, ..Default::default() };
+            self.event(MouseMoveEvent { position: gpui_kit::point(px(x), px(y)), pressed_button: pressed.then_some(MouseButton::Left), modifiers }.to_platform_input());
+        }
+
+        fn down(&mut self, x: f32, y: f32, alt: bool) {
+            let modifiers = gpui_kit::Modifiers { alt, ..Default::default() };
+            self.event(MouseDownEvent { button: MouseButton::Left, position: gpui_kit::point(px(x), px(y)), modifiers, click_count: 1, ..Default::default() }.to_platform_input());
+        }
+
+        fn up(&mut self, x: f32, y: f32, alt: bool) {
+            let modifiers = gpui_kit::Modifiers { alt, ..Default::default() };
+            self.event(MouseUpEvent { button: MouseButton::Left, position: gpui_kit::point(px(x), px(y)), modifiers, click_count: 1 }.to_platform_input());
+        }
+
+        fn drag(&mut self, from: (f32, f32), to: (f32, f32), alt: bool) {
+            self.moved(from.0, from.1, false, alt);
+            self.down(from.0, from.1, alt);
+            self.moved(to.0, to.1, true, alt);
+            self.up(to.0, to.1, alt);
+        }
+
+        fn click(&mut self, x: f32, y: f32) {
+            self.drag((x, y), (x, y), false);
+        }
+
+        /// Whether the toolbar or what is open beside it has the control now.
+        fn has(&mut self, control: &str) -> Option<Bounds<Pixels>> {
+            self.inspect(|i, _| i.forget_places());
+            draw(&mut self.cx, self.handle);
+            self.cx.update_window(self.handle, |_, window, _| window.refresh()).unwrap();
+            draw(&mut self.cx, self.handle);
+            self.inspect(|i, _| i.place_of(control))
+        }
+
+        fn press(&mut self, control: &str) {
+            let at = self.has(control).unwrap_or_else(|| panic!("no control {control}")).center();
+            self.click(at.x.into(), at.y.into());
+        }
+
+        fn key(&mut self, keys: &'static str) {
+            let key = gpui_kit::Keystroke::parse(keys).unwrap();
+            self.cx.update_window(self.handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+            draw(&mut self.cx, self.handle);
+        }
+
+        fn keys(&mut self, text: &'static str) {
+            text.char_indices().for_each(|(at, c)| self.key(&text[at..at + c.len_utf8()]));
+        }
+
+        /// The core's answer to the one command that waits for it.
+        fn answer(&mut self, result: Value) -> Value {
+            let asked = self.messages().into_iter().find(|m| m["type"] == "command").expect("a command");
+            hear(&mut self.cx, &self.view, &[&json!({ "type": "result", "id": asked["id"], "result": result }).to_string()]);
+            draw(&mut self.cx, self.handle);
+            asked["command"].clone()
+        }
+
+        fn is_open(&self) -> bool {
+            self.cx.read_entity(&self.view, |v, cx| v.inspect_open(cx))
+        }
+    }
+
+    #[test]
+    fn inspect_ui_is_not_the_gallery() {
+        let mut desk = Inspecting::new();
+        let open = |desk: &Inspecting| desk.cx.read_entity(&desk.view, |v, cx| (v.inspect_open(cx), v.gallery_open(cx)));
+        assert_eq!(open(&desk), (false, false));
+        desk.click(450., 14.);
+        assert_eq!(desk.sent(), [json!({ "type": "mark_all_read" })]);
+        desk.run("inspect_ui");
+        assert_eq!(open(&desk), (true, false));
+        desk.run("edit_ui");
+        assert_eq!(open(&desk), (true, true));
+        desk.run("inspect_ui");
+        assert_eq!(open(&desk), (false, true));
+        desk.run("edit_ui");
+        assert_eq!(open(&desk), (false, false));
+        desk.key("alt-cmd-u");
+        assert_eq!(open(&desk), (true, false), "by its key");
+        desk.press("done");
+        assert_eq!(open(&desk), (false, false));
+    }
+
+    #[test]
+    fn navigate_leaves_the_window_as_it_is() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        assert_eq!(desk.said(), ("Navigate".into(), "", 5));
+        desk.click(450., 14.);
+        assert_eq!(desk.sent(), [json!({ "type": "mark_all_read" })]);
+        assert_eq!(desk.inspect(|i, _| i.hovered()), None);
+
+        // Option picks for as long as it is held
+        desk.moved(450., 14., false, false);
+        let option = |alt: bool| gpui_kit::ModifiersChangedEvent { modifiers: gpui_kit::Modifiers { alt, ..Default::default() }, capslock: Default::default() }.to_platform_input();
+        desk.event(option(true));
+        assert_eq!(desk.inspect(|i, _| i.hovered()).as_deref(), Some("panel/go"));
+        desk.event(option(false));
+        assert_eq!(desk.inspect(|i, _| i.hovered()), None);
+        desk.drag((450., 14.), (452., 15.), true);
+        assert_eq!((desk.sent(), desk.said().1), (vec![], "draft"));
+        desk.key("escape");
+        desk.drag((100., 20.), (200., 60.), true);
+        assert_eq!(desk.said(), ("Navigate".into(), "draft", 5));
+        desk.keys("x");
+        desk.key("enter");
+        assert_eq!(desk.sent()[0]["props"], "region=100,20,100,40");
+    }
+
+    // The control under the pick is not pressed, and the draft is there until the core has it.
+    #[test]
+    fn annotate_picks_without_pressing_and_sends_the_comment() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        desk.press("Annotate");
+        desk.moved(450., 14., false, false);
+        assert_eq!(desk.inspect(|i, _| i.hovered()).as_deref(), Some("panel/go"));
+        desk.click(450., 14.);
+        assert_eq!((desk.sent(), desk.said()), (vec![], ("Annotate".into(), "draft", 5)));
+        desk.key("enter");
+        assert_eq!(desk.sent(), [] as [Value; 0], "there is nothing to say yet");
+        desk.keys("bigger");
+        desk.key("enter");
+        let want = json!({
+            "type": "inspect_comment", "session": 5, "component": "deckhand.work", "provider": "user:work", "file": "user/panels/work/main.js", "path": "panel/go", "role": "button", "label": "Go",
+            "visible": "Go", "props": "disabled=false selected=false", "client": "native", "width": 900, "height": 600, "text": "bigger",
+        });
+        desk.key("escape"); // too late: it is on its way
+        assert_eq!(desk.said().1, "draft");
+        assert_eq!(desk.answer(json!({ "ok": false, "error": "too many comments" })), want);
+        assert_eq!(desk.said().1, "draft", "it can be tried again");
+        desk.press("save");
+        assert_eq!(desk.answer(json!({ "ok": true, "created_id": 40 })), want);
+        assert_eq!(desk.said(), ("Annotate".into(), "", 5), "ready for the next");
+
+        // what a field holds is the user's
+        desk.click(450., 155.);
+        desk.keys("x");
+        desk.key("enter");
+        let sent = desk.sent();
+        assert_eq!((&sent[0]["role"], &sent[0]["label"], &sent[0]["visible"]), (&json!("input"), &json!("Name"), &json!("")));
+        assert!(!sent[0].to_string().contains("hunter2"));
+
+        // the link goes: no answer comes, and the draft stays
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.link_lost(cx)));
+        draw(&mut desk.cx, desk.handle);
+        assert_eq!(desk.said().1, "draft");
+        desk.press("cancel");
+        assert_eq!(desk.said().1, "");
+    }
+
+    #[test]
+    fn a_region_is_its_place_and_no_picture() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        desk.press("Region");
+        desk.drag((300., 30.), (302., 200.), false);
+        assert_eq!(desk.said().1, "", "too thin to be one");
+        // back to front, and over the edge
+        desk.drag((200., 70.), (-20., 10.), false);
+        assert_eq!(desk.said(), ("Region".into(), "draft", 5));
+        desk.keys("why");
+        desk.key("enter");
+        let messages = desk.messages();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        let sent = &messages[0]["command"];
+        assert_eq!((&sent["props"], &sent["label"], &sent["visible"], &sent["path"]), (&json!("region=0,10,200,60"), &json!("Region"), &json!(""), &json!("panel/go")));
+    }
+
+    #[test]
+    fn the_queue_is_edited_and_sent() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        assert_eq!(desk.status(), "Working");
+        desk.press("review");
+        assert!(desk.has("edit 31").is_some() && desk.has("edit 32").is_some() && desk.has("edit 33").is_none(), "what is resolved is done with");
+        desk.press("delete 32");
+        assert_eq!(desk.sent(), [json!({ "type": "comment_delete", "comment_id": 32 })]);
+        assert_eq!(desk.said().1, "review");
+        desk.press("edit 31");
+        desk.keys("!");
+        desk.key("enter");
+        assert_eq!(desk.answer(json!({ "ok": true })), json!({ "type": "comment_edit", "comment_id": 31, "text": "wider!" }));
+        assert_eq!(desk.said().1, "");
+        desk.press("send");
+        assert_eq!(desk.sent(), [json!({ "type": "comments_send_now", "session": 5 })]);
+
+        let choose = |desk: &mut Inspecting, control: &str| {
+            desk.press("session");
+            desk.press(control);
+        };
+        choose(&mut desk, "to 6");
+        assert_eq!(desk.status(), "Needs you");
+        desk.press("send");
+        assert_eq!(desk.sent(), [] as [Value; 0], "it has none");
+        choose(&mut desk, "to 8");
+        desk.press("review");
+        assert_eq!(desk.said(), ("Navigate".into(), "", 8), "that queue is on the other machine");
+        desk.press("send");
+        assert_eq!(desk.sent(), [json!({ "type": "comments_send_now", "session": 8 })]);
+    }
+
+    #[test]
+    fn the_chosen_session_stays_whatever_is_on_screen() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        desk.press("session");
+        assert!(desk.has("to 7").is_none() && desk.has("new 12").is_none() && desk.has("new 13").is_none());
+        desk.press("to 6");
+        let other = json!({ "id": 6, "title": "Other" });
+        desk.sessions(5, &[json!({ "id": 5 }), other.clone()]);
+        assert_eq!(desk.said().2, 6);
+        desk.run("inspect_ui");
+        desk.run("inspect_ui");
+        assert_eq!(desk.said(), ("Navigate".into(), "", 6), "remembered");
+
+        // it closed: a comment asks where to
+        desk.sessions(5, &[json!({ "id": 5 })]);
+        assert_eq!(desk.status(), "Not linked");
+        desk.press("Annotate");
+        desk.click(450., 14.);
+        desk.keys("a");
+        desk.key("enter");
+        assert_eq!((desk.sent(), desk.said().1), (vec![], "choose"));
+
+        desk.press("new 11");
+        let asked = desk.messages().into_iter().find(|m| m["type"] == "command").unwrap();
+        assert_eq!(asked["command"], json!({ "type": "new_claude_session", "project_id": 11, "harness": "claude" }));
+        hear(&mut desk.cx, &desk.view, &[&json!({ "type": "result", "id": asked["id"], "result": { "ok": true, "pending": true, "request_id": 9 } }).to_string()]);
+        draw(&mut desk.cx, desk.handle);
+        assert_eq!(desk.said().1, "choose", "it starts");
+        hear(&mut desk.cx, &desk.view, &[&json!({ "type": "finished", "id": asked["id"], "request_id": 9, "result": { "ok": true, "created_id": 77 } }).to_string()]);
+        desk.sessions(77, &[json!({ "id": 5 }), json!({ "id": 77, "title": "New" })]);
+        assert_eq!(desk.said(), ("Annotate".into(), "draft", 77), "back to the draft");
+        desk.key("b");
+        desk.key("enter");
+        let sent = desk.answer(json!({ "ok": true }));
+        assert_eq!((&sent["session"], &sent["text"]), (&json!(77), &json!("ab")));
+
+        // more than there is room for: whole rows, in the window
+        desk.sessions(5, &(1..=60).map(|id| json!({ "id": id, "title": "One of many" })).collect::<Vec<_>>());
+        desk.press("session");
+        let (first, last) = (desk.has("to 1").unwrap(), desk.has("to 60").unwrap());
+        assert!(first.top() >= px(8.) && first.size.height >= px(24.) && last.top() > px(600.), "{first:?} {last:?}");
+        desk.key("escape");
+
+        // with nobody to tell it asks at once
+        desk.run("inspect_ui");
+        desk.sessions(0, &[]);
+        desk.run("inspect_ui");
+        assert_eq!(desk.said(), ("Navigate".into(), "choose", 0));
+    }
+
+    #[test]
+    fn the_toolbar_says_that_the_ui_was_loaded_again() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        let user = desk._dirs[0].path().to_owned();
+        super::tests::fixture_panel(&user, "work", "work", "ui.Panel.new().child(ui.Text.new('Changed'))");
+        reload(&mut desk.cx, desk.handle, &desk.view);
+        assert_eq!(desk.status(), "UI reloaded");
+        desk.press("send");
+        assert_eq!(desk.status(), "Working", "the next change is news again");
+    }
+
+    #[test]
+    fn escape_goes_one_step_back() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        desk.press("Region");
+        desk.down(300., 30., false);
+        desk.moved(400., 90., true, false);
+        desk.key("escape");
+        desk.up(400., 90., false);
+        assert_eq!(desk.said(), ("Region".into(), "", 5), "the drag is off");
+        desk.press("review");
+        desk.key("escape");
+        assert_eq!(desk.said().1, "");
+        desk.press("Annotate");
+        desk.click(450., 14.);
+        desk.press("session");
+        assert_eq!(desk.said().1, "choose");
+        desk.key("escape");
+        assert_eq!(desk.said().1, "draft");
+        desk.key("escape");
+        assert_eq!((desk.said().1, desk.is_open()), ("", true));
+
+        // the window's own dialog is closed first
+        desk.press("Navigate");
+        desk.click(450., 94.);
+        let dialogs = |desk: &Inspecting| desk.cx.read_entity(&desk.view, |v, cx| v.shell.read(cx).overlays().read(cx).stack().layers().len());
+        assert_eq!(dialogs(&desk), 1);
+        desk.key("escape");
+        assert_eq!((dialogs(&desk), desk.is_open()), (0, true));
+        // ...but a pick in it closes nothing, and Escape is then for this
+        desk.click(450., 94.);
+        desk.press("Annotate");
+        desk.click(20., 20.);
+        assert_eq!((dialogs(&desk), desk.said().1), (1, "draft"), "its scrim is part of it");
+        desk.keys("a");
+        desk.key("enter");
+        assert_eq!(desk.answer(json!({ "ok": true }))["path"], "panel/form_modal");
+        desk.key("escape");
+        assert_eq!((dialogs(&desk), desk.is_open()), (1, false));
+    }
+
+    // What the core asks is over Inspect UI and gets every input, whatever that was doing.
+    #[test]
+    fn a_prompt_is_over_inspect_ui() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        desk.press("Region");
+        desk.down(300., 30., false);
+        let parked = json!({ "id": 4, "token": "t", "summary": "Delete it?", "command": { "type": "delete_project", "project_id": 1 } });
+        hear(&mut desk.cx, &desk.view, &[&json!({ "type": "state.delta", "sections": { "confirmations": { "pending_confirmations": [parked] } } }).to_string()]);
+        draw(&mut desk.cx, desk.handle);
+        draw(&mut desk.cx, desk.handle);
+        let layer = layer(&desk.cx, &desk.view);
+        let check = |desk: &mut Inspecting| desk.cx.update_window(desk.handle, |_, window, cx| layer.read(cx).check(window)).unwrap();
+        assert_eq!(check(&mut desk), Ok(()));
+        desk.up(500., 200., false);
+        assert_eq!(desk.said(), ("Region".into(), "", 5), "the drag ended with the prompt");
+        let bar = desk.inspect(|i, _| i.bar()).center();
+        for at in [bar, desk.has("Annotate").unwrap().center()] {
+            desk.click(at.x.into(), at.y.into());
+        }
+        desk.drag((300., 30.), (500., 200.), false);
+        assert_eq!(desk.said(), ("Region".into(), "", 5));
+        assert_eq!((check(&mut desk), desk.sent()), (Ok(()), vec![]));
+        desk.cx.advance_clock(crate::protected::ARM_DELAY);
+        desk.key("escape");
+        assert!(prompt(&desk.cx, &desk.view).is_none() && desk.is_open(), "Escape was the prompt's");
+    }
+
+    #[test]
+    fn the_toolbar_is_moved_and_folded() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        let bar = |desk: &Inspecting| desk.inspect(|i, _| i.bar());
+        let first = bar(&desk);
+        assert!((first.center().x - px(450.)).abs() <= px(1.) && first.bottom() == px(592.), "{first:?}");
+        let grip = |bar: Bounds<Pixels>| (f32::from(bar.left()) + 10., f32::from(bar.top()) + 16.);
+        desk.drag(grip(first), (840., 30.), false);
+        let corner = bar(&desk);
+        assert_eq!((corner.right(), corner.top()), (px(892.), px(8.)), "it goes to the edges near it");
+        desk.press("collapse");
+        let folded = bar(&desk);
+        assert!(folded.size.width < corner.size.width && folded.right() == px(892.) && folded.top() == px(8.), "{folded:?}");
+        desk.drag((450., 14.), (450., 14.), true);
+        assert_eq!((desk.said().1, desk.sent().len()), ("", 1), "folded, Option is the window's");
+        desk.press("expand");
+        desk.run("inspect_ui");
+        desk.run("inspect_ui");
+        assert_eq!(bar(&desk).origin, corner.origin, "it is where it was");
     }
 }

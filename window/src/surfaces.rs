@@ -896,6 +896,12 @@ impl Surfaces {
         for file in self.files.values_mut() {
             (file.told, file.unsaved) = (None, Unsaved::Unknown);
         }
+        // what is chosen in a Changes tab is of this link: the next one's views say it anew
+        self.changes.clear();
+        self.diff_notes.clear();
+        for tab_id in self.diffs.keys() {
+            self.fill_diff(*tab_id, cx);
+        }
         self.docs.update(cx, |d, cx| d.link_lost(cx));
         self.browsers.update(cx, |b, cx| b.link_lost(cx));
         for terminal in self.terminals.values() {
@@ -1499,6 +1505,8 @@ impl Surfaces {
             self.drop_tab(*tab_id, false, cx); // nobody was asked: the core keeps unsaved text
             self.closed.gone(*tab_id);
         }
+        // (another core may have another tab by the same id)
+        self.diffs.retain(|tab_id, _| self.state.tab(*tab_id).is_some_and(|t| t.kind().0 == "changes_tab"));
         self.browsers.update(cx, |b, cx| {
             b.set_sessions(self.state.browser_sessions(), cx);
             b.set_current_session(self.state.current);
@@ -3434,6 +3442,38 @@ pub mod tests {
         // no Changes tab is in front: one beside it stays as it is
         choose(&mut desk, "a.rs", json!({"diff": hunk("one")}));
         assert_eq!(says(&mut desk, json!({"selected": 0, "files": []})), lines(&["+one"]));
+    }
+
+    // Another link's core may have another tab by the same id, and has no change chosen until it says so.
+    #[test]
+    fn what_a_changes_tab_shows_goes_with_the_link() {
+        let mut desk = Desk::new();
+        let changes = |root: &str| json!([shell(7), {"id": 9, "kind": {"changes_tab": {"root": root}}}]);
+        let chosen = json!({"selected": 9, "files": [{"path": "a.rs", "status": "M", "selected": true, "diff_loading": false, "diff": "@@ -1 +1 @@\n-a\n+b\n", "diff_notice": "Diff truncated."}]});
+        let seen = |desk: &mut Desk| {
+            desk.with(|s, _, cx| {
+                let view = s.mount_diff(9, cx);
+                (view.read(cx).hunks().len(), view.read(cx).message().map(str::to_owned), s.diff_note(9).map(str::to_owned))
+            })
+        };
+        for same_core in [true, false] {
+            desk.state(changes("/p"));
+            desk.with(|s, _, cx| s.set_changes(&chosen, cx));
+            assert_eq!(seen(&mut desk), (1, None, Some("Diff truncated.".into())));
+            desk.lost();
+            desk.up(same_core);
+            desk.state(changes("/q"));
+            desk.with(|s, _, cx| s.set_changes(&json!({"selected": 0, "files": []}), cx));
+            assert_eq!(seen(&mut desk), (0, Some(NO_CHANGE_CHOSEN.into()), None));
+        }
+        desk.with(|s, _, cx| s.set_changes(&chosen, cx));
+        desk.lost();
+        desk.up(false);
+        desk.state(json!([shell(9)]));
+        desk.with(|s, window, cx| {
+            s.mount(9, window, cx);
+            assert!(s.diff_note(9).is_none() && s.diffs.is_empty());
+        });
     }
 
     #[test]

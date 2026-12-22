@@ -1387,6 +1387,13 @@ describe("nothing on screen", () => {
     expect(ran).toEqual(["add_project"]);
   });
 
+  test("why the IDE cannot show a change is said in its place, and leads to the files", async () => {
+    start({ desk: {}, ui: { ide_open: true, ide_tab: "changes", ide_note: { title: "site has no session yet", text: "Open a file" } } });
+    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["site has no session yet"]);
+    await press("note-explorer");
+    expect((store.getState() as any).ui.ide_tab).toBe("tree");
+  });
+
   test("an empty store draws", () => {
     store = createDeckhandStore();
     watching = [];

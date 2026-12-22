@@ -1035,19 +1035,142 @@ describe("the changes", () => {
     expect(marked()).toEqual(["staged:A:new.md"]);
   });
 
-  test("in a folder without a session, opening a changed file makes the one its tab needs", async () => {
-    const none = { ...VIEWS, desk: { left_tab: "files", session_project: 1, current_session: 0 }, files: { ...FILES, changes: { repos: [], selected: 0, files: [] } } };
-    answers.changes_list = () => ({ ok: true, data: { files: CHANGED } });
-    answers.open_file = () => ({ ok: true, created_id: 55 });
+  describe("with none of this Mac's sessions on screen", () => {
+    const NO_TAB = { ...FILES, changes: { repos: [], selected: 0, files: [] } };
+    const DECK = { left_tab: "files", session_project: 1, current_session: 0 };
+    const FOLDER = { id: 12, project: 1, agent: "files", cwd: REPO, shown_at: 1 };
+    const AGENT = { id: 7, project: 1, agent: "pi", cwd: REPO, shown_at: 9 };
+    const without = async (files: any[], open: any[] = [], more: any = {}) => {
+      sent.length = toasts.length = 0;
+      answers.changes_list = () => ({ ok: true, data: { files, ...more.listed } });
+      answers.changes_open ??= () => ({ ok: true, created_id: 31 });
+      start(Ide, { ide_open: true, ide_tab: "changes", ...more.ui }, { ...VIEWS, desk: DECK, sessions: { open }, files: NO_TAB, ...more.views });
+      await settle();
+    };
+    const click = (path: string) => last(row(path), "on_click")({}, cx);
+    const did = () => sent.filter((one) => one.type !== "changes_list");
+    const select = (path: string) => expect.objectContaining({ type: "changes_select", tab_id: 31, path });
+    const told = () => (store.getState() as any).ui.ide_note?.title;
+
+    test("one of the folder's own is asked for by its id, the core's Files session first", async () => {
+      const away = { ...AGENT, id: 9, machine: 2, shown_at: 99 };
+      const cases: [any[], number, any?][] = [
+        [[AGENT, FOLDER, away], 12],
+        [[{ ...AGENT, id: 6, shown_at: 3 }, AGENT, away, { ...AGENT, id: 5, cwd: "/work/site", shown_at: 50 }], 7],
+        [[{ ...away }, AGENT], 7, { views: { desk: { ...DECK, current_session: 9 } }, ui: { ide_root: REPO } }],
+      ];
+      for (const [open, session, more] of cases) {
+        await without(CHANGED, open, more);
+        click("src/gone.rs");
+        await settle();
+        expect(did()).toEqual([{ type: "changes_open", session, path: REPO }, select("src/gone.rs")]);
+      }
+    });
+
+    test("a changed file is opened when there is none, once, and stays: no tab is closed or replaced", async () => {
+      let opened: any;
+      answers.open_file = () => new Promise((done) => (opened = () => ((keyboard = null), show({ desk: { ...DECK, current_session: 12 } }), done({ ok: true, created_id: 55 }))));
+      for (const [path, file] of [["new.md", "new.md"], ["src/gone.rs", "src/a.rs"]]) {
+        await without(CHANGED);
+        click(path);
+        await settle();
+        click("src/gone.rs"); // before the first is answered
+        opened();
+        await settle();
+        expect(did()).toEqual([{ type: "open_file", path: `${REPO}/${file}` }, { type: "changes_open", path: REPO }, select("src/gone.rs")]);
+        expect(view.keys.is_focused()).toBe(true); // the file had taken the keyboard
+      }
+    });
+
+    test("the drawer stays in the folder that was asked for, though its session comes on screen", async () => {
+      answers.open_file = () => (show({ desk: { ...DECK, current_session: 12 } }), { ok: true, created_id: 55 });
+      await without(CHANGED, [], { ui: { ide_root: "/work/site" } });
+      click("new.md");
+      await settle();
+      expect([did().map((one) => one.type), (store.getState() as any).ui.ide_root]).toEqual([["open_file", "changes_open", "changes_select"], "/work/site"]);
+    });
+
+    test("in a folder of a repository, it is a file of that folder", async () => {
+      const files = ["api/x.go", "apps/web/a.ts", "apps/web/b.ts"].map((path) => ({ ...CHANGED[1], status: "M", path }));
+      const at = (root: string, listed: any) => without(files, [], { listed, views: { files: { ...NO_TAB, root, worktrees: [] } } });
+      await at("/work/mono/apps/web", { root: "/work/mono" });
+      click("api/x.go");
+      await settle();
+      expect(of("open_file")).toEqual([{ type: "open_file", path: "/work/mono/apps/web/a.ts" }]);
+      // the core has the folder by its real name
+      await at("/tmp/mono", { root: "/private/tmp/mono" });
+      click("api/x.go");
+      await settle();
+      expect(of("open_file")).toEqual([{ type: "open_file", path: "/private/tmp/mono/api/x.go" }]);
+    });
+
+    test("nothing is opened when no file of it can be: the big area says so, until that is no longer so", async () => {
+      const closed = [CHANGED[1], { ...CHANGED[2], path: ".env", credential: true }, { ...CHANGED[2], path: "a.bin", binary: true }, { ...CHANGED[2], path: "sub/" }];
+      const press_it = async () => {
+        await without(closed);
+        click("src/gone.rs");
+        await settle();
+        expect([did(), told(), marked()]).toEqual([[], "deckhand has no session yet", []]);
+      };
+      await press_it();
+      for (const gone of [() => setUi({ ide_tab: "tree" }), () => setUi({ ide_open: false }), () => setUi({ ide_root: "/work/site" }), () => show({ desk: { ...DECK, current_session: 7 } })]) {
+        await press_it();
+        gone();
+        await settle();
+        expect(told()).toBeUndefined();
+      }
+      // so it does when the core refuses the file, which says why
+      answers.open_file = () => ({ ok: false, error: "Open a session to open files outside a project" });
+      await without(CHANGED);
+      press("stage:unstaged:M:src/a.rs");
+      await settle();
+      expect([did().map((one) => one.type), told(), toasts]).toEqual([["open_file"], "deckhand has no session yet", [["Open a session to open files outside a project", "danger"]]]);
+      // and the next try starts without it
+      answers.open_file = () => ({ ok: true, created_id: 55 });
+      click("new.md");
+      await settle();
+      expect(told()).toBeUndefined();
+    });
+
+    test("a checkout that was left while its session was made gets no Changes tab", async () => {
+      let opened: any;
+      answers.open_file = () => new Promise((done) => (opened = () => done({ ok: true, created_id: 55 })));
+      await without(CHANGED);
+      click("new.md");
+      setUi({ ide_root: "/work/site" });
+      opened();
+      await settle();
+      expect(did().map((one) => one.type)).toEqual(["open_file"]);
+    });
+  });
+
+  test("what is chosen in one checkout is not in the next", async () => {
+    const listed = [CHANGED[0], CHANGED[1], CHANGED[2]];
+    answers.changes_list = () => ({ ok: true, data: { files: listed } });
+    // taken by the core, whose view does not move
+    await open();
+    last(row("new.md"), "on_click")({}, cx);
+    await settle();
+    expect(marked()).toEqual(["untracked:untracked:new.md"]);
+    setUi({ ide_root: "/work/site" });
+    await settle();
+    expect(marked()).toEqual([]);
     answers.changes_open = () => ({ ok: true, created_id: 31 });
-    for (const [path, opened] of [["new.md", "new.md"], ["src/gone.rs", "src/a.rs"]]) {
-      sent.length = 0;
-      start(Ide, { ide_open: true, ide_tab: "changes" }, none);
-      await settle();
-      last(row(path), "on_click")({}, cx);
-      await settle();
-      expect(sent.filter((one) => one.type !== "changes_list").map(({ type, path, tab_id }) => [type, path ?? tab_id])).toEqual([["open_file", `${REPO}/${opened}`], ["changes_open", REPO], ["close_tab", 55], ["changes_select", path]]);
-    }
+    key("down"); // from the top, not from where it was in the other
+    await settle();
+    expect(of("changes_select").at(-1)).toMatchObject({ tab_id: 31, path: "src/a.rs", staged: true });
+    // on its way still
+    let opened: any;
+    answers.changes_open = () => new Promise((done) => (opened = () => done({ ok: true, created_id: 31 })));
+    await open({ ...FILES, changes: { repos: [], selected: 0, files: [] } });
+    sent.length = 0;
+    last(row("new.md"), "on_click")({}, cx);
+    setUi({ ide_root: "/work/site" });
+    await settle();
+    expect(marked()).toEqual([]);
+    opened();
+    await settle();
+    expect([of("changes_select"), marked()]).toEqual([[], []]);
   });
 
   test("without a Changes tab in front they are asked for, and one is opened to act", async () => {

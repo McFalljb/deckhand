@@ -1407,11 +1407,15 @@ declare module "deckhand-ui" {
   /**
    * A hairline between groups.
    */
-  export type DividerElement = Omit<NativeElement, "vertical" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type DividerElement = Omit<NativeElement, "vertical" | "accent" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Between things in a row.
      */
     vertical(on?: boolean): DividerElement;
+    /**
+     * The line that marks what is in front, beside or under it: two pixels, in the accent.
+     */
+    accent(on?: boolean): DividerElement;
     /**
      * Not available on this component: `Divider` does not declare `disabled`, and the runtime refuses it.
      */
@@ -1870,9 +1874,172 @@ declare module "deckhand-ui" {
    */
   export const DataTable: { new(state: TableState, label: string): DataTableElement; new: (state: TableState, label: string) => DataTableElement };
   /**
+   * A column in the colours of a part of Deckhand that has its own: `atlas` is violet, `dock` green. Say it once around the place (a page, a dialog): its header, primary buttons, chosen rows and accents follow. `none` is as if it were not there.
+   */
+  export type AreaElement = Omit<NativeElement, "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * Not available on this component: `Area` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `Area` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `Area` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `Area` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `Area` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `Area` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `Area` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `Area` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `Area` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * A column in the colours of a part of Deckhand that has its own: `atlas` is violet, `dock` green. Say it once around the place (a page, a dialog): its header, primary buttons, chosen rows and accents follow. `none` is as if it were not there.
+   */
+  export const Area: { new(name: "none" | "atlas" | "dock"): AreaElement; new: (name: "none" | "atlas" | "dock") => AreaElement };
+  /**
+   * The bar at the top of a place: a row with a line under it, tinted in an `Area`.
+   */
+  export type HeaderBarElement = Omit<NativeElement, "spacing" | "inset" | "align" | "justify" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * The gap between its children.
+     */
+    spacing(space: "none" | "xxs" | "xs" | "sm" | "md" | "lg" | "xl" | "xxl"): HeaderBarElement;
+    /**
+     * The space inside its edges: all four, or left and right, then top and bottom.
+     */
+    inset(space: "none" | "xxs" | "xs" | "sm" | "md" | "lg" | "xl" | "xxl", vertical?: "none" | "xxs" | "xs" | "sm" | "md" | "lg" | "xl" | "xxl"): HeaderBarElement;
+    /**
+     * How its children sit across it.
+     */
+    align(align: "start" | "center" | "end" | "stretch" | "baseline"): HeaderBarElement;
+    /**
+     * How its children share its length.
+     */
+    justify(justify: "start" | "center" | "end" | "between"): HeaderBarElement;
+    /**
+     * Not available on this component: `HeaderBar` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderBar` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderBar` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderBar` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderBar` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderBar` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderBar` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderBar` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderBar` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * The bar at the top of a place: a row with a line under it, tinted in an `Area`.
+   */
+  export const HeaderBar: { new(): HeaderBarElement; new: () => HeaderBarElement };
+  /**
+   * The pages of a place, in its `HeaderBar`. Give each its name, and how much waits in it: 0 for nothing.
+   */
+  export type HeaderTabsElement = Omit<NativeElement, "index" | "on_select" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * The one that is shown, from 0; -1 while none of them is.
+     */
+    index(index: number): HeaderTabsElement;
+    /**
+     * Runs when one is pressed, the one that is shown too.
+     */
+    on_select(handler: (index: number, cx: Context) => void): HeaderTabsElement;
+    /**
+     * Not available on this component: `HeaderTabs` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderTabs` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderTabs` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderTabs` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderTabs` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderTabs` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderTabs` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderTabs` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `HeaderTabs` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * The pages of a place, in its `HeaderBar`. Give each its name, and how much waits in it: 0 for nothing.
+   */
+  export const HeaderTabs: { new(id: string, names: Array<string>, counts?: Array<number>): HeaderTabsElement; new: (id: string, names: Array<string>, counts?: Array<number>) => HeaderTabsElement };
+  /**
    * A page: where you are, its modes and actions, the work, and an optional rail on the right.
    */
-  export type WorkspacePageElement = Omit<NativeElement, "status" | "modes" | "action" | "right_rail" | "on_crumb" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type WorkspacePageElement = Omit<NativeElement, "top_bar" | "status" | "modes" | "action" | "right_rail" | "on_crumb" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * A `HeaderBar` of the page's own, in place of the path and all that is beside it.
+     */
+    top_bar(element: Element): WorkspacePageElement;
     /**
      * A `StatusPill` after the path.
      */

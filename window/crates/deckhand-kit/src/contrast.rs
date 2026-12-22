@@ -5,7 +5,7 @@
 //! kit draws and says what each one needs; `cargo test -p deckhand-kit` runs it over all shipped
 //! appearances, and `deckhand check` can run it over a user's theme.
 
-use crate::theme::{Color, Palette};
+use crate::theme::{Area, Color, Palette};
 
 /// WCAG AA for text.
 pub const TEXT_MIN: f64 = 4.5;
@@ -70,13 +70,26 @@ impl Check {
 /// Every pair of a palette the kit can draw: all text, badges and pills on all surfaces in every
 /// interaction state, filled controls, text selections, code, focus rings as painted, control
 /// borders and the terminal. Disabled controls are exempt, as in WCAG 1.4.3. A palette with a
-/// translucent ground has no contrast to measure and is an error.
+/// translucent ground has no contrast to measure and is an error. All of it is asked again inside each
+/// [`Area`], where the accent and the selection are others, and on its band too.
 pub fn audit(p: &Palette) -> Result<Vec<Check>, String> {
     p.require_opaque()?;
+    let mut out = pairs(p, None);
+    for area in Area::ALL {
+        if let Some(own) = p.area(area) {
+            out.extend(pairs(&p.within(area), Some(own.band)).into_iter().map(|check| Check { what: format!("{}: {}", area.name(), check.what), ..check }));
+        }
+    }
+    Ok(out)
+}
+
+/// The pairs of a palette, with the band of the area it is of.
+fn pairs(p: &Palette, band: Option<Color>) -> Vec<Check> {
     let mut out = Vec::new();
     let mut check = |what: String, ink: Color, layers: &[Color], required: f64| out.push(Check { what, ratio: contrast(ink, layers), required });
 
-    let surfaces = [("base", p.bg.base), ("panel", p.bg.panel), ("elevated", p.bg.elevated), ("subtle", p.bg.subtle), ("input", p.bg.input)];
+    let mut surfaces = vec![("base", p.bg.base), ("panel", p.bg.panel), ("elevated", p.bg.elevated), ("subtle", p.bg.subtle), ("input", p.bg.input)];
+    surfaces.extend(band.map(|band| ("band", band)));
     let states = [("rest", None), ("hover", Some(p.bg.hover)), ("active", Some(p.bg.active)), ("selected", Some(p.bg.selected)), ("accent.subtle", Some(p.accent.subtle))];
     let tones = [
         ("accent", p.accent.text, p.accent.subtle),
@@ -147,7 +160,7 @@ pub fn audit(p: &Palette) -> Result<Vec<Check>, String> {
     for i in (1..=6).chain(9..=14) {
         check(format!("terminal.ansi[{i}]"), term.ansi[i], &[term.bg], INDICATOR_MIN);
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
@@ -222,7 +235,7 @@ mod tests {
     #[test]
     fn the_audit_notices_one_bad_token() {
         type Break = fn(&mut Palette);
-        let cases: [(&str, ThemeAppearance, &str, Break); 7] = [
+        let cases: [(&str, ThemeAppearance, &str, Break); 9] = [
             ("standard", ThemeAppearance::Dark, "text.muted on base (rest)", |p| p.text.muted = c("#5a5a63")),
             // Half of it is what the focus ring paints: 3:1 as a line, not as the ring.
             ("standard", ThemeAppearance::Light, "focus ring on base (rest)", |p| p.border.focus = c("#2563eb")),
@@ -231,6 +244,8 @@ mod tests {
             ("ghostty", ThemeAppearance::Light, "syntax function on the active line", |p| p.syntax.function = p.terminal.ansi[4]),
             ("ghostty", ThemeAppearance::Light, "syntax function in a selection", |p| p.syntax.function = p.terminal.ansi[4]),
             ("deckhand", ThemeAppearance::Dark, "text.muted on subtle (text selection)", |p| (p.text.muted, p.selection.background) = (c("#aebaca"), c("#52c4cf47"))),
+            ("deckhand", ThemeAppearance::Light, "atlas: text.muted on band (rest)", |p| p.area.as_mut().unwrap().atlas.band = c("#8f7fc0")),
+            ("warm", ThemeAppearance::Dark, "dock: accent.text on panel (selected)", |p| p.area.as_mut().unwrap().dock.selected = c("#5f8f7c")),
         ];
         for (theme, appearance, pair, break_it) in cases {
             let mut palette = ThemeRegistry::builtin().get(theme).unwrap().palette(appearance).clone();

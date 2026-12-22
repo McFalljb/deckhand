@@ -11,7 +11,7 @@ use gpui_kit::{
     px,
 };
 
-use crate::{primitives::ClickHandler, theme::KitThemeExt as _};
+use crate::{area::header_bar, primitives::ClickHandler, theme::KitThemeExt as _};
 
 /// One step of the path to a page; the last one is the page.
 #[derive(Clone)]
@@ -36,6 +36,7 @@ impl Crumb {
 pub struct WorkspacePage {
     id: ElementId,
     path: Vec<Crumb>,
+    header: Option<AnyElement>,
     status: Option<AnyElement>,
     modes: Option<AnyElement>,
     actions: Vec<AnyElement>,
@@ -45,7 +46,13 @@ pub struct WorkspacePage {
 
 impl WorkspacePage {
     pub fn new(id: impl Into<ElementId>, path: impl IntoIterator<Item = Crumb>) -> Self {
-        Self { id: id.into(), path: path.into_iter().collect(), status: None, modes: None, actions: Vec::new(), rail: None, main: Vec::new() }
+        Self { id: id.into(), path: path.into_iter().collect(), header: None, status: None, modes: None, actions: Vec::new(), rail: None, main: Vec::new() }
+    }
+
+    /// A header of the page's own ([`header_bar`]), in place of the path, the status, the modes and the actions.
+    pub fn header(mut self, header: impl IntoElement) -> Self {
+        self.header = Some(header.into_any_element());
+        self
     }
 
     /// A [`StatusPill`](crate::StatusPill) after the path.
@@ -87,18 +94,14 @@ impl RenderOnce for WorkspacePage {
                 None => item,
             }
         });
-        let header = h_flex()
-            .flex_none()
+        let header = header_bar(Some(p.bg.panel), cx)
             .h(px(44.))
             .px(px(s.lg))
             .gap(px(s.md))
-            .bg(p.bg.panel.hsla())
-            .border_b_1()
-            .border_color(p.border.subtle.hsla())
             .child(h_flex().flex_1().min_w_0().gap(px(s.sm)).font_weight(FontWeight::MEDIUM).child(Breadcrumb::new().children(crumbs)).children(self.status))
             .children(self.modes)
             .child(h_flex().flex_1().justify_end().gap(px(s.xs)).children(self.actions));
-        v_flex().id(self.id).size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).child(header).child(
+        v_flex().id(self.id).size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).child(self.header.unwrap_or_else(|| header.into_any_element())).child(
             div().flex().flex_1().min_h_0().child(div().flex_1().min_w_0().h_full().overflow_hidden().children(self.main)).when_some(self.rail, |this, (rail, width)| {
                 this.child(div().flex_none().w(width).h_full().overflow_hidden().bg(p.bg.panel.hsla()).border_l_1().border_color(p.border.subtle.hsla()).child(rail))
             }),

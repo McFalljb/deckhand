@@ -1,16 +1,19 @@
 //! Tier 2: whole pages and forms, laid out by the design system so a panel only says what is in them.
 
 use deckhand_kit::{
-    Badge, ConfirmModal, Crumb, DataTable, Density, EmptyState, FormModal, FormSheet, InspectorPanel, InspectorSection, ListDetailShell, SettingRow, SettingsGroup, SettingsNavItem, SettingsShell,
-    WorkspacePage,
+    Area, AreaScope, Badge, ConfirmModal, Crumb, DataTable, Density, EmptyState, FormModal, FormSheet, HeaderTabs, InspectorPanel, InspectorSection, ListDetailShell, SettingRow, SettingsGroup,
+    SettingsNavItem, SettingsShell, WorkspacePage, enter_area, header_bar,
 };
 use gpui_kit::{Entity, component::input::InputState, div, prelude::*, px};
 use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, MethodDescriptor};
 
 use super::{
+    controls::{boxed, spacing_methods},
     states::{InlineEditSlot, OverlaySlot, PaletteSlot, TableSlot},
     *,
 };
+
+const AREAS: &[&str] = &["none", "atlas", "dock"];
 
 fn action(docs: &'static str) -> MethodDescriptor {
     method("action", docs, vec![element("element")])
@@ -137,10 +140,48 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
     }
     all.extend([
         component(
+            "Area",
+            "A column in the colours of a part of Deckhand that has its own: `atlas` is violet, `dock` green. Say it once around the place (a page, a dialog): its header, primary buttons, chosen rows and accents follow. \
+             `none` is as if it were not there.",
+            vec![one_of("name", AREAS)],
+            vec![],
+            |mut built| {
+                let area = Area::ALL.into_iter().find(|area| built.arg_text(0) == area.name());
+                // what is in it is made here, and drawn later: both are done in the area
+                let was = built.themed(|_, cx| enter_area(area, cx))?;
+                let children = built.request.take_children();
+                built.themed(|_, cx| enter_area(was, cx))?;
+                built.finish(AreaScope::new(area).children(children?))
+            },
+        ),
+        component("HeaderBar", "The bar at the top of a place: a row with a line under it, tinted in an `Area`.", vec![], spacing_methods(), |built| boxed(built, |_, cx| header_bar(None, cx))),
+        component(
+            "HeaderTabs",
+            "The pages of a place, in its `HeaderBar`. Give each its name, and how much waits in it: 0 for nothing.",
+            vec![text("id"), texts("names"), optional(Arg::new("counts", ArgumentSchema::Array(Box::new(ArgumentSchema::Number))))],
+            vec![
+                method("index", "The one that is shown, from 0; -1 while none of them is.", vec![number("index")]),
+                handler("on_select", "(index: number, cx: Context) => void", "Runs when one is pressed, the one that is shown too."),
+            ],
+            |built| {
+                let counts: Vec<usize> = match built.arg(2) {
+                    Some(ComponentArgument::Array(counts)) => counts.iter().map(|count| as_number(Some(count)).unwrap_or_default().max(0.) as usize).collect(),
+                    _ => Vec::new(),
+                };
+                let pages = as_texts(built.arg(1)).into_iter().enumerate().map(|(i, name)| (name, counts.get(i).copied().unwrap_or_default()));
+                let mut this = HeaderTabs::new(built.arg_text(0), pages).selected(built.number("index").filter(|index| *index >= 0.).map(|index| index as usize));
+                if let Some(handler) = built.handler("on_select")? {
+                    this = this.on_select(move |index, window, cx| handler.call(&[ComponentCallbackArgument::Number(*index as f64)], window, cx));
+                }
+                built.finish(div().flex().flex_none().h_full().child(this))
+            },
+        ),
+        component(
             "WorkspacePage",
             "A page: where you are, its modes and actions, the work, and an optional rail on the right.",
             vec![text("id"), texts("path")],
             vec![
+                method("top_bar", "A `HeaderBar` of the page's own, in place of the path and all that is beside it.", vec![element("element")]),
                 method("status", "A `StatusPill` after the path.", vec![element("element")]),
                 method("modes", "The mode switcher: a `SegmentedControl`.", vec![element("element")]),
                 action("A button at the end of the header. More than one is allowed."),
@@ -156,6 +197,9 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     _ => Crumb::new(label),
                 });
                 let mut this = WorkspacePage::new(built.arg_text(0), path);
+                if let Some(header) = built.element("top_bar")? {
+                    this = this.header(header);
+                }
                 if let Some(status) = built.element("status")? {
                     this = this.status(status);
                 }

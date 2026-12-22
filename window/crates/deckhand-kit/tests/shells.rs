@@ -17,7 +17,7 @@ use deckhand_kit::*;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
-    component::input::{InputState, TextareaState},
+    component::input::{EditorState, InputState, TextareaState},
     div, point, px, size,
 };
 
@@ -144,6 +144,7 @@ struct Gallery {
     input: Entity<InputState>,
     search: Entity<InputState>,
     text: Entity<TextareaState>,
+    code: Entity<EditorState>,
     select: Entity<SelectOptions>,
     table: Entity<DataTableState>,
     rename: Entity<InlineEditRow>,
@@ -164,6 +165,7 @@ impl Gallery {
             input: cx.new(|cx| InputState::new(window, cx).default_value("deckhand")),
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
             text: cx.new(|cx| TextareaState::new(window, cx).default_value("Check the build\nand say what broke.")),
+            code: CodeEditor::state("markdown", "# Steps\n\nCheck the build and say what broke.", true, window, cx),
             select: Select::state(vec![SelectOption::new("opus", "Opus"), SelectOption::new("sonnet", "Sonnet")], Some("opus"), window, cx),
             table: DataTable::state(columns, rows, window, cx),
             rename: cx.new(|cx| InlineEditRow::new("Name", "Nightly check", &overlays, window, cx)),
@@ -204,6 +206,7 @@ impl Gallery {
                     TextArea::new(&self.text).accessibility_label("Prompt").into_any_element(),
                     Select::new(&self.select).accessibility_label("Model").into_any_element(),
                 ]))
+                .child(CodeEditor::new(&self.code).accessibility_label("Steps").height(px(110.)))
                 .child(Tabs::new("tabs", ["Overview", "Runs", "Settings"]).selected(1))
                 .child(KeyValueRow::new("Folder", "~/work").mono())
                 .child(HighlightedText::new("New shell tab", vec![0..3, 4..5]))
@@ -1097,4 +1100,56 @@ fn a_hairline_parts_the_list_from_the_detail() {
         let across: Vec<[u8; 4]> = (298..302).map(|x| image.get_pixel(x, 600).0).collect();
         assert_eq!(across, [panel.0, line.over(panel).0, base.0, base.0], "{appearance:?}");
     }
+}
+
+struct CodePage {
+    code: Entity<EditorState>,
+    readonly: bool,
+}
+
+impl Render for CodePage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(CodeEditor::new(&self.code).accessibility_label("Code").fill().readonly(self.readonly))
+    }
+}
+
+#[test]
+fn a_code_editor_edits_wraps_and_finds() {
+    let long = format!("one two one\n{}", "word ".repeat(400));
+    let mut h = Harness::open(move |window, cx| CodePage { code: CodeEditor::state("", long, true, window, cx), readonly: false });
+    let rows = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).content_height_f64());
+    let wraps = |h: &mut Harness<CodePage>| h.update(|p, _, cx| CodeEditor::soft_wrap(&p.code, cx));
+    let first = |h: &mut Harness<CodePage>| h.update(|p, _, cx| p.code.read(cx).value().lines().next().unwrap().to_owned());
+    h.update(|p, window, cx| p.code.update(cx, |code, cx| code.focus(window, cx)));
+    let wrapped = rows(&mut h);
+    assert!(wraps(&mut h));
+    h.keys("alt-z");
+    assert!(!wraps(&mut h) && rows(&mut h) < wrapped, "{} is not under {wrapped}", rows(&mut h));
+    // the toolbar's first button
+    h.mouse(point(px(24.), px(14.)), point(px(24.), px(14.)), |_, _, _| {});
+    assert!(wraps(&mut h) && rows(&mut h) == wrapped);
+
+    h.update(|p, window, cx| p.code.update(cx, |code, cx| code.focus(window, cx)));
+    h.keys("cmd-d cmd-d x");
+    assert_eq!(first(&mut h), "x two x");
+    h.keys("cmd-z");
+    assert_eq!(first(&mut h), "one two one");
+    h.keys("escape cmd-up tab");
+    assert_eq!(first(&mut h), "  one two one");
+    h.keys("shift-tab");
+    assert_eq!(first(&mut h), "one two one");
+    h.keys("cmd-f");
+    assert!(h.update(|p, _, cx| p.code.read(cx).search_session().is_active()));
+
+    h.update(|p, _, cx| CodeEditor::set_language(&p.code, "toml", cx));
+    assert_eq!(h.update(|p, _, cx| p.code.read(cx).language_name()), "toml");
+}
+
+#[test]
+fn a_code_editor_to_read_takes_no_edit() {
+    let mut h = Harness::open(|window, cx| CodePage { code: CodeEditor::state("", "kept", false, window, cx), readonly: true });
+    h.settle();
+    h.update(|p, window, cx| p.code.update(cx, |code, cx| code.focus(window, cx)));
+    h.keys("x");
+    assert_eq!(h.update(|p, _, cx| (p.code.read(cx).value(), CodeEditor::soft_wrap(&p.code, cx))), ("kept".into(), false));
 }

@@ -3,17 +3,17 @@
 //!
 //! `Checkbox`, `Switch` and `Tooltip` need no opinion beyond the theme and are the library's own.
 
-use std::{ops::Range, rc::Rc};
+use std::{collections::HashMap, ops::Range, rc::Rc};
 
 pub use gpui_kit::component::{Icon, IconName, IndexPath, checkbox::Checkbox, switch::Switch, tooltip::Tooltip};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, FocusHandle, HighlightStyle, Hsla, IntoElement, Keystroke, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, Styled, StyledText,
-    Window,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hsla, IntoElement, KeyBinding, Keystroke, ParentElement, Pixels, RenderOnce,
+    ScrollHandle, SharedString, Styled, StyledText, Window, actions,
     component::{
-        self as gc, Disableable as _, Selectable as _, Sizable as _, Size, WindowExt as _,
+        self as gc, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Size, WindowExt as _,
         button::{ButtonCustomVariant, ButtonVariants as _},
         h_flex,
-        input::{InputState, TextareaState},
+        input::{EditorState, GutterStyle, InputState, RopeExt as _, TextareaState},
         notification::Notification,
         scroll::ScrollableElement as _,
         select::SelectState,
@@ -21,7 +21,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
+    px, relative,
 };
 
 use crate::theme::{Color, KitThemeExt as _, StatusTokens};
@@ -423,6 +423,233 @@ impl RenderOnce for TextArea {
             .text_size(px(kit.typography().md))
             .when_some(self.label, |t, label| t.aria_label(label))
             .disabled(self.disabled)
+    }
+}
+
+actions!(deckhand_code_editor, [ToggleWrap, SelectNextOccurrence]);
+
+const CODE_CONTEXT: &str = "DeckhandCodeEditor";
+
+/// The keys of a [`CodeEditor`] beside the library's own (find, undo, indent).
+pub(crate) fn init(cx: &mut App) {
+    let on = Some(CODE_CONTEXT);
+    let next = if cfg!(target_os = "macos") { "cmd-d" } else { "ctrl-d" };
+    cx.bind_keys([KeyBinding::new("alt-z", ToggleWrap, on), KeyBinding::new(next, SelectNextOccurrence, on)]);
+}
+
+/// Whether each code editor wraps: the library sets that and does not say it.
+#[derive(Default)]
+struct SoftWraps(HashMap<EntityId, bool>);
+
+impl Global for SoftWraps {}
+
+/// A text of many lines edited as code, over an [`EditorState`] its owner keeps ([`Self::state`]):
+/// line numbers, folding, colours by language, find, and a toolbar with Wrap, Find and where the caret is.
+#[derive(IntoElement)]
+pub struct CodeEditor {
+    state: Entity<EditorState>,
+    label: Option<SharedString>,
+    /// None: all the room there is.
+    height: Option<Pixels>,
+    toolbar: bool,
+    disabled: bool,
+    readonly: bool,
+}
+
+impl CodeEditor {
+    pub fn new(state: &Entity<EditorState>) -> Self {
+        Self { state: state.clone(), label: None, height: Some(px(240.)), toolbar: true, disabled: false, readonly: false }
+    }
+
+    /// The state of a text in `language`, by the name of its grammar ("markdown", "toml"; "": plain text).
+    pub fn state(language: &str, value: impl Into<SharedString>, wrap: bool, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
+        let (language, value) = (grammar(language), value.into());
+        let state = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).folding(true).indent_guides(true).soft_wrap(wrap).default_value(value));
+        Self::note_wrap(&state, wrap, cx);
+        state
+    }
+
+    /// Colours the text as another language.
+    pub fn set_language(state: &Entity<EditorState>, language: &str, cx: &mut App) {
+        let language = grammar(language);
+        state.update(cx, |state, cx| state.set_highlighter(language, cx));
+    }
+
+    pub fn soft_wrap(state: &Entity<EditorState>, cx: &App) -> bool {
+        // (the library's default is to wrap)
+        cx.try_global::<SoftWraps>().and_then(|all| all.0.get(&state.entity_id())).copied().unwrap_or(true)
+    }
+
+    pub fn set_soft_wrap(state: &Entity<EditorState>, on: bool, window: &mut Window, cx: &mut App) {
+        Self::note_wrap(state, on, cx);
+        state.update(cx, |state, cx| state.set_soft_wrap(on, window, cx));
+    }
+
+    fn note_wrap(state: &Entity<EditorState>, on: bool, cx: &mut App) {
+        let id = state.entity_id();
+        if cx.default_global::<SoftWraps>().0.insert(id, on).is_none() {
+            cx.observe_release(state, move |_, cx| {
+                cx.default_global::<SoftWraps>().0.remove(&id);
+            })
+            .detach();
+        }
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Its height, the toolbar's included.
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// Takes the room its parent gives it, in place of a height.
+    pub fn fill(mut self) -> Self {
+        self.height = None;
+        self
+    }
+
+    pub fn toolbar(mut self, toolbar: bool) -> Self {
+        self.toolbar = toolbar;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Takes no edits, and can still be read, searched and copied from.
+    pub fn readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
+        self
+    }
+
+    /// Adds the next place the selected text is at to the selections (the word at the caret first).
+    fn select_next_occurrence(state: &Entity<EditorState>, cx: &mut App) {
+        state.update(cx, |state, cx| {
+            let selections = state.selections();
+            let main = selections[0].0.clone();
+            if main.is_empty() {
+                if let Some(word) = state.text().word_range(main.start) {
+                    state.set_selected_range(word, cx);
+                }
+                return;
+            }
+            let text = state.text().to_string();
+            let from = selections.iter().map(|(range, _)| range.end).max().unwrap_or(main.end);
+            let ahead = text[from..].match_indices(&text[main.clone()]).map(|(at, _)| from + at);
+            let around = text[..from].match_indices(&text[main.clone()]).map(|(at, _)| at);
+            if let Some(at) = ahead.chain(around).find(|at| selections.iter().all(|(range, _)| at + main.len() <= range.start || range.end <= *at)) {
+                state.add_selection(at..at + main.len(), cx);
+            }
+        });
+    }
+}
+
+fn grammar(language: &str) -> SharedString {
+    if language.is_empty() { "text".into() } else { language.to_owned().into() }
+}
+
+/// What the toolbar of a [`CodeEditor`] says of its text.
+#[derive(Clone, PartialEq)]
+struct CodeStatus {
+    language: SharedString,
+    wrap: bool,
+    /// The caret's line and column, from 1.
+    at: (u32, u32),
+}
+
+impl CodeStatus {
+    fn of(state: &Entity<EditorState>, cx: &App) -> Self {
+        let editor = state.read(cx);
+        let at = editor.cursor_position();
+        Self { language: editor.language_name(), wrap: CodeEditor::soft_wrap(state, cx), at: (at.line + 1, at.character + 1) }
+    }
+}
+
+impl RenderOnce for CodeEditor {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = self.state;
+        // whoever draws this draws it again when what the toolbar says has changed
+        let status = window.use_keyed_state(("code-editor", state.entity_id()), cx, |_, cx| {
+            cx.observe(&state, |status: &mut CodeStatus, state, cx| {
+                let now = CodeStatus::of(&state, cx);
+                if *status != now {
+                    *status = now;
+                    cx.notify();
+                }
+            })
+            .detach();
+            CodeStatus::of(&state, cx)
+        });
+        let CodeStatus { language, wrap, at: (line, column) } = status.read(cx).clone();
+        let kit = cx.kit();
+        let (p, s, t, radius) = (kit.palette(), kit.spacing(), kit.typography(), kit.radius_md());
+        let style = &cx.theme().highlight_theme.style;
+        let mut gutter = GutterStyle::default();
+        if let Some(color) = style.editor_line_number {
+            gutter = gutter.with_line_number_color(color);
+        }
+        if let Some(color) = style.editor_active_line_number {
+            gutter = gutter.with_active_line_number_color(color);
+        }
+        let toolbar = self.toolbar.then(|| {
+            let (wrapped, found) = (state.clone(), state.clone());
+            h_flex()
+                .flex_none()
+                .w_full()
+                .gap(px(s.xs))
+                .px(px(s.xs))
+                .py(px(s.xxs))
+                .border_b_1()
+                .border_color(p.border.subtle.hsla())
+                .bg(p.bg.panel.hsla())
+                .text_size(px(t.xs))
+                .text_color(p.text.muted.hsla())
+                .child(Button::new("code-wrap").label("Wrap").ghost().size(ControlSize::Sm).selected(wrap).on_click(move |_, window, cx| Self::set_soft_wrap(&wrapped, !wrap, window, cx)))
+                .child(Button::new("code-find").label("Find").ghost().size(ControlSize::Sm).on_click(move |_, _, cx| found.update(cx, |state, cx| state.open_search(false, cx))))
+                .child(div().flex_1())
+                .child(Badge::new(language))
+                .child(div().flex_none().child(format!("Ln {line}, Col {column}")))
+        });
+        let focused = state.focus_handle(cx).is_focused(window);
+        let (wrapped, selected) = (state.clone(), state.clone());
+        v_flex()
+            .id(("code-editor-box", state.entity_id()))
+            .key_context(CODE_CONTEXT)
+            .on_action(move |_: &ToggleWrap, window, cx| {
+                let on = !Self::soft_wrap(&wrapped, cx);
+                Self::set_soft_wrap(&wrapped, on, window, cx);
+            })
+            .on_action(move |_: &SelectNextOccurrence, _, cx| Self::select_next_occurrence(&selected, cx))
+            .w_full()
+            .map(|this| match self.height {
+                Some(height) => this.h(height),
+                None => this.h_full().min_h_0(),
+            })
+            .overflow_hidden()
+            .rounded(radius)
+            .border_1()
+            .border_color(if focused { p.border.focus.hsla() } else { p.border.strong.hsla() })
+            .bg(p.bg.input.hsla())
+            .children(toolbar)
+            .child(
+                div().flex_1().min_h_0().w_full().child(
+                    gc::input::Editor::new(&state)
+                        .h(relative(1.))
+                        .bordered(false)
+                        .rounded_none()
+                        .bg(p.bg.input.hsla())
+                        .gutter_style(gutter)
+                        .when_some(self.label, |editor, label| editor.aria_label(label))
+                        .disabled(self.disabled)
+                        .readonly(self.readonly),
+                ),
+            )
     }
 }
 

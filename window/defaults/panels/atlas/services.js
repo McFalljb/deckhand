@@ -1,6 +1,6 @@
 // Services: the programs Deckhand keeps running on this Mac, their logs, and the text that defines them.
 
-import { Badge, Card, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, Stack, StatusPill, Text, TextArea, TextAreaState } from "deckhand-ui";
+import { Badge, Card, CodeEditor, CodeEditorState, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, Stack, StatusPill, Text } from "deckhand-ui";
 import { toast, watch } from "deckhand";
 import { ask, unlisted } from "./ask.js";
 import { entry, facts, line, matches, note, plural, press } from "./words.js";
@@ -68,7 +68,7 @@ export class Services {
     this.log = null; // {id, text, part, error} of the one that is followed
 
     this.editor = OverlayState.new("modal");
-    this.text = TextAreaState.new("service.toml");
+    this.text = CodeEditorState.new("toml", "service.toml");
     this.text.on("change", (_, cx) => {
       this.editor.set_dirty(!!this.edited && this.text.value() !== this.edited.text);
       cx.notify();
@@ -302,7 +302,7 @@ export class Services {
           this.atlas.settled(cx);
         })
         .when(changed, (el) => el.child(line("Its file changed outside Deckhand, and this is the new text. What you approved before runs until you save.", "warning")))
-        .child(TextArea.new(this.text).label("service.toml").height(320))
+        .child(CodeEditor.new(this.text).label("service.toml").height(360))
         .when(this.refusal, (el) => el.child(line(this.refusal, "danger"))),
       ConfirmModal.new(this.confirm, `Delete ${doomed ? nameOf(doomed) : ""}?`, "It stops, and its text, its logs and its record are removed.")
         .confirm_label("Delete service")

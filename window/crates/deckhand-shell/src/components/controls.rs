@@ -1,14 +1,14 @@
 //! Tier 1: layout with the theme's spacing, text, and controls.
 
 use deckhand_kit::{
-    Badge, Button, ButtonVariant, Checkbox, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea, SearchInput, SectionHeader, SegmentedControl,
-    Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
+    Badge, Button, ButtonVariant, Checkbox, CodeEditor, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea, SearchInput, SectionHeader,
+    SegmentedControl, Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
 };
 use gpui_kit::{
     AnyElement, App, Div, Entity, FontWeight,
     component::{
         Disableable as _, Sizable as _, h_flex,
-        input::{InputState, TextareaState},
+        input::{EditorState, InputState, TextareaState},
         v_flex,
     },
     div,
@@ -314,6 +314,34 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 }
                 if let Some(height) = built.number("height") {
                     this = this.height(px(height));
+                }
+                built.finish_in_box(this)
+            },
+        ),
+        component(
+            "CodeEditor",
+            "A text edited as code over a `CodeEditorState`: colours by its language, line numbers, folding, find (⌘F), several carets (⌘D), and a toolbar with Wrap, Find and where the caret is.",
+            vec![state("state", "CodeEditorState")],
+            vec![
+                aria_label(),
+                disabled(),
+                method("height", "Its height in pixels, the toolbar's included: 240 as it comes.", vec![number("pixels")]),
+                switch("fill", "Takes the room there is, in place of a height."),
+                switch("toolbar", "Whether it has its toolbar: it does, as it comes."),
+            ],
+            |built| {
+                let mut this = CodeEditor::new(&built.state::<Entity<EditorState>>(0)?).disabled(built.request.disabled());
+                if let Some(label) = built.text("label") {
+                    this = this.accessibility_label(label);
+                }
+                if let Some(height) = built.number("height") {
+                    this = this.height(px(height));
+                }
+                if built.call("toolbar").is_some() {
+                    this = this.toolbar(built.on("toolbar"));
+                }
+                if built.on("fill") {
+                    return built.finish(div().flex_1().min_h_0().size_full().child(this.fill()));
                 }
                 built.finish_in_box(this)
             },

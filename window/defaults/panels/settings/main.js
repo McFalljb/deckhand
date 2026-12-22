@@ -7,7 +7,7 @@
 
 import { View, div } from "gpui-kit";
 import {
-  Badge, Checkbox, ConfirmModal, FormModal, HighlightedText, InlineEditState, Input, InputState, OverlayState, Row, ScrollArea, Select, SelectState, Stack, Text, TextArea, TextAreaState,
+  Badge, Checkbox, CodeEditor, CodeEditorState, ConfirmModal, FormModal, HighlightedText, InlineEditState, Input, InputState, OverlayState, Row, ScrollArea, Select, SelectState, Stack, Text,
 } from "deckhand-ui";
 import { command, setUi, store, toast, watch } from "deckhand";
 import { body, detail, frame, header, railRow, railTitle, split } from "../modals/chrome.js";
@@ -204,7 +204,7 @@ export default class Settings extends View {
     this.fields = {
       text: Array.from({ length: 8 }, () => InputState.new()),
       choice: Array.from({ length: 5 }, () => SelectState.new([], [])),
-      area: [TextAreaState.new()],
+      area: [CodeEditorState.new("markdown")],
     };
     for (const state of [...this.fields.text, ...this.fields.area]) state.on("change", (_, cx) => this.typed(cx));
 
@@ -695,7 +695,7 @@ export default class Settings extends View {
   field({ key, label, hint, kind, options, state }) {
     const control =
       kind === "many" ? this.ticks({ key, options, state }) :
-      kind === "choice" ? Select.new(state).label(label).size("lg").on_change((_, cx) => void this.typed(cx)) : kind === "area" ? TextArea.new(state).label(label).height(160) : Input.new(state).label(label).size("lg");
+      kind === "choice" ? Select.new(state).label(label).size("lg").on_change((_, cx) => void this.typed(cx)) : kind === "area" ? CodeEditor.new(state).label(label).height(300) : Input.new(state).label(label).size("lg");
     return Stack.new()
       .spacing("xs")
       .child(Text.new(label).weight("medium"))

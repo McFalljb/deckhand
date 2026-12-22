@@ -16,6 +16,7 @@ const CONTROLS: &str = r#"ui.ScrollArea.new("all").child(ui.Stack.new().spacing(
   ui.Divider.new(),
   ui.Row.new().spacing("sm").children([ui.Input.new(this.name).flex_1().label("Name").clearable().prefix(ui.Icon.new("search")), ui.SearchInput.new(this.find), ui.Select.new(this.pick).placeholder("Pick").label("Pick")]),
   ui.TextArea.new(this.notes).height(60).label("Notes"),
+  ui.CodeEditor.new(this.code).height(120).label("Prompt").toolbar(),
   ui.Row.new().spacing("md").children([ui.Switch.new("s").checked().label("On"), ui.Checkbox.new("c").checked().label("Checked"), ui.SegmentedControl.new("seg", ["List", "Board"]).index(1), ui.Tabs.new("tabs", ["One", "Two"]).index(0)]),
   ui.Card.new().spacing("xs").inset("md").children([ui.HighlightedText.new("deckhand shell", "shell"), ui.KeyValueRow.new("Path", "/work/deckhand").mono(), ui.Text.new("Muted, small").size("sm").ink("muted")]),
   ui.SettingsGroup.new("Group").description("What it is for").child(ui.SettingRow.new("row", "Setting", ui.Switch.new("s2")).description("What it does").error("What is wrong").on_revert(() => {})),
@@ -43,7 +44,7 @@ const DIALOGS: &str = r#"[
 ]"#;
 
 const INIT: &str = r#"
-  this.name = ui.InputState.new("Name", "nightly"); this.find = ui.InputState.new("Search"); this.notes = ui.TextAreaState.new("Notes", "two\nlines");
+  this.name = ui.InputState.new("Name", "nightly"); this.find = ui.InputState.new("Search"); this.notes = ui.TextAreaState.new("Notes", "two\nlines"); this.code = ui.CodeEditorState.new("markdown", "What to do", "Two\nlines");
   this.pick = ui.SelectState.new(["a", "b"], ["First", "Second"], "a"); this.edit = ui.InlineEditState.new("Title", "deckhand"); this.said = '';
   this.table = ui.TableState.new(["Run", "Took"], [200, 90], ["Took"]); this.table.set_rows([{ id: "1", cells: ["First", { text: "2 s", sort: 2 }] }, { id: "2", cells: ["Second", { text: "11 s", sort: 11 }] }]);
   this.modal = ui.OverlayState.new("modal"); this.sheet = ui.OverlayState.new("sheet"); this.confirm = ui.OverlayState.new("modal"); this.palette = ui.PaletteState.new();
@@ -352,4 +353,126 @@ fn opening_an_overlay_does_not_redraw_panels_with_closed_overlays() {
     assert!(rig.tree("opener").contains("false"), "{}", rig.tree("opener"));
     assert!(count(&mut rig, "opener") > opener_open, "opener redrew when its modal closed");
     assert_eq!(count(&mut rig, "bystander"), bystander_before, "bystander must still not redraw on close");
+}
+
+/// Every `OverlayState` of the panel stays closed, so nothing else has it draw.
+#[test]
+fn a_palette_that_closes_draws_its_panel_again() {
+    let page = panel(
+        "this.palette = ui.PaletteState.new(); this.modal = ui.OverlayState.new('modal'); this.said = 'nothing'; watch((s) => s.ui.open, (was, now) => { if (was === now) return true; if (now) this.palette.open(); return true; });",
+        "ui.Stack.new().size_full().child(ui.FormModal.new(this.modal, 'Other')).child(ui.CommandPalette.new(this.palette).on_run((id) => { this.said = id; })).child(text(`page ${renders} ${this.palette.is_open()} ${this.said}`))",
+    );
+    let mut rig = Rig::new(&in_slot("page", "overlays", &page), &[]);
+    assert_eq!(rig.problems(), json!({}));
+    let shown = |rig: &mut Rig| -> (usize, String) {
+        let tree = rig.tree("page");
+        let (n, rest) = tree.split_once("page ").and_then(|(_, rest)| rest.split_once(' ')).unwrap_or_else(|| panic!("{tree}"));
+        (n.parse().unwrap(), rest.split(['"', '\n']).next().unwrap().to_owned())
+    };
+    let is_open = |rig: &mut Rig| rig.update(|shell, _, cx| !shell.overlays().read(cx).stack().layers().is_empty());
+    let mut open = false;
+    for (way, said) in [("escape", "false nothing"), ("click", "false nothing"), ("enter", "false ")] {
+        for now in [false, true] {
+            rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("open".into(), now.into())]), cx));
+        }
+        assert!(is_open(&mut rig), "{way}: it did not open");
+        rig.key("n"); // a query draws the palette, not its panel
+        let (before, _) = shown(&mut rig);
+        match way {
+            "click" => rig.press(4., 790.),
+            key => rig.key(key),
+        }
+        open |= is_open(&mut rig);
+        let (after, tree) = shown(&mut rig);
+        assert_eq!(after, before + 1, "{way}: {tree}");
+        assert!(tree.starts_with(said), "{way}: {tree}");
+    }
+    assert!(!open);
+}
+
+#[test]
+fn a_code_editor_keeps_its_text_language_and_wrap() {
+    let page = panel(
+        "this.code = ui.CodeEditorState.new('toml', 'Nothing yet', 'a = 1'); this.plain = ui.CodeEditorState.new('', '', 'x', false); this.shipped = ui.CodeEditorState.new(); this.heard = 0;
+        this.code.on('change', (_, cx) => { this.heard += 1; cx.notify(); });
+        watch((s) => s.ui.step, (was, now) => { if (was === now) return true;
+            if (now === 1) { this.code.set_value('b = 2'); this.code.set_soft_wrap(false); this.code.set_language('markdown'); }
+            if (now === 2) this.code.focus();
+            return false; });",
+        "ui.Stack.new().size_full().child(ui.CodeEditor.new(this.code).height(200).label('Service')).child(ui.CodeEditor.new(this.plain).toolbar(false).disabled(true)).child(ui.Stack.new().flex_1().min_h_0().child(ui.CodeEditor.new(this.shipped).fill()))
+            .child(text(`<${this.code.value()}> ${this.code.soft_wrap()} ${this.plain.soft_wrap()} ${this.shipped.soft_wrap()} heard ${this.heard > 0}`))",
+    );
+    let (mut rig, _gpu) = drawn(&page);
+    assert_eq!(rig.problems(), json!({}));
+    let shows = |rig: &mut Rig, what: &str| assert!(rig.tree("page").contains(what), "{what}: {}", rig.tree("page"));
+    shows(&mut rig, "<a = 1> true false true heard false");
+    let mut step = |rig: &mut Rig, n: u32| rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("step".into(), n.into())]), cx));
+    step(&mut rig, 1);
+    shows(&mut rig, "<b = 2> false false true");
+    step(&mut rig, 2);
+    rig.key("x");
+    shows(&mut rig, "<xb = 2> false false true heard true");
+    // (the panel does not hear of the wrap: it reads it when it draws next)
+    rig.key("alt-z");
+    step(&mut rig, 3);
+    shows(&mut rig, "<xb = 2> true false true heard true");
+    assert_eq!(rig.problems(), json!({}));
+}
+
+/// The shipped Jobs page on the real runtime: Edit reads the note, and its form is where the details were.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_job_is_edited_in_the_place_of_its_details() {
+    let gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
+    let shipped = ["panel.json", "main.js", "form.js", "note.js", "words.js", "ask.js"].map(|name| {
+        let path = format!("panels/jobs/{name}");
+        let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
+        (path, text)
+    });
+    let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
+    let mut rig = Rig::on(cx, &shipped, &[], Watch::Nothing);
+    let job = |id: &str, name: &str| json!({ "id": id, "name": name, "schedule": "manual", "enabled": true, "harness": "pi", "owner_kind": "none", "owner": "", "steps": 1, "prompt": "One", "last_status": "" });
+    rig.full(json!({
+        "jobs": { "unread": 0, "items": [job("a1", "Morning review"), job("a2", "Digest")], "limits": {} }, "workspaces": { "items": [] }, "sessions": { "open": [] },
+        "navigation": { "focus_widget": "", "left_tab": "all_jobs" }, "atlas": { "open": false }, "status": {}, "settings": {},
+    }));
+    rig.settle();
+    assert_eq!(rig.problems(), json!({}));
+    rig.picture("jobs");
+    let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len());
+    let note = "---\nid: a1\nschedule: manual\n---\n# Morning review\n\n## Prompt\nRead the list, and say what is new.\n\n- one\n- two\n";
+    rig.press(1092., 74.); // Edit
+    let mut answered = 0;
+    for (asks, data) in [
+        ("job_list", json!({ "jobs": [{ "id": "a1", "path": "/n/a1.md" }] })),
+        ("doc_open", json!({ "doc_id": 1, "text": note })),
+        ("doc_reload", json!({})),
+        ("doc_open", json!({ "doc_id": 1, "text": note })),
+    ] {
+        let sent = rig.host.sent.borrow().clone();
+        assert_eq!((sent.len(), sent[answered].1.command()["type"].clone()), (answered + 1, json!(asks)));
+        rig.update(|shell, _, _| shell.reply(sent[answered].0, &json!({ "ok": true, "data": data }).to_string()));
+        rig.settle();
+        answered += 1;
+    }
+    rig.picture("jobs-edit");
+    assert_eq!((rig.problems(), layers(&mut rig)), (json!({}), 0), "it is no dialog");
+
+    // typed in the prompt: Cancel asks, and Escape on the question keeps the draft
+    rig.press(540., 466.);
+    rig.key("cmd-up");
+    rig.key("x");
+    rig.key("cmd-f");
+    rig.picture("jobs-find");
+    rig.key("escape");
+    rig.press(1078., 80.);
+    assert_eq!(layers(&mut rig), 1);
+    rig.picture("jobs-discard");
+    rig.key("escape");
+    assert_eq!(layers(&mut rig), 0);
+    rig.press(1148., 80.); // Save job
+    let sent = rig.sent();
+    assert_eq!((sent.len(), &sent[4]["type"], &sent[4]["path"]), (5, &json!("job_save"), &json!("/n/a1.md")));
+    assert_eq!(sent[4]["text"], json!(note.replace("Read the", "xRead the")));
+    assert_eq!(rig.problems(), json!({}));
 }

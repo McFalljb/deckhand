@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Rope;
 use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageCacheError, ImageSource, KeyBinding, SharedString, Subscription, WeakEntity, Window, actions, div, px};
 
-use crate::code_editor::CodeEditorView;
+use crate::code_editor::{CodeEditorView, bar};
 use crate::doc_store::Document;
 use crate::local_images::{HELD_BYTES_MAX, LocalImages, Places};
 
@@ -60,7 +60,7 @@ impl EventEmitter<MarkdownEvent> for MarkdownView {}
 
 impl MarkdownView {
     pub fn new(doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let source = cx.new(|cx| CodeEditorView::new(doc.clone(), window, cx));
+        let source = cx.new(|cx| CodeEditorView::new(doc.clone(), window, cx).show_toolbar(false));
         let previewed = doc.read(cx).sync().text().clone();
         let preview = cx.new(|cx| TextViewState::markdown(&previewed.to_string(), cx));
         let images = cx.new(|cx| LocalImages::new(Places::of_this_user(), HELD_BYTES_MAX, cx));
@@ -138,12 +138,11 @@ impl MarkdownView {
         let button = |id: &'static str, label: &'static str, mode: MarkdownMode, cx: &mut Context<Self>| {
             Button::new(id).xsmall().ghost().label(label).selected(self.mode == mode).on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
         };
-        h_flex().w_full().px_3().py_1().gap_1().border_b_1().border_color(cx.theme().border).child(button("preview", "Preview", MarkdownMode::Preview, cx)).child(button(
-            "source",
-            "Source",
-            MarkdownMode::Source,
-            cx,
-        ))
+        let modes = [button("preview", "Preview", MarkdownMode::Preview, cx), button("source", "Source", MarkdownMode::Source, cx)];
+        let title = self.source.read(cx).title(cx);
+        // (the caret, the lines and what is found are the source's)
+        let tools = (self.mode == MarkdownMode::Source).then(|| self.source.update(cx, |source, cx| source.tools(cx).into_any_element()));
+        bar(cx).children(modes).child(title).children(tools)
     }
 }
 

@@ -812,6 +812,62 @@ fn the_preview_follows_the_live_text_and_its_links_go_out() {
 }
 
 #[test]
+fn the_toolbar_wraps_finds_goes_to_a_line_and_saves() {
+    let mut desk = Desk::new(Core::new(&format!("{}\nlast\n", "word ".repeat(200))));
+    let (window, view) = desk.editor("/p/a.rs");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    let wraps = |desk: &mut Desk| desk.cx.update(|cx| view.read(cx).soft_wrap(cx));
+    // the second line is right under the first, or under all the rows it wraps into
+    let rows = |desk: &mut Desk| {
+        desk.on(window, |_, cx| {
+            let e = editor.read(cx);
+            ((e.row_bounds(1).unwrap().top() - e.row_bounds(0).unwrap().top()) / e.line_height().unwrap()).round() as usize
+        })
+    };
+    assert_eq!((wraps(&mut desk), rows(&mut desk)), (false, 1), "code is not wrapped until it is asked for");
+    desk.on(window, |w, cx| w.click("editor-wrap", cx));
+    assert!(wraps(&mut desk) && rows(&mut desk) > 3);
+    desk.on(window, |w, cx| w.press("alt-z", cx));
+    assert_eq!((wraps(&mut desk), rows(&mut desk)), (false, 1));
+    assert_eq!(desk.core.edits, 0, "a wrap is no edit, and the key types nothing");
+
+    desk.on(window, |w, cx| w.click("editor-goto", cx));
+    desk.on(window, |w, cx| {
+        w.input("2:3", cx);
+        w.press("enter", cx);
+    });
+    assert_eq!(desk.cx.update(|cx| view.read(cx).cursor(cx)), (2, 3));
+    // nothing to save yet
+    desk.on(window, |w, cx| w.click("editor-save", cx));
+    assert!(desk.sent.borrow().is_empty());
+    desk.on(window, |w, cx| w.input("X", cx));
+    desk.settle();
+    assert_eq!(desk.unsaved(), ["/p/a.rs"]);
+    desk.on(window, |w, cx| w.click("editor-save", cx));
+    desk.settle();
+    assert!(desk.core.disk.as_deref().unwrap().ends_with("laXst\n") && desk.unsaved().is_empty());
+
+    desk.on(window, |w, cx| w.click("editor-find", cx));
+    assert!(desk.cx.update(|cx| editor.read(cx).search_session().is_active()));
+}
+
+#[test]
+fn a_note_wraps_and_its_source_has_one_toolbar() {
+    let mut desk = Desk::new(Core::new("# Title\n"));
+    let doc = desk.document("/p/AGENTS.md", 1);
+    let (window, view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
+    desk.settle();
+    let source = desk.cx.update(|cx| view.read(cx).source().clone());
+    let has = |desk: &mut Desk, id: &'static str| desk.on(window, |w, _| w.find_all(id).len());
+    assert_eq!(desk.cx.update(|cx| (source.read(cx).soft_wrap(cx), source.read(cx).language().clone())), (true, "markdown".into()));
+    assert_eq!((has(&mut desk, "preview"), has(&mut desk, "editor-wrap")), (1, 0), "a preview has no lines to wrap");
+    desk.on(window, |w, cx| w.click("source", cx));
+    assert_eq!((has(&mut desk, "preview"), has(&mut desk, "editor-wrap")), (1, 1));
+    desk.on(window, |w, cx| w.click("editor-wrap", cx));
+    assert!(!desk.cx.update(|cx| source.read(cx).soft_wrap(cx)));
+}
+
+#[test]
 fn a_section_link_scrolls_the_preview() {
     let text: &'static str = format!("[down](#far-away)\n\n{}## Far away\n\nend\n", "filler\n\n".repeat(300)).leak();
     let mut desk = Desk::new(Core::new(text));
@@ -944,7 +1000,9 @@ fn code_follows_the_themes_size_while_it_is_open() {
         desk.on(window, |_, _| {});
         let shot = desk.cx.capture_screenshot(window).unwrap();
         let ground = *shot.get_pixel(shot.width() - 40, shot.height() - 40);
-        shot.pixels().filter(|p| (0..3).any(|c| p[c].abs_diff(ground[c]) > 90)).count()
+        // (under the toolbar, whose words are the interface's)
+        let code = 40 * shot.width() / 800;
+        shot.enumerate_pixels().filter(|(_, y, p)| *y > code && (0..3).any(|c| p[c].abs_diff(ground[c]) > 90)).count()
     };
     for window in [editor, markdown] {
         let (small, large) = (ink(window, 12.), ink(window, 24.));

@@ -431,7 +431,6 @@ struct Mounted {
     view: FileView,
     /// an image has none
     doc: Option<(Entity<Document>, Vec<Subscription>)>,
-    wrap: bool,
     /// a Markdown tab's view, as the core has it or is being told
     source: bool,
     outline: Outline,
@@ -1061,7 +1060,7 @@ impl Surfaces {
         let done = |changed: bool| Ok((CommandResult::ok(), changed));
         let (tab_id, args) = (call.tab_id, &call.args);
         let _ = self.mount(tab_id, window, cx);
-        let Some(Mounted { path, view, doc, wrap, .. }) = self.files.get_mut(&tab_id) else { return fail("no such editor tab") };
+        let Some(Mounted { path, view, doc, .. }) = self.files.get_mut(&tab_id) else { return fail("no such editor tab") };
         let (path, view) = (path.clone(), view.clone());
         let (Some(code), Some((doc, _))) = (view.code(cx), doc) else {
             return match (call.name.as_str(), &view) {
@@ -1078,9 +1077,8 @@ impl Surfaces {
         };
         let doc = doc.clone();
         if call.name == "set_wrap" {
-            *wrap = args["on"] == true;
-            let on = *wrap;
-            code.read(cx).editor().clone().update(cx, |e, cx| e.set_soft_wrap(on, window, cx));
+            let on = args["on"] == true;
+            code.update(cx, |e, cx| e.set_soft_wrap(on, window, cx));
             return done(false);
         }
         let (refused, open, conflict) = {
@@ -1134,7 +1132,6 @@ impl Surfaces {
     /// editor_state's data (docs/PROTOCOL.md). No `git`: nothing here reads HEAD yet.
     fn editor_state(&self, tab_id: u64, code: &Entity<CodeEditorView>, cx: &App) -> Value {
         const TEXT_MAX: usize = 64 * 1024;
-        let wrap = self.files.get(&tab_id).is_some_and(|m| m.wrap);
         let (view, editor) = (code.read(cx), code.read(cx).editor().read(cx));
         let (sync, text) = (view.document().read(cx).sync(), editor.text());
         let place = |at: usize| {
@@ -1150,7 +1147,7 @@ impl Surfaces {
         });
         let (tabs, lines) = (editor.indent_tab_size(), text.lines_len());
         let rows = editor.visible_row_range().unwrap_or(0..0);
-        let language = Some(editor.language_name().to_string()).filter(|l| !l.is_empty() && l != "text").unwrap_or_else(|| "plain".into());
+        let language = Some(view.language().to_string()).filter(|l| !l.is_empty() && l != "text").unwrap_or_else(|| "plain".into());
         let mut state = json!({
             "tab_id": tab_id,
             "path": sync.path(),
@@ -1164,7 +1161,7 @@ impl Surfaces {
             "cursor": { "line": line, "col": col },
             "selection": selection,
             "disk": if sync.missing() { "missing" } else if sync.conflict() { "changed" } else { "same" },
-            "wrap": wrap,
+            "wrap": view.soft_wrap(cx),
             "visible": { "from": rows.start + 1, "to": rows.end.min(lines) },
         });
         if let Some(why) = sync.refused() {
@@ -1702,7 +1699,7 @@ impl Surfaces {
             (doc, events)
         });
         let (outline, unsaved) = (Outline::default(), Unsaved::Unknown);
-        self.files.insert(tab_id, Mounted { path: path.into(), view, doc, wrap: false, source: false, outline, outlining: None, told: None, unsaved });
+        self.files.insert(tab_id, Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, told: None, unsaved });
         self.apply_goto(tab_id, cx);
         self.tell(tab_id, cx);
         self.outline(tab_id, cx);
@@ -2732,6 +2729,11 @@ pub mod tests {
         desk.cx.update(|cx| editor.update(cx, |e, cx| e.set_selected_range(4..7, cx)));
         let now = state(&mut desk);
         assert_eq!((&now["wrap"], &now["selection"]["text"], &now["selection"]["to"]), (&json!(true), &json!("two"), &json!({"line": 2, "col": 4})));
+
+        // the user's own toggle is what it says too
+        let view = desk.with(|s, window, cx| s.mount_editor("/p/a.rs", 6, window, cx));
+        desk.with(|_, window, cx| view.update(cx, |v, cx| v.set_soft_wrap(false, window, cx)));
+        assert_eq!(state(&mut desk)["wrap"], false);
 
         // a save: only once the core wrote it, and as the core says
         let ask = |desk: &mut Desk, command: Value| {

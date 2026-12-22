@@ -2,19 +2,19 @@
 //! component at every render. A handler is given to the component, so it is always the last render's.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
 
 use deckhand_kit::{
-    ACTIONS, CommandPalette, CommitOutcome, DataTable, InlineEditEvent, InlineEditRow, OverlayEvent, OverlayId, OverlayKind, Overlays, PaletteEvent, PaletteItem, Select, SelectOption, TableCell,
-    TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
+    ACTIONS, CodeEditor, CommandPalette, CommitOutcome, DataTable, InlineEditEvent, InlineEditRow, OverlayEvent, OverlayId, OverlayKind, Overlays, PaletteEvent, PaletteItem, Select, SelectOption,
+    TableCell, TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, Global, IntoElement, RenderOnce, Subscription, WeakEntity, Window, WindowId,
     component::{
-        input::{InputMode, InputState, TextareaMode, TextareaState},
+        input::{EditorMode, EditorState, InputMode, InputState, TextareaMode, TextareaState},
         select::SelectEvent,
         table::TableEvent,
     },
@@ -166,7 +166,7 @@ pub(super) struct InlineEditSlot {
 pub(super) struct PaletteSlot {
     pub palette: Entity<CommandPalette>,
     pub on_run: Slot,
-    _subscription: Rc<Subscription>,
+    _subscriptions: Rc<[Subscription; 2]>,
 }
 
 #[derive(Clone)]
@@ -281,6 +281,46 @@ fn text_area(for_mods: bool) -> StateDescriptor {
         .collect(),
     )
     .with_input_events::<TextareaMode>()
+}
+
+fn code_editor(for_mods: bool) -> StateDescriptor {
+    type S = Entity<EditorState>;
+    let wrap = optional(Arg::new("wrap", ArgumentSchema::Boolean));
+    let arguments = vec![optional(text("language")), optional(text("placeholder")), optional(text("value")), wrap];
+    StateDescriptor::new("CodeEditorState", "CodeEditorState", arguments, move |arguments, window, cx| {
+        let language = as_text(given(arguments, 0)).unwrap_or("markdown".into());
+        let wrap = !matches!(given(arguments, 3), Some(ComponentArgument::Boolean(false)));
+        let state = CodeEditor::state(&language, initial(arguments, 2), wrap, window, cx);
+        state.update(cx, |state, cx| {
+            state.set_placeholder(initial(arguments, 1), window, cx);
+            state.set_context_menu_enabled(!for_mods);
+        });
+        Ok(Box::new(state))
+    })
+    .with_documentation("The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new(\"toml\", \"Placeholder\", \"a = 1\")`. Markdown when no language is said, plain text for \"\"; it wraps unless `wrap` is false.")
+    .with_methods(
+        [
+            reads::<S>("value", "(): string", |state, cx| ComponentDataValue::String(state.read(cx).value().to_string())),
+            StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
+                let value = string(arg(args, 0), "the value")?;
+                state.update(cx, |state, cx| state.set_value(value, window, cx));
+                NOTHING
+            }),
+            StateMethodDescriptor::new::<S>("set_language", "(language: string): void", |state, args, _, cx| {
+                CodeEditor::set_language(state, &string(arg(args, 0), "the language")?, cx);
+                NOTHING
+            }),
+            reads::<S>("soft_wrap", "(): boolean", |state, cx| ComponentDataValue::Boolean(CodeEditor::soft_wrap(state, cx))),
+            StateMethodDescriptor::new::<S>("set_soft_wrap", "(on: boolean): void", |state, args, window, cx| {
+                CodeEditor::set_soft_wrap(state, *arg(args, 0) == ComponentDataValue::Boolean(true), window, cx);
+                NOTHING
+            }),
+        ]
+        .into_iter()
+        .chain(focus::<S>(for_mods, |state, window, cx| state.update(cx, |state, cx| state.focus(window, cx))))
+        .collect(),
+    )
+    .with_input_events::<EditorMode>()
 }
 
 fn select() -> StateDescriptor {
@@ -404,7 +444,18 @@ fn palette() -> StateDescriptor {
         let on_run = Slot::default();
         let told = on_run.clone();
         let subscription = window.subscribe(&palette, cx, move |_, PaletteEvent::Run(id), window, cx| tell(&told, &[ComponentCallbackArgument::String(id.to_string())], window, cx));
-        Ok(Box::new(PaletteSlot { palette, on_run, _subscription: Rc::new(subscription) }))
+        // its panel hears of its end, however that came: nothing else would have it draw then
+        let (view, was_open) = (gpui_shell::current_view().map(|view| view.downgrade()), Cell::new(false));
+        let closed = cx.observe(&palette, move |palette, cx| {
+            let open = palette.read(cx).is_open();
+            if was_open.replace(open)
+                && !open
+                && let Some(view) = &view
+            {
+                view.update(cx, |view, cx| view.refresh(cx)).ok();
+            }
+        });
+        Ok(Box::new(PaletteSlot { palette, on_run, _subscriptions: Rc::new([subscription, closed]) }))
     })
     .with_documentation("What a `CommandPalette` offers: every action, until `set_items` says otherwise.")
     .with_methods(vec![
@@ -520,7 +571,7 @@ fn overlay() -> StateDescriptor {
 }
 
 pub(super) fn register(registry: &mut ComponentRegistry, for_mods: bool) {
-    let mut states = vec![input(for_mods), text_area(for_mods)];
+    let mut states = vec![input(for_mods), text_area(for_mods), code_editor(for_mods)];
     if !for_mods {
         states.push(select());
     }

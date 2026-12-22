@@ -2424,7 +2424,9 @@ Deckhand has a small code editor with syntax highlighting.
 - **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
   then a rename).
 - **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
-  redo ⇧⌘Z, toggle comment ⌘/, indent ⌘] and outdent ⌘[. The toolbar's **Wrap** toggles soft wrap.
+  redo ⇧⌘Z, toggle comment ⌘/, indent ⌘] and outdent ⌘[. The toolbar's **Wrap** (⌥Z) toggles
+  soft wrap: Markdown starts wrapped, code does not. The toolbar also shows the file's name, a dot while
+  it is unsaved, its language, and the line and column.
   When the pane is narrow, **More…** lists the toolbar actions that do not fit.
   Right-click for Cut, Copy, Paste and more.
 - **To diff a file with git HEAD**, click **Diff** in the toolbar (or right-click → Diff with
@@ -4141,13 +4143,16 @@ Use **View last output** (or click a run) to read the report inline. **Clear fil
 ### The job sheet
 
 On the Mac, **New job…** (including from **⌘K**) opens the job form directly. To change a job,
-choose **Edit** in its details in All jobs (the form opens in place) or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
+choose **Edit** in its details in All jobs (the form takes the place of the details: **Save job**,
+**Cancel**, or **Edit as note** for the whole file; leaving it with changes asks first) or **Edit job…** in its project row. In a paired desktop browser, create a single-prompt
 job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
 complete note. The full form, note preview
 and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
 
 - Enter a **Name** and describe the task under **Steps**. The default **Manual** schedule
-  runs only when you choose **Run now**. Choose **Create**, or **Save** for an existing job.
+  runs only when you choose **Run now**. Steps are edited as code: line numbers, folding, **Wrap** (⌥Z),
+  **Find** (⌘F) and several cursors (⌘D), as are a service's text, Atlas's notes, shared instructions
+  and a handoff note. Choose **Create**, or **Save** for an existing job.
   **Cancel** asks before discarding edits. If the note changed on disk, the form keeps your draft.
 - **Belongs to** (a project, Atlas, Chats or Standalone: click it to choose); **Runs in** (the run folder,
   which defaults to the owner's folder). Select an owner before overriding the folder for a new

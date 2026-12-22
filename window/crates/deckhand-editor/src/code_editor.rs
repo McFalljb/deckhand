@@ -12,16 +12,16 @@ use gpui_kit::component::input::{
     Editor, EditorState, Escape, GutterDecoration, GutterDecorationCollection, GutterStyle, Input, InputEditsEvent, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection,
     OverviewRulerLane, Position, Redo, Rope, RopeExt as _, TabSize, Undo,
 };
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, FocusHandle, Focusable, Hsla, KeyBinding, SharedString, Subscription, Task, Window, actions, div, point, px, relative};
+use gpui_kit::{Action, App, Context, Div, Entity, FocusHandle, Focusable, Hsla, KeyBinding, SharedString, Subscription, Task, Window, actions, div, point, px, relative};
 
 use crate::doc_store::Document;
 use crate::doc_sync::{SyncEvent, ViewId};
 use crate::git_marks::{GitMark, GitMarkKind, git_marks};
 use crate::ops::{self, Op};
 
-actions!(deckhand_editor, [Save, FindNext, FindPrevious, GoToLine, SelectNextOccurrence]);
+actions!(deckhand_editor, [Save, FindNext, FindPrevious, GoToLine, SelectNextOccurrence, ToggleWrap]);
 
 const CONTEXT: &str = "DeckhandEditor";
 
@@ -36,6 +36,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("cmd-l", GoToLine, on),
         KeyBinding::new("ctrl-g", GoToLine, on),
         KeyBinding::new("cmd-d", SelectNextOccurrence, on),
+        KeyBinding::new("alt-z", ToggleWrap, on),
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
@@ -44,6 +45,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("shift-f3", FindPrevious, on),
         KeyBinding::new("ctrl-g", GoToLine, on),
         KeyBinding::new("ctrl-d", SelectNextOccurrence, on),
+        KeyBinding::new("alt-z", ToggleWrap, on),
     ]);
 }
 
@@ -58,6 +60,13 @@ pub struct CodeEditorView {
     doc: Entity<Document>,
     view: ViewId,
     editor: Entity<EditorState>,
+    /// What the file is written in, as the toolbar and `editor_state` name it.
+    language: SharedString,
+    /// The component has it, and does not say it.
+    soft_wrap: bool,
+    show_toolbar: bool,
+    /// The caret the toolbar shows ([`Self::cursor`]).
+    at: (usize, usize),
     /// The component's text as the document last knew it, but for the batches still in our outbox.
     shown: Rope,
     /// A place to go once the text is here and laid out.
@@ -77,9 +86,11 @@ pub struct CodeEditorView {
 
 impl CodeEditorView {
     pub fn new(doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let language = DiffFile::unchanged(doc.read(cx).sync().path().to_owned(), "").language();
+        let (language, grammar) = language_of(doc.read(cx).sync().path());
+        // prose has lines as long as its paragraphs; code is broken where its author broke it
+        let soft_wrap = language == "markdown";
         let (editor, gutter, ruler) = {
-            let editor = cx.new(|cx| EditorState::new(window, cx).language(language).line_number(true).folding(true).indent_guides(true).soft_wrap(false));
+            let editor = cx.new(|cx| EditorState::new(window, cx).language(grammar).line_number(true).folding(true).indent_guides(true).soft_wrap(soft_wrap));
             let (gutter, ruler) = editor.update(cx, |e, cx| (e.create_gutter_decorations_collection(vec![], cx), e.create_overview_ruler_decorations_collection(vec![], cx)));
             (editor, gutter, ruler)
         };
@@ -87,7 +98,13 @@ impl CodeEditorView {
             cx.subscribe_in(&editor, window, |this, _, event: &InputEditsEvent, window, cx| this.absorb(Some(event), window, cx)),
             // a composition ended, maybe with nothing changed: batches may wait for that. After the
             // component's edits event, which comes behind this and has each caret's own edit
-            cx.observe_in(&editor, window, |_, _, window, cx| cx.defer_in(window, |this, window, cx| this.take_remote(window, cx))),
+            cx.observe_in(&editor, window, |this, _, window, cx| {
+                let at = this.cursor(cx);
+                if std::mem::replace(&mut this.at, at) != at {
+                    cx.notify();
+                }
+                cx.defer_in(window, |this, window, cx| this.take_remote(window, cx))
+            }),
             cx.subscribe_in(&doc, window, Self::on_sync),
             cx.observe(&doc, |_, _, cx| cx.notify()),
             cx.observe_global::<Theme>(|this, cx| this.show_marks(cx)),
@@ -108,6 +125,10 @@ impl CodeEditorView {
             doc,
             view,
             editor,
+            language,
+            soft_wrap,
+            show_toolbar: true,
+            at: (1, 1),
             shown: Rope::new(),
             pending_goto: None,
             goto_bar: None,
@@ -138,6 +159,27 @@ impl CodeEditorView {
     pub fn cursor(&self, cx: &App) -> (usize, usize) {
         let at = self.editor.read(cx).cursor_position();
         (at.line as usize + 1, at.character as usize + 1)
+    }
+
+    /// What the file is written in: "markdown", "rust", "text" when it is nothing the editor knows.
+    pub fn language(&self) -> &SharedString {
+        &self.language
+    }
+
+    pub fn soft_wrap(&self, _: &App) -> bool {
+        self.soft_wrap
+    }
+
+    pub fn set_soft_wrap(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.soft_wrap = on;
+        self.editor.update(cx, |e, cx| e.set_soft_wrap(on, window, cx));
+        cx.notify();
+    }
+
+    /// Without its toolbar: whoever shows it has [`Self::title`] and [`Self::tools`] in one of its own.
+    pub fn show_toolbar(mut self, show: bool) -> Self {
+        self.show_toolbar = show;
+        self
     }
 
     pub fn marks(&self) -> &[GitMark] {
@@ -441,6 +483,37 @@ impl CodeEditorView {
 
     // ---- drawing ----
 
+    /// The file's name, a dot while it has unsaved changes, and its folder where there is room.
+    pub(crate) fn title(&self, cx: &App) -> impl IntoElement + use<> {
+        let sync = self.doc.read(cx).sync();
+        let (folder, name) = sync.path().rsplit_once('/').unwrap_or(("", sync.path()));
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(div().flex_none().child(name.to_owned()))
+            .when(sync.dirty(), |title| title.child(div().id("unsaved").flex_none().text_color(cx.theme().warning).role(gpui_kit::Role::Image).aria_label("Unsaved changes").child("●")))
+            .child(div().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(folder.to_owned()))
+    }
+
+    /// Wrap, Find, Go to line and Save, then the language and where the caret is.
+    pub(crate) fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (sync, muted) = (self.doc.read(cx).sync(), cx.theme().muted_foreground);
+        let saves = sync.dirty() && !sync.readonly();
+        let (line, column) = self.cursor(cx);
+        let tool = |id: &'static str, label: &'static str, tip: &'static str, action: &dyn Action| Button::new(id).xsmall().ghost().label(label).tooltip_with_action(tip, action, Some(CONTEXT));
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .child(tool("editor-wrap", "Wrap", "Wrap long lines", &ToggleWrap).selected(self.soft_wrap).on_click(cx.listener(|this, _, window, cx| this.set_soft_wrap(!this.soft_wrap, window, cx))))
+            .child(Button::new("editor-find").xsmall().ghost().label("Find").on_click(cx.listener(|this, _, _, cx| this.find(cx))))
+            .child(tool("editor-goto", "Go to line", "Go to a line, or line:column", &GoToLine).on_click(cx.listener(|this, _, window, cx| this.open_goto_bar(window, cx))))
+            .child(tool("editor-save", "Save", "Save the file", &Save).disabled(!saves).on_click(cx.listener(|this, _, window, cx| {
+                this.save(window, cx);
+            })))
+            .child(div().text_color(muted).child(format!("{} · Ln {line}, Col {column}", self.language)))
+    }
+
     fn banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let sync = self.doc.read(cx).sync();
         let name = sync.path().rsplit('/').next().unwrap_or_default().to_owned();
@@ -456,15 +529,8 @@ impl CodeEditorView {
             Button::new(id).small().ghost().label(label).on_click(move |_, _, cx| doc.update(cx, |d, cx| d.act(cx, does)))
         };
         Some(
-            h_flex()
-                .w_full()
-                .px_3()
-                .py_1()
-                .gap_2()
-                .text_sm()
+            bar(cx)
                 .bg(cx.theme().muted)
-                .border_b_1()
-                .border_color(cx.theme().border)
                 .child(div().flex_1().min_w_0().truncate().child(text))
                 .when(conflict, |bar| bar.child(ask("compare", "Compare", |s| s.compare("disk"))).child(ask("reload", "Reload", |s| s.reload())).child(ask("keep", "Keep Mine", |s| s.keep_mine()))),
         )
@@ -498,7 +564,6 @@ impl Render for CodeEditorView {
         if let Some(color) = style.editor_active_line_number {
             gutter = gutter.with_active_line_number_color(color);
         }
-        let border = cx.theme().border;
         root.capture_action(cx.listener(|this, _: &Undo, window, cx| {
             if this.takes_keys(window, cx) {
                 cx.stop_propagation();
@@ -524,9 +589,31 @@ impl Render for CodeEditorView {
         .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(true, cx)))
         .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_goto_bar(window, cx)))
         .on_action(cx.listener(|this, _: &SelectNextOccurrence, _, cx| this.select_next_occurrence(cx)))
+        .on_action(cx.listener(|this, _: &ToggleWrap, window, cx| this.set_soft_wrap(!this.soft_wrap, window, cx)))
+        .when(self.show_toolbar, |root| root.child(bar(cx).child(self.title(cx)).child(self.tools(cx))))
         .children(self.banner(cx))
-        .when_some(self.goto_bar.as_ref(), |root, (input, _)| root.child(h_flex().w_full().px_3().py_1().border_b_1().border_color(border).child(div().w(px(280.)).child(Input::new(input).small()))))
+        .when_some(self.goto_bar.as_ref(), |root, (input, _)| root.child(bar(cx).child(div().w(px(280.)).child(Input::new(input).small()))))
         .child(div().flex_1().min_h_0().w_full().child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter)))
+    }
+}
+
+/// A row over a file's text: its toolbar, what is wrong with it, a field.
+pub(crate) fn bar(cx: &App) -> Div {
+    h_flex().flex_none().w_full().overflow_hidden().px_3().py_1().gap_2().text_sm().border_b_1().border_color(cx.theme().border)
+}
+
+/// The language of the file at `path`, and the grammar that colours it.
+fn language_of(path: &str) -> (SharedString, SharedString) {
+    let file = path.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+    match file.rsplit_once('.').map(|(_, extension)| extension) {
+        // it has no grammar here: Go's knows its comments, strings, numbers and most of its keywords
+        Some("odin") => ("odin".into(), "go".into()),
+        Some("markdown") => ("markdown".into(), "markdown".into()),
+        Some("zsh" | "zshrc" | "bashrc") => ("bash".into(), "bash".into()),
+        _ => {
+            let language = DiffFile::unchanged(path.to_owned(), "").language();
+            (language.clone(), language)
+        }
     }
 }
 
@@ -599,6 +686,36 @@ mod tests {
             assert_eq!(applied(&text, &whole), *format!("{want}.{want}é"), "{typed:?}");
             assert!(eol_fixes(&whole, eol).is_empty());
         }
+    }
+
+    #[test]
+    fn a_files_name_says_its_language() {
+        let known = [
+            ("/n/AGENTS.md", "markdown"),
+            ("/n/notes.markdown", "markdown"),
+            ("/p/service.toml", "toml"),
+            ("/p/settings.json", "json"),
+            ("/p/tsconfig.jsonc", "json"),
+            ("/p/a.rs", "rust"),
+            ("/p/a.js", "javascript"),
+            ("/p/a.ts", "typescript"),
+            ("/p/run.sh", "bash"),
+            ("/h/.zshrc", "bash"),
+            ("/p/a.yml", "yaml"),
+            ("/p/a.YAML", "yaml"),
+            ("/p/a.css", "css"),
+            ("/p/a.html", "html"),
+            ("/p/a.py", "python"),
+            ("/p/a.go", "go"),
+            ("/p/a.lua", "lua"),
+        ];
+        let grammars = gpui_kit::component::highlighter::LanguageRegistry::singleton();
+        for (path, language) in known {
+            assert_eq!(language_of(path), (language.into(), language.into()), "{path}");
+            assert!(grammars.language(language).is_some(), "{language} has no grammar");
+        }
+        assert_eq!(language_of("/p/main.odin"), ("odin".into(), "go".into()));
+        assert_eq!(language_of("/p.odin/README"), ("text".into(), "text".into()));
     }
 
     #[test]

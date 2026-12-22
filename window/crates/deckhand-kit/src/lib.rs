@@ -33,5 +33,6 @@ pub use theme::{ActiveTheme, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, P
 pub fn init(cx: &mut gpui_kit::App) {
     cx.set_global(ThemeRegistry::builtin());
     overlay::init(cx);
+    primitives::init(cx);
     apply_theme(DEFAULT_THEME, ThemeAppearance::default(), cx);
 }

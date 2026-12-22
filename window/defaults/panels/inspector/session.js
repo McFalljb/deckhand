@@ -228,7 +228,7 @@ const GROUPS = {
 /** A run and, under it, its steps. */
 const workers = (view, cx, agent, entry) => [worker(view, cx, agent, entry), ...entry.steps.flatMap((step) => workers(view, cx, agent, step))];
 
-/** One worker: who, for how long, how it is and what it works on. A click opens its details. */
+/** One worker: who, for how long, how it is and how full its context is. A click opens its details, and its task. */
 function worker(view, cx, agent, { key, row }) {
   const name = nameOf(row);
   const { used, limit, ratio } = crewFacts(row);
@@ -262,7 +262,8 @@ function worker(view, cx, agent, { key, row }) {
               .when(meta !== "", (line) => line.child(Text.new(meta).size("sm").ink("muted").flex_1().min_w_0())),
           ),
         )
-        .when(Boolean(row.subtitle), (el) => el.child(Text.new(row.subtitle).size("sm").ink("secondary")))
+        // Claude Code's few words for a worker; the others send the start of its prompt
+        .when(agent.harness === "claude" && Boolean(row.subtitle), (el) => el.child(Text.new(row.subtitle).size("sm").ink("secondary")))
         .when(ratio > 0, (el) =>
           el.child(
             Row.new()

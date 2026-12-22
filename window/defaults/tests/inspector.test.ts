@@ -388,7 +388,7 @@ describe("the session on screen", () => {
   const stop = { id: "stop-run", label: "Stop run" };
   const RUN = { id: "a", title: "Scout", text: "Scout · 2m14s", badge: "running", chips: ["sonnet-5", "high", "3 steps", "18 tools", "168k/200k"].map((label) => ({ label })), subtitle: "Reads", task: "Read it all", output: "line 1", cost: "$0.42", actions: [stop] };
   const STEP = { id: "a1", title: "Reader", badge: "done", indent: 1, actions: [stop, { id: "open", label: "Open" }] };
-  const crew = (rows: any[], more: any = {}) => open(Inspector, { agents: { items: [{ ...AGENT, panels: [{ id: "subagents", rows }] }] }, desk: { allowed: { "panel.action": true } }, ...more });
+  const crew = (rows: any[], more: any = {}) => open(Inspector, { agents: { items: [{ ...AGENT, harness: "pi", panels: [{ id: "subagents", rows }] }] }, desk: { allowed: { "panel.action": true } }, ...more });
 
   test("the crew: a run with its steps, its time, its context, and how many there are", async () => {
     crew([RUN, STEP, { id: "b", title: "Critic", badge: "waiting", chips: [{ label: "opus-5" }, { label: "196k/200k" }] }]);
@@ -396,6 +396,10 @@ describe("the session on screen", () => {
     const ink = (text: string) => last(named("Text").find((one) => one.args[0] === text)!, "ink");
     expect([ink("168k / 200k"), ink("196k / 200k")]).toEqual(["warning", "danger"]);
     expect(named("div").map((one) => last(one, "w")).filter((width) => /%$/.test(width))).toEqual(["84%", "98%"]);
+    // what it was told to do is in its details; Claude Code's few words for a worker name it
+    expect(said()).not.toContain("Reads");
+    open(Inspector, { agents: { items: [{ ...AGENT, harness: "claude", panels: [{ id: "crew", rows: [{ id: "c", title: "Explore", subtitle: "Find the parser", badge: "Running", context_tokens: 52_000 }] }] }] } });
+    expect(said()).toEqual(expect.arrayContaining(["Explore", "Find the parser", "52k tokens"]));
     expect(ids().filter((id) => id.startsWith("all-"))).toEqual([]);
 
     crew([1, 2, 3, 4, 5].map((n) => ({ id: `r${n}`, title: `Run ${n}`, badge: n > 3 ? "done" : "running" })));

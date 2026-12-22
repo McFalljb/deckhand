@@ -124,10 +124,10 @@ when there is information to show.
 
 - **Crew** shows subagents. Each card has the agent's name and time, its status (**Working**
   in blue, **Done** in green, a waiting status in amber), the model, thinking level and context
-  use the harness reports, its cost when known, and the task. A thin bar under the card shows
+  use the harness reports, and its cost when known. A thin bar under the card shows
   how full the context is: amber from 80%, red from 95%. Working and waiting counts are separate. Choose **View
   all** if there are more than three cards.
-- Choose a card for its details: the whole task, however long (the details scroll), model,
+- Choose a card for its details: the whole task it was given, however long (the details scroll), model,
   thinking, context, tokens in, out and cached, cost, skills, start time, current tool, a
   workflow's steps (choose one for its own details), Claude Code's todo list for that subagent
   and the agent's latest output. Each shows when the harness reports it; Claude Code's tokens,

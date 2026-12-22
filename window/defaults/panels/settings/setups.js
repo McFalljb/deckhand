@@ -88,8 +88,7 @@ function setupGroup(v, template, i, project, links) {
 
 export function setups(v) {
   const { items = [], links = [], error } = v.setups.value ?? {};
-  const found = v.localProjects().find(({ id }) => id === v.project);
-  const project = found && { id: found.id, name: found.label || found.name };
+  const project = v.scoped;
   return [
     group(
       "Project setups",

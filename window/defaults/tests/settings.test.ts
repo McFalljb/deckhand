@@ -4,7 +4,8 @@
 
 import { plugin } from "bun";
 import { beforeEach, describe, expect, mock, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -132,7 +133,10 @@ const cx: any = {
   spawn: (work: (cx: any) => Promise<void>) => void work(cx).catch((error) => failed.push(error)),
   sleep: () => new Promise((done) => setImmediate(done)),
   write_to_clipboard: (text: string) => void copied.push(text),
+  timer: { after: (ms: number, run: () => void) => (timers.push({ ms, run }), { cancel: () => void (timers = timers.filter((one) => one.run !== run)) }) },
 };
+/** What waits for its time: a test says when that comes. */
+let timers: { ms: number; run: () => void }[] = [];
 /** Lets everything that was started come to its end, and draws what comes of it: what is drawn is what hears that a layer closed. */
 async function settle() {
   for (let turn = 0; turn < 3; turn++) await new Promise((done) => setImmediate(done));
@@ -172,7 +176,7 @@ async function command(request: any) {
   await null; // it is sent when what runs now is done
   const reply = (await held[request.type]?.shift()) ?? replies[request.type];
   if (request.type === "set_focus" && reply?.ok !== false) focus(request.widget); // a change comes before the result
-  return reply?.ok === false ? reply : { ok: true, data: reply };
+  return reply?.ok === false ? reply : { ok: true, data: reply, created_id: reply?.created_id };
 }
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
@@ -202,28 +206,37 @@ mock.module("settings-test/deckhand", () => ({
 }));
 
 const { default: Settings } = (await import("../panels/settings/main.js")) as any;
-const { PAGES, PAGE_OF, harnessState, pageOf, readLimit, stepText, LIMITS } = (await import("../panels/settings/model.js")) as any;
+const { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS } = (await import("../panels/settings/model.js")) as any;
 const { SHORTCUTS } = (await import("../panels/settings/shortcuts.js")) as any;
-const { TABS, profileChange } = (await import("../panels/settings/tools.js")) as any;
+const { profileChange } = (await import("../panels/settings/tools.js")) as any;
 const { machineCommand } = (await import("../panels/settings/web.js")) as any;
 const { steps } = (await import("../panels/settings/harnesses.js")) as any;
+
+// The setup checklist is the overlays panel's. ide_palette.test.ts loads that with stand-ins of its own, so this is a copy.
+const copy = mkdtempSync(`${tmpdir()}/overlays-`);
+for (const name of ["main.js", "model.js", "setup.js"])
+  writeFileSync(`${copy}/${name}`, read(`panels/overlays/${name}`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../../lib/store.js"', '"settings-test/store"'));
+mock.module("settings-test/store", () => ({ shallow: Object.is, store: { getState: () => now } }));
+const { default: Overlays } = (await import(`${copy}/main.js`)) as any;
+rmSync(copy, { recursive: true });
 
 // ---- what the core shows ----
 
 const CLASSES = ["library_write", "settings_write", "fs_write", "session_restart", "delete", "tab_close", "app_quit", "open_link", "panel_action"];
 const harness = (id: string, more: any = {}) => ({ id, name: id, installed: true, pending: false, state: "ok", version: "1.2.3", signed_out: false, update_available: false, flag_count: 0, instruction_mode: "inherit", projects: [], accounts: [], ...more });
+const inProject = (project_id: number, name: string, more: any = {}) => ({ project_id, name, account: "", account_source: "global", model: "", model_source: "harness", thinking: "", thinking_source: "harness", flags: "", flags_source: "harness", flag_count: 0, ...more });
 const accounts = (name: string) => [{ id: name, name, is_default: true, can_remove: false }, { id: `${name}-work`, name: "Work", is_default: false, can_remove: true, method: "Google account", sign_in: "signed_in", models: 3 }];
 const settings = {
   theme: "standard", appearance: "dark", text_size: "default", term_text_pt: 14, reduce_motion: false, dim_panes_off: false, can_manage_tools: true, subagent_project: "/code/one",
   last_harness: "claude", project_harnesses_invalid: true, agent_name: "Atlas", pi_path: "", web_listen: "", memory_fts_retention: 90,
   items: REGISTRY.map(({ id, label, kind }) => ({ id, label, hint: "", keywords: "", badge: "", ...(kind === "Switch" && { value: true }) })),
-  looks: [{ id: "study06", name: "Study 06" }, { id: "standard", name: "Standard" }],
+  looks: ["study06", "graphite", "warm", "ghostty", "standard", "deckhand"].map((id) => ({ id, name: id })),
   undo: { change_id: 41, area: "tools" },
   memory_projects: [{ id: 2, label: "Two", linked: false }],
   choices: { sound: ["none", "tink"], models: [{ id: "a/model", thinking: true }] },
   harnesses: [
-    harness("pi", { flag_count: 2, projects: [{ project_id: 1, name: "One", account_source: "global", model_source: "project", thinking_source: "harness", flags_source: "harness" }] }),
-    harness("claude", { update_available: true, state: "too_old" }), harness("codex", { signed_out: true }), harness("agy", { installed: false, state: "missing", version: "" }), harness("copilot", { pending: true }),
+    harness("pi", { flag_count: 2, projects: [inProject(1, "One", { model: "a/model", model_source: "project" }), inProject(2, "Two", { model: "b/model", model_source: "global", thinking: "high", thinking_source: "global" })] }),
+    harness("claude", { update_available: true, state: "too_old", chosen: "claude", projects: [inProject(1, "One", { account: "Work", account_source: "project" }), inProject(2, "Two", { account: "claude", account_source: "last_used" })] }), harness("codex", { signed_out: true, projects: [inProject(1, "One")] }), harness("agy", { installed: false, state: "missing", version: "" }), harness("copilot", { pending: true }),
   ],
   claude_accounts: accounts("claude"), codex_accounts: accounts("codex"), agy_accounts: accounts("agy"),
   harness_overlays: [{ id: "o1", harness: "pi", scope: "mod", row_id: "pi-subagents", status: "pending", content: { min_version: "1.0.0", install_cmd: "pi install x", update_cmd: "" } }, { id: "o2", harness: "claude", scope: "user", row_id: "claude", status: "active", content: { min_version: "2.0.0" } }],
@@ -259,7 +272,11 @@ const PROFILE = { path: "/a/worker.md", role: "worker", scope: "global", project
 const tool = (id: string, kind: string, source = "global") => ({ name: id, owner: "", origin: `/files/${id}`, version: "", local: false, locked: false, resolution: { id, kind, on: true, source, reason: "Because.", global: "on", workspace: "on" } });
 const REPLIES = {
   atlas_overview: { paths: { mods_dir: "/home/me/.local/share/deckhand/mods" } },
-  catalog_list: { managed_only_default: false, managed_only_here: "on", managed_only_effective: false, tools: [tool("skill:review", "skills"), tool("skill:draft", "skills", "lock"), tool("subagent:worker", "subagents"), tool("profile:project:mine", "subagents"), tool("prompt:pi:go", "prompts"), tool("extension:x", "extensions")] },
+  get_state: {
+    settings: { folders: { jobs: { path: "/home/me/Deckhand/jobs", custom: false }, memory: { path: "/notes", custom: true }, atlas: { path: "/home/me/Deckhand/atlas", custom: false }, chats: { path: "/chats", custom: true } } },
+    claude_accounts: [{ label: "claude", dir: "/home/me/.claude", default: true }, { label: "claude-work", dir: "/home/me/.claude-work" }], codex_accounts: [{ label: "codex-work", dir: "/home/me/.codex-work" }], antigravity_accounts: [{ name: "agy-work", label: "Work", dir: "/home/me/.agy-work" }],
+  },
+  catalog_list: { managed_only_default: false, managed_only_here: "on", managed_only_effective: false, tools: [tool("skill:review", "skills"), tool("skill:draft", "skills", "lock"), tool("subagent:worker", "subagents"), tool("profile:project:mine", "subagents"), tool("prompt:pi:go", "prompts"), tool("extension:x", "extensions"), tool("extension:model-rules", "extensions", "workspace")] },
   adoption_list: { adoptions: [{ id: "b1", kind: "skill_removed", source_path: "/s/lost", restored: false }] },
   skill_list: { edit: EDIT },
   subagent_profiles_get: { edit: PROFILE },
@@ -283,7 +300,9 @@ const CORE = {
   settings,
   status: { left_open: true, right_open: true, right_width: 320 },
   tools: {
-    project: { id: 1, label: "One", harness: "claude" },
+    project: { id: 1, label: "One", harness: "claude", workspace: "/code/one" },
+    project_files: [{ name: "AGENTS.md", present: true, path: "/code/one/AGENTS.md", doc: 0, dirty: false }, { name: "CLAUDE.md", present: false, path: "/code/one/CLAUDE.md", doc: 0, dirty: false }],
+    plans: [{ harness: "claude", mode: "append", change_id: 77, evidence: "stale", layers: [{ kind: "harness_addition", bytes: 0 }] }, { harness: "pi", mode: "inherit", change_id: 0, layers: [] }],
     templates: {
       error: "",
       items: [
@@ -293,7 +312,8 @@ const CORE = {
       links: [{ project: 2, label: "Two", template: "t1", mode: "live", pinned_rev: 0, applied_rev: 2, preview: { rev: 3, items: [{ id: "skill:review", mode: "on", status: "applies" }, { id: "extension:x", mode: "off", status: "missing", reason: "not installed" }] } }],
     },
   },
-  workspaces: { selected: 1, items: [{ id: 1, name: "one", label: "One", group: "projects" }, { id: 2, name: "two", label: "Two", group: "projects" }] },
+  workspaces: { selected: 1, items: [{ id: 1, name: "one", label: "One", group: "projects", cwd: "/code/one" }, { id: 2, name: "two", label: "Two", group: "projects", cwd: "/code/two" }] },
+  sessions: { current: 9, open: [{ id: 9, title: "Fix the build", project: 1 }] },
   atlas: {
     mods: { items: [{ id: "m", name: "M", status: "pending_approval", waiting_approval: true, hash: "mh", pending_caps: ["exec"], caps: [], has_previous: true }, { id: "n", name: "N", status: "loaded", caps: ["ui"] }, { id: "o", name: "O", status: "disabled", hold: "disabled", caps: [], hash: "oh" }, { id: "p", name: "P", status: "disabled_blame", hold: "blamed", caps: [], hash: "ph" }] },
     log: { items: [{ change_id: 40, ts: 3, actor: "pi", action: "update", summary: "Changed review", undoable: true }] },
@@ -363,20 +383,23 @@ async function sure() {
   await settle();
 }
 /** What was sent, but for what the page reads for itself and where it has the core look. */
-const changes = () => sent.filter(({ type }) => !["catalog_list", "adoption_list", "grant_list", "set_focus"].includes(type));
+const changes = () => sent.filter(({ type }) => !["catalog_list", "adoption_list", "grant_list", "get_state", "set_focus"].includes(type));
 const focuses = () => sent.filter(({ type }) => type === "set_focus").map(({ widget }) => widget);
 /** The user closes it: Escape, Cancel or a click outside. */
+const shell = () => named("FormModal", view.shell);
 const escape = async () => (view.shell.close(), await settle());
 
-/** The pages, and those of the tools: how each is reached. */
+/** The pages and their tabs: how each is reached. */
 const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
-  page === "tools" ? TABS.map((name: string, tab: number) => [`tools: ${name}`, () => void view.set(cx, { page, tab })]) : page === "harnesses" ? settings.harnesses.map(({ id }) => [`harnesses: ${id}`, () => void view.set(cx, { page, harness: id })]) : [[page, () => void view.set(cx, { page })]],
+  page === "harnesses" ? [...settings.harnesses.map(({ id }) => id), "rules"].map((harness) => [`harnesses: ${harness}`, () => void view.set(cx, { page, harness })]) : (TABS[page] ?? [""]).map((name: string, tab: number) => [name ? `${page}: ${name}` : page, () => void view.set(cx, { page, tab })]),
 );
+/** Goes to a page, and its tab by name. */
+const at = (page: string, tab?: string) => () => view.set(cx, { page, ...(page === "harnesses" ? { harness: tab ?? "" } : { tab: tab ? TABS[page].indexOf(tab) : 0 }) });
 /** What can be unfolded or shown on top of a page. */
-const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"], project: 0 }, pairing: REPLIES.web_pair, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
+const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { tracing: "skill:review", traced: { tool: "skill:review", in: [] }, unfolded: "skill-0" }, { comparing: true, compared: { workspaces: ["", "/code/one"], tools: [{ id: "skill:review", global_on: true, differs: true, in: [{ on: false, source: "workspace" }] }] } }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
 
 async function start(core: any = CORE) {
-  [sent, ran, toasts, copied, failed, watches, layers] = [[], [], [], [], [], [], []];
+  [sent, ran, toasts, copied, failed, watches, layers, timers] = [[], [], [], [], [], [], [], []];
   [replies, held, question] = [{ ...REPLIES }, {}, null];
   notified = 0;
   now = core;
@@ -384,9 +407,11 @@ async function start(core: any = CORE) {
   view.init(undefined, cx);
   await settle();
 }
-async function open(page?: string) {
+/** Opens it, at a page and its tab: `web/Machines`. */
+async function open(place = "") {
+  const [page, tab] = place.split("/");
   setUi({ settings_open: true });
-  if (page) view.show(page, cx);
+  if (page) (view.show(page, cx), at(page, tab)());
   await settle();
   sent = [];
 }
@@ -436,7 +461,7 @@ describe("open and closed", () => {
 
   test("the window's own flag opens it, and closing it takes the flag back", async () => {
     await open();
-    expect(named("SettingsShell")).toHaveLength(1);
+    expect(shell()).toHaveLength(1);
     await escape();
     expect(now.ui.settings_open).toBe(false);
     expect(changes()).toEqual([]);
@@ -444,12 +469,12 @@ describe("open and closed", () => {
   });
 
   test("the core's focus opens it at the setting it points at, and closing it gives the focus back", async () => {
-    for (const [target, page, more] of [["web_pair", "web", {}], ["codex_accounts", "harnesses", { harness: "codex" }], ["mods_enabled", "tools", { tab: 4 }], ["", "tools", {}]] as const) {
+    for (const [target, page, more] of [["web_pair", "web", { tab: 0, sought: "web_pair" }], ["codex_accounts", "harnesses", { harness: "codex" }], ["mods_enabled", "tools", { tab: 4 }], ["project_files", "project", {}], ["", "project", {}]] as const) {
       sent = [];
       focus(target ? `settings:${target}` : "settings");
       expect(focuses()).toEqual([]); // it is there already
       await settle();
-      expect(named("SettingsShell")[0].args[2]).toBe(page);
+      expect([shell().length, view.page]).toEqual([1, page]);
       expect(view).toMatchObject(more);
       await escape();
       expect([focuses(), now.navigation.focus_widget]).toEqual([[""], ""]);
@@ -458,7 +483,7 @@ describe("open and closed", () => {
   });
 
   test("it stays while either still has it open, and nothing stays over the window when neither does", async () => {
-    await open("harnesses");
+    await open("instructions");
     setUi({ settings_open: false });
     await settle();
     expect(view.shell.is_open()).toBe(true);
@@ -482,7 +507,7 @@ describe("open and closed", () => {
 
   test("it is open from the start when the store says so", async () => {
     await start({ ...CORE, ui: { settings_open: true } });
-    expect(named("SettingsShell")).toHaveLength(1);
+    expect(shell()).toHaveLength(1);
     expect(view.selects.look.value()).toBe("standard");
   });
 
@@ -513,7 +538,7 @@ describe("open and closed", () => {
     const [, body] = read("../../src/core/commands.odin").match(/settings_focus :: proc\(widget: string\) -> bool \{([^}]*)\}/)!;
     const widgets = [...body.matchAll(/== "(\w+)"/g)].map(([, widget]) => widget);
     widgets.push("shortcuts"); // a sheet of its own to the core, and a part of Settings here
-    const PLACES: Record<string, any> = { shortcuts: { page: "alerts" }, settings: { page: "alerts", tab: 1 }, settings_tools: { page: "tools", tab: 0 }, settings_crew: { page: "tools", tab: 3 }, settings_mods: { page: "tools", tab: 4 }, settings_instructions: { page: "harnesses" } };
+    const PLACES: Record<string, any> = { shortcuts: { page: "alerts" }, settings: { page: "alerts", tab: 1 }, settings_tools: { page: "tools", tab: 0 }, settings_crew: { page: "tools", tab: 3 }, settings_mods: { page: "tools", tab: 4 }, settings_instructions: { page: "instructions" } };
     expect(widgets.sort()).toEqual(Object.keys(PLACES).sort());
     for (const widget of widgets) {
       Object.assign(view, { page: widget === "shortcuts" ? "tools" : "alerts", tab: 1 });
@@ -522,7 +547,7 @@ describe("open and closed", () => {
       await settle();
       // (the core gathers what the other pages show only for a focus on Settings itself)
       expect([widget, view.shell.is_open(), focuses()]).toEqual([widget, true, widget === "shortcuts" ? ["settings"] : []]);
-      expect(view).toMatchObject(PLACES[widget]);
+      expect({ page: view.page, tab: view.tab }).toMatchObject(PLACES[widget]);
       await escape();
       expect([widget, focuses().at(-1), now.navigation.focus_widget]).toEqual([widget, "", ""]);
       closed();
@@ -585,7 +610,7 @@ describe("open and closed", () => {
     for (const [name, go, released] of WAYS) {
       for (const typed of ["nothing", "a form", "a row"]) {
         await start();
-        await open("web");
+        await open(typed === "a form" ? "web/Machines" : "web");
         if (typed === "a form") {
           await press("machine-add");
           field("target").set_value("me@box");
@@ -613,7 +638,7 @@ describe("open and closed", () => {
   test("what the window opened over it stays, whatever is typed under that", async () => {
     for (const typed of ["nothing", "a form", "a form that is asked about", "a row"]) {
       await start();
-      await open("web");
+      await open(typed.startsWith("a form") ? "web/Machines" : "web");
       if (typed.startsWith("a form")) {
         await press("machine-add");
         field("target").set_value("me@box");
@@ -638,7 +663,7 @@ describe("open and closed", () => {
   });
 
   test("the palette is opened from it after it has closed", async () => {
-    await open("alerts");
+    await open("alerts/Keyboard shortcuts");
     last(named("Button", "shortcuts-open")[0], "on_click")({}, cx);
     expect([ran, focuses(), now.ui.settings_open]).toEqual([["palette"], [""], false]); // the focus is given back before the palette takes it
     await settle();
@@ -649,10 +674,25 @@ describe("open and closed", () => {
 describe("the pages", () => {
   beforeEach(() => open());
 
-  test("are six, with the settings on them in what the search looks at", () => {
-    const [shell] = named("SettingsShell");
-    expect(shell.args[1].map(([id]: string[]) => id)).toEqual(["appearance", "harnesses", "tools", "safety", "web", "alerts"]);
-    for (const { id, label } of REGISTRY) expect([id, shell.args[1].find(([page]: string[]) => page === PAGE_OF[id])?.[3].includes(label)]).toEqual([id, true]);
+  /** What is in the list on the left: its rows, by the words a screen reader has for them. */
+  const rail = () => named("ListDetailShell")[0].calls.filter(({ name }) => name === "row").flatMap(({ args }) => all(args[0]));
+  const rows = () => rail().filter((one) => one.component === "Row" && last(one, "on_click")).map((one) => [last(one, "label"), last(one, "selected"), one]);
+  const click = async (label: string) => {
+    const row = rows().find(([own]) => own === label);
+    if (!row) throw new Error(`${label} is not in ${rows().map(([own]) => own)}`);
+    last(row[2], "on_click")({}, cx);
+    await settle();
+  };
+  const marked = () => named("Row").filter((one) => last(one, "label") === "The setting you looked for");
+
+  test("are in groups, in one list", async () => {
+    expect(rail().filter(({ component }) => component === "Section").map(({ args }) => args[0])).toEqual(["Workspace", "Agents", "System"]);
+    expect(rows().map(([label]) => label)).toEqual([
+      "Appearance", "Inspector & Layout", "Sessions & Files", "Notifications, Keys & Updates", "Harnesses", "Instructions", "Tool Library", "Project Settings", "Atlas & Jobs", "Safety & Agent Access", "Web & Machines",
+    ]);
+    await click("Safety & Agent Access");
+    expect([view.page, rows().filter(([, selected]) => selected).map(([label]) => label)]).toEqual(["safety", ["Safety & Agent Access"]]);
+    expect(rail().filter(({ component }) => component === "Badge").map(({ args }) => args[0])).toEqual(["1", "1"]); // a setup rule and an update wait
   });
 
   test("each says something, before the core has and after", async () => {
@@ -661,24 +701,80 @@ describe("the pages", () => {
     for (const [name, show] of SCENES) {
       show();
       seen[name] = titles();
-      expect(seen[name].length).toBeGreaterThan(0);
+      expect([name, seen[name].length > 0]).toEqual([name, true]);
     }
-    expect(seen.appearance).toEqual(expect.arrayContaining(["Look", "Layout", "Edit UI", "Folders"]));
-    expect(seen["harnesses: claude"]).toEqual(expect.arrayContaining(["Coding agents", "Claude Code accounts", "Instructions", "Setup rules"]));
-    expect(seen.safety).toEqual(expect.arrayContaining(["Permission level", "When Deckhand asks you", "When you close a tab", "Job limits", "Memory", "Agent access", "Undo"]));
-    expect(seen.web).toEqual(["Web access", "Paired browsers", "Machines"]);
-    expect(seen.alerts).toEqual(expect.arrayContaining(["Updates", "Finished", "Needs you", "Errors", "Jobs", "Shortcuts"]));
+    expect(seen.appearance).toEqual(["Look", "Text", "Motion and focus"]);
+    expect(seen.layout).toEqual(["Inspector", "Whole window", "Edit the UI"]);
+    expect(seen.sessions).toEqual(["Sessions", "Folders", "Agents' own files", "Set up and repair"]);
+    expect(seen["harnesses: claude"]).toEqual(expect.arrayContaining(["Claude Code", "How Claude Code starts", "Accounts", "In each project"]));
+    expect(seen.instructions).toEqual(["Shared", "Each harness", "In One"]);
+    expect(seen.project).toEqual(expect.arrayContaining(["New session here", "Harnesses", "In One", "Configuration files", "Memory linked with One", "Tools", "Skills"]));
+    expect(seen["atlas: Jobs"]).toEqual(["Jobs", "Job limits"]);
+    expect(seen["safety: Confirmations"]).toEqual(["When Deckhand asks you", "When you close a tab"]);
+    expect(seen["web: Machines"]).toEqual(["Other computers", "Machines"]);
 
     await start({ ui: { settings_open: true } });
-    for (const [, show] of SCENES) {
+    for (const [name, show] of SCENES) {
       show();
-      expect(titles().length).toBeGreaterThan(0);
+      expect([name, titles().length + named("EmptyState").length > 0]).toEqual([name, true]);
     }
   });
 
-  test("every switch of the core's registry is on one of them, once", () => {
-    const seen = SCENES.filter(([name]) => !name.startsWith("harnesses: ") || /: (pi|claude|codex)$/.test(name)).flatMap(([, show]) => (show(), ids()));
-    for (const { id } of REGISTRY.filter(({ kind }) => kind === "Switch")) expect([id, seen.filter((one) => one === `${id}-switch`).length]).toEqual([id, 1]);
+  test("every switch of the core's registry is on one of them, once, but for what it moves back itself", () => {
+    const seen = SCENES.flatMap(([, show]) => (show(), ids()));
+    for (const { id } of REGISTRY.filter(({ kind }) => kind === "Switch")) expect([id, seen.filter((one) => one === `${id}-switch`).length]).toEqual([id, RETIRED.includes(id) ? 0 : 1]);
+    expect(RETIRED).toEqual(["separate_core"]);
+  });
+
+  test("a search finds settings, not only pages, and a click goes to one and marks it", async () => {
+    view.search.set_value("daily spend");
+    expect(rows()).toEqual([]);
+    view.search.set_value("limits");
+    await click("Global job limits, in Atlas & Jobs › Jobs");
+    expect([view.page, view.tab, view.sought, marked().length]).toEqual(["atlas", 2, "job_limits", 1]);
+    expect(named("SettingsGroup")[0].args[0]).toBe("Job limits"); // its card is first: a page cannot be scrolled from here
+    last(marked()[0], "on_click")({}, cx);
+    expect(marked()).toEqual([]);
+    // a tab is found, and by other words than a label's
+    view.search.set_value("undo history");
+    await click("Undo history");
+    expect([view.page, view.tab, view.sought]).toEqual(["safety", 3, ""]);
+    view.search.set_value("reasoning effort codex");
+    await click("Default model for Codex, in Harnesses › Codex");
+    expect([view.page, view.harness, marked().length]).toEqual(["harnesses", "codex", 1]);
+    // the core's own hints and keywords count too
+    update({ settings: { ...settings, items: settings.items.map((item) => (item.id === "tidy_projects" ? { ...item, keywords: "declutter" } : item)) } });
+    view.search.set_value("declutter");
+    expect(rows()).toHaveLength(1);
+  });
+
+  test("all that is found is there to be marked, whatever the core has", async () => {
+    const CORES: [string, any][] = [
+      ["all", CORE],
+      ["nothing yet", { settings: { items: settings.items } }],
+      ["another machine's", { ...CORE, settings: { ...settings, can_manage_tools: false, machines: { enabled: false, items: [] }, web: { enabled: false, devices: [] } } }],
+    ];
+    for (const [name, core] of CORES) {
+      await start({ ...core, ui: { settings_open: true } });
+      for (const one of index(now.settings.items).filter(({ id }: any) => id)) {
+        view.go(cx, one);
+        await settle();
+        const absent = name === "nothing yet" && (one.place.startsWith("harnesses.") || one.place === "project" || one.id === "sound-finished" || one.id === "notify_grid" || one.id === "confirm_close" || one.id === "confirm_policy");
+        if (!absent) expect([name, one.id, marked().length]).toEqual([name, one.id, 1]);
+      }
+    }
+    expect(index(settings.items).some(({ id }: any) => RETIRED.includes(id))).toBe(false);
+  });
+
+  test("the button goes back to what is on screen, by its name", async () => {
+    const label = () => last(shell()[0], "submit_label");
+    expect(label()).toBe("Return to Fix the build");
+    update({ sessions: { current: 9, open: [{ id: 9, title: "A title that is far too long for a button to have", project: 1 }] } });
+    expect(label()).toBe("Return to A title that is far too lon…");
+    update({ sessions: { current: 0, open: [] } });
+    expect(label()).toBe("Return to One"); // the project's
+    update({ tools: { ...CORE.tools, project: null } });
+    expect(label()).toBe("Done");
   });
 
   test("ids are said once, and a state is drawn in one place, on every page and in every form", async () => {
@@ -696,13 +792,13 @@ describe("the pages", () => {
     }
     // there and back again: the same states, not new ones
     const states = () => mounted(draw());
-    view.set(cx, { page: "safety" });
+    at("atlas", "Jobs")();
     const first = states();
-    view.set(cx, { page: "web" });
-    expect(states()).not.toEqual(first);
-    view.set(cx, { page: "safety" });
+    at("appearance")();
+    expect(states().length).not.toBe(first.length);
+    at("atlas", "Jobs")();
     expect(states().every((one, i) => one === first[i])).toBe(true);
-    view.set(cx, { page: "harnesses", harness: "agy" });
+    view.set(cx, { page: "harnesses", harness: "agy", unfolded: "" });
     await press("agy-account-add");
     check("a form over a page");
   });
@@ -715,9 +811,9 @@ describe("the pages", () => {
     await settle();
   };
 
-  test("the search takes Enter to the first page that has it; without one, Enter is Done", async () => {
+  test("the search takes Enter to the first thing it finds; without one, Enter is Done", async () => {
     // a label is found by its letters in order, as the list finds it, and the words as they are
-    for (const [query, page] of [["pairing", "web"], ["w m p", "web"], ["Harnss", "harnesses"], ["claude code", "harnesses"], ["zzz", "harnesses"]]) {
+    for (const [query, page] of [["pair", "web"], ["harnss", "harnesses"], ["job limits", "atlas"], ["zzzq", "atlas"]]) {
       view.search.set_value(query);
       await enter();
       expect([query, view.page, view.search.value(), view.shell.is_open()]).toEqual([query, page, "", true]);
@@ -727,7 +823,7 @@ describe("the pages", () => {
   });
 
   test("Done closes it whatever is in the search", async () => {
-    for (const query of ["", "pairing", "zzz"]) {
+    for (const query of ["", "pairing", "zzzq"]) {
       await open();
       view.show("alerts", cx);
       view.search.set_value(query);
@@ -745,6 +841,9 @@ describe("what is changed", () => {
     expect(changes()).toEqual(commands);
   };
 
+  const onScreen = (project: any) => update({ tools: { ...now.tools, project } });
+  const TWO = { id: 2, label: "Two", harness: "claude" };
+
   test("the look", async () => {
     await does("appearance", () => select("look", "warm"), { type: "set_theme", name: "warm" });
     await does("appearance", () => choose("appearance-mode", "Light"), { type: "set_appearance", mode: "light" });
@@ -753,33 +852,43 @@ describe("what is changed", () => {
     await does("appearance", () => press("term-text-more"), { type: "set_terminal_text_size", pt: 15 });
     await does("appearance", () => flip("reduce_motion-switch", true), { type: "set_reduce_motion", on: true });
     await does("appearance", () => flip("dim_panes-switch", false), { type: "set_dim_panes", on: false });
-    expect(view.selects.look.options.map(({ value }: any) => value)).toEqual(["standard", "deckhand", "ghostty", "warm", "study06"]);
+    expect(view.selects.look.options.map(({ value }: any) => value)).toEqual(["standard", "deckhand", "ghostty", "warm"]);
+    // one saved under a name from before is the theme that it is now
+    for (const [saved, theme] of [["study06", "deckhand"], ["graphite", "standard"]]) {
+      update({ settings: { ...settings, theme: saved } });
+      expect([saved, view.selects.look.value(), view.selects.look.options.length]).toEqual([saved, theme, 4]);
+    }
   });
 
   test("the layout and the window's own files", async () => {
-    await open("appearance");
+    await open("layout");
     await press("kit-gallery-open");
     expect([now.ui.kit_gallery, view.shell.is_open()]).toEqual([true, false]);
     // the core takes no path from ~, and says where the mods are, which are beside it
-    await does("appearance", () => press("ui-folder-open"), { type: "atlas_overview" }, { type: "open_workspace", path: "/home/me/.local/share/deckhand/ui" });
+    await does("layout", () => press("ui-folder-open"), { type: "atlas_overview" }, { type: "open_workspace", path: "/home/me/.local/share/deckhand/ui" });
     expect(view.shell.is_open()).toBe(false);
     replies.atlas_overview = { paths: { mods_dir: "" } };
-    await does("appearance", () => press("ui-folder-open"), { type: "atlas_overview" });
+    await does("layout", () => press("ui-folder-open"), { type: "atlas_overview" });
     expect([copied.length, toasts.length]).toEqual([1, 1]);
-    await open("appearance");
+    await does("layout", () => press("inspector-reset-go"), { type: "set_layout", right_open: true, right_width: 320 }); // and nothing else of the window
+    await does("layout", () => press("inspector-toggle"), { type: "set_layout", right_open: false });
+    await does("layout", () => select("width", "400"), { type: "set_layout", right_width: 400 });
+    await open("layout");
     await press("layout-reset-go");
     expect(changes()).toEqual([{ type: "set_layout", left_open: true, right_open: true, left_width: 300, right_width: 320, drawer_width: 420, drawer_pinned: false }]);
     expect(named("Kbd").map((one) => one.args[0])).toContain("ctrl-alt-shift-escape");
   });
 
   test("accounts, with the commands of their own agent", async () => {
+    const free = settings.harnesses.map((one) => ({ ...one, projects: [] })); // no project has one chosen
+    update({ settings: { ...settings, harnesses: free } });
     await open("harnesses");
     for (const [harness, use, remove, add] of [
       ["claude", { type: "set_claude_account_default", harness: "claude" }, { type: "remove_claude_account", harness: "claude" }, { type: "add_claude_account", harness: "claude", dir: "/me/.x", label: "X" }],
       ["codex", { type: "set_claude_account_default", harness: "codex" }, { type: "remove_claude_account", harness: "codex" }, { type: "add_claude_account", harness: "codex", dir: "/me/.x", label: "X" }],
       ["agy", { type: "set_antigravity_account_default" }, { type: "remove_antigravity_account" }, { type: "add_antigravity_account", dir: "/me/.x", label: "X", method: "oauth-personal" }],
     ] as const) {
-      view.set(cx, { harness });
+      view.set(cx, { harness, unfolded: `${harness}-account-1` });
       sent = [];
       await press(`${harness}-account-1-use`);
       await press(`${harness}-account-1-remove`);
@@ -794,21 +903,347 @@ describe("what is changed", () => {
     }
   });
 
+  test("an account a project chose is given back before it can go", async () => {
+    await open("harnesses/claude");
+    view.set(cx, { unfolded: "claude-account-1" });
+    expect(last(named("Button", "claude-account-1-remove")[0], "disabled")).toBe(true);
+    await press("claude-account-1-free-1");
+    expect(changes()).toEqual([{ type: "set_project_harness", project_id: 1, harness: "claude", field: "account", value: "" }]);
+    update({ settings: { ...settings, harnesses: settings.harnesses.map((one) => (one.id === "claude" ? { ...one, projects: [inProject(1, "One")] } : one)) } });
+    expect(last(named("Button", "claude-account-1-remove")[0], "disabled")).toBe(false);
+  });
+
+  test("an account is signed in to, started, shown and renamed back", async () => {
+    await open("harnesses/codex");
+    await settle();
+    const begun = { type: "new_claude_session", project_id: 1, account: "codex-work", harness: "codex" };
+    for (const [act, command, leaves] of [["sign-in", begun, true], ["start", begun, true], ["reveal", { type: "reveal_in_finder", path: "/home/me/.codex-work" }, false]] as const) {
+      await open("harnesses/codex");
+      view.set(cx, { unfolded: "codex-account-1" });
+      await press(`codex-account-1-${act}`);
+      expect([act, changes(), view.shell.is_open()]).toEqual([act, [command], !leaves]);
+    }
+    await press("codex-account-1-rename");
+    await fill({ label: "" });
+    expect(changes().at(-1)).toEqual({ type: "rename_claude_account", harness: "codex", account: "codex-work", label: "" });
+    view.set(cx, { harness: "agy", unfolded: "agy-account-1" });
+    expect(ids()).not.toContain("agy-account-1-sign-in"); // it signs in from pi
+    await press("agy-account-1-login");
+    expect(copied).toEqual(["/antigravity login agy-work"]);
+    // with no session on screen it asks which project
+    update({ tools: { ...CORE.tools, project: null } });
+    sent = [];
+    await press("agy-account-1-start");
+    await fill({ project: "2" });
+    expect(changes()).toEqual([{ ...begun, project_id: 2, account: "agy-work", harness: "agy" }]);
+  });
+
+  test("the default model starts from what is saved, and the thinking stays when only that is changed", async () => {
+    await open("harnesses/pi");
+    await press("pi-model-set");
+    expect([field("model").value(), field("thinking").value()]).toEqual(["b/model", "high"]); // what the project that follows it has
+    expect(field("model").options.map(({ value }: any) => value)).toEqual(["", "a/model", "b/model"]); // pi's own list, and the one that is set
+    await fill({ model: "a/model" });
+    await press("pi-model-set");
+    await fill({ thinking: "low" });
+    const saved = { type: "set_harness_model", harness: "pi" };
+    expect(changes()).toEqual([{ ...saved, model: "a/model", thinking: "high" }, { ...saved, model: "b/model", thinking: "low" }]);
+    // when each project has its own, it is not known, and that is said instead of shown as empty
+    const own = { model: "a/model", model_source: "project", thinking: "low", thinking_source: "project" };
+    update({ settings: { ...settings, harnesses: [harness("pi", { projects: [inProject(1, "One", own)] })] } });
+    await press("pi-model-set");
+    expect(view.form.description).toContain("cannot be shown");
+  });
+
+  test("a project's choices say what decided each, and are changed and given back one by one", async () => {
+    await open("harnesses/claude");
+    const said = () => draw().filter(({ component }) => component === "StatusPill").map(({ args }) => args[1]);
+    expect(said()).toEqual(expect.arrayContaining(["This project", "Harness"]));
+    view.set(cx, { unfolded: "claude-projects" });
+    expect(said()).toContain("Last used");
+    view.set(cx, { harness: "pi", unfolded: "pi-projects" });
+    expect(said()).toContain("Global default");
+    view.set(cx, { harness: "claude", unfolded: "" });
+    sent = [];
+    await press("claude-project-1-set");
+    expect(field("account").value()).toBe("claude-work"); // by its id, though the core says its name
+    expect(field("thinking").options.map(({ value }: any) => value)).toEqual(["", "low", "medium", "high", "max"]);
+    await fill({ thinking: "max" });
+    await press("claude-project-1-account-default");
+    await press("claude-project-1-reset");
+    const about = { type: "set_project_harness", project_id: 1, harness: "claude" };
+    expect(changes()).toEqual([{ ...about, field: "thinking", value: "max" }, { ...about, field: "account", value: "" }, { ...about, field: "all" }]);
+    // an account whose folder is gone cannot be chosen
+    update({ settings: { ...settings, claude_accounts: [settings.claude_accounts[0], settings.claude_accounts[1], { id: "lost", name: "Lost", missing: true }] } });
+    await press("claude-project-1-set");
+    field("account").set_value("lost");
+    expect(view.missing()).toContain("folder is gone");
+  });
+
+  test("a setup rule is used as a template, and makes a new one", async () => {
+    await open("harnesses/rules");
+    const words = draw().filter(({ component }) => component === "Button").map((one) => last(one, "label"));
+    expect(words).toContain("Use as template…");
+    expect(words).not.toContain("Edit…");
+    await press("overlay-0-template");
+    expect(last(named("FormModal", view.dialog)[0], "submit_label")).toBe("Save as new overlay");
+    await fill({ min_version: "1.1.0" });
+    expect(changes()).toEqual([{ type: "harness_overlay_set", harness: "pi", row_id: "pi-subagents", min_version: "1.1.0", install_cmd: "pi install x" }]);
+  });
+
+  test("the agents' own files and folders", async () => {
+    await open("sessions");
+    await press("file-pi-models-open");
+    expect([changes(), view.shell.is_open()]).toEqual([[{ type: "open_file", path: "~/.pi/agent/models.json" }], false]);
+    await does("sessions", () => press("file-claude-md-open"), { type: "open_file", path: "/home/me/.claude/CLAUDE.md" }); // where the account the shell uses has it
+    // one that is not there is said to be so; it cannot be made from here outside a project
+    replies.open_file = { ok: false, error: "no such file" };
+    await does("sessions", () => press("file-pi-agents-open"), { type: "open_file", path: "~/.pi/agent/AGENTS.md" });
+    expect([view.form, toasts.at(-1)?.[1], view.shell.is_open()]).toEqual([null, "warning", true]);
+    const about = (id: string) => all(named("SettingRow", id)[0].args[2]).filter(({ component }) => component === "StatusPill" || component === "Button").map((one) => (one.component === "Button" ? last(one, "label") : one.args[1]));
+    expect(about("folder-jobs")).toEqual(["Default", "Reveal", "Change…"]);
+    expect(about("folder-chats")).toEqual(["Custom", "Reveal", "Reset", "Change…"]);
+    await does("sessions", () => press("folder-memory-reset"), { type: "set_folder", kind: "memory", path: "" });
+    // the folder before is still said to be there
+    update({ settings: { ...settings, items: settings.items.map((item) => (item.id === "main_folder" ? { ...item, value: "/old" } : item)) } });
+    await open("sessions");
+    await press("main-folder-change");
+    await fill({ path: "/new" });
+    expect(changes()).toEqual([{ type: "set_home_dir", path: "/new", create: false }]);
+    update({ settings: { ...settings, items: settings.items.map((item) => (item.id === "main_folder" ? { ...item, value: "/new" } : item)) } });
+    await press("main-folder-former-reveal");
+    expect(changes().at(-1)).toEqual({ type: "reveal_in_finder", path: "/old" });
+  });
+
+  test("Project Settings is of the project on screen, wherever it is opened from", async () => {
+    update({ workspaces: { ...CORE.workspaces, selected: 2 } });
+    focus("settings:project_files");
+    await settle();
+    expect([view.page, sent.filter(({ type }) => type === "catalog_list")]).toEqual(["project", [{ type: "catalog_list", project_id: 1 }]]);
+    expect(named("Text", "Only in One.")).toHaveLength(1);
+    sent = [];
+    await flip("project-tool-0-on", false);
+    expect(changes()).toEqual([{ type: "catalog_set_activations", changes: ["1/skill:review=off"] }]);
+    sent = [];
+    await press("project-claude-settings-open");
+    expect(changes()).toEqual([{ type: "open_file", path: "/code/one/.claude/settings.json" }]);
+    // a file that is not there is made when the user says so
+    await open("project");
+    await press("project-file-1-open");
+    expect(changes()).toEqual([{ type: "create_file", path: "/code/one/CLAUDE.md" }, { type: "open_file", path: "/code/one/CLAUDE.md" }]);
+    await does("project", () => press("project-start-claude-go"), { type: "new_claude_session", project_id: 1 });
+    await does("project", () => press("project-start-pi-go"), { type: "new_chat", project_id: 1 });
+    // and it goes with the session
+    await open("project");
+    onScreen({ id: 2, label: "Two", harness: "pi", workspace: "/code/two" });
+    await settle();
+    expect(sent).toContainEqual({ type: "catalog_list", project_id: 2 });
+    onScreen(null);
+    expect([named("EmptyState").length, ids().filter((id) => id.startsWith("project-tool"))]).toEqual([1, []]);
+  });
+
+  test("replacing the shared instructions with nothing is warned about", async () => {
+    await open("instructions");
+    await press("instructions-pi-edit");
+    field("mode").set_value("replace");
+    const warned = () => named("Text", "pi then gets no shared rules and none of its own.").length;
+    expect(warned()).toBe(0);
+    field("text").set_value("  ");
+    expect(warned()).toBe(1);
+    await fill({ text: "" });
+    expect(changes().at(-1)).toEqual({ type: "instructions_set", target: "pi", mode: "replace", text: "", expected_hash: "p" });
+    // and what was last written can be taken back, for as long as its project is there
+    await press("instructions-claude-plan");
+    sent = [];
+    await press("instructions-claude-undo");
+    expect(changes()[0]).toEqual({ type: "ledger_undo", change_id: 77 });
+  });
+
+  test("an extension of Deckhand's has one switch, which says when a project has it otherwise", async () => {
+    await open("tools/Extensions & plugins");
+    const switches = (name: string) => named("Switch").filter((one) => one.args[0].includes(name)).length;
+    expect(named("SettingRow").map(({ args }) => args[1])).not.toContain("extension:model-rules"); // not among the others
+    expect([named("SettingRow").some(({ args }) => args[1] === "extension:x"), switches("model_rules")]).toEqual([true, 1]);
+    expect(ids()).not.toContain("pi_ext_model_rules-inherit");
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: REPLIES.catalog_list.tools.map((one) => ({ ...one, resolution: { ...one.resolution, on: false } })) };
+    await scope("1");
+    expect(last(named("SettingRow", "pi_ext_model_rules")[0], "description")).toContain("Off in One: set for this project");
+    await press("pi_ext_model_rules-inherit");
+    expect(changes()).toEqual([{ type: "catalog_set_activations", changes: ["1/extension:model-rules=inherit"] }]);
+  });
+
+  test("the tools are found by name, agent and state", async () => {
+    await open("tools");
+    const shown = () => named("SettingRow").map(({ args }) => args[0]).filter((id) => /^skill-\d$/.test(id));
+    const cut = (state: string, harness = "", words = "") => (view.filters.state.set_value(state), view.filters.harness.set_value(harness), view.finder.set_value(words), shown());
+    expect(cut("all")).toEqual(["skill-0", "skill-1", "skill-2", "skill-3"]);
+    expect(cut("all", "", "/s/draft")).toEqual(["skill-1"]);
+    expect(cut("archived")).toEqual(["skill-2"]);
+    expect(cut("review")).toEqual(["skill-0"]);
+    expect(cut("all", "codex")).not.toContain("skill-3"); // Claude Code's own
+    expect(cut("local")).toEqual([]);
+    expect(named("Text", "None that the filters leave.").length).toBeGreaterThan(0);
+    await press("tools-clear");
+    expect(shown()).toHaveLength(4);
+  });
+
+  test("one tool is followed through every project, and the projects are compared", async () => {
+    const of = (on: boolean, source: string, workspace: string) => ({ ...tool("skill:review", "skills", source).resolution, on, workspace, steps: [{ step: "workspace", outcome: "says so" }] });
+    const plain = REPLIES.catalog_list;
+    await open("tools");
+    await scope("1");
+    replies.catalog_list = { ...plain, trace: { in: [{ workspace: "", resolution: of(true, "global", "inherit") }, { workspace: "/code/one", resolution: of(false, "workspace", "off") }] } };
+    view.set(cx, { unfolded: "skill-0" });
+    sent = [];
+    await press("skill-0-trace");
+    expect(sent).toEqual([{ type: "catalog_list", project_id: 1, trace: "skill:review" }]);
+    expect(named("Text", "Why is it off in One?")).toHaveLength(1);
+    expect([1, 2].map((id) => last(named("Switch", `trace-${id}-on`)[0], "checked"))).toEqual([false, true]);
+    await flip("trace-2-on", false);
+    expect(changes()).toEqual([{ type: "catalog_set_activations", changes: ["2/skill:review=off"] }]);
+
+    const cell = (on: boolean, source: string) => ({ on, source });
+    replies.catalog_list = { ...plain, compare: { workspaces: ["", "/code/one"], tools: [{ id: "skill:review", global_on: true, differs: true, in: [cell(false, "workspace")] }, { id: "skill:draft", global_on: true, differs: false, in: [cell(true, "global")] }] } };
+    sent = [];
+    await press("tools-compare-go");
+    expect(sent).toEqual([{ type: "catalog_list", project_id: 1, compare: true }]);
+    const compared = () => named("SettingRow").filter(({ args }) => /^compare-\d/.test(args[0])).map((one) => [one.args[1], last(one, "description")]);
+    expect(compared()).toEqual([["skill:review", "Library: on · One: off (set for this project)"]]);
+    await flip("compare-differing-on", false);
+    expect(compared()).toHaveLength(2);
+    await press("tools-compare-go");
+    expect(compared()).toEqual([]);
+  });
+
+  test("what is made or copied is for the project that is chosen, not the one on screen", async () => {
+    await open("tools");
+    await scope("2"); // One is on screen
+    await press("skill-add");
+    expect(field("access").value()).toBe("here");
+    await fill({ name: "s", description: "d" });
+    view.set(cx, { unfolded: "skill-0" });
+    await press("skill-0-verify");
+    view.turn(cx, { tab: 3 });
+    await settle();
+    await press("profile-add");
+    await fill({ slug: "p" });
+    view.set(cx, { unfolded: "profile-0" });
+    await press("profile-0-clone");
+    await fill({ slug: "c" });
+    await press("native-0-adopt");
+    await fill({});
+    const where = { scope: "project", project_cwd: "/code/two" };
+    expect(changes()).toEqual([
+      expect.objectContaining({ type: "skill_write", op: "add", scope_projects: "/code/two" }),
+      { type: "skill_verify", name: "review", project_root: "/code/two" },
+      { type: "subagent_profile_create", slug: "p", template: "blank", ...where },
+      { type: "subagent_profile_clone", source_role: "worker", source_scope: "global", source_project_cwd: "", target_slug: "c", ...where },
+      { type: "subagent_adopt", source_path: "/n/helper.md", ...where, archive_native: true },
+    ]);
+    // it is not sent anywhere else when that project goes
+    await press("profile-add");
+    update({ workspaces: { ...CORE.workspaces, items: CORE.workspaces.items.slice(0, 1) } });
+    sent = [];
+    await fill({ slug: "q" });
+    expect([changes(), toasts.at(-1)?.[1]]).toEqual([[], "warning"]);
+  });
+
+  test("a skill goes to the projects that are ticked, and none ticked is no answer", async () => {
+    await open("tools");
+    view.set(cx, { unfolded: "skill-0" });
+    await press("skill-0-share");
+    field("access").set_value("some");
+    expect(view.missing()).toContain("tick one or more");
+    await fill({ projects: "/code/one\n/code/two", every: "some", harnesses: "pi" });
+    expect(changes().at(-1)).toEqual({ type: "skill_set_scope", name: "review", harnesses: "pi", projects: "/code/one,/code/two", expected_version: 3, expected_path: EDIT.path, expected_hash: "h" });
+    // the boxes are what sets them
+    await press("skill-0-share");
+    field("access").set_value("some");
+    last(named("Checkbox", "tick-projects-1")[0], "on_change")(true, cx);
+    expect(field("projects").value()).toBe("/code/two");
+  });
+
+  test("a skill is archived after a question, and one an agent hides stays listed", async () => {
+    await open("tools");
+    view.set(cx, { unfolded: "skill-0" });
+    await press("skill-0-archive");
+    expect(changes()).toEqual([]);
+    await sure();
+    expect(changes()).toEqual([{ type: "skill_write", op: "archive", name: "review", expected_version: 3 }]);
+    update({ settings: { ...settings, skills: [settings.skills[0], { ...settings.skills[3], name: "review", enabled: false }] } });
+    expect(all(named("SettingRow", "skill-1")[0].args[2]).find(({ component }) => component === "StatusPill")!.args[1]).toBe("Deckhand's is used");
+    view.set(cx, { unfolded: "skill-1" });
+    replies.skill_adopt = { ...REPLIES.skill_adopt, slug: "review", conflict: true };
+    await press("skill-1-adopt");
+    expect(field("name").value()).toBe("review-imported");
+    field("name").set_value("review");
+    expect(view.missing()).toContain("taken");
+  });
+
+  test("a subagent's models, other providers, tools it may not use and projects", async () => {
+    await open("tools/Subagents");
+    view.set(cx, { unfolded: "profile-0" });
+    await press("profile-0-edit");
+    await fill({ cross_provider: "yes", fallback_models: "a/x, b/y", exclude_tools: "bash", access: "some", projects: "/code/two" });
+    expect(changes().at(-1)).toMatchObject({ type: "subagent_profile_set", cross_provider: true, fallback_models: ["a/x", "b/y"], exclude_tools: ["bash"], projects: ["/code/two"] });
+    expect(Object.keys(changes().at(-1))).not.toContain("harnesses"); // what was not touched is not sent
+    await press("profile-0-model");
+    await fill({ model: "a/model" });
+    expect(changes().at(-1)).toEqual({ type: "subagent_profile_set", role: "worker", scope: "global", project_cwd: "", model: "a/model", expected_hash: "h1", expected_path: PROFILE.path });
+    update({ settings: { ...settings, subagent_native: [{ ...settings.subagent_native[0], already_in_deckhand: true }] } });
+    await press("native-0-adopt");
+    expect(field("slug").value()).toBe("helper-imported");
+    await fill({});
+    expect(changes().at(-1)).toMatchObject({ type: "subagent_adopt", slug: "helper-imported" });
+  });
+
+  test("memory is linked with the project on screen, by its name", async () => {
+    update({ workspaces: { ...CORE.workspaces, selected: 2 } });
+    await open("atlas/Memory");
+    expect(named("SettingsGroup", "Memory linked with One")).toHaveLength(1);
+    await flip("memory-2-linked", true);
+    expect(changes()).toEqual([{ type: "set_project_memory_link", project_id: 1, target_project_id: 2, linked: true }]);
+    onScreen(null);
+    expect(named("Switch", "memory-2-linked")).toEqual([]);
+  });
+
+  test("a grant is for the project on screen until another is chosen, and for none when that goes", async () => {
+    update({ tools: { ...CORE.tools, project: TWO } });
+    await open("safety/Agent access");
+    await press("grant-add");
+    expect(view.grantee.value()).toBe("2"); // not the first there is
+    await flip("grant-action-skill-on", true);
+    const create = () => named("Button", "grant-create")[0];
+    const stale = last(create(), "on_click");
+    update({ workspaces: { ...CORE.workspaces, items: CORE.workspaces.items.slice(0, 1) } });
+    expect([view.grantee.value(), last(create(), "disabled")]).toEqual(["0", true]);
+    stale({}, cx);
+    await settle();
+    expect([changes(), toasts.length]).toEqual([[], 1]);
+    view.grantee.set_value("1");
+    await press("grant-create");
+    expect(changes()).toEqual([{ type: "grant_create", harness: "pi", profile: "default", actions: ["skill"], targets: ["project:1"], duration: "until_revoked", created_from: "ui_action" }]);
+  });
+
+  test("Atlas's prompt is opened where the core has it", async () => {
+    await does("atlas", () => press("atlas-prompt-edit"), { type: "open_file", path: "/home/me/Deckhand/atlas/ATLAS.md" });
+  });
+
   test("safety: one level is the core's own command, which takes back the confirmations' own rules too", async () => {
     await does("safety", () => choose("permission-level", "Free"), { type: "set_permission_level", level: "free" });
     // also the level that is shown: the dials may differ, and the rules
     await does("safety", () => press("permission-level-all"), { type: "set_permission_level", level: "balanced" });
     await does("safety", () => choose("permission-level", "Balanced"), { type: "set_permission_level", level: "balanced" });
     await does("safety", () => choose("dial-mods-level", "Balanced"), { type: "set_safety_dial", area: "mods", level: "balanced" });
-    await does("safety", () => choose("confirm-delete-mode", "Never ask"), { type: "set_confirm_policy", caller: "control", class: "delete", mode: "auto" });
-    await does("safety", () => choose("close-shell-rule", "Always"), { type: "set_close_confirm", tab_kind: "shell", rule: "always" });
-    await does("safety", () => select("retention", "0"), { type: "set_memory_fts_retention", days: 0 });
-    await does("safety", () => save("max_cost", "2.5"), { type: "set_job_limits", max_cost: 2.5 });
-    await does("safety", () => save("loop_calls", "1"));
+    await does("safety/Confirmations", () => choose("confirm-delete-mode", "Never ask"), { type: "set_confirm_policy", caller: "control", class: "delete", mode: "auto" });
+    await does("safety/Confirmations", () => choose("close-shell-rule", "Always"), { type: "set_close_confirm", tab_kind: "shell", rule: "always" });
+    await does("atlas/Memory", () => select("retention", "0"), { type: "set_memory_fts_retention", days: 0 });
+    await does("atlas/Jobs", () => save("max_cost", "2.5"), { type: "set_job_limits", max_cost: 2.5 });
+    await does("atlas/Jobs", () => save("loop_calls", "1"));
     expect(toasts.at(-1)).toEqual(["Loop stop: Enter a whole number of 2 or more.", "danger"]);
-    await does("safety", () => save("day", "abc"));
+    await does("atlas/Jobs", () => save("day", "abc"));
     expect([view.edits.loop_calls.value(), view.edits.day.value()]).toEqual(["5", "5"]); // not what was typed
-    await does("safety", () => press("undo-last-go"), { type: "ledger_undo", change_id: 41 });
+    await does("safety/Undo history", () => press("undo-last-go"), { type: "ledger_undo", change_id: 41 });
   });
 
   test("tools: the library's choice, a project's own, and back to the library's", async () => {
@@ -825,7 +1260,7 @@ describe("what is changed", () => {
   const setupsOf = async (project: string) => {
     await open("tools");
     await scope(project);
-    view.set(cx, { tab: TABS.indexOf("Project setups") });
+    view.set(cx, { tab: TABS.tools.indexOf("Project setups") });
     await settle();
     sent = [];
   };
@@ -916,7 +1351,7 @@ describe("what is changed", () => {
   });
 
   test("what an agent gets is read, and written when asked", async () => {
-    await open("harnesses");
+    await open("instructions");
     await press("instructions-claude-plan");
     for (const text of ["Claude Code in One reads, in this order:", "Both name a style", "Be kind."]) expect([text, named("Text", text).length]).toEqual([text, 1]);
     replies.instruction_plan = { ...REPLIES.instruction_plan, targets: [{ status: "failed", error: "read-only disk" }] };
@@ -929,7 +1364,7 @@ describe("what is changed", () => {
   });
 
   test("an agent's own file is copied in as it was read, for all or for that agent", async () => {
-    await open("harnesses");
+    await open("instructions");
     await press("instructions-claude-plan");
     sent = [];
     await press("instructions-native-0-global");
@@ -945,12 +1380,9 @@ describe("what is changed", () => {
     expect(changes().at(-1).type).toBe("instruction_plan"); // read again
   });
 
-  const onScreen = (project: any) => update({ tools: { ...now.tools, project } });
-  const TWO = { id: 2, label: "Two", harness: "claude" };
-
   test("what an agent gets is of the project on screen, not of the one the sidebar has selected", async () => {
     update({ workspaces: { ...CORE.workspaces, selected: 2 } });
-    await open("harnesses");
+    await open("instructions");
     await press("instructions-claude-plan");
     await press("instructions-claude-write");
     const about = { type: "instruction_plan", project_id: 1, harness: "claude" };
@@ -965,7 +1397,7 @@ describe("what is changed", () => {
   });
 
   test("a plan goes with its project, and nothing is written or copied in from it after that", async () => {
-    await open("harnesses");
+    await open("instructions");
     await press("instructions-claude-plan");
     const click = (id: string) => last(named("Button", id)[0], "on_click");
     const stale = ["write", "native-0-global"].map((id) => click(id === "write" ? "instructions-claude-write" : `instructions-${id}`));
@@ -986,7 +1418,7 @@ describe("what is changed", () => {
   });
 
   test("a file is not copied in once another project is on screen", async () => {
-    await open("harnesses");
+    await open("instructions");
     await press("instructions-claude-plan");
     const late = hold("instructions_adopt");
     await press("instructions-native-0-own");
@@ -1009,7 +1441,7 @@ describe("what is changed", () => {
     const DISABLED = { "0": local.filter((id) => !id.endsWith("-inherit")), "1": local };
     for (const scope of ["0", "1"] as const) {
       const off = new Set<string>();
-      for (let tab = 0; tab < TABS.length; tab++) {
+      for (let tab = 0; tab < TABS.tools.length; tab++) {
         for (const paused of [false, true]) {
           const show = async () => {
             await start({ ...CORE, settings: { ...settings, can_manage_tools: false, safety: { ...settings.safety, mods_paused: paused } } });
@@ -1052,10 +1484,11 @@ describe("what is changed", () => {
   });
 
   test("what an agent may change is named, as the core names it", async () => {
-    await open("safety");
+    await open("safety/Agent access");
     const said = (id: string) => named("SettingRow", id)[0];
     expect(last(said("grant-0"), "description")).toContain("Skills, Themes · One, File /etc/a:b, Project 99 · ");
     expect(said("saves-0").args[1]).toBe("Skill review");
+    expect(last(said("saves-0"), "description")).toStartWith("pi · default · 2 saves"); // of grant 7, whose they are
     expect(JSON.stringify(draw().map(({ args }) => args.filter((arg) => typeof arg === "string")))).not.toContain("undefined");
   });
 
@@ -1063,7 +1496,7 @@ describe("what is changed", () => {
     const core = (path: string) => read(`../../src/core/${path}`);
     // `update_bar`: whose tabs can be restarted onto a newer version
     const updates = ["claude", "codex", "copilot"].filter((id) => core(`harness_${id}.odin`).includes("update_bar = true"));
-    await open("harnesses");
+    await open("harnesses/pi");
     for (const { id } of settings.harnesses) {
       view.set(cx, { harness: id });
       expect([id, ids().filter((id) => id.endsWith("-restart-go"))]).toEqual([id, id === "pi" || updates.includes(id) ? [`${id}-restart-go`] : []]);
@@ -1074,6 +1507,7 @@ describe("what is changed", () => {
     expect(changes()).toEqual([{ type: "claude_restart_changed", harness: "claude", update: true }]);
 
     const refused = core("harness_overlay.odin").match(/if c\.harness != \.(\w+) && c\.harness != \.(\w+) && c\.harness != \.(\w+) \{/)!;
+    await open("harnesses/rules");
     await press("overlay-add");
     expect(field("harness").options.map(({ value }: any) => value).sort()).toEqual(refused.slice(1).map((name) => name.toLowerCase()).sort());
   });
@@ -1084,9 +1518,11 @@ describe("what is changed", () => {
     expect(named("SettingRow", "mcp-0")[0].args[1]).toBe("docs");
     await press("mcp-claude-add");
     expect(copied).toEqual(["claude mcp add --scope user <name> -- <command>"]);
-    await press("mcp-claude-open");
-    expect(ran).toEqual(["edit_claude_settings"]);
     expect(changes()).toEqual([]);
+    expect(ids()).not.toContain("mcp-0-open"); // "user" is no file
+    update({ settings: { ...settings, mcp_servers: [{ ...settings.mcp_servers[0], origin: "/home/me/.claude.json" }] } });
+    await press("mcp-0-open");
+    expect([changes(), view.shell.is_open()]).toEqual([[{ type: "open_file", path: "/home/me/.claude.json" }], false]);
   });
 
   test("a skill is saved over the file that was read, and only over it", async () => {
@@ -1112,17 +1548,51 @@ describe("what is changed", () => {
     await does("web", () => save("web_listen", " 127.0.0.1:7433 "), { type: "set_web_listen", address: "127.0.0.1:7433" });
     await does("web", () => press("web-pair-go"), { type: "web_pair" });
     expect(named("Text", "ABC-123")).toHaveLength(1);
+    expect(named("StatusPill").map((one) => one.args[1])).toContain("5:00 left");
     expect(sent.some((one) => JSON.stringify(one).includes("ABC-123"))).toBe(false);
     await open("web");
     await press("device-0-revoke");
     expect(changes()).toEqual([]); // asked first
     await sure();
     expect(changes()).toEqual([{ type: "web_revoke", id: "d1" }]);
-    await does("web", async () => (await press("machine-add"), fill({ target: "me@box" })), { type: "machine_add", target: "me@box" });
+    await does("web/Machines", async () => (await press("machine-add"), fill({ target: "me@box" })), { type: "machine_add", target: "me@box" });
     expect(machineCommand({ no: 1, action: "Cancel" })).toEqual({ type: "machine_install", no: 1, cancel: true });
     expect(["Cancel", "Install…", "Update", "Retry", "Log in…", "Keep running…", "Connect", "Take back", "Try again", ""].map((action) => machineCommand({ no: 1, action, status: "offline" })?.type)).toEqual([
       "machine_install", "machine_install", "machine_install", "machine_install", "machine_login", "machine_linger", "machine_connect", "machine_connect", "machine_connect", undefined,
     ]);
+  });
+
+  test("a pairing code goes when it is over: too late, used, or web access is off", async () => {
+    const code = () => named("Text", "ABC-123").length;
+    const shown = async () => {
+      await start();
+      await open("web");
+      await press("web-pair-go");
+      expect([code(), timers.length]).toEqual([1, 1]);
+    };
+    await shown();
+    timers[0].run(); // a second on
+    expect([code(), timers.length]).toEqual([1, 1]);
+    view.pairing.ends = Date.now();
+    timers[0].run();
+    expect([code(), timers.length, named("Text", "The code has expired. Show a new one.").length]).toEqual([0, 0, 1]);
+    for (const [web, said] of [[{ devices: [...settings.web.devices, { id: "d2", name: "Tablet" }] }, "Tablet is paired. The code cannot be used again."], [{ enabled: false, listening: false }, "Web access is off, so the code no longer works."]] as const) {
+      await shown();
+      update({ settings: { ...settings, web: { ...settings.web, ...web } } });
+      expect([code(), named("Text", said).length]).toEqual([0, 1]);
+      timers[0]?.run();
+      expect(timers).toEqual([]); // nothing counts any more
+    }
+  });
+
+  test("machines that are off are said to be, and nothing is offered for them", async () => {
+    await open("web/Machines");
+    expect(ids().filter((id) => /^machine-\d-/.test(id)).length).toBeGreaterThan(5);
+    update({ settings: { ...settings, machines: { ...settings.machines, enabled: false } } });
+    expect(ids().filter((id) => /^machine-\d-/.test(id))).toEqual([]);
+    expect(named("SettingRow", "machine-1")).toHaveLength(1); // still on the list
+    expect(last(named("Button", "machine-add")[0], "disabled")).toBe(true);
+    expect(named("Text").some(({ args }) => String(args[0]).startsWith("Machines are off, so Deckhand connects to none of them. 3 machines stay"))).toBe(true);
   });
 
   test("a pairing code goes with the page", async () => {
@@ -1137,12 +1607,13 @@ describe("what is changed", () => {
     await does("alerts", () => flip("bell-errors-on", false), { type: "set_notifications", errors: false });
     await does("alerts", () => choose("os-jobs-when", "Always"), { type: "set_notifications", macos: { jobs: "always" } });
     await does("alerts", () => select("sound_waiting", "tink"), { type: "set_notifications", sound: { waiting: "tink" } });
-    await does("alerts", () => press("update-check"), { type: "update_check" });
-    await does("alerts", () => press("update-download"), { type: "update_download" });
-    await does("alerts", () => flip("update_checks-switch", false), { type: "set_update_check", on: false });
+    await does("alerts/Updates", () => press("update-check"), { type: "update_check" });
+    await does("alerts/Updates", () => press("update-download"), { type: "update_download" });
+    await does("alerts/Updates", () => flip("update_checks-switch", false), { type: "set_update_check", on: false });
     expect(ids()).not.toContain("update-install");
+    expect(named("StatusPill").map((one) => one.args[1])).toContain("Signed");
     update({ settings: { ...settings, updates: { ...settings.updates, phase: "ready" } } });
-    await does("alerts", () => press("update-install"), { type: "update_install" });
+    await does("alerts/Updates", () => press("update-install"), { type: "update_install" });
   });
 
   test("what the core refuses is said, and the controls go back to what is set", async () => {
@@ -1172,7 +1643,7 @@ describe("an answer that comes late", () => {
   };
   /** Everything that reads before it opens a form, and what it reads. */
   const FORMS: [string, any, string][] = [
-    ["harnesses", {}, "instructions-pi-edit"], ["tools", { unfolded: "skill-0" }, "skill-0-edit"], ["tools", { unfolded: "skill-0" }, "skill-0-share"],
+    ["instructions", {}, "instructions-pi-edit"], ["tools", { unfolded: "skill-0" }, "skill-0-edit"], ["tools", { unfolded: "skill-0" }, "skill-0-share"],
     ["tools", { unfolded: "skill-3" }, "skill-3-adopt"], ["tools", {}, "skills-adopt-all"], ["tools", { tab: 3, unfolded: "profile-0" }, "profile-0-edit"],
   ];
 
@@ -1227,6 +1698,7 @@ describe("an answer that comes late", () => {
     await press("skill-0-share");
     await second();
     expect(view.form.title).toBe("Who gets review");
+    field("every").set_value("some");
     field("harnesses").set_value("pi");
     await first();
     expect([view.form.title, field("harnesses").value()]).toEqual(["Who gets review", "pi"]);
@@ -1273,7 +1745,7 @@ describe("an answer that comes late", () => {
 
   test("does not replace the plan of the agent that was asked for after it, nor bring one back", async () => {
     const plan = (text: string) => ({ plans: [{ layers: [], conflicts: [], managed_text: text }] });
-    await open("harnesses");
+    await open("instructions");
     const [first, second, third] = [hold("instruction_plan"), hold("instruction_plan"), hold("instruction_plan")];
     await press("instructions-pi-plan");
     await press("instructions-claude-plan");
@@ -1318,7 +1790,7 @@ describe("an answer that comes late", () => {
 });
 
 describe("the forms", () => {
-  beforeEach(() => open("web"));
+  beforeEach(() => open("web/Machines"));
   const submit = () => named("FormModal", view.dialog)[0];
 
   test("ask before what was typed is lost, and cannot be sent half filled", async () => {
@@ -1348,10 +1820,76 @@ describe("the forms", () => {
   });
 });
 
+describe("the setup checklist", () => {
+  const setup = async (more: any = {}) => {
+    await start({ ...CORE, desk: {}, ui: { welcome_open: true }, ...more });
+    [watches, sent] = [[], []];
+    view = new Overlays();
+    view.init(undefined, cx);
+    await settle();
+    await settle();
+    expect(view.layers.welcome.is_open()).toBe(true);
+  };
+  const form = () => named("FormModal", view.layers.welcome)[0];
+  const submit = async () => (last(form(), "on_submit")(cx), await settle());
+  const buttons = () => ids().filter((id) => String(id).startsWith("setup-"));
+
+  test("opens without a command, and offers each agent what it needs", async () => {
+    await setup();
+    expect(sent).toEqual([]);
+    // pi is there; Claude Code is too old, Antigravity is missing, Copilot is still looked for, Codex only wants a sign-in
+    expect(buttons()).toEqual(["setup-check", "setup-copy-claude", "setup-install-agy", "setup-main-folder"]);
+    expect(named("Text", "Sign in on its own screen, in its first tab.")).toHaveLength(1);
+    await press("setup-install-agy");
+    expect(sent).toEqual([{ type: "install_agy" }]); // the core asks first
+    sent = [];
+    await press("setup-check");
+    expect(sent).toEqual([{ type: "rescan" }, { type: "set_focus", widget: "setup" }]);
+  });
+
+  test("copies the command to install or to update one, and runs none", async () => {
+    await setup();
+    replies.get_state = { focus: { agents: [{ id: "claude", command: "claude update" }] } };
+    await press("setup-copy-claude");
+    expect([copied, sent]).toEqual([["claude update"], [{ type: "get_state" }]]); // the core knows how this one was installed
+    await setup({ settings: { ...settings, harnesses: ["pi", "claude", "codex", "copilot"].map((id) => harness(id, { installed: false, state: "missing" })) } });
+    const manifest = read("../../src/core/harness_manifest.odin") + read("../../src/core/codex.odin");
+    for (const id of ["pi", "claude", "codex", "copilot"]) {
+      copied = [];
+      await press(`setup-copy-${id}`);
+      expect([id, copied.length, manifest.includes(copied[0])]).toEqual([id, 1, true]);
+    }
+    expect(sent).toEqual([]);
+  });
+
+  test("sets the main folder, and then adds the project", async () => {
+    await setup();
+    expect(last(form(), "submit_disabled")).toBe(true);
+    view.mainFolder.set_value("~/Deckhand");
+    await press("setup-main-folder");
+    const home = { type: "set_home_dir", path: "~/Deckhand", create: true };
+    expect([sent, view.mainFolder.value(), view.layers.welcome.is_open()]).toEqual([[home], "", true]);
+    // both that were typed and not saved, in their order; when the first is refused nothing is lost
+    view.mainFolder.set_value("~/Deckhand");
+    view.welcomeFolder.set_value("/code/one");
+    replies.set_home_dir = { ok: false, error: "no such folder" };
+    sent = [];
+    await submit();
+    expect([sent, view.layers.welcome.is_open(), view.welcomeFolder.value()]).toEqual([[home], true, "/code/one"]);
+    replies.set_home_dir = {};
+    replies.add_project = { created_id: 1 };
+    sent = [];
+    await submit();
+    expect([sent, view.layers.welcome.is_open()]).toEqual([[home, { type: "add_project", cwd: "/code/one" }], false]);
+  });
+});
+
 /** What only Deckhand's own prompt sends (`refusal` in `window/src/host.rs`). */
 const NEVER = [...read("../src/host.rs").match(/if matches!\(\s*kind,([^)]+)\)/s)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
 const UNRELEASED = new Map<string, Map<string, boolean>>();
+/** Arguments the core takes and its list of commands leaves out (`command_harness` in `src/core/harness.odin`). */
+const UNLISTED: Record<string, string[]> = { new_claude_session: ["harness"] };
 
 test("what the panel sends that has no type yet is the core's, and approving a mod is not in it", () => {
   expect(NEVER).toEqual(expect.arrayContaining(["mod_approve", "mod_propose"]));
@@ -1360,6 +1898,8 @@ test("what the panel sends that has no type yet is the core's, and approving a m
     expect(read("../../src/core/command_table.odin")).toContain(`{type = "${type}", args = "${[...args.keys()].join(", ")}"`);
     expect([type, COMMANDS.has(type)]).toEqual([type, false]);
   }
+  expect(read("../../src/core/harness.odin")).toMatch(/case New_Claude_Session: +return c\.harness, true/);
+  for (const [type, args] of Object.entries(UNLISTED)) for (const arg of args) expect([type, arg, COMMANDS.get(type)!.has(arg)]).toEqual([type, arg, false]); // or it goes from here
 });
 
 test("whatever is pressed, on any page, is a command the core has, with its arguments", async () => {
@@ -1370,13 +1910,13 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
       expect(NEVER).not.toContain(type);
       const known = COMMANDS.get(type) ?? UNRELEASED.get(type);
       expect([type, Boolean(known)]).toEqual([type, true]);
-      expect([type, Object.keys(args).filter((arg) => !known!.has(arg)), [...known!].filter(([arg, needed]) => needed && args[arg] === undefined).map(([arg]) => arg)]).toEqual([type, [], []]);
+      expect([type, Object.keys(args).filter((arg) => !known!.has(arg) && !UNLISTED[type]?.includes(arg)), [...known!].filter(([arg, needed]) => needed && args[arg] === undefined).map(([arg]) => arg)]).toEqual([type, [], []]);
       expect([type, "confirm" in args, "confirm_token" in args]).toEqual([type, false, false]); // the window's own to send
     }
     for (const id of ran) expect([id, ACTIONS.has(id)]).toEqual([id, true]);
     [sent, ran] = [[], []];
   };
-  const given: Record<string, (one: Drawn) => any[]> = { on_click: () => [{}, cx], on_change: (one) => [one.component === "Select" ? "1" : true, cx], on_select: (one) => [one.component === "SettingsShell" ? "web" : 1, cx], on_save: () => ["5", cx], on_confirm: () => [cx], on_submit: () => [cx] };
+  const given: Record<string, (one: Drawn) => any[]> = { on_click: () => [{}, cx], on_change: (one) => [one.component === "Select" ? "1" : true, cx], on_select: () => [1, cx], on_save: () => ["5", cx], on_confirm: () => [cx], on_submit: () => [cx] };
 
   for (const scope of ["0", "1", "2"]) { // the second project has a setup
     for (const [, show] of SCENES) {
@@ -1385,6 +1925,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
           await start();
           await open();
           view.scope.set_value(scope);
+          view.grantee.set_value("1");
           show();
           view.refresh();
           await settle();
@@ -1417,14 +1958,14 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
   }
   // each of these is somewhere to be pressed
   for (const type of [
-    "set_theme", "set_appearance", "set_text_size", "set_terminal_text_size", "set_reduce_motion", "set_dim_panes", "set_layout", "open_workspace", "set_home_dir", "set_folder", "setup_sheet", "set_keep_sessions", "set_separate_core", "set_tidy_projects",
+    "set_theme", "set_appearance", "set_text_size", "set_terminal_text_size", "set_reduce_motion", "set_dim_panes", "set_layout", "open_workspace", "set_home_dir", "set_folder", "setup_sheet", "set_keep_sessions", "set_tidy_projects",
     "set_pi_path", "set_harness_model", "set_harness_flags", "set_claude_default_flags", "set_claude_usage", "set_project_harness", "reset_project_harnesses", "add_claude_account", "rename_claude_account", "set_claude_account_default", "remove_claude_account",
     "add_antigravity_account", "rename_antigravity_account", "set_antigravity_account_default", "remove_antigravity_account", "install_agy", "harness_overlay_set", "harness_overlay_approve", "harness_overlay_remove", "instructions_set", "set_agent_name", "set_agent_model",
     "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink", "instruction_plan", "instructions_adopt", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
     "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
     "set_permission_level", "set_safety_dial", "set_confirm_policy", "set_close_confirm", "set_job_limits", "jobs_pause", "set_memory_fts_retention", "set_project_memory_link", "set_atlas_learns", "set_prompt_recall", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
     "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable", "machine_add", "machine_connect", "machine_install", "machine_login", "machine_open_page", "machine_rename", "machine_remove",
-    "set_notifications", "set_notify", "update_check", "update_download", "update_later", "update_skip", "set_update_check",
+    "new_claude_session", "new_chat", "open_file", "create_file", "reveal_in_finder", "copy_control_token", "set_notifications", "set_notify", "update_check", "update_download", "update_later", "update_skip", "set_update_check",
   ])
     expect([type, types.has(type)]).toEqual([type, true]);
 }, 60_000);
@@ -1449,8 +1990,20 @@ describe("what is worked out", () => {
     expect([stepText(9, -1), stepText(28, 1), stepText(14, -1)]).toEqual([0, 28, 13]);
   });
 
-  test("every setting of the core has a page, and only a page is one", () => {
-    for (const { id } of REGISTRY) expect([id, PAGES.some(([page]: string[]) => page === pageOf(id))]).toEqual([id, true]);
-    expect([pageOf("web"), pageOf("nothing"), pageOf("")]).toEqual(["web", undefined, undefined]);
+  test("every setting of the core has a place, and only a page or a setting is one", () => {
+    for (const { id } of REGISTRY) expect([id, PAGES.some(([page]: string[]) => page === placeFor(id)?.page)]).toEqual([id, true]);
+    expect([placeFor("web"), placeFor("codex_accounts"), placeFor("job_limits"), placeFor("nothing"), placeFor("")]).toEqual([{ page: "web", tab: undefined }, { page: "harnesses", tab: "codex" }, { page: "atlas", tab: 2 }, undefined, undefined]);
+    for (const [id, place] of MORE) expect([id, PAGES.some(([page]: string[]) => page === place.split(".")[0])]).toEqual([id, true]);
+    expect(new Set(MORE.map(([id]: string[]) => id)).size).toBe(MORE.length);
+  });
+
+  test("a search has the exact name first, and letters in their order only when no words match", () => {
+    const all = index(settings.items);
+    const labels = (query: string) => search(all, query).map(({ label }: any) => label);
+    expect(labels("kit gallery")[0]).toBe("Kit Gallery");
+    expect(labels("appearance")[0]).toBe("Appearance");
+    expect(labels("kt gllry")).toEqual(["Kit Gallery"]);
+    expect([labels("  "), labels("zzzq")]).toEqual([[], []]);
+    expect(labels("a").length).toBeLessThanOrEqual(40);
   });
 });

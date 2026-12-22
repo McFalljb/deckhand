@@ -1,11 +1,10 @@
-// Safety, Confirmations & Limits: what agents may do by themselves, when Deckhand asks, what a job may
-// cost, what is remembered, and the way back from a change.
+// Safety & Agent Access: what agents may do by themselves, when Deckhand asks, who was given leave to do
+// what, and the way back from a change.
 
-import { InlineEditRow, Select } from "deckhand-ui";
+import { Select } from "deckhand-ui";
 import { run, toast } from "deckhand";
-import { CALLERS, CLASSES, HARNESSES, LIMITS, facts, harnessName, plural, readLimit, titled, when } from "./model.js";
-import { beside, button, group, note, pick, pill, row, said, toggle, wide } from "./parts.js";
-import { setting } from "./switches.js";
+import { CALLERS, CLASSES, HARNESSES, TABS, facts, harnessName, nameOf, plural, titled, when } from "./model.js";
+import { beside, button, group, note, parts, pick, pill, row, said, spot, toggle, wide } from "./parts.js";
 
 const LEVELS = [["strict", "Strict"], ["balanced", "Balanced"], ["free", "Free"]];
 const DIALS = [["mods", "Mods", "Scripts that add to Deckhand."], ["atlas_memory", "Memory", "What agents write down for later."], ["atlas_skills", "Skills", "What agents write in the library."]];
@@ -61,7 +60,7 @@ function confirmations(v) {
       "When Deckhand asks you",
       "Before an agent or a script does one of these.",
       policy.length === 0 && said("Shown only at the Mac that Deckhand runs on."),
-      policy.length > 0 && row("confirm-caller", "Asked by", custom > 0 ? `${plural(custom, "rule")} of your own.` : "As the permission level says.", pick("confirm-caller-pick", Object.entries(CALLERS), caller, (caller, cx) => v.set(cx, { caller }))),
+      policy.length > 0 && row("confirm_policy", "Asked by", custom > 0 ? `${plural(custom, "rule")} of your own.` : "As the permission level says.", pick("confirm-caller-pick", Object.entries(CALLERS), caller, (caller, cx) => v.set(cx, { caller }))),
       policy.filter((rule) => rule.caller === caller).map((rule) =>
         row(`confirm-${rule.class}`, CLASSES[rule.class] ?? titled(rule.class), "", pick(`confirm-${rule.class}-mode`, MODES, rule.mode, (mode, cx) => v.do(cx, { type: "set_confirm_policy", caller, class: rule.class, mode }))),
       ),
@@ -70,43 +69,12 @@ function confirmations(v) {
       group(
         "When you close a tab",
         "Whether Deckhand asks first.",
-        closing.map(({ tab_kind, rule }) => row(`close-${tab_kind}`, titled(tab_kind), "", pick(`close-${tab_kind}-rule`, RULES, rule, (rule, cx) => v.do(cx, { type: "set_close_confirm", tab_kind, rule })))),
+        closing.map(({ tab_kind, rule }, i) => {
+          const one = row(`close-${tab_kind}`, titled(tab_kind), "", pick(`close-${tab_kind}-rule`, RULES, rule, (rule, cx) => v.do(cx, { type: "set_close_confirm", tab_kind, rule })));
+          return i === 0 ? spot("confirm_close", one) : one;
+        }),
       ),
   ];
-}
-
-/** Saves a limit that was edited, or says why it cannot be that. */
-function saveLimit(v, cx, id, text) {
-  const [number, problem] = readLimit(id, text);
-  if (problem) {
-    toast(`${LIMITS[id][0]}: ${problem}`, "danger");
-    v.edits[id].set_value(String(v.s.job_limits?.[id] ?? "")); // the row shows what was typed as if it were saved
-  } else v.do(cx, { type: "set_job_limits", [id]: number });
-}
-
-const limits = (v) =>
-  group(
-    "Job limits",
-    "For the jobs that set none of their own. 0 is no limit.",
-    setting(v, "jobs_paused", { label: "Pause every job" }),
-    Object.entries(LIMITS).map(([id, [, unit]]) => wide(InlineEditRow.new(v.edits[id]).on_save((text, cx) => saveLimit(v, cx, id, text)), note(unit))),
-    row("jobs-show", "Jobs", "Their schedules, runs and costs.", button("jobs-open", "Show jobs", () => (v.leave(), run("show_jobs")))),
-  );
-
-function memory(v) {
-  const linked = v.s.memory_projects ?? [];
-  const here = v.selected.value;
-  return group(
-    "Memory",
-    "",
-    setting(v, "atlas_learns"),
-    setting(v, "prompt_recall_enabled"),
-    row("memory_fts_retention_days", "Keep what can be searched", "Of past sessions.", Select.new(v.selects.retention).label("Keep what can be searched").w(140).on_change((days, cx) => v.do(cx, { type: "set_memory_fts_retention", days: Number(days) }))),
-    here > 0 &&
-      linked.map(({ id, label, linked }) =>
-        row(`memory-${id}`, label, "Its memory is read in the project on screen too.", toggle(`memory-${id}-linked`, linked, (linked, cx) => v.do(cx, { type: "set_project_memory_link", project_id: here, target_project_id: id, linked }))),
-      ),
-  );
 }
 
 // ---- agent access ----
@@ -115,7 +83,7 @@ function memory(v) {
 function goal(target, v) {
   const [, kind, id] = /^([^:]*):?(.*)$/s.exec(String(target ?? ""));
   const project = kind === "project" && v.localProjects().find((project) => String(project.id) === id);
-  return project ? project.label || project.name : `${titled(kind)} ${id}`.trim() || "Not said";
+  return project ? nameOf(project) : `${titled(kind)} ${id}`.trim() || "Not said";
 }
 
 function grantRow(v, grant, i) {
@@ -142,39 +110,48 @@ function grantRow(v, grant, i) {
   ];
 }
 
-/** The switches of a new grant. */
+/** The switches of a new grant: for the project on screen, unless another is chosen. One that is gone is not replaced by another. */
 function granting(v) {
   const now = v.granting;
-  const project = v.localProjects().find(({ id }) => id === now.project) ?? v.localProjects()[0];
+  const project = v.projectOf(Number(v.grantee.value() || 0));
   const change = (cx, fields) => v.set(cx, { granting: { ...now, ...fields } });
   return group(
     "New grant",
     "The agent can change these in one project without asking, until you revoke it.",
     row("grant-agent", "Agent", "", pick("grant-agent-pick", Object.entries(HARNESSES).map(([id, { name }]) => [id, name]), now.harness, (harness, cx) => change(cx, { harness }))),
-    row(
-      "grant-project",
-      "Project",
-      project ? project.label || project.name : "Add a project first.",
-      button("grant-project-next", "Another project", (cx) => change(cx, { project: v.localProjects()[(v.localProjects().indexOf(project) + 1) % v.localProjects().length].id }), { variant: "ghost", disabled: v.localProjects().length < 2 }),
-    ),
+    row("grant-project", "Project", project ? project.cwd : "Choose the project it is for.", Select.new(v.grantee).label("Project of the grant").w(240).on_change((_, cx) => cx.notify())),
     Object.entries(ACTIONS).map(([action, label]) => row(`grant-action-${action}`, label, "", toggle(`grant-action-${action}-on`, now.actions.includes(action), (on, cx) => change(cx, { actions: on ? [...now.actions, action] : now.actions.filter((own) => own !== action) })))),
     row(
       "grant-go",
       now.actions.length > 0 ? plural(now.actions.length, "kind of change", "kinds of change") : "Choose what it may change.",
-      "",
+      project ? `In ${project.name}` : "",
       beside(
         button("grant-cancel", "Cancel", (cx) => v.set(cx, { granting: null }), { variant: "ghost" }),
         button(
           "grant-create",
           "Grant",
           (cx) =>
-            v.do(cx, { type: "grant_create", harness: now.harness, profile: "default", actions: now.actions, targets: [`project:${project.id}`], duration: "until_revoked", created_from: "ui_action" }, (_, cx) => v.set(cx, { granting: null })),
-          { disabled: now.actions.length === 0 || !project },
+            v.projectOf(project.id)
+              ? v.do(cx, { type: "grant_create", harness: now.harness, profile: "default", actions: now.actions, targets: [`project:${project.id}`], duration: "until_revoked", created_from: "ui_action" }, (_, cx) => v.set(cx, { granting: null }))
+              : toast("That project is gone: choose another", "warning"),
+          { variant: "primary", disabled: now.actions.length === 0 || !project },
         ),
       ),
     ),
   );
 }
+
+/** Starts a grant for the project on screen. */
+const newGrant = (v, cx) => {
+  v.grantee.set_value(String(v.projectOf(v.planTarget.id)?.id ?? 0));
+  v.set(cx, { granting: { harness: "pi", actions: [] } });
+};
+
+/** Whose saves a group is of: the agent of its grant, which may have been revoked since. */
+const author = (saves, grants) => {
+  const agent = grants.find(({ id }) => id === saves.grant)?.agent;
+  return agent ? facts(harnessName(agent.harness), agent.profile) : `Grant ${saves.grant}, revoked`;
+};
 
 function access(v) {
   const { grants = [], groups = [], propose_only: proposes = [], error } = v.access ?? {};
@@ -186,7 +163,7 @@ function access(v) {
       grants.length === 0 && said("No agent has been given access."),
       grants.map((grant, i) => grantRow(v, grant, i)),
       proposes.length > 0 && said(`Agents only propose: ${proposes.map(titled).join(", ")}.`),
-      !v.granting && row("grant-new", "Give access", "", button("grant-add", "New grant…", (cx) => v.set(cx, { granting: { harness: "pi", actions: [], project: 0 } }))),
+      !v.granting && row("grant-new", "Give access", "", button("grant-add", "New grant…", (cx) => newGrant(v, cx))),
     ),
     v.granting && granting(v),
     groups.length > 0 &&
@@ -197,7 +174,7 @@ function access(v) {
           row(
             `saves-${i}`,
             goal(saves.target, v),
-            facts(plural(saves.commits, "save"), when(saves.last_ts)),
+            facts(author(saves, grants), plural(saves.commits, "save"), when(saves.last_ts)),
             saves.state === "undone" ? pill(["neutral", "Undone"]) : button(`saves-${i}-undo`, "Undo", (cx) => v.do(cx, { type: "grant_undo_group", group: saves.id })),
           ),
         ),
@@ -207,7 +184,7 @@ function access(v) {
 
 // ---- the way back ----
 
-const RECENT = 8;
+const RECENT = 12;
 
 function history(v) {
   const undo = v.s.undo ?? {};
@@ -223,12 +200,10 @@ function history(v) {
   );
 }
 
+const token = (v) =>
+  group("Scripts", "", row("control_token", "Copy a control token", "For scripts that use deckhand --ctl. It goes to the clipboard and is not shown.", button("control-token-copy", "Copy token", (cx) => v.do(cx, { type: "copy_control_token" }, () => toast("Copied", "success")))));
+
 export const safety = (v) => [
-  permissions(v),
-  confirmations(v),
-  access(v),
-  limits(v),
-  memory(v),
-  group("Scripts", "", row("control_token", "Copy a control token", "For scripts that use deckhand --ctl. It goes to the clipboard and is not shown.", button("control-token-copy", "Copy token", (cx) => v.do(cx, { type: "copy_control_token" }, () => toast("Copied", "success"))))),
-  history(v),
+  parts("safety-kinds", TABS.safety, v.tab, (tab, cx) => v.turn(cx, { tab })),
+  [(v) => [permissions(v), token(v)], confirmations, access, (v) => [history(v)]][v.tab](v),
 ];

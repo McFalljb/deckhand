@@ -1,8 +1,8 @@
 // The settings that are on or off: the command each sends, and where it is read when the core shows it
 // more directly than in its registry.
 
-import { row, toggle } from "./parts.js";
-import { titled } from "./model.js";
+import { facts, titled } from "./model.js";
+import { beside, row, toggle } from "./parts.js";
 
 /** @typedef {import("deckhand").Command} Command */
 
@@ -14,7 +14,6 @@ const SWITCHES = {
   reduce_motion: [(on) => ({ type: "set_reduce_motion", on }), (s) => s.reduce_motion],
   dim_panes: [(on) => ({ type: "set_dim_panes", on }), (s) => (s.dim_panes_off === undefined ? undefined : !s.dim_panes_off)],
   keep_sessions: [(on) => ({ type: "set_keep_sessions", on })],
-  separate_core: [(on) => ({ type: "set_separate_core", on })],
   tidy_projects: [(on) => ({ type: "set_tidy_projects", on })],
   claude_skip_permissions: [(on) => ({ type: "set_claude_default_flags", harness: "claude", skip_permissions: on })],
   codex_full_access: [(on) => ({ type: "set_claude_default_flags", harness: "codex", skip_permissions: on })],
@@ -39,11 +38,12 @@ const SWITCHES = {
   update_checks: [(on) => ({ type: "set_update_check", on }), (s) => (s.updates?.checks_off === undefined ? undefined : !s.updates.checks_off)],
 };
 
-/** A setting that is on or off, in the registry's words unless others are given. */
-export function setting(v, id, { label, hint, disabled = false } = /** @type {{ label?: string, hint?: string, disabled?: boolean }} */ ({})) {
+/** A setting that is on or off, in the registry's words unless others are given. `source`: what decided it, after its hint. */
+export function setting(v, id, { label, hint, source = "", disabled = false, beside: more } = /** @type {{ label?: string, hint?: string, source?: string, disabled?: boolean, beside?: any }} */ ({})) {
   const [request, read] = SWITCHES[id];
   const item = v.item(id);
   const on = read?.(v.s) ?? item.value;
-  const applies = item.badge ? `${item.hint ? `${item.hint} · ` : ""}${item.badge}` : item.hint;
-  return row(id, label ?? item.label ?? titled(id), hint ?? applies, toggle(`${id}-switch`, on, (on, cx) => v.do(cx, request(on)), disabled));
+  const applies = facts(item.hint, item.badge);
+  const control = toggle(`${id}-switch`, on, (on, cx) => v.do(cx, request(on)), disabled);
+  return row(id, label ?? item.label ?? titled(id), facts(hint ?? applies, source), more ? beside(more, control) : control);
 }

@@ -254,7 +254,10 @@ export default class Work extends View {
     /** @type {import("./menu.js").Item[]} */
     const items = canArrange(session) ? [item("Pane", "split-right", "Split right", split("right")), item("Pane", "split-down", "Split down", split("down")), this.zoom(pane)] : [];
     if (tab?.kind === "browser" && tab.loading) items.push(item("Tab", "stop", "Stop loading", { type: "browser_stop", tab_id: tab.id }));
-    if (tab?.kind === "app") items.push(item("Tab", "restart-app", "Restart the app", { type: "app_restart", tab_id: tab.id }));
+    if (tab?.kind === "app") {
+      items.push(item("Tab", "restart-app", "Restart the app", { type: "app_restart", tab_id: tab.id }));
+      items.push(item("Tab", "inspect-app", "Show the app's boxes", { type: "app_inspect", tab_id: tab.id, on: true }));
+    }
     if (session.agent !== "files" && !session.home) items.push({ id: "handoff", label: "Hand off…", section: "Session", on: () => setUi({ handoff_open: true }) });
     if (agent) {
       const { label, command } = restartOf(session, agent);

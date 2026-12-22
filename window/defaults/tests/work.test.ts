@@ -926,14 +926,15 @@ describe("the header", () => {
     expect(took()).toEqual([{ type: "pi_restart", tab_id: 70, pick_model: true }]);
   });
 
-  test("a loading page is stopped and an app restarted", async () => {
+  test("a loading page is stopped, an app restarted and its boxes shown", async () => {
     await press("session-menu");
-    expect(offered().filter((id) => ["stop", "restart-app"].includes(id))).toEqual([]);
+    expect(offered().filter((id) => ["stop", "restart-app", "inspect-app"].includes(id))).toEqual([]);
     putTab(70, { kind: "browser", loading: true });
     await pick("session-menu", "stop");
     putTab(70, { kind: "app" });
     await pick("session-menu", "restart-app");
-    expect(took()).toEqual([{ type: "browser_stop", tab_id: 70 }, { type: "app_restart", tab_id: 70 }]);
+    await pick("session-menu", "inspect-app");
+    expect(took()).toEqual([{ type: "browser_stop", tab_id: 70 }, { type: "app_restart", tab_id: 70 }, { type: "app_inspect", tab_id: 70, on: true }]);
   });
 
   test("a rename goes to the session it was asked of", async () => {

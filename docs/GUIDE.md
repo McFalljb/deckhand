@@ -1470,12 +1470,13 @@ your previous tab.
   entries and press Enter to launch the selected app. To run a command you typed instead, choose
   **Run command** explicitly. It runs in the session's folder; its output goes to a log. Keys, clicks and the wheel go to the app while it is on
   screen and nothing else has the keyboard. A drag that starts in the app stays with it until
-  you release the button, even outside the tab. If the app exits, its last picture stays, dimmed,
-  under a bar with **Restart** and **Log**; if it stops drawing, the bar says "No frames for Ns",
-  or "not responding" with **Restart** and **Wait**. The bar's **Inspect** button (or **Inspect
-  app boxes** in the palette) draws the boxes the app reports (its entities, panels…) over it:
-  point at one to see its label, click one to write a comment on it for the agent ([Comments for
-  the agent](#comments-for-the-agent)). While Inspect is on, the mouse over the tab is Deckhand's; keys still go
+  you release the button, even outside the tab. While it runs, the app has all of the tab. If it
+  exits, its last picture stays, dimmed, under a bar with **Restart** and **Log**; if it stops
+  drawing, the bar says "No frames for Ns", or "not responding" with **Restart** and **Wait**.
+  **Show the app's boxes** in the title bar's **⋯** (or **Inspect app boxes** in the palette) draws
+  the boxes the app reports (its entities, panels…) over it: point at one to see its label, click
+  one to write a comment on it for the agent ([Comments for
+  the agent](#comments-for-the-agent)). Until **Stop inspecting**, the mouse over the tab is Deckhand's; keys still go
   to the app. Agents drive it with `app_call` (any method the app offers; they ask it
   with `tab.describe`), `app_input`, `app_events` and `app_screenshot` (see PROTOCOL.md).
 - **To open a Claude tab** (Claude Code in a terminal), pick **New Claude tab** in the **+**

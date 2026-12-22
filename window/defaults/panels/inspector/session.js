@@ -1,6 +1,6 @@
 // What is in front: the document, or the session with what its agents ask and run.
 
-import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRow, Row, Stack, StatusPill, Switch, Text } from "deckhand-ui";
+import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRow, Row, Stack, StatusPill, Text } from "deckhand-ui";
 import { run } from "deckhand";
 import { meter } from "./meter.js";
 import {
@@ -50,7 +50,7 @@ function document(view, { name, kind, dirty, open, unsaved }) {
       .child(
         Row.new()
           .spacing("sm")
-          .child(Icon.new(kind === "markdown" ? "book-open" : kind === "changes" ? "replace" : "file-text").size("sm").ink("muted"))
+          .child(Icon.new(kind === "markdown" ? "book-open" : "file-text").size("sm").ink("muted"))
           .child(Text.new(name).weight("medium").flex_1().min_w_0())
           .when(dirty, (el) => el.child(Badge.new("Modified").tone("accent"))),
       )
@@ -97,9 +97,6 @@ function tools(view) {
     ]),
   ];
 }
-
-/** Whether other agents may write to a tab. */
-export const muteSwitch = (view, tab, muted) => Switch.new(`mute-${tab}`).label("Mute peer messages").checked(muted).on_change((on) => void view.send(/** @type {any} */ ({ type: "peer_set_mute", tab_id: tab, muted: on }))); // (see peers.js)
 
 // ---- action items ----
 

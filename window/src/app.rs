@@ -988,9 +988,8 @@ impl DeckhandApp {
             let title = pane["title"].as_str().filter(|title| !title.is_empty()).unwrap_or(id).to_string();
             return self.command(&command, After::Type { text: host::command_line(pane), title }, cx);
         }
-        let mut ui = json!({ "mod_pane": { "mod": mod_id, "pane": id } });
+        let ui = json!({ "mod_pane": { "mod": mod_id, "pane": id } });
         if pane["placement"] == "split" {
-            ui["inspector_tab"] = "mods".into();
             self.command(&json!({ "type": "set_layout", "right_open": true }), After::Nothing, cx);
         } else {
             self.command(&json!({ "type": "set_page_detail", "page": "mods", "id": mod_id }), After::Nothing, cx);
@@ -3756,7 +3755,7 @@ mod link_tests {
         assert!(commands(&link.sent()).is_empty());
 
         assert_eq!(commands(&open(&mut cx, &panes[1])), [json!({ "type": "set_layout", "right_open": true })]);
-        assert_eq!((&ui(&cx)["mod_pane"], &ui(&cx)["inspector_tab"]), (&json!({ "mod": "tidy", "pane": "side" }), &json!("mods")));
+        assert_eq!(ui(&cx)["mod_pane"], json!({ "mod": "tidy", "pane": "side" }));
         assert_eq!(commands(&open(&mut cx, &panes[2])), [json!({ "type": "set_page_detail", "page": "mods", "id": "tidy" }), json!({ "type": "set_left_tab", "tab": "mods", "keep_layout": true })]);
         assert_eq!(ui(&cx)["mod_pane"], json!({ "mod": "tidy", "pane": "tab" }));
     }

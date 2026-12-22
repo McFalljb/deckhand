@@ -156,7 +156,7 @@ export class Notices {
     return (tab.peer_notices ?? NONE).map(({ mail_id, ask_id, from_tab, from_harness, from_title, awaiting, bytes }) => {
       const harness = HARNESSES[from_harness] ?? (from_harness || "agent");
       const from = from_title && from_title !== harness ? `${from_title} (${harness}, tab ${from_tab})` : `${harness} (tab ${from_tab})`;
-      // (newer than the released commands the types are of: inspector/peers.js)
+      // (the user's in src/core/command_table.odin, but newer than the released commands the types are of)
       const answer = (type) => /** @type {any} */ ({ type, mail_id });
       return line(`Peer ${ask_id ? "ask" : "message"} from ${from} · ${bytesText(bytes)} · ${awaiting ? "Awaiting approval" : "Queued"}`, awaiting ? "warning" : "secondary")
         .when(awaiting === true, (row) =>

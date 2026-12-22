@@ -45,7 +45,7 @@ export default class Inspector extends View {
     this.inspected = "";
   }
 
-  // ---- what the tabs share ----
+  // ---- what its sections share ----
 
   /** Sends a command and says why it was refused. One to confirm first is asked about by the window. */
   async send(/** @type {import("deckhand").Command} */ request) {

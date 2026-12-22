@@ -108,7 +108,7 @@ TS_WHOLE = re.compile(r"\bprocess\s*(?:\??\.\s*env\b(?!\s*(?:\??\.\s*[A-Za-z_]|(
 # `(globalThis as any).process`; and an import or require of process or node:process
 # (followed by what ends a value: text such as `process group` in a nested template is not one)
 # (not a property of something else: opts.process, job.process ?? null; globalThis's is process)
-TS_PROCESS = re.compile(r"(?:(?<![.\w$])|(?<=globalThis\.)|(?<=\)\.))process\b(?=\s*(?:[;,)}\]]|$|as\b|\?(?!\.)|\|\||&&))")
+TS_PROCESS = re.compile(r"(?:(?<![.\w$])|(?<=globalThis\.)|(?<=\)\.))process\b(?=\s*(?:[;,)}\]]|\n|$|as\b|\?(?!\.)|\|\||&&))")
 TS_IMPORT = re.compile(r"(?:\bfrom|\brequire\s*\(|\bimport\s*\()\s*[\"'`](?:node:)?process[\"'`]")
 # Objective-C: NSProcessInfo's environment dictionary (the word anywhere in code: its `]` may be on
 # the next line), by a literal key only
@@ -453,37 +453,48 @@ def main():
         if read is None:
             bad.append(f"{rel}:1: this check cannot follow its templates, braces or comments to the end")
             continue
-        codes, bares, comments = (t.split("\n") for t in read)
+        full_code, full_bare, full_comment = read
+        codes, comments = full_code.split("\n"), full_comment.split("\n")
         consts = constants(codes, TS_CONST)
-        for n, (code, bc, comment) in enumerate(zip(codes, bares, comments), 1):
-            marked = MARKER in comment
-            if TS_WHOLE.search(code) and not marked:
+        for m in TS_WHOLE.finditer(full_code):
+            if full_bare[m.start()] != full_code[m.start()]:
+                continue
+            n = line_of(full_code, m)
+            if MARKER not in comments[n - 1]:
                 bad.append(f"{rel}:{n}: process.env as a whole (an alias, spread, destructuring or listing): read it by name, process.env.NAME (or mark the line: // {MARKER} why)")
-            if not marked and (TS_PROCESS.search(bc) or TS_IMPORT.search(code)):
-                bad.append(f"{rel}:{n}: process itself (an alias, a destructuring, an import): read process.env.NAME (or mark the line: // {MARKER} why)")
-            for m in TS_CALL.finditer(code):
-                arg = (m.group(2) or m.group(4) or "").strip()
-                name = m.group(3)
-                if name is None:
-                    if arg == "" or DECL.match(arg):
-                        if "function" in code or "=>" in code:
-                            continue  # declarations
-                        bad.append(f"{rel}:{n}: env read: the name is not on the call's line")
+        for pat, src in ((TS_PROCESS, full_bare), (TS_IMPORT, full_code)):
+            for m in pat.finditer(src):
+                if full_bare[m.start()] != full_code[m.start()]:
+                    continue
+                n = line_of(src, m)
+                if MARKER not in comments[n - 1]:
+                    bad.append(f"{rel}:{n}: process itself (an alias, a destructuring, an import): read process.env.NAME (or mark the line: // {MARKER} why)")
+        for m in TS_CALL.finditer(full_bare):
+            n = line_of(full_bare, m)
+            code, comment = codes[n - 1], comments[n - 1]
+            marked = MARKER in comment
+            arg = (full_code[m.start(2):m.end(2)] if m.group(2) is not None else full_code[m.start(4):m.end(4)] if m.group(4) is not None else "").strip()
+            name = m.group(3)
+            if name is None:
+                if arg == "" or DECL.match(arg):
+                    if "function" in code or "=>" in code:
+                        continue  # declarations
+                    bad.append(f"{rel}:{n}: env read: the name is not on the call's line")
+                    continue
+                lit = re.match(r'^["\'`]([A-Za-z_][A-Za-z0-9_]*)["\'`]$', arg)
+                if not lit and IDENT.match(arg) and arg in consts:
+                    lit = re.match(r"(.*)", consts[arg])  # a constant: its value is the name read
+                if not lit:
+                    if marked and marker_vouches(arg, comment, TS_KNOWN):
                         continue
-                    lit = re.match(r'^["\'`]([A-Za-z_][A-Za-z0-9_]*)["\'`]$', arg)
-                    if not lit and IDENT.match(arg) and arg in consts:
-                        lit = re.match(r"(.*)", consts[arg])  # a constant: its value is the name read
-                    if not lit:
-                        if marked and marker_vouches(arg, comment, TS_KNOWN):
-                            continue
-                        if marked:
-                            bad.append(f"{rel}:{n}: env read ({arg}): a constant not defined once in this file: the marker must name its value (// {MARKER} NAME)")
-                            continue
-                        bad.append(f"{rel}:{n}: env read ({arg}): the name is not a string literal (or mark the line: // {MARKER} why)")
+                    if marked:
+                        bad.append(f"{rel}:{n}: env read ({arg}): a constant not defined once in this file: the marker must name its value (// {MARKER} NAME)")
                         continue
-                    name = lit.group(1)
-                if name not in TS_KNOWN:
-                    bad.append(f"{rel}:{n}: env read {name}: not a known variable (a test knob in shipped code?)")
+                    bad.append(f"{rel}:{n}: env read ({arg}): the name is not a string literal (or mark the line: // {MARKER} why)")
+                    continue
+                name = lit.group(1)
+            if name not in TS_KNOWN:
+                bad.append(f"{rel}:{n}: env read {name}: not a known variable (a test knob in shipped code?)")
     rust_ok = set()
     for p in rust_sources():
         rel = str(p.relative_to(ROOT))
@@ -494,12 +505,16 @@ def main():
         code, bc = without_tests(*read)
         for m in RUST_OTHER.finditer(bc):
             bad.append(f"{rel}:{line_of(bc, m)}: {' '.join(m.group(0).split())}: read it as std::env::var(\"NAME\"), which this check follows")
-        for m in RUST_READ.finditer(code):
-            if bc[m.start()] != code[m.start()]:
-                continue  # inside a string
-            n = line_of(code, m)
+        for m in RUST_READ.finditer(bc):
+            n = line_of(bc, m)
             fn = re.sub(r"\s", "", m.group(1) or m.group(3) or m.group(5))
-            arg = (m.group(2) or m.group(4) or m.group(6) or "").strip().removesuffix(",").rstrip()
+            raw_arg = (
+                code[m.start(2):m.end(2)] if m.group(2) is not None
+                else code[m.start(4):m.end(4)] if m.group(4) is not None
+                else code[m.start(6):m.end(6)] if m.group(6) is not None
+                else ""
+            )
+            arg = raw_arg.strip().removesuffix(",").rstrip()
             lit = LIT.match(arg)
             if lit:
                 if lit.group(1) not in KNOWN and HOOK_ONLY.get(lit.group(1)) != rel:

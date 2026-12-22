@@ -190,6 +190,8 @@ refused js 'const x = process' '  .env.HOME;'
   refused js 'const x = `${"}"} ${process.env.DECKHAND_TEST_ONLY}`;'
   refused ts 'const x = `${process.env.DECKHAND_TEST_ONLY}`;'
   refused ts 'const x = `${(process).env.DECKHAND_TEST_ONLY}`;'
+  refused ts 'const x = `${process.env[' '"DECKHAND_TEST_ONLY"' ']}`;'
+  refused rs 'let prefix = r#"std::env::var("#; let x = env.get("DECKHAND_SCRIPT");'
 }
 reset
 printf 'const a = `\n`; const x = process.env.HOME;\n' > "$T/window/defaults/panels/bad.js"

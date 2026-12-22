@@ -326,6 +326,8 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("goto_line"),
             Run("goto_symbol"),
             Separator,
+            Run("diff_head"),
+            Separator,
             Run("filter"),
         ],
     ),

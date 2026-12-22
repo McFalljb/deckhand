@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use deckhand_app_tab::{AppLink, AppTabEvent, AppTabView, AppTabs, AppTabsOptions, Launch};
 use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, BrowserView, CommentRecord, SessionRecord, TabRecord};
@@ -43,6 +44,7 @@ use similar::TextDiff;
 
 use crate::TEST_HOOKS;
 use crate::closed_tabs::{self, Closed, ClosedTabs};
+use crate::git::{self, Head};
 use crate::host::AtlasFolder;
 use crate::term_find::TermFind;
 
@@ -695,6 +697,19 @@ impl ChangesDiff {
     }
 }
 
+/// The unified diff of two texts. Lines that end otherwise are the same: git may check them out so.
+fn changes_between(before: &str, now: &str) -> String {
+    let [before, now] = [before, now].map(|text| text.replace("\r\n", "\n"));
+    TextDiff::configure().timeout(DIFF_TIME).diff_lines(&before, &now).unified_diff().to_string()
+}
+
+/// In a comparison until there is one.
+const COMPARING: &str = "Comparing…";
+/// Past this the rest of a diff is one change.
+const DIFF_TIME: Duration = Duration::from_millis(500);
+/// A comparison follows what is typed this long after.
+const TYPING: Duration = Duration::from_millis(300);
+
 const CHANGED_ON_DISK: &str = "the file changed on disk: reload_file or keep_buffer first";
 
 /// The ids of the commands sent here for the user.
@@ -788,6 +803,8 @@ pub struct Surfaces {
     diff_notes: HashMap<u64, String>,
     /// the comparisons that wait for their other text
     comparing: HashSet<u64>,
+    /// the comparisons with HEAD: the text each is of, and its reading of git, whose place the next one takes
+    heads: HashMap<u64, (Rope, Task<()>)>,
     app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
     /// the core's commands that are not answered yet
@@ -845,6 +862,7 @@ impl Surfaces {
             changes: HashMap::new(),
             diff_notes: HashMap::new(),
             comparing: HashSet::new(),
+            heads: HashMap::new(),
             app_events: HashMap::new(),
             goto: HashMap::new(),
             calls: Vec::new(),
@@ -1251,6 +1269,10 @@ impl Surfaces {
         self.tell(tab_id, cx);
         self.outline(tab_id, cx);
         let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
+        if self.heads.get(&tab_id).is_some_and(|(of, _)| of != doc.read(cx).sync().text()) {
+            self.compare_with_head(tab_id, TYPING, cx);
+        }
+        let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
         let (open, settled, rev) = {
             let sync = doc.read(cx).sync();
             (sync.is_open() || sync.refused().is_some(), sync.settled(), sync.rev())
@@ -1355,9 +1377,8 @@ impl Surfaces {
                 _ => true,
             };
             for tab_id in self.comparing.extract_if(|id| ours.contains(id) && of(id)).collect::<Vec<_>>() {
-                self.diff_notes.insert(tab_id, why.into());
+                self.no_comparison(tab_id, why, cx);
             }
-            cx.notify();
         }
     }
 
@@ -1784,22 +1805,70 @@ impl Surfaces {
                     self.command(json!({ "type": "diff_file", "tab_id": tab_id, "against": against }));
                 }
             }
-            SyncEvent::Refused(why) if self.comparing.remove(&tab_id) => {
-                self.diff_notes.insert(tab_id, why.clone());
-                cx.notify();
-            }
+            SyncEvent::Refused(why) if self.comparing.remove(&tab_id) => self.no_comparison(tab_id, why, cx),
             _ => {}
         }
+    }
+
+    /// Says why there is none, over the one before it if there was one.
+    fn no_comparison(&mut self, tab_id: u64, why: &str, cx: &mut Context<Self>) {
+        self.diff_notes.insert(tab_id, why.into());
+        if let Some(Mounted { path, view: FileView::Compare(view, _), .. }) = self.files.get(&tab_id)
+            && view.read(cx).message() == Some(COMPARING)
+        {
+            view.update(cx, |v, cx| v.set_message(path, "There is nothing to compare", cx));
+        }
+        cx.notify();
     }
 
     /// Asks for the other text of a comparison's tab, once its file is there.
     fn compare(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         if let Some(Mounted { view: FileView::Compare(_, against), doc: Some((doc, _)), .. }) = self.files.get(&tab_id) {
+            if against == "head" && doc.read(cx).sync().is_open() {
+                self.comparing.remove(&tab_id);
+                return self.compare_with_head(tab_id, Duration::ZERO, cx); // (the core has none of it)
+            }
             self.comparing.insert(tab_id);
             if doc.read(cx).sync().is_open() {
                 doc.update(cx, |d, cx| d.act(cx, |s| s.compare(against)));
             }
         }
+    }
+
+    /// Shows the file as it is here, saved or not, against its text in HEAD, `after` this long.
+    fn compare_with_head(&mut self, tab_id: u64, after: Duration, cx: &mut Context<Self>) {
+        let Some(Mounted { path, view: FileView::Compare(view, _), doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
+        let (view, path, text) = (view.downgrade(), path.clone(), doc.read(cx).sync().text().clone());
+        let (of, file) = (text.clone(), PathBuf::from(&path));
+        let wait = cx.background_executor().timer(after);
+        let read = cx.background_spawn(async move {
+            wait.await;
+            match git::head(&file) {
+                Head::Text { text: head, from } => Ok((changes_between(&head, &text.to_string()), from.map(|from| format!("Renamed from {from}")))),
+                Head::New => Ok((changes_between("", &text.to_string()), Some("A new file: the last commit does not have it".to_owned()))),
+                Head::None(why) => Err(why),
+            }
+        });
+        let shown = cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let (patch, note) = match read {
+                    Ok((patch, note)) if !patch.is_empty() => (Ok(patch), note),
+                    Ok((_, note)) => (Err("Nothing has changed since the last commit".to_owned()), note),
+                    Err(why) => (Err(why), None),
+                };
+                match note {
+                    Some(note) => drop(this.diff_notes.insert(tab_id, note)),
+                    None => drop(this.diff_notes.remove(&tab_id)),
+                }
+                let _ = view.update(cx, |v, cx| match &patch {
+                    Ok(patch) => v.set_patch_for_path(&path, patch, cx),
+                    Err(why) => v.set_message(&path, why, cx),
+                });
+                cx.notify();
+            });
+        });
+        self.heads.insert(tab_id, (of, shown));
     }
 
     fn show_comparison(&mut self, tab_id: u64, base: String, cx: &mut Context<Self>) {
@@ -1808,7 +1877,7 @@ impl Surfaces {
         let this = cx.weak_entity();
         cx.defer(move |cx| drop(this.update(cx, |this, _| this.comparing.remove(&tab_id))));
         let (view, path, text) = (view.downgrade(), path.clone(), doc.read(cx).sync().text().clone());
-        let patch = cx.background_spawn(async move { TextDiff::from_lines(&base, &text.to_string()).unified_diff().to_string() });
+        let patch = cx.background_spawn(async move { changes_between(&base, &text.to_string()) });
         cx.spawn(async move |_, cx| {
             let patch = patch.await;
             let _ = view.update(cx, |v, cx| v.set_patch_for_path(&path, &patch, cx));
@@ -1872,7 +1941,11 @@ impl Surfaces {
             return view.clone();
         }
         let doc = self.open_doc(path, tab_id, cx);
-        let view = cx.new(|cx| DiffView::new("", cx));
+        let view = cx.new(|cx| {
+            let mut view = DiffView::new("", cx);
+            view.set_message(path, COMPARING, cx);
+            view
+        });
         self.insert_file(path, tab_id, FileView::Compare(view.clone(), against.into()), Some(doc), cx);
         self.compare(tab_id, cx);
         view
@@ -2055,6 +2128,7 @@ impl Surfaces {
 
     fn unmount_file(&mut self, tab_id: u64, discard: bool, cx: &mut Context<Self>) {
         self.comparing.remove(&tab_id);
+        self.heads.remove(&tab_id);
         self.diff_notes.remove(&tab_id);
         for call in self.calls.extract_if(.., |c| c.tab_id == tab_id).collect::<Vec<_>>() {
             self.answer(&call.id, &CommandResult::fail("the tab closed"), false);
@@ -3327,6 +3401,42 @@ pub mod tests {
         assert_eq!(again["command"]["type"], "doc_compare");
         desk.answer(&again, json!({"ok": false, "error": "the file is gone"}));
         assert_eq!(desk.with(|s, _, _| s.diff_note(8).map(str::to_owned)).as_deref(), Some("the file is gone"));
+    }
+
+    // The core refuses to compare with HEAD (docs/PROTOCOL.md, doc_compare): the window reads it.
+    #[test]
+    fn a_comparison_with_head_is_of_the_text_that_is_here() {
+        let repo = crate::git::tests::Repo::new();
+        let tracked = repo.write("a.rs", "one\ntwo\n").to_string_lossy().into_owned();
+        repo.commit();
+        let new = repo.write("new.rs", "one\n").to_string_lossy().into_owned();
+        let secret = repo.write(".env", "A=1\n").to_string_lossy().into_owned();
+        let mut desk = Desk::new();
+        desk.state(json!([file(8, &tracked, "diff_head"), file(9, &new, "diff_head"), file(10, &secret, "diff_head")]));
+        let mut open = |tab: u64, path: &str, text: &str| {
+            let view = desk.with(|s, _, cx| s.mount_comparison(path, "head", tab, cx));
+            let open = desk.commands().remove(0);
+            desk.answer(&open, opened(tab, text));
+            assert!(desk.commands().is_empty(), "{path}: the core is asked for nothing");
+            view
+        };
+        let views = [open(8, &tracked, "one\n2\n"), open(9, &new, "one\n"), open(10, &secret, "A=1\n")];
+        let seen = |desk: &mut Desk, n: usize| {
+            desk.cx.run_until_parked();
+            desk.cx.read_entity(&views[n], |v, _| (v.hunks().iter().map(|h| h.patch.clone()).collect::<String>(), v.message().map(str::to_owned)))
+        };
+        let (patch, message) = seen(&mut desk, 0);
+        assert!(patch.contains("-two\n+2\n") && message.is_none(), "{patch} {message:?}");
+        assert!(seen(&mut desk, 1).0.contains("+one\n"), "a new file is all added");
+        let (patch, message) = seen(&mut desk, 2);
+        assert!(patch.is_empty() && message.unwrap().contains("credentials"));
+
+        // asked again after a commit: nothing is left of it
+        repo.write("a.rs", "one\n2\n");
+        repo.commit();
+        desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": 8, "caller": {"kind": "ui"}, "command": {"diff_file": {"tab_id": 6, "against": "head"}}}));
+        let (patch, message) = seen(&mut desk, 0);
+        assert_eq!((patch.as_str(), message.as_deref()), ("", Some("Nothing has changed since the last commit")));
     }
 
     // The first handler that a link matches has it, whatever tab it is in; else it opens as ever.

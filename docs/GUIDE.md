@@ -2431,8 +2431,10 @@ Deckhand has a small code editor with syntax highlighting.
   it is unsaved, its language, and the line and column.
   When the pane is narrow, **More…** lists the toolbar actions that do not fit.
   Right-click for Cut, Copy, Paste and more.
-- **To diff a file with git HEAD**, click **Diff** in the toolbar (or right-click → Diff with
-  HEAD, or the palette's "Diff with HEAD"). It opens a read-only diff tab.
+- **To compare a file with the last commit**, pick Edit › Diff with HEAD, or run "Diff with HEAD"
+  from the palette. A read-only diff tab opens. It is of the text you see, saved or not, and follows
+  your typing. It says so when the file is new or was renamed, and says why when there is nothing to
+  compare: no Git repository, a binary file, a credentials file, or one that Git LFS keeps.
 - **When the file changes on disk**: a file without unsaved changes reloads by itself. With
   unsaved changes, a bar says "*file* changed on disk. You have unsaved changes." with
   **Compare** (a diff with the disk), **Keep mine** (your next save overwrites the file) and

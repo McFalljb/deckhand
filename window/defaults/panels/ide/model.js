@@ -24,6 +24,18 @@ export const sessionOn = ({ desk, sessions }) => (desk?.home_open ? sessions?.ho
 /** Whether a session of this Mac's is on screen: the core puts a tab in no other. @param {any} state */
 export const sessionHere = (state) => sessionOn(state) !== 0 && !(state.sessions?.open ?? []).find((one) => one.id === sessionOn(state))?.machine;
 
+/**
+ * An open session of this Mac's that is for a folder: the core's Files session, which it opens files in
+ * too, else the agent's that was seen last. 0: there is none that is known.
+ * @param {any} state
+ */
+export function sessionFor({ ui = {}, desk = {}, workspaces = {}, sessions = {} }, root) {
+  const project = (workspaces.items ?? []).find((one) => one.machine === 0 && (ui.ide_root ? one.cwd === root : one.id === (desk.session_project || workspaces.selected)))?.id;
+  const isFiles = (one) => one.agent === "files";
+  const those = (sessions.open ?? []).filter((one) => !one.home && !one.machine && (one.cwd === root || (isFiles(one) && project && one.project === project)));
+  return those.sort((a, b) => Number(isFiles(b)) - Number(isFiles(a)) || (b.shown_at ?? 0) - (a.shown_at ?? 0))[0]?.id ?? 0;
+}
+
 /** Whether what is on screen has no files here: Atlas, or a session of another machine. The project the core names then is an unrelated one. @param {any} state */
 function isElsewhere(state) {
   const session = (state.sessions?.open ?? []).find((one) => one.id === sessionOn(state));
@@ -60,7 +72,7 @@ export const checkoutState = ({ missing, prunable, ahead, behind, dirty, merged,
   [main && "main checkout", missing && "missing", prunable && "prunable", ahead > 0 && `↑${ahead}`, behind > 0 && `↓${behind}`, dirty > 0 && `${dirty} changed`, merged && "merged", locked && "locked"].filter(Boolean).join(" · ");
 
 /** Whether a folder is `root` or in it, as the core's `within_dir` has it. */
-const withinDir = (path, root) => root !== "" && (path === root || path.startsWith(`${root}/`));
+const withinDir = (path, root) => Boolean(root) && (path === root || path.startsWith(`${root}/`));
 
 /**
  * The top folder of the git checkout a project's folder is in: the paths of its changes start there. Of
@@ -121,8 +133,17 @@ export const changeRows = (files) =>
 /** The row of a change; the file's other half once that one is staged, or no longer is. */
 export const findChange = (rows, change) => change && (rows.find((row) => row.file.path === change.path && row.staged === change.staged) ?? rows.find((row) => row.file.path === change.path));
 
-/** Whether a changed file can be opened: it is there, and one the core shows. */
-export const onDisk = (file) => file.status !== "D" && !file.credential && !file.path.endsWith("/");
+/**
+ * The changed file to open in a folder: `path`, or another when that one cannot be. `""`: none can, as
+ * they are deleted, hold credentials or are no text. `top`: the folder their paths start at. The core
+ * opens none outside `root` (which may be a link: then `top`, its real name, is not around it).
+ */
+export function fileToOpen(files, path, root, top) {
+  const at = (file) => `${top || root}/${file.path}`;
+  const those = files.filter((file) => file.status !== "D" && !file.credential && !file.binary && !file.path.endsWith("/") && (!withinDir(root, top) || withinDir(at(file), root)));
+  const file = those.find((one) => one.path === path) ?? those[0];
+  return file ? at(file) : "";
+}
 
 /** A file's status by its path from the checkout; a folder has its own when something in it changed. */
 export function statusByPath(files) {

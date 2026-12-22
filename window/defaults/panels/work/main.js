@@ -41,6 +41,7 @@ export default class Work extends View {
     this.machine = watch(machineOf, shallow);
     this.changes = watch((s) => s.files?.changes?.count ?? 0);
     this.sessions = watch(deckOf, sameRows); // while none of them is on screen
+    this.ideNote = watch((s) => /** @type {any} */ (s.ui.ide_note) ?? null); // why the IDE cannot show a change here
 
     this.renaming = OverlayState.new("modal");
     this.name = InputState.new("Name");
@@ -85,7 +86,9 @@ export default class Work extends View {
     const notices = this.notices.render(session, session && this.focusedTab());
     if (session) work.child(this.header(session)).child(Divider.new());
     if (notices) work.child(notices).child(Divider.new());
-    work.child(session ? this.panes(session) : deck(this.sessions.value, (what) => void this.close(what)));
+    const note = this.ideNote.value;
+    if (note) work.child(EmptyState.new(note.title).icon("replace").description(note.text).action(Button.new("note-explorer").label("Show the explorer").on_click(() => setUi({ ide_tab: "tree" }))));
+    else work.child(session ? this.panes(session) : deck(this.sessions.value, (what) => void this.close(what)));
     work.child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments()).child(this.adding.appDialog()).child(this.adding.fileDialog()).child(this.menus.render());
     const shut = session && this.rail.value;
     return div()

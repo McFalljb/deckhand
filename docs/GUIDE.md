@@ -2660,8 +2660,12 @@ In the Mac window, the IDE's **Changes** lists the changed files under **Staged*
 to the right, always in the same Changes tab; **Enter** shows the chosen one again. The keyboard stays
 in the list. A partly staged file is listed twice, once for each half. A binary or credentials file
 says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row, and
-the commit message is under the list. In a folder that has no session yet, choosing a file starts the
-one its tabs are in.
+the commit message is under the list.
+
+With no session of this Mac on screen, choosing a file goes to an open session of that folder. If the
+folder has none, the file also opens in an editor tab, beside the Changes tab, and both stay open. When
+only deleted, binary or credentials files changed, the big area asks you to open one of the folder's
+files in the Explorer or start a session there first.
 
 **Commit** becomes available when files are staged and the message isn't blank. The rest of this
 section is about the Changes tab in a browser.

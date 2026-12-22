@@ -73,7 +73,7 @@ function writeRunStatus(root: string, runId: string, body: unknown): string {
 }
 
 const agyLine = (totalTokens: number, provider = "antigravity", api = "antigravity-acp") =>
-	JSON.stringify({ type: "message", message: { role: "assistant", provider, api, usage: { input: 200_000, cacheRead: 2_456_745, totalTokens } } });
+	JSON.stringify({ type: "message", message: { role: "assistant", provider, api, usage: { input: 200_000, cacheRead: 2_456_745, totalTokens, cost: { total: 0.42 } } } });
 
 /** Pure read-only structural invariant checker for built subagent card rows. */
 function checkSubagentRowsInvariants(rows: any[]) {
@@ -501,6 +501,13 @@ test("SubagentStatusCache & resolveSubagentFile: caching, Antigravity window/pea
 		writeRunStatus(asyncRoot, "run-claude", { mode: "single", steps: [{ agent: "worker", model: "anthropic/claude-sonnet-4-5", contextLimit: 200_000, tokens: { window: 90_000 }, sessionFile: normalSess }] });
 		writeRunStatus(asyncRoot, "run-outside", { mode: "single", steps: [{ agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_500_000 }, sessionFile: outsideSess }] });
 		writeRunStatus(asyncRoot, "run-symlink", { mode: "single", steps: [{ agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_500_000 }, sessionFile: escapeLink }] });
+		// The same worker as a workflow's: the workflow names its run and nothing else of it.
+		writeRunStatus(asyncRoot, "run-wf-over", { mode: "workflow", steps: [{ workflowKey: "task-1", agent: "worker", runId: "run-over" }] });
+		// A run folder that is a link to another place is not a run.
+		const elsewhere = path.join(tmp, "elsewhere");
+		writeRunStatus(elsewhere, "real", { mode: "single", steps: [{ agent: "worker", model: "secret/model", tokens: { window: 1 } }] });
+		fs.symlinkSync(path.join(elsewhere, "real"), path.join(asyncRoot, "run-linked"));
+		writeRunStatus(asyncRoot, "run-wf-linked", { mode: "workflow", steps: [{ workflowKey: "task-1", agent: "worker", runId: "run-linked" }] });
 		writeRunStatus(asyncRoot, "run-big", { mode: "single", steps: [{ agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 3_000_000 }, sessionFile: bigSess }] });
 
 		const origOpen = fs.openSync;
@@ -535,6 +542,14 @@ test("SubagentStatusCache & resolveSubagentFile: caching, Antigravity window/pea
 		assert.equal(agyCache.sync(["run-big"]).get("run-big")?.steps?.[0]?.tokens?.window, 245_000);
 		assert.equal(opened.filter((p) => p.endsWith("big.jsonl")).length, bigOpens1 + 1, "re-read on growth");
 		assert.equal(reads2, 9, "status.json stayed cached");
+
+		const wf = new SubagentStatusCache(asyncRoot, undefined, sessionsDir).sync(["run-over", "run-wf-over", "run-linked", "run-wf-linked"]);
+		const [alone, inWorkflow] = ["run-over", "run-wf-over"].map((id) => wf.get(id)?.steps?.[0]);
+		assert.equal(alone?.tokens?.window, 114_797);
+		assert.equal(alone?.costUsd, 0.84);
+		assert.deepEqual([inWorkflow?.tokens?.window, inWorkflow?.costUsd], [114_797, 0.84], "one worker, one context and cost, wherever it is shown");
+		assert.equal(wf.get("run-linked"), undefined, "a linked run folder is not read");
+		assert.equal(wf.get("run-wf-linked")?.steps?.[0]?.model, undefined, "nor for a workflow's step");
 
 		const now = 1_700_000_100_000;
 		const { rows } = subagentCardRows({

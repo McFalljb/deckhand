@@ -478,7 +478,11 @@ export class SubagentStatusCache {
 		if (path.dirname(dir) !== this.root || path.basename(dir) !== runId) return undefined;
 		const fp = path.join(dir, "status.json");
 		let st: fs.Stats;
-		try { st = fs.lstatSync(fp); } catch { this.entries.delete(runId); return undefined; }
+		try {
+			// a link in the place of the run's folder could lead anywhere
+			if (!fs.lstatSync(dir).isDirectory()) { this.entries.delete(runId); return undefined; }
+			st = fs.lstatSync(fp);
+		} catch { this.entries.delete(runId); return undefined; }
 		if (!st.isFile() || st.size <= 0 || st.size > STATUS_MAX_BYTES) { this.entries.delete(runId); return undefined; }
 		const prev = this.entries.get(runId);
 		if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) return prev.data;
@@ -486,7 +490,7 @@ export class SubagentStatusCache {
 		let fd: number | undefined;
 		try {
 			this.onRead?.();
-			fd = fs.openSync(fp, "r");
+			fd = fs.openSync(fp, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
 			const fst = fs.fstatSync(fd);
 			if (fst.isFile() && fst.size > 0 && fst.size <= STATUS_MAX_BYTES) {
 				const buf = Buffer.allocUnsafe(fst.size);
@@ -504,10 +508,11 @@ export class SubagentStatusCache {
 	 * A workflow's steps are runs of their own: its status.json names them, and theirs alone say the model
 	 * and the context. A step whose run has several agents has no one context, and stays as it is.
 	 */
-	private withChildRuns(runId: string, info: StatusInfo, live: Set<string>): StatusInfo {
+	private withChildRuns(runId: string, info: StatusInfo, live: Set<string>, liveSessions: Set<string>): StatusInfo {
 		const steps = info.steps?.map((step) => {
-			const child = step.runId && step.runId !== runId ? this.readStatus(step.runId, live) : undefined;
-			if (!child || (child.steps?.length ?? 0) > 1) return step;
+			const run = step.runId && step.runId !== runId ? this.readStatus(step.runId, live) : undefined;
+			if (!run || (run.steps?.length ?? 0) > 1) return step;
+			const child = this.withSessionOccupancy(run, liveSessions); // only its own file may name its session
 			const own = child.steps?.[0];
 			return {
 				...step,
@@ -529,7 +534,7 @@ export class SubagentStatusCache {
 		const out = new Map<string, StatusInfo>();
 		for (const rawId of runIds) {
 			const info = typeof rawId === "string" ? this.readStatus(rawId, live) : undefined;
-			if (info) out.set(rawId, this.withOutputTails(rawId, this.withSessionOccupancy(this.withChildRuns(rawId, info, live), liveSessions), liveOutputs));
+			if (info) out.set(rawId, this.withOutputTails(rawId, this.withSessionOccupancy(this.withChildRuns(rawId, info, live, liveSessions), liveSessions), liveOutputs));
 		}
 		for (const id of this.entries.keys()) if (!live.has(id)) this.entries.delete(id);
 		for (const sf of this.sessionEntries.keys()) if (!liveSessions.has(sf)) this.sessionEntries.delete(sf);

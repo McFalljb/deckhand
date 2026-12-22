@@ -508,16 +508,19 @@ test("a shot's window: a password that showed at any moment of it taints it, hid
 	assert.equal(shot(outer), true, "what one held before it was found, nobody can say");
 	assert.equal(shot(() => (frame(), frame())), false, "known now");
 	assert.equal(shot(() => (hide(deep, "class", false), hide(deep, "class", true))), true, "and watched");
-	const plain = late(new HTMLElement("p"), new HTMLInputElement({ type: "checkbox" }));
-	assert.equal(shot(() => (plain(), frame())), false, "one with no text field");
-	const quiet = new HTMLElement("p");
-	const early = late(quiet);
+	// Any late shadow root attached to an already-seen host fails closed, even if a field was
+	// revealed inside it and removed before discovery (or if it is empty when discovered)
+	const ephemeral = new HTMLElement("ephemeral-host");
+	form.append(ephemeral);
 	assert.equal(shot(() => {
-		early();
-		frame();
-		quiet.append(field({ type: "password" }));
-		mutated(quiet);
-	}), false, "found by a frame while it had no field: watched since, and none showed");
+		const sr = ephemeral.attachShadow();
+		const tmp = field({ type: "text", autocomplete: "current-password" });
+		sr.append(tmp);
+		sr.childNodes.length = 0; // painted and removed before scan
+	}), true, "field revealed and removed in a late shadow root before scan");
+	const plain = late(new HTMLElement("p"), new HTMLInputElement({ type: "checkbox" }));
+	assert.equal(shot(() => (plain(), frame())), true, "any late shadow root on a seen host fails closed");
+	assert.equal(shot(() => (frame(), frame())), false, "known now after discovery");
 	assert.equal(shot(() => {
 		const whole = new HTMLElement("log-in");
 		whole.attachShadow().append(field({ type: "password" }));
@@ -530,21 +533,20 @@ test("a shot's window: a password that showed at any moment of it taints it, hid
 	between();
 	run({ op: "revealed", arm: 92 });
 	assert.deepEqual([91, 92].map((shotId) => run({ op: "revealed", verify: shotId }).tainted), [true, false]);
-	// one found by a frame is watched from then on
+	// one found during an earlier shot is watched cleanly in subsequent shots
 	const inLate = field({ type: "text", autocomplete: "current-password" });
 	inLate.value = "";
 	inLate.hidden = true;
 	const empty = new HTMLElement("p");
 	const attachEmpty = late(empty);
+	assert.equal(shot(() => (attachEmpty(), frame())), true, "initial late attach taints only that shot");
 	assert.equal(shot(() => {
-		attachEmpty();
-		frame();
 		inLate.value = "hunter5";
 		inLate.hidden = false;
 		empty.append(inLate);
 		mutated(inLate);
 		hide(inLate, "hidden", true);
-	}), true, "its own changes are heard");
+	}), true, "its own later changes are heard");
 
 	// two at a time: one's end is not the other's, and each has its own window
 	run({ op: "revealed", arm: 101 });

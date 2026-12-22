@@ -334,14 +334,14 @@
       mo.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["type", "style", "class", "hidden"] });
     };
     // the fields there are, and every root watched. A root that an element seen before got since
-    // (attachShadow is no mutation) had nobody watching: what its text fields showed until now cannot
-    // be said, and counts as shown
+    // (attachShadow is no mutation) had nobody watching: anything it painted (even a field added
+    // and removed before discovery) cannot be ruled out, so fail closed and taint the shot
     const find = () => {
       const all = scan();
       for (const e of all) {
         const root = e.shadowRoot;
         if (root && !seen.has(root)) {
-          if (seen.has(e) && deepAll(root, []).some((f) => f instanceof HTMLInputElement && /^(password|textbox)$/.test(fieldKind(f)))) SHOTS.epoch++;
+          if (seen.has(e)) SHOTS.epoch++;
           observe(root);
         }
         seen.add(e);

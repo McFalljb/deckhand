@@ -203,6 +203,14 @@ pi_has_work_blocker :: proc(blockers: []string) -> bool {
 	return false
 }
 
+// Whether a parked message must stay parked: a slash command runs at once in pi, so (as
+// peer_pi_send_apply refuses one) not while the peer's own work runs. It goes once a status reports
+// that work done, or its deadline fails it.
+@(private = "file")
+peer_slash_waits :: proc(text: string, tab: ^Tab) -> bool {
+	return strings.has_prefix(text, "/") && pi_has_work_blocker(tab.blockers[:])
+}
+
 // Validates a peer tab's optional model string (single non-flag token, no control chars/whitespace).
 @(private = "file")
 peer_model_check :: proc(model: string) -> (clean, err: string) {
@@ -781,7 +789,7 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 				return // do NOT run idle wakeup check in the same update!
 			}
 		}
-		if entry.pending_send_req != 0 && entry.pending_prompt == "" && entry.init_prompt_req == 0 && entry.inflight_send_req == 0 && !entry.awaiting_start {
+		if entry.pending_send_req != 0 && entry.pending_prompt == "" && entry.init_prompt_req == 0 && entry.inflight_send_req == 0 && !entry.awaiting_start && !peer_slash_waits(entry.pending_send_text, tab) {
 			req_id := entry.pending_send_req
 			text := entry.pending_send_text
 			if peer_bridge_send(tab.id, req_id, peer_prompt_wire_body(text)) {
@@ -831,8 +839,8 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 		return
 	}
 
-	// 5. Peer transitioned from busy -> error.
-	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Error {
+	// 5. Peer transitioned from busy -> error (its own work done too, as in 4).
+	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Error && !pi_has_work_blocker(tab.blockers[:]) {
 		entry.was_busy = false
 		entry.followup_queued = false
 		peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = "error", question = tab.question, blockers = tab.blockers[:])
@@ -871,7 +879,7 @@ peer_pi_on_bridge_done :: proc(c: Bridge_Done) -> bool {
 			if e.pending_send_req != 0 && e.pending_prompt == "" && e.init_prompt_req == 0 && !e.awaiting_start && peer_bridge_connected(tab_id) {
 				_, tab := pi_tab(tab_id)
 				if tab != nil && tab.status == .Running && !tab.waiting {
-					if tab.agent == .Idle || tab.agent == .Error {
+					if (tab.agent == .Idle || tab.agent == .Error) && !peer_slash_waits(e.pending_send_text, tab) {
 						rid := e.pending_send_req
 						text := e.pending_send_text
 						if peer_bridge_send(tab_id, rid, peer_prompt_wire_body(text)) {

@@ -708,7 +708,8 @@ test("desk_state size: a summary with a budget, filters that narrow the raw snap
 		version: 5, selected_project: 900, current_session: 42,
 		projects: Array.from({ length: 1000 }, (_, i) => ({ id: i, name: `app-${i}`, label: `~/w/app-${i}`, cwd: `/w/app-${i}`, worktrees: "x".repeat(100) })),
 		open_sessions: [10, 42].map((id) => ({ id, project_id: id * 20, pi_session_id: `pi-${id}`, active_tab: id + 1, tabs: [{ id: id + 1, kind: "pi", title: "pi", status: "running", agent: "idle" }, { id: id + 2, kind: "claude", title: "Claude", status: "running", turn: "idle", claude_session_id: `c-${id}` }] })),
-		sessions: [{ id: "old", title: "old chat" }],
+		sessions: [{ id: "old", title: "old session" }],
+		chats: Array.from({ length: 240 }, (_, i) => ({ id: `chat-${i}`, path: `/chats/2026-12-01_${i}.jsonl`, when: "2026-12-01 10:00", title: `a saved chat about something ${i}` })),
 		claude_sessions: [
 			...[10, 42].map((id) => ({ id: `c-${id}`, project: `/w/app-${id * 20}`, title: "ran here" })),
 			{ id: "c-past", project: "/w/app-200", title: "ran here too" },
@@ -730,9 +731,13 @@ test("desk_state size: a summary with a budget, filters that narrow the raw snap
 	assert.deepEqual([ids(one.projects), ids(one.open_sessions), ids(one.claude_sessions), one.sessions, one.machine_jobs], [[840], [42], ["c-42"], [], []]);
 	const text = stateText(filterState(big, { project: 200 }), true);
 	assert.deepEqual([ids(raw(text).projects), ids(raw(text).open_sessions), ids(raw(text).claude_sessions)], [[200], [10], ["c-10", "c-past"]]);
+	assert.deepEqual([one.chats, raw(text).chats], [[], []], "no other project's chats");
+	const chats = { ...big, projects: [...big.projects, { id: 2000, name: "Chats", cwd: "/chats", group: "chats" }], open_sessions: [...big.open_sessions, { id: 77, project_id: 2000, pi_session_id: "chat-7", tabs: [] }] };
+	assert.deepEqual(ids(raw(stateText(filterState(chats, { session: 77 }), true)).chats), ["chat-7"]);
+	assert.equal(filterState(chats, { project: 2000 }).chats.length, 240);
 	assert.match(text, /30 past conversations found on disk left out.*history: true/);
 	assert.equal(raw(stateText(filterState(big, { project: 200 }), true, true)).claude_sessions.length, 32);
-	assert.deepEqual(filterState(big, { session: 77 }).projects, []);
+	assert.deepEqual(filterState(big, { session: 99 }).projects, []);
 	assert.equal(filterState(big, {}), big, "no filter: the whole snapshot");
 
 	// Over the budget: the summary and how to ask for less, never cut JSON.

@@ -39,6 +39,8 @@ export function filterState(state: any, f: Filter): any {
 		projects,
 		open_sessions: open,
 		sessions: ids.has(state.selected_project) ? arr(state.sessions).filter((s) => !bySession || own.has(s.id)) : [],
+		// saved chats are the Chats project's conversations, listed whichever project is selected
+		...(state.chats && { chats: arr(state.chats).filter((c) => (bySession ? own.has(c.id) : projects.some((p) => p.group === "chats" && !p.machine))) }),
 		...(state.claude_sessions && { claude_sessions: arr(state.claude_sessions).filter((c) => (bySession ? own.has(c.id) : cwds.has(c.project))) }),
 		...(state.machine_jobs && { machine_jobs: arr(state.machine_jobs).filter((j) => machines.has(j.machine)) }),
 	};

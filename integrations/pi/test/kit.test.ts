@@ -15,6 +15,8 @@ import {
 	isShellLog,
 	loadRules,
 	makeScratch,
+	scratchRoot,
+	scratchTmp,
 	mergeLayers,
 	mutatingReason,
 	parseConfig,
@@ -753,6 +755,10 @@ test("read-only scanner: full table, wrapper preservation laws, redaction/clippi
 
 // ---- Read-only scratch folder security boundaries, makeScratch, and session lifecycle ----
 
+test("scratch folders of the tests never go in the user's real root", () => {
+	assert.notEqual(scratchTmp(), "/tmp", "test/subagent-env.ts gives each test process a temp folder of its own");
+});
+
 test("read-only scratch folder: allowed ops, security review round 1+2 bypasses, refusal hint, makeScratch hardening, and session export", async () => {
 	// 1. Allowed scratch writes, escapes, round-1 & round-2 bypasses, and refusal hint.
 	withScopeSync((s) => {
@@ -946,11 +952,10 @@ test("read-only scratch folder: allowed ops, security review round 1+2 bypasses,
 		assert.equal((await bash("echo hi > /tmp/x"))?.block, true);
 
 		// A long $TMPDIR (macOS's own) leaves no room for a socket's path under a session's folder: /tmp then.
-		s.env({ TMPDIR: `/var/folders/${"x".repeat(40)}/T` });
-		const short = makeScratch("dh-kit-test-short")!;
-		s.defer(() => rmSync(short, { recursive: true, force: true }));
-		assert.equal(short, `/tmp/deckhand-scratch-${process.getuid!()}/dh-kit-test-short`);
-		s.env({ TMPDIR: tmp });
+		// (Only the choice: making one there would prune the user's real sessions' folders.)
+		assert.equal(scratchTmp(`/var/folders/${"x".repeat(40)}/T`), "/tmp");
+		assert.equal(scratchTmp("/tmp/short"), "/tmp/short");
+		assert.deepEqual([scratchRoot("/tmp", 501), scratchRoot("/tmp/short", 501)], ["/tmp/deckhand-scratch-501", "/tmp/short/deckhand-scratch"]);
 		rmSync(dir, { recursive: true, force: true });
 		assert.equal(await bash("echo hi > $DECKHAND_SCRATCH/y"), undefined);
 		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);

@@ -3118,14 +3118,15 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
     It holds only in the command's own shell, never in text another shell runs (`bash -c`, `eval`,
     `ssh`, a heredoc fed to a shell), and not for a command that sets, unsets or exports
     `DECKHAND_SCRATCH` (or mentions it other than as `$DECKHAND_SCRATCH`) or touches `IFS`. A
-    variable or `cd` counts only where the guard is sure of it: outside loops, conditions,
-    functions and pipelines, the variable set once, a `cd` into a subfolder only to the end of its
-    `&&` chain. `rm` of the folder itself is refused. A refused write says where scratch files go.
-    The reviewer, researcher and simplifier subagents are told to keep scratch files there.
-    Everything else stays blocked. Folders not used for 7 days are removed when a later session
-    starts; a session whose folder is gone gets it back at its next command. Interpreters and
-    scripts (including one written to the scratch folder and then run) can still write anywhere:
-    the read-only guard is best effort, not a sandbox.
+    variable or `cd` counts only while the guard can follow the whole command: with `eval`,
+    `source`, `trap`, functions, `enable`, `exec`, `pushd`, `env -C`, `read`, `while`, `case`,
+    nested loops or conditions, arithmetic, a `cd` in a loop or pipeline or after `||`, or the
+    like anywhere in it, only the folder's own path counts. `rm` of the folder itself is refused.
+    A refused write says where scratch files go. The reviewer, researcher and simplifier subagents
+    are told to keep scratch files there. Everything else stays blocked. Folders not used for 7
+    days are removed when a later session starts; a session whose folder is gone gets it back at
+    its next command. Interpreters and scripts (including one written to the scratch folder and
+    then run) can still write anywhere: the read-only guard is best effort, not a sandbox.
   `/guardrails` lists the rules.
   It also smooths tool calls the agent sends together in one message (in subagent workers too, and
   even when pi-kit's guardrails rules apply instead): a `read` of a file that a `bash` call in the

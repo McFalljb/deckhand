@@ -424,18 +424,20 @@ export function markerWrite(toolName: string, input: unknown, redactedHere: bool
 // must fit in 104 bytes. macOS's own $TMPDIR (49) with a session id under it leaves no room: a long
 // one gives way to /tmp.
 const SCRATCH_TMP_MAX = 40;
-const scratchTmp = () => (os.tmpdir().length > SCRATCH_TMP_MAX ? "/tmp" : os.tmpdir());
+export const scratchTmp = (tmp = os.tmpdir()): string => (tmp.length > SCRATCH_TMP_MAX ? "/tmp" : tmp);
+/** The folder in `tmp` that holds the sessions' scratch folders; users share /tmp, so there it names the user. */
+export const scratchRoot = (tmp: string, uid = process.getuid?.()): string => path.join(tmp, tmp === "/tmp" ? `deckhand-scratch-${uid}` : "deckhand-scratch");
 
 /**
- * Makes a session's private scratch folder, `<tmp>/deckhand-scratch/<session-id>` (in /tmp, which
- * users share, `deckhand-scratch-<uid>/<session-id>`), both levels mode 0700, real directories this user (`uid`) owns; a looser mode is tightened. Then
+ * Makes a session's private scratch folder, `<session-id>` in scratchRoot(tmp), both levels mode
+ * 0700, real directories this user (`uid`) owns; a looser mode is tightened. Then
  * removes this user's other session folders there not changed for 7 days (a symlink entry is left
  * alone, and removal never follows one; a live session refreshes its folder's time with each
  * command, keepScratch). undefined: it could not be made safely.
  */
 export function makeScratch(sessionId: string, tmp = scratchTmp(), uid = process.getuid?.()): string | undefined {
 	const id = sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || `pid-${process.pid}`;
-	const root = path.join(tmp, tmp === "/tmp" ? `deckhand-scratch-${uid}` : "deckhand-scratch");
+	const root = scratchRoot(tmp, uid);
 	try {
 		for (const d of [root, path.join(root, id)]) {
 			try {

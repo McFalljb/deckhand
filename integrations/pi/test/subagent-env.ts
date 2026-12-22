@@ -4,6 +4,19 @@
 // own, as inherited (lib/subagent-child.ts). So the suite runs the same inside a subagent and out,
 // and an extension that takes the inherited marks for its own fails here, in CI too. The outer
 // session's DECKHAND_WORKER_BRIEF_FILE and PI_SUBAGENT_PARENT_SESSION, if any, are taken out.
+//
+// Extensions make and prune session scratch folders (lib/guardrails.ts scratchTmp: in /tmp when
+// TMPDIR is long or /tmp itself). A test process with such a TMPDIR (scripts/test-js.sh sets a short
+// one) gets its own folder, so no test touches the user's real sessions' folders.
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import { scratchTmp } from "../lib/guardrails.ts";
+
+if (scratchTmp() === "/tmp") {
+	const dir = mkdtempSync("/tmp/dhjs-");
+	process.env.TMPDIR = dir;
+	process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+}
 process.env.PI_SUBAGENT_CHILD = "1";
 process.env.PI_SUBAGENT_RUNNER_PID = String(process.ppid);
 delete process.env.PI_SUBAGENT_PARENT_SESSION;

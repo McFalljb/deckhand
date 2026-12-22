@@ -299,6 +299,57 @@ peer_pi_outbox_reload_and_norun_timeout :: proc(t: ^testing.T) {
 	_ = peer_s
 }
 
+// A peer whose background shell runs is busy however its turn ended and whatever its bridge did.
+@(test)
+peer_pi_shell_blocks_error_wakeup_and_parked_slash :: proc(t: ^testing.T) {
+	peer_begin(t)
+	root := tk_dir(t, "dh-peer-busy")
+	_, _, owner_tab := peer_test_setup_owner(root)
+	owner := Caller{kind = .Panel, tab_id = owner_tab}
+	r_open := run_command(Pi_Tab_Open{cwd = root, title = "arm"}, owner)
+	testing.expect(t, r_open.ok)
+	peer_tab := r_open.created_id
+	peer := Caller{kind = .Panel, tab_id = peer_tab}
+	shell := []string{"shell sh1: gh run watch 7"}
+	calls :: proc(tab_id: u64, part: string) -> (n: int) {
+		for c in peer_mock_calls do if c.tab_id == tab_id && strings.contains(c.body, part) do n += 1
+		return
+	}
+	peer_mock_connected[peer_tab] = true
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle}, peer)
+
+	// 1. The turn ends in an error while the shell runs: no wakeup until the shell is done, then one.
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Working, blockers = shell}, peer)
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Error, blockers = shell}, peer)
+	testing.expect_value(t, calls(owner_tab, `"pi.peer_event"`), 0)
+	testing.expect(t, strings.contains(run_command(Pi_Tab_Status{tab_id = peer_tab}, owner).data, `"state":"working"`))
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Error}, peer)
+	testing.expect_value(t, calls(owner_tab, `"agent":"error"`), 1)
+	_ = run_command(Bridge_Done{request_id = peer_mock_calls[len(peer_mock_calls) - 1].request_id, ok = true}, Caller{kind = .Internal})
+
+	// 2. A slash command parked while the bridge is away waits for the shell after the reconnect.
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle}, peer)
+	peer_mock_connected[peer_tab] = false
+	r_slash := run_command(Pi_Tab_Send{tab_id = peer_tab, message = "/one"}, owner, request_id = 1201)
+	testing.expectf(t, r_slash.ok && r_slash.pending, "parked while away: %s", r_slash.error)
+	peer_mock_connected[peer_tab] = true
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle, blockers = shell}, peer)
+	testing.expect_value(t, calls(peer_tab, "/one"), 0)
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle}, peer)
+	testing.expect_value(t, calls(peer_tab, "/one"), 1)
+
+	// 3. A plain message is no command: pi queues it, so it does not wait for the shell.
+	_ = run_command(Bridge_Done{request_id = 1201, ok = true}, Caller{kind = .Internal})
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Working}, peer)
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle}, peer)
+	peer_mock_connected[peer_tab] = false
+	r_text := run_command(Pi_Tab_Send{tab_id = peer_tab, message = "three"}, owner, request_id = 1203)
+	testing.expect(t, r_text.ok && r_text.pending)
+	peer_mock_connected[peer_tab] = true
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle, blockers = shell}, peer)
+	testing.expect_value(t, calls(peer_tab, "three"), 1)
+}
+
 @(test)
 peer_pi_focus_keeps_control_and_input_protects_close :: proc(t: ^testing.T) {
 	saved := state

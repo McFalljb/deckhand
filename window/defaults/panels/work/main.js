@@ -425,6 +425,7 @@ export default class Work extends View {
     const ink = front && !tab.preview ? "primary" : active ? "secondary" : "muted";
     const title = Text.new(titleOf(tab)).size("sm").ink(ink).weight(front ? "medium" : "normal").min_w_0();
     const label = Row.new()
+      .id(`tab-${tab.id}`)
       .label(describe(tab) + (active ? ", in front" : ""))
       .spacing("xs")
       .inset("sm", "xxs")
@@ -448,7 +449,7 @@ export default class Work extends View {
       .id(`strip-tab-${tab.id}`)
       .on_mouse_down("right", () => this.menus.show(() => this.tabItems(tab.id)))
       .when(Boolean(pane.id) && canArrange(session), (box) => box.drag_paths(dragOf(tab)).on_drop(({ paths }) => this.dropped(paths, place)))
-      .child(Tooltip.new(tipOf(tab)).child(label))
+      .child(Tooltip.new(tipOf(tab)).id(`tab-tip-${tab.id}`).child(label))
       // closing a tab does not focus it first
       .when(isLoose(tab, this.mainTab.value), (row) => row.child(IconButton.new(`close-${tab.id}`, "close", `Close ${titleOf(tab)}`).variant("ghost").size("sm").on_click(() => void this.close({ tab_id: tab.id }))));
   }

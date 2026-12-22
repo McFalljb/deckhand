@@ -172,21 +172,40 @@ fn what_fields_and_surfaces_hold_is_not_noted() {
 #[test]
 fn what_a_browser_tab_is_called_is_not_noted() {
     let strip = "watch((s) => s.tabs?.items)";
-    let tab = "ui.Row.new().label(`${t.title}, in front`).on_click(() => {}).child(ui.Text.new(t.title)).child(ui.IconButton.new(`close-${t.id}`, 'close', `Close ${t.title}`))";
-    let body = format!("ui.Panel.new().children((this.tabs.value ?? []).map((t) => {tab})).child(div().h(200).child(deckhand.Surface.new('page', {{ kind: 'browser', tab: 7 }})))");
+    let tab = "ui.Row.new().id(`tab-${t.id}`).label(`${t.title}, in front`).on_click(() => {}).child(ui.Text.new(t.title)).child(ui.IconButton.new(`close-${t.id}`, 'close', `Close ${t.title}`))";
+    let body = format!(
+        "ui.Panel.new().child(ui.Button.new('nav-settings').label('Settings')).children((this.tabs.value ?? []).map((t) => {tab})).child(div().h(200).child(deckhand.Surface.new('page', {{ kind: 'browser', tab: 7 }})))"
+    );
     let mut rig = Rig::new(&in_slot("page", "work", &panel(&format!("this.tabs = {strip};"), &body)), &[]);
-    let (host, address) = ("site.example", "site.example/reset?token=secret");
-    let tabs = |kind: &str| json!([{ "id": 6, "kind": kind, "title": host }, { "id": 7, "kind": kind, "title": address }, { "id": 8, "kind": kind, "title": "New tab" }, { "id": 9, "kind": "editor", "title": "notes.md" }]);
+    let (host, address) = ("Settings", "site.example/reset?token=secret");
+    let tabs = |kind: &str| {
+        json!([
+            { "id": 6, "kind": kind, "title": host },
+            { "id": 7, "kind": kind, "title": address },
+            { "id": 8, "kind": kind, "title": "New tab" },
+            { "id": 9, "kind": "editor", "title": "notes.md" },
+            { "id": 10, "kind": kind, "title": host },
+        ])
+    };
     rig.full(json!({ "tabs": { "items": tabs("browser") }, "status": { "active_tab": 7 } }));
     rig.inspect(true);
     assert_eq!(rig.problems(), json!({}));
     let nodes = rig.nodes();
     assert!(!["site.example", "token", "secret"].iter().any(|word| format!("{nodes:?}").contains(word)), "{nodes:#?}");
+    // unrelated UI labels with the same text as a browser tab title are never rewritten
+    assert_eq!(rig.node("panel/nav-settings").label.as_ref(), "Settings");
     let page = rig.node("panel/page");
     assert_eq!((page.role.as_ref(), page.label.as_ref(), page.visible.as_ref()), ("browser", "#7", ""));
-    let said: Vec<String> = nodes.iter().filter(|node| node.path.starts_with("panel/row")).map(|node| format!("{}|{}", node.label, node.visible)).collect();
-    assert_eq!(said[3..6], ["#7, in front|#7, in front", "|#7", "Close #7|"]);
-    assert_eq!((said[8].as_str(), said[11].as_str()), ("Close New tab|", "Close notes.md|"), "neither is a page's own word");
+    // each browser tab uses its own number even when two pages share the same title
+    assert_eq!(rig.node("panel/tab-6").label.as_ref(), "#6, in front");
+    assert_eq!(rig.node("panel/tab-6/text").visible.as_ref(), "#6");
+    assert_eq!(rig.node("panel/tab-6/close-6").label.as_ref(), "Close #6");
+    assert_eq!(rig.node("panel/tab-7").label.as_ref(), "#7, in front");
+    assert_eq!(rig.node("panel/tab-7/text").visible.as_ref(), "#7");
+    assert_eq!(rig.node("panel/tab-7/close-7").label.as_ref(), "Close #7");
+    assert_eq!(rig.node("panel/tab-10").label.as_ref(), "#10, in front");
+    assert_eq!(rig.node("panel/tab-10/close-10").label.as_ref(), "Close #10");
+    assert_eq!((rig.node("panel/tab-8/close-8").label.as_ref(), rig.node("panel/tab-9/close-9").label.as_ref()), ("Close New tab", "Close notes.md"), "neither is a page's own word");
 
     // whatever kind the tab is said to be, the surface is a page
     rig.delta(2, json!({ "tabs": { "items": tabs("shell") } }));

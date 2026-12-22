@@ -90,9 +90,9 @@ struct Entry {
 pub(crate) struct TabNames {
     pub active: u64,
     pub titles: HashMap<u64, SharedString>,
-    /// The browser tabs' titles, the longest first. The page says them, and without one they are its
-    /// address: they are never noted ([`Self::less_pages`]).
-    pub pages: Vec<(SharedString, u64)>,
+    /// The browser tabs' titles, by tab id. The page says them, and without one they are its
+    /// address: they are never noted on that tab's own controls ([`Self::less_page`]).
+    pub pages: HashMap<u64, SharedString>,
     /// The tab on screen of each session.
     pub of_session: HashMap<u64, u64>,
 }
@@ -106,16 +106,26 @@ impl TabNames {
             if tab["kind"] != "browser" {
                 names.titles.insert(id, title.to_string().into());
             } else if !["", "New tab", "Browser"].contains(&title) {
-                names.pages.push((title.to_string().into(), id)); // (those are the core's own words)
+                names.pages.insert(id, title.to_string().into()); // (those are the core's own words)
             }
         }
-        names.pages.sort_by_key(|(title, _)| std::cmp::Reverse(title.len()));
         names
     }
 
-    /// `text`, as a tab strip has it, with a browser tab's number for its title.
-    fn less_pages(&self, text: SharedString) -> SharedString {
-        self.pages.iter().fold(text, |text, (title, id)| if text.contains(title.as_ref()) { text.replace(title.as_ref(), &format!("#{id}")).into() } else { text })
+    /// Which browser tab a control belongs to, from its own key or an enclosing tab's in `path`.
+    fn page_of(&self, path: &[String]) -> Option<(u64, &str)> {
+        path.iter().rev().find_map(|key| {
+            let id = ["tab-", "strip-tab-", "tab-tip-", "close-"].into_iter().find_map(|prefix| key.strip_prefix(prefix))?.parse::<u64>().ok()?;
+            self.pages.get(&id).map(|title| (id, title.as_ref()))
+        })
+    }
+
+    /// `text` on a browser tab's own control, with that tab's number for its title.
+    fn less_page(&self, path: &[String], text: SharedString) -> SharedString {
+        match self.page_of(path) {
+            Some((id, title)) if text.contains(title) => text.replace(title, &format!("#{id}")).into(),
+            _ => text,
+        }
     }
 }
 
@@ -207,6 +217,8 @@ impl InspectRecorder {
         }
         let PanelMeta { component, provider, file } = meta.panel.clone().unwrap_or_else(PanelMeta::root);
         let InspectedMeta { role, label, visible, props, is_container, .. } = meta.clone();
+        let tabs = self.tabs.borrow();
+        let (label, visible) = (tabs.less_page(path, label), tabs.less_page(path, visible));
         let node = InspectedNode { bounds, component, provider, file, path: path.join("/"), role, label, visible, props, is_container };
         let mut entries = self.entries.borrow_mut();
         entries.push(Entry { node, parent: self.open.borrow().last().copied(), hitbox: None, ground, popup: matches!(meta.layer, Some(Layer::Popup)) });
@@ -283,7 +295,11 @@ pub(crate) fn capture(name: &'static str, arguments: &[&'static str], request: &
     let panel = request.with_window_app(|window, cx| Ok(InspectRecorder::is_active(cx).then(|| cx.global::<InspectRecorder>().panels.borrow().get(&window.current_view()).cloned()))).ok()??;
     let made = |wanted: &str| arguments.iter().position(|own| *own == wanted).map(|i| said.arg_text(i)).filter(|text| !text.is_empty());
     let role = role(name);
-    let key = made("id").map(String::from).or_else(|| if let ElementId::Name(key) = request.element_id() { Some(key.to_string()) } else { None }).unwrap_or_else(|| role.to_string());
+    let key = made("id")
+        .or_else(|| said.text("id"))
+        .map(String::from)
+        .or_else(|| if let ElementId::Name(key) = request.element_id() { Some(key.to_string()) } else { None })
+        .unwrap_or_else(|| role.to_string());
     let label = ["label", "title", "key", "name"].into_iter().find_map(made).or_else(|| said.text("label")).unwrap_or_default();
     let visible = if FIELDS.contains(&name) {
         SharedString::default()
@@ -296,7 +312,6 @@ pub(crate) fn capture(name: &'static str, arguments: &[&'static str], request: &
             props.push_str(&format!(" {name}={value}"));
         }
     }
-    let [label, visible] = request.with_window_app(|_, cx| Ok([label, visible].map(|text| cx.global::<InspectRecorder>().tabs.borrow().less_pages(text)))).ok()?;
     let is_container = CONTAINERS.contains(&name) && request.on_click().is_none();
     let layer = Layer::of(name, request, said);
     Some(InspectedMeta { panel, key, role, label, visible, props, is_container, layer })

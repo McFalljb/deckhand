@@ -1338,7 +1338,7 @@ impl DeckhandApp {
         }
         if full || Now::VIEWS.iter().any(|name| changed.contains(*name)) {
             self.update_menus(cx);
-            self.inspect.update(cx, |inspect, cx| inspect.changed(cx));
+            self.inspect.update(cx, |inspect, cx| inspect.views_updated(full, cx));
         }
     }
 
@@ -5038,10 +5038,13 @@ mod link_tests {
     fn nothing_meant_for_one_core_goes_to_another() {
         let core = |core_id: &str| CoreInfo { core_id: core_id.into(), peer_pid: 70, ..Default::default() };
         let mut desk = Inspecting::new();
-        let connect = |desk: &mut Inspecting, core_id: &str| {
+        let reconnect = |desk: &mut Inspecting, core_id: &str| {
             desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
             desk.link = AppLink::connect_to(core(core_id), &mut desk.cx, &desk.view);
             draw(&mut desk.cx, desk.handle);
+        };
+        let connect = |desk: &mut Inspecting, core_id: &str| {
+            reconnect(desk, core_id);
             desk.sessions(5, &[json!({ "id": 5, "comments": 2 }), json!({ "id": 6 })]);
         };
         connect(&mut desk, "a");
@@ -5053,8 +5056,11 @@ mod link_tests {
         desk.keys("a");
         connect(&mut desk, "a");
         assert_eq!(desk.said(), ("Annotate".into(), "draft", 6), "the same one is back");
-        connect(&mut desk, "b");
+        reconnect(&mut desk, "b");
         assert_eq!(desk.said(), ("Annotate".into(), "choose", 0));
+        assert!(desk.has("to 5").is_none() && desk.has("to 6").is_none(), "stale sessions from the previous core are hidden until view.full arrives");
+        desk.sessions(5, &[json!({ "id": 5, "comments": 2 }), json!({ "id": 6 })]);
+        assert!(desk.has("to 5").is_some(), "once view.full lands, the new core's sessions appear");
         desk.key("escape");
         assert_eq!(desk.said().1, "", "the draft is gone");
 
@@ -5160,11 +5166,14 @@ mod link_tests {
 
     #[test]
     fn a_page_is_named_by_its_tabs_number() {
-        let mut desk = Inspecting::with("", "ui.Panel.new().child(ui.Text.new('site.example/reset?token=secret')).child(deckhand.Surface.new('page', { kind: 'browser', tab: 50 }))");
+        let mut desk = Inspecting::with(
+            "",
+            "ui.Panel.new().child(ui.Row.new().id('tab-50').child(ui.Text.new('site.example/reset?token=secret'))).child(deckhand.Surface.new('page', { kind: 'browser', tab: 50 }))",
+        );
         desk.run("inspect_ui");
         desk.press("Annotate");
-        for (y, role, label) in [(300., "browser", "#50"), (8., "text", "")] {
-            desk.click(450., y);
+        for (x, y, role, label) in [(450., 300., "browser", "#50"), (20., 8., "text", "")] {
+            desk.click(x, y);
             desk.keys("a");
             desk.key("enter");
             let sent = desk.answer(json!({ "ok": true }));

@@ -184,7 +184,7 @@ declare module "deckhand-ui" {
   /**
    * Children in a row, with the theme's spacing. With `on_click` it is a row of a list: it lights up under the pointer, and `selected` marks the chosen one.
    */
-  export type RowElement = Omit<NativeElement, "spacing" | "inset" | "align" | "justify" | "label" | "selected" | "disabled" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type RowElement = Omit<NativeElement, "spacing" | "inset" | "align" | "justify" | "id" | "label" | "selected" | "disabled" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * The gap between its children.
      */
@@ -201,6 +201,10 @@ declare module "deckhand-ui" {
      * How its children share its length.
      */
     justify(justify: "start" | "center" | "end" | "between"): RowElement;
+    /**
+     * An identifier for this row.
+     */
+    id(id: string): RowElement;
     /**
      * What a screen reader calls it. An input without one uses its placeholder.
      */
@@ -1475,7 +1479,11 @@ declare module "deckhand-ui" {
   /**
    * What pointing at its children shows.
    */
-  export type TooltipElement = Omit<NativeElement, "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type TooltipElement = Omit<NativeElement, "id" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * An identifier for this tooltip.
+     */
+    id(id: string): TooltipElement;
     /**
      * Not available on this component: `Tooltip` does not declare `disabled`, and the runtime refuses it.
      */

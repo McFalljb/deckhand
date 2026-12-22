@@ -153,6 +153,8 @@ pub struct InspectUi {
     baseline: u64,
     flight: Option<(u64, Flight)>,
     last_ticket: u64,
+    /// Waiting for `view.full` from a new core: the shell still holds the previous core's views until it lands.
+    stale_views: bool,
     chrome: Rc<RefCell<Chrome>>,
     /// Has the keyboard while nothing else does: else nobody would hear of Option.
     focus: FocusHandle,
@@ -196,6 +198,7 @@ impl InspectUi {
             baseline: 0,
             flight: None,
             last_ticket: 0,
+            stale_views: false,
             chrome: Rc::default(),
             focus: cx.focus_handle(),
             _events: [keys, active, reloaded],
@@ -258,11 +261,19 @@ impl InspectUi {
 
     /// The window is on another core, whose sessions and comments have the same numbers and are others.
     pub fn other_core(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.session, self.remembered, self.flight) = (0, 0, None);
+        (self.session, self.remembered, self.flight, self.stale_views) = (0, 0, None, true);
         self.end_draft(window, cx);
         self.interrupt(cx);
         self.popover = self.open.then_some(Popover::Choose);
         self.baseline = self.generation(cx);
+        self.changed(cx);
+    }
+
+    /// A view stream message landed: a `view.full` clears stale views from a previous core.
+    pub fn views_updated(&mut self, full: bool, cx: &mut Context<Self>) {
+        if full {
+            self.stale_views = false;
+        }
         self.changed(cx);
     }
 
@@ -278,6 +289,9 @@ impl InspectUi {
     // ---- what there is ----
 
     fn view(&self, name: &str, cx: &App) -> Value {
+        if self.stale_views {
+            return Value::Null;
+        }
         self.shell.read(cx).views().get(name).map(|view| view.value.clone()).unwrap_or_default()
     }
 
@@ -724,7 +738,7 @@ impl InspectUi {
         // (a long list scrolls, its rows are as high as ever)
         let mut all: Vec<AnyElement> = all.into_iter().map(|row| div().flex().flex_col().flex_none().child(row).into_any_element()).collect();
         if all.is_empty() {
-            let none = if popover == Popover::Choose { "No sessions or projects" } else { "No comments" };
+            let none = if popover == Popover::Choose { if self.stale_views { "Loading sessions…" } else { "No sessions or projects" } } else { "No comments" };
             all.push(div().p(px(s.sm)).text_color(p.text.muted.hsla()).child(none).into_any_element());
         }
         all

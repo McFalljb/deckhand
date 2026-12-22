@@ -125,15 +125,11 @@ export default class Overlays extends View {
       this.release(focus);
     } else if (focus !== was.focus && focus) setUi({ [focus]: true });
 
-    // The core lists files only while its own Files tab is on. So the Explorer turns that on, and off
-    // with the IDE; and when a shortcut or a menu turned it on, the Explorer shows.
-    const files = (tab) => send({ type: "set_left_tab", tab, keep_layout: true });
-    if (explorer && !was.explorer && left !== "files") {
-      this.asked = true;
-      files("files");
-    } else if (!ide && left === "files" && (was.ide || (was.left !== "files" && this.asked))) files("sessions");
+    // The Explorer drawer lists files on its own so opening it never pulls Work off the session's
+    // panes. When a shortcut or menu turns the core's Files tab on, show the Explorer; closing the
+    // drawer while Files is active returns to sessions.
+    if (!ide && left === "files" && was.ide) send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
     else if (!ide && left === "files" && was.left !== "files") setUi(OPENS.show_files);
-    if (left === "files") this.asked = false;
 
     const root = this.files.value?.root;
     if (root !== this.findRoot) {

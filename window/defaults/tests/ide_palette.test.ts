@@ -1211,25 +1211,25 @@ describe("the overlays", () => {
     }
   });
 
-  test("the core's Files tab is on while the Explorer shows, and turning it on shows the Explorer", async () => {
+  test("opening the Explorer leaves the core on sessions, and turning Files on shows the Explorer", async () => {
     const left = (left_tab: string) => show({ desk: { ...VIEWS.desk, left_tab } });
     await open({}, { ...VIEWS, desk: { ...VIEWS.desk, left_tab: "sessions" } });
     setUi({ ide_open: true });
     await settle();
-    left("files");
-    await settle();
+    expect(sent).toEqual([]);
     setUi({ ide_open: false });
     await settle();
-    expect(sent.map((one) => one.tab)).toEqual(["files", "sessions"]);
-    left("sessions");
-    await settle();
+    expect(sent).toEqual([]);
     left("files"); // shift-cmd-e
     await settle();
-    expect([ui().ide_open, ui().ide_tab, sent.length]).toEqual([true, "explorer", 2]);
+    expect([ui().ide_open, ui().ide_tab, sent.length]).toEqual([true, "explorer", 0]);
+    setUi({ ide_open: false });
+    await settle();
+    expect(sent.map((one) => one.tab)).toEqual(["sessions"]);
     // another page of the core's is left as it is
     left("jobs");
     await settle();
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(1);
   });
 
   test("Quick Open finds sessions, projects, open files and the project's files, and jumps there", async () => {

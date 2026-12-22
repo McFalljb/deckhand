@@ -177,6 +177,10 @@ if [ -d build/pi ]; then
   cp -R build/pi "$C/Resources/pi"
 fi
 
+# Ensure macOS Dock / LaunchServices / iconservicesagent can always read Deckhand.icns
+# and Info.plist even when built under a restrictive umask (e.g. umask 077).
+chmod -R a+rX "$APP"
+
 sign_code "$APP"
 
 # build/deckhand: the command scripts and the relaunch use, environment intact; build/pi-desk is

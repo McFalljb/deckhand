@@ -1,7 +1,7 @@
 // Sessions & Files: what is kept, where Deckhand keeps it, the agents' own files, and what puts things right.
 
 import { Text } from "deckhand-ui";
-import { FILES, openFile } from "./files.js";
+import { FILES, openOwn } from "./files.js";
 import { facts, harnessName, titled } from "./model.js";
 import { beside, button, group, line, pill, row, said, spot, wide } from "./parts.js";
 import { setting } from "./switches.js";
@@ -105,7 +105,7 @@ export const sessions = (v) => [
   group(
     "Agents' own files",
     "For every project. Each opens in an editor tab. Project Settings has the ones of a project.",
-    FILES.map((file) => row(file.id, `${harnessName(file.harness)}: ${file.name}`, file.hint, button(`${file.id}-open`, "Edit", (cx) => openFile(v, cx, file.path(v)), { variant: "ghost" }))),
+    FILES.map((file) => row(file.id, `${harnessName(file.harness)}: ${file.name}`, file.hint, button(`${file.id}-open`, "Edit", () => openOwn(v, file.action), { variant: "ghost" }))),
   ),
   group(
     "Set up and repair",

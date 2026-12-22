@@ -2,7 +2,7 @@
 
 import { InlineEditRow, Select } from "deckhand-ui";
 import { run, toast } from "deckhand";
-import { openAtlasPrompt } from "./files.js";
+import { openOwn } from "./files.js";
 import { LIMITS, TABS, readLimit } from "./model.js";
 import { button, group, note, parts, row, said, spot, toggle, wide } from "./parts.js";
 import { setting } from "./switches.js";
@@ -21,7 +21,7 @@ const limits = (v) =>
     "Job limits",
     "For the jobs that set none of their own. 0 is no limit.",
     Object.entries(LIMITS).map(([id, [, unit]], i) => {
-      const one = wide(InlineEditRow.new(v.edits[id]).on_save((text, cx) => saveLimit(v, cx, id, text)), note(unit));
+      const one = wide(InlineEditRow.new(v.edits[id]).on_save((text, cx) => void saveLimit(v, cx, id, text)), note(unit));
       return i === 0 ? spot("job_limits", one) : one;
     }),
   );
@@ -32,7 +32,7 @@ const jobs = (v) => [
     "",
     setting(v, "jobs_paused", { label: "Pause every job" }),
     spot("jobs", row("jobs-show", "Schedules, runs and costs", "", button("jobs-open", "Open Jobs", () => (v.leave(), run("show_jobs"))))),
-    spot("pi_path", wide(InlineEditRow.new(v.edits.pi_path).on_save((path, cx) => v.do(cx, { type: "set_pi_path", path: path.trim() })), note("The pi that runs jobs. Empty is the one your shell finds."))),
+    spot("pi_path", wide(InlineEditRow.new(v.edits.pi_path).on_save((path, cx) => void v.do(cx, { type: "set_pi_path", path: path.trim() })), note("The pi that runs jobs. Empty is the one your shell finds."))),
   ),
   limits(v),
 ];
@@ -58,7 +58,7 @@ const memory = (v) => [
     "",
     setting(v, "atlas_learns"),
     setting(v, "prompt_recall_enabled"),
-    row("memory_fts_retention_days", "Keep what can be searched", "Of past sessions.", Select.new(v.selects.retention).label("Keep what can be searched").w(140).on_change((days, cx) => v.do(cx, { type: "set_memory_fts_retention", days: Number(days) }))),
+    row("memory_fts_retention_days", "Keep what can be searched", "Of past sessions.", Select.new(v.selects.retention).label("Keep what can be searched").w(140).on_change((days, cx) => void v.do(cx, { type: "set_memory_fts_retention", days: Number(days) }))),
   ),
   memoryLinks(v, "memory-links"),
 ];
@@ -67,9 +67,9 @@ const who = (v) => [
   group(
     "Atlas",
     "The agent that knows every project.",
-    spot("agent_name", wide(InlineEditRow.new(v.edits.agent_name).on_save((name, cx) => v.do(cx, { type: "set_agent_name", name: name.trim() })))),
-    row("atlas_model", "Model", "For Atlas and the jobs that name none.", Select.new(v.selects.model).label("Atlas's model").w(260).on_change((model, cx) => v.do(cx, { type: "set_agent_model", model }))),
-    row("atlas-prompt", "Prompt", "ATLAS.md: what Atlas is told at each start.", button("atlas-prompt-edit", "Edit ATLAS.md", (cx) => openAtlasPrompt(v, cx))),
+    spot("agent_name", wide(InlineEditRow.new(v.edits.agent_name).on_save((name, cx) => void v.do(cx, { type: "set_agent_name", name: name.trim() })))),
+    row("atlas_model", "Model", "For Atlas and the jobs that name none.", Select.new(v.selects.model).label("Atlas's model").w(260).on_change((model, cx) => void v.do(cx, { type: "set_agent_model", model }))),
+    row("atlas-prompt", "Prompt", "ATLAS.md: what Atlas is told at each start.", button("atlas-prompt-edit", "Edit ATLAS.md", () => openOwn(v, "agent_prompt"))),
   ),
 ];
 

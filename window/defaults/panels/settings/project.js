@@ -7,8 +7,8 @@ import { openFile } from "./files.js";
 import { projectChoices } from "./harnesses.js";
 import { projectFiles } from "./instructions.js";
 import { HARNESSES, facts, harnessName, harnessState } from "./model.js";
-import { button, group, parts, pill, row, said, spot, beside } from "./parts.js";
-import { activation, why } from "./tools.js";
+import { button, group, paged, parts, pill, row, said, spot, beside } from "./parts.js";
+import { activation, reading, why } from "./tools.js";
 
 /** The project's own files of the agents, from its folder. */
 const FILES = [
@@ -69,9 +69,12 @@ const files = (v, { workspace }) =>
 const KINDS = [["skills", "Skills"], ["subagents", "Subagents"], ["extensions", "Extensions"], ["prompts", "Prompts"], ["mcp", "MCP servers"]];
 
 function tools(v, { id }) {
-  const all = v.catalog?.tools ?? [];
+  const now = reading(v);
+  const { catalog } = now;
+  /** The tools of each kind, in the order of `KINDS`. @type {any[][]} */
+  const all = KINDS.map(() => []);
+  for (const tool of catalog?.tools ?? []) all[KINDS.findIndex(([own]) => own === tool.resolution.kind)]?.push(tool);
   const kind = KINDS[v.tab] ? v.tab : 0;
-  const shown = all.filter(({ resolution }) => resolution.kind === KINDS[kind][0]);
   return [
     group(
       "Tools",
@@ -85,14 +88,14 @@ function tools(v, { id }) {
           v.show("tools", cx);
         }),
       ),
-      v.catalog?.error && said(v.catalog.error, "danger"),
+      catalog?.error && said(catalog.error, "danger"),
     ),
-    parts("project-tool-kinds", KINDS.map(([own, label]) => `${label} (${all.filter(({ resolution }) => resolution.kind === own).length})`), kind, (tab, cx) => v.set(cx, { tab })),
+    parts("project-tool-kinds", KINDS.map(([, label], i) => `${label} (${all[i].length})`), kind, (tab, cx) => v.set(cx, { tab, pages: {} })),
     group(
       KINDS[kind][1],
       "",
-      shown.length === 0 && said(v.catalog ? "None." : "Reading them…"),
-      shown.map((tool, i) => row(`project-tool-${i}`, tool.name, facts(tool.owner, why(v, tool.resolution.id)), beside(activation(v, `project-tool-${i}`, tool.resolution.id)))),
+      all[kind].length === 0 && said(catalog ? "None." : "Reading them…"),
+      paged(v, "project-tools", all[kind], (tool, i) => row(`project-tool-${i}`, tool.name, facts(tool.owner, why(now, tool.resolution.id)), beside(activation(v, now, `project-tool-${i}`, tool.resolution.id)))),
     ),
   ];
 }
@@ -104,7 +107,10 @@ export function project(v) {
       EmptyState.new("No project on screen")
         .icon("folder-cog")
         .description("These are the settings of the project whose session is on screen. Open one of its sessions, or start one.")
-        .action(Button.new("project-new-session").label("New session…").on_click(() => (v.leave(), run("new_session")))),
+        .action(Button.new("project-new-session").label("New session…").on_click(() => {
+          v.leave();
+          run("new_session");
+        })),
     ];
   }
   return [sessions(v, here), harnesses(v, here), projectFiles(v, "project-instructions"), files(v, here), memoryLinks(v, "project-memory"), ...tools(v, here)];

@@ -72,6 +72,7 @@ export const MORE = [
   ["layout-reset", "layout", "Reset layout", "columns default"],
   ["kit-gallery", "layout", "Kit Gallery", "components"],
   ["panel-problems", "layout", "Panel problems", "error reload customization"],
+  ["perf", "layout", "Frontend performance", "telemetry speed slow frame render panel command"],
   ["file-pi-settings", "sessions", "Edit pi's settings.json", "configuration global"],
   ["file-pi-models", "sessions", "Edit pi's models.json", "configuration global provider"],
   ["file-pi-agents", "sessions", "Edit pi's AGENTS.md", "configuration global instructions"],

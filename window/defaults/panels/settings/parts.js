@@ -26,7 +26,7 @@ export function spot(id, element) {
   if (!id || id !== sought.id || sought.found) return element;
   const { dismiss } = sought;
   sought.found = true;
-  return Row.new().label("The setting you looked for").selected(true).on_click((_, cx) => dismiss(cx)).child(Stack.new().flex_1().min_w_0().child(element));
+  return Row.new().label("The setting you looked for").selected(true).on_click((_, cx) => void dismiss(cx)).child(Stack.new().flex_1().min_w_0().child(element));
 }
 
 /** Settings in one card. A row that does not apply is left out: `cond && row(...)`. */
@@ -36,9 +36,12 @@ export function group(title, description, ...rows) {
   return description ? card.description(description) : card;
 }
 
+// A callback of the kit gives nothing back: what a page's own handler returns ends here, so none can hand the
+// runtime a promise.
+
 /** The parts of a page: `labels`, the one that is shown, and what shows another. */
 export function parts(id, labels, index, change) {
-  const tabs = Tabs.new(id, labels).index(index).on_select(change);
+  const tabs = Tabs.new(id, labels).index(index).on_select((index, cx) => void change(index, cx));
   sought.tabs ??= tabs;
   return tabs;
 }
@@ -58,7 +61,7 @@ export const button = (id, label, on, { variant = "secondary", disabled = false,
     .variant(/** @type {"secondary"} */ (variant))
     .disabled(disabled)
     .when(loading, (it) => it.loading(true))
-    .on_click((_, cx) => on(cx));
+    .on_click((_, cx) => void on(cx));
 
 export const beside = (...controls) => Row.new().align("center").justify("end").spacing("sm").children(present(controls));
 
@@ -67,13 +70,15 @@ export const toggle = (id, on, change, disabled = false) =>
   Switch.new(id)
     .checked(on === true)
     .disabled(disabled || on === undefined)
-    .on_change(change);
+    .on_change((on, cx) => void change(on, cx));
 
 /** One of two to four short choices, `[value, label]`. `again`: the one that is set can be chosen too. */
 export const pick = (id, choices, value, change, { again = false } = {}) =>
   SegmentedControl.new(id, choices.map(([, label]) => label))
     .index(Math.max(0, choices.findIndex(([own]) => own === value)))
-    .on_select((index, cx) => (again || choices[index][0] !== value) && change(choices[index][0], cx));
+    .on_select((index, cx) => {
+      if (again || choices[index][0] !== value) change(choices[index][0], cx);
+    });
 
 export const pill = ([tone, text]) => StatusPill.new(tone, text);
 
@@ -86,3 +91,13 @@ export const wide = (...children) => Stack.new().spacing("xs").inset("lg", "sm")
 
 /** Controls on a line of their own, which wraps. */
 export const line = (...controls) => Row.new().align("center").spacing("sm").flex_wrap().children(present(controls));
+
+/** How many of a long list are drawn at first, and with each press of its button. */
+export const PAGE = 25;
+
+/** The first of a long list, each as `draw` has it, and a button for more while there are any. `id` is the list's own. */
+export function paged(v, id, items, draw, size = PAGE) {
+  const shown = v.pages[id] ?? size;
+  const left = items.length - shown;
+  return [items.slice(0, shown).map(draw), left > 0 && wide(line(button(`page-${id}`, `Show more (${left} remaining)`, (cx) => v.set(cx, { pages: { ...v.pages, [id]: shown + size } }), { variant: "ghost" })))];
+}

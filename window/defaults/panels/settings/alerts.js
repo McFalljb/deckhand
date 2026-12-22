@@ -24,7 +24,7 @@ const notifications = (v) => [
       hint,
       kind === "finished" ? spot("notify_grid", listed) : listed,
       row(`os-${kind}`, "macOS notification", "", pick(`os-${kind}-when`, WHEN, os, (when, cx) => v.do(cx, { type: "set_notifications", macos: { [kind]: when } }))),
-      v.selects[`sound_${kind}`] && row(`sound-${kind}`, "Sound", "", Select.new(v.selects[`sound_${kind}`]).label(`${label}: sound`).w(140).on_change((sound, cx) => v.do(cx, { type: "set_notifications", sound: { [kind]: sound } }))),
+      v.selects[`sound_${kind}`] && row(`sound-${kind}`, "Sound", "", Select.new(v.selects[`sound_${kind}`]).label(`${label}: sound`).w(140).on_change((sound, cx) => void v.do(cx, { type: "set_notifications", sound: { [kind]: sound } }))),
     );
   }),
   group(

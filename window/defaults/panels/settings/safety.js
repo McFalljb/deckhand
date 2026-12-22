@@ -119,7 +119,7 @@ function granting(v) {
     "New grant",
     "The agent can change these in one project without asking, until you revoke it.",
     row("grant-agent", "Agent", "", pick("grant-agent-pick", Object.entries(HARNESSES).map(([id, { name }]) => [id, name]), now.harness, (harness, cx) => change(cx, { harness }))),
-    row("grant-project", "Project", project ? project.cwd : "Choose the project it is for.", Select.new(v.grantee).label("Project of the grant").w(240).on_change((_, cx) => cx.notify())),
+    row("grant-project", "Project", project ? project.cwd : "Choose the project it is for.", Select.new(v.grantee).label("Project of the grant").w(240).on_change((_, cx) => void cx.notify())),
     Object.entries(ACTIONS).map(([action, label]) => row(`grant-action-${action}`, label, "", toggle(`grant-action-${action}-on`, now.actions.includes(action), (on, cx) => change(cx, { actions: on ? [...now.actions, action] : now.actions.filter((own) => own !== action) })))),
     row(
       "grant-go",

@@ -11,7 +11,7 @@ import {
 } from "deckhand-ui";
 import { command, setUi, store, toast, watch } from "deckhand";
 import { alerts } from "./alerts.js";
-import { appearance, layout } from "./appearance.js";
+import { appearance, layout, measured } from "./appearance.js";
 import { atlas } from "./atlas.js";
 import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
@@ -158,16 +158,21 @@ export default class Settings extends View {
     this.core = null;
     this.formerHome = ""; // the main folder before the one chosen here
     this.finder = InputState.new("Find by name, file or project");
-    this.finder.on("change", (_, cx) => cx.notify());
+    this.finder.on("change", (_, cx) => this.sift(cx));
+    /** How many of each long list are shown, once more of it was asked for (`paged`). @type {Record<string, number>} */
+    this.pages = {};
     this.traced = null; // `{ tool, project, in }`: one tool in every project
     this.tracing = "";
     this.comparing = false;
     this.compared = null; // `{ project, workspaces, tools }`
     this.differing = true; // of what is compared, only what differs
     this.verified = null;
+    this.verifyGen = 0; // of what a skill is checked for
     this.checked = "";
-    /** The catalog as it was last read, and the project it is of. */
-    this.listed = { project: -1, catalog: null };
+    /** How fast the window draws, as it was last looked up; `null` where nothing measures it. */
+    this.perf = null;
+    /** The catalog as it was last read, its tools by their ids, and the project it is of. */
+    this.listed = { project: -1, catalog: null, byId: new Map() };
     /** What an agent gets as instructions, as it was last read: `{ harness, id, name, plan }`, `id` and `name` the project's. */
     this.planned = null;
     this.planGen = 0; // of what is read for it
@@ -261,7 +266,12 @@ export default class Settings extends View {
 
   /** A tool of the catalog, as it was last read. */
   tool(id) {
-    return this.catalog?.tools?.find((tool) => tool.resolution.id === id);
+    return this.byId.get(id);
+  }
+
+  /** The tools of the catalog by their ids; none while it is another project's. @returns {Map<string, any>} */
+  get byId() {
+    return this.catalog ? this.listed.byId : new Map();
   }
 
   localProjects(items = this.projects.value) {
@@ -286,10 +296,13 @@ export default class Settings extends View {
     if (now.projects !== was.projects) {
       const { project } = this;
       this.offerScopes(s);
-      if (project !== this.project) this.refresh(); // it is gone: the library's are shown
+      if (project !== this.project) {
+        this.pages = {};
+        this.refresh(); // it is gone: the library's are shown
+      }
     }
     if (this.planFor !== this.planTarget.id) {
-      Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1 });
+      Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1, pages: {} });
       if (this.page === "project") this.refresh();
     }
     if (this.pairing?.code) this.paired();
@@ -343,7 +356,7 @@ export default class Settings extends View {
   closed() {
     this.ended();
     this.clock?.cancel();
-    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", tracing: "", traced: null, comparing: false, compared: null, form: null, question: null });
+    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", tracing: "", traced: null, comparing: false, compared: null, form: null, question: null, pages: {} });
     this.search.set_value("");
     this.finder.set_value("");
     const now = store.getState();
@@ -374,7 +387,7 @@ export default class Settings extends View {
     const place = placeFor(target);
     if (!place) return;
     const { page, tab } = place;
-    Object.assign(this, { page, sought: target, unfolded: "", visits: this.visits + 1 });
+    Object.assign(this, { page, sought: target, unfolded: "", pages: {}, visits: this.visits + 1 });
     if (page === "harnesses" && tab) this.harness = String(tab);
     else if (tab !== undefined) this.tab = tab;
     else if (page === "tools" && target === "tools") this.tab = 0;
@@ -397,14 +410,14 @@ export default class Settings extends View {
   }
 
   show(page, cx) {
-    Object.assign(this, { page, unfolded: "", sought: "", visits: this.visits + 1 });
+    Object.assign(this, { page, unfolded: "", sought: "", pages: {}, visits: this.visits + 1 });
     this.refresh();
     cx.notify();
   }
 
   /** Shows another part of the page. */
   turn(cx, part) {
-    Object.assign(this, { ...part, unfolded: "", sought: "", verified: null, tracing: "", traced: null, visits: this.visits + 1 });
+    Object.assign(this, { ...part, unfolded: "", sought: "", pages: {}, verified: null, tracing: "", traced: null, visits: this.visits + 1 });
     this.refresh();
     cx.notify();
   }
@@ -412,6 +425,11 @@ export default class Settings extends View {
   set(cx, fields) {
     Object.assign(this, fields);
     cx.notify();
+  }
+
+  /** What a list is cut down to has changed: it is shown from its start again. */
+  sift(cx) {
+    this.set(cx, { pages: {} });
   }
 
   /** Shows the details of one thing, or hides them. */
@@ -437,7 +455,7 @@ export default class Settings extends View {
         result = await command(request);
         if (!result.ok) break;
       }
-      const here = openGen === this.openGen && this.shell.is_open();
+      const here = openGen === this.openGen && this.up && this.shell.is_open();
       const dealt = !result.ok && here && refused?.(result.error ?? "", cx);
       if (!result.ok && !result.needs_confirmation && !dealt) toast(result.error || "The core refused it", "danger");
       if (!here) return;
@@ -479,13 +497,14 @@ export default class Settings extends View {
     if (!this.shell.is_open()) return;
     const { page, project } = this;
     if (page === "tools" || page === "project") {
-      this.read({ type: "catalog_list", project_id: project }, (catalog) => (this.listed = { project, catalog }));
+      this.read({ type: "catalog_list", project_id: project }, (catalog) => (this.listed = { project, catalog, byId: new Map((catalog?.tools ?? []).map((tool) => [tool.resolution.id, tool])) }));
       if (this.tracing) this.trace(this.tracing);
       if (this.comparing) this.compare();
     }
     if (page === "tools" && this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
     if (page === "safety") this.read({ type: "grant_list" }, (access) => (this.access = access));
     if (page === "sessions" || page === "harnesses") this.read({ type: "get_state" }, (state) => (this.core = state));
+    if (page === "layout") this.perf = measured();
   }
 
   /** Reads what one tool is in every project, and why. */
@@ -645,7 +664,7 @@ export default class Settings extends View {
       Checkbox.new(`tick-${key}-${i}`)
         .label(label)
         .checked(chosen.includes(value))
-        .on_change((on) => state.set_value(options.map(([own]) => own).filter((own) => (own === value ? on : chosen.includes(own))).join("\n"))),
+        .on_change((on) => void state.set_value(options.map(([own]) => own).filter((own) => (own === value ? on : chosen.includes(own))).join("\n"))),
     );
     return options.length > 8 ? ScrollArea.new(`ticks-${key}`).h(160).child(Stack.new().spacing("xs").children(boxes)) : Row.new().spacing("md").flex_wrap().children(boxes);
   }
@@ -653,7 +672,7 @@ export default class Settings extends View {
   field({ key, label, hint, kind, options, state }) {
     const control =
       kind === "many" ? this.ticks({ key, options, state }) :
-      kind === "choice" ? Select.new(state).label(label).size("lg").on_change((_, cx) => this.typed(cx)) : kind === "area" ? TextArea.new(state).label(label).height(160) : Input.new(state).label(label).size("lg");
+      kind === "choice" ? Select.new(state).label(label).size("lg").on_change((_, cx) => void this.typed(cx)) : kind === "area" ? TextArea.new(state).label(label).height(160) : Input.new(state).label(label).size("lg");
     return Stack.new()
       .spacing("xs")
       .child(Text.new(label).weight("medium"))
@@ -673,8 +692,8 @@ export default class Settings extends View {
           .submit_label(form.submit)
           .submit_disabled(missing !== "")
           .submitting(this.busy)
-          .on_submit((cx) => this.submit(cx))
-          .on_close((_, cx) => this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))
+          .on_submit((cx) => void this.submit(cx))
+          .on_close((_, cx) => void this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))
           .children(this.asked().map((field) => this.field(field)))
           .when(missing !== "" && this.changed(), (it) => it.child(Text.new(missing).size("sm").ink("muted").wrap()))
           .when(warning !== "", (it) => it.child(Text.new(warning).size("sm").ink("warning").wrap()))
@@ -683,7 +702,7 @@ export default class Settings extends View {
         ConfirmModal.new(this.sure, question.title, question.message)
           .confirm_label(question.label)
           .danger()
-          .on_confirm((cx) => this.do(cx, question.command, question.then)),
+          .on_confirm((cx) => void this.do(cx, question.command, question.then)),
     ].filter(Boolean);
   }
 
@@ -702,7 +721,7 @@ export default class Settings extends View {
       .inset("sm", "xs")
       .label(label)
       .selected(page === this.page)
-      .on_click((_, cx) => this.show(page, cx))
+      .on_click((_, cx) => void this.show(page, cx))
       .child(Icon.new(icon).ink(page === this.page ? "accent" : "secondary"))
       .child(Text.new(label).flex_1().min_w_0())
       .when(waits > 0, (it) => it.child(Badge.new(String(waits)).tone("warning")));
@@ -726,7 +745,7 @@ export default class Settings extends View {
       .inset("sm", "xs")
       .label(id ? `${label}, in ${page}` : label)
       .selected(id !== "" && id === this.sought)
-      .on_click((_, cx) => this.go(cx, one))
+      .on_click((_, cx) => void this.go(cx, one))
       .child(
         Stack.new()
           .flex_1()
@@ -776,8 +795,8 @@ export default class Settings extends View {
         FormModal.new(this.shell, "Settings")
           .width(1120)
           .submit_label(back ? `Return to ${back}` : "Done")
-          .on_submit((cx) => this.done(cx))
-          .on_close(() => this.closed())
+          .on_submit((cx) => void this.done(cx))
+          .on_close(() => void this.closed())
           .child(
             Stack.new()
               .h(640)

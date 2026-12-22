@@ -42,7 +42,7 @@ function browser(v) {
       "Use Deckhand from a phone or another computer.",
       setting(v, "web_access"),
       web.enabled && row("web-state", "Now", web.address ?? "", pill(web.failed ? ["danger", "Could not start"] : web.listening ? ["success", "Listening"] : ["info", "Starting…"])),
-      spot("web_listen", wide(InlineEditRow.new(v.edits.web_listen).on_save((address, cx) => v.do(cx, { type: "set_web_listen", address: address.trim() })), note("Where it listens: an IP address and a port. Empty is 0.0.0.0:7433, every network this Mac is on."))),
+      spot("web_listen", wide(InlineEditRow.new(v.edits.web_listen).on_save((address, cx) => void v.do(cx, { type: "set_web_listen", address: address.trim() })), note("Where it listens: an IP address and a port. Empty is 0.0.0.0:7433, every network this Mac is on."))),
       pairing(v),
     ),
     group(

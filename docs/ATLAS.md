@@ -506,8 +506,8 @@ status and duration; `not run` past where the run ended) except for a legacy not
 has `steps: [{kind, name, status, seconds}]` for every run.
 
 **The job sheet** edits the steps as a list (`src/core/jobs_form.odin`; docs/GUIDE.md, "The job
-sheet"): a legacy note is listed in the order it runs (Script, Prompt, Handoff) and may not be
-reordered while no step is named; a note with two Handoffs, both a Script and a Check, a
+sheet"): a legacy note is listed in the order it runs (Script, Prompt, Handoff), and a Script put
+after its Prompt is given a name, for the list to run as it is shown; a note with two Handoffs, both a Script and a Check, a
 `## Recent runs` between its steps or more than 12 steps stays a note.
 
 ## 4. Permissions and safety

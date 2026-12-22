@@ -843,8 +843,9 @@ machine's line has its state (*Online*, *Offline*, *Connecting…*, *Needs you t
 sessions are open, and its button as an icon: point at it for its name. What is wrong is on the line
 below. Its **…** has the same button, **Add folder on nuc…**, **Open web page…**, **Rename…**,
 **Remove…** and **All machines…**. Click a line or a heading to fold it: what waits for you stays in
-sight. Folds last until Deckhand quits. The filter of **Sessions** is the same on every machine;
-**Chats** and **Dry Docks** have one on each.
+sight, unless its machine is offline. Folds last until Deckhand quits. The filter of **Sessions** is
+the same on every machine; **Chats** and **Dry Docks** have one on each. When a filter is on and its
+heading is not in sight, a line below the list names it, with **Clear**.
 
 A machine that refuses this Mac says to turn on **Allow other machines to connect** on it, and one
 that is not a Mac or Linux says so; fix it there, then click **Try again**. Deckhand retries an

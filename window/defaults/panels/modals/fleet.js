@@ -5,7 +5,7 @@ import { watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { count, inner, send } from "../sidebar/act.js";
 import { markUnread } from "../sidebar/menus.js";
-import { ago, harness, isWaiting, isWorking, machineTone, placesOf, ranked, titleOf } from "../sidebar/model.js";
+import { ago, harness, isWaiting, isWorking, machineTone, placesOf, ranked, sessionKey, titleOf } from "../sidebar/model.js";
 import { body, empty, frame, group, header, page, toolbar } from "./chrome.js";
 import { focusOn, sessionRow, words } from "./parts.js";
 
@@ -52,7 +52,7 @@ export class Fleet {
           about: words(places.get(s.project)?.name ?? "Chats", harness(s)[1], linked.size > 0 && (linked.get(s.machine)?.name ?? (host || "this Mac")), ago(s.shown_at)),
           verb: "Go to", online: online(s), selected: s.id === current, go: () => this.go(focusOn(s.id)),
         },
-        ...(s.unseen ? [IconButton.new(`fleet-read-${s.id}`, "check", `Mark ${titleOf(s)} as read`).size("sm").on_click(inner(() => markUnread(s, false)))] : []),
+        ...(s.unseen ? [IconButton.new(`fleet-read-${sessionKey(s)}`, "check", `Mark ${titleOf(s)} as read`).size("sm").on_click(inner(() => markUnread(s, false)))] : []),
       );
     const next = () => this.go({ type: "next_needing_you" });
     return frame(this.modal, "Fleet", "report")

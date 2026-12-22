@@ -1349,7 +1349,7 @@ describe("the forms", () => {
 /** What only Deckhand's own prompt sends (`refusal` in `window/src/host.rs`). */
 const NEVER = [...read("../src/host.rs").match(/if matches!\(kind, ([^)]+)\)/)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
-const UNRELEASED = new Map([["set_permission_level", new Map([["level", true]])]]);
+const UNRELEASED = new Map<string, Map<string, boolean>>();
 
 test("what the panel sends that has no type yet is the core's, and approving a mod is not in it", () => {
   expect(NEVER).toEqual(expect.arrayContaining(["mod_approve", "mod_propose"]));

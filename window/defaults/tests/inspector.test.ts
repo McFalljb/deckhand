@@ -211,7 +211,7 @@ describe("the panels' files", () => {
     const types = new Set([...sources.matchAll(/type: "([\w.]+)"|does\("(\w+)"|peerCommand\("(\w+)"/g)].map((found) => found[1] ?? found[2] ?? found[3]));
     expect(types.size).toBeGreaterThan(15);
     const undeclared = [...types].filter((type) => !API.includes(`"${type}": {`));
-    expect(undeclared.sort()).toEqual(["peer_approve", "peer_drop", "peer_set_mute"]);
+    expect(undeclared.sort()).toEqual([]);
     const table = read(`${REPO}src/core/command_table.odin`).split("\n");
     for (const type of undeclared) expect(table.find((line) => line.includes(`type = "${type}"`))).toContain("who = .User_Here");
     const actions = [...sources.matchAll(/\brun\("(\w+)"\)/g)].map(([, id]) => id);

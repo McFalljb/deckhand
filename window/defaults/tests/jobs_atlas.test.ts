@@ -25,7 +25,7 @@ const TABLE = new Map<string, Args>(
   [...read(`${CORE}command_table.odin`).matchAll(/\{type = "(\w+)"(?:, args = "([^"]*)")?/g)].map(([, type, args = ""]) => [type, new Map(args.split(", ").filter(Boolean).map((name) => [name.replace("?", ""), !name.endsWith("?")]))]),
 );
 /** What the generated types do not have yet, and no more than that. */
-const UNTYPED = ["service_start", "service_stop", "service_restart", "service_logs", "service_list", "service_save", "service_delete", "job_run_report", "job_follow_up", "job_mark_read"];
+const UNTYPED: string[] = [];
 const WIDGETS = [...read(`${CORE}commands.odin`).match(/^FOCUS_WIDGETS :: [^}]*\}/m)![0].matchAll(/"([^"]+)"/g)].map(([, id]) => id);
 
 type Command = { type: string; [argument: string]: any };
@@ -367,7 +367,7 @@ describe("the panels' files", () => {
   }
 
   test("the check of a command finds what is wrong with one", () => {
-    const bad: Command[] = [{ type: "job_explode" }, { type: "job_stop", jab: "a" }, { type: "job_run_now" }, { type: "service_stop" }, { type: "set_focus", widget: "jobs" }, { type: "mod_approve", id: "a" }, { type: "job_delete", job: "a", confirm: "t" }, { type: "set_page_detail", page: "services", id: "" }];
+    const bad: Command[] = [{ type: "job_explode" }, { type: "job_stop", jab: "a" }, { type: "job_run_now" }, { type: "service_stop" }, { type: "set_focus", widget: "jobs" }, { type: "mod_approve", id: "a" }, { type: "job_delete", job: "a", confirm: "t" }, { type: "set_page_detail", page: "services", bogus: "" }];
     expect(bad.filter((one) => !wrong(one))).toEqual([]);
     expect(UNTYPED.filter((type) => !TABLE.has(type))).toEqual([]);
   });

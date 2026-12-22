@@ -23,9 +23,6 @@ const COMMANDS = new Map(
 );
 /** What the core has beyond the released schema the types are made from; docs/PROTOCOL.md has to say so. */
 const SINCE: Record<string, string[]> = {
-  explorer_page: ["page"],
-  search_project: ["text"],
-  changes_select: ["tab_id", "path", "scope", "status", "staged"],
   changes_stage: ["status"],
   changes_unstage: ["status"],
   changes_discard: ["status"],

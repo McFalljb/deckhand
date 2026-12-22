@@ -119,7 +119,7 @@
 @unit | | | | window/crates/ghostty-sys/*
 @unit | | | | window/defaults/AGENTS.md window/defaults/package.json window/defaults/tsconfig.json
 @unit | | | | window/defaults/lib/* window/defaults/tests/* window/defaults/types/*
-@unit | | | | window/defaults/panels/dry_dock/* window/defaults/panels/inspector/* window/defaults/panels/kit_gallery/* window/defaults/panels/status_bar/* window/defaults/panels/update_bar/*
+@unit | | | | window/defaults/panels/dry_dock/* window/defaults/panels/inspector/* window/defaults/panels/kit_gallery/* window/defaults/panels/modals/* window/defaults/panels/status_bar/* window/defaults/panels/update_bar/*
 @unit | | | | window/.gitignore window/rustfmt.toml window/src/metal_tests.rs
 
 # scene             | tier     | tags                  | secs | areas | command

@@ -1617,6 +1617,11 @@ impl Surfaces {
         code.update(cx, |e, cx| act(e, window, cx));
     }
 
+    /// What is selected in the tab's editor.
+    pub fn selected_text(&self, tab_id: u64, cx: &App) -> String {
+        self.files.get(&tab_id).and_then(|m| m.view.code(cx)).map(|code| code.read(cx).selected_text(cx)).unwrap_or_default()
+    }
+
     /// The find bar over a terminal that is open.
     pub fn term_find(&self, tab_id: u64) -> Option<&Entity<TermFind>> {
         self.finds.get(&tab_id)

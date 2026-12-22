@@ -1,0 +1,362 @@
+//! Which files are never listed or read: credentials, as the core leaves them out of its own search
+//! (`ui_search_step`, src/core/ui_search.odin; the rules are src/fsio/cred.odin's). The core also knows
+//! every account the user added by hand; here such a folder is told by the sign-in files in it, and
+//! where the two could differ this one hides more.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{File, Metadata},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+/// `wt_secret_name` (src/core/worktrees.odin): `.env*` and names with these words, whatever the extension.
+const WORDS: [&str; 2] = ["secret", "credential"];
+const DOTFILES: [&str; 11] = [".npmrc", ".netrc", ".pypirc", ".git-credentials", ".pgpass", ".htpasswd", ".dockercfg", ".s3cfg", ".boto", ".envrc", "auth.json"];
+const KEY_EXTENSIONS: [&str; 8] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".keychain", ".keychain-db"];
+const SSH_KEYS: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+/// Signs of an account, wherever they are.
+const SIGN_INS: [&str; 5] = [".credentials.json", ".claude.json", "acp_token.json", "oauth_creds.json", "google_accounts.json"];
+/// Under the home folder.
+const SECRET_PLACES: [&str; 7] = [".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".config/gh/hosts.yml", "library/keychains"];
+/// In Deckhand's own data folder (src/core/web_push.odin).
+const WEB_PUSH: [&str; 2] = ["web_push_vapid.json", "web_push_subscriptions.json"];
+
+/// pi's folder: all of it is the user's but these.
+const PI_FILES: [&str; 4] = ["auth.json", "oauth.json", "mcp-auth.json", "models-store.json"];
+const SECRET_FOLDERS: [&str; 16] =
+    ["credential", "credentials", "secret", "secrets", "token", "tokens", ".secret", ".secrets", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".git", ".password-store"];
+const DATA_EXTENSIONS: [&str; 10] = [".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"];
+
+/// Whose folder it is. In all but pi's only what the user writes there is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Agent {
+    Pi,
+    Claude,
+    Codex,
+    Antigravity,
+    Copilot,
+}
+
+impl Agent {
+    /// Whether the user's own words may be read there. `rel` is in lower case.
+    fn shows(self, rel: &str) -> bool {
+        let (first, rest) = rel.split_once('/').unwrap_or((rel, ""));
+        let (files, folders): (&[&str], &[&str]) = match self {
+            Self::Pi => return !pi_hides(rel),
+            Self::Claude => (&["settings.json", "settings.local.json", "claude.md", "keybindings.json"], &["agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows"]),
+            Self::Codex => (&["config.toml", "agents.md", "agents.override.md", "hooks.json"], &["prompts", "skills", "rules", "hooks"]),
+            Self::Copilot => (&["settings.json", "copilot-instructions.md", "lsp-config.json"], &["instructions", "skills", "agents"]),
+            Self::Antigravity => return matches!(rel, "gemini.md" | "agents.md" | "config/skills.json") || rel.starts_with("config/skills/") || rel.starts_with("antigravity-cli/skills/"),
+        };
+        if rest.is_empty() { files.contains(&first) } else { folders.contains(&first) }
+    }
+}
+
+fn pi_hides(rel: &str) -> bool {
+    let mut parts: Vec<&str> = rel.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    let top = parts.is_empty() && (PI_FILES.contains(&name) || (name.starts_with("cursor-sdk") && name.ends_with(".json")));
+    let extension = name.rfind('.').filter(|at| *at > 0).map_or("", |at| &name[at..]);
+    let data = extension.is_empty() || DATA_EXTENSIONS.contains(&extension);
+    top || rel == "intercom" || rel.starts_with("intercom/") || parts.iter().any(|part| SECRET_FOLDERS.contains(part)) || name.starts_with("id_") || (data && name.contains("token"))
+}
+
+/// Whether a file's name (in lower case) alone says that it holds a secret.
+fn is_secret_name(name: &str) -> bool {
+    name.starts_with(".env")
+        || WORDS.iter().any(|word| name.contains(word))
+        || DOTFILES.contains(&name)
+        || SIGN_INS.contains(&name)
+        || name.starts_with(".claude.json.")
+        || SSH_KEYS.iter().any(|key| name.starts_with(key))
+        || KEY_EXTENSIONS.iter().any(|extension| name.ends_with(extension))
+}
+
+/// A folder, in lower case: the Mac's disk takes any case for the same file.
+#[derive(Clone, Debug)]
+struct Home {
+    dir: String,
+    agent: Agent,
+}
+
+fn under<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    path.strip_prefix(dir)?.strip_prefix('/')
+}
+
+fn lower(path: &Path) -> Option<String> {
+    Some(path.to_str()?.trim_end_matches('/').to_lowercase())
+}
+
+/// Where the user's own folder is and what says where the agents' are, as the app's environment has them.
+#[derive(Clone, Default, Debug)]
+pub struct Places {
+    /// `HOME`
+    pub home: Option<String>,
+    /// `PI_CODING_AGENT_DIR`
+    pub pi: Option<String>,
+    /// `CLAUDE_CONFIG_DIR`
+    pub claude: Option<String>,
+    /// `CODEX_HOME`
+    pub codex: Option<String>,
+    /// `COPILOT_HOME`
+    pub copilot: Option<String>,
+    /// `XDG_CONFIG_HOME`
+    pub config: Option<String>,
+    /// Deckhand's data folder.
+    pub data: PathBuf,
+}
+
+pub struct Guard {
+    /// The home folder as it is said and as it is.
+    user: Vec<String>,
+    homes: Vec<Home>,
+    files: Vec<String>,
+    /// The sign-in files themselves: one may have another name too (a hard link).
+    ids: HashSet<(u64, u64)>,
+    /// By folder: the agents' folders it is in, by the sign-in files that are in those.
+    marked: Mutex<HashMap<PathBuf, Arc<[Home]>>>,
+}
+
+impl Guard {
+    pub fn new(places: &Places) -> Self {
+        let user = PathBuf::from(places.home.clone().unwrap_or_default());
+        let folder = |said: &Option<String>| {
+            let said = said.as_deref()?;
+            Some(said.strip_prefix("~/").map_or_else(|| said.into(), |rest| user.join(rest))).filter(|dir: &PathBuf| dir.is_absolute())
+        };
+        let mut dirs = vec![(folder(&places.pi).unwrap_or_else(|| user.join(".pi/agent")), Agent::Pi)];
+        for (said, usual, agent) in [(&places.claude, ".claude", Agent::Claude), (&places.codex, ".codex", Agent::Codex), (&places.copilot, ".copilot", Agent::Copilot)] {
+            dirs.extend(folder(said).map(|dir| (dir, agent)));
+            dirs.push((user.join(usual), agent));
+        }
+        dirs.extend(folder(&places.config).map(|dir| (dir.join(".copilot"), Agent::Copilot)));
+        dirs.push((user.join(".gemini"), Agent::Antigravity));
+
+        let both =
+            |path: &Path| -> Vec<String> { [Some(path.to_path_buf()), path.canonicalize().ok()].into_iter().flatten().filter_map(|path| lower(&path)).filter(|path| !path.is_empty()).collect() };
+        let mut ids = HashSet::new();
+        for (dir, _) in &dirs {
+            for name in PI_FILES.iter().chain(&SIGN_INS).chain(&["config.json", "antigravity-acp/acp_token.json"]) {
+                ids.extend(std::fs::metadata(dir.join(name)).ok().and_then(|file| id_of(&file)));
+            }
+        }
+        ids.extend(std::fs::metadata(user.join(".claude.json")).ok().and_then(|file| id_of(&file)));
+        let user = both(&user);
+        // (one that is the home folder, or above it, would hide everything)
+        let homes = dirs.iter().flat_map(|(dir, agent)| both(dir).into_iter().map(|dir| Home { dir, agent: *agent })).filter(|home| !is_at_or_above(&home.dir, &user)).collect();
+        Self { files: WEB_PUSH.iter().flat_map(|name| both(&places.data.join(name))).collect(), user, homes, ids, marked: Mutex::default() }
+    }
+
+    /// Whether a project can be there: not the whole disk, the home folder or what is above it, nor in a
+    /// place for secrets.
+    pub fn refuses_root(&self, root: &Path) -> bool {
+        let Some(path) = lower(root) else { return true };
+        !root.is_absolute() || is_at_or_above(&path, &self.user) || self.is_secret_place(&path) || path.split('/').any(|part| part == ".git")
+    }
+
+    /// Whether the file at `path`, which no link is a part of, is hidden.
+    pub fn hides(&self, path: &Path) -> bool {
+        let (Some(whole), Some(dir)) = (lower(path), path.parent()) else { return true };
+        let name = whole.rsplit('/').next().unwrap_or_default();
+        if is_secret_name(name) || whole.split('/').any(|part| part == ".git") || self.is_secret_place(&whole) || self.files.contains(&whole) {
+            return true;
+        }
+        let hidden_in = |home: &Home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel));
+        self.homes.iter().any(hidden_in) || self.marked_above(dir).iter().any(hidden_in)
+    }
+
+    /// Whether an open file is one of the sign-in files under another name.
+    pub fn is_sign_in(&self, file: &Metadata) -> bool {
+        id_of(file).is_some_and(|id| self.ids.contains(&id))
+    }
+
+    fn is_secret_place(&self, path: &str) -> bool {
+        self.user.iter().filter_map(|home| under(path, home)).any(|rel| SECRET_PLACES.iter().any(|place| rel == *place || under(rel, place).is_some())) || path.contains("/library/keychains/")
+    }
+
+    /// The agents' folders that `dir` is or is in, told by what is in them. Each folder is asked once.
+    fn marked_above(&self, dir: &Path) -> Arc<[Home]> {
+        if let Some(known) = self.marked.lock().expect("no holder panics").get(dir) {
+            return known.clone();
+        }
+        let own = lower(dir).unwrap_or_default();
+        let mut found = Vec::new();
+        if !is_at_or_above(&own, &self.user) && !matches!(dir.parent().and_then(Path::to_str), None | Some("/Users" | "/home")) {
+            found.extend(dir.parent().map(|parent| self.marked_above(parent)).iter().flat_map(|above| above.iter().cloned()));
+            let has = |names: &[&str]| names.iter().any(|name| dir.join(name).is_file());
+            let agent = if has(&[".credentials.json", ".claude.json"]) {
+                Some(Agent::Claude)
+            } else if has(&["auth.json"]) && (has(&["config.toml", "version.json"]) || dir.join("sessions").is_dir()) {
+                Some(Agent::Codex)
+            } else if has(&["antigravity-acp/acp_token.json", "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity/installation_id"]) {
+                Some(Agent::Antigravity)
+            } else {
+                None
+            };
+            // pi's own folder has an auth.json too, and rules of its own
+            found.extend(agent.filter(|_| !self.homes.iter().any(|home| home.dir == own)).map(|agent| Home { dir: own, agent }));
+        }
+        let found: Arc<[Home]> = found.into();
+        self.marked.lock().expect("no holder panics").insert(dir.into(), found.clone());
+        found
+    }
+
+    /// Opens a file of `root` to read it: never through a link, and not what is hidden, whatever was
+    /// swapped for it since it was listed. `None` too for one that is empty, larger than `most` or no file.
+    pub fn open(&self, root: &Path, path: &Path, most: u64) -> Option<File> {
+        let file = open_as_it_is(path)?;
+        let about = file.metadata().ok()?;
+        if !about.is_file() || about.len() == 0 || about.len() > most || self.is_sign_in(&about) {
+            return None;
+        }
+        let real = path_of(&file)?;
+        (real.starts_with(root) && (real == path || !self.hides(&real))).then_some(file)
+    }
+}
+
+fn is_at_or_above(dir: &str, homes: &[String]) -> bool {
+    dir.is_empty() || homes.iter().any(|home| home == dir || under(home, dir).is_some())
+}
+
+#[cfg(unix)]
+fn id_of(file: &Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some((file.dev(), file.ino()))
+}
+
+/// Neither follows a link nor waits for the other end of a pipe.
+#[cfg(unix)]
+fn open_as_it_is(path: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()
+}
+
+/// Where an open file is, after every link on the way to it.
+#[cfg(target_os = "macos")]
+fn path_of(file: &File) -> Option<PathBuf> {
+    use std::os::{fd::AsRawFd as _, unix::ffi::OsStringExt as _};
+    let mut path = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes, a NUL among them, and `file` is open throughout.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } < 0 {
+        return None;
+    }
+    path.truncate(path.iter().position(|byte| *byte == 0)?);
+    Some(std::ffi::OsString::from_vec(path).into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn path_of(file: &File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd as _;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guard(home: &Path, codex: Option<&str>) -> Guard {
+        Guard::new(&Places { home: home.to_str().map(Into::into), codex: codex.map(Into::into), data: home.join("data"), ..Default::default() })
+    }
+
+    /// As src/fsio/cred_test.odin and src/core/worktrees.odin have it.
+    #[test]
+    fn hides_what_the_core_hides() {
+        let guard = guard(Path::new("/Users/me"), Some("/w/codex"));
+        for path in [
+            "/p/.env",
+            "/p/.env.local",
+            "/p/a/my-secrets.txt",
+            "/p/Credentials.swift",
+            "/p/ID_RSA",
+            "/p/id_ed25519.pub",
+            "/p/tls.PEM",
+            "/p/x.jks",
+            "/p/auth.json",
+            "/p/.npmrc",
+            "/p/.git/config",
+            "/p/sub/.git",
+            "/Users/me/.ssh/config",
+            "/Users/me/.aws/x",
+            "/Users/me/.docker/config.json",
+            "/Users/me/.config/gh/hosts.yml",
+            "/Users/me/Library/Keychains/a",
+            "/Users/me/.pi/agent/intercom/a",
+            "/Users/me/.pi/agent/mcp-auth.json",
+            "/Users/me/.pi/agent/cursor-sdk-1.json",
+            "/Users/me/.pi/agent/x/tokens/a.md",
+            "/Users/me/.pi/agent/x/token.txt",
+            "/Users/me/.claude/projects/a.jsonl",
+            "/Users/me/.claude/history.jsonl",
+            "/Users/me/.codex/sessions/a",
+            "/w/codex/log/a.txt",
+            "/Users/me/.copilot/config.json",
+            "/Users/me/.gemini/settings.json",
+            "/Users/me/data/web_push_vapid.json",
+            "/p/.claude.json",
+        ] {
+            assert!(guard.hides(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/p/src/main.rs",
+            "/p/environment.ts",
+            "/p/.github/workflows/ci.yml",
+            "/p/tokenizer.rs",
+            "/p/.gitignore",
+            "/p/keys.json",
+            "/Users/me/code/a.md",
+            "/Users/me/.pi/agent/extensions/token.ts",
+            "/Users/me/.pi/agent/AGENTS.md",
+            "/Users/me/.claude/CLAUDE.md",
+            "/Users/me/.claude/skills/a/SKILL.md",
+            "/Users/me/.codex/config.toml",
+            "/w/codex/prompts/a.md",
+            "/Users/me/.gemini/GEMINI.md",
+        ] {
+            assert!(!guard.hides(Path::new(path)), "{path}");
+        }
+        for root in ["", "/", "/Users", "/Users/me", "/users/ME", "/Users/me/.ssh", "/p/.git", "rel"] {
+            assert!(guard.refuses_root(Path::new(root)), "{root}");
+        }
+        assert!(!guard.refuses_root(Path::new("/Users/me/code")) && !guard.refuses_root(Path::new("/p")));
+    }
+
+    #[test]
+    fn an_account_anywhere_is_told_by_its_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for file in ["work/.claude.json", "cx/auth.json", "cx/config.toml", "plain/config.toml"] {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        let guard = guard(&root.join("me"), None);
+        for (path, hidden) in [("work/projects/a.jsonl", true), ("work/CLAUDE.md", false), ("cx/sessions/b", true), ("cx/config.toml", false), ("plain/sessions/b", false)] {
+            assert_eq!(guard.hides(&root.join(path)), hidden, "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_file_has_no_other_name_and_a_link_leads_nowhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (home, project) = (root.join("me"), root.join("p"));
+        for dir in [home.join(".codex"), home.join(".ssh"), project.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(home.join(".codex/auth.json"), "token").unwrap();
+        std::fs::write(home.join(".ssh/notes"), "token").unwrap();
+        std::fs::write(project.join("a.txt"), "text").unwrap();
+        std::fs::write(project.join("empty"), "").unwrap();
+        std::fs::hard_link(home.join(".codex/auth.json"), project.join("hard.txt")).unwrap();
+        std::os::unix::fs::symlink(project.join("a.txt"), project.join("soft.txt")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), project.join("ssh")).unwrap();
+        let guard = guard(&home, None);
+        let opens = |name: &str| guard.open(&project, &project.join(name), 1 << 20).is_some();
+        assert!(opens("a.txt"));
+        for name in ["hard.txt", "soft.txt", "ssh/notes", "empty", "gone", "."] {
+            assert!(!opens(name), "{name}");
+        }
+        assert!(guard.open(&project, &project.join("a.txt"), 3).is_none(), "larger than was asked for");
+    }
+}

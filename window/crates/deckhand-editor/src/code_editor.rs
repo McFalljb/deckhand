@@ -161,6 +161,11 @@ impl CodeEditorView {
         (at.line as usize + 1, at.character as usize + 1)
     }
 
+    /// What is selected, by the main caret.
+    pub fn selected_text(&self, cx: &App) -> String {
+        self.editor.read(cx).selected_text().to_string()
+    }
+
     /// What the file is written in: "markdown", "rust", "text" when it is nothing the editor knows.
     pub fn language(&self) -> &SharedString {
         &self.language

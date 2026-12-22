@@ -12,7 +12,7 @@ const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const KIT = read("types/deckhand-ui.d.ts");
 const DECKHAND = read("types/deckhand.d.ts");
 const PROTOCOL = read("../../docs/PROTOCOL.md");
-const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/checkouts.js", "overlays/main.js", "overlays/model.js"];
+const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/checkouts.js", "ide/search.js", "ide/open.js", "overlays/main.js", "overlays/model.js"];
 const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
 const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
@@ -100,6 +100,7 @@ function state(kind: string, args: any[]) {
     },
     fire: (event: string) => (heard[event] ?? []).forEach((one) => one({}, cx)),
     focus: () => void self.focused++,
+    select_all() {},
     on: (event: string, given: (event: any, cx: any) => void) => (heard[event] ??= []).push(handler(event, given)) > 0,
     set_items: (items: any[]) => void (self.items = items),
     set_options: (options: any[]) => void (self.options = options),
@@ -118,9 +119,33 @@ function state(kind: string, args: any[]) {
     dismiss: () => queueMicrotask(() => self.shown && self.leave()),
     commit: () => (self.leave(true), true),
   };
+  if (kind === "RowListState") rowList(self);
   // the palette has no way to be closed from a script
   if (kind === "PaletteState") for (const name of ["close", "dismiss"]) delete self[name];
   return self;
+}
+
+/** Its rows, which of them is selected, and what opening one tells the panel. */
+function rowList(self: any) {
+  Object.assign(self, { rows: [], chosen: null });
+  self.selected = () => self.chosen;
+  // (gpui-shell's own limit)
+  const taken = (rows: any[]) => {
+    if (rows.reduce((sum, one) => sum + Object.keys(one).length, 0) > 1024) throw new RangeError("component delegate objects contain too many keys");
+    return rows;
+  };
+  self.set_rows = (rows: any[]) => void ((self.rows = taken(rows)), rows.some((one) => one.id === self.chosen) || (self.chosen = null));
+  self.append = (rows: any[]) => void (self.rows = [...self.rows, ...taken(rows)]);
+  self.step = (by: number, headings = false) => {
+    const { rows } = self;
+    let at = rows.findIndex((one: any) => one.id === self.chosen);
+    if (at < 0 && by < 0) at = 0;
+    do at = (at + by + rows.length) % rows.length;
+    while (rows[at].heading && !headings);
+    return (self.chosen = rows[at].id);
+  };
+  self.open_selected = (aside = false) => last(named("RowList", self)[0], "on_open")(self.chosen ?? self.step(1), aside, cx);
+  self.fold_all = () => {};
 }
 
 const timers = new Set<() => void>();
@@ -189,8 +214,19 @@ mock.module("gpui-kit", () => ({ View: class {}, div: () => element("div", []) }
 mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
 /** What the Mac's folder chooser is answered with. */
 let chosen: string | null = null;
+/** What the panels looked up in the files, and what each is told: `null` is its end. */
+type Look = { request: any; stopped: boolean; say: (said: any) => void };
+let looks: Look[] = [];
+function look(request: any) {
+  const [told, heard]: [any[], ((said: any) => void)[]] = [[], []];
+  const say = (said: any) => void (heard.shift() ?? ((one: any) => told.push(one)))(said);
+  const own: Look = { request, stopped: false, say };
+  looks.push(own);
+  return { next: () => new Promise((done) => (own.stopped ? done(null) : told.length > 0 ? done(told.shift()) : heard.push(done))), stop: () => void ((own.stopped = true), heard.splice(0).forEach((one) => one(null))) };
+}
 mock.module("deckhand", () => ({
   setUi,
+  look,
   pickFolder: async () => chosen,
   watch,
   run: (id: string) => void ran.push(id),
@@ -204,7 +240,7 @@ mock.module("deckhand", () => ({
 
 const { default: Ide } = (await import("../panels/ide/main.js")) as any;
 const { default: Overlays } = (await import("../panels/overlays/main.js")) as any;
-const { changeGroups, globMatcher, hitsByFile, literalOf, repoRoot, searchPlan, uncommitted } = (await import("../panels/ide/model.js")) as any;
+const { changeGroups, repoRoot, uncommitted } = (await import("../panels/ide/model.js")) as any;
 const model = (await import("../panels/overlays/model.js")) as any;
 
 /** Every element under one, itself first, wherever it was given. */
@@ -300,6 +336,7 @@ beforeEach(() => {
   sent.length = ran.length = toasts.length = 0;
   timers.clear();
   answers = {};
+  looks = [];
 });
 
 describe("the panels' files", () => {
@@ -321,7 +358,8 @@ describe("the panels' files", () => {
   test("every command they name is the core's; what the types lack, the protocol has", () => {
     const names = SCRIPTS.flatMap((script) => [...read(`panels/${script}`).matchAll(/\btype: "(\w+)"/g)].map(([, type]) => type));
     expect(new Set(names).size).toBeGreaterThan(25);
-    expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type])).toEqual([]);
+    const looked = ["search"]; // `look`'s, which are no commands
+    expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type] && !looked.includes(type))).toEqual([]);
     for (const [type, fields] of Object.entries(SINCE)) {
       const said = PROTOCOL.split("\n").filter((line) => line.includes(`\`${type}\``)).join("\n");
       expect([type, fields.filter((field) => !new RegExp(`[\`"]${field}[\`"]`).test(said))]).toEqual([type, []]);
@@ -1151,85 +1189,176 @@ describe("the changes", () => {
 });
 
 describe("the search", () => {
-  const HITS = [
-    { path: `${REPO}/src/a.rs`, line: 12, text: "    let needle = 1;" },
-    { path: `${REPO}/src/a.rs`, line: 40, text: "needles();" },
-    { path: `${REPO}/docs/b.md`, line: 3, text: "A needle." },
+  const FOUND = [
+    { path: `${REPO}/docs/b.md`, rel: "docs/b.md", count: 1, hits: [{ line: 3, column: 3, text: "A needle.", at: [2, 8] }] },
+    { path: `${REPO}/src/a.rs`, rel: "src/a.rs", count: 2, hits: [{ line: 12, column: 9, text: "let needle = 1;", at: [4, 10] }, { line: 40, column: 1, text: "needles();", at: [0, 6] }] },
   ];
-  const open = async () => {
-    start(Ide, { ide_open: true, ide_tab: "search" });
+  const search = () => view.search;
+  const open = async (ui = {}) => {
+    start(Ide, { ide_open: true, ide_tab: "search", ...ui });
     await settle();
   };
-
-  test("asks once the typing stops, draws the hits by file, and opens the line", async () => {
-    await open();
-    expect(view.query.focused).toBe(1);
-    expect(titles()).toEqual(["Search this project"]);
-    for (const text of ["n", "need", "needle"]) view.query.set_value(text);
+  const find = async (text: string, found: any[] = FOUND, more = false) => {
+    search().words.set_value(text);
     await typed();
-    expect(sent).toEqual([{ type: "search_project", text: "needle" }]);
-    expect(titles()).toEqual(["No hits"]);
-    show({ files: { ...FILES, search_results: HITS } });
-    expect(named("Badge").map((one) => one.args[0])).toEqual(["2", "1"]);
-    expect(named("HighlightedText").map((one) => one.args)).toEqual([["let needle = 1;", "needle"], ["needles();", "needle"], ["A needle.", "needle"]]);
-    last(row("src/a.rs, line 40"), "on_click")({}, cx);
-    expect(sent.at(-1)).toEqual({ type: "open_file", path: `${REPO}/src/a.rs`, line: 40 });
+    if (found.length > 0) looks.at(-1)!.say({ files: found });
+    looks.at(-1)!.say({ done: true, more });
+    looks.at(-1)!.say(null);
+    await settle();
+  };
+  const rows = () => search().list.rows.map((one: any) => one.id);
+  const opened = () => of("open_file").map(({ path, line, col, preview }) => [path.slice(REPO.length + 1), line, col, preview]);
+
+  test("looks once the typing stops, and shows by file what comes, as it comes", async () => {
+    await open();
+    expect([search().words.focused, titles()]).toEqual([1, ["Search this project"]]);
+    for (const text of ["n", "need", "needle"]) search().words.set_value(text);
+    expect(looks).toEqual([]);
+    await typed();
+    expect(looks.map((one) => one.request)).toEqual([{ type: "search", root: REPO, text: "needle", case: false, word: false, regex: false, ignored: false, include: "", exclude: "" }]);
+    expect(titles()).toEqual(["Searching…"]);
+    looks[0].say({ files: FOUND.slice(0, 1) });
+    await settle();
+    expect(rows()).toEqual(["/docs/b.md", "docs/b.md:3:3"]);
+    const [, { hits, ...file }] = FOUND; // in two portions
+    looks[0].say({ files: [{ ...file, hits: hits.slice(0, 1) }] });
+    looks[0].say({ files: [{ ...file, rest: true, hits: hits.slice(1) }] });
+    looks[0].say({ done: true, more: true });
+    await settle();
+    expect(rows()).toEqual(["/docs/b.md", "docs/b.md:3:3", "/src/a.rs", "src/a.rs:12:9", "src/a.rs:40:1"]);
+    expect(search().list.rows[3]).toMatchObject({ label: "let needle = 1;", at: [4, 10], lead: "12" });
+    expect(named("Text", "3+")).toHaveLength(1);
+    expect(sent).toEqual([]);
   });
 
-  test("has the keyboard again when the drawer opens on it, though nothing was drawn while it was closed", async () => {
+  test("a great many come in, and a file at the top is in no folder", async () => {
     await open();
+    const hits = Array.from({ length: 400 }, (_, i) => ({ line: i + 1, column: 1, text: "needle", at: [0, 6] }));
+    await find("needle", [{ path: `${REPO}/README.md`, rel: "README.md", count: 400, hits }]);
+    expect(rows()).toHaveLength(401);
+    expect(search().list.rows[0]).toMatchObject({ label: "README.md", detail: "" });
+    expect(named("Text", "400 in 1 file")).toHaveLength(1);
+  });
+
+  test("the next key stops it, and what it still says is for nobody", async () => {
+    await open();
+    await find("needle");
+    search().words.set_value("other");
+    await typed();
+    const [, other] = looks;
+    expect(rows()).toHaveLength(5); // until there is another answer
+    search().words.set_value("others");
+    expect(other.stopped).toBe(true);
+    other.say({ files: FOUND.slice(0, 1) });
+    await settle();
+    expect(rows()).toHaveLength(5);
+    search().words.fire("submit"); // at once, and it opens nothing of the old ones
+    expect([looks.length, opened()]).toEqual([3, []]);
+    looks[2].say({ done: true, more: false });
+    looks[2].say(null);
+    await settle();
+    expect([rows(), titles()]).toEqual([[], ["No matches"]]);
+  });
+
+  test("the switches and the globs are part of what it asks, and what is wrong is said", async () => {
+    await open();
+    await find("needle");
+    for (const id of ["search-case", "search-word", "search-regex", "search-files"]) press(id);
+    last(named("Switch", "search-ignored")[0], "on_change")(true, cx);
+    search().include.set_value("src/**");
+    search().exclude.set_value("*.lock");
+    await typed();
+    expect(looks).toHaveLength(2);
+    expect(looks[1].request).toMatchObject({ case: true, word: true, regex: true, ignored: true, include: "src/**", exclude: "*.lock" });
+    looks[1].say({ error: "unclosed group" });
+    await settle();
+    expect([last(named("SearchInput")[0], "invalid"), named("Text", "unclosed group").length, rows()]).toEqual([true, 1, []]);
+    press("search-files"); // folds the fields away, which asks nothing
+    await typed();
+    expect(looks).toHaveLength(2);
+  });
+
+  test("a row opens at its line and column, by a press, by Enter and by F4 from anywhere", async () => {
+    await open();
+    await find("needle");
+    last(named("RowList")[0], "on_open")("src/a.rs:40:1", false, cx);
+    expect(opened()).toEqual([["src/a.rs", 40, 1, true]]);
+    search().words.fire("submit");
+    last(named("SearchInput")[0], "on_step")(1, cx);
+    expect(search().list.selected()).toBe("/src/a.rs"); // the arrows go over the names of the files too
+    setUi({ ide_open: false });
+    for (const step of ["1 1", "2 1", "3 -1"]) {
+      setUi({ ide_search_step: step });
+      await settle();
+    }
+    expect(opened().slice(1)).toEqual([["docs/b.md", 3, 3, true], ["src/a.rs", 12, 9, true], ["src/a.rs", 40, 1, true], ["src/a.rs", 12, 9, true]]);
+    expect(store.getState().ui.ide_open).toBe(false);
+  });
+
+  test("F4 with nothing found goes to the search", async () => {
+    start(Ide, { ide_open: false });
+    setUi({ ide_search_step: "1 1" });
+    await settle();
+    expect(store.getState().ui).toMatchObject({ ide_open: true, ide_tab: "search" });
+  });
+
+  test("⌘ opens it beside the file that is there", async () => {
+    answers.open_file = () => ({ ok: true, created_id: 90 });
+    const aside = async (views: any) => {
+      start(Ide, { ide_open: true, ide_tab: "search" }, { ...VIEWS, ...views });
+      await settle();
+      await find("needle");
+      sent.length = 0;
+      last(named("RowList")[0], "on_open")("docs/b.md:3:3", true, cx);
+      await settle();
+      return sent.slice(1);
+    };
+    const tab = { id: 41, session: 7, set: "ide" };
+    const panes = (ids: number[], focused: number) => ({ sessions: [{ session: 7, ide: { focused, panes: ids.map((id) => ({ id })) } }] });
+    expect(await aside({})).toEqual([]);
+    expect(of("open_file")).toEqual([{ type: "open_file", path: `${REPO}/docs/b.md`, line: 3, col: 3 }]);
+    expect(await aside({ tabs: { items: [tab] } })).toEqual([{ type: "split_pane", direction: "right", tab_id: 90 }]);
+    expect(await aside({ tabs: { items: [tab] }, panes: panes([1, 2, 3], 2) })).toEqual([{ type: "move_tab", tab_id: 90, pane: 3 }]);
+    expect(await aside({ tabs: { items: [tab] }, panes: panes([1, 2], 2) })).toEqual([{ type: "move_tab", tab_id: 90, pane: 1 }]);
+  });
+
+  test("what was looked for before is there while the field is empty", async () => {
+    await open();
+    for (const text of ["one", "two", "one"]) {
+      await find(text);
+      search().words.fire("submit");
+    }
+    await find("never opened");
+    search().words.set_value("");
+    expect(search().list.rows.map((one: any) => one.label)).toEqual(["Recent searches", "one", "two"]);
+    last(named("RowList")[0], "on_open")("past:1", false, cx);
+    expect([search().words.value(), looks.at(-1)!.request.text]).toEqual(["two", "two"]);
+  });
+
+  test("⇧⌘F looks for what is selected, once, and has the keyboard every time", async () => {
+    await open({ ide_search_text: "chosen words" });
+    expect([search().words.value(), looks.map((one) => one.request.text), store.getState().ui.ide_search_text]).toEqual(["chosen words", ["chosen words"], undefined]);
+    search().words.set_value("mine");
     setUi({ ide_open: false });
     setUi({ ide_open: true });
     await settle();
-    expect(view.query.focused).toBe(2);
-    show({ files: { ...FILES, search_results: HITS } });
+    expect([search().words.focused, search().words.value()]).toEqual([2, "mine"]);
+    show({ files: { ...FILES, filter: "x" } });
     await settle();
-    expect(view.query.focused).toBe(2);
     setUi({ ide_tab: "explorer" });
     await settle();
     setUi({ ide_open: false });
     setUi({ ide_open: true });
     await settle();
-    expect(view.query.focused).toBe(2);
+    expect(search().words.focused).toBe(2);
   });
 
-  test("a glob and a regular expression narrow what the core finds", async () => {
+  test("another checkout is looked through instead", async () => {
     await open();
-    show({ files: { ...FILES, search_results: HITS } });
-    last(named("Checkbox", "search-regex")[0], "on_change")(true, cx);
-    view.query.set_value("needles?\\(");
-    await typed();
-    expect(of("search_project")).toEqual([{ type: "search_project", text: "needle" }]);
-    expect(named("HighlightedText")).toHaveLength(1);
-    view.query.set_value("needle");
-    view.glob.set_value("docs/**, *.toml");
-    expect(named("HighlightedText").map((one) => one.args[0])).toEqual(["A needle."]);
-    view.query.set_value("need(");
-    expect(last(named("SearchInput", view.query)[0], "invalid")).toBe(true);
-  });
-
-  test("the text a regular expression is looked for by is in all it matches", () => {
-    const cases: [string, string[]][] = [["needles?", ["needle", "needles"]], ["a+bcd", ["aabcd"]], ["fn \\w+\\(", ["fn go("]], ["x{0,2}yz", ["yz", "xxyz"]], ["(ab|cd)efg", ["abefg"]], ["[abc]def\\.g", ["adef.g"]], ["ab*c", ["ac"]]];
-    for (const [pattern, matches] of cases) {
-      expect([pattern, literalOf(pattern)]).not.toEqual([pattern, ""]);
-      for (const text of matches) expect([pattern, new RegExp(pattern).test(text), text.includes(literalOf(pattern))]).toEqual([pattern, true, true]);
-    }
-    expect(["foo|bar", "\\d+", ".*", "(abc)"].map(literalOf)).toEqual(["", "", "", ""]);
-    // an escape is no text, and neither is what belongs to it
-    const escapes = ["\\x41", "\\u0041", "\\u{41}", "\\p{Letter}", "\\P{Letter}", "\\k<foo>", "\\cA", "\\101", "\\0"];
-    expect(escapes.map((one) => [one, literalOf(one), literalOf(`foo${one}bar`), literalOf(`ab${one}longer`)])).toEqual(escapes.map((one) => [one, "", "foo", "longer"]));
-    expect(["foo\\.bar", "a\\\\x41", "x41", "u0041"].map(literalOf)).toEqual(["foo.bar", "a\\x41", "x41", "u0041"]);
-    expect(searchPlan("\\d+", { regex: true, glob: "" })).toMatchObject({ ask: "", error: expect.stringContaining("plain text") });
-  });
-
-  test("globs", () => {
-    const paths = ["a.rs", "src/a.rs", "src/x/b.rs", "src/b.md", "xrs"];
-    const by = (glob: string) => paths.filter(globMatcher(glob));
-    expect(by("")).toEqual(paths);
-    expect(by("*.rs")).toEqual(["a.rs", "src/a.rs", "src/x/b.rs"]);
-    expect(by("src/*.rs")).toEqual(["src/a.rs"]);
-    expect(by("src/**/*.rs, *.md")).toEqual(["src/a.rs", "src/x/b.rs", "src/b.md"]);
-    expect(hitsByFile(HITS, REPO, () => true).flatMap((file: any) => file.hits)).toEqual(HITS);
+    await find("needle");
+    setUi({ ide_root: "/work/other" });
+    await settle();
+    expect(looks.at(-1)!.request).toMatchObject({ root: "/work/other", text: "needle" });
   });
 });
 
@@ -1494,7 +1623,7 @@ describe("the overlays", () => {
       await settle();
       if (ui().ide_open) ide.render(cx); // as the layout has it: closed, it is not drawn
       await settle();
-      return ide.query.focused;
+      return ide.search.words.focused;
     };
     const shortcut = () => (show({ navigation: { focus_widget: "project_search" } }), after());
     expect(await shortcut()).toBe(1);

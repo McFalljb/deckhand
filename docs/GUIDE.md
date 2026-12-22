@@ -2422,7 +2422,7 @@ Deckhand has a small code editor with syntax highlighting.
   single cursor. Elsewhere, ⌘D still splits panes and ⌥⌘↑ / ⌥⌘↓ still
   switch sessions.
 - **To search across the project**, press ⌘P and type part of a file's name: the palette lists the
-  project's files, opened or not. For file contents on this Mac, use **Find in project** (⇧⌘F).
+  project's files, opened or not. For the text in them, use [**Search in project…**](#the-files-tab) (⇧⌘F).
 - **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
   then a rename).
 - **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
@@ -2552,12 +2552,24 @@ project when no session is open. Use **Session** to go back.
   **Create a file in Explorer to get started.** With no project, **Open a project to browse files.**
   When creating or renaming a file, check **File or folder name** for errors before submitting.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
-  visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead. Matching lines use a monospaced font.
-  The match count sits above the results. Each match shows the file and line; Enter opens the first.
+  visible rows are provisional; Enter waits for the final ranking.
   Your open files are in the IDE tab strip above the editor, not repeated in the sidebar. The IDE
   lists only its own files: those open in Atlas, or in a session on another machine, stay in
   that session's own tab strip.
   Use ⌘P or the palette to reach files in other sessions.
+- **Search** (⇧⌘F, **Search in project…**) finds text in the project's files as you type; what is
+  selected in the editor is looked for at once. Small letters match capitals too, and a capital in
+  the words makes case count; **Match case** always does. **Whole words** and **Regular expression**
+  are beside it. **…** (**Which files**) has the files to look in and to leave out, as globs with
+  commas between them (`src/**`, `*.{rs,toml}`; a name without a slash is found in any folder), and
+  **Look in ignored files**, for those git ignores. Credential files, `.git` and binary files are
+  never searched, nor files over 20 MB.
+  Results are listed by file, and a click opens one at its line and column. ↑ and ↓ move through
+  them from the search field too, Enter opens the selected one or the first, ⌘Enter (or ⌘-click)
+  opens it in the pane beside. ← folds a file's results away and → shows them. **F4** and **⇧F4**
+  open the next and the previous result from anywhere, also with the panel closed; in a terminal
+  or an app tab those keys go to the program. A search stops at 10,000 matches and says so. With
+  the field empty the panel lists your recent searches, until you quit.
 - **Project files**: folders start collapsed. Click a folder to expand or collapse it, or use
   → to expand and ← to collapse. Deckhand remembers open folders per checkout. Click a file to preview it.
   Double-click a file to keep it open. **Show ignored files** includes gitignored rows, dimmed.
@@ -5398,6 +5410,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Project Search… | ⇧⌘F | find text in project files (the palette: **Search in project…**) |
+| Next search result | F4 | open the next match of the project's search |
+| Previous search result | ⇧F4 | open the one before |
 | Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | in a browser tab: its address field |
 | Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
@@ -5659,6 +5673,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Search in project… | ⇧⌘F | find text in project files |
+| Next search result, Previous search result | F4, ⇧F4 | open the next match of the project's search, or the one before |
 | Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | |
 | Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |

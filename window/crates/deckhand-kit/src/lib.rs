@@ -5,6 +5,7 @@
 //! - [`brand`]: Skipper, the mark in full colour.
 //! - [`shells`] and [`palette`]: tier 2, whole surfaces. A panel picks one instead of laying out its
 //!   own page, dialog or settings.
+//! - [`row_list`]: a long list of rows under headings, as a search's results.
 //! - [`overlay`]: what Escape does, and the unsaved-changes guard.
 //! - [`actions`]: every user-facing action, once.
 //!
@@ -20,6 +21,7 @@ pub mod fuzzy;
 pub mod overlay;
 pub mod palette;
 pub mod primitives;
+pub mod row_list;
 pub mod shells;
 pub mod theme;
 
@@ -29,6 +31,7 @@ pub use fuzzy::{FuzzyMatch, fuzzy_match};
 pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
 pub use palette::{CommandPalette, PaletteEvent, PaletteItem};
 pub use primitives::*;
+pub use row_list::{ListRow, RowList, RowListEvent};
 pub use shells::*;
 pub use theme::{ActiveTheme, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, Palette, Preferences, TextSize, ThemeAppearance, ThemeRegistry, apply_theme, installed_mono, set_preferences};
 

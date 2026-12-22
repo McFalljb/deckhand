@@ -67,6 +67,8 @@ pub(crate) struct Link {
     /// Commands without their result yet.
     waiting: RefCell<HashMap<u64, Waiting>>,
     next: Cell<u64>,
+    /// What is being looked up ([`HostApi::look`]), and where its finds come from.
+    looking: RefCell<HashMap<u64, async_channel::Receiver<String>>>,
     /// The folder chooser is open: there is one at a time, whoever asks.
     picking: Cell<bool>,
     pub telemetry: RefCell<Telemetry>,
@@ -96,6 +98,7 @@ impl Link {
             marks: Marks::default(),
             waiting: RefCell::default(),
             next: Cell::new(1),
+            looking: RefCell::default(),
             picking: Cell::default(),
             telemetry: RefCell::default(),
         })
@@ -156,6 +159,39 @@ impl Link {
         later(move |cx| api.pick_folder(Box::new(chosen), cx))?;
         self.picking.set(true);
         Ok(async move { receiver.recv().await.unwrap_or_else(|_| Err(HostError::new("the window closed"))) })
+    }
+
+    /// Starts to look something up once the script is done: its number, for [`Self::look_next`].
+    fn look(self: &Rc<Self>, request: Value) -> Result<u64, HostError> {
+        let id = self.next.replace(self.next.get() + 1);
+        let (found, finds) = async_channel::unbounded();
+        let api = self.api.clone();
+        later(move |cx| {
+            // (it may have been stopped meanwhile)
+            if !found.is_closed() {
+                api.look(request, found, cx);
+            }
+        })?;
+        let mut looking = self.looking.borrow_mut();
+        looking.retain(|_, finds| !(finds.is_closed() && finds.is_empty())); // it was told that it is over
+        looking.insert(id, finds);
+        Ok(id)
+    }
+
+    /// More of what was found; `null` at the end, or when it was stopped.
+    fn look_next(self: &Rc<Self>, id: u64) -> impl Future<Output = HostResult> + Send + use<> {
+        let finds = self.looking.borrow().get(&id).cloned();
+        async move {
+            let Some(finds) = finds else { return Ok(HostValue::Null) };
+            Ok(finds.recv().await.map_or(HostValue::Null, HostValue::Str))
+        }
+    }
+
+    fn look_stop(&self, id: u64) {
+        if let Some(finds) = self.looking.borrow_mut().remove(&id) {
+            finds.close();
+            while finds.try_recv().is_ok() {} // what was found and not asked for is for nobody
+        }
     }
 
     fn tell(self: &Rc<Self>, tell: impl FnOnce(&mut Shell, &mut gpui_kit::Context<Shell>) + 'static) {
@@ -305,6 +341,26 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         later(move |cx| link.api.run_action(action, origin, cx))?;
         Ok(HostValue::Null)
     });
+    let own_panels = matches!(trust, Trust::Bundled);
+    let (to, next, stop) = (link.clone(), link.clone(), link.clone());
+    let module = module
+        .function("look", move |args| {
+            if !own_panels {
+                return Err(HostError::new("only Deckhand's own panels look into files"));
+            }
+            let request = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
+            Ok(HostValue::Number(to.look(request)? as f64))
+        })
+        .async_function("look_next", move |args| {
+            let id = args.number(0)?;
+            Ok(next.look_next(if own_panels { id as u64 } else { 0 }))
+        })
+        .function("look_stop", move |args| {
+            if own_panels {
+                stop.look_stop(args.number(0)? as u64);
+            }
+            Ok(HostValue::Null)
+        });
     if let Trust::Mod(id) = trust {
         let (id, own, asks) = (id.clone(), id.clone(), id.clone());
         return module

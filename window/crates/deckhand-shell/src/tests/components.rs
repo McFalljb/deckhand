@@ -28,7 +28,7 @@ const SHELLS: &str = r#"(() => {
   const list = ui.ListDetailShell.new("list", "Jobs", this.find).count(2).action(ui.Button.new("n").label("New job")).filter(ui.SegmentedControl.new("f", ["All", "Mine"]).index(0))
     .row(ui.Row.new().inset("md", "sm").child(ui.Text.new("First")).selected(true).on_click(() => {})).row(ui.Row.new().inset("md", "sm").child(ui.Text.new("Second")).on_click(() => {}))
     .detail(ui.DataTable.new(this.table, "Runs").density("compact").on_select(() => {}).on_open(() => {})).list_width(260, 200, 400).empty_list("No jobs").empty_detail("Choose a job");
-  const rail = ui.InspectorPanel.new("rail", "Details").section("a", "Facts", ui.KeyValueRow.new("Runs", "2"), "2").section("b", "More", ui.Text.new("Hidden"), null, "closed").on_close(() => {});
+  const rail = ui.InspectorPanel.new("rail", "Details").section("a", "Facts", ui.KeyValueRow.new("Runs", "2"), "2").section("b", "More", ui.RowList.new(this.found).h(80).on_open(() => {}), null, "closed").section("c", "Found", ui.RowList.new(this.rows).h(80).on_open(() => {})).on_close(() => {});
   return ui.WorkspacePage.new("page", ["Desk", "Jobs"]).status(ui.StatusPill.new("info", "2 running")).modes(ui.SegmentedControl.new("m", ["A", "B"]).index(0)).action(ui.Button.new("x").label("Act")).right_rail(rail, 280).on_crumb(() => {}).child(list);
 })()"#;
 
@@ -47,6 +47,7 @@ const INIT: &str = r#"
   this.name = ui.InputState.new("Name", "nightly"); this.find = ui.InputState.new("Search"); this.notes = ui.TextAreaState.new("Notes", "two\nlines"); this.code = ui.CodeEditorState.new("markdown", "What to do", "Two\nlines");
   this.pick = ui.SelectState.new(["a", "b"], ["First", "Second"], "a"); this.edit = ui.InlineEditState.new("Title", "deckhand"); this.said = '';
   this.table = ui.TableState.new(["Run", "Took"], [200, 90], ["Took"]); this.table.set_rows([{ id: "1", cells: ["First", { text: "2 s", sort: 2 }] }, { id: "2", cells: ["Second", { text: "11 s", sort: 11 }] }]);
+  this.found = ui.RowListState.new("None"); this.rows = ui.RowListState.new("Found"); this.rows.set_rows([{ id: "f", label: "a.rs", detail: "src", icon: "file", heading: true, count: 1 }]); this.rows.append([{ id: "h", label: "let é = 1", at: [4, 6], lead: "12" }]);
   this.modal = ui.OverlayState.new("modal"); this.sheet = ui.OverlayState.new("sheet"); this.confirm = ui.OverlayState.new("modal"); this.palette = ui.PaletteState.new();
   this.find.on("change", (_, cx) => cx.notify());
   this.open = watch((s) => s.jobs.open ?? 'none');"#;

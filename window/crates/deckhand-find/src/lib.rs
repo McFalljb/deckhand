@@ -1,0 +1,15 @@
+//! Finding things in a project of this Mac: its files by their names, and text in them. Everything here
+//! reads the disk and takes its time: never on the window's thread. What the core hides ([`Guard`]) is
+//! neither listed nor read.
+
+pub mod files;
+pub mod guard;
+pub mod score;
+pub mod search;
+
+pub use files::list;
+pub use guard::{Guard, Places};
+pub use search::{Found, Hit, Query, search};
+
+/// Whether nobody waits for the answer any more. It is asked often, from several threads.
+pub type Stop<'a> = dyn Fn() -> bool + Sync + 'a;

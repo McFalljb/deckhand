@@ -298,6 +298,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("files_collapse_all", "Collapse all folders", C::Files, "", "", "The Files tab"),
     a("files_refresh", "Refresh files", C::Files, "", "", "The Files tab"),
     a("search_project", "Search in project…", C::Files, "shift-cmd-f", "set_focus", "The Files tab"),
+    a("search_next", "Next search result", C::Files, "f4", "", "The Files tab"),
+    a("search_prev", "Previous search result", C::Files, "shift-f4", "", "The Files tab"),
     a("user_guide", "Deckhand user guide", C::View, "", "markdown_open", "The window"),
     a("save_file", "Save", C::Editor, "cmd-s", "doc_save", "Editor tabs"),
     a("find_in_file", "Find in file", C::Editor, "cmd-f", "", "Editor tabs"),
@@ -353,7 +355,9 @@ mod tests {
             assert_eq!(action(a.id), Some(a));
             if let Some(shortcut) = a.default_shortcut {
                 let stroke = Keystroke::parse(shortcut).unwrap_or_else(|e| panic!("{}: {e}", a.id));
-                assert!(stroke.modifiers.platform, "{}: {shortcut} would swallow typing in a terminal", a.id);
+                // (a terminal keeps a function key for its program: `key_bindings` in window/src/menubar.rs)
+                let is_function = stroke.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok());
+                assert!(stroke.modifiers.platform || is_function, "{}: {shortcut} would swallow typing in a terminal", a.id);
                 assert!(keys.insert(stroke.unparse(gpui_kit::OperatingSystem::Mac)), "{} reuses {shortcut}", a.id);
             }
         }

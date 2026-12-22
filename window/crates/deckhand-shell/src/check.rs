@@ -45,6 +45,8 @@ impl HostApi for Nobody {
     fn run_action(&self, _: &'static deckhand_kit::ActionSpec, _: Origin, _: &mut App) {}
 
     fn pick_folder(&self, _: crate::Chosen, _: &mut App) {}
+
+    fn look(&self, _: serde_json::Value, _: crate::Finds, _: &mut App) {}
 }
 
 impl Shell {

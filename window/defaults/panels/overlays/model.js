@@ -55,6 +55,8 @@ export const COMMANDS = {
     ["open_folder", "Open in IDE…", "A project, or any folder of this Mac", "cmd-o"],
     ["show_files", "Show files", "The project's file tree", "shift-cmd-e"],
     ["search_project", "Search in project…", "Text in the project's files", "shift-cmd-f"],
+    ["search_next", "Next search result", "", "f4"],
+    ["search_prev", "Previous search result", "", "shift-f4"],
     ["files_reveal_active", "Reveal active file in Files", "", ""],
     ["files_toggle_ignored", "Show or hide ignored files", "", ""],
     ["save_file", "Save", "", "cmd-s"],

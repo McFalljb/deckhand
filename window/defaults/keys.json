@@ -62,6 +62,8 @@
   "text_smaller": "cmd--",
   "text_reset": "cmd-0",
   "search_project": "shift-cmd-f",
+  "search_next": "f4",
+  "search_prev": "shift-f4",
   "save_file": "cmd-s",
   "find_in_file": "cmd-f",
   "goto_symbol": "shift-cmd-o",

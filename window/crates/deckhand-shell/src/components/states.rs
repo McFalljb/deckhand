@@ -8,8 +8,8 @@ use std::{
 };
 
 use deckhand_kit::{
-    ACTIONS, CodeEditor, CommandPalette, CommitOutcome, DataTable, InlineEditEvent, InlineEditRow, OverlayEvent, OverlayId, OverlayKind, Overlays, PaletteEvent, PaletteItem, Select, SelectOption,
-    TableCell, TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
+    ACTIONS, CodeEditor, CommandPalette, CommitOutcome, DataTable, InlineEditEvent, InlineEditRow, ListRow, OverlayEvent, OverlayId, OverlayKind, Overlays, PaletteEvent, PaletteItem, RowList,
+    RowListEvent, Select, SelectOption, TableCell, TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, Global, IntoElement, RenderOnce, Subscription, WeakEntity, Window, WindowId,
@@ -193,6 +193,13 @@ pub(super) struct TableSlot {
 }
 
 #[derive(Clone)]
+pub(super) struct RowListSlot {
+    pub list: Entity<RowList>,
+    pub on_open: Slot,
+    _subscription: Rc<Subscription>,
+}
+
+#[derive(Clone)]
 pub(super) struct InlineEditSlot {
     pub row: Entity<InlineEditRow>,
     pub on_save: Slot,
@@ -292,6 +299,12 @@ fn input(for_mods: bool) -> StateDescriptor {
         ]
         .into_iter()
         .chain(focus::<S>(for_mods, |state, window, cx| state.update(cx, |state, cx| state.focus(window, cx))))
+        .chain((!for_mods).then(|| {
+            StateMethodDescriptor::new::<S>("select_all", "(): void", |state, _, window, cx| {
+                state.update(cx, |state, cx| state.select_all(window, cx));
+                NOTHING
+            })
+        }))
         .collect(),
     )
     .with_input_events::<InputMode>()
@@ -442,6 +455,71 @@ fn table() -> StateDescriptor {
     ])
 }
 
+fn list_row(one: &ComponentDataValue) -> anyhow::Result<ListRow> {
+    let label = string(field(one, "label"), "a row's label")?;
+    let spans = match field(one, "at") {
+        ComponentDataValue::Array(at) => match at[..] {
+            [ComponentDataValue::Number(from), ComponentDataValue::Number(to)] if label.get(from as usize..to as usize).is_some() => vec![from as usize..to as usize],
+            _ => anyhow::bail!("a row's `at` is where a part of its label starts and ends, in bytes"),
+        },
+        _ => Vec::new(),
+    };
+    Ok(ListRow {
+        id: string(field(one, "id"), "a row's id")?,
+        label,
+        spans,
+        detail: optional_string(field(one, "detail"), "a row's detail")?,
+        lead: optional_string(field(one, "lead"), "a row's lead")?,
+        icon: optional_string(field(one, "icon"), "a row's icon")?.map(|name| icon(&name)),
+        heading: *field(one, "heading") == ComponentDataValue::Boolean(true),
+        count: if let ComponentDataValue::Number(count) = field(one, "count") { Some(*count as usize) } else { None },
+    })
+}
+
+fn row_list() -> StateDescriptor {
+    const ROWS: &str = "(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; heading?: boolean; count?: number }[]): void";
+    let rows = |args: &[ComponentDataValue]| list(arg(args, 0), "the rows")?.iter().map(list_row).collect::<anyhow::Result<Vec<_>>>();
+    let id = |id: Option<&SharedString>| id.map_or(ComponentDataValue::Null, |id| ComponentDataValue::String(id.to_string()));
+    StateDescriptor::new("RowListState", "RowListState", vec![text("label")], |arguments, window, cx| {
+        let list = cx.new(|cx| RowList::new(initial(arguments, 0), cx));
+        let on_open = Slot::default();
+        let told = on_open.clone();
+        let subscription = window.subscribe(&list, cx, move |_, RowListEvent::Open { id, aside }, window, cx| {
+            tell(&told, &[ComponentCallbackArgument::String(id.to_string()), ComponentCallbackArgument::Boolean(*aside)], window, cx);
+        });
+        Ok(Box::new(RowListSlot { list, on_open, _subscription: Rc::new(subscription) }))
+    })
+    .with_documentation("The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number.")
+    .with_methods(vec![
+        StateMethodDescriptor::new::<RowListSlot>("set_rows", ROWS, move |slot, args, _, cx| {
+            let rows = rows(args)?;
+            slot.list.update(cx, |list, cx| list.set_rows(rows, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<RowListSlot>("append", ROWS, move |slot, args, _, cx| {
+            let rows = rows(args)?;
+            slot.list.update(cx, |list, cx| list.append(rows, cx));
+            NOTHING
+        }),
+        reads::<RowListSlot>("selected", "(): string | null", move |slot, cx| id(slot.list.read(cx).selected())),
+        StateMethodDescriptor::new::<RowListSlot>("step", "(by: number, headings?: boolean): string | null", move |slot, args, _, cx| {
+            let ComponentDataValue::Number(by) = arg(args, 0) else { anyhow::bail!("a step is 1 or -1") };
+            let headings = *arg(args, 1) == ComponentDataValue::Boolean(true);
+            Ok(id(slot.list.update(cx, |list, cx| list.step(*by > 0., headings, cx)).as_ref()))
+        }),
+        StateMethodDescriptor::new::<RowListSlot>("open_selected", "(aside?: boolean): void", |slot, args, _, cx| {
+            let aside = *arg(args, 0) == ComponentDataValue::Boolean(true);
+            slot.list.update(cx, |list, cx| list.open_selected(aside, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<RowListSlot>("fold_all", "(folded: boolean): void", |slot, args, _, cx| {
+            let folded = *arg(args, 0) == ComponentDataValue::Boolean(true);
+            slot.list.update(cx, |list, cx| list.fold_all(folded, cx));
+            NOTHING
+        }),
+    ])
+}
+
 fn inline_edit() -> StateDescriptor {
     StateDescriptor::new("InlineEditState", "InlineEditState", vec![text("label"), text("value")], |arguments, window, cx| {
         let (label, value, overlays) = (initial(arguments, 0), initial(arguments, 1), overlays(window, cx)?);
@@ -494,7 +572,9 @@ fn palette() -> StateDescriptor {
         });
         Ok(Box::new(PaletteSlot { palette, on_run, _subscriptions: Rc::new([subscription, closed]) }))
     })
-    .with_documentation("What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed.")
+    .with_documentation(
+        "What a `CommandPalette` offers: every action, until `set_items` says otherwise. `placeholder` is what its field says while it is empty; an `always` item is listed whatever is typed.",
+    )
     .with_methods(vec![
         StateMethodDescriptor::new::<PaletteSlot>("open", "(): void", |slot, _, window, cx| {
             slot.palette.update(cx, |palette, cx| palette.open(window, cx));
@@ -615,7 +695,7 @@ pub(super) fn register(registry: &mut ComponentRegistry, for_mods: bool) {
     }
     states.push(table());
     if !for_mods {
-        states.extend([inline_edit(), palette(), overlay()]);
+        states.extend([row_list(), inline_edit(), palette(), overlay()]);
     }
     for state in states {
         registry.register_state(state).expect("the states are well formed");

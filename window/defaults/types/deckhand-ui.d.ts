@@ -29,6 +29,7 @@ declare module "deckhand-ui" {
     value(): string;
     set_value(value: string): void;
     focus(): void;
+    select_all(): void;
     /** `change`, `submit` (Enter), `focus` or `blur`, as on `gpui-base`'s `InputState`. */
     on(event: "change" | "submit" | "focus" | "blur", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
@@ -95,6 +96,22 @@ declare module "deckhand-ui" {
    * The rows, order and selection of a `DataTable`. `numeric` names the columns to align right.
    */
   export const TableState: { (columns: Array<string>, widths: Array<number>, numeric?: Array<string>): TableState; new: (columns: Array<string>, widths: Array<number>, numeric?: Array<string>) => TableState };
+  /**
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number.
+   */
+  export interface RowListState { readonly __gpuiComponentState: unique symbol;
+    set_rows(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; heading?: boolean; count?: number }[]): void;
+    append(rows: { id: string; label: string; at?: readonly number[]; detail?: string; lead?: string; icon?: string; heading?: boolean; count?: number }[]): void;
+    selected(): string | null;
+    step(by: number, headings?: boolean): string | null;
+    open_selected(aside?: boolean): void;
+    fold_all(folded: boolean): void;
+    /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
+    release(): boolean }
+  /**
+   * The rows of a `RowList`, which of them is selected and which headings are folded. The rows after a `heading` are in it; `at` is the part of the label that matched, in bytes; `lead` is a line number.
+   */
+  export const RowListState: { (label: string): RowListState; new: (label: string) => RowListState };
   /**
    * A named value that is edited where it is shown, by an `InlineEditRow`. `cancel()` ends the edit, unsaved, and leaves what is open over it.
    */
@@ -784,7 +801,7 @@ declare module "deckhand-ui" {
   /**
    * A single-line field over an `InputState`.
    */
-  export type InputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type InputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "on_step" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Something at its start: an icon.
      */
@@ -797,6 +814,10 @@ declare module "deckhand-ui" {
      * Outlines it as holding a value that cannot be saved. Say why beside it.
      */
     invalid(on?: boolean): InputElement;
+    /**
+     * Takes ↑ (-1) and ↓ (1): of the list the field is for.
+     */
+    on_step(handler: (by: number, cx: Context) => void): InputElement;
     /**
      * What a screen reader calls it. An input without one uses its placeholder.
      */
@@ -849,7 +870,7 @@ declare module "deckhand-ui" {
   /**
    * An `Input` that filters what is under it.
    */
-  export type SearchInputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type SearchInputElement = Omit<NativeElement, "prefix" | "clearable" | "invalid" | "on_step" | "label" | "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Something at its start: an icon.
      */
@@ -862,6 +883,10 @@ declare module "deckhand-ui" {
      * Outlines it as holding a value that cannot be saved. Say why beside it.
      */
     invalid(on?: boolean): SearchInputElement;
+    /**
+     * Takes ↑ (-1) and ↓ (1): of the list the field is for.
+     */
+    on_step(handler: (by: number, cx: Context) => void): SearchInputElement;
     /**
      * What a screen reader calls it. An input without one uses its placeholder.
      */
@@ -1873,6 +1898,55 @@ declare module "deckhand-ui" {
    * Rows and columns over a `TableState`: click a header to sort, arrows to move the selection.
    */
   export const DataTable: { new(state: TableState, label: string): DataTableElement; new: (state: TableState, label: string) => DataTableElement };
+  /**
+   * A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.
+   */
+  export type RowListElement = Omit<NativeElement, "on_open" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * Runs when a row is clicked, or chosen with Enter. `aside`: with ⌘.
+     */
+    on_open(handler: (id: string, aside: boolean, cx: Context) => void): RowListElement;
+    /**
+     * Not available on this component: `RowList` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `RowList` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.
+   */
+  export const RowList: { new(state: RowListState): RowListElement; new: (state: RowListState) => RowListElement };
   /**
    * A page: where you are, its modes and actions, the work, and an optional rail on the right.
    */

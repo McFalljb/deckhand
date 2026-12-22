@@ -8,7 +8,7 @@ use gpui_kit::{
     AnyElement, App, Div, Entity, FontWeight,
     component::{
         Disableable as _, Sizable as _, h_flex,
-        input::{EditorState, InputState, TextareaState},
+        input::{EditorState, InputState, MoveDown, MoveUp, TextareaState},
         v_flex,
     },
     div,
@@ -162,7 +162,18 @@ fn input(mut this: Input, mut built: Built) -> anyhow::Result<AnyElement> {
         this = this.clearable(built.on("clearable"));
     }
     this = this.size(control_size(built.text("size"))).disabled(built.request.disabled()).invalid(built.on("invalid"));
-    built.finish_in_box(this)
+    let Some(step) = built.handler("on_step")? else { return built.finish_in_box(this) };
+    let (up, down) = (step.clone(), step);
+    let arrows = div()
+        .capture_action(move |_: &MoveUp, window, cx| {
+            cx.stop_propagation();
+            up.call(&[ComponentCallbackArgument::Number(-1.)], window, cx);
+        })
+        .capture_action(move |_: &MoveDown, window, cx| {
+            cx.stop_propagation();
+            down.call(&[ComponentCallbackArgument::Number(1.)], window, cx);
+        });
+    built.finish(arrows.child(this))
 }
 
 fn input_methods() -> Vec<MethodDescriptor> {
@@ -170,6 +181,7 @@ fn input_methods() -> Vec<MethodDescriptor> {
         method("prefix", "Something at its start: an icon.", vec![element("element")]),
         switch("clearable", "Shows a button that empties it."),
         switch("invalid", "Outlines it as holding a value that cannot be saved. Say why beside it."),
+        handler("on_step", "(by: number, cx: Context) => void", "Takes ↑ (-1) and ↓ (1): of the list the field is for."),
     ])
 }
 

@@ -13,6 +13,7 @@ members = [
   "crates/deckhand-browser",
   "crates/deckhand-kit",
   "crates/deckhand-shell",
+  "crates/deckhand-find",
 ]
 
 [workspace.package]
@@ -46,6 +47,7 @@ deckhand-app-tab = { path = "crates/deckhand-app-tab" }
 deckhand-browser = { path = "crates/deckhand-browser", default-features = false }
 deckhand-kit = { path = "crates/deckhand-kit" }
 deckhand-shell = { path = "crates/deckhand-shell" }
+deckhand-find = { path = "crates/deckhand-find" }
 
 # shared third-party crates
 anyhow = "1"
@@ -90,11 +92,13 @@ cef = ["deckhand-browser/cef"]
 
 [dependencies]
 anyhow.workspace = true
+async-channel = "2.5"
 deckhand-wire.workspace = true
 deckhand-core-client.workspace = true
 deckhand-app-tab.workspace = true
 deckhand-browser.workspace = true
 deckhand-editor.workspace = true
+deckhand-find.workspace = true
 deckhand-kit.workspace = true
 deckhand-shell.workspace = true
 deckhand-surfaces.workspace = true

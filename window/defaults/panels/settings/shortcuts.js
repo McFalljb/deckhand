@@ -86,6 +86,8 @@ export const SHORTCUTS = [
       ["open_file", "Open file…", "cmd-p"],
       ["show_files", "Files", "shift-cmd-e"],
       ["search_project", "Search in project…", "shift-cmd-f"],
+      ["search_next", "Next search result", "f4"],
+      ["search_prev", "Previous search result", "shift-f4"],
     ],
   ],
   [

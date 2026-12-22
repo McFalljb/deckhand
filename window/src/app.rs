@@ -54,6 +54,8 @@ const SHOT_FULL_WAIT: Duration = Duration::from_secs(3);
 /// The window's first size, and its least: a prompt that does not fit cannot be approved.
 const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
+/// What is selected is looked for in the project when it is no longer than this.
+const SEARCH_WORDS_MAX: usize = 200;
 /// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
 const QUIT_NOTICE_FILE: &str = "background-core-noticed";
 
@@ -273,6 +275,10 @@ enum Does {
     TermFind,
     /// the tab the user closed last comes back
     Reopen,
+    /// the project's search, by the core's command, for what is selected in the editor
+    Search(Value),
+    /// the search's next match (1), or the one before (-1): the IDE panel has them
+    Hit(i64),
     /// the terminal scrolls by prompts
     Prompts(isize),
     /// the terminal's next match, or the one before
@@ -295,6 +301,8 @@ pub struct DeckhandApp {
     next_cmd_id: u64,
     /// the window's own commands whose result has not come
     asked: HashMap<String, After>,
+    /// how often the user went through the search's results
+    search_steps: u64,
     /// their `type`, and when each was sent, until the core's first answer
     sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
@@ -463,6 +471,7 @@ impl DeckhandApp {
                 snapshot: CoreSnapshot::default(),
                 next_cmd_id: 1,
                 asked: HashMap::new(),
+                search_steps: 0,
                 sent: HashMap::new(),
                 closing_cmds: HashMap::new(),
                 running: HashMap::new(),
@@ -747,6 +756,9 @@ impl DeckhandApp {
                     e.save(window, cx);
                 }));
             }
+            "search_project" => return host::command_of(id, now).filter(|_| self.transport.is_some()).map(Does::Search),
+            "search_next" => return Some(Does::Hit(1)),
+            "search_prev" => return Some(Does::Hit(-1)),
             "goto_line" => return in_editor(|e, window, cx| e.open_goto_bar(window, cx)),
             "select_next_occurrence" => return in_editor(|e, _, cx| e.select_next_occurrence(cx)),
             "select_all_occurrences" => return in_editor(|e, _, cx| e.select_all_occurrences(cx)),
@@ -796,6 +808,17 @@ impl DeckhandApp {
                     self.note_close(id.as_deref(), &origin, &command, cx);
                 }
             },
+            Does::Search(command) => {
+                let words = self.surfaces.as_ref().map(|s| s.read(cx)).map(|s| s.selected_text(s.active_tab(), cx)).unwrap_or_default();
+                let words = Some(words).filter(|words| !matches!(script, Some(deckhand_shell::Origin::Mod(_))) && !words.trim().is_empty() && !words.contains('\n') && words.len() <= SEARCH_WORDS_MAX);
+                self.set_ui("ide_search_text", words.into(), cx);
+                self.act(Does::Command(command), script, cx);
+            }
+            // (counted, so that each press is another one)
+            Does::Hit(by) => {
+                self.search_steps += 1;
+                self.set_ui("ide_search_step", format!("{} {by}", self.search_steps).into(), cx);
+            }
             Does::Editor(shows, act) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, shows, act, window, cx)),
             Does::Browser(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
                 if let Some(browser) = surfaces.mount_browser_tab(tab, cx) {
@@ -1561,7 +1584,7 @@ fn window_facts(window: &Window) -> WindowFacts {
 }
 
 /// The user's data folder. None: there is none to be found (no home).
-fn user_data_dir() -> Option<PathBuf> {
+pub(crate) fn user_data_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     {
         deckhand_core_client::paths::data_dir(&Env::process(TEST_HOOKS))
@@ -3131,6 +3154,34 @@ mod link_tests {
                 assert!(desk.cx.update_window(window, |_, window, cx| window.focused(cx).is_some()).unwrap(), "{kind}: {id} has the keyboard");
             }
         }
+    }
+
+    #[test]
+    fn the_projects_search_looks_for_what_is_selected() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));
+        let search = json!({"type": "set_focus", "widget": "project_search"});
+        assert_eq!((desk.press("shift-cmd-f"), desk.ui("ide_search_text")), (vec![search.clone()], Value::Null));
+        // (a match of its find is selected)
+        desk.run("select_all_occurrences");
+        let selected = desk.cx.read_entity(&desk.surfaces, |s, cx| s.selected_text(7, cx));
+        assert!(!selected.is_empty());
+        assert_eq!((desk.run("search_project"), desk.ui("ide_search_text")), (vec![search], json!(selected)));
+        // its results, from wherever the keyboard is
+        for (keys, step) in [("f4", "1 1"), ("f4", "2 1"), ("shift-f4", "3 -1")] {
+            desk.press(keys);
+            assert_eq!(desk.ui("ide_search_step"), step);
+        }
+    }
+
+    #[test]
+    fn a_function_key_is_the_terminals_own() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        assert!(desk.focused(7));
+        desk.press("f4");
+        assert_eq!(desk.ui("ide_search_step"), Value::Null);
+        desk.blur();
+        desk.press("f4");
+        assert_eq!(desk.ui("ide_search_step"), "1 1");
     }
 
     #[test]

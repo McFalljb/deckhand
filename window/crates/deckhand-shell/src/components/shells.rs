@@ -8,7 +8,7 @@ use gpui_kit::{Entity, component::input::InputState, div, prelude::*, px};
 use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, MethodDescriptor};
 
 use super::{
-    states::{InlineEditSlot, OverlaySlot, PaletteSlot, TableSlot},
+    states::{InlineEditSlot, OverlaySlot, PaletteSlot, RowListSlot, TableSlot},
     *,
 };
 
@@ -136,6 +136,17 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
         return all;
     }
     all.extend([
+        component(
+            "RowList",
+            "A long list of one-line rows over a `RowListState`, under headings that fold. ↑ and ↓ move the selection, Enter opens it. It fills the space there is and draws only what is on screen.",
+            vec![state("state", "RowListState")],
+            vec![handler("on_open", "(id: string, aside: boolean, cx: Context) => void", "Runs when a row is clicked, or chosen with Enter. `aside`: with ⌘.")],
+            |built| {
+                let slot = built.state::<RowListSlot>(0)?;
+                slot.on_open.replace(built.handler("on_open")?);
+                built.finish(div().size_full().child(slot.list))
+            },
+        ),
         component(
             "WorkspacePage",
             "A page: where you are, its modes and actions, the work, and an optional rail on the right.",

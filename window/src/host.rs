@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
-use deckhand_shell::{Chosen, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
+use deckhand_shell::{Chosen, Finds, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
@@ -35,11 +35,12 @@ pub struct Host {
     /// The commands scripts that are not the app's own asked for, and whose result has not come: by their
     /// message ids, whose each is and what it asks.
     asking: RefCell<BTreeMap<String, (Origin, Value)>>,
+    look: crate::look::Look,
 }
 
 impl Host {
     pub fn new(link: Rc<CoreLink>) -> Self {
-        Self { link, app: RefCell::new(WeakEntity::new_invalid()), places: RefCell::default(), asking: RefCell::default() }
+        Self { link, app: RefCell::new(WeakEntity::new_invalid()), places: RefCell::default(), asking: RefCell::default(), look: crate::look::Look::default() }
     }
 
     /// `command` went to the core as message `id`, for a script of `origin`.
@@ -181,6 +182,10 @@ impl HostApi for Host {
             });
         })
         .detach();
+    }
+
+    fn look(&self, request: Value, found: Finds, cx: &mut App) {
+        self.look.ask(request, found, cx);
     }
 
     fn run_action(&self, action: &'static ActionSpec, origin: Origin, cx: &mut App) {

@@ -12,6 +12,7 @@ mod autotest;
 mod closed_tabs;
 mod host;
 mod inspect;
+mod look;
 mod menubar;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;

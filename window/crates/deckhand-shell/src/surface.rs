@@ -65,7 +65,13 @@ pub trait HostApi: SurfaceHost {
     fn run_action(&self, action: &'static deckhand_kit::ActionSpec, origin: Origin, cx: &mut App);
     /// Has the user choose a folder in the system's own chooser, and calls `chosen` once with what they did.
     fn pick_folder(&self, chosen: Chosen, cx: &mut App);
+    /// Looks something up in the files of this Mac, off the window's thread, and sends what it finds as
+    /// JSON, at once or bit by bit, until it lets go of `found`. Once that is closed nobody waits any more.
+    fn look(&self, request: Value, found: Finds, cx: &mut App);
 }
+
+/// Where [`HostApi::look`] sends what it finds.
+pub type Finds = async_channel::Sender<String>;
 
 /// Hears of the folder the user chose; `None`: they closed the chooser without one.
 pub type Chosen = Box<dyn FnOnce(Result<Option<std::path::PathBuf>, String>)>;

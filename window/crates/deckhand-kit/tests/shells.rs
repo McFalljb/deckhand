@@ -15,8 +15,8 @@ use std::{
 
 use deckhand_kit::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyBinding, KeyUpEvent, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, HeadlessAppContext, InteractiveElement as _, IntoElement, KeyBinding, KeyUpEvent, Keystroke,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions,
     component::input::{EditorState, InputState, TextareaState},
     div, point, px, size,
 };
@@ -1323,4 +1323,72 @@ fn a_scroll_area_shows_the_child_that_is_chosen_and_then_leaves_the_scroll_to_th
         .unwrap();
     choose(&mut desk, Some(0));
     assert_eq!(seen.get().bottom(), page);
+}
+
+struct ListPage {
+    list: Entity<RowList>,
+    opened: Rc<RefCell<Vec<(String, bool)>>>,
+    _opened: Subscription,
+}
+
+impl Render for ListPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().bg(cx.kit().palette().bg.panel.hsla()).child(self.list.clone())
+    }
+}
+
+/// `files` files with `hits` hits in each: `1`, `1.0`, `1.1`, …
+fn hits(files: usize, hits: usize) -> Vec<ListRow> {
+    let row = |id: String, heading| ListRow { label: id.clone().into(), id: id.into(), heading, lead: (!heading).then(|| "12".into()), ..Default::default() };
+    (0..files).flat_map(|file| std::iter::once(row(file.to_string(), true)).chain((0..hits).map(move |hit| row(format!("{file}.{hit}"), false)))).collect()
+}
+
+#[test]
+fn a_row_list_is_gone_through_by_keys_and_folds() {
+    let mut h = Harness::open(|_, cx| {
+        let list = cx.new(|cx| RowList::new("Found", cx));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let log = opened.clone();
+        let _opened = cx.subscribe(&list, move |_, _, RowListEvent::Open { id, aside }, _| log.borrow_mut().push((id.to_string(), *aside)));
+        ListPage { list, opened, _opened }
+    });
+    h.update(|p, window, cx| {
+        p.list.update(cx, |list, cx| {
+            list.set_rows(hits(2, 2), cx);
+            list.append(vec![ListRow { id: "1.2".into(), label: "more of the last".into(), ..Default::default() }], cx);
+        });
+        window.focus(&p.list.focus_handle(cx), cx);
+    });
+    let mut keys = |h: &mut Harness<ListPage>, keys| {
+        h.keys(keys);
+        h.update(|p, _, cx| (p.list.read(cx).selected().map(|id| id.to_string()), std::mem::take(&mut *p.opened.borrow_mut())))
+    };
+    let at = |id: &str| Some(id.to_string());
+    assert_eq!(keys(&mut h, "down down enter"), (at("0.0"), vec![("0.0".into(), false)]));
+    assert_eq!(keys(&mut h, "down cmd-enter"), (at("0.1"), vec![("0.1".into(), true)]));
+    assert_eq!(keys(&mut h, "left"), (at("0"), vec![]), "its file folds, and is selected");
+    assert_eq!(keys(&mut h, "down"), (at("1"), vec![]));
+    assert_eq!(keys(&mut h, "up right down"), (at("0.0"), vec![]), "and unfolds");
+    assert_eq!(keys(&mut h, "up up"), (at("1.2"), vec![]), "around the end");
+    assert_eq!(keys(&mut h, "up up up enter"), (at("1"), vec![]), "Enter on a file folds it");
+    // from outside, over the hits alone, the folded ones left out
+    let step = |h: &mut Harness<ListPage>, forward| h.update(|p, _, cx| p.list.update(cx, |list, cx| list.step(forward, false, cx)).map(|id| id.to_string()));
+    assert_eq!([step(&mut h, true), step(&mut h, true), step(&mut h, true), step(&mut h, false)], [at("0.0"), at("0.1"), at("0.0"), at("0.1")]);
+
+    // others: what is folded stays so, and what is gone is not selected
+    h.update(|p, _, cx| p.list.update(cx, |list, cx| list.set_rows(hits(3, 1), cx)));
+    assert_eq!(keys(&mut h, "down down down"), (at("1"), vec![]));
+    assert_eq!(keys(&mut h, "down"), (at("2"), vec![]));
+
+    // a click, far down a long one, on the row that is selected
+    h.update(|p, _, cx| {
+        p.list.update(cx, |list, cx| {
+            list.set_rows(hits(100, 100), cx);
+            list.select(Some("70.7".into()), cx);
+        })
+    });
+    let selected = h.cx.update(|cx| cx.kit().palette().bg.selected.over(cx.kit().palette().bg.panel));
+    let (at, _) = h.find(selected).expect("the selected row is in sight");
+    h.mouse(at, at, |_, _, _| {});
+    assert_eq!(h.update(|p, _, _| p.opened.borrow().clone()), [("70.7".to_string(), false)]);
 }

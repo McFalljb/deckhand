@@ -94,13 +94,12 @@ export default class Atlas extends View {
     else if (now.wants && now.wants !== was.wants) this.tab = now.wants;
     if (IDS.includes(now.tab) && (now.tab !== was.tab || (now.asked && !was.asked))) this.tab = now.tab;
 
-    // the core went on to Jobs, Mods, or a session, which are under this page
-    const leftCanvas =
-      was.focus !== undefined &&
-      ((now.left !== was.left && (JOBS.includes(now.left) || now.left === "mods")) ||
-        (now.mods && !was.mods) ||
-        (now.session !== was.session && now.session > 0));
-    if (leftCanvas) return this.away();
+    // the core went on to Jobs, Mods, or a non-Home session, which are under this page
+    const isHome = now.home || state.sessions.open?.some((one) => one.id === now.session && one.home === true);
+    const otherTab = was.focus !== undefined && ((now.left !== was.left && (JOBS.includes(now.left) || now.left === "mods")) || (now.mods && !was.mods));
+    const otherSession = was.focus !== undefined && now.session !== was.session && now.session > 0 && !isHome && !now.wants;
+    if (otherTab) return this.away(false);
+    if (otherSession) return this.away(true);
     if (now.focus === CHAT && was.focus !== CHAT) return this.chat();
     this.show(now.asked || now.wants || (now.home && !this.aside) ? this.tab : "");
   }
@@ -149,8 +148,8 @@ export default class Atlas extends View {
     this.follow();
   }
 
-  /** Takes back everything that keeps it open; `home`: what to do about Home being on screen. */
-  close(home = true) {
+  /** Takes back everything that keeps it open; `home`: what to do about Home being on screen; `leaveTab`: clear `services` left_tab too. */
+  close(home = true, leaveTab = true) {
     const { navigation, atlas } = store.getState();
     const focused = focusOf(store.getState());
     setUi({ atlas_open: false });
@@ -158,13 +157,13 @@ export default class Atlas extends View {
       this.claimed = [];
       ask(this.cx, { type: "set_focus", widget: "" });
     }
-    if (navigation.left_tab === "services") ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
+    if (leaveTab && navigation.left_tab === "services") ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
     if (home && atlas.open === true) ask(this.cx, { type: "set_home", open: false });
   }
 
   /** Closes it for something else, and leaves Home as it is. */
-  away() {
-    this.close(false);
+  away(leaveTab = true) {
+    this.close(false, leaveTab);
     this.step(store.getState().atlas.open === true);
   }
 

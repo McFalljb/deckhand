@@ -94,6 +94,7 @@ export default class DryDocks extends View {
     this.allowed = watch(shown((s) => s.workspaces.allowed));
     this.sessions = watch(shown((s) => s.sessions.open));
 
+    let before = 0;
     const wanted = follow(
       (s) => (s.ui.dry_dock_open === true ? 1 : 0) | (s.navigation.focus_widget === "dry_dock" ? 2 : 0),
       (mask) => {
@@ -101,10 +102,12 @@ export default class DryDocks extends View {
         if ((mask & 2) && !this.cancelling && store.getState().ui.dry_dock_pending === true) {
           Promise.resolve().then(() => setUi({ dry_dock_pending: null }));
         }
-        if (mask > 0 && !(this.cancelling && (mask & 1) === 0)) this.modal.open();
+        if ((mask & ~before) && !(this.cancelling && (mask & 1) === 0)) this.modal.open();
         else if (mask === 0) this.unwanted();
+        before = mask;
       },
     );
+    before = wanted.value;
     if (wanted.value > 0) this.modal.open();
 
     this.find = InputState.new("Find a dock or a folder");

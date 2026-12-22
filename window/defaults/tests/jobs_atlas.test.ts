@@ -1833,15 +1833,26 @@ describe("Audit Log", () => {
     expect(take()).toEqual([{ type: "adoption_restore", id: "ad1" }, { type: "ledger_check" }]);
   });
 
-  test("Atlas leaves when switching to Mods or focusing a session", async () => {
-    await atlas("overview");
-    expect(store.getState().ui.atlas_open).toBe(true);
+  test("Atlas leaves when switching to Mods or focusing a non-Home session, without undoing Mods or breaking Home", async () => {
+    // Entering Home (⌘J changes sessions.current to Home's id) keeps Atlas Overview visible
+    await open(Atlas, {}, { sessions: { current: 1, open: [{ id: 1 }, { id: 9, home: true }] } });
+    slice("atlas", { open: true });
+    slice("sessions", { current: 9, open: [{ id: 1 }, { id: 9, home: true }] });
+    await settle();
+    expect(panel.on).toBe("overview");
+
+    // Switching from Services to Mods must NOT send set_left_tab("sessions") behind Mods
+    await open(Atlas, {}, { navigation: { left_tab: "services" } });
+    take();
     setUi({ mods_open: true });
     await settle();
+    expect(take().filter((c) => c.type === "set_left_tab")).toEqual([]);
     expect(store.getState().ui.atlas_open).toBe(false);
+
+    // Focusing a regular session leaves Atlas
     await atlas("memory");
     expect(store.getState().ui.atlas_open).toBe(true);
-    slice("sessions", { current: 42 });
+    slice("sessions", { current: 42, open: [{ id: 42 }] });
     await settle();
     expect(store.getState().ui.atlas_open).toBe(false);
   });

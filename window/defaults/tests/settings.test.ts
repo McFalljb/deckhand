@@ -2241,10 +2241,27 @@ describe("what is worked out", () => {
   });
 
   test("Open in Tool Library from Project Settings keeps the project selected before visiting Tools", async () => {
-    await start({ ...CORE, navigation: { focus_widget: "settings", focus_target: "project_files" } });
+    await start(CORE);
+    expect(view.shell.is_open()).toBe(false);
+    // Focus Project Settings without replacing workspaces so enter() alone populates scopes
+    update({ navigation: { focus_widget: "settings", focus_target: "project_files" } });
+    draw();
     expect(view.page).toBe("project");
     await press("project-tools-library");
     expect([view.page, view.scope.value()]).toEqual(["tools", "1"]);
+  });
+
+  test("settings_pending clears on ack and clicking an Atlas notification preserves its new inbox focus", async () => {
+    await start({ ...CORE, navigation: { focus_widget: "atlas", focus_target: "" } });
+    setUi({ settings_open: true, settings_pending: true });
+    update({ navigation: { focus_widget: "settings", focus_target: "" } });
+    await settle();
+    expect(now.ui.settings_pending).toBeFalsy();
+    // Now an Atlas notification navigates to atlas:inbox
+    sent = [];
+    update({ navigation: { focus_widget: "atlas", focus_target: "inbox" } });
+    await settle();
+    expect([view.shell.is_open(), sent]).toEqual([false, []]);
   });
 
   test("a refused edit resets after switching away and back to its page", async () => {

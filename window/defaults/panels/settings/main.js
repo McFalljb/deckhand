@@ -290,6 +290,10 @@ export default class Settings extends View {
     const [was, now] = [this.place, placeOf(s)];
     const asked = now.asked && !was.asked;
     if (now.focused && !asked && this.pointed === "") return this.up ? this.where : ""; // it was closed here, and the core has yet to hear
+    if (now.focused) {
+      this.priorFocus = "";
+      if (s.ui?.settings_pending === true) Promise.resolve().then(() => setUi({ settings_pending: null }));
+    }
     this.place = now;
     if (asked || (now.focused && (now.widget !== was.widget || now.target !== was.target))) this.enter(s);
     else if (this.up && elsewhere(was, now, this.pointed === "settings")) this.drop();
@@ -324,7 +328,7 @@ export default class Settings extends View {
       this.up = true;
       this.openGen += 1;
       this.planFor = this.planTarget.id;
-      this.priorFocus = s.navigation?.focus_widget ?? "";
+      this.priorFocus = s.navigation?.focus_widget ? `${s.navigation.focus_widget}:${s.navigation.focus_target ?? ""}` : "";
       this.sync(s, true);
       this.offerScopes(s);
       this.shell.open();
@@ -367,7 +371,7 @@ export default class Settings extends View {
     const now = store.getState();
     const pending = now.ui?.settings_pending === true;
     if (now.ui?.settings_open || pending) setUi({ settings_open: false, ...(pending ? { settings_pending: null } : {}) });
-    const nowFocus = now.navigation?.focus_widget ?? "";
+    const nowFocus = now.navigation?.focus_widget ? `${now.navigation.focus_widget}:${now.navigation.focus_target ?? ""}` : "";
     const otherFocus = Boolean(nowFocus) && !focused(now) && nowFocus !== this.priorFocus;
     if (!otherFocus && ((this.pointed ?? (focused(now) ? "settings" : "")) !== "" || pending)) this.point("");
     else if (otherFocus && this.pointed === "settings") this.pointed = undefined;

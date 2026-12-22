@@ -1504,6 +1504,17 @@ describe("the Dry Docks", () => {
     for (const name of ["", "a/b", "<b>", "x".repeat(121)]) expect(form.setupProblems(name, [fine]).hint).not.toBe("");
     expect(form.setupProblems("Fine", [fine])).toEqual({ hint: "", problems: [""] });
   });
+
+  test("closing after core ack does not reopen while set_focus('') is in flight", async () => {
+    setUi({ dry_dock_open: true, dry_dock_pending: true });
+    change((v) => (v.navigation.focus_widget = "dry_dock"));
+    await Promise.resolve();
+    expect(panel.modal.is_open()).toBe(true);
+    // Close while focus_widget is still "dry_dock": mask drops 3 -> 2 and must stay closed
+    panel.modal.dismiss();
+    panel.closed(cx);
+    expect([panel.modal.is_open(), sent.at(-1)]).toEqual([false, { type: "set_focus", widget: "" }]);
+  });
 });
 
 // ---- the status bar ----

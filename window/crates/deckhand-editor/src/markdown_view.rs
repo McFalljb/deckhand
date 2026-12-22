@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Rope;
-use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
+use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageCacheError, ImageSource, KeyBinding, SharedString, Subscription, WeakEntity, Window, actions, div, px};
 
 use crate::code_editor::{CodeEditorView, bar};
 use crate::doc_store::Document;
+use crate::find::{FindBar, FindEvent};
 use crate::local_images::{HELD_BYTES_MAX, LocalImages, Places};
 
 actions!(deckhand_markdown, [TogglePreview]);
@@ -53,7 +54,9 @@ pub struct MarkdownView {
     images: Entity<LocalImages>,
     mode: MarkdownMode,
     focus: FocusHandle,
-    _changed: Subscription,
+    /// Find in the preview (the source has its own), and the text it looked in last.
+    finding: Option<(Entity<FindBar>, Rope, Subscription)>,
+    _changed: [Subscription; 2],
 }
 
 impl EventEmitter<MarkdownEvent> for MarkdownView {}
@@ -64,8 +67,8 @@ impl MarkdownView {
         let previewed = doc.read(cx).sync().text().clone();
         let preview = cx.new(|cx| TextViewState::markdown(&previewed.to_string(), cx));
         let images = cx.new(|cx| LocalImages::new(Places::of_this_user(), HELD_BYTES_MAX, cx));
-        let changed = cx.observe(&doc, |this, _, cx| this.refresh(cx));
-        Self { doc, source, preview, previewed, images, mode: MarkdownMode::default(), focus: cx.focus_handle(), _changed: changed }
+        let changed = [cx.observe(&doc, |this, _, cx| this.refresh(cx)), cx.observe(&preview, |this, _, cx| this.look_again(cx))];
+        Self { doc, source, preview, previewed, images, mode: MarkdownMode::default(), focus: cx.focus_handle(), finding: None, _changed: changed }
     }
 
     pub fn mode(&self) -> MarkdownMode {
@@ -91,6 +94,7 @@ impl MarkdownView {
             return;
         }
         self.mode = mode;
+        self.close_find(cx);
         self.refresh(cx);
         window.focus(&self.focus_handle(cx), cx);
         cx.emit(MarkdownEvent::ModeChanged(mode));
@@ -134,6 +138,83 @@ impl MarkdownView {
         })
     }
 
+    // ---- find in the preview ----
+
+    /// Opens find over the preview, or goes back to it.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.preview.read(cx).selected_text();
+        let (bar, ..) = self.finding.get_or_insert_with(|| {
+            let bar = cx.new(|cx| FindBar::new(window, cx));
+            let events = cx.subscribe_in(&bar, window, Self::on_find);
+            (bar, Rope::new(), events)
+        });
+        bar.update(cx, |bar, cx| bar.show(selected.trim(), window, cx));
+        cx.notify();
+    }
+
+    pub fn finding(&self) -> Option<&Entity<FindBar>> {
+        self.finding.as_ref().map(|(bar, ..)| bar)
+    }
+
+    pub fn find_step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.finding().cloned() {
+            Some(bar) => bar.update(cx, |bar, cx| bar.step_on(back, cx)),
+            None => self.find(window, cx),
+        }
+    }
+
+    fn close_find(&mut self, cx: &mut Context<Self>) {
+        if self.finding.take().is_some() {
+            self.preview.update(cx, |p, cx| p.clear_range_highlights(cx));
+            cx.notify();
+        }
+    }
+
+    fn look(&mut self, goes: bool, cx: &mut Context<Self>) {
+        let Some((bar, looked, _)) = &mut self.finding else { return };
+        *looked = self.previewed.clone();
+        let text = self.preview.read(cx).rendered_text();
+        let text = text.as_str().to_owned();
+        bar.update(cx, |bar, cx| {
+            let near = bar.current_match().map_or(0, |m| m.start);
+            bar.look(move || text, Vec::new(), near, goes, cx);
+        });
+    }
+
+    /// The text changed, and its page is there.
+    fn look_again(&mut self, cx: &mut Context<Self>) {
+        if self.finding.as_ref().is_some_and(|(_, looked, _)| *looked != self.previewed) && !self.preview.read(cx).is_parsing() {
+            self.look(false, cx);
+        }
+    }
+
+    fn on_find(&mut self, bar: &Entity<FindBar>, event: &FindEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FindEvent::Asked => self.look(true, cx),
+            FindEvent::Found { goes } => {
+                let marks = bar.read(cx).marks().map(|(range, current)| {
+                    let (ground, ink) = FindBar::colors(current, cx);
+                    let mark = RangeHighlight::new(range, ground);
+                    if let Some(ink) = ink { mark.with_foreground(ink) } else { mark }
+                });
+                let (marks, current) = (marks.collect::<Vec<_>>(), bar.read(cx).current_match().filter(|_| *goes));
+                self.preview.update(cx, |p, cx| {
+                    // (a page that is another by now has its own search coming)
+                    let _ = p.set_range_highlights(marks, cx);
+                    if let Some(current) = current {
+                        let _ = p.reveal_range(current, cx);
+                    }
+                });
+            }
+            FindEvent::Step { back } => self.find_step(*back, window, cx),
+            FindEvent::Replace { .. } | FindEvent::Within(_) => {}
+            FindEvent::Closed => {
+                self.close_find(cx);
+                window.focus(&self.focus, cx);
+            }
+        }
+    }
+
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |id: &'static str, label: &'static str, mode: MarkdownMode, cx: &mut Context<Self>| {
             Button::new(id).xsmall().ghost().label(label).selected(self.mode == mode).on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
@@ -141,7 +222,7 @@ impl MarkdownView {
         let modes = [button("preview", "Preview", MarkdownMode::Preview, cx), button("source", "Source", MarkdownMode::Source, cx)];
         let title = self.source.read(cx).title(cx);
         // (the caret, the lines and what is found are the source's)
-        let tools = (self.mode == MarkdownMode::Source).then(|| self.source.update(cx, |source, cx| source.tools(cx).into_any_element()));
+        let tools = (self.mode == MarkdownMode::Source).then(|| self.source.update(cx, |source, cx| source.bar_tools(cx).into_any_element()));
         bar(cx).children(modes).child(title).children(tools)
     }
 }
@@ -157,7 +238,13 @@ impl Focusable for MarkdownView {
 
 impl Render for MarkdownView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = v_flex().size_full().bg(cx.theme().background).key_context(CONTEXT).on_action(cx.listener(|this, _: &TogglePreview, window, cx| this.toggle(window, cx))).child(self.bar(cx));
+        let root = v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &TogglePreview, window, cx| this.toggle(window, cx)))
+            .child(self.bar(cx))
+            .children(self.finding().cloned());
         let body = div().flex_1().min_h_0().w_full();
         let refused = self.doc.read(cx).sync().refused().is_some();
         if self.mode == MarkdownMode::Source || refused {

@@ -19,7 +19,8 @@ use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
-use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, ThemeAppearance, Toast, Tone};
+use deckhand_editor::code_editor::is_markdown;
+use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::WindowFacts;
@@ -38,7 +39,7 @@ use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
-use crate::surfaces::{self, CoreLink, EditorAct, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
 /// What apps are told of a screen whose rate the system does not say.
 const DISPLAY_FPS: u32 = 60;
@@ -55,6 +56,8 @@ const SHOT_FULL_WAIT: Duration = Duration::from_secs(3);
 const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
 /// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
+/// So many recovered files open at once; the next time, the next ones.
+const RECOVERED_MAX: usize = 10;
 const QUIT_NOTICE_FILE: &str = "background-core-noticed";
 
 /// What the bridge holds for the UI at most: past either bound the link's reader waits, then the
@@ -265,8 +268,13 @@ enum After {
 /// What an action does in this window now.
 enum Does {
     Command(Value),
-    /// something of the editor of the file on screen, wherever the keyboard is; true: which comes up for it
-    Editor(bool, EditorAct),
+    /// something of the editor of the file on screen, wherever the keyboard is
+    Editor(CodeCommand),
+    SaveAll,
+    /// the files whose unsaved text the core kept
+    Recovered,
+    /// the file on screen, in the Finder
+    Reveal(String),
     /// ...of the page on screen
     Browser(fn(&mut BrowserView, &mut Window, &mut Context<BrowserView>)),
     /// the terminal's find bar
@@ -701,19 +709,12 @@ impl DeckhandApp {
     }
 
     fn run_menu(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
-        let own = match command {
-            MenuCommand::Run(action) => return self.run_action(action, None, cx),
+        match command {
+            MenuCommand::Run(action) => self.run_action(action, None, cx),
             MenuCommand::EmergencyReset => {
                 let _ = self.layer.update(cx, |layer, cx| layer.emergency_reset(cx));
-                return;
             }
-            MenuCommand::About => return self.toast(Tone::Info, os::about(os::app_version()), cx),
-            MenuCommand::FindReplace => "find_replace",
-            MenuCommand::FindNext => "find_next",
-            MenuCommand::FindPrevious => "find_prev",
-        };
-        if let Some(does) = self.does(own, &self.now(cx), cx) {
-            self.act(does, None, cx);
+            MenuCommand::About => self.toast(Tone::Info, os::about(os::app_version()), cx),
         }
     }
 
@@ -734,7 +735,6 @@ impl DeckhandApp {
         let shown = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some((s, s.active_tab(), s.kind(s.active_tab())?)));
         let kind = shown.as_ref().map(|(_, _, kind)| *kind);
         let editor = matches!(kind, Some(SurfaceKind::Editor | SurfaceKind::Markdown));
-        let in_editor = |act: EditorAct| editor.then_some(Does::Editor(true, act));
         match id {
             "quit" => return Some(Does::Close),
             "edit_ui" => return Some(Does::Gallery),
@@ -742,35 +742,35 @@ impl DeckhandApp {
             "inspect_ui" => return Some(Does::InspectUi),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
-            // (nothing comes up: the preview stays, and the keyboard where it is)
-            "save_file" => {
-                return editor.then_some(Does::Editor(false, |e, window, cx| {
-                    e.save(window, cx);
-                }));
-            }
-            "goto_line" => return in_editor(|e, window, cx| e.open_goto_bar(window, cx)),
-            "select_next_occurrence" => return in_editor(|e, _, cx| e.select_next_occurrence(cx)),
-            "select_all_occurrences" => return in_editor(|e, _, cx| e.select_all_occurrences(cx)),
-            "find_replace" => return in_editor(|e, _, cx| e.replace(cx)),
             "find_next" | "find_prev" if kind == Some(SurfaceKind::Terminal) => {
                 let (surfaces, tab, _) = shown?;
                 return surfaces.terminal(tab)?.read(cx).search().map(|_| Does::Match(id == "find_next"));
             }
             "find_next" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(false, window, cx))),
             "find_prev" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(true, window, cx))),
-            "find_next" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(false, cx))),
-            "find_prev" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(true, cx))),
             "term_find" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::TermFind),
             "browser_find" => return (kind == Some(SurfaceKind::Browser)).then_some(Does::Browser(|b, window, cx| b.open_find(window, cx))),
             "term_prev_prompt" | "term_next_prompt" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::Prompts(if id == "term_prev_prompt" { -1 } else { 1 })),
-            "find_in_file" => {
-                return match kind? {
-                    SurfaceKind::Terminal => self.does("term_find", now, cx),
-                    SurfaceKind::Browser => self.does("browser_find", now, cx),
-                    _ => in_editor(|e, _, cx| e.find(cx)),
-                };
+            "find_in_file" if kind == Some(SurfaceKind::Terminal) => return self.does("term_find", now, cx),
+            "find_in_file" if kind == Some(SurfaceKind::Browser) => return self.does("browser_find", now, cx),
+            "save_all" => return self.surfaces.as_ref()?.read(cx).unsaved(cx).then_some(Does::SaveAll),
+            "recovered_files" => return (!self.surfaces.as_ref()?.read(cx).recoverable(cx).is_empty()).then_some(Does::Recovered),
+            "reveal_file" => {
+                let (surfaces, tab, _) = shown?;
+                return surfaces.file_path(tab).map(|path| Does::Reveal(path.into()));
+            }
+            // (a Markdown tab turns its own over: `host::command_of`)
+            "markdown_preview" if kind == Some(SurfaceKind::Editor) => {
+                let (surfaces, tab, _) = shown?;
+                let path = surfaces.file_path(tab).filter(|path| is_markdown(path) && self.transport.is_some())?;
+                return Some(Does::Command(json!({ "type": "markdown_open", "path": path })));
             }
             _ => {}
+        }
+        if let Some(command) = CodeCommand::of(id) {
+            // (a diff has a find of its own)
+            let finds = matches!(command, CodeCommand::Find | CodeCommand::FindNext | CodeCommand::FindPrevious) && kind == Some(SurfaceKind::Diff);
+            return (editor || finds).then_some(Does::Editor(command));
         }
         // these keys are the page's while a browser tab has the focus
         let id = match (id, kind) {
@@ -797,7 +797,14 @@ impl DeckhandApp {
                     self.note_close(id.as_deref(), &origin, &command, cx);
                 }
             },
-            Does::Editor(shows, act) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, shows, act, window, cx)),
+            Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
+            Does::SaveAll => self.in_tab(cx, |surfaces, _, window, cx| surfaces.save_all(window, cx)),
+            Does::Recovered => self.open_recovered(cx),
+            Does::Reveal(path) => {
+                if !self.machine.reveal(&path, cx) {
+                    self.toast(Tone::Danger, format!("There is no {path}"), cx);
+                }
+            }
             Does::Browser(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
                 if let Some(browser) = surfaces.mount_browser_tab(tab, cx) {
                     browser.update(cx, |b, cx| act(b, window, cx));
@@ -853,6 +860,20 @@ impl DeckhandApp {
     }
 
     /// Runs `act` for the tab on screen, once whatever runs now is done.
+    /// Opens each file whose unsaved text the core kept: its editor says what can be done with that.
+    fn open_recovered(&mut self, cx: &mut Context<Self>) {
+        let Some(surfaces) = &self.surfaces else { return };
+        let (gone, here): (Vec<_>, Vec<_>) = surfaces.read(cx).recoverable(cx).into_iter().partition(|(_, missing)| *missing);
+        for (n, (path, _)) in here.iter().take(RECOVERED_MAX).enumerate() {
+            self.command(&json!({ "type": "open_file", "path": path, "background": n > 0 }), After::Nothing, cx);
+        }
+        // (the core puts text back only where there is a file)
+        if let Some((path, _)) = gone.first() {
+            let more = if gone.len() > 1 { format!(" and {} more", gone.len() - 1) } else { String::new() };
+            self.toast(Tone::Warning, format!("{path}{more} is gone from disk. Put a file back there to get its text."), cx);
+        }
+    }
+
     fn in_tab(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Surfaces, u64, &mut Window, &mut Context<Surfaces>) + 'static) {
         self.in_window(cx, move |this, window, cx| {
             if let Some(surfaces) = this.surfaces.clone() {
@@ -870,7 +891,7 @@ impl DeckhandApp {
             self.look_up_files(cx);
         }
         let (status, settings) = (now.view("status"), now.view("settings"));
-        let ids = ACTIONS.iter().map(|action| action.id).chain(["find_next", "find_prev", "find_replace"]);
+        let ids = ACTIONS.iter().map(|action| action.id);
         let checked = |id: &&str| match *id {
             "toggle_left" => status["left_open"] == true,
             "toggle_right" => status["right_open"] == true,
@@ -3123,9 +3144,11 @@ mod link_tests {
     fn the_editors_menu_items_work_wherever_the_keyboard_is() {
         for kind in ["editor_tab", "markdown_tab"] {
             let mut desk = Desk::new(json!([[7, kind, {"path": if kind == "editor_tab" { FILE } else { "/p/a.md" }}]]));
-            let all = ["save_file", "find_in_file", "find_replace", "find_next", "find_prev", "goto_line", "select_next_occurrence", "select_all_occurrences"];
-            assert_eq!(desk.enabled(&all), [true; 8], "{kind}");
+            let all: Vec<&str> = deckhand_kit::code::COMMANDS.iter().map(|row| row.id).filter(|id| deckhand_kit::action(id).is_some()).collect();
+            assert_eq!(desk.enabled(&all), vec![true; all.len()], "{kind}");
             assert_eq!(desk.enabled(&["goto_symbol"]), [false], "{kind}: the core sends a window no outline (`doc_syntax_outline`)");
+            // find looks in what is on screen: a preview stays one
+            assert!(!desk.run("find_in_file").iter().any(|c| c["type"] == "markdown_view"), "{kind}");
             // an edit in the source, wherever the user looks at the file
             desk.blur();
             desk.run("select_all_occurrences");

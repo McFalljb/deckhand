@@ -140,6 +140,9 @@ struct Ack {
 #[serde(default)]
 pub struct DocRow {
     pub id: u64,
+    pub path: String,
+    /// The editor tabs that show it.
+    pub tabs: Vec<u64>,
     pub rev: u64,
     pub saved_rev: u64,
     pub dirty: bool,
@@ -570,6 +573,11 @@ impl DocSync {
             .collect();
         self.burst = Some(Burst { kind, carets, at: now });
         group
+    }
+
+    /// The next edit starts an undo step, wherever it is.
+    pub fn end_burst(&mut self) {
+        self.burst = None;
     }
 
     // ---- what the user asks ----

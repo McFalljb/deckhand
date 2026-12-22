@@ -2031,13 +2031,17 @@ dependencies = [
 name = "deckhand-editor"
 version = "0.1.0"
 dependencies = [
+ "cc",
+ "deckhand-kit",
  "deckhand-wire",
  "gpui-fast-apple",
  "gpui-kit",
  "image",
+ "regex",
  "serde",
  "serde_json",
  "similar",
+ "tree-sitter-language",
  "usvg",
 ]
 
@@ -2047,8 +2051,10 @@ version = "0.1.0"
 dependencies = [
  "gpui-fast-apple",
  "gpui-kit",
+ "regex",
  "serde",
  "serde_json",
+ "tree-sitter",
 ]
 
 [[package]]

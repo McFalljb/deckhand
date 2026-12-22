@@ -1143,6 +1143,20 @@ describe("the notices", () => {
     expect(last(button("peer-approve-m1"), "disabled")).toBe(true);
   });
 
+  test("files whose unsaved text was kept are said until they are put off, and again when there are more", async () => {
+    const kept = (recoverable: number) => put({ docs: { recoverable } });
+    kept(2);
+    expect(says("Deckhand kept unsaved text of 2 files when it stopped.")).toBe(true);
+    await press("recovered-show");
+    expect(ran).toEqual(["recovered_files"]);
+    await press("recovered-later");
+    expect(has("recovered-show")).toBe(false);
+    kept(3);
+    expect(has("recovered-show")).toBe(true);
+    kept(0);
+    expect(has("recovered-show")).toBe(false);
+  });
+
   test("a browser that has the desk is said, and it is taken back", async () => {
     put({ notifications: { web: { listening: true, viewer: "Safari" } } });
     expect(says("Viewed in Safari")).toBe(true);

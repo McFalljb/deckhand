@@ -93,7 +93,11 @@ export const SHORTCUTS = [
     [
       ["markdown_preview", "Markdown preview", "shift-cmd-v"],
       ["save_file", "Save", "cmd-s"],
+      ["save_all", "Save all", "alt-cmd-s"],
       ["find_in_file", "Find in file", "cmd-f"],
+      ["find_replace", "Find and replace…", "alt-cmd-f"],
+      ["find_next", "Find next", "cmd-g"],
+      ["find_prev", "Find previous", "shift-cmd-g"],
       ["goto_symbol", "Go to symbol…", "shift-cmd-o"],
       ["goto_line", "Go to line…", "cmd-l"],
       ["select_all_occurrences", "Select all occurrences", "shift-cmd-l"],
@@ -133,4 +137,31 @@ export const SHORTCUTS = [
       ["inspect_ui", "Inspect UI", "alt-cmd-u"],
     ],
   ],
+];
+
+/**
+ * The keys an editor has while the caret is in its text, whatever the shortcuts above have them for. Not in
+ * `keys.json`: a copy of `COMMANDS` in deckhand-kit's code/mod.rs, held to it by settings.test.ts.
+ * @type {[import("deckhand").ActionId, string, string][]}
+ */
+export const EDITOR_KEYS = [
+  ["toggle_wrap", "Toggle soft wrap", "alt-z"],
+  ["select_next_occurrence", "Select next occurrence", "cmd-d"],
+  ["add_cursor_above", "Add cursor above", "alt-cmd-up"],
+  ["add_cursor_below", "Add cursor below", "alt-cmd-down"],
+  ["expand_selection", "Expand selection", "ctrl-shift-cmd-right"],
+  ["shrink_selection", "Shrink selection", "ctrl-shift-cmd-left"],
+  ["goto_bracket", "Go to matching bracket", "shift-cmd-\\"],
+  ["toggle_comment", "Toggle comment", "cmd-/"],
+  ["toggle_block_comment", "Toggle block comment", "alt-cmd-/"],
+  ["move_line_up", "Move line up", "alt-up"],
+  ["move_line_down", "Move line down", "alt-down"],
+  ["duplicate_line_up", "Duplicate line up", "alt-shift-up"],
+  ["duplicate_line_down", "Duplicate line down", "alt-shift-down"],
+  ["delete_line", "Delete line", "shift-cmd-k"],
+  ["join_lines", "Join lines", "ctrl-j"],
+  ["indent_lines", "Indent", "cmd-]"],
+  ["outdent_lines", "Outdent", "cmd-["],
+  ["fold", "Fold", "alt-cmd-["],
+  ["unfold", "Unfold", "alt-cmd-]"],
 ];

@@ -37,9 +37,10 @@ fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
 
 impl Desk {
     pub fn new(core: Core) -> Self {
-        let mut cx = HeadlessAppContext::with_platform(Arc::new(AppleTextSystem::new()), Arc::new(gpui_kit::assets::Assets), gpui_kit::platform::current_headless_renderer);
+        let mut cx = HeadlessAppContext::with_platform(Arc::new(AppleTextSystem::new()), Arc::new(gpui_kit::assets::AllAssets), gpui_kit::platform::current_headless_renderer);
         cx.update(|cx| {
             gpui_kit::init(cx);
+            deckhand_kit::init(cx);
             deckhand_editor::init(cx);
         });
         let sent = Rc::new(RefCell::new(VecDeque::new()));

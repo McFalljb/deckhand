@@ -3,7 +3,7 @@
 // what is wrong with the tab in front. Nothing while there is nothing.
 
 import { Button, IconButton, Row, Stack, Text, TextArea, TextAreaState } from "deckhand-ui";
-import { toast, watch } from "deckhand";
+import { run, toast, watch } from "deckhand";
 import { HARNESSES, bytesText, isAgent, isAway, machineOf } from "./model.js";
 import { shallow } from "../../lib/store.js";
 import { send } from "./send.js";
@@ -33,6 +33,9 @@ export class Notices {
     this.machine = watch(machineOf, shallow);
     /** The browser that has the desk now. */
     this.viewer = watch((s) => s.notifications?.web?.viewer ?? "");
+    /** Files whose unsaved text the core kept when it stopped. */
+    this.recoverable = watch((s) => s.docs?.recoverable ?? 0);
+    this.later = 0; // so many of them were put off here
     this.details = ""; // the notice whose details are shown
     this.listing = false; // the comments are shown
     this.editing = 0; // the comment that is being written again
@@ -47,6 +50,7 @@ export class Notices {
   render(session, tab) {
     const rows = [
       ...(session ? this.elsewhere(session) : []),
+      ...this.recovered(),
       ...RELOADS.flatMap(([key, ...words], i) => (this.reloads[i].value ? this.reload(key, this.reloads[i].value, words) : [])),
       ...(tab ? [...this.ended(tab), ...this.ownReload(tab), ...this.warnings(tab), ...this.held(tab), ...this.peers(tab)] : []),
       ...(session ? this.comments(session, tab) : []),
@@ -72,6 +76,21 @@ export class Notices {
       );
     }
     return rows;
+  }
+
+  /** Unsaved text from before the core stopped. Each file's editor says what can be done with its own. */
+  recovered() {
+    const count = this.recoverable.value;
+    if (count === 0 || count === this.later) return [];
+    const put = (_, cx) => {
+      this.later = count;
+      cx.notify();
+    };
+    return [
+      line(`Deckhand kept unsaved text of ${plural(count, "file")} when it stopped.`)
+        .child(Button.new("recovered-later").label("Later").size("sm").variant("ghost").tooltip("Hide this. Show recovered files is in the palette").on_click(put))
+        .child(Button.new("recovered-show").label(count === 1 ? "Open the file" : "Open the files").size("sm").on_click(() => run("recovered_files"))),
+    ];
   }
 
   /** Why the process of the tab in front is gone, and how it starts again. */

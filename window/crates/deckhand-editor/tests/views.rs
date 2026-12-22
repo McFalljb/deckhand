@@ -10,6 +10,7 @@ use common::desk::Desk;
 use common::{Core, Rng};
 use deckhand_editor::code_editor::CodeEditorView;
 use deckhand_editor::diff_view::{DiffView, HunkAction};
+use deckhand_editor::doc_store::{Recover, Recoverable, StoreEvent};
 use deckhand_editor::doc_sync::DocCommand;
 use deckhand_editor::git_marks::{GitMark, GitMarkKind};
 use deckhand_editor::image_view::{ImagePlace, ImageView, Picture, Zoom, size_text};
@@ -238,9 +239,10 @@ fn many_carets_find_and_go_to_line() {
         w.press("cmd-a", cx);
         w.input("bar", cx);
     });
-    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
-    assert_eq!(desk.cx.update(|cx| editor.read(cx).search_session().matcher.len()), 2);
-    let at = |desk: &mut Desk| desk.cx.update(|cx| editor.read(cx).search_session().matcher.current_match_index());
+    desk.settle();
+    let bar = desk.cx.update(|cx| view.read(cx).finding().unwrap().clone());
+    assert_eq!(desk.cx.update(|cx| bar.read(cx).found().len()), 2);
+    let at = |desk: &mut Desk| desk.cx.update(|cx| bar.read(cx).current());
     let before = at(&mut desk);
     desk.on(window, |w, cx| w.press("cmd-g", cx));
     assert_ne!(at(&mut desk), before);
@@ -267,7 +269,7 @@ fn every_occurrence_is_selected_at_once() {
     let (window, view) = desk.editor("/p/a.txt");
     // the word at the caret
     desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(3, 6, cx)));
-    desk.cx.update(|cx| view.update(cx, |v, cx| v.select_all_occurrences(cx)));
+    desk.on(window, |w, cx| w.press("cmd-shift-l", cx));
     assert_eq!(selections(&mut desk, &view).len(), 4);
     desk.on(window, |w, cx| w.input("q", cx));
     desk.settle();
@@ -275,15 +277,305 @@ fn every_occurrence_is_selected_at_once() {
     // no word there: nothing changes
     desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(4, 1, cx)));
     let before = selections(&mut desk, &view);
-    desk.cx.update(|cx| view.update(cx, |v, cx| v.select_all_occurrences(cx)));
+    desk.on(window, |w, cx| w.press("cmd-shift-l", cx));
     assert_eq!(selections(&mut desk, &view), before);
 
     // a limit of the component's (`merge_overlapping`): matches that touch are one selection
     let mut desk = Desk::new(Core::new("foo\nfoofoo\n"));
-    let (_, view) = desk.editor("/p/a.txt");
+    let (window, view) = desk.editor("/p/a.txt");
     desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(1, 1, cx)));
-    desk.cx.update(|cx| view.update(cx, |v, cx| v.select_all_occurrences(cx)));
+    desk.on(window, |w, cx| w.press("cmd-shift-l", cx));
     assert_eq!(selections(&mut desk, &view).len(), 2);
+}
+
+/// Find by a pattern, in a selection, and what takes the place of a match: one step each, and the parts
+/// that are looked in go with the text.
+#[test]
+fn find_has_patterns_a_selection_and_replaces_in_one_step() {
+    let mut desk = Desk::new(Core::new("a1 b2\r\na3 b4\r\na5 b6\r\n"));
+    let (window, view) = desk.editor("/p/a.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    let found = |desk: &mut Desk| {
+        desk.settle();
+        desk.cx.update(|cx| {
+            let bar = view.read(cx).finding().unwrap().read(cx);
+            (bar.found().iter().map(|r| r.start).collect::<Vec<_>>(), bar.current())
+        })
+    };
+    // the first two lines are selected: too much to look for, and to look in when that is asked
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| e.set_selected_range(0..12, cx));
+        w.press("alt-cmd-f", cx);
+    });
+    desk.on(window, |w, cx| w.click("find-regex", cx));
+    desk.on(window, |w, cx| {
+        w.press("cmd-f", cx);
+        w.input("([ab])(\\d)", cx);
+    });
+    assert_eq!(found(&mut desk), (vec![0, 3, 7, 10, 14, 17], Some(0)));
+    desk.on(window, |w, cx| w.click("find-within", cx));
+    assert_eq!(found(&mut desk), (vec![0, 3, 7, 10], Some(0)));
+    // to the field below; the groups of the pattern
+    let with = |desk: &mut Desk, keys: &'static str| {
+        desk.on(window, |w, cx| w.click(keys, cx));
+        desk.settle();
+    };
+    with(&mut desk, "find-next");
+    assert_eq!(selections(&mut desk, &view)[0].0, 3..5);
+    desk.on(window, |w, cx| {
+        w.press("cmd-f", cx);
+        w.input("([ab])(\\d)", cx);
+        w.press("tab", cx);
+        w.input("$2$1!", cx);
+    });
+    desk.settle();
+    with(&mut desk, "replace-one");
+    assert_eq!(desk.core.text, "a1 2b!\r\na3 b4\r\na5 b6\r\n");
+    assert_eq!(found(&mut desk), (vec![0, 8, 11], Some(1)), "the next one, and the part is a byte longer");
+    with(&mut desk, "replace-all");
+    assert_eq!(desk.core.text, "1a! 2b!\r\n3a! 4b!\r\na5 b6\r\n");
+    assert_eq!(found(&mut desk), (vec![], None));
+    for text in ["a1 2b!\r\na3 b4\r\na5 b6\r\n", "a1 b2\r\na3 b4\r\na5 b6\r\n"] {
+        desk.on(window, |w, cx| w.click("editor-undo", cx));
+        desk.settle();
+        assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), (text, text));
+    }
+    // Escape in the text closes it, and what is typed goes there
+    desk.on(window, |w, cx| {
+        w.press("escape", cx);
+        w.input("-", cx);
+    });
+    desk.settle();
+    assert!(desk.cx.update(|cx| view.read(cx).finding().is_none()) && desk.core.text.contains('-'));
+}
+
+/// Text the core kept when it stopped: the editor of its file, by any path the core knows it by, asks what
+/// becomes of it, and only a second press throws it away.
+#[test]
+fn text_the_core_kept_waits_for_the_users_choice() {
+    let mut desk = Desk::new(Core::new("one\n"));
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (store, out) = (desk.store.clone(), asked.clone());
+    desk.cx.update(|cx| {
+        cx.subscribe(&store, move |_, event: &StoreEvent, _| {
+            if let StoreEvent::Recover(_, what) = event {
+                out.borrow_mut().push(*what);
+            }
+        })
+        .detach();
+    });
+    let (window, view) = desk.editor("/link/a.txt");
+    let kept = |desk: &mut Desk, rows: &[Recoverable]| {
+        desk.cx.update(|cx| store.update(cx, |s, cx| s.on_recoverable(rows, cx)));
+        desk.cx.run_until_parked();
+    };
+    let has = |desk: &mut Desk, id: &'static str| desk.on(window, |w, _| w.try_find(id).is_some());
+    let row = deckhand_editor::doc_sync::DocRow { path: "/p/a.txt".into(), ..desk.core.row() };
+    desk.cx.update(|cx| store.update(cx, |s, cx| s.on_rows(&[row], cx)));
+    kept(&mut desk, &[Recoverable { path: "/p/other.txt".into(), ..Default::default() }]);
+    assert!(!has(&mut desk, "recover-restore"), "another file's");
+    let own = Recoverable { journal_id: "j".into(), path: "/p/a.txt".into(), ..Default::default() };
+    kept(&mut desk, std::slice::from_ref(&own));
+    for id in ["recover-restore", "recover-compare", "recover-discard"] {
+        desk.on(window, |w, cx| w.click(id, cx));
+    }
+    assert_eq!(*asked.borrow(), [Recover::Restore, Recover::Compare]);
+    desk.on(window, |w, cx| w.click("recover-discard-now", cx));
+    assert_eq!(asked.borrow().last(), Some(&Recover::Discard));
+    // what it changes, in the text's place, until the user has seen it
+    let doc = desk.cx.update(|cx| view.read(cx).document().clone());
+    desk.cx.update(|cx| doc.update(cx, |d, cx| d.set_comparison(Some("@@ -1 +1,2 @@\n one\n+two\n".into()), cx)));
+    desk.cx.run_until_parked();
+    assert!(!has(&mut desk, "recover-compare"));
+    desk.on(window, |w, cx| w.click("recover-back", cx));
+    assert!(has(&mut desk, "recover-compare"));
+    // not over what the user typed since
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        w.input("x", cx);
+    });
+    desk.settle();
+    asked.borrow_mut().clear();
+    desk.on(window, |w, cx| w.click("recover-restore", cx));
+    assert!(asked.borrow().is_empty());
+    kept(&mut desk, &[]);
+    assert!(!has(&mut desk, "recover-restore"));
+}
+
+/// In a preview find looks in the page, not in its source, and follows it; a diff has its lines, old and new.
+#[test]
+fn a_preview_and_a_diff_have_a_find_of_their_own() {
+    let mut desk = Desk::new(Core::new("# A **big** bigger\n\n[big](x.md)\n"));
+    let doc = desk.document("/p/a.md", 1);
+    let (window, view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
+    desk.settle();
+    desk.on(window, |w, cx| view.update(cx, |v, cx| v.find(w, cx)));
+    desk.on(window, |w, cx| w.input("big", cx));
+    desk.settle();
+    let bar = desk.cx.update(|cx| view.read(cx).finding().unwrap().clone());
+    let state = |desk: &mut Desk| desk.cx.update(|cx| (bar.read(cx).found().len(), bar.read(cx).current()));
+    assert_eq!(state(&mut desk), (3, Some(0)));
+    desk.on(window, |w, cx| w.press("enter", cx));
+    desk.on(window, |w, cx| w.press("shift-enter", cx));
+    desk.on(window, |w, cx| w.press("shift-enter", cx));
+    assert_eq!(state(&mut desk), (3, Some(2)));
+    desk.core.edit(AGENT, 0, &[Op::new(0, 0, "big ")], 0).unwrap();
+    desk.patches();
+    desk.settle();
+    assert_eq!(state(&mut desk).0, 4, "the page is another");
+    desk.on(window, |w, cx| w.press("escape", cx));
+    assert!(desk.cx.update(|cx| view.read(cx).finding().is_none() && view.read(cx).mode() == MarkdownMode::Preview));
+
+    let mut desk = Desk::new(Core::new(""));
+    let patch = "--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n one\n-two one\n+three\n four\n@@ -90,2 +90,3 @@\n ninety\n+one more\n end\n";
+    let (window, diff) = desk.window(move |_, cx| DiffView::new(patch, cx));
+    desk.on(window, |w, cx| diff.update(cx, |v, cx| v.find(w, cx)));
+    desk.on(window, |w, cx| w.input("one", cx));
+    desk.settle();
+    let bar = desk.cx.update(|cx| diff.read(cx).finding().unwrap().clone());
+    let state = |desk: &mut Desk| desk.cx.update(|cx| (bar.read(cx).found().len(), bar.read(cx).current()));
+    assert_eq!(state(&mut desk), (3, Some(0)));
+    desk.on(window, |w, cx| w.click("find-previous", cx));
+    assert_eq!(state(&mut desk), (3, Some(2)));
+    // another patch is looked in as it comes
+    desk.cx.update(|cx| diff.update(cx, |v, cx| v.set_patch("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-one\n+two\n", cx)));
+    desk.settle();
+    assert_eq!(state(&mut desk), (1, Some(0)));
+}
+
+/// Every line command by its key, over a CRLF file, with two carets: the core has the text the window
+/// shows, and one undo each brings back what was before, though the user typed just before and after.
+#[test]
+fn a_line_command_is_one_undo_step_of_the_core() {
+    let text = "fn a() {\r\n    one(1);\r\n\r\n    two(2);\r\n}\r\nlast";
+    for (keys, want) in [
+        ("cmd-/", "fn a() {\r\n    // xone(1);\r\n\r\n    // xtwo(2);\r\n}\r\nlast"),
+        ("alt-cmd-/", "fn a() {\r\n    x/*  */one(1);\r\n\r\n    x/*  */two(2);\r\n}\r\nlast"),
+        ("alt-up", "    xone(1);\r\nfn a() {\r\n    xtwo(2);\r\n\r\n}\r\nlast"),
+        ("alt-down", "fn a() {\r\n\r\n    xone(1);\r\n}\r\n    xtwo(2);\r\nlast"),
+        ("shift-alt-down", "fn a() {\r\n    xone(1);\r\n    xone(1);\r\n\r\n    xtwo(2);\r\n    xtwo(2);\r\n}\r\nlast"),
+        ("shift-alt-up", "fn a() {\r\n    xone(1);\r\n    xone(1);\r\n\r\n    xtwo(2);\r\n    xtwo(2);\r\n}\r\nlast"),
+        ("shift-cmd-k", "fn a() {\r\n\r\n}\r\nlast"),
+        ("ctrl-j", "fn a() {\r\n    xone(1);\r\n    xtwo(2); }\r\nlast"),
+    ] {
+        let mut desk = Desk::new(Core::new(text));
+        let (window, view) = desk.editor("/p/a.rs");
+        let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+        desk.on(window, |w, cx| {
+            editor.update(cx, |e, cx| e.set_selections(vec![(14..14, false), (29..29, false)], cx));
+            w.input("x", cx);
+        });
+        let typed = desk.shown(&view);
+        assert_eq!(typed.matches('x').count(), 2, "{typed:?}");
+        desk.on(window, |w, cx| w.press(keys, cx));
+        desk.settle();
+        assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), (want, want), "{keys}");
+        desk.on(window, |w, cx| w.input("y", cx));
+        desk.settle();
+        // (what was typed on a line that went and came back: `doc_undo` of the core moves its undo over
+        // the delete, and nothing is left of it)
+        let before: &[&str] = if keys == "shift-cmd-k" { &[want, &typed] } else { &[want, &typed, text] };
+        for &before in before {
+            desk.on(window, |w, cx| w.press("cmd-z", cx));
+            desk.settle();
+            assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), (before, before), "{keys}");
+        }
+    }
+}
+
+#[test]
+fn a_file_to_read_takes_no_command_that_changes_it() {
+    let mut core = Core::new("a (b)\nc\n");
+    core.readonly = true;
+    let mut desk = Desk::new(core);
+    let (window, view) = desk.editor("/p/a.rs");
+    desk.on(window, |w, cx| {
+        for row in deckhand_kit::code::COMMANDS.iter().filter(|row| row.command.edits() && row.command != deckhand_kit::CodeCommand::Save) {
+            for keys in row.keys {
+                w.press(keys, cx);
+            }
+        }
+        w.press("shift-right", cx);
+        w.input("(", cx);
+    });
+    desk.settle();
+    assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), ("a (b)\nc\n", "a (b)\nc\n"));
+    assert!(desk.unsaved().is_empty());
+}
+
+#[test]
+fn a_typed_pair_goes_round_the_selection_and_brackets_find_each_other() {
+    let mut desk = Desk::new(Core::new("call(\"a)\", [b, c]);\n"));
+    let (window, view) = desk.editor("/p/a.rs");
+    let (editor, tools) = desk.cx.update(|cx| (view.read(cx).editor().clone(), view.read(cx).tools().clone()));
+    let select = |desk: &mut Desk, r: std::ops::Range<usize>| desk.on(window, |_, cx| editor.update(cx, |e, cx| e.set_selected_range(r, cx)));
+    let marked = |desk: &mut Desk| desk.cx.update(|cx| tools.read(cx).marked_brackets().to_vec());
+    let at = |desk: &mut Desk| selections(desk, &view)[0].0.clone();
+    // the bracket in the string is none
+    select(&mut desk, 5..5);
+    assert_eq!(marked(&mut desk), [4, 17]);
+    select(&mut desk, 7..7);
+    assert_eq!(marked(&mut desk), [0; 0]);
+    // there and back, inside and outside; from between them, to the end
+    for (from, to) in [(5, 17), (4, 18), (12, 16), (14, 16)] {
+        select(&mut desk, from..from);
+        desk.on(window, |w, cx| w.press("cmd-|", cx));
+        assert_eq!(at(&mut desk), to..to, "from {from}");
+        if from != 14 {
+            desk.on(window, |w, cx| w.press("cmd-|", cx));
+            assert_eq!(at(&mut desk), from..from);
+        }
+    }
+    // the selection grows by the language, and goes back
+    select(&mut desk, 12..12);
+    let mut grown = vec![at(&mut desk)];
+    for _ in 0..4 {
+        desk.on(window, |w, cx| w.press("ctrl-shift-cmd-right", cx));
+        grown.push(at(&mut desk));
+    }
+    assert_eq!(grown, [12..12, 12..13, 12..16, 11..17, 5..17], "the word, what is in the brackets, with them, the arguments");
+    for before in grown.iter().rev().skip(1) {
+        desk.on(window, |w, cx| w.press("ctrl-shift-cmd-left", cx));
+        assert_eq!(at(&mut desk), *before);
+    }
+    // round a selection, which stays; in one step
+    select(&mut desk, 12..13);
+    desk.on(window, |w, cx| w.input("(", cx));
+    desk.on(window, |w, cx| w.input("\"", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "call(\"a)\", [(\"b\"), c]);\n");
+    assert_eq!(at(&mut desk), 14..15);
+    desk.on(window, |w, cx| w.press("cmd-z", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "call(\"a)\", [(b), c]);\n");
+}
+
+#[test]
+fn enter_indents_after_a_colon_where_that_opens_a_block() {
+    for (path, line, want) in
+        [("/p/a.py", "if x:", "if x:\n    y"), ("/p/a.yml", "on:", "on:\n    y"), ("/p/a.yml", "- run: |", "- run: |\n    y"), ("/p/a.yml", "a: 1 # b:", "a: 1 # b:\ny"), ("/p/a.rs", "a:", "a:\ny")]
+    {
+        let mut desk = Desk::new(Core::new(line));
+        let (window, _) = desk.editor(path);
+        desk.on(window, |w, cx| {
+            w.press("cmd-down", cx);
+            w.press("enter", cx);
+            w.input("y", cx);
+        });
+        desk.settle();
+        assert_eq!(desk.core.text, want, "{path}");
+    }
+    // per language: a lifetime is no string, an apostrophe no quote
+    for (path, typed, want) in [("/p/a.rs", "&'a", "&'a"), ("/p/a.js", "`", "``"), ("/p/a.md", "don't \"", "don't \"")] {
+        let mut desk = Desk::new(Core::new(""));
+        let (window, _) = desk.editor(path);
+        for c in typed.chars() {
+            desk.on(window, |w, cx| w.input(&c.to_string(), cx));
+        }
+        desk.settle();
+        assert_eq!(desk.core.text, want, "{path}");
+    }
 }
 
 #[test]
@@ -831,7 +1123,13 @@ fn the_toolbar_wraps_finds_goes_to_a_line_and_saves() {
     assert_eq!((wraps(&mut desk), rows(&mut desk)), (false, 1));
     assert_eq!(desk.core.edits, 0, "a wrap is no edit, and the key types nothing");
 
-    desk.on(window, |w, cx| w.click("editor-goto", cx));
+    // More has what the bar has not the room for, and what it does is done here
+    desk.on(window, |w, cx| w.click("editor-more", cx));
+    desk.on(window, |w, cx| {
+        w.press("down", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    });
     desk.on(window, |w, cx| {
         w.input("2:3", cx);
         w.press("enter", cx);
@@ -848,7 +1146,33 @@ fn the_toolbar_wraps_finds_goes_to_a_line_and_saves() {
     assert!(desk.core.disk.as_deref().unwrap().ends_with("laXst\n") && desk.unsaved().is_empty());
 
     desk.on(window, |w, cx| w.click("editor-find", cx));
-    assert!(desk.cx.update(|cx| editor.read(cx).search_session().is_active()));
+    assert!(desk.cx.update(|cx| view.read(cx).finding().is_some()));
+}
+
+/// The bar's undo is the core's; what it cannot show in a narrow pane it hides whole.
+#[test]
+fn the_toolbar_steps_back_and_forth() {
+    let mut desk = Desk::new(Core::new("one\n"));
+    let (window, view) = desk.editor("/p/a.rs");
+    desk.on(window, |w, cx| w.input("X", cx));
+    desk.settle();
+    for (id, want) in [("editor-undo", "one\n"), ("editor-redo", "Xone\n")] {
+        desk.on(window, |w, cx| w.click(id, cx));
+        desk.settle();
+        assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), (want, want), "{id}");
+    }
+}
+
+#[test]
+fn a_read_only_file_says_why() {
+    let mut core = Core::new("one\r\n\ttwo\r\n");
+    core.readonly = true;
+    let mut desk = Desk::new(core);
+    let (_, view) = desk.editor("/p/a.rs");
+    desk.settle();
+    assert_eq!(desk.cx.update(|cx| view.read(cx).readonly_why().cloned()).as_deref(), Some("not editable"));
+    assert!(desk.cx.update(|cx| view.read(cx).indent().hard_tabs));
+    assert_eq!(desk.core.text, "one\r\n\ttwo\r\n");
 }
 
 #[test]

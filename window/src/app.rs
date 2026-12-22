@@ -303,6 +303,8 @@ pub struct DeckhandApp {
     menus: bool,
     /// the project's on screen, as they were looked up last
     files: ProjectFiles,
+    /// Counts the times `files` were looked up: only the last one's answer is taken.
+    files_gen: u64,
     data_dir: Option<PathBuf>,
     /// the user said yes to closing
     leaving: bool,
@@ -392,6 +394,7 @@ impl DeckhandApp {
                 system_light: is_light(window),
                 menus: false,
                 files: ProjectFiles::default(),
+                files_gen: 0,
                 data_dir: setup.data_dir,
                 leaving: false,
                 quit_requested: false,
@@ -659,17 +662,20 @@ impl DeckhandApp {
         if self.files.root != root {
             self.files = ProjectFiles { root: root.clone(), ..Default::default() };
         }
+        self.files_gen += 1;
+        let asked = self.files_gen;
         let looked = cx.background_spawn(async move { ProjectFiles::look_up(root) });
         cx.spawn(async move |this, cx| {
             let files = looked.await;
-            this.update(cx, |this, cx| this.files_found(files, cx)).ok();
+            this.update(cx, |this, cx| this.files_found(asked, files, cx)).ok();
         })
         .detach();
     }
 
-    fn files_found(&mut self, files: ProjectFiles, cx: &mut Context<Self>) {
-        // (else another project came on screen meanwhile)
-        if self.files.root == files.root && self.files != files {
+    /// `asked`: the `files_gen` it was looked up for.
+    fn files_found(&mut self, asked: u64, files: ProjectFiles, cx: &mut Context<Self>) {
+        // (else another project came on screen meanwhile, or this one was looked up again)
+        if self.files_gen == asked && self.files.root == files.root && self.files != files {
             self.files = files;
             self.update_menus(cx);
         }
@@ -2892,6 +2898,30 @@ mod link_tests {
         assert!(!covered(&cx), "its panel was replaced");
     }
 
+    // The sidebar's panel is kept while it is hidden, and its dropdown is as open as it was.
+    #[test]
+    fn a_dropdown_in_a_hidden_sidebar_covers_nothing() {
+        let user = tempfile::tempdir().unwrap();
+        let init = "this.pick = ui.SelectState.new(['a', 'b'], ['First', 'Second'], 'a');";
+        super::tests::fixture_view(user.path(), "side", "sidebar", init, "div().size_full().child(ui.Select.new(this.pick).w_full())");
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+        // one draw, and nothing more happens
+        let sidebar = |cx: &mut HeadlessAppContext, rev: u64, open: bool| {
+            hear(cx, &view, &[&json!({"type": "view.delta", "rev": rev, "views": {"desk": {"left_open": open, "left_width": 200}}}).to_string()]);
+            draw(cx, handle);
+            cx.read_entity(&surfaces, |s, _| s.is_covered())
+        };
+        assert!(!sidebar(&mut cx, 1, true));
+        click(&mut cx, handle, gpui_kit::point(px(40.0), px(10.0)));
+        assert!(cx.read_entity(&surfaces, |s, _| s.is_covered()), "its list is over the page");
+        assert!(sidebar(&mut cx, 2, true), "drawn again around it");
+        assert!(!sidebar(&mut cx, 3, false), "it went with the sidebar");
+        assert!(sidebar(&mut cx, 4, true), "it came back open");
+        assert!(!sidebar(&mut cx, 5, false));
+    }
+
     #[test]
     fn the_gallery_covers_the_pages_only_where_the_layout_has_it() {
         let user = tempfile::tempdir().unwrap();
@@ -2900,6 +2930,10 @@ mod link_tests {
         let covered = |cx: &HeadlessAppContext| cx.read_entity(&surfaces, |s, _| s.is_covered());
         let gallery = |cx: &mut HeadlessAppContext| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), cx)));
         gallery(&mut cx);
+        assert!(!covered(&cx), "nothing is in it");
+        super::tests::fixture_panel(user.path(), "gallery", "kit_gallery", "div()");
+        reload(&mut cx, handle, &view);
+        cx.run_until_parked();
         assert!(covered(&cx));
         std::fs::create_dir(user.path().join("layouts")).unwrap();
         let layout = |cx: &mut HeadlessAppContext, text: &str| {
@@ -2911,6 +2945,12 @@ mod link_tests {
         };
         assert!(!layout(&mut cx, r#"{"name":"main","root":{"slot":"work"}}"#), "it has no place");
         assert!(!layout(&mut cx, r#"{"name":"main","root":{"row":[{"slot":"work"},{"slot":"kit_gallery"}]}}"#), "it is beside the page");
+        assert!(layout(&mut cx, r#"{"name":"main","root":{"slot":"work"},"layers":[{"slot":"kit_gallery","when":"ui.kit_gallery"}]}"#));
+        let always = r#"{"name":"main","root":{"slot":"work"},"layers":[{"slot":"kit_gallery"}]}"#;
+        assert!(layout(&mut cx, always));
+        std::fs::remove_dir_all(user.path().join("panels/gallery")).unwrap();
+        assert!(!layout(&mut cx, always), "its panel went, and the layer is empty");
+        super::tests::fixture_panel(user.path(), "gallery", "kit_gallery", "div()");
         assert!(layout(&mut cx, r#"{"name":"main","root":{"slot":"work"},"layers":[{"slot":"kit_gallery","when":"ui.kit_gallery"}]}"#));
         gallery(&mut cx);
         assert!(!covered(&cx));
@@ -2955,7 +2995,7 @@ mod link_tests {
         assert_eq!(enabled(&mut cx), [false, false], "at once");
         cx.run_until_parked();
         let late = ProjectFiles::look_up(Some(with.path().into()));
-        cx.update(|cx| view.update(cx, |v, cx| v.files_found(late, cx)));
+        cx.update(|cx| view.update(cx, |v, cx| v.files_found(v.files_gen, late, cx)));
         assert_eq!(enabled(&mut cx), [false, false]);
         cx.read_entity(&view, |v, _| assert_eq!(v.files.root.as_deref(), Some(without.path())));
         // both on their way at once
@@ -2963,11 +3003,36 @@ mod link_tests {
         hear(&mut cx, &view, &[&project(4, 2)]);
         cx.run_until_parked();
         assert_eq!(enabled(&mut cx), [false, false]);
+
+        // the same project twice, and the first answer comes last
+        hear(&mut cx, &view, &[&project(5, 1)]);
+        let settings = with.path().join(".pi/settings.json");
+        let ask = |cx: &mut HeadlessAppContext| {
+            let asked = cx.update(|cx| {
+                view.update(cx, |v, cx| {
+                    v.look_up_files(cx);
+                    v.files_gen
+                })
+            });
+            (asked, ProjectFiles::look_up(Some(with.path().into())))
+        };
+        std::fs::remove_file(&settings).unwrap();
+        let (first, stale) = ask(&mut cx);
+        std::fs::write(&settings, "{}").unwrap();
+        let (second, newer) = ask(&mut cx);
+        assert!(stale.there == [false, false] && newer.there == [true, false] && stale.root == newer.root);
+        assert_eq!(enabled(&mut cx), [false, false], "neither is there yet");
+        for (asked, files) in [(second, newer), (first, stale)] {
+            cx.update(|cx| view.update(cx, |v, cx| v.files_found(asked, files, cx)));
+            assert_eq!(enabled(&mut cx), [true, false]);
+        }
     }
 
     #[test]
     fn dialogs_and_the_gallery_cover_the_pages() {
-        let (mut cx, handle, view) = open_app(Launch::None);
+        let user = tempfile::tempdir().unwrap();
+        super::tests::fixture_panel(user.path(), "gallery", "kit_gallery", "div()");
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
         let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         let covered = |cx: &mut HeadlessAppContext| {
             draw(cx, handle);

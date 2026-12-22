@@ -728,9 +728,9 @@ impl Shell {
         &self.overlays
     }
 
-    /// Whether the layout has `slot` over the whole window now.
+    /// Whether the layout has `slot` over the whole window now, with a panel in it.
     pub fn slot_covers(&self, slot: &str) -> bool {
-        self.layout.covers(slot, &|path| self.look(path))
+        self.panels.values().any(|panel| panel.manifest.slot == slot) && self.layout.covers(slot, &|path| self.look(path))
     }
 
     /// Whether a panel's dropdown is open. Its list is over the window, and none of [`Self::overlays`].

@@ -17,7 +17,10 @@ use gpui_kit::{
 };
 use gpui_shell::{ComponentCallbackArgument, ComponentDescriptor, MethodDescriptor, anyhow};
 
-use super::{states::SelectSlot, *};
+use super::{
+    states::{DrawnSelect, SelectSlot},
+    *,
+};
 
 const ALIGN: &[&str] = &["start", "center", "end", "stretch", "baseline"];
 const JUSTIFY: &[&str] = &["start", "center", "end", "between"];
@@ -329,7 +332,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 if let Some(placeholder) = built.text("placeholder") {
                     this = this.placeholder(placeholder);
                 }
-                built.finish_in_box(this)
+                built.finish_in_box(DrawnSelect { slot, select: this })
             },
         ),
         component("Switch", "A setting that applies at once.", vec![text("id")], toggle_methods(), |built| {

@@ -8,7 +8,7 @@ use deckhand_kit::{
     TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
 };
 use gpui_kit::{
-    App, AppContext as _, Entity, EntityId, Focusable as _, Global, Subscription, WeakEntity, Window, WindowId,
+    App, AppContext as _, Entity, EntityId, FocusHandle, Focusable as _, Global, IntoElement, RenderOnce, Subscription, WeakEntity, Window, WindowId,
     component::{
         input::{InputMode, InputState, TextareaMode, TextareaState},
         select::SelectEvent,
@@ -45,7 +45,7 @@ impl WindowOverlays {
     }
 }
 
-/// The dropdowns that are open, and the window of each.
+/// The dropdowns on screen whose list is open, by their [`Drawn`], and the window of each.
 #[derive(Default)]
 pub(crate) struct OpenSelects(HashMap<EntityId, WindowId>);
 
@@ -56,27 +56,46 @@ impl OpenSelects {
         self.0.values().any(|own| *own == window)
     }
 
-    /// Notes when `state` opens and closes, or goes while it is open.
-    fn follow(state: &Entity<SelectOptions>, window: &Window, cx: &mut App) {
-        fn note(select: EntityId, window: Option<WindowId>, cx: &mut App) {
-            if cx.try_global::<OpenSelects>().and_then(|open| open.0.get(&select)).copied() == window {
-                return;
-            }
-            let open = &mut cx.default_global::<OpenSelects>().0;
-            match window {
-                Some(window) => drop(open.insert(select, window)),
-                None => drop(open.remove(&select)),
-            }
+    fn note(drawn: EntityId, window: Option<WindowId>, cx: &mut App) {
+        if cx.try_global::<OpenSelects>().and_then(|open| open.0.get(&drawn)).copied() == window {
+            return;
         }
-        // it does not say whether it is open, but its list has the keyboard then, and not its button
-        let (window, button) = (window.window_handle().window_id(), state.focus_handle(cx));
-        cx.observe(state, move |state, cx| {
-            let open = state.focus_handle(cx) != button;
-            note(state.entity_id(), open.then_some(window), cx);
-        })
-        .detach();
-        let select = state.entity_id();
-        cx.observe_release(state, move |_, cx| note(select, None, cx)).detach();
+        let open = &mut cx.default_global::<OpenSelects>().0;
+        match window {
+            Some(window) => drop(open.insert(drawn, window)),
+            None => drop(open.remove(&drawn)),
+        }
+    }
+}
+
+/// It is there for as long as its [`DrawnSelect`] is drawn.
+struct Drawn;
+
+/// A `Select` that is in [`OpenSelects`] while it is drawn and open. Its state alone would not do: a
+/// panel that is hidden keeps it, open as it was.
+#[derive(IntoElement)]
+pub(super) struct DrawnSelect {
+    pub slot: SelectSlot,
+    pub select: Select,
+}
+
+impl RenderOnce for DrawnSelect {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let SelectSlot { state, button, .. } = self.slot;
+        // element state goes when the element is no longer drawn, and stays while a cached parent is
+        window.use_keyed_state(("open-select", state.entity_id()), cx, |window, cx| {
+            let (window, own) = (window.window_handle().window_id(), cx.entity_id());
+            // it does not say whether it is open, but its list has the keyboard then, and not its button
+            let follow = move |state: &Entity<SelectOptions>, cx: &mut App| {
+                let open = state.focus_handle(cx) != button;
+                OpenSelects::note(own, open.then_some(window), cx);
+            };
+            follow(&state, cx); // (it may come back open)
+            cx.observe(&state, move |_, state, cx| follow(&state, cx)).detach();
+            cx.on_release(move |_, cx| OpenSelects::note(own, None, cx)).detach();
+            Drawn
+        });
+        self.select
     }
 }
 
@@ -96,6 +115,8 @@ fn tell(slot: &Slot, arguments: &[ComponentCallbackArgument], window: &mut Windo
 #[derive(Clone)]
 pub(super) struct SelectSlot {
     pub state: Entity<SelectOptions>,
+    /// What has the keyboard while its list is closed.
+    button: FocusHandle,
     pub on_change: Slot,
     _subscription: Rc<Subscription>,
 }
@@ -243,7 +264,7 @@ fn select() -> StateDescriptor {
         }
         let options = values.iter().enumerate().map(|(i, value)| SelectOption::new(value.clone(), labels.get(i).unwrap_or(value).clone())).collect();
         let state = Select::state(options, as_text(given(arguments, 2)).as_deref(), window, cx);
-        OpenSelects::follow(&state, window, cx);
+        let button = state.focus_handle(cx);
         let on_change = Slot::default();
         let told = on_change.clone();
         let subscription = window.subscribe(&state, cx, move |_, SelectEvent::Confirm(value), window, cx| {
@@ -251,7 +272,7 @@ fn select() -> StateDescriptor {
                 tell(&told, &[ComponentCallbackArgument::String(value.to_string())], window, cx);
             }
         });
-        Ok(Box::new(SelectSlot { state, on_change, _subscription: Rc::new(subscription) }))
+        Ok(Box::new(SelectSlot { state, button, on_change, _subscription: Rc::new(subscription) }))
     })
     .with_documentation("The options of a `Select` and the chosen one: `SelectState.new([\"a\", \"b\"], [\"First\", \"Second\"], \"a\")`.")
     .with_methods(vec![

@@ -126,6 +126,8 @@ jobs:
         run: cd window/defaults && bun test && bun run typecheck
       - name: Panels are built from the design system
         run: node scripts/check-ui-kit.mjs --self-test && node scripts/check-ui-kit.mjs
+      - name: Native screens are built from the design system
+        run: node scripts/check-native-kit.mjs --self-test && node scripts/check-native-kit.mjs
       - name: Every action, menu item, key and command is documented
         run: python3 -I scripts/check-docs-coverage.py
       - name: No action a screen had is lost

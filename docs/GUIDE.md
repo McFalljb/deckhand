@@ -3105,9 +3105,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   covered:
   - what a program that already runs does when asked: a tmux or Docker server, Deckhand itself,
     Linux system services;
-  - on macOS, stopping the user's other processes (`kill`), and files named as the temporary files
-    of bash (`/private/var/tmp/sh-thd-<number>`) and `diff` (`/private/tmp/diff.<letters>`), which
-    any command may make, change or remove, because those programs always use these names;
+  - on macOS, stopping the user's other processes (`kill`), and two kinds of temporary files outside
+    the scratch folder, `/private/var/tmp/sh-thd-<number>` from bash and `/private/tmp/diff.<letters>`
+    from Apple's `diff` command: those programs always use these names, so any command may make,
+    change or remove files named so;
   - reading files, the network, and other machines.
 
   Before a command runs, a check of its text (an accident guard, not a sandbox) refuses what acts

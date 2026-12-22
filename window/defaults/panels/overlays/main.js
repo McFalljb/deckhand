@@ -31,8 +31,8 @@ async function send(request) {
 /** The items of a list are made anew every time: the same words are the same list. */
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
-/** Whether `ui`, or for the welcome the core's word, wants a layer open. */
-const wants = (state, name) => (name === "welcome" ? isFirstRun(state) : state.ui[name] === true);
+/** Whether `ui`, or for the welcome the core's word too, wants a layer open. The window sets `welcome_open` for "Set up Deckhand…". */
+const wants = (state, name) => (name === "welcome" ? state.ui.welcome_open === true || isFirstRun(state) : state.ui[name] === true);
 
 /** The settings while nothing that shows them is open: always this one, so no change of them draws. */
 const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefined });
@@ -179,7 +179,9 @@ export default class Overlays extends View {
   closed(name) {
     this.shown[name] = false;
     delete this.offered[name];
-    setUi(name === "welcome" ? { welcome_dismissed: true } : { [name]: null });
+    setUi(name === "welcome" ? { welcome_open: null, welcome_dismissed: true } : { [name]: null });
+    // to the core the setup sheet is open until it is told
+    if (name === "welcome" && store.getState().navigation.focus_widget === "setup") return send({ type: "setup_sheet", open: false });
     return this.release(name);
   }
 

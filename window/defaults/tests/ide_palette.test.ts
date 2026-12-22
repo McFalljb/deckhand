@@ -1233,6 +1233,21 @@ describe("the overlays", () => {
       }
     });
 
+    test("Set up Deckhand… opens it again, whatever there is by now, and the core hears that it closed", async () => {
+      await open({ welcome_dismissed: true }, { ...VIEWS, desk: { left_tab: "sessions" } });
+      for (const _ of [1, 2]) {
+        sent.length = 0;
+        show({ navigation: { focus_widget: "setup" } });
+        setUi({ welcome_open: true });
+        await settle();
+        expect(opened()).toEqual(["welcome"]);
+        press("welcome-dismiss");
+        await settle();
+        expect([opened(), ui(), sent]).toEqual([[], { welcome_dismissed: true }, [{ type: "setup_sheet", open: false }]]);
+        show({ navigation: { focus_widget: "" } });
+      }
+    });
+
     test("dismissing it, or going to the gallery, is for good", async () => {
       for (const [id, fields] of [["welcome-dismiss", { welcome_dismissed: true }], ["welcome-gallery", { welcome_dismissed: true, kit_gallery: true }]] as const) {
         await open({}, EMPTY);

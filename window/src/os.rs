@@ -1,0 +1,397 @@
+//! What the window does with the machine itself, for the core and the user: the clipboard, the default
+//! browser, the Finder, notifications and sounds; and which version this app is. macOS is asked
+//! directly, as src/native/platform_macos.m did, elsewhere GPUI is.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use deckhand_wire::request::NotifyMeta;
+use deckhand_wire::skew::version_parse;
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::ClipboardItem;
+use gpui_kit::{App, SystemNotification, SystemNotificationAction};
+#[cfg(target_os = "macos")]
+use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
+use objc2_app_kit::{NSBeep, NSPasteboard, NSPasteboardTypeString, NSSound, NSWorkspace};
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSArray, NSBundle, NSData, NSString, NSURL};
+
+/// scripts/bundle-app.sh's.
+pub const APP_ID: &str = "dev.deckhand.app";
+
+/// nspasteboard.org's marks of a secret: clipboard managers neither show nor keep it.
+#[cfg(target_os = "macos")]
+const SECRET_MARKS: [&str; 2] = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"];
+
+/// This app's release, "X.Y.Z", by the rule of the core's `core_version` (src/core/socket.odin): what
+/// scripts/release.sh wrote in the bundle's Info.plist. "": a development build, which is compared with
+/// nothing (deckhand_wire::skew) and leaves the core's window floor alone.
+pub fn app_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        return bundle_version(&NSBundle::mainBundle());
+        #[cfg(not(target_os = "macos"))]
+        return String::new();
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn bundle_version(bundle: &NSBundle) -> String {
+    let version = bundle.objectForInfoDictionaryKey(&NSString::from_str("CFBundleShortVersionString"));
+    let version = version.and_then(|v| v.downcast::<NSString>().ok()).map(|v| v.to_string());
+    version.filter(|v| version_parse(v).is_some()).unwrap_or_default() // (scripts/bundle-app.sh's "0.1" is none)
+}
+
+/// About Deckhand.
+pub fn about(version: &str) -> String {
+    if version.is_empty() { "Deckhand (development build)".into() } else { format!("Deckhand {version}") }
+}
+
+/// Only a web or a mail link leaves Deckhand (term_url_allowed, src/core): never a file, a script or
+/// another app's own scheme, whoever asks.
+fn may_open(url: &str) -> bool {
+    let scheme = url.split_once(':').map(|(scheme, rest)| (scheme.to_ascii_lowercase(), rest));
+    scheme.is_some_and(|(scheme, rest)| !rest.is_empty() && matches!(scheme.as_str(), "http" | "https" | "mailto")) && !url.contains(|c: char| c.is_control() || c.is_whitespace())
+}
+
+/// What a notification is about: its tag carries it, so that a click finds its way after a restart too.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    pub session: u64,
+    pub tab: u64,
+    pub kind: String,
+}
+
+impl About {
+    /// `once` makes the tag one of its own: a notification with the tag of another takes its place.
+    fn tag(meta: &NotifyMeta, once: &str) -> String {
+        let kind = if meta.job_id.is_empty() { &meta.kind } else { "job" };
+        format!("{}|{}|{kind}|{once}", meta.session_id, meta.tab_id)
+    }
+
+    pub fn of_tag(tag: &str) -> Option<Self> {
+        let mut parts = tag.splitn(4, '|');
+        Some(Self { session: parts.next()?.parse().ok()?, tab: parts.next()?.parse().ok()?, kind: parts.next()?.into() })
+    }
+}
+
+/// The machine, or for a test, a picture and a scene script (`quiet`) one of their own: their clipboard is
+/// nobody else's, and nothing opens, shows or sounds.
+pub struct Machine {
+    quiet: bool,
+    #[cfg(target_os = "macos")]
+    own_board: OnceLock<Retained<NSPasteboard>>,
+    notified: u64,
+    /// what a quiet one would have done
+    #[cfg(test)]
+    pub did: Vec<String>,
+}
+
+impl Machine {
+    pub fn new(quiet: bool) -> Self {
+        Self {
+            quiet,
+            #[cfg(target_os = "macos")]
+            own_board: OnceLock::new(),
+            notified: 0,
+            #[cfg(test)]
+            did: Vec::new(),
+        }
+    }
+
+    /// True: it is not to be done, only said to who runs the scene.
+    fn hush(&mut self, what: &str, with: &str) -> bool {
+        #[cfg(test)]
+        self.did.push(format!("{what} {with}"));
+        if self.quiet {
+            println!("[autotest] {what}: {with}");
+        }
+        self.quiet
+    }
+
+    #[cfg(target_os = "macos")]
+    fn board(&self) -> Retained<NSPasteboard> {
+        if self.quiet { self.own_board.get_or_init(NSPasteboard::pasteboardWithUniqueName).clone() } else { NSPasteboard::generalPasteboard() }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn clipboard_set(&mut self, text: &str, _: &App) {
+        let board = self.board();
+        board.clearContents();
+        // SAFETY: a constant of AppKit's.
+        board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn clipboard_set(&mut self, text: &str, cx: &App) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    }
+
+    /// Onto the clipboard with a secret's marks. The change count after it; None: it is there plainly.
+    pub fn clipboard_secret(&mut self, text: &str, cx: &App) -> Option<i64> {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = cx;
+            let board = self.board();
+            board.clearContents();
+            for mark in SECRET_MARKS {
+                board.setData_forType(Some(&NSData::new()), &NSString::from_str(mark));
+            }
+            // SAFETY: a constant of AppKit's.
+            board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+            Some(board.changeCount() as i64)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.clipboard_set(text, cx);
+            None
+        }
+    }
+
+    /// Clears the clipboard if it still has what `count` was the change count of: nothing copied since.
+    pub fn clipboard_clear_if(&mut self, count: i64) {
+        #[cfg(target_os = "macos")]
+        {
+            let board = self.board();
+            if board.changeCount() as i64 == count {
+                board.clearContents();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = count; // (clipboard_secret gave none)
+    }
+
+    /// Opens a link in the user's default app. False: it was not.
+    pub fn open_url(&mut self, url: &str, cx: &App) -> bool {
+        if !may_open(url) {
+            return false;
+        }
+        if self.hush("open", url) {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = cx;
+            NSURL::URLWithString(&NSString::from_str(url)).is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            cx.open_url(url);
+            true
+        }
+    }
+
+    /// Shows a file or a folder in the Finder. False: there is none.
+    pub fn reveal(&mut self, path: &str, cx: &App) -> bool {
+        let there = Path::new(path);
+        if !there.is_absolute() || there.symlink_metadata().is_err() {
+            return false;
+        }
+        if self.hush("reveal", path) {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = cx;
+            let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+            NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+        }
+        #[cfg(not(target_os = "macos"))]
+        cx.reveal_path(there);
+        true
+    }
+
+    /// One of the system's sounds by its name (BELL_SOUND_LABELS, src/core/notify.odin); one it does not
+    /// have is a beep.
+    pub fn sound(&mut self, name: &str) {
+        if matches!(name, "" | "none") || self.hush("sound", name) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        match NSSound::soundNamed(&NSString::from_str(name)) {
+            Some(sound) => {
+                sound.stop(); // (there is one of a name: from its start again)
+                sound.play();
+            }
+            None => NSBeep(),
+        }
+    }
+
+    /// Shows a notification. GPUI does it beside this thread, and not at all outside of a bundle. `active`:
+    /// Deckhand is in front, where only what is asked for always (`meta.front`) shows.
+    pub fn notify(&mut self, title: &str, body: &str, meta: &NotifyMeta, active: bool, cx: &App) {
+        if active && !meta.front {
+            return;
+        }
+        self.notified += 1;
+        let tag = About::tag(meta, &format!("{}.{}", std::process::id(), self.notified));
+        let leads = meta.session_id != 0 || tag.contains("|job|") || meta.kind == "atlas";
+        if self.hush(if meta.front { "notify (front)" } else { "notify" }, &format!("{title} - {body}")) {
+            return;
+        }
+        let actions = if leads { vec![SystemNotificationAction { id: "open".into(), label: "Open".into() }] } else { Vec::new() };
+        cx.show_system_notification(SystemNotification { tag: tag.into(), title: title.to_owned().into(), body: body.to_owned().into(), actions });
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn clipboard(&self) -> (Option<String>, Vec<String>) {
+        let board = self.board();
+        // SAFETY: a constant of AppKit's.
+        let text = board.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
+        (text, board.types().map(|types| types.iter().map(|t| t.to_string()).collect()).unwrap_or_default())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Machine {
+    fn drop(&mut self) {
+        if let Some(board) = self.own_board.get() {
+            // SAFETY: made by this one, and nobody uses it after. The method takes nothing and gives nothing.
+            let _: () = unsafe { objc2::msg_send![&**board, releaseGlobally] };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{HeadlessAppContext, NoopTextSystem};
+
+    use super::*;
+
+    fn quietly(act: impl FnOnce(&mut Machine, &App)) -> Machine {
+        let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+        let mut machine = Machine::new(true);
+        cx.update(|cx| act(&mut machine, cx));
+        machine
+    }
+
+    #[test]
+    fn only_web_and_mail_links_leave_the_app() {
+        for url in ["http://a.test", "https://a.test/x?y#z", "HTTPS://A.test", "mailto:me@a.test"] {
+            assert!(may_open(url), "{url}");
+        }
+        let refused = [
+            "",
+            "https",
+            "https:",
+            "a.test",
+            "/etc/passwd",
+            "file:///etc/passwd",
+            "FILE:///x",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "ssh://a.test",
+            "x-apple.systempreferences:",
+            "vscode://file/x",
+        ];
+        for url in refused.into_iter().chain([" https://a.test", "https://a.test/\nfile:///x", "java\tscript:x", "https://a.test\0"]) {
+            assert!(!may_open(url), "{url:?}");
+        }
+        let machine = quietly(|m, cx| {
+            assert!(m.open_url("https://a.test", cx));
+            assert!(!m.open_url("file:///etc/passwd", cx));
+        });
+        assert_eq!(machine.did, ["open https://a.test"]);
+    }
+
+    #[test]
+    fn a_quiet_machine_does_nothing_and_says_what_it_would() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let machine = quietly(|m, cx| {
+            assert!(m.reveal(path, cx));
+            assert!(!m.reveal(&format!("{path}/gone"), cx) && !m.reveal("", cx) && !m.reveal("src", cx));
+            m.sound("Tink");
+            m.sound("none");
+            m.sound("");
+            let always = NotifyMeta { front: true, ..Default::default() };
+            m.notify("a", "in front", &NotifyMeta::default(), true, cx);
+            m.notify("b", "behind", &NotifyMeta::default(), false, cx);
+            m.notify("c", "always", &always, true, cx);
+        });
+        assert_eq!(machine.did, [format!("reveal {path}"), "sound Tink".into(), "notify b - behind".into(), "notify (front) c - always".into()]);
+    }
+
+    /// GPUI shows it, beside this thread; outside of a bundle, where macOS would end the process, it does
+    /// not ask for it at all (vendor/gpui-fast-macos's system_notifications.rs).
+    #[test]
+    fn a_notification_is_shown_with_the_way_to_what_it_is_about() {
+        let cx = gpui_kit::TestAppContext::single();
+        cx.update(|cx| {
+            cx.set_app_identity(APP_ID, "Deckhand");
+            let mut machine = Machine::new(false);
+            machine.notify("Fix login", "waits for you", &NotifyMeta { session_id: 3, kind: "waiting".into(), ..Default::default() }, false, cx);
+            machine.notify("Done", "", &NotifyMeta::default(), false, cx);
+        });
+        let shown: Vec<_> = cx.shown_system_notifications().into_iter().map(|n| (n.title, About::of_tag(&n.tag).unwrap().session, n.actions.len())).collect();
+        assert_eq!(shown, [("Fix login".into(), 3, 1), ("Done".into(), 0, 0)]);
+    }
+
+    #[test]
+    fn a_tag_says_what_its_notification_is_about() {
+        let meta = NotifyMeta { session_id: 3, tab_id: 7, kind: "waiting".into(), ..Default::default() };
+        let (one, two) = (About::tag(&meta, "1"), About::tag(&meta, "2"));
+        assert_ne!(one, two, "neither takes the other's place");
+        assert_eq!(About::of_tag(&one), Some(About { session: 3, tab: 7, kind: "waiting".into() }));
+        let job = NotifyMeta { job_id: "a|b".into(), kind: "error".into(), ..Default::default() };
+        assert_eq!(About::of_tag(&About::tag(&job, "1")).unwrap().kind, "job");
+        assert_eq!([About::of_tag(""), About::of_tag("x|1|k|1")], [None, None]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_secret_is_marked_and_cleared_only_while_it_is_there() {
+        quietly(|m, cx| {
+            let count = m.clipboard_secret("token", cx).unwrap();
+            let (text, types) = m.clipboard();
+            assert_eq!(text.as_deref(), Some("token"));
+            assert!(SECRET_MARKS.iter().all(|mark| types.iter().any(|t| t == mark)), "{types:?}");
+
+            m.clipboard_clear_if(count - 1);
+            assert_eq!(m.clipboard().0.as_deref(), Some("token"), "another's count");
+            // the user copied something since, be it the same words
+            m.clipboard_set("token", cx);
+            assert!(!m.clipboard().1.iter().any(|t| SECRET_MARKS.contains(&t.as_str())), "what is copied after it is no secret");
+            m.clipboard_clear_if(count);
+            assert_eq!(m.clipboard().0.as_deref(), Some("token"));
+
+            let count = m.clipboard_secret("token", cx).unwrap();
+            m.clipboard_clear_if(count);
+            assert_eq!(m.clipboard(), (None, vec![]));
+        });
+    }
+
+    /// A release's plist gives its version, and what scripts/bundle-app.sh writes gives none: as the core
+    /// reads them (update_env_find), or a development build would raise its window floor.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_version_is_the_bundles() {
+        let version = |plist: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let app = dir.path().join("Some.app");
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            if let Some(version) = plist {
+                let plist = format!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.test.{}</string><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>",
+                    version.len()
+                );
+                std::fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+            }
+            bundle_version(&NSBundle::bundleWithPath(&NSString::from_str(app.to_str().unwrap())).unwrap())
+        };
+        assert_eq!(version(Some("0.9.6")), "0.9.6");
+        assert_eq!(version_parse(&version(Some("1.20.3"))).unwrap().to_string(), "1.20.3");
+        let script = include_str!("../../scripts/bundle-app.sh");
+        let (_, rest) = script.split_once("<key>CFBundleShortVersionString</key><string>").unwrap();
+        let dev = rest.split_once('<').unwrap().0;
+        for none in [Some(dev), Some("1.2.3-rc1"), Some(""), None] {
+            assert_eq!(version(none), "", "{none:?}");
+        }
+        assert_eq!(app_version(), "", "a test is no release");
+        assert_eq!([about("1.2.3"), about("")], ["Deckhand 1.2.3", "Deckhand (development build)"]);
+    }
+}

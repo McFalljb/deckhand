@@ -1109,6 +1109,33 @@ mod window {
         assert_eq!(s.commands().last().unwrap()["step"], "in");
     }
 
+    // The menus open and step the find bar with the keyboard anywhere, and it takes it.
+    #[test]
+    fn a_menu_finds_in_the_page_without_its_focus() {
+        let mut s = Shown::new(false);
+        let view = s.d.tabs.clone();
+        let find = |s: &mut Shown, back: bool| {
+            s.d.cx
+                .update_window(s.window, |_, window, cx| {
+                    window.blur(cx);
+                    let view = view.read(cx).view(9).unwrap().clone();
+                    view.update(cx, |v, cx| v.find_again(back, window, cx));
+                })
+                .unwrap();
+            s.draw();
+            s.commands().pop().unwrap()
+        };
+        let command = |text: &str| json!({ "type": "browser_find", "tab_id": 9, "text": text });
+        assert_eq!(find(&mut s, false), command(""), "nothing to step to yet: it opens");
+        s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "" } }));
+        s.draw();
+        s.keys("h i");
+        assert_eq!(s.commands().pop().unwrap(), command("hi"), "the bar has the keyboard");
+        s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "hi" } }));
+        s.draw();
+        assert_eq!(find(&mut s, true), json!({ "type": "browser_find", "tab_id": 9, "text": "hi", "back": true }));
+    }
+
     #[test]
     fn without_an_engine_a_tab_says_so() {
         let mut s = Shown::new(true);

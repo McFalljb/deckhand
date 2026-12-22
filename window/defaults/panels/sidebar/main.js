@@ -50,6 +50,8 @@ export default class Sidebar extends View {
     this.search.on("change", (_, cx) => this.searched(cx));
     this.search.on("submit", () => this.openFirst());
     follow((s) => s.sessions.filter ?? "", (text) => this.filtered(text));
+    follow((s) => s.navigation?.focus_widget === "sidebar_filter", (asked) => asked && this.filterAsked());
+    if (store.getState().navigation?.focus_widget === "sidebar_filter") this.filterAsked(); // it opened the left column
 
     this.sessionSort = SelectState.new(...SORTS, sessions.sort ?? "recent");
     follow((s) => s.sessions.sort ?? "recent", (by) => this.sessionSort.set_value(by));
@@ -105,6 +107,15 @@ export default class Sidebar extends View {
       this.text = text;
       this.search.set_value(text);
     }
+  }
+
+  /** Filter projects and sessions: the field takes the keyboard. The core's focus goes back, or asking again would change nothing. */
+  filterAsked() {
+    // not from within a selector
+    Promise.resolve().then(() => {
+      this.search.focus();
+      send({ type: "set_focus", widget: "" });
+    });
   }
 
   machinesChanged() {

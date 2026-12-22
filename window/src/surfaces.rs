@@ -34,7 +34,7 @@ use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
 use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
 use gpui_kit::component::input::{Rope, RopeExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, AnyWindowHandle, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, Window, px};
+use gpui_kit::{AnyView, AnyWindowHandle, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, Window, px};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -42,6 +42,8 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 
 use crate::TEST_HOOKS;
+use crate::closed_tabs::{self, Closed, ClosedTabs};
+use crate::term_find::TermFind;
 
 /// The editors' keys. Once, after `gpui_kit::init` and `deckhand_kit::init`.
 pub fn init(cx: &mut App) {
@@ -186,6 +188,8 @@ struct SessionRow {
     id: u64,
     machine: u64,
     title: String,
+    /// "files": the session of a project's files alone
+    agent: String,
     active_tab: u64,
     comments: Vec<CommentRow>,
 }
@@ -263,6 +267,12 @@ struct KindRow {
     cwd: String,
     /// a Markdown tab shows its source
     source: bool,
+    /// an agent's own id of its conversation
+    session_id: String,
+    /// a claude_tab that runs Codex
+    codex: bool,
+    /// a Changes tab's checkout
+    root: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -308,6 +318,24 @@ impl TabRow {
                 _ => SurfaceKind::Editor,
             },
             _ => SurfaceKind::Other,
+        }
+    }
+
+    /// The command that opens it again after it closed, without its session. None: nothing does.
+    fn reopens(&self) -> Option<Value> {
+        let (name, fields) = self.kind();
+        let fields = fields?;
+        let resumes = |harness: &str| (!fields.session_id.is_empty()).then(|| json!({ "type": "new_claude_tab", "cwd": self.cwd, "resume": fields.session_id, "harness": harness }));
+        match name {
+            "shell_tab" => Some(json!({ "type": "new_shell_tab", "cwd": self.cwd })),
+            "editor_tab" if !fields.path.is_empty() => Some(json!({ "type": "open_file", "path": fields.path })),
+            "markdown_tab" => Some(json!({ "type": "markdown_open", "path": fields.path })),
+            "browser_tab" => closed_tabs::page(&fields.url),
+            "changes_tab" => Some(json!({ "type": "changes_open", "path": fields.root })),
+            "claude_tab" => resumes(if fields.codex { "codex" } else { "claude" }),
+            "agy_tab" => resumes("agy"),
+            "copilot_tab" => resumes("copilot"),
+            _ => None,
         }
     }
 
@@ -650,6 +678,9 @@ impl SurfacesOptions {
     }
 }
 
+/// Something the code editor does.
+pub type EditorAct = fn(&mut CodeEditorView, &mut Window, &mut Context<CodeEditorView>);
+
 pub enum SurfacesEvent {
     Toast(String),
     /// A comment's marker on a page was clicked: it is edited in its session's list.
@@ -689,6 +720,9 @@ pub struct Surfaces {
     apps: Entity<AppTabs>,
     browsers: Entity<BrowserTabs>,
     terminals: HashMap<u64, Entity<TerminalView>>,
+    /// the find bars that are open, by their terminals' tabs
+    finds: HashMap<u64, Entity<TermFind>>,
+    closed: ClosedTabs,
     /// a terminal's cells (device px)
     cell: [f32; 2],
     files: HashMap<u64, Mounted>,
@@ -746,6 +780,8 @@ impl Surfaces {
             apps,
             browsers,
             terminals: HashMap::new(),
+            finds: HashMap::new(),
+            closed: ClosedTabs::default(),
             cell: [0.0; 2],
             files: HashMap::new(),
             diffs: HashMap::new(),
@@ -1425,6 +1461,7 @@ impl Surfaces {
         let now: BTreeSet<u64> = self.state.all().map(|(_, t)| t.id).collect();
         for tab_id in std::mem::replace(&mut self.listed, now.clone()).difference(&now) {
             self.drop_tab(*tab_id, false, cx); // nobody was asked: the core keeps unsaved text
+            self.closed.gone(*tab_id);
         }
         self.browsers.update(cx, |b, cx| {
             b.set_sessions(self.state.browser_sessions(), cx);
@@ -1464,6 +1501,77 @@ impl Surfaces {
     /// The same in one session.
     pub fn session_tab(&self, session: u64) -> u64 {
         self.state.sessions.iter().find(|s| s.id == session).map_or(0, |s| s.active_tab)
+    }
+
+    // ---- tabs the user closes ----
+
+    /// The user closes this tab: once it is gone they can have it back.
+    pub fn closing(&mut self, tab_id: u64) {
+        let row = self.state.local().find(|(_, t)| t.id == tab_id);
+        if let Some((session, tab, open)) = row.and_then(|(s, t)| Some((s, t, t.reopens()?))) {
+            let file = matches!(tab.kind().0, "editor_tab" | "markdown_tab");
+            self.closed.closing(Closed { tab_id, session: session.id, open, outlives: session.agent == "files" && file });
+        }
+    }
+
+    /// They were asked, and it stays.
+    pub fn close_cancelled(&mut self, tab_id: u64) {
+        self.closed.cancelled(tab_id);
+    }
+
+    /// A close modal outside the protected layer (unsent comments) was cancelled.
+    pub fn close_cancelled_all(&mut self) {
+        self.closed.cancelled_all();
+    }
+
+    pub fn can_reopen(&self) -> bool {
+        self.closed.any(|id| self.state.sessions.iter().any(|s| s.id == id))
+    }
+
+    /// The commands that open the tab closed last again.
+    pub fn reopen(&mut self) -> Vec<Value> {
+        let state = &self.state;
+        let on_screen = if state.home_open { state.home } else { state.current };
+        self.closed.reopen(on_screen, |id| state.sessions.iter().any(|s| s.id == id)).unwrap_or_default()
+    }
+
+    // ---- what the menus do in a tab ----
+
+    /// Runs `act` in the editor of the tab's file, wherever the keyboard is. `shows`: the user goes on in
+    /// the editor, so it comes up (a Markdown tab may show its preview) and takes the keyboard.
+    pub fn in_editor(&mut self, tab_id: u64, shows: bool, act: EditorAct, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.mount(tab_id, window, cx);
+        let Some(view) = self.files.get(&tab_id).map(|m| m.view.clone()) else { return };
+        let Some(code) = view.code(cx) else { return };
+        if shows {
+            if let FileView::Markdown(view) = &view {
+                view.update(cx, |v, cx| v.set_mode(MarkdownMode::Source, window, cx));
+            }
+            window.focus(&code.focus_handle(cx), cx);
+        }
+        code.update(cx, |e, cx| act(e, window, cx));
+    }
+
+    /// The find bar over a terminal that is open.
+    pub fn term_find(&self, tab_id: u64) -> Option<&Entity<TermFind>> {
+        self.finds.get(&tab_id)
+    }
+
+    /// Opens it, or goes back to it.
+    pub fn find_in_terminal(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminal) = self.terminals.get(&tab_id).cloned() else { return };
+        let find = self.finds.entry(tab_id).or_insert_with(|| {
+            let (find, focus) = (cx.new(|cx| TermFind::new(terminal.clone(), window, cx)), terminal.focus_handle(cx));
+            cx.subscribe_in(&find, window, move |this, _, _: &DismissEvent, window, cx| {
+                this.finds.remove(&tab_id);
+                window.focus(&focus, cx);
+                cx.notify();
+            })
+            .detach();
+            find
+        });
+        find.clone().update(cx, |find, cx| find.show(window, cx));
+        cx.notify();
     }
 
     // ---- looks ----
@@ -1838,6 +1946,7 @@ impl Surfaces {
             cx.emit(SurfacesEvent::Toast(format!("{path} closed with unsaved changes. They are kept: open it again to save or discard them")));
         }
         self.terminals.remove(&tab_id); // (its view detaches as it goes; see on_term)
+        self.finds.remove(&tab_id);
         self.unmount_file(tab_id, discard, cx);
         self.diffs.remove(&tab_id);
         self.changes.remove(&tab_id);
@@ -2893,6 +3002,41 @@ pub mod tests {
 
     // ⌘S and then an agent's save_file, both behind an edit that is out: two saves, and the agent's is
     // the second, whatever becomes of the first.
+    /// Save from the menus, with the keyboard outside of the file: the text goes to the core, and what is
+    /// on screen stays.
+    #[test]
+    fn a_menus_save_needs_no_focus() {
+        for (path, tab) in [("/p/a.txt", file(7, "/p/a.txt", "file")), ("/p/a.md", markdown(7, "/p/a.md"))] {
+            let mut desk = Desk::new();
+            desk.state(json!([tab]));
+            desk.show(7);
+            desk.serve();
+            desk.types_in(path);
+            desk.serve();
+            assert!(desk.dirty(path), "{path}");
+            desk.with(|_, window, cx| window.blur(cx));
+            desk.with(|s, window, cx| {
+                s.in_editor(
+                    7,
+                    false,
+                    |e, window, cx| {
+                        e.save(window, cx);
+                    },
+                    window,
+                    cx,
+                );
+            });
+            assert!(desk.serve().iter().any(|m| m["command"]["type"] == "doc_save"), "{path}");
+            assert!(!desk.dirty(path) && desk.texts.values().all(|d| d.saved == d.rev && d.text.to_string().starts_with("zero ")), "{path}");
+            desk.with(|s, window, cx| {
+                if let Some(FileView::Markdown(view)) = s.files.get(&7).map(|m| &m.view) {
+                    assert_eq!(view.read(cx).mode(), MarkdownMode::Preview);
+                }
+                assert!(window.focused(cx).is_none());
+            });
+        }
+    }
+
     #[test]
     fn save_file_is_answered_by_its_own_save_and_not_by_one_before_it() {
         const PATH: &str = "/p/a.rs";

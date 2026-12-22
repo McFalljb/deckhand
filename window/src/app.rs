@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+use deckhand_browser::BrowserView;
 use deckhand_core_client::args::{AppArgs, ShotArgs};
 #[cfg(unix)]
 use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
@@ -24,19 +25,19 @@ use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::WindowFacts;
 use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
-use deckhand_wire::request::WindowOp;
+use deckhand_wire::request::{NotifyMeta, SetupSheetOp, WindowOp};
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
-use gpui_kit::component::input;
 use gpui_kit::prelude::*;
-use gpui_kit::{Action, AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
 use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
 use crate::host::{self, Host, Now, Places, ProjectFiles};
 use crate::menubar::{self, MenuCommand, MenuState};
+use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
-use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+use crate::surfaces::{self, CoreLink, EditorAct, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
 /// What apps are told the screen shows a second at most: GPUI does not say what it does.
 const DISPLAY_FPS: u32 = 60;
@@ -261,8 +262,14 @@ enum After {
 /// What an action does in this window now.
 enum Does {
     Command(Value),
-    /// something of the editor's, wherever the keyboard is in it
-    Editor(Box<dyn Action>),
+    /// something of the editor of the file on screen, wherever the keyboard is; true: which comes up for it
+    Editor(bool, EditorAct),
+    /// ...of the page on screen
+    Browser(fn(&mut BrowserView, &mut Window, &mut Context<BrowserView>)),
+    /// the terminal's find bar
+    TermFind,
+    /// the tab the user closed last comes back
+    Reopen,
     /// the terminal scrolls by prompts
     Prompts(isize),
     /// the terminal's next match, or the one before
@@ -280,6 +287,8 @@ pub struct DeckhandApp {
     next_cmd_id: u64,
     /// the window's own commands whose result has not come
     asked: HashMap<String, After>,
+    /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
+    closing_cmds: HashMap<String, u64>,
     /// the commands the core still works on: their message ids by its own numbers
     running: HashMap<u64, String>,
     launch: Launch,
@@ -321,6 +330,7 @@ pub struct DeckhandApp {
     /// the user said yes to closing
     leaving: bool,
     quit_requested: bool,
+    machine: Machine,
     /// the core process last connected to (hello's `core`), and its pid
     core_id: String,
     core_pid: i32,
@@ -329,13 +339,58 @@ pub struct DeckhandApp {
 }
 
 /// What this window does of what the core asks (window.request). Everything else has
-/// deckhand_wire's answer, a window's that did nothing: a quit is never held, no URL claimed open.
-impl WindowHost for DeckhandApp {
+/// deckhand_wire's answer, a window's that did nothing: a quit is never held.
+struct Asks<'a, 'b> {
+    app: &'a mut DeckhandApp,
+    cx: &'a mut Context<'b, DeckhandApp>,
+}
+
+impl WindowHost for Asks<'_, '_> {
+    fn clipboard_set(&mut self, text: &str) {
+        self.app.machine.clipboard_set(text, self.cx);
+    }
+
+    fn clipboard_secret(&mut self, text: &str) -> Option<i64> {
+        self.app.machine.clipboard_secret(text, self.cx)
+    }
+
+    fn clipboard_clear_if(&mut self, count: i64) {
+        self.app.machine.clipboard_clear_if(count);
+    }
+
+    fn open_url(&mut self, url: &str) -> bool {
+        self.app.machine.open_url(url, self.cx)
+    }
+
+    fn reveal(&mut self, path: &str) {
+        if !self.app.machine.reveal(path, self.cx) {
+            self.app.toast(Tone::Danger, format!("{path} is not there"), self.cx);
+        }
+    }
+
+    fn setup_sheet(&mut self, op: SetupSheetOp, text: &str) {
+        match op {
+            SetupSheetOp::Begin => self.app.set_ui("welcome_open", true.into(), self.cx),
+            SetupSheetOp::Failed => self.app.toast(Tone::Danger, text.to_owned(), self.cx),
+            // the welcome says no error, and shows the harnesses as the core has them
+            SetupSheetOp::ClearError | SetupSheetOp::DetectAgain => {}
+        }
+    }
+
+    fn notify(&mut self, title: &str, body: &str, meta: &NotifyMeta) {
+        let active = self.app.link.facts().active;
+        self.app.machine.notify(title, body, meta, active, self.cx);
+    }
+
     fn quit(&mut self, why: &str) {
         if TEST_HOOKS {
             eprintln!("deckhand: core asked the window to quit: {why}");
         }
-        self.quit_requested = true;
+        self.app.quit_requested = true;
+    }
+
+    fn sound(&mut self, name: &str) {
+        self.app.machine.sound(name);
     }
 }
 
@@ -390,6 +445,7 @@ impl DeckhandApp {
                 snapshot: CoreSnapshot::default(),
                 next_cmd_id: 1,
                 asked: HashMap::new(),
+                closing_cmds: HashMap::new(),
                 running: HashMap::new(),
                 launch,
                 link,
@@ -415,6 +471,7 @@ impl DeckhandApp {
                 data_dir: setup.data_dir,
                 leaving: false,
                 quit_requested: false,
+                machine: Machine::new(true),
                 core_id: String::new(),
                 core_pid: 0,
                 #[cfg(all(feature = "test-hooks", unix))]
@@ -503,6 +560,33 @@ impl DeckhandApp {
         self.in_window(cx, move |_, window, cx| Toast::new(tone, text).show(window, cx));
     }
 
+    fn set_ui(&self, field: &str, value: Value, cx: &mut Context<Self>) {
+        self.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([(field.into(), value)]), cx));
+    }
+
+    /// From now on the core's requests reach this Mac; `quiet`: for a scene script, which only hears of them.
+    fn start_machine(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        self.machine = Machine::new(quiet);
+        if !quiet {
+            let this = cx.weak_entity();
+            cx.set_app_identity(os::APP_ID, "Deckhand"); // (Linux and Windows show no notification without one)
+            cx.on_system_notification_response(move |response, cx| drop(this.update(cx, |this, cx| this.notice_clicked(&response.tag, cx))));
+        }
+    }
+
+    /// The user clicked a notification: to what it is about.
+    fn notice_clicked(&mut self, tag: &str, cx: &mut Context<Self>) {
+        cx.activate(true);
+        let command = match os::About::of_tag(tag) {
+            Some(about) if about.kind == "job" => json!({ "type": "set_left_tab", "tab": "jobs" }),
+            Some(about) if about.kind == "atlas" => json!({ "type": "set_focus", "widget": "atlas:inbox" }),
+            Some(about) if about.tab != 0 => json!({ "type": "focus_tab", "tab_id": about.tab }),
+            Some(about) if about.session != 0 => json!({ "type": "focus_session", "session": about.session }),
+            _ => return,
+        };
+        self.command(&command, After::Nothing, cx);
+    }
+
     // ---- what is on screen ----
 
     /// A tab the core gives the focus gets the keyboard, once it is on screen and nothing is over it.
@@ -562,6 +646,25 @@ impl DeckhandApp {
 
     // ---- actions ----
 
+    /// The user closes a tab, if this is that: by a menu, a key or a panel, but no mod's.
+    pub fn note_close(&mut self, id: Option<&str>, by: &deckhand_shell::Origin, command: &Value, cx: &mut Context<Self>) {
+        let Some(surfaces) = &self.surfaces else { return };
+        if matches!(by, deckhand_shell::Origin::Mod(_)) {
+            return;
+        }
+        if command["type"] == "comments_ask_cancel" {
+            self.closing_cmds.clear();
+            surfaces.update(cx, |s, _| s.close_cancelled_all());
+            return;
+        }
+        if let (Some(tab), true) = (command["tab_id"].as_u64(), command["type"] == "close_tab") {
+            if let Some(id) = id {
+                self.closing_cmds.insert(id.to_string(), tab);
+            }
+            surfaces.update(cx, |s, _| s.closing(tab));
+        }
+    }
+
     fn run_menu(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
         let own = match command {
             MenuCommand::Run(action) => return self.run_action(action, None, cx),
@@ -569,7 +672,7 @@ impl DeckhandApp {
                 let _ = self.layer.update(cx, |layer, cx| layer.emergency_reset(cx));
                 return;
             }
-            MenuCommand::About => return self.toast(Tone::Info, concat!("Deckhand ", env!("CARGO_PKG_VERSION")), cx),
+            MenuCommand::About => return self.toast(Tone::Info, os::about(os::app_version()), cx),
             MenuCommand::FindReplace => "find_replace",
             MenuCommand::FindNext => "find_next",
             MenuCommand::FindPrevious => "find_prev",
@@ -595,27 +698,44 @@ impl DeckhandApp {
     fn does(&self, id: &str, now: &Now, cx: &App) -> Option<Does> {
         let shown = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some((s, s.active_tab(), s.kind(s.active_tab())?)));
         let kind = shown.as_ref().map(|(_, _, kind)| *kind);
-        let in_editor = |action: Box<dyn Action>| matches!(kind, Some(SurfaceKind::Editor | SurfaceKind::Markdown)).then_some(Does::Editor(action));
-        use deckhand_editor::code_editor as editor;
+        let editor = matches!(kind, Some(SurfaceKind::Editor | SurfaceKind::Markdown));
+        let in_editor = |act: EditorAct| editor.then_some(Does::Editor(true, act));
         match id {
             "quit" => return Some(Does::Close),
-            "edit_ui" => return Some(Does::Gallery),
-            "save_file" => return in_editor(Box::new(editor::Save)),
-            "goto_line" => return in_editor(Box::new(editor::GoToLine)),
-            "select_next_occurrence" => return in_editor(Box::new(editor::SelectNextOccurrence)),
+            "edit_ui" | "inspect_ui" => return Some(Does::Gallery),
+            "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
+            // (nothing comes up: the preview stays, and the keyboard where it is)
+            "save_file" => {
+                return editor.then_some(Does::Editor(false, |e, window, cx| {
+                    e.save(window, cx);
+                }));
+            }
+            "goto_line" => return in_editor(|e, window, cx| e.open_goto_bar(window, cx)),
+            "select_next_occurrence" => return in_editor(|e, _, cx| e.select_next_occurrence(cx)),
+            "select_all_occurrences" => return in_editor(|e, _, cx| e.select_all_occurrences(cx)),
+            "find_replace" => return in_editor(|e, _, cx| e.replace(cx)),
             "find_next" | "find_prev" if kind == Some(SurfaceKind::Terminal) => {
                 let (surfaces, tab, _) = shown?;
                 return surfaces.terminal(tab)?.read(cx).search().map(|_| Does::Match(id == "find_next"));
             }
-            "find_next" => return in_editor(Box::new(editor::FindNext)),
-            "find_prev" => return in_editor(Box::new(editor::FindPrevious)),
+            "find_next" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(false, window, cx))),
+            "find_prev" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(true, window, cx))),
+            "find_next" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(false, cx))),
+            "find_prev" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(true, cx))),
+            "term_find" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::TermFind),
+            "browser_find" => return (kind == Some(SurfaceKind::Browser)).then_some(Does::Browser(|b, window, cx| b.open_find(window, cx))),
             "term_prev_prompt" | "term_next_prompt" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::Prompts(if id == "term_prev_prompt" { -1 } else { 1 })),
-            "find_in_file" if kind != Some(SurfaceKind::Browser) => return in_editor(Box::new(input::Search)),
+            "find_in_file" => {
+                return match kind? {
+                    SurfaceKind::Terminal => self.does("term_find", now, cx),
+                    SurfaceKind::Browser => self.does("browser_find", now, cx),
+                    _ => in_editor(|e, _, cx| e.find(cx)),
+                };
+            }
             _ => {}
         }
         // these keys are the page's while a browser tab has the focus
         let id = match (id, kind) {
-            ("find_in_file", _) => "browser_find",
             ("text_bigger", Some(SurfaceKind::Browser)) => "browser_zoom_in",
             ("text_smaller", Some(SurfaceKind::Browser)) => "browser_zoom_out",
             ("text_reset", Some(SurfaceKind::Browser)) => "browser_zoom_reset",
@@ -629,9 +749,29 @@ impl DeckhandApp {
             // (what a script may not send, it may not have an action send)
             Does::Command(command) => match script.as_ref().and_then(|_| host::refusal(&command)) {
                 Some(why) => self.toast(Tone::Danger, why, cx),
-                None => self.command_of(script.unwrap_or(deckhand_shell::Origin::Bundled), &command, After::Nothing, cx),
+                None => {
+                    let origin = script.unwrap_or(deckhand_shell::Origin::Bundled);
+                    let id = self.command_of(origin.clone(), &command, After::Nothing, cx);
+                    self.note_close(id.as_deref(), &origin, &command, cx);
+                }
             },
-            Does::Editor(action) => self.in_window(cx, move |_, window, cx| window.dispatch_action(action, cx)),
+            Does::Editor(shows, act) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, shows, act, window, cx)),
+            Does::Browser(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
+                if let Some(browser) = surfaces.mount_browser_tab(tab, cx) {
+                    browser.update(cx, |b, cx| act(b, window, cx));
+                }
+            }),
+            Does::TermFind => self.in_tab(cx, Surfaces::find_in_terminal),
+            Does::Reopen => {
+                let Some(surfaces) = &self.surfaces else { return };
+                for command in surfaces.update(cx, |s, _| s.reopen()) {
+                    self.command_of(script.clone().unwrap_or(deckhand_shell::Origin::Bundled), &command, After::Nothing, cx);
+                    if command["type"] == "new_shell_tab" {
+                        self.toast(Tone::Info, format!("Reopened a new terminal in {}", command["cwd"].as_str().unwrap_or_default()), cx);
+                    }
+                }
+                self.update_menus(cx);
+            }
             Does::Close => self.in_window(cx, |this, window, cx| {
                 if this.may_close(window, cx) {
                     window.remove_window();
@@ -639,7 +779,7 @@ impl DeckhandApp {
             }),
             Does::Gallery => {
                 let open = !self.gallery_open(cx);
-                self.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([("kit_gallery".into(), open.into())]), cx));
+                self.set_ui("kit_gallery", open.into(), cx);
             }
             Does::Prompts(_) | Does::Match(_) => {
                 let Some(surfaces) = &self.surfaces else { return };
@@ -652,6 +792,15 @@ impl DeckhandApp {
                 });
             }
         }
+    }
+
+    /// Runs `act` for the tab on screen, once whatever runs now is done.
+    fn in_tab(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Surfaces, u64, &mut Window, &mut Context<Surfaces>) + 'static) {
+        self.in_window(cx, move |this, window, cx| {
+            if let Some(surfaces) = this.surfaces.clone() {
+                surfaces.update(cx, |s, cx| act(s, s.active_tab(), window, cx));
+            }
+        });
     }
 
     fn update_menus(&mut self, cx: &mut Context<Self>) {
@@ -670,7 +819,7 @@ impl DeckhandApp {
             "toggle_agent" => status["home_open"] == true,
             "reduce_motion" => settings["reduce_motion"] == true,
             "dim_panes" => settings["dim_panes_off"] == false,
-            "edit_ui" => self.gallery_open(cx),
+            "edit_ui" | "inspect_ui" => self.gallery_open(cx),
             "files_toggle_ignored" => now.view("files")["hide_ignored"] == true,
             id if now.is_on(id) == Some(true) => true,
             id => id.strip_prefix("look_").is_some_and(|look| settings["theme"] == look) || id.strip_prefix("appearance_").is_some_and(|mode| settings["appearance"] == mode),
@@ -804,7 +953,15 @@ impl DeckhandApp {
 
     fn answered(&mut self, answer: &Answer, window: &mut Window, cx: &mut Context<Self>) {
         let after = match answer.prompt() {
-            Prompt::Confirmation(c) => After::Confirmed(c.id),
+            Prompt::Confirmation(c) => {
+                let asked = self.parked.iter().map(|p| (p, &p["command"])).find(|(p, _)| p["id"] == c.id && answer.choice() != Choice::Approve);
+                if let (Some(surfaces), Some((_, command))) = (&self.surfaces, asked)
+                    && let (Some(tab), true) = (command["tab_id"].as_u64(), command["type"] == "close_tab")
+                {
+                    surfaces.update(cx, |s, _| s.close_cancelled(tab));
+                }
+                After::Confirmed(c.id)
+            }
             Prompt::ModReview(m) if self.wanted.remove(&m.id) && m.held.is_some() => After::Nothing,
             Prompt::ModPrompt(p) => {
                 self.replied = p.request_id;
@@ -959,6 +1116,7 @@ impl DeckhandApp {
                 self.reviewed.remove(&id);
             }
         }
+        self.closing_cmds.clear();
         self.running.clear();
         // whose the prompts said they are stays so: no result says it any more
         for parked in std::mem::take(&mut self.parked) {
@@ -1081,7 +1239,7 @@ impl DeckhandApp {
                 CoreMsg::WindowRequest { id, request } => {
                     let transport = self.transport.clone(); // viewed_from lets it go
                     let surface = self.surfaces.clone().and_then(|s| s.update(cx, |s, cx| s.window_request(&request, cx)));
-                    let reply = surface.unwrap_or_else(|| run_request(self, &request));
+                    let reply = surface.unwrap_or_else(|| run_request(&mut Asks { app: self, cx }, &request));
                     if !id.is_empty()
                         && let Some(t) = transport
                     {
@@ -1199,6 +1357,13 @@ impl DeckhandApp {
         if result.pending && !finished {
             return;
         }
+        if let Some(tab) = self.closing_cmds.remove(id)
+            && !result.ok
+            && result.needs_confirmation.is_none()
+            && let Some(surfaces) = &self.surfaces
+        {
+            surfaces.update(cx, |s, _| s.close_cancelled(tab));
+        }
         self.note_asker(id, result, cx);
         if let Some(request) = host::script_request(id) {
             return self.shell.read(cx).reply(request, &host::script_result(result));
@@ -1221,16 +1386,18 @@ impl DeckhandApp {
         self.command_of(deckhand_shell::Origin::Bundled, command, after, cx);
     }
 
-    /// [`Self::command`], for a script of `origin`.
-    fn command_of(&mut self, origin: deckhand_shell::Origin, command: &Value, after: After, cx: &mut Context<Self>) {
+    /// [`Self::command`], for a script of `origin`. Returns the sent message id if connected.
+    fn command_of(&mut self, origin: deckhand_shell::Origin, command: &Value, after: After, cx: &mut Context<Self>) -> Option<String> {
         match self.send_command(command) {
             Some(id) => {
                 self.host.asks(&id, origin, command);
-                self.asked.insert(id, after);
+                self.asked.insert(id.clone(), after);
+                Some(id)
             }
             None => {
                 self.toast(Tone::Danger, "Deckhand is not connected to its background core", cx);
                 self.answer_failed(&after, cx);
+                None
             }
         }
     }
@@ -1402,6 +1569,7 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         let opening = open_desk(opts, launch, setup, cx, |app, window, cx| {
             app.start_surfaces(SurfacesOptions::of_this_user((DISPLAY_FPS, window.scale_factor()), WINDOW_SIZE), window, cx);
             app.start_menus(cx);
+            app.start_machine(Env::process(TEST_HOOKS).autotest(), cx);
         });
         cx.spawn(async move |cx| {
             let (window, app) = match opening.await {
@@ -1689,7 +1857,7 @@ fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, Dial
     let mut launch_fn = || client_core_launch(&exe, &run, &data, &env, &spec);
     let launch_opt: Option<client::LaunchFn<'_>> = if bundled.is_some() { Some(&mut launch_fn) } else { None };
 
-    let mut dial = Dial::new(&run, "", launch_opt);
+    let mut dial = Dial::new(&run, os::app_version(), launch_opt);
     dial.env = env.clone();
     dial.start_wait = start_wait;
     if how == DialHow::Reconnect {
@@ -2581,6 +2749,295 @@ mod link_tests {
         cx.update(|cx| view.update(cx, |v, cx| v.on_frames(frames, cx)));
     }
 
+    /// A window with the menus and a pane that shows the tab with the focus, linked to a core that has
+    /// these tabs in session 1; the first one has the focus.
+    struct Desk {
+        cx: HeadlessAppContext,
+        handle: AnyWindowHandle,
+        view: Entity<DeckhandApp>,
+        surfaces: Entity<Surfaces>,
+        link: AppLink,
+        rev: u64,
+        _dirs: [tempfile::TempDir; 2],
+    }
+
+    impl Desk {
+        fn new(tabs: Value) -> Self {
+            let user = tempfile::tempdir().unwrap();
+            super::tests::fixture_panel(user.path(), "panes", "work", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))");
+            let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+            let (surfaces, dir) = with_surfaces(&mut cx, handle, &view);
+            cx.update(|cx| view.update(cx, |v, cx| v.start_menus(cx)));
+            cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+            let link = AppLink::connect(&mut cx, &view);
+            let mut desk = Self { cx, handle, view, surfaces, link, rev: 0, _dirs: [user, dir] };
+            desk.tabs(tabs);
+            desk
+        }
+
+        /// The core has these tabs now. Each: its id, its kind in State, and that kind's fields.
+        fn tabs(&mut self, tabs: Value) {
+            self.rev += 1;
+            let rows = tabs.as_array().unwrap();
+            let active = rows.first().map_or(json!(0), |t| t[0].clone());
+            let state: Vec<Value> = rows.iter().map(|t| json!({"id": t[0], "machine": 0, "cwd": "/w", "pane": 1, "kind": {t[1].as_str().unwrap(): t[2]}})).collect();
+            let items: Vec<Value> = rows.iter().map(|t| json!({"id": t[0], "session": 1, "set": "", "pane": 1, "kind": t[1].as_str().unwrap().trim_end_matches("_tab")})).collect();
+            let sessions = json!({"open_sessions": [{"id": 1, "active_tab": active}], "current_session": 1});
+            let views = json!({"status": {"current_session": 1, "active_tab": active}, "tabs": {"main_tab": 0, "items": items}});
+            hear(
+                &mut self.cx,
+                &self.view,
+                &[&json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": state}}).to_string(), &json!({"type": "view.full", "rev": self.rev, "views": views}).to_string()],
+            );
+            self.settle();
+        }
+
+        /// Draws until nothing moves, and does the document commands as the core would. What else was asked of it.
+        fn settle(&mut self) -> Vec<Value> {
+            let mut asked = Vec::new();
+            for _ in 0..8 {
+                draw(&mut self.cx, self.handle);
+                for m in self.link.sent().into_iter().filter(|m| m["type"] == "command") {
+                    let data = match m["command"]["type"].as_str().unwrap() {
+                        "doc_open" => {
+                            json!({"doc_id": 3, "rev": 1, "saved_rev": 1, "eol": "lf", "readonly": false, "dirty": false, "link_serial": "1", "mine_rev": 0, "history_rev": 0, "text": "one two one
+"})
+                        }
+                        "doc_edit" => json!({"rev": 2}),
+                        "doc_save" => json!({"saved_rev": 2}),
+                        _ => json!({}),
+                    };
+                    hear(&mut self.cx, &self.view, &[&json!({"type": "result", "id": m["id"], "result": {"ok": true, "data": data}}).to_string()]);
+                    asked.push(m["command"].clone());
+                }
+            }
+            asked
+        }
+
+        fn run(&mut self, id: &str) -> Vec<Value> {
+            self.settle();
+            let action = deckhand_kit::action(id).unwrap();
+            self.cx.update(|cx| self.view.update(cx, |v, cx| v.run_action(action, None, cx)));
+            self.settle()
+        }
+
+        fn press(&mut self, keys: &'static str) -> Vec<Value> {
+            self.settle();
+            let key = gpui_kit::Keystroke::parse(keys).unwrap();
+            self.cx.update_window(self.handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+            self.settle()
+        }
+
+        fn enabled(&mut self, ids: &[&str]) -> Vec<bool> {
+            self.cx.update(|cx| ids.iter().map(|id| menubar::is_enabled(cx, id)).collect())
+        }
+
+        fn ui(&mut self, field: &str) -> Value {
+            self.cx.read_entity(&self.view, |v, cx| v.shell.read(cx).state()["ui"][field].clone())
+        }
+
+        /// Whether the tab's own view has the keyboard.
+        fn focused(&mut self, tab: u64) -> bool {
+            let surfaces = self.surfaces.clone();
+            self.cx.update_window(self.handle, |_, window, cx| surfaces.read(cx).focus_handle(tab, cx).unwrap().is_focused(window)).unwrap()
+        }
+
+        fn blur(&mut self) {
+            self.cx.update_window(self.handle, |_, window, cx| window.blur(cx)).unwrap();
+        }
+    }
+
+    const FILE: &str = "/p/a.txt";
+
+    #[test]
+    fn the_core_has_the_window_do_things() {
+        let (mut cx, handle, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let ask = |cx: &mut HeadlessAppContext, request: Value| {
+            hear(cx, &view, &[&json!({"type": "window.request", "id": "q", "request": request}).to_string()]);
+            cx.run_until_parked();
+            let reply = link.sent().remove(0)["reply"].take();
+            (reply, cx.update(|cx| view.update(cx, |v, _| std::mem::take(&mut v.machine.did))))
+        };
+        let (reply, did) = ask(&mut cx, json!({"op": "open_url", "text": "https://a.test"}));
+        assert_eq!((&reply["ok"], did.as_slice()), (&json!(true), ["open https://a.test".to_string()].as_slice()));
+        for url in ["file:///etc/passwd", "javascript:alert(1)", ""] {
+            let (reply, did) = ask(&mut cx, json!({"op": "open_url", "text": url}));
+            assert_eq!((&reply["ok"], did.len()), (&json!(false), 0), "{url}");
+        }
+        assert_eq!(ask(&mut cx, json!({"op": "sound", "text": "Glass"})).1, ["sound Glass"]);
+        assert_eq!(ask(&mut cx, json!({"op": "reveal", "path": "/"})).1, ["reveal /"]);
+        assert_eq!(ask(&mut cx, json!({"op": "notify", "text": "Fix login", "message": "waits"})).1, ["notify Fix login - waits"]);
+        #[cfg(target_os = "macos")]
+        {
+            let count = ask(&mut cx, json!({"op": "clipboard_secret", "text": "token"})).0["count"].clone();
+            ask(&mut cx, json!({"op": "clipboard_clear_if", "count": count.as_i64().unwrap() + 1}));
+            assert_eq!(cx.read_entity(&view, |v, _| v.machine.clipboard().0), Some("token".into()));
+            ask(&mut cx, json!({"op": "clipboard_clear_if", "count": count}));
+            assert_eq!(cx.read_entity(&view, |v, _| v.machine.clipboard().0), None);
+        }
+        let welcome = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"]["welcome_open"].clone());
+        for op in ["clear_error", "detect_again", "failed"] {
+            ask(&mut cx, json!({"op": "setup_sheet", "setup": op, "text": "no such folder"}));
+            assert_eq!(welcome(&cx), Value::Null, "{op}");
+        }
+        ask(&mut cx, json!({"op": "setup_sheet", "setup": "begin"}));
+        assert_eq!(welcome(&cx), true);
+
+        // in front, only what is for always shows
+        cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        for count in [0, 1] {
+            hear(&mut cx, &view, &[&json!({"type": "window.request", "id": "", "request": {"op": "notify", "text": "t", "message": "b", "count": count}}).to_string()]);
+        }
+        assert_eq!(cx.read_entity(&view, |v, _| v.machine.did.clone()), ["notify (front) t - b"]);
+    }
+
+    #[test]
+    fn a_clicked_notification_goes_to_what_it_is_about() {
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        for (tag, command) in [
+            ("3|7|waiting|1", json!({"type": "focus_tab", "tab_id": 7})),
+            ("3|0|waiting|1", json!({"type": "focus_session", "session": 3})),
+            ("0|0|job|1", json!({"type": "set_left_tab", "tab": "jobs"})),
+            ("0|0|atlas|1", json!({"type": "set_focus", "widget": "atlas:inbox"})),
+        ] {
+            cx.update(|cx| view.update(cx, |v, cx| v.notice_clicked(tag, cx)));
+            assert_eq!(commands(&link.sent()), [command], "{tag}");
+        }
+        for tag in ["0|0|info|1", "another's"] {
+            cx.update(|cx| view.update(cx, |v, cx| v.notice_clicked(tag, cx)));
+            assert!(commands(&link.sent()).is_empty(), "{tag}");
+        }
+    }
+
+    // ⌘L, ⌘F and ⌘G are the page's, or its bars', while a browser tab is on screen.
+    #[test]
+    fn a_browser_tab_keeps_its_keys() {
+        let mut desk = Desk::new(json!([[7, "browser_tab", {"url": "https://a.test"}]]));
+        assert_eq!(desk.enabled(&["goto_line", "find_in_file", "browser_find", "find_next", "find_prev", "find_replace", "term_find"]), [false, true, true, true, true, false, false]);
+        assert!(desk.focused(7));
+        desk.press("cmd-l");
+        assert!(!desk.focused(7), "the address has the keyboard");
+        for id in ["find_in_file", "browser_find"] {
+            assert!(!desk.run(id).iter().any(|c| c["type"] == "set_focus"), "{id}: the core has no such field");
+        }
+        let does = desk.cx.read_entity(&desk.view, |v, cx| ["find_in_file", "browser_find", "find_next"].map(|id| matches!(v.does(id, &v.now(cx), cx), Some(Does::Browser(_)))));
+        assert_eq!(does, [true; 3]);
+    }
+
+    #[test]
+    fn the_editors_menu_items_work_wherever_the_keyboard_is() {
+        for kind in ["editor_tab", "markdown_tab"] {
+            let mut desk = Desk::new(json!([[7, kind, {"path": if kind == "editor_tab" { FILE } else { "/p/a.md" }}]]));
+            let all = ["save_file", "find_in_file", "find_replace", "find_next", "find_prev", "goto_line", "select_next_occurrence", "select_all_occurrences"];
+            assert_eq!(desk.enabled(&all), [true; 8], "{kind}");
+            assert_eq!(desk.enabled(&["goto_symbol"]), [false], "{kind}: the core sends a window no outline (`doc_syntax_outline`)");
+            // an edit in the source, wherever the user looks at the file
+            desk.blur();
+            desk.run("select_all_occurrences");
+            assert!(desk.focused(7), "{kind}: the editor comes up");
+            desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "2", cx)).unwrap();
+            let edit = desk.settle().into_iter().find(|c| c["type"] == "doc_edit").expect("it was typed");
+            assert_eq!(edit["ops"].as_array().unwrap().len(), 2, "{kind}: at both places: {edit}");
+            desk.blur();
+            let saved = desk.run("save_file");
+            assert!(saved.iter().any(|c| c["type"] == "doc_save"), "{kind}: {saved:?}");
+            assert!(!desk.focused(7), "{kind}: a save leaves the keyboard where it is");
+            for id in ["goto_line", "find_in_file", "alt-cmd-f"] {
+                desk.blur();
+                if id == "alt-cmd-f" {
+                    desk.press(id)
+                } else {
+                    desk.run(id)
+                };
+                let window = desk.handle;
+                assert!(desk.cx.update_window(window, |_, window, cx| window.focused(cx).is_some()).unwrap(), "{kind}: {id} has the keyboard");
+            }
+        }
+    }
+
+    #[test]
+    fn the_terminals_find_bar_opens_and_closes() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let search = |desk: &mut Desk| desk.cx.read_entity(&desk.surfaces, |s, cx| (s.term_find(7).is_some(), s.terminal(7).unwrap().read(cx).search().is_some()));
+        assert_eq!(desk.enabled(&["term_find", "find_in_file", "find_next", "find_replace", "browser_find"]), [true, true, false, false, false]);
+        assert!(desk.focused(7));
+        for open in ["cmd-f", "term_find"] {
+            if open == "cmd-f" {
+                desk.press(open)
+            } else {
+                desk.run(open)
+            };
+            assert_eq!((search(&mut desk), desk.focused(7)), ((true, true), false), "{open}");
+            assert_eq!(desk.enabled(&["find_next", "find_prev"]), [true, true]);
+            desk.press("escape");
+            assert_eq!((search(&mut desk), desk.focused(7)), ((false, false), true), "{open}: closed, and the terminal has the keyboard");
+            assert_eq!(desk.enabled(&["find_next"]), [false]);
+        }
+        desk.run("term_find");
+        desk.tabs(json!([]));
+        assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.term_find(7).is_none()), "it goes with its tab");
+    }
+
+    #[test]
+    fn the_last_tab_the_user_closed_comes_back() {
+        let (one, two) = (json!([7, "editor_tab", {"path": FILE}]), json!([8, "claude_tab", {"session_id": "c1", "codex": true}]));
+        let others = json!([9, "shell_tab", {}]);
+        let mut desk = Desk::new(json!([one, two, others]));
+        assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
+        assert!(desk.run("close_tab").contains(&json!({"type": "close_tab", "tab_id": 7})));
+        assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false], "it is there yet");
+        desk.tabs(json!([two, others]));
+        assert_eq!(desk.enabled(&["reopen_closed_tab"]), [true]);
+        // by a panel's ×, and not by a mod
+        for (tab, by) in [(8, deckhand_shell::Origin::Bundled), (9, deckhand_shell::Origin::Mod("m".into()))] {
+            desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.note_close(None, &by, &json!({"type": "close_tab", "tab_id": tab}), cx)));
+        }
+        desk.tabs(json!([]));
+        assert_eq!(desk.press("shift-cmd-t"), [json!({"type": "new_claude_tab", "session": 1, "cwd": "/w", "resume": "c1", "harness": "codex"})]);
+        assert_eq!(desk.run("reopen_closed_tab"), [json!({"type": "open_file", "session": 1, "path": FILE})]);
+        assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
+
+        // a close the user was asked about, and called off: another's close later is not theirs
+        desk.tabs(json!([one]));
+        desk.run("close_tab");
+        hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[r#"{"id":3,"token":"t","class":"tab_close","summary":"Close?","command":{"type":"close_tab","tab_id":7}}"#])]);
+        answer(&mut desk.cx, desk.handle, &desk.view, Choice::Cancel);
+        desk.tabs(json!([]));
+        assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
+
+        // comments_ask_cancel and a core refusal both clear the pending close
+        desk.tabs(json!([one]));
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.note_close(Some("s1"), &deckhand_shell::Origin::Bundled, &json!({"type": "close_tab", "tab_id": 7}), cx)));
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.note_close(None, &deckhand_shell::Origin::Bundled, &json!({"type": "comments_ask_cancel"}), cx)));
+        desk.tabs(json!([]));
+        assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
+
+        desk.tabs(json!([one]));
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.note_close(Some("s2"), &deckhand_shell::Origin::Bundled, &json!({"type": "close_tab", "tab_id": 7}), cx)));
+        hear(&mut desk.cx, &desk.view, &[r#"{"type":"result","id":"s2","result":{"ok":false,"error":"refused"}}"#]);
+        desk.tabs(json!([]));
+        assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
+    }
+
+    #[test]
+    fn menu_items_that_once_did_nothing_do_something() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        for (keys, command) in [("cmd-/", json!({"type": "set_focus", "widget": "shortcuts"})), ("alt-shift-cmd-f", json!({"type": "set_focus", "widget": "sidebar_filter"}))] {
+            assert_eq!(desk.press(keys), [command], "{keys}");
+        }
+        for open in [true, false] {
+            desk.press("alt-cmd-u");
+            assert_eq!(desk.ui("kit_gallery"), open);
+        }
+        assert_eq!(desk.run("show_tools"), [json!({"type": "set_focus", "widget": "settings_tools"})]);
+        assert_eq!(desk.run("show_project_settings"), [json!({"type": "set_focus", "widget": "settings:project_files"})]);
+    }
+
     // Every request that wants an answer gets one, and what this window doesn't do is never ok:
     // the core goes on with a quit, and says a link could not be opened.
     #[test]
@@ -2593,7 +3050,8 @@ mod link_tests {
             let sent = link.sent();
             assert_eq!(sent.len(), 1, "{}: one reply: {sent:?}", op.wire_name());
             assert_eq!((&sent[0]["type"], &sent[0]["id"]), (&json!("window.reply"), &json!("q1")));
-            assert_eq!(sent[0]["reply"]["ok"], false, "{}", op.wire_name());
+            let does = *op == WindowOp::OpenUrl || cfg!(target_os = "macos") && *op == WindowOp::ClipboardSecret;
+            assert_eq!(sent[0]["reply"]["ok"], does, "{}", op.wire_name());
         }
         hear(&mut cx, &view, &[r#"{"type":"window.request","id":"","request":{"op":"open_url"}}"#]);
         assert!(link.sent().is_empty(), "id \"\": no reply wanted");

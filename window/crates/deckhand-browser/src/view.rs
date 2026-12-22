@@ -288,6 +288,11 @@ impl BrowserView {
         }
     }
 
+    /// Find next and Find previous, wherever the keyboard is: with nothing to find yet the bar opens.
+    pub fn find_again(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_shown && !self.find_text(cx).is_empty() { self.find_step(back, cx) } else { self.open_find(window, cx) }
+    }
+
     fn answer_dialog(&mut self, ok: bool, cx: &mut Context<Self>) {
         let answer = if ok && self.prompt_shown.is_some() { self.fields.as_ref().map(|f| f.prompt.read(cx).value().to_string()) } else { None };
         self.bar_command("browser_dialog", json!({ "ok": ok, "text": answer.unwrap_or_default() }), cx);

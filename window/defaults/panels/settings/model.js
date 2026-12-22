@@ -119,8 +119,8 @@ export const facts = (...parts) => parts.filter(Boolean).join(" · ");
 /** The page of a widget the core has its focus on (`settings:claude_accounts` has the target `claude_accounts`). */
 export const pageOf = (target) => PAGE_OF[target] ?? (PAGES.some(([id]) => id === target) ? target : undefined);
 
-/** The widgets that are Settings to the core (`settings_focus` in `src/core/commands.odin`), and what those that are a part of it point at. */
-const WIDGETS = { settings: "", settings_tools: "tools", settings_crew: "crew", settings_mods: "mods_enabled", settings_instructions: "harnesses" };
+/** The widgets that are Settings to the core (`settings_focus` in `src/core/commands.odin`), and the keyboard shortcuts, which are in it here; and what those that are a part of it point at. */
+const WIDGETS = { settings: "", shortcuts: "shortcuts", settings_tools: "tools", settings_crew: "crew", settings_mods: "mods_enabled", settings_instructions: "harnesses" };
 
 export const focused = (s) => Object.hasOwn(WIDGETS, s.navigation?.focus_widget ?? "");
 export const isOpen = (s) => s.ui?.settings_open === true || focused(s);

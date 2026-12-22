@@ -51,6 +51,8 @@ pub(crate) fn init(cx: &mut App) {
 const MARKS_DELAY: Duration = Duration::from_millis(250);
 /// A batch of more ops than this goes into the component as one.
 const APPLY_OPS_MAX: usize = 32;
+/// Carets that "Select all occurrences" makes at most.
+const OCCURRENCES_MAX: usize = 10_000;
 
 pub struct CodeEditorView {
     doc: Entity<Document>,
@@ -327,7 +329,12 @@ impl CodeEditorView {
         self.editor.update(cx, |e, cx| e.open_search(false, cx));
     }
 
-    fn find_step(&mut self, back: bool, cx: &mut Context<Self>) {
+    /// Find, with the field for what takes the matches' place.
+    pub fn replace(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.open_search(true, cx));
+    }
+
+    pub fn find_step(&mut self, back: bool, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| {
             if !e.search_session().is_active() {
                 e.open_search(false, cx);
@@ -359,6 +366,26 @@ impl CodeEditorView {
         });
     }
 
+    /// Selects every place the selected text is at (the word at the caret's, when nothing is selected).
+    /// Two that touch become one selection: the component joins them.
+    pub fn select_all_occurrences(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| {
+            let chosen = e.selections()[0].0.clone();
+            let main = if chosen.is_empty() { e.text().word_range(chosen.start).unwrap_or(chosen) } else { chosen };
+            if main.is_empty() {
+                return;
+            }
+            let text = e.text().to_string();
+            let word = &text[main.clone()];
+            let ahead = text[main.end..].match_indices(word).map(|(at, _)| main.end + at);
+            let around = text[..main.start].match_indices(word).map(|(at, _)| at);
+            // (the first is the main one: the view stays at it)
+            let all = std::iter::once(main.start).chain(ahead).chain(around).take(OCCURRENCES_MAX);
+            e.set_selections(all.map(|at| (at..at + main.len(), false)).collect(), cx);
+            cx.notify();
+        });
+    }
+
     /// Puts the caret at a line and a column (1-based, in characters; past the end: the end) and
     /// shows it, now or when the text is there.
     pub fn go_to(&mut self, line: usize, column: usize, cx: &mut Context<Self>) {
@@ -385,7 +412,7 @@ impl CodeEditorView {
         }
     }
 
-    fn open_goto_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_goto_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("line or line:column"));
         input.update(cx, |i, cx| i.focus(window, cx));
         let entered = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {

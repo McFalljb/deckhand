@@ -1027,10 +1027,11 @@ DBG.step = 62;
 			const tmpRuns = makeDir("runs-pg-");
 			const dead = spawnSync("true").pid!;
 			const leader = spawn("sh", ["-c", "sleep 60 & echo $!; exit 0"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+			const exited = once(leader, "exit"); // asked for first: it may come before the output is read
 DBG.step = 71;
 			const member = Number(await new Promise<string>((r) => leader.stdout!.once("data", (d) => r(String(d).trim()))));
 DBG.step = 72;
-			await once(leader, "exit");
+			await exited;
 			kids.push(member);
 			const runDir = path.join(tmpRuns, `${dead}-pgroup`);
 			mkdirSync(runDir, { recursive: true });

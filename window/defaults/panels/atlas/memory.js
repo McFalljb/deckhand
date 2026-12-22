@@ -1,6 +1,6 @@
 // Memory: the notes Atlas keeps, the conversations it can search, and the timelines it writes.
 
-import { Badge, Card, Divider, Icon, Input, InputState, ListDetailShell, Row, ScrollArea, Section, SegmentedControl, Select, SelectState, Stack, StatusPill, Switch, Text, TextArea, TextAreaState } from "deckhand-ui";
+import { Badge, Card, CodeEditor, CodeEditorState, Divider, Icon, Input, InputState, ListDetailShell, Row, ScrollArea, Section, SegmentedControl, Select, SelectState, Stack, StatusPill, Switch, Text } from "deckhand-ui";
 import { store, toast, watch } from "deckhand";
 import { ask } from "./ask.js";
 import { entry, facts, line, matches, note, plural, press, sentence } from "./words.js";
@@ -40,7 +40,7 @@ export class Memory {
 
     this.remember = InputState.new("Remember…");
     this.remember.on("change", (_, cx) => cx.notify());
-    this.text = TextAreaState.new("What to remember");
+    this.text = CodeEditorState.new("markdown", "What to remember");
     this.text.on("change", (_, cx) => cx.notify());
     this.edited = null; // {id, version, text} as the edit began
     this.timeline = null; // what memory_timeline said last
@@ -203,7 +203,7 @@ export class Memory {
             )
             .child(act("lock", one.locked ? "Unpin" : "Pin", one.locked ? "unlock" : "lock").icon(one.locked ? "star-off" : "star").tooltip("A pinned note is locked: nobody changes or removes it").disabled(!!one.archived)),
         )
-        .child(editing ? TextArea.new(this.text).label("Note").height(180) : Text.new(body || one.preview || "").wrap())
+        .child(editing ? CodeEditor.new(this.text).label("Note").height(260) : Text.new(body || one.preview || "").wrap())
         .when(secret, (el) => el.child(line("A secret was taken out of what is shown. Edit the note in its file.", "warning")))
         .when(stale, (el) => el.child(line("The note changed since you began. Cancel to see it as it is now.", "warning")))
         .child(

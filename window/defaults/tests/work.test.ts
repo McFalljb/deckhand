@@ -1482,7 +1482,9 @@ describe("the handoff", () => {
     expect(await handOff("machine:9")).toEqual([{ type: "pi_handoff", ...copy }]);
     setUi({ handoff_open: true });
     work.handoff.target.set_value("machine:9");
-    expect(named("TextArea")).toEqual([]); // it takes no note
+    expect(named("CodeEditor")).toEqual([]); // it takes no note
+    work.handoff.target.set_value("claude");
+    expect([named("CodeEditor").map((one) => one.args[0] === work.handoff.note), work.handoff.note.args[0]]).toEqual([[true], "markdown"]);
   });
 
   test("a refusal keeps the sheet and the note, and it is sent once", async () => {

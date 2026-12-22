@@ -302,6 +302,19 @@ const FOR_MODS: &[(&str, &str)] = &[
     ("DataTable", "ui.DataTable.new(this.table, 'x')"),
 ];
 
+/// Its find has tooltips and fields with menus of their own, which no slot clips: it is the window's alone.
+#[test]
+fn a_mod_has_no_code_editor() {
+    for (name, make) in [("CodeEditor", "CodeEditor.new(CodeEditorState.new())"), ("CodeEditorState", "CodeEditorState.new()")] {
+        assert!(!crate::components::registry(true).descriptors().any(|one| one.name() == name), "{name}");
+        let mut rig = with_pane(&format!("import {{ {name} }} from \"deckhand-ui\";\n{}", main(&format!("this.made = {make};"), "text('drawn')")));
+        let shown = rig.pane("tidy", "main");
+        assert!(shown.starts_with("failed: ") && shown.contains(name), "{name}: {shown}");
+    }
+    let (_, said) = tried(&["return typeof ui.CodeEditor", "return typeof ui.CodeEditorState", "return typeof ui.TextArea"]);
+    assert_eq!(said, ["got undefined", "got undefined", "got function"]);
+}
+
 /// The menu of a field is the system's own on some platforms, in no picture of the window. But the press
 /// that opens it moves the cursor first, and one that opens nothing does not.
 #[test]

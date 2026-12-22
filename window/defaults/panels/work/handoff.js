@@ -2,7 +2,7 @@
 // with the user's note as its first prompt, or a copy of a pi conversation goes on on another machine.
 
 import { command, setUi, store, toast } from "deckhand";
-import { FormSheet, OverlayState, Select, SelectState, SettingRow, Stack, Text, TextArea, TextAreaState } from "deckhand-ui";
+import { CodeEditor, CodeEditorState, FormSheet, OverlayState, Select, SelectState, SettingRow, Stack, Text } from "deckhand-ui";
 import { HARNESSES, sessionOf } from "./model.js";
 import { follow, send } from "./send.js";
 
@@ -46,7 +46,7 @@ export class Handoff {
   constructor() {
     this.sheet = OverlayState.new("sheet");
     this.target = SelectState.new([]);
-    this.note = TextAreaState.new("What is done, what is left, and what to look out for");
+    this.note = CodeEditorState.new("markdown", "What is done, what is left, and what to look out for");
     this.note.on("change", () => this.sheet.set_dirty(this.note.value().trim() !== ""));
     this.session = null;
     this.targets = [];
@@ -116,7 +116,7 @@ export class Handoff {
               .ink("muted")
               .wrap(),
           )
-          .when(!copies, (stack) => stack.child(Text.new("Note").weight("medium")).child(TextArea.new(this.note).label("Note for the next agent").height(160).disabled(none))),
+          .when(!copies, (stack) => stack.child(Text.new("Note").weight("medium")).child(CodeEditor.new(this.note).label("Note for the next agent").height(280).disabled(none))),
       );
   }
 }

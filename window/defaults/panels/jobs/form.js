@@ -1,6 +1,6 @@
-// The form that writes a job: a new one, or the note of one there is.
+// The form that writes a job: a new one in a dialog, or the note of one there is, in the place of its details.
 
-import { Button, FormModal, Input, InputState, OverlayState, Row, Select, SelectState, Stack, Switch, Text, TextArea, TextAreaState } from "deckhand-ui";
+import { Button, CodeEditor, CodeEditorState, Divider, FormModal, Input, InputState, OverlayState, Row, ScrollArea, Select, SelectState, Stack, Switch, Text } from "deckhand-ui";
 import { toast } from "deckhand";
 import { ask } from "./ask.js";
 import { BLANK, MORE, formErrors, newId, newNote, noteHash, readNote, writeNote } from "./note.js";
@@ -31,13 +31,16 @@ const options = (state, list) => state.set_options(list.map(([value, label]) => 
 export class JobForm {
   /**
    * @param {(id: string, cx: import("gpui-kit").Context) => void} saved
-   * @param {(cx: import("gpui-kit").Context) => void} closed
+   * @param {(cx: import("gpui-kit").Context) => void} closed  the dialog of a new job
+   * @param {() => void} stopped  the edit in place
    */
-  constructor(saved, closed) {
+  constructor(saved, closed, stopped) {
     this.saved = saved;
     this.closed = closed;
+    this.stopped = stopped;
     this.turn = 0; // of what was begun last: an answer to anything before it is of a draft that is gone
-    this.overlay = OverlayState.new("modal");
+    this.overlay = OverlayState.new("modal"); // of a new job
+    this.editing = ""; // the job whose note is edited in place, as the list keys it
     this.note = null; // {id, path, text, hash} of the job that is edited, `made` when this form made it
     this.id = ""; // what a new job will have, the same at every try: the core writes no second note with it
     this.projects = [];
@@ -50,7 +53,7 @@ export class JobForm {
     this.refusal = "";
 
     this.name = InputState.new("Name the job");
-    this.prompt = TextAreaState.new("What should pi do, and what should it report?");
+    this.prompt = CodeEditorState.new("markdown", "What should pi do, and what should it report?");
     this.schedule = InputState.new("every 30m, 0 7 * * 1-5 or manual");
     this.time = SelectState.new(...split(TIMES), "manual");
     this.owner = SelectState.new(...split(OWNERS), "none");
@@ -80,6 +83,11 @@ export class JobForm {
     return !same(this.values(), this.first);
   }
 
+  /** Whether to end the edit in place loses something: a change, or what becomes of a save on its way. */
+  unsaved() {
+    return this.editing !== "" && (this.sending || this.dirty());
+  }
+
   changed(cx) {
     this.overlay.set_dirty(this.dirty());
     cx.notify();
@@ -103,23 +111,36 @@ export class JobForm {
     ask(cx, request, (data, cx) => void (turn === this.turn && done(data, cx)), (why) => void (turn === this.turn && refused(why)));
   }
 
+  /** Whether it is on screen, or keeps a draft for when its page is again. */
+  is_open() {
+    return this.overlay.is_open() || this.editing !== "";
+  }
+
   /** Forgets a form that was asked for and is not there yet. */
   drop() {
-    if (!this.overlay.is_open()) this.turn++;
+    if (!this.is_open()) this.turn++;
+  }
+
+  /** Ends the edit in place, with what was typed: whoever calls this asked first. */
+  stop() {
+    if (this.overlay.is_open()) return;
+    this.turn++;
+    Object.assign(this, { editing: "", note: null, sending: false });
+    this.stopped();
   }
 
   /** `projects`: each one's folder, name and id. */
   create(projects, folder = "") {
-    if (this.overlay.is_open()) return;
+    if (this.is_open()) return;
     this.turn++;
     Object.assign(this, { note: null, id: newId(), projects });
     this.fill({ ...BLANK, for_project: projects.some(([value]) => value === folder) ? folder : "none" });
     this.overlay.open();
   }
 
-  /** Opens the note of a job as it is on disk now, never what the list shows of it. */
+  /** Opens the note of a job of this Mac as it is on disk now, never what the list shows of it. */
   edit(cx, job, projects) {
-    if (this.sending) return;
+    if (this.sending || this.is_open()) return;
     this.turn++;
     this.ask(cx, { type: "job_list" }, ({ jobs = [] }, cx) => {
       const found = jobs.find((one) => one.id === job.id);
@@ -132,7 +153,8 @@ export class JobForm {
           this.note = note;
           this.projects = projects.map((one) => (one === own && form.for_project ? [form.for_project, own[1]] : one));
           this.fill(form);
-          if (!this.overlay.is_open()) this.overlay.open();
+          this.editing = `0:${job.id}`;
+          this.name.focus(); // the button that was pressed is gone
         },
         tell,
       );
@@ -201,7 +223,8 @@ export class JobForm {
       this.sending = false;
       if (same(this.values(), form)) {
         this.overlay.set_dirty(false);
-        this.overlay.commit();
+        if (this.editing) this.stop();
+        else this.overlay.commit();
       } else {
         // it was changed meanwhile, or a field cleared: that stays, as a change of what was saved
         Object.assign(this, { note: { id, path, text, hash: noteHash(text), made }, first: form });
@@ -213,18 +236,25 @@ export class JobForm {
     this.ask(cx, { type: "job_save", text, ...(path && { path, based_on: hash }) }, (said, cx) => done(path ?? said.path, cx), refused);
   }
 
+  /** Whether it cannot be sent as it is, which it says once that was tried. */
+  blocked() {
+    return this.tried && Object.keys(formErrors(this.values())).length > 0;
+  }
+
+  /** What the core refused, and the way on when the note changed on disk. */
+  again() {
+    return this.note && this.refusal.includes(STALE) ? Button.new("job-form-reload").label("Load the note again").on_click((_, cx) => this.reload(cx)) : null;
+  }
+
+  /** The dialog of a new job. */
   render() {
-    const errors = formErrors(this.values());
-    const wrong = Object.keys(errors).length > 0;
-    const say = (key) => (this.tried ? errors[key] : "") ?? "";
-    const input = (state, key, label) => Input.new(state).label(label).invalid(!!say(key));
-    const stale = this.note && this.refusal.includes(STALE);
-    return FormModal.new(this.overlay, this.note ? "Edit job" : "New job")
+    const again = this.again();
+    const form = FormModal.new(this.overlay, this.note ? "Edit job" : "New job")
       .description("A job runs pi on a prompt, on a schedule or when you run it.")
-      .width(680)
+      .width(760)
       .submit_label(this.note ? "Save job" : "Create job")
       .submitting(this.sending)
-      .submit_disabled(this.tried && wrong)
+      .submit_disabled(this.blocked())
       .on_submit((cx) => this.submit(cx))
       .on_close((_, cx) => {
         this.turn++;
@@ -232,8 +262,47 @@ export class JobForm {
         this.sending = false;
         this.closed(cx);
         cx.notify();
-      })
-      .when(stale, (el) => el.footer_action(Button.new("job-form-reload").label("Load the note again").on_click((_, cx) => this.reload(cx))))
+      });
+    return this.fields(again ? form.footer_action(again) : form, 260);
+  }
+
+  /**
+   * The job that is edited, in the place of its details.
+   * @param {string} title
+   * @param {(cx: import("gpui-kit").Context) => void} cancel
+   * @param {(cx: import("gpui-kit").Context) => void} asNote
+   */
+  inline(title, cancel, asNote) {
+    const again = this.again();
+    const press = (id, label, act) => Button.new(id).label(label).on_click((_, cx) => act(cx));
+    return Stack.new()
+      .size_full()
+      .spacing("none")
+      .child(
+        Row.new()
+          .align("center")
+          .justify("between")
+          .spacing("md")
+          .inset("lg", "md")
+          .child(Stack.new().spacing("xxs").flex_1().min_w_0().child(Text.new("Edit job").size("sm").ink("muted")).child(Text.new(title).size("lg").weight("semibold")))
+          .child(
+            Row.new()
+              .spacing("xs")
+              .children([...(again ? [again] : []), press("job-form-note", "Edit as note", asNote).icon("file-text").variant("ghost"), press("job-form-cancel", "Cancel", cancel)])
+              .child(press("job-form-save", "Save job", (cx) => this.submit(cx)).variant("primary").loading(this.sending).disabled(this.blocked())),
+          ),
+      )
+      .child(Divider.new())
+      .child(ScrollArea.new("job-form").child(this.fields(Stack.new().spacing("lg").inset("lg"), 360)));
+  }
+
+  /** Puts the fields in `into`: a dialog, or a column. */
+  fields(into, promptHeight) {
+    const errors = formErrors(this.values());
+    const say = (key) => (this.tried ? errors[key] : "") ?? "";
+    const input = (state, key, label) => Input.new(state).label(label).invalid(!!say(key));
+    const prompt = this.plain ? "Prompt" : "Steps";
+    return into
       .when(this.refusal, (el) => el.child(Text.new(this.refusal).ink("danger").wrap()))
       .child(field("Name", input(this.name, "name", "Name"), "", say("name")))
       .child(
@@ -248,7 +317,7 @@ export class JobForm {
           field("Interval, date or cron", input(this.schedule, "schedule", "Interval, date or cron"), "every 30m · at 2027-01-31 09:00 · 15 8 * * *", say("schedule")),
         ),
       )
-      .child(field(this.plain ? "Prompt" : "Steps", TextArea.new(this.prompt).label(this.plain ? "Prompt" : "Steps").height(160), this.plain ? "" : "Each step starts with its heading: ## Script, ## Prompt, ## Follow-up or ## Handoff.", say("prompt")))
+      .child(field(prompt, CodeEditor.new(this.prompt).label(prompt).height(promptHeight), this.plain ? "" : "Each step starts with its heading: ## Script, ## Prompt, ## Follow-up or ## Handoff.", say("prompt")))
       .child(pair(field("Max turns", input(this.max_turns, "max_turns", "Max turns"), "", say("max_turns")), field("Timeout", input(this.timeout, "timeout", "Timeout"), "20m, 2h", say("timeout"))))
       .child(
         pair(

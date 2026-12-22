@@ -46,7 +46,7 @@ function element(component: string, args: any[]): any {
 }
 
 function state(kind: string, args: any[]) {
-  const initial = { InputState: args[1], TextAreaState: args[1], SelectState: args[2], InlineEditState: args[1] }[kind] ?? "";
+  const initial = { InputState: args[1], TextAreaState: args[1], CodeEditorState: args[2], SelectState: args[2], InlineEditState: args[1] }[kind] ?? "";
   const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
   const self: any = {
     kind, args,
@@ -517,6 +517,7 @@ describe("open and closed", () => {
     expect(view.shell.is_open()).toBe(true);
     await press("instructions-global-edit");
     expect(view.dialog.is_open()).toBe(true);
+    expect(named("CodeEditor").map((one) => [one.args[0].args[0], last(one, "label")])).toEqual([["markdown", "Instructions"]]);
     focus("");
     await settle();
     expect([view.shell, view.dialog, view.sure].map((overlay) => overlay.is_open())).toEqual([false, false, false]);

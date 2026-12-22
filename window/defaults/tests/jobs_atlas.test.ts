@@ -70,7 +70,7 @@ function state(kind: string, args: any[]) {
   const heard: [string, (event: any, cx: any) => void][] = [];
   const self = {
     kind, args, shown: false, dirty: false, committed: false, rows: [] as any[], options: [] as any[], empty: "",
-    current: ({ InputState: args[1], TextAreaState: args[1], SelectState: args[2] }[kind] ?? "") as string,
+    current: ({ InputState: args[1], TextAreaState: args[1], CodeEditorState: args[2], SelectState: args[2] }[kind] ?? "") as string,
     value: () => self.current,
     set_value: (value: string) => ((self.current = value), self.emit("change")),
     set_options: (options: any[]) => void (self.options = options),
@@ -223,6 +223,22 @@ async function cancel(overlay: any) {
   const form = named("FormModal", overlay)[0];
   overlay.close();
   last(form, "on_close")(false, cx);
+  await settle();
+}
+/** Sends the job that is written: the dialog of a new one, or the form in the place of a job's details. */
+async function submit() {
+  if (panel.form.overlay.shown) return modal("FormModal", "on_submit");
+  last(control("job-form-save"), "on_click")({}, cx);
+  await settle();
+}
+/** Answers "Discard unsaved changes?", which has to be asked. */
+async function discard(yes: boolean) {
+  const question = named("ConfirmModal", panel.discard)[0];
+  if (!panel.discard.shown) throw new Error("nothing was asked");
+  if (yes) panel.discard.commit();
+  else panel.discard.close();
+  if (yes) last(question, "on_confirm")(cx);
+  last(question, "on_close")(yes, cx);
   await settle();
 }
 /** What was sent since the last look, without the page's own claims of the focus. */
@@ -636,6 +652,191 @@ describe("Jobs", () => {
     expect(redraws).toBe(1);
   });
 
+  /** A job that can be edited, and what its note says of the prompt. */
+  const editable = async (prompt = "One") => {
+    const path = "~/notes/jobs/a1.md";
+    const disk: Record<string, string> = { [path]: `---\nid: a1\nschedule: manual\n---\n# Morning review\n\n## Prompt\n${prompt}\n` };
+    notes(disk);
+    await jobs();
+    return { disk, path, form: panel.form };
+  };
+
+  test("a job is edited in the place of its details, as code", async () => {
+    const { disk, path, form } = await editable();
+    await press("job-edit");
+    expect(draw().filter((one) => one.component === "FormModal")).toEqual([]);
+    const detail = last(named("ListDetailShell")[0], "detail");
+    const shown = all(detail);
+    const [editor] = shown.filter((one) => one.component === "CodeEditor");
+    expect([editor.args[0], form.prompt.args[0], last(editor, "label"), last(editor, "height") >= 300]).toEqual([form.prompt, "markdown", "Prompt", true]);
+    for (const label of ["Name", "Belongs to", "Harness", "Schedule", "Max turns", "Timeout", "Access", "Notify", "Enabled"]) expect([label, shown.some((one) => last(one, "label") === label)]).toEqual([label, true]);
+    expect(["job-run", "job-delete", "job-tabs", "job-form-note", "job-form-cancel", "job-form-save", "job-form-more"].map((id) => !!control(id))).toEqual([false, false, false, true, true, true, true]);
+
+    // what is wrong is said after a try, and the way to save it comes back once it is not
+    form.name.set_value("");
+    await press("job-form-save");
+    expect([texts().includes("A job needs a name."), last(control("job-form-save"), "disabled")]).toEqual([true, true]);
+    form.name.set_value("Evening review");
+    form.prompt.set_value("Two");
+    const answer = hold("job_save");
+    await press("job-form-save");
+    expect(last(control("job-form-save"), "loading")).toBe(true);
+    const { text } = everything.at(-1)!;
+    disk[path] = text;
+    await answer(0, { path });
+    await settle();
+    expect(Note.readNote(text).form).toMatchObject({ name: "Evening review", prompt: "Two" });
+    expect([form.is_open(), !!control("job-run"), panel.chosen]).toEqual([false, true, "0:a1"]);
+  });
+
+  test("a draft in place is not lost to another job, a new one, Cancel or the page's end without a word", async () => {
+    const { form } = await editable();
+    // with nothing typed there is nothing to ask
+    await press("job-edit");
+    await press("job-form-cancel");
+    expect([panel.discard.shown, form.is_open(), !!control("job-edit")]).toEqual([false, false, true]);
+
+    const ways: [string, () => Promise<void>, () => boolean][] = [
+      ["another job", () => row("Digest, Failed"), () => panel.chosen === "0:a3"],
+      ["cancel", () => press("job-form-cancel"), () => !!control("job-edit")],
+      ["a new job", () => press("jobs-new"), () => form.overlay.shown],
+      ["the page's end", () => press("jobs-close"), isClosed],
+    ];
+    for (const [way, leave, left] of ways) {
+      const { form: own } = await editable();
+      await press("job-edit");
+      own.prompt.set_value("Mine");
+      await row("Morning review, Needs you"); // its own row is no way out
+      expect([way, panel.discard.shown]).toEqual([way, false]);
+      await leave();
+      expect([way, panel.discard.shown, own.editing, texts().includes("Discard unsaved changes?")]).toEqual([way, true, "0:a1", true]);
+      await discard(false);
+      expect([way, own.editing, own.prompt.value(), named("CodeEditor", own.prompt).length]).toEqual([way, "0:a1", "Mine", 1]);
+      await leave();
+      await discard(true);
+      expect([way, own.editing]).toEqual([way, ""]);
+      if (way === "a new job") expect([own.overlay.shown, own.prompt.value(), own.note]).toEqual([true, "", null]);
+      else expect([way, left()]).toEqual([way, true]);
+    }
+    expect(everything.filter((one) => one.type === "job_save")).toEqual([]);
+  });
+
+  test("a draft in place is there again when its page is, whatever the filters leave", async () => {
+    const { form } = await editable();
+    await press("job-edit");
+    form.prompt.set_value("Mine");
+    panel.search.set_value("digest");
+    await settle();
+    expect(named("CodeEditor", form.prompt)).toHaveLength(1);
+    setUi({ jobs_open: false });
+    await settle();
+    expect([isClosed(), form.dirty()]).toEqual([true, true]);
+    setUi({ jobs_open: true });
+    await settle();
+    expect([named("CodeEditor", form.prompt).length, form.prompt.value()]).toEqual([1, "Mine"]);
+    // one with nothing typed is only its note, which is read again
+    await press("job-form-cancel");
+    await discard(true);
+    panel.search.set_value("");
+    await press("job-edit");
+    setUi({ jobs_open: false });
+    expect(form.editing).toBe("");
+  });
+
+  test("a change that is undone while it is saved is not lost: leaving asks, and the undo is a change of what was saved", async () => {
+    const ways: [string, () => Promise<void>][] = [
+      ["another job", () => row("Digest, Failed")],
+      ["cancel", () => press("job-form-cancel")],
+      ["a new job", () => press("jobs-new")],
+      ["the page's end", () => press("jobs-close")],
+    ];
+    for (const [way, leave] of ways) {
+      const { disk, path, form } = await editable("A");
+      const write = answers.job_save;
+      await press("job-edit");
+      form.prompt.set_value("B");
+      const answer = hold("job_save");
+      await submit();
+      form.prompt.set_value("A");
+      expect([way, form.dirty(), form.sending]).toEqual([way, false, true]);
+      await leave();
+      expect([way, panel.discard.shown, form.editing]).toEqual([way, true, "0:a1"]);
+      await discard(false);
+      await answer(0, write(everything.at(-1)));
+      await settle();
+      expect([way, Note.readNote(disk[path]).form.prompt, form.editing, form.prompt.value(), form.dirty()]).toEqual([way, "B", "0:a1", "A", true]);
+      answers.job_save = write;
+      await submit();
+      expect([way, Note.readNote(disk[path]).form.prompt, form.editing]).toEqual([way, "A", ""]);
+    }
+
+    // what closes the page under it asks nothing: the undo is there when the page is again
+    const { path, form } = await editable("A");
+    await press("job-edit");
+    form.prompt.set_value("B");
+    const answer = hold("job_save");
+    await submit();
+    form.prompt.set_value("A");
+    setUi({ jobs_open: false });
+    await answer(0, { path });
+    await settle();
+    setUi({ jobs_open: true });
+    await settle();
+    expect([form.editing, form.prompt.value(), form.dirty()]).toEqual(["0:a1", "A", true]);
+
+    // given up while it is saved: whatever the answer is, nobody hears it
+    for (const said of [{ path }, new Error("the disk is full")]) {
+      const { form } = await editable("A");
+      await press("job-edit");
+      form.prompt.set_value("B");
+      const answer = hold("job_save");
+      await submit();
+      form.prompt.set_value("A");
+      await row("Digest, Failed");
+      await discard(true);
+      await answer(0, said);
+      await settle();
+      expect([panel.chosen, form.editing, form.sending, form.refusal, panel.discard.shown]).toEqual(["0:a3", "", false, "", false]);
+    }
+  });
+
+  test("a save that goes through takes the question about its draft with it, one that does not leaves it", async () => {
+    for (const leave of [() => press("job-form-cancel"), () => row("Digest, Failed"), () => press("jobs-new"), () => press("jobs-close")]) {
+      const { path, form } = await editable();
+      await press("job-edit");
+      form.prompt.set_value("Two");
+      let answer = hold("job_save");
+      await submit();
+      await leave();
+      expect([panel.discard.shown, texts().some((text) => text.includes("still being saved"))]).toEqual([true, true]);
+      await answer(0, new Error("the disk is full"));
+      await settle();
+      expect([panel.discard.shown, form.editing, form.sending]).toEqual([true, "0:a1", false]);
+      await discard(false);
+
+      answer = hold("job_save");
+      await submit();
+      await leave();
+      expect(panel.discard.shown).toBe(true);
+      await answer(0, { path });
+      await settle();
+      expect([panel.discard.shown, panel.leaving, form.is_open(), panel.chosen, !!control("job-edit")]).toEqual([false, null, false, "0:a1", true]);
+    }
+  });
+
+  test("opened again while its cancel is on its way, the page is drawn", async () => {
+    await open(Jobs, { jobs_open: true, jobs_pending: true }, { navigation: { focus_widget: "", left_tab: "sessions" } });
+    const answer = hold("set_left_tab");
+    await press("jobs-close");
+    expect([panel.cancelling, isClosed()]).toEqual([true, true]);
+    slice("navigation", { left_tab: "all_jobs" }); // what it was cancelled over arrives
+    expect(isClosed()).toBe(true);
+    redraws = 0;
+    setUi({ jobs_open: true });
+    expect([redraws > 0, panel.cancelling, isClosed()]).toEqual([true, false, false]);
+    await answer(0, {});
+  });
+
   test("a new job says what is wrong before it is sent, and is written whole or not at all", async () => {
     const disk: Record<string, string> = {};
     const core = notes(disk);
@@ -696,11 +897,12 @@ describe("Jobs", () => {
       form.name.set_value("A");
       for (const prompt of prompts) {
         form.prompt.set_value(prompt);
-        await modal("FormModal", "on_submit");
-        expect([way, prompt, form.overlay.shown, form.sending, texts().some((text) => text.startsWith("It cannot hold a step’s heading"))]).toEqual([way, prompt, true, false, true]);
+        await submit();
+        expect([way, prompt, form.is_open(), form.sending, texts().some((text) => text.startsWith("It cannot hold a step’s heading"))]).toEqual([way, prompt, true, false, true]);
       }
       expect(everything.filter((one) => one.type === "job_save")).toEqual([]);
-      await cancel(form.overlay);
+      if (way === "jobs-new") await cancel(form.overlay);
+      else await press("job-form-cancel").then(() => discard(true));
     }
     expect(disk).toEqual({ [path]: before });
 
@@ -708,7 +910,7 @@ describe("Jobs", () => {
     const own = "Answer with:\n## Notes\n##  Setup\n## Prompts\n## Followup\n## Follow up\n## Script: what to run\n## Prompt: 2\n## Prompt:\n### Script\n##Script\n# Script\nsee ## Script";
     await press("job-edit");
     form.prompt.set_value(own);
-    await modal("FormModal", "on_submit");
+    await submit();
     expect(Note.readNote(disk[path]).form).toMatchObject({ plain: true, prompt: own });
   });
 
@@ -750,12 +952,12 @@ describe("Jobs", () => {
     await jobs();
     await press("job-edit");
     const { form } = panel;
-    expect([form.prompt.value(), form.extra.touches.value(), form.overlay.dirty]).toEqual(["Read the secret list.", "src", false]);
+    expect([form.prompt.value(), form.extra.touches.value(), form.dirty()]).toEqual(["Read the secret list.", "src", false]);
     form.schedule.set_value("61 7 * * *");
-    await modal("FormModal", "on_submit");
+    await submit();
     expect(texts()).toContain("Its minute is not right.");
     form.schedule.set_value("0 8 * * *");
-    await modal("FormModal", "on_submit");
+    await submit();
     const saved = text.replace('"0 7 * * *"', '"0 8 * * *"');
     expect(everything.filter((one) => one.type === "job_save")).toEqual([{ type: "job_save", path, based_on: Note.noteHash(text), text: saved }]);
     // the next one starts from what this one wrote, though the core has the note open
@@ -773,21 +975,21 @@ describe("Jobs", () => {
     const { form } = panel;
     form.prompt.set_value("Two");
     disk[path] = note("Three");
-    await modal("FormModal", "on_submit");
-    expect([form.overlay.shown, form.prompt.value(), disk[path]]).toEqual([true, "Two", note("Three")]);
+    await submit();
+    expect([form.editing, form.prompt.value(), disk[path]]).toEqual(["0:a1", "Two", note("Three")]);
     take();
     await press("job-form-reload");
     // doc_open alone gives the text of the first time (doc_service.odin)
     expect(take()).toEqual([{ type: "doc_open", path }, { type: "doc_reload", doc_id: 1 }, { type: "doc_open", path }]);
-    expect([form.prompt.value(), form.overlay.dirty]).toEqual(["Three", false]);
+    expect([form.prompt.value(), form.dirty()]).toEqual(["Three", false]);
     form.prompt.set_value("Four");
-    await modal("FormModal", "on_submit");
-    expect([disk[path], form.overlay.shown]).toEqual([note("Four"), false]);
+    await submit();
+    expect([disk[path], form.editing, form.overlay.shown]).toEqual([note("Four"), "", false]);
 
     answers.doc_open = { doc_id: 1, text: "", dirty: true };
     take();
     await press("job-edit");
-    expect([form.overlay.shown, toasts.at(-1), take().map((one) => one.type)]).toEqual([false, "The note has unsaved changes in an editor tab. Save or close it first.", ["job_list", "doc_open"]]);
+    expect([form.is_open(), toasts.at(-1), take().map((one) => one.type)]).toEqual([false, "The note has unsaved changes in an editor tab. Save or close it first.", ["job_list", "doc_open"]]);
   });
 
   test("an answer that comes late is not for the form that is open by then", async () => {
@@ -818,8 +1020,9 @@ describe("Jobs", () => {
       const answer = hold("job_save");
       await press("job-edit");
       form.prompt.set_value("Two");
-      await modal("FormModal", "on_submit");
-      await cancel(form.overlay);
+      await submit();
+      await press("job-form-cancel");
+      await discard(true);
       await draft("Mine too");
       const { chosen } = panel;
       await answer(0, said);
@@ -833,7 +1036,7 @@ describe("Jobs", () => {
     await press("jobs-close");
     await answer(0, { jobs: [{ id: "a1", path }] });
     await settle();
-    expect([form.overlay.shown, isClosed()]).toEqual([false, true]);
+    expect([form.is_open(), isClosed()]).toEqual([false, true]);
   });
 
   test("what is typed while a save is on its way stays, as a change of what was saved", async () => {
@@ -845,13 +1048,13 @@ describe("Jobs", () => {
     const { form } = panel;
     const late = async (typed: string) => {
       const answer = hold("job_save");
-      await modal("FormModal", "on_submit");
+      await submit();
       form.prompt.set_value(typed);
       await answer(0, write(everything.at(-1)));
-      expect([form.overlay.shown, form.overlay.dirty, form.prompt.value(), form.sending]).toEqual([true, true, typed, false]);
+      expect([form.is_open(), form.dirty(), form.prompt.value(), form.sending]).toEqual([true, true, typed, false]);
       answers.job_save = write;
-      await modal("FormModal", "on_submit");
-      expect(form.overlay.shown).toBe(false);
+      await submit();
+      expect(form.is_open()).toBe(false);
     };
     await press("job-edit");
     form.prompt.set_value("Two");
@@ -908,13 +1111,13 @@ describe("Jobs", () => {
     await jobs();
     await press("job-edit");
     panel.form.prompt.set_value("Two");
-    await modal("FormModal", "on_submit");
+    await submit();
     const answer = hold("doc_reload");
     await press("job-form-reload");
     panel.form.prompt.set_value("Three");
     await answer(0, {});
     await settle();
-    expect([panel.form.prompt.value(), panel.form.overlay.dirty]).toEqual(["Three", true]);
+    expect([panel.form.prompt.value(), panel.form.dirty()]).toEqual(["Three", true]);
   });
 
   test("a run's output is the one that was opened last, though another job has a run of that name", async () => {
@@ -1466,6 +1669,7 @@ describe("Memory", () => {
     await atlas("memory");
     await row("Small commits");
     await press("note-edit");
+    expect(named("CodeEditor").map((one) => [one.args[0] === panel.pages.memory.text, one.args[0].args[0]])).toEqual([[true, "markdown"]]);
     panel.pages.memory.text.set_value("Very small commits.");
     slice("atlas", { unread: 9 });
     expect(panel.pages.memory.text.value()).toBe("Very small commits.");
@@ -1735,6 +1939,7 @@ describe("Services", () => {
     await row("Web");
     await press("service-edit");
     expect(services.text.value()).toBe('name = "Web 2"');
+    expect(named("CodeEditor").map((one) => [one.args[0] === services.text, one.args[0].args[0]])).toEqual([[true, "toml"]]);
     await modal("FormModal", "on_submit");
     const save = { type: "service_save", toml: 'name = "New"' };
     expect(take()).toEqual([save, save, { type: "service_list", id: "u/web" }, { type: "service_save", id: "u/web", toml: 'name = "Web 2"' }]);

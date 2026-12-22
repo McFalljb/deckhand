@@ -1,14 +1,14 @@
 //! Tier 1: layout with the theme's spacing, text, and controls.
 
 use deckhand_kit::{
-    Badge, BrandMark, BrandMarkSize, Button, ButtonVariant, Checkbox, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea, SearchInput,
-    SectionHeader, SegmentedControl, Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
+    Badge, BrandMark, BrandMarkSize, Button, ButtonVariant, Checkbox, CodeEditor, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea,
+    SearchInput, SectionHeader, SegmentedControl, Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
 };
 use gpui_kit::{
     AnyElement, App, Div, Entity, FontWeight,
     component::{
         Disableable as _, Sizable as _, h_flex,
-        input::{InputState, TextareaState},
+        input::{EditorState, InputState, TextareaState},
         v_flex,
     },
     div,
@@ -212,7 +212,8 @@ fn icon_button_without_tooltip() -> ComponentDescriptor {
 }
 
 /// `for_mods`: only what stays in the place it is given. A dropdown's list and a tooltip are drawn over
-/// the window, where a [`crate::surface::Marked`] does not clip them.
+/// the window, where a [`crate::surface::Marked`] does not clip them; a code editor's find has tooltips
+/// and the menus of its fields.
 pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
     let mut all = vec![
         component("Stack", "Children in a column, with the theme's spacing.", vec![], spacing_methods(), |built| boxed(built, |_, _| v_flex())),
@@ -320,6 +321,34 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             },
         ),
         component(
+            "CodeEditor",
+            "A text edited as code over a `CodeEditorState`: colours by its language, line numbers, folding, find (⌘F), several carets (⌘D), and a toolbar with Wrap, Find and where the caret is.",
+            vec![state("state", "CodeEditorState")],
+            vec![
+                aria_label(),
+                disabled(),
+                method("height", "Its height in pixels, the toolbar's included: 240 as it comes.", vec![number("pixels")]),
+                switch("fill", "Takes the room there is, in place of a height."),
+                switch("toolbar", "Whether it has its toolbar: it does, as it comes."),
+            ],
+            |built| {
+                let mut this = CodeEditor::new(&built.state::<Entity<EditorState>>(0)?).disabled(built.request.disabled());
+                if let Some(label) = built.text("label") {
+                    this = this.accessibility_label(label);
+                }
+                if let Some(height) = built.number("height") {
+                    this = this.height(px(height));
+                }
+                if built.call("toolbar").is_some() {
+                    this = this.toolbar(built.on("toolbar"));
+                }
+                if built.on("fill") {
+                    return built.finish(div().flex_1().min_h_0().size_full().child(this.fill()));
+                }
+                built.finish_in_box(this)
+            },
+        ),
+        component(
             "Select",
             "A dropdown over a `SelectState`.",
             vec![state("state", "SelectState")],
@@ -421,7 +450,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
         }),
     ];
     if for_mods {
-        all.retain(|one| !matches!(one.name(), "Select" | "Tooltip"));
+        all.retain(|one| !matches!(one.name(), "CodeEditor" | "Select" | "Tooltip"));
     }
     all
 }

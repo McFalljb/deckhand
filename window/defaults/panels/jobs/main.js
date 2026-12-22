@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import {
-  Badge, Button, Card, DataTable, Divider, EmptyState, FormModal, Icon, IconButton, InputState, KeyValueRow, ListDetailShell, OverlayState, Row, ScrollArea, SegmentedControl, Select, SelectState,
+  Badge, Button, Card, ConfirmModal, DataTable, Divider, EmptyState, FormModal, Icon, IconButton, InputState, KeyValueRow, ListDetailShell, OverlayState, Row, ScrollArea, SegmentedControl, Select, SelectState,
   Stack, StatusPill, Switch, TableState, Tabs, Text, WorkspacePage,
 } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
@@ -66,13 +66,15 @@ export default class Jobs extends View {
     this.reading = 0; // of the runs that were opened, the last one
 
     this.form = new JobForm(
-      (id, cx) => this.choose(cx, `0:${id}`),
-      (cx) => {
-        // the core keeps the focus it gave: until it is let go, asking for a new job again changes nothing
-        const { focus_widget: widget, focus_target: target } = store.getState().navigation;
-        if (widget === "jobs" && target === "new") ask(cx, { type: "set_focus", widget: "" });
+      (id, cx) => this.pick(cx, `0:${id}`),
+      (cx) => this.letGo(cx),
+      () => {
+        this.leaving = null;
+        if (this.discard.is_open()) this.discard.dismiss(); // there is nothing left to ask about
       },
     );
+    this.discard = OverlayState.new("modal");
+    this.leaving = null; // what waits for the answer to it
     this.reassign = OverlayState.new("modal");
     this.newOwner = SelectState.new(["none"], ["Standalone"], "none");
     this.reassigned = null;
@@ -90,7 +92,7 @@ export default class Jobs extends View {
         followKey = next;
         this.follow();
       }
-      return isOpen(s) ? (this.wantsNew ? "new" : "open") : "";
+      return isOpen(s) && !this.cancelling ? (this.wantsNew ? "new" : "open") : "";
     });
   }
 
@@ -153,6 +155,7 @@ export default class Jobs extends View {
     this.wantsNew = asked && (this.wantsNew || !this.asked);
     this.asked = asked;
     if (isOpen(state)) return;
+    if (this.form.editing && !this.form.unsaved()) this.form.stop(); // (a draft is there again when the page is)
     this.form.drop();
     this.runsAsked = ""; // they are read again when it opens
   }
@@ -166,8 +169,7 @@ export default class Jobs extends View {
     this.wantsNew = false;
     this.cx.timer.after(0, (cx) => {
       if (!isOpen(store.getState())) return;
-      this.create();
-      cx.notify();
+      this.create(cx);
     });
   }
 
@@ -233,13 +235,39 @@ export default class Jobs extends View {
     }
   }
 
-  create() {
+  /** The core keeps the focus it gave: until it is let go, asking for a new job again changes nothing. */
+  letGo(cx) {
+    const { focus_widget: widget, focus_target: target } = store.getState().navigation;
+    if (widget === "jobs" && target === "new") ask(cx, { type: "set_focus", widget: "" });
+  }
+
+  /** Does `go`, which ends the edit of a job: with a draft in it or a save on its way, once the user gave that up. */
+  leave(cx, go) {
+    if (this.form.unsaved()) {
+      this.leaving = go;
+      this.discard.open();
+    } else {
+      this.form.stop();
+      go(cx);
+    }
+    cx.notify();
+  }
+
+  create(cx) {
+    this.leave(cx, () => this.begin());
+  }
+
+  begin() {
     const { workspaces, status: desk } = store.getState();
     const here = (workspaces.items ?? []).find((one) => one.id === desk.session_project);
     this.form.create(this.projects(), here?.cwd);
   }
 
   choose(cx, key) {
+    if (key !== this.form.editing) this.leave(cx, (cx) => this.pick(cx, key));
+  }
+
+  pick(cx, key) {
     Object.assign(this, { chosen: key, tab: 0 });
     this.read("");
     cx.notify();
@@ -303,8 +331,8 @@ export default class Jobs extends View {
   render() {
     if (!this.shown.value || this.cancelling) {
       // a form that is open holds a draft: it is finished first, over whatever came in the page's place
-      const drafts = this.form.overlay.is_open() || this.reassign.is_open();
-      return drafts ? div().child(this.form.render()).child(this.ownerForm()) : div().hidden();
+      const drafts = this.form.overlay.is_open() || this.reassign.is_open() || this.discard.is_open();
+      return drafts ? div().child(this.form.render()).child(this.ownerForm()).child(this.question()) : div().hidden();
     }
     this.arrive();
     const jobs = this.jobs.value;
@@ -322,12 +350,13 @@ export default class Jobs extends View {
                 ? Button.new("jobs-resume").label("Resume all").icon("play").on_click((_, cx) => ask(cx, { type: "jobs_resume" }))
                 : Button.new("jobs-pause").label("Pause all").icon("pause").tooltip(PAUSING).variant("ghost").on_click((_, cx) => ask(cx, { type: "jobs_pause" })),
             )
-            .action(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => (this.create(), cx.notify())))
-            .action(IconButton.new("jobs-close", "close", "Close Jobs").on_click(() => this.close()))
-            .child(all.length === 0 ? this.first() : this.list()),
+            .action(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => this.create(cx)))
+            .action(IconButton.new("jobs-close", "close", "Close Jobs").on_click((_, cx) => this.leave(cx, () => this.close())))
+            .child(all.length === 0 && !this.form.editing ? this.first() : this.list()),
         )
         .when(this.form.overlay.is_open(), (el) => el.child(this.form.render()))
-        .when(this.reassign.is_open(), (el) => el.child(this.ownerForm())),
+        .when(this.reassign.is_open(), (el) => el.child(this.ownerForm()))
+        .when(this.discard.is_open(), (el) => el.child(this.question())),
     );
   }
 
@@ -356,7 +385,7 @@ export default class Jobs extends View {
             EmptyState.new("No jobs yet")
               .icon("calendar")
               .description("A job runs pi on a prompt, on a schedule or when you run it, in its owner’s folder on this Mac.")
-              .action(Button.new("jobs-first").label("New job").variant("primary").on_click((_, cx) => (this.create(), cx.notify()))),
+              .action(Button.new("jobs-first").label("New job").variant("primary").on_click((_, cx) => this.create(cx))),
           ),
       )
       .child(
@@ -375,6 +404,7 @@ export default class Jobs extends View {
     const listed = this.listed();
     const shown = listed.flatMap((one) => one.jobs);
     const current = this.current(listed);
+    const { editing } = this.form; // it stays, whatever the filters leave
     const filtered = this.search.value() !== "" || this.scope.value() !== "all" || this.activity > 0;
     const several = listed.length > 1;
     const rows = listed.flatMap((machine) => {
@@ -387,7 +417,7 @@ export default class Jobs extends View {
         .child(Icon.new(folded ? "chevron-right" : "chevron-down").size("sm").ink("muted"))
         .child(Text.new(machine.name).size("sm").weight("medium").ink("secondary").flex_1())
         .child(Text.new(String(machine.jobs.length)).size("sm").ink("muted"));
-      return [...(several ? [head] : []), ...(folded ? [] : machine.jobs.map((job) => this.row(job, keyOf(job) === keyOf(current))))];
+      return [...(several ? [head] : []), ...(folded ? [] : machine.jobs.map((job) => this.row(job, keyOf(job) === (editing || keyOf(current)))))];
     });
     return rows.reduce(
       (shell, row) => shell.row(row),
@@ -399,8 +429,39 @@ export default class Jobs extends View {
         .when(filtered, (el) => el.filter(Button.new("jobs-clear").label("Clear filters").size("sm").variant("ghost").on_click((_, cx) => this.clear(cx))))
         .empty_list("No jobs match", "Clear the filters to see every job.")
         .empty_detail("No job selected", "Choose one to see its runs.")
-        .when(current, (el) => el.detail(current.machine ? this.remote(current, listed) : unnamed(current) ? this.broken(current) : this.detail(current))),
+        .when(editing, (el) => el.detail(this.editor(editing)))
+        .when(current && !editing, (el) => el.detail(current.machine ? this.remote(current, listed) : unnamed(current) ? this.broken(current) : this.detail(current))),
     );
+  }
+
+  /** The form of the job that is edited, where its details were. */
+  editor(key) {
+    const { items = [] } = this.jobs.value;
+    const title = items.find((job) => keyOf(job) === key)?.name ?? this.form.first.name;
+    const asNote = (cx) => ask(cx, { type: "job_open", job: key.slice(2), what: "note" }, () => this.close());
+    return this.form.inline(title, (cx) => this.leave(cx, () => {}), (cx) => this.leave(cx, asNote));
+  }
+
+  question() {
+    const lost = this.form.sending ? "This job is still being saved. That may go through; what you changed since is not saved." : "What you changed in this job is not saved.";
+    return ConfirmModal.new(this.discard, "Discard unsaved changes?", lost)
+      .confirm_label("Discard changes")
+      .cancel_label("Keep editing")
+      .danger()
+      .on_confirm((cx) => {
+        const go = this.leaving;
+        this.leaving = null;
+        this.form.stop();
+        go?.(cx);
+        cx.notify();
+      })
+      .on_close((done, cx) => {
+        if (!done) {
+          this.leaving = null;
+          this.letGo(cx);
+        }
+        cx.notify();
+      });
   }
 
   clear(cx) {

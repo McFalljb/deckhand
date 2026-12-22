@@ -35,7 +35,7 @@ function element(component: string, args: any[]): any {
 
 /** A state: a value, what listens to it, and whether it is open and dirty. */
 function state(kind: string, args: any[]) {
-  const initial = { InputState: args[1], TextAreaState: args[1], SelectState: args[2], InlineEditState: args[1] }[kind] ?? "";
+  const initial = { InputState: args[1], TextAreaState: args[1], CodeEditorState: args[2], SelectState: args[2], InlineEditState: args[1] }[kind] ?? "";
   const heard: ((event: any, cx: any) => void)[] = [];
   const self = {
     kind, args, shown: false, dirty: false, rows: [] as any[], items: [] as any[], current: initial,
@@ -155,7 +155,7 @@ describe("what it draws", () => {
   test("the states a control can be in", () => {
     const on = (component: string, method: string) => named(component).filter((one) => one.calls.some((call) => call.name === method && (call.args[0] ?? true) === true));
     for (const component of ["Button", "IconButton"]) for (const method of ["disabled", "loading", "selected"]) expect([component, method, on(component, method).length > 0]).toEqual([component, method, true]);
-    for (const component of ["Input", "TextArea", "Select", "Switch", "Checkbox", "Row"]) expect([component, on(component, "disabled").length > 0]).toEqual([component, true]);
+    for (const component of ["Input", "TextArea", "CodeEditor", "Select", "Switch", "Checkbox", "Row"]) expect([component, on(component, "disabled").length > 0]).toEqual([component, true]);
     // a row that nothing can press is drawn without its disabled look
     expect(on("Row", "disabled").every((row) => last(row, "on_click"))).toBe(true);
   });

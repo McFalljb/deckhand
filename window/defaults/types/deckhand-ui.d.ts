@@ -53,6 +53,24 @@ declare module "deckhand-ui" {
    */
   export const TextAreaState: { (placeholder?: string, value?: string): TextAreaState; new: (placeholder?: string, value?: string) => TextAreaState };
   /**
+   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for ""; it wraps unless `wrap` is false.
+   */
+  export interface CodeEditorState { readonly __gpuiComponentState: unique symbol;
+    value(): string;
+    set_value(value: string): void;
+    set_language(language: string): void;
+    soft_wrap(): boolean;
+    set_soft_wrap(on: boolean): void;
+    focus(): void;
+    /** `change`, `submit` (Enter), `focus` or `blur`, as on `gpui-base`'s `InputState`. */
+    on(event: "change" | "submit" | "focus" | "blur", handler: (event: InputEvent, cx: Context) => void): boolean;
+    /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
+    release(): boolean }
+  /**
+   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for ""; it wraps unless `wrap` is false.
+   */
+  export const CodeEditorState: { (language?: string, placeholder?: string, value?: string, wrap?: boolean): CodeEditorState; new: (language?: string, placeholder?: string, value?: string, wrap?: boolean) => CodeEditorState };
+  /**
    * The options of a `Select` and the chosen one: `SelectState.new(["a", "b"], ["First", "Second"], "a")`.
    */
   export interface SelectState { readonly __gpuiComponentState: unique symbol;
@@ -942,6 +960,67 @@ declare module "deckhand-ui" {
    * A field of several lines over a `TextAreaState`.
    */
   export const TextArea: { new(state: TextAreaState): TextAreaElement; new: (state: TextAreaState) => TextAreaElement };
+  /**
+   * A text edited as code over a `CodeEditorState`: colours by its language, line numbers, folding, find (⌘F), several carets (⌘D), and a toolbar with Wrap, Find and where the caret is.
+   */
+  export type CodeEditorElement = Omit<NativeElement, "label" | "disabled" | "height" | "fill" | "toolbar" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * What a screen reader calls it. An input without one uses its placeholder.
+     */
+    label(label: string): CodeEditorElement;
+    /**
+     * Whether it takes no input.
+     */
+    disabled(on: boolean): CodeEditorElement;
+    /**
+     * Its height in pixels, the toolbar's included: 240 as it comes.
+     */
+    height(pixels: number): CodeEditorElement;
+    /**
+     * Takes the room there is, in place of a height.
+     */
+    fill(on?: boolean): CodeEditorElement;
+    /**
+     * Whether it has its toolbar: it does, as it comes.
+     */
+    toolbar(on?: boolean): CodeEditorElement;
+    /**
+     * Not available on this component: `CodeEditor` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `CodeEditor` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `CodeEditor` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `CodeEditor` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `CodeEditor` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `CodeEditor` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `CodeEditor` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `CodeEditor` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * A text edited as code over a `CodeEditorState`: colours by its language, line numbers, folding, find (⌘F), several carets (⌘D), and a toolbar with Wrap, Find and where the caret is.
+   */
+  export const CodeEditor: { new(state: CodeEditorState): CodeEditorElement; new: (state: CodeEditorState) => CodeEditorElement };
   /**
    * A dropdown over a `SelectState`.
    */

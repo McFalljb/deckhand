@@ -4,7 +4,7 @@
 
 import { View } from "gpui-kit";
 import {
-  Badge, BrandMark, Button, Card, Checkbox, CommandPalette, ConfirmModal, DataTable, Divider, EmptyState, FormModal, FormSheet, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
+  Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, DataTable, Divider, EmptyState, FormModal, FormSheet, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
   InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
   SettingsGroup, SettingsShell, Stack, StatusPill, Switch, TableState, Tabs, Text, TextArea, TextAreaState, Tooltip, WorkspacePage,
 } from "deckhand-ui";
@@ -55,10 +55,11 @@ export const SECTIONS = [
     id: "inputs",
     title: "Inputs and inline editing",
     family: "Controls",
-    grow: 8.8,
+    grow: 11.2,
     specimens: [
       ["fields", "Input", "input searchinput text field placeholder disabled search"],
       ["area", "Text area", "textarea multiline prompt disabled"],
+      ["code", "Code editor", "codeeditor source markdown toml highlight line numbers wrap find disabled"],
       ["selects", "Select", "select dropdown harness theme disabled"],
       ["match", "Match", "highlightedtext search result tooltip hover"],
       ["rows", "Setting row", "settingrow settingsgroup field hint error validation form"],
@@ -219,6 +220,8 @@ export default class KitGallery extends View {
     this.find = InputState.new("Filter sessions");
     this.notes = TextAreaState.new("What should the agent do?", PROMPT);
     this.lockedNotes = TextAreaState.new("", "Written by the job. Edit the job to change it.");
+    this.steps = CodeEditorState.new("markdown", "What should the agent do?", `## Steps\n\n${PROMPT}\n\n- Run the *whole* suite\n- Say what broke, with \`file:line\`\n`);
+    this.lockedCode = CodeEditorState.new("toml", "", 'name = "web"\nports = [5173]', false);
     this.pickHarness = SelectState.new(...HARNESSES, "claude");
     this.pickTheme = SelectState.new(...THEMES, "deckhand");
     this.lockedSchedule = SelectState.new(...SCHEDULES, "daily");
@@ -452,6 +455,13 @@ export default class KitGallery extends View {
       .spacing("sm")
       .child(TextArea.new(this.notes).label("Prompt").height(76))
       .child(TextArea.new(this.lockedNotes).label("Managed prompt").height(40).disabled(true));
+  }
+
+  code() {
+    return Stack.new()
+      .spacing("sm")
+      .child(CodeEditor.new(this.steps).label("Steps").height(180))
+      .child(CodeEditor.new(this.lockedCode).label("Managed service").height(60).toolbar(false).disabled(true));
   }
 
   selects() {

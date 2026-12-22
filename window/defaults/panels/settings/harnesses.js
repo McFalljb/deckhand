@@ -317,7 +317,7 @@ function setUp(v, h) {
   return group(
     harnessName(harness),
     "",
-    spot(`${harness}_status`, row(`${harness}-state`, h.version ? `Version ${h.version}` : "On this Mac", facts(h.plan, h.chosen && `Account: ${h.chosen}`), beside(pill(harnessState(h)), button(`${harness}-again`, "Check again", (cx) => v.do(cx, [{ type: "rescan" }, { type: "set_focus", widget: "settings" }]), quiet)))),
+    spot(`${harness}_status`, row(`${harness}-state`, h.version ? `Version ${h.version}` : "On this Mac", facts(h.plan, h.chosen && `Account: ${h.chosen}`), beside(pill(harnessState(h)), button(`${harness}-again`, "Check again", (cx) => v.do(cx, { type: "rescan" }, () => void v.point("settings")), quiet)))),
     h.pending || (h.installed && !h.signed_out && !h.update_available)
       ? []
       : steps(harness, h).map(({ id, done, text, command }) =>

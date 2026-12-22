@@ -1,18 +1,16 @@
-// The files Settings opens in an editor tab. The window's own actions for them (`edit_pi_settings` and such) do
-// nothing there (`window/src/host.rs`), so each is opened by its path.
+// The files Settings opens in an editor tab. The ones for every project are the window's own actions
+// (`UserFiles` in `window/src/host.rs`): it knows where PI_CODING_AGENT_DIR, CLAUDE_CONFIG_DIR and Atlas's folder
+// put them. A project's are opened by their paths.
 
-import { toast } from "deckhand";
+import { run, toast } from "deckhand";
 
-/** The folder Claude Code reads for the account your shell uses, as the core has it. */
-const claudeFolder = (v) => (v.core?.claude_accounts ?? []).find((account) => account.default)?.dir ?? "~/.claude";
-
-/** The agents' own files for every project. `pi` and Claude Code read them from there unless a variable says otherwise. */
+/** The agents' own files for every project, and the action that opens each. */
 export const FILES = [
-  { id: "file-pi-settings", harness: "pi", name: "settings.json", hint: "Its settings.", path: () => "~/.pi/agent/settings.json" },
-  { id: "file-pi-models", harness: "pi", name: "models.json", hint: "Its providers and models.", path: () => "~/.pi/agent/models.json" },
-  { id: "file-pi-agents", harness: "pi", name: "AGENTS.md", hint: "What it reads itself in every project.", path: () => "~/.pi/agent/AGENTS.md" },
-  { id: "file-claude-settings", harness: "claude", name: "settings.json", hint: "Its settings, permissions and hooks.", path: (v) => `${claudeFolder(v)}/settings.json` },
-  { id: "file-claude-md", harness: "claude", name: "CLAUDE.md", hint: "What it reads itself in every project.", path: (v) => `${claudeFolder(v)}/CLAUDE.md` },
+  { id: "file-pi-settings", harness: "pi", name: "settings.json", hint: "Its settings.", action: /** @type {const} */ ("edit_pi_settings") },
+  { id: "file-pi-models", harness: "pi", name: "models.json", hint: "Its providers and models.", action: /** @type {const} */ ("edit_pi_models") },
+  { id: "file-pi-agents", harness: "pi", name: "AGENTS.md", hint: "What it reads itself in every project.", action: /** @type {const} */ ("edit_pi_agents_md") },
+  { id: "file-claude-settings", harness: "claude", name: "settings.json", hint: "Its settings, permissions and hooks.", action: /** @type {const} */ ("edit_claude_settings") },
+  { id: "file-claude-md", harness: "claude", name: "CLAUDE.md", hint: "What it reads itself in every project.", action: /** @type {const} */ ("edit_claude_md") },
 ];
 
 const name = (path) => path.split("/").pop();
@@ -47,14 +45,11 @@ export function openFile(v, cx, path, make = false) {
   );
 }
 
-/** Atlas's prompt: in its folder, or while there is no main folder beside the mods, in Deckhand's own. */
-export const openAtlasPrompt = (v, cx) =>
-  v.do(cx, { type: "get_state" }, ({ settings }, cx) => {
-    const folder = settings?.folders?.atlas?.path;
-    if (folder) return openFile(v, cx, `${folder}/ATLAS.md`);
-    v.do(cx, { type: "atlas_overview" }, ({ paths }, cx) => {
-      const mods = paths?.mods_dir ?? "";
-      if (mods.endsWith("/mods")) openFile(v, cx, mods.replace(/mods$/, "atlas/ATLAS.md"));
-      else toast("Set the main folder first: ATLAS.md is kept in it", "warning");
-    });
-  });
+/**
+ * Opens a file that is for every project, and leaves Settings for it. The window does it once this is done.
+ * @param {import("deckhand").ActionId} action
+ */
+export function openOwn(v, action) {
+  v.leave();
+  run(action);
+}

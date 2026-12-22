@@ -120,6 +120,9 @@ let sent: any[] = [];
 let ran: string[] = [];
 let toasts: any[][] = [];
 let copied: string[] = [];
+/** What the window has measured, `undefined` where nothing does, and how often it was asked. */
+let snapshot: any;
+let measured = 0;
 let replies: Record<string, any> = {};
 /** The answers a test gives when it wants to, by command, the first asked for first. */
 let held: Record<string, Promise<any>[]> = {};
@@ -191,6 +194,7 @@ mock.module("settings-test/deckhand-ui", () => ({ ...made(COMPONENTS, element), 
 mock.module("settings-test/deckhand", () => ({
   command, setUi,
   run: (id: string) => void ran.push(id),
+  perfSnapshot: () => (measured++, snapshot),
   toast: (...args: any[]) => void toasts.push(args),
   store: {
     getState: () => now,
@@ -396,11 +400,12 @@ const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
 /** Goes to a page, and its tab by name. */
 const at = (page: string, tab?: string) => () => view.set(cx, { page, ...(page === "harnesses" ? { harness: tab ?? "" } : { tab: tab ? TABS[page].indexOf(tab) : 0 }) });
 /** What can be unfolded or shown on top of a page. */
-const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { tracing: "skill:review", traced: { tool: "skill:review", in: [] }, unfolded: "skill-0" }, { comparing: true, compared: { workspaces: ["", "/code/one"], tools: [{ id: "skill:review", global_on: true, differs: true, in: [{ on: false, source: "workspace" }] }] } }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
+const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { unfolded: "removed" }, { tracing: "skill:review", traced: { tool: "skill:review", in: [] }, unfolded: "skill-0" }, { comparing: true, compared: { workspaces: ["", "/code/one"], tools: [{ id: "skill:review", global_on: true, differs: true, in: [{ on: false, source: "workspace" }] }] } }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
 
 async function start(core: any = CORE) {
   [sent, ran, toasts, copied, failed, watches, layers, timers] = [[], [], [], [], [], [], [], []];
   [replies, held, question] = [{ ...REPLIES }, {}, null];
+  [snapshot, measured] = [undefined, 0];
   notified = 0;
   now = core;
   view = new Settings();
@@ -662,6 +667,24 @@ describe("open and closed", () => {
     }
   });
 
+  test("closed while the agents are looked for again, it does not take the focus back", async () => {
+    const WAYS: [string, () => any, string[], string][] = [
+      ["another place", () => focus("notifications"), [], "notifications"],
+      ["Escape", escape, [""], ""],
+      ["nothing", () => {}, ["settings"], "settings"],
+    ];
+    for (const [name, go, asked, at] of WAYS) {
+      await start();
+      await open("harnesses/pi");
+      const found = hold("rescan");
+      await press("pi-again");
+      await go();
+      await settle();
+      await found();
+      expect([name, focuses(), now.navigation.focus_widget, view.shell.is_open()]).toEqual([name, asked, at, name === "nothing"]);
+    }
+  });
+
   test("the palette is opened from it after it has closed", async () => {
     await open("alerts/Keyboard shortcuts");
     last(named("Button", "shortcuts-open")[0], "on_click")({}, cx);
@@ -704,7 +727,7 @@ describe("the pages", () => {
       expect([name, seen[name].length > 0]).toEqual([name, true]);
     }
     expect(seen.appearance).toEqual(["Look", "Text", "Motion and focus"]);
-    expect(seen.layout).toEqual(["Inspector", "Whole window", "Edit the UI"]);
+    expect(seen.layout).toEqual(["Inspector", "Whole window", "Edit the UI", "Frontend performance"]);
     expect(seen.sessions).toEqual(["Sessions", "Folders", "Agents' own files", "Set up and repair"]);
     expect(seen["harnesses: claude"]).toEqual(expect.arrayContaining(["Claude Code", "How Claude Code starts", "Accounts", "In each project"]));
     expect(seen.instructions).toEqual(["Shared", "Each harness", "In One"]);
@@ -875,8 +898,30 @@ describe("what is changed", () => {
     await does("layout", () => select("width", "400"), { type: "set_layout", right_width: 400 });
     await open("layout");
     await press("layout-reset-go");
-    expect(changes()).toEqual([{ type: "set_layout", left_open: true, right_open: true, left_width: 300, right_width: 320, drawer_width: 420, drawer_pinned: false }]);
+    const first = (slot: string) => JSON.parse(read("layouts/main.json")).root.column[1].row.find((one: any) => one.slot === slot).size.default;
+    expect(changes()).toEqual([{ type: "set_layout", left_open: true, right_open: true, left_width: first("sidebar"), right_width: first("inspector"), drawer_width: 420, drawer_pinned: false }]);
     expect(named("Kbd").map((one) => one.args[0])).toContain("ctrl-alt-shift-escape");
+  });
+
+  test("how fast the window draws is measured when the page is opened and when it is asked for, never by drawing", async () => {
+    const stats = (max_ms: number, more: any) => ({ count: 9, last_ms: 1, p50_ms: 1.25, p95_ms: 4, max_ms, slow_count: 0, ...more });
+    const words = (id: string) => named("SettingRow", id).map((one) => [one.args[1], all(one.args[2])[0].args[0], last(all(one.args[2])[0], "ink")])[0];
+    await open("layout");
+    expect(named("Text", "Telemetry available in the desktop window.")).toHaveLength(1);
+    expect(ids()).not.toContain("perf-refresh");
+    snapshot = { frames: stats(12, {}), panels: [stats(16, { name: "rail" }), stats(40, { name: "settings" })], commands: [3, 9, 1, 7, 5, 8].map((ms) => stats(ms, { type: `c${ms}` })) };
+    await open("layout");
+    expect(words("perf-frames")).toEqual(["Frames", "p50 1.3 · p95 4.0 · max 12.0 ms", undefined]);
+    expect([0, 1].map((i) => words(`perf-panel-${i}`))).toEqual([["settings", "p50 1.3 · p95 4.0 · max 40.0 ms", "warning"], ["rail", "p50 1.3 · p95 4.0 · max 16.0 ms", "secondary"]]);
+    expect(ids().filter((id) => /^perf-command-/.test(id)).map((id) => words(id)[0])).toEqual(["c9", "c8", "c7", "c5", "c3"]);
+    measured = 0;
+    draw();
+    update({ settings: { ...settings, theme: "warm" }, status: { ...CORE.status, right_width: 400 } });
+    draw();
+    expect(measured).toBe(0);
+    snapshot = { frames: stats(99, {}), panels: [], commands: [] };
+    await press("perf-refresh");
+    expect([measured, words("perf-frames")[1], changes()]).toEqual([1, "p50 1.3 · p95 4.0 · max 99.0 ms", []]);
   });
 
   test("accounts, with the commands of their own agent", async () => {
@@ -993,13 +1038,13 @@ describe("what is changed", () => {
 
   test("the agents' own files and folders", async () => {
     await open("sessions");
-    await press("file-pi-models-open");
-    expect([changes(), view.shell.is_open()]).toEqual([[{ type: "open_file", path: "~/.pi/agent/models.json" }], false]);
-    await does("sessions", () => press("file-claude-md-open"), { type: "open_file", path: "/home/me/.claude/CLAUDE.md" }); // where the account the shell uses has it
-    // one that is not there is said to be so; it cannot be made from here outside a project
-    replies.open_file = { ok: false, error: "no such file" };
-    await does("sessions", () => press("file-pi-agents-open"), { type: "open_file", path: "~/.pi/agent/AGENTS.md" });
-    expect([view.form, toasts.at(-1)?.[1], view.shell.is_open()]).toEqual([null, "warning", true]);
+    // where they are is the window's to say: PI_CODING_AGENT_DIR and CLAUDE_CONFIG_DIR may put them elsewhere
+    for (const [id, action] of [["pi-settings", "edit_pi_settings"], ["pi-models", "edit_pi_models"], ["pi-agents", "edit_pi_agents_md"], ["claude-settings", "edit_claude_settings"], ["claude-md", "edit_claude_md"]]) {
+      ran = [];
+      await does("sessions", () => press(`file-${id}-open`)); // no path is sent
+      expect([ran, view.shell.is_open()]).toEqual([[action], false]);
+    }
+    await open("sessions");
     const about = (id: string) => all(named("SettingRow", id)[0].args[2]).filter(({ component }) => component === "StatusPill" || component === "Button").map((one) => (one.component === "Button" ? last(one, "label") : one.args[1]));
     expect(about("folder-jobs")).toEqual(["Default", "Reveal", "Change…"]);
     expect(about("folder-chats")).toEqual(["Custom", "Reveal", "Reset", "Change…"]);
@@ -1115,6 +1160,43 @@ describe("what is changed", () => {
     expect(compared()).toEqual([]);
   });
 
+  test("what a check of a skill says is of the project it was asked for, and of no other", async () => {
+    const said = () => named("Text").filter(({ args }) => String(args[0]).startsWith("It is ")).map(({ args }) => args[0]);
+    const check = async () => (view.set(cx, { unfolded: "skill-0" }), await press("skill-0-verify"));
+    const reply = (status: string) => ({ ...REPLIES.skill_verify, status });
+    await open("tools");
+    await scope("1");
+    const one = hold("skill_verify");
+    await check();
+    await scope("2");
+    view.set(cx, { unfolded: "skill-0" });
+    await one(reply("of_one"));
+    expect([said(), view.verified]).toEqual([[], null]);
+    // nor does it replace what was said of the other one since, or a later answer of its own project
+    await scope("1");
+    const [slow, late] = [hold("skill_verify"), hold("skill_verify")];
+    await check();
+    await check();
+    await late(reply("newer"));
+    await slow(reply("older"));
+    expect(said()).toEqual(["It is well formed · Newer"]);
+    // and what is there of one project is not drawn for another, nor for the library
+    for (const [project, root, shown] of [["1", "/code/one", 1], ["1", "/code/two", 0], ["1", undefined, 0], ["0", "/code/one", 0], ["0", undefined, 1]] as const) {
+      await scope(project);
+      view.set(cx, { unfolded: "skill-0", verified: { ...REPLIES.skill_verify, root } });
+      expect([project, root, said().length]).toEqual([project, root, shown]);
+    }
+    // the checks run where it was checked, also when the press comes just after another project was chosen
+    await scope("2");
+    await check();
+    const go = last(named("Button", "skill-0-run")[0], "on_click");
+    await scope("1");
+    sent = [];
+    go({}, cx);
+    await settle();
+    expect([changes(), view.verified]).toEqual([[{ type: "skill_verify", name: "review", project_root: "/code/two", run_checks: true, confirm_digest: "cd" }], null]);
+  });
+
   test("what is made or copied is for the project that is chosen, not the one on screen", async () => {
     await open("tools");
     await scope("2"); // One is on screen
@@ -1226,7 +1308,8 @@ describe("what is changed", () => {
   });
 
   test("Atlas's prompt is opened where the core has it", async () => {
-    await does("atlas", () => press("atlas-prompt-edit"), { type: "open_file", path: "/home/me/Deckhand/atlas/ATLAS.md" });
+    await does("atlas", () => press("atlas-prompt-edit")); // the window's action finds it, in a folder of its own too
+    expect([ran, view.shell.is_open()]).toEqual([["agent_prompt"], false]);
   });
 
   test("safety: one level is the core's own command, which takes back the confirmations' own rules too", async () => {
@@ -1884,6 +1967,136 @@ describe("the setup checklist", () => {
   });
 });
 
+describe("a library with much in it", () => {
+  const KINDS = ["skills", "prompts", "extensions", "subagents"];
+  const many = <T>(count: number, make: (i: number) => T) => Array.from({ length: count }, (_, i) => make(i));
+  /** `size` of all there is: 1 is 120 skills, 100 that were removed and 200 tools in the catalog, and as much of the rest. */
+  const load = (size = 1) => {
+    const [half, full] = [60 * size, 100 * size];
+    const skill = (i: number, more: any) => ({ id: `s${i}`, name: `s${i}`, status: "active", enabled: true, trusted: true, version: 1, path: `/s/s${i}/SKILL.md`, description: "Does", harness: "claude", projects: ["/code/one"], ...more });
+    replies.adoption_list = { adoptions: many(full, (i) => ({ id: `b${i}`, kind: i % 2 ? "skill_removed" : "native_skill_removed", source_path: `/s/lost${i}`, restored: false })) };
+    replies.catalog_list = {
+      ...REPLIES.catalog_list,
+      tools: many(200 * size, (i) => tool(["skill:s", "prompt:pi:p", "extension:e", "subagent:a"][i % 4] + (i >> 2), KINDS[i % 4])),
+      compare: { workspaces: ["", "/code/one"], tools: many(200 * size, (i) => ({ id: ["skill:s", "prompt:pi:p", "extension:e", "subagent:a"][i % 4] + (i >> 2), global_on: true, differs: true, in: [{ on: false, source: "workspace" }] })) },
+    };
+    update({
+      settings: {
+        ...settings,
+        skills: [...many(half, (i) => skill(i, { source: "deckhand" })), ...many(half, (i) => skill(half + i, { source: "native" }))],
+        plugins: many(full, (i) => ({ harness: "claude", account: "", name: `p${i}`, enabled: true })),
+        mcp_servers: many(full, (i) => ({ harness: "claude", account: "", name: `m${i}`, transport: "stdio", origin: "/x" })),
+        subagent_profiles: many(half, (i) => ({ id: `a${i}`, name: `a${i}`, role: `a${i}`, scope: "global", path: `/a/a${i}.md`, hash: "h", project_cwd: "" })),
+        subagent_native: many(half, (i) => ({ name: `n${i}`, harness: "claude", scope: "global", path: `/n/n${i}.md` })),
+      },
+    });
+  };
+  /** Of each card, how many rows of a list it has. */
+  const listed = () => Object.fromEntries(named("SettingsGroup").map((card) => [card.args[0], card.calls.flatMap(({ args }) => args.flat()).filter((one) => one?.drawn?.component === "SettingRow" && /-\d+$/.test(one.drawn.args[0])).length]));
+  const PLACES = ["tools", "tools/MCP servers", "tools/Extensions & plugins", "tools/Subagents", "project"];
+
+  test("shows no more than a page of any list, and one row for all that was removed", async () => {
+    load();
+    await open("tools");
+    expect(listed()).toMatchObject({ "Shared skills": 25, "In the agents' own folders": 25, Removed: 0, Prompts: 25 });
+    expect(named("SettingRow").filter(({ args }) => String(args[0]).startsWith("removed")).map(({ args }) => args[1])).toEqual(["Removed backups (100)"]);
+    await press("tools-compare-go");
+    expect(listed()["Projects compared"]).toBe(25);
+    await open("tools/MCP servers");
+    expect(listed()["Claude Code's MCP servers"]).toBe(25);
+    await open("tools/Extensions & plugins");
+    expect(listed()).toMatchObject({ "Other extensions": 25, Plugins: 25 });
+    await open("tools/Subagents");
+    expect(listed()).toMatchObject({ Subagents: 25, "In the agents' own folders": 25 });
+    await open("project");
+    expect(listed().Skills).toBe(25);
+    expect(named("Tabs", "project-tool-kinds")[0].args[1][0]).toBe("Skills (50)");
+  });
+
+  test("shows more when asked, and starts again for another tab, project or filter", async () => {
+    load();
+    await open("tools");
+    const shown = () => listed()["Shared skills"];
+    const more = () => named("Button").filter(({ args }) => args[0] === "page-skills").map((one) => last(one, "label"))[0];
+    expect(more()).toBe("Show more (35 remaining)");
+    const RESETS: [string, () => any][] = [
+      ["a filter", async () => { view.filters.state.set_value("local"); last(named("Select", view.filters.state)[0], "on_change")("local", cx); }],
+      ["the filters gone", () => press("tools-clear")],
+      ["words", () => view.finder.set_value("s")],
+      ["a project", () => scope("1")],
+      ["a tab", async () => { view.turn(cx, { tab: 1 }); view.turn(cx, { tab: 0 }); }],
+      ["a page", async () => { view.show("web", cx); view.show("tools", cx); }],
+    ];
+    for (const [name, reset] of RESETS) {
+      await press("page-skills");
+      expect([name, shown(), more()]).toEqual([name, 50, "Show more (10 remaining)"]);
+      await reset();
+      await settle();
+      expect([name, shown()]).toEqual([name, 25]);
+    }
+    view.finder.set_value("");
+    await press("page-skills");
+    await press("page-skills");
+    expect([shown(), more()]).toEqual([60, undefined]); // all of them, each once
+    expect(new Set(ids()).size).toBe(ids().length);
+
+    await press("removed-more");
+    expect(listed().Removed).toBe(20);
+    expect(last(named("Button", "page-removed")[0], "label")).toBe("Show more (80 remaining)");
+    await press("page-removed");
+    expect(listed().Removed).toBe(40);
+    sent = [];
+    await press("removed-39-restore");
+    expect(changes()).toEqual([{ type: "adoption_restore", id: "b39" }]);
+    await press("removed-more");
+    expect(listed().Removed).toBe(0);
+
+    await open("project");
+    await press("page-project-tools");
+    expect(listed().Skills).toBe(50);
+    last(named("Tabs", "project-tool-kinds")[0], "on_select")(4, cx);
+    last(named("Tabs", "project-tool-kinds")[0], "on_select")(0, cx);
+    expect(listed().Skills).toBe(25);
+  });
+
+  test("a draw asks the window for no more, however much there is, and is quick", async () => {
+    /** Draws a place, and says how often a control was asked for its value, and how long the quickest of a few took. */
+    const cost = async (place: string, size: number) => {
+      await start();
+      load(size);
+      await open(place);
+      await scopeTo(place);
+      let asked = 0;
+      for (const one of [view.finder, view.scope, view.filters.state, view.filters.harness]) {
+        const { value } = one;
+        one.value = () => (asked++, value());
+      }
+      view.render(cx);
+      const reads = asked;
+      const took = Array.from({ length: 5 }, () => { const from = Bun.nanoseconds(); view.render(cx); return (Bun.nanoseconds() - from) / 1e6; });
+      return { reads, ms: Math.min(...took) };
+    };
+    const scopeTo = async (place: string) => { if (place.startsWith("tools")) await scope("1"); };
+    for (const place of PLACES) {
+      const [one, ten] = [await cost(place, 1), await cost(place, 10)];
+      expect([place, ten.reads]).toEqual([place, one.reads]);
+      expect([place, one.reads < 25]).toEqual([place, true]);
+      expect([place, one.ms < 20]).toEqual([place, true]);
+    }
+  });
+
+  test("a tool of the catalog is found by its id, and none of another project's", async () => {
+    load();
+    await open("tools");
+    expect([view.tool("skill:s7")?.name, view.tool("skill:none")]).toEqual(["skill:s7", undefined]);
+    const late = hold("catalog_list");
+    await scope("1");
+    expect(view.tool("skill:s7")).toBeUndefined();
+    await late({ ...REPLIES.catalog_list, tools: [tool("skill:s7", "skills", "workspace")] });
+    expect([view.tool("skill:s7").resolution.source, view.tool("skill:s8")]).toEqual(["workspace", undefined]);
+  });
+});
+
 /** What only Deckhand's own prompt sends (`refusal` in `window/src/host.rs`). */
 const NEVER = [...read("../src/host.rs").match(/if matches!\(\s*kind,([^)]+)\)/s)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
@@ -1940,7 +2153,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
         for (let i = 0; i < count; i++) {
           await reset();
           const [one, { name, args }] = handlers()[i];
-          args[0](...given[name](one));
+          expect([one.component, one.args[0], name, typeof args[0](...given[name](one))?.then]).toEqual([one.component, one.args[0], name, "undefined"]); // the runtime takes no promise from a callback
           await settle();
           if (view.sure.is_open()) await sure();
           if (view.form) {

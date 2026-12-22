@@ -6,7 +6,7 @@ import { Input, Select, Text } from "deckhand-ui";
 import { run, toast } from "deckhand";
 import { openFile } from "./files.js";
 import { HARNESSES, TABS, facts, harnessName, nameOf, plural, titled } from "./model.js";
-import { beside, button, group, line, note, parts, pill, row, said, spot, toggle, wide } from "./parts.js";
+import { beside, button, group, line, note, paged, parts, pill, row, said, spot, toggle, wide } from "./parts.js";
 import { setups } from "./setups.js";
 import { isThere, projectFields, projectsIn } from "./sharing.js";
 import { setting } from "./switches.js";
@@ -26,40 +26,61 @@ const SOURCES = { global: "Library default", workspace: "Set for this project", 
 /** What a tool's running tab has of it. */
 const RUNTIME = { confirmed_loaded: "Loaded", pending_reload: "Reload to use", restart_required: "Restart to use" };
 
-// ---- finding one ----
+// ---- what a page is drawn from ----
 
-/** Whether a tool is one of those looked for. `tool` is its id in the catalog; what is not known of it leaves it in. */
-function keeps(v, { name, path = "", projects = [], harnesses = [], tool = "", archived = false, review = false, local = false, native = false }) {
+/** @typedef {ReturnType<typeof reading>} Reading */
+
+/**
+ * What every row asks for, read once for each time a page is drawn. A control's value is asked of the window, and
+ * a project is looked for among all of them: neither belongs in a loop over the tools. Only for drawing: a handler
+ * runs later, and asks `v`.
+ */
+export function reading(v) {
   const words = v.finder.value().trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const labels = projects.map((path) => nameOf(v.localProjects().find((project) => project.cwd === path)));
-  const about = [name, path, ...projects, ...labels].join(" ").toLowerCase();
-  if (!words.every((word) => about.includes(word))) return false;
-  const harness = v.filters.harness.value();
-  if (harness && harnesses.length > 0 && !harnesses.includes(harness)) return false;
+  const harness = v.filters.harness.value() ?? "";
   const state = v.filters.state.value() ?? "all";
-  const on = v.tool(tool)?.resolution.on === true;
-  return { all: true, on: on && !archived, off: !on && !archived && !native, library: !local && !native && !archived, local, review, archived }[state] ?? true;
+  const { project, scoped, catalog, byId } = v;
+  return {
+    words, harness, state, project, scoped, catalog,
+    filtered: words.length > 0 || harness !== "" || state !== "all",
+    /** The projects' names, by their folders. @type {Map<string, string>} */
+    names: new Map(v.localProjects().map((project) => [project.cwd, nameOf(project)])),
+    /** A tool of the catalog by its id. */
+    tool: (id) => byId.get(id),
+  };
 }
 
-const isFiltered = (v) => v.finder.value().trim() !== "" || (v.filters.state.value() ?? "all") !== "all" || Boolean(v.filters.harness.value());
+// ---- finding one ----
+
+/** Whether a tool is one of those looked for. `tool` is its id in the catalog; what is not known of it leaves it in. @param {Reading} now */
+function keeps(now, { name, path = "", projects = [], harnesses = [], tool = "", archived = false, review = false, local = false, native = false }) {
+  if (!now.filtered) return true;
+  if (now.words.length > 0) {
+    const about = [name, path, ...projects, ...projects.map((path) => now.names.get(path) ?? "")].join(" ").toLowerCase();
+    if (!now.words.every((word) => about.includes(word))) return false;
+  }
+  if (now.harness && harnesses.length > 0 && !harnesses.includes(now.harness)) return false;
+  const on = now.tool(tool)?.resolution.on === true;
+  return { all: true, on: on && !archived, off: !on && !archived && !native, library: !local && !native && !archived, local, review, archived }[now.state] ?? true;
+}
 
 const clear = (v, cx) => {
   v.finder.set_value("");
   v.filters.state.set_value("all");
   v.filters.harness.set_value("");
-  cx.notify();
+  v.sift(cx);
 };
 
-const filters = (v) =>
+const filters = (v, now) =>
   line(
     Input.new(v.finder).label("Find a tool").clearable().w(240),
-    Select.new(v.filters.harness).label("Harness").w(150).on_change((_, cx) => cx.notify()),
-    Select.new(v.filters.state).label("Show").w(140).on_change((_, cx) => cx.notify()),
-    isFiltered(v) && button("tools-clear", "Clear filters", (cx) => clear(v, cx), { variant: "ghost" }),
+    Select.new(v.filters.harness).label("Harness").w(150).on_change((_, cx) => void v.sift(cx)),
+    Select.new(v.filters.state).label("Show").w(140).on_change((_, cx) => void v.sift(cx)),
+    now.filtered && button("tools-clear", "Clear filters", (cx) => clear(v, cx), { variant: "ghost" }),
   );
 
 /** What a card says when it has nothing: that there is none, or that the filters hide them. */
-const none = (v, text) => said(isFiltered(v) ? "None that the filters leave." : text);
+const none = (now, text) => said(now.filtered ? "None that the filters leave." : text);
 
 // ---- one tool in every project ----
 
@@ -70,7 +91,7 @@ const follow = (v, cx, tool) => {
   v.trace(tool);
 };
 
-const projectsButton = (v, id, tool) => v.tool(tool) && button(`${id}-trace`, v.tracing === tool ? "Hide projects" : "Projects…", (cx) => follow(v, cx, tool), { variant: "ghost" });
+const projectsButton = (v, now, id, tool) => now.tool(tool) && button(`${id}-trace`, v.tracing === tool ? "Hide projects" : "Projects…", (cx) => follow(v, cx, tool), { variant: "ghost" });
 
 /** Why a tool is on or off where it is shown, step by step, and a switch for it in each project. */
 function traced(v, tool) {
@@ -105,26 +126,28 @@ function traced(v, tool) {
 // ---- the projects beside each other ----
 
 /** Every tool of the kinds on a tab, with where it is on. */
-function comparison(v, kinds) {
+function comparison(v, now, kinds) {
   if (!v.comparing) return [];
   const { compared: found } = v;
-  const kindOf = (id) => v.tool(id)?.resolution.kind;
-  const name = (path) => nameOf(v.localProjects().find((project) => project.cwd === path)) || path.split("/").pop();
+  const name = (path) => now.names.get(path) || path.split("/").pop();
   const places = (found?.workspaces ?? []).slice(1);
-  const rows = (found?.tools ?? []).filter(({ id, differs }) => kinds.includes(kindOf(id)) && (differs || !v.differing) && keeps(v, { name: v.tool(id)?.name ?? id, path: v.tool(id)?.origin, tool: id }));
+  const rows = (found?.tools ?? []).filter(({ id, differs }) => {
+    const tool = now.tool(id);
+    return tool && kinds.includes(tool.resolution.kind) && (differs || !v.differing) && keeps(now, { name: tool.name, path: tool.origin, tool: id });
+  });
   return group(
     "Projects compared",
     "Projects with choices of their own. The others follow the library.",
-    row("compare-differing", "Only differences", "Leave out what is the same everywhere.", toggle("compare-differing-on", v.differing, (differing, cx) => v.set(cx, { differing }))),
+    row("compare-differing", "Only differences", "Leave out what is the same everywhere.", toggle("compare-differing-on", v.differing, (differing, cx) => v.set(cx, { differing, pages: {} }))),
     !found && said("Reading every project…"),
     found?.error && said(found.error, "danger"),
     found && !found.error && places.length === 0 && said("No project has choices of its own yet."),
     found && places.length > 0 && rows.length === 0 && said(v.differing ? "These tools are the same in every project." : "None."),
     places.length > 0 &&
-      rows.map(({ id, in: cells, global_on, differs }, i) =>
+      paged(v, "compare", rows, ({ id, in: cells, global_on, differs }, i) =>
         row(
           `compare-${i}`,
-          v.tool(id)?.name ?? id,
+          now.tool(id).name,
           facts(`Library: ${global_on ? "on" : "off"}`, ...cells.map(({ on, source }, at) => `${name(places[at])}: ${on ? "on" : "off"}${source === "global" ? "" : ` (${(SOURCES[source] ?? source).toLowerCase()})`}`)),
           pill(differs ? ["warning", "Differs"] : ["neutral", "Same"]),
         ),
@@ -133,10 +156,10 @@ function comparison(v, kinds) {
 }
 
 /** A tool's switch for the library or the project chosen above, and the way back to the library's choice. */
-export function activation(v, id, tool) {
-  const resolution = v.tool(tool)?.resolution;
+export function activation(v, now, id, tool) {
+  const resolution = now.tool(tool)?.resolution;
   if (!resolution) return [];
-  const { project } = v;
+  const { project } = now;
   const set = (mode, cx) => v.do(cx, { type: "catalog_set_activations", changes: [`${project}/${tool}=${mode}`] });
   return [
     project > 0 && resolution.workspace !== "inherit" && button(`${id}-inherit`, "Use the library's", (cx) => set("inherit", cx), { variant: "ghost", disabled: !v.manages }),
@@ -145,9 +168,9 @@ export function activation(v, id, tool) {
 }
 
 /** What decided it, and why when that is not simply a choice. */
-export const why = (v, tool) => {
-  const resolution = v.tool(tool)?.resolution;
-  return resolution ? facts((v.project > 0 || FIXED.includes(resolution.source)) && SOURCES[resolution.source], FIXED.includes(resolution.source) && resolution.reason, RUNTIME[resolution.runtime]) : "";
+export const why = (now, tool) => {
+  const resolution = now.tool(tool)?.resolution;
+  return resolution ? facts((now.project > 0 || FIXED.includes(resolution.source)) && SOURCES[resolution.source], FIXED.includes(resolution.source) && resolution.reason, RUNTIME[resolution.runtime]) : "";
 };
 
 /** The harness in a tool's id, when it is one harness's: `prompt:pi:go`. */
@@ -157,25 +180,26 @@ const harnessesOf = (id) => id.split(":").filter((part) => HARNESSES[part]);
 const extensionId = (name) => `extension:${name.replaceAll("_", "-")}`;
 const BUILT_IN = EXTENSIONS.map(extensionId);
 
+/** What `keep` leaves of a list, each with the number it has in the whole: the ids of its controls are made of that. */
+const numbered = (list, keep) => (list ?? []).map((one, i) => [one, i]).filter(([one]) => keep(one));
+
 /** The catalog's own tools of a kind: what is in no list of the core's settings. */
-function library(v, kind, title, hint, ...more) {
-  const found = (v.catalog?.tools ?? [])
-    .map((tool, i) => ({ ...tool, i }))
-    .filter(({ name, origin, local, resolution }) => resolution.kind === kind && !BUILT_IN.includes(resolution.id) && keeps(v, { name, path: origin, tool: resolution.id, local, harnesses: harnessesOf(resolution.id) }));
+function library(v, now, kind, title, hint, ...more) {
+  const found = numbered(now.catalog?.tools, ({ name, origin, local, resolution }) => resolution.kind === kind && !BUILT_IN.includes(resolution.id) && keeps(now, { name, path: origin, tool: resolution.id, local, harnesses: harnessesOf(resolution.id) }));
   if (found.length === 0 && !more.some(Boolean)) return [];
   return group(
     title,
     hint,
-    found.map(({ name, owner, origin, local, resolution, i }) => [
+    paged(v, kind, found, ([{ name, owner, origin, local, resolution }, i]) => [
       row(
         `${kind}-${i}`,
         name,
-        facts(owner, origin, why(v, resolution.id)),
+        facts(owner, origin, why(now, resolution.id)),
         beside(
           local && pill(["neutral", "Project only"]),
           kind === "prompts" && origin?.startsWith("/") && button(`${kind}-${i}-open`, "Open", (cx) => openFile(v, cx, origin), { variant: "ghost" }),
-          projectsButton(v, `${kind}-${i}`, resolution.id),
-          activation(v, `${kind}-${i}`, resolution.id),
+          projectsButton(v, now, `${kind}-${i}`, resolution.id),
+          activation(v, now, `${kind}-${i}`, resolution.id),
         ),
       ),
       traced(v, resolution.id),
@@ -266,28 +290,33 @@ const adoptSkill = (v, cx, skill) =>
     });
   });
 
-function verified(v, id, skill) {
+/**
+ * Has a skill checked for a project's folder, "" for none. The answer is of that project: it is dropped when another
+ * is chosen by then, or another check was asked for.
+ */
+function verify(v, cx, skill, root, more = {}) {
+  const own = (v.verifyGen += 1);
+  v.do(cx, { type: "skill_verify", name: skill.name, ...(root && { project_root: root }), ...more }, (data, cx) => {
+    if (own === v.verifyGen && root === (v.scoped?.cwd ?? "")) v.set(cx, { verified: { ...data, name: skill.name, root } });
+  });
+}
+
+/** What the last check said, for the skill and the project it was of. */
+function verified(v, now, id, skill) {
   const found = v.verified;
-  if (found?.name !== skill.name) return [];
+  const root = now.scoped?.cwd ?? "";
+  if (found?.name !== skill.name || (found.root ?? "") !== root) return [];
   const checks = (found.checks ?? []).map((words) => words.join(" "));
   const absent = found.commands_missing ?? [];
-  const { root } = found;
-  const again = (cx) => v.do(cx, { type: "skill_verify", name: skill.name, project_root: root, run_checks: true, confirm_digest: found.checks_digest }, (data, cx) => v.set(cx, { verified: { ...data, root } }));
   return [
     note(facts(found.lint_ok ? "It is well formed" : "It is not well formed", titled(found.status), absent.length > 0 && `Commands that are not here: ${absent.join(", ")}`), found.lint_ok ? "muted" : "danger"),
     checks.length > 0 && note(`Its checks: ${checks.join("; ")}`),
     checks.length > 0 && !root && note("Choose a project above to run them in a copy of it."),
-    checks.length > 0 && root && [note(`They run as you, in a copy of ${root}, and can reach your files and the network.`, "warning"), line(button(`${id}-run`, "Run the checks", again))],
+    checks.length > 0 && root && [note(`They run as you, in a copy of ${root}, and can reach your files and the network.`, "warning"), line(button(`${id}-run`, "Run the checks", (cx) => verify(v, cx, skill, root, { run_checks: true, confirm_digest: found.checks_digest })))],
   ];
 }
 
-/** Checks a skill for the project chosen above, which the answer is then of. */
-const checkSkill = (v, cx, skill) => {
-  const root = v.scoped?.cwd;
-  v.do(cx, { type: "skill_verify", name: skill.name, ...(root && { project_root: root }) }, (data, cx) => v.set(cx, { verified: { ...data, root } }));
-};
-
-function skillRows(v, skill, i) {
+function skillRows(v, now, skill, i) {
   const native = skill.source === "native";
   const id = `skill-${i}`;
   const open = v.unfolded === id;
@@ -297,7 +326,7 @@ function skillRows(v, skill, i) {
   /** A native skill that is off is hidden by one of Deckhand's with its name: it is listed so that this can be seen. */
   const hidden = native && skill.enabled === false;
   const quiet = /** @type {const} */ ({ variant: "ghost" });
-  const actions = native
+  const actions = () => native
     ? [
         button(`${id}-adopt`, hidden ? "Copy under another name…" : "Copy into Deckhand…", (cx) => adoptSkill(v, cx, skill)),
         button(`${id}-remove`, "Remove…", (cx) => v.confirm(cx, { title: `Remove ${skill.name}?`, message: `${harnessName(skill.harness)} no longer has it. A copy is kept, to restore it from.`, label: "Remove", command: { type: "skill_remove", kind: "native", source_path: skill.path } }), quiet),
@@ -311,7 +340,7 @@ function skillRows(v, skill, i) {
           : button(`${id}-activate`, "Activate", send({ type: "skill_graduate", ...at })),
         !archived && button(`${id}-lock`, skill.locked ? "Unlock" : "Lock", send({ type: "skill_write", op: "update", ...at, ...(skill.locked ? { unlock: true } : { locked: true }) }), quiet),
         !skill.trusted && button(`${id}-trust`, "Trust its files", send({ type: "skill_trust_assets", name: skill.name })),
-        button(`${id}-verify`, "Check it", (cx) => checkSkill(v, cx, skill), quiet),
+        button(`${id}-verify`, "Check it", (cx) => verify(v, cx, skill, now.scoped?.cwd ?? ""), quiet),
         button(
           `${id}-remove`,
           archived ? "Delete for good…" : "Remove…",
@@ -331,15 +360,15 @@ function skillRows(v, skill, i) {
     row(
       id,
       skill.name,
-      facts(skill.description, native && harnessName(skill.harness), !native && why(v, `skill:${skill.name}`)),
-      beside(!native && !skill.trusted && pill(["warning", "Files changed"]), pill(state), button(`${id}-more`, open ? "Less" : "More", (cx) => v.unfold(id, cx), quiet), !native && !archived && activation(v, id, `skill:${skill.name}`)),
+      facts(skill.description, native && harnessName(skill.harness), !native && why(now, `skill:${skill.name}`)),
+      beside(!native && !skill.trusted && pill(["warning", "Files changed"]), pill(state), button(`${id}-more`, open ? "Less" : "More", (cx) => v.unfold(id, cx), quiet), !native && !archived && activation(v, now, id, `skill:${skill.name}`)),
     ),
     open &&
       wide(
         note(facts(skill.path, skill.version > 0 && `Version ${skill.version}`, skill.locked && "Locked", !native && `Agents: ${skill.harness || "all"}`, skill.projects?.length > 0 && `Projects: ${joined(skill.projects)}`)),
-        line(v.manages && actions, !native && projectsButton(v, id, `skill:${skill.name}`)),
+        line(v.manages && actions(), !native && projectsButton(v, now, id, `skill:${skill.name}`)),
         !native && traced(v, `skill:${skill.name}`),
-        verified(v, id, skill),
+        verified(v, now, id, skill),
       ),
   ];
 }
@@ -384,14 +413,19 @@ const askPrompt = (v, cx) => {
   });
 };
 
-/** What was removed and can come back. */
+/** How many of what was removed are shown at a time. */
+const REMOVED_PAGE = 20;
+
+/** What was removed and can come back: one row, until it is opened. */
 const removed = (v) => {
   const backups = (v.backups?.adoptions ?? []).filter(({ kind, restored }) => !restored && (kind === "skill_removed" || kind === "native_skill_removed"));
   if (backups.length === 0) return [];
+  const open = v.unfolded === "removed";
   return group(
     "Removed",
     "",
-    backups.map(({ id, source_path }, i) =>
+    row("removed", `Removed backups (${backups.length})`, "Copies of what was removed, to restore it from.", button("removed-more", open ? "Hide" : "Show", (cx) => v.unfold("removed", cx), { variant: "ghost" })),
+    open && paged(v, "removed", backups, ({ id, source_path }, i) =>
       row(
         `removed-${i}`,
         source_path.split("/").pop(),
@@ -400,35 +434,39 @@ const removed = (v) => {
           button(`removed-${i}-restore`, "Restore", (cx) => v.do(cx, { type: "adoption_restore", id })),
           button(`removed-${i}-purge`, "Delete for good…", (cx) => v.confirm(cx, { title: "Delete this copy for good?", message: `${source_path} can then not come back.`, label: "Delete", command: { type: "adoption_purge", id } }), { variant: "ghost" }),
         ),
-      ),
-    ),
+      ), REMOVED_PAGE),
   );
 };
 
-function skills(v) {
-  const all = (v.s.skills ?? []).map((skill, i) => ({ ...skill, i }));
-  const kept = (skill) =>
-    keeps(v, {
-      name: skill.name, path: skill.path, projects: skill.projects, harnesses: (skill.harness || "").split(",").filter(Boolean), tool: skill.source === "native" ? "" : `skill:${skill.name}`,
-      archived: skill.status === "archived", review: skill.source !== "native" && skill.status !== "archived" && !skill.trusted, local: skill.projects?.length > 0, native: skill.source === "native",
+function skills(v, now) {
+  /** Deckhand's and the agents' own, each with its number in the list of both. @type {[any, number][][]} */
+  const [mine, found] = [[], []];
+  let changed = 0;
+  (v.s.skills ?? []).forEach((skill, i) => {
+    const native = skill.source === "native";
+    const archived = skill.status === "archived";
+    const review = !native && !archived && !skill.trusted;
+    if (review) changed += 1;
+    const kept = keeps(now, {
+      name: skill.name, path: skill.path, projects: skill.projects, harnesses: (skill.harness || "").split(",").filter(Boolean), tool: native ? "" : `skill:${skill.name}`,
+      archived, review, local: skill.projects?.length > 0, native,
     });
-  const rows = (keep) => all.filter((skill) => keep(skill) && kept(skill)).map((skill) => skillRows(v, skill, skill.i));
-  const mine = rows((skill) => skill.source !== "native");
-  const found = rows((skill) => skill.source === "native");
-  const changed = all.filter((skill) => skill.source !== "native" && skill.status !== "archived" && !skill.trusted).length;
+    if (kept) (native ? found : mine).push([skill, i]);
+  });
+  const drawn = ([skill, i]) => skillRows(v, now, skill, i);
   return [
-    comparison(v, ["skills", "prompts"]),
+    comparison(v, now, ["skills", "prompts"]),
     group(
       "Shared skills",
       "One copy, for every agent.",
-      mine.length === 0 && none(v, "No skills yet."),
-      mine,
+      mine.length === 0 && none(now, "No skills yet."),
+      paged(v, "skills", mine, drawn),
       v.manages && changed > 0 && row("skills-changed", "Changed files", `${plural(changed, "skill")} with files you have not trusted yet.`, button("skills-trust-all", "Trust all…", (cx) => trustSkills(v, cx, changed))),
-      spot("skills", spot("skill-new", v.manages ? row("skill-add-row", "New skill", v.scoped ? `For ${v.scoped.name}, unless you say otherwise.` : "", button("skill-add", "Write a skill…", (cx) => askSkill(v, cx))) : said("Skills are written at the Mac that Deckhand runs on."))),
+      spot("skills", spot("skill-new", v.manages ? row("skill-add-row", "New skill", now.scoped ? `For ${now.scoped.name}, unless you say otherwise.` : "", button("skill-add", "Write a skill…", (cx) => askSkill(v, cx))) : said("Skills are written at the Mac that Deckhand runs on."))),
     ),
-    found.length > 0 && group("In the agents' own folders", "Copy one into Deckhand to share it.", found, v.manages && row("skills-all", "All of them", "", button("skills-adopt-all", "Copy all…", (cx) => adoptSkills(v, cx)))),
+    found.length > 0 && group("In the agents' own folders", "Copy one into Deckhand to share it.", paged(v, "native-skills", found, drawn), v.manages && row("skills-all", "All of them", "", button("skills-adopt-all", "Copy all…", (cx) => adoptSkills(v, cx)))),
     v.manages && removed(v),
-    library(v, "prompts", "Prompts", "What you can start with a word in an agent.", spot("prompt-new", v.manages ? row("prompt-add-row", "New prompt", "", button("prompt-add", "Write a prompt…", (cx) => askPrompt(v, cx))) : said("Prompts are written at the Mac that Deckhand runs on."))),
+    library(v, now, "prompts", "Prompts", "What you can start with a word in an agent.", spot("prompt-new", v.manages ? row("prompt-add-row", "New prompt", "", button("prompt-add", "Write a prompt…", (cx) => askPrompt(v, cx))) : said("Prompts are written at the Mac that Deckhand runs on."))),
   ];
 }
 
@@ -440,20 +478,19 @@ const MCP = {
   codex: ["codex mcp add <name> -- <command>", "codex mcp remove <name>"],
 };
 
-function mcp(v) {
+function mcp(v, now) {
   const servers = v.s.mcp_servers ?? [];
   const by = Object.keys(HARNESSES).filter((id) => MCP[id] || servers.some((server) => server.harness === id));
-  const kept = servers.map((server, i) => ({ ...server, i })).filter(({ name, origin, harness }) => keeps(v, { name, path: origin, harnesses: [harness], tool: `mcp:${harness}:${name}` }));
-  return [comparison(v, ["mcp"]), by.map((harness) =>
-    group(
+  const kept = numbered(servers, ({ name, origin, harness }) => keeps(now, { name, path: origin, harnesses: [harness], tool: `mcp:${harness}:${name}` }));
+  return [comparison(v, now, ["mcp"]), by.map((harness) => {
+    const own = kept.filter(([server]) => server.harness === harness);
+    return group(
       `${harnessName(harness)}'s MCP servers`,
       `Kept in ${harnessName(harness)}'s own settings, which only it changes.`,
-      !kept.some((server) => server.harness === harness) && none(v, "None."),
-      kept
-        .filter((server) => server.harness === harness)
-        .map(({ i, name, account, origin, transport }) =>
-          row(`mcp-${i}`, name, facts(account, origin), beside(pill(["neutral", transport || "Server"]), origin?.startsWith("/") && button(`mcp-${i}-open`, "Open its file", (cx) => openFile(v, cx, origin), { variant: "ghost" }))),
-        ),
+      own.length === 0 && none(now, "None."),
+      paged(v, `mcp-${harness}`, own, ([{ name, account, origin, transport }, i]) =>
+        row(`mcp-${i}`, name, facts(account, origin), beside(pill(["neutral", transport || "Server"]), origin?.startsWith("/") && button(`mcp-${i}-open`, "Open its file", (cx) => openFile(v, cx, origin), { variant: "ghost" }))),
+      ),
       MCP[harness] &&
         spot(harness === "claude" && "claude_mcp", row(
           `mcp-${harness}-how`,
@@ -461,35 +498,35 @@ function mcp(v) {
           "In a terminal. Fill in the name and the command.",
           beside(MCP[harness].map((command, i) => button(`mcp-${harness}-${i ? "remove" : "add"}`, i ? "Copy remove command" : "Copy add command", (cx) => cx.write_to_clipboard(command), { variant: "ghost" }))),
         )),
-    ),
-  )];
+    );
+  })];
 }
 
 /**
  * One of Deckhand's extensions for pi. It has the one switch, of the setting: for every project. A project that
  * has it otherwise says so, with the way back.
  */
-function extension(v, name) {
+function extension(v, now, name) {
   const id = extensionId(name);
-  const own = v.project > 0 && v.tool(id)?.resolution;
+  const own = now.project > 0 && now.tool(id)?.resolution;
   const otherwise = own && own.workspace !== "inherit";
   const key = `pi_ext_${name}`;
-  const back = otherwise && button(`${key}-inherit`, "Use the library's", (cx) => v.do(cx, { type: "catalog_set_activations", changes: [`${v.project}/${id}=inherit`] }), { variant: "ghost", disabled: !v.manages });
-  return setting(v, key, { disabled: !v.manages, source: otherwise ? `${own.on ? "On" : "Off"} in ${v.scoped?.name}: ${(SOURCES[own.source] ?? "set there").toLowerCase()}` : "", beside: back });
+  const back = otherwise && button(`${key}-inherit`, "Use the library's", (cx) => v.do(cx, { type: "catalog_set_activations", changes: [`${now.project}/${id}=inherit`] }), { variant: "ghost", disabled: !v.manages });
+  return setting(v, key, { disabled: !v.manages, source: otherwise ? `${own.on ? "On" : "Off"} in ${now.scoped?.name}: ${(SOURCES[own.source] ?? "set there").toLowerCase()}` : "", beside: back });
 }
 
-function plugins(v) {
-  const all = (v.s.plugins ?? []).map((plugin, i) => ({ ...plugin, i })).filter(({ name, harness }) => keeps(v, { name, harnesses: [harness] }));
+function plugins(v, now) {
+  const all = numbered(v.s.plugins, ({ name, harness }) => keeps(now, { name, harnesses: [harness] }));
   return [
-    comparison(v, ["extensions"]),
-    group("Deckhand's extensions for pi", "Loaded with every pi tab. The switch is for every project.", EXTENSIONS.map((name) => extension(v, name))),
-    library(v, "extensions", "Other extensions", ""),
+    comparison(v, now, ["extensions"]),
+    group("Deckhand's extensions for pi", "Loaded with every pi tab. The switch is for every project.", EXTENSIONS.map((name) => extension(v, now, name))),
+    library(v, now, "extensions", "Other extensions", ""),
     group(
       "Plugins",
       "Kept by the agent they belong to: /plugin in Claude Code, and Codex's own settings.",
-      all.length === 0 && spot("claude_plugins", spot("codex_plugins", none(v, "None installed."))),
-      all.map((plugin, at) => {
-        const one = row(`plugin-${plugin.i}`, plugin.name, facts(harnessName(plugin.harness), plugin.account), pill(plugin.enabled ? ["success", "On"] : ["neutral", "Off"]));
+      all.length === 0 && spot("claude_plugins", spot("codex_plugins", none(now, "None installed."))),
+      paged(v, "plugins", all, ([plugin, i], at) => {
+        const one = row(`plugin-${i}`, plugin.name, facts(harnessName(plugin.harness), plugin.account), pill(plugin.enabled ? ["success", "On"] : ["neutral", "Off"]));
         return at === 0 ? spot("claude_plugins", spot("codex_plugins", one)) : one;
       }),
     ),
@@ -621,13 +658,13 @@ const adoptProfile = (v, cx, native) => {
   });
 };
 
-function profileRows(v, profile, i) {
+function profileRows(v, now, profile, i) {
   const id = `profile-${i}`;
   const open = v.unfolded === id;
   const own = at(profile);
   const tool = profile.scope === "project" ? `profile:project:${profile.id}` : `subagent:${profile.id}`;
   const quiet = /** @type {const} */ ({ variant: "ghost" });
-  const actions = profile.archived
+  const actions = () => profile.archived
     ? [
         button(`${id}-restore`, "Restore", (cx) => v.do(cx, { type: "subagent_profile_archive", ...own, archived: false })),
         button(`${id}-purge`, "Delete for good…", (cx) => v.confirm(cx, { title: `Delete ${profile.name} for good?`, message: "This cannot be undone.", label: "Delete", command: { type: "subagent_profile_purge", ...own } }), quiet),
@@ -642,62 +679,63 @@ function profileRows(v, profile, i) {
     row(
       id,
       profile.name,
-      facts(profile.description, profile.model && `Model: ${profile.model}`, why(v, tool)),
+      facts(profile.description, profile.model && `Model: ${profile.model}`, why(now, tool)),
       beside(
         profile.pi_native_wins && pill(["warning", "pi uses its own"]),
         pill(["neutral", profile.archived ? "Archived" : profile.scope === "project" ? "Project" : profile.builtin ? (profile.customized ? "Changed" : "Built in") : "Yours"]),
         button(`${id}-more`, open ? "Less" : "More", (cx) => v.unfold(id, cx), quiet),
-        !profile.archived && activation(v, id, tool),
+        !profile.archived && activation(v, now, id, tool),
       ),
     ),
     open &&
       wide(
         note(facts(profile.path, profile.mode && titled(profile.mode), profile.model && `Model: ${profile.model}`, profile.thinking && `Thinking: ${profile.thinking}`, profile.projects?.length > 0 && `Projects: ${joined(profile.projects)}`, profile.estimated_tokens > 0 && `About ${profile.estimated_tokens} tokens`)),
         line((profile.harnesses?.length > 0 ? profile.harnesses : Object.keys(HARNESSES)).map((harness) => pill(["neutral", harnessName(harness)]))),
-        line(v.manages && actions, projectsButton(v, id, tool)),
+        line(v.manages && actions(), projectsButton(v, now, id, tool)),
         traced(v, tool),
       ),
   ];
 }
 
-function subagents(v) {
+function subagents(v, now) {
+  const { scoped } = now;
   // the core lists what a project keeps itself only for the one on screen, so it is shown where that one is chosen, and in the library
-  const profiles = (v.s.subagent_profiles ?? [])
-    .map((profile, i) => ({ ...profile, i }))
-    .filter((profile) => profile.scope !== "project" || !v.scoped || profile.project_cwd === v.scoped.cwd)
-    .filter((profile) =>
-      keeps(v, {
+  const profiles = numbered(
+    v.s.subagent_profiles,
+    (profile) =>
+      (profile.scope !== "project" || !scoped || profile.project_cwd === scoped.cwd) &&
+      keeps(now, {
         name: `${profile.name} ${profile.id}`, path: profile.path, projects: profile.projects?.length > 0 ? profile.projects : [profile.project_cwd].filter(Boolean), harnesses: profile.harnesses,
         tool: profile.scope === "project" ? `profile:project:${profile.id}` : `subagent:${profile.id}`, archived: profile.archived, local: profile.scope === "project" || profile.projects?.length > 0, review: profile.pi_native_wins === true,
       }),
-    );
-  const natives = (v.s.subagent_native ?? []).map((native, i) => ({ ...native, i })).filter((native) => keeps(v, { name: native.name, path: native.path, harnesses: [native.harness], projects: [native.project_cwd].filter(Boolean), native: true, local: native.scope === "project" }));
-  const elsewhere = v.scoped && v.scoped.id !== v.planTarget.id;
+  );
+  const natives = numbered(v.s.subagent_native, (native) => keeps(now, { name: native.name, path: native.path, harnesses: [native.harness], projects: [native.project_cwd].filter(Boolean), native: true, local: native.scope === "project" }));
+  const elsewhere = scoped && scoped.id !== v.planTarget.id;
   const templates = (v.s.subagent_templates ?? []).filter(({ id }) => id !== "blank");
   return [
-    comparison(v, ["subagents"]),
+    comparison(v, now, ["subagents"]),
     group(
       "Subagents",
       "The roles an agent can hand work to.",
-      profiles.length === 0 && none(v, "None yet."),
-      profiles.map((profile) => profileRows(v, profile, profile.i)),
-      elsewhere && said(`What ${v.scoped.name} keeps in its own folder is listed while a session of it is on screen.`),
-      spot("crew", spot("profile-new", v.manages ? row("profile-add-row", "New subagent", v.scoped ? `For ${v.scoped.name}, unless you say otherwise.` : "", button("profile-add", "Create…", (cx) => askProfile(v, cx))) : said("Subagents are made at the Mac that Deckhand runs on."))),
+      profiles.length === 0 && none(now, "None yet."),
+      paged(v, "profiles", profiles, ([profile, i]) => profileRows(v, now, profile, i)),
+      elsewhere && said(`What ${scoped.name} keeps in its own folder is listed while a session of it is on screen.`),
+      spot("crew", spot("profile-new", v.manages ? row("profile-add-row", "New subagent", scoped ? `For ${scoped.name}, unless you say otherwise.` : "", button("profile-add", "Create…", (cx) => askProfile(v, cx))) : said("Subagents are made at the Mac that Deckhand runs on."))),
     ),
     v.manages && templates.length > 0 && group("Templates", "A prompt and rules to start from.", templates.map(({ id, title, description }) => row(`template-${id}`, title, description, button(`template-${id}-use`, "Use…", (cx) => askProfile(v, cx, id), { variant: "ghost" })))),
     natives.length > 0 &&
       group(
         "In the agents' own folders",
         "Copy one into Deckhand to share it.",
-        natives.map((native) =>
+        paged(v, "natives", natives, ([native, i]) =>
           row(
-            `native-${native.i}`,
+            `native-${i}`,
             native.name,
             facts(harnessName(native.harness), native.path),
-            beside(native.already_in_deckhand && pill(["neutral", "Name is taken"]), button(`native-${native.i}-adopt`, native.already_in_deckhand ? "Copy under another name…" : "Copy into Deckhand…", (cx) => adoptProfile(v, cx, native), { disabled: !v.manages })),
+            beside(native.already_in_deckhand && pill(["neutral", "Name is taken"]), button(`native-${i}-adopt`, native.already_in_deckhand ? "Copy under another name…" : "Copy into Deckhand…", (cx) => adoptProfile(v, cx, native), { disabled: !v.manages })),
           ),
         ),
-        v.manages && natives.some((native) => !native.already_in_deckhand) && row("native-all", "All of them", "", button("native-adopt-all", "Copy all…", (cx) => adoptProfile(v, cx))),
+        v.manages && natives.some(([native]) => !native.already_in_deckhand) && row("native-all", "All of them", "", button("native-adopt-all", "Copy all…", (cx) => adoptProfile(v, cx))),
       ),
   ];
 }
@@ -774,8 +812,8 @@ function mods(v) {
 }
 
 /** Which project the page is about, and what goes for all its tools. */
-function where(v) {
-  const { project, catalog } = v;
+function where(v, now) {
+  const { project, catalog } = now;
   const managed = project ? catalog?.managed_only_here : catalog?.managed_only_default ? "on" : "off";
   const policy = (cx, managed_only) => v.do(cx, { type: "catalog_set_policy", project_id: project, managed_only });
   return group(
@@ -785,7 +823,7 @@ function where(v) {
       "tools-scope",
       "Show for",
       "Everything on this page is listed, made, copied and checked for it.",
-      Select.new(v.scope).label("Show the tools for").w(240).on_change((_, cx) => v.turn(cx, {})),
+      Select.new(v.scope).label("Show the tools for").w(240).on_change((_, cx) => void v.turn(cx, {})),
     ),
     catalog?.error
       ? spot("tools-policy", said(catalog.error, "danger"))
@@ -802,7 +840,7 @@ function where(v) {
       "tools-compare",
       wide(
         line(
-          filters(v),
+          filters(v, now),
           button("tools-compare-go", v.comparing ? "Stop comparing" : "Compare projects", (cx) => {
             if (v.comparing) return v.set(cx, { comparing: false, compared: null });
             v.compare();
@@ -815,9 +853,10 @@ function where(v) {
 }
 
 export function tools(v) {
+  const now = reading(v);
   return [
     parts("tool-kinds", TABS.tools, v.tab, (tab, cx) => v.turn(cx, { tab })),
-    v.tab !== 4 && where(v), // mods are not a project's
-    [skills, mcp, plugins, subagents, mods, setups][v.tab](v),
+    v.tab !== 4 && where(v, now), // mods are not a project's
+    [skills, mcp, plugins, subagents, mods, setups][v.tab](v, now),
   ];
 }

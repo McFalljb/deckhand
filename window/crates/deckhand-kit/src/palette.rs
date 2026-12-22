@@ -99,8 +99,11 @@ fn drawn_index(ranked: &Ranked, item: usize) -> Option<usize> {
     None
 }
 
-/// What is drawn there: a section's heading, or an item with its spans.
-fn drawn_at(ranked: &Ranked, mut place: usize) -> Option<Result<(usize, &[Range<usize>]), &SharedString>> {
+/// An item, by its index, and its spans; or else a section's heading.
+type Drawn<'a> = Result<(usize, &'a [Range<usize>]), &'a SharedString>;
+
+/// What is drawn there.
+fn drawn_at(ranked: &Ranked, mut place: usize) -> Option<Drawn<'_>> {
     for (section, rows) in ranked {
         if place == 0 {
             return Some(Err(section));
@@ -406,11 +409,11 @@ mod tests {
 
     #[test]
     fn what_was_found_elsewhere_keeps_its_order_and_comes_first() {
-        let found = |id: &'static str| PaletteItem { found: Some(vec![0..1]), ..PaletteItem::new(id, id, "Files") };
+        let found = |id: &'static str| PaletteItem { found: Some(Vec::from([0..1, 2..3])), ..PaletteItem::new(id, id, "Files") };
         let items = [PaletteItem::new("site", "site", "Projects"), found("longer.rs"), found("b.rs")];
         let ranked = rank(&items, "site");
         assert_eq!(labels(&items, &ranked), ["longer.rs", "b.rs", "site"]);
-        assert_eq!(ranked[0].1[0].1, [0..1]);
+        assert_eq!(ranked[0].1[0].1, [0..1, 2..3]);
         assert_eq!(labels(&items, &rank(&items, "x")), ["longer.rs", "b.rs"]);
     }
 

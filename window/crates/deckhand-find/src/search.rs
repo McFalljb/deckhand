@@ -256,7 +256,9 @@ mod tests {
     use super::*;
     use crate::files::tests::project;
 
-    fn found(root: &Path, guard: &Guard, query: Query) -> Result<(Vec<(String, u64, usize, String)>, bool), String> {
+    type Hits = Vec<(String, u64, usize, String)>;
+
+    fn found(root: &Path, guard: &Guard, query: Query) -> Result<(Hits, bool), String> {
         let mut all = Vec::new();
         let done = search(&Query { root: root.into(), ..query }, guard, &|| false, &mut |found| {
             all.extend(found.into_iter().flat_map(|file| file.hits.into_iter().map(move |hit| (file.rel.clone(), hit.line, hit.column, hit.text[hit.at[0]..hit.at[1]].to_string()))));
@@ -285,7 +287,7 @@ mod tests {
         let query = |text: &str| Query { text: text.into(), ..Default::default() };
         let (b, a1, a2, a3) = (at("docs/b.md", 1, 3), at("src/a.rs", 1, 5), at("src/a.rs", 2, 6), at("src/a.rs", 2, 13));
         assert_eq!(places(&root, &guard, query("needle")), [b.clone(), a1.clone(), a2.clone(), a3.clone()], "small letters are any");
-        assert_eq!(places(&root, &guard, query("Needle")), [a2.clone()], "a capital is that one");
+        assert_eq!(places(&root, &guard, query("Needle")), std::slice::from_ref(&a2), "a capital is that one");
         assert_eq!(places(&root, &guard, Query { case: true, ..query("needle") }), [b.clone(), a1.clone(), a3.clone()]);
         assert_eq!(places(&root, &guard, Query { word: true, ..query("needle") }), [b.clone(), a1.clone(), a2.clone()]);
         assert_eq!(places(&root, &guard, Query { regex: true, ..query(r"needles?\b.*$") }), [b.clone(), a1.clone(), a2.clone()], "to the end of its line");

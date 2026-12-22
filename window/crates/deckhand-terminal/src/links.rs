@@ -291,8 +291,11 @@ fn parse_fragment(f: &str) -> (Option<u32>, Option<String>) {
     (None, Some(f.to_string()).filter(|f| !f.is_empty()))
 }
 
+/// A line, and maybe a column in it.
+type Place = (u32, Option<u32>);
+
 /// Splits `:line`, `:line:col`, `(line)`, `(line:col)`, `#Lline` or `#heading` off a path.
-fn split_position(s: &str) -> (&str, Option<(u32, Option<u32>)>, Option<String>) {
+fn split_position(s: &str) -> (&str, Option<Place>, Option<String>) {
     if let Some((base, fragment)) = s.split_once('#').filter(|(b, _)| !b.is_empty()) {
         let (line, anchor) = parse_fragment(fragment);
         return (base, line.map(|n| (n, None)), anchor);
@@ -324,7 +327,7 @@ fn looks_like_path(s: &str) -> bool {
         || s.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && (1..=16).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'_' | b'-')))
 }
 
-fn file_link(path: PathBuf, place: Option<(u32, Option<u32>)>, anchor: Option<String>) -> FileLink {
+fn file_link(path: PathBuf, place: Option<Place>, anchor: Option<String>) -> FileLink {
     let markdown = path.extension().is_some_and(|e| ["md", "markdown", "mdx"].iter().any(|m| e.eq_ignore_ascii_case(m)));
     FileLink { path, line: place.map(|(line, _)| line), column: place.and_then(|(_, column)| column), anchor: anchor.filter(|_| markdown) }
 }

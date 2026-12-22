@@ -16,6 +16,7 @@ export async function send(request, wanted = () => true) {
 
 /**
  * Runs `effect` with what `selector` says whenever that changes. In the view's `init`: it ends with the
- * view, as a listener on the store would not. An effect may come twice for one change.
+ * view, as a listener on the store would not. An effect may come twice for one change. `same` is
+ * `watch`'s equality.
  */
-export const follow = (selector, effect) => watch(selector, (was, now) => Object.is(was, now) || (effect(now), false));
+export const follow = (selector, effect, same = Object.is) => watch(selector, (was, now) => same(was, now) || (effect(now), false));

@@ -61,9 +61,13 @@ export default class Work extends View {
     this.menuTab = 0;
     /**
      * The mod's pane in front, `{ mod, pane, over }`. The core knows of no such tab: it is over the tab
-     * the core has in front, until the core puts another one there.
+     * the core has in front, and gone once that is no longer in front of a pane on screen: the tab
+     * comes back without it.
      */
     this.modFront = null;
+    follow((s) => panesOf(treeOf(s), tabsOf(s), inIde(s)).map((pane) => pane.active), (actives) => {
+      if (!actives.includes(this.modFront?.over)) this.modFront = null;
+    }, shallow);
 
     /** The divider being dragged, `{ split, share }`: the core hears of it when it is let go. */
     this.drag = null;
@@ -376,7 +380,8 @@ export default class Work extends View {
             ...(this.hasMods(pane) ? this.modPanes.value.map((one) => this.modTab(pane, one, one === front, focused)) : []),
           ]),
       );
-    if (pane.active) strip.child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.openTabMenu(pane.active)));
+    // under a mod's pane, the tab the core has in front is not the one that is seen
+    if (pane.active && !front) strip.child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.openTabMenu(pane.active)));
     if (!this.ide.value) {
       strip
         .child(small("new-shell", "terminal", "New shell").on_click(() => send({ type: "new_shell_tab", session: session.id, ...(pane.id && !session.machine && { pane: pane.id }) })))
@@ -446,6 +451,7 @@ export default class Work extends View {
       .flex_none()
       .max_w(240)
       .on_click((_, cx) => {
+        this.closeTabMenu();
         this.modFront = { mod: one.mod, pane: one.pane, over: pane.active };
         cx.notify();
       })
@@ -466,6 +472,13 @@ export default class Work extends View {
     this.menuTab = tab_id;
     this.tabMenu.set_items(this.tabActions().map(({ commands, ...item }) => item));
     this.tabMenu.open();
+  }
+
+  /** A palette has no `close`: it goes with its state. */
+  closeTabMenu() {
+    if (!this.tabMenu.is_open()) return;
+    this.tabMenu.release();
+    this.tabMenu = PaletteState.new();
   }
 
   async runTabAction(id) {

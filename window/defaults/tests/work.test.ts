@@ -66,6 +66,7 @@ function state(kind: string, args: any[]) {
     set_dirty: (dirty: boolean) => void (self.dirty = dirty),
     close: () => void shut(false),
     commit: () => shut(true),
+    release: () => !(self.shown = false),
   };
   return self;
 }
@@ -515,6 +516,48 @@ describe("the mods' panes", () => {
     click("BOARD");
     putPanes({ ...ONE, active: 71, panes: [{ id: 1, active: 71 }] });
     expect([slots(), selected()]).toEqual([[], ["zsh"]]);
+  });
+
+  test("the core's tab that comes back does so without it, each time", () => {
+    const front = (id: number) => putPanes({ ...ONE, active: id, panes: [{ id: 1, active: id }] });
+    put({ mods: MODS });
+    for (let i = 0; i < 2; i++) {
+      click("BOARD");
+      expect(selected()).toEqual(["BOARD, mod notes"]);
+      front(71);
+      front(70);
+      expect([slots(), selected()]).toEqual([[], ["Fix the release"]]);
+    }
+    // nor does it when another session was on screen
+    click("BOARD");
+    put({ desk: { current_session: 8, left_tab: "sessions" } });
+    put({ desk: { current_session: 7, left_tab: "sessions" } });
+    expect([slots(), selected()]).toEqual([[], ["Fix the release"]]);
+  });
+
+  test("a change of the core's that leaves its tab in front leaves it there", () => {
+    put({ mods: MODS });
+    click("BOARD");
+    putTab(71, { dirty: true });
+    putPanes(SPLIT);
+    putPanes({ ...SPLIT, focused: 2, panes: [{ id: 1, active: 70 }, { id: 2, active: 72 }, { id: 3, active: 0 }] });
+    expect(slots()).toHaveLength(1);
+  });
+
+  test("the menu of the tab under it is not there, and an open one closes", () => {
+    put({ mods: MODS });
+    putPanes(SPLIT);
+    const menus = () => [1, 2, 3].filter((id) => has(`tab-menu-${id}`));
+    expect(menus()).toEqual([1, 2, 3]);
+    last(button("tab-menu-1"), "on_click")({ click_count: 1 }, cx);
+    const opened = work.tabMenu;
+    expect(opened.shown).toBe(true);
+    click("BOARD");
+    expect([opened.shown, work.tabMenu.shown, menus()]).toEqual([false, false, [2, 3]]);
+    expect(named("CommandPalette")[0].args).toEqual([work.tabMenu]);
+    click("Fix the release");
+    expect(menus()).toEqual([1, 2, 3]);
+    took();
   });
 
   test("it is in one pane only, and goes with its mod", () => {
@@ -978,7 +1021,26 @@ describe("the handoff", () => {
       waiting[2]({ ok: true, created_id: 98 });
       await settle();
       expect(shows()).toEqual([false, false, "", false, []]);
-      expect(took()).toContainEqual({ type: "claude_prompt", tab_id: 98, text: "Third" });
+      // and what was left goes no further: its tab gets no note
+      const opens = { type: "new_claude_tab", session: 7 };
+      expect(took()).toEqual([opens, opens, opens, { type: "claude_prompt", tab_id: 98, text: "Third" }]);
+    }
+  });
+
+  test("a pi tab that opens after its sheet was left is not focused", async () => {
+    for (const again of [false, true]) {
+      let answer!: (said: any) => void;
+      answers.pi_tab_open = new Promise((done) => (answer = done));
+      setUi({ handoff_open: true });
+      work.handoff.target.set_value("pi");
+      last(named("FormSheet")[0], "on_submit")(cx);
+      draw();
+      work.handoff.sheet.close();
+      if (again) setUi({ handoff_open: true });
+      answer({ ok: true, created_id: 98 });
+      await settle();
+      expect(took().map((one) => one.type)).toEqual(["pi_tab_open"]);
+      expect(work.handoff.sheet.shown).toBe(again);
     }
   });
 

@@ -19,7 +19,10 @@ export function targetsOf(session, harnesses) {
   return [...here, ...elsewhere];
 }
 
-/** The commands that hand `session` to `target`, one after the other. Returns whether all of them went; `wanted` is `send`'s. */
+/**
+ * The commands that hand `session` to `target`, one after the other. Returns whether all of them went.
+ * `wanted` is `send`'s: once the sheet was left, nothing more is sent.
+ */
 async function handOff(session, target, note, wanted) {
   if (target.startsWith(MACHINE)) {
     const { project_id, pi_session_id, to_project_id, run, folder } = session.handoff.find((one) => `${MACHINE}${one.to_project_id}` === target);
@@ -28,11 +31,11 @@ async function handOff(session, target, note, wanted) {
   if (target === "pi") {
     const opened = await send({ type: "pi_tab_open", cwd: session.cwd, title: session.title, ...(note && { prompt: note }) }, wanted);
     // it opens behind what is on screen
-    return opened.ok && (await send({ type: "focus_tab", tab_id: opened.created_id }, wanted)).ok;
+    return opened.ok && wanted() && (await send({ type: "focus_tab", tab_id: opened.created_id }, wanted)).ok;
   }
   // the core takes `harness` too; it is left out for Claude Code
   const opened = await send({ type: "new_claude_tab", session: session.id, ...(target !== "claude" && { harness: target }) }, wanted);
-  if (!opened.ok || !note) return opened.ok;
+  if (!opened.ok || !note || !wanted()) return opened.ok;
   const told = await command({ type: "claude_prompt", tab_id: opened.created_id, text: note });
   if (!told.ok && wanted()) toast(`${HARNESSES[target]} is open, but did not get your note: ${told.error}`, "danger");
   return told.ok;

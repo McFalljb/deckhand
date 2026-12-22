@@ -69,7 +69,11 @@ to an action takes it from the action that had it. The Edit and Window menus' ow
 A tree of `row`, `column` and `slot`. The slots are `sidebar`, `work`, `inspector`, `ide`,
 `overlays`, `status_bar`, `update_bar` and `kit_gallery`, each at most once. `grow` takes the space
 that is left; `size` is a number of pixels or a field that has it; `when` names a field of the state
-that must be true (`!` before it turns that around). `layers` are slots over the whole window:
+that must be true (`!` before it turns that around). With `collapsed_size` too, the slot stays that wide
+while the field is not true, and its panel draws what fits (the shipped sidebar: 48 pixels while
+`desk.left_open` is false). Columns have a line between them; the user drags the edge of one whose size
+is from `desk.left_width`, `desk.right_width` or a `ui.` field, and a double click sets its `default`
+again. The column that grows keeps 360 pixels, the others get narrower for it. `layers` are slots over the whole window:
 keep `overlays`, which has the dialogs. `window/defaults/layouts/main.json` is the shipped one.
 
 ## Panels

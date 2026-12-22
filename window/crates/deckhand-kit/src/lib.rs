@@ -27,7 +27,7 @@ pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, Ov
 pub use palette::{CommandPalette, PaletteEvent, PaletteItem};
 pub use primitives::*;
 pub use shells::*;
-pub use theme::{ActiveTheme, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, Palette, ThemeAppearance, ThemeRegistry, apply_theme};
+pub use theme::{ActiveTheme, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, Palette, Preferences, TextSize, ThemeAppearance, ThemeRegistry, apply_theme, installed_mono, set_preferences};
 
 /// Registers the shipped looks and the kit's keys, and shows the default look.
 pub fn init(cx: &mut gpui_kit::App) {

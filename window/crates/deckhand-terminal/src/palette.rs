@@ -1,31 +1,9 @@
-//! The terminal's default colours per look and appearance (src/core/term_palette.odin has the same
-//! tables: the core answers colour queries from them, the window draws with them).
+//! The terminal's default colours, from the look on screen (`window/defaults/themes`). The core answers
+//! colour queries from the shipped looks' own (src/core/term_palette.odin, which tools/theme-sync.py
+//! writes from the same files).
 
+use deckhand_kit::{Color, Palette, ThemeAppearance, ThemeRegistry};
 use ghostty_sys::Rgb;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Look {
-    #[default]
-    Graphite,
-    Warm,
-    Ghostty,
-    Study06,
-}
-
-impl Look {
-    pub const ALL: [Look; 4] = [Look::Graphite, Look::Warm, Look::Ghostty, Look::Study06];
-
-    /// By the core's name for it. The placeholder looks mirror another's (theme_core.odin).
-    pub fn from_name(name: &str) -> Option<Look> {
-        Some(match name.to_ascii_lowercase().as_str() {
-            "graphite" | "standard" => Look::Graphite,
-            "warm" => Look::Warm,
-            "ghostty" => Look::Ghostty,
-            "study06" | "deckhand" => Look::Study06,
-            _ => return None,
-        })
-    }
-}
 
 /// A colour with its opacity, for what is drawn over or under text.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,7 +28,7 @@ pub struct TermPalette {
 
 impl Default for TermPalette {
     fn default() -> Self {
-        Self::of(Look::Graphite, false)
+        Self::of(ThemeRegistry::builtin().get("standard").expect("it is shipped").palette(ThemeAppearance::Dark))
     }
 }
 
@@ -59,29 +37,27 @@ const fn rgb(c: u32) -> Rgb {
 }
 
 impl TermPalette {
-    pub fn of(look: Look, light: bool) -> Self {
-        // foreground, background, cursor, selection, accent; the 16 colours
-        #[rustfmt::skip]
-        let (c, ansi): ([u32; 5], [u32; 16]) = match (look, light) {
-        (Look::Graphite, false) => ([0xd4d4d8, 0x141415, 0xe4e4e7, 0x2d3e5b, 0xa5c3ff], [0x27272a, 0xe5737a, 0x8fc48a, 0xe3c07b, 0x7aa2f7, 0xc29be0, 0x6fc2c8, 0xc8c8ce, 0x5a5a63, 0xf08a90, 0xa6d6a0, 0xeed49a, 0x96b6f8, 0xd3b3ec, 0x8dd3d8, 0xededf0]),
-        (Look::Warm, false) => ([0xe0d6c8, 0x1b1815, 0xede4d8, 0x503428, 0xffb88b], [0x2a2520, 0xd9705f, 0xa3b86c, 0xe3b341, 0x7fa7c9, 0xc6919f, 0x86b8a6, 0xd9cfc2, 0x6b6056, 0xea8a78, 0xb8cc83, 0xf0c766, 0x9bbcd8, 0xd7a9b5, 0xa0cbbb, 0xf2eadf]),
-        (Look::Ghostty, false) => ([0xffffff, 0x282c34, 0xffffff, 0x344561, 0xa9d2ff], [0x1d1f21, 0xe69595, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6, 0x666666, 0xe78383, 0xb5bd68, 0xf0c674, 0x81ace0, 0xb294bb, 0x8abeb7, 0xeaeaea]),
-        (Look::Study06, false) => ([0xdde3ec, 0x111419, 0xe6ebf3, 0x1f2b3d, 0x9dcaff], [0x161b24, 0xe5737a, 0x7bdcc0, 0xefbf7c, 0x98c3ff, 0xc1b0ff, 0x6fc8d8, 0xc8cdd6, 0x5a6170, 0xf08a90, 0xa0e8d2, 0xf5d3a3, 0xb8d6ff, 0xd6caff, 0x93d9e5, 0xeef1f6]),
-        (Look::Graphite, true) => ([0x27272a, 0xffffff, 0x18181b, 0xd6e2fb, 0x20489f], [0x27272a, 0xc42b2b, 0x2d7a2f, 0x8f6400, 0x2563eb, 0x9035c0, 0x0e7490, 0xd4d4d8, 0x71717a, 0xc33131, 0x2d782e, 0x936700, 0x3464ca, 0x9246c0, 0x087489, 0xf4f4f5]),
-        (Look::Warm, true) => ([0x3a3028, 0xfbf8f3, 0x2a221b, 0xf0d8c8, 0x843617], [0x3a3028, 0xb3372a, 0x4c7520, 0x8a5f00, 0x2f6a85, 0x94496a, 0x2d7565, 0xddd3c6, 0x857869, 0xbb3a29, 0x547823, 0x976600, 0x396f91, 0xa55275, 0x287565, 0xf3ede4]),
-        (Look::Ghostty, true) => ([0x4d4d4c, 0xffffff, 0x4d4d4c, 0xdbe7f7, 0x264f88], [0x1d1f21, 0xc82829, 0x5a7000, 0x8c6000, 0x4271ae, 0x8959a8, 0x28727a, 0xd6d6d6, 0x8e908c, 0xc13540, 0x657a00, 0x947000, 0x4775ad, 0x905cab, 0x29767d, 0xefefef]),
-        (Look::Study06, true) => ([0x262b33, 0xffffff, 0x111827, 0xd5e2f7, 0x1747ad], [0x262b33, 0xb8352a, 0x1b7346, 0x865c00, 0x2563eb, 0x7a3fb8, 0x0b6a80, 0xd4d8df, 0x6b7484, 0xc7392b, 0x21804d, 0x966600, 0x386acf, 0x8849bf, 0x0c7991, 0xf6f7f9]),
+    pub fn of(look: &Palette) -> Self {
+        let t = &look.terminal;
+        // a see-through colour as it is on the terminal's ground, which is opaque
+        let on_ground = |color: Color| {
+            let [r, g, b, _] = color.over(t.bg).0;
+            Rgb::new(r, g, b)
         };
-        let [fg, bg, cursor, selection, accent] = c.map(rgb);
-        Self {
-            fg,
-            bg,
-            cursor,
-            ansi: ansi.map(rgb),
-            selection,
-            find_match: if light { Tint { color: rgb(0xdda018), alpha: 41.0 / 255.0 } } else { Tint { color: rgb(0xefbf7c), alpha: 36.0 / 255.0 } },
-            find_current: Tint { color: accent, alpha: if light { 0.35 } else { 0.48 } },
+        let mut this = Self {
+            fg: on_ground(t.fg),
+            bg: on_ground(t.bg),
+            cursor: on_ground(t.cursor),
+            ansi: t.ansi.map(on_ground),
+            selection: on_ground(t.selection),
+            find_match: Tint { color: rgb(0xefbf7c), alpha: 36.0 / 255.0 },
+            find_current: Tint { color: on_ground(look.accent.primary), alpha: 0.48 },
+        };
+        if this.is_light() {
+            this.find_match = Tint { color: rgb(0xdda018), alpha: 41.0 / 255.0 };
+            this.find_current.alpha = 0.35;
         }
+        this
     }
 
     pub fn is_light(&self) -> bool {
@@ -170,28 +146,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn looks_match_the_core() {
-        let dark = |l| TermPalette::of(l, false);
-        assert_eq!(dark(Look::Graphite).fg, rgb(0xd4d4d8));
-        assert_eq!(dark(Look::Graphite).ansi[4], rgb(0x7aa2f7));
-        assert_eq!(dark(Look::Warm).bg, rgb(0x1b1815));
-        assert_eq!(dark(Look::Ghostty).bg, rgb(0x282c34));
-        assert_eq!(TermPalette::of(Look::Graphite, true).cursor, rgb(0x18181b));
-        assert_eq!(Look::from_name("Standard"), Some(Look::Graphite));
-        assert_eq!(Look::from_name("deckhand"), Some(Look::Study06));
-        for look in Look::ALL {
-            for light in [false, true] {
-                let t = TermPalette::of(look, light);
+    fn every_look_gives_its_terminals_colours() {
+        for theme in ThemeRegistry::builtin().themes() {
+            for appearance in ThemeAppearance::ALL {
+                let look = theme.palette(appearance);
+                let t = TermPalette::of(look);
                 let p = t.colors();
-                assert_eq!(t.is_light(), light);
+                let what = format!("{} {}", theme.name, appearance.name());
+                assert_eq!(t.is_light(), appearance == ThemeAppearance::Light, "{what}");
                 assert_eq!(p[..16], t.ansi);
-                if light {
+                assert_eq!(look.terminal.selection.alpha(), 255, "{what}: a selection's colour is its own, not a tint of the ground");
+                if t.is_light() {
                     // the cube's dark corner is the text, its light one the page
-                    assert_eq!((p[16], p[231]), (t.fg, t.bg), "{look:?}");
+                    assert_eq!((p[16], p[231]), (t.fg, t.bg), "{what}");
                 } else {
                     assert_eq!((p[16], p[67], p[231], p[232], p[255]), (rgb(0), rgb(0x5f87af), rgb(0xffffff), rgb(0x080808), rgb(0xeeeeee)));
                 }
+                // text stays readable where a search is
+                let Tint { color, alpha } = t.find_current;
+                let tint = Color([color.r, color.g, color.b, (alpha * 255.0) as u8]);
+                assert!(deckhand_kit::contrast::contrast(look.terminal.fg, &[look.terminal.bg, tint]) >= deckhand_kit::contrast::TEXT_MIN, "{what}");
             }
         }
+    }
+
+    #[test]
+    fn a_users_look_gives_its_own() {
+        let mut look = ThemeRegistry::builtin().get("standard").unwrap().dark.clone();
+        (look.terminal.bg, look.terminal.ansi[1], look.terminal.selection) = (Color([0, 0, 0, 255]), Color([1, 2, 3, 255]), Color([255, 255, 255, 51]));
+        let t = TermPalette::of(&look);
+        assert_eq!((t.bg, t.ansi[1]), (rgb(0), rgb(0x010203)));
+        assert_eq!(t.selection, rgb(0x333333), "a tint is laid on the ground");
     }
 }

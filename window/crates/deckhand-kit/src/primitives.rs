@@ -28,7 +28,7 @@ use crate::theme::{Color, KitThemeExt as _, StatusTokens};
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// The three heights controls come in: 20, 24 and 32 px.
+/// The three heights controls come in: 24, 28 and 34 px.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ControlSize {
     Sm,
@@ -37,6 +37,7 @@ pub enum ControlSize {
     Lg,
 }
 
+/// The library's step for a control's icon and insets; its height is [`ControlSize::height`].
 impl From<ControlSize> for Size {
     fn from(size: ControlSize) -> Self {
         match size {
@@ -48,6 +49,14 @@ impl From<ControlSize> for Size {
 }
 
 impl ControlSize {
+    pub fn height(self) -> Pixels {
+        px(match self {
+            Self::Sm => 24.,
+            Self::Md => 28.,
+            Self::Lg => 34.,
+        })
+    }
+
     fn text(self, cx: &App) -> Pixels {
         let t = cx.kit().typography();
         px(if self == Self::Sm { t.xs } else { t.md })
@@ -214,6 +223,8 @@ impl RenderOnce for Button {
                 ButtonVariant::Subtle => b.custom(subtle),
             })
             .with_size(self.size)
+            .h(self.size.height())
+            .when(self.label.is_none(), |b| b.w(self.size.height()))
             .text_size(text)
             .when_some(self.label, |b, label| b.label(label))
             .when_some(self.accessibility_label, |b, label| b.accessibility_label(label))
@@ -352,6 +363,7 @@ impl RenderOnce for Input {
         let p = cx.kit().palette();
         gc::input::Input::new(&self.state)
             .with_size(self.size)
+            .map(|i| Styled::h(i, self.size.height())) // (its own `h` is for several lines)
             .bg(p.bg.input.hsla())
             .text_size(text)
             .when(self.invalid, |i| i.border_color(p.status.danger.hsla()))
@@ -488,6 +500,7 @@ impl RenderOnce for Select {
         let text = self.size.text(cx);
         gc::select::Select::new(&self.state)
             .with_size(self.size)
+            .h(self.size.height())
             .bg(cx.kit().palette().bg.input.hsla())
             .text_size(text)
             .when_some(self.label, |s, label| s.accessibility_label(label))
@@ -719,11 +732,12 @@ pub struct KeyValueRow {
     key: SharedString,
     value: AnyElement,
     mono: bool,
+    stacked: bool,
 }
 
 impl KeyValueRow {
     pub fn new(key: impl Into<SharedString>, value: impl IntoElement) -> Self {
-        Self { key: key.into(), value: value.into_any_element(), mono: false }
+        Self { key: key.into(), value: value.into_any_element(), mono: false, stacked: false }
     }
 
     /// Sets the value in the code font: paths, ids, hashes.
@@ -731,19 +745,28 @@ impl KeyValueRow {
         self.mono = true;
         self
     }
+
+    /// Puts the name over the value: for a column too narrow for both.
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
+        self
+    }
 }
 
 impl RenderOnce for KeyValueRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
-        h_flex()
-            .w_full()
-            .items_start()
-            .gap(px(s.md))
-            .py(px(s.xs))
-            .text_size(px(t.sm))
-            .child(div().w(px(112.)).flex_none().text_color(p.text.muted.hsla()).child(self.key))
-            .child(div().flex_1().min_w_0().text_color(p.text.primary.hsla()).when(self.mono, |this| this.font_family(t.mono_family.clone())).child(self.value))
+        let key = div().flex_none().text_color(p.text.muted.hsla()).child(self.key);
+        let (row, key) = if self.stacked { (v_flex().gap(px(s.xxs)), key.text_size(px(t.xs))) } else { (h_flex().items_start().gap(px(s.md)), key.w(px(112.))) };
+        // (in a column its share of the length is its height, which is its own)
+        row.w_full().py(px(s.xs)).text_size(px(t.sm)).child(key).child(
+            div()
+                .map(|this| if self.stacked { this.w_full() } else { this.flex_1() })
+                .min_w_0()
+                .text_color(p.text.primary.hsla())
+                .when(self.mono, |this| this.font_family(t.mono_family.clone()))
+                .child(self.value),
+        )
     }
 }
 

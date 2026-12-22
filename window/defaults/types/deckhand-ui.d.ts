@@ -556,7 +556,7 @@ declare module "deckhand-ui" {
      */
     variant(variant: "primary" | "secondary" | "ghost" | "danger" | "subtle"): ButtonElement;
     /**
-     * Its height: 20, 24 (`md`, as it comes) or 32 px.
+     * Its height: 24, 28 (`md`, as it comes) or 34 px.
      */
     size(size: "sm" | "md" | "lg"): ButtonElement;
     /**
@@ -617,7 +617,7 @@ declare module "deckhand-ui" {
      */
     variant(variant: "primary" | "secondary" | "ghost" | "danger" | "subtle"): IconButtonElement;
     /**
-     * Its height: 20, 24 (`md`, as it comes) or 32 px.
+     * Its height: 24, 28 (`md`, as it comes) or 34 px.
      */
     size(size: "sm" | "md" | "lg"): IconButtonElement;
     /**
@@ -780,7 +780,7 @@ declare module "deckhand-ui" {
      */
     label(label: string): InputElement;
     /**
-     * Its height: 20, 24 (`md`, as it comes) or 32 px.
+     * Its height: 24, 28 (`md`, as it comes) or 34 px.
      */
     size(size: "sm" | "md" | "lg"): InputElement;
     /**
@@ -845,7 +845,7 @@ declare module "deckhand-ui" {
      */
     label(label: string): SearchInputElement;
     /**
-     * Its height: 20, 24 (`md`, as it comes) or 32 px.
+     * Its height: 24, 28 (`md`, as it comes) or 34 px.
      */
     size(size: "sm" | "md" | "lg"): SearchInputElement;
     /**
@@ -959,7 +959,7 @@ declare module "deckhand-ui" {
      */
     label(label: string): SelectElement;
     /**
-     * Its height: 20, 24 (`md`, as it comes) or 32 px.
+     * Its height: 24, 28 (`md`, as it comes) or 34 px.
      */
     size(size: "sm" | "md" | "lg"): SelectElement;
     /**
@@ -1520,11 +1520,15 @@ declare module "deckhand-ui" {
   /**
    * A fact: its name, then its value.
    */
-  export type KeyValueRowElement = Omit<NativeElement, "mono" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type KeyValueRowElement = Omit<NativeElement, "mono" | "stacked" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Sets the value in the code font.
      */
     mono(on?: boolean): KeyValueRowElement;
+    /**
+     * Puts the name over the value: for a narrow column.
+     */
+    stacked(on?: boolean): KeyValueRowElement;
     /**
      * Not available on this component: `KeyValueRow` does not declare `disabled`, and the runtime refuses it.
      */

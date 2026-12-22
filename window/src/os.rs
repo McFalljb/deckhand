@@ -111,6 +111,14 @@ impl Machine {
         self.quiet
     }
 
+    /// The system's own wish for less motion. (GPUI does not say it.)
+    pub fn reduces_motion(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return !self.quiet && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        #[cfg(not(target_os = "macos"))]
+        return false;
+    }
+
     #[cfg(target_os = "macos")]
     fn board(&self) -> Retained<NSPasteboard> {
         if self.quiet { self.own_board.get_or_init(NSPasteboard::pasteboardWithUniqueName).clone() } else { NSPasteboard::generalPasteboard() }

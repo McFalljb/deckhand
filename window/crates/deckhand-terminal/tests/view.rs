@@ -11,7 +11,7 @@ use deckhand_terminal::links::LinkTarget;
 use deckhand_terminal::search::Query;
 use deckhand_terminal::snapshot::{self, GHOSTSNP, SnapshotMeta};
 use deckhand_terminal::view::HIDDEN_DETACH;
-use deckhand_terminal::{Look, Outgoing, StreamState, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView};
+use deckhand_terminal::{Outgoing, StreamState, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView};
 use deckhand_wire::{Frame, Kind};
 use ghostty_sys::{Rgb, Terminal};
 use gpui_kit::prelude::*;
@@ -44,11 +44,11 @@ impl Desk {
         let font = TermFont { family: "Menlo".into(), fallbacks: vec![], ..TermFont::default() };
         let sent = Rc::new(RefCell::new(Vec::new()));
         let events = Rc::new(RefCell::new(Vec::new()));
-        // cells of Menlo 13: measured in a throwaway window
+        // cells of Menlo 14: measured in a throwaway window
         let probe = cx.open_window(size(px(10.0), px(10.0)), |_, cx| cx.new(|_| gpui_kit::Empty)).unwrap();
         let metrics = cx.update_window(probe.into(), |_, window, _| Metrics::of(&font, window)).unwrap();
         let pane = size(metrics.cell_w * f32::from(cols) + px(2.0 * PAD), metrics.cell_h * f32::from(rows) + px(2.0 * PAD));
-        let (out, options) = (sent.clone(), TerminalOptions { font, padding: px(PAD), palette: TermPalette::of(Look::Graphite, false), ..TerminalOptions::default() });
+        let (out, options) = (sent.clone(), TerminalOptions { font, padding: px(PAD), ..TerminalOptions::default() });
         let window = cx.open_window(pane, |window, cx| cx.new(|cx| TerminalView::new(7, options, move |o| out.borrow_mut().push(o), window, cx).unwrap())).unwrap();
         let view = cx.update(|cx| window.entity(cx).unwrap());
         let seen = events.clone();
@@ -235,7 +235,7 @@ fn draws_cells_in_their_colors() {
          \x1b[2mfaint\x1b[0m \x1b[3mitalic\x1b[0m \x1b[1mbold\x1b[0m \x1b[8mhidden\x1b[0m ->\r\n"
             .as_bytes(),
     );
-    let palette = TermPalette::of(Look::Graphite, false);
+    let palette = TermPalette::default();
     let p = d.picture();
     p.save("cells.png");
     assert_color(p.at(-0.5, -0.2), palette.bg);
@@ -265,7 +265,7 @@ fn draws_cells_in_their_colors() {
 #[test]
 fn draws_the_cursor_selection_and_matches() {
     let mut d = Desk::new(20, 5, b"abc def abc\x1b[1;1H\x1b[2 q");
-    let palette = TermPalette::of(Look::Graphite, false);
+    let palette = TermPalette::default();
     let p = d.picture();
     p.save("cursor.png");
     assert_color(p.at(0.05, 0.05), palette.cursor);
@@ -370,7 +370,7 @@ fn the_cursors_text_follows_the_font() {
 #[test]
 fn colors_follow_the_look() {
     let mut d = Desk::new(20, 4, b"\x1b[31mxx\x1b[41m  ");
-    let light = TermPalette::of(Look::Warm, true);
+    let light = TermPalette::of(&deckhand_kit::ThemeRegistry::builtin().get("warm").unwrap().light);
     let to = light.clone();
     d.with(|v, _, cx| v.set_palette(to, cx));
     let p = d.picture();
@@ -993,6 +993,49 @@ fn searches_are_on_the_apps_clock() {
     assert_eq!(matches(&mut d), (2, false));
 }
 
+/// A font that is not here, or is no code font, is drawn in one that is: its cells are all as wide, and
+/// bold and italic are faces of their own.
+#[test]
+fn a_font_that_is_not_there_is_never_a_proportional_one() {
+    let mut d = Desk::new(20, 4, b"iiii MMMM\r\n\x1b[1miiii\x1b[0m \x1b[3miiii\x1b[0m");
+    for family in ["No Such Mono", "Helvetica"] {
+        let font = TermFont { family: family.into(), ..TermFont::default() };
+        let drawn = d.with(|v, window, cx| {
+            v.set_font(font.clone(), cx);
+            Metrics::of(&font, window).font()
+        });
+        assert_ne!(drawn.family, family);
+        d.metrics = d.with(|_, window, _| Metrics::of(&TermFont { family: drawn.family.clone(), ..TermFont::default() }, window));
+        let p = d.picture();
+        let cell = |col: u32, row: u32| {
+            let (x, y) = ((p.pad + col as f32 * p.cell.0) as u32, (p.pad + row as f32 * p.cell.1) as u32);
+            image::imageops::crop_imm(&p.image, x, y, p.cell.0 as u32, p.cell.1 as u32).to_image()
+        };
+        assert!(cell(0, 0) == cell(3, 0), "{}: each i on its cell", drawn.family);
+        assert!(cell(0, 0) != cell(0, 1) && cell(0, 0) != cell(6, 1) && cell(0, 1) != cell(6, 1), "{}: regular, bold and italic", drawn.family);
+    }
+}
+
+#[test]
+fn a_copy_shines_unless_motion_is_reduced() {
+    let mut d = Desk::new(30, 4, b"hello-world foo.bar");
+    let none = Modifiers::none();
+    d.down(MouseButton::Left, (14.0, 0.0), none, 3);
+    d.up(MouseButton::Left, (14.0, 0.0), none);
+    for reduced in [true, false] {
+        d.cx.update(|cx| cx.set_reduce_motion(reduced));
+        let before = d.picture().image;
+        assert!(d.with(|v, _, cx| v.copy(cx)));
+        let mut after = |ms| {
+            d.cx.advance_clock(Duration::from_millis(ms));
+            d.with(|_, _, cx| cx.notify()); // (a headless window has no next frame of its own)
+            d.picture().image
+        };
+        assert_eq!(after(125) == before, reduced, "reduced: {reduced}");
+        assert!(after(1000) == before);
+    }
+}
+
 #[test]
 fn the_grid_follows_the_pane() {
     let mut d = Desk::new(40, 10, b"");
@@ -1012,7 +1055,7 @@ fn the_grid_follows_the_pane() {
     assert!(matches!(first[..], [(19..=21, 4..=6)]), "{first:?}");
     // again within the throttle: asked for once, when it is over
     bigger(&mut d, 20.0);
-    bigger(&mut d, 13.0);
+    bigger(&mut d, 14.0);
     assert_eq!(sizes(&mut d), []);
     d.cx.advance_clock(Duration::from_millis(120));
     d.draw();

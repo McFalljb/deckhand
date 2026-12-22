@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use deckhand_terminal::snapshot::{self, GHOSTSNP, SnapshotMeta, VT};
 use deckhand_terminal::stream::CREDIT;
-use deckhand_terminal::{Look, Outgoing, StreamState, TermPalette, TermStream};
+use deckhand_terminal::{Outgoing, StreamState, TermPalette, TermStream};
 use deckhand_wire::{Frame, Kind};
 use ghostty_sys::{Point, PointSpace, Terminal};
 use serde_json::{Value, json};
@@ -75,7 +75,7 @@ fn assert_same(a: &mut Terminal, b: &mut Terminal, what: &str) {
 }
 
 fn palette() -> TermPalette {
-    TermPalette::of(Look::Graphite, false)
+    TermPalette::default()
 }
 
 fn core_terminal(cols: u16, rows: u16) -> Terminal {

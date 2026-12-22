@@ -31,8 +31,12 @@ fn aria_label() -> MethodDescriptor {
     method("label", "What a screen reader calls it. An input without one uses its placeholder.", vec![text("label")])
 }
 
+fn stacks() -> Vec<MethodDescriptor> {
+    vec![switch("mono", "Sets the value in the code font."), switch("stacked", "Puts the name over the value: for a narrow column.")]
+}
+
 fn size() -> MethodDescriptor {
-    method("size", "Its height: 20, 24 (`md`, as it comes) or 32 px.", vec![one_of("size", SIZES)])
+    method("size", "Its height: 24, 28 (`md`, as it comes) or 34 px.", vec![one_of("size", SIZES)])
 }
 
 fn spacing_methods() -> Vec<MethodDescriptor> {
@@ -242,7 +246,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
         component("Card", "A raised box for one thing: a column with a border.", vec![], spacing_methods(), |built| {
             boxed(built, |_, cx| {
                 let (p, s) = (cx.kit().palette(), cx.kit().spacing());
-                v_flex().p(px(s.md)).gap(px(s.sm)).rounded(cx.kit().radius_lg()).border_1().border_color(p.border.default.hsla()).bg(p.bg.panel.hsla())
+                v_flex().p(px(s.md)).gap(px(s.sm)).rounded(cx.kit().radius_lg()).border_1().border_color(p.border.default.hsla()).bg(p.bg.elevated.hsla())
             })
         }),
         component(
@@ -399,9 +403,10 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             let (text, id) = (built.arg_text(0), built.request.element_id().clone());
             built.finish(div().id(id).tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)))
         }),
-        component("KeyValueRow", "A fact: its name, then its value.", vec![text("key"), text("value")], vec![switch("mono", "Sets the value in the code font.")], |built| {
+        component("KeyValueRow", "A fact: its name, then its value.", vec![text("key"), text("value")], stacks(), |built| {
             let this = KeyValueRow::new(built.arg_text(0), built.arg_text(1));
             let this = if built.on("mono") { this.mono() } else { this };
+            let this = if built.on("stacked") { this.stacked() } else { this };
             built.finish_in_box(this)
         }),
     ];

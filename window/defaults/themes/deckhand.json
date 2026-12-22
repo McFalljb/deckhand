@@ -21,10 +21,10 @@
     "mono_family": "Menlo",
     "xs": 11,
     "sm": 12,
-    "md": 13,
-    "lg": 15,
-    "xl": 18,
-    "mono": 13,
+    "md": 14,
+    "lg": 16,
+    "xl": 19,
+    "mono": 14,
     "line_height": 1.45
   },
   "dark": {
@@ -32,7 +32,7 @@
       "base": "#111419",
       "panel": "#161b22",
       "elevated": "#1e252f",
-      "subtle": "#26303c",
+      "subtle": "#232c37",
       "input": "#181e26",
       "hover": "#dbe7ff0d",
       "active": "#dbe7ff17",
@@ -40,9 +40,9 @@
       "overlay": "#05070a99"
     },
     "text": {
-      "primary": "#e9eef6",
-      "secondary": "#cfd7e3",
-      "muted": "#c0c9d6",
+      "primary": "#e6ebf3",
+      "secondary": "#b7c4d6",
+      "muted": "#a0adbf",
       "link": "#7fd6de",
       "on_accent": "#1b1305"
     },
@@ -56,7 +56,7 @@
       "primary": "#e0a84a",
       "hover": "#e9b55e",
       "active": "#cf983b",
-      "subtle": "#e0a84a33",
+      "subtle": "#e0a84a29",
       "text": "#f1cb8a",
       "secondary": "#77d6de"
     },
@@ -75,7 +75,7 @@
       "on_danger": "#ffffff"
     },
     "selection": {
-      "background": "#52c4cf38"
+      "background": "#52c4cf28"
     },
     "syntax": {
       "keyword": "#c3b3ff",
@@ -94,7 +94,7 @@
       "fg": "#dde3ec",
       "bg": "#111419",
       "cursor": "#e6ebf3",
-      "selection": "#98c3ff27",
+      "selection": "#1f2b3d",
       "ansi": [
         "#161b24", "#e5737a", "#7bdcc0", "#efbf7c", "#98c3ff", "#c1b0ff", "#6fc8d8", "#c8cdd6",
         "#5a6170", "#f08a90", "#a0e8d2", "#f5d3a3", "#b8d6ff", "#d6caff", "#93d9e5", "#eef1f6"
@@ -168,7 +168,7 @@
       "fg": "#262b33",
       "bg": "#ffffff",
       "cursor": "#111827",
-      "selection": "#2563eb20",
+      "selection": "#d5e2f7",
       "ansi": [
         "#262b33", "#b8352a", "#1b7346", "#865c00", "#2563eb", "#7a3fb8", "#0b6a80", "#d4d8df",
         "#6b7484", "#c7392b", "#21804d", "#966600", "#386acf", "#8849bf", "#0c7991", "#f6f7f9"

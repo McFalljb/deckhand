@@ -930,6 +930,28 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// Code is as large as the theme on screen has it, in an editor and in Markdown's source alike.
+#[test]
+fn code_follows_the_themes_size_while_it_is_open() {
+    let mut desk = Desk::new(Core::new("one\ntwo\nthree\n"));
+    let (editor, _) = desk.editor("/p/a.txt");
+    let doc = desk.document("/p/readme.md", 1);
+    let (markdown, _) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
+    desk.settle();
+    desk.on(markdown, |w, cx| w.click("source", cx));
+    let mut ink = |window, points: f32| {
+        desk.on(window, |_, cx| gpui_kit::component::Theme::update(cx, |theme| theme.mono_font_size = px(points)));
+        desk.on(window, |_, _| {});
+        let shot = desk.cx.capture_screenshot(window).unwrap();
+        let ground = *shot.get_pixel(shot.width() - 40, shot.height() - 40);
+        shot.pixels().filter(|p| (0..3).any(|c| p[c].abs_diff(ground[c]) > 90)).count()
+    };
+    for window in [editor, markdown] {
+        let (small, large) = (ink(window, 12.), ink(window, 24.));
+        assert!(small > 50 && large > small * 2, "{small} {large}");
+    }
+}
+
 /// How many pixels of `color` the window shows, once it shows any.
 fn drawn(desk: &mut Desk, window: gpui_kit::AnyWindowHandle, color: [u8; 4]) -> usize {
     for _ in 0..300 {

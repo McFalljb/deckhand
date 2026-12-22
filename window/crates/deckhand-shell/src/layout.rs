@@ -37,6 +37,8 @@ pub struct Node {
     /// Shown only while this is true: a view's field (`desk.left_open`) or the window's own
     /// (`ui.ide_open`), `!` before it for the opposite.
     when: Option<String>,
+    /// It stays there while `when` is not so, this large: the panel in it draws what fits.
+    collapsed_size: Option<f32>,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize)]
@@ -83,7 +85,20 @@ impl Node {
             }
     }
 
-    pub fn size(&self, look: &impl Fn(&str) -> Option<Value>) -> Option<f32> {
+    /// `None` with a `collapsed_size`: it is not drawn. `Some(None)`: it is as large as what is in it.
+    pub fn room(&self, look: &impl Fn(&str) -> Option<Value>) -> Option<Option<f32>> {
+        if self.shown(look) { Some(self.size(look)) } else { self.collapsed_size.map(Some) }
+    }
+
+    /// The field its size is from, that size at first, and the least and the most it may be.
+    pub fn bound(&self) -> Option<(&str, f32, [f32; 2])> {
+        match self.size.as_ref()? {
+            Size::Fixed(_) => None,
+            Size::Bound { from, default, min, max } => Some((from, *default, [*min, *max])),
+        }
+    }
+
+    fn size(&self, look: &impl Fn(&str) -> Option<Value>) -> Option<f32> {
         Some(match self.size.as_ref()? {
             Size::Fixed(size) => *size,
             Size::Bound { from, default, min, max } => look(from).and_then(|v| v.as_f64()).filter(|v| *v > 0.).map_or(*default, |v| v as f32).clamp(*min, *max),
@@ -106,6 +121,9 @@ impl Node {
         }
         if let Some(when) = &self.when {
             path(when.strip_prefix('!').unwrap_or(when))?;
+        }
+        if self.collapsed_size.is_some_and(|size| size <= 0. || self.when.is_none()) {
+            return Err("a `collapsed_size` is more than 0, and for a node with a `when`".into());
         }
         match &self.size {
             Some(Size::Fixed(size)) if *size <= 0. => return Err(format!("a size of {size}")),
@@ -221,6 +239,8 @@ mod tests {
             (json!({"slot": "work", "size": 0}), "size"),
             (json!({"slot": "work", "size": {"from": "a.b", "default": 5, "min": 10, "max": 20}}), "min"),
             (json!({"slot": "work", "widht": 1}), "widht"),
+            (json!({"slot": "work", "collapsed_size": 48}), "collapsed_size"),
+            (json!({"slot": "work", "when": "a.b", "collapsed_size": 0}), "collapsed_size"),
         ] {
             let error = Layout::parse(&json!({"name": "main", "root": root}).to_string()).unwrap_err();
             assert!(error.contains(why), "{root}: {error}");
@@ -238,6 +258,18 @@ mod tests {
         for (given, want) in [(json!(null), 250.), (json!(0), 250.), (json!(50), 200.), (json!(280), 280.), (json!(9000), 300.)] {
             assert_eq!(node.size(&with(json!({"desk.w": given}))), Some(want));
         }
+    }
+
+    #[test]
+    fn a_node_is_gone_or_collapsed_while_its_field_is_not_so() {
+        let node = |more: Value| -> Node {
+            let mut node = json!({"slot": "sidebar", "when": "desk.left_open", "size": 280});
+            node.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(node).unwrap()
+        };
+        let open = |is: bool| move |_: &str| Some(Value::Bool(is));
+        assert_eq!([true, false].map(|is| node(json!({})).room(&open(is))), [Some(Some(280.)), None]);
+        assert_eq!([true, false].map(|is| node(json!({"collapsed_size": 48})).room(&open(is))), [Some(Some(280.)), Some(Some(48.))]);
     }
 
     #[test]

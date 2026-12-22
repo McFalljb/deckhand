@@ -3,7 +3,7 @@
 // empty and takes no space.
 
 import { View } from "gpui-kit";
-import { Button, Divider, Icon, IconButton, Row, Stack, Text } from "deckhand-ui";
+import { Button, Divider, Icon, IconButton, Panel, Row, Stack, Text } from "deckhand-ui";
 import { command, run, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 
@@ -59,7 +59,7 @@ export default class UpdateBar extends View {
   }
 
   line({ tone, icon, title, detail = "" }, actions) {
-    return Stack.new()
+    return Panel.new()
       .child(
         Row.new()
           .spacing("sm")
@@ -92,7 +92,7 @@ export default class UpdateBar extends View {
     const version = `Deckhand ${latest ?? ""}`.trim();
     if (phase === "downloading") return [this.line({ tone: "info", icon: "arrow-down", title: `Downloading ${version}…` }, [])];
     if (dismissed || !(offered || phase === "ready")) return [];
-    const later = this.does("update_later", "Dismiss", "ghost").tooltip("Hide this until the next offer");
+    const later = this.does("update_later", "Later", "ghost").tooltip("Hide this until the next offer");
     if (phase === "ready") {
       const install = this.does("update_install", "Restart to Update", "primary");
       if (can_install === false) install.disabled(true);

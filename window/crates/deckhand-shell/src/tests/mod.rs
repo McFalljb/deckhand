@@ -1,5 +1,6 @@
 //! The shell in a headless window, over the shipped `lib/`, layout and keys and a test's own panels.
 
+mod columns;
 mod components;
 mod conformance;
 mod isolation;
@@ -13,7 +14,7 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, IntoElement as _, NoopTextSystem, ParentElement as _, Styled as _, Window, WindowBounds,
     WindowOptions, div, px, size,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 use crate::{provider::Pane, *};
@@ -108,10 +109,14 @@ impl Rig {
         let host = Rc::new(FakeWindow::default());
         let (events, told, api) = (Rc::<RefCell<Vec<ShellEvent>>>::default(), Rc::<RefCell<Option<Entity<Shell>>>>::default(), host.clone());
         let (log, made) = (events.clone(), told.clone());
-        let opening = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             deckhand_kit::init(cx);
             crate::init(cx);
+            // the theme names the system's font once this update is done: a change, for a panel drawn before it
+            cx.new(|_| ()).update(cx, |_, _| ());
+        });
+        let opening = cx.update(|cx| {
             let bounds = Bounds { origin: Default::default(), size: size(px(1200.), px(800.)) };
             let options_ = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
             gpui_kit::open_window(options_, cx, move |window, cx| {

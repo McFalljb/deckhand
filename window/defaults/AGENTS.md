@@ -62,7 +62,7 @@ space.
         "row": [
           { "slot": "inspector", "when": "desk.right_open", "size": 320 },
           { "slot": "work", "grow": true },
-          { "slot": "sidebar", "when": "desk.left_open", "size": { "from": "desk.left_width", "default": 280, "min": 200, "max": 560 } }
+          { "slot": "sidebar", "when": "desk.left_open", "size": { "from": "desk.left_width", "default": 280, "min": 200, "max": 480 }, "collapsed_size": 48 }
         ]
       },
       { "slot": "status_bar" }
@@ -75,6 +75,12 @@ space.
 - `grow`: takes the space that is left. `size`: that many pixels, or a field that has the number.
 - `when`: there only while the field is true; `!` before it turns that around. A field is one of a
   slice of the store (`desk.left_open`) or of the window's own (`ui.ide_open`).
+- `collapsed_size`: with a `when`, the slot stays while the field is not true, that many pixels wide.
+  Its panel is still drawn and has to fit: the shipped sidebar is 48 wide while `desk.left_open` is
+  false, and draws a slim rail when it reads that field.
+- Columns of a row have a thin line between them. One whose `size` is from `desk.left_width`,
+  `desk.right_width` or a `ui.` field is resized by dragging its edge; a double click there sets
+  `default` again. The one with `grow` keeps 360 pixels: in a small window the others get narrower.
 - `layers`: slots over the whole window, the last on top. Keep `overlays`: dialogs are in it.
 
 ## Panels

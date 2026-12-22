@@ -8,11 +8,11 @@ use std::{
     time::Duration,
 };
 
-use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, ThemeAppearance, ThemeRegistry, apply_theme};
+use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TextSize, ThemeAppearance, ThemeRegistry, apply_theme};
 use deckhand_wire::ViewStore;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, EntityId, EventEmitter, IntoElement, ParentElement, Pixels, Render, SharedString, StyleRefinement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_shell::{ScriptView, anyhow};
 use serde_json::{Map, Value, json};
@@ -25,9 +25,14 @@ use crate::{
     layout::{self, Kind, Layout, Manifest, Node},
     provider::{Failure, Link, Pane, Provider, Sources, own_sources},
     surface::{HostApi, Marked},
-    trust::{Origin, Trust},
+    trust::{Origin, Request, Trust},
     views::{self, BundledOnly, ViewMessage},
 };
+
+/// The least the column that grows is drawn at: the others get narrower first.
+const GROW_MIN: f32 = 360.;
+/// How wide the place is that takes hold of a column's edge. The line between two columns is in it.
+const GRIP: f32 = 5.;
 
 /// Longer than an editor takes to replace a file, shorter than anyone waits.
 const SETTLE: Duration = Duration::from_millis(60);
@@ -83,9 +88,23 @@ struct Pending {
     mods: Option<Value>,
 }
 
+/// The field of the column whose edge the pointer drags.
+struct ColumnDrag(String);
+
+/// A column's width that the user set by its edge, until the field it is from says one.
+struct Dragged {
+    from: String,
+    width: f32,
+    /// What the field said meanwhile.
+    was: Option<Value>,
+    held: bool,
+}
+
 /// See the module's documentation. One per window.
 pub struct Shell {
     options: ShellOptions,
+    api: Rc<dyn HostApi>,
+    dragged: Option<Dragged>,
     link: Rc<Link>,
     overlays: Entity<Overlays>,
     views: ViewStore,
@@ -131,7 +150,7 @@ impl Shell {
         shipped("keys.json")?;
         let keys = Keys::parse(key_sources(&defaults)).map_err(|why| anyhow::anyhow!("keys.json: {why}"))?;
 
-        let link = Link::new(host);
+        let link = Link::new(host.clone());
         link.window.set(Some(window.window_handle()));
         let bundled = Provider::new(Trust::Bundled, &defaults, &link)?;
         let overlays = cx.new(Overlays::new);
@@ -144,6 +163,8 @@ impl Shell {
             cx.observe_global::<OpenSelects>(|_, cx| cx.notify()).detach();
             let mut this = Self {
                 options,
+                api: host,
+                dragged: None,
                 link,
                 overlays,
                 views: ViewStore::new(),
@@ -264,6 +285,9 @@ impl Shell {
     /// Draws the layout again when a field it names is another one, and tells who observes this of a page
     /// that came or went. The panels draw themselves.
     fn follow_layout(&mut self, cx: &mut Context<Self>) {
+        if self.dragged.as_ref().is_some_and(|d| !d.held && d.was != self.look(&d.from)) {
+            self.dragged = None;
+        }
         let (fields, page) = (self.fields(), self.page_open());
         if std::mem::replace(&mut self.page, page) != page {
             cx.notify();
@@ -292,7 +316,7 @@ impl Shell {
         }
     }
 
-    /// The look the settings name, in the appearance they or the system ask for.
+    /// The look the settings name, in the appearance they or the system ask for and the user's sizes.
     fn follow_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = self.views.get("settings") else { return };
         let appearance = match settings.value["appearance"].as_str() {
@@ -303,6 +327,9 @@ impl Shell {
                 _ => ThemeAppearance::Dark,
             },
         };
+        let sizes = (settings.value["text_size"].as_str().map_or_else(TextSize::default, TextSize::from_name), settings.value["term_text_pt"].as_f64().unwrap_or(0.) as f32);
+        let still = settings.value["reduce_motion"] == true;
+        deckhand_kit::set_preferences(|p| ((p.text_size, p.code_size), p.reduce_motion) = (sizes, still), cx);
         let name = settings.value["theme"].as_str().unwrap_or(deckhand_kit::DEFAULT_THEME);
         let wanted = cx.global::<ThemeRegistry>().get(name).cloned();
         let now = cx.kit();
@@ -775,29 +802,104 @@ impl Shell {
 
     // ---- drawing ----
 
-    fn draw(&self, node: &Node, in_row: bool, cx: &App) -> Option<AnyElement> {
+    /// `row`: the side of it that is dragged when it is in one, the side of the column that grows.
+    fn draw(&self, node: &Node, row: Option<Side>, cx: &Context<Self>) -> Option<AnyElement> {
         let look = |path: &str| self.look(path);
-        if !node.shown(&look) {
-            return None;
-        }
-        let size = node.size(&look);
-        let content = self.content(node, size.is_some() || node.grow, cx)?;
-        let this = div().relative().min_w_0().min_h_0().child(content).map(|this| if node.grow { this.flex_1() } else { this.flex_none() });
-        let this = match (size, in_row) {
+        let size = node.room(&look)?;
+        let resized = row.zip(node.bound()).filter(|(_, (from, ..))| node.shown(&look) && resizes(from));
+        let size = match (&self.dragged, resized) {
+            (Some(dragged), Some((_, (from, ..)))) if dragged.from == from => Some(dragged.width),
+            _ => size,
+        };
+        let fixed = size.is_some() || node.grow;
+        let content = self.content(node, fixed, cx)?;
+        // (what does not fit in a column is not drawn over the one beside it)
+        let content = if fixed && row.is_some() { div().size_full().overflow_hidden().child(content).into_any_element() } else { content };
+        let this = div().relative().min_w_0().min_h_0().child(content);
+        let this = match (node.grow, row) {
+            (true, Some(_)) => this.flex_1().min_w(px(GROW_MIN)),
+            (true, None) => this.flex_1(),
+            // (in a small window the columns give way to the one that grows)
+            (false, Some(_)) if resized.is_some() => this.flex_grow_0().flex_shrink(1.),
+            (false, _) => this.flex_none(),
+        };
+        let this = match (size, row.is_some()) {
             (Some(size), true) => this.w(px(size)).h_full(),
             (Some(size), false) => this.h(px(size)).w_full(),
             (None, true) => this.h_full(),
             (None, false) => this.w_full(),
         };
-        Some(this.into_any_element())
+        let Some((side, bound)) = resized else { return Some(this.into_any_element()) };
+        Some(self.resizable(this, side, bound, cx).into_any_element())
+    }
+
+    /// `column` with a grip on its `side`: dragged, its width follows; clicked twice, it is as at first.
+    fn resizable(&self, column: Div, side: Side, (from, default, [min, max]): (&str, f32, [f32; 2]), cx: &Context<Self>) -> Div {
+        let from = from.to_string();
+        let (own, reset) = (from.clone(), from.clone());
+        let grip = div()
+            .id(SharedString::from(format!("resize:{from}")))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(GRIP))
+            .map(|this| if side == Side::Right { this.right(px(-1.)) } else { this.left(px(-1.)) })
+            .cursor_col_resize()
+            .occlude()
+            .on_drag(ColumnDrag(from), |_, _, _, cx| cx.new(|_| Empty))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if event.click_count == 2 {
+                        this.drag_to(&reset, default, cx);
+                        this.let_go(cx);
+                    }
+                }),
+            )
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.let_go(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.let_go(cx)));
+        let moved = cx.listener(move |this, event: &DragMoveEvent<ColumnDrag>, _, cx| {
+            if event.drag(cx).0 == own {
+                let x = event.event.position.x;
+                let width = if side == Side::Right { x - event.bounds.left() } else { event.bounds.right() - x };
+                this.drag_to(&own, f32::from(width).round().clamp(min, max), cx);
+            }
+        });
+        column.on_drag_move(moved).child(grip)
+    }
+
+    fn drag_to(&mut self, from: &str, width: f32, cx: &mut Context<Self>) {
+        self.dragged = Some(Dragged { from: from.into(), width, was: self.look(from), held: true });
+        cx.notify();
+    }
+
+    /// The width it was dragged to is kept: by the core, or in the window's own state.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        let Some(dragged) = self.dragged.as_mut().filter(|d| d.held) else { return };
+        dragged.held = false;
+        let (from, width) = (dragged.from.clone(), dragged.width);
+        let was = self.look(&from);
+        self.dragged.as_mut().expect("it was there").was = was;
+        match from.split_once('.') {
+            Some(("ui", field)) => self.set_ui(Map::from_iter([(field.into(), width.into())]), cx),
+            // (nobody waits for its result: no script's request is 0)
+            Some((_, field)) => self.api.clone().send(0, Request::Ui { origin: Origin::Bundled, command: json!({ "type": "set_layout", field: width }) }, cx),
+            None => {}
+        }
     }
 
     /// What is in `node`, as large as the place it is given.
-    fn content(&self, node: &Node, fixed: bool, cx: &App) -> Option<AnyElement> {
+    fn content(&self, node: &Node, fixed: bool, cx: &Context<Self>) -> Option<AnyElement> {
         Some(match node.kind() {
             Kind::Slot(slot) => self.slot(slot, fixed)?,
-            Kind::Row(nodes) => div().size_full().flex().flex_row().children(nodes.iter().filter_map(|node| self.draw(node, true, cx))).into_any_element(),
-            Kind::Column(nodes) => div().size_full().flex().flex_col().children(nodes.iter().filter_map(|node| self.draw(node, false, cx))).into_any_element(),
+            Kind::Row(nodes) => {
+                let line = || div().flex_none().w(px(1.)).h_full().bg(cx.kit().palette().border.subtle.hsla()).into_any_element();
+                let grows = nodes.iter().position(|node| node.grow).unwrap_or(nodes.len());
+                let columns = nodes.iter().enumerate().filter_map(|(i, node)| self.draw(node, Some(if i < grows { Side::Right } else { Side::Left }), cx));
+                let lined = columns.enumerate().flat_map(|(i, column)| (i > 0).then(line).into_iter().chain([column]));
+                div().size_full().flex().flex_row().children(lined).into_any_element()
+            }
+            Kind::Column(nodes) => div().size_full().flex().flex_col().children(nodes.iter().filter_map(|node| self.draw(node, None, cx))).into_any_element(),
         })
     }
 
@@ -853,6 +955,17 @@ impl Render for Shell {
         });
         div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// Whether a column's width can be set where it is read: by `set_layout`, or in the window's own state.
+fn resizes(from: &str) -> bool {
+    from.starts_with("ui.") || matches!(from, "desk.left_width" | "desk.right_width")
 }
 
 pub(crate) fn key_sources(files: &Sources) -> impl Iterator<Item = &str> {

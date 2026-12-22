@@ -26,6 +26,7 @@ pub fn hsla(c: Rgb) -> Hsla {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TermFont {
+    /// one that is not installed, or is proportional, is drawn in the first code font that is there
     pub family: SharedString,
     /// tried in order for what the family lacks, before the system's own
     pub fallbacks: Vec<String>,
@@ -39,9 +40,9 @@ pub struct TermFont {
 impl Default for TermFont {
     fn default() -> Self {
         Self {
-            family: "JetBrains Mono".into(),
+            family: "JetBrains Mono".into(), // (or what `Metrics::of` finds for it)
             fallbacks: if cfg!(target_os = "macos") { vec!["Menlo".into()] } else { vec!["DejaVu Sans Mono".into()] },
-            size: px(13.0),
+            size: px(14.0), // TYPE_CODE_PX (src/core/theme_core.odin)
             line_height: 1.0,
             ligatures: false,
         }
@@ -68,8 +69,9 @@ pub struct Metrics {
 impl Metrics {
     pub fn of(font: &TermFont, window: &Window) -> Self {
         let scale = window.scale_factor();
+        let family = deckhand_kit::installed_mono(&font.family, window.text_system());
         let face = |weight, style| Font {
-            family: font.family.clone(),
+            family: family.clone(),
             features: if font.ligatures { FontFeatures::default() } else { FontFeatures::disable_ligatures() },
             fallbacks: (!font.fallbacks.is_empty()).then(|| FontFallbacks::from_fonts(font.fallbacks.clone())),
             weight,

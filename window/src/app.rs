@@ -33,7 +33,7 @@ use gpui_kit::{AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, Headless
 use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
-use crate::host::{self, Host, Now, Places, ProjectFiles};
+use crate::host::{self, Host, Now, Places, ProjectFiles, UserFiles};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
@@ -276,6 +276,8 @@ enum Does {
     Match(bool),
     Close,
     Gallery,
+    /// the file of the user's that this action is for opens, once the disk said where it is
+    UserFile(String),
 }
 
 /// The window's state beside what it shows. Its root view, the [`ProtectedHostLayer`] around the
@@ -303,8 +305,6 @@ pub struct DeckhandApp {
     places: Option<Rc<Places>>,
     /// the tab that got the keyboard last because the core said so
     focused: u64,
-    /// the look the terminals have
-    look: Option<(SharedString, ThemeAppearance)>,
     /// the core's `pending_confirmations`, whole: the prompts show them, an approval sends them back
     parked: Vec<Value>,
     /// whose script each of them is for, by its id, once a result said it. They outlive the link: the same
@@ -327,6 +327,7 @@ pub struct DeckhandApp {
     /// Counts the times `files` were looked up: only the last one's answer is taken.
     files_gen: u64,
     data_dir: Option<PathBuf>,
+    user_files: UserFiles,
     /// the user said yes to closing
     leaving: bool,
     quit_requested: bool,
@@ -407,6 +408,7 @@ impl DeckhandApp {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.window_changed(window, cx);
                 this.look_up_files(cx); // another program may have made one
+                this.follow_motion(cx);
             })
             .detach();
             cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
@@ -438,7 +440,6 @@ impl DeckhandApp {
                 ShellEvent::ScriptFailed(why) => eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message),
             })
             .detach();
-            cx.observe_global::<ActiveTheme>(Self::look_changed).detach();
             Self {
                 connection: ConnectionState::Connecting("Connecting to Deckhand's background core…".into()),
                 transport: None,
@@ -456,7 +457,6 @@ impl DeckhandApp {
                 surfaces: None,
                 places: None,
                 focused: 0,
-                look: None,
                 parked: Vec::new(),
                 askers: HashMap::new(),
                 reviewed: HashMap::new(),
@@ -468,6 +468,7 @@ impl DeckhandApp {
                 menus: false,
                 files: ProjectFiles::default(),
                 files_gen: 0,
+                user_files: UserFiles::new(&Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default()),
                 data_dir: setup.data_dir,
                 leaving: false,
                 quit_requested: false,
@@ -529,7 +530,6 @@ impl DeckhandApp {
         let places = Rc::new(Places::new(surfaces.clone(), window.is_visible()));
         self.host.set_places(places.clone());
         (self.surfaces, self.places) = (Some(surfaces), Some(places));
-        self.look_changed(cx);
     }
 
     /// The menu bar and the shortcuts are this window's from now on.
@@ -567,11 +567,18 @@ impl DeckhandApp {
     /// From now on the core's requests reach this Mac; `quiet`: for a scene script, which only hears of them.
     fn start_machine(&mut self, quiet: bool, cx: &mut Context<Self>) {
         self.machine = Machine::new(quiet);
+        self.follow_motion(cx);
         if !quiet {
             let this = cx.weak_entity();
             cx.set_app_identity(os::APP_ID, "Deckhand"); // (Linux and Windows show no notification without one)
             cx.on_system_notification_response(move |response, cx| drop(this.update(cx, |this, cx| this.notice_clicked(&response.tag, cx))));
         }
+    }
+
+    /// The system's wish for less motion, which can change only while another program has the keyboard.
+    fn follow_motion(&self, cx: &mut App) {
+        let still = self.machine.reduces_motion();
+        deckhand_kit::set_preferences(|p| p.system_reduces_motion = still, cx);
     }
 
     /// The user clicked a notification: to what it is about.
@@ -625,16 +632,6 @@ impl DeckhandApp {
 
     fn gallery_open(&self, cx: &App) -> bool {
         self.shell.read(cx).state()["ui"]["kit_gallery"] == true
-    }
-
-    /// The panels and the kit follow the settings on their own; the terminals have palettes.
-    fn look_changed(&mut self, cx: &mut Context<Self>) {
-        let (Some(surfaces), Some(active)) = (&self.surfaces, cx.try_global::<ActiveTheme>()) else { return };
-        let look = (active.theme.name.clone(), active.appearance);
-        if self.look.as_ref() != Some(&look) {
-            self.look = Some(look.clone());
-            surfaces.update(cx, |s, cx| s.apply_theme(&look.0, look.1, cx));
-        }
     }
 
     fn reset_to_shipped(&mut self, cx: &mut Context<Self>) {
@@ -703,6 +700,7 @@ impl DeckhandApp {
         match id {
             "quit" => return Some(Does::Close),
             "edit_ui" | "inspect_ui" => return Some(Does::Gallery),
+            id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
             // (nothing comes up: the preview stays, and the keyboard where it is)
             "save_file" => {
@@ -780,6 +778,16 @@ impl DeckhandApp {
             Does::Gallery => {
                 let open = !self.gallery_open(cx);
                 self.set_ui("kit_gallery", open.into(), cx);
+            }
+            Does::UserFile(id) => {
+                let atlas = self.surfaces.as_ref().map(|s| s.read(cx).atlas_folder().clone()).unwrap_or_default();
+                let files = self.user_files.clone();
+                let looked = cx.background_spawn(async move { files.path(&id, &atlas) });
+                cx.spawn(async move |this, cx| {
+                    let Some(path) = looked.await else { return };
+                    this.update(cx, |this, cx| this.act(Does::Command(this.now(cx).open_file(&path)), script, cx)).ok();
+                })
+                .detach();
             }
             Does::Prompts(_) | Does::Match(_) => {
                 let Some(surfaces) = &self.surfaces else { return };
@@ -2895,6 +2903,37 @@ mod link_tests {
     }
 
     #[test]
+    fn the_users_own_files_open_in_the_session_on_screen() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let files = UserFiles::new(&Env::fixed(false, &[("HOME", "/me")]), "/data".into());
+        desk.cx.update(|cx| desk.view.update(cx, |v, _| v.user_files = files));
+        for (id, path) in [("edit_pi_settings", "/me/.pi/agent/settings.json"), ("edit_claude_md", "/me/.claude/CLAUDE.md"), ("agent_prompt", "/data/atlas/ATLAS.md")] {
+            assert_eq!(desk.run(id), [json!({ "type": "open_file", "path": path, "session": 1 })], "{id}");
+        }
+        assert_eq!(desk.enabled(&["edit_pi_models", "agent_prompt"]), [true, true]);
+    }
+
+    #[test]
+    fn the_settings_reach_the_terminals_and_the_type() {
+        use deckhand_kit::KitThemeExt as _;
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        let mut with = |settings: Value| {
+            desk.rev += 1;
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev, "views": {"settings": settings}}).to_string()]);
+            desk.settle();
+            let terminal = desk.cx.read_entity(&desk.surfaces, |s, _| s.terminal(7).cloned()).expect("it is on screen");
+            desk.cx.update(|cx| {
+                let (t, options) = (cx.kit().typography(), terminal.read(cx).options());
+                (t.md, t.sm, f32::from(options.font.size), options.palette.is_light(), cx.reduce_motion())
+            })
+        };
+        assert_eq!(with(json!({"theme": "deckhand", "appearance": "dark"})), (14., 12., 14., false, false));
+        let large = json!({"theme": "deckhand", "appearance": "light", "text_size": "large", "term_text_pt": 20, "reduce_motion": true});
+        assert_eq!(with(large), (15., 13., 20., true, true));
+        assert_eq!(with(json!({"theme": "warm", "appearance": "dark", "text_size": "small", "term_text_pt": 0})), (12., 11., 14., false, false));
+    }
+
+    #[test]
     fn a_clicked_notification_goes_to_what_it_is_about() {
         let (mut cx, _, view) = open_app(Launch::None);
         let link = AppLink::connect(&mut cx, &view);
@@ -3889,20 +3928,21 @@ mod link_tests {
             labels.into_iter().map(|l| (l.origin, f32::from(l.panel.left()))).collect::<Vec<_>>()
         };
         let mine = |left: f32| (Origin::UserOverride, left);
-        assert_eq!(badges(&mut cx), [mine(0.0)]);
+        // (a closed sidebar is 48 wide, and a line is between the two)
+        assert_eq!(badges(&mut cx), [mine(0.0), mine(49.0)]);
         hear(&mut cx, &view, &[&desk(1, true)]);
-        assert_eq!(badges(&mut cx), [mine(0.0), mine(200.0)]);
+        assert_eq!(badges(&mut cx), [mine(0.0), mine(201.0)]);
         hear(&mut cx, &view, &[&desk(2, false)]);
-        assert_eq!(badges(&mut cx), [mine(0.0)], "the hidden panel's went");
+        assert_eq!(badges(&mut cx), [mine(0.0), mine(49.0)]);
 
         let pane =
             |cx: &mut HeadlessAppContext, on: bool| cx.update(|cx| view.read(cx).shell.clone().update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([("pane".into(), on.into())]), cx)));
         pane(&mut cx, true);
-        assert_eq!(badges(&mut cx), [(Origin::Mod("tidy".into()), 0.0), mine(0.0)]);
+        assert_eq!(badges(&mut cx), [(Origin::Mod("tidy".into()), 49.0), mine(0.0), mine(49.0)]);
         pane(&mut cx, false);
-        assert_eq!(badges(&mut cx), [mine(0.0)]);
+        assert_eq!(badges(&mut cx), [mine(0.0), mine(49.0)], "the hidden pane's went");
 
-        // the same panel in another place: its new mark outlives the old one
+        // the same panel in another place: its new mark outlives the old one, and the sidebar's goes
         std::fs::create_dir(user.path().join("layouts")).unwrap();
         std::fs::write(user.path().join("layouts/main.json"), r#"{"name":"main","root":{"row":[{"slot":"work","grow":true}]}}"#).unwrap();
         reload(&mut cx, handle, &view);
@@ -3936,7 +3976,7 @@ mod link_tests {
         cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
         draw(&mut cx, handle);
         let covered = |cx: &HeadlessAppContext| cx.read_entity(&surfaces, |s, _| s.is_covered());
-        let at = gpui_kit::point(px(40.0), px(10.0));
+        let at = gpui_kit::point(px(100.0), px(10.0)); // right of the closed sidebar
         assert!(!covered(&cx));
         click(&mut cx, handle, at);
         assert!(covered(&cx), "its list is over the page");
@@ -3954,28 +3994,28 @@ mod link_tests {
         assert!(!covered(&cx), "its panel was replaced");
     }
 
-    // The sidebar's panel is kept while it is hidden, and its dropdown is as open as it was.
+    // The inspector's panel is kept while it is hidden, and its dropdown is as open as it was.
     #[test]
-    fn a_dropdown_in_a_hidden_sidebar_covers_nothing() {
+    fn a_dropdown_in_a_hidden_inspector_covers_nothing() {
         let user = tempfile::tempdir().unwrap();
         let init = "this.pick = ui.SelectState.new(['a', 'b'], ['First', 'Second'], 'a');";
-        super::tests::fixture_view(user.path(), "side", "sidebar", init, "div().size_full().child(ui.Select.new(this.pick).w_full())");
+        super::tests::fixture_view(user.path(), "aside", "inspector", init, "div().size_full().child(ui.Select.new(this.pick).w_full())");
         let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
         let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
         // one draw, and nothing more happens
-        let sidebar = |cx: &mut HeadlessAppContext, rev: u64, open: bool| {
-            hear(cx, &view, &[&json!({"type": "view.delta", "rev": rev, "views": {"desk": {"left_open": open, "left_width": 200}}}).to_string()]);
+        let inspector = |cx: &mut HeadlessAppContext, rev: u64, open: bool| {
+            hear(cx, &view, &[&json!({"type": "view.delta", "rev": rev, "views": {"desk": {"right_open": open, "right_width": 240}}}).to_string()]);
             draw(cx, handle);
             cx.read_entity(&surfaces, |s, _| s.is_covered())
         };
-        assert!(!sidebar(&mut cx, 1, true));
-        click(&mut cx, handle, gpui_kit::point(px(40.0), px(10.0)));
+        assert!(!inspector(&mut cx, 1, true));
+        click(&mut cx, handle, gpui_kit::point(px(WINDOW_MIN.0 - 100.0), px(10.0)));
         assert!(cx.read_entity(&surfaces, |s, _| s.is_covered()), "its list is over the page");
-        assert!(sidebar(&mut cx, 2, true), "drawn again around it");
-        assert!(!sidebar(&mut cx, 3, false), "it went with the sidebar");
-        assert!(sidebar(&mut cx, 4, true), "it came back open");
-        assert!(!sidebar(&mut cx, 5, false));
+        assert!(inspector(&mut cx, 2, true), "drawn again around it");
+        assert!(!inspector(&mut cx, 3, false), "it went with the inspector");
+        assert!(inspector(&mut cx, 4, true), "it came back open");
+        assert!(!inspector(&mut cx, 5, false));
     }
 
     /// The shipped UI files without one panel.

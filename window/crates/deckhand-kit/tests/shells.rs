@@ -839,3 +839,42 @@ fn the_focus_ring_on_screen_is_the_one_the_audit_measures() {
         }
     }
 }
+
+/// Each control of every size, and a fact in both ways, as large as it is drawn.
+struct SizePage {
+    input: Entity<InputState>,
+    seen: Rc<RefCell<HashMap<String, gpui_kit::Size<Pixels>>>>,
+}
+
+impl Render for SizePage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let seen = |name: String, one: gpui_kit::AnyElement| {
+            let seen = self.seen.clone();
+            let mark = gpui_kit::canvas(move |b, _, _| drop(seen.borrow_mut().insert(name, b.size)), |_, _, _, _| {});
+            div().relative().flex_none().child(one).child(mark.absolute().inset_0().size_full())
+        };
+        let sizes = [("sm", ControlSize::Sm), ("md", ControlSize::Md), ("lg", ControlSize::Lg)].into_iter().flat_map(|(name, size)| {
+            [
+                seen(format!("button {name}"), Button::new(format!("b-{name}")).label("Run").size(size).into_any_element()),
+                seen(format!("icon {name}"), IconButton::new(format!("i-{name}"), IconName::Plus, "Close").size(size).into_any_element()),
+                seen(format!("input {name}"), Input::new(&self.input).size(size).into_any_element()),
+            ]
+        });
+        let fact = |name: &str, row: KeyValueRow| seen(name.into(), div().w(px(150.)).child(row).into_any_element());
+        div().size_full().flex().flex_col().items_start().children(sizes).child(fact("beside", KeyValueRow::new("Name", "x"))).child(fact("stacked", KeyValueRow::new("Name", "x").stacked()))
+    }
+}
+
+#[test]
+fn controls_are_24_28_and_34_high_and_a_stacked_fact_two_lines() {
+    let mut h = Harness::open(|window, cx| SizePage { input: cx.new(|cx| InputState::new(window, cx)), seen: Rc::default() });
+    h.settle();
+    let seen = h.update(|p, _, _| p.seen.borrow().clone());
+    for (name, height) in [("sm", 24.), ("md", 28.), ("lg", 34.)] {
+        for control in ["button", "icon", "input"] {
+            assert_eq!(seen[&format!("{control} {name}")].height, px(height), "{control} {name}");
+        }
+        assert_eq!(seen[&format!("icon {name}")].width, px(height), "square");
+    }
+    assert!(seen["stacked"].height > seen["beside"].height + px(10.), "{seen:?}");
+}

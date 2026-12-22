@@ -11,9 +11,11 @@
  *   or weaken what the global file enabled (a repo or an agent could write it). `ask` confirms
  *   with a UI; without one (print/json mode, subagent children) it blocks. Bad config warns once
  *   and keeps the valid rules.
- * - In read-only sessions blocks file edits and mutating bash commands (always on). A read-only
- *   session gets a private scratch folder, $TMPDIR/deckhand-scratch/<session-id> (0700), exported
- *   as DECKHAND_SCRATCH; bash may write there (lib/shell-scanner.ts).
+ * - In read-only sessions blocks file edits and mutating bash commands (always on).
+ * - Gives every session (pi tabs and subagent children, writers too) a private scratch folder
+ *   (makeScratch, 0700). Its shells get it as DECKHAND_SCRATCH and TMPDIR (scratchPrefix for bash,
+ *   scratchEnv for bash_bg and monitor); a read-only session's bash may write there
+ *   (lib/shell-scanner.ts).
  * - Redacts secret-shaped strings from tool output before the model sees it (always on).
  * - Sibling tool calls in one message (lib/tool-batch.ts, always on, even when the rules step back):
  *   a read that races a sibling bash creating its file waits and reads again; a subagent whose cwd a
@@ -32,7 +34,7 @@ import { chmodSync, closeSync, constants, fstatSync, lstatSync, lutimesSync, mkd
 import os from "node:os";
 import path from "node:path";
 // Type-only import, so the pure functions here load under plain node for test/unit.test.ts.
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP, loadedCommands, parseClaim } from "./claims.ts";
 import { isMutatingCommand, mutatingReason } from "./shell-scanner.ts";
 import { registerToolBatch } from "./tool-batch.ts";
@@ -418,16 +420,22 @@ export function markerWrite(toolName: string, input: unknown, redactedHere: bool
 	return "This would write a [REDACTED] marker into the file. Guardrails hid a secret from you when you read it, so writing the marker back would destroy the real value. Leave that part of the file as it is (edit only around it), or ask the user to change it.";
 }
 
+// The scratch folder is also its shells' TMPDIR, where programs make Unix sockets, whose whole path
+// must fit in 104 bytes. macOS's own $TMPDIR (49) with a session id under it leaves no room: a long
+// one gives way to /tmp.
+const SCRATCH_TMP_MAX = 40;
+const scratchTmp = () => (os.tmpdir().length > SCRATCH_TMP_MAX ? "/tmp" : os.tmpdir());
+
 /**
- * Makes a read-only session's private scratch folder, `<tmp>/deckhand-scratch/<session-id>`, both
- * levels mode 0700, real directories this user (`uid`) owns; a looser mode is tightened. Then
+ * Makes a session's private scratch folder, `<tmp>/deckhand-scratch/<session-id>` (in /tmp, which
+ * users share, `deckhand-scratch-<uid>/<session-id>`), both levels mode 0700, real directories this user (`uid`) owns; a looser mode is tightened. Then
  * removes this user's other session folders there not changed for 7 days (a symlink entry is left
  * alone, and removal never follows one; a live session refreshes its folder's time with each
  * command, keepScratch). undefined: it could not be made safely.
  */
-export function makeScratch(sessionId: string, tmp = os.tmpdir(), uid = process.getuid?.()): string | undefined {
+export function makeScratch(sessionId: string, tmp = scratchTmp(), uid = process.getuid?.()): string | undefined {
 	const id = sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || `pid-${process.pid}`;
-	const root = path.join(tmp, "deckhand-scratch");
+	const root = path.join(tmp, tmp === "/tmp" ? `deckhand-scratch-${uid}` : "deckhand-scratch");
 	try {
 		for (const d of [root, path.join(root, id)]) {
 			try {
@@ -456,7 +464,7 @@ export function makeScratch(sessionId: string, tmp = os.tmpdir(), uid = process.
 }
 
 /**
- * Before a read-only session's command: refreshes its scratch folder's time (so another session's
+ * Before a session's command: refreshes its scratch folder's time (so another session's
  * prune leaves it), or makes it again when it is gone. Returns the folder (or the old path if it
  * could not be made: the scanner then refuses writes there).
  */
@@ -469,6 +477,23 @@ function keepScratch(scratch: string): string {
 		if ((e as NodeJS.ErrnoException).code !== "ENOENT") return scratch;
 	}
 	return makeScratch(path.basename(scratch), path.dirname(path.dirname(scratch))) ?? scratch;
+}
+
+/** The session's scratch folder (made if needed) as its background shells' environment; {} when it could not be made. */
+export function scratchEnv(sessionId: string | undefined): Record<string, string> {
+	const dir = makeScratch(sessionId ?? "");
+	return dir ? { DECKHAND_SCRATCH: keepScratch(dir), TMPDIR: dir } : {};
+}
+
+/**
+ * The same for a `bash` call, put before its command on the same line. Not in process.env: one
+ * process may host several child sessions, each with its own folder, and pi and pi-subagents find
+ * their shared files through its TMPDIR. TMPDIR only where the folder exists (a bash tool may run
+ * its commands on another machine).
+ */
+function scratchPrefix(dir: string): string {
+	const q = `'${dir.replaceAll("'", `'\\''`)}'`;
+	return `export DECKHAND_SCRATCH=${q}; [ ! -d ${q} ] || export TMPDIR=${q}; `;
 }
 
 export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean }): (pi: ExtensionAPI) => void {
@@ -484,7 +509,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 	let yielded = "";
 	let told = false; // the step-back notice was shown
 	let redactedHere = false; // this session's redaction hid something (markerWrite)
-	let scratch: string | undefined; // read-only sessions: makeScratch's folder, also DECKHAND_SCRATCH
+	let scratch: string | undefined; // makeScratch's folder
 	pi.events.on(CAPS_CLAIM, (c) => {
 		const claim = parseClaim(c);
 		if (claim?.capability === GUARDRAILS_CAP) yielded ||= `${claim.owner} provides guardrails`;
@@ -510,12 +535,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 
 	// Show config problems at startup, not only at the first command.
 	pi.on("session_start", (_e, ctx) => {
-		if (readonly) {
-			// The bash tool's shells get process.env as it is at each call.
-			scratch = makeScratch(String(ctx.sessionManager?.getSessionId?.() ?? ""));
-			if (scratch) process.env.DECKHAND_SCRATCH = scratch;
-			else delete process.env.DECKHAND_SCRATCH;
-		}
+		scratch = makeScratch(String(ctx.sessionManager?.getSessionId?.() ?? ""));
 		pi.events.emit(CAPS_QUERY, { from: "deckhand", capabilities: [GUARDRAILS_CAP] });
 		const stands = standing();
 		if (!registered) registerCommand();
@@ -528,6 +548,16 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
+		const blocked = await gate(event, ctx);
+		// Not next to another guardrails extension, whose rules would then judge our prefix too.
+		if (!blocked && scratch && event.toolName === "bash" && (standing() || forceReadOnly)) {
+			const input = event.input as { command?: unknown };
+			input.command = scratchPrefix(scratch) + String(input.command ?? ""); // pi runs this copy; the transcript keeps the agent's
+		}
+		return blocked;
+	});
+
+	async function gate(event: ToolCallEvent, ctx: ExtensionContext): Promise<{ block: true; reason: string } | undefined> {
 		// Forced read-only entry points (extensions/guardrails/readonly.ts for read-only subagents)
 		// never yield read-only blocking to an ambient non-readonly guardrails extension.
 		if (forceReadOnly && readonly) {
@@ -558,7 +588,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 		if (event.toolName !== "bash") return undefined;
 		const reason = await checkCommand(String((event.input as { command?: unknown }).command ?? ""), readonly, ctx, scratch);
 		return reason ? { block: true, reason } : undefined;
-	});
+	}
 
 	pi.on("tool_result", async (event, ctx) => {
 		if (!standing()) return undefined;

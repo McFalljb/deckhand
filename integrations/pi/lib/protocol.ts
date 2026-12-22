@@ -239,13 +239,14 @@ export function promptRefusal(s: { dialogs: number; compacting: boolean }): stri
 	if (s.compacting) return "pi is compacting the session; retry when it is idle";
 }
 
-/** Background work a reload would kill or that will start another run: kit shells and timers, running subagents. Redacted. */
+/** Background work a reload would kill or that will start another run: kit shells, their undelivered notices and timers, running subagents. Redacted. */
 export function blockers(shells: ShellRow[], runs: Run[]): string[] {
 	const out: string[] = [];
 	for (const r of Array.isArray(shells) ? shells : []) {
 		if (!r?.id) out.push(one(r?.status));
 		else out.push(`${r.id.startsWith("wk") ? "timer" : "shell"} ${one(r.id)}: ${one(r.label)}`);
 	}
+	if ((shells as unknown as Record<symbol, unknown> | undefined)?.[SHELL_NOTICE_WAITS] === true) out.push("shell notice: not delivered yet");
 	for (const r of Array.isArray(runs) ? runs : []) if (r && runningLeaves(r)) out.push(`subagent ${one(r.label) || one(r.kind) || one(r.id) || "run"}`);
 	return out;
 }
@@ -399,6 +400,8 @@ export function supportsPeerMail(capabilities: unknown): boolean {
 }
 /** Marks the rows the bundled `shell` emits (an own property of the array: pi's event bus passes it on). */
 export const OUR_SHELL_ROWS = Symbol.for("deckhand.shell.rows");
+/** On those rows: true while a shell's notice waits to reach the agent. It starts a turn, so pi is not idle yet (blockers). */
+export const SHELL_NOTICE_WAITS = Symbol.for("deckhand.shell.notice");
 /**
  * A SHELL_ROWS_EVENT's rows to keep, or undefined to ignore it. Ours (OUR_SHELL_ROWS) always count;
  * another producer's only until ours were seen. Next to a shell with our tool names ours

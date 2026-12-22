@@ -39,6 +39,13 @@
  * `read`, `for`, `declare`, `env -u`, `${DECKHAND_SCRATCH:=...}`) or mentions IFS: such a command
  * could change what the variable expands to. Obfuscated changes (a name built at run time) are out
  * of scope, like interpreters.
+ *
+ * The folder may also be reached through a variable (`S="$DECKHAND_SCRATCH/x"; ... > "$S/y"`) or a
+ * `cd` (`cd "$DECKHAND_SCRATCH" && ... > y`), only where the scan is sure of the value (Track): set
+ * outside pipelines and compound commands; after `A && S=...` or a `cd` that may fail (any folder
+ * but the scratch root, which always exists), only to the end of that `&&` chain; never past a `cd`
+ * it cannot follow. A variable's name must appear once besides its `$S` / `${S}` uses, so nothing
+ * else in the command can set it.
  */
 
 import { lstatSync, realpathSync } from "node:fs";
@@ -84,28 +91,109 @@ function withoutScratch<T>(fn: () => T): T {
 	scratch = undefined;
 	try { return fn(); } finally { scratch = saved; }
 }
-const scanNested = (text: string, depth: number) => withoutScratch(() => scanShell(text, depth + 1));
+const scanNested = (text: string, depth: number) => withoutScratch(() => inSubshell(() => scanShell(text, depth + 1)));
 
-// "$DECKHAND_SCRATCH/any text", or $DECKHAND_SCRATCH (bare or in quotes) then plain path characters.
-const SCRATCH_VAR = /^(?:"(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})(\/[^"$`\\{}]*)?"|("?)(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})\2(\/[A-Za-z0-9._@%+=:,\/-]*)?)$/;
+/** What the scan knows at one point of the command: variables naming scratch paths, and the folder when it is one. */
+interface Known { vars: Record<string, string>; cwd?: string }
+/** How the scan follows variables and `cd` (see the header). `Known` values are replaced, never changed. */
+interface Track {
+	/** Now, within the current `&&` / `||` list. */
+	now: Known;
+	/** Whichever commands of that list ran. */
+	sure: Known;
+	/** Before that list: what holds after one that ran in the background. */
+	before: Known;
+	/** No `&&` or `||` yet in the list: its command surely runs. */
+	first: boolean;
+	/** Open compound commands: a `;` inside one does not end the list around it. */
+	open: string[];
+	/** A loop, condition, group or function was seen: nothing set from there on is followed. */
+	compound: boolean;
+}
+const NOTHING: Known = { vars: {} };
+const newTrack = (known: Known, compound = false): Track => ({ now: known, sure: known, before: known, first: true, open: [], compound });
+let track = newTrack(NOTHING);
+let whole = ""; // the command as given: where a variable's name may appear only once
+let wroteInCwd = false; // a relative path was allowed because of a followed `cd`
+/** Runs `fn` for text a subshell runs: it starts with what is known here, and changes nothing here. */
+function inSubshell<T>(fn: () => T): T {
+	const saved = track;
+	track = newTrack(saved.now, saved.compound);
+	try { return fn(); } finally { track = saved; }
+}
+/** The current `&&` / `||` list ended with `;`, a newline or (`background`) `&`. */
+function endList(background = false): void {
+	if (track.open.length > 0) return;
+	const known = background ? track.before : track.sure;
+	track = { ...track, now: known, sure: known, before: known, first: true };
+}
+function openCompound(kind: string): void {
+	track.compound = true;
+	// `for x in a; { ...; }`: the braces are the loop's body, with no `done`
+	if (kind === "{" && track.open.at(-1) === "for") track.open.pop();
+	track.open.push(kind);
+}
+// Shell variables an assignment does not simply set (computed, read-only, or read by the shell itself).
+const SPECIAL_VAR = /^(?:_|BASH\w*|COMP\w*|DIRSTACK|EPOCH\w*|EUID|FUNCNAME|GROUPS|HISTCMD|LINENO|MAPFILE|OLDPWD|OPT\w*|PATH|PIPESTATUS|PPID|PWD|RANDOM|READLINE\w*|REPLY|SECONDS|SHELLOPTS|SRANDOM|UID|ZSH\w*|argv|cdpath|fpath|path|pipestatus|status)$/;
+const CWD_COMMANDS = new Set(["cd", "chdir", "pushd", "popd"]);
+const RUNS_HERE = new Set([".", "source", "eval", "trap"]); // text run in this shell, which may `cd`
+
+/** A command's effect on what is known. `piped`: it is in a pipeline, so (mostly) in a subshell. */
+function follow(words: Word[], piped: boolean): void {
+	const k = words.findIndex((w) => !w.isAssignment);
+	if (k < 0) {
+		if (piped || track.compound) return;
+		for (const w of words) {
+			const m = /^([A-Za-z_][A-Za-z0-9_]*)=([^]*)$/.exec(w.raw ?? "");
+			if (!m || SPECIAL_VAR.test(m[1])) continue;
+			const uses = new RegExp(`\\$${m[1]}(?![A-Za-z0-9_])|\\$\\{${m[1]}\\}`, "g");
+			if (whole.replace(uses, " ").match(new RegExp(`(?<![A-Za-z0-9_])${m[1]}(?![A-Za-z0-9_])`, "g"))?.length !== 1) continue;
+			const value = inScratch({ ...w, raw: m[2], text: w.text.slice(m[1].length + 1) }, false);
+			if (value === undefined) continue;
+			track.now = { ...track.now, vars: { ...track.now.vars, [m[1]]: value } };
+			if (track.first) track.sure = { ...track.sure, vars: { ...track.sure.vars, [m[1]]: value } };
+		}
+		return;
+	}
+	let j = k;
+	while (j < words.length && Object.hasOwn(WRAPPERS, baseName(words[j].text))) j++;
+	const cmd = words[j]?.text ?? "";
+	if (!CWD_COMMANDS.has(cmd) && !RUNS_HERE.has(cmd) && !(j > k && words.slice(j).some((w) => CWD_COMMANDS.has(w.text)))) return;
+	// In a loop or a function, a write already allowed may run again after this.
+	if (track.compound && wroteInCwd) fail("changes folder in a compound command after a relative write");
+	const to = cmd === "cd" && j === 0 && words.length === 2 && !piped && !track.compound ? inScratch(words[1], false) : undefined;
+	const exists = to !== undefined && (to === scratch!.given || to === scratch!.real);
+	track.now = { ...track.now, cwd: to };
+	track.sure = { ...track.sure, cwd: exists && track.first ? to : undefined };
+}
+
+// "$NAME/any text", or $NAME (bare or in quotes) then plain path characters; also ${NAME}.
+const VAR_PATH = /^(?:"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})(\/[^"$`\\{}]*)?"|("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})\4(\/[A-Za-z0-9._@%+=:,\/-]*)?)$/;
 const under = (p: string, root: string) => p === root || p.startsWith(root.endsWith("/") ? root : `${root}/`);
 const trimSlash = (p: string) => (p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p);
 
-/** The path `w` names when it is under the scratch folder and cannot lead out of it; else undefined. */
-function inScratch(w: Word): string | undefined {
+/** The path `w` names (`relative`: also from a followed `cd`) when it is under the scratch folder and cannot lead out of it; else undefined. */
+function inScratch(w: Word, relative = true): string | undefined {
 	if (!scratch || w.isProcSub || w.hasCmdSubst || w.hasUnquotedBrace) return undefined;
 	const raw = w.raw ?? w.text;
 	if (raw.includes("$'")) return undefined; // ANSI-C escapes (\x2e) the checks below would not see
-	let p: string;
+	let p: string, fromCwd = false;
 	if (w.hasExpansion) {
-		const m = SCRATCH_VAR.exec(raw);
+		const m = VAR_PATH.exec(raw);
 		if (!m) return undefined;
-		// unquoted, the folder's own path would be split or globbed if it had such characters
-		if (m[1] === undefined && m[2] === "" && /[\s*?[]/.test(scratch.given)) return undefined;
-		p = scratch.given + (m[1] ?? m[3] ?? "");
+		const name = m[1] ?? m[2] ?? m[5] ?? m[6];
+		const value = name === "DECKHAND_SCRATCH" ? scratch.given : Object.hasOwn(track.now.vars, name) ? track.now.vars[name] : undefined;
+		if (value === undefined) return undefined;
+		// unquoted, the value would be split or globbed if it had such characters
+		if (m[4] === "" && /[\s*?[]/.test(value)) return undefined;
+		p = value + (m[3] ?? m[7] ?? "");
 	} else {
 		if (/[{}]/.test(raw)) return undefined;
 		p = w.text;
+		if (relative && track.now.cwd !== undefined && p !== "" && !p.startsWith("/") && !raw.startsWith("~")) {
+			p = `${track.now.cwd}/${p}`;
+			fromCwd = true;
+		}
 	}
 	// a glob after whichever root the path starts with (the root itself may hold such characters)
 	const root = under(p, scratch.given) ? scratch.given : under(p, scratch.real) ? scratch.real : undefined;
@@ -120,7 +208,9 @@ function inScratch(w: Word): string | undefined {
 			if (up === probe) return undefined;
 			probe = up;
 		}
-		return under(realpathSync(probe), scratch.real) ? p : undefined;
+		if (!under(realpathSync(probe), scratch.real)) return undefined;
+		wroteInCwd ||= fromCwd;
+		return p;
 	} catch {
 		return undefined;
 	}
@@ -562,7 +652,7 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 		i++;
 		let body = "";
 		while (i < src.length) {
-			if (src[i] === "`") { i++; scanShellInner(body, d + 1, "command"); return; }
+			if (src[i] === "`") { i++; inSubshell(() => scanShellInner(body, d + 1, "command")); return; }
 			if (src[i] === "\\") {
 				if (i + 1 >= src.length) fail("could not parse: unterminated backtick");
 				const n = src[i + 1];
@@ -598,10 +688,10 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 			if (tryConsumeDoubleParen(3, d, queue)) return { matched: true, hasExpansion: true, hasCmdSubst: false };
 			if (++backtracks > MAX_BACKTRACKS) fail("could not parse: ambiguous nested parentheses");
 			i = savedI; queue.length = savedQ;
-			checkDepth(d + 1); i += 2; parseList(")", d + 1, [], true);
+			checkDepth(d + 1); i += 2; inSubshell(() => parseList(")", d + 1, [], true));
 			return { matched: true, hasExpansion: true, hasCmdSubst: true };
 		}
-		if (ch === "$" && src[i + 1] === "(") { checkDepth(d + 1); i += 2; parseList(")", d + 1, [], true); return { matched: true, hasExpansion: true, hasCmdSubst: true }; }
+		if (ch === "$" && src[i + 1] === "(") { checkDepth(d + 1); i += 2; inSubshell(() => parseList(")", d + 1, [], true)); return { matched: true, hasExpansion: true, hasCmdSubst: true }; }
 		if (ch === "$" && src[i + 1] === "{") return { matched: true, hasExpansion: true, hasCmdSubst: consumeParamExpansion(d, queue, quotes !== "all") };
 		if (ch === "`") { consumeBacktick(quotes === "double-only", d); return { matched: true, hasExpansion: true, hasCmdSubst: true }; }
 		return { matched: false };
@@ -667,8 +757,11 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 				body += line + "\n";
 			}
 			if (!closed) fail(`could not parse: unterminated heredoc (${hd.delim})`);
-			if (hd.execAsShell) withoutScratch(() => scanShellInner(body, d + 1, "command"));
-			else if (!hd.quoted) scanShellInner(body, d + 1, "heredoc");
+			if (hd.execAsShell) withoutScratch(() => inSubshell(() => scanShellInner(body, d + 1, "command")));
+			else if (!hd.quoted) inSubshell(() => {
+				track = newTrack(NOTHING, true); // its $(...) ran with the command it belongs to, before what follows on that line
+				scanShellInner(body, d + 1, "heredoc");
+			});
 		}
 	};
 
@@ -680,7 +773,7 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 		while (i < src.length) {
 			const ch = src[i];
 			if ((ch === "<" || ch === ">") && src[i + 1] === "(") {
-				checkDepth(d + 1); i += 2; parseList(")", d + 1, [], true);
+				checkDepth(d + 1); i += 2; inSubshell(() => parseList(")", d + 1, [], true));
 				started = isProcSub = hasExpansion = true; text += "/dev/fd/procsub"; continue;
 			}
 			if (ch === "(" && isAssignment && i === eqPos + 1) {
@@ -794,9 +887,14 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 	const parseList = (stopAt: ")" | "case-end" | undefined, d: number, queue: PendingHeredoc[], drainAtClose: boolean): boolean => {
 		let words: Word[] = [], stdin: StdinInfo = { piped: false, hereStrings: [], heredocs: [] };
 		const flush = (nextPiped = false) => {
-			if (words.length > 0) { const bad = checkSimpleCommand(words, d, stdin); if (bad) fail(bad); }
+			if (words.length > 0) {
+				const bad = checkSimpleCommand(words, d, stdin);
+				if (bad) fail(bad);
+				follow(words, stdin.piped || nextPiped);
+			}
 			words = []; stdin = { piped: nextPiped, hereStrings: [], heredocs: [] };
 		};
+		let joins = false; // right after `&&`, `||` or `|`: a newline does not end the list there
 		while (true) {
 			skipHoriz();
 			if (i >= src.length) {
@@ -807,17 +905,37 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 			}
 			const ch = src[i];
 			if (ch === "#") { const nl = src.indexOf("\n", i); i = nl < 0 ? src.length : nl; continue; }
-			if (ch === "\n") { flush(); i++; if (queue.length > 0) consumeHeredocs(queue, d); continue; }
+			if (ch === "\n") {
+				if (!joins) { flush(); endList(); }
+				i++;
+				if (queue.length > 0) consumeHeredocs(queue, d);
+				continue;
+			}
+			joins = false;
 			if (ch === ";") {
 				flush();
+				endList();
 				if (src[i + 1] === ";" || src[i + 1] === "&") {
 					if (stopAt !== "case-end") fail(`could not parse: unexpected ${src.slice(i, i + 2)}`);
 					i += src[i + 1] === ";" && src[i + 2] === "&" ? 3 : 2; return false;
 				}
 				i++; continue;
 			}
-			if (ch === "|") { flush(src[i + 1] !== "|"); i += src[i + 1] === "|" || src[i + 1] === "&" ? 2 : 1; continue; }
-			if (ch === "&" && src[i + 1] !== ">") { flush(); i += src[i + 1] === "&" ? 2 : 1; continue; }
+			if (ch === "|") {
+				flush(src[i + 1] !== "|");
+				if (src[i + 1] === "|" && track.open.length === 0) { track.now = track.sure; track.first = false; }
+				i += src[i + 1] === "|" || src[i + 1] === "&" ? 2 : 1;
+				joins = true;
+				continue;
+			}
+			if (ch === "&" && src[i + 1] !== ">") {
+				flush();
+				if (src[i + 1] !== "&") endList(true);
+				else if (track.open.length === 0) track.first = false;
+				joins = src[i + 1] === "&";
+				i += joins ? 2 : 1;
+				continue;
+			}
 			if (ch === ")") {
 				flush();
 				if (stopAt !== ")") fail("could not parse: unexpected ')'");
@@ -831,8 +949,8 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 					if (++backtracks > MAX_BACKTRACKS) fail("could not parse: ambiguous nested parentheses");
 					i = savedI; queue.length = savedQ;
 				}
-				if (words.length === 1 && src[i + 1] === ")") { words = []; i += 2; continue; }
-				flush(); checkDepth(d + 1); i++; parseList(")", d + 1, queue, false); continue;
+				if (words.length === 1 && src[i + 1] === ")") { track.compound = true; words = []; i += 2; continue; }
+				flush(); checkDepth(d + 1); i++; inSubshell(() => parseList(")", d + 1, queue, false)); continue;
 			}
 			if (startsRedir()) { parseRedir(queue, d, stdin); continue; }
 			const w = readWord(d, queue);
@@ -840,14 +958,19 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 			if (words.length === 0 && !w.quoted) {
 				if (stopAt === "case-end" && w.text === "esac") return true;
 				if (w.text === "[[") { consumeDoubleBracket(queue, d); continue; }
-				if (w.text === "case") { consumeCase(queue, d); continue; }
+				if (w.text === "case") { openCompound("case"); consumeCase(queue, d); track.open.pop(); continue; }
 				if (w.text === "coproc") fail("coproc is not supported in read-only sessions");
 				if (w.text === "time") {
 					for (let m; (m = /^[ \t]+(-p|--)(?=[ \t\r\n;&|()]|$)/.exec(src.slice(i, i + 8))); ) { i += m[0].length; if (m[1] === "--") break; }
 					continue;
 				}
+				if (w.text === "if" || w.text === "while" || w.text === "until" || w.text === "{") openCompound(w.text);
+				else if (w.text === "for" || w.text === "select") openCompound("for");
+				else if (w.text === "do" && track.open.at(-1) === "for") track.open[track.open.length - 1] = "do";
+				else if (w.text === "}" || w.text === "done" || w.text === "fi") track.open.pop();
+				else if (w.text === "!") track.compound = true; // `! cd x && ...` goes on where cd failed
 				if (w.text === "{" || w.text === "}" || LEADING_KEYWORDS.has(w.text)) continue;
-				if (w.text === "function") { skipHoriz(); if (!readWord(d, queue)) fail("could not parse: missing function name"); skipHoriz(); if (src[i] === "(" && src[i + 1] === ")") i += 2; continue; }
+				if (w.text === "function") { track.compound = true; skipHoriz(); if (!readWord(d, queue)) fail("could not parse: missing function name"); skipHoriz(); if (src[i] === "(" && src[i + 1] === ")") i += 2; continue; }
 			}
 			words.push(w);
 		}
@@ -871,6 +994,9 @@ export function mutatingReason(cmd: string, opts?: { scratch?: string }): string
 	const named = cmd.replace(/\$DECKHAND_SCRATCH(?![A-Za-z0-9_])|\$\{DECKHAND_SCRATCH\}/g, "").includes("DECKHAND_SCRATCH");
 	if (named || /\bIFS\b/.test(cmd)) real = undefined;
 	scratch = real ? { given: trimSlash(path.normalize(opts!.scratch!)), real } : undefined;
+	track = newTrack(NOTHING);
+	whole = cmd;
+	wroteInCwd = false;
 	try { return scanShell(cmd, 0); } finally { scratch = undefined; }
 }
 

@@ -148,6 +148,32 @@ test("namespace: with DECKHAND_* set, a pi tab gets browser tools (and app tools
 	for (const name of ["desk_state", "desk_run", "desk_prompt", "desk_wait", "desk_watch", "desk_events", "app_call"]) assert.ok(home.tools.has(name), name);
 });
 
+test("app tools: Home and a pi tab have the same app_call, app_screenshot, app_input and app_events, each registered once", async () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-apps-"));
+	try {
+		mkdirSync(path.join(tmp, ".deckhand"), { recursive: true });
+		writeFileSync(path.join(tmp, ".deckhand", "apps.json"), '{"apps":[{"name":"fake","argv":["true"]}]}');
+		const appTools = async (env: Record<string, string>) => {
+			const f = fakePi();
+			await f.ready;
+			const all: any[] = [];
+			const pi = { ...f.pi, registerTool: (t: any) => (all.push(t), f.pi.registerTool(t)) };
+			await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", ...env }, async () => {
+				for (const ext of ["browser", "desk"]) (await import(`../extensions/${ext}/index.ts`)).default(pi);
+				await f.fire("session_start", {}, f.ctx({ cwd: tmp }));
+				await f.fire("session_shutdown");
+			});
+			const names = ["app_call", "app_screenshot", "app_input", "app_events"];
+			return all.filter((t) => names.includes(t.name)).map(({ name, label, description, promptSnippet, promptGuidelines }) => ({ name, label, description, promptSnippet, promptGuidelines }));
+		};
+		const tab = await appTools({});
+		assert.deepEqual(tab.map((t) => t.name), ["app_call", "app_screenshot", "app_input", "app_events"]);
+		assert.deepEqual(await appTools({ DECKHAND_CONTROL_TOKEN: "c" }), tab);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
 test("job run: an access: full run (DECKHAND_JOB set, pi --mode json) gets the desk tools on its control token; JSON mode without DECKHAND_JOB, or a job without a token, gets none", async () => {
 	const DESK = ["desk_state", "desk_run", "desk_prompt", "desk_wait", "desk_watch", "desk_events"];
 	const job = fakePi();

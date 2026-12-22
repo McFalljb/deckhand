@@ -112,6 +112,7 @@ import {
 	seenFrom,
 	stateText,
 	summarize,
+	SUMMARY_MAX,
 	tabLabel,
 	tabLine,
 	watchHits,
@@ -701,6 +702,56 @@ test("protocol: wire, status/blockers, tokens, challenge hello, Attacher state m
 	assert.deepEqual(missing, []);
 });
 
+test("desk_state size: a summary with a budget, filters that narrow the raw snapshot, no found history unless asked", () => {
+	// A desk like the audited ones: ~1000 projects, a few open sessions, a long history.
+	const big = {
+		version: 5, selected_project: 900, current_session: 42,
+		projects: Array.from({ length: 1000 }, (_, i) => ({ id: i, name: `app-${i}`, label: `~/w/app-${i}`, cwd: `/w/app-${i}`, worktrees: "x".repeat(100) })),
+		open_sessions: [10, 42].map((id) => ({ id, project_id: id * 20, pi_session_id: `pi-${id}`, active_tab: id + 1, tabs: [{ id: id + 1, kind: "pi", title: "pi", status: "running", agent: "idle" }, { id: id + 2, kind: "claude", title: "Claude", status: "running", turn: "idle", claude_session_id: `c-${id}` }] })),
+		sessions: [{ id: "old", title: "old chat" }],
+		claude_sessions: [
+			...[10, 42].map((id) => ({ id: `c-${id}`, project: `/w/app-${id * 20}`, title: "ran here" })),
+			{ id: "c-past", project: "/w/app-200", title: "ran here too" },
+			...Array.from({ length: 30 }, (_, i) => ({ id: `f-${i}`, project: "/w/app-200", title: "from disk", found: true })),
+		],
+		machine_jobs: [{ id: "m3:j", machine: "nuc", name: "Daily" }],
+		pending_confirmations: [{ summary: "Close shell 1?", caller: "control", class: "tab_close" }],
+	};
+	const raw = (text: string) => JSON.parse(text.split("\n").find((l) => l.startsWith("{"))!);
+	const ids = (l: any[]) => l.map((x) => x.id);
+
+	// The summary: everything open and the selected project, a few of the rest, and how to find the others.
+	const sum = stateText(big, false);
+	assert.ok(sum.length < 6000, `${sum.length} characters`);
+	for (const want of [/project 200 [\s\S]*session 10 /, /project 840 [\s\S]*session 42 \[current\]/, /project 900 .*\[selected\]/, /977 more projects with nothing open \(project: /, /Close shell 1\?/]) assert.match(sum, want);
+
+	// full with a filter: only that project or session, in every list.
+	const one = raw(stateText(filterState(big, { session: 42 }), true));
+	assert.deepEqual([ids(one.projects), ids(one.open_sessions), ids(one.claude_sessions), one.sessions, one.machine_jobs], [[840], [42], ["c-42"], [], []]);
+	const text = stateText(filterState(big, { project: 200 }), true);
+	assert.deepEqual([ids(raw(text).projects), ids(raw(text).open_sessions), ids(raw(text).claude_sessions)], [[200], [10], ["c-10", "c-past"]]);
+	assert.match(text, /30 past conversations found on disk left out.*history: true/);
+	assert.equal(raw(stateText(filterState(big, { project: 200 }), true, true)).claude_sessions.length, 32);
+	assert.deepEqual(filterState(big, { session: 77 }).projects, []);
+	assert.equal(filterState(big, {}), big, "no filter: the whole snapshot");
+
+	// Over the budget: the summary and how to ask for less, never cut JSON.
+	const over = stateText(big, true);
+	assert.ok(over.length < SUMMARY_MAX && !over.includes('{"version"'));
+	assert.match(over, /over the limit of 32000 \(largest: projects \d+, [\s\S]*project[\s\S]*session[\s\S]*Deckhand state v5/);
+
+	// Many open sessions on several machines: still within it, with whole fences, and what waits for the user.
+	const many = (machine?: string, base = 0) => Array.from({ length: 150 }, (_, i) => ({ id: base + i, name: `p${i}`, cwd: `/w/${"d".repeat(60)}${i}`, machine }));
+	for (const machines of [[], ["nuc"], ["nuc", "mini", "air"]]) {
+		const projects = [...many(undefined), ...machines.flatMap((m, i) => many(m, 1000 * (i + 1)))].slice(machines.length === 1 ? 100 : 0);
+		const wide = { ...big, projects, open_sessions: projects.map((p) => ({ id: p.id, project_id: p.id, machine: p.machine, pi_session_id: "s", tabs: [{ id: p.id, kind: "pi", title: "t".repeat(2000), agent: "idle" }] })) };
+		const s = summarize(wide);
+		assert.ok(s.length <= SUMMARY_MAX, `${machines.length} machines: ${s.length} characters`);
+		assert.match(s, /\d+ more lines left out \(limit 16000 characters\); narrow it with project[\s\S]*Close shell 1\?/);
+		assert.equal((s.match(/^```/gm) ?? []).length % 2, 0, "every fence is closed");
+	}
+});
+
 // ---- lib/commands.ts & lib/state.ts: commands, confirmations, state summaries, watches, Claude tabs, remote machines ----
 
 test("desk state & commands: summaries, split panes, watches, events, confirmations, Claude tabs, and remote fencing", () => {
@@ -754,7 +805,7 @@ test("desk state & commands: summaries, split panes, watches, events, confirmati
 	const kitF = filterState(deskState, { project: "kit" });
 	assert.deepEqual([kitF.projects.map((p: any) => p.id), kitF.open_sessions.map((s: any) => s.id), kitF.sessions], [[2], [5], []]);
 	assert.deepEqual(filterState(deskState, { project: 1, session: 3 }).open_sessions.map((s: any) => s.id), [3]);
-	assert.equal(filterState(deskState, { session: 5 }).projects.length, 2);
+	assert.deepEqual(filterState(deskState, { session: 5 }).projects.map((p: any) => p.id), [2]);
 	assert.equal(piTabOf(deskState, 5), 6);
 	assert.equal(piTabOf(deskState, 99), undefined);
 	assert.equal(summarize(null), "Deckhand sent no state.");

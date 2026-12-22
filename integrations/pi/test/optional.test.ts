@@ -1,7 +1,7 @@
 // Deckhand's optional pi extensions (guardrails, shell; extensions.json `required: false`),
 // Atlas's desk skill, and shell's pi-subagents bg_wait background-work provider (never runs pi).
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP } from "../lib/claims.ts";
@@ -673,6 +673,44 @@ test("shell: headless wake (subagent child), monitor cadence, and wake_later tim
 });
 
 // ---- Shell as pi-subagents' background-work provider (bg_wait) ----
+
+test("shell: the session has work from a shell's start until its notice reaches the agent, with no gap", async () => {
+	for (const how of ["delivered", "queue cleared"]) {
+		await withScope(async (s) => {
+			shellEnv(s);
+			const f = createFakePi();
+			await shellIn(s, f, "deckhand", { fastExitMs: 0 });
+			await f.fire("session_start");
+			/** What each published state gives Deckhand as the tab's blockers, without repeats. */
+			const published = () => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).map(([, rows]) => blockers(rows, []).join()).filter((b, i, all) => b !== all[i - 1]);
+			const from = published().length;
+			await f.tools.get("bash_bg")!.tool.execute("1", { command: "sleep 0.05; echo done" }, undefined, undefined, f.ctx);
+			await waitUntil(() => f.sent.length === 1, { timeoutMs: 5000, label: "notice sent" });
+			const waits = published().slice(from);
+			assert.equal(waits[0], "shell sh1: sleep 0.05; echo done");
+			assert.equal(waits.at(-1), "shell notice: not delivered yet", "sent, but not yet read");
+			assert.ok(!waits.includes(""), "never idle in between");
+			await f.fire("agent_start");
+			if (how === "delivered") await injected(f, 0);
+			await f.fire("agent_end", normalEnd);
+			await f.fire("agent_settled");
+			assert.deepEqual(published().slice(from), [...waits, ""], how);
+		});
+	}
+});
+
+test("shell: background shells get their session's scratch folder as DECKHAND_SCRATCH and TMPDIR", async () => {
+	await withScope(async (s) => {
+		shellEnv(s);
+		const f = createFakePi({ sessionId: "dh-test-bg" });
+		await shellIn(s, f);
+		await f.fire("session_start");
+		const r = await f.tools.get("bash_bg")!.tool.execute("1", { command: 'echo "$DECKHAND_SCRATCH|$TMPDIR"; test -d "$TMPDIR" && echo made' }, undefined, undefined, f.ctx);
+		const [, dir, tmp] = /^(\/.*dh-test-bg)\|(.*)\nmade$/m.exec(r.content[0].text)!;
+		s.defer(() => rmSync(dir, { recursive: true, force: true }));
+		assert.equal(tmp, dir);
+	});
+});
 
 test("shell bg_wait provider: multi-session scoping, wake channel, reload-safe sharing, unclosed wait cleanup, monitored exclusion, and broken registries", async () => {
 	const { BG_PROVIDER, BG_WAKE } = await import("../extensions/shell/index.ts");

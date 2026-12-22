@@ -65,7 +65,7 @@ TS_KNOWN = {
     "DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR",
     "DECKHAND_JOB", "DECKHAND_RUN_DIR", "DECKHAND_NO_TOOLS",
     "DECKHAND_WORKER_BRIEF_FILE",
-    "DECKHAND_SCRATCH",  # written, not read: a read-only session's scratch folder, for its shells (guardrails.ts)
+    "DECKHAND_SCRATCH",  # written, not read: a session's scratch folder, for its shells (guardrails.ts)
     "DECKHAND_TOOLS_OFF",  # launch-specific tool ids or ["*"] on catalog read failure; stripped by adoptEnv
     "DECKHAND_AGY_MANAGED_ONLY",  # managed-only opt-in for Antigravity profiles; stripped by adoptEnv
     "DECKHAND_PI_SKILL_DIRS",  # core-checked explicit profile and discovery mounts, stripped by adoptEnv

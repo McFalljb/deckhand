@@ -192,11 +192,13 @@ peer_pi_title :: proc(s: ^Open_Session) -> string {
 	return ""
 }
 
-// Whether any blocker string names an active subagent run ("subagent ...").
-@(private = "file")
-peer_has_subagent_blocker :: proc(blockers: []string) -> bool {
+// Whether a pi tab's blockers name work it started that still runs or has yet to report back: a
+// subagent run ("subagent ..."), a background shell ("shell sh1: ...") or a shell's exit notice pi
+// has not taken yet ("shell notice"). The tab is not idle meanwhile, whatever its turn says. A timer
+// ("timer wk1: ...") is no work: it only starts a turn later.
+pi_has_work_blocker :: proc(blockers: []string) -> bool {
 	for b in blockers {
-		if strings.has_prefix(b, "subagent ") || b == "subagent" do return true
+		if b == "subagent" || strings.has_prefix(b, "subagent ") || strings.has_prefix(b, "shell ") do return true
 	}
 	return false
 }
@@ -635,7 +637,7 @@ peer_pi_status_apply :: proc(c: Pi_Tab_Status, caller: Caller) -> (Result, bool)
 	peer_state := "idle"
 	if tab.status == .Exited {
 		peer_state = "stopped"
-	} else if tab.agent == .Working || entry.awaiting_start || entry.followup_queued || entry.pending_prompt != "" || entry.init_prompt_req != 0 || entry.pending_send_req != 0 || peer_has_subagent_blocker(tab.blockers[:]) {
+	} else if tab.agent == .Working || entry.awaiting_start || entry.followup_queued || entry.pending_prompt != "" || entry.init_prompt_req != 0 || entry.pending_send_req != 0 || pi_has_work_blocker(tab.blockers[:]) {
 		peer_state = "working"
 	} else if tab.agent == .Unknown {
 		peer_state = boot_timed_out ? "idle" : "working"
@@ -688,7 +690,7 @@ peer_pi_send_apply :: proc(c: Pi_Tab_Send, caller: Caller, request_id: u64) -> (
 	is_slash := strings.has_prefix(c.message, "/")
 	booting := !peer_bridge_connected(tab.id) || tab.agent == .Unknown
 	starting_or_queued := entry.pending_prompt != "" || entry.init_prompt_req != 0 || entry.awaiting_start || entry.inflight_send_req != 0
-	working := tab.agent == .Working || peer_has_subagent_blocker(tab.blockers[:])
+	working := tab.agent == .Working || pi_has_work_blocker(tab.blockers[:])
 
 	// Slash commands run immediately in pi and ignore deliverAs: refuse them while peer is busy.
 	if is_slash && (working || starting_or_queued) {
@@ -821,8 +823,8 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 		return
 	}
 
-	// 4. Peer transitioned from busy -> idle (requiring !awaiting_start, no in-flight send, and no active subagent blockers).
-	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Idle && !tab.waiting && !peer_has_subagent_blocker(tab.blockers[:]) {
+	// 4. Peer transitioned from busy -> idle (requiring !awaiting_start, no in-flight send, and no work of its own still running).
+	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Idle && !tab.waiting && !pi_has_work_blocker(tab.blockers[:]) {
 		entry.was_busy = false
 		entry.followup_queued = false
 		peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = "idle", question = tab.question, blockers = tab.blockers[:])
@@ -1131,7 +1133,7 @@ peer_pi_tick :: proc(now := time.Tick{}) {
 		// that only displayed status and started no LLM run, including when peer was in .Error).
 		if e.awaiting_start && e.inflight_send_req == 0 && time.tick_diff(e.awaiting_deadline, n) >= 0 {
 			s, tab := pi_tab(tab_id)
-			if s != nil && tab != nil && tab.status == .Running && (tab.agent == .Idle || tab.agent == .Error) && !tab.waiting && !peer_has_subagent_blocker(tab.blockers[:]) {
+			if s != nil && tab != nil && tab.status == .Running && (tab.agent == .Idle || tab.agent == .Error) && !tab.waiting && !pi_has_work_blocker(tab.blockers[:]) {
 				e.awaiting_start = false
 				peer_emit_event(e.owner_tab, e.owner_pi_session_id, tab_id, s.id, e.title, "idle", agent = peer_agent_name(tab.agent), ran_known = true, ran = false, blockers = tab.blockers[:])
 				// If a follow-up send was parked waiting on awaiting_start, flush it now.

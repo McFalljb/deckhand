@@ -205,17 +205,20 @@ peer_pi_open_status_send_wakeup_close :: proc(t: ^testing.T) {
 	testing.expectf(t, r_fu.ok && r_fu.pending, "non-slash follow-up should dispatch while busy: %s", r_fu.error)
 	_ = run_command(Bridge_Done{request_id = 702, ok = true}, Caller{kind = .Internal})
 
-	// While subagent blocker is active, idle does NOT wake owner yet.
-	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle, blockers = {"subagent worker-1"}}, Caller{kind = .Panel, tab_id = peer_tab})
-	owner_events_sub := 0
-	for c in peer_mock_calls do if c.tab_id == owner_tab do owner_events_sub += 1
-	testing.expect_value(t, owner_events_sub, 0)
-	r_st_sub := run_command(Pi_Tab_Status{tab_id = peer_tab}, owner)
-	testing.expect(t, strings.contains(r_st_sub.data, `"state":"working"`), "active subagent blocker keeps state working")
+	// While the peer's own work runs (a subagent, a background shell, a shell's notice pi has yet to
+	// take), its idle turn does NOT wake the owner, and its status and peer list state stay working.
+	for blocker in ([]string{"subagent worker-1", "shell sh1: gh run watch 7", "shell notice: not delivered yet"}) {
+		_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle, blockers = {blocker}}, Caller{kind = .Panel, tab_id = peer_tab})
+		for c in peer_mock_calls do testing.expectf(t, c.tab_id != owner_tab, "owner woken while %q runs", blocker)
+		r_st := run_command(Pi_Tab_Status{tab_id = peer_tab}, owner)
+		testing.expectf(t, strings.contains(r_st.data, `"state":"working"`), "%q keeps state working", blocker)
+		ep, ep_ok := peer_endpoint_of(peer_tab)
+		testing.expectf(t, ep_ok && ep.state == "working", "%q keeps the peer list's state working: %q", blocker, ep.state)
+	}
 
-	// Subagent clears -> exactly ONE idle wakeup pushed to owner (and routine idle bell suppressed!).
+	// The work ends (a timer is no work) -> exactly ONE idle wakeup pushed to owner (and routine idle bell suppressed!).
 	before_notices := len(state.notices.items)
-	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_tab})
+	_ = run_command(Pi_Status_Update{tab_id = peer_tab, agent = .Idle, blockers = {"timer wk1: look again"}}, Caller{kind = .Panel, tab_id = peer_tab})
 	testing.expect_value(t, len(state.notices.items), before_notices)
 	owner_wakeups := 0
 	last_wakeup_req: u64 = 0

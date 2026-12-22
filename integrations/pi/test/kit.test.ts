@@ -821,6 +821,13 @@ test("read-only scratch folder: allowed ops, security review round 1+2 bypasses,
 			"mkdir $DECKHAND_SCRATCH/q; mv $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/q/; rm -rf $DECKHAND_SCRATCH/q/d/out/dir",
 		]) assert.ok(mutatingReason(c, { scratch: S }), `round-2 allowed: ${c}`);
 
+		// Through a variable or a cd: refused commands from real sessions (names changed), then ways
+		// the value or the folder could be another one when the write runs.
+		const corpus = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "scratch-commands.json"), "utf8"));
+		for (const c of corpus.allowed) assert.equal(mutatingReason(c.replaceAll("<scratch>", S), { scratch: S }), undefined, c);
+		for (const c of corpus.refused) assert.ok(mutatingReason(c.replaceAll("<scratch>", S), { scratch: S }), `allowed: ${c}`);
+		for (const c of corpus.allowed) assert.ok(mutatingReason(c.replaceAll("<scratch>", S)), `allowed with no scratch folder: ${c}`);
+
 		const realTmp = s.tempDir("r-", rootTmp);
 		const longTmp = path.join(rootTmp, "a-much-longer-name-for-the-same-temporary-folder");
 		symlinkSync(realTmp, longTmp);
@@ -895,31 +902,55 @@ test("read-only scratch folder: allowed ops, security review round 1+2 bypasses,
 		assert.equal(fs.existsSync(later), false);
 	});
 
-	// 3. guardrails(readonly) session lifecycle: writer gets none, readonly exports DECKHAND_SCRATCH, recreates & refreshes mtime.
+	// 3. Session lifecycle: every session, writers too, gets its folder; its bash commands run with it as
+	// DECKHAND_SCRATCH and TMPDIR (pi's own environment keeps neither); recreated & mtime refreshed.
 	await withScope(async (s) => {
 		const tmp = s.tempDir("dh-tmpdir-");
 		s.env({ TMPDIR: tmp, DECKHAND_SCRATCH: undefined });
-		const start = async (readonly: boolean) => {
+		const start = async (readonly: boolean, id = "abc-123") => {
 			const handlers = new Map<string, any[]>();
 			const pi = { on: (ev: string, fn: any) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]), registerCommand() {}, getCommands: () => [], events: { on() {}, emit() {} } };
 			guardrails(readonly)(pi as any);
-			const ctx = { cwd: tmp, hasUI: false, ui: { notify() {}, confirm: async () => false }, sessionManager: { getSessionId: () => "abc-123" } };
+			const ctx = { cwd: tmp, hasUI: false, ui: { notify() {}, confirm: async () => false }, sessionManager: { getSessionId: () => id } };
 			for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
-			return async (command: string) => {
+			const call = async (input: { command: string }) => {
 				for (const fn of handlers.get("tool_call") ?? []) {
-					const r = await fn({ toolName: "bash", input: { command } }, ctx);
+					const r = await fn({ toolName: "bash", input }, ctx);
 					if (r) return r;
 				}
 			};
+			/** What the command prints when it runs as pi would run it. */
+			const output = async (command: string) => {
+				const input = { command };
+				assert.equal(await call(input), undefined);
+				return execFileSync("bash", ["-c", input.command], { cwd: tmp, encoding: "utf8" });
+			};
+			return { bash: (command: string) => call({ command }), output };
 		};
-		await start(false);
+		const root = path.join(tmp, "deckhand-scratch");
+		const show = 'echo "$DECKHAND_SCRATCH $TMPDIR"; [ -d "$TMPDIR" ] && echo made';
+		const writer = await start(false, "writer's");
+		const other = await start(false, "other");
+		assert.equal(await writer.output(show), `${root}/writer_s ${root}/writer_s\nmade\n`);
+		assert.equal(await other.output(show), `${root}/other ${root}/other\nmade\n`, "sessions in one process keep their own");
+		assert.equal(await writer.output(show), `${root}/writer_s ${root}/writer_s\nmade\n`);
 		assert.equal(process.env.DECKHAND_SCRATCH, undefined);
-		const bash = await start(true);
-		const dir = path.join(tmp, "deckhand-scratch", "abc-123");
-		assert.equal(process.env.DECKHAND_SCRATCH, dir);
+		assert.equal(process.env.TMPDIR, tmp, "pi-subagents finds its runs through pi's own TMPDIR");
+
+		const { bash, output } = await start(true);
+		const dir = path.join(root, "abc-123");
+		assert.equal(await output(show), `${dir} ${dir}\nmade\n`);
+		assert.equal(await output('S="$DECKHAND_SCRATCH/v"; mkdir -p "$S"; echo hi > "$S/f"; cd "$DECKHAND_SCRATCH" && cat v/f > g; cat g'), "hi\n");
 		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
 		assert.equal(await bash("mkdir -p $DECKHAND_SCRATCH/x && echo hi > $DECKHAND_SCRATCH/x/y"), undefined);
 		assert.equal((await bash("echo hi > /tmp/x"))?.block, true);
+
+		// A long $TMPDIR (macOS's own) leaves no room for a socket's path under a session's folder: /tmp then.
+		s.env({ TMPDIR: `/var/folders/${"x".repeat(40)}/T` });
+		const short = makeScratch("dh-kit-test-short")!;
+		s.defer(() => rmSync(short, { recursive: true, force: true }));
+		assert.equal(short, `/tmp/deckhand-scratch-${process.getuid!()}/dh-kit-test-short`);
+		s.env({ TMPDIR: tmp });
 		rmSync(dir, { recursive: true, force: true });
 		assert.equal(await bash("echo hi > $DECKHAND_SCRATCH/y"), undefined);
 		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);

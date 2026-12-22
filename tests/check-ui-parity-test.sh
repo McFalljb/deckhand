@@ -1,7 +1,7 @@
 #!/bin/sh
 # scripts/check-ui-parity.py: passes on the bundled panels; fails when the window can no longer do an
-# action (also when its name survives only in a comment, as an id or an icon, or in a file no panel
-# loads); passes when the action moves to a file a panel loads or changes quote style.
+# action (also when its name survives only in a comment, as an id, an icon or a key of the state, or in a
+# file no panel loads, whatever a string says of it); passes when the action moves to a file a panel loads or changes quote style.
 set -eu
 cd "$(dirname "$0")/.."
 python3 -I scripts/check-ui-parity.py >/dev/null
@@ -43,6 +43,33 @@ check || fail "an action moved to a loaded file was reported as a drop"
 fresh  # single quotes are the same reference, and a // in a string is no comment
 sed "s/\"comments_send_now\"/'comments_send_now'/g; s|^const NONE|const PAGE = \"https://x\"; const NONE|" window/defaults/panels/work/notices.js > "$tmp/ui/work/notices.js"
 check || fail "changing quote style was reported as a drop"
+
+fresh  # pi_reload is a key of the state too, which its notice still names: only the command it sends counts
+sed 's/{ type: "pi_reload", tab_id: tab.id }/{ tab_id: tab.id }/' window/defaults/panels/work/notices.js > "$tmp/ui/work/notices.js"
+grep -q '"pi_reload"' "$tmp/ui/work/notices.js" || fail "the notice no longer names the state's pi_reload: this case shows nothing"
+drops "a key of the state excused the drop of pi_reload" pi_reload
+
+fresh; drop_send  # as a key, as a selector and in what a string says
+cat >> "$tmp/ui/work/notices.js" <<'JS'
+export const no = [{ comments_send_now: 1 }, { "comments_send_now": 1 }, (s) => s.comments_send_now, (s) => s?.["comments_send_now"], pick(s, ["comments_send_now"])];
+export const said = [`{ type: "comments_send_now" }`, '{ type: "comments_send_now" }'];
+JS
+drops "a key, a selector or the words of a string excused the drop" comments_send_now
+
+# an import that is only the words of a string, or a comment, loads nothing
+for words in 'const words = `&`;' "const words = '&';" '/* & */'; do
+  fresh
+  sed "s|^import { Notices } from \"./notices.js\";|$words|" window/defaults/panels/work/main.js > "$tmp/ui/work/main.js"
+  grep -q '.import { Notices } from "./notices.js";' "$tmp/ui/work/main.js" || fail "the import was not quoted: this case shows nothing"
+  drops "an import in $words loaded its file" comments_send_now
+  grep -q "DEAD: work/notices.js" "$tmp/out" || fail "a file that only a string imports was not named"
+done
+
+fresh  # what comes after a template in a template, or a quote in a regular expression, is still code
+sed '1i\
+const odd = [`a ${`don'"'"'t ${1}`} "`, /["'"'"'`]/];
+' window/defaults/panels/work/main.js > "$tmp/ui/work/main.js"
+check || fail "a template or a regular expression hid the code after it"
 
 # W5-B2 deletes the old UI: nothing of it is read
 grep -nE 'ui_host_bridge\.odin|src/actions\.odin|"ui/deckhand' scripts/check-ui-parity.py > "$tmp/out" && fail "it still reads the old UI"

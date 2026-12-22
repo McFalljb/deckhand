@@ -422,7 +422,8 @@ export default class Work extends View {
     const gen = ++this.appsGen;
     const { ok, data } = await send({ type: "app_declared", session });
     if (!ok || gen !== this.appsGen || this.session.value?.id !== session) return;
-    const apps = data?.apps ?? [];
+    // the core opens an app by its name, the first that has it (`app_entry`, src/core/app_tab_core.odin): another is out of reach
+    const apps = (data?.apps ?? []).filter(({ name }, i, all) => all.findIndex((one) => one.name === name) === i);
     if (apps.length === 0) return toast("This project declares no apps: list them in .deckhand/apps.json");
     this.appsFor = session;
     this.appMenu.set_items(apps.map(({ name, argv }) => ({ id: name, label: name, section: "Apps", detail: (argv ?? []).join(" ") })));

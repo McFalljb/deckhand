@@ -31,6 +31,7 @@ export class Notices {
     this.details = ""; // the notice whose details are shown
     this.listing = false; // the comments are shown
     this.editing = 0; // the comment that is being written again
+    this.editGen = 0; // which opening of the field this is
     this.text = TextAreaState.new("Comment");
     this.text.on("change", (_, cx) => cx.notify());
     /** The warning of each tab that was dismissed here. The core has no command for it a panel may send, so it is back after a reload. */
@@ -115,12 +116,18 @@ export class Notices {
 
   // ---- comments the agent has not got ----
 
-  /** The session's own, and those of the tab in front. A page's can be sent without the others. */
+  /**
+   * The session's own, and those of the tab in front. pi takes a page's without the others. In a session
+   * without pi the hook of its agent takes all there are, and only the page's own command goes: the core
+   * refuses the session's while a page is in front (`Comments_Send_Now`, src/core/comments.odin).
+   */
   comments(session, tab) {
     const all = this.pending.value;
     const listed = [...(tab?.comment_list ?? NONE), ...this.ofSession.value];
     if (all === 0 && listed.length === 0) return [];
     const page = tab?.kind === "browser" && tab.comments > 0;
+    const together = page && session.agent === "claude"; // the core's word for a session without pi, whichever agent it has
+    const others = all > (tab?.comment_list ?? NONE).filter(({ resolved }) => !resolved).length;
     return [
       line(`${plural(all || listed.length, "comment")} not sent yet`)
         .when(listed.length > 0, (row) =>
@@ -131,8 +138,8 @@ export class Notices {
             }),
           ),
         )
-        .when(page, (row) => row.child(act("comments-send-tab", "Send this page's", { type: "comments_send_now", session: session.id, tab_id: tab.id })))
-        .when(all > 0, (row) => row.child(act("comments-send", "Send now", { type: "comments_send_now", session: session.id }))),
+        .when(page, (row) => row.child(act("comments-send-tab", together && others ? `Send all ${all} pending` : "Send this page's", { type: "comments_send_now", session: session.id, tab_id: tab.id })))
+        .when(all > 0 && !together, (row) => row.child(act("comments-send", "Send now", { type: "comments_send_now", session: session.id }))),
       ...(this.listing ? listed.map((comment) => this.comment(comment)) : []),
     ];
   }
@@ -163,16 +170,18 @@ export class Notices {
 
   edit(cx, id, text = "") {
     this.editing = id;
+    this.editGen += 1;
     this.text.set_value(text);
     if (id) this.text.focus();
     cx.notify();
   }
 
-  /** Another comment may be in the field by the time the core answers: that one stays. */
+  /** By the time the core answers the field may have been opened anew, or typed in: then it stays. */
   save(cx, id, text) {
+    const { editGen } = this;
     cx.spawn(async (cx) => {
       const { ok } = await send({ type: "comment_edit", comment_id: id, text });
-      if (ok && this.editing === id) this.edit(cx, 0);
+      if (ok && editGen === this.editGen && this.text.value().trim() === text) this.edit(cx, 0);
     });
   }
 }

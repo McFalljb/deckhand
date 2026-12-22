@@ -272,6 +272,7 @@ const CORE = {
   settings,
   status: { left_open: true, right_open: true, right_width: 320 },
   tools: {
+    project: { id: 1, label: "One", harness: "claude" },
     templates: {
       error: "",
       items: [
@@ -322,6 +323,12 @@ async function choose(id: string, label: string) {
   last(control, "on_select")(control.args[1].indexOf(label), cx);
   await settle();
 }
+/** Chooses the project the tools are shown for. */
+async function scope(project: string) {
+  view.scope.set_value(project);
+  last(named("Select", view.scope)[0], "on_change")(project, cx);
+  await settle();
+}
 const select = async (key: string, value: string) => {
   last(named("Select", view.selects[key])[0], "on_change")(value, cx);
   await settle();
@@ -355,7 +362,7 @@ const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
   page === "tools" ? TABS.map((name: string, tab: number) => [`tools: ${name}`, () => void view.set(cx, { page, tab })]) : page === "harnesses" ? settings.harnesses.map(({ id }) => [`harnesses: ${id}`, () => void view.set(cx, { page, harness: id })]) : [[page, () => void view.set(cx, { page })]],
 );
 /** What can be unfolded or shown on top of a page. */
-const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"], project: 0 }, pairing: REPLIES.web_pair, planned: { harness: "claude", project: "One", plan: REPLIES.instruction_plan.plans[0] } }];
+const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"], project: 0 }, pairing: REPLIES.web_pair, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
 
 async function start(core: any = CORE) {
   [sent, ran, toasts, copied, failed, watches, layers] = [[], [], [], [], [], [], []];
@@ -767,7 +774,7 @@ describe("what is changed", () => {
   test("tools: the library's choice, a project's own, and back to the library's", async () => {
     await open("tools");
     await flip("skill-0-on", false);
-    view.scope.set_value("1");
+    await scope("1");
     await flip("skill-0-on", true);
     await press("skill-0-inherit");
     expect(changes().map(({ type, changes }) => [type, ...changes])).toEqual([["catalog_set_activations", "0/skill:review=off"], ["catalog_set_activations", "1/skill:review=on"], ["catalog_set_activations", "1/skill:review=inherit"]]);
@@ -777,7 +784,7 @@ describe("what is changed", () => {
   const FROM = "/n/CLAUDE.md";
   const setupsOf = async (project: string) => {
     await open("tools");
-    view.scope.set_value(project);
+    await scope(project);
     view.set(cx, { tab: TABS.indexOf("Project setups") });
     await settle();
     sent = [];
@@ -808,6 +815,42 @@ describe("what is changed", () => {
       { type: "setup_template_save", name: "Mine", harness: "codex", selections },
       { type: "setup_template_save", id: "t1", name: "Reviewer 2", harness: "claude", model: "opus", selections },
     ]);
+  });
+
+  test("a setup is not saved from the choices of the project that was shown before", async () => {
+    const disabled = () => last(named("Button", "setup-save")[0], "disabled");
+    const own = (id: string) => ({ ...REPLIES.catalog_list, tools: [tool(id, "skills", "workspace")] });
+    replies.catalog_list = own("skill:one");
+    await setupsOf("1");
+    expect(disabled()).toBe(false);
+    const [late, again] = [hold("catalog_list"), hold("catalog_list")];
+    await scope("2");
+    expect([disabled(), named("SettingRow", "setup-new")[0].args[1]]).toEqual([true, "Save Two's setup"]);
+    await scope("1");
+    await scope("2");
+    await late(own("skill:late")); // of the first time: another was asked for since
+    await again(own("skill:one"));
+    expect(disabled()).toBe(false); // the third answer came at once
+    const refused = hold("catalog_list");
+    await scope("1");
+    expect(disabled()).toBe(true);
+    await refused({ ok: false, error: "Unreadable" });
+    expect(disabled()).toBe(true);
+    replies.catalog_list = own("skill:two");
+    await scope("2");
+    await press("setup-save");
+    await fill({ name: "Second" });
+    expect(changes()).toEqual([{ type: "setup_template_save", name: "Second", harness: "pi", selections: ["skill:two=on"] }]);
+  });
+
+  test("when the project of the tools goes, the library's are read", async () => {
+    await open("tools");
+    await scope("2");
+    sent = [];
+    update({ workspaces: { ...CORE.workspaces, items: CORE.workspaces.items.slice(0, 1) } });
+    await settle();
+    expect(sent).toContainEqual({ type: "catalog_list", project_id: 0 });
+    expect(view.catalog.tools).toHaveLength(REPLIES.catalog_list.tools.length);
   });
 
   test("a setup says what it would do, then is used, live or pinned", async () => {
@@ -860,6 +903,63 @@ describe("what is changed", () => {
     const own = { ...kept, target: "claude" };
     expect(changes().filter(({ type }) => type === "instructions_adopt")).toEqual([own, { ...own, mode: "replace", expected_digest: "nd", archive_source: true, cleanup_symlinks: true }]);
     expect(changes().at(-1).type).toBe("instruction_plan"); // read again
+  });
+
+  const onScreen = (project: any) => update({ tools: { ...now.tools, project } });
+  const TWO = { id: 2, label: "Two", harness: "claude" };
+
+  test("what an agent gets is of the project on screen, not of the one the sidebar has selected", async () => {
+    update({ workspaces: { ...CORE.workspaces, selected: 2 } });
+    await open("harnesses");
+    await press("instructions-claude-plan");
+    await press("instructions-claude-write");
+    const about = { type: "instruction_plan", project_id: 1, harness: "claude" };
+    expect(changes()).toEqual([about, { ...about, apply: true }]);
+    update({ workspaces: { ...CORE.workspaces, selected: 1 } });
+    expect(ids()).toContain("instructions-claude-write"); // the sidebar has no say in it
+    onScreen(null);
+    sent = [];
+    await press("instructions-claude-plan");
+    expect(changes()).toEqual([{ ...about, project_id: 0 }]);
+    expect(named("Text", "Claude Code reads, in this order:")).toHaveLength(1);
+  });
+
+  test("a plan goes with its project, and nothing is written or copied in from it after that", async () => {
+    await open("harnesses");
+    await press("instructions-claude-plan");
+    const click = (id: string) => last(named("Button", id)[0], "on_click");
+    const stale = ["write", "native-0-global"].map((id) => click(id === "write" ? "instructions-claude-write" : `instructions-${id}`));
+    sent = [];
+    onScreen(TWO);
+    expect([view.planned, ids().filter((id) => /^instructions-(claude-write|native)/.test(id))]).toEqual([null, []]);
+    for (const press of stale) press({}, cx);
+    await settle();
+    expect([changes(), toasts.length]).toEqual([[], 2]);
+    onScreen(CORE.tools.project);
+    expect(view.planned).toBeNull(); // nor does it come back
+    // one that is still being read is of the project that was left
+    const late = hold("instruction_plan");
+    await press("instructions-claude-plan");
+    onScreen(TWO);
+    await late(REPLIES.instruction_plan);
+    expect(view.planned).toBeNull();
+  });
+
+  test("a file is not copied in once another project is on screen", async () => {
+    await open("harnesses");
+    await press("instructions-claude-plan");
+    const late = hold("instructions_adopt");
+    await press("instructions-native-0-own");
+    onScreen(TWO);
+    await late(REPLIES.instructions_adopt);
+    expect(view.form).toBeNull();
+    onScreen(CORE.tools.project);
+    await press("instructions-claude-plan");
+    await press("instructions-native-0-own");
+    onScreen(TWO);
+    sent = [];
+    await fill({ mode: "replace" });
+    expect([changes(), view.dialog.is_open(), toasts.length]).toEqual([[], false, 2]);
   });
 
   test("tools are only looked at where they cannot be managed", async () => {

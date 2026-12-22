@@ -9,8 +9,9 @@ action is kept when the new window can still do it, wherever that is:
   that it cannot be done), and a live panel, a shortcut or the menu bar leads to it.
 
 A panel is live when the window loads it: panels/<name>/main.js with a panel.json beside it, and what
-that imports. Another file counts for nothing, and is itself a failure. Comments, Rust tests, and names
-that are only an icon, an id, a label's key or a comparison never count.
+that imports. Another file counts for nothing, and is itself a failure. In a panel a command counts where it is
+sent and an action where it is run (COMMAND_AT, ACTION_AT). Comments, what a string says, Rust tests, and
+names that are only an icon, an id, a key of the state or a comparison never count.
 
     python3 scripts/check-ui-parity.py            # check window/defaults/panels against the baseline
     python3 scripts/check-ui-parity.py --ui DIR   # check another copy of the panels (tests plant faults here)
@@ -93,6 +94,7 @@ ALLOWED: dict[str, str] = {
     "agent_model": "Settings > Harnesses > Atlas > Model (set_agent_model).",
     "search_chats": "The sidebar's filter finds chats by title (set_filter), and Atlas > Memory finds what was said (memory_search).",
     "set_memory_cross_project": "Replaced by set_project_memory_link, one project at a time.",
+    "show_hidden": "The sidebar's eye sends set_filter with show_hidden.",
     "start_home": "Opening Atlas starts it (set_home).",
 }
 
@@ -107,31 +109,75 @@ def window_actions():
     return set(re.findall(r'^\s*a\("(\w+)"', Path("window/crates/deckhand-kit/src/actions.rs").read_text(), flags=re.M))
 
 
-TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`""", re.S)
+STRING = re.compile(r"""(["'])((?:\\.|(?!\1)[^\\\n])*)\1""", re.S)
+COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/\w*")
+BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%<>~^]|\b(?:return|typeof|case|in|of))\s*$")  # elsewhere a / divides
+TEMPLATE_TEXT = re.compile(r"(?:\\.|\$(?!\{)|[^\\`$])*", re.S)
 
 
-def strip_js(text):
-    """Without comments; a // in a string is the string's."""
-    return TOKEN.sub(lambda m: " " if m.group().startswith(("//", "/*")) else m.group(), text)
+def lex_js(text):
+    """(the code, the strings): a string is its number in quotes, "7", and a template only the code in its ${}, so what either says is never code."""
+    code, strings, i = "", [], 0
+    braces, in_template = [], False  # of each ${} that is open, the braces open in it
+    while i < len(text):
+        if in_template:
+            i = TEMPLATE_TEXT.match(text, i).end()
+            in_template = False
+            if text.startswith("${", i):
+                braces.append(0)
+                code += "`("
+                i += 2
+            else:
+                code += "`"
+                i += 1
+        elif m := COMMENT.match(text, i):
+            code += " "
+            i = m.end()
+        elif m := STRING.match(text, i):
+            code += f'"{len(strings)}"'
+            strings.append(m.group(2))
+            i = m.end()
+        elif text[i] == "/" and BEFORE_REGEX.search(code[-20:]) and (m := REGEX.match(text, i)):
+            code += "0"
+            i = m.end()
+        elif text[i] == "}" and braces and braces[-1] == 0:
+            braces.pop()
+            in_template = True
+            code += ")"
+            i += 1
+        else:
+            if text[i] == "`":
+                in_template = True
+            elif braces and text[i] in "{}":
+                braces[-1] += 1 if text[i] == "{" else -1
+            code += text[i]
+            i += 1
+    return code, strings
 
 
-# A name in one of these positions is an icon, an id, a tab, a state comparison or a field's value, not
-# an action, even when it spells one ("settings", "folder", "open").
-NOT_ACTION = re.compile(
-    r"""(?:[=!]==?\s*|\bcase\s+|\.(?:icon|has|includes|startsWith|endsWith)\(\s*|\.new\(\s*|\bIconButton\.new\([^,()]*,\s*"""
-    r"""|\b(?:row|button|toggle|pick|group|small|tool|field|act)\("""
-    r"""|\b(?:icon|key|kind|label|name|section|widget|tab|page|value|slot|op|mode|status)\s*:\s*)$"""
-)
+# Where a name is sent or run, by the code before it. Anywhere else it is an icon, an id, a comparison or
+# the name of a part of the state ("pi_reload" is one too), and keeps nothing.
+COMMAND_AT = re.compile(r"""(?:\btype\s*:(?:[^,{};]*(?:[?:]|\|\|))?\s*\(?|\b(?:send|does)\()\s*$""")  # { type: "x" }, { type: a ? "x" : "y" }, and the helpers that take the type first
+ACTION_AT = re.compile(r"\b(?:run\((?:[^,()]*[?:])?|setting\(v,)\s*$")  # a setting's switch does what the action of its name did
+ROW_AT, LABEL = re.compile(r"\[\s*$"), re.compile(r'\s*,\s*"(\d+)"')  # ["rescan", "Rescan sessions", ...]: a row of the palette
 
 
-def js_names(text):
-    text = strip_js(text)
-    found = {m.group(2) for m in re.finditer(r"""(["'])([a-z][\w.]*)\1""", text) if not NOT_ACTION.search(text[max(0, m.start() - 80):m.start()])}
-    return found
+def js_names(code, strings):
+    """(the commands that are sent, the actions that are run)."""
+    commands, actions = set(), set()
+    for m in re.finditer(r'"(\d+)"', code):
+        name, before = strings[int(m.group(1))], code[max(0, m.start() - 200) : m.start()]
+        label = LABEL.match(code, m.end())
+        if COMMAND_AT.search(before):
+            commands.add(name)
+        elif ACTION_AT.search(before) or (ROW_AT.search(before) and label and strings[int(label.group(1))][:1].isupper()):
+            actions.add(name)
+    return commands, actions
 
 
 def live_panels(root):
-    """(the text of each file the window loads, the files it does not)."""
+    """(each file the window loads, as `lex_js` has it, the files it does not)."""
     files = {f.resolve(): f for f in root.rglob("*.js") if f.relative_to(root).parts[0] != "kit_gallery"}  # samples: it does nothing
     todo = [d.parent.joinpath("main.js").resolve() for d in root.glob("*/panel.json")]
     live = {}
@@ -139,9 +185,9 @@ def live_panels(root):
         f = todo.pop()
         if f in live or f not in files:
             continue
-        live[f] = strip_js(f.read_text())
-        todo += [(f.parent / m).resolve() for m in re.findall(r"""\bfrom\s*["'](\.[^"']+)["']|\bimport\s*["'](\.[^"']+)["']""", live[f]) for m in m if m]
-    return {str(files[f].relative_to(root)): text for f, text in live.items()}, sorted(str(files[f].relative_to(root)) for f in files.keys() - live.keys())
+        code, strings = live[f] = lex_js(f.read_text())
+        todo += [(f.parent / strings[int(n)]).resolve() for n in re.findall(r'\b(?:from|import)\s*"(\d+)"', code) if strings[int(n)].startswith(".")]
+    return list(live.values()), sorted(str(files[f].relative_to(root)) for f in files.keys() - live.keys())
 
 
 def rust_names(paths):
@@ -162,10 +208,11 @@ def kept(root):
     """The commands and the actions the window can still do, and the files of the panels it never loads."""
     commands, actions = core_commands(), window_actions()
     live, dead = live_panels(root)
-    panels = set().union(*map(js_names, live.values())) if live else set()
+    named = [js_names(*file) for file in live]
+    sent, run = (set().union(*(names[i] for names in named)) for i in (0, 1))
     does = rust_names([WINDOW / "host.rs", WINDOW / "app.rs"])
-    leads = panels | set(json.loads(Path("window/defaults/keys.json").read_text())) | rust_names([WINDOW / "menubar.rs"])
-    return commands & (panels | rust_names(sorted(WINDOW.rglob("*.rs")))) | actions & does & leads, dead
+    leads = run | set(json.loads(Path("window/defaults/keys.json").read_text())) | rust_names([WINDOW / "menubar.rs"])
+    return commands & (sent | rust_names(sorted(WINDOW.rglob("*.rs")))) | actions & does & leads, dead
 
 
 def main():

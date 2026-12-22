@@ -466,6 +466,32 @@ describe("the explorer's files", () => {
     expect(of("open_file")).toEqual([]);
   });
 
+  test("an answer for a checkout that was left opens nothing in the one after it", async () => {
+    const other = { ...FILES, root: "/work/site", worktrees: [{ path: "/work/site", branch: "main", current: true }], visible: [] };
+    const leave: [string, () => void][] = [
+      ["another checkout", () => show({ files: other })],
+      ["there and back", () => (show({ files: other }), show({ files: FILES }))],
+      ["closed", () => setUi({ ide_open: false })],
+      ["closed and opened", () => (setUi({ ide_open: false }), setUi({ ide_open: true }))],
+    ];
+    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    for (const [how, go] of leave) {
+      for (const kind of ["file", "folder"]) {
+        sent.length = 0;
+        await open();
+        more("src");
+        press(`${kind}-new:${REPO}/src`);
+        const type = kind === "file" ? "create_file" : "create_dir";
+        const late = hold(type);
+        await enter("a.md");
+        go();
+        expect([how, view.naming]).toEqual([how, null]);
+        await late({ ok: true, data: { path: `${REPO}/src/a.md` } });
+        expect([how, kind, of(type).length, of("open_file"), of("files_expand")]).toEqual([how, kind, 1, [], []]);
+      }
+    }
+  });
+
   test("a copy takes a free name beside it, one at a time, and says what was left out", async () => {
     await open();
     more("README.md");
@@ -872,6 +898,41 @@ describe("the overlays", () => {
       waiting[2](found("late.rs"));
       await settle();
       expect([view.found.paths, opened()]).toEqual([[], []]);
+    });
+
+    test("what was found in a checkout goes with it, and the one after it is looked through", async () => {
+      const other = { ...FILES, root: "/work/site", worktrees: [{ path: "/work/site", branch: "main", current: true }], visible: [] };
+      const waiting: ((result: any) => void)[] = [];
+      const ask = () => new Promise((done) => waiting.push(done));
+      await start();
+      answers.find_files = ask;
+      view.query.set_value("main");
+      await typed();
+      show({ files: other });
+      waiting[0](found("src/main.rs"));
+      await new Promise((done) => setImmediate(done));
+      expect(view.found.paths).toEqual([]); // before anything is drawn again
+      await settle();
+      expect([view.found.paths, last(form(), "submit_disabled"), row("Open src/main.rs")]).toEqual([[], true, undefined]);
+      await typed();
+      expect(of("find_files").map(({ root }) => root)).toEqual([REPO, "/work/site"]);
+      waiting[1]({ ok: true, data: { root: "/work/site", paths: ["main.css"] } });
+      await settle();
+      const stale = last(row("Open main.css"), "on_click");
+      // what was found already goes too: also for a click on what was drawn before
+      show({ files: FILES });
+      expect([last(form(), "submit_disabled"), row("Open main.css")]).toEqual([true, undefined]);
+      stale({}, cx);
+      await settle();
+      expect(view.found.paths).toEqual([]);
+      stale({}, cx);
+      await settle();
+      expect(of("open_file")).toEqual([]);
+      await typed();
+      waiting[2](found("src/main.rs"));
+      await settle();
+      await submit();
+      expect(of("open_file")).toEqual([{ type: "open_file", path: `${REPO}/src/main.rs` }]);
     });
 
     test("what is typed is words and a line", () => {

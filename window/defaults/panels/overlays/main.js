@@ -81,6 +81,8 @@ export default class Overlays extends View {
     /** What the core found for `text`: an answer to an older one is dropped. */
     this.found = NOTHING_FOUND;
     this.findGen = 0;
+    /** The checkout `found` is of, as `sync` last saw it. @type {string | undefined} */
+    this.findRoot = undefined;
     this.typing = undefined;
 
     // a new session
@@ -126,6 +128,13 @@ export default class Overlays extends View {
     } else if (!ide && left === "files" && (was.ide || (was.left !== "files" && this.asked))) files("sessions");
     else if (!ide && left === "files" && was.left !== "files") setUi(OPENS.show_files);
     if (left === "files") this.asked = false;
+
+    const root = this.files.value?.root;
+    if (root !== this.findRoot) {
+      this.findRoot = root;
+      this.found = NOTHING_FOUND; // another checkout's
+      if (this.query.value()) this.lookUp(this.cx);
+    }
 
     for (const [name, state] of Object.entries(this.layers)) {
       if (this.shown[name] && !state.is_open()) this.closed(name); // by Escape, or a click beside it
@@ -207,14 +216,21 @@ export default class Overlays extends View {
   async find(gen, text) {
     const root = this.files.value?.root;
     const { ok, data } = await send({ type: "find_files", query: text, limit: FOUND_MAX, ...(root && { root }) });
-    if (gen !== this.findGen) return;
+    if (gen !== this.findGen || root !== this.files.value?.root) return;
     if (ok && data?.loading) this.typing = this.cx.timer.after(READING, () => void this.find(gen, text));
     else this.found = { text, root: data?.root ?? "", paths: data?.paths ?? [], more: data?.more === true, loading: false };
     this.cx.notify();
   }
 
+  /** Whether what was found is for the words as they are now, in the checkout that is on screen now. */
+  isCurrent() {
+    const { text } = findPlan(this.query.value());
+    return text !== "" && text === this.found.text && this.findRoot === this.files.value?.root;
+  }
+
   /** Goes to a file that was found, or with none to the line in the file on screen. */
   async goTo(rel) {
+    if (rel && !this.isCurrent()) return;
     const { line } = findPlan(this.query.value());
     const { root } = this.found;
     const tab_id = this.files.value?.tab;
@@ -226,7 +242,7 @@ export default class Overlays extends View {
   finder() {
     const { text, line } = findPlan(this.query.value());
     const { paths, more, loading } = this.found;
-    const current = text !== "" && text === this.found.text;
+    const current = this.isCurrent();
     const why = text ? (loading ? "Looking…" : paths.length === 0 ? "No file matches." : more ? `The first ${paths.length}: more words find the others.` : "") : line && !this.files.value?.tab ? "No file is on screen to go to a line of." : "";
     return FormModal.new(this.layers.find_open, "Go to file")
       .description("Words of its name or folder, and :120 for a line. Only :120 is a line of the file on screen.")

@@ -52,6 +52,8 @@ export default class Ide extends View {
     // while it is closed nothing of it is drawn, so no draw sees that it was.
     let [open, times] = [false, 0];
     this.called = watch((s) => {
+      // a name is asked for in one checkout, while its drawer is open
+      if (this.naming && (s.ui.ide_open !== true || this.naming.root !== checkout(s).root)) this.naming = null;
       if (s.ui.ide_open === true && !open) times++;
       open = s.ui.ide_open === true;
       return `${times} ${s.ui.ide_search_focus ?? 0}`;
@@ -204,16 +206,16 @@ export default class Ide extends View {
     const { naming } = this;
     const name = this.name.value().trim();
     if (!naming || naming.sending || naming.root !== this.at.value.root || !name || pathProblem(name)) return;
-    const { op, base, from, folded } = naming;
+    const { op, base, from, root, folded } = naming;
     const path = `${base}/${name}`;
     naming.sending = true;
     this.cx.notify();
     const { ok, data } = await send(op === "rename" ? { type: "rename_path", from, to: path } : op === "folder" ? { type: "create_dir", path } : { type: "create_file", path });
     naming.sending = false;
-    if (this.naming === naming) {
-      if (ok) this.naming = null;
-      if (ok && folded) send({ type: "files_expand", path: base, expanded: true });
-      if (ok && op === "file" && store.getState().ui.ide_open) this.open(data?.path ?? path);
+    if (ok && this.naming === naming && this.at.value.root === root && store.getState().ui.ide_open) {
+      this.naming = null;
+      if (folded) send({ type: "files_expand", path: base, expanded: true });
+      if (op === "file") this.open(data?.path ?? path);
     }
     this.cx.notify();
   }

@@ -224,23 +224,28 @@ const DELIVERY = { managed: "sent by Deckhand", native: "read by the agent itsel
 /** @type {Record<string, ["success" | "warning" | "neutral", string]>} */
 const WRITTEN = { fresh: ["success", "Written"], stale: ["warning", "Changed since written"] };
 
-/** The project on screen, whose instructions come with the shared ones; 0 is none. */
-const projectOf = (v) => v.localProjects().find(({ id }) => id === v.selected.value);
+/** Whether a project is still the one on screen; says so when it is not: what was shown of it is then not to be acted on. */
+function stillOn(v, { id }) {
+  if (id === v.planTarget.id) return true;
+  toast("Another project is on screen now: look at what its agents get first", "warning");
+  return false;
+}
 
-/** Reads what an agent gets now; the last one asked for is the one that is shown. `apply` writes the files of it too. */
-function readPlan(v, cx, harness, apply = false) {
+/** Reads what an agent gets now in a project; the last one asked for is the one that is shown. `apply` writes the files of it too. */
+function readPlan(v, cx, harness, { id, name } = v.planTarget, apply = false) {
   const own = (v.planGen += 1);
-  const project = projectOf(v);
-  v.do(cx, { type: "instruction_plan", project_id: project?.id ?? 0, harness, ...(apply && { apply }) }, ({ plans = [], targets = [], evidence_error }, cx) => {
+  v.do(cx, { type: "instruction_plan", project_id: id, harness, ...(apply && { apply }) }, ({ plans = [], targets = [], evidence_error }, cx) => {
     const failed = targets.find(({ status }) => status === "failed");
     if (apply) failed || evidence_error ? toast(evidence_error || failed.error || "The file could not be written", "danger") : toast("Written", "success");
-    if (own === v.planGen) v.set(cx, { planned: { harness, project: project?.label || project?.name, plan: plans[0] ?? { layers: [], conflicts: [], managed_text: "" } } });
+    if (own === v.planGen) v.set(cx, { planned: { harness, id, name, plan: plans[0] ?? { layers: [], conflicts: [], managed_text: "" } } });
   });
 }
 
-/** Copies an agent's own file in: the core first says where to, and is then held to what it read. */
-const adoptInstructions = (v, cx, source_path, target) =>
+/** Copies an agent's own file in, as `planned` shows it: the core first says where to, and is then held to what it read. */
+const adoptInstructions = (v, cx, source_path, target, planned) =>
+  stillOn(v, planned) &&
   v.load(cx, { type: "instructions_adopt", source_path, target }, (found, cx) => {
+    if (!stillOn(v, planned)) return;
     const own = target !== "global";
     v.ask(cx, {
       title: own ? `Copy into ${harnessName(target)}'s own instructions` : "Copy into the shared instructions",
@@ -250,27 +255,29 @@ const adoptInstructions = (v, cx, source_path, target) =>
         ...(own ? [{ key: "mode", label: "It reads", kind: /** @type {const} */ ("choice"), value: "append", options: HOW.slice(1) }] : []),
         ...(found.can_archive ? [{ key: "original", label: "The original", kind: /** @type {const} */ ("choice"), value: "archive", options: [["archive", "Archive it (recommended)"], ["keep", "Leave it there"]] }] : []),
       ],
-      run: ({ mode, original }) => ({
-        type: "instructions_adopt", source_path, target, ...(own && { mode }), expected_digest: found.digest, archive_source: original === "archive", cleanup_symlinks: original === "archive",
-      }),
-      then: (_, cx) => v.planned && readPlan(v, cx, v.planned.harness),
+      run: ({ mode, original }) =>
+        stillOn(v, planned)
+          ? { type: "instructions_adopt", source_path, target, ...(own && { mode }), expected_digest: found.digest, archive_source: original === "archive", cleanup_symlinks: original === "archive" }
+          : [],
+      then: (_, cx) => v.planned && readPlan(v, cx, v.planned.harness, v.planned),
     });
   });
 
 /** What an agent reads, in its order, and the files of its own that Deckhand could keep instead. */
 function planRows(v, harness) {
-  if (v.planned?.harness !== harness) return [];
-  const { plan, project } = v.planned;
+  const { planned } = v;
+  if (planned?.harness !== harness || planned.id !== v.planTarget.id) return [];
+  const { plan, name } = planned;
   const native = plan.layers.filter(({ kind, digest, path }) => kind === "native_unmanaged" && digest && path);
   return [
     wide(
-      note(`${harnessName(harness)}${project ? ` in ${project}` : ""} reads, in this order:`),
+      note(`${harnessName(harness)}${name ? ` in ${name}` : ""} reads, in this order:`),
       plan.layers.map(({ kind, path, delivery, reason }, i) => note(facts(`${i + 1}. ${LAYERS[kind] ?? titled(kind)}`, path, `${DELIVERY[delivery] ?? delivery}${reason ? `: ${reason}` : ""}`))),
       plan.conflicts.map((text) => note(text, "warning")),
       plan.managed_text ? Text.new(plan.managed_text).size("sm").mono().wrap() : note("Deckhand sends no text."),
       line(
         WRITTEN[plan.evidence?.status] && pill(WRITTEN[plan.evidence.status]),
-        v.manages && button(`instructions-${harness}-write`, "Write its files", (cx) => readPlan(v, cx, harness, true)),
+        v.manages && button(`instructions-${harness}-write`, "Write its files", (cx) => stillOn(v, planned) && readPlan(v, cx, harness, planned, true)),
         button(`instructions-${harness}-hide`, "Hide", (cx) => v.set(cx, { planned: null, planGen: v.planGen + 1 }), { variant: "ghost" }),
       ),
     ),
@@ -281,8 +288,8 @@ function planRows(v, harness) {
           path.split("/").pop(),
           path,
           beside(
-            button(`instructions-native-${i}-global`, "Copy into shared…", (cx) => adoptInstructions(v, cx, path, "global")),
-            button(`instructions-native-${i}-own`, "Copy into its own…", (cx) => adoptInstructions(v, cx, path, harness), { variant: "ghost" }),
+            button(`instructions-native-${i}-global`, "Copy into shared…", (cx) => adoptInstructions(v, cx, path, "global", planned)),
+            button(`instructions-native-${i}-own`, "Copy into its own…", (cx) => adoptInstructions(v, cx, path, harness, planned), { variant: "ghost" }),
           ),
         ),
       ),

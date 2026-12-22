@@ -994,11 +994,33 @@ describe("the notices", () => {
       expect(has("comment-delete-5")).toBe(false);
     });
 
-    test("a page's go without the others", async () => {
-      putPanes({ ...SPLIT, focused: 2, active: 72 });
-      putTab(72, { comments: 1 });
+    const pageInFront = (id = 72) => putPanes({ ...SPLIT, panes: SPLIT.panes.map((pane) => (pane.id === 2 ? { ...pane, active: id } : pane)), focused: 2, active: id });
+    const words = (id: string) => last(button(id), "label");
+
+    test("a page's go to pi without the others", async () => {
+      putSession({ agent: "pi" });
+      pageInFront();
+      putTab(72, { comments: 1, comment_list: [{ id: 9, text: "Too wide", resolved: false }] });
+      expect([words("comments-send-tab"), words("comments-send")]).toEqual(["Send this page's", "Send now"]);
       await press("comments-send-tab");
       expect(took()).toEqual([{ type: "comments_send_now", session: 7, tab_id: 72 }]);
+    });
+
+    test("without pi a page's take all of the session's along, and the button says so", async () => {
+      put((s: any) => ({ tabs: { ...s.tabs, session_comments: [], items: [...s.tabs.items.map((one: any) => ({ ...one, comments: 0, comment_list: [] })), tab(74, "browser", "docs", { pane: 2 })] } }));
+      const on = (id: number, resolved = false) => ({ comments: 1, comment_list: [{ id, text: "Too wide", resolved }] });
+      putTab(72, on(9));
+      putTab(74, on(10));
+      for (const id of [72, 74]) {
+        pageInFront(id);
+        expect([id, words("comments-send-tab"), has("comments-send")]).toEqual([id, "Send all 2 pending", false]); // the core refuses the session's own while a page is in front
+        await press("comments-send-tab");
+        expect(took()).toEqual([{ type: "comments_send_now", session: 7, tab_id: id }]);
+      }
+      // one that is resolved is not sent
+      putTab(72, on(9, true));
+      putTabs({ pending_comments: 1 });
+      expect(words("comments-send-tab")).toBe("Send this page's");
     });
 
     test("one is written again, not as nothing, and stays with the words when it is refused", async () => {
@@ -1028,6 +1050,30 @@ describe("the notices", () => {
       await answer();
       expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "Half typed"]);
     });
+
+    test("nor does it take what was typed since, in the same field or in that comment's opened again", async () => {
+      const save = () => last(button("comment-save"), "on_click")({}, cx);
+      await press("comments-show");
+      await press("comment-edit-6");
+      work.notices.text.set_value("First");
+      const first = hold("comment_edit");
+      save();
+      work.notices.text.set_value("First, and more");
+      await first();
+      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "First, and more"]);
+      const second = hold("comment_edit");
+      save();
+      last(button("comment-cancel"), "on_click")({}, cx);
+      last(button("comment-edit-6"), "on_click")({}, cx);
+      work.notices.text.set_value("First, and more"); // the very words that were sent: it is another edit all the same
+      await second();
+      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "First, and more"]);
+      const third = hold("comment_edit");
+      save();
+      await third();
+      expect(has("comment-save")).toBe(false);
+      expect(took().map(({ text }) => text)).toEqual(["First", "First, and more", "First, and more"]);
+    });
   });
 });
 
@@ -1041,6 +1087,12 @@ describe("the project's apps", () => {
     last(menu(), "on_run")("board", cx);
     await settle();
     expect(took()).toEqual([{ type: "app_declared", session: 7 }, { type: "new_app_tab", session: 7, name: "board" }]);
+  });
+
+  test("of two with one name only the first is offered: the core opens that one for either", async () => {
+    answers.app_declared = { ok: true, data: { apps: [{ name: "board", argv: ["bun", "board.ts"] }, { name: "docs", argv: ["docs"] }, { name: "board", argv: ["rm", "board.ts"] }] } };
+    await press("new-app-1");
+    expect(work.appMenu.options.map(({ id, detail }: any) => [id, detail])).toEqual([["board", "bun board.ts"], ["docs", "docs"]]);
   });
 
   test("none, a refusal and another session open nothing", async () => {

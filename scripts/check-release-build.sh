@@ -164,8 +164,14 @@ if [ -n "$WINDOW" ]; then
   if [ ! -f "$WINDOW" ]; then
     echo "check-release-build: no file $WINDOW" >&2; fail=1
   else
-    # a C string (the shim's getenv) is a whole line of `strings`; a Rust one runs on into the next
-    strings -a "$WINDOW" > "$T/strings"
+    # a C string (the shim's getenv) is a whole printable run; a Rust one runs on into the next
+    # (macOS `strings -a` skips non-section trailing bytes; raw `grep -aoE` scans the entire file)
+    rc=0
+    LC_ALL=C grep -aoE '[ -~]{4,}' "$WINDOW" > "$T/strings" || rc=$?
+    if [ "$rc" -gt 1 ]; then
+      echo "check-release-build: grep failed on $WINDOW (exit $rc)" >&2
+      exit 1
+    fi
     for s in "$DRIVER" ${TEST_PUB:+"$TEST_PUB"}; do
       LC_ALL=C grep -qF -- "$s" "$T/strings" || continue
       echo "check-release-build: $WINDOW holds \"$s\": the window was built with its test-hooks feature (build it with DECKHAND_RELEASE=1 ./build.sh)" >&2

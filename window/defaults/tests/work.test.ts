@@ -291,7 +291,7 @@ describe("what a tab shows", () => {
     const kinds: [string, string, string | null][] = [
       ["pi", "x", "terminal"], ["claude", "x", "terminal"], ["shell", "x", "terminal"],
       ["editor", "main.odin", "editor"], ["editor", "main.odin ↔ HEAD", "diff"], ["editor", "logo.png ↔ disk", "diff"],
-      ["changes", "Changes", "diff"], ["markdown", "PLAN.md", "markdown"], ["browser", "x", "browser"], ["app", "x", "app"], ["atlas_view", "x", null],
+      ["changes", "Changes", "diff"], ["markdown", "PLAN.md", "markdown"], ["browser", "x", "browser"], ["app", "x", "app"], ["of a newer core", "x", null],
     ];
     for (const [kind, title, surface] of kinds) expect([kind, title, surfaceKindOf({ kind, title })]).toEqual([kind, title, surface]);
     // `is_image`, which decides what the window opens in the place that the panel names
@@ -320,7 +320,7 @@ describe("what a tab shows", () => {
       expect(named("ModSlot").map((one) => one.args)).toEqual([["mod-70", { mod: "notes", pane: "board" }]]);
       expect(named("Surface")).toEqual([]);
     }
-    putTab(70, { kind: "atlas_view", mod_id: undefined });
+    putTab(70, { kind: "of a newer core", mod_id: undefined });
     expect(named("ModSlot").length + named("Surface").length).toBe(0);
     expect(named("EmptyState", "Fix the release")).toHaveLength(1);
   });
@@ -340,7 +340,6 @@ describe("what a tab shows", () => {
 describe("the panes", () => {
   test("one pane fills the area and has no controls of a split", () => {
     expect(box("pane-1")).toBeDefined();
-    expect(named("Panel")).toEqual([]); // it is on the window's own ground
     expect(draw().some((one) => String(last(one, "id")).startsWith("split-"))).toBe(false);
   });
 
@@ -432,16 +431,16 @@ describe("the session's files", () => {
   test("are a set of panes of their own, as the core decides", async () => {
     const s = (left_tab: string, more = {}) => inIde({ desk: { current_session: 7, left_tab }, sessions: { open: [{ ...SESSION, ...more }] }, tabs: { items: TABS } });
     expect([s("files"), s("sessions"), s("jobs"), s("jobs", { active_tab: 80 }), s("files", { home: true }), s("files", { machine: 2 }), s("sessions", { agent: "files" }), s("sessions", { active_tab: 80 })]).toEqual([true, false, false, true, false, false, true, false]);
-    last(named("SegmentedControl", "mode")[0], "on_select")(1, cx);
-    expect(took()).toEqual([{ type: "set_left_tab", tab: "files", keep_layout: true }]);
+    await press("mode-ide");
+    expect([took(), (store.getState() as any).ui]).toEqual([[{ type: "set_left_tab", tab: "files", keep_layout: true }], { ide_open: true, ide_tab: "tree" }]);
     showSet("files");
-    expect(last(named("SegmentedControl", "mode")[0], "index")).toBe(1);
+    expect(last(button("mode-ide"), "selected")).toBe(true);
     expect(label("logo.png")).toBeDefined();
     expect(label("zsh")).toBeUndefined();
     await press("new-tab-5"); // a shell is no neighbour of a file
     expect(offered()).toEqual(["changes", "editor", "markdown"]);
-    last(named("SegmentedControl", "mode")[0], "on_select")(0, cx);
-    expect(took()).toEqual([{ type: "set_left_tab", tab: "sessions", keep_layout: true }]);
+    await press("mode-ide");
+    expect([took(), (store.getState() as any).ui.ide_open]).toEqual([[{ type: "set_left_tab", tab: "sessions", keep_layout: true }], false]);
   });
 
   test("a split there takes the tab in front along, and needs another to stay", async () => {
@@ -484,7 +483,7 @@ describe("a folder that is no project", () => {
     expect(took()).toEqual([{ type: "focus_session", session: 2 }, { type: "close_tab", tab_id: 10 }, { type: "close_session", session: 9 }]);
     expect(offered()).not.toContain("handoff");
     expect(has("rename")).toBe(false);
-    last(named("SegmentedControl", "mode")[0], "on_select")(0, cx); // it has no panes of its own to show
+    await press("mode-ide"); // it has no panes of its own to show
     expect(took()).toEqual([{ type: "focus_session", session: 2 }]);
   });
 
@@ -535,15 +534,12 @@ describe("a session of another machine", () => {
     expect(items().map((one) => one.id)).toEqual(["restart", "close-session", "close-others"]);
   });
 
-  test("it has no IDE: neither the mode nor the Explorer leads to an unrelated project's files", async () => {
-    const modes = () => named("SegmentedControl", "mode")[0];
-    const chosen = (label: string) => last(modes(), "on_select")(modes().args[1].indexOf(label), cx);
-    expect([modes().args[1], last(button("ide"), "disabled")]).toEqual([["Session", "IDE", "Jobs", "Tools", "Settings"], false]);
+  test("it has no IDE: nothing leads to an unrelated project's files", async () => {
+    expect(has("mode-ide")).toBe(true);
     mirrored();
-    expect([modes().args[1], last(modes(), "index"), last(button("ide"), "disabled")]).toEqual([["Session", "Jobs", "Tools", "Settings"], 0, true]);
-    // each of the others is still what it says
-    for (const label of ["Session", "Jobs", "Tools", "Settings"]) chosen(label);
-    expect([took(), ran]).toEqual([[{ type: "set_left_tab", tab: "sessions", keep_layout: true }], ["show_jobs", "show_tools", "show_project_settings"]]);
+    expect(has("mode-ide")).toBe(false);
+    for (const mode of ["jobs", "tools", "settings"]) await press(`mode-${mode}`);
+    expect([took(), ran]).toEqual([[], ["show_jobs", "show_tools", "show_project_settings"]]);
   });
 
   test("its machine is named, and one that is not connected says so over the panes", async () => {
@@ -763,7 +759,7 @@ describe("the strip", () => {
   });
 
   test("the tab in front has a line under it, and follows the core", () => {
-    const lines = () => TABS.filter((one) => box(`strip-tab-${one.id}`)).filter((one) => all({ drawn: box(`strip-tab-${one.id}`) }).some((it) => last(it, "h") === 2 && last(it, "bg") === "primary")).map((one) => one.title);
+    const lines = () => TABS.filter((one) => box(`strip-tab-${one.id}`)).filter((one) => all({ drawn: box(`strip-tab-${one.id}`) }).some((it) => it.component === "Divider" && it.calls.some((call) => call.name === "accent"))).map((one) => one.title);
     expect([inFront(), lines()]).toEqual([["Fix the release"], ["Fix the release"]]);
     putPanes({ ...ONE, active: 71, panes: [{ id: 1, active: 71 }] });
     expect([inFront(), lines()]).toEqual([["zsh"], ["zsh"]]);
@@ -879,15 +875,11 @@ describe("the header", () => {
     expect([(store.getState() as any).ui.new_menu_open, ran]).toEqual([true, ["add_project"]]);
   });
 
-  test("the modes of the project are there without a file open, with the counts the core has", () => {
-    const modes = () => named("SegmentedControl", "mode")[0];
+  test("the modes of the project are there without a file open, with the counts the core has", async () => {
     put({ tabs: { main_tab: 70, items: TABS.filter((one) => one.set !== "ide"), project_sessions: 3, project_jobs: 0, project_tools: 2 } });
-    expect(modes().args[1]).toEqual(["Session 3", "IDE", "Jobs", "Tools 2", "Settings"]);
-    expect(last(modes(), "index")).toBe(0);
-    for (const index of [2, 3, 4]) last(modes(), "on_select")(index, cx);
+    expect(["ide", "jobs", "tools", "settings"].map((mode) => button(`mode-${mode}`).args[2])).toEqual(["Open IDE", "Jobs", "Tools 2", "Project settings"]);
+    for (const mode of ["jobs", "tools", "settings"]) await press(`mode-${mode}`);
     expect(ran).toEqual(["show_jobs", "show_tools", "show_project_settings"]);
-    put({ desk: { home_open: true }, sessions: { home: 7, open: [{ ...SESSION, home: true }] } });
-    expect(modes()).toBeUndefined();
   });
 
   test("the most pressing state wins", () => {
@@ -903,16 +895,9 @@ describe("the header", () => {
     expect(took()).toEqual([{ type: "focus_session", session: 3 }]);
   });
 
-  test("the sides, the pin and the handoff", async () => {
-    await press("ide");
-    // beside the session's own panes: the core's Files tab would put the project's in their place
-    expect([(store.getState() as any).ui, took()]).toEqual([{ ide_open: true, ide_tab: "tree" }, []]);
-    expect(last(button("ide"), "selected")).toBe(true);
-    await press("ide");
-    expect((store.getState() as any).ui.ide_open).toBe(false);
-    await press("inspector");
+  test("the inspection, the pin and the handoff", async () => {
     await press("inspect-ui");
-    expect(ran).toEqual(["toggle_right", "inspect_ui"]);
+    expect(ran).toEqual(["inspect_ui"]);
     await press("pin");
     putSession({ pinned: true });
     await press("pin");
@@ -1002,12 +987,6 @@ describe("the header", () => {
     }
   });
 
-  test("home has no Explorer: Atlas is in no project", () => {
-    expect(last(button("ide"), "disabled")).toBe(false);
-    put({ desk: { home_open: true }, sessions: { home: 7, open: [{ ...SESSION, home: true }] } });
-    expect(last(button("ide"), "disabled")).toBe(true);
-  });
-
   test("the menu of a session that closed under it has nothing to offer", async () => {
     await press("session-menu");
     put({ desk: { current_session: 0 }, sessions: { open: [] }, tabs: { items: [] }, panes: { sessions: [] } });
@@ -1016,12 +995,58 @@ describe("the header", () => {
     expect(took()).toEqual([]);
   });
 
-  test("home has no name, pin, split, handoff or close of its own", async () => {
-    put({ desk: { home_open: true }, sessions: { home: 7, open: [{ ...SESSION, home: true }] } });
-    expect(["rename", "pin"].filter(has)).toEqual([]);
+  test("a Dry Dock is known by its colour and its mark, Atlas by its own, and no other project by any", () => {
+    const area = () => [named("Area")[0].args[0], named("Icon", "dry-dock").length];
+    expect(area()).toEqual(["none", 0]);
+    put({ workspaces: { items: [{ id: 2, name: "checkout", kind: "dry_dock" }] } });
+    expect(area()).toEqual(["dock", 1]);
+    put({ desk: { home_open: true }, sessions: { home: 7, open: [{ ...SESSION, project: 0, home: true }] } });
+    expect(area()).toEqual(["atlas", 0]);
+  });
+});
+
+describe("Atlas's chat", () => {
+  const VIEW = (id: number, title: string) => tab(id, "atlas_view", title, { pinned: true });
+  const VIEWS = [VIEW(74, "Inbox"), VIEW(75, "Memory"), VIEW(76, "Activity & Audit")];
+  const home = (active = 70, more: any[] = []) => ({
+    desk: { home_open: true, current_session: 3 },
+    sessions: { home: 7, open: [{ ...SESSION, agent: "pi", harness: "", home: true, active_tab: active }] },
+    tabs: { main_tab: 70, items: [tab(70, "pi", "Atlas", { pinned: true }), ...VIEWS, ...more] },
+    panes: { sessions: [{ ...ONE, active, panes: [{ id: 1, active }], ide: undefined }] },
+    atlas: { name: "Atlas", inbox: { items: [{ id: "p1", kind: "customization" }, { id: "p2", kind: "customization" }] } },
+  });
+  const bar = () => named("HeaderTabs", "atlas-tabs")[0];
+  const go = async (page: string) => (last(bar(), "on_select")(bar().args[1].indexOf(page), cx), settle());
+
+  test("its pages are in its bar, with what waits, and not in the strip", async () => {
+    start(home());
+    expect([bar().args.slice(1), last(bar(), "index")]).toEqual([[["Chat", "Inbox", "Memory", "Activity & Audit"], [0, 2, 0, 0]], 0]);
+    expect(named("Surface").map((one) => one.args[0])).toEqual(["tab-70"]);
+    expect([box("tabs-1"), has("mode-jobs"), has("back"), has("rename"), has("pin")]).toEqual([undefined, false, false, false, false]); // no strip with nothing in it
+    for (const [page, atlas_tab] of [["Inbox", "inbox"], ["Memory", "memory"], ["Activity & Audit", "log"]]) {
+      await go(page);
+      expect((store.getState() as any).ui).toEqual({ atlas_open: true, atlas_tab });
+    }
+    expect(took()).toEqual([]);
     await press("session-menu");
     expect(items().map((one) => one.id)).toEqual(["restart"]);
-    expect(["ide", "inspector", "inspect-ui"].every(has)).toBe(true);
+    await press("atlas-back");
+    expect(took()).toEqual([{ type: "set_home", open: false }]);
+  });
+
+  test("the strip has what Atlas has open, and Chat is the way back from it", async () => {
+    start(home(71, [tab(71, "shell", "zsh")]));
+    expect(inFront()).toEqual(["zsh"]);
+    expect([label("Atlas"), label("Inbox"), last(bar(), "index")]).toEqual([undefined, undefined, -1]);
+    await go("Chat");
+    expect(took()).toEqual([{ type: "focus_tab", tab_id: 70 }]);
+    await pick("atlas-new-tab", "shell");
+    expect(took()).toEqual([{ type: "new_shell_tab", session: 7, pane: 1 }]);
+  });
+
+  test("a page's tab that the core has in front shows the chat under that page", () => {
+    start(home(75));
+    expect([named("Surface").map((one) => one.args[0]), last(bar(), "index")]).toEqual([["tab-70"], 0]);
   });
 });
 

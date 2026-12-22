@@ -8,7 +8,7 @@
 export const HARNESSES = { pi: "pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "Copilot" };
 const HARNESS_ICONS = { pi: "pi", claude: "claude", codex: "codex", agy: "antigravity", copilot: "copilot" };
 const KIND_ICONS = { shell: "terminal", terminal: "terminal", editor: "file", diff: "replace", changes: "replace", markdown: "book-open", image: "eye", browser: "browser", app: "app-tab", mod: "layout-dashboard", gpui: "layout-dashboard" };
-const KIND_NAMES = { shell: "Shell", editor: "Editor", changes: "Changes", markdown: "Markdown", browser: "Browser", app: "App", atlas_view: "Atlas" };
+const KIND_NAMES = { shell: "Shell", editor: "Editor", changes: "Changes", markdown: "Markdown", browser: "Browser", app: "App" };
 
 // ---- tabs ----
 
@@ -90,10 +90,10 @@ export function sessionOf(s) {
   return row ? Object.fromEntries(FIELDS.map((field) => [field, row[field]])) : null;
 }
 
-/** For `shallow`. */
+/** Its tabs, without those the core keeps for Atlas's pages: they are in Atlas's own bar. For `shallow`. */
 export function tabsOf(s) {
   const id = sessionIdOf(s);
-  return id ? (s.tabs?.items ?? NONE).filter((tab) => tab.session === id) : NONE;
+  return id ? (s.tabs?.items ?? NONE).filter((tab) => tab.session === id && tab.kind !== "atlas_view") : NONE;
 }
 
 /**
@@ -117,8 +117,12 @@ export function treeOf(s) {
 /** Each pane with its tabs, in the strip's order. A session that never split has one pane, without an id. */
 export function panesOf(tree, tabs, ide) {
   const own = tabs.filter((tab) => (tab.set === "ide") === ide);
-  if (!tree?.panes?.length) return own.length ? [{ id: 0, active: tree?.active || own[0].id, tabs: own }] : [];
-  return tree.panes.map((pane) => ({ id: pane.id, active: pane.active, tabs: own.filter((tab) => tab.pane === pane.id) }));
+  if (!tree?.panes?.length) return own.length ? [{ id: 0, active: own.some((tab) => tab.id === tree?.active) ? tree.active : own[0].id, tabs: own }] : [];
+  return tree.panes.map((pane) => {
+    const tabs = own.filter((tab) => tab.pane === pane.id);
+    // the one in front may be of a page of Atlas's
+    return { id: pane.id, active: tabs.some((tab) => tab.id === pane.active) ? pane.active : (tabs[0]?.id ?? 0), tabs };
+  });
 }
 
 /**
@@ -129,7 +133,7 @@ export const modPanesOf = (s) =>
   s.mods.items.flatMap((mod) => (mod.contributes?.panes ?? []).filter(({ kind, placement }) => kind === "gpui" && placement === "tab").map(({ id, title }) => ({ mod: mod.id, pane: id, title: title || id })));
 
 /**
- * Its project's name, its checkout's branch, and where it is when that is not plain: another machine, and
+ * Its project's name and whether that is a Dry Dock, its checkout's branch, and where it is when that is not plain: another machine, and
  * how its panes are split. For `shallow`.
  */
 export function placeOf(s) {
@@ -143,6 +147,7 @@ export function placeOf(s) {
     branch: checkout ? checkout.branch || "Detached HEAD" : project?.branch || "",
     worktree: checkout ? !checkout.main : false,
     chat: project?.group === "chats",
+    dock: project?.kind === "dry_dock",
     at: [machineOf(s)?.name, tree?.zoomed ? "Zoomed" : panes > 1 && `${panes} panes`].filter(Boolean).join(" · "),
   };
 }

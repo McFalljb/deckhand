@@ -1,11 +1,13 @@
 // Services: the programs Deckhand keeps running on this Mac, their logs, and the text that defines them.
+// A page over the work area, while the core has it in the left column or gives it the focus.
 
-import { Badge, Card, CodeEditor, CodeEditorState, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, Stack, StatusPill, Text } from "deckhand-ui";
-import { toast, watch } from "deckhand";
-import { ask, unlisted } from "./ask.js";
-import { entry, facts, line, matches, note, plural, press } from "./words.js";
+import { View, div } from "gpui-kit";
+import { Badge, Card, CodeEditor, CodeEditorState, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, Stack, StatusPill, Text, WorkspacePage } from "deckhand-ui";
+import { store, toast, watch } from "deckhand";
+import { ask, unlisted } from "../atlas/ask.js";
+import { entry, facts, line, matches, note, plural, press } from "../atlas/words.js";
 
-/** Each status: its tone, its word and its place in the list, the ones to look at first. @type {Record<string, [import("./words.js").Tone, string, number]>} */
+/** Each status: its tone, its word and its place in the list, the ones to look at first. @type {Record<string, [import("../atlas/words.js").Tone, string, number]>} */
 const STATUS = {
   failed: ["danger", "Failed", 1],
   away: ["warning", "Away", 2],
@@ -56,11 +58,12 @@ export function ordered(items, order = []) {
   return [...items].sort((a, b) => place(a) - place(b) || statusOf(a)[2] - statusOf(b)[2] || nameOf(a).toLowerCase().localeCompare(nameOf(b).toLowerCase()) || (a.id < b.id ? -1 : 1));
 }
 
-export class Services {
-  constructor(atlas, cx) {
-    this.atlas = atlas;
+/** Whether the core asks for it, and no other page was asked for since, which the core has not told of yet. */
+export const isOpen = ({ navigation, ui }) => (navigation.left_tab === "services" || navigation.focus_widget === "services") && ![ui.jobs_open, ui.mods_open, ui.atlas_open].includes(true);
+
+export default class Services extends View {
+  init(_, cx) {
     this.cx = cx;
-    this.state = watch((s) => s.services);
     this.search = InputState.new("Search services");
     this.search.on("change", (_, cx) => cx.notify());
     this.order = []; // the rows as they were at the first press, by id
@@ -79,18 +82,36 @@ export class Services {
     this.turn = 0; // of the text that was asked for last: an answer to anything before it is of a draft that is gone
     this.confirm = OverlayState.new("modal");
     this.doomed = null;
+
+    this.asked = watch(isOpen, (was, now) => {
+      if (was && !now && !this.busy()) this.left();
+      return was === now;
+    });
+    // while it is closed no change draws it
+    this.state = watch((s) => (isOpen(s) || this.busy() ? s.services : null));
   }
 
-  shown() {}
-
-  hidden() {
+  /** Something else is on screen. */
+  left() {
     Object.assign(this, { log: null, order: [] });
     this.turn++; // a text that is not here yet does not open over another page
+  }
+
+  /** A form closed: what was asked for meanwhile can show. */
+  settled(cx) {
+    if (!this.asked.value) this.left();
+    cx.notify();
   }
 
   /** From the first press on, a row does not move under the pointer. */
   hold() {
     if (this.order.length === 0) this.order = ordered(this.state.value.items).map((one) => one.id);
+  }
+
+  close() {
+    const { left_tab: left, focus_widget: widget } = store.getState().navigation;
+    if (widget === "services") ask(this.cx, { type: "set_focus", widget: "" });
+    if (left === "services") ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
   }
 
   // ---- what it does ----
@@ -163,29 +184,30 @@ export class Services {
   // ---- drawing ----
 
   render() {
+    // a form that is open holds a draft: it is finished first
+    if (!this.asked.value && !this.busy()) return div().hidden();
     const state = this.state.value ?? {};
     const all = state.items ?? [];
     const items = ordered(all, this.order).filter((one) => matches(this.search.value(), nameOf(one), one.description, one.ports?.join(" ")));
     const chosen = items.find((one) => one.id === this.chosen) ?? items[0];
     const full = all.length >= (state.max ?? 32);
-    const add = (id) => press(id, "New service", (cx) => this.edit(cx)).icon("plus").disabled(state.may_save !== true || full).tooltip(full ? "There is no room for another one" : "Keep a program running");
+    const add = (id) => press(id, "New service", (cx) => this.edit(cx)).icon("plus").variant("primary").disabled(state.may_save !== true || full).tooltip(full ? "There is no room for another one" : "Keep a program running");
     const page =
       all.length === 0
         ? EmptyState.new(this.state.value ? "No services" : "Loading services…")
             .icon("network")
             .description("A service keeps a program running, such as a local web server: Deckhand starts it, starts it again when it fails, and keeps its log.")
-            .action(add("services-first").variant("primary"))
+            .action(add("services-first"))
         : items.reduce(
             (shell, one) => shell.row(this.row(one, one === chosen)),
-            ListDetailShell.new("atlas-services", "Services", this.search)
-              .count(items.length)
+            ListDetailShell.new("services-list", "", this.search)
               .list_width(320, 260, 480)
-              .action(add("services-new").size("sm"))
               .empty_list("No services match")
               .empty_detail("No service selected")
               .when(chosen, (el) => el.detail(this.detail(chosen, state))),
           );
-    return Stack.new()
+    const keep = (_, cx) => cx.stop_propagation(); // what is under the page hears nothing of the mouse
+    const content = Stack.new()
       .size_full()
       .spacing("none")
       .when(state.keep_sessions === false, (el) =>
@@ -198,6 +220,18 @@ export class Services {
         ),
       )
       .child(Stack.new().flex_1().min_h_0().child(page));
+    return div()
+      .size_full()
+      .on_mouse_down("left", keep)
+      .on_mouse_down("right", keep)
+      .on_scroll_wheel(keep)
+      .child(
+        WorkspacePage.new("services-page", ["Services"])
+          .when(all.length > 0, (el) => el.status(Badge.new(String(all.length))).action(add("services-new")))
+          .action(IconButton.new("services-close", "close", "Close Services").on_click(() => this.close()))
+          .child(content),
+      )
+      .children(this.overlays());
   }
 
   row(one, selected) {
@@ -239,7 +273,7 @@ export class Services {
             .when(can.start, (el) => el.child(start("service_start", "Start", "play").variant("primary")))
             .when(can.restart, (el) => el.child(start("service_restart", "Restart", "rotate-cw")))
             .when(can.stop, (el) => el.child(press("service-stop", "Stop", (cx) => this.send(cx, "service_stop", id)).icon("square")))
-            .when(can.open, (el) => el.child(press("service-open", "Open", () => this.atlas.leave({ type: "browser_open", url: one.open })).icon("external-link")))
+            .when(can.open, (el) => el.child(press("service-open", "Open", (cx) => (this.close(), ask(cx, { type: "browser_open", url: one.open }))).icon("external-link")))
             .child(press("service-logs", following ? "Hide logs" : "View logs", (cx) => (following ? ((this.log = null), cx.notify()) : this.follow(cx, id))).icon("square-terminal"))
             .child(
               press("service-edit", one.changed ? "Review change…" : "Edit…", (cx) => this.edit(cx, one))
@@ -299,7 +333,7 @@ export class Services {
         .on_close((_, cx) => {
           this.turn++;
           Object.assign(this, { edited: null, sending: false });
-          this.atlas.settled(cx);
+          this.settled(cx);
         })
         .when(changed, (el) => el.child(line("Its file changed outside Deckhand, and this is the new text. What you approved before runs until you save.", "warning")))
         .child(CodeEditor.new(this.text).label("service.toml").height(360))
@@ -312,7 +346,7 @@ export class Services {
           if (this.log?.id === doomed.id) this.log = null;
           this.send(cx, "service_delete", doomed.id);
         })
-        .on_close((_, cx) => this.atlas.settled(cx)),
+        .on_close((_, cx) => this.settled(cx)),
     ];
   }
 }

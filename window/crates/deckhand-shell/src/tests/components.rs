@@ -11,7 +11,7 @@ const CONTROLS: &str = r#"ui.ScrollArea.new("all").child(ui.Stack.new().spacing(
   ui.Section.new("Controls").count(3).action(ui.IconButton.new("add", "plus", "Add").tooltip("Add one").variant("ghost").size("sm")),
   ui.Row.new().spacing("sm").align("center").children([
     ui.Button.new("go").label("Primary").icon("terminal").variant("primary").on_click(() => {}), ui.Button.new("no").label("Delete").variant("danger").disabled(true), ui.Button.new("wait").label("Working").loading(),
-    ui.Badge.new("New").tone("accent"), ui.StatusPill.new("success", "Running"), ui.Kbd.new("shift-cmd-n"), ui.Icon.new("claude").size("lg").ink("accent"), ui.Tooltip.new("Said on hover").child(ui.Text.new("Hover")),
+    ui.Badge.new("New").tone("accent"), ui.StatusPill.new("success", "Running"), ui.Kbd.new("shift-cmd-n"), ui.Icon.new("claude").size("lg").ink("accent"), ui.BrandMark.new().size("md"), ui.Tooltip.new("Said on hover").child(ui.Text.new("Hover")),
   ]),
   ui.Divider.new(),
   ui.Row.new().spacing("sm").children([ui.Input.new(this.name).flex_1().label("Name").clearable().prefix(ui.Icon.new("search")), ui.SearchInput.new(this.find), ui.Select.new(this.pick).placeholder("Pick").label("Pick")]),

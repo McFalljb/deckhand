@@ -1,8 +1,8 @@
 //! Tier 1: layout with the theme's spacing, text, and controls.
 
 use deckhand_kit::{
-    Badge, Button, ButtonVariant, Checkbox, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea, SearchInput, SectionHeader, SegmentedControl,
-    Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
+    Badge, BrandMark, BrandMarkSize, Button, ButtonVariant, Checkbox, Divider, EmptyState, HighlightedText, IconButton, Input, Kbd, KeyValueRow, KitThemeExt as _, ScrollArea, SearchInput,
+    SectionHeader, SegmentedControl, Select, StatusPill, Switch, Tabs, TextArea, Tooltip, fuzzy_match,
 };
 use gpui_kit::{
     AnyElement, App, Div, Entity, FontWeight,
@@ -25,6 +25,7 @@ use super::{
 const ALIGN: &[&str] = &["start", "center", "end", "stretch", "baseline"];
 const JUSTIFY: &[&str] = &["start", "center", "end", "between"];
 const WEIGHTS: &[&str] = &["normal", "medium", "semibold"];
+const BRAND_SIZES: &[&str] = &["sm", "md", "lg", "xl"];
 
 /// A screen reader's name, unless what is visible says it.
 fn aria_label() -> MethodDescriptor {
@@ -408,6 +409,15 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             let this = if built.on("mono") { this.mono() } else { this };
             let this = if built.on("stacked") { this.stacked() } else { this };
             built.finish_in_box(this)
+        }),
+        component("BrandMark", "Skipper, Deckhand's mark, in full colour.", vec![], vec![method("size", "18 (`sm`, as it comes), 24, 48 or 64 px.", vec![one_of("size", BRAND_SIZES)])], |built| {
+            let this = BrandMark::new().size(match built.text("size").as_deref() {
+                Some("md") => BrandMarkSize::Md,
+                Some("lg") => BrandMarkSize::Lg,
+                Some("xl") => BrandMarkSize::Xl,
+                _ => BrandMarkSize::Sm,
+            });
+            built.finish(div().flex_none().child(this))
         }),
     ];
     if for_mods {

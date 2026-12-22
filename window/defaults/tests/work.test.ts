@@ -1368,6 +1368,7 @@ describe("nothing on screen", () => {
     start({ desk: {}, sessions: { open: [{ id: 5, home: true, shown_at: 20 }] } });
     expect(named("EmptyState", "Nothing is open")).toHaveLength(1);
     expect(named("Surface")).toEqual([]);
+    expect(named("BrandMark").map((one) => last(one, "size"))).toEqual(["lg"]);
     // three buttons do not fit side by side in a narrow window
     const actions = last(named("EmptyState")[0], "action").drawn;
     expect([actions.component, actions.calls.some((call: Call) => call.name === "flex_wrap"), all({ drawn: actions }).filter((one) => one.component === "Button").length]).toEqual(["Row", true, 3]);

@@ -3,7 +3,7 @@
 // the menus offer in menus.js, and the dialogs are in dialogs.js.
 
 import { View } from "gpui-kit";
-import { Badge, Button, CommandPalette, Divider, EmptyState, Icon, IconButton, InputState, PaletteState, Panel, Row, ScrollArea, SearchInput, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
+import { Badge, BrandMark, Button, CommandPalette, Divider, EmptyState, Icon, IconButton, InputState, PaletteState, Panel, Row, ScrollArea, SearchInput, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
@@ -632,7 +632,7 @@ export default class Sidebar extends View {
       .child(
         Row.new()
           .spacing("xs")
-          .child(Icon.new("deckhand").ink("accent"))
+          .child(BrandMark.new())
           .child(Text.new("Deckhand").weight("semibold").flex_1())
           .child(IconButton.new("bell", "bell", unread > 0 ? `Notifications, ${unread} unread` : "Notifications").on_click(() => run("notifications")))
           .when(unread > 0, (row) => row.child(Badge.new(short(unread)).tone("accent")))

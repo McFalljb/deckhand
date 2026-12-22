@@ -2,6 +2,7 @@
 //!
 //! - [`theme`]: 4 looks × dark/light from `window/defaults/themes`, checked by [`contrast`].
 //! - [`primitives`]: tier 1, controls.
+//! - [`brand`]: Skipper, the mark in full colour.
 //! - [`shells`] and [`palette`]: tier 2, whole surfaces. A panel picks one instead of laying out its
 //!   own page, dialog or settings.
 //! - [`overlay`]: what Escape does, and the unsaved-changes guard.
@@ -13,6 +14,7 @@
 #![recursion_limit = "512"]
 
 pub mod actions;
+pub mod brand;
 pub mod contrast;
 pub mod fuzzy;
 pub mod overlay;
@@ -22,6 +24,7 @@ pub mod shells;
 pub mod theme;
 
 pub use actions::{ACTIONS, ActionCategory, ActionSpec, action};
+pub use brand::{BrandMark, BrandMarkSize};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
 pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
 pub use palette::{CommandPalette, PaletteEvent, PaletteItem};

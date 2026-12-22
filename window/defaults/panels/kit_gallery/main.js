@@ -4,7 +4,7 @@
 
 import { View } from "gpui-kit";
 import {
-  Badge, Button, Card, Checkbox, CommandPalette, ConfirmModal, DataTable, Divider, EmptyState, FormModal, FormSheet, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
+  Badge, BrandMark, Button, Card, Checkbox, CommandPalette, ConfirmModal, DataTable, Divider, EmptyState, FormModal, FormSheet, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
   InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
   SettingsGroup, SettingsShell, Stack, StatusPill, Switch, TableState, Tabs, Text, TextArea, TextAreaState, Tooltip, WorkspacePage,
 } from "deckhand-ui";
@@ -30,6 +30,7 @@ export const SECTIONS = [
       ["keys", "Keys", "kbd keycap shortcut chord keyboard"],
       ["divider", "Divider", "hairline vertical horizontal separator"],
       ["icons", "Icons", "icon svg logo pi claude codex copilot antigravity terminal browser worktree dry-dock pencil split"],
+      ["brand", "Brand", "brandmark skipper logo mark deckhand app icon"],
     ],
   },
   {
@@ -158,6 +159,9 @@ const ROLES = [
 
 /** @type {("primary" | "secondary" | "muted" | "link" | "accent" | "success" | "warning" | "danger" | "info")[]} */
 const INKS = ["primary", "secondary", "muted", "link", "accent", "success", "warning", "danger", "info"];
+
+/** @type {("sm" | "md" | "lg" | "xl")[]} */
+const BRAND_SIZES = ["sm", "md", "lg", "xl"];
 
 /** @type {("primary" | "secondary" | "subtle" | "ghost" | "danger")[]} */
 const VARIANTS = ["primary", "secondary", "subtle", "ghost", "danger"];
@@ -327,6 +331,10 @@ export default class KitGallery extends View {
     return Row.new()
       .flex_wrap()
       .children(ICONS.map((name) => Row.new().spacing("sm").inset("none", "xs").w("19%").child(Icon.new(name).ink("primary")).child(Text.new(name).size("xs").ink("muted"))));
+  }
+
+  brand() {
+    return specimen("Brand", ...BRAND_SIZES.map((size) => BrandMark.new().size(size)));
   }
 
   variants() {

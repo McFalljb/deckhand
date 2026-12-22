@@ -3,7 +3,7 @@
 
 import { View } from "gpui-kit";
 import {
-  Button, CommandPalette, Divider, FormModal, Icon, Input, InputState, OverlayState, PaletteState, Row, ScrollArea, Section, Select, SelectState, Stack, StatusPill, Text, TextArea, TextAreaState,
+  BrandMark, Button, CommandPalette, Divider, FormModal, Icon, Input, InputState, OverlayState, PaletteState, Row, ScrollArea, Section, Select, SelectState, Stack, StatusPill, Text, TextArea, TextAreaState,
 } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
@@ -452,7 +452,6 @@ export default class Overlays extends View {
     const home = this.mainFolder.value().trim();
     const recent = (this.recent.value ?? []).filter((one) => one.path && !one.missing).slice(0, 5);
     return FormModal.new(this.layers.welcome, "Set up Deckhand")
-      .description("See which agents are here, choose where Deckhand keeps its files, and add a folder you work in.")
       .width(640)
       .submit_label(path ? "Add project" : home ? "Use folder" : "Add project")
       .submit_disabled(path === "" && home === "")
@@ -473,6 +472,13 @@ export default class Overlays extends View {
             }),
           )
           .child(Button.new("welcome-dismiss").label("Dismiss").variant("ghost").on_click(() => this.layers.welcome.close())),
+      )
+      .child(
+        Row.new()
+          .spacing("sm")
+          .align("center")
+          .child(BrandMark.new().size("xl"))
+          .child(Text.new("See which agents are here, choose where Deckhand keeps its files, and add a folder you work in.").ink("secondary").wrap().flex_1().min_w_0()),
       )
       .child(agents(this))
       .child(Divider.new())

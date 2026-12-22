@@ -481,6 +481,12 @@ describe("the header", () => {
     expect([last(button("atlas"), "selected"), last(button("atlas"), "label")]).toEqual([true, "Skipper"]);
   });
 
+  test("has Skipper in full colour beside the name, not an icon in one ink", () => {
+    const row = named("Row").find((one) => one.calls.some((call) => call.args[0]?.drawn?.component === "BrandMark"))!;
+    expect(row.calls.filter((call) => call.name === "child").slice(0, 2).map((call) => [call.args[0].drawn.component, call.args[0].drawn.args[0]])).toEqual([["BrandMark", undefined], ["Text", "Deckhand"]]);
+    expect(named("Icon", "deckhand")).toEqual([]);
+  });
+
   test("New… offers a session, a chat, a Dry Dock, a project and a folder", async () => {
     pick("new", "session");
     pick("new", "dock");

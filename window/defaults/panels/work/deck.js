@@ -1,6 +1,6 @@
 // The open sessions while none is on screen: a card each, those that need the user first.
 
-import { Badge, Button, Card, EmptyState, Icon, IconButton, Row, ScrollArea, Section, Stack, StatusPill, Text } from "deckhand-ui";
+import { Badge, BrandMark, Button, Card, EmptyState, Icon, IconButton, Row, ScrollArea, Section, Stack, StatusPill, Text } from "deckhand-ui";
 import { run, setUi } from "deckhand";
 import { harnessOf, iconOf, sessionOf, statusOf } from "./model.js";
 import { reopen, send } from "./send.js";
@@ -100,15 +100,22 @@ function card({ id, title, icon, place, tone, status, unread, pinned, chat }, cl
 }
 
 const nothing = () =>
-  EmptyState.new("Nothing is open")
-    .icon("deckhand")
-    .description("Start a session with an agent, or choose one on the left.")
-    .action(
-      Row.new()
-        .spacing("sm")
-        .flex_wrap()
-        .justify("center")
-        .child(Button.new("home-chat").label("New session").icon("plus").variant("primary").on_click(newSession))
-        .child(Button.new("home-project").label("Open project").icon("folder-open").on_click(() => run("add_project")))
-        .child(Button.new("home-palette").label("Command palette").icon("search").on_click(() => setUi({ palette_open: true }))),
+  Stack.new()
+    .size_full()
+    .align("center")
+    .justify("center")
+    .child(BrandMark.new().size("lg"))
+    .child(
+      EmptyState.new("Nothing is open")
+        .h("auto")
+        .description("Start a session with an agent, or choose one on the left.")
+        .action(
+          Row.new()
+            .spacing("sm")
+            .flex_wrap()
+            .justify("center")
+            .child(Button.new("home-chat").label("New session").icon("plus").variant("primary").on_click(newSession))
+            .child(Button.new("home-project").label("Open project").icon("folder-open").on_click(() => run("add_project")))
+            .child(Button.new("home-palette").label("Command palette").icon("search").on_click(() => setUi({ palette_open: true }))),
+        ),
     );

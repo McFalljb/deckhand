@@ -1098,3 +1098,33 @@ fn a_hairline_parts_the_list_from_the_detail() {
         assert_eq!(across, [panel.0, line.over(panel).0, base.0, base.0], "{appearance:?}");
     }
 }
+
+/// In one ink, as an icon is drawn, it would have neither the cap's orange nor the eyes' teal.
+#[test]
+fn the_brand_mark_is_in_full_colour_at_every_size() {
+    struct Page(BrandMarkSize, Rc<Cell<gpui_kit::Size<Pixels>>>);
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let seen = self.1.clone();
+            let measure = gpui_kit::canvas(move |b, _, _| seen.set(b.size), |_, _, _, _| {});
+            div().size_full().flex().items_start().child(div().relative().flex_none().child(BrandMark::new().size(self.0)).child(measure.absolute().inset_0().size_full()))
+        }
+    }
+
+    let mut h = Harness::open(|_, _| Page(BrandMarkSize::default(), Rc::default()));
+    for (name, mark, edge) in [("sm", BrandMarkSize::Sm, 18.), ("md", BrandMarkSize::Md, 24.), ("lg", BrandMarkSize::Lg, 48.), ("xl", BrandMarkSize::Xl, 64.)] {
+        h.update(|page, _, cx| {
+            page.0 = mark;
+            cx.notify();
+        });
+        h.settle();
+        assert_eq!(h.update(|page, _, _| page.1.get()), size(px(edge), px(edge)), "{name}");
+        let image = h.cx.capture_screenshot(h.window).unwrap();
+        image.save(format!("{}/kit-brand-{name}.png", env!("CARGO_TARGET_TMPDIR"))).unwrap();
+        for (part, colour) in [("cap", [0xff, 0x88, 0x54]), ("eyes", [0x57, 0xe1, 0xcb])] {
+            let drawn = image.pixels().filter(|pixel| colour.iter().zip(pixel.0).all(|(a, b)| b.abs_diff(*a) <= 24)).count();
+            assert!(drawn > 0, "{name}: no {part}");
+        }
+    }
+}

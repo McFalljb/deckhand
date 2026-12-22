@@ -1571,6 +1571,55 @@ declare module "deckhand-ui" {
    */
   export const KeyValueRow: { new(key: string, value: string): KeyValueRowElement; new: (key: string, value: string) => KeyValueRowElement };
   /**
+   * Skipper, Deckhand's mark, in full colour.
+   */
+  export type BrandMarkElement = Omit<NativeElement, "size" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * 18 (`sm`, as it comes), 24, 48 or 64 px.
+     */
+    size(size: "sm" | "md" | "lg" | "xl"): BrandMarkElement;
+    /**
+     * Not available on this component: `BrandMark` does not declare `disabled`, and the runtime refuses it.
+     */
+    disabled(unavailable: never): never;
+    /**
+     * Not available on this component: `BrandMark` does not declare `selected`, and the runtime refuses it.
+     */
+    selected(unavailable: never): never;
+    /**
+     * Not available on this component: `BrandMark` does not declare `on_click`, and the runtime refuses it.
+     */
+    on_click(unavailable: never): never;
+    /**
+     * Not available on this component: `BrandMark` does not declare `role`, and the runtime refuses it.
+     */
+    role(unavailable: never): never;
+    /**
+     * Not available on this component: `BrandMark` does not declare `transition`, and the runtime refuses it.
+     */
+    transition(unavailable: never): never;
+    /**
+     * Not available on this component: `BrandMark` does not declare `spring`, and the runtime refuses it.
+     */
+    spring(unavailable: never): never;
+    /**
+     * Not available on this component: `BrandMark` does not declare `loop`, and the runtime refuses it.
+     */
+    loop(unavailable: never): never;
+    /**
+     * Not available on this component: `BrandMark` does not declare `frames`, and the runtime refuses it.
+     */
+    frames(unavailable: never): never;
+    /**
+     * Not available on this component: `BrandMark` does not declare `spin`, and the runtime refuses it.
+     */
+    spin(unavailable: never): never;
+  }
+  /**
+   * Skipper, Deckhand's mark, in full colour.
+   */
+  export const BrandMark: { new(): BrandMarkElement; new: () => BrandMarkElement };
+  /**
    * Settings that belong together, in one card: its children are `SettingRow`s.
    */
   export type SettingsGroupElement = Omit<NativeElement, "description" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {

@@ -1940,6 +1940,7 @@ describe("the setup checklist", () => {
   test("opens without a command, and offers each agent what it needs", async () => {
     await setup();
     expect(sent).toEqual([]);
+    expect(named("BrandMark").map((one) => last(one, "size"))).toEqual(["xl"]);
     // pi is there; Claude Code is too old, Antigravity is missing, Copilot is still looked for, Codex only wants a sign-in
     expect(buttons()).toEqual(["setup-check", "setup-copy-claude", "setup-install-agy", "setup-main-folder"]);
     expect(named("Text", "Sign in on its own screen, in its first tab.")).toHaveLength(1);

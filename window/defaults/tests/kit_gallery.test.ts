@@ -127,6 +127,7 @@ describe("what it draws", () => {
     expect([...names("tone")].filter((tone) => !used("Badge", "tone").has(tone))).toEqual([]);
     expect([...names("tone")].filter((tone) => named("StatusPill", tone).length === 0)).toEqual([]);
     expect(["xs", "sm", "md", "lg", "xl"].filter((size) => !used("Text", "size").has(size))).toEqual([]);
+    expect([...used("BrandMark", "size")]).toEqual(["sm", "md", "lg", "xl"]);
   });
 
   test("Deckhand's own icons, all of them", () => {

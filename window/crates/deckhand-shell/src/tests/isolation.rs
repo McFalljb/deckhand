@@ -296,6 +296,7 @@ const FOR_MODS: &[(&str, &str)] = &[
     ("EmptyState", "ui.EmptyState.new('x').description('y')"),
     ("ScrollArea", "ui.ScrollArea.new('s').child(div().h(500).child(ui.Text.new('x')))"),
     ("KeyValueRow", "ui.KeyValueRow.new('x', 'y')"),
+    ("BrandMark", "ui.BrandMark.new().size('xl')"),
     ("SettingsGroup", "ui.SettingsGroup.new('x').child(ui.Text.new('y'))"),
     ("SettingRow", "ui.SettingRow.new('r', 'x', ui.Switch.new('s')).on_revert(() => {})"),
     ("DataTable", "ui.DataTable.new(this.table, 'x')"),

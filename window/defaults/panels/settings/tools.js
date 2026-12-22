@@ -1,30 +1,22 @@
-// Tool Library: skills, prompts, MCP servers, extensions, subagents, mods and setups, a kind to a tab. A tool is on or off for every project, and a
-// project can say otherwise; the catalog says which, and why. MCP servers and plugins are their harness's
+// The tools themselves: skills, prompts, MCP servers, extensions, subagents, mods and setups, a kind to a tab, to
+// make, copy in, edit and remove them. Where each is on is in library.js. MCP servers and plugins are their harness's
 // own: Deckhand has no command that changes them, so they are listed with the way to do it there.
 
-import { SearchInput, Select, Stack, Text, Tooltip } from "deckhand-ui";
+import { SearchInput, Select, Text } from "deckhand-ui";
 import { run, toast } from "deckhand";
 import { openFile } from "./files.js";
 import { HARNESSES, TABS, facts, harnessName, nameOf, plural, titled } from "./model.js";
-import { beside, button, group, line, note, paged, parts, pill, row, said, spot, toggle, wide } from "./parts.js";
+import { beside, button, group, line, note, paged, pill, row, said, spot, wide } from "./parts.js";
 import { setups } from "./setups.js";
 import { isThere, projectFields, projectsIn } from "./sharing.js";
 import { setting } from "./switches.js";
 
-/** What decided, when it was not a choice: such a tool cannot be switched here. */
-const FIXED = ["missing", "unsupported", "external", "restricted", "lock"];
-const EXTENSIONS = ["guardrails", "shell", "agents", "model_rules", "memory", "action_items"];
+export const EXTENSIONS = ["guardrails", "shell", "agents", "model_rules", "memory", "action_items"];
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
 /** `a, b` or lines as a list. */
 export const listed = (text) => text.split(/[,\n]/).map((one) => one.trim()).filter(Boolean);
 const joined = (list) => (list ?? []).join(", ");
-
-/** What decided whether a tool is on, for the library or the project chosen above. */
-const SOURCES = { global: "Library default", workspace: "Set for this project", template: "From its setup", lock: "Protected in the library", restricted: "Not allowed here", external: "Managed by the harness", missing: "Missing", unsupported: "Not supported by this harness" };
-
-/** What a tool's running tab has of it. */
-const RUNTIME = { confirmed_loaded: "Loaded", pending_reload: "Reload to use", restart_required: "Restart to use" };
 
 // ---- what a page is drawn from ----
 
@@ -35,33 +27,30 @@ const RUNTIME = { confirmed_loaded: "Loaded", pending_reload: "Reload to use", r
  * a project is looked for among all of them: neither belongs in a loop over the tools. Only for drawing: a handler
  * runs later, and asks `v`.
  */
-export function reading(v) {
+function reading(v) {
   const words = v.finder.value().trim().toLowerCase().split(/\s+/).filter(Boolean);
   const harness = v.filters.harness.value() ?? "";
   const state = v.filters.state.value() ?? "all";
-  const { project, scoped, catalog, byId } = v;
+  const { scoped } = v;
   return {
-    words, harness, state, project, scoped, catalog,
+    words, harness, state, scoped,
     filtered: words.length > 0 || harness !== "" || state !== "all",
     /** The projects' names, by their folders. @type {Map<string, string>} */
     names: new Map(v.localProjects().map((project) => [project.cwd, nameOf(project)])),
-    /** A tool of the catalog by its id. */
-    tool: (id) => byId.get(id),
   };
 }
 
 // ---- finding one ----
 
-/** Whether a tool is one of those looked for. `tool` is its id in the catalog; what is not known of it leaves it in. @param {Reading} now */
-function keeps(now, { name, path = "", projects = [], harnesses = [], tool = "", archived = false, review = false, local = false, native = false }) {
+/** Whether a tool is one of those looked for; what is not known of it leaves it in. @param {Reading} now */
+function keeps(now, { name, path = "", projects = [], harnesses = [], archived = false, review = false, local = false, native = false }) {
   if (!now.filtered) return true;
   if (now.words.length > 0) {
     const about = [name, path, ...projects, ...projects.map((path) => now.names.get(path) ?? "")].join(" ").toLowerCase();
     if (!now.words.every((word) => about.includes(word))) return false;
   }
   if (now.harness && harnesses.length > 0 && !harnesses.includes(now.harness)) return false;
-  const on = now.tool(tool)?.resolution.on === true;
-  return { all: true, on: on && !archived, off: !on && !archived && !native, library: !local && !native && !archived, local, review, archived }[now.state] ?? true;
+  return { all: true, library: !local && !native && !archived, local, review, archived }[now.state] ?? true;
 }
 
 const clear = (v, cx) => {
@@ -80,129 +69,27 @@ const filters = (v) => [
 /** What a card says when it has nothing: that there is none, or that the filters hide them. */
 const none = (now, text) => said(now.filtered ? "None that the filters leave." : text);
 
-// ---- one tool in every project ----
-
-/** Shows where a tool is on, and why, or hides it. */
-const follow = (v, cx, tool) => {
-  if (v.tracing === tool) return v.set(cx, { tracing: "", traced: null });
-  v.set(cx, { traced: null });
-  v.trace(tool);
-};
-
-const projectsButton = (v, now, id, tool) => now.tool(tool) && button(`${id}-trace`, v.tracing === tool ? "Hide projects" : "Projects…", (cx) => follow(v, cx, tool), { variant: "ghost" });
-
-/** Why a tool is on or off where it is shown, step by step, and a switch for it in each project. */
-function traced(v, tool) {
-  if (v.tracing !== tool) return [];
-  const found = v.traced?.tool === tool ? v.traced : null;
-  if (!found) return wide(note("Reading where it is on…"));
-  if (found.error) return said(found.error, "danger");
-  const library = found.in.find(({ workspace }) => workspace === "")?.resolution;
-  const here = v.scoped ? (found.in.find(({ workspace }) => workspace === v.scoped.cwd)?.resolution ?? library) : library;
-  const set = (project, mode) => (cx) => v.do(cx, { type: "catalog_set_activations", changes: [`${project}/${tool}=${mode}`] });
-  return wide(
-    Text.new(`Why is it ${here?.on ? "on" : "off"}${v.scoped ? ` in ${v.scoped.name}` : " in the library"}?`).weight("medium"),
-    (here?.steps ?? []).map(({ step, outcome }, i) => note(`${i + 1}. ${titled(step)}: ${outcome}`)),
-    here && note(facts(SOURCES[here.source], here.reason, here.next_action)),
-    Text.new("In each project").weight("medium"),
-    v.localProjects()
-      .filter((project) => project.cwd)
-      .map((project) => {
-        const own = found.in.find(({ workspace }) => workspace === project.cwd)?.resolution ?? { ...library, workspace: "inherit" };
-        const fixed = FIXED.includes(own.source);
-        return line(
-          toggle(`trace-${project.id}-on`, own.on, (on, cx) => set(project.id, on ? "on" : "off")(cx), !v.manages || fixed),
-          Text.new(nameOf(project)).flex_1().min_w_0().truncate(),
-          Text.new(SOURCES[own.source] ?? titled(own.source ?? "")).size("sm").ink("muted"),
-          own.workspace !== "inherit" && !fixed && button(`trace-${project.id}-inherit`, "Use the library's", set(project.id, "inherit"), { variant: "ghost", disabled: !v.manages }),
-        );
-      }),
-    v.localProjects().length === 0 && note("No projects yet."),
-  );
-}
-
-// ---- the projects beside each other ----
-
-/** Every tool of the kinds on a tab, with where it is on. */
-function comparison(v, now, kinds) {
-  if (!v.comparing) return [];
-  const { compared: found } = v;
-  const name = (path) => now.names.get(path) || path.split("/").pop();
-  const places = (found?.workspaces ?? []).slice(1);
-  const rows = (found?.tools ?? []).filter(({ id, differs }) => {
-    const tool = now.tool(id);
-    return tool && kinds.includes(tool.resolution.kind) && (differs || !v.differing) && keeps(now, { name: tool.name, path: tool.origin, tool: id });
-  });
-  return group(
-    "Projects compared",
-    "Projects with choices of their own. The others follow the library.",
-    row("compare-differing", "Only differences", "Leave out what is the same everywhere.", toggle("compare-differing-on", v.differing, (differing, cx) => v.set(cx, { differing, pages: {} }))),
-    !found && said("Reading every project…"),
-    found?.error && said(found.error, "danger"),
-    found && !found.error && places.length === 0 && said("No project has choices of its own yet."),
-    found && places.length > 0 && rows.length === 0 && said(v.differing ? "These tools are the same in every project." : "None."),
-    places.length > 0 &&
-      paged(v, "compare", rows, ({ id, in: cells, global_on, differs }, i) =>
-        row(
-          `compare-${i}`,
-          now.tool(id).name,
-          facts(`Library: ${global_on ? "on" : "off"}`, ...cells.map(({ on, source }, at) => `${name(places[at])}: ${on ? "on" : "off"}${source === "global" ? "" : ` (${(SOURCES[source] ?? source).toLowerCase()})`}`)),
-          pill(differs ? ["warning", "Differs"] : ["neutral", "Same"]),
-        ),
-      ),
-  );
-}
-
-/** A tool's switch for the library or the project chosen above, and the way back to the library's choice. */
-export function activation(v, now, id, tool) {
-  const resolution = now.tool(tool)?.resolution;
-  if (!resolution) return [];
-  const { project } = now;
-  const set = (mode, cx) => v.do(cx, { type: "catalog_set_activations", changes: [`${project}/${tool}=${mode}`] });
-  return [
-    project > 0 && resolution.workspace !== "inherit" && button(`${id}-inherit`, "Use the library's", (cx) => set("inherit", cx), { variant: "ghost", disabled: !v.manages }),
-    toggle(`${id}-on`, resolution.on, (on, cx) => set(on ? "on" : "off", cx), !v.manages || FIXED.includes(resolution.source)),
-  ];
-}
-
-/** What decided it, and why when that is not simply a choice. */
-export const why = (now, tool) => {
-  const resolution = now.tool(tool)?.resolution;
-  return resolution ? facts((now.project > 0 || FIXED.includes(resolution.source)) && SOURCES[resolution.source], FIXED.includes(resolution.source) && resolution.reason, RUNTIME[resolution.runtime]) : "";
-};
-
 /** The harness in a tool's id, when it is one harness's: `prompt:pi:go`. */
 const harnessesOf = (id) => id.split(":").filter((part) => HARNESSES[part]);
-
-/** A `pi_ext_*` setting's extension in the catalog. Its one switch is the setting's, so it is not among the others. */
-const extensionId = (name) => `extension:${name.replaceAll("_", "-")}`;
-const BUILT_IN = EXTENSIONS.map(extensionId);
 
 /** What `keep` leaves of a list, each with the number it has in the whole: the ids of its controls are made of that. */
 const numbered = (list, keep) => (list ?? []).map((one, i) => [one, i]).filter(([one]) => keep(one));
 
-/** The catalog's own tools of a kind: what is in no list of the core's settings. */
-function library(v, now, kind, title, hint, ...more) {
-  const found = numbered(now.catalog?.tools, ({ name, origin, local, resolution }) => resolution.kind === kind && !BUILT_IN.includes(resolution.id) && keeps(now, { name, path: origin, tool: resolution.id, local, harnesses: harnessesOf(resolution.id) }));
-  if (found.length === 0 && !more.some(Boolean)) return [];
+/** The prompts there are: each is a file, which opens in an editor tab. */
+function prompts(v, now) {
+  const found = numbered(v.ofKind("prompts"), ({ name, origin, local, resolution }) => keeps(now, { name, path: origin, local, harnesses: harnessesOf(resolution.id) }));
   return group(
-    title,
-    hint,
-    paged(v, kind, found, ([{ name, owner, origin, local, resolution }, i]) => [
+    "Prompts",
+    "What you can start with a word in an agent.",
+    paged(v, "prompts", found, ([{ name, owner, origin, local }, i]) =>
       row(
-        `${kind}-${i}`,
+        `prompts-${i}`,
         name,
-        facts(owner, origin, why(now, resolution.id)),
-        beside(
-          local && pill(["neutral", "Project only"]),
-          kind === "prompts" && origin?.startsWith("/") && button(`${kind}-${i}-open`, "Open", (cx) => openFile(v, cx, origin), { variant: "ghost" }),
-          projectsButton(v, now, `${kind}-${i}`, resolution.id),
-          activation(v, now, `${kind}-${i}`, resolution.id),
-        ),
+        facts(owner, origin),
+        beside(local && pill(["neutral", "Project only"]), origin?.startsWith("/") && button(`prompts-${i}-open`, "Open", (cx) => openFile(v, cx, origin), { variant: "ghost" })),
       ),
-      traced(v, resolution.id),
-    ]),
-    more,
+    ),
+    spot("prompt-new", v.manages ? row("prompt-add-row", "New prompt", "", button("prompt-add", "Write a prompt…", (cx) => askPrompt(v, cx))) : said("Prompts are written at the Mac that Deckhand runs on.")),
   );
 }
 
@@ -248,7 +135,7 @@ const harnessFields = (harnesses = []) => [
 ];
 const harnessesIn = ({ every, harnesses }) => (every === "all" ? [] : harnesses.split("\n").filter(Boolean));
 
-const shareSkill = (v, cx, skill) =>
+export const shareSkill = (v, cx, skill) =>
   v.load(cx, { type: "skill_list", edit_path: skill.path }, ({ edit }, cx) => {
     const here = v.scoped ?? v.projectOf(v.planTarget.id);
     v.ask(cx, {
@@ -300,9 +187,9 @@ function verify(v, cx, skill, root, more = {}) {
 }
 
 /** What the last check said, for the skill and the project it was of. */
-function verified(v, now, id, skill) {
+function verified(v, scoped, id, skill) {
   const found = v.verified;
-  const root = now.scoped?.cwd ?? "";
+  const root = scoped?.cwd ?? "";
   if (found?.name !== skill.name || (found.root ?? "") !== root) return [];
   const checks = (found.checks ?? []).map((words) => words.join(" "));
   const absent = found.commands_missing ?? [];
@@ -314,15 +201,13 @@ function verified(v, now, id, skill) {
   ];
 }
 
-function skillRows(v, now, skill, i) {
+/** All that is known of a skill, and all that can be done with it. `scoped`: the project it would be checked in. */
+export function skillDetails(v, scoped, skill, id) {
   const native = skill.source === "native";
-  const id = `skill-${i}`;
-  const open = v.unfolded === id;
   const archived = skill.status === "archived";
   const at = { name: skill.name, expected_version: skill.version };
   const send = (request) => (cx) => v.do(cx, request);
-  /** A native skill that is off is hidden by one of Deckhand's with its name: it is listed so that this can be seen. */
-  const hidden = native && skill.enabled === false;
+  const hidden = hides(skill);
   const quiet = /** @type {const} */ ({ variant: "ghost" });
   const actions = () => native
     ? [
@@ -338,7 +223,7 @@ function skillRows(v, now, skill, i) {
           : button(`${id}-activate`, "Activate", send({ type: "skill_graduate", ...at })),
         !archived && button(`${id}-lock`, skill.locked ? "Unlock" : "Lock", send({ type: "skill_write", op: "update", ...at, ...(skill.locked ? { unlock: true } : { locked: true }) }), quiet),
         !skill.trusted && button(`${id}-trust`, "Trust its files", send({ type: "skill_trust_assets", name: skill.name })),
-        button(`${id}-verify`, "Check it", (cx) => verify(v, cx, skill, now.scoped?.cwd ?? ""), quiet),
+        button(`${id}-verify`, "Check it", (cx) => verify(v, cx, skill, scoped?.cwd ?? ""), quiet),
         button(
           `${id}-remove`,
           archived ? "Delete for good…" : "Remove…",
@@ -352,22 +237,30 @@ function skillRows(v, now, skill, i) {
           quiet,
         ),
       ];
+  return wide(
+    note(facts(skill.path, skill.version > 0 && `Version ${skill.version}`, skill.locked && "Locked", !native && `Agents: ${skill.harness || "all"}`, skill.projects?.length > 0 && `Projects: ${joined(skill.projects)}`)),
+    v.manages && line(actions()),
+    verified(v, scoped, id, skill),
+  );
+}
+
+/** A native skill that is off is hidden by one of Deckhand's with its name: it is listed so that this can be seen. */
+const hides = (skill) => skill.source === "native" && skill.enabled === false;
+
+function skillRows(v, now, skill, i) {
+  const native = skill.source === "native";
+  const id = `skill-${i}`;
+  const open = v.unfolded === id;
   /** @type {["neutral" | "success" | "danger" | "info", string]} */
-  const state = native ? ["neutral", hidden ? "Deckhand's is used" : harnessName(skill.harness)] : archived ? ["neutral", "Archived"] : skill.scope_invalid ? ["danger", "Unreadable rules"] : skill.enabled ? ["success", "Active"] : ["info", "Draft"];
+  const state = native ? ["neutral", hides(skill) ? "Deckhand's is used" : harnessName(skill.harness)] : skill.status === "archived" ? ["neutral", "Archived"] : skill.scope_invalid ? ["danger", "Unreadable rules"] : skill.enabled ? ["success", "Active"] : ["info", "Draft"];
   return [
     row(
       id,
       skill.name,
-      facts(skill.description, native && harnessName(skill.harness), !native && why(now, `skill:${skill.name}`)),
-      beside(!native && !skill.trusted && pill(["warning", "Files changed"]), pill(state), button(`${id}-more`, open ? "Less" : "More", (cx) => v.unfold(id, cx), quiet), !native && !archived && activation(v, now, id, `skill:${skill.name}`)),
+      facts(skill.description, native && harnessName(skill.harness)),
+      beside(!native && !skill.trusted && pill(["warning", "Files changed"]), pill(state), button(`${id}-more`, open ? "Less" : "More", (cx) => v.unfold(id, cx), { variant: "ghost" })),
     ),
-    open &&
-      wide(
-        note(facts(skill.path, skill.version > 0 && `Version ${skill.version}`, skill.locked && "Locked", !native && `Agents: ${skill.harness || "all"}`, skill.projects?.length > 0 && `Projects: ${joined(skill.projects)}`)),
-        line(v.manages && actions(), !native && projectsButton(v, now, id, `skill:${skill.name}`)),
-        !native && traced(v, `skill:${skill.name}`),
-        verified(v, now, id, skill),
-      ),
+    open && skillDetails(v, now.scoped, skill, id),
   ];
 }
 
@@ -446,14 +339,13 @@ function skills(v, now) {
     const review = !native && !archived && !skill.trusted;
     if (review) changed += 1;
     const kept = keeps(now, {
-      name: skill.name, path: skill.path, projects: skill.projects, harnesses: (skill.harness || "").split(",").filter(Boolean), tool: native ? "" : `skill:${skill.name}`,
+      name: skill.name, path: skill.path, projects: skill.projects, harnesses: (skill.harness || "").split(",").filter(Boolean),
       archived, review, local: skill.projects?.length > 0, native,
     });
     if (kept) (native ? found : mine).push([skill, i]);
   });
   const drawn = ([skill, i]) => skillRows(v, now, skill, i);
   return [
-    comparison(v, now, ["skills", "prompts"]),
     group(
       "Shared skills",
       "One copy, for every agent.",
@@ -464,14 +356,14 @@ function skills(v, now) {
     ),
     found.length > 0 && group("In the agents' own folders", "Copy one into Deckhand to share it.", paged(v, "native-skills", found, drawn), v.manages && row("skills-all", "All of them", "", button("skills-adopt-all", "Copy all…", (cx) => adoptSkills(v, cx)))),
     v.manages && removed(v),
-    library(v, now, "prompts", "Prompts", "What you can start with a word in an agent.", spot("prompt-new", v.manages ? row("prompt-add-row", "New prompt", "", button("prompt-add", "Write a prompt…", (cx) => askPrompt(v, cx))) : said("Prompts are written at the Mac that Deckhand runs on."))),
+    prompts(v, now),
   ];
 }
 
 // ---- what the harnesses keep themselves ----
 
 /** How each harness is told of a server. */
-const MCP = {
+export const MCP = {
   claude: ["claude mcp add --scope user <name> -- <command>", "claude mcp remove --scope user <name>"],
   codex: ["codex mcp add <name> -- <command>", "codex mcp remove <name>"],
 };
@@ -479,8 +371,8 @@ const MCP = {
 function mcp(v, now) {
   const servers = v.s.mcp_servers ?? [];
   const by = Object.keys(HARNESSES).filter((id) => MCP[id] || servers.some((server) => server.harness === id));
-  const kept = numbered(servers, ({ name, origin, harness }) => keeps(now, { name, path: origin, harnesses: [harness], tool: `mcp:${harness}:${name}` }));
-  return [comparison(v, now, ["mcp"]), by.map((harness) => {
+  const kept = numbered(servers, ({ name, origin, harness }) => keeps(now, { name, path: origin, harnesses: [harness] }));
+  return by.map((harness) => {
     const own = kept.filter(([server]) => server.harness === harness);
     return group(
       `${harnessName(harness)}'s MCP servers`,
@@ -497,28 +389,13 @@ function mcp(v, now) {
           beside(MCP[harness].map((command, i) => button(`mcp-${harness}-${i ? "remove" : "add"}`, i ? "Copy remove command" : "Copy add command", (cx) => cx.write_to_clipboard(command), { variant: "ghost" }))),
         )),
     );
-  })];
-}
-
-/**
- * One of Deckhand's extensions for pi. It has the one switch, of the setting: for every project. A project that
- * has it otherwise says so, with the way back.
- */
-function extension(v, now, name) {
-  const id = extensionId(name);
-  const own = now.project > 0 && now.tool(id)?.resolution;
-  const otherwise = own && own.workspace !== "inherit";
-  const key = `pi_ext_${name}`;
-  const back = otherwise && button(`${key}-inherit`, "Use the library's", (cx) => v.do(cx, { type: "catalog_set_activations", changes: [`${now.project}/${id}=inherit`] }), { variant: "ghost", disabled: !v.manages });
-  return setting(v, key, { disabled: !v.manages, source: otherwise ? `${own.on ? "On" : "Off"} in ${now.scoped?.name}: ${(SOURCES[own.source] ?? "set there").toLowerCase()}` : "", beside: back });
+  });
 }
 
 function plugins(v, now) {
   const all = numbered(v.s.plugins, ({ name, harness }) => keeps(now, { name, harnesses: [harness] }));
   return [
-    comparison(v, now, ["extensions"]),
-    group("Deckhand's extensions for pi", "Loaded with every pi tab. The switch is for every project.", EXTENSIONS.map((name) => extension(v, now, name))),
-    library(v, now, "extensions", "Other extensions", ""),
+    group("Deckhand's extensions for pi", "Loaded with every pi tab. The switch is for every project.", EXTENSIONS.map((name) => setting(v, `pi_ext_${name}`, { disabled: !v.manages }))),
     group(
       "Plugins",
       "Kept by the agent they belong to: /plugin in Claude Code, and Codex's own settings.",
@@ -540,7 +417,7 @@ const at = (profile) => ({ role: profile.role || profile.id, scope: profile.scop
 function placement(v) {
   const project = v.scoped;
   return {
-    field: { key: "scope", label: "For", kind: /** @type {const} */ ("choice"), value: project?.cwd ? "project" : "global", options: [["global", "Every project"], ...(project?.cwd ? [["project", `Only ${project.name}`]] : [])], hint: project ? "" : "Choose a project in the Tool Library to make one only for it." },
+    field: { key: "scope", label: "For", kind: /** @type {const} */ ("choice"), value: project?.cwd ? "project" : "global", options: [["global", "Every project"], ...(project?.cwd ? [["project", `Only ${project.name}`]] : [])], hint: project ? "" : "Choose a project above the list to make one only for it." },
     placed: (scope) => (scope === "project" ? { scope, project_cwd: project?.cwd } : { scope: "global" }),
     /** Sends nothing once the project is gone. */
     held: (scope, request) => {
@@ -583,7 +460,7 @@ export function profileChange(edit, values) {
 const modelsOf = (v, model) => [["", "The one of the session that starts it"], ...[...new Set([...(v.s.choices?.models ?? []).map(({ id }) => id), model])].filter(Boolean).map((id) => [id, id])];
 
 /** Opens a profile as its file is now, and saves it only over that. */
-const editProfile = (v, cx, profile) =>
+export const editProfile = (v, cx, profile) =>
   v.load(cx, { type: "subagent_profiles_get", edit_path: profile.path }, ({ edit }, cx) => {
     const thinking = [...new Set(["", ...THINKING, edit.thinking ?? ""])];
     const here = v.scoped ?? v.projectOf(v.planTarget.id);
@@ -656,11 +533,9 @@ const adoptProfile = (v, cx, native) => {
   });
 };
 
-function profileRows(v, now, profile, i) {
-  const id = `profile-${i}`;
-  const open = v.unfolded === id;
+/** All that is known of a subagent, and all that can be done with it. */
+export function profileDetails(v, profile, id) {
   const own = at(profile);
-  const tool = profile.scope === "project" ? `profile:project:${profile.id}` : `subagent:${profile.id}`;
   const quiet = /** @type {const} */ ({ variant: "ghost" });
   const actions = () => profile.archived
     ? [
@@ -673,25 +548,28 @@ function profileRows(v, now, profile, i) {
         profile.builtin && profile.customized && button(`${id}-reset`, "Reset…", (cx) => v.confirm(cx, { title: `Reset ${profile.name}?`, message: "Your prompt and rules are replaced by the ones it came with.", label: "Reset", command: { type: "subagent_profile_set", ...own, reset: true, expected_hash: profile.hash, expected_path: profile.path } }), quiet),
         !profile.builtin && button(`${id}-archive`, "Archive…", (cx) => v.confirm(cx, { title: `Archive ${profile.name}?`, message: "No agent can use it any more. It stays in the list, and you can restore it.", label: "Archive", command: { type: "subagent_profile_archive", ...own, archived: true, ...(profile.hash && { expected_hash: profile.hash }) } }), quiet),
       ];
+  return wide(
+    note(facts(profile.path, profile.mode && titled(profile.mode), profile.model && `Model: ${profile.model}`, profile.thinking && `Thinking: ${profile.thinking}`, profile.projects?.length > 0 && `Projects: ${joined(profile.projects)}`, profile.estimated_tokens > 0 && `About ${profile.estimated_tokens} tokens`)),
+    line((profile.harnesses?.length > 0 ? profile.harnesses : Object.keys(HARNESSES)).map((harness) => pill(["neutral", harnessName(harness)]))),
+    v.manages && line(actions()),
+  );
+}
+
+function profileRows(v, profile, i) {
+  const id = `profile-${i}`;
+  const open = v.unfolded === id;
   return [
     row(
       id,
       profile.name,
-      facts(profile.description, profile.model && `Model: ${profile.model}`, why(now, tool)),
+      facts(profile.description, profile.model && `Model: ${profile.model}`),
       beside(
         profile.pi_native_wins && pill(["warning", "pi uses its own"]),
         pill(["neutral", profile.archived ? "Archived" : profile.scope === "project" ? "Project" : profile.builtin ? (profile.customized ? "Changed" : "Built in") : "Yours"]),
-        button(`${id}-more`, open ? "Less" : "More", (cx) => v.unfold(id, cx), quiet),
-        !profile.archived && activation(v, now, id, tool),
+        button(`${id}-more`, open ? "Less" : "More", (cx) => v.unfold(id, cx), { variant: "ghost" }),
       ),
     ),
-    open &&
-      wide(
-        note(facts(profile.path, profile.mode && titled(profile.mode), profile.model && `Model: ${profile.model}`, profile.thinking && `Thinking: ${profile.thinking}`, profile.projects?.length > 0 && `Projects: ${joined(profile.projects)}`, profile.estimated_tokens > 0 && `About ${profile.estimated_tokens} tokens`)),
-        line((profile.harnesses?.length > 0 ? profile.harnesses : Object.keys(HARNESSES)).map((harness) => pill(["neutral", harnessName(harness)]))),
-        line(v.manages && actions(), projectsButton(v, now, id, tool)),
-        traced(v, tool),
-      ),
+    open && profileDetails(v, profile, id),
   ];
 }
 
@@ -704,19 +582,18 @@ function subagents(v, now) {
       (profile.scope !== "project" || !scoped || profile.project_cwd === scoped.cwd) &&
       keeps(now, {
         name: `${profile.name} ${profile.id}`, path: profile.path, projects: profile.projects?.length > 0 ? profile.projects : [profile.project_cwd].filter(Boolean), harnesses: profile.harnesses,
-        tool: profile.scope === "project" ? `profile:project:${profile.id}` : `subagent:${profile.id}`, archived: profile.archived, local: profile.scope === "project" || profile.projects?.length > 0, review: profile.pi_native_wins === true,
+        archived: profile.archived, local: profile.scope === "project" || profile.projects?.length > 0, review: profile.pi_native_wins === true,
       }),
   );
   const natives = numbered(v.s.subagent_native, (native) => keeps(now, { name: native.name, path: native.path, harnesses: [native.harness], projects: [native.project_cwd].filter(Boolean), native: true, local: native.scope === "project" }));
   const elsewhere = scoped && scoped.id !== v.planTarget.id;
   const templates = (v.s.subagent_templates ?? []).filter(({ id }) => id !== "blank");
   return [
-    comparison(v, now, ["subagents"]),
     group(
       "Subagents",
       "The roles an agent can hand work to.",
       profiles.length === 0 && none(now, "None yet."),
-      paged(v, "profiles", profiles, ([profile, i]) => profileRows(v, now, profile, i)),
+      paged(v, "profiles", profiles, ([profile, i]) => profileRows(v, profile, i)),
       elsewhere && said(`What ${scoped.name} keeps in its own folder is listed while a session of it is on screen.`),
       spot("crew", spot("profile-new", v.manages ? row("profile-add-row", "New subagent", scoped ? `For ${scoped.name}, unless you say otherwise.` : "", button("profile-add", "Create…", (cx) => askProfile(v, cx))) : said("Subagents are made at the Mac that Deckhand runs on."))),
     ),
@@ -809,41 +686,18 @@ function mods(v) {
   ];
 }
 
-/** The bar over the lists: which project they are of, what they are cut down to, and what goes for all the tools there. */
+/** The bar over the lists: which project something is made, copied and checked for, and what the lists are cut down to. */
 function bar(v, now) {
-  const { project, catalog } = now;
-  const managed = project ? catalog?.managed_only_here : catalog?.managed_only_default ? "on" : "off";
-  const policy = (cx, managed_only) => v.do(cx, { type: "catalog_set_policy", project_id: project, managed_only });
-  const lists = v.tab < 4; // the setups are no tools: nothing sifts or compares them
+  const lists = v.tab < 4; // the setups are no tools: nothing sifts them
   return group(
     "",
     "",
-    wide(line(Text.new("Show for").size("sm").ink("muted"), Select.new(v.scope).label("Show the tools for").w(200).on_change((_, cx) => void v.turn(cx, {})), lists && filters(v))),
     wide(
       line(
-        spot(
-          "tools-policy",
-          catalog?.error
-            ? note(catalog.error, "danger")
-            : Tooltip.new("Agents leave out the tools they find by themselves").child(toggle("tools-policy-on", catalog?.managed_only_effective, (on, cx) => policy(cx, on ? "on" : "off"), !v.manages).label("Only what Deckhand assigns")),
-        ),
-        !catalog?.error && project > 0 && managed !== "inherit" && button("tools-policy-inherit", "Use the library's", (cx) => policy(cx, "inherit"), { variant: "ghost", disabled: !v.manages }),
-        Stack.new().flex_1(),
+        Text.new("For").size("sm").ink("muted"),
+        Select.new(v.scope).label("The project to make, copy and check them for").w(200).on_change((_, cx) => void v.turn(cx, {})),
+        lists && filters(v),
         lists && now.filtered && button("tools-clear", "Clear filters", (cx) => clear(v, cx), { variant: "ghost" }),
-        lists &&
-          spot(
-            "tools-compare",
-            button(
-              "tools-compare-go",
-              v.comparing ? "Stop comparing" : "Compare projects",
-              (cx) => {
-                if (v.comparing) return v.set(cx, { comparing: false, compared: null });
-                v.compare();
-                cx.notify();
-              },
-              { variant: v.comparing ? "subtle" : "ghost" },
-            ),
-          ),
       ),
     ),
     !v.manages && said("Tools can be changed only at the Mac that Deckhand runs on."),
@@ -853,7 +707,6 @@ function bar(v, now) {
 export function tools(v) {
   const now = reading(v);
   return [
-    parts("tool-kinds", TABS.tools, v.tab, (tab, cx) => v.turn(cx, { tab })),
     v.tab !== 4 && bar(v, now), // mods are not a project's
     [skills, mcp, plugins, subagents, mods, setups][v.tab](v, now),
   ];

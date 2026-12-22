@@ -110,10 +110,12 @@ export class Info {
     this.of = null; // the session it is about, as the commands name one
     this.facts = null;
     this.error = "";
+    this.sending = false;
   }
 
-  open(cx, of) {
-    Object.assign(this, { of, facts: null, error: "" });
+  open(cx, session) {
+    const of = { ...session }; // its own each time: what is still on its way for an earlier one is told by it
+    Object.assign(this, { of, facts: null, error: "", sending: false });
     this.modal.open();
     cx.notify();
     cx.spawn(async (cx) => {
@@ -125,10 +127,19 @@ export class Info {
     });
   }
 
-  async hand(to) {
-    if (!this.of || !(await send({ type: "session_info", ...this.of, to })).ok) return;
-    if (to === "clipboard") toast("Copied", "success");
-    this.modal.commit();
+  hand(cx, to) {
+    const { of } = this;
+    if (!of || this.sending) return;
+    this.sending = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const { ok } = await send({ type: "session_info", ...of, to });
+      if (ok && to === "clipboard") toast("Copied", "success");
+      if (this.of !== of) return; // it was left, and is about another session by now
+      this.sending = false;
+      if (ok) this.modal.commit();
+      cx.notify();
+    });
   }
 
   draw(agent) {
@@ -137,12 +148,13 @@ export class Info {
       .width(560)
       .submit_label("Copy")
       .submit_disabled(!this.facts)
-      .on_submit(() => void this.hand("clipboard"))
+      .submitting(this.sending)
+      .on_submit((cx) => this.hand(cx, "clipboard"))
       .on_close((_, cx) => {
         this.of = null;
         cx.notify();
       })
-      .when(!!this.facts, (form) => form.footer_action(Button.new("info-send").label(`Send to ${agent}`).icon("bot").size("lg").on_click(() => void this.hand("agent"))))
+      .when(!!this.facts, (form) => form.footer_action(Button.new("info-send").label(`Send to ${agent}`).icon("bot").size("lg").disabled(this.sending).on_click((_, cx) => this.hand(cx, "agent"))))
       .child(
         this.facts
           ? Stack.new().spacing("xs").children(facts.map(([field, name, mono = false]) => KeyValueRow.new(name, readable(this.facts[field])).mono(mono)))

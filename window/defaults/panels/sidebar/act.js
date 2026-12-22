@@ -1,10 +1,11 @@
-// What the sidebar, the Dry Dock sheet and the status bar share: how they send, and how they follow.
+// What the sidebar, the Dry Docks and the modals share: how they send, and how they follow.
 
-import { command, toast, watch } from "deckhand";
+import { command, setUi, toast, watch } from "deckhand";
 
 /**
  * Sends a command, and says why when the core refuses it. What the core wants confirmed is no refusal:
- * the window asks that itself.
+ * the window asks that itself. A handler that calls this answers nothing (`void`): the window refuses a
+ * promise from one.
  * @param {import("deckhand").Command} request
  */
 export async function send(request) {
@@ -33,6 +34,33 @@ export const inner = (act) => (_, cx) => {
   cx.stop_propagation();
   act(cx);
 };
+
+/** Shows a folder in the Explorer, over whatever project is on screen. `base`: the project it is another checkout of. */
+export function browse(path, base = path) {
+  if (path !== base) void send({ type: "files_set_root", path, base });
+  setUi({ ide_open: true, ide_tab: "explorer", ide_root: path });
+}
+
+/**
+ * Asks for the checkouts of a project here, and tells each answer: the core says what it knows, and
+ * whether git is still running. It ends when `told` says `false`.
+ * @param {any} cx one that is good across an `await`
+ * @param {(worktrees: any[]) => boolean | void} told
+ */
+export async function lookAt(cx, project, told) {
+  if (project.machine || !project.cwd || project.repo === false) return;
+  for (let tries = 0; tries < 20; tries++) {
+    const { ok, data } = await command({ type: "list_worktrees", path: project.cwd });
+    if (!ok || told(data.worktrees) === false || !data.loading) return;
+    await cx.sleep(250);
+  }
+}
+
+/** Shows the form for a new session on a project: it opens on the one that is selected. */
+export async function startIn(project) {
+  const { ok } = await send({ type: "select_project", project_id: project.id });
+  if (ok) setUi({ new_menu_open: true });
+}
 
 /** `1 folder`, `3 folders`. */
 export const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

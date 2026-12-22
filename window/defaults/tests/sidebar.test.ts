@@ -1,6 +1,7 @@
-// The sidebar, the Dry Dock sheet and the status bar, against the shipped store and a `deckhand-ui` that
-// writes down what it is told. What the real runtime refuses is refused here too: a method a component
-// does not have, a command or an argument the core does not know, an action there is none of.
+// The sidebar, the Dry Docks and the status bar, against the shipped store and a `deckhand-ui` that writes
+// down what it is told. What the real runtime refuses is refused here too: a method a component does not
+// have, a handler that answers with a promise, a command or an argument the core does not know, an action
+// there is none of.
 
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
@@ -41,6 +42,13 @@ const OWN = new Set(readdirSync(`${ROOT}assets/icons`).map((file) => file.replac
 type Call = { name: string; args: any[] };
 type Drawn = { component: string; args: any[]; calls: Call[] };
 
+/** A handler as the runtime calls it: it takes no more than a plain value for an answer, and a promise is an error. */
+const guarded = (name: string, handler: any) => (...given: any[]) => {
+  const answer = handler(...given);
+  if (answer != null && !["boolean", "number", "string"].includes(typeof answer)) throw new TypeError(`${name}: component callbacks may only return null, boolean, finite number, or string`);
+  return answer;
+};
+
 function element(component: string, args: any[]): any {
   const drawn: Drawn = { component, args, calls: [] };
   const self: any = new Proxy({}, {
@@ -48,7 +56,7 @@ function element(component: string, args: any[]): any {
       if (name === "drawn") return drawn;
       if (NOWHERE.includes(String(name)) || REFUSED.get(component)?.has(String(name))) throw new TypeError(`${component} has no ${String(name)}`);
       return (...given: any[]) => {
-        drawn.calls.push({ name: String(name), args: given });
+        drawn.calls.push({ name: String(name), args: String(name).startsWith("on_") ? [guarded(`${component}.${String(name)}`, given[0])] : given });
         if (name === "when" && given[0]) given[1](self);
         return self;
       };
@@ -69,7 +77,7 @@ function state(kind: string, args: any[]) {
       self.current = value;
       if (kind === "InputState") tell("change");
     },
-    on: (event: string, handler: (event: any, cx: any) => void) => heard.push([event, handler]) > 0,
+    on: (event: string, handler: (event: any, cx: any) => void) => heard.push([event, guarded(`${kind}.on(${event})`, handler)]) > 0,
     submit: () => tell("submit"),
     set_options: (options: any[]) => void (self.options = options),
     set_items(items: any[]) {
@@ -82,6 +90,8 @@ function state(kind: string, args: any[]) {
     open: () => void (self.shown || Object.assign(self, { shown: true, dirty: false })),
     /** With a draft it asks first, and stays. */
     close: () => void (self.dirty ? (self.asks = self.shown) : (self.shown = false)),
+    /** This one alone, whatever it holds. */
+    dismiss: () => void Object.assign(self, { shown: false, dirty: false, asks: false }),
     commit: () => self.shown && !Object.assign(self, { shown: false, dirty: false, asks: false }).shown,
     is_open: () => self.shown,
     set_dirty: (dirty: boolean) => void (self.shown && (self.dirty = dirty)),
@@ -98,7 +108,8 @@ const cx: any = {
   notify() {},
   stop_propagation() {},
   sleep: async () => {},
-  spawn: (body: (cx: any) => Promise<unknown>) => void tasks.push(body(cx)),
+  // a task of the runtime's, which is no answer of a handler either
+  spawn: (body: (cx: any) => Promise<unknown>) => ({ task: tasks.push(body(cx)) }),
 };
 /** What the window's own link takes besides the table the types are made of (`cmd:"ui"` in commands.odin). */
 const WINDOW_ONLY = new Map([["focus_session", ["reopen"]]]);
@@ -132,6 +143,8 @@ const setUi = (partial: any) => store.setState((now) => ({ ui: Object.fromEntrie
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 // another test's `deckhand`, in the same run, may export less: bun would keep its list of names
 for (const name of ["gpui-kit", "deckhand-ui", "deckhand"]) delete require.cache[name];
+// and so do the panels it loaded, which this one shares: they are bound to its runtime
+for (const name of Object.keys(require.cache)) if (name.includes("/defaults/panels/")) delete require.cache[name];
 mock.module("gpui-kit", () => ({ View: class {} }));
 mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
 mock.module("deckhand", () => ({
@@ -157,6 +170,7 @@ mock.module("deckhand", () => ({
 const { default: Sidebar } = (await import("../panels/sidebar/main.js")) as any;
 const { default: DryDocks, ...form } = (await import("../panels/dry_dock/main.js")) as any;
 const { default: StatusBar, CORE } = (await import("../panels/status_bar/main.js")) as any;
+const { default: UpdateBar } = (await import("../panels/update_bar/main.js")) as any;
 const model = (await import("../panels/sidebar/model.js")) as any;
 
 // ---- looking at a panel ----
@@ -343,7 +357,7 @@ const LOOKS: [string, () => void][] = [
     panel.adding = panel.folder(cx);
   }],
   ["the status bar", () => {
-    change((v) => (v.desk.holder_lost = true));
+    setUi({ core: { state: "offline", detail: "no answer" } });
     show(StatusBar);
   }],
 ];
@@ -389,7 +403,7 @@ describe.each(LOOKS)("%s", (name, look) => {
       await settled();
     };
     await pressAll();
-    expect(pressed.size + sent.length).toBeGreaterThan(0);
+    if (name !== "the status bar") expect(pressed.size + sent.length + ran.length).toBeGreaterThan(0);
   });
 });
 
@@ -399,7 +413,10 @@ test("before the core said anything, and after it said nothing much, each is dra
     show(Panel);
     expect(draw().length).toBeGreaterThan(0);
   }
+  // the layout gives the column its room once the core says that it is open: until then it is the rail
   show(Sidebar);
+  expect([named("Tooltip").length, named("SearchInput").length]).toEqual([8, 0]);
+  store.setState({ desk: { left_open: true } });
   expect(named("EmptyState").map((one) => one.args[0])).toEqual(["Waiting for Deckhand"]);
 });
 
@@ -441,9 +458,10 @@ describe("the rail, while the column is shut", () => {
 
   test("goes to each of them", () => {
     for (const label of tips()) click(label);
-    expect(ran).toEqual(["toggle_left", "ask_agent", "palette", "show_fleet", "notifications", "settings"]);
+    expect(ran).toEqual(["toggle_left", "ask_agent", "palette", "notifications", "settings"]);
     expect(menu().map(({ id }: any) => id)).toEqual(["session", "chat", "dock", "project", "folder"]);
-    expect([store.getState().ui.sidebar_tab, sent]).toEqual(["projects", [{ type: "set_layout", left_open: true }]]);
+    // over the window: the column stays shut
+    expect([store.getState().ui, sent]).toEqual([{ projects_open: true, fleet_open: true }, []]);
   });
 });
 
@@ -476,13 +494,14 @@ describe("the header", () => {
 
   test("the Bridge's menu has the rest", () => {
     for (const id of ["search", "fleet", "notifications", "usage", "inspect", "deck"]) pick("bridge-menu", id);
-    expect(ran).toEqual(["search_project", "show_fleet", "notifications", "usage_page", "inspect_ui"]);
+    expect(ran).toEqual(["search_project", "notifications", "usage_page", "inspect_ui"]);
+    expect(store.getState().ui.fleet_open).toBe(true);
     expect(sent).toEqual([{ type: "show_no_session" }]);
   });
 
   test("what needs the user opens the Fleet, and is gone when nothing does", () => {
     click("1 needs you: open the Fleet");
-    expect(ran).toEqual(["show_fleet"]);
+    expect(store.getState().ui.fleet_open).toBe(true);
     press("next-needing");
     expect(lastSent()).toEqual({ type: "next_needing_you" });
     change((v) => (v.attention.needing_you = 2));
@@ -729,6 +748,29 @@ describe("the sidebar's sessions", () => {
     expect(named("KeyValueRow").map((one) => one.args[1])).toEqual(["Second"]);
   });
 
+  test("info that was copied for one session does not close that of the next, nor is it sent twice", async () => {
+    answers.session_info = { ok: true, data: { title: "First" } };
+    press("info-session-1");
+    await settled();
+    let late: (answer: any) => void = () => {};
+    answers.session_info = new Promise((answer) => (late = answer));
+    submit();
+    submit(); // twice is once
+    press("info-send");
+    expect(last(dialog(), "submitting")).toBe(true);
+    expect(sent.filter(({ to }) => to)).toEqual([{ type: "session_info", project_id: 1, pi_session_id: "pi-1", to: "clipboard" }]);
+    answers.session_info = { ok: true, data: { title: "Second" } };
+    for (const again of ["info-session-1", "info-session-2"]) press(again); // the same one again is another dialog too
+    late({ ok: true });
+    await settled();
+    expect([dialog()?.args[1], last(dialog(), "submitting"), named("KeyValueRow").map((one) => one.args[1])]).toEqual(["Session info", false, ["Second"]]);
+    // one the core refuses stays, and can be sent again
+    answers.session_info = { ok: false, error: "it is busy" };
+    submit();
+    await settled();
+    expect([last(dialog(), "submitting"), toasts.at(-1)]).toEqual([false, "it is busy"]);
+  });
+
   test("a branch is what the files on screen say, not what was asked for earlier", async () => {
     answers.list_worktrees = { ok: true, data: { loading: false, worktrees: [{ path: "/me/deckhand", branch: "main" }, { path: "/me/website", branch: "next" }] } };
     change((v) => ((v.sessions.open[0].cwd = "/me/deckhand"), (v.sessions.open[1].cwd = "/me/website")));
@@ -898,26 +940,27 @@ describe("other machines", () => {
 
 describe("the sidebar's projects", () => {
   beforeEach(() => {
+    setUi({ sidebar_tab: "projects" });
     show(Sidebar);
-    click("Projects, 3");
   });
 
-  test("are shown by their row at the bottom, and there is a way back, with the core's own tab", () => {
-    expect([store.getState().ui.sidebar_tab, projects()]).toEqual(["projects", PROJECTS]);
+  test("have a way back to the sessions, which leaves a page beside them open", () => {
+    expect(projects()).toEqual(PROJECTS);
     change((v) => (v.desk.left_tab = "all_jobs"));
     press("back");
-    expect(lastSent()).toEqual({ type: "set_left_tab", tab: "sessions", keep_layout: true });
-    expect([store.getState().ui.sidebar_tab, projects()]).toEqual(["sessions", []]);
-    click("Projects, 3");
-    click("Projects, 3"); // a second click goes back too
-    expect(projects()).toEqual([]);
+    expect([store.getState().ui.sidebar_tab, projects(), sent]).toEqual([undefined, [], []]);
   });
 
-  test("a tab of the core's that is about a project shows them too", () => {
+  test("a tab of the core's that is about a project shows them, each time", () => {
     setUi({ sidebar_tab: null });
-    expect(projects()).toEqual([]);
-    change((v) => (v.desk.left_tab = "project_settings"));
-    expect(projects()).toEqual(PROJECTS);
+    for (const tab of ["project_settings", "docks"]) {
+      expect(projects()).toEqual([]);
+      change((v) => (v.desk.left_tab = tab));
+      expect(projects()).toEqual(PROJECTS);
+      press("back");
+      expect(sent.splice(0)).toEqual([{ type: "set_left_tab", tab: "sessions", keep_layout: true }]);
+      change((v) => (v.desk.left_tab = "sessions"));
+    }
   });
 
   test("a click selects one, which is marked, and asks for its checkouts until git is done", async () => {
@@ -929,7 +972,7 @@ describe("the sidebar's projects", () => {
     expect(sent[0]).toEqual({ type: "select_project", project_id: 2 });
     change((v) => (v.workspaces.selected = 2));
     const chosen = named("Row").filter((row) => last(row, "selected") === true).map((row) => last(row, "label"));
-    expect(chosen).toEqual(["website", "Projects, 3"]); // the page's row, and its own
+    expect(chosen).toEqual(["website"]);
     expect(texts()).toContain("next · 1 changed");
   });
 
@@ -940,12 +983,19 @@ describe("the sidebar's projects", () => {
     expect(rows()).toContain("Session 1, pi, Running");
     click("Browse feat/x");
     expect(lastSent()).toEqual({ type: "files_set_root", path: "/me/wt/x", base: "/me/deckhand" });
-    expect(store.getState().ui).toMatchObject({ ide_open: true, ide_tab: "explorer" });
+    expect(store.getState().ui).toMatchObject({ ide_open: true, ide_tab: "explorer", ide_root: "/me/wt/x" });
     press("clean-1-/me/wt/x");
     press("work-1-/me/wt/x");
     await settled();
     expect(sent).toContainEqual({ type: "worktree_cleanup", path: "/me/wt/x" });
     expect(sent).toContainEqual({ type: "worktree_session", project_id: 1, path: "/me/wt/x" });
+  });
+
+  test("one that is not on screen is browsed in its own folder", async () => {
+    pick("more-project-2", "files");
+    await settled();
+    expect(sent.map(({ type }) => type)).not.toContain("files_set_root"); // its own folder is no other checkout
+    expect(store.getState().ui).toMatchObject({ ide_open: true, ide_tab: "explorer", ide_root: "/me/website" });
   });
 
   test("two projects of one repository have the same checkouts, and buttons of their own", async () => {
@@ -1054,10 +1104,14 @@ describe("the pages at the bottom", () => {
     expect(dialog().args[1]).toBe("Open folder in the IDE");
   });
 
-  test("Chats shows the saved ones, and its + starts one", () => {
-    setUi({ sidebar_tab: "projects" });
+  test("Projects and Chats open over the window, and the sessions stay listed", () => {
+    const before = rows();
+    click("Projects, 3");
     click("Chats, 1");
-    expect([store.getState().ui.sidebar_tab, saved()]).toEqual(["sessions", ["A question"]]);
+    expect([store.getState().ui, sent, rows()]).toEqual([{ projects_open: true, chats_open: true }, [], before]);
+  });
+
+  test("the + of Chats starts one", () => {
     change((v) => (v.settings.harnesses = [{ id: "pi", installed: true }]));
     press("new-chat");
     expect(lastSent()).toMatchObject({ project_id: 4 });
@@ -1074,11 +1128,11 @@ test("ago, in the one unit that says it", () => {
 // ---- the docks ----
 
 describe("the Dry Docks", () => {
-  const sheet = () => named("FormSheet")[0];
+  const dock = () => named("FormModal")[0];
   const open = () => setUi({ dry_dock_open: true });
   /** The runtime says that it closed once it did. */
   const closed = () => {
-    panel.sheet.shown = false;
+    panel.modal.shown = false;
     closing(false, cx);
   };
   /** The answer to whether a draft is left. */
@@ -1092,18 +1146,18 @@ describe("the Dry Docks", () => {
   beforeEach(() => {
     show(DryDocks);
     open();
-    closing = last(sheet(), "on_close");
+    closing = last(dock(), "on_close");
   });
 
   test("closed, nothing is drawn; the flag opens and closes it, and closing takes the flag back", () => {
-    expect(panel.sheet.is_open()).toBe(true);
+    expect(panel.modal.is_open()).toBe(true);
     closed();
     expect(store.getState().ui.dry_dock_open).toBe(false);
     expect(draw().map(({ component, calls }) => [component, calls])).toEqual([["Stack", []]]);
     open();
-    expect(sheet()).toBeDefined();
+    expect(dock()).toBeDefined();
     setUi({ dry_dock_open: false });
-    expect(panel.sheet.is_open()).toBe(false);
+    expect(panel.modal.is_open()).toBe(false);
   });
 
   test("closed, no change of the core's draws it: before it was open, and after", () => {
@@ -1142,15 +1196,35 @@ describe("the Dry Docks", () => {
   test("one with a draft stays when it is not wanted any more, with all that is in it", () => {
     press("use-full");
     setUi({ dry_dock_open: false });
-    expect([panel.sheet.is_open(), panel.sheet.asks]).toEqual([true, true]);
+    expect([panel.modal.is_open(), question().args[0].is_open()]).toEqual([true, true]);
     expect(rows()).toContain("Checkout, 2 folders");
     expect(button("use-full")).toBeDefined();
+    discard();
+    expect([panel.modal.is_open(), sent]).toEqual([false, []]);
+  });
+
+  test("is a wide dialog over the work: the docks and the templates, and beside them the form", () => {
+    expect([dock().args[0].args, last(dock(), "width"), named("FormSheet")]).toEqual([["modal"], 940, []]);
+    const columns = named("ScrollArea").map((one) => all({ drawn: one }).filter(({ component }) => component === "Section").map(({ args }) => args[0]));
+    expect(columns).toEqual([["Docks", "Templates"], ["New Dry Dock"]]);
+  });
+
+  test("a question about the draft goes with it, when the dock is there after all", async () => {
+    press("use-full");
+    answers.dry_dock_create = { ok: false, needs_confirmation: { summary: "It is live" } };
+    last(dock(), "on_submit")(cx);
+    await settled();
+    press("open-checkout");
+    expect(question().args[0].is_open()).toBe(true);
+    change((v) => v.workspaces.docks.push({ id: "full-stack", name: "Full stack", project: 0, resources: [] }));
+    expect([panel.modal.is_open(), panel.question.is_open()]).toEqual([false, false]);
   });
 
   test("the core's own action opens it, and closing tells the core", () => {
     closed();
     change((v) => (v.navigation.focus_widget = "dry_dock"));
-    expect(panel.sheet.is_open()).toBe(true);
+    expect(panel.modal.is_open()).toBe(true);
+    closing = last(dock(), "on_close");
     closed();
     expect(lastSent()).toEqual({ type: "set_focus", widget: "" });
   });
@@ -1166,14 +1240,14 @@ describe("the Dry Docks", () => {
     press("open-checkout");
     await settled();
     expect(sent).toEqual([{ type: "select_project", project_id: 3 }, { type: "focus_session", session: 3 }]);
-    expect(panel.sheet.is_open()).toBe(false);
+    expect(panel.modal.is_open()).toBe(false);
 
-    panel.sheet.open();
+    panel.modal.open();
     press("open-idle"); // no project yet, and so no session
     await settled();
     expect([lastSent(), store.getState().ui.new_menu_open]).toEqual([{ type: "add_project", folder_id: "idle" }, true]);
 
-    panel.sheet.open();
+    panel.modal.open();
     click("Checkout, 2 folders");
     press("stop-checkout-3");
     expect(lastSent()).toEqual({ type: "close_session", session: 3 });
@@ -1193,11 +1267,11 @@ describe("the Dry Docks", () => {
     press("use-full");
     press(id);
     await settled();
-    expect([sent, store.getState().ui.new_menu_open, panel.sheet.is_open(), question().args[0].is_open()]).toEqual([[], undefined, true, true]);
+    expect([sent, store.getState().ui.new_menu_open, panel.modal.is_open(), question().args[0].is_open()]).toEqual([[], undefined, true, true]);
 
     question().args[0].close(); // "Keep editing"
     await settled();
-    expect([sent, panel.sheet.is_open(), panel.name.value()]).toEqual([[], true, "Full stack"]);
+    expect([sent, panel.modal.is_open(), panel.name.value()]).toEqual([[], true, "Full stack"]);
     closed(); // and left later by Escape: what was not gone to then is not gone to now
     await settled();
     expect([sent, store.getState().ui.new_menu_open]).toEqual([[], undefined]);
@@ -1208,7 +1282,7 @@ describe("the Dry Docks", () => {
     press(id);
     discard();
     await settled();
-    expect([sent, store.getState().ui.new_menu_open, panel.sheet.is_open()]).toEqual([expected, menu, false]);
+    expect([sent, store.getState().ui.new_menu_open, panel.modal.is_open()]).toEqual([expected, menu, false]);
   });
 
   test("a folder is added to one that is there", async () => {
@@ -1244,9 +1318,9 @@ describe("the Dry Docks", () => {
     await settled();
     arrives("another"); // not that one
     arrives("live", 1); // nor there
-    expect([panel.adding === draft, panel.sheet.dirty, toasts]).toEqual([true, true, []]);
+    expect([panel.adding === draft, panel.modal.dirty, toasts]).toEqual([true, true, []]);
     arrives("live");
-    expect([panel.adding, panel.sheet.dirty, draft.alias.released]).toEqual([null, false, true]);
+    expect([panel.adding, panel.modal.dirty, draft.alias.released]).toEqual([null, false, true]);
     expect(texts()).not.toContain("There is a folder live already.");
   });
 
@@ -1269,7 +1343,7 @@ describe("the Dry Docks", () => {
     await settled();
     other.alias.set_value("later");
     arrives("next");
-    expect([panel.adding === other, other.alias.value(), panel.sheet.dirty]).toEqual([true, "later", true]);
+    expect([panel.adding === other, other.alias.value(), panel.modal.dirty]).toEqual([true, "later", true]);
 
     // the core refused it, and somebody else added one of that name
     answers.dry_dock_add_resource = { ok: false, error: "no such folder" };
@@ -1290,11 +1364,11 @@ describe("the Dry Docks", () => {
     second.source.set_value("/me/second");
     await settled();
     expect(sent.map(({ type, alias }) => [type, alias])).toEqual([["dry_dock_add_resource", "first"]]);
-    expect([first.alias.released, panel.adding === second, second.alias.released, second.source.value(), panel.sheet.dirty]).toEqual([true, true, false, "/me/second", true]);
+    expect([first.alias.released, panel.adding === second, second.alias.released, second.source.value(), panel.modal.dirty]).toEqual([true, true, false, "/me/second", true]);
   });
 
   test("a new one is made of a name and folders, and only then", async () => {
-    const disabled = () => last(sheet(), "submit_disabled");
+    const disabled = () => last(dock(), "submit_disabled");
     expect(disabled()).toBe(true);
     panel.name.set_value("Search ");
     expect([disabled(), texts().includes("Add at least one folder.")]).toEqual([true, true]);
@@ -1306,15 +1380,15 @@ describe("the Dry Docks", () => {
     panel.folders[1].source.set_value("/me/notes");
     last(named("SegmentedControl", `method-${panel.folders[1].id}`)[0], "on_select")(3, cx);
     panel.folders[0].branch.set_value("feature/search");
-    expect([disabled(), panel.sheet.dirty]).toEqual([false, true]);
-    last(sheet(), "on_submit")(cx);
-    expect(last(sheet(), "submitting")).toBe(true);
-    last(sheet(), "on_submit")(cx); // twice is once
+    expect([disabled(), panel.modal.dirty]).toEqual([false, true]);
+    last(dock(), "on_submit")(cx);
+    expect(last(dock(), "submitting")).toBe(true);
+    last(dock(), "on_submit")(cx); // twice is once
     await settled();
     expect(sent.filter(({ type }) => type === "dry_dock_create")).toEqual([
       { type: "dry_dock_create", name: "Search", open: true, resources: [{ alias: "website", method: "clone", source_path: "/me/website", branch: "feature/search" }, { alias: "notes", method: "symlink", source_path: "/me/notes" }] },
     ]);
-    expect(panel.sheet.is_open()).toBe(false);
+    expect(panel.modal.is_open()).toBe(false);
   });
 
   test("a template fills the form, and is kept and deleted", async () => {
@@ -1322,7 +1396,7 @@ describe("the Dry Docks", () => {
     expect([panel.name.value(), ...panel.folders.map((one: any) => one.alias.value())]).toEqual(["Full stack", "app", "api"]);
     press("save-template");
     expect(lastSent()).toMatchObject({ type: "dry_dock_recipe_save", name: "Full stack", description: "App and API", resources: [{ alias: "app", method: "clone", source_path: "/me/app", branch: "main" }, { alias: "api", method: "copy", source_path: "/me/api" }] });
-    last(sheet(), "on_submit")(cx);
+    last(dock(), "on_submit")(cx);
     expect(lastSent()).toMatchObject({ type: "dry_dock_create", recipe_id: "full" });
     press("forget-full");
     expect(lastSent()).toEqual({ type: "dry_dock_recipe_delete", id: "full" });
@@ -1331,7 +1405,7 @@ describe("the Dry Docks", () => {
 
   test("a template that is gone is not what the new dock is from, whoever deleted it", async () => {
     const created = () => {
-      last(sheet(), "on_submit")(cx);
+      last(dock(), "on_submit")(cx);
       return sent.findLast(({ type }) => type === "dry_dock_create");
     };
     answers.dry_dock_create = { ok: false, error: "no" };
@@ -1358,17 +1432,17 @@ describe("the Dry Docks", () => {
   test("one the core refuses keeps its draft; one it asks about ends when it is there", async () => {
     press("use-full");
     answers.dry_dock_create = { ok: false, error: "no such folder" };
-    last(sheet(), "on_submit")(cx);
+    last(dock(), "on_submit")(cx);
     await settled();
-    expect([panel.sheet.is_open(), panel.name.value(), toasts, last(sheet(), "submitting")]).toEqual([true, "Full stack", ["no such folder"], false]);
+    expect([panel.modal.is_open(), panel.name.value(), toasts, last(dock(), "submitting")]).toEqual([true, "Full stack", ["no such folder"], false]);
 
     answers.dry_dock_create = { ok: false, needs_confirmation: { summary: "It is live" } };
-    last(sheet(), "on_submit")(cx);
+    last(dock(), "on_submit")(cx);
     await settled();
-    expect([panel.sheet.is_open(), toasts.length]).toEqual([true, 1]);
+    expect([panel.modal.is_open(), toasts.length]).toEqual([true, 1]);
     change((v) => v.workspaces.docks.push({ id: "full-stack", name: "Full stack", project: 0, resources: [] }));
     await settled();
-    expect([panel.sheet.is_open(), toasts.at(-1)]).toEqual([false, "Full stack is ready"]);
+    expect([panel.modal.is_open(), toasts.at(-1)]).toEqual([false, "Full stack is ready"]);
   });
 
   test("closing lets go of the draft and its fields", () => {
@@ -1408,7 +1482,6 @@ describe("the status bar", () => {
     expect(named("Panel")).toEqual([]);
     expect(pills()).toEqual([]);
     expect(texts()).toEqual([]);
-    expect(button("holder-recover")).toBeUndefined();
   });
 
   test("says how the core is while not connected", () => {
@@ -1430,16 +1503,13 @@ describe("the status bar", () => {
     expect(Object.keys(CORE)).toEqual(expect.arrayContaining(["connected", "reconnecting", "disconnected", "viewed_elsewhere"]));
   });
 
-  test("a lost session holder is said even while connected, with the way back", () => {
+  test("leaves a lost session holder to the update bar, which has the way back", () => {
     setUi({ core: { state: "connected", detail: "v0.31.3" } });
-    expect(button("holder-recover")).toBeUndefined();
     change((v) => (v.desk.holder_lost = true));
-    expect(pills()).toEqual([
-      ["success", "Connected"],
-      ["warning", "Session holder lost"],
-    ]);
-    expect(texts()).not.toContain("v0.31.3");
-    press("holder-recover");
-    expect(lastSent()).toEqual({ type: "holder_recover" });
+    expect(named("Panel")).toEqual([]);
+    show(UpdateBar);
+    expect(texts()).toContain("Session holder disconnected");
+    press("holder_recover");
+    expect(sent).toEqual([{ type: "holder_recover" }]);
   });
 });

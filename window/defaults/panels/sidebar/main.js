@@ -4,11 +4,11 @@
 
 import { View } from "gpui-kit";
 import { Badge, Button, CommandPalette, Divider, EmptyState, Icon, IconButton, InputState, PaletteState, Panel, Row, ScrollArea, SearchInput, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
-import { command, run, setUi, store, watch } from "deckhand";
+import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
-import { count, follow, inner, send, short } from "./act.js";
+import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
 import { Info, Prompt } from "./dialogs.js";
-import { addFolder, bridgeMenu, filterMenu, folderMenu, machineMenu, newChat, newMenu, projectMenu, savedMenu, sessionMenu } from "./menus.js";
+import { addFolder, bridgeMenu, filterMenu, folderMenu, machineMenu, newChat, newMenu, newProject, projectMenu, savedMenu, sessionMenu } from "./menus.js";
 import {
   ago, branchOf, gitNotes, harness, isAsking, isWaiting, machineCommand, machineTone, markOf, placesOf, projectRows, ranked, savedId, savedSessions, sessionTree, shownSessions, statusOf, titleOf,
 } from "./model.js";
@@ -50,7 +50,7 @@ export default class Sidebar extends View {
   init() {
     this.sessions = watch((s) => pick(s.sessions, SESSIONS), shallow);
     this.workspaces = watch((s) => pick(s.workspaces, WORKSPACES), shallow);
-    this.open = watch((s) => s.desk.left_open !== false);
+    this.open = watch((s) => s.desk.left_open === true); // as the layout has it: until the core says so there is room for the rail only
     this.leftTab = watch((s) => s.desk.left_tab);
     this.homeOpen = watch((s) => s.desk.home_open === true);
     this.tab = watch((s) => s.ui.sidebar_tab ?? (OF_PROJECTS.has(s.desk.left_tab) ? "projects" : "sessions"));
@@ -181,10 +181,7 @@ export default class Sidebar extends View {
   }
 
   addProject(cx) {
-    this.ask(cx, {
-      title: "Add project", label: "Folder", submit: "Add project", help: "Its full path, or ~/folder.",
-      offers: this.recentFolders().filter((folder) => !folder.missing), make: (cwd) => ({ type: "add_project", cwd }),
-    });
+    this.ask(cx, newProject(this.recentFolders()));
   }
 
   openFolder(cx) {
@@ -196,10 +193,11 @@ export default class Sidebar extends View {
 
   // ---- what is done ----
 
-  show(tab) {
-    setUi({ sidebar_tab: tab });
-    // the core has a tab of its own for the sessions, and none for the projects
-    if (tab === "sessions" && this.leftTab.value !== "sessions") send({ type: "set_left_tab", tab, keep_layout: true });
+  /** From the projects back to the sessions. */
+  back() {
+    setUi({ sidebar_tab: null });
+    // it was one of the core's own tabs that asked for the projects
+    if (OF_PROJECTS.has(this.leftTab.value)) void send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
   }
 
   openFirst() {
@@ -230,31 +228,20 @@ export default class Sidebar extends View {
     this.look(cx, project);
   }
 
-  /** The picker starts a session in the selected project. */
-  async startIn(project) {
-    const { ok } = await send({ type: "select_project", project_id: project.id });
-    if (ok) setUi({ new_menu_open: true });
-  }
-
   expand(cx, project) {
     toggled(this.expanded, project.id);
     if (this.expanded.has(project.id)) this.look(cx, project);
     cx.notify();
   }
 
-  /** Asks for a project's checkouts. The core says what it knows, and whether git is still running. */
+  /** Asks for a project's checkouts. */
   look(cx, project) {
-    if (project.machine || !project.cwd || project.repo === false) return;
-    cx.spawn(async (cx) => {
-      for (let tries = 0; tries < 20; tries++) {
-        const { ok, data } = await command({ type: "list_worktrees", path: project.cwd });
-        if (!ok) return;
-        this.git.set(project.id, data.worktrees);
+    cx.spawn((cx) =>
+      lookAt(cx, project, (worktrees) => {
+        this.git.set(project.id, worktrees);
         cx.notify();
-        if (!data.loading) return;
-        await cx.sleep(250);
-      }
-    });
+      }),
+    );
   }
 
   /** The checkouts of a project: as they are now for the one on screen, else as they were last asked for. */
@@ -415,7 +402,7 @@ export default class Sidebar extends View {
   noSessions({ narrowed, online, some, hidden }) {
     const start = Button.new("empty-new").label("New session").icon("plus").variant("primary").on_click(() => setUi({ new_menu_open: true }));
     const clear = Button.new("empty-clear").label("Clear filters").on_click((_, cx) => this.clearFilters(cx));
-    const show = Button.new("empty-hidden").label("Show hidden").on_click(() => send({ type: "set_filter", show_hidden: true }));
+    const show = Button.new("empty-hidden").label("Show hidden").on_click(() => void send({ type: "set_filter", show_hidden: true }));
     if (!online) return this.empty("Waiting for Deckhand", "circle-alert", this.core.value || "The sessions come with its background core.", null);
     if (narrowed) return this.empty("No matching sessions", "search", "Nothing open or saved fits these filters.", clear);
     if (some && !hidden) return this.empty("Every session is hidden", "eye-off", "They run on. Show them to get back to them.", show);
@@ -440,7 +427,7 @@ export default class Sidebar extends View {
       .child(Text.new(name).size("sm").weight("medium").flex_1())
       .child(StatusPill.new(machineTone(machine), machine.label || status))
       .when(folded && rows.length > 0, (row) => row.child(Badge.new(String(rows.length))))
-      .when(!!request, (row) => row.child(Button.new(`act-${key}`).label(machine.action).size("sm").disabled(!at.may(request.type)).on_click(inner(() => send(request)))))
+      .when(!!request, (row) => row.child(Button.new(`act-${key}`).label(machine.action).size("sm").disabled(!at.may(request.type)).on_click(inner(() => void send(request)))))
       .child(this.more(key, name, () => machineMenu(this, at, machine)));
     const under = folded
       ? rows.filter(isWaiting).map((s) => this.sessionRow(at, s, [name]))
@@ -476,7 +463,7 @@ export default class Sidebar extends View {
       .child(quiet([at.machines.get(project.machine)?.name, ...about].filter(Boolean).join(" · ")).ink(own?.dirty > 0 ? "warning" : "muted").flex_1())
       .when(!!project.pinned, (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
       .when(!!dock, (line) => line.child(IconButton.new(`dock-${key}`, "dry-dock", "Open the Dry Docks").size("sm").on_click(inner(() => setUi({ dry_dock_open: true })))))
-      .child(IconButton.new(`new-${key}`, "plus", `New session in ${name}`).size("sm").disabled(!at.reachable(project)).on_click(inner(() => this.startIn(project))))
+      .child(IconButton.new(`new-${key}`, "plus", `New session in ${name}`).size("sm").disabled(!at.reachable(project)).on_click(inner(() => void startIn(project))))
       .child(this.more(key, name, () => projectMenu(this, at, project, name)));
     const line = Row.new()
       .spacing("xs")
@@ -505,10 +492,6 @@ export default class Sidebar extends View {
     const branch = branchOf(checkout);
     const usable = !checkout.missing && !checkout.bare;
     const notes = [checkout.missing && "missing", checkout.locked && "locked", checkout.merged && "merged", checkout.cleanup, ...gitNotes(checkout)].filter(Boolean).join(" · ");
-    const browse = () => {
-      send({ type: "files_set_root", path, base: project.cwd });
-      setUi({ ide_open: true, ide_tab: "explorer" });
-    };
     const cleanUp = (cx) =>
       cx.spawn(async (cx) => {
         await send({ type: "worktree_cleanup", path });
@@ -519,12 +502,12 @@ export default class Sidebar extends View {
       .inset("sm", "xs")
       .label(`Browse ${branch}`)
       .disabled(!usable)
-      .on_click(browse)
+      .on_click(() => browse(path, project.cwd))
       .child(Icon.new("worktree").ink("muted"))
       .child(Text.new(branch).size("sm").mono().flex_1())
       .when(notes !== "", (row) => row.child(quiet(notes).ink(checkout.cleanup_error ? "danger" : checkout.dirty > 0 ? "warning" : "muted").flex_none()))
       .when(!!checkout.cleanable, (row) => row.child(IconButton.new(`clean-${project.id}-${path}`, "delete", "Remove the merged worktree and its branch").size("sm").on_click(inner(cleanUp))))
-      .when(usable, (row) => row.child(IconButton.new(`work-${project.id}-${path}`, "plus", "New pi session here").size("sm").on_click(inner(() => send({ type: "worktree_session", project_id: project.id, path })))));
+      .when(usable, (row) => row.child(IconButton.new(`work-${project.id}-${path}`, "plus", "New pi session here").size("sm").on_click(inner(() => void send({ type: "worktree_session", project_id: project.id, path })))));
   }
 
   /** The folders that were opened in the IDE, and are no projects. @returns {any[]} */
@@ -538,7 +521,7 @@ export default class Sidebar extends View {
         .inset("sm", "xs")
         .label(`Open ${label} in the IDE`)
         .disabled(!!missing)
-        .on_click(() => send({ type: "open_workspace", path }))
+        .on_click(() => void send({ type: "open_workspace", path }))
         .child(Icon.new("folder-open").ink("muted"))
         .child(Text.new(label).flex_none())
         .child(quiet(missing ? "Missing" : path).flex_1())
@@ -565,9 +548,9 @@ export default class Sidebar extends View {
           .flex_none()
           .spacing("xxs")
           .inset("sm", "none")
-          .child(Button.new("back").label("Sessions").icon("chevron-left").size("sm").variant("ghost").on_click(() => this.show("sessions")))
+          .child(Button.new("back").label("Sessions").icon("chevron-left").size("sm").variant("ghost").on_click(() => this.back()))
           .child(quiet(count(rows.length, "project")).flex_1())
-          .child(IconButton.new("rescan", "refresh-cw", "Look for projects again").size("sm").on_click(() => send({ type: "rescan" })))
+          .child(IconButton.new("rescan", "refresh-cw", "Look for projects again").size("sm").on_click(() => void send({ type: "rescan" })))
           .child(add("add-project").size("sm")),
       )
       .when(!!can_forget_missing, (part) =>
@@ -578,7 +561,7 @@ export default class Sidebar extends View {
             .inset("sm", "xs")
             .child(Icon.new("triangle-alert").size("sm").ink("warning"))
             .child(Text.new("Some projects' folders are gone").size("sm").ink("secondary").flex_1())
-            .child(Button.new("forget-missing").label("Forget missing").size("sm").on_click(() => send({ type: "projects_forget_missing" }))),
+            .child(Button.new("forget-missing").label("Forget missing").size("sm").on_click(() => void send({ type: "projects_forget_missing" }))),
         ),
       )
       .child(ScrollArea.new("projects").child(list));
@@ -667,19 +650,22 @@ export default class Sidebar extends View {
             .spacing("xs")
             .inset("sm", "xs")
             .label(`${needYou(needing)}: open the Fleet`)
-            .on_click(() => run("show_fleet"))
+            .on_click(() => setUi({ fleet_open: true }))
             .child(Icon.new("circle-alert").size("sm").ink("warning"))
             .child(Text.new(`${needYou(needing)} →`).size("sm").weight("medium").ink("warning").flex_1())
-            .child(Button.new("next-needing").label("Next").size("sm").variant("ghost").on_click(inner(() => send({ type: "next_needing_you" })))),
+            .child(Button.new("next-needing").label("Next").size("sm").variant("ghost").on_click(inner(() => void send({ type: "next_needing_you" })))),
         ),
       );
   }
 
-  /** The other pages, each with its number, and a mark when something there needs the user. */
-  nav(at, tab) {
+  /**
+   * What else there is, each with its number, and a mark when something there needs the user. The first of
+   * them, and Usage, open over the window; the pages open beside this column. The sessions stay listed.
+   */
+  nav(at) {
     const { jobs, jobsUnread, mods, modsNeed, running, failed } = this.numbers.value;
     const left = this.leftTab.value;
-    const page = (tab) => () => send({ type: "set_left_tab", tab, keep_layout: true });
+    const page = (tab) => () => void send({ type: "set_left_tab", tab, keep_layout: true });
     const docks = (this.workspaces.value.docks ?? []).length;
     const projects = projectRows({ ...at, open: [], history: [], query: "", machine: "all", sort: "recent" }).length;
     const chats = at.chats.length + at.open.filter((s) => !s.home && !s.machine && at.places.get(s.project)?.chats).length;
@@ -698,18 +684,13 @@ export default class Sidebar extends View {
         .when(!!mark, (row) => row.child(Icon.new("circle-alert").size("sm").ink(/** @type {any} */ (mark)[0])))
         .when(n > 0, (row) => row.child(fresh ? Badge.new(short(n)).tone("accent") : quiet(short(n))))
         .children(end);
-    const savedChats = (cx) => {
-      this.folded.delete("chats");
-      this.set(cx, { limit: PAGE });
-      this.show("sessions");
-    };
     const add = IconButton.new("new-chat", "plus", "New chat").size("sm").disabled(!at.may("new_chat")).on_click(inner(newChat));
     return Stack.new()
       .flex_none()
       .inset("xs")
       .child(item("dry-dock", "info", "Dry Docks", docks, () => setUi({ dry_dock_open: true })))
-      .child(item("folder", "accent", "Projects", projects, () => this.show(tab === "projects" ? "sessions" : "projects"), { on: tab === "projects" }))
-      .child(item("inbox", "link", "Chats", chats, savedChats, { end: [add] }))
+      .child(item("folder", "accent", "Projects", projects, () => setUi({ projects_open: true })))
+      .child(item("inbox", "link", "Chats", chats, () => setUi({ chats_open: true }), { end: [add] }))
       .child(item("folder-open", "secondary", "Open in IDE", 0, (cx) => this.openFolder(cx)))
       .child(item("calendar", "warning", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
       .child(item("palette", "info", "Mods", mods, page("mods"), { on: left === "mods", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))
@@ -726,10 +707,6 @@ export default class Sidebar extends View {
     /** @type {(icon: string, label: string, go: (cx: any) => void, ink?: any, on?: boolean) => any} */
     const item = (icon, label, go, ink = "secondary", on = false) =>
       Tooltip.new(label).child(Row.new().justify("center").inset("sm").label(label).selected(on).on_click((_, cx) => go(cx)).child(Icon.new(icon).ink(ink)));
-    const projects = () => {
-      this.show("projects");
-      send({ type: "set_layout", left_open: true });
-    };
     return Stack.new()
       .flex_1()
       .spacing("xs")
@@ -738,8 +715,8 @@ export default class Sidebar extends View {
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
       .child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("ask_agent"), inbox > 0 ? "accent" : "secondary", this.homeOpen.value))
       .child(item("search", "Quick switch, ⌘K", () => run("palette")))
-      .child(item("folder", "Projects", projects))
-      .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => run("show_fleet"), needing > 0 ? "warning" : "secondary"))
+      .child(item("folder", "Projects", () => setUi({ projects_open: true })))
+      .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
       .child(item("bell", unread > 0 ? `Notifications, ${unread} unread` : "Notifications", () => run("notifications"), unread > 0 ? "accent" : "secondary"))
       .child(item("settings", "Settings, ⌘,", () => run("settings")));
@@ -747,7 +724,7 @@ export default class Sidebar extends View {
 
   bridge(at) {
     const tab = this.tab.value === "projects" ? "projects" : "sessions";
-    return [this.header(at, tab), at.query ? this.results(at) : tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at, tab)];
+    return [this.header(at, tab), at.query ? this.results(at) : tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at)];
   }
 
   render() {

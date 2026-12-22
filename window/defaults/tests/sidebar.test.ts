@@ -72,6 +72,11 @@ function state(kind: string, args: any[]) {
     on: (event: string, handler: (event: any, cx: any) => void) => heard.push([event, handler]) > 0,
     submit: () => tell("submit"),
     set_options: (options: any[]) => void (self.options = options),
+    set_items(items: any[]) {
+      const ids = items.map((item) => item.id);
+      if (new Set(ids).size < ids.length || items.some((item) => !item.label || !item.section)) throw new Error(`not a menu: ${JSON.stringify(items)}`);
+      self.options = items;
+    },
     focus: () => void (self.focused = true),
     release: () => void (self.released = true),
     open: () => void (self.shown || Object.assign(self, { shown: true, dirty: false })),
@@ -95,6 +100,8 @@ const cx: any = {
   sleep: async () => {},
   spawn: (body: (cx: any) => Promise<unknown>) => void tasks.push(body(cx)),
 };
+/** What the window's own link takes besides the table the types are made of (`cmd:"ui"` in commands.odin). */
+const WINDOW_ONLY = new Map([["focus_session", ["reopen"]]]);
 /** Until what the handlers started is done. */
 const settled = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -105,7 +112,7 @@ function check(request: any) {
   const known = COMMANDS.get(request.type);
   if (!known) throw new Error(`no command ${request.type}`);
   const given = Object.keys(request).filter((name) => name !== "type" && request[name] !== undefined);
-  const wrong = given.filter((name) => !known.has(name));
+  const wrong = given.filter((name) => !known.has(name) && !WINDOW_ONLY.get(request.type)?.includes(name));
   const missing = [...known].filter(([name, optional]) => !optional && !given.includes(name)).map(([name]) => name);
   if (wrong.length > 0 || missing.length > 0) throw new Error(`${request.type}: unknown ${wrong}, missing ${missing}`);
 }
@@ -181,6 +188,18 @@ const click = (label: string | RegExp) => {
 const texts = () => named("Text").map((one) => one.args[0]);
 const pills = () => named("StatusPill").map((one) => one.args);
 const lastSent = () => sent.at(-1);
+/** The menu on screen: each entry's id, and what a click on one does. It closes first, as the runtime has it. */
+const menu = () => (panel.menu.is_open() ? panel.menu.options : []);
+const choose = (id: string) => {
+  const item = menu().find((one: any) => one.id === id);
+  if (!item || item.disabled) throw new Error(`cannot choose ${id} of ${menu().map((one: any) => one.id)}`);
+  panel.menu.shown = false;
+  return last(named("CommandPalette", panel.menu)[0], "on_run")(id, cx);
+};
+const pick = (button: string, id: string) => (press(button), choose(id));
+/** The one dialog that is open, and its primary button. */
+const dialog = () => named("FormModal").find((one) => one.args[0].is_open())!;
+const submit = () => last(dialog(), "on_submit")(cx);
 
 // ---- the core's views ----
 
@@ -278,6 +297,17 @@ describe("the files", () => {
   });
 });
 
+/** Two more machines: one that is on, with a session, and one that is not. */
+const machines = () =>
+  change((v) => {
+    Object.assign(v.workspaces, {
+      machines_enabled: true,
+      machines: [{ no: 7, name: "box", status: "offline", label: "Offline", action: "Connect" }, { no: 8, name: "mini", status: "online", label: "Online", action: "", hub_add_project: true }],
+    });
+    v.settings.machines = { items: [{ no: 7, why: "The connection timed out" }] };
+    v.sessions.open.push(session(4, { project: 0, machine: 8, title: "Far away", agent: "codex", shown_at: 0 }), session(5, { project: 2, title: "Fresh", shown_at: 0 }));
+  });
+
 /** The panels in what they can look like: whatever is folded is open. */
 const LOOKS: [string, () => void][] = [
   ["sessions", () => show(Sidebar).folded.clear()],
@@ -285,8 +315,20 @@ const LOOKS: [string, () => void][] = [
   ["projects", () => {
     setUi({ sidebar_tab: "projects" });
     change((v) => Object.assign(v.workspaces, { can_forget_missing: true, machines_enabled: true, machines: [{ no: 7, name: "box", status: "offline", action: "Connect", label: "Offline" }] }));
-    Object.assign(show(Sidebar), { adding: true, machine: "all" });
+    show(Sidebar);
     for (const id of [1, 2, 3]) panel.expanded.add(id);
+  }],
+  ["the machines", () => {
+    machines();
+    show(Sidebar);
+  }],
+  ["a search", () => {
+    change((v) => (v.sessions.filter = "o"));
+    show(Sidebar);
+  }],
+  ["the rail", () => {
+    change((v) => (v.desk.left_open = false));
+    show(Sidebar);
   }],
   ["the empty sidebar", () => {
     change((v) => Object.assign(v, { sessions: { open: [] }, workspaces: { items: [] } }));
@@ -324,21 +366,23 @@ describe.each(LOOKS)("%s", (_, look) => {
     expect(icons.filter((icon) => !LIBRARY.has(icon) && !OWN.has(icon))).toEqual([]);
   });
 
-  test("whatever is pressed, with every row's actions shown, asks the core only for what it knows", async () => {
+  test("whatever is pressed, and whatever the menus offer, asks the core only for what it knows", async () => {
     const pressed = new Set<string>();
     const pressAll = async () => {
       for (const { component, args } of draw().filter((one) => last(one, "on_click") && last(one, "disabled") !== true)) {
         const [id] = args;
         if (component === "Row" || pressed.has(id)) continue;
         pressed.add(id);
-        look(); // each from the same start; a button of a tray is pressed with its row's tray
-        if (/^more-/.test(id)) {
-          press(id);
-          const tray = draw().filter((one) => one.component === "Button" && String(one.args[0]).endsWith(id.slice("more".length)) && last(one, "disabled") !== true);
-          expect(tray.length).toBeGreaterThanOrEqual(2); // of one whose file is gone: Pin, Hide
-          for (const one of tray) last(one, "on_click")({}, cx);
-        } else press(id);
+        look(); // each from the same start
+        press(id);
         await settled();
+        // a menu: whatever it offers
+        for (const { id: entry, disabled } of panel.menu ? menu() : []) {
+          if (disabled) continue;
+          look();
+          pick(id, entry);
+          await settled();
+        }
       }
       look();
       for (const row of named("Row")) if (last(row, "disabled") !== true) last(row, "on_click")?.({}, cx);
@@ -361,49 +405,140 @@ test("before the core said anything, and after it said nothing much, each is dra
 
 // ---- the sidebar ----
 
-describe("the sidebar's sessions", () => {
-  const titles = () => rows().filter((label) => /, (pi|Claude Code|Codex), /.test(label)).map((label) => label.split(", ")[0]);
-  const saved = () => rows().filter((label) => label.startsWith("Resume ")).map((label) => label.slice(7).split(", ")[0]);
-  beforeEach(() => void show(Sidebar));
+const REOPEN = (id: number) => ({ type: "focus_session", session: id, reopen: true });
+const headings = () => rows().filter((label) => /, \d+$/.test(label) && !NAV.some((name) => label.startsWith(name)));
+const NAV = ["Dry Docks", "Projects", "Chats", "Open in IDE", "All jobs", "Mods", "Services", "Usage", "Settings"];
+const titles = () => rows().filter((label) => /, (pi|Claude Code|Codex|Copilot|Antigravity), /.test(label)).map((label) => label.split(", ")[0]);
+const saved = () => rows().filter((label) => label.startsWith("Resume ")).map((label) => label.slice(7).split(", ")[0]);
+const PROJECTS = ["Checkout", "deckhand", "website"];
+const projects = () => rows().filter((label) => [...PROJECTS, "secret"].includes(label));
 
-  test("are in sections, with what they are up to; Atlas's own is not among them", () => {
-    expect(rows().filter((label) => /, \d+$/.test(label))).toEqual(["Pinned, 1", "Active, 2", "History, 4"]);
-    expect(titles()).toEqual(["Payments", "Session 1", "Fix login"]);
-    expect(pills().filter(([, word]) => word !== "1 needs you")).toEqual([["accent", "Unread"], ["success", "Running"], ["warning", "Waiting"]]);
-    const chosen = named("Row").filter((row) => last(row, "selected") === true).map((row) => last(row, "label"));
-    expect(chosen).toEqual(["Session 1, pi, Running"]);
+describe("the rail, while the column is shut", () => {
+  const tips = () => named("Tooltip").map((one) => one.args[0]);
+  const ink = (label: string) => {
+    const row = named("Row").find((one) => last(one, "label") === label)!;
+    return last(all(last(row, "child")).find((one) => one.component === "Icon")!, "ink");
+  };
+  beforeEach(() => {
+    change((v) => ((v.desk.left_open = false), (v.attention.inbox_pending = 3)));
+    show(Sidebar);
   });
 
-  test("a click on one shows it", () => {
-    click(/^Fix login/);
-    expect(sent).toEqual([{ type: "focus_session", session: 2 }]);
+  test("is there only then", () => {
+    expect([tips().length, named("SearchInput").length]).toEqual([8, 0]);
+    change((v) => (v.desk.left_open = true));
+    expect([tips().length, named("SearchInput").length]).toEqual([0, 1]);
+  });
+
+  test("has a tip on each icon, with what waits there, and a tint", () => {
+    const [atlas, fleet, bell] = ["Atlas, 3 for you", "Fleet, 1 needs you", "Notifications, 4 unread"];
+    expect(tips()).toEqual(["Show Bridge, ⌘B", "New…", atlas, "Quick switch, ⌘K", "Projects", fleet, bell, "Settings, ⌘,"]);
+    expect(rows()).toEqual(tips());
+    expect([ink(atlas), ink(fleet), ink(bell)]).toEqual(["accent", "warning", "accent"]);
+    change((v) => Object.assign(v, { attention: {}, notifications: {} }));
+    expect([ink("Atlas"), ink("Fleet"), ink("Notifications")]).toEqual(["secondary", "secondary", "secondary"]);
+  });
+
+  test("goes to each of them", () => {
+    for (const label of tips()) click(label);
+    expect(ran).toEqual(["toggle_left", "ask_agent", "palette", "show_fleet", "notifications", "settings"]);
+    expect(menu().map(({ id }: any) => id)).toEqual(["session", "chat", "dock", "project", "folder"]);
+    expect([store.getState().ui.sidebar_tab, sent]).toEqual(["projects", [{ type: "set_layout", left_open: true }]]);
+  });
+});
+
+describe("the header", () => {
+  beforeEach(() => void show(Sidebar));
+
+  test("has the bell, the way to shut the column, Atlas and the quick switch", () => {
+    change((v) => (v.attention.inbox_pending = 120));
+    expect(["4", "99+"].filter((n) => named("Badge", n).length === 0)).toEqual([]);
+    for (const id of ["bell", "hide-bridge", "atlas", "palette"]) press(id);
+    expect(ran).toEqual(["notifications", "toggle_left", "ask_agent", "palette"]);
+    expect(last(button("atlas"), "selected")).toBe(false);
+    change((v) => ((v.desk.home_open = true), (v.sessions.agent_name = "Skipper")));
+    expect([last(button("atlas"), "selected"), last(button("atlas"), "label")]).toEqual([true, "Skipper"]);
+  });
+
+  test("New… offers a session, a chat, a Dry Dock, a project and a folder", async () => {
+    pick("new", "session");
+    pick("new", "dock");
+    expect(store.getState().ui).toMatchObject({ new_menu_open: true, dry_dock_open: true });
+    change((v) => (v.settings.harnesses = [{ id: "pi", installed: true }]));
+    pick("new", "chat");
+    expect(lastSent()).toMatchObject({ project_id: 4 });
+    pick("new", "folder");
+    panel.prompt.field.set_value(" /me/other ");
+    submit();
+    await settled();
+    expect([lastSent(), dialog()]).toEqual([{ type: "open_workspace", path: "/me/other" }, undefined]);
+  });
+
+  test("the Bridge's menu has the rest", () => {
+    for (const id of ["search", "fleet", "notifications", "usage", "inspect", "deck"]) pick("bridge-menu", id);
+    expect(ran).toEqual(["search_project", "show_fleet", "notifications", "usage_page", "inspect_ui"]);
+    expect(sent).toEqual([{ type: "show_no_session" }]);
+  });
+
+  test("what needs the user opens the Fleet, and is gone when nothing does", () => {
+    click("1 needs you: open the Fleet");
+    expect(ran).toEqual(["show_fleet"]);
+    press("next-needing");
+    expect(lastSent()).toEqual({ type: "next_needing_you" });
+    change((v) => (v.attention.needing_you = 2));
+    expect(texts()).toContain("2 need you →");
+    change((v) => (v.attention.needing_you = 0));
+    expect(rows().filter((label) => /Fleet/.test(label))).toEqual([]);
   });
 
   test("the filters are the core's: each is asked for, and what it says is what is listed", () => {
-    const FILTERS: [string, any, (v: any) => void, string[]][] = [
-      ["running", { type: "set_filter", running: true }, (v) => (v.sessions.only_running = true), ["Session 1"]],
-      ["waiting", { type: "set_filter", waiting: true }, (v) => Object.assign(v.sessions, { only_running: false, only_waiting: true }), ["Fix login"]],
-      ["pinned", { type: "set_filter", pinned: true }, (v) => Object.assign(v.sessions, { only_waiting: false, only_pinned: true }), ["Payments"]],
-      ["attention", { type: "set_sidebar_view", view: "attention" }, (v) => Object.assign(v.sessions, { only_pinned: false, view: "attention" }), ["Fix login", "Payments", "Session 1"]],
+    const FILTERS: [string, string, any, (v: any) => void, string[]][] = [
+      ["running", "Running", { type: "set_filter", running: true }, (v) => (v.sessions.only_running = true), ["Session 1"]],
+      ["waiting", "Waiting", { type: "set_filter", waiting: true }, (v) => Object.assign(v.sessions, { only_running: false, only_waiting: true }), ["Fix login"]],
+      ["pinned", "Pinned", { type: "set_filter", pinned: true }, (v) => Object.assign(v.sessions, { only_waiting: false, only_pinned: true }), ["Payments"]],
+      ["attention", "Needs you", { type: "set_sidebar_view", view: "attention" }, (v) => Object.assign(v.sessions, { only_pinned: false, view: "attention" }), ["Fix login", "Payments", "Session 1"]],
     ];
-    for (const [id, request, said, expected] of FILTERS) {
-      press(`only-${id}`);
-      expect(lastSent()).toEqual(request);
-      expect(last(button(`only-${id}`), "selected")).toBe(false); // not before the core says so
+    const label = () => last(button("filter"), "label");
+    expect(label()).toBe("All");
+    for (const [id, name, request, said, expected] of FILTERS) {
+      const before = label();
+      pick("filter", id);
+      expect([lastSent(), label()]).toEqual([request, before]); // not before the core says so
       change(said);
-      expect(last(button(`only-${id}`), "selected")).toBe(true);
-      expect(titles()).toEqual(expected);
+      expect([label(), titles()]).toEqual([name, expected]);
+      press("filter");
+      expect(menu().filter(({ section, detail }: any) => section === "Show" && detail).map(({ id }: any) => id)).toEqual([id]);
     }
-    press("only-attention");
-    expect(lastSent()).toEqual({ type: "set_sidebar_view", view: "projects" });
+    choose("all");
+    expect(sent.slice(-2)).toEqual([{ type: "set_filter", running: false, waiting: false, pinned: false }, { type: "set_sidebar_view", view: "projects" }]);
+    change((v) => (v.sessions.only_running = true));
+    expect(label()).toBe("Needs you +1");
   });
 
-  test("the search finds by title, project and harness, and tells the core", () => {
-    for (const [text, expected] of [["login", ["Fix login"]], ["CLAUDE website", ["Fix login"]], ["checkout", ["Payments"]], ["", ["Payments", "Session 1", "Fix login"]]] as const) {
-      panel.search.set_value(text);
-      expect(titles()).toEqual([...expected]);
-      expect(lastSent()).toEqual({ type: "set_filter", text });
-    }
+  test("the order is asked for of the list on screen, and is the core's ranks", () => {
+    pick("filter", "sort-name");
+    expect(lastSent()).toEqual({ type: "set_sort", section: "sessions", by: "name" });
+    change((v) => {
+      v.sessions.sort = "name";
+      v.sessions.open[0].sort_order.name = 9;
+    });
+    expect(titles()).toEqual(["Payments", "Fix login", "Session 1"]);
+    setUi({ sidebar_tab: "projects" });
+    pick("filter", "sort-created");
+    expect(lastSent()).toEqual({ type: "set_sort", section: "projects", by: "created" });
+    change((v) => (v.workspaces.sort = "created"));
+    expect(projects()).toEqual(["Checkout", "website", "deckhand"]);
+  });
+
+  test("a hidden one is left out until it is asked for, or waits for the user", () => {
+    change((v) => (v.sessions.open[0].hidden = true));
+    expect(titles()).not.toContain("Session 1");
+    pick("filter", "hidden");
+    expect(lastSent()).toEqual({ type: "set_filter", show_hidden: true });
+    change((v) => (v.sessions.show_hidden = true));
+    expect(titles()).toContain("Session 1");
+    change((v) => ((v.sessions.show_hidden = false), (v.sessions.open[0].waiting = true)));
+    expect(titles()).toContain("Session 1");
   });
 
   test("the filter has the keyboard when the core points at it, each time and also as the column opens", async () => {
@@ -439,55 +574,81 @@ describe("the sidebar's sessions", () => {
     change((v) => (v.sessions.filter = "from the CLI"));
     expect([panel.search.value(), sent.length]).toEqual(["from the CLI", before]);
   });
+});
 
-  test("Enter in the search opens the first that is found: open, else saved", () => {
-    panel.search.set_value("login");
-    draw();
-    panel.search.submit();
-    expect(lastSent()).toEqual({ type: "focus_session", session: 2 });
-    panel.search.set_value("old work");
-    draw();
-    panel.search.submit();
-    expect(lastSent()).toEqual({ type: "open_session", project_id: 1, pi_session_id: "old" });
+describe("the sidebar's sessions", () => {
+  beforeEach(() => void show(Sidebar));
+  /** The row of a session, and all that is in it. */
+  const row = (title: string) => {
+    const found = named("Row").find((one) => last(one, "label")?.startsWith(`${title}, `))!;
+    return all({ drawn: found });
+  };
+
+  test("are in sections; Atlas's own is not among them", () => {
+    expect(headings()).toEqual(["Sessions, 3", "Pinned, 1", "Active, 2", "Saved sessions, 3", "Saved chats, 1"]);
+    expect(titles()).toEqual(["Payments", "Session 1", "Fix login"]);
+    const chosen = named("Row").filter((row) => last(row, "selected") === true).map((row) => last(row, "label"));
+    expect(chosen).toEqual(["Session 1, pi, Running"]);
+    change((v) => v.sessions.open.splice(2, 1)); // no other group: one heading is enough
+    expect(headings().slice(0, 2)).toEqual(["Sessions, 2", "Saved sessions, 3"]);
   });
 
-  test("a hidden one is left out until it is asked for, or waits for the user", () => {
-    change((v) => (v.sessions.open[0].hidden = true));
-    expect(titles()).not.toContain("Session 1");
-    press("hidden");
-    expect(lastSent()).toEqual({ type: "set_filter", show_hidden: true });
-    change((v) => (v.sessions.show_hidden = true));
-    expect(titles()).toContain("Session 1");
-    change((v) => ((v.sessions.show_hidden = false), (v.sessions.open[0].waiting = true)));
-    expect(titles()).toContain("Session 1");
+  test("only one that waits, asks, runs or failed has a pill, and the first two the !", () => {
+    const STATES: [any, any[], boolean, string?][] = [
+      [{ waiting: true, error: true }, [["warning", "Waiting"]], true],
+      [{ question: true }, [["info", "Question"]], true],
+      [{ working: true }, [["success", "Running"]], false],
+      [{ error: true }, [["danger", "Error"]], false],
+      [{}, [], false],
+      [{ done: true }, [], false],
+      [{ unseen: true, done: true }, [], false, "Finished · deckhand"],
+      [{ quick: "exited" }, [], false, "Exited · deckhand"],
+    ];
+    for (const [more, expected, asks, about = "deckhand"] of STATES) {
+      change((v) => (v.sessions.open = [session(1, more)]));
+      const drawn = row("Session 1");
+      expect(drawn.filter((one) => one.component === "StatusPill").map((one) => one.args)).toEqual(expected);
+      expect(drawn.some((one) => one.component === "Icon" && one.args[0] === "circle-alert" && last(one, "ink") === "warning")).toBe(asks);
+      expect(drawn.filter((one) => one.component === "Text").map((one) => one.args[0])).toEqual(["Session 1", about]);
+    }
   });
 
-  test("are sorted by the core's ranks, which its order asks for", () => {
-    const { calls } = named("Select", panel.sessionSort)[0];
-    calls.find(({ name }) => name === "on_change")!.args[0]("name", cx);
-    expect(lastSent()).toEqual({ type: "set_sort", section: "sessions", by: "name" });
-    change((v) => {
-      v.sessions.sort = "name";
-      v.sessions.open[0].sort_order.name = 9;
+  test("each harness has an icon and an ink of its own", () => {
+    const icons = ["pi", "claude", "codex", "agy", "copilot"].map((harness) => {
+      change((v) => (v.sessions.open = [session(1, { harness })]));
+      const icon = row("Session 1").find((one) => one.component === "Icon")!;
+      return [icon.args[0], last(icon, "ink")];
     });
-    expect(titles()).toEqual(["Payments", "Fix login", "Session 1"]);
-    expect(panel.sessionSort.value()).toBe("name");
+    expect(icons.map(([icon]) => icon)).toEqual(["pi", "claude", "codex", "antigravity", "copilot"]);
+    expect(new Set(icons.map(([, ink]) => ink)).size).toBe(5);
+    expect(icons.filter(([, ink]) => ["warning", "danger", "muted", undefined].includes(ink))).toEqual([]);
   });
 
-  test("by project", () => {
-    press("grouped");
-    expect(rows().filter((label) => /, \d+$/.test(label))).toEqual(["Pinned, 1", "deckhand, 1", "website, 1", "History, 4"]);
+  test("a click on one shows it, and starts it again if its agent has exited", () => {
+    click(/^Fix login/);
+    pick("more-session-1", "focus");
+    expect(sent).toEqual([REOPEN(2), REOPEN(1)]);
   });
 
-  test("a folded section keeps what waits for the user", () => {
+  test("by project, each heading with the project's own actions", () => {
+    pick("filter", "grouped");
+    expect(headings()).toEqual(["Sessions, 3", "Pinned, 1", "deckhand, 1", "website, 1", "Saved sessions, 3", "Saved chats, 1"]);
+    pick("more-group-project-2", "pin");
+    expect(lastSent()).toEqual({ type: "set_pinned", project_id: 2, pinned: true });
+  });
+
+  test("a folded section keeps what waits for the user, and so does the whole list", () => {
     click("Active, 2");
     expect(titles()).toEqual(["Payments", "Fix login"]);
+    click("Sessions, 3");
+    expect(titles()).toEqual(["Fix login"]);
+    expect(headings()).toEqual(["Sessions, 3", "Saved sessions, 3", "Saved chats, 1"]);
   });
 
-  test("the history is folded away, and a click in it resumes one", () => {
+  test("the saved ones are folded away, and a click on one resumes it", () => {
     expect(saved()).toEqual([]);
-    click("History, 4");
-    expect(saved()).toEqual(["Old work", "A question", "Older login work", "Lost"]);
+    click("Saved sessions, 3");
+    expect(saved()).toEqual(["Old work", "Older login work", "Lost"]);
     click(/^Resume Old work/);
     expect(lastSent()).toEqual({ type: "open_session", project_id: 1, pi_session_id: "old" });
     click(/^Resume Older login/); // by what its harness calls it, not by the core's record
@@ -496,25 +657,76 @@ describe("the sidebar's sessions", () => {
     expect(last(lost, "disabled")).toBe(true);
   });
 
-  test("a row's own actions: pin, close, rename", async () => {
-    press("pin-session-3");
-    press("close-session-1");
-    expect(sent).toEqual([{ type: "set_pinned", pi_session_id: "pi-3", pinned: false }, { type: "close_session", session: 1 }]);
-    press("more-session-2");
-    press("rename-session-2");
-    expect([panel.name.value(), panel.name.focused]).toEqual(["Fix login", true]);
-    panel.name.set_value("  Fix the login ");
-    panel.name.submit();
-    expect(lastSent()).toEqual({ type: "claude_rename", claude_session_id: "pi-2", title: "Fix the login" });
-    expect(titles()).toHaveLength(3); // the field is a row again
+  test("the menu says why it is as it is, and has what can be done; the list does not move for it", () => {
+    const before = rows();
+    press("more-session-3");
+    expect(rows()).toEqual(before);
+    expect(menu()[0]).toEqual({ id: "why", label: "It has something new", section: "Payments", disabled: true });
+    expect(menu().map(({ id }: any) => id)).toEqual(["why", "info", "focus", "pin", "down", "reveal", "path", "hide", "read", "restart", "close"]);
+    const does = (id: string, session = 3) => (pick(`more-session-${session}`, id), lastSent());
+    expect(does("pin")).toEqual({ type: "set_pinned", pi_session_id: "pi-3", pinned: false });
+    expect(does("down")).toEqual({ type: "set_pinned", pi_session_id: "pi-3", pinned: true, index: 1 });
+    expect(does("reveal")).toEqual({ type: "reveal", project_id: 3, pi_session_id: "pi-3" });
+    expect(does("path")).toEqual({ type: "copy_path", project_id: 3, pi_session_id: "pi-3" });
+    expect(does("hide")).toEqual({ type: "set_hidden", pi_session_id: "pi-3", hidden: true });
+    expect(does("read")).toEqual({ type: "set_unread", pi_session_id: "pi-3", unread: false });
+    expect(does("unread", 1)).toEqual({ type: "set_unread", tab_id: 10, unread: true });
+    expect(does("restart")).toEqual({ type: "restart_session", session: 3 });
+    expect(does("close")).toEqual({ type: "close_session", session: 3 });
+    pick("more-session-1", "handoff"); // of the one on screen
+    expect(store.getState().ui.handoff_open).toBe(true);
   });
 
-  test("a session's info is copied to the clipboard, by the core's name for it", async () => {
-    press("more-session-1");
+  test("one is renamed in a dialog, which stays when the core refuses the name", async () => {
+    pick("more-session-2", "rename");
+    expect([dialog().args[1], panel.prompt.field.value(), panel.prompt.field.focused]).toEqual(["Rename session", "Fix login", true]);
+    panel.prompt.field.set_value("  ");
+    expect(last(dialog(), "submit_disabled")).toBe(true);
+    panel.prompt.field.set_value("  Fix the login ");
+    answers.claude_rename = { ok: false, error: "it is busy" };
+    submit();
+    submit(); // twice is once
+    await settled();
+    expect(sent).toEqual([{ type: "claude_rename", claude_session_id: "pi-2", title: "Fix the login" }]);
+    expect([toasts, dialog() !== undefined, last(dialog(), "submitting")]).toEqual([["it is busy"], true, false]);
+    answers = {};
+    submit();
+    await settled();
+    expect(dialog()).toBeUndefined();
+  });
+
+  test("the info of one is shown, and from there copied or sent to Atlas", async () => {
+    const of = { type: "session_info", project_id: 1, pi_session_id: "pi-1" };
+    answers.session_info = { ok: true, data: { text: "…", title: "Session 1", cwd: "/me/deckhand", created: "2026-11-01T12:00:03Z", model: "" } };
+    press("info-session-1");
+    expect([dialog().args[1], texts().includes("Loading…"), last(dialog(), "submit_disabled")]).toEqual(["Session info", true, true]);
+    await settled();
+    expect(named("KeyValueRow").map((one) => one.args)).toEqual([["Title", "Session 1"], ["Folder", "/me/deckhand"], ["Created", "2026-11-01 12:00 UTC"]]);
+    submit();
+    await settled();
+    expect([sent, toasts, dialog()]).toEqual([[of, { ...of, to: "clipboard" }], ["Copied"], undefined]);
+    pick("more-session-1", "info"); // the same, from the menu
+    await settled();
+    press("info-send");
+    await settled();
+    expect([lastSent(), dialog()]).toEqual([{ ...of, to: "agent" }, undefined]);
+  });
+
+  test("info that cannot be read says why, and a late answer is not shown for another session", async () => {
+    answers.session_info = { ok: false, error: "its file is gone" };
     press("info-session-1");
     await settled();
-    expect(sent).toEqual([{ type: "session_info", project_id: 1, pi_session_id: "pi-1", to: "clipboard" }]);
-    expect(toasts).toEqual(["Copied"]);
+    expect(texts()).toContain("its file is gone");
+    expect([last(dialog(), "submit_disabled"), button("info-send")]).toEqual([true, undefined]);
+    let late: (answer: any) => void = () => {};
+    answers.session_info = new Promise((answer) => (late = answer));
+    press("info-session-1");
+    answers.session_info = { ok: true, data: { title: "Second" } };
+    press("info-session-2");
+    await Promise.resolve();
+    late({ ok: true, data: { title: "First" } });
+    await settled();
+    expect(named("KeyValueRow").map((one) => one.args[1])).toEqual(["Second"]);
   });
 
   test("a branch is what the files on screen say, not what was asked for earlier", async () => {
@@ -530,11 +742,11 @@ describe("the sidebar's sessions", () => {
 
   test("what the core refuses is said; what it asks about is not, for the window asks", async () => {
     answers.close_session = { ok: false, error: "it is busy" };
-    press("close-session-1");
+    pick("more-session-1", "close");
     await settled();
     expect(toasts).toEqual(["it is busy"]);
     answers.close_session = { ok: false, error: "confirm", needs_confirmation: { summary: "Close?" } };
-    press("close-session-1");
+    pick("more-session-1", "close");
     await settled();
     expect(toasts).toHaveLength(1);
   });
@@ -542,11 +754,11 @@ describe("the sidebar's sessions", () => {
   test("with none, there is a way to start one, or to what is hidden, or out of the filters", () => {
     const empty = () => named("EmptyState").map((one) => one.args[0]);
     expect(empty()).toEqual([]);
-    panel.search.set_value("no such thing");
+    change((v) => ((v.sessions.only_waiting = true), (v.sessions.open[1].waiting = false), (v.sessions.open[1].quick = "idle")));
     expect(empty()).toEqual(["No matching sessions"]);
     press("empty-clear");
-    expect([panel.search.value(), empty(), lastSent()]).toEqual(["", [], { type: "set_filter", text: "", running: false, waiting: false, pinned: false }]);
-    change((v) => (v.sessions.open = [session(1, { hidden: true })]));
+    expect(lastSent()).toEqual({ type: "set_filter", text: "", running: false, waiting: false, pinned: false });
+    change((v) => ((v.sessions.only_waiting = false), (v.sessions.open = [session(1, { hidden: true })])));
     expect(empty()).toEqual(["Every session is hidden"]);
     press("empty-hidden");
     expect(lastSent()).toEqual({ type: "set_filter", show_hidden: true });
@@ -559,8 +771,8 @@ describe("the sidebar's sessions", () => {
   test("a change of something else does not draw it again", () => {
     const changes = () => watching.reduce((n, one) => n + one.changes, 0);
     const before = changes();
-    change((v) => Object.assign(v, { usage: { today: 1 }, jobs: { unread: 2, items: [{ id: "nightly" }] }, tabs: { items: [] } }));
-    change((v) => ((v.desk.right_width = 400), (v.sessions.count = 3), (v.workspaces.dock_recipes = [])));
+    change((v) => Object.assign(v, { usage: { today: 1 }, tabs: { items: [] }, services: { items: [{ id: "web", status: "stopped" }] } }));
+    change((v) => ((v.desk.right_width = 400), (v.desk.left_width = 300), (v.sessions.count = 3), (v.workspaces.dock_recipes = [])));
     setUi({ palette_open: true });
     expect(changes()).toBe(before);
     change((v) => (v.sessions.open[0].title = "Renamed"));
@@ -568,28 +780,144 @@ describe("the sidebar's sessions", () => {
   });
 });
 
-describe("the sidebar's projects", () => {
-  const PROJECTS = ["Checkout", "deckhand", "website"];
-  const projects = () => rows().filter((label) => [...PROJECTS, "secret"].includes(label));
-  beforeEach(() => {
-    show(Sidebar);
-    last(named("SegmentedControl", "tab")[0], "on_select")(1, cx);
+describe("the search", () => {
+  beforeEach(() => void show(Sidebar));
+  const search = (text: string) => panel.search.set_value(text);
+
+  test("has open sessions, projects, saved sessions and saved chats in one list, on either tab", () => {
+    for (const tab of ["sessions", "projects"]) {
+      setUi({ sidebar_tab: tab });
+      search("o");
+      expect(rows().filter((label) => /^(Open|Projects|Saved)\b.*, \d+$/.test(label))).toEqual(["Open sessions, 3", "Projects, 1", "Saved sessions, 3", "Saved chats, 1", "Projects, 3"]);
+      expect([named("ScrollArea").length, titles().length, projects(), saved()]).toEqual([1, 3, ["Checkout"], ["Old work", "Older login work", "Lost", "A question"]]);
+      expect(lastSent()).toEqual({ type: "set_filter", text: "o" });
+      search("");
+    }
+    expect(projects()).toEqual(PROJECTS);
   });
 
-  test("the switcher shows them, and goes back with the core's own tab", () => {
-    expect([store.getState().ui.sidebar_tab, last(named("SegmentedControl", "tab")[0], "index")]).toEqual(["projects", 1]);
-    expect(projects()).toEqual(PROJECTS);
+  test("finds by title, project and harness", () => {
+    for (const [text, open, there, kept] of [
+      ["login", ["Fix login"], [], ["Older login work"]],
+      ["CLAUDE website", ["Fix login"], [], ["Older login work"]],
+      ["checkout", ["Payments"], ["Checkout"], []],
+      ["secret", [], [], []],
+    ] as const) {
+      search(text);
+      expect([titles(), projects(), saved()]).toEqual([[...open], [...there], [...kept]]);
+    }
+    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["Nothing matches “secret”"]);
+    press("empty-clear");
+    expect([panel.search.value(), named("EmptyState")]).toEqual(["", []]);
+  });
+
+  test("keeps to the filters: nothing saved runs, and no project does", () => {
+    change((v) => (v.sessions.only_running = true));
+    search("deckhand");
+    expect([titles(), projects(), saved()]).toEqual([["Session 1"], [], []]);
+  });
+
+  test("Enter takes the first that is found: an open session, a project, a saved one", () => {
+    for (const [text, request] of [
+      ["login", REOPEN(2)],
+      ["me/website", { type: "select_project", project_id: 2 }],
+      ["old work", { type: "open_session", project_id: 1, pi_session_id: "old" }],
+    ] as const) {
+      search(text);
+      draw();
+      panel.search.submit();
+      expect(lastSent()).toEqual(request);
+    }
+    search("");
+    draw();
+    const before = sent.length;
+    panel.search.submit();
+    expect(sent.length).toBe(before);
+  });
+});
+
+describe("other machines", () => {
+  beforeEach(() => {
+    machines();
+    show(Sidebar);
+  });
+
+  test("are each a part of the list, under what was on screen last", () => {
+    // the last is the page
+    expect(rows().filter((label) => /^(Pinned|Recent|studio|box|mini|website|Chats), /.test(label))).toEqual(["Pinned, 1", "Recent, 1", "studio, this Mac, 2", "website, 1", "box, Offline, 0", "mini, Online, 1", "Chats, 1", "Chats, 1"]);
+    expect(pills()).toEqual(expect.arrayContaining([["success", "this Mac"], ["neutral", "Offline"], ["success", "Online"]]));
+    expect(texts()).toContain("The connection timed out");
+    change((v) => (v.workspaces.machines_enabled = false));
+    expect(rows().filter((label) => /^(studio|box|mini), /.test(label))).toEqual([]);
+    expect([titles().includes("Far away"), button("machine-add")]).toEqual([false, undefined]);
+  });
+
+  test("fold, but for what waits there", () => {
+    click(/^mini, /);
+    expect(titles()).not.toContain("Far away");
+    change((v) => (v.sessions.open.find((s: any) => s.id === 4).waiting = true));
+    expect(titles()).toContain("Far away");
+  });
+
+  test("one that is off is connected from its line, and one can be added", () => {
+    press("act-machine-7");
+    expect(lastSent()).toEqual({ type: "machine_connect", no: 7 });
+    expect(button("act-machine-8")).toBeUndefined();
+    change((v) => (v.workspaces.allowed = { machine_connect: false }));
+    expect(last(button("act-machine-7"), "disabled")).toBe(true);
+    press("machine-add");
+    expect(ran).toEqual(["machine_add"]);
+  });
+
+  test("a folder there, a page of it, its name, and to let it go", async () => {
+    const answer = async (text: string) => {
+      panel.prompt.field.set_value(text);
+      submit();
+      await settled();
+    };
+    press("folder-machine-8");
+    await answer("~/work");
+    expect(lastSent()).toEqual({ type: "add_project", cwd: "~/work", machine: 8 });
+    pick("more-machine-8", "page");
+    const before = sent.length;
+    await answer("99999");
+    expect([sent.length, last(named("Input", panel.prompt.field)[0], "invalid"), dialog() !== undefined]).toEqual([before, true, true]);
+    await answer("3000/docs");
+    expect([lastSent(), dialog()]).toEqual([{ type: "machine_open_page", no: 8, port: 3000, path: "/docs" }, undefined]);
+    pick("more-machine-8", "rename");
+    await answer("maxi");
+    expect(lastSent()).toEqual({ type: "machine_rename", no: 8, name: "maxi" });
+    pick("more-machine-8", "remove");
+    expect(lastSent()).toEqual({ type: "machine_remove", no: 8 });
+    pick("more-machine-0", "settings");
+    expect(ran).toEqual(["machines_settings"]);
+    press("more-machine-7");
+    expect(menu().filter(({ disabled }: any) => disabled).map(({ id }: any) => id)).toEqual(["page"]); // it is off
+  });
+});
+
+describe("the sidebar's projects", () => {
+  beforeEach(() => {
+    show(Sidebar);
+    click("Projects, 3");
+  });
+
+  test("are shown by their row at the bottom, and there is a way back, with the core's own tab", () => {
+    expect([store.getState().ui.sidebar_tab, projects()]).toEqual(["projects", PROJECTS]);
     change((v) => (v.desk.left_tab = "all_jobs"));
-    last(named("SegmentedControl", "tab")[0], "on_select")(0, cx);
+    press("back");
     expect(lastSent()).toEqual({ type: "set_left_tab", tab: "sessions", keep_layout: true });
-    expect(last(named("SegmentedControl", "tab")[0], "index")).toBe(0);
+    expect([store.getState().ui.sidebar_tab, projects()]).toEqual(["sessions", []]);
+    click("Projects, 3");
+    click("Projects, 3"); // a second click goes back too
+    expect(projects()).toEqual([]);
   });
 
   test("a tab of the core's that is about a project shows them too", () => {
     setUi({ sidebar_tab: null });
-    expect(last(named("SegmentedControl", "tab")[0], "index")).toBe(0);
+    expect(projects()).toEqual([]);
     change((v) => (v.desk.left_tab = "project_settings"));
-    expect(last(named("SegmentedControl", "tab")[0], "index")).toBe(1);
+    expect(projects()).toEqual(PROJECTS);
   });
 
   test("a click selects one, which is marked, and asks for its checkouts until git is done", async () => {
@@ -601,7 +929,7 @@ describe("the sidebar's projects", () => {
     expect(sent[0]).toEqual({ type: "select_project", project_id: 2 });
     change((v) => (v.workspaces.selected = 2));
     const chosen = named("Row").filter((row) => last(row, "selected") === true).map((row) => last(row, "label"));
-    expect(chosen).toEqual(["website"]);
+    expect(chosen).toEqual(["website", "Projects, 3"]); // the page's row, and its own
     expect(texts()).toContain("next · 1 changed");
   });
 
@@ -632,89 +960,111 @@ describe("the sidebar's projects", () => {
     await settled();
   });
 
-  test("the search and the order, and the hidden ones", () => {
-    panel.search.set_value("web");
-    expect(projects()).toEqual(["website"]);
-    panel.search.set_value("no such thing");
-    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["No matching projects"]);
-    press("empty-clear");
-    change((v) => (v.workspaces.sort = "created"));
-    expect(projects()).toEqual(["Checkout", "website", "deckhand"]);
-    change((v) => (v.sessions.show_hidden = true));
-    expect(projects()).toContain("secret");
-  });
-
-  test("pin, new session, remove, and forgetting what is gone", async () => {
-    press("pin-project-1");
+  test("its menu: pin, rename, remove; and forgetting what is gone", async () => {
+    pick("more-project-1", "pin");
     expect(lastSent()).toEqual({ type: "set_pinned", project_id: 1, pinned: true });
     press("new-project-2");
     await settled();
     expect([lastSent(), store.getState().ui.new_menu_open]).toEqual([{ type: "select_project", project_id: 2 }, true]);
-    press("more-project-2");
-    press("hide-project-2");
+    pick("more-project-2", "rename");
+    panel.prompt.field.set_value(""); // back to the folder's name
+    submit();
+    await settled();
+    expect(lastSent()).toEqual({ type: "rename_project", project_id: 2, name: "" });
+    pick("more-project-2", "hide");
     expect(lastSent()).toEqual({ type: "set_hidden", project_id: 2, hidden: true });
     expect(button("forget-missing")).toBeUndefined();
     change((v) => ((v.workspaces.can_forget_missing = true), (v.workspaces.items[1].missing = true)));
     expect(pills()).toContainEqual(["danger", "Missing"]);
     press("forget-missing");
     expect(lastSent()).toEqual({ type: "projects_forget_missing" });
+    pick("more-project-2", "forget");
+    expect(lastSent()).toEqual({ type: "projects_forget_missing", cwds: ["/me/website"] });
+    change((v) => (v.sessions.show_hidden = true));
+    expect(projects()).toContain("secret");
   });
 
-  test("adding one, by its path; one that is refused stays to be put right", async () => {
+  test("adding one, by its path or a folder that was open; one that is refused stays to be put right", async () => {
     press("add-project");
     answers.add_project = { ok: false, error: "no such folder" };
-    panel.path.set_value(" /me/new ");
-    press("add-path");
+    panel.prompt.field.set_value(" /me/new ");
+    submit();
     await settled();
-    expect([lastSent(), toasts, panel.adding, panel.path.value()]).toEqual([{ type: "add_project", cwd: "/me/new" }, ["no such folder"], true, " /me/new "]);
+    expect([lastSent(), toasts, dialog().args[1]]).toEqual([{ type: "add_project", cwd: "/me/new" }, ["no such folder"], "Add project"]);
     answers = {};
-    panel.path.submit();
+    panel.prompt.field.set_value("note");
+    click("Choose notes");
     await settled();
-    expect([panel.adding, panel.path.value()]).toEqual([false, ""]);
+    expect([lastSent(), dialog()]).toEqual([{ type: "add_project", cwd: "/me/notes" }, undefined]);
+  });
+
+  test("the folders the IDE had open are below them: open, add, reveal, forget", () => {
+    click("Open notes in the IDE");
+    for (const id of ["add", "reveal", "forget"]) pick("more-folder-r1", id);
+    const path = "/me/notes";
+    expect(sent).toEqual([{ type: "open_workspace", path }, { type: "add_project", cwd: path }, { type: "reveal_in_finder", path }, { type: "forget_workspace", path }]);
+    click("Folders, 1");
+    expect(rows()).not.toContain("Open notes in the IDE");
+    change((v) => (v.workspaces.recent_folders = [{ id: "r2", label: "elsewhere" }])); // no path: not of this Mac
+    expect(rows().filter((label) => label.startsWith("Folders"))).toEqual([]);
   });
 
   test("a dock's project says so, and opens the docks", () => {
     press("dock-project-3");
     expect(store.getState().ui.dry_dock_open).toBe(true);
     expect(button("dock-project-1")).toBeUndefined();
-    setUi({ dry_dock_open: false });
-    click("Dry Docks");
-    expect(store.getState().ui.dry_dock_open).toBe(true);
-  });
-
-  test("a machine can be chosen when there are others, and is let go with them", () => {
-    expect(named("Select", panel.machineChoice)).toEqual([]);
-    change((v) => {
-      Object.assign(v.workspaces, { machines_enabled: true, machines: [{ no: 7, name: "box", status: "offline", label: "Offline", action: "Connect" }] });
-      v.workspaces.items.push({ id: 70, name: "remote", label: "remote", cwd: "/srv/remote", listed: true, machine: 7 });
-    });
-    expect(panel.machineChoice.options.map(({ label }: any) => label)).toEqual(["All machines", "studio", "box (Offline)"]);
-    last(named("Select", panel.machineChoice)[0], "on_change")("7", cx);
-    expect(rows()).toContain("remote");
-    expect(projects()).toEqual([]);
-    press("machine-act");
-    expect(lastSent()).toEqual({ type: "machine_connect", no: 7 });
-    change((v) => (v.workspaces.machines = []));
-    expect(projects()).toEqual(PROJECTS);
   });
 });
 
-test("the header and the footer: a new session, the pages and what is unread in them", () => {
-  show(Sidebar);
-  press("new");
-  expect(store.getState().ui.new_menu_open).toBe(true);
-  press("next-needing");
-  expect(lastSent()).toEqual({ type: "next_needing_you" });
-  expect(["99+", "2", "4"].filter((n) => named("Badge", n).length === 0)).toEqual([]);
-  press("page-home");
-  press("page-atlas");
-  press("page-jobs");
-  press("page-settings");
-  press("page-notifications");
-  expect(sent.slice(1)).toEqual([{ type: "show_no_session" }, { type: "set_home", open: true }, { type: "set_left_tab", tab: "all_jobs", keep_layout: true }]);
-  expect(ran).toEqual(["settings", "notifications"]);
-  change((v) => Object.assign(v, { atlas: { unread: 0 }, jobs: {}, notifications: {} }));
-  expect(["99+", "2", "4"].filter((n) => named("Badge", n).length > 0)).toEqual([]);
+describe("the pages at the bottom", () => {
+  const nav = () => rows().filter((label) => NAV.some((name) => label === name || label.startsWith(`${name}, `)));
+  beforeEach(() => {
+    change((v) =>
+      Object.assign(v, {
+        jobs: { unread: 2, items: [{}, {}, {}] },
+        atlas: { mods: { items: [{ id: "a" }, { id: "b" }, { id: "gone", archived: true, needs_you: true }] } },
+        services: { items: [{ status: "running" }, { status: "running" }, { status: "stopped" }] },
+      }),
+    );
+    show(Sidebar);
+  });
+
+  test("are named, each with its number", () => {
+    expect(nav()).toEqual(["Dry Docks, 2", "Projects, 3", "Chats, 1", "Open in IDE", "All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Settings"]);
+    expect(texts()).toEqual(expect.arrayContaining([...NAV, "⌘,"]));
+  });
+
+  test("a mod that needs the user and a service that failed are marked", () => {
+    const marks = () => named("Row").filter((row) => /^(Mods|Services)/.test(last(row, "label") ?? "")).map((row) => all({ drawn: row }).filter((one) => one.component === "Icon" && one.args[0] === "circle-alert").map((one) => last(one, "ink")));
+    expect(marks()).toEqual([[], []]);
+    change((v) => ((v.atlas.mods.items[0].needs_you = true), (v.services.items[2].status = "failed")));
+    expect(marks()).toEqual([["warning"], ["danger"]]);
+    expect(nav()).toEqual(expect.arrayContaining(["Mods, 2, 1 needs you", "Services, 2, 1 failed"]));
+  });
+
+  test("go to their pages, and the page on screen is marked", () => {
+    click("Dry Docks, 2");
+    expect(store.getState().ui.dry_dock_open).toBe(true);
+    for (const label of ["All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Settings"]) click(label);
+    expect(sent).toEqual(["all_jobs", "mods", "services"].map((tab) => ({ type: "set_left_tab", tab, keep_layout: true })));
+    expect(ran).toEqual(["usage_page", "settings"]);
+    change((v) => (v.desk.left_tab = "mods"));
+    expect(named("Row").filter((row) => last(row, "selected") === true && nav().includes(last(row, "label"))).map((row) => last(row, "label"))).toEqual(["Mods, 2"]);
+    click("Open in IDE");
+    expect(dialog().args[1]).toBe("Open folder in the IDE");
+  });
+
+  test("Chats shows the saved ones, and its + starts one", () => {
+    setUi({ sidebar_tab: "projects" });
+    click("Chats, 1");
+    expect([store.getState().ui.sidebar_tab, saved()]).toEqual(["sessions", ["A question"]]);
+    change((v) => (v.settings.harnesses = [{ id: "pi", installed: true }]));
+    press("new-chat");
+    expect(lastSent()).toMatchObject({ project_id: 4 });
+    change((v) => v.workspaces.items.splice(3, 1));
+    press("new-chat");
+    expect(toasts).toEqual(["The Chats folder is not available"]);
+  });
 });
 
 test("ago, in the one unit that says it", () => {

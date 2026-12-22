@@ -652,11 +652,47 @@ struct Goto {
     anchor: String,
 }
 
-/// What the core gave a Changes tab to show.
-#[derive(Default)]
+/// What a Changes tab shows: the change that is chosen in it.
+#[derive(Default, PartialEq)]
 struct ChangesDiff {
-    path: String,
+    /// its path in the checkout ("": none is chosen), its status, and which half of a partly staged file
+    of: (String, String, bool),
     text: String,
+    /// why there is no text, or not all of it
+    note: String,
+}
+
+const NO_CHANGE_CHOSEN: &str = "Choose a file to see its changes";
+
+impl ChangesDiff {
+    /// Of `files.changes` in the core's views (`src/core/ui_view_files.odin`), which has the diff of the
+    /// chosen file alone. An error is the file whose diff is still being read.
+    fn read(changes: &Value) -> Result<Self, (String, String, bool)> {
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let files = changes["files"].as_array().map_or(&[][..], Vec::as_slice);
+        let Some(file) = files.iter().find(|f| f["selected"] == true) else {
+            let note = match (changes["error"].as_str().unwrap_or_default(), files.is_empty()) {
+                ("", false) => NO_CHANGE_CHOSEN,
+                ("", true) if changes["loading"] == true => "Reading the changes…",
+                ("", true) => "No changes",
+                (why, _) => why,
+            };
+            return Ok(Self { note: note.into(), ..Default::default() });
+        };
+        let of = (text(&file["path"]), text(&file["status"]), file["showing_staged"] == true);
+        let only = |note: &str| Self { of: of.clone(), note: note.into(), ..Default::default() };
+        if file["credential"] == true {
+            return Ok(only("This file may hold credentials: what is in it is not shown"));
+        }
+        if file["binary"] == true {
+            return Ok(only("This is a binary file: there are no lines to compare"));
+        }
+        if file["diff_loading"] == true || file["diff"].is_null() {
+            return Err(of);
+        }
+        let (diff, note) = (text(&file["diff"]), text(&file["diff_notice"]));
+        Ok(if diff.is_empty() && note.is_empty() { only("There is nothing to compare") } else { Self { of, text: diff, note } })
+    }
 }
 
 const CHANGED_ON_DISK: &str = "the file changed on disk: reload_file or keep_buffer first";
@@ -1388,16 +1424,7 @@ impl Surfaces {
             }
             WindowOp::ViewDrop => self.close_tab(tab_id, cx),
             WindowOp::ViewMoved => self.moved(tab_id, &request.path, cx),
-            WindowOp::ChangesDiff => {
-                if request.message.is_empty() {
-                    self.diff_notes.remove(&tab_id);
-                    self.changes.insert(tab_id, ChangesDiff { path: request.path.clone(), text: request.text.clone() });
-                } else {
-                    self.diff_notes.insert(tab_id, request.message.clone()); // (the last diff stays under it)
-                }
-                self.fill_diff(tab_id, cx);
-                cx.notify();
-            }
+            // (`changes_diff` is for a window in the core's own process: this one has the diff of the core's views)
             _ => {}
         }
     }
@@ -1851,7 +1878,33 @@ impl Surfaces {
         view
     }
 
-    /// A Changes tab's diff, as the core last gave it ([`Self::diff_note`]: why there is none).
+    /// `files.changes` of the core's views: the change that is chosen in the Changes tab in front, and its diff.
+    pub fn set_changes(&mut self, changes: &Value, cx: &mut Context<Self>) {
+        let Some(tab_id) = changes["selected"].as_u64().filter(|id| *id != 0) else { return };
+        let shown = match ChangesDiff::read(changes) {
+            Ok(shown) => shown,
+            // the same one read again: what is seen of it stays until then
+            Err(of) if self.changes.get(&tab_id).is_some_and(|c| c.of == of) => return,
+            Err(of) => ChangesDiff { of, note: "Reading the changes…".into(), ..Default::default() },
+        };
+        if self.changes.get(&tab_id) == Some(&shown) {
+            return;
+        }
+        if shown.text.is_empty() || shown.note.is_empty() {
+            self.diff_notes.remove(&tab_id);
+        } else {
+            self.diff_notes.insert(tab_id, shown.note.clone());
+        }
+        self.changes.insert(tab_id, shown);
+        self.fill_diff(tab_id, cx);
+        cx.notify();
+    }
+
+    pub fn is_changes(&self, tab_id: u64) -> bool {
+        self.state.tab(tab_id).is_some_and(|t| t.kind().0 == "changes_tab")
+    }
+
+    /// A Changes tab's diff ([`Self::set_changes`]).
     pub fn mount_diff(&mut self, tab_id: u64, cx: &mut Context<Self>) -> Entity<DiffView> {
         if let Some(view) = self.diffs.get(&tab_id) {
             return view.clone();
@@ -1862,15 +1915,18 @@ impl Surfaces {
         view
     }
 
-    /// Why a tab that shows a diff has none (or an older one), to show over it.
+    /// Why a tab's diff is not all there is, or an older one, to show over it.
     pub fn diff_note(&self, tab_id: u64) -> Option<&str> {
         self.diff_notes.get(&tab_id).map(String::as_str)
     }
 
     fn fill_diff(&self, tab_id: u64, cx: &mut App) {
-        if let (Some(view), Some(shown)) = (self.diffs.get(&tab_id), self.changes.get(&tab_id)) {
-            view.update(cx, |v, cx| v.set_patch_for_path(&shown.path, &shown.text, cx));
-        }
+        let Some(view) = self.diffs.get(&tab_id) else { return };
+        view.update(cx, |v, cx| match self.changes.get(&tab_id) {
+            Some(c) if c.text.is_empty() => v.set_message(&c.of.0, &c.note, cx),
+            Some(c) => v.set_patch_for_path(&c.of.0, &c.text, cx),
+            None => v.set_message("", NO_CHANGE_CHOSEN, cx),
+        });
     }
 
     /// None: the core has no such app tab.
@@ -3320,22 +3376,69 @@ pub mod tests {
     }
 
     #[test]
+    fn a_changes_tab_shows_the_change_that_is_chosen() {
+        let mut desk = Desk::new();
+        desk.state(json!([{"id": 9, "kind": {"changes_tab": {"root": "/p"}}}]));
+        /// What is seen: the lines added, else the message, and the note over them.
+        type Seen = (Vec<String>, Option<String>, Option<String>);
+        let view = desk.with(|s, _, cx| s.mount_diff(9, cx));
+        let seen = |desk: &mut Desk| -> Seen {
+            desk.with(|s, _, cx| {
+                let v = view.read(cx);
+                let added = v.hunks().iter().flat_map(|h| h.patch.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).map(str::to_owned)).collect();
+                (added, v.message().map(str::to_owned), s.diff_note(9).map(str::to_owned))
+            })
+        };
+        let says = |desk: &mut Desk, changes: Value| {
+            desk.with(|s, _, cx| s.set_changes(&changes, cx));
+            seen(desk)
+        };
+        let choose = |desk: &mut Desk, path: &str, more: Value| {
+            let mut file = json!({"path": path, "status": "M", "selected": true, "diff_loading": false, "showing_staged": false});
+            file.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            says(desk, json!({"selected": 9, "files": [{"path": "other.rs", "status": "M"}, file]}))
+        };
+        let lines = |all: &[&str]| -> Seen { (all.iter().map(|l| l.to_string()).collect(), None, None) };
+        let message = |text: &str| -> Seen { (vec![], Some(text.into()), None) };
+        let hunk = |new: &str| format!("@@ -1 +1 @@\n-a\n+{new}\n");
+        let reading = json!({"diff_loading": true});
+
+        assert_eq!(seen(&mut desk), message(NO_CHANGE_CHOSEN));
+        // another file is never under the lines of the one before it
+        assert_eq!(choose(&mut desk, "a.rs", json!({"diff": hunk("one")})), lines(&["+one"]));
+        assert_eq!(choose(&mut desk, "b.rs", reading.clone()), message("Reading the changes…"));
+        assert_eq!(choose(&mut desk, "b.rs", json!({"diff": hunk("two")})), lines(&["+two"]));
+        // the same one read again stays as it is until then
+        assert_eq!(choose(&mut desk, "b.rs", reading.clone()), lines(&["+two"]));
+        assert_eq!(choose(&mut desk, "b.rs", json!({"diff": hunk("three")})), lines(&["+three"]));
+        // the halves of a partly staged file are two
+        assert_eq!(choose(&mut desk, "b.rs", json!({"diff_loading": true, "showing_staged": true})), message("Reading the changes…"));
+        assert_eq!(choose(&mut desk, "b.rs", json!({"diff": hunk("staged"), "showing_staged": true})), lines(&["+staged"]));
+        // cut short: what there is, and that it is
+        assert_eq!(choose(&mut desk, "big.rs", json!({"diff": hunk("cut"), "diff_notice": "Diff truncated."})), (vec!["+cut".into()], None, Some("Diff truncated.".into())));
+        assert_eq!(choose(&mut desk, "new.rs", json!({"diff": "", "diff_notice": "Renamed from old.rs, no content changes"})), message("Renamed from old.rs, no content changes"));
+        // these are listed and never read
+        for never in ["binary", "credential"] {
+            let (added, why, _) = choose(&mut desk, "x", json!({never: true}));
+            assert!(added.is_empty() && why.as_deref().is_some_and(|why| why.contains(never)), "{never}: {why:?}");
+        }
+        // it was committed, and then so was the rest
+        choose(&mut desk, "a.rs", json!({"diff": hunk("one")}));
+        assert_eq!(says(&mut desk, json!({"selected": 9, "files": [{"path": "other.rs", "status": "M"}]})), message(NO_CHANGE_CHOSEN));
+        assert_eq!(says(&mut desk, json!({"selected": 9, "files": []})), message("No changes"));
+        // no Changes tab is in front: one beside it stays as it is
+        choose(&mut desk, "a.rs", json!({"diff": hunk("one")}));
+        assert_eq!(says(&mut desk, json!({"selected": 0, "files": []})), lines(&["+one"]));
+    }
+
+    #[test]
     fn window_requests_reach_their_surface() {
         let mut desk = Desk::new();
         let path = desk.dir.path().join("a.md").to_string_lossy().into_owned();
-        desk.state(json!([{"id": 9, "kind": {"changes_tab": {"root": "/p"}}}, {"id": 11, "kind": {"markdown_tab": {"path": path}}}, shell(7)]));
+        desk.state(json!([{"id": 11, "kind": {"markdown_tab": {"path": path}}}, shell(7)]));
         let ask = |desk: &mut Desk, request: Value| {
             assert!(!desk.hear(json!({"type": "window.request", "id": "q", "request": request})), "the owner answers");
         };
-        // a diff that comes before its view, a message, then a diff again
-        ask(&mut desk, json!({"op": "changes_diff", "tab_id": 9, "path": "a.rs", "text": "@@ -1 +1 @@\n-a\n+b\n"}));
-        let view = desk.with(|s, _, cx| s.mount_diff(9, cx));
-        assert_eq!(desk.cx.read_entity(&view, |v, _| v.hunks().len()), 1);
-        ask(&mut desk, json!({"op": "changes_diff", "tab_id": 9, "path": "a.rs", "text": "", "message": "Binary file"}));
-        assert_eq!(desk.with(|s, _, cx| (s.diff_note(9).map(str::to_owned), view.read(cx).hunks().len())), (Some("Binary file".into()), 1));
-        ask(&mut desk, json!({"op": "changes_diff", "tab_id": 9, "path": "b.rs", "text": "@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-a\n+b\n"}));
-        assert_eq!(desk.with(|s, _, cx| (s.diff_note(9).map(str::to_owned), view.read(cx).hunks().len())), (None, 2));
-
         // a moved file is shown again where it is, unless that would lose what was typed
         desk.with(|s, window, cx| drop(s.mount(11, window, cx)));
         ask(&mut desk, json!({"op": "view_moved", "tab_id": 11, "path": path}));

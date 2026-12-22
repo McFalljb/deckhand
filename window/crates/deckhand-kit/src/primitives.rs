@@ -918,17 +918,25 @@ impl RenderOnce for EmptyState {
 pub struct ScrollArea {
     id: ElementId,
     handle: Option<ScrollHandle>,
+    reveal: Option<usize>,
     children: Vec<AnyElement>,
 }
 
 impl ScrollArea {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), handle: None, children: Vec::new() }
+        Self { id: id.into(), handle: None, reveal: None, children: Vec::new() }
     }
 
     /// Scroll it from outside: keep the handle, and reveal a child with it.
     pub fn track(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
+        self
+    }
+
+    /// Brings this child (from 0) into view, when it is another one than at the last draw: the chosen
+    /// row of a list that is stepped through with the keyboard. The user scrolls on from there.
+    pub fn reveal(mut self, child: Option<usize>) -> Self {
+        self.reveal = child;
         self
     }
 }
@@ -941,7 +949,13 @@ impl ParentElement for ScrollArea {
 
 impl RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = self.handle.unwrap_or_else(|| window.use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new()).read(cx).clone());
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| (ScrollHandle::new(), None));
+        let (own, shown) = state.read(cx).clone();
+        let handle = self.handle.unwrap_or(own);
+        if shown != self.reveal {
+            state.update(cx, |state, _| state.1 = self.reveal);
+            self.reveal.into_iter().for_each(|child| handle.scroll_to_item(child));
+        }
         div().relative().flex_1().size_full().min_h_0().child(div().id(self.id).size_full().overflow_y_scroll().track_scroll(&handle).children(self.children)).vertical_scrollbar(&handle)
     }
 }

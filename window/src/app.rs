@@ -626,8 +626,12 @@ impl DeckhandApp {
         } else if places.has(tab)
             && let Some(focus) = surfaces.read(cx).focus_handle(tab, cx)
         {
-            self.focused = tab;
-            window.focus(&focus, cx);
+            let before = surfaces.read(cx).focus_handle(std::mem::replace(&mut self.focused, tab), cx);
+            // a change is chosen in a list, whose arrow keys go on to the next one
+            let in_a_list = surfaces.read(cx).is_changes(tab) && window.focused(cx).is_some_and(|now| before.is_none_or(|tab| !tab.contains(&now, window)));
+            if !in_a_list {
+                window.focus(&focus, cx);
+            }
         }
     }
 
@@ -984,9 +988,8 @@ impl DeckhandApp {
             let title = pane["title"].as_str().filter(|title| !title.is_empty()).unwrap_or(id).to_string();
             return self.command(&command, After::Type { text: host::command_line(pane), title }, cx);
         }
-        let mut ui = json!({ "mod_pane": { "mod": mod_id, "pane": id } });
+        let ui = json!({ "mod_pane": { "mod": mod_id, "pane": id } });
         if pane["placement"] == "split" {
-            ui["inspector_tab"] = "mods".into();
             self.command(&json!({ "type": "set_layout", "right_open": true }), After::Nothing, cx);
         } else {
             self.command(&json!({ "type": "set_page_detail", "page": "mods", "id": mod_id }), After::Nothing, cx);
@@ -1335,6 +1338,11 @@ impl DeckhandApp {
         }
         if full || changed.contains("atlas") {
             self.sync_prompts(cx);
+        }
+        if (full || changed.contains("files"))
+            && let (Some(surfaces), Some(files)) = (&self.surfaces, self.shell.read(cx).views().get("files"))
+        {
+            surfaces.update(cx, |s, cx| s.set_changes(&files.value["changes"], cx));
         }
         if full || Now::VIEWS.iter().any(|name| changed.contains(*name)) {
             self.update_menus(cx);
@@ -2985,6 +2993,41 @@ mod link_tests {
         assert_eq!(cx.read_entity(&view, |v, _| v.machine.did.clone()), ["notify (front) t - b"]);
     }
 
+    /// The core streams the change that is chosen in the IDE in its view of the files, and nowhere else.
+    #[test]
+    fn a_change_that_is_chosen_is_in_its_tab_and_the_list_keeps_the_keyboard() {
+        let mut desk = Desk::new(json!([[9, "changes_tab", {"root": "/p"}], [7, "shell_tab", {}]]));
+        let choose = |desk: &mut Desk, files: Value| {
+            desk.rev += 1;
+            let changes = json!({"selected": 9, "root": "/p", "files": files});
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev, "views": {"files": {"changes": changes}}}).to_string()]);
+            desk.settle();
+        };
+        choose(&mut desk, json!([{"path": "a.rs", "scope": "uncommitted", "status": "M", "selected": true, "diff_loading": false, "diff": "@@ -1 +1 @@\n-a\n+b\n"}]));
+        let surfaces = desk.surfaces.clone();
+        let view = desk.cx.update(|cx| surfaces.update(cx, |s, cx| s.mount_diff(9, cx)));
+        assert_eq!(desk.cx.read_entity(&view, |v, _| v.hunks().len()), 1);
+
+        // the tab comes in front of a terminal: with the keyboard in the terminal it has it now, from a list it does not
+        let (shell_in_front, changes_in_front) = (json!([[7, "shell_tab", {}], [9, "changes_tab", {"root": "/p"}]]), json!([[9, "changes_tab", {"root": "/p"}], [7, "shell_tab", {}]]));
+        desk.tabs(shell_in_front.clone());
+        assert!(desk.focused(7));
+        desk.tabs(changes_in_front.clone());
+        assert!(desk.focused(9));
+        desk.tabs(shell_in_front.clone());
+        let list = desk.cx.update_window(desk.handle, |_, window, cx| {
+            let list = cx.focus_handle();
+            window.focus(&list, cx);
+            list
+        });
+        desk.tabs(changes_in_front);
+        assert!(!desk.focused(9));
+        assert!(desk.cx.update_window(desk.handle, |_, window, _| list.unwrap().is_focused(window)).unwrap(), "the list has it still");
+        // any other tab takes it as ever
+        desk.tabs(shell_in_front);
+        assert!(desk.focused(7));
+    }
+
     #[test]
     fn the_users_own_files_open_in_the_session_on_screen() {
         let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
@@ -3712,7 +3755,7 @@ mod link_tests {
         assert!(commands(&link.sent()).is_empty());
 
         assert_eq!(commands(&open(&mut cx, &panes[1])), [json!({ "type": "set_layout", "right_open": true })]);
-        assert_eq!((&ui(&cx)["mod_pane"], &ui(&cx)["inspector_tab"]), (&json!({ "mod": "tidy", "pane": "side" }), &json!("mods")));
+        assert_eq!(ui(&cx)["mod_pane"], json!({ "mod": "tidy", "pane": "side" }));
         assert_eq!(commands(&open(&mut cx, &panes[2])), [json!({ "type": "set_page_detail", "page": "mods", "id": "tidy" }), json!({ "type": "set_left_tab", "tab": "mods", "keep_layout": true })]);
         assert_eq!(ui(&cx)["mod_pane"], json!({ "mod": "tidy", "pane": "tab" }));
     }

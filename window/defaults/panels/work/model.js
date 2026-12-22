@@ -260,7 +260,7 @@ export function tabActionsOf(session, tree, pane, tab, main, ide) {
         ]
       : []),
     ...(tab.preview ? [entry("Tab", "keep", "Keep open", true, { type: "keep_tab", tab_id })] : []),
-    // (newer than the released commands the types are of: inspector/peers.js)
+    // (the user's in src/core/command_table.odin, but newer than the released commands the types are of)
     ...(tab.peer_supported ? [entry("Tab", "mute", tab.peer_muted ? "Unmute peer messages" : "Mute peer messages", true, /** @type {any} */ ({ type: "peer_set_mute", tab_id, muted: !tab.peer_muted }))] : []),
     ...(restart ? [entry("Tab", "restart", restart.label, true, restart.command)] : []),
     // the main tab closes with its session alone

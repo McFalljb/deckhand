@@ -129,11 +129,17 @@ let ticks: (() => void)[] = [];
 /** How often it asked to be drawn. */
 let notified = 0;
 let copied = "";
+let keyboard: any = null;
 const cx = {
   notify: () => void notified++,
   write_to_clipboard: (text: string) => void (copied = text),
   stop_propagation() {},
   spawn: (body: any) => body(cx),
+  /** The one that took the keyboard last has it. */
+  focus_handle() {
+    const own = { focus: () => void (keyboard = own), is_focused: () => keyboard === own };
+    return own;
+  },
   timer: {
     every: (_: number, run: any) => (ticks.push(() => void run(cx)), { cancel() {} }),
     after(_: number, handler: any) {
@@ -179,7 +185,7 @@ const made = (names: string[], make: (name: string, args: any[]) => any) => Obje
 // A test file that ran before this one has its own stand-ins in the panels it loaded, which this one shares.
 for (const name of ["gpui-kit", "deckhand-ui", "deckhand"]) delete require.cache[name];
 for (const name of Object.keys(require.cache)) if (name.includes("/defaults/panels/")) delete require.cache[name];
-mock.module("gpui-kit", () => ({ View: class {} }));
+mock.module("gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
 mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
 /** What the Mac's folder chooser is answered with. */
 let chosen: string | null = null;
@@ -271,7 +277,7 @@ const FILES = {
 const VIEWS = {
   workspaces: { selected: 1, items: [PROJECT], recent_folders: [] },
   sessions: { current: 7, open: SESSIONS },
-  desk: { left_tab: "files", session_project: 1 },
+  desk: { left_tab: "files", session_project: 1, current_session: 7 },
   navigation: { focus_widget: "" },
   settings: { last_harness: "claude", harnesses: HARNESSES },
   files: FILES,
@@ -946,19 +952,102 @@ describe("the changes", () => {
     for (const files of [uncommitted(CHANGED), []]) for (const file of files) expect(changeGroups(files).some((group: any) => group.files.includes(file))).toBe(true);
   });
 
-  test("a press selects the file, in front, and its diff is drawn", async () => {
+  /** The rows of the changes that are marked, by their group. */
+  const marked = () => named("Row").filter((one) => last(one, "id")?.startsWith("change:") && last(one, "selected")).map((one) => last(one, "id").slice(7));
+  const key = (keystroke: string) => draw().map((one) => last(one, "on_key_down")).find(Boolean)({ keystroke }, cx);
+  /** The core's view once it has the change chosen. */
+  const chosen = (path: string, more: any = {}) => ({ ...FILES, changes: { ...FILES.changes, files: CHANGED.map((file) => (file.path === path ? { ...file, selected: true, showing_staged: false, ...more } : file)) } });
+
+  test("a press shows it in the big area, whichever half of it, and never in the drawer", async () => {
     await open();
-    last(row("src/a.rs"), "on_click")({}, cx); // the staged half: the first group
+    const [staged, unstaged] = named("Row").filter((one) => last(one, "label") === "src/a.rs");
+    last(staged, "on_click")({}, cx);
+    expect(marked()).toEqual(["staged:M:src/a.rs"]); // at once
     await settle();
-    expect(sent).toEqual([{ type: "changes_select", tab_id: 30, path: "src/a.rs", scope: "uncommitted", status: "M", staged: true }]);
-    const diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new";
-    show({ files: { ...FILES, changes: { ...FILES.changes, files: [{ ...CHANGED[0], selected: true, showing_staged: true, diff_loading: false, diff }] } } });
-    expect(["-old", "+new"].map((line) => last(named("Text", line)[0], "ink"))).toEqual(["danger", "success"]);
-    expect(named("Row").filter((one) => last(one, "label") === "src/a.rs").map((one) => last(one, "selected"))).toEqual([true, false]);
+    last(unstaged, "on_click")({}, cx);
+    await settle();
+    const select = { type: "changes_select", tab_id: 30, path: "src/a.rs", scope: "uncommitted", status: "M" };
+    expect(sent).toEqual([{ ...select, staged: true }, { ...select, staged: false }]);
+    expect(marked()).toEqual(["unstaged:M:src/a.rs"]); // taken, and the view that says so is yet to come
+    // then it is marked as the core has it
+    show({ files: chosen("src/a.rs", { showing_staged: true, diff: "@@ -1 +1 @@\n-old\n+new" }) });
+    expect(marked()).toEqual(["staged:M:src/a.rs"]);
+    expect(named("Text", "+new")).toEqual([]);
+    show({ files: { ...FILES, changes: { ...FILES.changes } } });
+    expect(marked()).toEqual([]);
+    // one that is refused is not marked
+    answers.changes_select = () => ({ ok: false, error: "that file no longer has changes" });
+    last(row("new.md"), "on_click")({}, cx);
+    expect(marked()).toEqual(["untracked:untracked:new.md"]);
+    await settle();
+    expect(marked()).toEqual([]);
+  });
+
+  test("the arrow keys go through the list from the one that is shown, and keep the keyboard", async () => {
+    await open();
+    const went = async (...keys: string[]) => {
+      sent.length = 0;
+      for (const one of keys) {
+        key(one);
+        await settle();
+      }
+      expect(view.keys.is_focused()).toBe(true);
+      return sent.map((one) => [one.path, one.staged]);
+    };
+    view.keys.focus();
+    expect(await went("up")).toEqual([["src/a.rs", true]]);
+    expect(await went("up")).toEqual([]); // that is the first
+    expect(await went("down", "down", "down", "down")).toEqual([["src/a.rs", false], ["src/gone.rs", false], ["new.md", false]]);
+    expect(await went("up")).toEqual([["src/gone.rs", false]]);
+    expect(await went("enter")).toEqual([["src/gone.rs", false]]); // its tab was closed, say
+    expect(await went("left", "cmd-down")).toEqual([]);
+    // it is committed: the next one took its place
+    show({ files: { ...FILES, changes: { ...FILES.changes, files: CHANGED.filter((file) => file.path !== "src/gone.rs") } } });
+    expect(await went("down")).toEqual([["new.md", false]]);
+    // on a button of a row, Enter is the button's
+    keyboard = null;
+    sent.length = 0;
+    key("enter");
+    await settle();
+    expect(sent).toEqual([]);
+  });
+
+  test("of several chosen before the tab is there, only the last is shown", async () => {
+    let opened: any;
+    answers.changes_list = () => ({ ok: true, data: { files: CHANGED } });
+    answers.changes_open = () => new Promise((done) => (opened = () => done({ ok: true, created_id: 31 })));
+    await open({ ...FILES, changes: { repos: [], selected: 0, files: [] } });
+    last(row("src/gone.rs"), "on_click")({}, cx);
+    const first = opened;
+    last(row("new.md"), "on_click")({}, cx);
+    opened();
+    await settle();
+    first();
+    await settle();
+    expect(of("changes_select").map((one) => one.path)).toEqual(["new.md"]);
+  });
+
+  test("once staged, the mark follows the file to its other half", async () => {
+    await open(chosen("new.md"));
+    expect(marked()).toEqual(["untracked:untracked:new.md"]);
+    const files = [{ ...CHANGED[2], status: "A", staged: true, unstaged: false, untracked: false, selected: true, showing_staged: true }];
+    show({ files: { ...FILES, changes: { ...FILES.changes, files } } });
+    expect(marked()).toEqual(["staged:A:new.md"]);
+  });
+
+  test("in a folder without a session, opening a changed file makes the one its tab needs", async () => {
+    const none = { ...VIEWS, desk: { left_tab: "files", session_project: 1, current_session: 0 }, files: { ...FILES, changes: { repos: [], selected: 0, files: [] } } };
+    answers.changes_list = () => ({ ok: true, data: { files: CHANGED } });
     answers.open_file = () => ({ ok: true, created_id: 55 });
-    press("diff-open");
-    await settle();
-    expect(sent.slice(1)).toEqual([{ type: "open_file", path: `${REPO}/src/a.rs`, preview: true }, { type: "diff_file", tab_id: 55, against: "head" }]);
+    answers.changes_open = () => ({ ok: true, created_id: 31 });
+    for (const [path, opened] of [["new.md", "new.md"], ["src/gone.rs", "src/a.rs"]]) {
+      sent.length = 0;
+      start(Ide, { ide_open: true, ide_tab: "changes" }, none);
+      await settle();
+      last(row(path), "on_click")({}, cx);
+      await settle();
+      expect(sent.filter((one) => one.type !== "changes_list").map(({ type, path, tab_id }) => [type, path ?? tab_id])).toEqual([["open_file", `${REPO}/${opened}`], ["changes_open", REPO], ["close_tab", 55], ["changes_select", path]]);
+    }
   });
 
   test("without a Changes tab in front they are asked for, and one is opened to act", async () => {
@@ -982,7 +1071,7 @@ describe("the changes", () => {
       changes: { ...FILES.changes, repos, root: repos.at(-1).root, selected: repos.at(-1).tab_id, files: [CHANGE] },
     });
 
-    test("are the repository's: its tab is used again, the diff is drawn, and the file is found from its top", async () => {
+    test("are the repository's: its tab is used again", async () => {
       await open(inside(AT, [{ tab_id: 30, root: TOP }]));
       expect(groups()).toEqual([["Staged", 1], ["Unstaged", 1]]);
       last(row(CHANGE.path), "on_click")({}, cx);
@@ -990,13 +1079,6 @@ describe("the changes", () => {
       press(`stage:unstaged:M:${CHANGE.path}`);
       await settle();
       expect(sent.map((one) => [one.type, one.tab_id])).toEqual([["changes_select", 30], ["changes_stage", 30]]);
-      const files = inside(AT, [{ tab_id: 30, root: TOP }]);
-      show({ files: { ...files, changes: { ...files.changes, files: [{ ...CHANGE, selected: true, showing_staged: true, diff: "@@ -1 +1 @@\n-old\n+new" }] } } });
-      expect(named("Text", "+new")).toHaveLength(1);
-      answers.open_file = () => ({ ok: true, created_id: 55 });
-      press("diff-open");
-      await settle();
-      expect(of("open_file")).toEqual([{ type: "open_file", path: `${TOP}/apps/web/src/a.ts`, preview: true }]);
     });
 
     test("are never those of a repository it is not in, or of one around its own", async () => {

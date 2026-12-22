@@ -1513,7 +1513,11 @@ declare module "deckhand-ui" {
   /**
    * Children in a column that scrolls, filling the space there is.
    */
-  export type ScrollAreaElement = Omit<NativeElement, "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type ScrollAreaElement = Omit<NativeElement, "reveal" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+    /**
+     * Brings this child (from 0; -1 for none) into view when it is another one than before: the chosen row of a list.
+     */
+    reveal(child: number): ScrollAreaElement;
     /**
      * Not available on this component: `ScrollArea` does not declare `disabled`, and the runtime refuses it.
      */

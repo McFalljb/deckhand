@@ -114,10 +114,11 @@ project title bar. Close it with **Hide Inspector** or ⌥⌘B. In a narrow wind
 as a sheet; press Esc to close it.
 **Inspect UI** in the title bar is different: it [annotates Deckhand's interface](#inspect-ui).
 
-The heading follows the selected tab. **Process: Running** means the process is alive, not
-necessarily busy. Even on a shell tab, **Action items**, **Todos**, **Crew**, **Background shells**
-and other panels describe the session. Fold each section independently. **Needs you** jumps
-to the next session that needs you. Only the phone has a **Context** section for the harness,
+It shows the session on screen: its **Action items**, **Todos**, **Crew**, **Background shells**
+and any other panels of its agents and mods, also while a shell or the Changes tab is in front. Fold
+each section independently. While the Inspector is closed, a slim strip at the right edge counts
+them: click one to open it. The strip's bell lists this session's notifications, and
+**All notifications…** has the rest. Only the phone has a **Context** section for the harness,
 model and project tools. On a phone, **Usage** and **Notifications** also appear in the Inspector
 when there is information to show.
 
@@ -2024,8 +2025,7 @@ separate notice bar above the active tab whenever messages or asks are awaiting 
 **Strict** permission level) or queued for delivery. The bar shows only safe headers (sender,
 harness, tab, ask or message, byte count, and status—never untrusted message bodies) with per-item
 **Approve** (`peer_approve`, under Strict) and **Drop** (`peer_drop`) buttons on your Mac. Live
-local agent tabs also offer a **Mute peer messages** toggle in the session **Inspector** (for both
-project sessions and Atlas) and **Mute peer messages** / **Unmute peer messages** in the tab's
+local agent tabs also offer **Mute peer messages** / **Unmute peer messages** in the tab's
 right-click menu (`peer_set_mute`), with a **Muted** badge on the tab strip when muted. In a paired
 browser, peer notices and mute state appear read-only (**Manage on Mac**).
 
@@ -2653,10 +2653,18 @@ why switching is disabled; the browser doesn’t list the other checkouts.
 
 ## The Changes tab
 
-What a session changed in its git checkout, and what to do about it. In the IDE, the
-Changes controls belong to the active diff, not the Explorer. Select a file to see its
-changes. **Draft commit message…** lets you prepare a message before staging; **Commit**
-becomes available when files are staged and the message isn't blank.
+What a session changed in its git checkout, and what to do about it.
+
+In the Mac window, the IDE's **Changes** lists the changed files under **Staged**, **Unstaged** and
+**Untracked**. Click one, or go through them with **↑** / **↓**, and its diff is shown in the big area
+to the right, always in the same Changes tab; **Enter** shows the chosen one again. The keyboard stays
+in the list. A partly staged file is listed twice, once for each half. A binary or credentials file
+says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row, and
+the commit message is under the list. In a folder that has no session yet, choosing a file starts the
+one its tabs are in.
+
+**Commit** becomes available when files are staged and the message isn't blank. The rest of this
+section is about the Changes tab in a browser.
 
 - **To open it**, click **Changes** on the IDE's checkout line ([The Files tab](#the-files-tab)),
   run **Show changes** from the palette or pick View › Show changes. One Changes tab per session

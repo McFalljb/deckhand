@@ -21,6 +21,9 @@ const NOWHERE = Object.freeze({ root: "", name: "", branch: "" });
 /** The session on screen, Atlas's too; 0: none. @param {any} state */
 export const sessionOn = ({ desk, sessions }) => (desk?.home_open ? sessions?.home : desk?.current_session) ?? 0;
 
+/** Whether a session of this Mac's is on screen: the core puts a tab in no other. @param {any} state */
+export const sessionHere = (state) => sessionOn(state) !== 0 && !(state.sessions?.open ?? []).find((one) => one.id === sessionOn(state))?.machine;
+
 /** Whether what is on screen has no files here: Atlas, or a session of another machine. The project the core names then is an unrelated one. @param {any} state */
 function isElsewhere(state) {
   const session = (state.sessions?.open ?? []).find((one) => one.id === sessionOn(state));
@@ -108,6 +111,18 @@ export const changeGroups = (files) => [
   { id: "unstaged", title: "Unstaged", files: files.filter((file) => file.unstaged && !file.untracked) },
   { id: "untracked", title: "Untracked", files: files.filter((file) => file.untracked && !file.staged) },
 ];
+
+/** Those groups as one list, top to bottom: each file with its group, which half of it that is, and its place. */
+export const changeRows = (files) =>
+  changeGroups(files)
+    .flatMap((group) => group.files.map((file) => ({ file, group: group.id, staged: group.id === "staged" })))
+    .map((row, index) => ({ ...row, index }));
+
+/** The row of a change; the file's other half once that one is staged, or no longer is. */
+export const findChange = (rows, change) => change && (rows.find((row) => row.file.path === change.path && row.staged === change.staged) ?? rows.find((row) => row.file.path === change.path));
+
+/** Whether a changed file can be opened: it is there, and one the core shows. */
+export const onDisk = (file) => file.status !== "D" && !file.credential && !file.path.endsWith("/");
 
 /** A file's status by its path from the checkout; a folder has its own when something in it changed. */
 export function statusByPath(files) {

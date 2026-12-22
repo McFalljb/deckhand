@@ -129,7 +129,6 @@ export default class Settings extends View {
     this.selects = Object.fromEntries(Object.keys(DROPDOWNS).map((key) => [key, SelectState.new([], [])]));
     this.scope = SelectState.new([LIBRARY.value], [LIBRARY.label], LIBRARY.value);
     this.edits = Object.fromEntries(Object.entries(EDITS).map(([key, [label]]) => [key, InlineEditState.new(label, "")]));
-    this.spare = InlineEditState.new("", ""); // never drawn: see `drop`
     /** @type {Record<string, string>} */
     this.synced = {};
     /** @type {any} */
@@ -233,17 +232,14 @@ export default class Settings extends View {
     if (opens || page !== this.page) this.refresh();
   }
 
-  /** Closes it whatever is typed in it: the window goes elsewhere, and no question about it may stay over that. */
+  /**
+   * Closes it whatever is typed in it: the window goes elsewhere, and no question about it may stay over that.
+   * Each of its layers goes by itself: what the window went to may be open over them already, and stays.
+   */
   drop() {
     if (!this.ended()) return;
-    this.dialog.set_dirty(false);
-    this.dialog.close();
-    this.sure.close();
-    if (!this.shell.commit()) {
-      // A row is still being edited, which holds the page open. Only one row can be: another ends it.
-      this.spare.edit();
-      this.shell.commit();
-    }
+    for (const edit of Object.values(this.edits)) edit.cancel();
+    for (const overlay of [this.dialog, this.sure, this.shell]) overlay.dismiss();
     const { openGen } = this;
     Promise.resolve().then(() => openGen === this.openGen && this.closed()); // not from within a selector
   }

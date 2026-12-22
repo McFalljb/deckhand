@@ -25,8 +25,15 @@ const COMMANDS = new Map(
   ]),
 );
 
+/** Whether the handler of a click still runs, before its first `await`: `in_user_gesture` of gpui-shell. */
+let gesture = false;
 /** The page is the user's at this Mac: it may send what they may, and never what host.rs keeps to its own prompt. */
 function assertCommand({ type, ...given }: any) {
+  if (type === "review_mod") {
+    // the window's own (provider.rs), and not in the core's table
+    if (!gesture) throw new Error("review_mod is the user's to ask for");
+    return expect(given).toEqual({ id: expect.stringMatching(/./) });
+  }
   const known = COMMANDS.get(type);
   if (!known) throw new Error(`the core has no command ${type}`);
   if (["mod_approve", "mod_propose", "cancel_confirmation"].includes(type) || "confirm" in given || "confirm_token" in given) throw new Error(`a script may not send ${type}`);
@@ -70,7 +77,12 @@ function invalidate() {
 
 /** A handler as the window calls it: a promise from one is refused. */
 const handler = (name: string, given: any) => (...args: any[]) => {
-  if (turn.run("event", () => given(...args)) instanceof Promise) throw new Error(`${name} answers a promise`);
+  gesture = name === "on_click";
+  try {
+    if (turn.run("event", () => given(...args)) instanceof Promise) throw new Error(`${name} answers a promise`);
+  } finally {
+    gesture = false;
+  }
 };
 
 type Call = { name: string; args: any[] };
@@ -415,10 +427,10 @@ describe("a mod", () => {
     expect(copied).toEqual([`${FOLDER}/git`]);
   });
 
-  test("a quarantined one has its error and why nothing here brings it back", async () => {
+  test("a quarantined one has its error and what brings it back", async () => {
     await open();
     choose("Bad One");
-    for (const text of ["failed 3 times in a row", BAD.last_error, "There is no reset"]) expect(said()).toContain(text);
+    for (const text of ["failed 3 times in a row", BAD.last_error, "There is no reset", "Review & enable opens its prompt"]) expect(said()).toContain(text);
     expect(button("mod-disable")).toBeUndefined();
     expect(button("mod-reload")).toBeDefined();
   });
@@ -427,7 +439,41 @@ describe("a mod", () => {
     await open();
     choose("Off One");
     expect(said()).toContain("Turning it on is an approval");
-    expect(draw().filter((one) => one.component === "Button").map((one) => last(one, "label")).filter((label) => /enable|approve/i.test(label ?? ""))).toEqual([]);
+    expect(draw().filter((one) => one.component === "Button").map((one) => last(one, "label")).filter((label) => /enable|approve/i.test(label ?? ""))).toEqual(["Review & enable…"]);
+  });
+
+  test("Deckhand's own prompt is a click away for each that it can ask about, and the click approves nothing", async () => {
+    const HELD_NEW = mod("held", "Held New", { status: "disabled", hold: "disabled", approved_hash: "" });
+    const HELD_UPDATE = mod("late", "Held Update", { ...UPDATE, id: "late", name: "Held Update", hold: "blamed" });
+    await open({ atlas: { mods: { enabled: true, items: [...ITEMS, HELD_NEW, HELD_UPDATE] } } });
+    for (const [{ id, name }, label] of [[OFF, "Review & enable…"], [BAD, "Review & enable…"], [HELD_NEW, "Review & enable…"], [HELD_UPDATE, "Review & enable…"], [NEW, "Review in Deckhand…"], [UPDATE, "Review in Deckhand…"]] as const) {
+      choose(name);
+      expect([name, last(button("mod-review"), "label")]).toEqual([name, label]);
+      sent = [];
+      press("mod-review");
+      expect(sent).toEqual([{ type: "review_mod", id }]); // already, with nothing awaited: later the window refuses it
+      expect(last(button("mod-review"), "loading")).toBe(true);
+      await settle();
+      expect([sent, last(button("mod-review"), "loading")]).toEqual([[{ type: "review_mod", id }], false]);
+    }
+  });
+
+  test("there is nothing to review of one that runs, is archived, or has no version to ask about", async () => {
+    const EMPTY = mod("empty", "Empty One", { status: "disabled", hold: "disabled", hash: "", approved_hash: "" });
+    await open({ atlas: { mods: { enabled: true, items: [...ITEMS, EMPTY] } } });
+    for (const name of ["Git Tools", "Old One", "Empty One"]) {
+      choose(name);
+      expect([name, button("mod-review")]).toEqual([name, undefined]);
+    }
+  });
+
+  test("a review that the window refuses is said", async () => {
+    answers.review_mod = () => ({ ok: false, error: "there is no mod off" });
+    await open();
+    choose("Off One");
+    press("mod-review");
+    await settle();
+    expect(toasts).toEqual(["there is no mod off"]);
   });
 
   test("one that is off is not pending when a new version comes: nothing asks about it", async () => {

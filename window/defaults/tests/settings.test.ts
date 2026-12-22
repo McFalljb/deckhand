@@ -62,6 +62,7 @@ function state(kind: string, args: any[]) {
         if (layers.at(-1)?.owner.kind === kind) layers.pop();
         layers.push({ owner: self, dirty: false });
       },
+      cancel: () => dismiss(self),
       type: (text: string) => void (layers.find((layer) => layer.owner === self)!.dirty = text !== self.current),
     }),
   };
@@ -72,6 +73,15 @@ function state(kind: string, args: any[]) {
 /** The window's layers, bottom first, and the one the user is asked about ("Discard changes?"): `overlay.rs` of deckhand-kit. */
 let layers: { owner: any; dirty: boolean }[] = [];
 let question: any = null;
+/** Takes out the layer of one owner, whatever it holds, and none over it; a question goes with the last draft it was about. */
+function dismiss(owner: any) {
+  const at = layers.findIndex((layer) => layer.owner === owner);
+  if (at < 0) return;
+  layers.splice(at, 1);
+  const asked = layers.findIndex((layer) => layer.owner === question);
+  if (asked < 0 || !layers.slice(asked).some(({ dirty }) => dirty)) question = null;
+  queueMicrotask(() => owner.gone?.(false));
+}
 function overlay(self: () => any) {
   let open = false; // until it is told that it closed, which is after what runs now
   const at = () => layers.findIndex((layer) => layer.owner === self());
@@ -92,6 +102,7 @@ function overlay(self: () => any) {
       layers.push({ owner: self(), dirty: false });
     },
     close: () => void (at() >= 0 && (layers[at()].dirty || blocked() ? (question = self()) : end(false))),
+    dismiss: () => dismiss(self()),
     commit: () => at() >= 0 && !blocked() && end(true),
     is_open: () => open,
     set_dirty: (dirty: boolean) => void (at() >= 0 && (layers[at()].dirty = dirty)),
@@ -595,6 +606,33 @@ describe("open and closed", () => {
     update({ navigation: { ...now.navigation, left_open: false }, sessions: { open: [] } });
     await settle();
     expect(view.shell.is_open()).toBe(true);
+  });
+
+  test("what the window opened over it stays, whatever is typed under that", async () => {
+    for (const typed of ["nothing", "a form", "a form that is asked about", "a row"]) {
+      await start();
+      await open("web");
+      if (typed.startsWith("a form")) {
+        await press("machine-add");
+        field("target").set_value("me@box");
+      }
+      if (typed === "a form that is asked about") view.dialog.close();
+      if (typed === "a row") {
+        view.edits.web_listen.edit();
+        view.edits.web_listen.type("1.2.3.4:5");
+      }
+      const under = { nothing: [view.shell], "a row": [view.shell, view.edits.web_listen] }[typed] ?? [view.shell, view.dialog];
+      const palette = state("OverlayState", ["modal"]);
+      const asked = question;
+      palette.open();
+      question = asked; // the worst of it: still asked when Settings goes
+      expect([typed, layers.map(({ owner }) => under.indexOf(owner))]).toEqual([typed, [...under.keys(), -1]]);
+      setUi({ palette_open: true });
+      await settle();
+      expect([typed, layers.length, layers[0]?.owner === palette, palette.is_open(), question]).toEqual([typed, 1, true, true, null]);
+      expect([typed, view.shell.is_open(), view.dialog.is_open(), now.ui.settings_open]).toEqual([typed, false, false, false]);
+      closed();
+    }
   });
 
   test("the palette is opened from it after it has closed", async () => {

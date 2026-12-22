@@ -7,18 +7,19 @@
 
 import { View, div } from "gpui-kit";
 import {
-  Badge, Checkbox, ConfirmModal, FormModal, HighlightedText, Icon, InlineEditState, Input, InputState, ListDetailShell, OverlayState, Row, ScrollArea, Section, Select, SelectState, Stack, Text, TextArea, TextAreaState,
+  Badge, Checkbox, ConfirmModal, FormModal, HighlightedText, InlineEditState, Input, InputState, OverlayState, Row, ScrollArea, Select, SelectState, Stack, Text, TextArea, TextAreaState,
 } from "deckhand-ui";
 import { command, setUi, store, toast, watch } from "deckhand";
+import { body, detail, frame, header, railRow, railTitle, split } from "../modals/chrome.js";
 import { alerts } from "./alerts.js";
 import { appearance, layout, measured } from "./appearance.js";
 import { atlas } from "./atlas.js";
 import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
 import {
-  GROUPS, HARNESSES, LIMITS, LOOKS, PAGES, elsewhere, focused, index, isOpen, lookNow, nameOf, placeFor, placeName, placeOf, search, targetOf, titled,
+  GROUPS, HARNESSES, LIMITS, PAGES, elsewhere, focused, index, isOpen, nameOf, placeFor, placeName, placeOf, search, targetOf, titled,
 } from "./model.js";
-import { button, present, sighted } from "./parts.js";
+import { button, sighted } from "./parts.js";
 import { project } from "./project.js";
 import { safety } from "./safety.js";
 import { sessions } from "./sessions.js";
@@ -40,14 +41,16 @@ const SCOPE = {
   alerts: "On this Mac.",
   harnesses: "For every project. A project can have its own choices.",
   instructions: "What agents read before anything else.",
-  tools: "The library is for every project. Choose a project to see and set its own.",
+  tools: "For every project, or the one you choose.",
   project: "",
   atlas: "On this Mac, for every project.",
   safety: "On this Mac. Only you can change these, never an agent.",
   web: "Who can reach this Mac, and what it can reach.",
 };
 
-const SOUNDS = ["finished", "waiting", "errors", "jobs"];
+/** What there are notifications of, and when macOS shows one. */
+const NOTICES = ["finished", "waiting", "errors", "jobs"];
+const DELIVERY = [["never", "Never"], ["background", "In background"], ["always", "Always"]];
 const WIDTHS = [240, 280, 320, 400, 480, 560];
 const RETENTION = [30, 90, 365, 0];
 
@@ -55,21 +58,20 @@ const RETENTION = [30, 90, 365, 0];
 const withValue = (options, value, label = titled) => (value === "" || options.some(([own]) => own === value) ? options : [...options, [value, label(value)]]);
 
 const settingOf = (s, id) => s.settings?.items?.find((item) => item.id === id);
-const lookOf = (s) => lookNow(s.settings?.theme);
+const noticeOf = (s, kind) => s.settings?.notifications?.find((one) => one.kind === kind);
 const daysOf = (s) => String(s.settings?.memory_fts_retention ?? "");
 const widthOf = (s) => String(Math.round(s.status?.right_width ?? 0) || "");
 const modelOf = (s) => settingOf(s, "atlas_model")?.value ?? "";
 
 /** The dropdowns that show a value of the core's: which it is, and what they offer. @type {Record<string, [(s: any) => string, (s: any) => string[][]]>} */
 const DROPDOWNS = {
-  look: [lookOf, (s) => withValue(LOOKS, lookOf(s))],
   width: [widthOf, (s) => withValue(WIDTHS.map((width) => [String(width), `${width} px`]), widthOf(s), (width) => `${width} px`)],
   model: [modelOf, (s) => withValue([["", "pi's own default"], ...(s.settings?.choices?.models ?? []).map((model) => [model.id, model.id])], modelOf(s), String)],
   retention: [daysOf, (s) => withValue(RETENTION.map((days) => [String(days), days ? `${days} days` : "Unlimited"]), daysOf(s), (days) => `${days} days`)],
   ...Object.fromEntries(
-    SOUNDS.map((kind) => [
-      `sound_${kind}`,
-      [(s) => s.settings?.notifications?.find((one) => one.kind === kind)?.sound ?? "", (s) => (s.settings?.choices?.sound ?? ["none"]).map((sound) => [sound, titled(sound)])],
+    NOTICES.flatMap((kind) => [
+      [`sound_${kind}`, [(s) => noticeOf(s, kind)?.sound ?? "", (s) => (s.settings?.choices?.sound ?? ["none"]).map((sound) => [sound, titled(sound)])]],
+      [`os_${kind}`, [(s) => noticeOf(s, kind)?.os ?? "", () => DELIVERY]],
     ]),
   ),
 };
@@ -144,7 +146,6 @@ export default class Settings extends View {
     this.search = InputState.new("Search settings");
     this.search.on("change", (_, cx) => cx.notify());
     this.search.on("submit", (_, cx) => this.jump(cx));
-    this.jumps = 0;
     this.sought = ""; // the setting that is marked, for a search or a link led to it
     this.visits = 0; // a page that is gone to is shown from its top
     this.harness = ""; // of Harnesses, or "rules"
@@ -710,21 +711,15 @@ export default class Settings extends View {
   rail(shell) {
     const query = this.search.value().trim();
     if (query) return this.found().reduce((shell, one, i) => shell.row(this.result(one, i, query)), shell);
-    return GROUPS.reduce((shell, name) => shell.row(Section.new(name).spacing("xxs").children(PAGES.filter(([, , , , group]) => group === name).map((page) => this.entry(page)))), shell);
+    const parts = GROUPS.flatMap((name) => [railTitle(name), ...PAGES.filter(([, , , , group]) => group === name).map((page) => this.entry(page))]);
+    return parts.reduce((shell, part) => shell.row(part), shell);
   }
 
   /** @param {string[]} page */
   entry([page, label, icon]) {
     const waits = this.waiting(page);
-    return Row.new()
-      .spacing("sm")
-      .inset("sm", "xs")
-      .label(label)
-      .selected(page === this.page)
-      .on_click((_, cx) => void this.show(page, cx))
-      .child(Icon.new(icon).ink(page === this.page ? "accent" : "secondary"))
-      .child(Text.new(label).flex_1().min_w_0())
-      .when(waits > 0, (it) => it.child(Badge.new(String(waits)).tone("warning")));
+    // (as long as the list is wide: the page has all of its name)
+    return railRow({ icon, name: label.replace(/^Notifications, /, "Alerts, "), label, selected: page === this.page, go: (cx) => this.show(page, cx) }, waits > 0 && Badge.new(String(waits)).tone("warning"));
   }
 
   /** How many things on a page wait for the user. */
@@ -760,74 +755,37 @@ export default class Settings extends View {
     return page === "project" ? (this.planTarget.id ? `Only in ${this.planTarget.name}.` : "") : SCOPE[page];
   }
 
+  /** A page under its name: what it applies to, the way back from the last change, and the way out. */
   detail() {
     const { page } = this;
     const undo = this.s.undo?.change_id > 0 && page !== "safety";
-    const scope = this.scopeOf(page);
+    const back = this.origin.value;
+    const [, title, icon] = PAGES.find(([id]) => id === page);
     const drawn = sighted(this.sought, (cx) => this.set(cx, { sought: "" }), () => DRAW[page](this));
-    return Stack.new()
-      .size_full()
-      .child(
-        Row.new()
-          .flex_none()
-          .spacing("sm")
-          .inset("xl", "md")
-          .child(
-            Stack.new()
-              .flex_1()
-              .min_w_0()
-              .spacing("xxs")
-              .child(Text.new(PAGES.find(([id]) => id === page)[1]).size("xl").weight("semibold"))
-              .when(scope !== "", (it) => it.child(Text.new(scope).size("sm").ink("muted"))),
-          )
-          .when(undo, (it) => it.child(button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "ghost" }))),
-      )
+    return detail(
+      header(
+        { id: "settings", icon, title, about: this.scopeOf(page), close: () => this.shell.close() },
+        undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2" }),
+        Boolean(back) && button("settings-return", `Return to ${back}`, () => this.shell.close(), { variant: "ghost", icon: "arrow-left" }),
+      ),
       // by the visit: what is gone to is seen from its top
-      .child(ScrollArea.new(`settings-page-${this.visits}`).child(Stack.new().spacing("xl").inset("xl", "sm").children(drawn)));
+      body(`settings-page-${this.visits}`, drawn, "xl"),
+    );
   }
 
   render() {
     if (!this.shell.is_open()) return div().hidden();
-    const query = this.search.value().trim();
-    const back = this.origin.value;
     return Stack.new()
       .child(
-        FormModal.new(this.shell, "Settings")
-          .width(1120)
-          .submit_label(back ? `Return to ${back}` : "Done")
-          .on_submit((cx) => void this.done(cx))
+        frame(this.shell, "Settings", "settings")
           .on_close(() => void this.closed())
-          .child(
-            Stack.new()
-              .h(640)
-              .child(
-                this.rail(ListDetailShell.new("settings", query ? "Results" : "Categories", this.search))
-                  .list_width(280, 220, 360)
-                  .empty_list("No matching settings", "Try another word, or the name of an agent.")
-                  .detail(this.detail()),
-              ),
-          ),
+          .child(this.rail(split("settings", this.search)).empty_list("No matching settings", "Try another word, or the name of an agent.").detail(this.detail())),
       )
       .children(this.overlays());
   }
 
-  /**
-   * Its button closes it, and so does Enter, but for one in the search with something typed. The form is told
-   * of both alike and the search of its Enter only after, though before anything else runs: so wait for that.
-   */
-  done(cx) {
-    if (!this.search.value().trim()) return this.shell.commit();
-    const { jumps, openGen } = this;
-    cx.spawn(async (cx) => {
-      await cx.sleep(0);
-      if (jumps === this.jumps && openGen === this.openGen) this.shell.commit();
-    });
-  }
-
   /** Enter in the search goes to the first of what it finds. */
   jump(cx) {
-    if (!this.search.value().trim()) return;
-    this.jumps += 1;
     const [first] = this.found();
     this.search.set_value("");
     if (first) this.go(cx, first);

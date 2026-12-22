@@ -1,10 +1,10 @@
 // Harnesses: which coding agents are here, each on a tab of its own: how it is installed and starts, its
 // accounts, and what a project chose otherwise. And the rules mods propose for their setup.
 
-import { Text } from "deckhand-ui";
+import { Icon, Row, Stack, Text } from "deckhand-ui";
 import { toast } from "deckhand";
 import { HARNESSES, INSTALL, SOURCE, effortOf, facts, globalChoice, harnessName, harnessState, nameOf, plural, titled } from "./model.js";
-import { beside, button, group, line, note, parts, pill, row, said, spot, wide } from "./parts.js";
+import { beside, button, columns, dim, group, hero, lead, line, note, option, pill, row, said, spot, wide } from "./parts.js";
 import { setting } from "./switches.js";
 
 const SKIPS = { claude: "claude_skip_permissions", codex: "codex_full_access" };
@@ -255,8 +255,8 @@ export function projectChoices(v, h, project, id, label) {
     wide(
       fieldsOf(h.id).map(([field, name, none]) =>
         line(
-          Text.new(name).size("sm").ink("muted").w(120).flex_none(),
-          Text.new(valueOf(project, field, none)).size("sm").flex_1().min_w_0().truncate(),
+          dim(name).w(120).flex_none(),
+          Text.new(valueOf(project, field, none)).size("sm").flex_1().min_w_0(),
           pill([isOwn(project, field) ? "info" : "neutral", SOURCE[project[`${field}_source`]] ?? "Not set"]),
           isOwn(project, field) && button(`${id}-${field}-default`, "Use default", (cx) => v.do(cx, choose(project.project_id, h.id, field)), quiet),
         ),
@@ -274,7 +274,7 @@ function projects(v, h) {
   const id = `${h.id}-projects`;
   const open = v.unfolded === id;
   return group(
-    "In each project",
+    "Per project",
     "What it starts with there, and what decided that.",
     all.length === 0 && spot(id, said("No projects yet.")),
     shown.map((project) => projectChoices(v, h, project, `${h.id}-project-${project.project_id}`, project.name)),
@@ -289,7 +289,7 @@ function starts(v, h) {
   const [model, thinking] = [globalChoice(h, "model"), globalChoice(h, "thinking")];
   const now = model === null || thinking === null ? "Every project has its own choice." : facts(model || "Its own default model", thinking ? `${effortOf(harness)}: ${titled(thinking)}` : "");
   return group(
-    `How ${harnessName(harness)} starts`,
+    "Defaults",
     "For new tabs of every project. The ones that run keep what they started with.",
     row(`${harness}-model`, `Model and ${effortOf(harness).toLowerCase()}`, now, button(`${harness}-model-set`, "Change…", (cx) => askModel(v, cx, h))),
     spot(`${harness}_default_flags`, row(`${harness}-flags`, "Launch options", h.flag_count ? `${plural(h.flag_count, "option")} saved` : "None", button(`${harness}-flags-set`, "Set…", (cx) => askFlags(v, cx, harness)))),
@@ -315,9 +315,17 @@ function setUp(v, h) {
   const harness = h.id;
   const missing = !h.pending && h.installed !== true;
   return group(
-    harnessName(harness),
     "",
-    spot(`${harness}_status`, row(`${harness}-state`, h.version ? `Version ${h.version}` : "On this Mac", facts(h.plan, h.chosen && `Account: ${h.chosen}`), beside(pill(harnessState(h)), button(`${harness}-again`, "Check again", (cx) => v.do(cx, { type: "rescan" }, () => void v.point("settings")), quiet)))),
+    "",
+    hero(
+      `${harness}_status`,
+      { icon: HARNESSES[harness].icon, title: harnessName(harness), about: facts(h.version && `Version ${h.version}`, h.plan, h.chosen && `Account: ${h.chosen}`), state: harnessState(h) },
+      button(`${harness}-again`, "Check again", (cx) => v.do(cx, { type: "rescan" }, () => void v.point("settings")), { ...quiet, icon: "refresh-cw" }),
+      harness === "agy" && missing && button("agy-install-go", "Install agy…", (cx) => v.do(cx, { type: "install_agy" }), { variant: "primary", tip: "Downloaded from Google, checked, and put in your home folder. You are asked first." }),
+      harness === "pi" && button("pi-restart-go", "Restart tabs", (cx) => v.do(cx, { type: "pi_restart_updated" }), { tip: "After an update: restarts the tabs that run an older pi" }),
+      // Codex has no such restart (`update_bar` in `src/core/harness_adapters.odin`): the core refuses it
+      harness === "claude" && button("claude-restart-go", "Restart tabs", (cx) => v.do(cx, { type: "claude_restart_changed", harness, update: true }), { tip: "After an update: restarts the tabs that run an older one" }),
+    ),
     h.pending || (h.installed && !h.signed_out && !h.update_available)
       ? []
       : steps(harness, h).map(({ id, done, text, command }) =>
@@ -328,10 +336,6 @@ function setUp(v, h) {
             beside(command && button(`${harness}-step-${id}-copy`, "Copy command", (cx) => cx.write_to_clipboard(command)), pill(done ? ["success", "Done"] : ["warning", "To do"])),
           ),
         ),
-    harness === "agy" && missing && row("agy-install", "Google's agy", "Downloaded from Google, checked, and put in your home folder. You are asked first.", button("agy-install-go", "Install agy…", (cx) => v.do(cx, { type: "install_agy" }))),
-    harness === "pi" && row("pi-restart", "After an update", "Restarts the tabs that run an older pi.", button("pi-restart-go", "Restart tabs", (cx) => v.do(cx, { type: "pi_restart_updated" }))),
-    // Codex has no such restart (`update_bar` in `src/core/harness_adapters.odin`): the core refuses it
-    harness === "claude" && row("claude-restart", "After an update", "Restarts the tabs that run an older one.", button("claude-restart-go", "Restart tabs", (cx) => v.do(cx, { type: "claude_restart_changed", harness, update: true }))),
   );
 }
 
@@ -385,21 +389,51 @@ function rules(v) {
   );
 }
 
-/** The tabs: each harness, and the rules, with how many wait. */
 const RULES = "rules";
+
+/** Every agent beside each other, each with how it is; a click shows its settings. And the way to the rules, with how many wait. */
+function agents(v, tab) {
+  const all = v.s.harnesses ?? [];
+  const waits = (v.s.harness_overlays ?? []).filter(({ status }) => status === "pending").length;
+  return Stack.new()
+    .spacing("sm")
+    .child(
+      columns(
+        140,
+        Object.entries(HARNESSES).map(([id, { name, icon }]) => {
+          const h = all.find((one) => one.id === id);
+          const state = h ? harnessState(h) : harnessState({ pending: true });
+          return option(
+            `${name}, ${state[1]}`,
+            id === tab,
+            (cx) => v.turn(cx, { harness: id }),
+            Stack.new()
+              .flex_1()
+              .min_w_0()
+              .spacing("xs")
+              .child(Row.new().spacing("sm").child(Icon.new(icon).ink(id === tab ? "accent" : "secondary")).child(Text.new(name).weight("medium").flex_1().min_w_0()))
+              .child(Row.new().child(pill(state)))
+              .child(dim(h?.version ? `v${h.version}` : "–").size("xs")),
+          );
+        }),
+      ),
+    )
+    .child(
+      Row.new()
+        .justify("end")
+        .child(button("harness-rules", waits > 0 ? `Setup rules (${waits} waiting)` : "Setup rules", (cx) => v.turn(cx, { harness: RULES }), { variant: waits > 0 || tab === RULES ? "subtle" : "ghost", tip: "What mods and agents propose for installing and updating these" })),
+    );
+}
 
 export function harnesses(v) {
   const { s } = v;
-  const all = s.harnesses ?? [];
   const known = Object.keys(HARNESSES);
   const tab = v.harness === RULES ? RULES : known.includes(v.harness) ? v.harness : known.includes(s.last_harness) ? s.last_harness : known[0];
-  const h = all.find(({ id }) => id === tab);
-  const waits = (s.harness_overlays ?? []).filter(({ status }) => status === "pending").length;
-  const tabs = [...known, RULES];
+  const h = (s.harnesses ?? []).find(({ id }) => id === tab);
   return [
-    parts("harness-tabs", [...known.map(harnessName), waits > 0 ? `Setup rules (${waits})` : "Setup rules"], tabs.indexOf(tab), (index, cx) => v.turn(cx, { harness: tabs[index] })),
+    lead(agents(v, tab)),
     s.project_harnesses_invalid &&
       group("The projects' choices cannot be read", "Their file is damaged, so projects follow the choices for every project.", row("project-harnesses", "Start over", "Every project then follows the defaults. You can undo it.", button("project-harnesses-reset", "Reset them", (cx) => v.do(cx, { type: "reset_project_harnesses" })))),
-    tab === RULES ? rules(v) : h ? [setUp(v, h), starts(v, h), HARNESSES[tab].accounts && accounts(v, h), projects(v, h)] : group(harnessName(tab), "", said("Looking for installed agents…")),
+    tab === RULES ? rules(v) : h ? [setUp(v, h), HARNESSES[tab].accounts && accounts(v, h), starts(v, h), projects(v, h)] : group(harnessName(tab), "", said("Looking for installed agents…")),
   ];
 }

@@ -1,6 +1,6 @@
 // The pieces the pages are written with. Each takes the ids it gives its controls: no two are alike.
 
-import { Button, Row, SegmentedControl, SettingRow, SettingsGroup, Stack, StatusPill, Switch, Tabs, Text } from "deckhand-ui";
+import { Button, Card, Icon, Row, SegmentedControl, SettingRow, SettingsGroup, Stack, StatusPill, Switch, Tabs, Text } from "deckhand-ui";
 
 /** What there is of a list with lists in it: a kit element takes only elements. */
 export const present = (list) => list.flat(Infinity).filter(Boolean);
@@ -15,7 +15,7 @@ export function sighted(id, dismiss, draw) {
   sought = { id, found: false, card: null, tabs: null, dismiss };
   const page = present(draw());
   const { card, tabs } = sought;
-  if (!card) return page;
+  if (!page.includes(card)) return page;
   const others = page.filter((one) => one !== card);
   others.splice(tabs && others[0] === tabs ? 1 : 0, 0, card);
   return others;
@@ -29,21 +29,87 @@ export function spot(id, element) {
   return Row.new().label("The setting you looked for").selected(true).on_click((_, cx) => void dismiss(cx)).child(Stack.new().flex_1().min_w_0().child(element));
 }
 
+/** A card, or another part of a page, that is made: it comes first when the setting looked for is in it. */
+export function whole(part) {
+  if (sought.found) sought.card ??= part;
+  return part;
+}
+
+/** What a page starts with, whatever is looked for on it: its tabs, or the cards that stand for them. */
+export const lead = (part) => (sought.tabs ??= part);
+
 /** Settings in one card. A row that does not apply is left out: `cond && row(...)`. */
 export function group(title, description, ...rows) {
-  const card = SettingsGroup.new(title).children(present(rows));
-  if (sought.found && !sought.card) sought.card = card;
+  const card = whole(SettingsGroup.new(title).children(present(rows)));
   return description ? card.description(description) : card;
 }
+
+/** A titled part of a page that is not a list of rows: cards to choose from, or numbers. */
+export const block = (title, description, ...children) =>
+  whole(
+    Stack.new()
+      .spacing("sm")
+      .child(Stack.new().spacing("xxs").child(Text.new(title).size("sm").weight("semibold").ink("secondary")).children(description ? [note(description)] : []))
+      .children(present(children)),
+  );
+
+/** Beside each other and as wide as each other; under each other where one would be less than `least` wide. */
+export const columns = (least, ...all) => Row.new().align("stretch").spacing("sm").flex_wrap().children(present(all).map((one) => Stack.new().flex_1().min_w(least).child(one)));
+
+/** One of a few things to choose from, as a card that says what it is. */
+export const option = (label, selected, choose, ...children) =>
+  Card.new()
+    .inset("xxs")
+    .flex_1()
+    .child(
+      Row.new()
+        .flex_1()
+        .align("start")
+        .spacing("sm")
+        .inset("sm")
+        .label(label)
+        .selected(selected)
+        .on_click((_, cx) => void choose(cx))
+        .children(present(children)),
+    );
+
+/** What a card is about, at its top: an icon, a name, how it is, a line about it, and what is done with it. */
+export const hero = (id, { icon, title, about = "", mono = false, state = null }, ...controls) =>
+  spot(
+    id,
+    Row.new()
+      .spacing("md")
+      .inset("lg", "md")
+      .child(Icon.new(icon).size("lg").ink("accent"))
+      .child(
+        Stack.new()
+          .flex_1()
+          .min_w_0()
+          .spacing("xxs")
+          .child(Row.new().spacing("sm").child(Text.new(title).size("lg").weight("semibold")).children(present([state && pill(state)])))
+          .children(about ? [Text.new(about).size("sm").ink("muted").mono(mono)] : []),
+      )
+      .children(present(controls)),
+  );
+
+/** A setting on one line: its name, what it is now when there is something to say of that, and its controls. */
+export const slim = (id, name, value, ...controls) =>
+  spot(
+    id,
+    Row.new()
+      .spacing("sm")
+      .inset("lg", "xs")
+      .child(value ? Text.new(name).w(120).flex_none() : Text.new(name).flex_1().min_w_0())
+      .children(value ? [value.flex_1().min_w_0()] : [])
+      .children(present(controls)),
+  );
 
 // A callback of the kit gives nothing back: what a page's own handler returns ends here, so none can hand the
 // runtime a promise.
 
 /** The parts of a page: `labels`, the one that is shown, and what shows another. */
 export function parts(id, labels, index, change) {
-  const tabs = Tabs.new(id, labels).index(index).on_select((index, cx) => void change(index, cx));
-  sought.tabs ??= tabs;
-  return tabs;
+  return lead(Tabs.new(id, labels).index(index).on_select((index, cx) => void change(index, cx)));
 }
 
 /** One setting: its name, what it does, and its control. */
@@ -55,12 +121,15 @@ export const row = (id, label, hint, control, error = "") =>
       .when(Boolean(error), (it) => it.error(error)),
   );
 
-export const button = (id, label, on, { variant = "secondary", disabled = false, loading = false } = {}) =>
+/** `tip`: what pointing at it says, for one whose words cannot say all of it. */
+export const button = (id, label, on, { variant = "secondary", disabled = false, loading = false, icon = "", tip = "" } = {}) =>
   Button.new(id)
     .label(label)
     .variant(/** @type {"secondary"} */ (variant))
     .disabled(disabled)
     .when(loading, (it) => it.loading(true))
+    .when(icon !== "", (it) => it.icon(icon))
+    .when(tip !== "", (it) => it.tooltip(tip))
     .on_click((_, cx) => void on(cx));
 
 export const beside = (...controls) => Row.new().align("center").justify("end").spacing("sm").children(present(controls));
@@ -81,6 +150,9 @@ export const pick = (id, choices, value, change, { again = false } = {}) =>
     });
 
 export const pill = ([tone, text]) => StatusPill.new(tone, text);
+
+/** What a thing is now, beside its name; `mono` for a path. */
+export const dim = (text, mono = false) => Text.new(text).size("sm").ink("muted").mono(mono);
 
 /** A sentence of its own in a card, or under one. */
 export const note = (text, ink = "muted") => Text.new(text).size("sm").ink(/** @type {"muted"} */ (ink)).wrap();

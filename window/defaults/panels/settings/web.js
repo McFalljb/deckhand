@@ -2,8 +2,8 @@
 
 import { InlineEditRow, Text } from "deckhand-ui";
 import { MACHINE_TONE, TABS, facts, plural, titled, when } from "./model.js";
-import { beside, button, group, line, note, parts, pill, row, said, spot, wide } from "./parts.js";
-import { setting } from "./switches.js";
+import { beside, button, group, hero, line, note, parts, pill, row, said, spot, whole, wide } from "./parts.js";
+import { control, setting } from "./switches.js";
 
 // ---- a browser ----
 
@@ -18,7 +18,7 @@ function pairing(v) {
       listening ? "Shows a code to type in the browser. It works once, for a short time." : "Turn web access on first.",
       beside(
         shown && button("web-pair-hide", "Hide code", (cx) => v.set(cx, { pairing: null }), { variant: "ghost" }),
-        button("web-pair-go", shown ? "New code" : "Show code", (cx) => v.do(cx, { type: "web_pair" }, (data, cx) => v.pair(cx, data)), { disabled: !listening }),
+        button("web-pair-go", shown ? "New code" : "Pair a device", (cx) => v.do(cx, { type: "web_pair" }, (data, cx) => v.pair(cx, data)), { disabled: !listening, variant: shown ? "secondary" : "primary" }),
       ),
     ),
     v.pairing?.over && said(v.pairing.over),
@@ -36,14 +36,16 @@ function pairing(v) {
 function browser(v) {
   const web = v.s.web ?? {};
   const devices = web.devices ?? [];
+  /** @type {["neutral" | "success" | "danger" | "info", string]} */
+  const state = !web.enabled ? ["neutral", "Off"] : web.failed ? ["danger", "Could not start"] : web.listening ? ["success", "Listening"] : ["info", "Starting…"];
   return [
     group(
-      "Web access",
-      "Use Deckhand from a phone or another computer.",
-      setting(v, "web_access"),
-      web.enabled && row("web-state", "Now", web.address ?? "", pill(web.failed ? ["danger", "Could not start"] : web.listening ? ["success", "Listening"] : ["info", "Starting…"])),
-      spot("web_listen", wide(InlineEditRow.new(v.edits.web_listen).on_save((address, cx) => void v.do(cx, { type: "set_web_listen", address: address.trim() })), note("Where it listens: an IP address and a port. Empty is 0.0.0.0:7433, every network this Mac is on."))),
+      "",
+      "",
+      hero("web_access", { icon: "globe", title: "Web access", about: (web.enabled && web.address) || "Use Deckhand from a phone or another computer.", mono: Boolean(web.enabled && web.address), state }, control(v, "web_access")),
       pairing(v),
+      spot("web_listen", wide(InlineEditRow.new(v.edits.web_listen).on_save((address, cx) => void v.do(cx, { type: "set_web_listen", address: address.trim() })), note("Where it listens: an IP address and a port. Empty is 0.0.0.0:7433, every network this Mac is on."))),
+      v.item("web_access").hint && said(v.item("web_access").hint),
     ),
     group(
       "Paired browsers",
@@ -114,8 +116,9 @@ function machineRow(v, machine) {
   const reconnects = next && next.type !== "machine_connect" && status !== "connecting";
   const quiet = /** @type {const} */ ({ variant: "ghost" });
   return [
-    row(id, name, facts(machine.target, machine.version && `Deckhand ${machine.version}`, machine.os, machine.arch, machine.why), pill([MACHINE_TONE[status] ?? "neutral", machine.label || titled(status)])),
+    hero(id, { icon: "network", title: name, about: facts(machine.target, machine.version && `Deckhand ${machine.version}`, machine.os, machine.arch), state: [MACHINE_TONE[status] ?? "neutral", machine.label || titled(status)] }),
     wide(
+      machine.why && note(machine.why),
       line(
         next && button(`${id}-next`, action || "Reconnect", (cx) => v.do(cx, next, () => next.type === "machine_login" && v.leave())),
         reconnects && button(`${id}-connect`, status === "online" ? "Reconnect" : "Connect", (cx) => v.do(cx, { type: "machine_connect", no }), quiet),
@@ -132,16 +135,17 @@ function machines(v) {
   const { enabled, items = [] } = v.s.machines ?? {};
   const off = enabled === false;
   return [
-    group("Other computers", "Work on another computer, from here.", setting(v, "remote_machines"), setting(v, "machines_reachable")),
     group(
       "Machines",
-      "",
+      "Work on another computer, from here.",
+      setting(v, "remote_machines"),
       off && spot("machines", said(`Machines are off, so Deckhand connects to none of them.${items.length > 0 ? ` ${plural(items.length, "machine")} stay${items.length === 1 ? "s" : ""} on the list, and ${items.length === 1 ? "comes" : "come"} back when you turn machines on above.` : " Turn them on above to add one."}`)),
       off && items.map(({ no, name, target }) => row(`machine-${no}`, name, target, pill(["neutral", "Off"]))),
       !off && items.length === 0 && spot("machines", said("No machines yet.")),
-      !off && items.map((machine, i) => (i === 0 ? machineRow(v, machine).map((one, at) => (at === 0 ? spot("machines", one) : one)) : machineRow(v, machine))),
-      row("machine_add", "Another machine", off ? "Turn machines on first." : "", button("machine-add", "Add machine…", (cx) => askMachine(v, cx), { disabled: off })),
+      row("machine_add", items.length > 0 ? "Another machine" : "Your first machine", off ? "Turn machines on first." : "Deckhand connects with your own ssh.", button("machine-add", "Add machine…", (cx) => askMachine(v, cx), { disabled: off, variant: "primary", icon: "plus" })),
     ),
+    !off && items.map((machine, i) => (i === 0 ? whole(spot("machines", group("", "", machineRow(v, machine)))) : group("", "", machineRow(v, machine)))),
+    group("The other way", "", setting(v, "machines_reachable")),
   ];
 }
 

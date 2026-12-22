@@ -1,12 +1,11 @@
 // The Dry Docks: one session's workspace made of folders from several places. A dialog over the work
-// with the docks there are and the templates, and beside them the form that makes one.
+// with the docks there are and the templates, and beside them the one that is chosen or the form of a new one.
 // `setUi({ dry_dock_open: true })` opens it, and so does the action `new_dry_dock`; closed, it draws nothing.
 
 import { View } from "gpui-kit";
-import {
-  Badge, Button, Card, ConfirmModal, Divider, EmptyState, FormModal, Icon, IconButton, Input, InputState, OverlayState, Row, ScrollArea, SearchInput, Section, SegmentedControl, Stack, StatusPill, Text,
-} from "deckhand-ui";
+import { Badge, Button, ConfirmModal, Icon, IconButton, Input, InputState, OverlayState, Row, SearchInput, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
+import { body, detail, frame, group, header, inside, railNote, railRow, railTitle, row, split, toolbar } from "../modals/chrome.js";
 import { count, follow, inner, send } from "../sidebar/act.js";
 import { matches, placesOf, projectRows, statusOf, titleOf } from "../sidebar/model.js";
 
@@ -65,8 +64,6 @@ export const aliasOf = (name) => name.replace(/[^\w.-]+/g, "-").replace(/^[.-]+/
 
 /** How many projects are offered at once: a search finds the others. */
 const OFFERED = 6;
-/** Its size: the columns scroll apart, so the docks stay while the form is filled in. */
-const [WIDTH, HEIGHT, LIST] = [940, 560, 400];
 
 /** A field, with what helps or what is wrong under it. */
 const field = (label, control, hint = "", problem = "") =>
@@ -111,7 +108,7 @@ export default class DryDocks extends View {
     this.recipe = null; // the template the new dock is from
     this.sending = false;
     this.asked = null; // the dock the core asks the user about, by name, and the docks there were
-    this.opened = ""; // the dock whose folders are shown
+    this.opened = ""; // the dock that is shown; none while it is the form
     this.adding = null; // the folder that is added to that one
   }
 
@@ -186,7 +183,7 @@ export default class DryDocks extends View {
     this.name.set_value(name);
     this.description.set_value(description);
     this.folders = resources.map((one) => this.folder(cx, one));
-    this.recipe = recipe;
+    Object.assign(this, { recipe, opened: "" });
     this.changed(cx);
   }
 
@@ -257,108 +254,90 @@ export default class DryDocks extends View {
     return StatusPill.new(...statusOf(first));
   }
 
-  dockCard(dock) {
-    const { id, name, resources = [] } = dock;
-    const sessions = (this.sessions.value ?? []).filter((s) => dock.project > 0 && s.project === dock.project && !s.home);
-    const opened = this.opened === id;
-    const live = resources.some((one) => one.live_write);
-    const [latest] = [...sessions].sort((a, b) => (b.shown_at ?? 0) - (a.shown_at ?? 0));
-    const toggle = (cx) => {
-      if (this.adding) this.release(this.adding);
-      this.adding = null;
-      this.opened = opened ? "" : id;
-      this.changed(cx);
-    };
-    const head = Row.new()
-      .spacing("sm")
-      .inset("sm")
-      .label(`${name}, ${count(resources.length, "folder")}`)
-      .on_click((_, cx) => toggle(cx))
-      .child(Icon.new(opened ? "chevron-down" : "chevron-right").size("sm").ink("muted"))
-      .child(Icon.new("dry-dock").ink("accent"))
-      .child(
-        Stack.new()
-          .flex_1()
-          .min_w_0()
-          .child(Text.new(name).weight("medium"))
-          .child(note(resources.map((one) => one.alias).join(" / ") || "No folders").size("xs")),
-      )
-      .when(live, (row) => row.child(Badge.new("Live").tone("warning")))
-      .child(this.status(dock, sessions))
-      .child(Button.new(`open-${id}`).label("Open").size("sm").on_click(inner((cx) => this.open(cx, dock, latest))));
-    return Card.new()
-      .inset("none")
-      .spacing("none")
-      .child(head)
-      .when(opened, (card) => card.child(this.dockDetail(dock, sessions, latest)));
+  /** Shows a dock, or the form with `""`. What was typed for another dock's next folder goes. */
+  choose(cx, id) {
+    if (this.opened === id) return;
+    if (this.adding) this.release(this.adding);
+    Object.assign(this, { adding: null, opened: id });
+    this.changed(cx);
   }
 
-  dockDetail(dock, sessions, latest) {
+  sessionsOf = (dock) => (this.sessions.value ?? []).filter((s) => dock.project > 0 && s.project === dock.project && !s.home);
+
+  dockRow(dock) {
+    const { id, name, resources = [] } = dock;
+    return railRow(
+      {
+        icon: "dry-dock",
+        name,
+        about: resources.map((one) => one.alias).join(" / ") || "No folders",
+        label: `${name}, ${count(resources.length, "folder")}`,
+        selected: this.opened === id,
+        go: (cx) => this.choose(cx, id),
+      },
+      this.status(dock, this.sessionsOf(dock)),
+    );
+  }
+
+  dockDetail(dock) {
     const { id, name, resources = [], root } = dock;
+    const sessions = this.sessionsOf(dock);
+    const [latest] = [...sessions].sort((a, b) => (b.shown_at ?? 0) - (a.shown_at ?? 0));
     const template = resources.map(resource);
     const whole = resources.length > 0 && resources.every((one) => one.source);
-    const tool = (key, icon, label, act, off = false) => Button.new(`${key}-${id}`).label(label).icon(icon).size("sm").variant("ghost").disabled(off).on_click((_, cx) => act(cx));
-    return Stack.new()
-      .spacing("sm")
-      .inset("md", "sm")
-      .children(resources.map((one) => this.resourceRow(dock, one, latest)))
-      .children(
-        sessions.map((s) =>
-          Row.new()
-            .spacing("sm")
-            .child(Icon.new("square-terminal").size("sm").ink("muted"))
-            .child(Text.new(titleOf(s)).size("sm").flex_1())
-            .child(StatusPill.new(...statusOf(s)))
-            .child(Button.new(`stop-${id}-${s.id}`).label("Stop").size("sm").on_click(() => void send({ type: "close_session", session: s.id }))),
-        ),
-      )
-      .child(
-        Row.new()
-          .flex_wrap()
-          .spacing("xxs")
-          .child(tool("add", "plus", "Add a folder", (cx) => this.set(cx, { adding: this.adding ?? this.folder(cx) }), this.adding !== null || resources.length >= MOST))
-          .child(tool("duplicate", "copy", "Duplicate", (cx) => this.startFrom(cx, { name: `${name} copy`, resources }), !whole))
-          .child(tool("template", "layout-dashboard", "Save as template", () => void this.saveTemplate(name, "", template), !whole))
-          .child(tool("reveal", "folder-open", "Reveal", () => void send({ type: "reveal_in_finder", path: root }), !root)),
-      )
-      .when(this.adding !== null, (it) => it.child(this.addFields(dock)));
+    const tool = (key, icon, label, act, off = false) => Button.new(`${key}-${id}`).label(label).icon(icon).size("sm").disabled(off).on_click((_, cx) => act(cx));
+    return detail(
+      header(
+        { id: "docks", icon: "dry-dock", title: name, about: root ?? "", close: (cx) => this.leave(cx, () => {}) },
+        resources.some((one) => one.live_write) && Badge.new("Live").tone("warning"),
+        Button.new(`open-${id}`).label("Open").icon("arrow-right").variant("primary").on_click((_, cx) => this.open(cx, dock, latest)),
+      ),
+      toolbar(
+        tool("add", "plus", "Add a folder", (cx) => this.set(cx, { adding: this.adding ?? this.folder(cx) }), this.adding !== null || resources.length >= MOST),
+        tool("duplicate", "copy", "Duplicate", (cx) => this.startFrom(cx, { name: `${name} copy`, resources }), !whole),
+        tool("template", "layout-dashboard", "Save as template", () => void this.saveTemplate(name, "", template), !whole),
+        tool("reveal", "folder-open", "Reveal", () => void send({ type: "reveal_in_finder", path: root }), !root),
+      ),
+      body("dock", [
+        this.adding !== null && this.addFields(dock),
+        group("Folders", resources.length, resources.length === 0 && inside(note("No folders yet.")), resources.map((one) => this.resourceRow(dock, one, latest))),
+        sessions.length > 0 &&
+          group(
+            "Sessions",
+            sessions.length,
+            sessions.map((s) => row({ icon: Icon.new("square-terminal").ink("muted"), name: titleOf(s) }, StatusPill.new(...statusOf(s)), Button.new(`stop-${id}-${s.id}`).label("Stop").size("sm").on_click(() => void send({ type: "close_session", session: s.id })))),
+          ),
+      ]),
+    );
   }
 
   resourceRow(dock, { alias, method, branch, source, mount, live_write, live_write_warning }, latest) {
     return Stack.new()
-      .spacing("xxs")
       .child(
-        Row.new()
-          .spacing("xs")
-          .child(Icon.new(hasBranch(method) ? "worktree" : "folder").size("sm").ink("muted"))
-          .child(Text.new(`${alias}/`).weight("medium").flex_none())
-          .child(Badge.new(methodName(method)).tone(live_write ? "warning" : "neutral"))
-          .child(Text.new(branch ?? "").size("sm").ink("secondary").mono().flex_1())
-          .when(hasBranch(method) && !!mount && !!latest, (row) =>
-            // the core merges nothing itself: a folder's changes are committed and taken over from there
-            row.child(
-              Button.new(`changes-${dock.id}-${alias}`)
-                .label("Changes")
-                .size("sm")
-                .variant("ghost")
-                .on_click((_, cx) =>
-                  this.leave(cx, () => {
-                    void send({ type: "changes_open", session: latest.id, path: mount });
-                    void send({ type: "focus_session", session: latest.id });
-                  }),
-                ),
-            ),
-          )
-          .child(
-            Button.new(`remove-${dock.id}-${alias}`)
-              .label(method === "symlink" ? "Unlink" : "Discard")
+        row(
+          { icon: Icon.new(hasBranch(method) ? "worktree" : "folder").ink("muted"), name: `${alias}/`, about: source },
+          !!branch && Text.new(branch).size("sm").ink("secondary").mono(),
+          Badge.new(methodName(method)).tone(live_write ? "warning" : "neutral"),
+          // the core merges nothing itself: a folder's changes are committed and taken over from there
+          hasBranch(method) &&
+            !!mount &&
+            !!latest &&
+            Button.new(`changes-${dock.id}-${alias}`)
+              .label("Changes")
               .size("sm")
-              .variant("ghost")
-              .on_click(() => void send({ type: "dry_dock_remove_resource", dock_id: dock.id, alias })),
-          ),
+              .on_click((_, cx) =>
+                this.leave(cx, () => {
+                  void send({ type: "changes_open", session: latest.id, path: mount });
+                  void send({ type: "focus_session", session: latest.id });
+                }),
+              ),
+          Button.new(`remove-${dock.id}-${alias}`)
+            .label(method === "symlink" ? "Unlink" : "Discard")
+            .size("sm")
+            .on_click(() => void send({ type: "dry_dock_remove_resource", dock_id: dock.id, alias })),
+        ),
       )
-      .when(!!source, (it) => it.child(note(source).size("xs").mono()))
-      .when(!!live_write, (it) => it.child(Text.new(live_write_warning || EXPLAINED[method]).size("xs").ink("warning").wrap()));
+      .when(!!live_write, (it) => it.child(Row.new().inset("lg", "xs").child(Text.new(live_write_warning || EXPLAINED[method]).size("sm").ink("warning").wrap())));
   }
 
   /** A folder is in its dock: its draft goes, unless another is in its place or it is of another folder by now. */
@@ -385,14 +364,17 @@ export default class DryDocks extends View {
         cx.notify();
       });
     };
-    return Stack.new()
-      .spacing("sm")
-      .child(this.fields(draft, given.alias || given.source ? problem : "", (cx) => {
-        this.release(this.adding);
-        this.adding = null;
-        this.changed(cx);
-      }))
-      .child(Row.new().justify("end").child(Button.new(`add-folder-${id}`).label("Add folder").disabled(problem !== "").on_click(add)));
+    const drop = (cx) => {
+      this.release(this.adding);
+      this.adding = null;
+      this.changed(cx);
+    };
+    return group(
+      "Add a folder",
+      0,
+      this.fields(draft, given.alias || given.source ? problem : "", drop),
+      inside(Row.new().justify("end").child(Button.new(`add-folder-${id}`).label("Add folder").size("sm").disabled(problem !== "").on_click(add))),
+    );
   }
 
   // ---- templates ----
@@ -404,12 +386,17 @@ export default class DryDocks extends View {
 
   recipeRow(recipe) {
     const { id, name, description, resources = [] } = recipe;
-    return Row.new()
-      .spacing("sm")
-      .child(Icon.new("layout-dashboard").ink("muted"))
-      .child(Stack.new().flex_1().min_w_0().child(Text.new(name).weight("medium")).child(note(description || resources.map((one) => one.alias).join(" / ")).size("xs")))
-      .child(Button.new(`use-${id}`).label("Use").size("sm").on_click((_, cx) => this.startFrom(cx, recipe, id)))
-      .child(IconButton.new(`forget-${id}`, "delete", `Delete the template ${name}`).size("sm").on_click(() => void this.forget(id)));
+    return railRow(
+      {
+        icon: "layout-dashboard",
+        name,
+        about: description || resources.map((one) => one.alias).join(" / "),
+        label: `Use the template ${name}`,
+        selected: this.opened === "" && this.recipe === id,
+        go: (cx) => this.startFrom(cx, recipe, id),
+      },
+      IconButton.new(`forget-${id}`, "delete", `Delete the template ${name}`).size("sm").on_click(inner(() => void this.forget(id))),
+    );
   }
 
   // ---- the form ----
@@ -417,26 +404,22 @@ export default class DryDocks extends View {
   /** One folder: what it is called in the dock, how it gets there and from where. */
   fields(folder, problem, drop) {
     const { id, method } = folder;
-    return Card.new()
-      .spacing("sm")
-      .child(
-        Row.new()
-          .spacing("sm")
-          .child(Input.new(folder.alias).label("Name in the dock").invalid(problem !== "").flex_1().min_w_0())
-          .child(IconButton.new(`drop-${id}`, "close", "Leave this folder out").on_click((_, cx) => drop(cx))),
-      )
-      .child(Input.new(folder.source).label("Folder").prefix(Icon.new("folder").size("sm").ink("muted")))
-      .child(
-        SegmentedControl.new(`method-${id}`, METHOD_NAMES)
-          .index(METHODS.indexOf(method))
-          .on_select((index, cx) => {
-            folder.method = METHODS[index];
-            this.changed(cx);
-          }),
-      )
-      .when(hasBranch(method), (card) => card.child(Input.new(folder.branch).label("Branch").prefix(Icon.new("worktree").size("sm").ink("muted"))))
-      .child(Text.new(EXPLAINED[method]).size("sm").ink(isLive(method) ? "warning" : "muted").wrap())
-      .when(problem !== "", (card) => card.child(Text.new(problem).size("sm").ink("danger").wrap()));
+    return inside(
+      Row.new()
+        .spacing("sm")
+        .child(Input.new(folder.alias).label("Name in the dock").invalid(problem !== "").flex_1().min_w_0())
+        .child(IconButton.new(`drop-${id}`, "close", "Leave this folder out").on_click((_, cx) => drop(cx))),
+      Input.new(folder.source).label("Folder").prefix(Icon.new("folder").size("sm").ink("muted")),
+      SegmentedControl.new(`method-${id}`, METHOD_NAMES)
+        .index(METHODS.indexOf(method))
+        .on_select((index, cx) => {
+          folder.method = METHODS[index];
+          this.changed(cx);
+        }),
+      hasBranch(method) && Input.new(folder.branch).label("Branch").prefix(Icon.new("worktree").size("sm").ink("muted")),
+      Text.new(EXPLAINED[method]).size("sm").ink(isLive(method) ? "warning" : "muted").wrap(),
+      problem !== "" && Text.new(problem).size("sm").ink("danger").wrap(),
+    );
   }
 
   /** The projects a folder can come from, those with a session first. */
@@ -447,49 +430,51 @@ export default class DryDocks extends View {
     return rows.filter(({ project, dock }) => project.cwd && !project.missing && !dock && !taken.has(project.cwd)).slice(0, OFFERED);
   }
 
-  form(problems) {
+  form({ hint, problems }, denied) {
     const offers = this.offers();
     const full = this.folders.length >= MOST;
-    return Section.new("New Dry Dock")
-      .spacing("md")
-      .child(field("Name", Input.new(this.name).label("Name").size("lg"), "One session starts in it, with all of its folders."))
-      .child(field("Description", Input.new(this.description).label("Description").size("lg"), "Kept with a template."))
-      .children(this.folders.map((one, i) => this.fields(one, text(one.alias) || text(one.source) ? problems[i] : "", (cx) => this.dropFolder(cx, one))))
-      .child(
-        Stack.new()
-          .spacing("xs")
-          .child(
+    const missing = this.asked ? "Answer Deckhand's question to create it." : denied ? "Docks are made at the host itself." : hint;
+    return detail(
+      header(
+        {
+          id: "docks",
+          icon: "dry-dock",
+          title: "New Dry Dock",
+          about: "One session, folders from several places.",
+          close: (cx) => this.leave(cx, () => {}),
+        },
+        Button.new("save-template")
+          .label("Save as template")
+          .variant("ghost")
+          .disabled(hint !== "")
+          .on_click(() => void this.saveTemplate(text(this.name), text(this.description), this.folders.map((one) => resource(this.given(one))))),
+        Button.new("create-dock").label("Create & open").variant("primary").disabled(hint !== "" || denied).loading(this.sending).on_click((_, cx) => this.create(cx)),
+      ),
+      body("new-dock", [
+        missing !== "" && note(missing).wrap(),
+        group("About", 0, inside(field("Name", Input.new(this.name).label("Name")), field("Description", Input.new(this.description).label("Description"), "Kept with a template."))),
+        this.folders.length > 0 && group("Folders", this.folders.length, this.folders.map((one, i) => this.fields(one, text(one.alias) || text(one.source) ? problems[i] : "", (cx) => this.dropFolder(cx, one)))),
+        group(
+          "Add folders",
+          0,
+          inside(
             Row.new()
               .spacing("sm")
-              .child(Text.new("Add folders").weight("medium").flex_1())
-              .child(Button.new("other-folder").label("Another folder").icon("plus").size("sm").disabled(full).on_click((_, cx) => this.addFolder(cx)))
-              .child(
-                Button.new("save-template")
-                  .label("Save as template")
-                  .size("sm")
-                  .variant("ghost")
-                  .disabled(setupProblems(text(this.name), this.folders.map(this.given)).hint !== "")
-                  .on_click(() => void this.saveTemplate(text(this.name), text(this.description), this.folders.map((one) => resource(this.given(one))))),
-              ),
-          )
-          .child(SearchInput.new(this.offer).label("Find a project"))
-          .children(
-            offers.map(({ project, name, sessions }) =>
-              Row.new()
-                .spacing("sm")
-                .inset("sm", "xs")
-                .label(`Add ${name}`)
-                .disabled(full)
-                .on_click((_, cx) => this.addFolder(cx, { alias: aliasOf(name), source: project.cwd, method: project.repo === false ? "copy" : "clone" }))
-                .child(Icon.new("folder").ink("muted"))
-                .child(Text.new(name).flex_none())
-                .child(note(project.cwd).size("xs").flex_1())
-                .when(sessions.length > 0, (row) => row.child(Badge.new("Open")))
-                .child(Icon.new("plus").size("sm").ink("muted")),
+              .child(SearchInput.new(this.offer).label("Find a project").flex_1())
+              .child(Button.new("other-folder").label("Another folder").icon("plus").size("sm").disabled(full).on_click((_, cx) => this.addFolder(cx))),
+          ),
+          offers.map(({ project, name, sessions }) =>
+            row(
+              { icon: Icon.new("folder").ink("muted"), name, about: project.cwd, label: `Add ${name}`, disabled: full, go: (cx) => this.addFolder(cx, { alias: aliasOf(name), source: project.cwd, method: project.repo === false ? "copy" : "clone" }) },
+              sessions.length > 0 && Badge.new("Open"),
+              Icon.new("plus").size("sm").ink("muted"),
             ),
-          )
-          .when(offers.length === 0, (it) => it.child(note(text(this.offer) ? "No project has these words." : "No other project on this machine."))),
-      );
+          ),
+          offers.length === 0 && inside(note(text(this.offer) ? "No project has these words." : "No other project on this machine.")),
+        ),
+        note("Not a sandbox: an agent in a dock can still reach the rest of this Mac.").wrap(),
+      ]),
+    );
   }
 
   render() {
@@ -499,44 +484,25 @@ export default class DryDocks extends View {
     const query = text(this.find);
     const found = (one) => matches(query, one.name, one.description, ...(one.resources ?? []).flatMap((each) => [each.alias, each.method, each.branch, each.source]));
     const [shownDocks, shownRecipes] = [docks.filter(found), recipes.filter(found)];
-    const { hint, problems } = setupProblems(text(this.name), this.folders.map(this.given));
+    const chosen = docks.find((dock) => dock.id === this.opened); // one that is gone leaves the form
+    const problems = setupProblems(text(this.name), this.folders.map(this.given));
     const denied = this.allowed.value?.add_project === false;
-    const list = Stack.new()
-      .spacing("lg")
-      .when(docks.length + recipes.length > 3, (list) => list.child(SearchInput.new(this.find).label("Find a dock")))
-      .child(
-        Section.new("Docks")
-          .count(shownDocks.length)
-          .spacing("sm")
-          .children(shownDocks.map((dock) => this.dockCard(dock)))
-          .when(shownDocks.length === 0, (section) =>
-            section.child(
-              Stack.new()
-                .h(130)
-                .flex_none()
-                .child(EmptyState.new(query ? "No matching docks" : "No Dry Docks yet").icon("dry-dock").description(query ? "Try another word." : "Name one here and choose its folders.")),
-            ),
-          ),
-      )
-      .when(shownRecipes.length > 0, (list) => list.child(Section.new("Templates").count(shownRecipes.length).spacing("sm").children(shownRecipes.map((recipe) => this.recipeRow(recipe)))));
-    const modal = FormModal.new(this.modal, "Dry Docks")
-      .description("One session, with folders from several places. Not a sandbox: an agent can still reach the rest.")
-      .width(WIDTH)
-      .submit_label("Create & open")
-      .submit_disabled(hint !== "" || denied)
+    const list = split("docks", this.find);
+    const left = [
+      railRow({ icon: "plus", name: "New Dry Dock", selected: !chosen && !this.recipe, go: (cx) => this.choose(cx, "") }),
+      railTitle("Docks"),
+      ...shownDocks.map((dock) => this.dockRow(dock)),
+      shownDocks.length === 0 && railNote(query ? "No matching docks." : "No Dry Docks yet."),
+      shownRecipes.length > 0 && railTitle("Templates"),
+      ...shownRecipes.map((recipe) => this.recipeRow(recipe)),
+    ];
+    for (const one of left) if (one) list.row(one);
+    const modal = frame(this.modal, "Dry Docks", "split")
+      .submit_disabled(!!chosen || problems.hint !== "" || denied)
       .submitting(this.sending)
-      .footer_action(note(this.asked ? "Answer Deckhand's question to create it." : denied ? "Docks are made at the host itself." : hint))
-      .on_submit((cx) => this.create(cx))
+      .on_submit((cx) => this.create(cx)) // Enter in the form
       .on_close((_, cx) => this.closed(cx))
-      .child(
-        Row.new()
-          .align("stretch")
-          .spacing("lg")
-          .h(HEIGHT)
-          .child(Stack.new().w(LIST).flex_none().min_h_0().child(ScrollArea.new("docks").child(list)))
-          .child(Divider.new().vertical())
-          .child(Stack.new().flex_1().min_w_0().min_h_0().child(ScrollArea.new("new-dock").child(this.form(problems)))),
-      );
+      .child(list.detail(chosen ? this.dockDetail(chosen) : this.form(problems, denied)));
     return Stack.new()
       .child(modal)
       .child(

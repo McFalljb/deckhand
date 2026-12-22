@@ -2,13 +2,15 @@
 // its place, and the project's own files; what a harness reads of these, in its order; and its own files that
 // Deckhand could keep instead.
 
-import { Text } from "deckhand-ui";
+import { Badge, Card, Icon, Row, Stack, Text } from "deckhand-ui";
 import { toast } from "deckhand";
 import { openFile } from "./files.js";
-import { HARNESSES, facts, harnessName, titled } from "./model.js";
-import { beside, button, group, line, note, pill, row, said, spot, wide } from "./parts.js";
+import { HARNESSES, facts, harnessName, plural, titled } from "./model.js";
+import { beside, button, dim, group, line, note, pill, row, said, slim, spot, wide } from "./parts.js";
 
 const HOW = [["inherit", "Only the shared ones"], ["append", "The shared ones, then its own"], ["replace", "Only its own"]];
+/** How a harness's own layer goes with the shared one, in a word. @type {Record<string, ["neutral" | "info" | "warning", string]>} */
+const MODES = { inherit: ["neutral", "Inherit"], append: ["info", "Append"], replace: ["warning", "Replace"] };
 
 /** Opens the instructions as they are now: the file may have changed since it was last read. */
 function editInstructions(v, cx, target) {
@@ -110,30 +112,61 @@ function planRows(v, harness) {
 /** Whether a harness is told to read only its own instructions, and has none. */
 const isBare = (v, harness, mode) => mode === "replace" && (v.plans.value ?? []).some((one) => one.harness === harness && !one.layers?.some(({ kind, bytes }) => kind === "harness_addition" && bytes > 0));
 
-/** What a harness gets, what it adds, and how to change either. */
-function harnessRows(v, harness) {
-  const mode = v.s.harnesses?.find((one) => one.id === harness)?.instruction_mode;
-  return [
-    row(
-      `instructions-${harness}`,
-      harnessName(harness),
-      HOW.find(([own]) => own === mode)?.[1],
-      beside(
-        isBare(v, harness, mode) && pill(["warning", "Gets no rules"]),
-        button(`instructions-${harness}-plan`, "What it gets", (cx) => readPlan(v, cx, harness), { variant: "ghost" }),
-        button(`instructions-${harness}-edit`, "Edit…", (cx) => editInstructions(v, cx, harness)),
-      ),
-    ),
-    planRows(v, harness),
-  ];
+const modeOf = (v, harness) => v.s.harnesses?.find((one) => one.id === harness)?.instruction_mode ?? "inherit";
+
+/** What a harness adds to the shared ones, on a line, and the way to change it. */
+function layer(v, harness) {
+  const mode = modeOf(v, harness);
+  const [tone, word] = MODES[mode] ?? ["neutral", titled(mode)];
+  return slim(
+    `instructions-${harness}`,
+    harnessName(harness),
+    dim(HOW.find(([own]) => own === mode)?.[1] ?? ""),
+    isBare(v, harness, mode) && pill(["warning", "Gets no rules"]),
+    Badge.new(word).tone(tone),
+    button(`instructions-${harness}-edit`, "Edit…", (cx) => editInstructions(v, cx, harness), { variant: "ghost" }),
+  );
 }
 
+/** The layers in the order they are read, and what each has now. */
+function pipeline(v) {
+  const own = Object.keys(HARNESSES).filter((harness) => modeOf(v, harness) !== "inherit").length;
+  const files = v.planTarget.id > 0 ? (v.files.value ?? []).filter(({ present }) => present) : [];
+  const steps = [
+    ["Shared", "Every agent reads it"],
+    ["Harness", own > 0 ? `${plural(own, "agent")} ${own === 1 ? "has" : "have"} more` : "None has its own"],
+    ["Project", files.length > 0 ? files.map(({ name }) => name).join(", ") : v.planTarget.id > 0 ? "No files yet" : "No project on screen"],
+  ];
+  return Card.new().child(
+    Row.new()
+      .spacing("md")
+      .children(
+        steps.flatMap(([name, about], i) => [
+          ...(i > 0 ? [Icon.new("arrow-right").ink("muted")] : []),
+          Row.new().flex_1().min_w_0().spacing("sm").child(Badge.new(String(i + 1)).tone("accent")).child(Stack.new().flex_1().min_w_0().child(Text.new(name).weight("medium")).child(dim(about))),
+        ]),
+      ),
+  );
+}
+
+/** What an agent ends up with, once one is asked for. */
+const preview = (v) =>
+  group(
+    "Preview effective instructions",
+    v.planTarget.id > 0 ? `All of it together, as an agent gets it in ${v.planTarget.name}.` : "All of it together, as an agent gets it.",
+    spot(
+      "instructions-order",
+      wide(line(Object.entries(HARNESSES).map(([harness, { name, icon }]) => button(`instructions-${harness}-plan`, name, (cx) => readPlan(v, cx, harness), { icon, variant: v.planned?.harness === harness ? "subtle" : "secondary" })))),
+    ),
+    Object.keys(HARNESSES).map((harness) => planRows(v, harness)),
+  );
+
 /** The project's own files, which the agents find there by themselves. */
-export function projectFiles(v, id) {
+export function projectFiles(v, id, step = "") {
   const { id: here, name } = v.planTarget;
   const files = here > 0 ? (v.files.value ?? []) : [];
   return group(
-    here > 0 ? `In ${name}` : "In a project",
+    `${step}${here > 0 ? `Files in ${name}` : "The project's files"}`,
     "Kept in the project's folder, for everyone who works in it.",
     files.length === 0 && spot(id, said(here > 0 ? "Its files can be opened only at the Mac that Deckhand runs on." : "Open a session of a project to see its AGENTS.md and CLAUDE.md.")),
     files.map(({ name, present, path, dirty, reason }, i) => {
@@ -152,11 +185,9 @@ export function projectFiles(v, id) {
 }
 
 export const instructions = (v) => [
-  group("Shared", "Every agent reads this first.", row("instructions-global", "Shared instructions", "Kept by Deckhand, and sent to each agent as it takes them.", button("instructions-global-edit", "Edit…", (cx) => editInstructions(v, cx, "global")))),
-  group(
-    "Each harness",
-    v.planTarget.id > 0 ? `What it gets is what it reads in ${v.planTarget.name}.` : "",
-    Object.keys(HARNESSES).map((harness, i) => (i === 0 ? harnessRows(v, harness).map((one, at) => (at === 0 ? spot("instructions-own", spot("instructions-order", one)) : one)) : harnessRows(v, harness))),
-  ),
-  projectFiles(v, "instructions-project"),
+  pipeline(v),
+  group("1. Shared with every agent", "", row("instructions-global", "Shared instructions", "Read first. Kept by Deckhand, and sent to each agent as it takes them.", button("instructions-global-edit", "Edit…", (cx) => editInstructions(v, cx, "global")))),
+  group("2. Each agent's own", "What it reads besides the shared ones, or in their place.", Object.keys(HARNESSES).map((harness, i) => (i === 0 ? spot("instructions-own", layer(v, harness)) : layer(v, harness)))),
+  projectFiles(v, "instructions-project", "3. "),
+  preview(v),
 ];

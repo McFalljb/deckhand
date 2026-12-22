@@ -10,10 +10,10 @@ export const PAGES = [
   ["alerts", "Notifications, Keys & Updates", "bell", "bell sound macos dock keyboard version download", "Workspace"],
   ["harnesses", "Harnesses", "bot", "agents pi claude code codex antigravity copilot accounts", "Agents"],
   ["instructions", "Instructions", "book-open", "agents.md claude.md rules prompt", "Agents"],
-  ["tools", "Tool Library", "wrench", "skills mcp servers plugins extensions subagents crew mods setups", "Agents"],
-  ["project", "Project Settings", "folder-cog", "this project overrides environment", "Agents"],
-  ["atlas", "Atlas & Jobs", "sparkles", "memory schedule cost limits", "System"],
-  ["safety", "Safety & Agent Access", "shield", "permission strict balanced free confirm grants undo", "System"],
+  ["tools", "Tool Library", "layout-dashboard", "skills mcp servers plugins extensions subagents crew mods setups", "Agents"],
+  ["project", "Project Settings", "folder-open", "this project overrides environment", "Agents"],
+  ["atlas", "Atlas & Jobs", "deckhand", "memory schedule cost limits", "System"],
+  ["safety", "Safety & Agent Access", "circle-user", "permission strict balanced free confirm grants undo", "System"],
   ["web", "Web & Machines", "globe", "browser phone pair ssh remote hub", "System"],
 ];
 export const GROUPS = ["Workspace", "Agents", "System"];
@@ -71,6 +71,7 @@ export const MORE = [
   ["inspector-reset", "layout", "Reset Inspector", "right panel default"],
   ["layout-reset", "layout", "Reset layout", "columns default"],
   ["kit-gallery", "layout", "Kit Gallery", "components"],
+  ["ui-reset", "layout", "Back to the shipped layout and keys", "emergency reset shortcut recover"],
   ["panel-problems", "layout", "Panel problems", "error reload customization"],
   ["perf", "layout", "Frontend performance", "telemetry speed slow frame render panel command"],
   ["file-pi-settings", "sessions", "Edit pi's settings.json", "configuration global"],
@@ -297,7 +298,12 @@ export function globalChoice(h, field) {
 /** The name a project goes by. */
 export const nameOf = (project) => project?.label || project?.display || project?.name || "";
 
-/** Four themes there are; what was saved under a name from before is one of them (`window/crates/deckhand-kit/src/theme.rs`). */
-export const LOOKS = [["standard", "Standard"], ["deckhand", "Deckhand Signature"], ["ghostty", "Ghostty"], ["warm", "Warm"]];
+/** Four themes there are, with what `themes/*.json` says of each; what was saved under a name from before is one of them (`window/crates/deckhand-kit/src/theme.rs`). */
+export const LOOKS = [
+  ["deckhand", "Deckhand Signature", "Slate ink with warm brass and crisp teal, layered like a chart table."],
+  ["standard", "Standard", "Neutral graphite and slate with a sharp blue accent."],
+  ["ghostty", "Ghostty", "Terminal-native obsidian and paper with vivid ANSI accents."],
+  ["warm", "Warm", "Espresso and paper stone with terracotta and amber, tuned for low glare."],
+];
 const FORMER = { graphite: "standard", study06: "deckhand" };
 export const lookNow = (theme = "") => FORMER[theme] ?? theme;

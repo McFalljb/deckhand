@@ -1,11 +1,12 @@
 // The notifications: what agents and jobs finished, and what they need. One leads to where it is from.
 
-import { Button, EmptyState, FormModal, IconButton, OverlayState, Row, ScrollArea, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
+import { Button, IconButton, OverlayState, SegmentedControl, StatusPill } from "deckhand-ui";
 import { run, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { inner, send } from "../sidebar/act.js";
 import { ago } from "../sidebar/model.js";
-import { focusOn, note, words } from "./parts.js";
+import { body, empty, frame, group, header, more, page, row, toolbar } from "./chrome.js";
+import { focusOn, words } from "./parts.js";
 
 /** `Notice_Kind` of src/core/notify.odin. @type {Record<string, [import("./parts.js").Tone, string]>} */
 const KINDS = {
@@ -59,64 +60,39 @@ export class Notifications {
       if (!read) markRead(id);
       if (to) this.host.leave("notifications", to);
     };
-    return Row.new()
-      .spacing("sm")
-      .inset("sm", "xs")
-      .label(words(title || kind, kind, !read && "unread"))
-      .when(!!to || !read, (row) => row.on_click(go))
-      .child(
-        Stack.new()
-          .flex_1()
-          .min_w_0()
-          .child(Text.new(title || kind).weight(read ? "normal" : "medium").ink(read ? "secondary" : "primary"))
-          .child(note(words(place, ago(at))).size("xs")),
-      )
-      .child(StatusPill.new(tone, kind))
-      .when(!read, (row) => row.child(IconButton.new(`notice-read-${id}`, "check", "Mark as read").size("sm").on_click(inner(() => markRead(id)))));
+    return row(
+      { name: title || kind, about: words(place, ago(at)), label: words(title || kind, kind, !read && "unread"), strong: !read, quiet: read, go: to || !read ? go : null },
+      StatusPill.new(tone, kind),
+      !read && IconButton.new(`notice-read-${id}`, "check", "Mark as read").size("sm").on_click(inner(() => markRead(id))),
+    );
   }
 
-  draw() {
+  draw(cx) {
     const { items = [], count } = this.state.value;
     const shown = this.unread ? items.filter((one) => !one.read) : items;
     const none = this.unread && items.length > 0 ? ["Nothing unread", "All has been read."] : ["No notifications", "What agents and jobs finish, and what they need, is listed here."];
-    return FormModal.new(this.modal, "Notifications")
-      .width(720)
-      .submit_label("Mark all read")
-      .submit_disabled(count === 0)
-      .on_submit(() => void send({ type: "notifications_mark_read", all: true }))
-      .footer_action(Button.new("notices-clear").label("Clear").size("lg").variant("ghost").disabled(items.length === 0).on_click(() => void send({ type: "notifications_clear" })))
-      .child(
-        Stack.new()
-          .h(480)
-          .spacing("md")
-          .child(
-            Row.new()
-              .flex_none()
-              .child(
-                SegmentedControl.new("notices-filter", ["All", count > 0 ? `Unread (${count})` : "Unread"])
-                  .index(this.unread ? 1 : 0)
-                  .on_select((index, cx) => {
-                    Object.assign(this, { unread: index === 1, limit: PAGE });
-                    cx.notify();
-                  }),
-              ),
-          )
-          .child(
-            ScrollArea.new("notices").child(
-              Stack.new()
-                .spacing("xxs")
-                .children(shown.slice(0, this.limit).map((one) => this.row(one)))
-                .when(shown.length > this.limit, (list) =>
-                  list.child(
-                    Button.new("notices-more").label(`Show more (${shown.length - this.limit})`).size("sm").variant("ghost").on_click((_, cx) => {
-                      this.limit += PAGE;
-                      cx.notify();
-                    }),
-                  ),
-                )
-                .when(shown.length === 0, (list) => list.child(Stack.new().h(280).flex_none().child(EmptyState.new(none[0]).icon("bell").description(none[1])))),
-            ),
-          ),
-      );
+    return frame(this.modal, "Notifications", "feed").child(
+      page(
+        cx,
+        header(
+          { id: "notifications", icon: "bell", title: "Notifications", about: "What agents and jobs finish, and what they need.", count, close: () => this.host.end("notifications") },
+          Button.new("notices-clear").label("Clear").variant("ghost").disabled(items.length === 0).on_click(() => void send({ type: "notifications_clear" })),
+          Button.new("notices-read-all").label("Mark all read").icon("check").variant("primary").disabled(count === 0).on_click(() => void send({ type: "notifications_mark_read", all: true })),
+        ),
+        toolbar(
+          SegmentedControl.new("notices-filter", ["All", count > 0 ? `Unread (${count})` : "Unread"])
+            .index(this.unread ? 1 : 0)
+            .on_select((index, cx) => {
+              Object.assign(this, { unread: index === 1, limit: PAGE });
+              cx.notify();
+            }),
+        ),
+        body("notices", [
+          shown.length > 0 && group("", 0, shown.slice(0, this.limit).map((one) => this.row(one))),
+          more("notices-more", shown.length - this.limit, () => (this.limit += PAGE)),
+          shown.length === 0 && empty("bell", none[0], none[1]),
+        ]),
+      ),
+    );
   }
 }

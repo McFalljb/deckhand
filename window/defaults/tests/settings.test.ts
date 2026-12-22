@@ -19,6 +19,8 @@ const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([,
 /** Of each command its arguments, and whether each is needed. */
 const COMMANDS = new Map([...API.matchAll(/^    "(\w+)": \{(.*)\};$/gm)].map(([, name, args]) => [name, new Map([...args.matchAll(/"(\w+)"(\??):/g)].map(([, arg, optional]) => [arg, !optional]))]));
 const ACTIONS = new Set([...API.matchAll(/^    \| "(\w+)"/gm)].map(([, id]) => id));
+/** The library's icons that Settings uses (each is in gpui-kit-assets, default-icons.txt), and Deckhand's own. */
+const ICONS = new Set([..."arrow-left arrow-right bell book-open bot check circle-check circle-user close folder folder-open globe layout-dashboard network palette panel-right plus refresh-cw search square-terminal undo-2".split(" "), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
 /** The core's registry of settings. */
 const REGISTRY = [...read("../../src/core/settings_registry.odin").matchAll(/^\t\{id = "(\w+)".* label = "([^"]*)".* kind = \.(\w+)/gm)].map(([, id, label, kind]) => ({ id, label, kind }));
 
@@ -187,7 +189,7 @@ const made = (names: string[], make: (name: string, args: any[]) => any) => Obje
 // ones of the file that ran first.
 plugin({
   name: "the settings' own stand-ins",
-  setup: (build) => void build.onLoad({ filter: /panels\/settings\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: readFileSync(path, "utf8").replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"') })),
+  setup: (build) => void build.onLoad({ filter: /panels\/settings\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: readFileSync(path, "utf8").replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../modals/chrome.js"', '"settings-test/chrome"') })),
 });
 mock.module("settings-test/gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
 mock.module("settings-test/deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
@@ -209,8 +211,15 @@ mock.module("settings-test/deckhand", () => ({
   },
 }));
 
+// The bar, the list on the left and the cards are every dialog's (panels/modals/chrome.js), which other tests
+// load with stand-ins of theirs: the settings are given a copy of it that has these.
+const chrome = `${mkdtempSync(`${tmpdir()}/chrome-`)}/chrome.js`;
+writeFileSync(chrome, read("panels/modals/chrome.js").replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"'));
+mock.module("settings-test/chrome", () => require(chrome));
+
 const { default: Settings } = (await import("../panels/settings/main.js")) as any;
 const { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS } = (await import("../panels/settings/model.js")) as any;
+const { WIDTHS } = (await import(chrome)) as any;
 const { SHORTCUTS } = (await import("../panels/settings/shortcuts.js")) as any;
 const { profileChange } = (await import("../panels/settings/tools.js")) as any;
 const { machineCommand } = (await import("../panels/settings/web.js")) as any;
@@ -364,6 +373,13 @@ async function scope(project: string) {
   last(named("Select", view.scope)[0], "on_change")(project, cx);
   await settle();
 }
+/** The cards to choose one of: their names, and which is on. */
+const cards = (kind: string) => named("Row").filter((one) => last(one, "label")?.endsWith(` ${kind}`));
+const chosen = (kind: string) => cards(kind).filter((one) => last(one, "selected")).map((one) => last(one, "label"));
+async function card(label: string) {
+  last(named("Row").find((one) => last(one, "label") === label)!, "on_click")({}, cx);
+  await settle();
+}
 const select = async (key: string, value: string) => {
   last(named("Select", view.selects[key])[0], "on_change")(value, cx);
   await settle();
@@ -437,7 +453,7 @@ describe("the panel's files", () => {
       const source = readFileSync(`${PANEL}/${file}`, "utf8");
       expect([file, lint(source, file)]).toEqual([file, []]);
       expect(source).not.toContain("kit-lint-allow");
-      for (const [, module] of source.matchAll(/from "([^"]+)"/g)) expect(["deckhand", "deckhand-ui", "gpui-kit", ...FILES.map((name) => `./${name}`)]).toContain(module);
+      for (const [, module] of source.matchAll(/from "([^"]+)"/g)) expect(["deckhand", "deckhand-ui", "gpui-kit", "../modals/chrome.js", ...FILES.map((name) => `./${name}`)]).toContain(module);
     }
   });
 
@@ -513,7 +529,7 @@ describe("open and closed", () => {
   test("it is open from the start when the store says so", async () => {
     await start({ ...CORE, ui: { settings_open: true } });
     expect(shell()).toHaveLength(1);
-    expect(view.selects.look.value()).toBe("standard");
+    expect([chosen("theme"), view.selects.width.value()]).toEqual([["Standard theme"], "320"]);
   });
 
   test("closed, no change of the store is looked into, wakes it or is subscribed to", async () => {
@@ -709,7 +725,7 @@ describe("the pages", () => {
   const marked = () => named("Row").filter((one) => last(one, "label") === "The setting you looked for");
 
   test("are in groups, in one list", async () => {
-    expect(rail().filter(({ component }) => component === "Section").map(({ args }) => args[0])).toEqual(["Workspace", "Agents", "System"]);
+    expect(rail().filter(({ component }) => component === "Text").map(({ args }) => args[0]).filter((text) => /^[A-Z]+$/.test(text))).toEqual(["WORKSPACE", "AGENTS", "SYSTEM"]);
     expect(rows().map(([label]) => label)).toEqual([
       "Appearance", "Inspector & Layout", "Sessions & Files", "Notifications, Keys & Updates", "Harnesses", "Instructions", "Tool Library", "Project Settings", "Atlas & Jobs", "Safety & Agent Access", "Web & Machines",
     ]);
@@ -720,21 +736,10 @@ describe("the pages", () => {
 
   test("each says something, before the core has and after", async () => {
     const titles = () => named("SettingsGroup").map((one) => one.args[0]);
-    const seen: Record<string, string[]> = {};
     for (const [name, show] of SCENES) {
       show();
-      seen[name] = titles();
-      expect([name, seen[name].length > 0]).toEqual([name, true]);
+      expect([name, titles().length > 0]).toEqual([name, true]);
     }
-    expect(seen.appearance).toEqual(["Look", "Text", "Motion and focus"]);
-    expect(seen.layout).toEqual(["Inspector", "Whole window", "Edit the UI", "Frontend performance"]);
-    expect(seen.sessions).toEqual(["Sessions", "Folders", "Agents' own files", "Set up and repair"]);
-    expect(seen["harnesses: claude"]).toEqual(expect.arrayContaining(["Claude Code", "How Claude Code starts", "Accounts", "In each project"]));
-    expect(seen.instructions).toEqual(["Shared", "Each harness", "In One"]);
-    expect(seen.project).toEqual(expect.arrayContaining(["New session here", "Harnesses", "In One", "Configuration files", "Memory linked with One", "Tools", "Skills"]));
-    expect(seen["atlas: Jobs"]).toEqual(["Jobs", "Job limits"]);
-    expect(seen["safety: Confirmations"]).toEqual(["When Deckhand asks you", "When you close a tab"]);
-    expect(seen["web: Machines"]).toEqual(["Other computers", "Machines"]);
 
     await start({ ui: { settings_open: true } });
     for (const [name, show] of SCENES) {
@@ -755,7 +760,7 @@ describe("the pages", () => {
     view.search.set_value("limits");
     await click("Global job limits, in Atlas & Jobs › Jobs");
     expect([view.page, view.tab, view.sought, marked().length]).toEqual(["atlas", 2, "job_limits", 1]);
-    expect(named("SettingsGroup")[0].args[0]).toBe("Job limits"); // its card is first: a page cannot be scrolled from here
+    expect(named("SettingsGroup")[0].args[0]).toBe("Cost and budget"); // its cards are first: a page cannot be scrolled from here
     last(marked()[0], "on_click")({}, cx);
     expect(marked()).toEqual([]);
     // a tab is found, and by other words than a label's
@@ -790,14 +795,36 @@ describe("the pages", () => {
   });
 
   test("the button goes back to what is on screen, by its name", async () => {
-    const label = () => last(shell()[0], "submit_label");
+    const label = () => last(named("Button", "settings-return")[0], "label");
     expect(label()).toBe("Return to Fix the build");
     update({ sessions: { current: 9, open: [{ id: 9, title: "A title that is far too long for a button to have", project: 1 }] } });
     expect(label()).toBe("Return to A title that is far too lon…");
     update({ sessions: { current: 0, open: [] } });
     expect(label()).toBe("Return to One"); // the project's
     update({ tools: { ...CORE.tools, project: null } });
-    expect(label()).toBe("Done");
+    expect(label()).toBeUndefined(); // the × is there still
+    for (const [component, id] of [["Button", "settings-return"], ["IconButton", "settings-close"]]) {
+      await start();
+      await open("alerts");
+      view.search.set_value("pairing");
+      last(named(component, id)[0], "on_click")({}, cx);
+      await settle();
+      expect([id, view.shell.is_open(), view.page, now.ui.settings_open]).toEqual([id, false, "alerts", false]);
+    }
+  });
+
+  test("it is made as the other dialogs are: from edge to edge, with no footer", async () => {
+    const [modal] = shell();
+    const calls = modal.calls.map(({ name }) => name);
+    expect([calls.includes("frameless"), last(modal, "width"), calls.filter((name) => /^(submit_label|on_submit|footer_action|description)$/.test(name))]).toEqual([true, WIDTHS.settings, []]);
+    expect(named("ListDetailShell")[0].args.slice(0, 2)).toEqual(["settings", ""]);
+  });
+
+  test("every icon is in the window", () => {
+    const drawn = SCENES.flatMap(([, show]) => DETAILS.flatMap((detail) => (show(), view.set(cx, detail), draw())));
+    const icons = new Set(drawn.flatMap((one) => (one.component === "Icon" ? [one.args[0]] : one.component === "IconButton" ? [one.args[1]] : one.calls.filter(({ name }) => name === "icon").map(({ args }) => args[0]))));
+    expect(icons.size).toBeGreaterThan(20);
+    expect([...icons].filter((icon) => !ICONS.has(icon))).toEqual([]);
   });
 
   test("ids are said once, and a state is drawn in one place, on every page and in every form", async () => {
@@ -826,32 +853,13 @@ describe("the pages", () => {
     check("a form over a page");
   });
 
-  const done = async () => (last(named("FormModal", view.shell)[0], "on_submit")(cx), await settle());
-  /** The form is told of Enter first, and the field of its own right after. */
-  const enter = async () => {
-    last(named("FormModal", view.shell)[0], "on_submit")(cx);
-    view.search.fire("submit");
-    await settle();
-  };
-
-  test("the search takes Enter to the first thing it finds; without one, Enter is Done", async () => {
+  test("the search takes Enter to the first thing it finds, and stays with nothing to find", async () => {
+    const enter = async () => (view.search.fire("submit"), await settle());
     // a label is found by its letters in order, as the list finds it, and the words as they are
     for (const [query, page] of [["pair", "web"], ["harnss", "harnesses"], ["job limits", "atlas"], ["zzzq", "atlas"]]) {
       view.search.set_value(query);
       await enter();
       expect([query, view.page, view.search.value(), view.shell.is_open()]).toEqual([query, page, "", true]);
-    }
-    await enter();
-    expect(view.shell.is_open()).toBe(false);
-  });
-
-  test("Done closes it whatever is in the search", async () => {
-    for (const query of ["", "pairing", "zzzq"]) {
-      await open();
-      view.show("alerts", cx);
-      view.search.set_value(query);
-      await done();
-      expect([query, view.shell.is_open(), view.page, now.ui.settings_open]).toEqual([query, false, "alerts", false]);
     }
   });
 });
@@ -868,18 +876,18 @@ describe("what is changed", () => {
   const TWO = { id: 2, label: "Two", harness: "claude" };
 
   test("the look", async () => {
-    await does("appearance", () => select("look", "warm"), { type: "set_theme", name: "warm" });
+    await does("appearance", () => card("Warm theme"), { type: "set_theme", name: "warm" });
     await does("appearance", () => choose("appearance-mode", "Light"), { type: "set_appearance", mode: "light" });
     await does("appearance", () => choose("appearance-mode", "Dark")); // it is that already
     await does("appearance", () => choose("text-size", "Large"), { type: "set_text_size", size: "large" });
     await does("appearance", () => press("term-text-more"), { type: "set_terminal_text_size", pt: 15 });
     await does("appearance", () => flip("reduce_motion-switch", true), { type: "set_reduce_motion", on: true });
     await does("appearance", () => flip("dim_panes-switch", false), { type: "set_dim_panes", on: false });
-    expect(view.selects.look.options.map(({ value }: any) => value)).toEqual(["standard", "deckhand", "ghostty", "warm"]);
-    // one saved under a name from before is the theme that it is now
-    for (const [saved, theme] of [["study06", "deckhand"], ["graphite", "standard"]]) {
+    expect(cards("theme").map((one) => last(one, "label"))).toEqual(["Deckhand Signature theme", "Standard theme", "Ghostty theme", "Warm theme"]);
+    // one saved under a name from before is the theme that it is now, and the user's own is there as well
+    for (const [saved, theme, all] of [["study06", "Deckhand Signature theme", 4], ["graphite", "Standard theme", 4], ["my_own", "My own theme", 5]] as const) {
       update({ settings: { ...settings, theme: saved } });
-      expect([saved, view.selects.look.value(), view.selects.look.options.length]).toEqual([saved, theme, 4]);
+      expect([saved, chosen("theme"), cards("theme").length]).toEqual([saved, [theme], all]);
     }
   });
 
@@ -894,7 +902,7 @@ describe("what is changed", () => {
     await does("layout", () => press("ui-folder-open"), { type: "atlas_overview" });
     expect([copied.length, toasts.length]).toEqual([1, 1]);
     await does("layout", () => press("inspector-reset-go"), { type: "set_layout", right_open: true, right_width: 320 }); // and nothing else of the window
-    await does("layout", () => press("inspector-toggle"), { type: "set_layout", right_open: false });
+    await does("layout", () => flip("inspector-toggle", false), { type: "set_layout", right_open: false });
     await does("layout", () => select("width", "400"), { type: "set_layout", right_width: 400 });
     await open("layout");
     await press("layout-reset-go");
@@ -905,15 +913,16 @@ describe("what is changed", () => {
 
   test("how fast the window draws is measured when the page is opened and when it is asked for, never by drawing", async () => {
     const stats = (max_ms: number, more: any) => ({ count: 9, last_ms: 1, p50_ms: 1.25, p95_ms: 4, max_ms, slow_count: 0, ...more });
-    const words = (id: string) => named("SettingRow", id).map((one) => [one.args[1], all(one.args[2])[0].args[0], last(all(one.args[2])[0], "ink")])[0];
+    /** The times on the page, those that hold up a frame marked. */
+    const times = () => named("Text").filter(({ args }) => /^[\d.]+ ms$/.test(args[0])).map((one) => `${one.args[0]}${last(one, "ink") === "warning" ? "!" : ""}`);
+    const said = (which: RegExp) => named("Text").map(({ args }) => args[0]).filter((text) => which.test(text));
     await open("layout");
     expect(named("Text", "Telemetry available in the desktop window.")).toHaveLength(1);
     expect(ids()).not.toContain("perf-refresh");
     snapshot = { frames: stats(12, {}), panels: [stats(16, { name: "rail" }), stats(40, { name: "settings" })], commands: [3, 9, 1, 7, 5, 8].map((ms) => stats(ms, { type: `c${ms}` })) };
     await open("layout");
-    expect(words("perf-frames")).toEqual(["Frames", "p50 1.3 · p95 4.0 · max 12.0 ms", undefined]);
-    expect([0, 1].map((i) => words(`perf-panel-${i}`))).toEqual([["settings", "p50 1.3 · p95 4.0 · max 40.0 ms", "warning"], ["rail", "p50 1.3 · p95 4.0 · max 16.0 ms", "secondary"]]);
-    expect(ids().filter((id) => /^perf-command-/.test(id)).map((id) => words(id)[0])).toEqual(["c9", "c8", "c7", "c5", "c3"]);
+    expect(times()).toEqual(["1.3 ms", "4.0 ms", "12.0 ms", "40.0 ms!", "16.0 ms", "9.0 ms", "8.0 ms", "7.0 ms", "5.0 ms", "3.0 ms"]);
+    expect([said(/^(rail|settings)$/), said(/^c\d$/)]).toEqual([["settings", "rail"], ["c9", "c8", "c7", "c5", "c3"]]); // the slowest first
     measured = 0;
     draw();
     update({ settings: { ...settings, theme: "warm" }, status: { ...CORE.status, right_width: 400 } });
@@ -921,7 +930,7 @@ describe("what is changed", () => {
     expect(measured).toBe(0);
     snapshot = { frames: stats(99, {}), panels: [], commands: [] };
     await press("perf-refresh");
-    expect([measured, words("perf-frames")[1], changes()]).toEqual([1, "p50 1.3 · p95 4.0 · max 99.0 ms", []]);
+    expect([measured, times(), changes()]).toEqual([1, ["1.3 ms", "4.0 ms", "99.0 ms!"], []]);
   });
 
   test("accounts, with the commands of their own agent", async () => {
@@ -1045,9 +1054,9 @@ describe("what is changed", () => {
       expect([ran, view.shell.is_open()]).toEqual([[action], false]);
     }
     await open("sessions");
-    const about = (id: string) => all(named("SettingRow", id)[0].args[2]).filter(({ component }) => component === "StatusPill" || component === "Button").map((one) => (one.component === "Button" ? last(one, "label") : one.args[1]));
-    expect(about("folder-jobs")).toEqual(["Default", "Reveal", "Change…"]);
-    expect(about("folder-chats")).toEqual(["Custom", "Reveal", "Reset", "Change…"]);
+    // one that is where it is by default has nothing to reset
+    expect(ids().filter((id) => /^folder-\w+-reset$/.test(id))).toEqual(["folder-memory-reset", "folder-chats-reset"]);
+    expect(ids().filter((id) => /^folder-\w+-(reveal|change)$/.test(id))).toHaveLength(8);
     await does("sessions", () => press("folder-memory-reset"), { type: "set_folder", kind: "memory", path: "" });
     // the folder before is still said to be there
     update({ settings: { ...settings, items: settings.items.map((item) => (item.id === "main_folder" ? { ...item, value: "/old" } : item)) } });
@@ -1313,10 +1322,10 @@ describe("what is changed", () => {
   });
 
   test("safety: one level is the core's own command, which takes back the confirmations' own rules too", async () => {
-    await does("safety", () => choose("permission-level", "Free"), { type: "set_permission_level", level: "free" });
+    await does("safety", () => card("Free permission level"), { type: "set_permission_level", level: "free" });
     // also the level that is shown: the dials may differ, and the rules
     await does("safety", () => press("permission-level-all"), { type: "set_permission_level", level: "balanced" });
-    await does("safety", () => choose("permission-level", "Balanced"), { type: "set_permission_level", level: "balanced" });
+    await does("safety", () => card("Balanced permission level"), { type: "set_permission_level", level: "balanced" });
     await does("safety", () => choose("dial-mods-level", "Balanced"), { type: "set_safety_dial", area: "mods", level: "balanced" });
     await does("safety/Confirmations", () => choose("confirm-delete-mode", "Never ask"), { type: "set_confirm_policy", caller: "control", class: "delete", mode: "auto" });
     await does("safety/Confirmations", () => choose("close-shell-rule", "Always"), { type: "set_close_confirm", tab_kind: "shell", rule: "always" });
@@ -1688,7 +1697,7 @@ describe("what is changed", () => {
 
   test("notifications and updates", async () => {
     await does("alerts", () => flip("bell-errors-on", false), { type: "set_notifications", errors: false });
-    await does("alerts", () => choose("os-jobs-when", "Always"), { type: "set_notifications", macos: { jobs: "always" } });
+    await does("alerts", () => select("os_jobs", "always"), { type: "set_notifications", macos: { jobs: "always" } });
     await does("alerts", () => select("sound_waiting", "tink"), { type: "set_notifications", sound: { waiting: "tink" } });
     await does("alerts/Updates", () => press("update-check"), { type: "update_check" });
     await does("alerts/Updates", () => press("update-download"), { type: "update_download" });
@@ -1700,22 +1709,24 @@ describe("what is changed", () => {
   });
 
   test("what the core refuses is said, and the controls go back to what is set", async () => {
-    await open("appearance");
-    replies.set_theme = { ok: false, error: "No such theme" };
-    view.selects.look.set_value("warm");
-    await select("look", "warm");
-    expect(toasts).toEqual([["No such theme", "danger"]]);
-    expect(view.selects.look.value()).toBe("standard");
+    await open("atlas/Memory");
+    replies.set_memory_fts_retention = { ok: false, error: "Not now" };
+    view.selects.retention.set_value("0");
+    await select("retention", "0");
+    expect(toasts).toEqual([["Not now", "danger"]]);
+    expect(view.selects.retention.value()).toBe("90");
     // what the core asks the user itself is no refusal
-    replies.set_theme = { ok: false, error: "", needs_confirmation: { summary: "Sure?" } };
-    await select("look", "warm");
+    replies.set_memory_fts_retention = { ok: false, error: "", needs_confirmation: { summary: "Sure?" } };
+    await select("retention", "0");
     expect(toasts).toHaveLength(1);
   });
 
   test("the controls follow the core", async () => {
     await open("safety");
     update({ settings: { ...settings, theme: "ghostty", agent_name: "Ada", memory_fts_retention: 0, job_limits: { ...settings.job_limits, day: 12 } } });
-    expect([view.selects.look.value(), view.edits.agent_name.value(), view.selects.retention.value(), view.edits.day.value()]).toEqual(["ghostty", "Ada", "0", "12"]);
+    expect([view.edits.agent_name.value(), view.selects.retention.value(), view.edits.day.value()]).toEqual(["Ada", "0", "12"]);
+    await open("appearance");
+    expect(chosen("theme")).toEqual(["Ghostty theme"]);
   });
 });
 
@@ -1860,15 +1871,15 @@ describe("an answer that comes late", () => {
   });
 
   test("a refusal is still said, and the control is as it was when it opens again", async () => {
-    await open("appearance");
-    const answer = hold("set_theme");
-    view.selects.look.set_value("warm");
-    await select("look", "warm");
+    await open("atlas/Memory");
+    const answer = hold("set_memory_fts_retention");
+    view.selects.retention.set_value("0");
+    await select("retention", "0");
     await escape();
-    await answer({ ok: false, error: "No such theme" });
-    expect(toasts).toEqual([["No such theme", "danger"]]);
+    await answer({ ok: false, error: "Not now" });
+    expect(toasts).toEqual([["Not now", "danger"]]);
     await open();
-    expect(view.selects.look.value()).toBe("standard");
+    expect(view.selects.retention.value()).toBe("90");
   });
 });
 

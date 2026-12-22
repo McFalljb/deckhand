@@ -1,7 +1,7 @@
 // The projects: all of them in a list, and of the chosen one its folder, its checkouts and its sessions, with
 // what can be done there. What is chosen here is only selected: the session on screen stays until one is opened.
 
-import { Badge, Button, FormModal, Icon, IconButton, InputState, KeyValueRow, ListDetailShell, OverlayState, Row, ScrollArea, Section, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
+import { Badge, Button, Icon, IconButton, InputState, OverlayState, SegmentedControl, Stack, StatusPill } from "deckhand-ui";
 import { store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { HARNESSES, isTab, launch } from "../overlays/model.js";
@@ -9,6 +9,7 @@ import { browse, inner, lookAt, send, startIn } from "../sidebar/act.js";
 import { Prompt } from "../sidebar/dialogs.js";
 import { hideRow, newProject, pin, placement, renameProject } from "../sidebar/menus.js";
 import { ago, branchOf, gitNotes, harness, placesOf, projectRows, savedId, savedSessions } from "../sidebar/model.js";
+import { body, buttons, detail, empty, frame, group, header, inside, more, railNote, railRow, railTitle, row, split, toolbar } from "./chrome.js";
 import { focusOn, note, sessionRow, words } from "./parts.js";
 
 /** The scopes of the list: a name, and what is in it. @type {[string, (project: any) => boolean][]} */
@@ -102,24 +103,19 @@ export class Projects {
   row(entry, chosen) {
     const { project, dock, name, sessions, needs } = entry;
     const own = this.checkouts(project).find((one) => one.path === project.cwd);
-    return Row.new()
-      .spacing("sm")
-      .inset("sm", "xs")
-      .label(name)
-      .selected(chosen)
-      .on_click((_, cx) => this.choose(cx, project))
-      .child(Icon.new(dock ? "dry-dock" : "folder").ink(chosen ? "accent" : "secondary"))
-      .child(
-        Stack.new()
-          .flex_1()
-          .min_w_0()
-          .child(Text.new(name).weight(chosen ? "medium" : "normal"))
-          .child(note(words(this.machineOf(project)?.name, ...(own ? [branchOf(own), ...gitNotes(own)] : [project.cwd ?? project.label]))).size("xs").ink(own?.dirty > 0 ? "warning" : "muted")),
-      )
-      .when(!!project.missing, (row) => row.child(StatusPill.new("danger", "Missing")))
-      .when(needs > 0, (row) => row.child(Badge.new(`${needs} waiting`).tone("warning")))
-      .when(sessions.length > 0, (row) => row.child(Badge.new(String(sessions.length))))
-      .child(IconButton.new(`projects-pin-${project.id}`, project.pinned ? "star-fill" : "star", `${project.pinned ? "Unpin" : "Pin"} ${name}`).size("sm").on_click(inner(() => pin({ project_id: project.id }, !project.pinned))));
+    return railRow(
+      {
+        icon: dock ? "dry-dock" : "folder",
+        name,
+        about: words(this.machineOf(project)?.name, ...(own ? [branchOf(own), ...gitNotes(own)] : [project.cwd ?? project.label])),
+        alert: own?.dirty > 0,
+        selected: chosen,
+        go: (cx) => this.choose(cx, project),
+      },
+      !!project.missing && StatusPill.new("danger", "Missing"),
+      needs > 0 ? Badge.new(`${needs} waiting`).tone("warning") : sessions.length > 0 && Badge.new(String(sessions.length)),
+      IconButton.new(`projects-pin-${project.id}`, project.pinned ? "star-fill" : "star", `${project.pinned ? "Unpin" : "Pin"} ${name}`).size("sm").on_click(inner(() => pin({ project_id: project.id }, !project.pinned))),
+    );
   }
 
   /** What starts here with one click: the command for each agent that can. @returns {[string, string, string, any][]} */
@@ -133,6 +129,8 @@ export class Projects {
     return HARNESSES.filter(([id]) => !isTab(id) && there.has(id)).map(([id, label, icon]) => [id, label, icon, launch(state, project.id, id, "")]);
   }
 
+  close = () => this.host.end("projects");
+
   detail({ project, dock, name, sessions }) {
     const { history = [], current, items, docks } = this.state.value;
     const checkouts = this.checkouts(project);
@@ -142,117 +140,84 @@ export class Projects {
     const [machine, reachable] = [this.machineOf(project), this.reachable(project)];
     const starts = this.starts(project);
     const tool = (id, icon, label, act) => Button.new(`projects-${id}`).label(label).icon(icon).size("sm").on_click((_, cx) => act(cx));
-    return ScrollArea.new("projects-detail").child(
-      Stack.new()
-        .inset("lg")
-        .spacing("lg")
-        .child(
-          Stack.new()
-            .spacing("xs")
-            .child(
-              Row.new()
-                .spacing("sm")
-                .child(Icon.new(dock ? "dry-dock" : "folder").ink("accent"))
-                .child(Text.new(name).size("lg").weight("semibold").flex_1().min_w_0())
-                .when(!!machine, (row) => row.child(StatusPill.new(reachable ? "success" : "neutral", machine.name))),
-            )
-            .when(!!project.cwd, (it) => it.child(KeyValueRow.new("Path", project.cwd).mono()))
-            .when(!!own, (it) => it.child(KeyValueRow.new("Branch", words(branchOf(own), ...gitNotes(own))))),
-        )
-        .child(
-          Row.new()
-            .flex_wrap()
-            .spacing("xs")
-            .when(!project.machine && !!project.cwd, (row) => row.child(tool("ide", "folder-open", "Open in IDE", () => this.host.leave("projects", () => browse(project.cwd)))))
-            .child(tool("rename", "pencil", "Rename…", (cx) => this.prompt.open(cx, renameProject(project))))
-            .child(tool("remove", "eye-off", "Remove", () => hideRow({ project_id: project.id }, true)).tooltip("Takes it out of the list. Its files stay")),
-        )
-        .when(starts.length > 0, (it) =>
-          it.child(
-            Section.new("New session").child(
-              Row.new()
-                .flex_wrap()
-                .spacing("xs")
-                .children(starts.map(([id, label, icon, request]) => Button.new(`projects-start-${id}`).label(label).icon(icon).disabled(!reachable || !request || !this.may(request.type)).on_click(() => this.go(request)))),
-            ),
+    return detail(
+      header(
+        { id: "projects", icon: dock ? "dry-dock" : "folder", title: name, about: project.cwd ?? project.label ?? "", close: this.close },
+        !!machine && StatusPill.new(reachable ? "success" : "neutral", machine.name),
+        Button.new("projects-new").label(project.machine ? "New pi session" : "New session…").icon("plus").variant("primary").disabled(!this.startable(project)).on_click(() => this.start(project)),
+      ),
+      toolbar(
+        !project.machine && !!project.cwd && tool("ide", "folder-open", "Open in IDE", () => this.host.leave("projects", () => browse(project.cwd))),
+        tool("rename", "pencil", "Rename…", (cx) => this.prompt.open(cx, renameProject(project))),
+        tool("remove", "eye-off", "Remove", () => hideRow({ project_id: project.id }, true)).tooltip("Takes it out of the list. Its files stay"),
+        Stack.new().flex_1(),
+        !!own && note(words(branchOf(own), ...gitNotes(own))),
+      ),
+      body("projects-detail", [
+        starts.length > 0 &&
+          group("Start an agent here", 0, inside(buttons(starts.map(([id, label, icon, request]) => Button.new(`projects-start-${id}`).label(label).icon(icon).size("sm").disabled(!reachable || !request || !this.may(request.type)).on_click(() => this.go(request)))))),
+        sessions.length > 0 && group("Open sessions", sessions.length, sessions.map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.shown_at)), verb: "Focus", online: reachable, selected: s.id === current, go: () => this.go(focusOn(s.id)) }))),
+        others.length > 0 && group("Worktrees", others.length, others.map((one) => this.checkoutRow(project, one))),
+        saved.length > 0 &&
+          group(
+            "Saved sessions",
+            saved.length,
+            saved.slice(0, FEW).map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.updated_ts)), verb: "Resume", saved: true, go: () => this.go({ type: "open_session", project_id: s.project_id, pi_session_id: savedId(s) }) })),
           ),
-        )
-        .when(sessions.length > 0, (it) =>
-          it.child(
-            Section.new("Open sessions")
-              .count(sessions.length)
-              .spacing("xxs")
-              .children(sessions.map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.shown_at)), verb: "Focus", online: reachable, selected: s.id === current, go: () => this.go(focusOn(s.id)) }))),
-          ),
-        )
-        .when(others.length > 0, (it) => it.child(Section.new("Worktrees").count(others.length).spacing("xxs").children(others.map((one) => this.checkoutRow(project, one)))))
-        .when(saved.length > 0, (it) =>
-          it.child(
-            Section.new("Saved sessions")
-              .count(saved.length)
-              .spacing("xxs")
-              .children(
-                saved.slice(0, FEW).map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.updated_ts)), verb: "Resume", saved: true, go: () => this.go({ type: "open_session", project_id: s.project_id, pi_session_id: savedId(s) }) })),
-              ),
-          ),
-        ),
+      ]),
     );
   }
 
   /** Another checkout of the project's repository: a click browses it, and its `+` starts pi there. */
   checkoutRow(project, checkout) {
     const [{ path, missing }, branch] = [checkout, branchOf(checkout)];
-    return Row.new()
-      .spacing("sm")
-      .inset("sm", "xs")
-      .label(`Browse ${branch}`)
-      .disabled(!!missing)
-      .on_click(() => this.host.leave("projects", () => browse(path, project.cwd)))
-      .child(Icon.new("worktree").ink("muted"))
-      .child(Stack.new().flex_1().min_w_0().child(Text.new(branch).mono()).child(note(path).size("xs")))
-      .child(note(words(missing && "missing", checkout.merged && "merged", ...gitNotes(checkout))).ink(checkout.dirty > 0 ? "warning" : "muted"))
-      .when(!missing, (row) => row.child(IconButton.new(`projects-work-${path}`, "plus", `New pi session in ${branch}`).size("sm").on_click(inner(() => this.go({ type: "worktree_session", project_id: project.id, path })))));
+    return row(
+      { icon: Icon.new("worktree").ink("muted"), name: branch, mono: true, about: path, label: `Browse ${branch}`, disabled: !!missing, go: () => this.host.leave("projects", () => browse(path, project.cwd)) },
+      note(words(missing && "missing", checkout.merged && "merged", ...gitNotes(checkout))).ink(checkout.dirty > 0 ? "warning" : "muted"),
+      !missing && IconButton.new(`projects-work-${path}`, "plus", `New pi session in ${branch}`).size("sm").on_click(inner(() => this.go({ type: "worktree_session", project_id: project.id, path }))),
+    );
+  }
+
+  /** On another machine only pi starts from here: what to start is not asked there. */
+  remote = (project) => this.starts(project).find(([id]) => id === "pi")?.[3];
+  startable = (project) => this.reachable(project) && (!project.machine || !!this.remote(project));
+
+  start(project) {
+    if (project.machine) this.go(this.remote(project));
+    else this.host.leave("projects", () => void startIn(project));
   }
 
   draw() {
     const { items, selected, folders, forget } = this.state.value;
     const rows = this.rows(this.state.value);
     const shown = rows.find(({ project }) => project.id === (this.chosen || selected)) ?? rows[0];
-    const start = shown && this.starts(shown.project).find(([id]) => id === "pi")?.[3];
-    const remote = shown?.project.machine > 0;
-    const list = ListDetailShell.new("projects-shell", "Projects", this.search)
-      .count(rows.length)
-      .list_width(340, 260, 460)
-      .action(Button.new("projects-add").label("Add project…").icon("plus").size("sm").disabled(!this.may("add_project")).on_click((_, cx) => this.prompt.open(cx, newProject(folders))))
-      .filter(
-        SegmentedControl.new("projects-scope", SCOPES.map(([label]) => label))
-          .index(this.scope)
-          .on_select((index, cx) => {
-            Object.assign(this, { scope: index, limit: PAGE });
-            cx.notify();
-          }),
-      )
-      .empty_list(items?.length > 0 ? "No matching projects" : "No projects yet", items?.length > 0 ? "Try another word or scope." : "Add a folder to start agents in it.")
-      .empty_detail("No project chosen");
-    for (const entry of rows.slice(0, this.limit)) list.row(this.row(entry, entry === shown));
-    if (rows.length > this.limit) {
-      list.row(
-        Button.new("projects-more").label(`Show more (${rows.length - this.limit})`).size("sm").variant("ghost").on_click((_, cx) => {
-          this.limit += PAGE;
+    const some = items?.length > 0;
+    const list = split("projects-shell", this.search).filter(
+      SegmentedControl.new("projects-scope", SCOPES.map(([label]) => label))
+        .index(this.scope)
+        .on_select((index, cx) => {
+          Object.assign(this, { scope: index, limit: PAGE });
           cx.notify();
         }),
-      );
-    }
-    if (shown) list.detail(this.detail(shown));
-    return FormModal.new(this.modal, "Projects")
-      .description("Folders your agents work in.")
-      .width(920)
-      .submit_label(remote ? "New pi session" : "New session…")
-      .submit_disabled(!shown || !this.reachable(shown.project) || (remote && !start))
-      .on_submit(() => (remote ? this.go(start) : this.host.leave("projects", () => void startIn(shown.project))))
-      .when(!!forget, (form) =>
-        form.footer_action(Button.new("projects-forget").label("Forget missing").size("lg").variant("ghost").tooltip("Takes out the projects whose folders are gone").on_click(() => void send({ type: "projects_forget_missing" }))),
-      )
-      .child(Stack.new().h(600).child(list));
+    );
+    const left = [
+      railRow({ icon: "plus", name: "Add project…", disabled: !this.may("add_project"), go: (cx) => this.prompt.open(cx, newProject(folders)) }),
+      railTitle("Projects"),
+      ...rows.slice(0, this.limit).map((entry) => this.row(entry, entry === shown)),
+      more("projects-more", rows.length - this.limit, () => (this.limit += PAGE)),
+      rows.length === 0 && railNote(some ? "No matching projects." : "No projects yet."),
+      !!forget && Button.new("projects-forget").label("Forget missing").size("sm").variant("ghost").tooltip("Takes out the projects whose folders are gone").on_click(() => void send({ type: "projects_forget_missing" })),
+    ];
+    for (const one of left) if (one) list.row(one);
+    list.detail(
+      shown
+        ? this.detail(shown)
+        : detail(header({ id: "projects", icon: "folder", title: "Projects", about: "Folders your agents work in.", close: this.close }), empty("folder", some ? "No matching projects" : "No projects yet", some ? "Try another word or scope." : "Add a folder to start agents in it.")),
+    );
+    // Enter in the search starts in the one that is shown
+    return frame(this.modal, "Projects", "split")
+      .submit_disabled(!shown || !this.startable(shown.project))
+      .on_submit(() => this.start(shown.project))
+      .child(list);
   }
 }

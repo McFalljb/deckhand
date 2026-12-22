@@ -38,12 +38,16 @@ const SWITCHES = {
   update_checks: [(on) => ({ type: "set_update_check", on }), (s) => (s.updates?.checks_off === undefined ? undefined : !s.updates.checks_off)],
 };
 
+/** The switch of a setting alone, for where its words are not a row's. */
+export function control(v, id, disabled = false) {
+  const [request, read] = SWITCHES[id];
+  return toggle(`${id}-switch`, read?.(v.s) ?? v.item(id).value, (on, cx) => v.do(cx, request(on)), disabled);
+}
+
 /** A setting that is on or off, in the registry's words unless others are given. `source`: what decided it, after its hint. */
 export function setting(v, id, { label, hint, source = "", disabled = false, beside: more } = /** @type {{ label?: string, hint?: string, source?: string, disabled?: boolean, beside?: any }} */ ({})) {
-  const [request, read] = SWITCHES[id];
   const item = v.item(id);
-  const on = read?.(v.s) ?? item.value;
   const applies = facts(item.hint, item.badge);
-  const control = toggle(`${id}-switch`, on, (on, cx) => v.do(cx, request(on)), disabled);
-  return row(id, label ?? item.label ?? titled(id), facts(hint ?? applies, source), more ? beside(more, control) : control);
+  const own = control(v, id, disabled);
+  return row(id, label ?? item.label ?? titled(id), facts(hint ?? applies, source), more ? beside(more, own) : own);
 }

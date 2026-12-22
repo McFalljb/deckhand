@@ -1,12 +1,18 @@
 // Safety & Agent Access: what agents may do by themselves, when Deckhand asks, who was given leave to do
 // what, and the way back from a change.
 
-import { Select } from "deckhand-ui";
+import { Icon, Select, Stack, Text } from "deckhand-ui";
 import { run, toast } from "deckhand";
 import { CALLERS, CLASSES, HARNESSES, TABS, facts, harnessName, nameOf, plural, titled, when } from "./model.js";
-import { beside, button, group, note, parts, pick, pill, row, said, spot, toggle, wide } from "./parts.js";
+import { beside, block, button, columns, group, line, note, option, parts, pick, pill, row, said, slim, spot, toggle, wide } from "./parts.js";
 
 const LEVELS = [["strict", "Strict"], ["balanced", "Balanced"], ["free", "Free"]];
+/** What each comes to, in short: `PERMISSION_LEVEL_DESCRIPTIONS` in `src/core/safety_dial.odin` has all of it. */
+const MEANS = {
+  strict: ["Agents propose, you decide.", "Asks before edits, settings, files, restarts and deletes."],
+  balanced: ["What can be undone runs by itself.", "Asks before settings, files, restarts and deletes."],
+  free: ["Atlas works without asking.", "Deletes for good, too: those cannot be undone."],
+};
 const DIALS = [["mods", "Mods", "Scripts that add to Deckhand."], ["atlas_memory", "Memory", "What agents write down for later."], ["atlas_skills", "Skills", "What agents write in the library."]];
 const MODES = [["ask", "Ask"], ["trusted", "Trusted"], ["auto", "Never ask"]];
 const RULES = [["auto", "When it runs"], ["always", "Always"], ["never", "Never"]];
@@ -32,22 +38,48 @@ const LASTS = { once: "Once", session: "Until Deckhand quits", until_revoked: "U
  */
 export const setLevel = (level) => /** @type {any} */ ({ type: "set_permission_level", level });
 
+/** The three levels beside each other. The one that is on can be chosen too: it takes back what was set otherwise since. */
+function levels(v, level) {
+  return columns(
+    220,
+    LEVELS.map(([id, label]) =>
+      option(
+        `${label} permission level`,
+        id === level,
+        (cx) => v.do(cx, setLevel(id)),
+        Stack.new().flex_1().min_w_0().spacing("xs").child(Text.new(label).size("lg").weight("semibold")).children(MEANS[id].map((text, i) => note(text, i === 0 ? "primary" : "muted"))),
+        id === level && Icon.new("circle-check").ink("accent"),
+      ),
+    ),
+  );
+}
+
 function permissions(v) {
   const safety = v.s.safety ?? {};
   const level = safety.permission_level ?? "balanced";
-  return group(
-    "Permission level",
-    safety.permission_summary ?? "",
-    row(
-      "permission_level",
-      "Everything",
-      safety.dials_mixed ? "The three below differ." : "Memory, skills, mods and confirmations.",
-      beside(safety.dials_mixed && button("permission-level-all", `Make all ${titled(level)}`, (cx) => v.do(cx, setLevel(level)), { variant: "ghost" }), pick("permission-level", LEVELS, level, (level, cx) => v.do(cx, setLevel(level)), { again: true })),
+  return [
+    block("How much agents may do by themselves", "", spot("permission_level", levels(v, level)), safety.permission_summary && note(safety.permission_summary), safety.trust_root_note && note(safety.trust_root_note)),
+    group(
+      "One by one",
+      safety.dials_mixed ? "These differ from each other." : "Each follows the level above until you set it.",
+      wide(
+        columns(
+          200,
+          DIALS.map(([area, label, hint]) =>
+            spot(
+              `dial-${area}`,
+              Stack.new()
+                .spacing("xs")
+                .child(Text.new(label).weight("medium"))
+                .child(note(hint))
+                .child(pick(`dial-${area}-level`, LEVELS, safety[`dial_${area}`] ?? "balanced", (level, cx) => v.do(cx, { type: "set_safety_dial", area, level }))),
+            ),
+          ),
+        ),
+        safety.dials_mixed && line(button("permission-level-all", `Make all ${titled(level)}`, (cx) => v.do(cx, setLevel(level)), { variant: "ghost" })),
+      ),
     ),
-    DIALS.map(([area, label, hint]) => row(`dial-${area}`, label, hint, pick(`dial-${area}-level`, LEVELS, safety[`dial_${area}`] ?? "balanced", (level, cx) => v.do(cx, { type: "set_safety_dial", area, level })))),
-    Object.keys(safety.permission_levels ?? {}).length > 0 && wide(LEVELS.map(([level, label]) => note(`${label}: ${safety.permission_levels[level]}`))),
-    safety.trust_root_note && said(safety.trust_root_note),
-  );
+  ];
 }
 
 function confirmations(v) {
@@ -62,7 +94,7 @@ function confirmations(v) {
       policy.length === 0 && said("Shown only at the Mac that Deckhand runs on."),
       policy.length > 0 && row("confirm_policy", "Asked by", custom > 0 ? `${plural(custom, "rule")} of your own.` : "As the permission level says.", pick("confirm-caller-pick", Object.entries(CALLERS), caller, (caller, cx) => v.set(cx, { caller }))),
       policy.filter((rule) => rule.caller === caller).map((rule) =>
-        row(`confirm-${rule.class}`, CLASSES[rule.class] ?? titled(rule.class), "", pick(`confirm-${rule.class}-mode`, MODES, rule.mode, (mode, cx) => v.do(cx, { type: "set_confirm_policy", caller, class: rule.class, mode }))),
+        slim(`confirm-${rule.class}`, CLASSES[rule.class] ?? titled(rule.class), null, pick(`confirm-${rule.class}-mode`, MODES, rule.mode, (mode, cx) => v.do(cx, { type: "set_confirm_policy", caller, class: rule.class, mode }))),
       ),
     ),
     closing.length > 0 &&
@@ -70,7 +102,7 @@ function confirmations(v) {
         "When you close a tab",
         "Whether Deckhand asks first.",
         closing.map(({ tab_kind, rule }, i) => {
-          const one = row(`close-${tab_kind}`, titled(tab_kind), "", pick(`close-${tab_kind}-rule`, RULES, rule, (rule, cx) => v.do(cx, { type: "set_close_confirm", tab_kind, rule })));
+          const one = slim(`close-${tab_kind}`, titled(tab_kind), null, pick(`close-${tab_kind}-rule`, RULES, rule, (rule, cx) => v.do(cx, { type: "set_close_confirm", tab_kind, rule })));
           return i === 0 ? spot("confirm_close", one) : one;
         }),
       ),
@@ -120,7 +152,10 @@ function granting(v) {
     "The agent can change these in one project without asking, until you revoke it.",
     row("grant-agent", "Agent", "", pick("grant-agent-pick", Object.entries(HARNESSES).map(([id, { name }]) => [id, name]), now.harness, (harness, cx) => change(cx, { harness }))),
     row("grant-project", "Project", project ? project.cwd : "Choose the project it is for.", Select.new(v.grantee).label("Project of the grant").w(240).on_change((_, cx) => void cx.notify())),
-    Object.entries(ACTIONS).map(([action, label]) => row(`grant-action-${action}`, label, "", toggle(`grant-action-${action}-on`, now.actions.includes(action), (on, cx) => change(cx, { actions: on ? [...now.actions, action] : now.actions.filter((own) => own !== action) })))),
+    wide(
+      note("It may change:"),
+      line(Object.entries(ACTIONS).map(([action, label]) => toggle(`grant-action-${action}-on`, now.actions.includes(action), (on, cx) => change(cx, { actions: on ? [...now.actions, action] : now.actions.filter((own) => own !== action) })).label(label))),
+    ),
     row(
       "grant-go",
       now.actions.length > 0 ? plural(now.actions.length, "kind of change", "kinds of change") : "Choose what it may change.",

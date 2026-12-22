@@ -4,7 +4,7 @@ import { InlineEditRow, Select } from "deckhand-ui";
 import { run, toast } from "deckhand";
 import { openOwn } from "./files.js";
 import { LIMITS, TABS, readLimit } from "./model.js";
-import { button, group, note, parts, row, said, spot, toggle, wide } from "./parts.js";
+import { button, columns, group, note, parts, row, said, spot, toggle, whole, wide } from "./parts.js";
 import { setting } from "./switches.js";
 
 /** Saves a limit that was edited, or says why it cannot be that. */
@@ -16,23 +16,22 @@ function saveLimit(v, cx, id, text) {
   } else v.do(cx, { type: "set_job_limits", [id]: number });
 }
 
-const limits = (v) =>
-  group(
-    "Job limits",
-    "For the jobs that set none of their own. 0 is no limit.",
-    Object.entries(LIMITS).map(([id, [, unit]], i) => {
-      const one = wide(InlineEditRow.new(v.edits[id]).on_save((text, cx) => void saveLimit(v, cx, id, text)), note(unit));
-      return i === 0 ? spot("job_limits", one) : one;
-    }),
-  );
+/** What a job may cost, beside what else stops one. */
+const COSTS = ["max_cost", "day", "week", "month"];
+
+const limits = (v) => {
+  const card = (title, about, ids) => group(title, about, ids.map((id) => wide(InlineEditRow.new(v.edits[id]).on_save((text, cx) => void saveLimit(v, cx, id, text)), note(LIMITS[id][1]))));
+  const others = Object.keys(LIMITS).filter((id) => !COSTS.includes(id));
+  return whole(spot("job_limits", columns(320, card("Cost and budget", "For jobs that set none of their own. 0 is no limit.", COSTS), card("Time, turns and loops", "What stops a run, or keeps one from starting.", others))));
+};
 
 const jobs = (v) => [
   group(
-    "Jobs",
+    "Running",
     "",
     setting(v, "jobs_paused", { label: "Pause every job" }),
-    spot("jobs", row("jobs-show", "Schedules, runs and costs", "", button("jobs-open", "Open Jobs", () => (v.leave(), run("show_jobs"))))),
     spot("pi_path", wide(InlineEditRow.new(v.edits.pi_path).on_save((path, cx) => void v.do(cx, { type: "set_pi_path", path: path.trim() })), note("The pi that runs jobs. Empty is the one your shell finds."))),
+    spot("jobs", row("jobs-show", "Schedules, runs and costs", "", button("jobs-open", "Open Jobs", () => (v.leave(), run("show_jobs"))))),
   ),
   limits(v),
 ];
@@ -65,11 +64,11 @@ const memory = (v) => [
 
 const who = (v) => [
   group(
-    "Atlas",
-    "The agent that knows every project.",
+    "Identity and model",
+    "Atlas is the agent that knows every project.",
     spot("agent_name", wide(InlineEditRow.new(v.edits.agent_name).on_save((name, cx) => void v.do(cx, { type: "set_agent_name", name: name.trim() })))),
     row("atlas_model", "Model", "For Atlas and the jobs that name none.", Select.new(v.selects.model).label("Atlas's model").w(260).on_change((model, cx) => void v.do(cx, { type: "set_agent_model", model }))),
-    row("atlas-prompt", "Prompt", "ATLAS.md: what Atlas is told at each start.", button("atlas-prompt-edit", "Edit ATLAS.md", () => openOwn(v, "agent_prompt"))),
+    row("atlas-prompt", "Prompt", "ATLAS.md: what Atlas is told at each start.", button("atlas-prompt-edit", "Edit Atlas's prompt", () => openOwn(v, "agent_prompt"))),
   ),
 ];
 

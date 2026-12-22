@@ -27,7 +27,7 @@ const BESIDES = new Map([["focus_session", ["reopen"]], ["new_claude_session", [
 const ACTIONS = new Set([...API.slice(API.indexOf("export type ActionId ="), API.indexOf("export interface Commands {")).matchAll(/^    \| "([\w.]+)"/gm)].map(([, id]) => id));
 /** The library's icons that the shipped panels use (each is in gpui-kit-assets, default-icons.txt), and Deckhand's own. */
 const ICONS = new Set([
-  ..."bell bot chart-pie check eye-off folder folder-open inbox layout-dashboard plus star star-fill".split(" "),
+  ..."arrow-right bell bot chart-pie check close eye-off folder folder-open inbox layout-dashboard plus refresh-cw star star-fill".split(" "),
   ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", "")),
 ]);
 
@@ -101,6 +101,7 @@ let toasts: string[] = [];
 let answers: Record<string, any> = {};
 let tasks: Promise<unknown>[] = [];
 const cx: any = {
+  theme: () => ({ colors: { background: "the theme's" } }),
   notify() {},
   stop_propagation() {},
   sleep: async () => {},
@@ -156,6 +157,7 @@ mock.module("deckhand", () => ({
 }));
 
 const { default: Modals, FOCUS } = (await import("../panels/modals/main.js")) as any;
+const { WIDTHS } = (await import("../panels/modals/chrome.js")) as any;
 const { groupOf } = (await import("../panels/modals/fleet.js")) as any;
 const { spanOf, until } = (await import("../panels/modals/usage.js")) as any;
 
@@ -289,6 +291,9 @@ const opened = async (name: string, edit?: (views: any) => void) => {
   sent = [];
 };
 
+/** The cards on screen, by their names and how many are in each. */
+const cards = () => named("SettingsGroup").map((one) => one.args[0]);
+
 const TITLES: [string, string][] = [["projects", "Projects"], ["chats", "Chats"], ["fleet", "Fleet"], ["usage", "Usage"], ["notifications", "Notifications"]];
 
 // ---- the files ----
@@ -349,13 +354,25 @@ describe.each(TITLES)("%s", (name, title) => {
     setUi({ [`${name}_open`]: true });
     expect([open(), named("FormSheet").length]).toEqual([[title], 0]);
     expect(top().args[0].args).toEqual(["modal"]);
-    expect(last(top(), "width")).toBeGreaterThanOrEqual(720);
     escape();
     expect([open(), flags(), sent.filter(({ type }) => type === "set_focus")]).toEqual([[], [], []]);
     setUi({ [`${name}_open`]: true });
     expect(open()).toEqual([title]);
     setUi({ [`${name}_open`]: null }); // by somebody else
     expect(open()).toEqual([]);
+  });
+
+  test("is made as the others are: from edge to edge, one bar at its top with the way out, and no footer", async () => {
+    await opened(name);
+    const modal = top();
+    expect(modal.calls.map((call) => call.name)).toContain("frameless");
+    expect(modal.calls.filter((call) => /^(submit_label|footer_action|description|height)$/.test(call.name))).toEqual([]);
+    expect(Object.values(WIDTHS)).toContain(last(modal, "width"));
+    const bars = named("Row").filter((one) => last(one, "inset") === "lg" && all({ drawn: one }).some(({ component, args }) => component === "IconButton" && args[1] === "close"));
+    expect(bars.map((bar) => all({ drawn: bar }).filter(({ component }) => ["Icon", "Text", "IconButton"].includes(component)).map((one) => one.component === "Text" ? last(one, "size") : one.component)).map((parts) => [parts.slice(0, 2), parts.at(-1)])).toEqual([[["Icon", "lg"], "IconButton"]]);
+    expect(named("Divider").length).toBeGreaterThan(0);
+    press(`${name}-close`);
+    expect([open(), flags()]).toEqual([[], []]);
   });
 
   test("the core's focus opens it, however it is written, and gets it back once", () => {
@@ -404,7 +421,7 @@ describe.each(TITLES)("%s", (name, title) => {
     await opened(name);
     const again = () => opened(name);
     const count = draw().filter(pressable).length;
-    if (name !== "usage") expect(count).toBeGreaterThan(0); // all it has are its periods and its Refresh
+    expect(count).toBeGreaterThan(1);
     for (let i = 0; i < count; i++) {
       act(() => last(draw().filter(pressable)[i], "on_click")({}, cx));
       await settled();
@@ -412,7 +429,7 @@ describe.each(TITLES)("%s", (name, title) => {
     }
     for (const { args, calls } of named("SegmentedControl")) for (let i = 0; i < args[1].length; i++) act(() => calls.find((call) => call.name === "on_select")!.args[0](i, cx));
     await again();
-    submit();
+    if (last(top(), "on_submit")) submit(); // Enter
     await settled();
   });
 });
@@ -429,12 +446,12 @@ test("what is done from one is done after its focus is given back, and the sessi
 // ---- the projects ----
 
 describe("the projects", () => {
-  const listed = () => named("ListDetailShell")[0].calls.filter(({ name }) => name === "row").map(({ args }) => last(args[0].drawn, "label"));
+  const listed = () => named("ListDetailShell")[0].calls.filter(({ name }) => name === "row").map(({ args }) => args[0].drawn).filter(({ component }) => component === "Row").map((row) => last(row, "label")).filter((label) => label && label !== "Add project…");
   const heading = () => named("Text").find((one) => last(one, "size") === "lg")?.args[0];
   beforeEach(() => opened("projects"));
 
   test("are all listed, by a search and a scope", () => {
-    expect([listed(), last(named("ListDetailShell")[0], "count")]).toEqual([["website", "deckhand", "far", "server"], 4]);
+    expect(listed()).toEqual(["website", "deckhand", "far", "server"]);
     expect(texts()).toContain("main · 3 changed · ↑2 ↓1");
     expect(texts()).toContain("next"); // it was asked for as this opened
     pick("projects-scope", 1);
@@ -445,7 +462,8 @@ describe("the projects", () => {
     panel.pages.projects.search.set_value("me/deck");
     expect([listed(), heading()]).toEqual([["deckhand"], "deckhand"]);
     panel.pages.projects.search.set_value("nothing");
-    expect([listed(), last(named("ListDetailShell")[0], "empty_list"), last(top(), "submit_disabled")]).toEqual([[], "No matching projects", true]);
+    expect([listed(), named("EmptyState").map((one) => one.args[0]), last(top(), "submit_disabled")]).toEqual([[], ["No matching projects"], true]);
+    press("projects-close"); // there is a way out of that too
   });
 
   test("the one that is chosen is selected, not opened: its folder, worktrees and sessions are shown", async () => {
@@ -454,7 +472,7 @@ describe("the projects", () => {
     await settled();
     expect(sent).toEqual([{ type: "select_project", project_id: 2 }, { type: "list_worktrees", path: "/me/website" }]);
     expect([open(), heading()]).toEqual([["Projects"], "website"]);
-    expect(named("KeyValueRow").map((one) => one.args)).toEqual([["Path", "/me/website"], ["Branch", "next"]]);
+    expect(texts()).toEqual(expect.arrayContaining(["/me/website", "next"]));
     expect(rows()).toContain("Focus Fix login, Claude Code");
     click("deckhand");
     expect(rows()).toEqual(expect.arrayContaining(["Browse feat/x", "Focus Session 1, pi", "Resume Old work, pi"]));
@@ -474,9 +492,12 @@ describe("the projects", () => {
   });
 
   test("a session starts there: with the picker, with an agent at once, in a worktree, on another machine", async () => {
-    submit();
-    await settled();
-    expect([sent.splice(0), store.getState().ui]).toEqual([[{ type: "select_project", project_id: 1 }], { new_menu_open: true }]);
+    for (const does of [submit, () => press("projects-new")]) {
+      await opened("projects");
+      does();
+      await settled();
+      expect([sent.splice(0), store.getState().ui]).toEqual([[{ type: "select_project", project_id: 1 }], { new_menu_open: true }]);
+    }
     const starting = async (does: () => void, project = 1) => {
       await opened("projects");
       panel.pages.projects.chosen = project;
@@ -493,7 +514,7 @@ describe("the projects", () => {
     expect(await starting(submit, 6)).toEqual({ type: "new_chat", project_id: 6, launch_revision: "rev-1" });
     await opened("projects");
     panel.pages.projects.chosen = 7; // its machine is off
-    expect([last(top(), "submit_disabled"), pressable(button("projects-start-pi")), button("projects-ide")]).toEqual([true, false, undefined]);
+    expect([last(top(), "submit_disabled"), pressable(button("projects-new")), pressable(button("projects-start-pi")), button("projects-ide")]).toEqual([true, false, false, undefined]);
   });
 
   test("pin, rename, remove, forget, and to add one: it stays open for each", async () => {
@@ -509,17 +530,17 @@ describe("the projects", () => {
     panel.pages.projects.prompt.field.set_value("Desk");
     submit();
     await settled();
-    press("projects-add");
+    click("Add project…");
     expect(open()).toEqual(["Projects", "Add project"]);
     click("Choose notes");
     await settled();
     expect([sent, open()]).toEqual([[{ type: "rename_project", project_id: 1, name: "Desk" }, { type: "add_project", cwd: "/me/notes" }], ["Projects"]]);
     change((v) => ((v.workspaces.can_forget_missing = false), (v.workspaces.allowed = { add_project: false })));
-    expect([button("projects-forget"), pressable(button("projects-add"))]).toEqual([undefined, false]);
+    expect([button("projects-forget"), rows().includes("Add project…")]).toEqual([undefined, false]);
   });
 
   test("what asks for a folder goes with the dialog, and is not a part of it", () => {
-    press("projects-add");
+    click("Add project…");
     const modal = named("FormModal").find((one) => one.args[1] === "Projects")!;
     expect(all({ drawn: modal }).filter(({ component }) => component === "FormModal")).toHaveLength(1);
     setUi({ projects_open: null });
@@ -600,9 +621,8 @@ describe("the Fleet", () => {
   beforeEach(() => opened("fleet"));
 
   test("has every session of every machine once, by how much it needs the user", () => {
-    const sections = named("Section").map((one) => [one.args[0], last(one, "count")]);
-    expect(sections).toEqual([["Needs you", 1], ["Waiting", 1], ["Errors", 1], ["Working", 1], ["Idle", 3]]);
-    expect(named("Badge").map((one) => one.args[0])).toEqual(["1 needs you", "1 waiting", "1 error", "1 working", "3 idle"]);
+    expect(cards()).toEqual(["Needs you · 1", "Waiting · 1", "Errors · 1", "Working · 1", "Idle · 3"]);
+    expect(named("Badge").map((one) => one.args[0])).toEqual(["7", "1 needs you", "1 waiting", "1 error", "1 working", "3 idle"]);
     expect(rows().filter((label) => label.startsWith("Go to"))).toHaveLength(7); // not Atlas's own
     expect(texts().filter((text) => /studio|box|mini/.test(text))).toHaveLength(7);
     change((v) => (v.workspaces.machines_enabled = false));
@@ -618,10 +638,10 @@ describe("the Fleet", () => {
     press("fleet-read-5");
     press("fleet-read-all");
     expect([sent.splice(0), open()]).toEqual([[{ type: "set_unread", pi_session_id: "pi-5", unread: false }, { type: "mark_all_read" }], ["Fleet"]]);
-    submit();
+    press("fleet-next");
     expect([sent, open()]).toEqual([[{ type: "next_needing_you" }], []]);
     await opened("fleet", (v) => ((v.attention.needing_you = 0), (v.sessions.open = [])));
-    expect([last(top(), "submit_disabled"), named("EmptyState").map((one) => one.args[0]), texts().includes("Nothing needs you")]).toEqual([true, ["No open sessions"], true]);
+    expect([pressable(button("fleet-next")), last(top(), "submit_disabled"), named("EmptyState").map((one) => one.args[0]), texts().includes("Nothing needs you.")]).toEqual([false, true, ["No open sessions"], true]);
   });
 });
 
@@ -641,10 +661,11 @@ describe("the usage", () => {
   });
 
   test("is read again when asked, once at a time", () => {
-    submit();
-    expect([sent, open(), last(top(), "submitting")]).toEqual([[{ type: "refresh_usage" }], ["Usage"], false]);
+    const reading = () => last(button("usage-refresh"), "loading");
+    press("usage-refresh");
+    expect([sent, open(), reading()]).toEqual([[{ type: "refresh_usage" }], ["Usage"], false]);
     change((v) => (v.usage.items[0].reading = true));
-    expect(last(top(), "submitting")).toBe(true);
+    expect(reading()).toBe(true);
     change((v) => (v.usage = { items: [], totals: {} }));
     expect(named("EmptyState").map((one) => one.args[0])).toEqual(["No usage reported yet"]);
   });
@@ -679,11 +700,11 @@ describe("the notifications", () => {
 
   test("are marked as read, one or all, and cleared; it stays open", () => {
     press("notice-read-2");
-    submit();
+    press("notices-read-all");
     press("notices-clear");
     expect([sent, open()]).toEqual([[{ type: "notifications_mark_read", id: 2 }, { type: "notifications_mark_read", all: true }, { type: "notifications_clear" }], ["Notifications"]]);
     change((v) => ((v.notifications.unread = 0), v.notifications.items.forEach((one: any) => (one.read = true))));
-    expect([last(top(), "submit_disabled"), titles()]).toEqual([true, ["Fix login", "Nightly", "Account"]]);
+    expect([pressable(button("notices-read-all")), titles()]).toEqual([false, ["Fix login", "Nightly", "Account"]]);
     pick("notices-filter", 1);
     expect(named("EmptyState").map((one) => one.args[0])).toEqual(["Nothing unread"]);
     change((v) => (v.notifications.items = []));

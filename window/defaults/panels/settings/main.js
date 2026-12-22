@@ -96,6 +96,9 @@ const FILTERS = [["all", "All"], ["library", "Library"], ["local", "Project only
 const TOOL_ICONS = ["book-open", "network", "blocks", "bot", "package", "copy"];
 /** How long a title may be on the button that leads back to it. */
 const RETURN_MAX = 28;
+/** What only reads or shows something: nothing that Undo would be asked for. (`apply` writes what it planned.) */
+const LOOKS = ["atlas_overview", "copy_control_token", "instruction_plan", "open_file", "open_workspace", "rescan", "reveal_in_finder", "setup_sheet", "skill_verify", "update_check"];
+const looks = (/** @type {{ type: string, apply?: unknown }} */ { type, apply }) => LOOKS.includes(type) && !apply;
 const SECOND = 1000;
 
 /** The fields of a form that only a view of this has: the ones ticked. As the kit's states, but its own. */
@@ -184,6 +187,9 @@ export default class Settings extends View {
     /** What one tool is in the others, where the library's answer is not theirs: `{ tool, in, left }`, by their ids, and how many are still to be read. */
     this.apart = null;
     this.apartGen = 0;
+    this.fresh = false; // whether the tools were compared since the last change
+    this.lastChange = 0; // the change that Undo takes back: the last thing that was done here, 0 when that is in no history
+    this.sending = 0; // how many changes the core has not answered
     this.verified = null;
     this.verifyGen = 0; // of what a skill is checked for
     this.checked = "";
@@ -245,6 +251,11 @@ export default class Settings extends View {
   /** A setting as the core's registry describes it. */
   item(id) {
     return this.s.items?.find((item) => item.id === id) ?? {};
+  }
+
+  /** Whether the last thing that was done here can be taken back. The core offers the last one of its history, whatever was done after it. */
+  get undoable() {
+    return this.lastChange > 0 && this.s.undo?.change_id === this.lastChange;
   }
 
   /** The tab of the page that is shown. */
@@ -361,7 +372,7 @@ export default class Settings extends View {
       if (project !== this.project) {
         this.pages = {};
         this.refresh(); // it is gone: the library's are shown
-      } else if (this.page === "library" && this.apart?.left === 0) locate(this, false);
+      } else if (this.page === "library" && this.apart?.left === 0) void locate(this, false);
     }
     if (this.planFor !== this.planTarget.id) {
       Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1, pages: {} });
@@ -422,7 +433,7 @@ export default class Settings extends View {
   closed() {
     this.ended();
     this.clock?.cancel();
-    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", compared: null, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
+    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", compared: null, fresh: false, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
     this.search.set_value("");
     this.projectSearch.set_value("");
     this.finder.set_value("");
@@ -527,7 +538,7 @@ export default class Settings extends View {
   /** What a list is cut down to has changed: it is shown from its start again. */
   sift(cx) {
     this.set(cx, { pages: {} });
-    if (this.page === "library") locate(this);
+    if (this.page === "library") void locate(this);
   }
 
   /** Shows the details of one thing, or hides them. */
@@ -544,16 +555,14 @@ export default class Settings extends View {
    * @param {Command | Command[]} requests one, or some to do in turn until one is refused
    * @param {(data: any, cx: any) => void} [then]
    * @param {(error: string, cx: any) => boolean} [refused] whether it did something about a refusal: then it is not said
+   * @param {boolean} [reads] whether it only reads something
    */
-  do(cx, requests, then, refused) {
+  do(cx, requests, then, refused, reads) {
     const { openGen } = this;
-    if (this.apart) this.apart.left = Infinity; // it is read again after this
+    this.fresh = false; // the tools are read again after this, and what is still to come of them is from before it
+    this.readGen.catalog_list = (this.readGen.catalog_list ?? 0) + 1;
     cx.spawn(async (cx) => {
-      let result;
-      for (const request of [requests].flat()) {
-        result = await command(request);
-        if (!result.ok) break;
-      }
+      const result = await this.send(cx, [requests].flat(), reads);
       const here = openGen === this.openGen && this.up && this.shell.is_open();
       const dealt = !result.ok && here && refused?.(result.error ?? "", cx);
       if (!result.ok && !result.needs_confirmation && !dealt) toast(result.error || "The core refused it", "danger");
@@ -576,7 +585,45 @@ export default class Settings extends View {
    */
   load(cx, request, ask) {
     const own = (this.formGen += 1);
-    this.do(cx, request, (data, cx) => own === this.formGen && ask(data, cx));
+    this.do(cx, request, (data, cx) => own === this.formGen && ask(data, cx), undefined, true);
+  }
+
+  /**
+   * Sends some commands in turn until one is refused, and has Undo be of the last change among them. One that is in
+   * no history, or that the user is asked about first, leaves nothing to undo: what there is was done before it.
+   * @param {Command[]} requests
+   */
+  async send(cx, requests, reads = false) {
+    const changes = !reads && !requests.every((request) => looks(request));
+    this.sending += Number(changes);
+    let result;
+    for (const request of requests) {
+      result = await command(request);
+      if (!reads && !looks(request) && (result.ok || result.needs_confirmation)) this.lastChange = result.data?.sync_change_id || result.data?.change_id || 0;
+      if (!result.ok) break;
+    }
+    this.sending -= Number(changes);
+    cx.notify();
+    return result;
+  }
+
+  /**
+   * Changes a tool in all of its places: they are all read again first, and nothing is sent unless it is still what
+   * was on screen. What is said then is that nothing was done.
+   * @param {() => Command | undefined} plan what to send, by what is known then; nothing when that is not enough
+   */
+  sweep(cx, plan) {
+    const asked = plan();
+    if (!asked) return;
+    const { openGen } = this;
+    const reading = this.refresh();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await reading;
+      const now = openGen === this.openGen ? plan() : undefined;
+      if (JSON.stringify(now) === JSON.stringify(asked)) return this.do(cx, now);
+      toast("Nothing was changed: where it is on is not as it was shown, or could not be read. Look again.", "warning");
+    });
   }
 
   /** Puts what the core has in the controls of the page on screen: in those it changed for, or in all of them. */
@@ -596,28 +643,32 @@ export default class Settings extends View {
     }
   }
 
-  /** Reads again what the store does not have, for the page that shows it. */
+  /** Reads again what the store does not have, for the page that shows it. What it gives back ends when the tools are read. */
   refresh() {
     if (!this.shell.is_open()) return;
     const { page, project } = this;
+    let tools;
     if (page === "tools" || page === "library" || this.ofProject) {
-      this.read({ type: "catalog_list", project_id: project, ...(page === "library" && { compare: true }) }, (catalog) => {
+      this.fresh = false;
+      tools = this.read({ type: "catalog_list", project_id: project, ...(page === "library" && { compare: true }) }, (catalog) => {
         this.listed = { project, catalog, ...gathered(catalog) };
         if (page !== "library") return;
-        if (catalog?.compare) this.compared = spread(catalog.compare);
-        locate(this);
+        if (catalog?.compare) Object.assign(this, { compared: spread(catalog.compare), fresh: true });
+        return locate(this);
       });
     }
     if (page === "tools" && this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
     if (page === "safety") this.read({ type: "grant_list" }, (access) => (this.access = access));
     if (page === "sessions" || page === "harnesses") this.read({ type: "get_state" }, (state) => (this.core = state));
     if (page === "layout") this.perf = measured();
+    return tools;
   }
 
   /**
    * Reads what one tool is in some places, each asked for by itself: the comparison has only those with choices of
    * their own, and to the others the library's answer does not apply. One after the other, until another is asked for.
-   * What was known stays until it is read again; what the core refuses to tell is not known (`unread`).
+   * What was known stays until it is read again; what the core refuses to tell is not known (`unread`). A place that
+   * came meanwhile is asked about after them.
    */
   async readApart(tool, kind, places) {
     const own = (this.apartGen += 1);
@@ -632,11 +683,13 @@ export default class Settings extends View {
       if (own !== this.apartGen || !this.up) return;
       await this.read({ type: "catalog_list", project_id: id, kind }, (data) => own === this.apartGen && keep(id, data), "apart");
     }
+    if (own === this.apartGen && this.up) await locate(this, false);
   }
 
   /**
    * What is read when it opens is asked for in a selector, which has no `cx` to notify. The number of reads is
-   * watched instead, and the store told to look. An answer is kept if it is the last that was asked for.
+   * watched instead, and the store told to look. An answer is kept if it is the last that was asked for. It ends when
+   * what `keep` goes on with has.
    * @param {Command} request
    * @param {(data: any) => void} keep
    * @param {string} [as] what it is read for, when one command is for several
@@ -647,9 +700,10 @@ export default class Settings extends View {
     const { openGen } = this;
     const result = await command(request);
     if (own !== this.readGen[as] || openGen !== this.openGen || !this.shell.is_open()) return;
-    keep(result.ok ? result.data : { error: result.error || "The core did not answer" });
+    const kept = keep(result.ok ? result.data : { error: result.error || "The core did not answer" });
     this.reads += 1;
     setUi({});
+    await kept;
   }
 
   offerScopes(s) {
@@ -744,11 +798,7 @@ export default class Settings extends View {
     const requests = [form.run(this.values())].flat();
     this.set(cx, { busy: true, problem: "" });
     cx.spawn(async (cx) => {
-      let result;
-      for (const request of requests) {
-        result = await command(request);
-        if (!result.ok) break;
-      }
+      const result = await this.send(cx, requests);
       if (this.form !== form) return;
       this.busy = false;
       // what the core asks the user first is out of this form's hands
@@ -906,14 +956,14 @@ export default class Settings extends View {
   detail() {
     const { page } = this;
     if (WHOLE[page]) return WHOLE[page](this);
-    const undo = this.s.undo?.change_id > 0 && page !== "safety";
+    const undo = this.undoable && page !== "safety";
     const back = this.origin.value;
     const [, title, icon] = PAGES.find(([id]) => id === page);
     const drawn = sighted(this.sought, (cx) => this.set(cx, { sought: "" }), () => DRAW[page](this));
     return detail(
       header(
         { id: "settings", icon, title, about: this.scopeOf(page), close: () => this.shell.close() },
-        undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2" }),
+        undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2", disabled: this.sending > 0 }),
         Boolean(back) && button("settings-return", `Return to ${back}`, () => this.shell.close(), { variant: "ghost", icon: "arrow-left" }),
       ),
       // by the visit: what is gone to is seen from its top
@@ -940,6 +990,6 @@ export default class Settings extends View {
   }
 
   undo(cx) {
-    this.do(cx, { type: "ledger_undo", change_id: this.s.undo.change_id }, () => toast("Undone", "success"));
+    this.do(cx, { type: "ledger_undo", change_id: this.lastChange }, () => toast("Undone", "success"));
   }
 }

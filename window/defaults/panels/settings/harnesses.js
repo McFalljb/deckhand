@@ -247,7 +247,7 @@ export function projectChoices(v, h, project, id, label) {
       label,
       hasOwn(h.id, project) ? "Has choices of its own." : "Follows the defaults.",
       beside(
-        undo.area === "harnesses" && undo.project_id === project.project_id && undo.change_id > 0 && button(`${id}-undo`, "Undo", (cx) => v.undo(cx), quiet),
+        v.undoable && undo.area === "harnesses" && undo.project_id === project.project_id && button(`${id}-undo`, "Undo", (cx) => v.undo(cx), { ...quiet, disabled: v.sending > 0 }),
         hasOwn(h.id, project) && button(`${id}-reset`, "Reset", (cx) => v.do(cx, { type: "set_project_harness", project_id: project.project_id, harness: h.id, field: "all" }), quiet),
         button(`${id}-set`, "Change…", (cx) => askProject(v, cx, h, project)),
       ),

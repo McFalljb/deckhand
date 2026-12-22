@@ -227,7 +227,7 @@ function history(v) {
   return group(
     "Undo",
     "",
-    row("undo-last", "Your last change here", undo.change_id > 0 ? titled(undo.area) : "Nothing to undo.", button("undo-last-go", "Undo", (cx) => v.undo(cx), { disabled: !(undo.change_id > 0) })),
+    row("undo-last", "Your last change here", v.undoable ? titled(undo.area) : "Nothing that can be undone.", button("undo-last-go", "Undo", (cx) => v.undo(cx), { disabled: !v.undoable || v.sending > 0 })),
     changes.map((change) =>
       row(`change-${change.change_id}`, change.summary || titled(change.action), facts(change.actor, when(change.ts)), button(`change-${change.change_id}-undo`, "Undo", (cx) => v.do(cx, { type: "ledger_undo", change_id: change.change_id }), { variant: "ghost" })),
     ),

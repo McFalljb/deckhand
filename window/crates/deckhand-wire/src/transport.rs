@@ -455,24 +455,24 @@ pub struct Transport {
 
 impl Transport {
     /// Takes over a connected stream: starts its reader and writer threads.
-    pub fn open(conn: Box<dyn Duplex>, mut opts: Options) -> io::Result<Transport> {
+    pub fn open(conn: Box<dyn Duplex>, opts: Options) -> io::Result<Transport> {
+        Self::open_on(conn, opts, |name, body| std::thread::Builder::new().name(name.into()).spawn(body))
+    }
+
+    /// ...each started by `spawn` (tests: one that fails).
+    fn open_on(conn: Box<dyn Duplex>, mut opts: Options, spawn: impl Fn(&str, Box<dyn FnOnce() + Send>) -> io::Result<JoinHandle<()>>) -> io::Result<Transport> {
         conn.tune_buffers();
         conn.nonblocking()?;
         let reader_conn = conn.try_clone_duplex()?;
         let writer_conn = conn.try_clone_duplex()?;
         let st = State { out: OutQueue::new(opts.cap), closed: false, reason: CloseReason::None, inq: VecDeque::new(), inq_bytes: 0 };
         let shared = Arc::new(Shared { st: Mutex::new(st), cv: Condvar::new(), in_cv: Condvar::new(), conn, stop: Stop::new()?, waker: opts.waker.take(), backlog_bytes: opts.backlog_bytes });
-        let r = {
-            let shared = shared.clone();
-            let initial = std::mem::take(&mut opts.initial);
-            let check = opts.peer_check.take();
-            std::thread::Builder::new().name("deckhand-wire-read".into()).spawn(move || read_loop(shared, reader_conn, check, initial))?
-        };
-        let w = {
-            let shared = shared.clone();
-            std::thread::Builder::new().name("deckhand-wire-write".into()).spawn(move || write_loop(shared, writer_conn))?
-        };
-        Ok(Transport { shared, threads: vec![r, w] })
+        // dropped on an error, it ends and joins the thread that did start
+        let mut this = Transport { shared: shared.clone(), threads: Vec::new() };
+        let (reading, initial, check) = (shared.clone(), std::mem::take(&mut opts.initial), opts.peer_check.take());
+        this.threads.push(spawn("deckhand-wire-read", Box::new(move || read_loop(reading, reader_conn, check, initial)))?);
+        this.threads.push(spawn("deckhand-wire-write", Box::new(move || write_loop(shared, writer_conn)))?);
+        Ok(this)
     }
 
     /// Queues one frame for the writer. Never blocks on the socket.
@@ -1030,6 +1030,28 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50)); // both threads are in their waits
         assert!(t.queued() > 0, "the writer is waiting for room");
         assert!(ends(move || drop(t)));
+    }
+
+    // The reader runs already when the writer cannot start: it has ended, and the socket with it, by
+    // the time the error is there.
+    #[test]
+    fn a_writer_that_cannot_start_leaves_no_reader() {
+        let (a, mut peer) = pair();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let ended = Arc::new(AtomicBool::new(false));
+        let opened = Transport::open_on(Box::new(a), Options::default(), |name, body| {
+            if name == "deckhand-wire-write" {
+                return Err(io::Error::other("no more threads"));
+            }
+            let ended = ended.clone();
+            std::thread::Builder::new().spawn(move || {
+                body();
+                ended.store(true, Ordering::SeqCst);
+            })
+        });
+        assert_eq!(opened.err().unwrap().to_string(), "no more threads");
+        assert!(ended.load(Ordering::SeqCst), "the reader was joined");
+        assert_eq!(peer.read(&mut [0; 8]).unwrap(), 0, "the peer sees the end");
     }
 
     // The real sockets, both ends in one process and many at once: a drop right after the open

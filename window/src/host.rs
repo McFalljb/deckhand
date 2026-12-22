@@ -11,6 +11,7 @@ use deckhand_kit::{ActionSpec, KitThemeExt as _};
 use deckhand_shell::{HostApi, Request, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TerminalOptions;
 use deckhand_wire::msg::out;
+use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, AnyView, App, Context, Entity, SharedString, WeakEntity, Window, div, px};
@@ -46,6 +47,28 @@ impl Host {
     }
 }
 
+/// Why a script may not send this, whoever's script it is. What the user answers in the
+/// `ProtectedHostLayer` is that layer's alone to send: an approval's token, and the commands of its
+/// buttons that approve a mod or drop a question. `mod_propose` is one of them because the core takes a
+/// mod from this window as the user's own, and approved.
+fn refusal(command: &Value) -> Option<String> {
+    let kind = command["type"].as_str().unwrap_or_default();
+    if matches!(kind, "mod_approve" | "mod_propose" | "cancel_confirmation") {
+        return Some(format!("a script may not send `{kind}`: the user answers in Deckhand's own prompt"));
+    }
+    let token = ["confirm", "confirm_token"].into_iter().find(|key| command.get(key).is_some())?;
+    Some(format!("a script may not send `{token}`: the user confirms in Deckhand's own prompt"))
+}
+
+/// A result as the script that asked gets it: that the user is asked, never the token of the answer.
+pub fn script_result(result: &CommandResult) -> String {
+    let mut result = result.clone();
+    if let Some(asked) = &mut result.needs_confirmation {
+        asked.token.clear();
+    }
+    serde_json::to_string(&result).expect("a result always encodes")
+}
+
 /// The script's request a result is for.
 pub fn script_request(id: &str) -> Option<u64> {
     id.strip_prefix(ID_PREFIX)?.parse().ok()
@@ -53,10 +76,14 @@ pub fn script_request(id: &str) -> Option<u64> {
 
 impl HostApi for Host {
     fn send(&self, id: u64, request: Request, cx: &mut App) {
-        if !self.link.send(&out::command(&format!("{ID_PREFIX}{id}"), &request.command().to_string(), true, "")) {
-            let app = self.app.borrow().clone();
-            cx.defer(move |cx| drop(app.update(cx, |app, cx| app.shell().read(cx).reply(id, NOT_CONNECTED))));
-        }
+        let command = request.command();
+        let refused = match refusal(&command) {
+            Some(why) => json!({ "ok": false, "error": why }).to_string(),
+            None if self.link.send(&out::command(&format!("{ID_PREFIX}{id}"), &command.to_string(), true, "")) => return,
+            None => NOT_CONNECTED.into(),
+        };
+        let app = self.app.borrow().clone();
+        cx.defer(move |cx| drop(app.update(cx, |app, cx| app.shell().read(cx).reply(id, &refused))));
     }
 
     fn run_action(&self, action: &'static ActionSpec, cx: &mut App) {
@@ -262,19 +289,48 @@ const SWITCHES: &[(&str, &str, &str)] = &[
     ("update_checks", "set_update_check", "on"),
 ];
 
-/// The views an action's command is made from, as they are now.
-pub struct Now(Vec<(&'static str, Arc<View>)>);
+/// The actions that open a settings file of the project on screen, and that file in it.
+const SETTINGS_FILES: [(&str, &str); 2] = [("edit_project_settings", ".pi/settings.json"), ("edit_claude_project_settings", ".claude/settings.json")];
+
+/// Which of [`SETTINGS_FILES`] a project has.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct ProjectFiles {
+    /// None: no project of this Mac's is on screen
+    pub root: Option<PathBuf>,
+    pub there: [bool; 2],
+}
+
+impl ProjectFiles {
+    /// Asks the disk, which may take its time: never on the window's thread.
+    pub fn look_up(root: Option<PathBuf>) -> Self {
+        let there = SETTINGS_FILES.map(|(_, file)| root.as_ref().is_some_and(|root| root.join(file).is_file()));
+        Self { root, there }
+    }
+}
+
+/// What an action's command is made from: the views as they are now, and the files that were there when
+/// they were looked up last.
+pub struct Now {
+    views: Vec<(&'static str, Arc<View>)>,
+    files: ProjectFiles,
+}
 
 impl Now {
     pub const VIEWS: [&'static str; 7] = ["status", "settings", "tabs", "panes", "sessions", "workspaces", "files"];
 
-    pub fn of(views: &ViewStore) -> Self {
-        Self(Self::VIEWS.into_iter().filter_map(|name| Some((name, views.get(name)?))).collect())
+    pub fn of(views: &ViewStore, files: ProjectFiles) -> Self {
+        Self { views: Self::VIEWS.into_iter().filter_map(|name| Some((name, views.get(name)?))).collect(), files }
+    }
+
+    /// The folder of the project on screen, if it is on this Mac.
+    pub fn project_root(&self) -> Option<PathBuf> {
+        let project = self.row("workspaces", "items", "id", &self.view("status")["session_project"]).filter(|p| p["machine"] == 0)?;
+        project["cwd"].as_str().filter(|cwd| !cwd.is_empty()).map(PathBuf::from)
     }
 
     /// Null when the core has not sent it.
     pub fn view(&self, name: &str) -> &Value {
-        self.0.iter().find(|(own, _)| *own == name).map_or(&Value::Null, |(_, view)| &view.value)
+        self.views.iter().find(|(own, _)| *own == name).map_or(&Value::Null, |(_, view)| &view.value)
     }
 
     /// The row of a view's list that has `id` under `key`.
@@ -423,10 +479,10 @@ pub fn command_of(id: &str, now: &Now) -> Option<Value> {
         "files_toggle_ignored" => Some(json!({ "type": "set_files_hide_ignored", "hide": !now.view("files")["hide_ignored"].as_bool()? })),
         "diff_head" => tab().filter(|t| matches!(t.row["kind"].as_str(), Some("editor" | "markdown"))).map(|t| json!({ "type": "diff_file", "tab_id": t.id, "against": "head" })),
         "edit_project_settings" | "edit_claude_project_settings" => {
-            let project = now.row("workspaces", "items", "id", &status["session_project"]).filter(|p| p["machine"] == 0)?;
-            let file = if id == "edit_project_settings" { ".pi/settings.json" } else { ".claude/settings.json" };
-            let path = PathBuf::from(project["cwd"].as_str().filter(|cwd| !cwd.is_empty())?).join(file);
-            path.is_file().then(|| json!({ "type": "show_file", "path": path }))
+            // (what was found in another project says nothing of this one)
+            let root = now.project_root().filter(|root| now.files.root.as_ref() == Some(root))?;
+            let at = SETTINGS_FILES.iter().position(|(own, _)| *own == id)?;
+            now.files.there[at].then(|| json!({ "type": "show_file", "path": root.join(SETTINGS_FILES[at].1) }))
         }
         "pin_project" | "unpin_project" | "hide_project" => {
             let project = now.row("workspaces", "items", "id", &now.view("workspaces")["selected"])?;
@@ -594,7 +650,7 @@ mod tests {
         });
         let mut store = ViewStore::new();
         store.apply_msg(&CoreMsg::parse(&json!({ "type": "view.full", "rev": 1, "views": views }).to_string()).unwrap());
-        Now::of(&store)
+        Now::of(&store, ProjectFiles { root: Some(project.into()), there: [true; 2] })
     }
 
     // The core reads every command there is, for every kind of tab: its name, and each argument's.
@@ -613,14 +669,9 @@ mod tests {
                 assert!(command.get(need).is_some() || off(need), "{command}: without {need}");
             }
         };
-        let project = tempfile::tempdir().unwrap();
-        for dir in [".pi", ".claude"] {
-            std::fs::create_dir(project.path().join(dir)).unwrap();
-            std::fs::write(project.path().join(dir).join("settings.json"), "{}").unwrap();
-        }
         let mut never: Vec<&str> = ACTIONS.iter().filter(|a| a.command_type.is_some()).map(|a| a.id).collect();
         for kind in ["shell", "browser", "app", "markdown", "editor", "claude"] {
-            let now = now(kind, project.path().to_str().unwrap(), kind == "app");
+            let now = now(kind, "/p", kind == "app");
             for action in ACTIONS {
                 if let Some(command) = command_of(action.id, &now) {
                     known(&command);
@@ -658,7 +709,7 @@ mod tests {
         for id in ["tab_10", "session_7", "pin_session", "markdown_edit", "app_inspect"] {
             assert_eq!(command_of(id, &now), None, "{id}: there is none");
         }
-        let nothing = Now::of(&ViewStore::new());
+        let nothing = Now::of(&ViewStore::new(), ProjectFiles::default());
         for id in ["close_tab", "next_tab", "new_shell_tab", "text_bigger", "zoom_pane"] {
             assert_eq!(command_of(id, &nothing), None, "{id}: before the core said anything");
         }

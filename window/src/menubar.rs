@@ -145,6 +145,12 @@ pub fn update(cx: &mut App, state: MenuState) {
     }
 }
 
+/// Whether the action `id` runs now, in the menus or by its shortcut alone.
+#[cfg(test)]
+pub fn is_enabled(cx: &App, id: &str) -> bool {
+    cx.global::<MenuBar>().state.enabled(id)
+}
+
 /// Whether the item `id` is enabled and checked now; `None` when the menus have no such item.
 #[cfg(test)]
 pub fn item_state(cx: &App, id: &str) -> Option<(bool, bool)> {

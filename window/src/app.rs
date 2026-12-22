@@ -33,7 +33,7 @@ use gpui_kit::{Action, AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, 
 use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
-use crate::host::{self, Host, Now, Places};
+use crate::host::{self, Host, Now, Places, ProjectFiles};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::protected::{Answer, Choice, Confirmation, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
@@ -301,13 +301,15 @@ pub struct DeckhandApp {
     system_light: bool,
     /// the menu bar is this window's
     menus: bool,
+    /// the project's on screen, as they were looked up last
+    files: ProjectFiles,
     data_dir: Option<PathBuf>,
     /// the user said yes to closing
     leaving: bool,
     quit_requested: bool,
     /// the core process last connected to (hello's `core`)
     core_id: String,
-    #[cfg(feature = "test-hooks")]
+    #[cfg(all(feature = "test-hooks", unix))]
     pub script: crate::script_host::Script,
 }
 
@@ -332,7 +334,11 @@ impl DeckhandApp {
         let shell = Shell::open(setup.shell, host.clone(), window, cx)?;
         let layer = cx.new(|cx| ProtectedHostLayer::new(shell.clone(), window, cx));
         let app = cx.new(|cx| {
-            cx.observe_window_activation(window, Self::window_changed).detach();
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                this.window_changed(window, cx);
+                this.look_up_files(cx); // another program may have made one
+            })
+            .detach();
             cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
             cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
             cx.observe_window_appearance(window, |this, window, _| {
@@ -355,6 +361,10 @@ impl DeckhandApp {
                     menubar::rebind(cx, |action| keys.shortcut(action));
                 }
                 ShellEvent::KeysChanged => {}
+                ShellEvent::OriginsChanged => {
+                    let labels = shell.read(cx).origin_labels().into_iter().map(|(origin, panel)| OriginLabel { origin: origin_of(origin), panel }).collect();
+                    let _ = this.layer.update(cx, |layer, cx| layer.set_origin_labels(labels, cx));
+                }
                 ShellEvent::ScriptFailed(why) => eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message),
             })
             .detach();
@@ -381,11 +391,12 @@ impl DeckhandApp {
                 reviewing: HashSet::new(),
                 system_light: is_light(window),
                 menus: false,
+                files: ProjectFiles::default(),
                 data_dir: setup.data_dir,
                 leaving: false,
                 quit_requested: false,
                 core_id: String::new(),
-                #[cfg(feature = "test-hooks")]
+                #[cfg(all(feature = "test-hooks", unix))]
                 script: Default::default(),
             }
         });
@@ -393,31 +404,18 @@ impl DeckhandApp {
         let closing = app.downgrade();
         window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
 
-        // the badges follow the panels, wherever each drawing put them
-        #[cfg(feature = "test-hooks")]
-        let frames = app.read(cx).script.frames.clone();
-        let (drawn, badged) = (shell.downgrade(), layer.downgrade());
-        let last = RefCell::new(Vec::new());
-        layer.update(cx, |layer, _| {
-            layer.after_draw(move |_, cx| {
-                #[cfg(feature = "test-hooks")]
-                frames.set(frames.get() + 1);
-                let Some(shell) = drawn.upgrade() else { return };
-                let labels: Vec<_> = shell.read(cx).origin_labels().into_iter().map(|(origin, panel)| OriginLabel { origin: origin_of(origin), panel }).collect();
-                if *last.borrow() != labels {
-                    last.replace(labels.clone());
-                    let layer = badged.clone();
-                    cx.defer(move |cx| drop(layer.update(cx, |layer, cx| layer.set_origin_labels(labels, cx))));
-                }
-            });
-        });
+        #[cfg(all(feature = "test-hooks", unix))]
+        {
+            let frames = app.read(cx).script.frames.clone();
+            layer.update(cx, |layer, _| layer.after_draw(move |_, _| frames.set(frames.get() + 1)));
+        }
         let kept = app.clone();
         cx.observe_release(&layer, move |_, _| drop(kept)).detach();
         Ok((app, layer))
     }
 
     /// Still on its way to the core's first state.
-    #[cfg(feature = "test-hooks")]
+    #[cfg(all(feature = "test-hooks", unix))]
     pub fn is_starting(&self) -> bool {
         match self.connection {
             ConnectionState::Connecting(_) => true,
@@ -426,7 +424,7 @@ impl DeckhandApp {
         }
     }
 
-    #[cfg(feature = "test-hooks")]
+    #[cfg(all(feature = "test-hooks", unix))]
     pub fn is_linked(&self) -> bool {
         self.transport.is_some()
     }
@@ -504,7 +502,8 @@ impl DeckhandApp {
 
     /// Something came over the panes, or went.
     fn layers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let covered = self.prompting(cx) || !self.shell.read(cx).overlays().read(cx).stack().layers().is_empty() || self.gallery_open(cx);
+        let shell = self.shell.read(cx);
+        let covered = self.prompting(cx) || !shell.overlays().read(cx).stack().layers().is_empty() || shell.select_open(cx) || shell.slot_covers("kit_gallery");
         if let Some(surfaces) = &self.surfaces
             && surfaces.read(cx).is_covered() != covered
         {
@@ -553,17 +552,21 @@ impl DeckhandApp {
             MenuCommand::FindNext => "find_next",
             MenuCommand::FindPrevious => "find_prev",
         };
-        if let Some(does) = self.does(own, &Now::of(self.shell.read(cx).views()), cx) {
+        if let Some(does) = self.does(own, &self.now(cx), cx) {
             self.act(does, cx);
         }
     }
 
     /// What the action's menu item, its shortcut and a panel's `run` do.
     pub fn run_action(&mut self, action: &'static ActionSpec, cx: &mut Context<Self>) {
-        match self.does(action.id, &Now::of(self.shell.read(cx).views()), cx) {
+        match self.does(action.id, &self.now(cx), cx) {
             Some(does) => self.act(does, cx),
             None => self.toast(Tone::Info, format!("“{}” cannot be done here now", action.label), cx),
         }
+    }
+
+    fn now(&self, cx: &App) -> Now {
+        Now::of(self.shell.read(cx).views(), self.files.clone())
     }
 
     fn does(&self, id: &str, now: &Now, cx: &App) -> Option<Does> {
@@ -624,11 +627,14 @@ impl DeckhandApp {
         }
     }
 
-    fn update_menus(&self, cx: &mut Context<Self>) {
+    fn update_menus(&mut self, cx: &mut Context<Self>) {
         if !self.menus {
             return;
         }
-        let now = Now::of(self.shell.read(cx).views());
+        let now = self.now(cx);
+        if now.project_root() != self.files.root {
+            self.look_up_files(cx);
+        }
         let (status, settings) = (now.view("status"), now.view("settings"));
         let ids = ACTIONS.iter().map(|action| action.id).chain(["find_next", "find_prev", "find_replace"]);
         let checked = |id: &&str| match *id {
@@ -644,6 +650,29 @@ impl DeckhandApp {
         };
         let state = MenuState { checked: ids.clone().filter(checked).collect(), disabled: ids.filter(|id| self.does(id, &now, cx).is_none()).collect(), blocked: self.prompting(cx) };
         menubar::update(cx, state);
+    }
+
+    /// Looks for the settings files of the project on screen, beside this thread: the menus follow once
+    /// that is done.
+    fn look_up_files(&mut self, cx: &mut Context<Self>) {
+        let root = self.now(cx).project_root();
+        if self.files.root != root {
+            self.files = ProjectFiles { root: root.clone(), ..Default::default() };
+        }
+        let looked = cx.background_spawn(async move { ProjectFiles::look_up(root) });
+        cx.spawn(async move |this, cx| {
+            let files = looked.await;
+            this.update(cx, |this, cx| this.files_found(files, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn files_found(&mut self, files: ProjectFiles, cx: &mut Context<Self>) {
+        // (else another project came on screen meanwhile)
+        if self.files.root == files.root && self.files != files {
+            self.files = files;
+            self.update_menus(cx);
+        }
     }
 
     // ---- prompts ----
@@ -805,7 +834,12 @@ impl DeckhandApp {
     /// none, and there is nothing to confirm.
     fn link_lost(&mut self, cx: &mut Context<Self>) {
         self.set_transport(None);
-        self.asked.clear();
+        // an answer about a mod that the core may never have read is asked for again
+        for (_, after) in self.asked.drain() {
+            if let After::Reviewed(id) = after {
+                self.reviewed.remove(&id);
+            }
+        }
         self.running.clear();
         self.parked.clear();
         self.shell.read(cx).link_lost();
@@ -1007,7 +1041,7 @@ impl DeckhandApp {
 
     /// A command's result; `finished`: the second one, of a command that was pending.
     fn on_result(&mut self, id: &str, result: &CommandResult, finished: bool, cx: &mut Context<Self>) {
-        #[cfg(feature = "test-hooks")]
+        #[cfg(all(feature = "test-hooks", unix))]
         if self.script.heard(id, result, finished) {
             return;
         }
@@ -1018,8 +1052,7 @@ impl DeckhandApp {
             return;
         }
         if let Some(request) = host::script_request(id) {
-            let result = serde_json::to_string(result).expect("a result always encodes");
-            return self.shell.read(cx).reply(request, &result);
+            return self.shell.read(cx).reply(request, &host::script_result(result));
         }
         self.launch_added(id, result, cx);
         // (one to confirm first comes as a prompt, from the state)
@@ -1219,9 +1252,9 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
             };
             #[cfg(unix)]
             {
-                #[cfg(feature = "test-hooks")]
+                #[cfg(all(feature = "test-hooks", unix))]
                 cx.update(|cx| crate::script_host::start(&Env::process(TEST_HOOKS), window, app.clone(), queue.clone(), cx));
-                #[cfg(not(feature = "test-hooks"))]
+                #[cfg(not(all(feature = "test-hooks", unix)))]
                 let _ = window;
                 if let Err(err) = spawn_core_bridge(queue.clone(), CoreDial { gui }) {
                     queue.push(BridgeEvent::Disconnected(format!("cannot start the core link: {err}")));
@@ -1248,15 +1281,16 @@ fn quit_with_last_window(queue: Arc<BridgeQueue>, cx: &mut App) {
     .detach();
 }
 
-/// Hands the bridge's events to the app until the bridge ends or the window is gone.
+/// Hands the bridge's events to the app until the bridge ends or the window is gone. The link goes with
+/// it: a window that stays open without a core keeps no socket and no threads.
 #[cfg(unix)]
 async fn follow_bridge(queue: Arc<BridgeQueue>, app: WeakEntity<DeckhandApp>, cx: &mut AsyncApp) {
     while let Some(ev) = queue.next().await {
         if app.update(cx, |app, cx| app.on_bridge(ev, cx)).is_err() {
-            queue.close();
-            return;
+            break;
         }
     }
+    queue.close();
 }
 
 /// Runs `deckhand shot`: renders the window through GPUI's offscreen GPU renderer
@@ -1334,7 +1368,10 @@ fn draw_shot(args: &ShotArgs, shell: ShellOptions, fill: impl FnOnce(&mut Headle
                 let now = cx.global::<ActiveTheme>();
                 settings["theme"] = args.theme.unwrap_or(&now.theme.name).into();
                 settings["appearance"] = if args.dark.unwrap_or(now.appearance == ThemeAppearance::Dark) { "dark" } else { "light" }.into();
-                app.on_views(false, &json!({ "type": "view.delta", "rev": app.snapshot.rev, "views": { "settings": settings } }).to_string(), cx);
+                // (the counts may be get_state's, which are in no view)
+                let counted = app.snapshot.clone();
+                app.on_views(false, &json!({ "type": "view.delta", "rev": counted.rev, "views": { "settings": settings } }).to_string(), cx);
+                app.snapshot = CoreSnapshot { theme: std::mem::take(&mut app.snapshot.theme), ..counted };
             }
         });
     });
@@ -1938,11 +1975,16 @@ mod tests {
 
     /// A panel in the user's folder that draws `body`.
     pub(super) fn fixture_panel(user: &Path, name: &str, slot: &str, body: &str) {
+        fixture_view(user, name, slot, "", body);
+    }
+
+    /// ...after `init`.
+    pub(super) fn fixture_view(user: &Path, name: &str, slot: &str, init: &str, body: &str) {
         let dir = user.join("panels").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("panel.json"), json!({ "slot": slot }).to_string()).unwrap();
         let main = format!(
-            "import {{ View, div }} from \"gpui-kit\";\nimport * as ui from \"deckhand-ui\";\nimport * as deckhand from \"deckhand\";\nexport default class extends View {{\n  render(cx) {{ return {body}; }}\n}}\n"
+            "import {{ View, div }} from \"gpui-kit\";\nimport * as ui from \"deckhand-ui\";\nimport * as deckhand from \"deckhand\";\nexport default class extends View {{\n  init(props, cx) {{ {init} }}\n  render(cx) {{ return {body}; }}\n}}\n"
         );
         std::fs::write(dir.join("main.js"), main).unwrap();
     }
@@ -2015,7 +2057,7 @@ mod link_tests {
     use deckhand_wire::skew::Skew;
     use deckhand_wire::transport::Options;
     use deckhand_wire::trust::Peer;
-    use gpui_kit::{InputEvent as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, WindowVisibility};
+    use gpui_kit::{InputEvent as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, Pixels, Point, WindowVisibility};
 
     use super::tests::state_json;
     use super::*;
@@ -2132,6 +2174,27 @@ mod link_tests {
         let mut dialer = ScriptedDialer::new(|n| if n == 0 { says_and_drops(&[VIEW_FULL, &QUIT.replace("\"quit\"", "\"sound\"")]) } else { says_and_drops(&[QUIT]) });
         bridge_events(&mut dialer);
         assert_eq!(dialer.dials.len(), 2);
+    }
+
+    // Another viewer took the core, or it went for good: the socket and its threads go with the last
+    // event, though the window stays open and the queue with it.
+    #[test]
+    fn a_link_that_is_over_is_let_go_while_the_window_stays() {
+        for (messages, over) in [(&[VIEW_FULL, VIEWED_FROM][..], ConnectionState::ViewedElsewhere("Viewed from studio".into())), (&[VIEW_FULL][..], ConnectionState::Disconnected("gone".into()))] {
+            let (mut cx, handle, view) = open_app(Launch::None);
+            let queue = BridgeQueue::new();
+            run_bridge(&queue, &mut ScriptedDialer::new(|n| if n == 0 { says_and_drops(messages) } else { Err(dial_error("gone", true)) }));
+            queue.finish();
+            let transport = Arc::downgrade(queue.lock().transport.as_ref().expect("it dialled"));
+            cx.update(|cx| {
+                let (queue, app) = (queue.clone(), view.downgrade());
+                cx.spawn(async move |cx| follow_bridge(queue, app, cx).await).detach();
+            });
+            cx.run_until_parked();
+            cx.read_entity(&view, |v, _| assert_eq!((&v.connection, v.snapshot.fulls), (&over, 1), "every event was handed on"));
+            assert!(transport.upgrade().is_none(), "{over:?}: dropped, so closed and its threads joined");
+            assert!(cx.update_window(handle, |_, _, _| ()).is_ok(), "the window is open");
+        }
     }
 
     // A core that attaches the window and drops it, over and over: RECONNECTS_MAX in the minute,
@@ -2565,15 +2628,7 @@ mod link_tests {
         draw(cx, handle);
         let layer = layer(cx, view);
         let position = cx.read_entity(&layer, |l, _| l.button_center(choice)).expect("a prompt with this button is on screen");
-        for event in [
-            MouseMoveEvent { position, ..Default::default() }.to_platform_input(),
-            MouseDownEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }.to_platform_input(),
-            MouseUpEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }.to_platform_input(),
-        ] {
-            let _ = cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx));
-            let _ = cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx));
-        }
-        cx.run_until_parked();
+        click(cx, handle, position);
     }
 
     fn prompt(cx: &HeadlessAppContext, view: &Entity<DeckhandApp>) -> Option<PromptKey> {
@@ -2649,6 +2704,265 @@ mod link_tests {
         hear(&mut cx, &view, &[&atlas("view.delta", 3, &two)]);
         draw(&mut cx, handle);
         assert!(prompt(&cx, &view).is_some(), "another version is another question");
+    }
+
+    // The core may never have read the answer: it still waits, so the user is asked again.
+    #[test]
+    fn a_review_whose_answer_was_lost_is_asked_again() {
+        let one = json!({"id": "tidy", "version": "1.2", "hash": "ab".repeat(32), "approved_hash": "", "waiting_approval": true, "caps": [], "pending_caps": ["display"]});
+        let atlas = json!({"type": "view.full", "rev": 1, "views": {"atlas": {"mods": {"items": [one]}}}}).to_string();
+        for choice in [Choice::Approve, Choice::Cancel] {
+            let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+            let link = AppLink::connect(&mut cx, &view);
+            let review = Some(PromptKey::ModReview("tidy".into()));
+            hear(&mut cx, &view, &[&atlas]);
+            answer(&mut cx, handle, &view, choice);
+            let sent = commands(&link.sent());
+            match choice {
+                Choice::Approve => assert_eq!(sent, [json!({"type": "mod_approve", "id": "tidy", "hash": "ab".repeat(32)})], "the layer may, as no script may"),
+                _ => assert_eq!(sent.len(), 1),
+            }
+            let lost = |cx: &mut HeadlessAppContext| cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            lost(&mut cx);
+            draw(&mut cx, handle);
+            assert_eq!(prompt(&cx, &view), None, "nothing to ask without a core");
+            let link = AppLink::connect(&mut cx, &view);
+            hear(&mut cx, &view, &[&atlas]);
+            draw(&mut cx, handle);
+            assert_eq!(prompt(&cx, &view), review, "{choice:?}");
+
+            link.sent();
+            answer(&mut cx, handle, &view, choice);
+            let id = link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].clone();
+            hear(&mut cx, &view, &[&json!({"type": "result", "id": id, "result": {"ok": true}}).to_string()]);
+            lost(&mut cx);
+            let _link = AppLink::connect(&mut cx, &view);
+            hear(&mut cx, &view, &[&atlas]);
+            draw(&mut cx, handle);
+            assert_eq!(prompt(&cx, &view), None, "{choice:?}: the core took it");
+        }
+    }
+
+    // A script hears that the user is asked, and can neither answer for them nor learn how. What it
+    // hears it sends on here, so the core's end sees it.
+    #[test]
+    fn a_script_never_answers_for_the_user() {
+        let user = tempfile::tempdir().unwrap();
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let refused = [
+            json!({"type": "close_session", "session": 5, "confirm": "tok3"}),
+            json!({"type": "close_session", "session": 5, "confirm_token": "tok3"}),
+            json!({"type": "mod_approve", "id": "tidy"}),
+            json!({"type": "mod_approve", "id": "tidy", "hash": "ab"}),
+            json!({"type": "mod_propose", "id": "tidy", "manifest_toml": "created_by = \"user\"", "init_lua": ""}),
+            json!({"type": "cancel_confirmation", "id": 3}),
+        ];
+        let init = format!(
+            "cx.spawn(async () => {{ for (const one of {}) {{ const said = await deckhand.command(one); await deckhand.command({{ type: 'heard', said }}); }} }});",
+            json!([&refused[..], &[json!({"type": "close_session", "session": 5})]].concat())
+        );
+        super::tests::fixture_view(user.path(), "mine", "work", &init, "div()");
+        cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.shell.update(cx, |shell, cx| shell.reload(window, cx)))).unwrap();
+        // the core's answers, until the script says no more
+        let mut asked = Vec::new();
+        loop {
+            cx.run_until_parked();
+            let sent = link.sent();
+            if commands(&sent).is_empty() {
+                break;
+            }
+            for message in sent.iter().filter(|m| m["type"] == "command") {
+                asked.push(message["command"].clone());
+                let result = match message["command"]["type"].as_str().unwrap() {
+                    "heard" => json!({"ok": true}),
+                    _ => json!({"ok": false, "error": "needs_confirmation", "needs_confirmation": {"token": "tok3", "summary": "Close it?", "by": "caller", "id": 3}}),
+                };
+                hear(&mut cx, &view, &[&json!({"type": "result", "id": message["id"], "result": result}).to_string()]);
+            }
+        }
+        assert_eq!(asked.len(), refused.len() + 2, "{asked:?}");
+        for (command, heard) in refused.iter().zip(&asked) {
+            assert_eq!((&heard["type"], &heard["said"]["ok"]), (&json!("heard"), &json!(false)), "{command} reached the core");
+            assert!(heard["said"]["error"].as_str().unwrap().contains("a script may not send"), "{heard}");
+        }
+        assert_eq!(asked[refused.len()], json!({"type": "close_session", "session": 5}));
+        assert_eq!(asked[refused.len() + 1]["said"], json!({"ok": false, "error": "needs_confirmation", "needs_confirmation": {"summary": "Close it?", "by": "caller", "id": 3}}));
+
+        // the app's own panels are scripts too
+        cx.update(|cx| {
+            let host = view.read(cx).host.clone();
+            for command in &refused {
+                deckhand_shell::HostApi::send(&*host, 99, deckhand_shell::Request::Ui { origin: deckhand_shell::Origin::Bundled, command: command.clone() }, cx);
+            }
+        });
+        assert!(commands(&link.sent()).is_empty());
+
+        // the user's own answer goes as it was asked
+        hear(&mut cx, &view, &[&parked("state.full", &[PARKED])]);
+        answer(&mut cx, handle, &view, Choice::Approve);
+        assert_eq!(commands(&link.sent()), [json!({"type": "close_session", "session": 5, "confirm": "tok3"})]);
+    }
+
+    // The badges are what is on screen now, though only the panel that changed is drawn again, and
+    // nothing is after it.
+    #[test]
+    fn a_badge_goes_with_its_panel() {
+        let user = tempfile::tempdir().unwrap();
+        super::tests::fixture_panel(user.path(), "side", "sidebar", "div()");
+        super::tests::fixture_view(
+            user.path(),
+            "work",
+            "work",
+            "this.pane = deckhand.watch((s) => s.ui.pane ?? false);",
+            "div().size_full().when(this.pane.value, (el) => el.child(deckhand.ModSlot.new('s', { mod: 'tidy', pane: 'main' })))",
+        );
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let desk = |rev: u64, open: bool| json!({"type": "view.delta", "rev": rev, "views": {"desk": {"left_open": open, "left_width": 200}}}).to_string();
+        // one draw, and nothing more happens
+        let badges = |cx: &mut HeadlessAppContext| {
+            draw(cx, handle);
+            let labels = cx.read_entity(&layer(cx, &view), |l, _| l.origin_labels().to_vec());
+            labels.into_iter().map(|l| (l.origin, f32::from(l.panel.left()))).collect::<Vec<_>>()
+        };
+        let mine = |left: f32| (Origin::UserOverride, left);
+        assert_eq!(badges(&mut cx), [mine(0.0)]);
+        hear(&mut cx, &view, &[&desk(1, true)]);
+        assert_eq!(badges(&mut cx), [mine(0.0), mine(200.0)]);
+        hear(&mut cx, &view, &[&desk(2, false)]);
+        assert_eq!(badges(&mut cx), [mine(0.0)], "the hidden panel's went");
+
+        let pane =
+            |cx: &mut HeadlessAppContext, on: bool| cx.update(|cx| view.read(cx).shell.clone().update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([("pane".into(), on.into())]), cx)));
+        pane(&mut cx, true);
+        assert_eq!(badges(&mut cx), [(Origin::Mod("tidy".into()), 0.0), mine(0.0)]);
+        pane(&mut cx, false);
+        assert_eq!(badges(&mut cx), [mine(0.0)]);
+
+        // the same panel in another place: its new mark outlives the old one
+        std::fs::create_dir(user.path().join("layouts")).unwrap();
+        std::fs::write(user.path().join("layouts/main.json"), r#"{"name":"main","root":{"row":[{"slot":"work","grow":true}]}}"#).unwrap();
+        reload(&mut cx, handle, &view);
+        assert_eq!(badges(&mut cx), [mine(0.0)]);
+    }
+
+    fn reload(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, view: &Entity<DeckhandApp>) {
+        let shell = cx.read_entity(view, |v, _| v.shell.clone());
+        cx.update_window(handle, |_, window, cx| shell.update(cx, |shell, cx| shell.reload(window, cx))).unwrap();
+    }
+
+    fn click(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, position: Point<Pixels>) {
+        for event in [
+            MouseMoveEvent { position, ..Default::default() }.to_platform_input(),
+            MouseDownEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }.to_platform_input(),
+            MouseUpEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }.to_platform_input(),
+        ] {
+            let _ = cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx));
+            let _ = cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx));
+        }
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn an_open_dropdown_covers_the_pages() {
+        let user = tempfile::tempdir().unwrap();
+        let init = "this.pick = ui.SelectState.new(['a', 'b'], ['First', 'Second'], 'a');";
+        super::tests::fixture_view(user.path(), "work", "work", init, "div().size_full().child(ui.Select.new(this.pick).w_full())");
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+        draw(&mut cx, handle);
+        let covered = |cx: &HeadlessAppContext| cx.read_entity(&surfaces, |s, _| s.is_covered());
+        let at = gpui_kit::point(px(40.0), px(10.0));
+        assert!(!covered(&cx));
+        click(&mut cx, handle, at);
+        assert!(covered(&cx), "its list is over the page");
+        let escape = gpui_kit::Keystroke::parse("escape").unwrap();
+        cx.update_window(handle, |_, window, cx| window.dispatch_keystroke(escape, cx)).unwrap();
+        draw(&mut cx, handle);
+        assert!(!covered(&cx));
+
+        // one that goes while it is open
+        click(&mut cx, handle, at);
+        assert!(covered(&cx));
+        super::tests::fixture_panel(user.path(), "work", "work", "div()");
+        reload(&mut cx, handle, &view);
+        draw(&mut cx, handle);
+        assert!(!covered(&cx), "its panel was replaced");
+    }
+
+    #[test]
+    fn the_gallery_covers_the_pages_only_where_the_layout_has_it() {
+        let user = tempfile::tempdir().unwrap();
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let covered = |cx: &HeadlessAppContext| cx.read_entity(&surfaces, |s, _| s.is_covered());
+        let gallery = |cx: &mut HeadlessAppContext| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), cx)));
+        gallery(&mut cx);
+        assert!(covered(&cx));
+        std::fs::create_dir(user.path().join("layouts")).unwrap();
+        let layout = |cx: &mut HeadlessAppContext, text: &str| {
+            std::fs::write(user.path().join("layouts/main.json"), text).unwrap();
+            reload(cx, handle, &view);
+            draw(cx, handle);
+            assert!(cx.read_entity(&view, |v, cx| v.gallery_open(cx)), "the switch is still on");
+            covered(cx)
+        };
+        assert!(!layout(&mut cx, r#"{"name":"main","root":{"slot":"work"}}"#), "it has no place");
+        assert!(!layout(&mut cx, r#"{"name":"main","root":{"row":[{"slot":"work"},{"slot":"kit_gallery"}]}}"#), "it is beside the page");
+        assert!(layout(&mut cx, r#"{"name":"main","root":{"slot":"work"},"layers":[{"slot":"kit_gallery","when":"ui.kit_gallery"}]}"#));
+        gallery(&mut cx);
+        assert!(!covered(&cx));
+
+        // on, and off again before anything was drawn
+        let shell = cx.read_entity(&view, |v, _| v.shell.clone());
+        let set = move |cx: &mut App, open: bool| shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([("kit_gallery".into(), open.into())]), cx));
+        cx.update(|cx| {
+            view.update(cx, |_, cx| {
+                set(cx, true);
+                cx.defer(move |cx| set(cx, false));
+            })
+        });
+        assert!(!covered(&cx));
+    }
+
+    // The menus are made without asking the disk, and hear of the files once somebody else did.
+    #[test]
+    fn the_menus_never_wait_for_the_disk() {
+        let (with, without) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir(with.path().join(".pi")).unwrap();
+        std::fs::write(with.path().join(".pi/settings.json"), "{}").unwrap();
+        let (mut cx, _, view) = open_app(Launch::None);
+        cx.update(|cx| view.update(cx, |v, cx| v.start_menus(cx)));
+        let link = AppLink::connect(&mut cx, &view);
+        let project = |rev: u64, id: u64| {
+            let items = json!([{"id": 1, "machine": 0, "cwd": with.path()}, {"id": 2, "machine": 0, "cwd": without.path()}]);
+            json!({"type": "view.delta", "rev": rev, "views": {"status": {"session_project": id}, "workspaces": {"items": items}}}).to_string()
+        };
+        let enabled = |cx: &mut HeadlessAppContext| cx.update(|cx| ["edit_project_settings", "edit_claude_project_settings"].map(|id| menubar::is_enabled(cx, id)));
+        cx.run_until_parked();
+        hear(&mut cx, &view, &[&project(1, 1)]);
+        assert_eq!(enabled(&mut cx), [false, false], "nobody looked yet: this thread did not");
+        cx.run_until_parked();
+        assert_eq!(enabled(&mut cx), [true, false]);
+        link.sent();
+        cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_project_settings").unwrap(), cx)));
+        assert_eq!(commands(&link.sent()), [json!({"type": "show_file", "path": with.path().join(".pi/settings.json")})]);
+
+        // what was found of a project that is no longer on screen
+        hear(&mut cx, &view, &[&project(2, 2)]);
+        assert_eq!(enabled(&mut cx), [false, false], "at once");
+        cx.run_until_parked();
+        let late = ProjectFiles::look_up(Some(with.path().into()));
+        cx.update(|cx| view.update(cx, |v, cx| v.files_found(late, cx)));
+        assert_eq!(enabled(&mut cx), [false, false]);
+        cx.read_entity(&view, |v, _| assert_eq!(v.files.root.as_deref(), Some(without.path())));
+        // both on their way at once
+        hear(&mut cx, &view, &[&project(3, 1)]);
+        hear(&mut cx, &view, &[&project(4, 2)]);
+        cx.run_until_parked();
+        assert_eq!(enabled(&mut cx), [false, false]);
     }
 
     #[test]
@@ -2883,11 +3197,9 @@ mod link_tests {
         assert!(shot(args(true, "deckhand"), Some(user.path())).is_err(), "a panel that throws is no picture of it");
     }
 
-    // The default shot says a control hello and get_state, never the framed hello that makes the
-    // core let its window go, and never dials core.sock.
-    #[test]
-    fn a_shot_never_takes_the_windows_link() {
-        let path = format!("/tmp/dh-shot-{}.sock", std::process::id());
+    /// A core's control socket that answers one caller; what it was asked.
+    fn control_socket(name: &str) -> (String, std::thread::JoinHandle<Vec<Value>>) {
+        let path = format!("/tmp/dh-{name}-{}.sock", std::process::id());
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let core = std::thread::spawn(move || {
@@ -2901,6 +3213,36 @@ mod link_tests {
             }
             asked
         });
+        (path, core)
+    }
+
+    // ...and keeps the counts it read, which are in no view.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_shots_look_leaves_get_states_counts() {
+        let (path, core) = control_socket("look");
+        let shell = ShellOptions { defaults_dir: host::defaults_dir().0, user_dir: None, watch: Watch::Nothing };
+        let args = ShotArgs { theme: Some("warm"), dark: Some(false), ..Default::default() };
+        let look = Rc::new(RefCell::new(None));
+        let seen = look.clone();
+        let (_, snap) = draw_shot(&args, shell, |cx, app| {
+            populate_shot(cx, app, false, Some((path.clone(), "tok".into())), || panic!("a shot dialled the window's link"));
+            cx.update(|cx| cx.observe_global::<ActiveTheme>(move |cx| drop(seen.replace(Some((cx.global::<ActiveTheme>().theme.name.to_string(), cx.global::<ActiveTheme>().appearance))))).detach());
+        })
+        .unwrap();
+        core.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((snap.rev, snap.workspace_count, snap.session_count, snap.open_session_count), (41, 2, 2, 2));
+        assert_eq!((snap.workspace_names, snap.left_open), (vec!["Desk".to_string(), "demo".into()], false));
+        assert_eq!(snap.theme, "warm");
+        assert_eq!(look.take(), Some(("warm".to_string(), ThemeAppearance::Light)));
+    }
+
+    // The default shot says a control hello and get_state, never the framed hello that makes the
+    // core let its window go, and never dials core.sock.
+    #[test]
+    fn a_shot_never_takes_the_windows_link() {
+        let (path, core) = control_socket("shot");
         let (mut cx, _, view) = open_app(Launch::None);
         populate_shot(&mut cx, &view, false, Some((path.clone(), "tok".into())), || panic!("a shot dialled the window's link"));
         let asked = core.join().unwrap();

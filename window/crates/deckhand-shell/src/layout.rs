@@ -74,6 +74,15 @@ impl Node {
         (look(path) == Some(Value::Bool(true))) == want
     }
 
+    /// Whether it is drawn, and has a place for `slot` that is.
+    fn shows(&self, slot: &str, look: &impl Fn(&str) -> Option<Value>) -> bool {
+        self.shown(look)
+            && match self.kind() {
+                Kind::Slot(own) => own == slot,
+                Kind::Row(nodes) | Kind::Column(nodes) => nodes.iter().any(|node| node.shows(slot, look)),
+            }
+    }
+
     pub fn size(&self, look: &impl Fn(&str) -> Option<Value>) -> Option<f32> {
         Some(match self.size.as_ref()? {
             Size::Fixed(size) => *size,
@@ -140,6 +149,11 @@ impl Layout {
         let mut fields = Vec::new();
         std::iter::once(&self.root).chain(&self.layers).for_each(|node| node.fields(&mut fields));
         fields
+    }
+
+    /// Whether `slot` is over the whole window now.
+    pub fn covers(&self, slot: &str, look: &impl Fn(&str) -> Option<Value>) -> bool {
+        self.layers.iter().any(|node| node.shows(slot, look))
     }
 
     /// The slots it has a place for.

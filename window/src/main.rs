@@ -14,7 +14,7 @@ mod menubar;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
 mod protected;
-#[cfg(feature = "test-hooks")]
+#[cfg(all(feature = "test-hooks", unix))]
 mod script_host;
 mod surfaces;
 
@@ -69,5 +69,19 @@ fn startup_login_env() -> bool {
     #[cfg(not(unix))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // The scene driver plays through the bridge, which only Unix has: so no other build may name it, or
+    // what the app keeps for it. (No Windows toolchain is here to say so.)
+    #[test]
+    fn the_script_host_is_built_on_unix_alone() {
+        let (main, app) = (include_str!("main.rs"), include_str!("app.rs"));
+        assert!(main.contains("#[cfg(all(feature = \"test-hooks\", unix))]\nmod script_host;"));
+        let (app, _) = app.split_once("\n#[cfg(test)]\nmod tests {").unwrap();
+        let hooks = app.lines().filter(|line| line.trim().starts_with("#[cfg(") && line.contains("test-hooks"));
+        assert!(hooks.clone().count() > 0 && hooks.clone().all(|line| line.contains("unix")), "{:?}", hooks.collect::<Vec<_>>());
     }
 }

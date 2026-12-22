@@ -8,7 +8,7 @@ use deckhand_kit::{
     TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
 };
 use gpui_kit::{
-    App, AppContext as _, Entity, Global, Subscription, WeakEntity, Window, WindowId,
+    App, AppContext as _, Entity, EntityId, Focusable as _, Global, Subscription, WeakEntity, Window, WindowId,
     component::{
         input::{InputMode, InputState, TextareaMode, TextareaState},
         select::SelectEvent,
@@ -42,6 +42,41 @@ impl WindowOverlays {
     #[cfg(test)]
     pub fn count(&self) -> usize {
         self.0.len()
+    }
+}
+
+/// The dropdowns that are open, and the window of each.
+#[derive(Default)]
+pub(crate) struct OpenSelects(HashMap<EntityId, WindowId>);
+
+impl Global for OpenSelects {}
+
+impl OpenSelects {
+    pub fn has(&self, window: WindowId) -> bool {
+        self.0.values().any(|own| *own == window)
+    }
+
+    /// Notes when `state` opens and closes, or goes while it is open.
+    fn follow(state: &Entity<SelectOptions>, window: &Window, cx: &mut App) {
+        fn note(select: EntityId, window: Option<WindowId>, cx: &mut App) {
+            if cx.try_global::<OpenSelects>().and_then(|open| open.0.get(&select)).copied() == window {
+                return;
+            }
+            let open = &mut cx.default_global::<OpenSelects>().0;
+            match window {
+                Some(window) => drop(open.insert(select, window)),
+                None => drop(open.remove(&select)),
+            }
+        }
+        // it does not say whether it is open, but its list has the keyboard then, and not its button
+        let (window, button) = (window.window_handle().window_id(), state.focus_handle(cx));
+        cx.observe(state, move |state, cx| {
+            let open = state.focus_handle(cx) != button;
+            note(state.entity_id(), open.then_some(window), cx);
+        })
+        .detach();
+        let select = state.entity_id();
+        cx.observe_release(state, move |_, cx| note(select, None, cx)).detach();
     }
 }
 
@@ -208,6 +243,7 @@ fn select() -> StateDescriptor {
         }
         let options = values.iter().enumerate().map(|(i, value)| SelectOption::new(value.clone(), labels.get(i).unwrap_or(value).clone())).collect();
         let state = Select::state(options, as_text(given(arguments, 2)).as_deref(), window, cx);
+        OpenSelects::follow(&state, window, cx);
         let on_change = Slot::default();
         let told = on_change.clone();
         let subscription = window.subscribe(&state, cx, move |_, SelectEvent::Confirm(value), window, cx| {

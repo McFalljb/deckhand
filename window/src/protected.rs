@@ -545,7 +545,8 @@ impl ProtectedHostLayer {
         self.answered.remove(&id);
     }
 
-    /// Called each time the content was drawn: where its panels are is known then.
+    /// Called each time the layer itself is drawn: not when only a view in it is.
+    #[cfg_attr(not(all(feature = "test-hooks", unix)), allow(dead_code))]
     pub fn after_draw(&mut self, f: impl Fn(&mut Window, &mut App) + 'static) {
         self.after_draw = Some(Rc::new(f));
     }

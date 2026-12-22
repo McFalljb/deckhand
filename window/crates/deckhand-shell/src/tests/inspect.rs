@@ -126,6 +126,27 @@ fn the_list_of_a_dropdown_is_the_dropdown() {
     assert_eq!(rig.hits(below)[1], "panel/select");
 }
 
+// The dialog's ground is the whole window: the list is over it, and over what is in the dialog.
+#[test]
+fn the_list_of_a_dropdown_in_a_dialog_is_the_dropdown() {
+    let init = "this.modal = ui.OverlayState.new('modal'); this.behind = ui.SelectState.new(['a'], ['First'], 'a'); this.pick = ui.SelectState.new(['a', 'b', 'c', 'd'], ['First', 'Second', 'Third', 'Fourth'], 'a'); this.name = ui.InputState.new('Name');";
+    let body = r#"ui.Panel.new().child(ui.Button.new("form").label("Form").w_full().h(100).on_click((_, cx) => { this.modal.open(); cx.notify(); })).child(ui.Select.new(this.behind).w(200))
+        .child(ui.FormModal.new(this.modal, "New job").child(ui.Select.new(this.pick).label("Pick")).child(ui.Input.new(this.name).label("Name")))"#;
+    let mut rig = Rig::new(&in_slot("page", "work", &panel(init, body)), &[]);
+    rig.inspect(true);
+    let form = rig.node("panel/form").bounds;
+    rig.press(20., f32::from(form.top()) + 10.);
+    let (pick, name) = (rig.node("panel/form_modal/select").bounds, rig.node("panel/form_modal/input").bounds);
+    // on the field under it, between the two, and lower than all of the dialog
+    let on = [name.center(), pick.bottom_left() + point(px(30.), px(9.)), point(pick.center().x, pick.bottom() + px(110.))];
+    assert_eq!(on.map(|at| rig.hits(at)[1].clone()), ["panel/form_modal/input", "panel/form_modal", "panel/form_modal"], "it is shut");
+    let at = pick.center();
+    rig.press(at.x.into(), at.y.into());
+    rig.settle();
+    assert_eq!(on.map(|at| rig.hits(at)[1].clone()), ["panel/form_modal/select"; 3]);
+    assert_eq!(rig.hits(form.origin + point(px(20.), px(10.)))[1], "panel/form_modal", "beside the list it is still the dialog");
+}
+
 // What is typed and what a tab shows is the user's.
 #[test]
 fn what_fields_and_surfaces_hold_is_not_noted() {
@@ -145,6 +166,31 @@ fn what_fields_and_surfaces_hold_is_not_noted() {
     }
     let terminal = rig.node("panel/s-terminal");
     assert_eq!((terminal.label.as_ref(), terminal.props.as_str()), ("#7 notes.md", ""));
+}
+
+// A page says its own title, and one that says none is called by its address.
+#[test]
+fn what_a_browser_tab_is_called_is_not_noted() {
+    let strip = "watch((s) => s.tabs?.items)";
+    let tab = "ui.Row.new().label(`${t.title}, in front`).on_click(() => {}).child(ui.Text.new(t.title)).child(ui.IconButton.new(`close-${t.id}`, 'close', `Close ${t.title}`))";
+    let body = format!("ui.Panel.new().children((this.tabs.value ?? []).map((t) => {tab})).child(div().h(200).child(deckhand.Surface.new('page', {{ kind: 'browser', tab: 7 }})))");
+    let mut rig = Rig::new(&in_slot("page", "work", &panel(&format!("this.tabs = {strip};"), &body)), &[]);
+    let (host, address) = ("site.example", "site.example/reset?token=secret");
+    let tabs = |kind: &str| json!([{ "id": 6, "kind": kind, "title": host }, { "id": 7, "kind": kind, "title": address }, { "id": 8, "kind": kind, "title": "New tab" }, { "id": 9, "kind": "editor", "title": "notes.md" }]);
+    rig.full(json!({ "tabs": { "items": tabs("browser") }, "status": { "active_tab": 7 } }));
+    rig.inspect(true);
+    assert_eq!(rig.problems(), json!({}));
+    let nodes = rig.nodes();
+    assert!(!["site.example", "token", "secret"].iter().any(|word| format!("{nodes:?}").contains(word)), "{nodes:#?}");
+    let page = rig.node("panel/page");
+    assert_eq!((page.role.as_ref(), page.label.as_ref(), page.visible.as_ref()), ("browser", "#7", ""));
+    let said: Vec<String> = nodes.iter().filter(|node| node.path.starts_with("panel/row")).map(|node| format!("{}|{}", node.label, node.visible)).collect();
+    assert_eq!(said[3..6], ["#7, in front|#7, in front", "|#7", "Close #7|"]);
+    assert_eq!((said[8].as_str(), said[11].as_str()), ("Close New tab|", "Close notes.md|"), "neither is a page's own word");
+
+    // whatever kind the tab is said to be, the surface is a page
+    rig.delta(2, json!({ "tabs": { "items": tabs("shell") } }));
+    assert_eq!(rig.node("panel/page").label.as_ref(), "#7");
 }
 
 #[test]

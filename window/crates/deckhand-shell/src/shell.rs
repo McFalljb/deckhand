@@ -1029,11 +1029,9 @@ impl Shell {
             Pane::Failed(_) => None,
         });
         let list = |view: &str, list: &str| self.views.get(view).map(|view| rows(&view.value, list)).unwrap_or_default();
-        let tabs = TabNames {
-            active: self.look("status.active_tab").and_then(|tab| tab.as_u64()).unwrap_or(0),
-            titles: list("tabs", "items").iter().filter_map(|tab| Some((tab["id"].as_u64()?, tab["title"].as_str()?.to_string().into()))).collect(),
-            of_session: list("sessions", "open").iter().filter_map(|one| Some((one["id"].as_u64()?, one["active_tab"].as_u64()?))).collect(),
-        };
+        let active = self.look("status.active_tab").and_then(|tab| tab.as_u64()).unwrap_or(0);
+        let of_session = list("sessions", "open").iter().filter_map(|one| Some((one["id"].as_u64()?, one["active_tab"].as_u64()?))).collect();
+        let tabs = TabNames::new(active, &list("tabs", "items"), of_session);
         recorder.note(panels.chain(panes), tabs);
     }
 

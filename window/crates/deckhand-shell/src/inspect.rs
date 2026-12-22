@@ -6,7 +6,11 @@
 //!
 //! What a field or a surface (a terminal, a page, a file) holds is never noted, only which one it is.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, Entity, EntityId, Global, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, Pixels, Point, Refineable as _,
@@ -17,6 +21,7 @@ use serde_json::Value;
 
 use crate::{
     components::{Layer, Said},
+    surface::SurfaceKind,
     telemetry::TimedPanel,
     trust::Origin,
 };
@@ -72,7 +77,7 @@ struct Entry {
     node: InspectedNode,
     /// What it is in, of the same layer.
     parent: Option<usize>,
-    /// Over all it holds. `None` for a dialog, whose own scrim is over its.
+    /// Over all it holds, but under a list that is open.
     hitbox: Option<Hitbox>,
     /// The ground of a layer over the whole window: the root's or a dialog's.
     ground: bool,
@@ -85,8 +90,33 @@ struct Entry {
 pub(crate) struct TabNames {
     pub active: u64,
     pub titles: HashMap<u64, SharedString>,
+    /// The browser tabs' titles, the longest first. The page says them, and without one they are its
+    /// address: they are never noted ([`Self::less_pages`]).
+    pub pages: Vec<(SharedString, u64)>,
     /// The tab on screen of each session.
     pub of_session: HashMap<u64, u64>,
+}
+
+impl TabNames {
+    /// `tabs`: the core's `tabs.items`.
+    pub fn new(active: u64, tabs: &[Value], of_session: HashMap<u64, u64>) -> Self {
+        let mut names = Self { active, of_session, ..Self::default() };
+        for tab in tabs {
+            let (Some(id), Some(title)) = (tab["id"].as_u64(), tab["title"].as_str()) else { continue };
+            if tab["kind"] != "browser" {
+                names.titles.insert(id, title.to_string().into());
+            } else if !["", "New tab", "Browser"].contains(&title) {
+                names.pages.push((title.to_string().into(), id)); // (those are the core's own words)
+            }
+        }
+        names.pages.sort_by_key(|(title, _)| std::cmp::Reverse(title.len()));
+        names
+    }
+
+    /// `text`, as a tab strip has it, with a browser tab's number for its title.
+    fn less_pages(&self, text: SharedString) -> SharedString {
+        self.pages.iter().fold(text, |text, (title, id)| if text.contains(title.as_ref()) { text.replace(title.as_ref(), &format!("#{id}")).into() } else { text })
+    }
 }
 
 /// See the module's documentation. Drawing writes through a shared reference: a changed global would
@@ -158,7 +188,8 @@ impl InspectRecorder {
         let seen = |entry: &Entry| entry.hitbox.as_ref().is_none_or(&seen);
         let top = entries.iter().rposition(|entry| entry.node.bounds.contains(&at) && (entry.ground || seen(entry)))?;
         if entries[top].ground && !seen(&entries[top]) {
-            let list = entries.iter().rfind(|entry| entry.popup);
+            // something is over all of the layer here: a list that is open in it
+            let list = entries[top..].iter().rfind(|entry| entry.popup);
             return Some(list.unwrap_or(&entries[top]).node.clone());
         }
         // one that only holds others, as large as the control it is in, stands for that control
@@ -187,11 +218,14 @@ impl InspectRecorder {
         let Some(at) = at else { return draw(window, cx) };
         cx.global::<Self>().open.borrow_mut().push(at);
         draw(window, cx);
-        let this = cx.global::<Self>();
-        this.open.borrow_mut().pop();
-        let bounds = this.entries.borrow()[at].node.bounds;
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        this.entries.borrow_mut()[at].hitbox = Some(hitbox);
+        cx.global::<Self>().open.borrow_mut().pop();
+        cx.global::<Self>().cover(at, window);
+    }
+
+    /// Lays the entry's hitbox over all that was drawn until now.
+    fn cover(&self, at: usize, window: &mut Window) {
+        let mut entries = self.entries.borrow_mut();
+        entries[at].hitbox = Some(window.insert_hitbox(entries[at].node.bounds, HitboxBehavior::Normal));
     }
 }
 
@@ -262,6 +296,7 @@ pub(crate) fn capture(name: &'static str, arguments: &[&'static str], request: &
             props.push_str(&format!(" {name}={value}"));
         }
     }
+    let [label, visible] = request.with_window_app(|_, cx| Ok([label, visible].map(|text| cx.global::<InspectRecorder>().tabs.borrow().less_pages(text)))).ok()?;
     let is_container = CONTAINERS.contains(&name) && request.on_click().is_none();
     let layer = Layer::of(name, request, said);
     Some(InspectedMeta { panel, key, role, label, visible, props, is_container, layer })
@@ -276,7 +311,8 @@ pub(crate) fn surface(id: &str, kind: &str, props: &Value, window: &Window, cx: 
     let tabs = recorder.tabs.borrow();
     let number = |key: &str| props[key].as_u64().filter(|id| *id != 0);
     let tab = number("tab_id").or(number("tab")).or_else(|| number("session").map_or(Some(tabs.active), |session| tabs.of_session.get(&session).copied()));
-    let label = tab.filter(|tab| *tab != 0).map(|tab| format!("#{tab} {}", tabs.titles.get(&tab).cloned().unwrap_or_default()).trim_end().to_string());
+    let title = |tab: u64| tabs.titles.get(&tab).filter(|_| SurfaceKind::named(kind) != Some(SurfaceKind::Browser)).cloned().unwrap_or_default();
+    let label = tab.filter(|tab| *tab != 0).map(|tab| format!("#{tab} {}", title(tab)).trim_end().to_string());
     Some(InspectedMeta {
         panel: recorder.panels.borrow().get(&window.current_view()).cloned(),
         key: id.into(),
@@ -344,24 +380,37 @@ impl Element for InspectProbe {
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
-        if let Some(Layer::Over(priority)) = self.meta.layer {
-            // a dialog is over the whole window, wherever it is described: its ground is drawn right before it
-            let (meta, path) = (self.meta.clone(), self.path.clone());
-            let ground = move |_, window: &mut Window, cx: &mut App| {
+        // a dialog is over the whole window, wherever it is described: its ground is noted right before it
+        // is drawn, and covers it right after, before the lists that are open in it
+        let over = if let Some(Layer::Over(priority)) = self.meta.layer { Some((priority, Rc::new(Cell::new(None)))) } else { None };
+        if let Some((priority, ground)) = &over {
+            let (meta, path, ground) = (self.meta.clone(), self.path.clone(), ground.clone());
+            defer(*priority, window, cx, move |window, cx| {
                 let whole = Bounds { origin: Point::default(), size: window.viewport_size() };
-                cx.global::<InspectRecorder>().push(&meta, whole, &path, true, window);
-            };
-            let mut ground = canvas(ground, |_, _, _, _| {}).into_any_element();
-            ground.layout_as_root(window.viewport_size().into(), window, cx);
-            window.defer_draw(ground, Point::default(), priority, None);
+                ground.set(cx.global::<InspectRecorder>().push(&meta, whole, &path, true, window));
+            });
         }
         let at = cx.global::<InspectRecorder>().push(&self.meta, bounds, &self.path, false, window);
         self.inside(window, cx, |child, window, cx| InspectRecorder::within(at, window, cx, |window, cx| drop(child.prepaint(window, cx))));
+        if let Some((priority, ground)) = over {
+            defer(priority, window, cx, move |window, cx| {
+                if let Some(ground) = ground.get() {
+                    cx.global::<InspectRecorder>().cover(ground, window);
+                }
+            });
+        }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         self.child.paint(window, cx);
     }
+}
+
+/// Runs `note` as what is deferred with `priority` is drawn, in the order it was deferred in.
+fn defer(priority: usize, window: &mut Window, cx: &mut App, note: impl FnOnce(&mut Window, &mut App) + 'static) {
+    let mut note = canvas(move |_, window, cx| note(window, cx), |_, _, _, _| {}).into_any_element();
+    note.layout_as_root(window.viewport_size().into(), window, cx);
+    window.defer_draw(note, Point::default(), priority, None);
 }
 
 /// The shell's root: what the last frame noted goes before this one is noted.

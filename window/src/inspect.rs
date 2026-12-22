@@ -4,13 +4,14 @@
 //!
 //! It is drawn over all that the content draws, dialogs and menus too, and under a [`crate::protected`]
 //! prompt, which also gets every input first. What it takes of the pointer it takes before the content
-//! hears of it: a pick presses nothing and closes no menu.
+//! hears of it: a pick presses nothing and closes no menu, and neither does the toolbar, whose controls
+//! are pressed from here ([`InspectUi::control`]).
 
 use std::{cell::RefCell, path::Path, rc::Rc};
 
-use deckhand_kit::{Button, ControlSize, Input, KitThemeExt as _, Tone};
+use deckhand_kit::{Button, ControlSize, KitThemeExt as _, TextArea, Tone};
 use deckhand_shell::{InspectRecorder, InspectedNode, Shell};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Enter, InputEvent, TextareaState};
 use gpui_kit::{
     AnyElement, App, AvailableSpace, BackGestureEvent, Bounds, Context, CursorStyle, Div, Empty, Entity, EventEmitter, FileDropEvent, FocusHandle, Hitbox, HitboxBehavior, LongPressEvent, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent, SharedString, Size, Subscription,
@@ -62,7 +63,7 @@ struct Composer {
     title: String,
     /// It opens beside this.
     near: Bounds<Pixels>,
-    field: Entity<InputState>,
+    field: Entity<TextareaState>,
     /// What had the keyboard before.
     focus_before: Option<FocusHandle>,
     _events: Subscription,
@@ -75,16 +76,40 @@ enum Flight {
     Session,
 }
 
+/// What a control does.
+type Press = Rc<dyn Fn(&mut InspectUi, &mut Window, &mut Context<InspectUi>)>;
+
+/// Where a control was drawn last.
+struct Control {
+    name: String,
+    place: Bounds<Pixels>,
+    /// The part of the window that shows it: less than all of it in a list that scrolls.
+    mask: Bounds<Pixels>,
+    /// None: it is disabled.
+    press: Option<Press>,
+}
+
 /// Where the toolbar and what is open beside it were drawn.
 #[derive(Default)]
 struct Chrome {
     bar: Bounds<Pixels>,
     card: Option<Bounds<Pixels>>,
+    /// What the toolbar is dragged by.
+    grip: Bounds<Pixels>,
+    /// Where the comment is written.
+    field: Option<Bounds<Pixels>>,
+    controls: Vec<Control>,
 }
 
 impl Chrome {
     fn has(&self, at: Point<Pixels>) -> bool {
         self.bar.contains(&at) || self.card.is_some_and(|card| card.contains(&at))
+    }
+
+    /// The control there that can be pressed.
+    fn control(&self, at: Point<Pixels>) -> Option<(&str, &Press)> {
+        let control = self.controls.iter().find(|control| control.place.contains(&at) && control.mask.contains(&at))?;
+        Some((&control.name, control.press.as_ref()?))
     }
 }
 
@@ -117,6 +142,8 @@ pub struct InspectUi {
     /// A press was taken here: its moves and its release are too. `passing`: the content's.
     captured: bool,
     passing: bool,
+    /// The control a press began on.
+    pressed: Option<String>,
     composer: Option<Composer>,
     popover: Option<Popover>,
     /// Who gets the comments (0: nobody yet), and whom the user chose last.
@@ -129,9 +156,6 @@ pub struct InspectUi {
     chrome: Rc<RefCell<Chrome>>,
     /// Has the keyboard while nothing else does: else nobody would hear of Option.
     focus: FocusHandle,
-    /// Where each control was drawn, for the tests to press.
-    #[cfg(test)]
-    controls: Rc<RefCell<std::collections::HashMap<String, Bounds<Pixels>>>>,
     _events: [Subscription; 3],
 }
 
@@ -164,6 +188,7 @@ impl InspectUi {
             region: None,
             captured: false,
             passing: false,
+            pressed: None,
             composer: None,
             popover: None,
             session: 0,
@@ -173,8 +198,6 @@ impl InspectUi {
             last_ticket: 0,
             chrome: Rc::default(),
             focus: cx.focus_handle(),
-            #[cfg(test)]
-            controls: Rc::default(),
             _events: [keys, active, reloaded],
         }
     }
@@ -211,7 +234,11 @@ impl InspectUi {
             window.focus(&self.focus, cx);
         }
         self.baseline = self.generation(cx);
-        self.session = if self.row(self.remembered, cx).is_some() { self.remembered } else { default_session(&self.view("sessions", cx), &self.view("workspaces", cx), ui_dir) };
+        self.session = match self.remembered {
+            0 => default_session(&self.view("sessions", cx), &self.view("workspaces", cx), ui_dir),
+            // (it closed: comments meant for it go to no other that the user did not choose)
+            chosen => self.row(chosen, cx).map_or(0, |_| chosen),
+        };
         self.popover = (self.session == 0).then_some(Popover::Choose);
         cx.notify();
     }
@@ -229,10 +256,20 @@ impl InspectUi {
         cx.notify();
     }
 
+    /// The window is on another core, whose sessions and comments have the same numbers and are others.
+    pub fn other_core(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.session, self.remembered, self.flight) = (0, 0, None);
+        self.end_draft(window, cx);
+        self.interrupt(cx);
+        self.popover = self.open.then_some(Popover::Choose);
+        self.baseline = self.generation(cx);
+        self.changed(cx);
+    }
+
     /// A prompt came up or the window went to the back: what the pointer was doing is over.
     pub fn interrupt(&mut self, cx: &mut Context<Self>) {
         let had = self.drag.take().is_some() | self.region.take().is_some() | self.hover.take().is_some() | std::mem::take(&mut self.option);
-        (self.captured, self.passing) = (false, false);
+        (self.captured, self.passing, self.pressed) = (false, false, None);
         if had {
             cx.notify();
         }
@@ -287,6 +324,7 @@ impl InspectUi {
             return false;
         }
         cx.notify();
+        self.pressed = None;
         if self.flight.is_some() {
             return true;
         }
@@ -339,9 +377,21 @@ impl InspectUi {
             self.captured = true;
             return true;
         }
-        if self.chrome.borrow().has(event.position) {
-            return false;
+        let chrome = self.chrome.borrow();
+        if chrome.has(event.position) {
+            // the content must not hear of this either: a menu closes at a press outside it, and a button
+            // that is pressed takes the keyboard
+            if chrome.field.is_some_and(|field| field.contains(&event.position)) {
+                return false;
+            }
+            self.captured = true;
+            if event.button == MouseButton::Left {
+                self.drag = chrome.grip.contains(&event.position).then(|| event.position - chrome.bar.origin);
+                self.pressed = chrome.control(event.position).map(|(name, _)| name.into());
+            }
+            return true;
         }
+        drop(chrome);
         self.option = event.modifiers.alt && !self.mini;
         if !self.locked() && !self.picks() {
             self.passing = true;
@@ -364,7 +414,7 @@ impl InspectUi {
             if self.drag.is_some() || self.region.is_some() {
                 self.interrupt(cx); // it was let go where nobody told
             }
-            (self.captured, self.passing) = (false, false);
+            (self.captured, self.passing, self.pressed) = (false, false, None);
         }
         if self.passing {
             return false;
@@ -390,7 +440,12 @@ impl InspectUi {
         if std::mem::take(&mut self.passing) {
             return false;
         }
-        let captured = std::mem::take(&mut self.captured);
+        let (captured, pressed) = (std::mem::take(&mut self.captured), self.pressed.take());
+        let press = self.chrome.borrow().control(event.position).filter(|(name, _)| pressed.as_deref() == Some(*name)).map(|(_, press)| press.clone());
+        if let Some(press) = press {
+            press(self, window, cx);
+            return true;
+        }
         if self.drag.is_some() {
             self.move_bar(event.position, true, window, cx);
             self.drag = None;
@@ -440,12 +495,8 @@ impl InspectUi {
     }
 
     fn compose(&mut self, draft: Draft, title: String, near: Bounds<Pixels>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Comment for the agent…").default_value(text.to_string()));
-        let events = cx.subscribe_in(&field, window, |this, _, event: &InputEvent, _, cx| match event {
-            InputEvent::PressEnter { .. } => this.save(cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
-        });
+        let field = cx.new(|cx| TextareaState::new(window, cx).placeholder("Comment for the agent…").default_value(text.to_string()).submit_on_enter(true).context_menu(false));
+        let events = cx.subscribe(&field, |_, _, _: &InputEvent, cx| cx.notify());
         let focus_before = window.focused(cx);
         field.update(cx, |field, cx| {
             field.set_selected_range(text.len()..text.len(), cx);
@@ -547,15 +598,21 @@ impl InspectUi {
 
     // ---- drawing ----
 
-    #[cfg(not(test))]
-    fn control(&self, _: impl std::fmt::Display, button: Button) -> Button {
-        button
+    /// `button`, which does `press`. The pointer presses it from [`Self::on_mouse_down`] and
+    /// [`Self::on_mouse_up`], as nothing else hears of that; its own click is the keyboard's and VoiceOver's.
+    fn control(&self, name: impl std::fmt::Display, button: Button, enabled: bool, cx: &Context<Self>, press: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Div {
+        let (name, press): (_, Press) = (name.to_string(), Rc::new(press));
+        let own = press.clone();
+        let button = button.disabled(!enabled).on_click(cx.listener(move |this, _, window, cx| own(this, window, cx)));
+        let press = enabled.then_some(press);
+        self.placed(button, move |chrome, place, mask| chrome.controls.push(Control { name, place, mask, press }))
     }
 
-    #[cfg(test)]
-    fn control(&self, name: impl std::fmt::Display, button: Button) -> Div {
-        let (controls, name) = (self.controls.clone(), name.to_string());
-        div().relative().child(button).child(canvas(move |bounds, _, _| controls.borrow_mut().extend([(name, bounds)]), |_, _, _, _| {}).absolute().inset_0())
+    /// `child`, told of where it is drawn.
+    fn placed(&self, child: impl IntoElement, tell: impl FnOnce(&mut Chrome, Bounds<Pixels>, Bounds<Pixels>) + 'static) -> Div {
+        let chrome = self.chrome.clone();
+        let place = canvas(move |place, window, _| tell(&mut chrome.borrow_mut(), place, window.content_mask().bounds), |_, _, _, _| {});
+        div().relative().child(child).child(place.absolute().inset_0())
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> Div {
@@ -563,55 +620,48 @@ impl InspectUi {
         let row = self.row(self.session, cx);
         let count = row.as_ref().and_then(|row| row["comments"].as_u64()).unwrap_or(0);
         let line = || div().flex().items_center().gap(px(s.xs));
-        let handle = div().id("inspect-move").flex_none().px(px(s.xs)).cursor(CursorStyle::OpenHand).text_color(p.text.muted.hsla()).child("⠿").on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                this.drag = Some(event.position - this.chrome.borrow().bar.origin);
-                cx.stop_propagation();
-            }),
-        );
+        let handle = div().px(px(s.xs)).cursor(CursorStyle::OpenHand).text_color(p.text.muted.hsla()).child("⠿");
+        let handle = self.placed(handle, |chrome, place, _| chrome.grip = place).flex_none();
         let bar = surface(cx).p(px(s.xs)).gap(px(s.xs));
         if self.mini {
-            let expand = Button::new("inspect-expand").primary().label(format!("Inspect · {count} ▴")).on_click(cx.listener(|this, _, _, cx| {
+            let expand = self.control("expand", Button::new("inspect-expand").primary().label(format!("Inspect · {count} ▴")), true, cx, |this, _, cx| {
                 this.mini = false;
                 cx.notify();
-            }));
-            return bar.child(line().child(handle).child(self.control("expand", expand)));
+            });
+            return bar.child(line().child(handle).child(expand));
         }
 
         let (locked, composing, flying) = (self.locked(), self.composer.is_some(), self.flight.is_some());
         let shown = if self.option && self.mode == Mode::Navigate { Mode::Annotate } else { self.mode };
         let modes = [("inspect-navigate", "Navigate", Mode::Navigate), ("inspect-annotate", "Annotate", Mode::Annotate), ("inspect-region", "Region", Mode::Region)].map(|(id, label, mode)| {
-            let set = cx.listener(move |this, _, _, cx| {
+            self.control(label, Button::new(id).ghost().when(shown == mode, Button::primary).label(label), !locked, cx, move |this, _, cx| {
                 (this.mode, this.hover, this.option) = (mode, None, false);
                 cx.notify();
-            });
-            self.control(label, Button::new(id).ghost().when(shown == mode, Button::primary).label(label).disabled(locked).on_click(set))
+            })
         });
-        let collapse = Button::new("inspect-collapse").ghost().label("−").tooltip("Collapse").disabled(locked).on_click(cx.listener(|this, _, _, cx| {
+        let collapse = self.control("collapse", Button::new("inspect-collapse").ghost().label("−").tooltip("Collapse"), !locked, cx, |this, _, cx| {
             (this.mini, this.mode, this.hover) = (true, Mode::Navigate, None);
             cx.notify();
-        }));
-        let done = Button::new("inspect-done").ghost().label("Done").disabled(composing || flying).on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
+        });
+        let done = self.control("done", Button::new("inspect-done").ghost().label("Done"), !composing && !flying, cx, Self::close);
 
         let status = self.status(row.is_some(), cx);
         let caption = row.as_ref().map_or("Choose session".into(), |row| title_of(row, TITLE_MAX));
         let caption = if row.is_some() || status == "UI reloaded" { format!("{caption} · {status} ▾") } else { format!("{caption} ▾") };
         let editing = matches!(&self.composer, Some(Composer { draft: Draft::Edit(_), .. }));
-        let target = Button::new("inspect-session").label(caption).tooltip("Which session gets the comments").selected(self.popover == Some(Popover::Choose)).disabled(editing || flying);
-        let target = target.on_click(cx.listener(|this, _, window, cx| this.flip(Popover::Choose, window, cx)));
+        let target = Button::new("inspect-session").label(caption).tooltip("Which session gets the comments").selected(self.popover == Some(Popover::Choose));
+        let target = self.control("session", target, !editing && !flying, cx, |this, window, cx| this.flip(Popover::Choose, window, cx));
         let machine = row.as_ref().and_then(|row| row["machine"].as_u64()).filter(|machine| *machine != 0);
         let review = machine.map_or(format!("Review ({count})"), |no| {
             let workspaces = self.view("workspaces", cx);
             let name = rows(&workspaces, "machines").find(|one| one["no"] == no).and_then(|one| one["name"].as_str()).map(String::from);
             name.map_or("Review remotely".into(), |name| format!("Review on {name}"))
         });
-        let review = Button::new("inspect-review").label(review).selected(self.popover == Some(Popover::Review)).disabled(machine.is_some() || composing || flying);
-        let review = review.on_click(cx.listener(|this, _, window, cx| this.flip(Popover::Review, window, cx)));
+        let review = Button::new("inspect-review").label(review).selected(self.popover == Some(Popover::Review));
+        let review = self.control("review", review, machine.is_none() && !composing && !flying, cx, |this, window, cx| this.flip(Popover::Review, window, cx));
         let sends = !composing && !flying && row.is_some() && (machine.is_some() || count > 0);
-        let send = Button::new("inspect-send").when(sends, Button::primary).label("Send now").disabled(!sends).on_click(cx.listener(|this, _, _, cx| this.send_now(cx)));
+        let send = self.control("send", Button::new("inspect-send").when(sends, Button::primary).label("Send now"), sends, cx, |this, _, cx| this.send_now(cx));
 
-        let [collapse, done, target, review, send] = [("collapse", collapse), ("done", done), ("session", target), ("review", review), ("send", send)].map(|(name, button)| self.control(name, button));
         let gap = || div().flex_1();
         bar.child(line().child(handle).children(modes).child(gap()).child(collapse).child(done)).child(line().child(target).child(gap()).child(review).child(send))
     }
@@ -622,48 +672,52 @@ impl InspectUi {
 
     fn composer(&self, composer: &Composer, cx: &Context<Self>) -> Div {
         let (p, s, t) = (cx.kit().palette(), cx.kit().spacing(), cx.kit().typography());
-        let (width, flying) = (t.md * 32., self.flight.is_some());
+        let (width, height, flying) = (t.md * 32., t.md * 6., self.flight.is_some());
         let empty = composer.field.read(cx).value().trim().is_empty();
-        let cancel = Button::new("inspect-cancel").ghost().label("Cancel").disabled(flying).on_click(cx.listener(|this, _, window, cx| this.end_draft(window, cx)));
-        let save = Button::new("inspect-save").primary().label("Save").disabled(empty).loading(flying).on_click(cx.listener(|this, _, _, cx| this.save(cx)));
+        let cancel = self.control("cancel", Button::new("inspect-cancel").ghost().label("Cancel"), !flying, cx, Self::end_draft);
+        let save = self.control("save", Button::new("inspect-save").primary().label("Save").loading(flying), !empty, cx, |this, _, cx| this.save(cx));
+        // (Shift+Enter is another line, and the field's; what it leaves to nobody it would be given as text)
+        let enter = cx.listener(|this, _: &Enter, _, cx| this.save(cx));
+        let field = TextArea::new(&composer.field).height(px(height)).accessibility_label("Comment for the agent").disabled(flying);
         surface(cx)
             .w(px(width))
             .p(px(s.md))
             .gap(px(s.sm))
             .child(div().truncate().text_color(p.text.secondary.hsla()).child(composer.title.clone()))
-            .child(Input::new(&composer.field).accessibility_label("Comment for the agent").disabled(flying))
-            .child(div().flex().justify_end().gap(px(s.sm)).child(self.control("cancel", cancel)).child(self.control("save", save)))
+            .child(self.placed(field, |chrome, place, _| chrome.field = Some(place)).on_action(enter))
+            .child(div().flex().justify_end().gap(px(s.sm)).child(cancel).child(save))
     }
 
     fn list(&self, popover: Popover, cx: &Context<Self>) -> Vec<AnyElement> {
         let (p, s) = (cx.kit().palette(), cx.kit().spacing());
-        let entry = |id: (&'static str, u64), label: String| Button::new(id).ghost().label(label).disabled(self.flight.is_some());
+        let entry = |id: (&'static str, u64), label: String| Button::new(id).ghost().label(label);
+        let ready = self.flight.is_none();
         let mut all: Vec<AnyElement> = Vec::new();
         match popover {
             Popover::Choose => {
                 for row in sessions(&self.view("sessions", cx)) {
                     let id = row["id"].as_u64().unwrap_or(0);
-                    let choose = cx.listener(move |this, _, window, cx| this.choose(id, window, cx));
-                    let choose = entry(("inspect-to", id), title_of(row, LINE_MAX)).selected(id == self.session).on_click(choose);
-                    all.push(self.control(format!("to {id}"), choose).into_any_element());
+                    let choose = entry(("inspect-to", id), title_of(row, LINE_MAX)).selected(id == self.session);
+                    all.push(self.control(format!("to {id}"), choose, ready, cx, move |this, window, cx| this.choose(id, window, cx)).into_any_element());
                 }
                 for project in projects(&self.view("workspaces", cx)) {
                     let id = project["id"].as_u64().unwrap_or(0);
-                    let start = cx.listener(move |this, _, _, cx| this.start_session(id, cx));
-                    let start = entry(("inspect-new", id), format!("New session in {}", short(&project_name(project), TITLE_MAX))).on_click(start);
-                    all.push(self.control(format!("new {id}"), start).into_any_element());
+                    let start = entry(("inspect-new", id), format!("New session in {}", short(&project_name(project), TITLE_MAX)));
+                    all.push(self.control(format!("new {id}"), start, ready, cx, move |this, _, cx| this.start_session(id, cx)).into_any_element());
                 }
             }
             Popover::Review => {
                 for comment in self.comments(cx) {
                     let (id, what, text) = (comment.id, short(&comment.what, LINE_MAX), short(&comment.text, LINE_MAX));
-                    let edit = cx.listener(move |this, _, window, cx| this.edit(&comment, window, cx));
-                    let delete = cx.listener(move |_, _, _, cx| cx.emit(InspectEvent::Send { command: json!({ "type": "comment_delete", "comment_id": id }), ticket: None }));
+                    let edit = Button::new(("inspect-edit", id)).size(ControlSize::Sm).label("Edit");
+                    let edit = self.control(format!("edit {id}"), edit, true, cx, move |this, window, cx| this.edit(&comment, window, cx));
+                    let delete = Button::new(("inspect-delete", id)).size(ControlSize::Sm).ghost().label("Delete");
+                    let delete = self.control(format!("delete {id}"), delete, true, cx, move |_, _, cx| {
+                        cx.emit(InspectEvent::Send { command: json!({ "type": "comment_delete", "comment_id": id }), ticket: None });
+                    });
                     let words = div().flex_1().flex().flex_col().child(text).child(div().text_color(p.text.muted.hsla()).child(what));
-                    let row = div().flex().flex_none().items_center().gap(px(s.sm)).px(px(s.sm)).py(px(s.xs)).child(words);
-                    let edit = Button::new(("inspect-edit", id)).size(ControlSize::Sm).label("Edit").on_click(edit);
-                    let delete = Button::new(("inspect-delete", id)).size(ControlSize::Sm).ghost().label("Delete").on_click(delete);
-                    all.push(row.child(self.control(format!("edit {id}"), edit)).child(self.control(format!("delete {id}"), delete)).into_any_element());
+                    let row = div().flex().flex_none().items_center().gap(px(s.sm)).px(px(s.sm)).py(px(s.xs));
+                    all.push(row.child(words).child(edit).child(delete).into_any_element());
                 }
             }
         }
@@ -720,6 +774,7 @@ impl Render for InspectUi {
         let lay = move |_, window: &mut Window, cx: &mut App| {
             let under = window.insert_hitbox(Bounds { origin: Point::default(), size: room }, HitboxBehavior::Normal);
             let mut drawn: Vec<AnyElement> = Vec::new();
+            *chrome.borrow_mut() = Chrome::default(); // (what is drawn says where it is)
             let mut put = |mut element: AnyElement, at: &dyn Fn(Size<Pixels>) -> Point<Pixels>, window: &mut Window, cx: &mut App| {
                 let size = element.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
                 let bounds = Bounds { origin: at(size), size };
@@ -751,7 +806,8 @@ impl Render for InspectUi {
             } else {
                 composer.map(|(card, near)| put(card, &|size| beside(near, size, bar_bounds, room, margin), window, cx))
             };
-            *chrome.borrow_mut() = Chrome { bar: bar_bounds, card };
+            let mut chrome = chrome.borrow_mut();
+            (chrome.bar, chrome.card) = (bar_bounds, card);
             (under, drawn)
         };
         let paint = move |_, (under, drawn): (Hitbox, Vec<AnyElement>), window: &mut Window, cx: &mut App| {
@@ -957,11 +1013,7 @@ mod tests {
     impl InspectUi {
         /// The control, if the last frame has it.
         pub fn place_of(&self, control: &str) -> Option<Bounds<Pixels>> {
-            self.controls.borrow().get(control).copied()
-        }
-
-        pub fn forget_places(&self) {
-            self.controls.borrow_mut().clear();
+            self.chrome.borrow().controls.iter().find(|own| own.name == control).map(|own| own.place)
         }
 
         pub fn bar(&self) -> Bounds<Pixels> {

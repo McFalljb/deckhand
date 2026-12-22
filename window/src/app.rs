@@ -1120,6 +1120,7 @@ impl DeckhandApp {
         let same_pid = (info.core_id.is_empty() || self.core_id.is_empty()) && info.peer_pid != 0 && self.core_pid == info.peer_pid;
         if !same_core && !same_pid {
             self.askers.clear(); // another core counts its confirmations from the start
+            self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.other_core(window, cx)));
         }
         self.core_id.clone_from(&info.core_id);
         self.core_pid = info.peer_pid;
@@ -4670,14 +4671,20 @@ mod link_tests {
         view: Entity<DeckhandApp>,
         link: AppLink,
         rev: u64,
+        /// What the user said in comment 31.
+        comment: &'static str,
         _dirs: [tempfile::TempDir; 2],
     }
 
     impl Inspecting {
         fn new() -> Self {
-            let user = tempfile::tempdir().unwrap();
             let init = "this.modal = ui.OverlayState.new('modal'); this.name = ui.InputState.new('Name', 'hunter2');";
             let body = "ui.Panel.new().child(ui.Button.new('go').label('Go').w_full().h(80).on_click(() => deckhand.command({ type: 'mark_all_read' }))).child(ui.Button.new('open').label('Open').w_full().h(60).on_click((_, cx) => { this.modal.open(); cx.notify(); })).child(ui.Input.new(this.name).label('Name')).child(ui.FormModal.new(this.modal, 'New job').child(ui.Text.new('In it')))";
+            Self::with(init, body)
+        }
+
+        fn with(init: &str, body: &str) -> Self {
+            let user = tempfile::tempdir().unwrap();
             super::tests::fixture_view(user.path(), "work", "work", init, body);
             std::fs::create_dir(user.path().join("layouts")).unwrap();
             std::fs::write(user.path().join("layouts/main.json"), r#"{"name":"main","root":{"slot":"work"}}"#).unwrap();
@@ -4686,7 +4693,7 @@ mod link_tests {
             cx.update(|cx| view.update(cx, |v, cx| v.start_menus(cx)));
             cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
             let link = AppLink::connect(&mut cx, &view);
-            let mut this = Self { cx, handle, view, link, rev: 0, _dirs: [user, dir] };
+            let mut this = Self { cx, handle, view, link, rev: 0, comment: "wider", _dirs: [user, dir] };
             this.sessions(
                 5,
                 &[
@@ -4703,12 +4710,13 @@ mod link_tests {
         fn sessions(&mut self, current: u64, open: &[Value]) {
             self.rev += 1;
             let comments =
-                json!([{ "id": 31, "what": "deckhand.work", "text": "wider" }, { "id": 32, "what": "a button", "text": "red" }, { "id": 33, "what": "old", "text": "old", "resolved": true }]);
+                json!([{ "id": 31, "what": "deckhand.work", "text": self.comment }, { "id": 32, "what": "a button", "text": "red" }, { "id": 33, "what": "old", "text": "old", "resolved": true }]);
             let rows: Vec<Value> =
                 open.iter().map(|s| json!({ "id": s["id"], "machine": s["machine"].as_u64().unwrap_or(0), "comments": if s["id"] == 5 { comments.clone() } else { json!([]) } })).collect();
             let state = json!({ "sessions": { "open_sessions": rows, "current_session": current }, "tabs:5": [{ "id": 50, "agent": "working", "kind": { "pi_tab": {} } }], "tabs:6": [{ "id": 60, "agent": "idle", "question": true, "kind": { "pi_tab": {} } }] });
             let views = json!({
                 "sessions": { "current": current, "open": open },
+                "tabs": { "items": [{ "id": 50, "session": 5, "kind": "browser", "title": "site.example/reset?token=secret" }] },
                 "workspaces": { "machines": [{ "no": 3, "name": "studio" }], "items": [{ "id": 11, "name": "deckhand", "machine": 0, "missing": false }, { "id": 12, "name": "gone", "machine": 0, "missing": true }, { "id": 13, "name": "theirs", "machine": 3 }] },
                 "settings": { "last_harness": "claude", "harnesses": [{ "id": "claude", "installed": true }, { "id": "pi", "installed": true }] },
             });
@@ -4782,8 +4790,6 @@ mod link_tests {
 
         /// Whether the toolbar or what is open beside it has the control now.
         fn has(&mut self, control: &str) -> Option<Bounds<Pixels>> {
-            self.inspect(|i, _| i.forget_places());
-            draw(&mut self.cx, self.handle);
             self.cx.update_window(self.handle, |_, window, _| window.refresh()).unwrap();
             draw(&mut self.cx, self.handle);
             self.inspect(|i, _| i.place_of(control))
@@ -5006,6 +5012,165 @@ mod link_tests {
         desk.sessions(0, &[]);
         desk.run("inspect_ui");
         assert_eq!(desk.said(), ("Navigate".into(), "choose", 0));
+    }
+
+    #[test]
+    fn a_closed_session_is_not_replaced_by_another() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        desk.press("session");
+        desk.press("to 6");
+        desk.press("done");
+        let (five, six) = (json!({ "id": 5, "title": "Fix it", "comments": 2 }), json!({ "id": 6, "title": "Other" }));
+        desk.sessions(5, std::slice::from_ref(&five));
+        for _ in 0..2 {
+            desk.run("inspect_ui");
+            assert_eq!(desk.said(), ("Navigate".into(), "choose", 0), "5 is on screen, but was not chosen");
+            desk.run("inspect_ui");
+        }
+        desk.sessions(5, &[five, six]);
+        desk.run("inspect_ui");
+        assert_eq!(desk.said(), ("Navigate".into(), "", 6));
+    }
+
+    // Another core's sessions and comments have the same numbers.
+    #[test]
+    fn nothing_meant_for_one_core_goes_to_another() {
+        let core = |core_id: &str| CoreInfo { core_id: core_id.into(), peer_pid: 70, ..Default::default() };
+        let mut desk = Inspecting::new();
+        let connect = |desk: &mut Inspecting, core_id: &str| {
+            desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+            desk.link = AppLink::connect_to(core(core_id), &mut desk.cx, &desk.view);
+            draw(&mut desk.cx, desk.handle);
+            desk.sessions(5, &[json!({ "id": 5, "comments": 2 }), json!({ "id": 6 })]);
+        };
+        connect(&mut desk, "a");
+        desk.run("inspect_ui");
+        desk.press("session");
+        desk.press("to 6");
+        desk.press("Annotate");
+        desk.click(450., 14.);
+        desk.keys("a");
+        connect(&mut desk, "a");
+        assert_eq!(desk.said(), ("Annotate".into(), "draft", 6), "the same one is back");
+        connect(&mut desk, "b");
+        assert_eq!(desk.said(), ("Annotate".into(), "choose", 0));
+        desk.key("escape");
+        assert_eq!(desk.said().1, "", "the draft is gone");
+
+        // a comment of the last core that is being edited, by its number
+        desk.press("session");
+        desk.press("to 5");
+        desk.press("review");
+        desk.press("edit 31");
+        assert_eq!(desk.said().1, "draft");
+        connect(&mut desk, "c");
+        desk.key("escape");
+        assert_eq!((desk.said().1, desk.said().2, desk.sent()), ("", 0, vec![]));
+
+        // and what was chosen is forgotten while it is shut, too
+        desk.press("session");
+        desk.press("to 6");
+        desk.press("done");
+        connect(&mut desk, "d");
+        desk.run("inspect_ui");
+        assert_eq!(desk.said(), ("Navigate".into(), "", 5), "the one on screen, as at first");
+    }
+
+    // A menu closes at a press outside it and when the keyboard leaves it: the toolbar is and does neither.
+    #[test]
+    fn the_toolbar_closes_no_open_dropdown() {
+        let init = "this.pick = ui.SelectState.new(['a', 'b', 'c'], ['First', 'Second', 'Third'], 'a');";
+        let mut desk = Inspecting::with(init, "ui.Panel.new().child(ui.Select.new(this.pick).label('Pick').w(200)).child(ui.Button.new('under').label('Under').w_full().h(200))");
+        desk.run("inspect_ui");
+        let is_open = |desk: &Inspecting| desk.cx.read_entity(&desk.view, |v, cx| v.shell.read(cx).select_open(cx));
+        desk.click(60., 14.);
+        assert!(is_open(&desk));
+        for control in ["Annotate", "Navigate", "Region", "session", "to 6", "review", "review", "collapse", "expand"] {
+            desk.press(control);
+            assert!(is_open(&desk), "{control}");
+        }
+        let bar = desk.inspect(|i, _| i.bar());
+        desk.drag((f32::from(bar.left()) + 10., f32::from(bar.top()) + 16.), (700., 400.), false);
+        assert!(desk.inspect(|i, _| i.bar()) != bar && is_open(&desk), "it was moved");
+        let bar = desk.inspect(|i, _| i.bar());
+        desk.click(f32::from(bar.right()) - 2., f32::from(bar.top()) + 2.);
+        assert!(is_open(&desk), "beside its controls");
+
+        // the comment is on the list, though the list closes when the comment takes the keyboard
+        desk.press("Annotate");
+        desk.moved(60., 60., false, false);
+        assert_eq!(desk.inspect(|i, _| i.hovered()).as_deref(), Some("panel/select"));
+        desk.click(60., 60.);
+        desk.keys("a");
+        desk.key("enter");
+        let sent = desk.answer(json!({ "ok": true }));
+        assert_eq!((&sent["path"], &sent["session"], &sent["text"]), (&json!("panel/select"), &json!(6), &json!("a")));
+        // what is not the toolbar's does close it
+        desk.press("Navigate");
+        desk.click(60., 14.);
+        assert!(is_open(&desk));
+        desk.click(600., 100.);
+        assert!(!is_open(&desk));
+    }
+
+    // A press that ends elsewhere, or that Escape took back, is none.
+    #[test]
+    fn a_control_is_pressed_where_the_press_began() {
+        let mut desk = Inspecting::new();
+        desk.run("inspect_ui");
+        let at = |desk: &mut Inspecting, control: &str| {
+            let at = desk.has(control).unwrap().center();
+            (f32::from(at.x), f32::from(at.y))
+        };
+        let (annotate, region) = (at(&mut desk, "Annotate"), at(&mut desk, "Region"));
+        desk.drag(annotate, region, false);
+        desk.drag(annotate, (450., 14.), false);
+        desk.drag((450., 14.), annotate, false);
+        assert_eq!((desk.said().0.as_str(), desk.sent()), ("Navigate", vec![]));
+        desk.press("review");
+        let edit = at(&mut desk, "edit 31");
+        desk.down(edit.0, edit.1, false);
+        desk.key("escape");
+        desk.up(edit.0, edit.1, false);
+        assert_eq!(desk.said().1, "");
+        desk.click(annotate.0, annotate.1);
+        assert_eq!(desk.said().0, "Annotate");
+    }
+
+    #[test]
+    fn a_comment_keeps_its_lines() {
+        let mut desk = Inspecting::new();
+        desk.comment = "line 1\n\tline 2";
+        desk.sessions(5, &[json!({ "id": 5, "comments": 2 })]);
+        desk.run("inspect_ui");
+        desk.press("review");
+        desk.press("edit 31");
+        desk.key("enter");
+        assert_eq!(desk.answer(json!({ "ok": true })), json!({ "type": "comment_edit", "comment_id": 31, "text": "line 1\n\tline 2" }));
+        desk.press("review");
+        desk.press("edit 31");
+        desk.key("shift-enter");
+        assert_eq!((desk.said().1, desk.sent()), ("draft", vec![]), "it is another line");
+        desk.keys("3");
+        desk.key("enter");
+        let text = desk.answer(json!({ "ok": true }))["text"].as_str().unwrap().to_string();
+        assert!(text.starts_with("line 1\n\tline 2\n") && text.ends_with('3'), "{text:?}");
+    }
+
+    #[test]
+    fn a_page_is_named_by_its_tabs_number() {
+        let mut desk = Inspecting::with("", "ui.Panel.new().child(ui.Text.new('site.example/reset?token=secret')).child(deckhand.Surface.new('page', { kind: 'browser', tab: 50 }))");
+        desk.run("inspect_ui");
+        desk.press("Annotate");
+        for (y, role, label) in [(300., "browser", "#50"), (8., "text", "")] {
+            desk.click(450., y);
+            desk.keys("a");
+            desk.key("enter");
+            let sent = desk.answer(json!({ "ok": true }));
+            assert_eq!((&sent["role"], &sent["label"]), (&json!(role), &json!(label)));
+            assert!(!sent.to_string().contains("token"), "{sent}");
+        }
     }
 
     #[test]

@@ -2236,12 +2236,13 @@ For objects drawn by an app tab, use **Inspect app boxes** instead.
 Click **Inspect UI** in the project title bar, choose **Inspect UI** in Bridge actions or
 **View → Inspect UI**, search the palette, or press **⌥⌘U** (Ctrl+Alt+U on a non-Mac
 browser). On a phone, tap **Actions (⋯) → Inspect UI**. The floating toolbar follows
-you between sessions, menus and dialogs without resizing your terminal. The Mac window has no
-toolbar of its own yet: there ⌥⌘U opens and closes the kit gallery, as **Edit UI…** does.
+you between sessions, menus and dialogs without resizing your terminal. Using it closes no open
+menu.
 
 - **Navigate** starts selected. Use Deckhand normally. Hold Option (Alt) to pick temporarily.
 - **Annotate** highlights the element under the pointer. Click or tap it to write a note,
-  then choose **Save**. Picking doesn't activate the control or dismiss its menu.
+  then choose **Save** or press Enter (Shift+Enter starts another line). Picking doesn't activate
+  the control. In the Mac window an open dropdown can be picked, and closes once you write the note.
 - **Region** lets you drag a rectangle. The note includes its position and size in window
   coordinates and the component at its center, not a screenshot. Option-drag also works in Navigate.
 

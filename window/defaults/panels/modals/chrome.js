@@ -2,7 +2,7 @@
 // name, what is done in it and the way out, a strip under that to search or sift, and cards of rows. With a
 // list on its left, the bar is that of what is chosen in it. None has a footer: there is nothing to submit.
 
-import { Badge, Button, Divider, EmptyState, FormModal, Icon, IconButton, ListDetailShell, Row, ScrollArea, SettingsGroup, Stack, Text } from "deckhand-ui";
+import { Badge, Button, Divider, EmptyState, FormModal, HeaderBar, Icon, IconButton, ListDetailShell, Row, ScrollArea, SettingsGroup, Stack, Text } from "deckhand-ui";
 
 /** How wide each kind is: Settings, one with a list on its left, one with numbers in it, and one list. */
 export const WIDTHS = { settings: 1120, split: 960, report: 860, feed: 760 };
@@ -21,20 +21,19 @@ const present = (all) => all.flat(Infinity).filter(Boolean);
  * @param {{ id: string, icon: string, title: string, about?: string, count?: number, close: (cx: any) => void }} what `count` is of what is in it
  */
 export const header = ({ id, icon, title, about = "", count = 0, close }, ...actions) =>
-  Stack.new()
-    .flex_none()
-    .child(
-      Row.new()
-        .inset("lg", "md")
-        .spacing("sm")
-        .child(Icon.new(icon).ink("accent"))
-        .child(Text.new(title).size("lg").weight("semibold").min_w_0())
-        .when(count > 0, (row) => row.child(Badge.new(String(count))))
-        .child(Text.new(about).size("sm").ink("muted").flex_1().min_w_0())
-        .children(present(actions))
-        .child(IconButton.new(`${id}-close`, "close", "Close (Esc)").on_click((_, cx) => void close(cx))),
-    )
-    .child(Divider.new());
+  HeaderBar.new().child(
+    Row.new()
+      .flex_1()
+      .min_w_0()
+      .inset("lg", "md")
+      .spacing("sm")
+      .child(Icon.new(icon).ink("accent"))
+      .child(Text.new(title).size("lg").weight("semibold").min_w_0())
+      .when(count > 0, (row) => row.child(Badge.new(String(count))))
+      .child(Text.new(about).size("sm").ink("muted").flex_1().min_w_0())
+      .children(present(actions))
+      .child(IconButton.new(`${id}-close`, "close", "Close (Esc)").on_click((_, cx) => void close(cx))),
+  );
 
 /** The strip under it, for a search, for what the list is cut down to, or for what is done less often. */
 export const toolbar = (...children) => Stack.new().flex_none().child(Row.new().inset("lg", "sm").spacing("sm").flex_wrap().children(present(children))).child(Divider.new());

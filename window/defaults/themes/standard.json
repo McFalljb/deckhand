@@ -74,6 +74,10 @@
       "danger_solid_active": "#a92c35",
       "on_danger": "#ffffff"
     },
+    "area": {
+      "atlas": { "accent": "#d2beff", "band": "#242232", "selected": "#34304a", "line": "#51476d" },
+      "dock": { "accent": "#9ee5db", "band": "#152627", "selected": "#203939", "line": "#315452" }
+    },
     "selection": {
       "background": "#4d8dff3d"
     },
@@ -147,6 +151,10 @@
       "danger_solid_hover": "#b0242e",
       "danger_solid_active": "#991d26",
       "on_danger": "#ffffff"
+    },
+    "area": {
+      "atlas": { "accent": "#513285", "band": "#f6f3fc", "selected": "#eae3fc", "line": "#c5b7e6" },
+      "dock": { "accent": "#045049", "band": "#effaf8", "selected": "#d6f1ec", "line": "#a0ccc5" }
     },
     "selection": {
       "background": "#2563eb38"

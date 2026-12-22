@@ -29,7 +29,8 @@ const SHELLS: &str = r#"(() => {
     .row(ui.Row.new().inset("md", "sm").child(ui.Text.new("First")).selected(true).on_click(() => {})).row(ui.Row.new().inset("md", "sm").child(ui.Text.new("Second")).on_click(() => {}))
     .detail(ui.DataTable.new(this.table, "Runs").density("compact").on_select(() => {}).on_open(() => {})).list_width(260, 200, 400).empty_list("No jobs").empty_detail("Choose a job");
   const rail = ui.InspectorPanel.new("rail", "Details").section("a", "Facts", ui.KeyValueRow.new("Runs", "2"), "2").section("b", "More", ui.Text.new("Hidden"), null, "closed").on_close(() => {});
-  return ui.WorkspacePage.new("page", ["Desk", "Jobs"]).status(ui.StatusPill.new("info", "2 running")).modes(ui.SegmentedControl.new("m", ["A", "B"]).index(0)).action(ui.Button.new("x").label("Act")).right_rail(rail, 280).on_crumb(() => {}).child(list);
+  const places = ui.Area.new("atlas").child(ui.HeaderBar.new().h(36).spacing("md").inset("md", "none").child(ui.Icon.new("bot").ink("accent")).child(ui.HeaderTabs.new("places", ["Chat", "Inbox", "Memory"], [0, 2, 0]).index(1).on_select(() => {})));
+  return ui.WorkspacePage.new("page", ["Desk", "Jobs"]).status(ui.StatusPill.new("info", "2 running")).modes(ui.SegmentedControl.new("m", ["A", "B"]).index(0)).action(ui.Button.new("x").label("Act")).right_rail(rail, 280).on_crumb(() => {}).child(ui.Stack.new().size_full().child(ui.Stack.new().h(80).child(ui.WorkspacePage.new("own", []).top_bar(places))).child(ui.Stack.new().flex_1().min_h_0().child(list)));
 })()"#;
 
 const SETTINGS: &str = r#"ui.SettingsShell.new("settings", [["looks", "Appearance"], ["keys", "Keyboard"]], "looks", this.find).scope("This Mac").dirty().action(ui.Button.new("save").label("Save")).on_select(() => {})
@@ -118,6 +119,39 @@ fn every_component_draws_from_a_script() {
         assert_eq!(rig.problems(), json!({}), "{name}");
         assert!(!rig.tree("page").contains("\nerror: "), "{}", rig.tree("page"));
         rig.picture(name);
+    }
+}
+
+/// What a script puts in an area is in its colours, whenever that is made: a row when the script's elements
+/// are, a button only as it is drawn. What is beside it is not, nor what was drawn after it.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_area_colours_what_is_in_it_and_nothing_else() {
+    use deckhand_kit::{Area, Color, KitThemeExt as _};
+    let place = |area: &str| {
+        format!(
+            "ui.Area.new('{area}').flex_1().child(ui.HeaderBar.new().h(100)).child(ui.Row.new().h(100).selected(true).on_click(() => {{}})).child(ui.Button.new('{area}').variant('primary').on_click(() => {{}})).child(ui.Divider.new().accent().h(100))"
+        )
+    };
+    let (mut rig, _gpu) = drawn(&panel("", &format!("ui.Row.new().size_full().align('start').children([{}, {}, {}])", place("atlas"), place("none"), place("dock"))));
+    assert_eq!(rig.problems(), json!({}));
+    let image = rig.cx.capture_screenshot(rig.window).unwrap();
+    let scale = image.width() / 1200;
+    let palette = rig.update(|_, _, cx| cx.kit().palette().clone());
+    let at = |x: u32, y: u32| image.get_pixel(x * scale, y * scale).0;
+    let near = |[r, g, b, _]: [u8; 4], color: Color| {
+        let [cr, cg, cb] = [16, 8, 0].map(|by| (u32::from_str_radix(&color.to_string()[1..7], 16).unwrap() >> by) as u8);
+        [(r, cr), (g, cg), (b, cb)].into_iter().all(|(a, b)| a.abs_diff(b) <= 3)
+    };
+    for (left, area) in [(0, Some(Area::Atlas)), (400, None), (800, Some(Area::Dock))] {
+        let x = left + 5; // in the button, which is a small square, clear of its corners
+        let (own, inside) = (area.map(|area| palette.area(area).unwrap()), area.map_or(palette.clone(), |area| palette.within(area)));
+        if let Some(own) = own {
+            assert!(near(at(x, 50), own.band), "{area:?} header {:?}", at(x, 50));
+        }
+        assert!(near(at(x, 150), inside.bg.selected.over(inside.bg.base)), "{area:?} row {:?}", at(x, 150));
+        assert!(near(at(x, 214), inside.accent.primary), "{area:?} button {:?}", at(x, 214));
+        assert!(near(at(x, 229), inside.accent.primary), "{area:?} line {:?}", at(x, 229));
     }
 }
 

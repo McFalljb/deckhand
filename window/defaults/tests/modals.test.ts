@@ -391,7 +391,7 @@ describe.each(TITLES)("%s", (name, title) => {
     expect(Object.values(WIDTHS)).toContain(last(modal, "width"));
     const bars = named("Row").filter((one) => last(one, "inset") === "lg" && all({ drawn: one }).some(({ component, args }) => component === "IconButton" && args[1] === "close"));
     expect(bars.map((bar) => all({ drawn: bar }).filter(({ component }) => ["Icon", "Text", "IconButton"].includes(component)).map((one) => one.component === "Text" ? last(one, "size") : one.component)).map((parts) => [parts.slice(0, 2), parts.at(-1)])).toEqual([[["Icon", "lg"], "IconButton"]]);
-    expect(named("Divider").length).toBeGreaterThan(0);
+    expect(named("HeaderBar").length).toBe(1); // it has the line under it
     press(`${name}-close`);
     expect([open(), flags()]).toEqual([[], []]);
   });

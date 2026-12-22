@@ -66,7 +66,7 @@ Drag a column divider to resize it; double-click to reset its width.
   Opening either library leaves your current session running. **Folders** lists recent folders
   you opened without adding them as projects.
 - **New…** (⌘N) starts work. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
-  **Memory** and **Ship's Log**. Press ⌘J again to return.
+  **Memory** and **Activity & Audit**. Press ⌘J again to return.
 - While sessions need you, a line under New… says how many (**2 need you**): click it for
   **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
   opens [Notifications](#notifications), a history of events.
@@ -1396,7 +1396,8 @@ example, work on an app and its API together without moving either source folder
 Select **Dry Docks** in the Bridge to browse the yard. On a phone, scroll past the session
 list to reach the yard, then scroll within the yard to browse docks. Search **Docks** or
 **Templates** by name, folder alias, method, agent or session title. Select a dock to see its
-folders, which writes are live, and the **Resources** and **Tools** counts. **Open →** and
+folders, which writes are live, and the **Resources** and **Tools** counts. The yard is green, and so
+is the bar over a session that is in a dock, with the dock's mark in it. **Open →** and
 **Open session** return to the current or most recently shown open session. Otherwise they
 resume the newest recent session, including indexed pi sessions even when another project is
 selected. Wait for **Loading recent sessions…** to finish. If no sessions are found, **Open →**
@@ -3811,25 +3812,24 @@ when the build session finishes").
 - **To switch to or from Atlas**, click **Atlas** on The Bridge or press ⌘J (pressing ⌘J again
   returns to your previous session). From ⌘K you can also go straight to a section: **Atlas:
   Chat**, **Atlas: Inbox**, **Atlas: Memory**,
-  and **Atlas: Activity & Audit** (the Ship's Log); **Atlas: Instructions & Skills**, **Atlas: Mods** and
+  and **Atlas: Activity & Audit**; **Atlas: Instructions & Skills**, **Atlas: Mods** and
   **Atlas: Jobs** open those sections too. Selecting any project or session in the navigator
   switches straight back to it.
-- **The Control Center**: Atlas is one violet-accented page with **← Back** and four tabs:
-  **Chat** (Atlas's own pi terminal, or **Start Atlas**), **Inbox**, **Memory**, and **Ship's Log** (the change ledger: who made each change,
-  **Undo**, confirmed Mac-only **Undo since**, and **Restore** for dismissed items). Mods, Tools,
-  Settings and Jobs are managed in **Settings** and the main workspace rather than duplicated
-  inside Atlas. On a phone the sections are a strip of short names over one section. Files you
-  open from Atlas open as ordinary tabs of its Home session, which keeps its own tab strip and
-  split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the active tab, never Atlas itself).
-- **Tabs opened in Atlas** follow the four sections in its tab bar: files and Markdown previews,
-  files Atlas shows you (`desk_show`), shells and browser pages. Click one to show it in place of
-  the section, its **×** to close it, or a section to go back. The tab in front keeps its own
-  tools above the page (**Source**, **Keep open**, **Send comments**, **Reload**), and closing a
-  page with unsent comments asks first. Clicking a tab or a section brings Atlas's session to the
-  front: if Atlas never started since Deckhand opened, that starts it (nothing is sent to it).
-  Atlas has no IDE, so nothing opened in it is kept there; a workspace saved by an older Deckhand
-  with Atlas files in its IDE brings them back in this strip.
-- **Files opened from Atlas**: clicking `USER.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `worker/main.js`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
+- **One bar for all of Atlas**: whether you are in its chat or on one of its pages, the same violet
+  bar is at the top, with **← Back to your work**, its name and **Chat** (Atlas's own pi terminal),
+  **Inbox** (with how many decisions wait for you), **Memory** and **Activity & Audit** (who changed
+  what, **Undo**, confirmed Mac-only **Undo since**, and **Restore** for dismissed items). Mods,
+  Tools, Settings, Jobs and [Services](#services) are not part of Atlas and have pages of their own.
+  On a phone the sections are a strip of short names over one section.
+- **Tabs opened in Atlas**: files and Markdown previews, files Atlas shows you (`desk_show`), shells
+  and browser pages are ordinary tabs of its session, with split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W
+  closes the active tab, never Atlas itself). A strip of them is under the bar once there is one;
+  **Chat** in the bar goes back to the terminal. The tab in front keeps its own tools above the page
+  (**Source**, **Keep open**, **Send comments**, **Reload**), and closing a page with unsent
+  comments asks first. If Atlas never started since Deckhand opened, going to its chat starts it
+  (nothing is sent to it). Atlas has no IDE, so nothing opened in it is kept there; a workspace
+  saved by an older Deckhand with Atlas files in its IDE brings them back in this strip.
+- **Files opened from Atlas**: clicking `USER.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `worker/main.js`, or a job definition opens the file as a regular editor tab right in Atlas's tab strip—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
@@ -3852,8 +3852,7 @@ when the build session finishes").
   Atlas's terminal says so and its next start resumes the old conversation where it was.
 
 ### The Atlas tabs
-The Control Center's sections, in detail. **Ship's Log** is
-Activity & Audit; **Tools & Instructions** and **Mods** are the same views as in Settings.
+What is in each, in the order of the bar.
 
 Every Atlas section loads its sections from a separate core without blocking the window, showing **Loading…** while waiting for a reply and a short error (keeping any rows already loaded) with **Refresh** (or **Search** / clicking a hit in Memory Search) to retry if a load fails or times out. After you change a row (approve, dismiss, restore, turn on or off, undo), its buttons show **Updating…** and take no further clicks until the refreshed data arrives.
 
@@ -3958,7 +3957,7 @@ hash. **Mods may hide rows** is off by default. For harness changes, use
 ask first. See [Atlas customizations](ATLAS.md#6a-memory-and-customizations) and
 [harness overlays](HARNESSES.md#6a-harness-rule-overlays) for safeguards and limits.
 
-#### Ship's Log (Activity & Audit)
+#### Activity & Audit tab
 The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**
 (`ledger_undo`) to reverse a change or **Undo since…** to undo a series of changes after
 confirmation. **Undo since…** skips project harness settings. Undo those changes individually

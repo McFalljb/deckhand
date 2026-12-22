@@ -1,4 +1,4 @@
-// Overview: how Atlas is set, and everything that waits for the user's word.
+// Inbox: everything that waits for the user's word, and how Atlas is set.
 
 import { div } from "gpui-kit";
 import { Badge, Card, Divider, EmptyState, Kbd, Row, ScrollArea, Section, Stack, StatusPill, Text } from "deckhand-ui";

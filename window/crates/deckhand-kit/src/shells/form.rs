@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    area::header_bar,
     overlay::{CONTEXT, CommitOutcome, DismissOverlay, OverlayId, Overlays},
     primitives::{Button, ButtonVariant, ControlSize, IconButton, ScrollArea},
     theme::KitThemeExt as _,
@@ -296,14 +297,11 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 (false, false) => "",
             };
 
-            let header = h_flex()
-                .flex_none()
+            let header = header_bar(None, cx)
                 .items_start()
                 .gap(px(s.sm))
                 .px(px(s.lg))
                 .py(px(s.md))
-                .border_b_1()
-                .border_color(p.border.subtle.hsla())
                 .child(
                     v_flex()
                         .flex_1()

@@ -1347,7 +1347,7 @@ describe("the forms", () => {
 });
 
 /** What only Deckhand's own prompt sends (`refusal` in `window/src/host.rs`). */
-const NEVER = [...read("../src/host.rs").match(/if matches!\(kind, ([^)]+)\)/)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
+const NEVER = [...read("../src/host.rs").match(/if matches!\(\s*kind,([^)]+)\)/s)![1].matchAll(/"(\w+)"/g)].map(([, type]) => type);
 /** Commands of the core that `schema/released-v1.json` has not yet: out of here, and of the panel's cast, when it does. */
 const UNRELEASED = new Map<string, Map<string, boolean>>();
 

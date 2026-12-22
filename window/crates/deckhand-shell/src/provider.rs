@@ -1,0 +1,323 @@
+//! One provider's scripts: a QuickJS runtime of its own, under its own limits, with only the host
+//! functions its trust allows.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    time::Duration,
+};
+
+use deckhand_kit::Toast;
+use gpui_kit::{AnyElement, AnyWindowHandle, App, Entity, IntoElement as _, SharedString, WeakEntity, Window};
+use gpui_shell::{
+    Capabilities, ComponentArgs, EmbedOptions, HostError, HostModule, HostResult, HostValue, ScopePhase, ScriptBudgets, ScriptError, ScriptView, ShellRuntime,
+    anyhow::{self, Context as _},
+    policy::Policy,
+};
+use serde_json::{Map, Value};
+
+use crate::{
+    components,
+    shell::Shell,
+    surface::{HostApi, Marked, Marks, SurfaceKind, SurfaceMount},
+    trust::{self, Call, Origin, Trust},
+};
+
+/// The files of an application or a folder: a path from its root to its source.
+pub(crate) type Sources = BTreeMap<String, String>;
+
+const MODULE: &str = "deckhand_host";
+const DECKHAND_JS: &str = include_str!("js/deckhand.js");
+/// What only the window's own and the user's panels can import.
+const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
+
+const MOD_HEAP: usize = 64 << 20;
+const MOD_BUDGETS: ScriptBudgets = ScriptBudgets { render: Duration::from_millis(100), event: Duration::from_millis(250), load: Duration::from_millis(500) };
+/// A panel's own mistake must not hang the window either.
+const PANEL_HEAP: usize = 512 << 20;
+const PANEL_BUDGETS: ScriptBudgets = ScriptBudgets { render: Duration::from_millis(500), event: Duration::from_secs(2), load: Duration::from_secs(5) };
+/// A mod stopped this often is not run again until its files change.
+const STRIKES: u32 = 3;
+
+/// A script's failure, for the problems list and the log.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Failure {
+    pub origin: Origin,
+    /// The panel or the mod's pane, when it is known which.
+    pub name: Option<String>,
+    /// What was thrown, then its stack.
+    pub message: String,
+}
+
+/// What the providers' host functions reach: the window around them, and the shell.
+pub(crate) struct Link {
+    pub api: Rc<dyn HostApi>,
+    pub shell: RefCell<WeakEntity<Shell>>,
+    pub window: Cell<Option<AnyWindowHandle>>,
+    pub ui: RefCell<Map<String, Value>>,
+    /// The mods' panes that are scripts, by mod and pane.
+    pub panes: RefCell<HashMap<(String, String), Pane>>,
+    pub marks: Marks,
+    /// Commands without their result yet.
+    waiting: RefCell<HashMap<u64, async_channel::Sender<String>>>,
+    next: Cell<u64>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Pane {
+    View(Entity<ScriptView>),
+    /// Why it is not there.
+    Failed(SharedString),
+}
+
+impl Link {
+    pub fn new(api: Rc<dyn HostApi>) -> Rc<Self> {
+        Rc::new(Self {
+            api,
+            shell: RefCell::new(WeakEntity::new_invalid()),
+            window: Cell::default(),
+            ui: RefCell::default(),
+            panes: RefCell::default(),
+            marks: Marks::default(),
+            waiting: RefCell::default(),
+            next: Cell::new(1),
+        })
+    }
+
+    pub fn reply(&self, id: u64, result: &str) {
+        if let Some(waiting) = self.waiting.borrow_mut().remove(&id) {
+            waiting.try_send(result.into()).ok();
+        }
+    }
+
+    pub fn lost(&self) {
+        let waiting = std::mem::take(&mut *self.waiting.borrow_mut());
+        for one in waiting.into_values() {
+            one.try_send(r#"{"ok":false,"error":"the connection to the core was lost"}"#.into()).ok();
+        }
+    }
+
+    /// Sends `request` once the script is done, and waits for its result.
+    fn send(self: &Rc<Self>, request: trust::Request) -> Result<impl Future<Output = HostResult> + Send + use<>, HostError> {
+        let id = self.next.replace(self.next.get() + 1);
+        let link = self.clone();
+        later(move |cx| link.api.send(id, request, cx))?;
+        let (sender, receiver) = async_channel::bounded(1);
+        self.waiting.borrow_mut().insert(id, sender);
+        Ok(async move { receiver.recv().await.map(HostValue::Str).map_err(|_| HostError::new("the window closed")) })
+    }
+
+    fn tell(self: &Rc<Self>, tell: impl FnOnce(&mut Shell, &mut gpui_kit::Context<Shell>) + 'static) {
+        let link = self.clone();
+        gpui_shell::with_current_app(|cx| {
+            cx.defer(move |cx| {
+                let shell = link.shell.borrow().clone();
+                shell.update(cx, tell).ok();
+            });
+        });
+    }
+}
+
+fn not_while_drawing() -> Result<(), HostError> {
+    match gpui_shell::current_phase() {
+        Some(phase @ (ScopePhase::Render | ScopePhase::Layout)) => Err(HostError::new(format!("not while drawing (the {} phase): do it in an event handler", phase.as_str()))),
+        _ => Ok(()),
+    }
+}
+
+/// Runs `body` when what runs now is done: a script must not find the window half changed.
+fn later(body: impl FnOnce(&mut App) + 'static) -> Result<(), HostError> {
+    not_while_drawing()?;
+    gpui_shell::with_current_app(|cx| cx.defer(body)).ok_or_else(|| HostError::new("only from a view's `init`, an event handler or a task"))
+}
+
+/// One provider's context.
+pub(crate) struct Provider {
+    pub trust: Trust,
+    runtime: Rc<ShellRuntime>,
+    policy: Rc<Policy>,
+    strikes: Rc<Cell<u32>>,
+}
+
+type Views = Rc<RefCell<HashMap<u64, WeakEntity<ScriptView>>>>;
+
+fn json_of(value: &HostValue) -> Value {
+    match value {
+        HostValue::Null => Value::Null,
+        HostValue::Bool(on) => (*on).into(),
+        // JavaScript has one kind of number; a session's id is written as one, not as `3.0`
+        HostValue::Number(n) if n.fract() == 0. && n.abs() < 9e15 => (*n as i64).into(),
+        HostValue::Number(n) => serde_json::Number::from_f64(*n).map_or(Value::Null, Value::Number),
+        HostValue::Str(text) => text.clone().into(),
+        HostValue::Array(items) => items.iter().map(json_of).collect(),
+        HostValue::Object(fields) => Value::Object(fields.iter().map(|(key, value)| (key.clone(), json_of(value))).collect()),
+    }
+}
+
+fn prop<'a>(args: &'a ComponentArgs, name: &str) -> &'a str {
+    args.props().get(name).and_then(HostValue::as_str).unwrap_or_default()
+}
+
+/// `deckhand_host`: what `deckhand.js` is written over. A mod's has no more than its own actions and
+/// its own views, so nothing it reaches there can do more.
+fn host_module(trust: &Trust, link: &Rc<Link>) -> HostModule {
+    let views = Views::default();
+    let mine = views.clone();
+    let module = HostModule::new(MODULE)
+        .function("view", move |_| {
+            let view = gpui_shell::current_view().ok_or_else(|| HostError::new("watch() belongs in a view's `init`"))?;
+            let id = view.entity_id().as_u64();
+            mine.borrow_mut().insert(id, view.downgrade());
+            Ok(HostValue::from(id.to_string()))
+        })
+        .function("refresh", move |args| {
+            let id = args.string(0)?.parse::<u64>().map_err(|_| HostError::new("not a view"))?;
+            not_while_drawing()?;
+            let view = views.borrow().get(&id).and_then(WeakEntity::upgrade);
+            let live = view.is_some_and(|view| gpui_shell::with_current_app(|cx| view.update(cx, |view, cx| view.refresh(cx))).is_some());
+            if !live {
+                views.borrow_mut().remove(&id);
+            }
+            Ok(HostValue::from(live))
+        });
+    let (own, to) = (trust.clone(), link.clone());
+    let module = module.async_function("action", move |args| {
+        let mod_id = args.get(1).and_then(HostValue::as_str);
+        let request = trust::gate(&own, Call::Action { mod_id, action_id: args.string(0)? }).map_err(HostError::new)?;
+        to.send(request)
+    });
+    let (own, to) = (trust.clone(), link.clone());
+    let module = module.async_function("command", move |args| {
+        let command = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
+        let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
+        to.send(request)
+    });
+    let (own, to) = (trust.clone(), link.clone());
+    let module = module.function("run", move |args| {
+        let action = trust::gate_run(&own, args.string(0)?).map_err(HostError::new)?;
+        let link = to.clone();
+        later(move |cx| link.api.run_action(action, cx))?;
+        Ok(HostValue::Null)
+    });
+    if let Trust::Mod(id) = trust {
+        let id = id.clone();
+        return module.function("toast", move |_| Err(HostError::new(format!("the mod {id} may not show a message as the window"))));
+    }
+
+    let (to, from) = (link.clone(), trust.clone());
+    let module = module.function("ui", move |args| {
+        let partial: Map<String, Value> = serde_json::from_str(args.string(0)?).map_err(|_| HostError::new("setUi() takes an object"))?;
+        not_while_drawing()?;
+        let from = from.clone();
+        to.tell(move |shell, cx| shell.merge_ui(partial, Some(from), cx));
+        Ok(HostValue::Null)
+    });
+    let to = link.clone();
+    let module = module.function("toast", move |args| {
+        let tone = components::tone_named(args.string(1)?).ok_or_else(|| HostError::new("there is no such tone"))?;
+        let (text, link) = (args.string(0)?.to_string(), to.clone());
+        later(move |cx| {
+            if let Some(window) = link.window.get() {
+                window.update(cx, |_, window, cx| Toast::new(tone, text).show(window, cx)).ok();
+            }
+        })?;
+        Ok(HostValue::Null)
+    });
+    let (to, origin) = (link.clone(), trust.origin());
+    let module = module.component("Surface", move |args, window, cx| {
+        let Some(kind) = SurfaceKind::named(prop(&args, "kind")) else {
+            return components::problem(format!("There is no surface `{}`", prop(&args, "kind")), "Its kinds are in deckhand.d.ts.");
+        };
+        to.api.mount_surface(SurfaceMount { id: args.id().to_string().into(), kind, origin: origin.clone(), props: json_of(args.props()) }, window, cx)
+    });
+    let to = link.clone();
+    module.component("ModSlot", move |args, window, cx| mod_slot(&to, &args, window, cx))
+}
+
+/// A mod's pane, marked as the mod's wherever a panel puts it.
+fn mod_slot(link: &Rc<Link>, args: &ComponentArgs, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (mod_id, pane_id) = (prop(args, "mod").to_string(), prop(args, "pane").to_string());
+    let origin = Origin::Mod(mod_id.clone());
+    let pane = link.panes.borrow().get(&(mod_id.clone(), pane_id.clone())).cloned();
+    let key = SharedString::from(format!("mod:{mod_id}:{pane_id}"));
+    let child = match pane {
+        Some(Pane::View(view)) => view.into_any_element(),
+        Some(Pane::Failed(why)) => components::problem(format!("The mod {mod_id} stopped"), why),
+        None => {
+            let kind = SurfaceKind::ModSlot { mod_id, pane_id };
+            link.api.mount_surface(SurfaceMount { id: args.id().to_string().into(), kind, origin: origin.clone(), props: json_of(args.props()) }, window, cx)
+        }
+    };
+    Marked { marks: link.marks.clone(), key, origin, child }.into_any_element()
+}
+
+impl Provider {
+    /// `lib` is the window's own `lib/`, whatever the trust.
+    pub fn new(trust: Trust, lib: &Sources, link: &Rc<Link>) -> anyhow::Result<Self> {
+        let is_mod = trust.is_mod();
+        let mut shared: Sources = lib.iter().filter(|(path, _)| path.starts_with("lib/") && path.ends_with(".js")).map(|(path, source)| (path.clone(), source.clone())).collect();
+        shared.insert("deckhand".into(), if is_mod { DECKHAND_JS.into() } else { [DECKHAND_JS, SURFACES_JS].concat() });
+
+        let strikes = Rc::new(Cell::new(0));
+        let (count, to, origin) = (strikes.clone(), link.clone(), trust.origin());
+        let on_error = move |error: ScriptError| {
+            if error.stopped {
+                count.set(count.get() + 1);
+            }
+            let origin = origin.clone();
+            // outside a view (a module's top level) the one that loads it has the error already
+            to.tell(move |shell, cx| shell.script_failed(origin, error.view, error.message, cx));
+        };
+        let options = EmbedOptions {
+            components: components::registry(is_mod),
+            shared,
+            memory_limit: Some(if is_mod { MOD_HEAP } else { PANEL_HEAP }),
+            budgets: Some(if is_mod { MOD_BUDGETS } else { PANEL_BUDGETS }),
+            restricted: is_mod,
+            on_error: Some(Rc::new(on_error)),
+        };
+        let name = match &trust {
+            Trust::Bundled => "deckhand".to_string(),
+            Trust::User => "deckhand.user".into(),
+            Trust::Mod(id) => format!("deckhand.mod.{id}"),
+        };
+        let capabilities = Capabilities::new().clipboard_read(!is_mod).clipboard_write(!is_mod);
+        let policy = Policy::new().with_application(name).with_capabilities(capabilities).with_host_module(host_module(&trust, link))?;
+        let this = Self { trust, runtime: ShellRuntime::new_embedded(&options)?, policy: Rc::new(policy), strikes };
+        this.runtime.load_shared("deckhand", &this.policy).context("the window's own lib/ does not load")?;
+        Ok(this)
+    }
+
+    /// Whether it was stopped too often to be run again.
+    pub fn is_out(&self) -> bool {
+        self.trust.is_mod() && self.strikes.get() >= STRIKES
+    }
+
+    /// Loads `entry` of `sources` without a window: whether it compiles, and has a view.
+    pub fn load(&self, sources: &Rc<Sources>, entry: &str) -> anyhow::Result<gpui_shell::LoadedApplication> {
+        self.runtime.load_memory_application(sources.clone(), entry, &self.policy)
+    }
+
+    /// Loads, mounts and draws `entry` once. On an error nothing of it stays.
+    pub fn mount(&self, sources: &Rc<Sources>, entry: &str, props: &Value, window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<ScriptView>> {
+        let application = self.load(sources, entry)?;
+        let view = self.runtime.mount_application_with(&application, self.policy.clone(), &props.to_string(), window, cx)?;
+        ShellRuntime::trial_render(&view, window, cx).map_err(anyhow::Error::msg)?;
+        Ok(view)
+    }
+
+    /// Calls one of `__deckhand`'s functions.
+    pub fn call(&self, function: &str, argument: &str, window: &mut Window, cx: &mut App) {
+        if let Err(error) = self.runtime.call_host_hook(function, argument, None, self.policy.clone(), window, cx) {
+            debug_assert!(self.trust.is_mod(), "{function}: {error}");
+        }
+    }
+
+    /// What its scripts, and making elements of what they describe, have taken so far.
+    #[cfg(test)]
+    pub fn script_time(&self) -> Duration {
+        let spent = self.runtime.read_metrics();
+        spent.script_render_time() + spent.materialize_time()
+    }
+}

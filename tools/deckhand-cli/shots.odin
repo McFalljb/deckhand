@@ -6,6 +6,7 @@ package deckhand_cli
 // signature. Only then is its path printed for Claude to Read.
 
 import "core:fmt"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
@@ -51,4 +52,37 @@ shot_check :: proc(tab: i64, file, shots_dir: string) -> (path: string, why: str
 	PNG :: [8]u8{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
 	if n != 8 || magic != PNG do return "", "not a PNG"
 	return real, ""
+}
+
+// `deckhand shot [--attach] [OUT.png]`: a picture of the window, which the window's own binary
+// (window/, GPUI) draws offscreen. It takes this process's place, so its output and exit status are
+// the command's.
+run_shot :: proc(c: ^Ctx, args: []string) -> int {
+	exe, _ := os.get_executable_path(context.allocator)
+	bin := window_bin(exe)
+	if bin == "" {
+		println_out(c, local_error("shot", "the GPUI window is not built: cargo build --manifest-path window/Cargo.toml"))
+		return 1
+	}
+	argv := make([dynamic]cstring)
+	append(&argv, strings.clone_to_cstring(bin), "shot")
+	for a in args do append(&argv, strings.clone_to_cstring(a))
+	append(&argv, nil)
+	posix.execv(argv[0], raw_data(argv[:]))
+	println_out(c, local_error("shot", fmt.aprintf("%s did not start: %s", bin, posix.strerror(posix.errno()))))
+	return 1
+}
+
+// The GPUI window's binary for the CLI at `exe`, "" when there is none: beside it, in the app around
+// Deckhand Core.app, or a checkout's own build. Never the app's Deckhand: that one is Odin's, has no
+// `shot` and would open a window.
+window_bin :: proc(exe: string) -> string {
+	real, ok := real_path(exe)
+	if !ok do return ""
+	dir := filepath.dir(real)
+	for at in ([]string{"deckhand-window", "../../../../MacOS/deckhand-window", "../window/target/release/deckhand", "../window/target/debug/deckhand"}) {
+		path := strings.concatenate({dir, "/", at})
+		if posix.access(strings.clone_to_cstring(path), {.X_OK}) == .OK do return path
+	}
+	return ""
 }

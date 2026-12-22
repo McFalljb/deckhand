@@ -1,0 +1,379 @@
+//! The states a panel keeps for its fields, tables and layers, made in `init` and passed to their
+//! component at every render. A handler is given to the component, so it is always the last render's.
+
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+use deckhand_kit::{
+    ACTIONS, CommandPalette, CommitOutcome, DataTable, InlineEditEvent, InlineEditRow, OverlayEvent, OverlayId, OverlayKind, Overlays, PaletteEvent, PaletteItem, Select, SelectOption, TableCell,
+    TableColumn, TableRow, primitives::SelectOptions, shells::DataTableState,
+};
+use gpui_kit::{
+    App, AppContext as _, Entity, Global, Subscription, Window, WindowId,
+    component::{
+        input::{InputMode, InputState, TextareaMode, TextareaState},
+        select::SelectEvent,
+        table::TableEvent,
+    },
+    px,
+};
+use gpui_shell::{ComponentDataValue, ComponentRegistry, StateDescriptor, StateMethodDescriptor};
+
+use super::*;
+
+/// Each window's overlays, for the layers a script opens.
+#[derive(Default)]
+pub(crate) struct WindowOverlays(pub HashMap<WindowId, Entity<Overlays>>);
+
+impl Global for WindowOverlays {}
+
+fn overlays(window: &Window, cx: &App) -> Result<Entity<Overlays>, String> {
+    cx.try_global::<WindowOverlays>().and_then(|all| all.0.get(&window.window_handle().window_id()).cloned()).ok_or_else(|| "this window has no overlays".into())
+}
+
+pub(super) type Slot = Rc<RefCell<Option<Handler>>>;
+
+fn tell(slot: &Slot, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) {
+    let handler = slot.borrow().clone();
+    if let Some(handler) = handler {
+        handler.call(arguments, window, cx);
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SelectSlot {
+    pub state: Entity<SelectOptions>,
+    pub on_change: Slot,
+    _subscription: Rc<Subscription>,
+}
+
+#[derive(Clone)]
+pub(super) struct TableSlot {
+    pub state: Entity<DataTableState>,
+    pub on_select: Slot,
+    pub on_open: Slot,
+    _subscription: Rc<Subscription>,
+}
+
+#[derive(Clone)]
+pub(super) struct InlineEditSlot {
+    pub row: Entity<InlineEditRow>,
+    pub on_save: Slot,
+    _subscription: Rc<Subscription>,
+}
+
+#[derive(Clone)]
+pub(super) struct PaletteSlot {
+    pub palette: Entity<CommandPalette>,
+    pub on_run: Slot,
+    _subscription: Rc<Subscription>,
+}
+
+#[derive(Clone)]
+pub(super) struct OverlaySlot {
+    pub overlays: Entity<Overlays>,
+    kind: OverlayKind,
+    pub open: Rc<RefCell<Option<OverlayId>>>,
+    pub on_close: Slot,
+    _subscription: Rc<Subscription>,
+    _owner: Entity<LayerOwner>,
+}
+
+/// Closes a layer when the panel that opened it is gone (a hot reload): nothing would draw it, and it
+/// would still take Escape.
+struct LayerOwner;
+
+// ---- values ----
+
+fn arg(args: &[ComponentDataValue], index: usize) -> &ComponentDataValue {
+    args.get(index).unwrap_or(&ComponentDataValue::Null)
+}
+
+fn string(value: &ComponentDataValue, what: &str) -> anyhow::Result<SharedString> {
+    match value {
+        ComponentDataValue::String(text) => Ok(text.clone().into()),
+        _ => anyhow::bail!("{what} must be a string"),
+    }
+}
+
+fn list<'a>(value: &'a ComponentDataValue, what: &str) -> anyhow::Result<&'a [ComponentDataValue]> {
+    match value {
+        ComponentDataValue::Array(items) => Ok(items),
+        _ => anyhow::bail!("{what} must be a list"),
+    }
+}
+
+/// An object's field; `Null` where it is left out.
+fn field<'a>(value: &'a ComponentDataValue, name: &str) -> &'a ComponentDataValue {
+    match value {
+        ComponentDataValue::Object(fields) => fields.iter().find(|(key, _)| key == name).map_or(&ComponentDataValue::Null, |(_, value)| value),
+        _ => &ComponentDataValue::Null,
+    }
+}
+
+fn optional_string(value: &ComponentDataValue, what: &str) -> anyhow::Result<Option<SharedString>> {
+    if let ComponentDataValue::Null = value { Ok(None) } else { string(value, what).map(Some) }
+}
+
+const NOTHING: anyhow::Result<ComponentDataValue> = Ok(ComponentDataValue::Null);
+
+fn reads<T: std::any::Any + Clone>(name: &'static str, signature: &'static str, read: impl Fn(&T, &App) -> ComponentDataValue + Send + Sync + 'static) -> StateMethodDescriptor {
+    StateMethodDescriptor::new::<T>(name, signature, move |state, _, _, cx| Ok(read(state, cx))).with_readonly(true)
+}
+
+// ---- the states ----
+
+fn initial(arguments: &[ComponentArgument], index: usize) -> SharedString {
+    as_text(given(arguments, index)).unwrap_or_default()
+}
+
+fn input() -> StateDescriptor {
+    type S = Entity<InputState>;
+    StateDescriptor::new("InputState", "InputState", vec![optional(text("placeholder")), optional(text("value"))], |arguments, window, cx| {
+        let (placeholder, value) = (initial(arguments, 0), initial(arguments, 1));
+        Ok(Box::new(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))))
+    })
+    .with_documentation("The text of an `Input` or a `SearchInput`.")
+    .with_methods(vec![
+        reads::<S>("value", "(): string", |state, cx| ComponentDataValue::String(state.read(cx).value().to_string())),
+        StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
+            let value = string(arg(args, 0), "the value")?;
+            state.update(cx, |state, cx| state.set_value(value, window, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<S>("focus", "(): void", |state, _, window, cx| {
+            state.update(cx, |state, cx| state.focus(window, cx));
+            NOTHING
+        }),
+    ])
+    .with_input_events::<InputMode>()
+}
+
+fn text_area() -> StateDescriptor {
+    type S = Entity<TextareaState>;
+    StateDescriptor::new("TextAreaState", "TextAreaState", vec![optional(text("placeholder")), optional(text("value"))], |arguments, window, cx| {
+        let (placeholder, value) = (initial(arguments, 0), initial(arguments, 1));
+        Ok(Box::new(cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(value))))
+    })
+    .with_documentation("The text of a `TextArea`.")
+    .with_methods(vec![
+        reads::<S>("value", "(): string", |state, cx| ComponentDataValue::String(state.read(cx).value().to_string())),
+        StateMethodDescriptor::new::<S>("set_value", "(value: string): void", |state, args, window, cx| {
+            let value = string(arg(args, 0), "the value")?;
+            state.update(cx, |state, cx| state.set_value(value, window, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<S>("focus", "(): void", |state, _, window, cx| {
+            state.update(cx, |state, cx| state.focus(window, cx));
+            NOTHING
+        }),
+    ])
+    .with_input_events::<TextareaMode>()
+}
+
+fn select() -> StateDescriptor {
+    StateDescriptor::new("SelectState", "SelectState", vec![texts("values"), optional(texts("labels")), optional(text("value"))], |arguments, window, cx| {
+        let (values, labels) = (as_texts(given(arguments, 0)), as_texts(given(arguments, 1)));
+        if !labels.is_empty() && labels.len() != values.len() {
+            return Err(format!("SelectState has {} values and {} labels", values.len(), labels.len()));
+        }
+        let options = values.iter().enumerate().map(|(i, value)| SelectOption::new(value.clone(), labels.get(i).unwrap_or(value).clone())).collect();
+        let state = Select::state(options, as_text(given(arguments, 2)).as_deref(), window, cx);
+        let on_change = Slot::default();
+        let told = on_change.clone();
+        let subscription = window.subscribe(&state, cx, move |_, SelectEvent::Confirm(value), window, cx| {
+            if let Some(value) = value {
+                tell(&told, &[ComponentCallbackArgument::String(value.to_string())], window, cx);
+            }
+        });
+        Ok(Box::new(SelectSlot { state, on_change, _subscription: Rc::new(subscription) }))
+    })
+    .with_documentation("The options of a `Select` and the chosen one: `SelectState.new([\"a\", \"b\"], [\"First\", \"Second\"], \"a\")`.")
+    .with_methods(vec![
+        reads::<SelectSlot>("value", "(): string | null", |slot, cx| slot.state.read(cx).selected_value().map_or(ComponentDataValue::Null, |value| ComponentDataValue::String(value.to_string()))),
+        StateMethodDescriptor::new::<SelectSlot>("set_value", "(value: string): void", |slot, args, window, cx| {
+            let value = string(arg(args, 0), "the value")?;
+            slot.state.update(cx, |state, cx| state.set_selected_value(&value, window, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<SelectSlot>("set_options", "(options: { value: string; label: string }[]): void", |slot, args, window, cx| {
+            let options = list(arg(args, 0), "the options")?.iter().map(|one| Ok(SelectOption::new(string(field(one, "value"), "a value")?, string(field(one, "label"), "a label")?)));
+            let options = options.collect::<anyhow::Result<Vec<_>>>()?;
+            slot.state.update(cx, |state, cx| state.set_items(options, window, cx));
+            NOTHING
+        }),
+    ])
+}
+
+fn table() -> StateDescriptor {
+    let widths = Arg::new("widths", ArgumentSchema::Array(Box::new(ArgumentSchema::Number)));
+    StateDescriptor::new("TableState", "TableState", vec![texts("columns"), widths, optional(texts("numeric"))], |arguments, window, cx| {
+        let (names, numeric) = (as_texts(given(arguments, 0)), as_texts(given(arguments, 2)));
+        let Some(ComponentArgument::Array(widths)) = given(arguments, 1) else { return Err("TableState expects the columns' widths".into()) };
+        if widths.len() != names.len() {
+            return Err(format!("TableState has {} columns and {} widths", names.len(), widths.len()));
+        }
+        let columns = names.iter().zip(widths).map(|(name, width)| {
+            let column = TableColumn::new(name.clone(), px(as_number(Some(width)).unwrap_or_default()));
+            if numeric.contains(name) { column.numeric() } else { column }
+        });
+        let state = DataTable::state(columns.collect(), Vec::new(), window, cx);
+        let (on_select, on_open) = (Slot::default(), Slot::default());
+        let told = (on_select.clone(), on_open.clone());
+        let subscription = window.subscribe(&state, cx, move |state, event: &TableEvent, window, cx| {
+            let (slot, row) = match event {
+                TableEvent::SelectRow(row) => (&told.0, *row),
+                TableEvent::DoubleClickedRow(row) => (&told.1, *row),
+                _ => return,
+            };
+            if let Some(id) = state.read(cx).delegate().row(row).map(|row| row.id.to_string()) {
+                tell(slot, &[ComponentCallbackArgument::String(id)], window, cx);
+            }
+        });
+        Ok(Box::new(TableSlot { state, on_select, on_open, _subscription: Rc::new(subscription) }))
+    })
+    .with_documentation("The rows, order and selection of a `DataTable`. `numeric` names the columns to align right.")
+    .with_methods(vec![
+        StateMethodDescriptor::new::<TableSlot>("set_rows", "(rows: { id: string; cells: (string | { text: string; sort: number })[] }[]): void", |slot, args, _, cx| {
+            let cell = |cell: &ComponentDataValue| match (cell, field(cell, "sort")) {
+                (ComponentDataValue::String(text), _) => Ok(TableCell::from(text.clone())),
+                (_, ComponentDataValue::Number(sort)) => Ok(TableCell::number(*sort, string(field(cell, "text"), "a cell's text")?)),
+                _ => anyhow::bail!("a cell must be a string or {{text, sort}}"),
+            };
+            let row = |row: &ComponentDataValue| {
+                let cells = list(field(row, "cells"), "a row's cells")?.iter().map(cell).collect::<anyhow::Result<Vec<_>>>()?;
+                Ok(TableRow::new(string(field(row, "id"), "a row's id")?, cells))
+            };
+            let rows = list(arg(args, 0), "the rows")?.iter().map(row).collect::<anyhow::Result<Vec<_>>>()?;
+            DataTable::set_rows(&slot.state, rows, cx);
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<TableSlot>("set_empty", "(text: string): void", |slot, args, _, cx| {
+            DataTable::set_empty(&slot.state, string(arg(args, 0), "the text")?, cx);
+            NOTHING
+        }),
+    ])
+}
+
+fn inline_edit() -> StateDescriptor {
+    StateDescriptor::new("InlineEditState", "InlineEditState", vec![text("label"), text("value")], |arguments, window, cx| {
+        let (label, value, overlays) = (initial(arguments, 0), initial(arguments, 1), overlays(window, cx)?);
+        let row = cx.new(|cx| InlineEditRow::new(label, value, &overlays, window, cx));
+        let on_save = Slot::default();
+        let told = on_save.clone();
+        let subscription = window.subscribe(&row, cx, move |_, InlineEditEvent::Saved(value), window, cx| tell(&told, &[ComponentCallbackArgument::String(value.to_string())], window, cx));
+        Ok(Box::new(InlineEditSlot { row, on_save, _subscription: Rc::new(subscription) }))
+    })
+    .with_documentation("A named value that is edited where it is shown, by an `InlineEditRow`.")
+    .with_methods(vec![
+        reads::<InlineEditSlot>("value", "(): string", |slot, cx| ComponentDataValue::String(slot.row.read(cx).value().to_string())),
+        StateMethodDescriptor::new::<InlineEditSlot>("set_value", "(value: string): void", |slot, args, _, cx| {
+            let value = string(arg(args, 0), "the value")?;
+            slot.row.update(cx, |row, cx| row.set_value(value, cx));
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<InlineEditSlot>("edit", "(): void", |slot, _, window, cx| {
+            slot.row.update(cx, |row, cx| row.edit(window, cx));
+            NOTHING
+        }),
+    ])
+}
+
+fn palette() -> StateDescriptor {
+    StateDescriptor::new("PaletteState", "PaletteState", vec![], |_, window, cx| {
+        let overlays = overlays(window, cx)?;
+        let palette = cx.new(|cx| CommandPalette::new(ACTIONS.iter().map(PaletteItem::from).collect(), &overlays, window, cx));
+        let on_run = Slot::default();
+        let told = on_run.clone();
+        let subscription = window.subscribe(&palette, cx, move |_, PaletteEvent::Run(id), window, cx| tell(&told, &[ComponentCallbackArgument::String(id.to_string())], window, cx));
+        Ok(Box::new(PaletteSlot { palette, on_run, _subscription: Rc::new(subscription) }))
+    })
+    .with_documentation("What a `CommandPalette` offers: every action, until `set_items` says otherwise.")
+    .with_methods(vec![
+        StateMethodDescriptor::new::<PaletteSlot>("open", "(): void", |slot, _, window, cx| {
+            slot.palette.update(cx, |palette, cx| palette.open(window, cx));
+            NOTHING
+        }),
+        reads::<PaletteSlot>("is_open", "(): boolean", |slot, cx| ComponentDataValue::Boolean(slot.palette.read(cx).is_open())),
+        StateMethodDescriptor::new::<PaletteSlot>(
+            "set_items",
+            "(items: { id: string; label: string; section: string; detail?: string; shortcut?: string; disabled?: boolean }[]): void",
+            |slot, args, _, cx| {
+                let item = |one: &ComponentDataValue| {
+                    let mut item = PaletteItem::new(string(field(one, "id"), "an item's id")?, string(field(one, "label"), "an item's label")?, string(field(one, "section"), "an item's section")?);
+                    item.detail = optional_string(field(one, "detail"), "an item's detail")?;
+                    item.shortcut = optional_string(field(one, "shortcut"), "an item's shortcut")?;
+                    item.disabled = *field(one, "disabled") == ComponentDataValue::Boolean(true);
+                    Ok(item)
+                };
+                let items = list(arg(args, 0), "the items")?.iter().map(item).collect::<anyhow::Result<Vec<_>>>()?;
+                slot.palette.update(cx, |palette, cx| palette.set_items(items, cx));
+                NOTHING
+            },
+        ),
+    ])
+}
+
+fn overlay() -> StateDescriptor {
+    StateDescriptor::new("OverlayState", "OverlayState", vec![one_of("kind", &["modal", "sheet"])], |arguments, window, cx| {
+        let overlays = overlays(window, cx)?;
+        let kind = if initial(arguments, 0) == "sheet" { OverlayKind::Sheet } else { OverlayKind::Modal };
+        let (open, on_close) = (Rc::new(RefCell::new(None)), Slot::default());
+        let own = (open.clone(), on_close.clone());
+        let subscription = window.subscribe(&overlays, cx, move |_, OverlayEvent::Closed { id, committed, .. }, window, cx| {
+            if *own.0.borrow() == Some(*id) {
+                own.0.replace(None);
+                tell(&own.1, &[ComponentCallbackArgument::Boolean(*committed)], window, cx);
+            }
+        });
+        let owner = cx.new(|_| LayerOwner);
+        let left = (open.clone(), overlays.downgrade());
+        cx.observe_release_in(&owner, window, move |_, window, cx| {
+            let open = left.0.take();
+            if let Some(id) = open {
+                left.1.update(cx, |overlays, cx| overlays.commit(id, window, cx)).ok();
+            }
+        })
+        .detach();
+        Ok(Box::new(OverlaySlot { overlays, kind, open, on_close, _subscription: Rc::new(subscription), _owner: owner }))
+    })
+    .with_documentation("Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty.")
+    .with_methods(vec![
+        StateMethodDescriptor::new::<OverlaySlot>("open", "(): void", |slot, _, window, cx| {
+            if slot.open.borrow().is_none() {
+                let id = slot.overlays.update(cx, |overlays, cx| overlays.open(slot.kind, window, cx));
+                slot.open.replace(Some(id));
+            }
+            NOTHING
+        }),
+        reads::<OverlaySlot>("is_open", "(): boolean", |slot, _| ComponentDataValue::Boolean(slot.open.borrow().is_some())),
+        StateMethodDescriptor::new::<OverlaySlot>("set_dirty", "(dirty: boolean): void", |slot, args, _, cx| {
+            let (dirty, open) = (*arg(args, 0) == ComponentDataValue::Boolean(true), *slot.open.borrow());
+            if let Some(id) = open {
+                slot.overlays.update(cx, |overlays, cx| overlays.set_dirty(id, dirty, cx));
+            }
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<OverlaySlot>("close", "(): void", |slot, _, window, cx| {
+            let open = *slot.open.borrow();
+            if let Some(id) = open {
+                slot.overlays.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
+            }
+            NOTHING
+        }),
+        StateMethodDescriptor::new::<OverlaySlot>("commit", "(): boolean", |slot, _, window, cx| {
+            let open = *slot.open.borrow();
+            let done = open.is_some_and(|id| slot.overlays.update(cx, |overlays, cx| overlays.commit(id, window, cx)) == CommitOutcome::Committed);
+            Ok(ComponentDataValue::Boolean(done))
+        }),
+    ])
+}
+
+pub(super) fn register(registry: &mut ComponentRegistry, for_mods: bool) {
+    let mut states = vec![input(), text_area(), select(), table()];
+    if !for_mods {
+        states.extend([inline_edit(), palette(), overlay()]);
+    }
+    for state in states {
+        registry.register_state(state).expect("the states are well formed");
+    }
+}

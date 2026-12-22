@@ -1,0 +1,220 @@
+//! `layouts/main.json`, where the slots are, and `panels/<name>/panel.json`, which slot a panel is in.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+/// Every slot there is. The names are frozen: panels and mods say them.
+pub const SLOTS: [&str; 8] = ["sidebar", "work", "inspector", "ide", "overlays", "status_bar", "update_bar", "kit_gallery"];
+
+/// The window's arrangement.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layout {
+    pub name: String,
+    /// When given, all of [`SLOTS`]: it is there to be read.
+    #[serde(default)]
+    slots: Vec<String>,
+    pub root: Node,
+    /// Slots over the whole window, the last on top.
+    #[serde(default)]
+    pub layers: Vec<Node>,
+}
+
+/// A slot, or a row or a column of more.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    slot: Option<String>,
+    row: Option<Vec<Node>>,
+    column: Option<Vec<Node>>,
+    /// It takes the room the others leave.
+    #[serde(default)]
+    pub grow: bool,
+    /// Its width in a row, its height in a column. Without one it is as large as what is in it.
+    size: Option<Size>,
+    /// Shown only while this is true: a view's field (`desk.left_open`) or the window's own
+    /// (`ui.ide_open`), `!` before it for the opposite.
+    when: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+#[serde(untagged)]
+enum Size {
+    Fixed(f32),
+    /// A field that holds it, as `when` names one.
+    Bound {
+        from: String,
+        default: f32,
+        min: f32,
+        max: f32,
+    },
+}
+
+pub enum Kind<'a> {
+    Slot(&'a str),
+    Row(&'a [Node]),
+    Column(&'a [Node]),
+}
+
+impl Node {
+    pub fn kind(&self) -> Kind<'_> {
+        match (&self.slot, &self.row, &self.column) {
+            (Some(slot), ..) => Kind::Slot(slot),
+            (_, Some(row), _) => Kind::Row(row),
+            (.., column) => Kind::Column(column.as_deref().unwrap_or_default()),
+        }
+    }
+
+    /// `look` finds a field by its path.
+    pub fn shown(&self, look: &impl Fn(&str) -> Option<Value>) -> bool {
+        let Some(when) = &self.when else { return true };
+        let (path, want) = when.strip_prefix('!').map_or((when.as_str(), true), |path| (path, false));
+        (look(path) == Some(Value::Bool(true))) == want
+    }
+
+    pub fn size(&self, look: &impl Fn(&str) -> Option<Value>) -> Option<f32> {
+        Some(match self.size.as_ref()? {
+            Size::Fixed(size) => *size,
+            Size::Bound { from, default, min, max } => look(from).and_then(|v| v.as_f64()).filter(|v| *v > 0.).map_or(*default, |v| v as f32).clamp(*min, *max),
+        })
+    }
+
+    fn check(&self, seen: &mut BTreeSet<String>) -> Result<(), String> {
+        if [self.slot.is_some(), self.row.is_some(), self.column.is_some()].into_iter().filter(|given| *given).count() != 1 {
+            return Err("a node needs one of `slot`, `row` and `column`".into());
+        }
+        if let Some(when) = &self.when {
+            path(when.strip_prefix('!').unwrap_or(when))?;
+        }
+        match &self.size {
+            Some(Size::Fixed(size)) if *size <= 0. => return Err(format!("a size of {size}")),
+            Some(Size::Bound { from, default, min, max }) => {
+                path(from)?;
+                if !(*min > 0. && min <= default && default <= max) {
+                    return Err(format!("the size from {from} needs 0 < min <= default <= max"));
+                }
+            }
+            _ => {}
+        }
+        match self.kind() {
+            Kind::Slot(slot) if !SLOTS.contains(&slot) => Err(format!("there is no slot `{slot}`; the slots are {}", SLOTS.join(", "))),
+            Kind::Slot(slot) if !seen.insert(slot.into()) => Err(format!("the slot `{slot}` is there twice")),
+            Kind::Slot(_) => Ok(()),
+            Kind::Row(nodes) | Kind::Column(nodes) => nodes.iter().try_for_each(|node| node.check(seen)),
+        }
+    }
+}
+
+fn path(path: &str) -> Result<(), String> {
+    match path.split_once('.') {
+        Some((view, field)) if !view.is_empty() && !field.is_empty() => Ok(()),
+        _ => Err(format!("`{path}` is not a view and a field of it, as `desk.left_open` is")),
+    }
+}
+
+impl Layout {
+    pub fn parse(source: &str) -> Result<Self, String> {
+        let this: Self = serde_json::from_str(source).map_err(|error| error.to_string())?;
+        let mut seen = BTreeSet::new();
+        std::iter::once(&this.root).chain(&this.layers).try_for_each(|node| node.check(&mut seen))?;
+        if !this.slots.is_empty() && this.slots.iter().map(String::as_str).collect::<BTreeSet<_>>() != BTreeSet::from(SLOTS) {
+            return Err(format!("`slots` is not {}", SLOTS.join(", ")));
+        }
+        Ok(this)
+    }
+
+    /// The slots it has a place for.
+    pub fn placed(&self) -> BTreeSet<String> {
+        let mut seen = BTreeSet::new();
+        for node in std::iter::once(&self.root).chain(&self.layers) {
+            node.check(&mut seen).expect("a parsed layout is valid");
+        }
+        seen
+    }
+}
+
+/// `panel.json`.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub slot: String,
+    /// Panels of one slot are in this order, then by name.
+    #[serde(default)]
+    pub order: i32,
+    /// Its height, when it shares its slot. Those without one share what is left.
+    pub height: Option<f32>,
+}
+
+impl Manifest {
+    pub fn parse(source: &str) -> Result<Self, String> {
+        let this: Self = serde_json::from_str(source).map_err(|error| error.to_string())?;
+        if !SLOTS.contains(&this.slot.as_str()) {
+            return Err(format!("there is no slot `{}`; the slots are {}", this.slot, SLOTS.join(", ")));
+        }
+        Ok(this)
+    }
+}
+
+/// The panels among `files` (paths from the root), each with its manifest's source, if it has one.
+pub(crate) fn panels(files: &BTreeMap<String, String>) -> BTreeMap<&str, Option<&String>> {
+    let names = files.keys().filter_map(|path| path.strip_prefix("panels/")?.strip_suffix("/main.js").filter(|name| !name.contains('/')));
+    names.map(|name| (name, files.get(&format!("panels/{name}/panel.json")))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const SHIPPED: &str = include_str!("../../../defaults/layouts/main.json");
+
+    #[test]
+    fn the_shipped_layout_places_every_slot() {
+        let layout = Layout::parse(SHIPPED).unwrap();
+        assert_eq!(layout.placed(), SLOTS.map(String::from).into());
+        assert_eq!(layout.slots, SLOTS, "in the frozen order");
+        assert_eq!(layout.name, "main");
+    }
+
+    #[test]
+    fn a_layout_that_is_wrong_says_how() {
+        for (root, why) in [
+            (json!({}), "one of"),
+            (json!({"slot": "work", "row": []}), "one of"),
+            (json!({"slot": "nowhere"}), "no slot `nowhere`"),
+            (json!({"row": [{"slot": "work"}, {"column": [{"slot": "work"}]}]}), "twice"),
+            (json!({"slot": "work", "when": "open"}), "`open`"),
+            (json!({"slot": "work", "size": 0}), "size"),
+            (json!({"slot": "work", "size": {"from": "a.b", "default": 5, "min": 10, "max": 20}}), "min"),
+            (json!({"slot": "work", "widht": 1}), "widht"),
+        ] {
+            let error = Layout::parse(&json!({"name": "main", "root": root}).to_string()).unwrap_err();
+            assert!(error.contains(why), "{root}: {error}");
+        }
+        assert!(Layout::parse(&json!({"name": "main", "slots": ["work"], "root": {"slot": "work"}}).to_string()).is_err());
+        assert!(Layout::parse(&json!({"name": "main", "root": {"slot": "work"}}).to_string()).is_ok(), "a layout may leave slots out");
+    }
+
+    #[test]
+    fn a_node_follows_the_fields_it_names() {
+        let node: Node = serde_json::from_value(json!({"slot": "work", "when": "!desk.zen", "size": {"from": "desk.w", "default": 250, "min": 200, "max": 300}})).unwrap();
+        let with = |value: Value| move |path: &str| value.get(path).cloned();
+        assert!(node.shown(&with(json!({}))));
+        assert!(!node.shown(&with(json!({"desk.zen": true}))));
+        for (given, want) in [(json!(null), 250.), (json!(0), 250.), (json!(50), 200.), (json!(280), 280.), (json!(9000), 300.)] {
+            assert_eq!(node.size(&with(json!({"desk.w": given}))), Some(want));
+        }
+    }
+
+    #[test]
+    fn a_panel_is_a_folder_with_a_main_js() {
+        let files = ["panels/a/main.js", "panels/a/panel.json", "panels/b/main.js", "panels/c/other.js", "panels/d/sub/main.js", "lib/main.js"].map(|path| (path.to_string(), path.to_string()));
+        let files = BTreeMap::from(files);
+        assert_eq!(panels(&files).into_iter().map(|(name, manifest)| (name, manifest.is_some())).collect::<Vec<_>>(), [("a", true), ("b", false)]);
+        assert!(Manifest::parse(r#"{"slot": "sidebar", "order": 2}"#).is_ok());
+        assert!(Manifest::parse(r#"{"slot": "side"}"#).unwrap_err().contains("no slot"));
+    }
+}

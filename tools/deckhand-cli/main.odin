@@ -136,6 +136,7 @@ run :: proc(c: ^Ctx, args: []string) -> int {
 	if args[0] == "mod" {
 		return run_mod(c, args[1:])
 	}
+	if args[0] == "shot" do return run_shot(c, args[1:])
 	out, code := command(c, args)
 	println_out(c, out)
 	return code

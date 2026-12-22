@@ -1,0 +1,317 @@
+//! The shell in a headless window, over the shipped `lib/`, layout and keys and a test's own panels.
+
+mod components;
+mod conformance;
+mod isolation;
+mod perf;
+mod reload;
+
+use std::{cell::RefCell, fs, path::Path, rc::Rc, sync::Arc, task::Poll};
+
+use deckhand_kit::ActionSpec;
+use gpui_kit::{
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, IntoElement as _, NoopTextSystem, ParentElement as _, Styled as _, Window, WindowBounds,
+    WindowOptions, div, px, size,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::{provider::Pane, *};
+
+const DEFAULTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../defaults");
+
+/// What the shell asked of the window.
+#[derive(Default)]
+struct FakeWindow {
+    sent: RefCell<Vec<(u64, Request)>>,
+    ran: RefCell<Vec<&'static str>>,
+    mounted: RefCell<Vec<SurfaceMount>>,
+}
+
+impl SurfaceHost for FakeWindow {
+    fn mount_surface(&self, req: SurfaceMount, _: &mut Window, _: &mut App) -> AnyElement {
+        self.mounted.borrow_mut().push(req);
+        div().size_full().into_any_element()
+    }
+}
+
+impl HostApi for FakeWindow {
+    fn send(&self, id: u64, request: Request, _: &mut App) {
+        self.sent.borrow_mut().push((id, request));
+    }
+
+    fn run_action(&self, action: &'static ActionSpec, _: &mut App) {
+        self.ran.borrow_mut().push(action.id);
+    }
+}
+
+struct Rig {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+    host: Rc<FakeWindow>,
+    events: Rc<RefCell<Vec<ShellEvent>>>,
+    defaults: TempDir,
+    user: TempDir,
+}
+
+fn write(root: &Path, files: &[(&str, &str)]) {
+    for (path, source) in files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+}
+
+/// `main.js` of a panel that draws `body`, a JavaScript expression in its `render`.
+fn panel(init: &str, body: &str) -> String {
+    format!(
+        r#"import {{ View, div }} from "gpui-kit";
+import * as ui from "deckhand-ui";
+import * as deckhand from "deckhand";
+const {{ watch, command, action, run, setUi, store }} = deckhand;
+let renders = 0;
+const text = (what) => div().child(String(what)); // unlike a component's, its text is in the tree a test reads
+export default class extends View {{
+  init(props, cx) {{ {init} }}
+  render(cx) {{ renders += 1; return {body}; }}
+}}"#
+    )
+}
+
+/// The files of a panel named `name` in `slot`.
+fn in_slot(name: &str, slot: &str, main: &str) -> [(String, String); 2] {
+    [(format!("panels/{name}/panel.json"), json!({ "slot": slot }).to_string()), (format!("panels/{name}/main.js"), main.into())]
+}
+
+impl Rig {
+    /// `defaults` and `user` are files besides the shipped ones.
+    fn new(defaults: &[(String, String)], user: &[(String, String)]) -> Self {
+        Self::watching(defaults, user, Watch::Nothing)
+    }
+
+    fn watching(defaults: &[(String, String)], user: &[(String, String)], watch: Watch) -> Self {
+        Self::on(HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets)), defaults, user, watch)
+    }
+
+    fn on(mut cx: HeadlessAppContext, defaults: &[(String, String)], user: &[(String, String)], watch: Watch) -> Self {
+        let (own, theirs) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        for name in ["lib/store.js", "lib/zustand.js", "layouts/main.json", "keys.json"] {
+            write(own.path(), &[(name, &fs::read_to_string(format!("{DEFAULTS}/{name}")).unwrap())]);
+        }
+        for (root, files) in [(&own, defaults), (&theirs, user)] {
+            for (path, source) in files {
+                write(root.path(), &[(path, source)]);
+            }
+        }
+        let options = ShellOptions { defaults_dir: own.path().into(), user_dir: Some(theirs.path().into()), watch };
+        let host = Rc::new(FakeWindow::default());
+        let (events, told, api) = (Rc::<RefCell<Vec<ShellEvent>>>::default(), Rc::<RefCell<Option<Entity<Shell>>>>::default(), host.clone());
+        let (log, made) = (events.clone(), told.clone());
+        let opening = cx.update(|cx| {
+            gpui_kit::init(cx);
+            deckhand_kit::init(cx);
+            crate::init(cx);
+            let bounds = Bounds { origin: Default::default(), size: size(px(1200.), px(800.)) };
+            let options_ = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
+            gpui_kit::open_window(options_, cx, move |window, cx| {
+                let shell = Shell::open(options, api, window, cx).unwrap();
+                cx.subscribe(&shell, move |_, event: &ShellEvent, _| log.borrow_mut().push(event.clone())).detach();
+                *made.borrow_mut() = Some(shell.clone());
+                cx.new(|_| Root(shell))
+            })
+        });
+        cx.run_until_parked();
+        let mut opening = std::pin::pin!(opening);
+        let Poll::Ready(opened) = opening.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) else { panic!("the window did not open") };
+        let window = opened.unwrap().0;
+        let shell = told.borrow_mut().take().unwrap();
+        let mut this = Self { cx, window, shell, host, events, defaults: own, user: theirs };
+        this.settle();
+        this
+    }
+
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    fn update<R>(&mut self, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R) -> R {
+        let shell = self.shell.clone();
+        let out = self.cx.update_window(self.window, |_, window, cx| shell.update(cx, |shell, cx| f(shell, window, cx))).unwrap();
+        self.settle();
+        out
+    }
+
+    fn full(&mut self, views: Value) {
+        let text = json!({ "v": 1, "type": "view.full", "rev": 1, "bundled_only": ["service_log"], "views": views }).to_string();
+        self.update(|shell, _, cx| shell.view_message(true, &text, cx)).unwrap();
+    }
+
+    fn delta(&mut self, rev: u64, views: Value) {
+        let text = json!({ "v": 1, "type": "view.delta", "rev": rev, "views": views }).to_string();
+        self.update(|shell, _, cx| shell.view_message(false, &text, cx)).unwrap();
+    }
+
+    /// What the panel's script last described, and why it failed if it did.
+    fn tree(&mut self, name: &str) -> String {
+        let view = self.update(|shell, _, _| shell.panel_view(name));
+        self.described(view)
+    }
+
+    fn pane(&mut self, mod_id: &str, pane: &str) -> String {
+        let shown = self.update(|shell, _, _| shell.pane(mod_id, pane));
+        match shown {
+            Some(Pane::View(view)) => self.described(Ok(view)),
+            Some(Pane::Failed(why)) => format!("failed: {why}"),
+            None => "none".into(),
+        }
+    }
+
+    fn described(&mut self, view: Result<Entity<gpui_shell::ScriptView>, String>) -> String {
+        match view {
+            Ok(view) => self.cx.update(|cx| {
+                let view = view.read(cx);
+                format!("{}{}", view.snapshot().map(|s| s.debug_tree()).unwrap_or_default(), view.build_error().map(|e| format!("\nerror: {e}")).unwrap_or_default())
+            }),
+            Err(why) => format!("failed: {why}"),
+        }
+    }
+
+    fn sent(&self) -> Vec<Value> {
+        self.host.sent.borrow().iter().map(|(_, request)| request.command()).collect()
+    }
+
+    fn problems(&mut self) -> Value {
+        self.update(|shell, _, _| shell.state())["problems"].take()
+    }
+
+    fn user_file(&self, path: &str) -> Option<String> {
+        fs::read_to_string(self.user.path().join(path)).ok()
+    }
+
+    /// Changes the user's files as an editor does; `""` deletes one.
+    fn edit(&mut self, files: &[(&str, &str)]) {
+        for (path, source) in files {
+            if source.is_empty() { fs::remove_file(self.user.path().join(path)).unwrap() } else { write(self.user.path(), &[(path, source)]) }
+        }
+        self.update(Shell::reload);
+    }
+
+    fn mods(&mut self, mods: Value) {
+        let body = json!({ "v": 1, "type": "mods.ui_bundle", "mods": mods });
+        self.update(|shell, _, cx| shell.mods_ui_bundle(body, cx));
+    }
+}
+
+/// A mod as `mods.ui_bundle` has it, with one pane, `main`.
+fn a_mod(id: &str, hash: &str, files: &[(&str, &str)]) -> Value {
+    use sha2::Digest as _;
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(path, source)| {
+            let hash: String = sha2::Sha256::digest(source).iter().map(|byte| format!("{byte:02x}")).collect();
+            json!({ "path": path, "sha256": hash, "source": source })
+        })
+        .collect();
+    let pane = json!({ "id": "main", "title": id, "kind": "gpui", "placement": "split", "entry": "main.js" });
+    json!({ "id": id, "hash": hash, "caps": ["display"], "files": files, "contributes": { "panes": [pane] } })
+}
+
+struct Root(Entity<Shell>);
+
+impl gpui_kit::Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+#[test]
+fn panels_draw_in_their_slots_and_only_what_changed_draws_again() {
+    let sidebar = panel("this.open = watch((s) => s.sessions.open);", "ui.Stack.new().spacing('sm').children((this.open.value ?? []).map((s) => text(s.title))).child(text(`renders ${renders}`))");
+    let jobs = panel("this.unread = watch((s) => s.jobs.unread ?? 0);", "text(`unread ${this.unread.value}, renders ${renders}`)");
+    let files = [in_slot("sidebar", "sidebar", &sidebar), in_slot("jobs", "work", &jobs)].concat();
+    let mut rig = Rig::new(&files, &[]);
+    assert_eq!(rig.problems(), json!({}));
+    assert!(rig.tree("jobs").contains("unread 0, renders 1"), "{}", rig.tree("jobs"));
+    rig.full(json!({ "desk": { "left_open": true, "left_width": 300 }, "sessions": { "open": [{ "id": 1, "title": "One" }] }, "jobs": { "unread": 0 } }));
+    let tree = rig.tree("sidebar");
+    assert!(tree.contains("One") && tree.contains("renders 2"), "{tree}");
+    assert!(rig.tree("jobs").contains("renders 1"), "its slice is what it was");
+
+    rig.delta(2, json!({ "jobs": { "unread": 4 } }));
+    assert!(rig.tree("jobs").contains("unread 4, renders 2"), "{}", rig.tree("jobs"));
+    assert!(rig.tree("sidebar").contains("renders 2"), "another slice moved");
+    rig.delta(3, json!({ "sessions": { "open": [{ "id": 1, "title": "One" }], "count": 1 } }));
+    assert!(rig.tree("sidebar").contains("renders 2"), "the slice moved, but not what it selects");
+    // two messages of one turn are one change for the scripts
+    rig.update(|shell, _, cx| {
+        for (rev, unread) in [(4, 5), (5, 6)] {
+            shell.view_message(false, &json!({ "rev": rev, "views": { "jobs": { "unread": unread } } }).to_string(), cx).unwrap();
+        }
+    });
+    assert!(rig.tree("jobs").contains("unread 6, renders 3"), "{}", rig.tree("jobs"));
+}
+
+#[test]
+fn a_panel_sends_as_the_user_and_hears_the_result() {
+    let main = panel(
+        "this.said = 'nothing'; cx.spawn(async () => { const r = await command({ type: 'close_session', session_id: 3 }); this.said = r.ok ? 'closed' : r.error; cx.notify(); }); run('palette'); setUi({ ide_open: true });",
+        "text(this.said)",
+    );
+    for (user, origin) in [(false, Origin::Bundled), (true, Origin::UserOverride)] {
+        let files = in_slot("one", "work", &main);
+        let mut rig = if user { Rig::new(&[], &files) } else { Rig::new(&files, &[]) };
+        assert_eq!(rig.problems(), json!({}));
+        let sent = rig.host.sent.borrow().clone();
+        assert_eq!(sent, [(sent[0].0, Request::Ui { origin, command: json!({ "type": "close_session", "session_id": 3 }) })]);
+        assert_eq!(*rig.host.ran.borrow(), ["palette"]);
+        assert_eq!(rig.update(|shell, _, _| shell.state())["ui"]["ide_open"], json!(true));
+        assert!(rig.tree("one").contains("nothing"));
+        rig.update(|shell, _, _| shell.reply(sent[0].0, r#"{"ok":true}"#));
+        assert!(rig.tree("one").contains("closed"), "{}", rig.tree("one"));
+    }
+    let mut rig = Rig::new(&in_slot("one", "work", &main), &[]);
+    rig.update(|shell, _, _| shell.link_lost());
+    assert!(rig.tree("one").contains("connection to the core was lost"));
+}
+
+#[test]
+fn the_ui_slice_is_one_for_the_windows_panels_and_the_users() {
+    let show = "text(`ui ${JSON.stringify([this.a.value, this.b.value])}`)";
+    let init = "this.a = watch((s) => s.ui.a ?? null); this.b = watch((s) => s.ui.b ?? null);";
+    let own = in_slot("own", "work", &panel(&format!("{init} setUi({{ a: 1 }});"), show));
+    let theirs = in_slot("theirs", "work", &panel(&format!("{init} setUi({{ b: 2 }});"), show));
+    let mut rig = Rig::new(&own, &theirs);
+    for name in ["own", "theirs"] {
+        assert!(rig.tree(name).contains("ui [1,2]"), "{name}: {}", rig.tree(name));
+    }
+    rig.update(|shell, _, cx| shell.set_ui(serde_json::from_value(json!({ "a": 5, "b": null })).unwrap(), cx));
+    for name in ["own", "theirs"] {
+        assert!(rig.tree(name).contains("ui [5,null]"), "{name}: {}", rig.tree(name));
+    }
+}
+
+#[test]
+fn surfaces_and_origin_labels_are_the_hosts() {
+    let work = panel("", "ui.Panel.new().child(deckhand.Surface.new('term-1', { kind: 'terminal', session: 3 })).child(deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'top' }))");
+    let theirs = panel("", "ui.Panel.new().child(deckhand.Surface.new('ed', { kind: 'editor' }))");
+    let mut rig = Rig::new(&in_slot("work", "work", &work), &in_slot("mine", "status_bar", &theirs));
+    assert_eq!(rig.problems(), json!({}));
+    let mounted = rig.host.mounted.borrow().clone();
+    let of = |kind: &SurfaceKind| mounted.iter().find(|one| one.kind == *kind).unwrap_or_else(|| panic!("no {kind:?} in {mounted:?}"));
+    let terminal = of(&SurfaceKind::Terminal);
+    assert_eq!((terminal.id.as_ref(), &terminal.origin, &terminal.props["session"]), ("term-1", &Origin::Bundled, &json!(3)));
+    assert_eq!(of(&SurfaceKind::CodeEditor).origin, Origin::UserOverride);
+    assert_eq!(of(&SurfaceKind::ModSlot { mod_id: "tidy".into(), pane_id: "top".into() }).origin, Origin::Mod("tidy".into()));
+
+    let labels = rig.update(|shell, _, _| shell.origin_labels());
+    assert_eq!(labels.iter().map(|(origin, _)| origin.clone()).collect::<Vec<_>>(), [Origin::Mod("tidy".into()), Origin::UserOverride], "never the window's own");
+    let [slot, bar] = [labels[0].1, labels[1].1];
+    assert!(slot.size.width == px(1200.) && slot.size.height > px(300.), "half of the work slot: {slot:?}");
+    assert!(bar.bottom() == px(800.) && bar.size.width == px(1200.), "at the window's bottom edge: {bar:?}");
+    // what is no longer drawn has no label
+    rig.edit(&[("panels/mine/main.js", ""), ("panels/mine/panel.json", "")]);
+    assert_eq!(rig.update(|shell, _, _| shell.origin_labels()).len(), 1);
+}

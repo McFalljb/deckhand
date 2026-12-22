@@ -1,0 +1,154 @@
+// What the IDE drawer works out from the core's views before it draws: no elements and no commands.
+
+export const TABS = ["explorer", "changes", "search"];
+
+export const baseName = (path) => path.replace(/[/\\]+$/, "").split(/[/\\]/).pop();
+
+/**
+ * The checkout on screen: its folder, its name and its branch. The core names it whole only while its
+ * Explorer or its palette is on; its list of worktrees and its projects say it otherwise.
+ */
+export function checkout(state) {
+  const { files = {}, desk = {}, workspaces = {} } = state;
+  const worktree = (files.worktrees ?? []).find((one) => one.current);
+  const project = (workspaces.items ?? []).find((one) => one.id === (desk.session_project || workspaces.selected) && one.machine === 0);
+  const root = files.root || worktree?.path || desk.workspace_path || project?.cwd || "";
+  return { root, name: root ? baseName(root) : "", branch: worktree?.branch ?? "" };
+}
+
+/** Whether a folder is `root` or in it, as the core's `within_dir` has it. */
+const withinDir = (path, root) => root !== "" && (path === root || path.startsWith(`${root}/`));
+
+/**
+ * The top folder of the git checkout a project's folder is in: the paths of its changes start there. Of
+ * those the core names it is the deepest, as one may be inside another (a worktree, a submodule). `""`:
+ * none is known.
+ */
+export function repoRoot(root, files) {
+  const { changes = {}, worktrees = [] } = files ?? {};
+  const known = [changes.root, ...(changes.repos ?? []).map((one) => one.root), ...worktrees.map((one) => one.path)];
+  return known.filter((one) => one && withinDir(root, one)).reduce((best, one) => (one.length > best.length ? one : best), "");
+}
+
+/** A row's icon, by what the file is. */
+export function fileIcon({ name, dir, expanded }) {
+  if (dir) return expanded ? "folder-open" : "folder";
+  const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  if (["md", "mdx", "txt", "rst"].includes(extension)) return "file-text";
+  if (["json", "toml", "yaml", "yml", "lock", "ini"].includes(extension)) return "settings-2";
+  if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"].includes(extension)) return "palette";
+  if (["sh", "bash", "zsh", "fish"].includes(extension)) return "terminal";
+  return "file";
+}
+
+/** A status of the core's as git's letter, and its colour. @type {Record<string, ["success" | "warning" | "danger" | "info" | "neutral", string]>} */
+const STATUS = { M: ["warning", "M"], A: ["success", "A"], D: ["danger", "D"], R: ["info", "R"], U: ["danger", "U"], untracked: ["neutral", "?"] };
+export const statusBadge = (status) => STATUS[status] ?? STATUS.M;
+
+/** One changed file, of the view (`files.changes.files`) or of `changes_list`, which name some fields differently. */
+const change = (file) => {
+  const untracked = file.status === "untracked";
+  const listed = typeof file.staged === "string";
+  return {
+    ...file,
+    staged: listed ? file.staged !== "none" : file.staged === true,
+    unstaged: listed ? file.staged !== "all" : file.unstaged === true,
+    untracked,
+    // -1: git did not say
+    added: file.additions ?? file.added ?? -1,
+    removed: file.deletions ?? file.removed ?? -1,
+  };
+};
+
+export const uncommitted = (files) => (files ?? []).filter((file) => file.scope === "uncommitted").map(change);
+
+/** The groups of the Changes tab, in order. A partly staged file is in two. */
+export const changeGroups = (files) => [
+  { id: "staged", title: "Staged", files: files.filter((file) => file.staged) },
+  { id: "unstaged", title: "Unstaged", files: files.filter((file) => file.unstaged && !file.untracked) },
+  { id: "untracked", title: "Untracked", files: files.filter((file) => file.untracked && !file.staged) },
+];
+
+/** A file's status by its path from the checkout; a folder has its own when something in it changed. */
+export function statusByPath(files) {
+  const found = new Map();
+  for (const file of files) {
+    const parts = file.path.replace(/\/$/, "").split("/");
+    for (let i = 1; i < parts.length; i++) found.set(parts.slice(0, i).join("/"), "folder");
+    found.set(parts.join("/"), file.status);
+  }
+  return found;
+}
+
+// ---- search ----
+//
+// The core's `search_project` finds a literal text, as it is written, in at most 200 lines. A glob and a
+// regular expression narrow what it found.
+
+/** `src/**`, `*.rs, *.toml`: whether a path matches one of them. A glob without a slash is for the name alone. */
+export function globMatcher(globs) {
+  const tests = globs.split(",").map((glob) => glob.trim()).filter(Boolean).map((glob) => {
+    const source = glob.replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, (part) => ({ "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" })[part] ?? `\\${part}`);
+    const test = new RegExp(`^${source}$`);
+    return (path) => test.test(glob.includes("/") ? path : baseName(path));
+  });
+  return (path) => tests.length === 0 || tests.some((test) => test(path));
+}
+
+/** The longest text every match of a regular expression has to hold; `""` when there is none to be sure of. */
+export function literalOf(pattern) {
+  let best = "";
+  let run = "";
+  let depth = 0;
+  const end = () => {
+    if (run.length > best.length) best = run;
+    run = "";
+  };
+  // (an escape is one token with all that belongs to it: the `41` of `\x41` is no text)
+  for (const [token] of pattern.matchAll(/\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|u\{[^}]*\}|[pP]\{[^}]*\}|k<[^>]*>|c[a-zA-Z]|\d+|.)|\[(?:\\.|[^\]\\])*\]|\{\d+(?:,\d*)?\}|[^]/g)) {
+    if (token === "|" && depth === 0) return "";
+    if (token === "(" || token === ")") {
+      end();
+      depth += token === "(" ? 1 : -1;
+    } else if (/^[*?{]./.test(token) || token === "*" || token === "?") {
+      run = run.slice(0, -1); // the one before it may not be there
+      end();
+    } else if (/^\\\W$/.test(token) || (token.length === 1 && !/[.^$+]/.test(token))) {
+      if (depth === 0) run += token.slice(-1);
+    } else end();
+  }
+  end();
+  return best;
+}
+
+/** What to ask the core for, how to narrow what it finds, and what is wrong with the words. */
+export function searchPlan(text, { regex, glob }) {
+  const inPath = globMatcher(glob);
+  if (!regex) return { ask: text, error: "", keeps: (hit, rel) => inPath(rel) };
+  try {
+    const test = new RegExp(text);
+    const ask = literalOf(text);
+    return { ask, error: text && !ask ? "Add some plain text that every match holds." : "", keeps: (hit, rel) => test.test(hit.text) && inPath(rel) };
+  } catch {
+    return { ask: "", error: "That is not a regular expression.", keeps: () => false };
+  }
+}
+
+/** The core's hits by file, in the order it found them, with paths from the checkout. */
+export function hitsByFile(hits, root, keeps) {
+  const files = new Map();
+  for (const hit of hits) {
+    const rel = hit.path.startsWith(`${root}/`) ? hit.path.slice(root.length + 1) : hit.path;
+    if (!keeps(hit, rel)) continue;
+    if (!files.has(hit.path)) files.set(hit.path, { path: hit.path, rel, hits: [] });
+    files.get(hit.path).hits.push(hit);
+  }
+  return [...files.values()];
+}
+
+/** A line as a narrow list shows it: from a little before the match, which is otherwise out of sight. */
+export function excerpt(line, text) {
+  const trimmed = line.trim();
+  const at = text ? trimmed.indexOf(text) : -1;
+  return at > 24 ? `…${trimmed.slice(at - 16)}` : trimmed;
+}

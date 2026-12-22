@@ -1,0 +1,969 @@
+// The IDE drawer and the overlays, over the window's own store and a `deckhand-ui` that writes down
+// what it is told. Every command they send is held to the core's own list as it is sent. The real runtime
+// loads them in `cargo test -p deckhand-shell -- check` and `deckhand check`.
+
+import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { lint } from "../../../scripts/check-ui-kit.mjs";
+import { applyViewDelta, applyViewFull, store } from "../lib/store.js";
+
+const ROOT = new URL("..", import.meta.url).pathname;
+const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
+const KIT = read("types/deckhand-ui.d.ts");
+const DECKHAND = read("types/deckhand.d.ts");
+const PROTOCOL = read("../../docs/PROTOCOL.md");
+const SCRIPTS = ["ide/main.js", "ide/model.js", "overlays/main.js", "overlays/model.js"];
+const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
+const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
+
+// ---- the core's commands ----
+
+const COMMANDS = new Map(
+  [...DECKHAND.matchAll(/^    "([\w.]+)": \{(.*)\};$/gm)].map(([, type, fields]) => [type, [...fields.matchAll(/"(\w+)"(\??):/g)].map(([, name, optional]) => ({ name, optional: optional === "?" }))]),
+);
+/** What the core has beyond the released schema the types are made from; docs/PROTOCOL.md has to say so. */
+const SINCE: Record<string, string[]> = {
+  explorer_page: ["page"],
+  search_project: ["text"],
+  changes_select: ["tab_id", "path", "scope", "status", "staged"],
+  changes_stage: ["status"],
+  changes_unstage: ["status"],
+  changes_discard: ["status"],
+  new_claude_session: ["harness"],
+};
+
+function assertCommand({ type, ...args }: any) {
+  const known = COMMANDS.get(type);
+  if (!known && !SINCE[type]) throw new Error(`the core has no command ${type}`);
+  const fields = [...(known ?? []).map((one) => one.name), ...(SINCE[type] ?? [])];
+  for (const [name, value] of Object.entries(args)) {
+    if (!fields.includes(name)) throw new Error(`${type} takes no ${name}`);
+    if (value === undefined || Number.isNaN(value)) throw new Error(`${type} was sent ${name}: ${value}`);
+  }
+  for (const { name, optional } of known ?? []) if (!optional && !(name in args)) throw new Error(`${type} needs ${name}`);
+}
+
+// ---- the window ----
+
+/** The icons in the window: its own, and the few of the library's that are built in (gpui-kit-assets' `default-icons.txt`). Another name draws nothing. */
+const ICONS = new Set(`
+  antigravity app-tab browser claude codex copilot deckhand dry-dock pencil pi split-h split-v terminal worktree
+  a-large-small arrow-down arrow-left arrow-right arrow-up asterisk ban battery-charging battery-full battery-low battery-medium battery-warning battery bell book-open bot
+  building-2 calendar case-sensitive chart-pie check chevron-down chevron-left chevron-right chevron-up chevrons-up-down circle-alert circle-check circle-user circle-x
+  close copy cpu dash delete ellipsis-vertical ellipsis external-link eye-off eye file-text file folder-closed folder-open folder frame gallery-vertical-end github globe
+  hard-drive heart-off heart inbox info inspector layout-dashboard loader-circle loader map maximize memory-stick menu mic minimize minus moon network palette
+  panel-bottom-open panel-bottom panel-left-close panel-left-open panel-left panel-right-close panel-right-open panel-right pause play plus redo-2 redo refresh-cw replace
+  resize-corner rotate-cw search settings-2 settings sort-ascending sort-descending square-terminal square star-fill star-off star sun thumbs-down thumbs-up triangle-alert
+  undo-2 undo user whole-word window-close window-maximize window-minimize window-restore
+`.trim().split(/\s+/));
+
+function assertIcon(name: unknown) {
+  if (!ICONS.has(name as string)) throw new Error(`no icon ${name} is built in`);
+}
+
+/** A handler as the window calls it: it may answer with a plain value alone, so not with a promise. */
+const handler = (name: string, given: any) => (...args: any[]) => {
+  const answer = given(...args);
+  if (answer !== null && ["object", "function"].includes(typeof answer)) throw new Error(`${name} answers ${answer}`);
+  return answer;
+};
+
+type Call = { name: string; args: any[] };
+type Drawn = { component: string; args: any[]; calls: Call[] };
+
+/** An element: every method is written down and gives it back; `when` runs its branch, as the real one. */
+function element(component: string, args: any[]): any {
+  const drawn: Drawn = { component, args, calls: [] };
+  if (component === "Icon" || component === "IconButton") assertIcon(args[component === "Icon" ? 0 : 1]);
+  const self: any = new Proxy({}, {
+    get: (_, name) =>
+      name === "drawn" ? drawn : (...given: any[]) => {
+        if (name === "icon") assertIcon(given[0]);
+        drawn.calls.push({ name: String(name), args: given.map((one) => (String(name).startsWith("on_") ? handler(String(name), one) : one)) });
+        if (name === "when" && given[0]) given[1](self);
+        return self;
+      },
+  });
+  return self;
+}
+
+/** A state. One of a layer closes as the real one: its panel is drawn again, and hears of it after. */
+function state(kind: string, args: any[]) {
+  const heard: ((event: any, cx: any) => void)[] = [];
+  const self: any = {
+    kind, args, shown: false, dirty: false, items: [] as any[], options: [] as any[], focused: 0, on_close: undefined,
+    current: kind === "SelectState" ? null : (args[1] ?? ""),
+    value: () => self.current,
+    set_value(value: string) {
+      self.current = value;
+      for (const handler of heard) handler({}, cx);
+    },
+    focus: () => void self.focused++,
+    on: (_: string, handler: (event: any, cx: any) => void) => heard.push(handler) > 0,
+    set_items: (items: any[]) => void (self.items = items),
+    set_options: (options: any[]) => void (self.options = options),
+    open: () => void (self.shown = true),
+    is_open: () => self.shown,
+    set_dirty: (dirty: boolean) => void (self.dirty = dirty),
+    leave(committed = false) {
+      self.shown = self.dirty = false;
+      last(named("FormModal", self)[0], "on_close")?.(committed, cx);
+    },
+    close: () => void (self.dirty || queueMicrotask(() => self.shown && self.leave())),
+    commit: () => (self.leave(true), true),
+  };
+  // the palette has no way to be closed from a script
+  if (kind === "PaletteState") delete self.close;
+  return self;
+}
+
+const timers = new Set<() => void>();
+const cx = {
+  notify() {},
+  stop_propagation() {},
+  spawn: (body: any) => body(cx),
+  timer: {
+    every: () => ({ cancel() {} }),
+    after(_: number, handler: any) {
+      const run = () => handler(cx);
+      timers.add(run);
+      return { cancel: () => timers.delete(run) };
+    },
+  },
+};
+
+const sent: any[] = [];
+const ran: string[] = [];
+const toasts: any[][] = [];
+let answers: Record<string, (request: any) => any> = {};
+const setUi = (partial: any) => store.setState((s: any) => ({ ui: Object.fromEntries(Object.entries({ ...s.ui, ...partial }).filter(([, value]) => value != null)) }));
+
+/** Every `watch()` of the view on test. As the window's, each keeps its value and hears of every change, on screen or not. */
+let watching: { select: (state: any) => any; equality: (a: any, b: any) => boolean; value: any }[] = [];
+let redraws = 0;
+store.subscribe((state) => {
+  for (const one of watching) {
+    const next = one.select(state);
+    if (one.equality(one.value, next)) continue;
+    one.value = next;
+    redraws++;
+  }
+});
+function watch(select: any, equality = Object.is) {
+  const one = { select, equality, value: select(store.getState()) };
+  watching.push(one);
+  return { get value() { return one.value; } };
+}
+
+const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
+mock.module("gpui-kit", () => ({ View: class {} }));
+mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
+mock.module("deckhand", () => ({
+  setUi,
+  watch,
+  run: (id: string) => void ran.push(id),
+  toast: (...args: any[]) => void toasts.push(args),
+  async command(request: any) {
+    assertCommand(request);
+    sent.push(request);
+    return answers[request.type]?.(request) ?? { ok: true };
+  },
+}));
+
+const { default: Ide } = (await import("../panels/ide/main.js")) as any;
+const { default: Overlays } = (await import("../panels/overlays/main.js")) as any;
+const { changeGroups, globMatcher, hitsByFile, literalOf, repoRoot, searchPlan, uncommitted } = (await import("../panels/ide/model.js")) as any;
+const model = (await import("../panels/overlays/model.js")) as any;
+
+/** Every element under one, itself first, wherever it was given. */
+function all(root: any): Drawn[] {
+  const { drawn } = root;
+  const inside = (value: any): Drawn[] => (Array.isArray(value) ? value.flatMap(inside) : value?.drawn ? all(value) : []);
+  return [drawn, ...inside(drawn.args), ...drawn.calls.flatMap((call: Call) => inside(call.args))];
+}
+
+let view: any;
+const draw = () => all(view.render(cx));
+const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
+const last = (one: Drawn | undefined, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
+const button = (id: string) => [...named("Button", id), ...named("IconButton", id)][0];
+const press = (id: string) => last(button(id), "on_click")({}, cx);
+const row = (label: string) => named("Row").find((one) => last(one, "label") === label)!;
+const titles = () => named("EmptyState").map((one) => one.args[0]);
+/** Lets everything that was sent be answered, and what follows from it be drawn. */
+async function settle() {
+  for (let i = 0; i < 6; i++) {
+    draw();
+    await new Promise((done) => setImmediate(done));
+  }
+}
+async function typed() {
+  for (const run of [...timers]) timers.delete(run) && run();
+  await settle();
+}
+const of = (type: string) => sent.filter((one) => one.type === type);
+
+/** Nothing on screen may share a state: two controls would write one text. */
+function mountedOnce() {
+  const states = draw().flatMap((one) => [one.args, ...one.calls.map((call) => call.args)].flat()).filter((given) => STATES.includes(given?.kind));
+  expect(states.filter((one, i) => states.indexOf(one) !== i).map(({ kind, args }) => [kind, ...args])).toEqual([]);
+}
+
+// ---- a desk ----
+
+const REPO = "/work/deckhand";
+const PROJECT = { id: 1, display: "deckhand", machine: 0, missing: false, hidden: false, group: "projects", cwd: REPO };
+const HARNESSES = [
+  { id: "pi", name: "pi", installed: true, pending: false, state: "ok", version: "1.2.0" },
+  { id: "claude", name: "Claude Code", installed: true, pending: false, state: "too_old", version: "2.0" },
+  { id: "codex", name: "Codex", installed: false, pending: false, state: "missing", version: "" },
+  { id: "copilot", name: "Copilot", installed: false, pending: true, state: "unchecked", version: "" },
+];
+const SESSIONS = [
+  { id: 7, project: 1, title: "Port the renderer", agent: "pi", home: false, shown_at: 9, active_tab: 70, pi_session_id: "pi-7" },
+  { id: 8, project: 1, title: "Fix the handshake", agent: "claude", harness: "codex", home: false, shown_at: 5, active_tab: 80, pi_session_id: "cl-8" },
+  { id: 2, project: 0, title: "Atlas", agent: "pi", home: true, shown_at: 99, active_tab: 20 },
+];
+const VISIBLE = [
+  { path: REPO, rel: "", name: "deckhand", dir: true, expanded: true },
+  { path: `${REPO}/src`, rel: "src", name: "src", dir: true, expanded: false },
+  { path: `${REPO}/README.md`, rel: "README.md", name: "README.md" },
+  { path: `${REPO}/out.log`, rel: "out.log", name: "out.log", ignored: true },
+];
+const CHANGED = [
+  { path: "src/a.rs", status: "M", scope: "uncommitted", staged: true, unstaged: true, binary: false, additions: 3, deletions: 1 },
+  { path: "src/gone.rs", status: "D", scope: "uncommitted", staged: false, unstaged: true, binary: false, additions: 0, deletions: 8 },
+  { path: "new.md", status: "untracked", scope: "uncommitted", staged: false, unstaged: true, untracked: true, binary: false, additions: 9, deletions: 0 },
+  { path: "old.rs", status: "A", scope: "committed", staged: false, unstaged: false, binary: false, additions: 1, deletions: 0 },
+];
+const FILES = {
+  filter: "", hide_ignored: false, root: REPO, page: 0, pages: 1, visible: VISIBLE, entries: [], search_results: [],
+  worktrees: [{ path: REPO, branch: "main", current: true }],
+  changes: { repos: [{ tab_id: 30, root: REPO }], selected: 30, root: REPO, loading: false, error: "", files: CHANGED },
+};
+const VIEWS = {
+  workspaces: { selected: 1, items: [PROJECT], recent_folders: [] },
+  sessions: { current: 7, open: SESSIONS },
+  desk: { left_tab: "files", session_project: 1 },
+  navigation: { focus_widget: "" },
+  settings: { last_harness: "claude", harnesses: HARNESSES },
+  files: FILES,
+  docs: { items: [{ tab: 41, kind: "editor", name: "lib.rs", dirty: true }, { tab: 30, kind: "changes", name: "" }] },
+};
+const NOTHING = { workspaces: { items: [], recent_folders: [] }, files: { worktrees: [], changes: { repos: [], selected: 0, files: [] } }, desk: { left_tab: "files" }, sessions: { open: [] } };
+
+let rev = 1;
+const show = (views: any) => applyViewDelta({ type: "view.delta", rev: ++rev, views } as any);
+const start = (View: any, ui: any = {}, views: any = VIEWS) => {
+  watching = [];
+  store.setState({ rev: null, ui: {} } as any);
+  if (views) applyViewFull({ type: "view.full", rev: ++rev, views } as any);
+  setUi(ui);
+  view = new View();
+  view.init(undefined, cx);
+};
+
+beforeEach(() => {
+  sent.length = ran.length = toasts.length = 0;
+  timers.clear();
+  answers = {};
+});
+
+describe("the panels' files", () => {
+  test("each names its slot, which the layout has", () => {
+    expect(JSON.parse(read("panels/ide/panel.json"))).toEqual({ slot: "ide", order: 0 });
+    expect(JSON.parse(read("panels/overlays/panel.json"))).toEqual({ slot: "overlays", order: 0 });
+    const layout = JSON.parse(read("layouts/main.json"));
+    expect(JSON.stringify(layout.root)).toContain('{"slot":"ide","when":"ui.ide_open"');
+    expect(layout.layers.at(-1)).toEqual({ slot: "overlays" });
+  });
+
+  test("the scripts keep to the kit, with no exception", () => {
+    for (const script of SCRIPTS) {
+      expect([script, lint(read(`panels/${script}`), script)]).toEqual([script, []]);
+      expect(read(`panels/${script}`)).not.toContain("kit-lint-allow");
+    }
+  });
+
+  test("every command they name is the core's; what the types lack, the protocol has", () => {
+    const names = SCRIPTS.flatMap((script) => [...read(`panels/${script}`).matchAll(/\btype: "(\w+)"/g)].map(([, type]) => type));
+    expect(new Set(names).size).toBeGreaterThan(25);
+    expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type])).toEqual([]);
+    for (const [type, fields] of Object.entries(SINCE)) {
+      const said = PROTOCOL.split("\n").filter((line) => line.includes(`\`${type}\``)).join("\n");
+      expect([type, fields.filter((field) => !new RegExp(`[\`"]${field}[\`"]`).test(said))]).toEqual([type, []]);
+      // once the types have it, it leaves this list
+      expect([type, fields.filter((field) => COMMANDS.get(type)?.some((one) => one.name === field))]).toEqual([type, []]);
+    }
+  });
+});
+
+describe("the explorer", () => {
+  const open = async () => {
+    start(Ide, { ide_open: true, ide_tab: "explorer" });
+    await settle();
+  };
+
+  test("the header names the checkout, closes, and has the tab `ui` says", async () => {
+    await open();
+    expect(named("Text", "deckhand")).toHaveLength(1);
+    expect(named("StatusPill").map((one) => one.args[1])).toEqual(["main"]);
+    const tabs = () => named("Tabs", "ide-tabs")[0];
+    expect(tabs().args[1]).toEqual(["Explorer", "Changes 3", "Search"]);
+    last(tabs(), "on_select")(2, cx);
+    expect([store.getState().ui.ide_tab, last(tabs(), "index")]).toEqual(["search", 2]);
+    press("ide-close");
+    expect(store.getState().ui.ide_open).toBe(false);
+  });
+
+  test("a folder opens and closes, a file opens in the editor, each with git's word on it", async () => {
+    await open();
+    last(row("src, folder"), "on_click")({}, cx);
+    last(row("README.md"), "on_click")({}, cx);
+    expect(sent).toEqual([{ type: "files_expand", path: `${REPO}/src`, expanded: true }, { type: "open_file", path: `${REPO}/README.md`, preview: true }]);
+    show({ files: { ...FILES, visible: [{ path: `${REPO}/new.md`, rel: "new.md", name: "new.md" }] } });
+    expect(named("Badge").map((one) => [one.args[0], last(one, "tone")])).toEqual([["?", "neutral"]]);
+  });
+
+  test("ignored files, the filter, collapse and refresh", async () => {
+    await open();
+    const ignored = () => named("Switch", "files-ignored")[0];
+    expect(last(ignored(), "checked")).toBe(true);
+    last(ignored(), "on_change")(false, cx);
+    view.filter.set_value("a");
+    view.filter.set_value("é".repeat(150)); // 300 bytes
+    await typed();
+    press("files-collapse");
+    press("files-refresh");
+    expect(sent).toEqual([
+      { type: "set_files_hide_ignored", hide: true },
+      { type: "set_files_filter", text: "é".repeat(100) },
+      { type: "files_collapse_all", root: REPO },
+      { type: "explorer_page", page: 0 },
+    ]);
+  });
+
+  test("pages: only where there are more, and no further than there are", async () => {
+    await open();
+    expect(button("files-next")).toBeUndefined();
+    show({ files: { ...FILES, page: 1, pages: 3 } });
+    press("files-previous");
+    press("files-next");
+    expect(sent).toEqual([{ type: "explorer_page", page: 0 }, { type: "explorer_page", page: 2 }]);
+    show({ files: { ...FILES, page: 2, pages: 3 } });
+    expect([last(button("files-previous"), "disabled"), last(button("files-next"), "disabled")]).toEqual([false, true]);
+  });
+
+  test("says what there is when there are no files to draw", async () => {
+    await open();
+    show({ files: { ...FILES, visible: [], loading: true } });
+    expect(titles()).toEqual(["Reading the files…"]);
+    show({ files: { ...FILES, visible: [], filter: "zzz" } });
+    expect(titles()).toEqual(["No file matches “zzz”"]);
+    show({ desk: { ...VIEWS.desk, left_tab: "jobs" } });
+    press("files-show");
+    expect(sent.at(-1)).toEqual({ type: "set_left_tab", tab: "files", keep_layout: true });
+    show(NOTHING);
+    expect(titles()).toEqual(["No project is open"]);
+    press("ide-add");
+    expect(store.getState().ui.new_menu_open).toBe(true);
+  });
+});
+
+describe("the changes", () => {
+  const open = async (files: any = FILES) => {
+    start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, files });
+    await settle();
+  };
+  const groups = () => named("Section").map((one) => [one.args[0], last(one, "count")]);
+
+  test("are in groups with counts; a partly staged file is in two, a committed one in none", async () => {
+    await open();
+    expect(groups()).toEqual([["Staged", 1], ["Unstaged", 2], ["Untracked", 1]]);
+    expect(named("Badge").map((one) => one.args[0])).toEqual(["M", "M", "D", "?"]);
+    expect(named("Text", "+3")).toHaveLength(2);
+    expect(named("Text", "-8")).toHaveLength(1);
+    for (const files of [uncommitted(CHANGED), []]) for (const file of files) expect(changeGroups(files).some((group: any) => group.files.includes(file))).toBe(true);
+  });
+
+  test("a press selects the file, in front, and its diff is drawn", async () => {
+    await open();
+    last(row("src/a.rs"), "on_click")({}, cx); // the staged half: the first group
+    await settle();
+    expect(sent).toEqual([{ type: "changes_select", tab_id: 30, path: "src/a.rs", scope: "uncommitted", status: "M", staged: true }]);
+    const diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new";
+    show({ files: { ...FILES, changes: { ...FILES.changes, files: [{ ...CHANGED[0], selected: true, showing_staged: true, diff_loading: false, diff }] } } });
+    expect(["-old", "+new"].map((line) => last(named("Text", line)[0], "ink"))).toEqual(["danger", "success"]);
+    expect(named("Row").filter((one) => last(one, "label") === "src/a.rs").map((one) => last(one, "selected"))).toEqual([true, false]);
+    answers.open_file = () => ({ ok: true, created_id: 55 });
+    press("diff-open");
+    await settle();
+    expect(sent.slice(1)).toEqual([{ type: "open_file", path: `${REPO}/src/a.rs`, preview: true }, { type: "diff_file", tab_id: 55, against: "head" }]);
+  });
+
+  test("without a Changes tab in front they are asked for, and one is opened to act", async () => {
+    answers.changes_list = () => ({ ok: true, data: { loading: false, files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "partly", added: 2, removed: 0 }] } });
+    answers.changes_open = () => ({ ok: true, created_id: 31 });
+    await open({ ...FILES, changes: { repos: [], selected: 0, files: [] } });
+    expect(sent[0]).toEqual({ type: "changes_list", path: REPO });
+    expect(groups()).toEqual([["Staged", 1], ["Unstaged", 1]]);
+    last(row("b.rs"), "on_click")({}, cx);
+    await settle();
+    expect(of("changes_open")).toEqual([{ type: "changes_open", path: REPO }]);
+    expect(of("changes_select").map((one) => one.tab_id)).toEqual([31]);
+  });
+
+  describe("of a project in a folder of its repository", () => {
+    const TOP = "/work/mono";
+    const AT = `${TOP}/apps/web`;
+    const CHANGE = { ...CHANGED[0], path: "apps/web/src/a.ts" };
+    const inside = (root: string, repos: any[], worktrees: string[] = [TOP]) => ({
+      ...FILES, root, visible: [], worktrees: worktrees.map((path) => ({ path, branch: "main", current: path === root })),
+      changes: { ...FILES.changes, repos, root: repos.at(-1).root, selected: repos.at(-1).tab_id, files: [CHANGE] },
+    });
+
+    test("are the repository's: its tab is used again, the diff is drawn, and the file is found from its top", async () => {
+      await open(inside(AT, [{ tab_id: 30, root: TOP }]));
+      expect(groups()).toEqual([["Staged", 1], ["Unstaged", 1]]);
+      last(row(CHANGE.path), "on_click")({}, cx);
+      await settle();
+      press(`stage:unstaged:M:${CHANGE.path}`);
+      await settle();
+      expect(sent.map((one) => [one.type, one.tab_id])).toEqual([["changes_select", 30], ["changes_stage", 30]]);
+      const files = inside(AT, [{ tab_id: 30, root: TOP }]);
+      show({ files: { ...files, changes: { ...files.changes, files: [{ ...CHANGE, selected: true, showing_staged: true, diff: "@@ -1 +1 @@\n-old\n+new" }] } } });
+      expect(named("Text", "+new")).toHaveLength(1);
+      answers.open_file = () => ({ ok: true, created_id: 55 });
+      press("diff-open");
+      await settle();
+      expect(of("open_file")).toEqual([{ type: "open_file", path: `${TOP}/apps/web/src/a.ts`, preview: true }]);
+    });
+
+    test("are never those of a repository it is not in, or of one around its own", async () => {
+      const cases: [string, any[], string[]][] = [
+        ["/work/mono-two", [{ tab_id: 30, root: TOP }], []],
+        [`${TOP}/.worktrees/fix`, [{ tab_id: 30, root: TOP }], [TOP, `${TOP}/.worktrees/fix`]],
+      ];
+      for (const [root, repos, worktrees] of cases) {
+        sent.length = 0;
+        answers.changes_open = () => ({ ok: true, created_id: 31 });
+        answers.changes_list = () => ({ ok: true, data: { files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "none" }] } });
+        await open(inside(root, repos, worktrees));
+        press("stage:unstaged:M:b.rs");
+        await settle();
+        expect([of("changes_open"), of("changes_stage").map((one) => one.tab_id)]).toEqual([[{ type: "changes_open", path: root }], [31]]);
+      }
+      // both open: the deepest
+      expect(repoRoot(`${TOP}/vendor/lib/src`, { changes: { repos: [{ root: `${TOP}/vendor/lib` }, { root: TOP }] } })).toBe(`${TOP}/vendor/lib`);
+      expect([repoRoot(TOP, { changes: { root: AT } }), repoRoot("", FILES), repoRoot(AT, undefined)]).toEqual(["", "", ""]);
+    });
+  });
+
+  test("stage, unstage and revert name the entry; the core asks before it reverts", async () => {
+    await open();
+    answers.changes_discard = () => ({ ok: false, error: "needs_confirmation", needs_confirmation: { summary: "Discard?", by: "user", token: "" } });
+    for (const id of ["unstage:staged:M:src/a.rs", "stage:unstaged:D:src/gone.rs", "revert:untracked:untracked:new.md"]) {
+      press(id);
+      expect(last(button(id), "loading")).toBe(true); // and nothing else can start
+      press("stage:unstaged:M:src/a.rs");
+      await settle();
+    }
+    expect(sent).toEqual([
+      { type: "changes_unstage", tab_id: 30, path: "src/a.rs", status: "M" },
+      { type: "changes_stage", tab_id: 30, path: "src/gone.rs", status: "D" },
+      { type: "changes_discard", tab_id: 30, path: "new.md", status: "untracked" },
+    ]);
+    expect(toasts).toEqual([]);
+  });
+
+  test("a commit needs a message and something staged, and keeps the message when it is refused", async () => {
+    await open();
+    const disabled = () => last(button("commit"), "disabled");
+    expect(disabled()).toBe(true);
+    view.message.set_value("Fix it ");
+    expect(disabled()).toBe(false);
+    answers.changes_commit = () => ({ ok: false, error: "the hook said no" });
+    press("commit");
+    await settle();
+    expect([view.message.value(), toasts]).toEqual(["Fix it ", [["the hook said no", "danger"]]]);
+    answers = {};
+    press("commit");
+    await settle();
+    expect(of("changes_commit").at(-1)).toEqual({ type: "changes_commit", tab_id: 30, message: "Fix it" });
+    expect(view.message.value()).toBe("");
+    view.message.set_value("More");
+    show({ files: { ...FILES, changes: { ...FILES.changes, files: CHANGED.slice(1) } } });
+    expect(disabled()).toBe(true);
+  });
+
+  test("none, still reading, and no repository", async () => {
+    await open({ ...FILES, changes: { ...FILES.changes, files: [] } });
+    expect(titles()).toEqual(["No changes"]);
+    show({ files: { ...FILES, changes: { ...FILES.changes, files: [], loading: true } } });
+    expect(titles()).toEqual(["Reading the changes…"]);
+    answers.changes_list = () => ({ ok: false, error: "not in a git repository" });
+    await open({ ...FILES, changes: { repos: [], selected: 0, files: [] } });
+    expect(titles()).toEqual(["No changes to show"]);
+    expect(toasts).toEqual([]);
+  });
+});
+
+describe("the search", () => {
+  const HITS = [
+    { path: `${REPO}/src/a.rs`, line: 12, text: "    let needle = 1;" },
+    { path: `${REPO}/src/a.rs`, line: 40, text: "needles();" },
+    { path: `${REPO}/docs/b.md`, line: 3, text: "A needle." },
+  ];
+  const open = async () => {
+    start(Ide, { ide_open: true, ide_tab: "search" });
+    await settle();
+  };
+
+  test("asks once the typing stops, draws the hits by file, and opens the line", async () => {
+    await open();
+    expect(view.query.focused).toBe(1);
+    expect(titles()).toEqual(["Search this project"]);
+    for (const text of ["n", "need", "needle"]) view.query.set_value(text);
+    await typed();
+    expect(sent).toEqual([{ type: "search_project", text: "needle" }]);
+    expect(titles()).toEqual(["No hits"]);
+    show({ files: { ...FILES, search_results: HITS } });
+    expect(named("Badge").map((one) => one.args[0])).toEqual(["2", "1"]);
+    expect(named("HighlightedText").map((one) => one.args)).toEqual([["let needle = 1;", "needle"], ["needles();", "needle"], ["A needle.", "needle"]]);
+    last(row("src/a.rs, line 40"), "on_click")({}, cx);
+    expect(sent.at(-1)).toEqual({ type: "open_file", path: `${REPO}/src/a.rs`, line: 40 });
+  });
+
+  test("has the keyboard again when the drawer opens on it, though nothing was drawn while it was closed", async () => {
+    await open();
+    setUi({ ide_open: false });
+    setUi({ ide_open: true });
+    await settle();
+    expect(view.query.focused).toBe(2);
+    show({ files: { ...FILES, search_results: HITS } });
+    await settle();
+    expect(view.query.focused).toBe(2);
+    setUi({ ide_tab: "explorer" });
+    await settle();
+    setUi({ ide_open: false });
+    setUi({ ide_open: true });
+    await settle();
+    expect(view.query.focused).toBe(2);
+  });
+
+  test("a glob and a regular expression narrow what the core finds", async () => {
+    await open();
+    show({ files: { ...FILES, search_results: HITS } });
+    last(named("Checkbox", "search-regex")[0], "on_change")(true, cx);
+    view.query.set_value("needles?\\(");
+    await typed();
+    expect(of("search_project")).toEqual([{ type: "search_project", text: "needle" }]);
+    expect(named("HighlightedText")).toHaveLength(1);
+    view.query.set_value("needle");
+    view.glob.set_value("docs/**, *.toml");
+    expect(named("HighlightedText").map((one) => one.args[0])).toEqual(["A needle."]);
+    view.query.set_value("need(");
+    expect(last(named("SearchInput", view.query)[0], "invalid")).toBe(true);
+  });
+
+  test("the text a regular expression is looked for by is in all it matches", () => {
+    const cases: [string, string[]][] = [["needles?", ["needle", "needles"]], ["a+bcd", ["aabcd"]], ["fn \\w+\\(", ["fn go("]], ["x{0,2}yz", ["yz", "xxyz"]], ["(ab|cd)efg", ["abefg"]], ["[abc]def\\.g", ["adef.g"]], ["ab*c", ["ac"]]];
+    for (const [pattern, matches] of cases) {
+      expect([pattern, literalOf(pattern)]).not.toEqual([pattern, ""]);
+      for (const text of matches) expect([pattern, new RegExp(pattern).test(text), text.includes(literalOf(pattern))]).toEqual([pattern, true, true]);
+    }
+    expect(["foo|bar", "\\d+", ".*", "(abc)"].map(literalOf)).toEqual(["", "", "", ""]);
+    // an escape is no text, and neither is what belongs to it
+    const escapes = ["\\x41", "\\u0041", "\\u{41}", "\\p{Letter}", "\\P{Letter}", "\\k<foo>", "\\cA", "\\101", "\\0"];
+    expect(escapes.map((one) => [one, literalOf(one), literalOf(`foo${one}bar`), literalOf(`ab${one}longer`)])).toEqual(escapes.map((one) => [one, "", "foo", "longer"]));
+    expect(["foo\\.bar", "a\\\\x41", "x41", "u0041"].map(literalOf)).toEqual(["foo.bar", "a\\x41", "x41", "u0041"]);
+    expect(searchPlan("\\d+", { regex: true, glob: "" })).toMatchObject({ ask: "", error: expect.stringContaining("plain text") });
+  });
+
+  test("globs", () => {
+    const paths = ["a.rs", "src/a.rs", "src/x/b.rs", "src/b.md", "xrs"];
+    const by = (glob: string) => paths.filter(globMatcher(glob));
+    expect(by("")).toEqual(paths);
+    expect(by("*.rs")).toEqual(["a.rs", "src/a.rs", "src/x/b.rs"]);
+    expect(by("src/*.rs")).toEqual(["src/a.rs"]);
+    expect(by("src/**/*.rs, *.md")).toEqual(["src/a.rs", "src/x/b.rs", "src/b.md"]);
+    expect(hitsByFile(HITS, REPO, () => true).flatMap((file: any) => file.hits)).toEqual(HITS);
+  });
+});
+
+test("no state is in two places, whichever tab the IDE shows", () => {
+  for (const ide_tab of ["explorer", "changes", "search"]) {
+    start(Ide, { ide_open: true, ide_tab });
+    mountedOnce();
+  }
+});
+
+describe("the overlays", () => {
+  const open = async (ui: any = {}, views: any = VIEWS) => {
+    start(Overlays, ui, views);
+    await settle();
+  };
+  const layer = (name: string) => view.layers[name];
+  const opened = () => Object.keys(view.layers).filter((name) => layer(name).is_open());
+  const ui = () => store.getState().ui as any;
+  const choose = async (name: string, id: string) => {
+    layer(name).shown = false; // it has closed when it says what was chosen
+    last(named("CommandPalette", layer(name))[0], "on_run")(id, cx);
+    await settle();
+  };
+
+  test("take no room and send nothing while nothing is open", async () => {
+    await open();
+    expect(opened()).toEqual([]);
+    const [root] = draw();
+    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child"]);
+    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette"]);
+    expect(sent).toEqual([]);
+    mountedOnce();
+  });
+
+  test("the palette opens with its field, and its field goes with it", async () => {
+    await open({ palette_open: true });
+    expect(opened()).toEqual(["palette_open"]);
+    layer("palette_open").shown = false; // Escape
+    await settle();
+    expect([opened(), "palette_open" in ui()]).toEqual([[], false]);
+    setUi({ palette_open: true });
+    await settle();
+    expect(opened()).toEqual(["palette_open"]);
+  });
+
+  test("the palette has every section, real actions and the shortcuts of keys.json", async () => {
+    await open({ palette_open: true });
+    const items = layer("palette_open").items;
+    expect([...new Set(items.map((item: any) => item.section))]).toEqual(["Navigation", "Sessions", "Tabs", "IDE and files", "Git and changes", "Layout", "Themes", "Settings", "Developer", "Open sessions"]);
+    expect(items.filter((item: any, i: number) => items.findIndex((one: any) => one.id === item.id) !== i)).toEqual([]);
+    const actions = DECKHAND.slice(DECKHAND.indexOf("type ActionId ="), DECKHAND.indexOf("export interface Commands"));
+    const own = items.filter((item: any) => !model.jump(item.id));
+    expect(own.filter((item: any) => !(item.id in model.OPENS) && !actions.includes(`"${item.id}"`))).toEqual([]);
+    const keys = JSON.parse(read("keys.json"));
+    expect(own.filter((item: any) => item.shortcut !== keys[item.id]).map((item: any) => [item.id, item.shortcut, keys[item.id]])).toEqual([]);
+    expect(items.filter((item: any) => item.section === "Open sessions").map((item: any) => [item.label, item.detail])).toEqual([["Fix the handshake", "deckhand · Codex"]]);
+  });
+
+  test("an item runs its action, opens its part of the window, or shows its session", async () => {
+    await open({ palette_open: true });
+    await choose("palette_open", "split_right");
+    expect([ran, sent, "palette_open" in ui()]).toEqual([["split_right"], [], false]);
+    for (const [id, fields] of Object.entries<any>(model.OPENS)) {
+      setUi({ palette_open: true });
+      await settle();
+      await choose("palette_open", id);
+      expect([id, Object.fromEntries(Object.keys(fields).map((field) => [field, ui()[field]]))]).toEqual([id, fields]);
+      setUi({ quick_open: null, new_menu_open: null });
+      layer("quick_open").shown = false;
+      await settle();
+    }
+    expect(ran).toEqual(["split_right"]);
+    await choose("palette_open", "session:8");
+    expect(sent.at(-1)).toEqual({ type: "focus_session", session: 8 });
+  });
+
+  test("a shortcut's focus opens its layer, and is given back before what was chosen runs", async () => {
+    await open();
+    for (const [focus, name] of [[{ focus_widget: "palette" }, "palette_open"], [{ focus_widget: "palette", focus_target: "open_file" }, "quick_open"], [{ focus_widget: "picker", focus_target: "new" }, "new_menu_open"]] as [any, string][]) {
+      show({ navigation: focus });
+      await settle();
+      expect([name, opened(), ui()[name]]).toEqual([name, [name], true]);
+      if (name === "new_menu_open") layer(name).leave();
+      else await choose(name, "settings");
+      await settle();
+      expect(sent).toEqual([{ type: "set_focus", widget: "" }]);
+      show({ navigation: { focus_widget: "" } });
+      await settle();
+      expect(opened()).toEqual([]);
+      sent.length = 0;
+    }
+    show({ navigation: { focus_widget: "project_search" } });
+    await settle();
+    expect(ui()).toMatchObject({ ide_open: true, ide_tab: "search" });
+  });
+
+  test("the project's search has the keyboard every time it is asked for", async () => {
+    await open();
+    answers.set_focus = ({ widget }) => (show({ navigation: { focus_widget: widget } }), { ok: true });
+    const ide = new Ide();
+    ide.init(undefined, cx);
+    const after = async () => {
+      await settle();
+      if (ui().ide_open) ide.render(cx); // as the layout has it: closed, it is not drawn
+      await settle();
+      return ide.query.focused;
+    };
+    const shortcut = () => (show({ navigation: { focus_widget: "project_search" } }), after());
+    expect(await shortcut()).toBe(1);
+    expect(await shortcut()).toBe(2); // the keyboard was in another pane
+    setUi({ ide_open: false });
+    expect(await after()).toBe(2);
+    expect(await shortcut()).toBe(3);
+    await choose("palette_open", "search_project");
+    expect(await after()).toBe(4);
+  });
+
+  test("while all are closed nothing the core says draws them again", async () => {
+    await open();
+    const values = () => watching.map((one) => one.select(store.getState()));
+    const news = [
+      { sessions: { ...VIEWS.sessions, open: SESSIONS.map((one) => ({ ...one, shown_at: 100 })) } },
+      { workspaces: { selected: 2, items: [PROJECT, { ...PROJECT, id: 2 }], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }] } },
+      { settings: { last_harness: "pi", harnesses: HARNESSES.slice(1) } },
+      { files: { ...FILES, visible: [] }, docs: { items: [] } },
+    ];
+    expect(watching.length).toBeGreaterThan(8);
+    for (const [name, drawn] of [["", false], ["new_menu_open", true]] as const) {
+      show(VIEWS);
+      if (name) setUi({ [name]: true });
+      await settle();
+      redraws = 0;
+      for (const views of news.slice(0, 3)) {
+        const before = values();
+        const count = redraws;
+        show(views);
+        if (!drawn) expect(values().map((value, i) => [i, value === before[i]])).toEqual(before.map((_, i) => [i, true]));
+        expect([Object.keys(views), redraws > count]).toEqual([Object.keys(views), drawn]);
+      }
+      const count = redraws;
+      show(news[3]);
+      expect(redraws).toBe(count);
+    }
+  });
+
+  test("the core's Files tab is on while the Explorer shows, and turning it on shows the Explorer", async () => {
+    const left = (left_tab: string) => show({ desk: { ...VIEWS.desk, left_tab } });
+    await open({}, { ...VIEWS, desk: { ...VIEWS.desk, left_tab: "sessions" } });
+    setUi({ ide_open: true });
+    await settle();
+    left("files");
+    await settle();
+    setUi({ ide_open: false });
+    await settle();
+    expect(sent.map((one) => one.tab)).toEqual(["files", "sessions"]);
+    left("sessions");
+    await settle();
+    left("files"); // shift-cmd-e
+    await settle();
+    expect([ui().ide_open, ui().ide_tab, sent.length]).toEqual([true, "explorer", 2]);
+    // another page of the core's is left as it is
+    left("jobs");
+    await settle();
+    expect(sent).toHaveLength(2);
+  });
+
+  test("Quick Open finds sessions, projects, open files and the project's files, and jumps there", async () => {
+    await open({ quick_open: true }, { ...VIEWS, files: { ...FILES, entries: [{ path: `${REPO}/src/deep.rs`, rel: "src/deep.rs", name: "deep.rs", dir: false }, { path: `${REPO}/src`, rel: "src", name: "src", dir: true }] } });
+    expect(sent).toEqual([{ type: "set_focus", widget: "palette:open_file" }]); // the core lists files for it then
+    const items = layer("quick_open").items;
+    expect(items.map((item: any) => [item.section, item.label])).toEqual([["Open sessions", "Fix the handshake"], ["Projects", "deckhand"], ["Open files", "lib.rs"], ["Files", "README.md"], ["Files", "out.log"], ["Files", "src/deep.rs"]]);
+    show({ files: { ...FILES, visible: [] } });
+    await settle();
+    expect(layer("quick_open").items).toHaveLength(3);
+    const jumps = [["session:8", { type: "focus_session", session: 8 }], ["project:1", { type: "select_project", project_id: 1 }], ["tab:41", { type: "focus_tab", tab_id: 41 }], [`file:${REPO}/a:b.rs`, { type: "open_file", path: `${REPO}/a:b.rs` }]] as const;
+    for (const [id, command] of jumps) {
+      await choose("quick_open", id);
+      expect(sent.at(-1)).toEqual(command);
+      setUi({ quick_open: true });
+      await settle();
+    }
+  });
+
+  describe("a new session", () => {
+    const submit = async () => {
+      last(named("FormModal", layer("new_menu_open"))[0], "on_submit")(cx);
+      await settle();
+    };
+    const pick = (name: string) => last(row(name), "on_click")({}, cx);
+    const disabled = () => last(named("FormModal", layer("new_menu_open"))[0], "submit_disabled");
+
+    test("starts each harness with its own command, in the project picked", async () => {
+      const starts = {
+        pi: { type: "new_chat", project_id: 1 },
+        "Claude Code": { type: "new_claude_session", project_id: 1 },
+        Copilot: { type: "new_claude_session", project_id: 1, harness: "copilot" },
+        Shell: { type: "new_shell_tab", session: 7 },
+        Browser: { type: "browser_open", session: 7, url: "localhost:3000" },
+      };
+      const ready = { ...VIEWS, settings: { ...VIEWS.settings, harnesses: HARNESSES.map((one) => ({ ...one, installed: one.id !== "codex" })) } };
+      for (const [name, command] of Object.entries(starts)) {
+        sent.length = 0;
+        await open({ new_menu_open: true }, ready);
+        expect(view.project.options).toEqual([{ value: "1", label: `deckhand · ${REPO}` }]);
+        expect(view.project.value()).toBe("1");
+        pick(name);
+        view.address.set_value("localhost:3000");
+        mountedOnce();
+        await submit();
+        expect([name, sent[0]]).toEqual([name, command]);
+        expect([opened(), "new_menu_open" in ui()]).toEqual([[], false]);
+      }
+    });
+
+    test("offers what is installed, and starts with the last one used", async () => {
+      await open({ new_menu_open: true });
+      const form = all(view.newSession()).filter((one) => one.component === "StatusPill");
+      expect(form.map((one) => one.args)).toEqual([["success", "Installed 1.2.0"], ["warning", "Update needed"], ["danger", "Missing"], ["info", "Checking"], ["success", "Built in"], ["success", "Built in"]]);
+      expect(["pi", "Claude Code", "Codex"].map((name) => last(row(name), "selected"))).toEqual([false, true, false]);
+      expect(last(row("Codex"), "disabled")).toBe(true);
+      expect(model.defaultHarness({ last_harness: "codex", harnesses: HARNESSES })).toBe("pi");
+    });
+
+    test("a shell needs a session to open in", async () => {
+      await open({ new_menu_open: true }, { ...VIEWS, sessions: { open: [SESSIONS[2]] } });
+      expect(disabled()).toBe(false);
+      pick("Shell");
+      expect(disabled()).toBe(true);
+      await submit();
+      expect(sent).toEqual([]);
+    });
+
+    test("a folder becomes a project, and is the one picked", async () => {
+      await open({ new_menu_open: true });
+      answers.add_project = () => (show({ workspaces: { ...VIEWS.workspaces, items: [PROJECT, { ...PROJECT, id: 5, display: "site", cwd: "/work/site" }] } }), { ok: true, created_id: 5 });
+      view.folder.set_value(" /work/site ");
+      press("new-add");
+      await settle();
+      expect(sent).toEqual([{ type: "add_project", cwd: "/work/site" }]);
+      expect([view.project.value(), view.folder.value()]).toEqual(["5", ""]);
+      await submit();
+      expect(sent.at(-1)).toEqual({ type: "new_claude_session", project_id: 5 });
+    });
+
+    test("pi hears its name and prompt when it is up, once", async () => {
+      await open({ new_menu_open: true });
+      const session = { id: 9, project: 1, title: "", agent: "pi", home: false, active_tab: 90, pi_session_id: "pi-9", pi_rename: false };
+      answers.new_chat = () => (show({ sessions: { open: [...SESSIONS, session] } }), { ok: true, created_id: 9 });
+      pick("pi");
+      view.title.set_value("Audit");
+      view.prompt.set_value("Check the lockfiles");
+      await submit();
+      expect(sent.map((one) => one.type)).toEqual(["new_chat"]);
+      for (let i = 0; i < 2; i++) {
+        show({ sessions: { open: [...SESSIONS, { ...session, pi_rename: true, shown_at: i }] } });
+        await settle();
+      }
+      expect(sent.slice(1)).toEqual([{ type: "pi_rename", pi_session_id: "pi-9", name: "Audit" }, { type: "pi_prompt", tab_id: 90, text: "Check the lockfiles" }]);
+    });
+
+    test("another agent gets its prompt at once, which the core holds, and its name when the core knows its conversation, once", async () => {
+      const ready = { ...VIEWS, settings: { ...VIEWS.settings, harnesses: HARNESSES.map((one) => ({ ...one, installed: true })) } };
+      for (const [name, harness] of [["Claude Code", "claude"], ["Codex", "codex"], ["Copilot", "copilot"]]) {
+        await open({ new_menu_open: true }, ready);
+        sent.length = 0;
+        const session = { id: 9, project: 1, title: "", agent: "claude", harness, home: false, active_tab: 90, pi_session_id: "" };
+        const now = async (fields: any) => (show({ sessions: { open: [...SESSIONS, { ...session, ...fields }] } }), await settle());
+        answers.new_claude_session = () => (show({ sessions: { open: [...SESSIONS, session] } }), { ok: true, created_id: 9 });
+        pick(name);
+        view.title.set_value("Audit");
+        view.prompt.set_value("Go");
+        await submit();
+        redraws = 0;
+        await now({ shown_at: 1 });
+        expect([name, sent.slice(1)]).toEqual([name, [{ type: "claude_prompt", tab_id: 90, text: "Go" }]]);
+        if (harness === "copilot") {
+          await now({ pi_session_id: "cl-new" }); // its id is there before its conversation is in the history
+          expect(of("claude_rename")).toEqual([]);
+        }
+        for (const shown_at of [2, 3]) await now({ pi_session_id: "cl-new", transcript: false, shown_at });
+        expect([name, sent.slice(2)]).toEqual([name, [{ type: "claude_rename", claude_session_id: "cl-new", title: "Audit" }]]);
+        expect([view.starting, view.unfollow, redraws]).toEqual([[], undefined, 0]);
+      }
+    });
+
+    test("a session that is closed before it has its conversation is not waited for", async () => {
+      await open({ new_menu_open: true });
+      const session = { id: 9, project: 1, agent: "claude", active_tab: 90, pi_session_id: "" };
+      answers.new_claude_session = () => (show({ sessions: { open: [...SESSIONS, session] } }), { ok: true, created_id: 9 });
+      view.title.set_value("Audit");
+      await submit();
+      expect([view.starting.length, typeof view.unfollow]).toEqual([1, "function"]);
+      show({ sessions: { open: SESSIONS } });
+      expect([view.starting, view.unfollow, of("claude_rename")]).toEqual([[], undefined, []]);
+    });
+
+    test("opens on the project the sidebar is on, each time, and keeps what is picked while it is open", async () => {
+      const items = [PROJECT, { ...PROJECT, id: 5, display: "site", cwd: "/work/site" }];
+      const on = (selected: number, more: any[] = []) => show({ workspaces: { ...VIEWS.workspaces, selected, items: [...items, ...more] } });
+      const reopen = async () => (setUi({ new_menu_open: true }), await settle(), view.project.value());
+      await open();
+      on(1);
+      expect(await reopen()).toBe("1");
+      setUi({ new_menu_open: false });
+      await settle();
+      on(5);
+      expect(await reopen()).toBe("5");
+      view.project.set_value("1");
+      on(5, [{ ...PROJECT, id: 6, display: "new" }]);
+      await settle();
+      expect([view.project.options.length, view.project.value()]).toEqual([3, "1"]);
+      layer("new_menu_open").leave();
+      await settle();
+      expect(await reopen()).toBe("5");
+      await submit();
+      expect(of("new_claude_session")).toEqual([{ type: "new_claude_session", project_id: 5 }]);
+    });
+
+    test("a refusal is said and keeps the form; a draft is not dropped unasked", async () => {
+      await open({ new_menu_open: true });
+      answers.new_claude_session = () => ({ ok: false, error: "the folder is gone" });
+      view.title.set_value("Audit");
+      await submit();
+      expect([toasts, opened(), view.title.value()]).toEqual([[["the folder is gone", "danger"]], ["new_menu_open"], "Audit"]);
+      setUi({ new_menu_open: false });
+      await settle();
+      expect([opened(), ui().new_menu_open]).toEqual([["new_menu_open"], true]);
+      view.title.set_value("");
+      setUi({ new_menu_open: false });
+      await settle();
+      expect([opened(), "new_menu_open" in ui()]).toEqual([[], false]);
+    });
+  });
+
+  describe("the welcome", () => {
+    const EMPTY = { ...VIEWS, ...NOTHING, desk: { left_tab: "sessions" }, workspaces: { items: [], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }, { id: "@2", label: "gone", path: "/work/gone", missing: true }] } };
+
+    test("shows only when the core has spoken, there is no project, and it was not dismissed", async () => {
+      const cases: [string, any, any, string[]][] = [
+        ["no word yet", null, {}, []],
+        ["no project", EMPTY, {}, ["welcome"]],
+        ["the Chats folder alone", { ...EMPTY, workspaces: { items: [{ id: 3, group: "chats", machine: 0 }] } }, {}, ["welcome"]],
+        ["dismissed", EMPTY, { welcome_dismissed: true }, []],
+        ["a project", VIEWS, {}, []],
+      ];
+      for (const [name, views, fields, shown] of cases) {
+        store.setState({ workspaces: { items: [] } } as any); // an empty list says nothing before the core has
+        await open(fields, views);
+        expect([name, opened()]).toEqual([name, shown]);
+      }
+    });
+
+    test("dismissing it, or going to the gallery, is for good", async () => {
+      for (const [id, fields] of [["welcome-dismiss", { welcome_dismissed: true }], ["welcome-gallery", { welcome_dismissed: true, kit_gallery: true }]] as const) {
+        await open({}, EMPTY);
+        press(id);
+        await settle();
+        expect([id, opened(), ui()]).toEqual([id, [], fields]);
+      }
+    });
+
+    test("a recent folder or a typed one becomes a project", async () => {
+      for (const add of [() => last(row("Add site"), "on_click")({}, cx), () => (view.welcomeFolder.set_value("/work/site"), last(named("FormModal", layer("welcome"))[0], "on_submit")(cx))]) {
+        sent.length = 0;
+        answers.add_project = () => ({ ok: true, created_id: 5 });
+        await open({}, EMPTY);
+        expect(row("Add gone")).toBeUndefined();
+        add();
+        await settle();
+        expect([sent, opened()]).toEqual([[{ type: "add_project", cwd: "/work/site" }], []]);
+      }
+      await open({}, EMPTY);
+      view.welcomeFolder.set_value("/work/site");
+      press("welcome-open");
+      await settle();
+      expect(sent.at(-1)).toEqual({ type: "open_workspace", path: "/work/site" });
+    });
+  });
+});

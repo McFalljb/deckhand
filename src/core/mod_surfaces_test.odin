@@ -514,18 +514,28 @@ mod_surfaces_redaction_bidi_and_empty_tables :: proc(t: ^testing.T) {
 
 @(test)
 mod_dogfood_examples_parse_and_validate :: proc(t: ^testing.T) {
-	examples := [?]string{
-		"blocked-permission-bell",
-		"worktree-session",
-		"finished-sessions-panel",
+	bin, bin_ok := mod_test_require_host_bin(t)
+	if !bin_ok do return
+	mod_surf_reset()
+	defer mod_surf_reset()
+	mod_host_set_bin_override(bin) // it checks the workers' syntax
+
+	// which of the two scripts each has: lazygit-pane is a manifest alone (a command pane)
+	Example :: struct {
+		id:      string,
+		scripts: bool,
 	}
-	for id in examples {
-		snap, _, ok, err := mod_snapshot_read("examples/mods", id, false, context.temp_allocator)
+	for x in ([]Example{{"blocked-permission-bell", true}, {"worktree-session", true}, {"finished-sessions-panel", true}, {"git-fetch-all", true}, {"lazygit-pane", false}}) {
+		id := x.id
+		snap, _, ok, err := mod_snapshot_read("examples/mods", id, true, context.temp_allocator)
 		testing.expectf(t, ok, "example mod %s failed mod_snapshot_read: %s", id, err)
 		if ok {
 			testing.expect_value(t, snap.manifest.id, id)
 			testing.expect_value(t, snap.manifest.api, 1)
-			testing.expect(t, len(snap.lua_src) > 0, "init.lua must be non-empty")
+			testing.expectf(t, snap.lua_src == "", "%s still has an init.lua", id)
+			testing.expectf(t, (snap.js_src != "") == x.scripts, "%s: worker/main.js", id)
+			testing.expectf(t, (snap.ui_src != "") == x.scripts, "%s: ui/main.js", id)
+			testing.expectf(t, len(snap.manifest.panes) == 1, "%s adds one pane", id)
 		}
 	}
 }
@@ -535,20 +545,25 @@ mod_dogfood_e2e_real_host_finished_and_bell :: proc(t: ^testing.T) {
 	bin, bin_ok := mod_test_require_host_bin(t)
 	if !bin_ok do return
 
-	_ = mod_surf_setup(t, "dogfood", no_spawn = false)
+	dir := mod_surf_setup(t, "dogfood", no_spawn = false)
 	defer socket_stop()
 	mod_host_set_bin_override(bin)
 
 	rdir := tk_dir(t, "dogfoodsock")
 	testing.expect(t, socket_start(rdir), "socket_start failed")
 
-	// Install blocked-permission-bell and finished-sessions-panel from examples/mods/
-	for id in ([]string{"blocked-permission-bell", "finished-sessions-panel"}) {
-		toml_bytes, terr := os.read_entire_file(fmt.tprintf("examples/mods/%s/mod.toml", id), context.temp_allocator)
-		lua_bytes, lerr := os.read_entire_file(fmt.tprintf("examples/mods/%s/init.lua", id), context.temp_allocator)
-		testing.expect(t, terr == nil && lerr == nil, "must read example mod files")
-		r := run_command(Mod_Propose{id = id, manifest_toml = string(toml_bytes), init_lua = string(lua_bytes)}, {kind = .UI})
-		testing.expectf(t, r.ok, "propose %s failed: %s", id, r.error)
+	// Install blocked-permission-bell and finished-sessions-panel as a user does: their folders from
+	// examples/mods/ (a proposal carries no ui/ files), a reload, an approval each
+	ids := []string{"blocked-permission-bell", "finished-sessions-panel"}
+	for id in ids do for file in ([]string{"mod.toml", "worker/main.js", "ui/main.js"}) {
+		bytes, rerr := os.read_entire_file(fmt.tprintf("examples/mods/%s/%s", id, file), context.temp_allocator)
+		testing.expectf(t, rerr == nil, "must read %s/%s", id, file)
+		tk_write(fmt.tprintf("%s/mods/%s/%s", dir, id, file), string(bytes))
+	}
+	testing.expect(t, run_command(Mod_Reload{}, {kind = .UI}).ok, "reload all")
+	for id in ids {
+		r := run_command(Mod_Approve{id = id}, {kind = .UI})
+		testing.expectf(t, r.ok, "approve %s failed: %s", id, r.error)
 	}
 
 	// Create 2 open sessions so finished-sessions-panel can focus one on click

@@ -1,10 +1,24 @@
 id = "worktree-session"
-version = "0.1.0"
+version = "0.2.0"
 api = 1
 name = "New Session in Worktree"
-description = "Adds a palette command to pick a git worktree and open a new session in it."
+description = "Picks a git worktree of the selected project and opens a new session in it."
 created_by = "user"
 claim = "Cuts worktree session creation down to one palette action."
 metric = "worktree_sessions_opened"
 enabled = true
+icon = "branch"
+open = "action:new_worktree_session"
 capabilities = ["display", "read_state", "focus", "run_process"]
+
+[[actions]]
+id = "new_worktree_session"
+label = "New session in worktree"
+description = "Pick a git worktree and start a session there"
+
+[[panes]]
+id = "worktrees"
+title = "Worktrees"
+kind = "gpui"
+placement = "split"
+entry = "ui/main.js"

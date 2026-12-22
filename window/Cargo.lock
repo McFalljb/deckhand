@@ -1358,8 +1358,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "deckhand-app-tab",
+ "deckhand-browser",
  "deckhand-core-client",
+ "deckhand-editor",
  "deckhand-kit",
+ "deckhand-surfaces",
+ "deckhand-terminal",
  "deckhand-wire",
  "gpui-fast-apple",
  "gpui-kit",
@@ -1370,7 +1375,10 @@ dependencies = [
  "objc2-core-video",
  "objc2-io-surface",
  "objc2-metal 0.3.2",
+ "serde",
  "serde_json",
+ "similar",
+ "tempfile",
 ]
 
 [[package]]
@@ -1393,6 +1401,23 @@ dependencies = [
 [[package]]
 name = "deckhand-browser"
 version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "cc",
+ "deckhand-kit",
+ "deckhand-surfaces",
+ "deckhand-wire",
+ "gpui-fast-apple",
+ "gpui-kit",
+ "image",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "deckhand-core-client"

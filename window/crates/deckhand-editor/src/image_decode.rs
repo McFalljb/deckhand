@@ -625,8 +625,14 @@ mod tests {
         refused("inherited stroke-dasharray", format!(r##"<g stroke="red" stroke-dasharray="{dashes}">{}</g>"##, r##"<path d="M0 0h9"/>"##.repeat(3000)));
         refused("css stroke-dasharray", format!(r##"<style>path{{stroke:red;stroke-dasharray:{dashes}}}</style>{}"##, r##"<path d="M0 0h9"/>"##.repeat(3000)));
         let many_verts = format!(r#"d="M0 0{}""#, "h1".repeat(5_000));
-        refused("marker-mid stroke-dasharray", format!(r##"<defs><marker id="m"><path d="M0 0h1" stroke="red" stroke-dasharray="{dashes}"/></marker></defs><path {many_verts} marker-mid="url(#m)"/>"##));
-        refused("marker-mid inherited dash", format!(r##"<defs><marker id="m"><path d="M0 0h1"/></marker></defs><g stroke="red" stroke-dasharray="{dashes}"><path {many_verts} marker-mid="url(#m)"/></g>"##));
+        refused(
+            "marker-mid stroke-dasharray",
+            format!(r##"<defs><marker id="m"><path d="M0 0h1" stroke="red" stroke-dasharray="{dashes}"/></marker></defs><path {many_verts} marker-mid="url(#m)"/>"##),
+        );
+        refused(
+            "marker-mid inherited dash",
+            format!(r##"<defs><marker id="m"><path d="M0 0h1"/></marker></defs><g stroke="red" stroke-dasharray="{dashes}"><path {many_verts} marker-mid="url(#m)"/></g>"##),
+        );
         refused("marker-mid geometry", format!(r##"<defs><marker id="m"><path {long}/></marker></defs><path {many_verts} marker-mid="url(#m)"/>"##));
         refused("inherited marker-mid", format!(r##"<defs><marker id="m"><path {long}/></marker></defs><g marker-mid="url(#m)"><path {many_verts}/></g>"##));
         refused("css marker-mid", format!(r##"<style>path{{marker-mid:url(#m)}}</style><defs><marker id="m"><path {long}/></marker></defs><path {many_verts}/>"##));

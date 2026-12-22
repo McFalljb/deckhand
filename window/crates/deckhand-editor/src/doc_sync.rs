@@ -154,6 +154,12 @@ pub enum SyncEvent {
     /// The views have batches to take ([`DocSync::take_remote`]).
     Remote,
     Saved,
+    /// What became of the save [`DocSync::save_op`] gave this number: said once of each, however
+    /// often the core was asked, and of one that never went to it too.
+    SaveOver {
+        op: u64,
+        end: SaveEnd,
+    },
     /// The file changed on disk under unsaved edits: compare, then reload or keep.
     Conflict,
     /// doc_compare's text.
@@ -167,6 +173,15 @@ pub enum SyncEvent {
     Refused(String),
     /// The last view is closed; the document can go.
     Closed,
+}
+
+/// How a save ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SaveEnd {
+    Done,
+    /// The file changed on disk: compare, then reload or keep.
+    Conflict,
+    Failed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -188,6 +203,7 @@ enum Item {
     Undo,
     Redo,
     Save {
+        op: u64,
         overwrite: &'static str,
     },
     /// `over`: the text it gives up, when it was asked for while the document was held.
@@ -307,6 +323,8 @@ impl<F: Fn(&str, &DocCommand) -> bool> DocSink for F {
 }
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+/// Saves' numbers: as [`NEXT_VIEW`], no two the same in any document.
+static NEXT_SAVE: AtomicU64 = AtomicU64::new(1);
 /// Views' ids: no two the same in any document, so that [`DocSync::adopt`] can take them over.
 static NEXT_VIEW: AtomicU32 = AtomicU32::new(1);
 
@@ -424,7 +442,7 @@ impl DocSync {
         self.unsure = false;
         self.refused_edit = false;
         self.burst = None;
-        self.queue.retain(stays);
+        self.drop_queued(stays, &SaveEnd::Conflict);
         if !std::mem::replace(&mut self.held, true) {
             self.events.push(SyncEvent::Conflict);
         }
@@ -543,6 +561,17 @@ impl DocSync {
         self.burst = None;
         self.queue.push_back(item);
     }
+    /// Only what `stays` is still to go; the saves that are not end so.
+    fn drop_queued(&mut self, stays: impl Fn(&Item) -> bool, end: &SaveEnd) {
+        let events = &mut self.events;
+        self.queue.retain(|i| {
+            let stay = stays(i);
+            if let (false, Item::Save { op, .. }) = (stay, i) {
+                events.push(SyncEvent::SaveOver { op: *op, end: end.clone() });
+            }
+            stay
+        });
+    }
     /// Undoes this window's last step; other clients' edits stay. The text comes back as a patch.
     /// Nothing while held: the core's steps are not of this text.
     pub fn undo(&mut self) {
@@ -557,11 +586,19 @@ impl DocSync {
         }
     }
     pub fn save(&mut self) {
+        self.save_op();
+    }
+    /// [`Self::save`], and the number [`SyncEvent::SaveOver`] tells its end by. None: held, so there
+    /// is no save.
+    pub fn save_op(&mut self) -> Option<u64> {
         if self.held {
-            return self.events.push(SyncEvent::Conflict); // as the core answers one
+            self.events.push(SyncEvent::Conflict); // as the core answers one
+            return None;
         }
         self.refused_edit = false;
-        self.ask(Item::Save { overwrite: "" });
+        let op = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
+        self.ask(Item::Save { op, overwrite: "" });
+        Some(op)
     }
     /// The file's text replaces the document's; the user chose it. Text that is held stays until the
     /// core has done it: it may refuse, or never answer.
@@ -685,7 +722,8 @@ impl DocSync {
 
     /// The next command to send, with the number its reply must carry.
     pub fn poll(&mut self, now: Instant) -> Option<(u64, DocCommand)> {
-        if self.refused.is_some() {
+        if let Some(why) = self.refused.clone() {
+            self.drop_queued(|i| !matches!(i, Item::Save { .. }), &SaveEnd::Failed(why));
             // the core has no view of it to close
             for item in std::mem::take(&mut self.queue) {
                 if let Item::Close { tab, .. } = item {
@@ -750,7 +788,7 @@ impl DocSync {
             Item::Edit { .. } => unreachable!("taken above"),
             Item::Undo => DocCommand::DocUndo { doc_id },
             Item::Redo => DocCommand::DocRedo { doc_id },
-            Item::Save { overwrite } => DocCommand::DocSave { doc_id, rev: self.rev, overwrite_disk: (*overwrite).into() },
+            Item::Save { overwrite, .. } => DocCommand::DocSave { doc_id, rev: self.rev, overwrite_disk: (*overwrite).into() },
             Item::Reload { .. } => DocCommand::DocReload { doc_id },
             Item::Keep => DocCommand::DocKeep { doc_id },
             Item::Compare(against) => DocCommand::DocCompare { doc_id, against: against.clone() },
@@ -829,7 +867,7 @@ impl DocSync {
                 } else {
                     // nothing after it can go either
                     self.refused_edit = true;
-                    self.queue.retain(|i| matches!(i, Item::Edit { .. } | Item::Close { .. }));
+                    self.drop_queued(|i| matches!(i, Item::Edit { .. } | Item::Close { .. }), &SaveEnd::Failed(r.error.clone()));
                     self.events.push(SyncEvent::Failed(r.error.clone()));
                 }
             }
@@ -839,24 +877,25 @@ impl DocSync {
                 }
                 self.tab_closed(tab);
             }
-            Item::Save { .. } if r.ok => {
+            Item::Save { op, .. } if r.ok => {
                 self.saved_rev = ack.saved_rev;
                 self.core_dirty = self.rev != ack.saved_rev;
                 self.need_open |= ack.saved_rev > self.rev; // it saved a batch we never got
                 (self.conflict, self.missing) = (false, false);
                 self.disk = (self.rev == ack.saved_rev).then(|| self.conf.clone());
-                self.events.push(SyncEvent::Saved);
+                self.events.extend([SyncEvent::Saved, SyncEvent::SaveOver { op, end: SaveEnd::Done }]);
             }
-            Item::Save { overwrite: "" } if r.error.starts_with(MISSING) => self.queue.push_front(Item::Save { overwrite: "missing" }),
+            Item::Save { op, overwrite: "" } if r.error.starts_with(MISSING) => self.queue.push_front(Item::Save { op, overwrite: "missing" }),
             Item::Save { .. } if r.error.contains("is not the document's") => {
                 self.queue.push_front(front); // a patch came meanwhile, or never did
                 self.counts.retries += 1;
                 self.need_open |= self.rev == sent_rev;
             }
-            Item::Save { .. } if r.error.starts_with("conflict:") => {
+            Item::Save { op, .. } if r.error.starts_with("conflict:") => {
                 self.conflict = true;
-                self.events.push(SyncEvent::Conflict);
+                self.events.extend([SyncEvent::Conflict, SyncEvent::SaveOver { op, end: SaveEnd::Conflict }]);
             }
+            Item::Save { op, .. } => self.events.extend([SyncEvent::Failed(r.error.clone()), SyncEvent::SaveOver { op, end: SaveEnd::Failed(r.error.clone()) }]),
             Item::Undo | Item::Redo if r.error.starts_with("nothing to ") => {}
             _ if !r.ok => self.events.push(SyncEvent::Failed(r.error.clone())),
             Item::Undo | Item::Redo => self.need_open |= ack.rev > self.rev, // its patch came before this
@@ -870,7 +909,6 @@ impl DocSync {
             }
             Item::Keep => (self.conflict, self.core_dirty, self.disk) = (false, true, None),
             Item::Compare(against) => self.events.push(SyncEvent::Compared { against, text: ack.text }),
-            Item::Save { .. } => unreachable!("every save is above"),
         }
     }
 

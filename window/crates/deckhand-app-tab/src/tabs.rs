@@ -145,6 +145,13 @@ impl AppTabs {
         }
     }
 
+    /// The window has a core (again): it hears every tab's facts, one that shows nothing new too.
+    pub fn link_up(&mut self, cx: &mut Context<Self>) {
+        for tab in self.tabs.values() {
+            tab.update(cx, |tab, cx| tab.link_up(cx));
+        }
+    }
+
     /// The core's word on whether the tab's program is on its socket (`tab.live.app_connected`),
     /// with every state it sends.
     pub fn set_connected(&mut self, tab_id: u64, connected: bool, cx: &mut Context<Self>) {

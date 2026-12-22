@@ -254,7 +254,7 @@ impl CodeEditorView {
             SyncEvent::Remote | SyncEvent::Opened => self.take_remote(window, cx),
             SyncEvent::Failed(why) => self.note = Some(why.clone().into()),
             SyncEvent::Saved => self.note = None,
-            SyncEvent::Conflict | SyncEvent::Compared { .. } | SyncEvent::Refused(_) | SyncEvent::Closed => {}
+            SyncEvent::SaveOver { .. } | SyncEvent::Conflict | SyncEvent::Compared { .. } | SyncEvent::Refused(_) | SyncEvent::Closed => {}
         }
         cx.notify();
     }
@@ -305,13 +305,14 @@ impl CodeEditorView {
     // ---- commands ----
 
     /// While an input method composes, its text is not the user's yet: the save waits for the end.
-    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Its number, when it is asked for now ([`DocSync::save_op`](crate::doc_sync::DocSync::save_op)).
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<u64> {
         if self.editor.read(cx).is_composing() {
             self.save_after = true;
-            return;
+            return None;
         }
         self.absorb(None, window, cx);
-        self.doc.update(cx, |d, cx| d.act(cx, |s| s.save()));
+        self.doc.update(cx, |d, cx| d.act(cx, |s| s.save_op()))
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
@@ -489,7 +490,9 @@ impl Render for CodeEditorView {
                 this.close_goto_bar(window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
+        .on_action(cx.listener(|this, _: &Save, window, cx| {
+            this.save(window, cx);
+        }))
         .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(false, cx)))
         .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(true, cx)))
         .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_goto_bar(window, cx)))

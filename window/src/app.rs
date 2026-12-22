@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
@@ -23,12 +24,16 @@ use deckhand_wire::result::CommandResult;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Theme, ThemeMode, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, AsyncApp, Bounds, Context, Entity, FocusHandle, HeadlessAppContext, Role, SharedString, WeakEntity, Window, WindowBounds, WindowOptions, div, px, rgb, size};
+use gpui_kit::{AnyView, App, AsyncApp, Bounds, Context, Entity, FocusHandle, HeadlessAppContext, Role, SharedString, WeakEntity, Window, WindowBounds, WindowOptions, div, px, rgb, size};
 use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
+use crate::surfaces::{self, CoreLink, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+
+/// What apps are told the screen shows a second at most: GPUI does not say what it does.
+const DISPLAY_FPS: u32 = 60;
 
 const DEFAULT_SHOT_PATH: &str = "deckhand-shot.png";
 const SHOT_WIDTH_PX: f32 = 960.0;
@@ -220,10 +225,16 @@ pub struct DeckhandApp {
     last_result: Option<LastResult>,
     last_toast: Option<(String, bool)>,
     launch: Launch,
-    /// window.facts as they are now, and as this link's core has them
-    facts: WindowFacts,
-    facts_sent: Option<WindowFacts>,
+    /// `transport` as the surfaces have it, and window.facts
+    link: Rc<CoreLink>,
+    /// None: a picture's window (`deckhand shot`), which runs no tab
+    surfaces: Option<Entity<Surfaces>>,
+    /// the tab on screen (0: none), and its view
+    shown: u64,
+    pane: Option<AnyView>,
     quit_requested: bool,
+    /// the core process last connected to (hello's `core`)
+    core_id: String,
     focus_handle: FocusHandle,
 }
 
@@ -239,7 +250,7 @@ impl WindowHost for DeckhandApp {
 
     fn viewed_from(&mut self, machine: &str, browser: bool) {
         let who = if machine.is_empty() { "another machine" } else { machine };
-        self.transport = None;
+        self.set_transport(None);
         self.connection = ConnectionState::ViewedElsewhere(if browser { format!("Viewed in a browser ({who})") } else { format!("Viewed from {who}") });
     }
 }
@@ -249,6 +260,8 @@ impl DeckhandApp {
         cx.observe_window_activation(window, Self::window_changed).detach();
         cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
         cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
+        let link = Rc::new(CoreLink::default());
+        link.set_facts(|f| *f = window_facts(window));
         Self {
             connection: ConnectionState::Connecting("Connecting to Deckhand background core...".into()),
             transport: None,
@@ -260,23 +273,68 @@ impl DeckhandApp {
             last_result: None,
             last_toast: None,
             launch,
-            facts: window_facts(window),
-            facts_sent: None,
+            link,
+            surfaces: None,
+            shown: 0,
+            pane: None,
             quit_requested: false,
+            core_id: String::new(),
             focus_handle: cx.focus_handle(),
         }
     }
 
+    /// From now on the window shows its tabs.
+    fn start_surfaces(&mut self, options: SurfacesOptions, window: &mut Window, cx: &mut Context<Self>) {
+        let surfaces = cx.new(|cx| Surfaces::new(self.link.clone(), options, cx));
+        cx.observe_in(&surfaces, window, |this, _, window, cx| this.show_active(window, cx)).detach();
+        cx.subscribe(&surfaces, |this, _, event, cx| {
+            if let SurfacesEvent::Toast(text) = event {
+                this.last_toast = Some((text.clone(), true));
+                cx.notify();
+            }
+        })
+        .detach();
+        self.surfaces = Some(surfaces);
+    }
+
+    /// The tab with the user's focus is the one on screen, until the window has a shell.
+    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(surfaces) = self.surfaces.clone() else { return };
+        let tab = if window.is_visible() { surfaces.read(cx).active_tab() } else { 0 };
+        let pane = surfaces.update(cx, |s, cx| s.mount(tab, window, cx));
+        if self.shown != tab {
+            let was = std::mem::replace(&mut self.shown, tab);
+            surfaces.update(cx, |s, cx| {
+                s.set_visible(was, false, cx);
+                s.set_visible(tab, true, cx);
+            });
+            if let Some(focus) = surfaces.read(cx).focus_handle(tab, cx) {
+                window.focus(&focus, cx);
+            }
+        }
+        if self.pane != pane {
+            self.pane = pane;
+            cx.notify();
+        }
+    }
+
+    fn set_transport(&mut self, transport: Option<Arc<Transport>>) {
+        self.link.connect(transport.clone());
+        self.transport = transport;
+    }
+
     fn on_connected(&mut self, info: CoreInfo, transport: Arc<Transport>, cx: &mut Context<Self>) {
+        let same_core = !info.core_id.is_empty() && self.core_id == info.core_id;
+        self.core_id.clone_from(&info.core_id);
         self.connection = ConnectionState::Connected(info.clone());
-        self.transport = Some(transport.clone());
+        self.set_transport(Some(transport));
         if TEST_HOOKS {
             eprintln!("deckhand: connected core_version={} generation={} peer_pid={}", info.version, info.generation, info.peer_pid);
         }
-        // a new link's core has none of the window's facts
-        self.facts_sent = None;
-        self.facts.frames_device = metal_device_registry_id();
-        self.send_facts();
+        self.link.set_facts(|f| f.frames_device = metal_device_registry_id());
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, cx| s.on_link_up(same_core, cx));
+        }
         if let Launch::Add { dir, claude } = self.launch.clone()
             && let Some(id) = self.dispatch_command("add_project", &json!({"type": "add_project", "cwd": dir}).to_string(), true, cx)
         {
@@ -285,18 +343,22 @@ impl DeckhandApp {
         cx.notify();
     }
 
-    fn window_changed(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        self.facts = window_facts(window);
-        self.send_facts();
+    fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut facts = window_facts(window);
+        if let Some(surfaces) = &self.surfaces {
+            let theirs = surfaces.read(cx).window_facts(cx);
+            (facts.frames_service, facts.frames_device, facts.unsaved) = (theirs.frames_service, theirs.frames_device, theirs.unsaved);
+            surfaces.update(cx, |s, cx| s.set_display(DISPLAY_FPS, facts.scale, cx));
+        }
+        self.link.set_facts(|f| *f = facts);
+        self.show_active(window, cx);
     }
 
-    /// Sends window.facts when they are not what this link's core has.
-    fn send_facts(&mut self) {
-        if let Some(transport) = &self.transport
-            && self.facts_sent.as_ref() != Some(&self.facts)
-            && transport.send_json(&out::facts(&self.facts)).is_ok()
-        {
-            self.facts_sent = Some(self.facts.clone());
+    /// The core went, for now or for good. What the tabs hold stays.
+    fn link_lost(&mut self, cx: &mut Context<Self>) {
+        self.set_transport(None);
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.update(cx, |s, cx| s.on_link_lost(cx));
         }
     }
 
@@ -327,7 +389,7 @@ impl DeckhandApp {
     }
 
     fn on_reconnecting(&mut self, why: String, cx: &mut Context<Self>) {
-        self.transport = None;
+        self.link_lost(cx);
         // its answer went with the link: add_project finds the project if it was added
         if let Launch::Adding { dir, claude, .. } = &self.launch {
             self.launch = Launch::Add { dir: dir.clone(), claude: *claude };
@@ -337,7 +399,7 @@ impl DeckhandApp {
     }
 
     fn on_disconnected(&mut self, why: String, cx: &mut Context<Self>) {
-        self.transport = None;
+        self.link_lost(cx);
         self.connection = ConnectionState::Disconnected(why);
         cx.notify();
     }
@@ -346,15 +408,31 @@ impl DeckhandApp {
         let mut dirty = false;
 
         for frame in frames {
+            if frame.channel != JSON_CHANNEL
+                && let Some(surfaces) = &self.surfaces
+            {
+                surfaces.update(cx, |s, cx| s.on_frame(&frame, cx));
+            }
             if frame.channel != JSON_CHANNEL || frame.kind != Kind::Data as u8 {
                 continue;
             }
             let Ok(text) = std::str::from_utf8(&frame.payload) else {
                 continue;
             };
-            let Ok(msg) = CoreMsg::parse(text) else {
-                continue;
+            let msg = match CoreMsg::parse(text) {
+                Ok(msg) => msg,
+                Err(why) => {
+                    if let Some(surfaces) = &self.surfaces {
+                        surfaces.read(cx).on_unreadable(text, &why);
+                    }
+                    continue;
+                }
             };
+            if let Some(surfaces) = &self.surfaces
+                && surfaces.update(cx, |s, cx| s.handle_core_msg(&msg, cx))
+            {
+                continue;
+            }
             match msg {
                 CoreMsg::ViewFull { rev, views } => {
                     let changed = self.view_store.apply(true, rev, &views);
@@ -395,13 +473,17 @@ impl DeckhandApp {
                 }
                 CoreMsg::WindowRequest { id, request } => {
                     let transport = self.transport.clone(); // viewed_from lets it go
-                    let reply = run_request(self, &request);
+                    let surface = self.surfaces.clone().and_then(|s| s.update(cx, |s, cx| s.window_request(&request, cx)));
+                    let reply = surface.unwrap_or_else(|| run_request(self, &request));
                     if !id.is_empty()
                         && let Some(t) = transport
                     {
                         let _ = t.send_json(&out::reply(&id, &reply));
                     }
-                    dirty |= request.op == WindowOp::ViewedFrom;
+                    if request.op == WindowOp::ViewedFrom {
+                        self.link_lost(cx);
+                        dirty = true;
+                    }
                 }
                 CoreMsg::State { .. }
                 | CoreMsg::ConfirmationParked { .. }
@@ -465,7 +547,8 @@ impl Render for DeckhandApp {
             ConnectionState::Detached(source) => ("SNAPSHOT", rgb(0x88c0d0), source.clone()),
         };
 
-        let metal_label = if self.facts.frames_device != 0 { format!("gpui-fast 0.1.24 · Metal GPU 0x{:x}", self.facts.frames_device) } else { "gpui-fast 0.1.24 · Metal".to_string() };
+        let device = self.link.facts().frames_device;
+        let metal_label = if device != 0 { format!("gpui-fast 0.1.24 · Metal GPU 0x{device:x}") } else { "gpui-fast 0.1.24 · Metal".to_string() };
         let host_label = if self.snapshot.host_name.is_empty() { "local".to_string() } else { self.snapshot.host_name.clone() };
         let theme_label = if self.snapshot.theme.is_empty() { "default".to_string() } else { self.snapshot.theme.clone() };
         let sidebar_state = if self.snapshot.left_open { "open" } else { "collapsed" };
@@ -478,40 +561,8 @@ impl Render for DeckhandApp {
 
         let ws_preview = if self.snapshot.workspace_names.is_empty() { "No workspaces loaded yet".to_string() } else { self.snapshot.workspace_names.join(" · ") };
 
-        div()
-            .id("deckhand-root")
-            .track_focus(&self.focus_handle)
-            .role(Role::Main)
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(0x11141a))
-            .text_color(rgb(0xe6edf5))
-            .p(px(24.0))
+        let dashboard = v_flex()
             .gap(px(16.0))
-            // Header
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .pb(px(12.0))
-                    .border_b_1()
-                    .border_color(rgb(0x252c38))
-                    .child(
-                        div().flex().flex_col().gap(px(4.0)).child(div().text_xl().text_color(rgb(0xf4f7fb)).child("Deckhand 2.0")).child(div().text_sm().text_color(rgb(0x8e9bae)).child(metal_label)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(div().px(px(10.0)).py(px(4.0)).rounded(px(6.0)).bg(rgb(0x1b212c)).text_color(status_color).text_sm().child(status_badge))
-                            .child(div().text_sm().text_color(rgb(0xa7b3c5)).child(core_detail)),
-                    ),
-            )
             // Live ViewStore Metrics Grid
             .child(
                 div()
@@ -551,7 +602,47 @@ impl Render for DeckhandApp {
                     .child(div().text_sm().text_color(rgb(0x9aa7ba)).child(format!("Last command: {command_line}")))
                     .child(div().text_sm().text_color(rgb(0xc8d4e3)).child(format!("Last result:  {result_line}")))
                     .when_some(self.last_toast.clone(), |el, (text, is_err)| el.child(div().text_sm().text_color(if is_err { rgb(0xbf616a) } else { rgb(0x88c0d0) }).child(format!("Toast: {text}")))),
+            );
+
+        div()
+            .id("deckhand-root")
+            .track_focus(&self.focus_handle)
+            .role(Role::Main)
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(0x11141a))
+            .text_color(rgb(0xe6edf5))
+            .p(px(24.0))
+            .gap(px(16.0))
+            // Header
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pb(px(12.0))
+                    .border_b_1()
+                    .border_color(rgb(0x252c38))
+                    .child(
+                        div().flex().flex_col().gap(px(4.0)).child(div().text_xl().text_color(rgb(0xf4f7fb)).child("Deckhand 2.0")).child(div().text_sm().text_color(rgb(0x8e9bae)).child(metal_label)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().px(px(10.0)).py(px(4.0)).rounded(px(6.0)).bg(rgb(0x1b212c)).text_color(status_color).text_sm().child(status_badge))
+                            .child(div().text_sm().text_color(rgb(0xa7b3c5)).child(core_detail)),
+                    ),
             )
+            .when_some(self.pane.clone(), |el, pane| {
+                let note = self.last_toast.clone().map(|(text, _)| text).or_else(|| Some(self.surfaces.as_ref()?.read(cx).diff_note(self.shown)?.to_string()));
+                el.when_some(note, |el, note| el.child(div().text_sm().text_color(rgb(0x88c0d0)).child(note))).child(div().flex_1().min_h_0().w_full().overflow_hidden().child(pane))
+            })
+            .when(self.pane.is_none(), |el| el.child(dashboard))
     }
 }
 
@@ -588,17 +679,6 @@ fn format_command_result(result: &CommandResult) -> String {
     }
 }
 
-fn metal_device_registry_id() -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        gpui_platform_apple::deckhand_metal::metal_handles().map_or(0, |h| h.device_registry_id)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        0
-    }
-}
-
 /// What only the window knows (client_facts, client_layout_facts in src/client*.odin). The whole
 /// content is the panes' area until this window has a sidebar.
 fn window_facts(window: &Window) -> WindowFacts {
@@ -631,7 +711,7 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
     let launch = Launch::from_args(app_args);
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx: &mut App| {
         gpui_kit::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
+        surfaces::init(cx);
 
         let bounds = Bounds::centered(None, size(px(SHOT_WIDTH_PX), px(SHOT_HEIGHT_PX)), cx);
         let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: true, show: true, ..Default::default() };
@@ -640,7 +720,13 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         let queue = BridgeQueue::new();
         #[cfg(unix)]
         quit_with_last_window(queue.clone(), cx);
-        let opening = gpui_kit::open_window(opts, cx, |window, cx| cx.new(|cx| DeckhandApp::new(launch, window, cx)));
+        let opening = gpui_kit::open_window(opts, cx, |window, cx| {
+            cx.new(|cx| {
+                let mut app = DeckhandApp::new(launch, window, cx);
+                app.start_surfaces(SurfacesOptions::of_this_user((DISPLAY_FPS, window.scale_factor()), (SHOT_WIDTH_PX, SHOT_HEIGHT_PX)), window, cx);
+                app
+            })
+        });
         cx.spawn(async move |cx| {
             let view = match opening.await {
                 Ok((_window, view)) => view,
@@ -714,7 +800,7 @@ pub fn run_shot(out: Option<String>, attach: bool, gui: bool) -> i32 {
     }
 }
 
-fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+pub(crate) fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
     use std::future::Future as _;
     let mut task = std::pin::pin!(task);
     match task.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
@@ -1729,6 +1815,49 @@ mod link_tests {
         // a new link's core has none of them
         let link = AppLink::connect(&mut cx, &view);
         assert_eq!(facts(link.sent()).iter().map(seen).collect::<Vec<_>>(), [(true, 1.0, 1.0, [500.0, 250.0, 1.0])]);
+    }
+
+    // What the core says is in front is on screen, takes the keyboard, and gives both up when the
+    // window is hidden; the next link asks for everything again.
+    #[test]
+    fn the_active_tab_is_on_screen() {
+        let (mut cx, handle, view) = open_app(Launch::None);
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::surfaces::tests::options(dir.path());
+        cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.start_surfaces(options, window, cx))).unwrap();
+        let link = AppLink::connect(&mut cx, &view);
+        let types = |sent: &[Value]| sent.iter().map(|m| m["type"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(types(&link.sent()), ["window.facts", "state.subscribe"]);
+        let state = |active: u64| {
+            let sessions = json!({"open_sessions": [{"id": 1, "active_tab": active}], "current_session": 1});
+            json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": [{"id": 7, "kind": {"shell_tab": {}}}, {"id": 8, "kind": {"pi_tab": {}}}]}}).to_string()
+        };
+        let attaches = |cx: &mut HeadlessAppContext, link: &AppLink| {
+            cx.run_until_parked();
+            link.sent().iter().filter(|m| m["type"] == "term.attach").map(|m| m["tab_id"].as_u64().unwrap()).collect::<Vec<_>>()
+        };
+        hear(&mut cx, &view, &[&state(7)]);
+        assert_eq!(attaches(&mut cx, &link), [7]);
+        hear(&mut cx, &view, &[&state(8)]);
+        assert_eq!(attaches(&mut cx, &link), [8]);
+        let surfaces = cx.read_entity(&view, |v, _| {
+            assert!(v.shown == 8 && v.pane.is_some());
+            v.surfaces.clone().unwrap()
+        });
+        assert!(cx.update_window(handle, |_, window, cx| surfaces.read(cx).focus_handle(8, cx).unwrap().is_focused(window)).unwrap());
+
+        cx.simulate_window_visibility_change(handle, WindowVisibility::Hidden);
+        assert_eq!(cx.read_entity(&view, |v, _| (v.shown, v.pane.is_some())), (0, false));
+        cx.simulate_window_visibility_change(handle, WindowVisibility::Visible);
+        assert_eq!(cx.read_entity(&view, |v, _| (v.shown, v.pane.is_some())), (8, true));
+
+        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        let link = AppLink::connect(&mut cx, &view);
+        let sent = types(&link.sent());
+        assert_eq!(sent[..2], ["window.facts", "state.subscribe"], "{sent:?}");
+        assert!(sent[2..].iter().all(|t| t == "term.attach") && sent.len() > 2, "{sent:?}");
+        hear(&mut cx, &view, &[r#"{"type":"tab_host.call","id":"h1","command":{}}"#]);
+        assert_eq!(types(&link.sent()), ["finished"], "unreadable, and answered");
     }
 
     // The last window's close lets the view go, ends the link (the core sees it) and the thread.

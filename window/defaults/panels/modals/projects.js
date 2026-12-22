@@ -4,10 +4,9 @@
 import { Badge, Button, Icon, IconButton, InputState, OverlayState, SegmentedControl, Stack, StatusPill } from "deckhand-ui";
 import { store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
-import { HARNESSES, isTab, launch } from "../overlays/model.js";
 import { browse, inner, lookAt, send, startIn } from "../sidebar/act.js";
 import { Prompt } from "../sidebar/dialogs.js";
-import { hideRow, newProject, pin, placement, renameProject } from "../sidebar/menus.js";
+import { hideRow, newProject, pin, renameProject, starts } from "../sidebar/menus.js";
 import { ago, branchOf, gitNotes, harness, placesOf, projectRows, savedId, savedSessions } from "../sidebar/model.js";
 import { body, buttons, detail, empty, frame, group, header, inside, more, railNote, railRow, railTitle, row, split, toolbar } from "./chrome.js";
 import { focusOn, note, sessionRow, words } from "./parts.js";
@@ -131,17 +130,6 @@ export class Projects {
     );
   }
 
-  /** What starts here with one click: the command for each agent that can. @returns {[string, string, string, any][]} */
-  starts(project) {
-    if (project.machine) {
-      const here = this.machineOf(project)?.harnesses ?? {};
-      return HARNESSES.filter(([id]) => (id === "pi" || id === "claude") && here[id] !== false).map(([id, label, icon]) => [id, label, icon, { type: id === "pi" ? "new_chat" : "new_claude_session", ...placement(project) }]);
-    }
-    const state = store.getState();
-    const there = new Set((this.state.value.harnesses ?? []).filter((one) => one.installed).map((one) => one.id));
-    return HARNESSES.filter(([id]) => !isTab(id) && there.has(id)).map(([id, label, icon]) => [id, label, icon, launch(state, project.id, id, "")]);
-  }
-
   close = () => this.host.end("projects");
 
   detail({ project, dock, name, sessions }) {
@@ -151,7 +139,7 @@ export class Projects {
     const others = checkouts.filter((one) => one !== own && !one.bare);
     const saved = savedSessions(history.filter((s) => s.project_id === project.id), { places: placesOf(items, docks), query: "", pinned: false, hidden: false });
     const [machine, reachable] = [this.machineOf(project), this.reachable(project)];
-    const starts = this.starts(project);
+    const agents = starts(project);
     const tool = (id, icon, label, act) => Button.new(`projects-${id}`).label(label).icon(icon).size("sm").on_click((_, cx) => act(cx));
     return detail(
       header(
@@ -167,8 +155,8 @@ export class Projects {
         !!own && note(words(branchOf(own), ...gitNotes(own))),
       ),
       body("projects-detail", [
-        starts.length > 0 &&
-          group("Start an agent here", 0, inside(buttons(starts.map(([id, label, icon, request]) => Button.new(`projects-start-${id}`).label(label).icon(icon).size("sm").disabled(!reachable || !request || !this.may(request.type)).on_click(() => this.go(request)))))),
+        agents.length > 0 &&
+          group("Start an agent here", 0, inside(buttons(agents.map(([id, label, icon, request]) => Button.new(`projects-start-${id}`).label(label).icon(icon).size("sm").disabled(!reachable || !request || !this.may(request.type)).on_click(() => this.go(request)))))),
         sessions.length > 0 && group("Open sessions", sessions.length, sessions.map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.shown_at)), verb: "Focus", online: reachable, selected: s.id === current, go: () => this.go(focusOn(s.id)) }))),
         others.length > 0 && group("Worktrees", others.length, others.map((one) => this.checkoutRow(project, one))),
         saved.length > 0 &&
@@ -192,7 +180,7 @@ export class Projects {
   }
 
   /** On another machine only pi starts from here: what to start is not asked there. */
-  remote = (project) => this.starts(project).find(([id]) => id === "pi")?.[3];
+  remote = (project) => starts(project).find(([id]) => id === "pi")?.[3];
   startable = (project) => this.reachable(project) && (!project.machine || !!this.remote(project));
 
   start(project) {

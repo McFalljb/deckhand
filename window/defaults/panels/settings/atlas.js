@@ -39,6 +39,7 @@ const jobs = (v) => [
 /** The projects whose memory is read together with a project's: the core has them only for the one on screen. */
 export function memoryLinks(v, id) {
   const { id: here, name } = v.planTarget;
+  if (here !== v.current.id) return group(`Memory linked with ${name}`, "", spot(id, said(`Open a session of ${name} to link its memory with other projects.`)));
   const linked = v.s.memory_projects ?? [];
   return group(
     here > 0 ? `Memory linked with ${name}` : "Linked memory",

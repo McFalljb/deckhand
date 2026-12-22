@@ -1,11 +1,11 @@
 // What is in front: the document, or the session with what its agents ask and run.
 
 import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRow, Row, Stack, StatusPill, Switch, Text } from "deckhand-ui";
-import { run, setUi, toast } from "deckhand";
+import { run } from "deckhand";
 import { meter } from "./meter.js";
 import {
-  ENDS, actionsOf, badgeText, crewCount, crewFacts, crewOf, crewState, elapsedOf, entriesOf, factsOf, fillTone, harnessIcon, harnessName, inFront, isDone, metaOf, nameOf, panelKind, panelTitle, panesOf,
-  processName, rowTone, shellFacts, shellsOf,
+  ENDS, actionsOf, badgeText, crewCount, crewFacts, crewOf, crewState, elapsedOf, entriesOf, factsOf, fillTone, harnessIcon, inFront, isDone, metaOf, nameOf, panelKind, panelTitle, panesOf,
+  rowTone, shellFacts, shellsOf,
 } from "./model.js";
 import { modPane } from "./mods.js";
 
@@ -26,45 +26,19 @@ export function sessionTab(view, cx) {
   const agents = !session || session.offline ? [] : view.agents.value;
   // over a file of the project's the workers of its agents are out of place
   const panels = doc && !doc.own ? [] : inFront(agents, session?.tab).flatMap((agent) => (agent.panels ?? []).map((panel) => ({ agent, panel, kind: panelKind(panel) })));
-  return Stack.new()
-    .spacing("lg")
-    .inset("md")
-    .children(session ? [heading(view, session)] : [])
-    .children(doc ? document(view, doc) : [])
-    .children(questions(view, agents))
-    .children(KINDS.flatMap((kind) => panels.filter((one) => one.kind === kind).map(({ agent, panel }) => GROUPS[kind](view, cx, agent, panel))))
-    .children(outline(view))
-    .children(doc ? tools(view) : [])
-    .children(session?.dock ? [dock(view, session.dock)] : [])
-    .children(session?.handoff?.length > 0 ? [handoff(view, session.handoff)] : [])
-    .children(panesOf(view.mods.value ?? []).map((pane) => modPane(view, pane)))
-    .children(session ? [view.group("details", "Details", null, details(view, session))] : []);
-}
-
-function heading(view, session) {
-  const local = session.machine === "" && session.cwd !== "";
-  // a session is read once each of its unread tabs is, and unread by the tab on screen
-  const unseen = view.unseen.value ?? [];
-  const read = unseen.length > 0;
-  const mark = () => (read ? unseen : [session.tab]).forEach((tab_id) => void view.send({ type: "set_unread", tab_id, unread: !read }));
-  const act = (id, icon, label, on_click) => IconButton.new(id, icon, label).size("sm").variant("ghost").on_click(on_click);
-  // ("tree" is the Explorer over the session's own panes: panels/ide/model.js)
-  const files = () => setUi(view.ide.value ? { ide_open: false } : { ide_open: true, ide_tab: "tree" });
-  return Stack.new()
-    .spacing("xs")
-    .child(
-      Row.new()
-        .spacing("xxs")
-        .child(Text.new(session.title).weight("medium").flex_1().min_w_0())
-        .child(act("session-ide", "file-text", view.ide.value ? "Close the files" : "Show the files", files).selected(view.ide.value === true).disabled(!local))
-        .child(act("session-copy", "copy", "Copy the folder's path", (_, cx) => {
-          cx.write_to_clipboard(session.cwd);
-          toast("Path copied", "success");
-        }).disabled(session.cwd === ""))
-        .child(act("session-reveal", "folder-open", "Show the folder in Finder", () => void view.send({ type: "reveal_in_finder", path: session.cwd })).disabled(!local))
-        .child(act("session-read", read ? "check" : "bell", read ? "Mark read" : "Mark unread", mark).disabled(!read && !session.marks)),
-    )
-    .when(session.offline, (el) => el.child(Text.new(`${session.machine} is offline. Connect it again to see what runs now.`).size("sm").ink("muted").wrap()));
+  const parts = [
+    ...(session?.offline ? [Text.new(`${session.machine} is offline. Connect it again to see what runs now.`).size("sm").ink("muted").wrap()] : []),
+    ...(doc ? document(view, doc) : []),
+    ...questions(view, agents),
+    ...KINDS.flatMap((kind) => panels.filter((one) => one.kind === kind).map(({ agent, panel }) => GROUPS[kind](view, cx, agent, panel))),
+    ...outline(view),
+    ...(doc ? tools(view) : []),
+    ...(session?.dock ? [dock(view, session.dock)] : []),
+    ...(session?.handoff?.length > 0 ? [handoff(view, session.handoff)] : []),
+    ...panesOf(view.mods.value ?? []).map((pane) => modPane(view, pane)),
+  ];
+  const quiet = Text.new("Todos, subagents and action items of this session show up here.").size("sm").ink("muted").wrap();
+  return Stack.new().spacing("lg").inset("md").children(parts.length > 0 ? parts : [quiet]);
 }
 
 // ---- a document ----
@@ -122,24 +96,6 @@ function tools(view) {
       Row.new().child(Button.new("tools-manage").label("Project tools…").size("sm").variant("ghost").on_click(() => run("show_tools"))),
     ]),
   ];
-}
-
-function details(view, session) {
-  /** @type {[string, string, boolean?][]} */
-  const facts = [
-    ["Harness", session.harness && harnessName(session.harness)],
-    ["Model", session.model],
-    ["Version", session.version, true],
-    ["Project", session.project],
-    [session.worktree ? "Worktree" : "Branch", session.branch, true],
-    ["Folder", session.cwd, true],
-    ["Machine", session.machine],
-    ["Tabs", String(session.tabs)],
-    ["Active tab", session.tab_title],
-    ["Process", processName(session.process)],
-  ];
-  const rows = facts.filter(([, value]) => value).map(([key, value, mono]) => KeyValueRow.new(key, value).mono(mono === true));
-  return session.peer ? [...rows, muteSwitch(view, session.tab, session.muted)] : rows;
 }
 
 /** Whether other agents may write to a tab. */

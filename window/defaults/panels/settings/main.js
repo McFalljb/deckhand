@@ -11,6 +11,7 @@ import {
 } from "deckhand-ui";
 import { command, setUi, store, toast, watch } from "deckhand";
 import { body, detail, frame, header, railRow, railTitle, split } from "../modals/chrome.js";
+import { browseButton } from "../modals/folder.js";
 import { alerts } from "./alerts.js";
 import { appearance, layout, measured } from "./appearance.js";
 import { atlas } from "./atlas.js";
@@ -28,7 +29,7 @@ import { web } from "./web.js";
 
 /** @typedef {import("deckhand").Command} Command */
 /** @typedef {Record<string, string>} Values */
-/** A field of a form. Of `many`, several of `options` can be ticked: its value is theirs, a line to each. @typedef {{ key: string, label: string, hint?: string, value?: string, kind?: "text" | "choice" | "area" | "many", options?: string[][], optional?: boolean, when?: (values: Values) => boolean }} Field */
+/** A field of a form. `folder`: its text is a folder of this Mac, which can be chosen too. Of `many`, several of `options` can be ticked: its value is theirs, a line to each. @typedef {{ key: string, label: string, hint?: string, value?: string, kind?: "text" | "choice" | "area" | "many", options?: string[][], optional?: boolean, folder?: boolean, when?: (values: Values) => boolean }} Field */
 /** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], check?: (values: Values) => string, warn?: (values: Values) => string, then?: (data: any, cx: any) => void }} Form */
 /** @typedef {{ title: string, message: string, label: string, command: Command | Command[], then?: (data: any, cx: any) => void }} Question */
 
@@ -147,6 +148,10 @@ export default class Settings extends View {
     this.search = InputState.new("Search settings");
     this.search.on("change", (_, cx) => cx.notify());
     this.search.on("submit", (_, cx) => this.jump(cx));
+    /** The project chosen in the list of Project Settings; 0 is the one on screen. */
+    this.picked = 0;
+    this.projectSearch = InputState.new("Find a project");
+    this.projectSearch.on("change", (_, cx) => cx.notify());
     this.sought = ""; // the setting that is marked, for a search or a link led to it
     this.visits = 0; // a page that is gone to is shown from its top
     this.harness = ""; // of Harnesses, or "rules"
@@ -260,8 +265,14 @@ export default class Settings extends View {
     return this.listed.project === this.project ? this.listed.catalog : null;
   }
 
-  /** The project whose instructions come with the shared ones; its id is 0 when there is none. */
+  /** The project a page is about: the one chosen in Project Settings, else the one on screen. Its id is 0 when there is none. */
   get planTarget() {
+    const chosen = this.page === "project" && this.projectOf(this.picked);
+    return chosen ? { id: chosen.id, name: chosen.name, workspace: chosen.cwd } : this.current;
+  }
+
+  /** The project on screen: of its files and its memory the core tells, of another one's it does not. */
+  get current() {
     const { id = 0, label = "", workspace = "" } = this.focusProject.value ?? {};
     return { id, name: label, workspace };
   }
@@ -365,8 +376,9 @@ export default class Settings extends View {
   closed() {
     this.ended();
     this.clock?.cancel();
-    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", tracing: "", traced: null, comparing: false, compared: null, form: null, question: null, pages: {} });
+    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", tracing: "", traced: null, comparing: false, compared: null, form: null, question: null, pages: {}, picked: 0 });
     this.search.set_value("");
+    this.projectSearch.set_value("");
     this.finder.set_value("");
     const now = store.getState();
     const pending = now.ui?.settings_pending === true;
@@ -399,7 +411,8 @@ export default class Settings extends View {
     const place = placeFor(target);
     if (!place) return;
     const { page, tab } = place;
-    Object.assign(this, { page, sought: target, unfolded: "", pages: {}, visits: this.visits + 1 });
+    // the way to a project's settings is by its files, which nobody looked for: the page is shown from its top
+    Object.assign(this, { page, sought: target === "project_files" ? "" : target, unfolded: "", pages: {}, visits: this.visits + 1, picked: 0 });
     if (page === "harnesses" && tab) this.harness = String(tab);
     else if (tab !== undefined) this.tab = tab;
     else if (page === "tools" && target === "tools") this.tab = 0;
@@ -431,6 +444,13 @@ export default class Settings extends View {
     if (page === "tools" || page === "safety") this.offerScopes(s);
     this.refresh();
     cx.notify();
+  }
+
+  /** Shows the settings of another project. */
+  pickProject(id, cx) {
+    this.picked = id;
+    Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1 });
+    this.show("project", cx);
   }
 
   /** Shows another part of the page. */
@@ -692,14 +712,15 @@ export default class Settings extends View {
     return options.length > 8 ? ScrollArea.new(`ticks-${key}`).h(160).child(Stack.new().spacing("xs").children(boxes)) : Row.new().spacing("md").flex_wrap().children(boxes);
   }
 
-  field({ key, label, hint, kind, options, state }) {
+  field({ key, label, hint, kind, options, state, folder }) {
+    const { form } = this;
     const control =
       kind === "many" ? this.ticks({ key, options, state }) :
       kind === "choice" ? Select.new(state).label(label).size("lg").on_change((_, cx) => void this.typed(cx)) : kind === "area" ? CodeEditor.new(state).label(label).height(300) : Input.new(state).label(label).size("lg");
     return Stack.new()
       .spacing("xs")
       .child(Text.new(label).weight("medium"))
-      .child(control)
+      .child(folder ? Row.new().spacing("sm").child(control.flex_1().min_w_0()).child(browseButton(`browse-${key}`, (path) => this.form === form && state.set_value(path))) : control)
       .when(Boolean(hint), (it) => it.child(Text.new(hint).size("sm").ink("muted").wrap()));
   }
 
@@ -727,6 +748,17 @@ export default class Settings extends View {
           .danger()
           .on_confirm((cx) => void this.do(cx, question.command, question.then)),
     ].filter(Boolean);
+  }
+
+  /** The projects, each with settings of its own, and the way to those of every project. */
+  projectRail(shell) {
+    const query = this.projectSearch.value().trim().toLowerCase();
+    const all = this.localProjects().toSorted((a, b) => nameOf(a).localeCompare(nameOf(b)));
+    const found = all.filter((project) => `${nameOf(project)}\n${project.cwd ?? ""}`.toLowerCase().includes(query));
+    const entry = (project) =>
+      railRow({ icon: "folder", name: nameOf(project), selected: project.id === this.planTarget.id, go: (cx) => this.pickProject(project.id, cx) }, project.id === this.current.id && Badge.new("On screen"));
+    const every = railRow({ icon: "arrow-left", name: "All settings", go: (cx) => this.show(PAGES[0][0], cx) });
+    return [...(query ? [] : [every, railTitle("Projects")]), ...found.map(entry)].reduce((shell, part) => shell.row(part), shell);
   }
 
   /** The pages in their groups, or what the search finds. */
@@ -791,17 +823,21 @@ export default class Settings extends View {
         Boolean(back) && button("settings-return", `Return to ${back}`, () => this.shell.close(), { variant: "ghost", icon: "arrow-left" }),
       ),
       // by the visit: what is gone to is seen from its top
-      body(`settings-page-${this.visits}`, drawn, "xl"),
+      body(`settings-${page}-${this.visits}`, drawn, "xl"),
     );
   }
 
   render() {
     if (!this.shell.is_open()) return div().hidden();
+    const list =
+      this.page === "project"
+        ? this.projectRail(split("settings-projects", this.projectSearch)).empty_list("No matching projects", "Try another part of its name or folder.")
+        : this.rail(split("settings", this.search)).empty_list("No matching settings", "Try another word, or the name of an agent.");
     return Stack.new()
       .child(
         frame(this.shell, "Settings", "settings")
           .on_close(() => void this.closed())
-          .child(this.rail(split("settings", this.search)).empty_list("No matching settings", "Try another word, or the name of an agent.").detail(this.detail())),
+          .child(list.detail(this.detail())),
       )
       .children(this.overlays());
   }

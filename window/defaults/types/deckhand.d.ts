@@ -45,6 +45,13 @@ declare module "deckhand" {
   /** A passing message in the window's corner. Not for a mod. */
   export function toast(text: string, tone?: "neutral" | "accent" | "success" | "warning" | "danger" | "info"): void;
 
+  /**
+   * Opens the Mac's own folder chooser and gives the whole path of the folder, or `null` when the user
+   * chooses none. Only when the user asks for it: in the handler of a click, a key or a submit, before its
+   * first `await`. There is one at a time. Not for a mod.
+   */
+  export function pickFolder(): Promise<string | null>;
+
   /** Times in milliseconds: the last one, and what the last 128 were. `count` and `slow_count` are of all since the window opened. */
   export interface PerfStats {
     readonly p50_ms: number;

@@ -116,6 +116,30 @@ export function shownSessions({ open, places, machines, enabled, query, running,
   );
 }
 
+/** What a list can be narrowed to, in the words of its filter. @type {[("attention" | "running" | "waiting" | "pinned"), string][]} */
+export const FILTERS = [["attention", "Needs you"], ["running", "Running"], ["waiting", "Waiting"], ["pinned", "Pinned"]];
+export const NO_FILTER = Object.freeze({ attention: false, running: false, waiting: false, pinned: false, hidden: false });
+export const isNarrowed = (filter) => FILTERS.some(([id]) => filter[id]);
+
+/** What a filter is set to, in short; nothing while it leaves everything. */
+export function filterLabel(filter) {
+  const on = [...FILTERS.filter(([id]) => filter[id]).map(([, label]) => label), ...(filter.hidden ? ["Hidden too"] : [])];
+  return on.length > 1 ? `${on[0]} +${on.length - 1}` : (on[0] ?? "");
+}
+
+/** Whether the user is what a session waits for: the first of the core's ranks. */
+export const needsUser = (s) => (s.attention_rank ? s.attention_rank === 1 : isAsking(s) || !!s.error);
+
+/** Open sessions by the section they are in. One outside of any project is a chat. */
+export function kindsOf(open, places) {
+  const kinds = { sessions: [], chats: [], docks: [] };
+  for (const s of open) {
+    const place = places.get(s.project);
+    kinds[!place || place.chats ? "chats" : place.dock ? "docks" : "sessions"].push(s);
+  }
+  return kinds;
+}
+
 /** By the core's own ranks, which it sends for each order. */
 export const ranked = (sessions, by) => [...sessions].sort((a, b) => (a.sort_order?.[by] ?? a.id) - (b.sort_order?.[by] ?? b.id));
 const byPin = (a, b) => (a.pin_index ?? 0) - (b.pin_index ?? 0);
@@ -127,14 +151,12 @@ const RECENT = 5;
 
 /** @typedef {{ key: string, title: string, rows: any[], project?: any }} Group */
 
-/** Sessions by their project, or the Dry Docks' and the others'. `project`: whose heading it is, to act on. @returns {Group[]} */
+/** Sessions by their project, or in one group. `project`: whose heading it is, to act on. @returns {Group[]} */
 function groupsOf(rows, prefix, { sort, grouped, places }) {
   const groups = new Map();
   for (const s of ranked(rows, sort)) {
     const place = places.get(s.project);
-    const [key, title, project] = grouped
-      ? [place?.chats || !place ? "chats" : `project-${s.project}`, place?.name ?? "Chats", place?.chats ? undefined : place?.project]
-      : place?.dock ? ["docks", "Dry Docks"] : ["active", "Active"];
+    const [key, title, project] = grouped ? [`project-${s.project}`, place?.name ?? "Project", place?.project] : ["active", "Active"];
     if (!groups.has(key)) groups.set(key, { key: prefix + key, title, rows: [], project });
     groups.get(key).rows.push(s);
   }

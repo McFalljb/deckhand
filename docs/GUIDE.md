@@ -9,8 +9,8 @@ else without interrupting a turn.
 1. [Install Deckhand](#installing). In [Set up Deckhand](#the-first-run), choose a **Main folder**
    for notes, chats and jobs. This is **not** the repository you want the agent to work in.
    Check **Agents on this Mac** if you need to install an agent, then choose **Finish**.
-2. In the left sidebar (the **Bridge**), choose **New… → Add project…**. Pick your repository
-   or paste its full path. Adding a folder doesn't start an agent.
+2. In the left sidebar (the **Bridge**), choose **New… → Add project…**. **Browse…** to your
+   repository in the Mac's own folder chooser, or paste its full path. Adding a folder doesn't start an agent.
 3. Press **⇧⌘N** for **New session…**. Check the project, machine and agent (called a *harness*),
    choose an account if needed, then press Enter. Try asking: *Where are the tests for this
    project, and how do I run them? Don't change any files.*
@@ -754,7 +754,8 @@ conversations outside projects.
 ### Find a project or a conversation
 
 - **Add a folder.** Choose **New… → Add project…** or **+ Add project…** at the end of
-  **Projects**. Pick a folder or paste an absolute path and choose **Add project**. On the Mac,
+  **Projects**. Choose **Browse…** for the Mac's own folder chooser, which adds the folder you pick,
+  or paste an absolute path and choose **Add project**. On the Mac,
   recent folders and repositories found under the main folder, its projects directory and common code folders
   are also offered. Adding a project never starts an agent.
 - **Start fresh.** Search **Projects** by name, folder, branch or machine. Narrow with **Pinned**
@@ -1407,7 +1408,7 @@ Choose **Create Dry Dock** in the yard, **New… → New Dry Dock** or search fo
 from a saved **Template**. Press Esc to discard the draft. In a desktop browser, both buttons
 open a preview (“Opens a preview here · create and edit at your Mac · Studio” for a Mac named Studio).
 
-**Step 1.** Name the dock. Choose **Projects** or enter a full path in **Folders**. Each folder gets an
+**Step 1.** Name the dock. Choose **Projects**, or **Browse…** to a folder or enter its full path in **Folders**. Each folder gets an
 alias (its name inside the dock: letters, digits, `.`, `-` and `_`) and a connection method.
 Aliases must be unique even after trimming spaces and ignoring case. Fix any errors shown
 beside the folder before continuing.
@@ -1527,10 +1528,10 @@ your previous tab.
   for a regular tab or **Close session** on the main tab of any harness, including pi, Claude Code
   and Codex. Pinned tabs and Home’s main tab offer neither. Pi and Claude-kind tabs also offer
   **Restart session**. Press Esc or click outside to close the menu. A right click alone changes nothing.
-- **The New tab menu** (**+** in the tab strip, **New tab** on a phone) opens a **Shell**,
-  **Claude Code**, **Codex**, **Antigravity**, **Copilot**, **Browser**, **Changes**, **App tab…**,
-  **New pi session**, **Editor** or **Markdown** tab. Choose a shell or agent to type directly in
-  the new terminal. Esc closes the menu and returns focus to **+**.
+- **The New tab menu** (**+** in the tab strip) adds a **Shell**, **Browser**, **App…**,
+  **Changes**, **Editor…** or **Markdown…** tab to the session. Agents aren't in it: start one from
+  its project (the project's `⋯` menu, or **Projects**), from **Chats**, or with **New…**. On a phone,
+  **New shell** adds a shell to the session. Esc closes the menu.
 - **Reload and Restart to update.** The tab on screen shows **Reload** when a file its agent reads
   at start changed: for pi it reloads pi in place; for Claude Code, Codex and Copilot it restarts
   the running tabs of that kind on their conversations, after you confirm. A pi tab on an older Deckhand pi integration shows

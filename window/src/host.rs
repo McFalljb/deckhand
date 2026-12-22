@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
-use deckhand_shell::{HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
+use deckhand_shell::{Chosen, HostApi, Origin, REVIEW_MOD, Request, SurfaceHost, SurfaceKind, SurfaceMount};
 use deckhand_terminal::TermFont;
 use deckhand_wire::msg::out;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::view_store::{View, ViewStore};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, AnyView, App, Context, Entity, SharedString, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, AnyView, App, Context, Entity, PathPromptOptions, SharedString, WeakEntity, Window, div, px};
 use serde_json::{Value, json};
 
 use crate::app::DeckhandApp;
@@ -169,6 +169,18 @@ impl HostApi for Host {
         };
         let app = self.app.borrow().clone();
         cx.defer(move |cx| drop(app.update(cx, |app, cx| app.shell().read(cx).reply(id, &refused))));
+    }
+
+    fn pick_folder(&self, chosen: Chosen, cx: &mut App) {
+        let asked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn(async move |_| {
+            chosen(match asked.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err("the folder chooser did not open".into()),
+            });
+        })
+        .detach();
     }
 
     fn run_action(&self, action: &'static ActionSpec, origin: Origin, cx: &mut App) {

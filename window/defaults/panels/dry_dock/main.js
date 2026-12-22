@@ -6,6 +6,7 @@ import { View } from "gpui-kit";
 import { Badge, Button, ConfirmModal, Icon, IconButton, Input, InputState, OverlayState, Row, SearchInput, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
 import { body, detail, frame, group, header, inside, railNote, railRow, railTitle, row, split, toolbar } from "../modals/chrome.js";
+import { browseButton } from "../modals/folder.js";
 import { count, follow, inner, send } from "../sidebar/act.js";
 import { matches, placesOf, projectRows, statusOf, titleOf } from "../sidebar/model.js";
 
@@ -433,7 +434,16 @@ export default class DryDocks extends View {
         .spacing("sm")
         .child(Input.new(folder.alias).label("Name in the dock").invalid(problem !== "").flex_1().min_w_0())
         .child(IconButton.new(`drop-${id}`, "close", "Leave this folder out").on_click((_, cx) => drop(cx))),
-      Input.new(folder.source).label("Folder").prefix(Icon.new("folder").size("sm").ink("muted")),
+      Row.new()
+        .spacing("sm")
+        .child(Input.new(folder.source).label("Folder").prefix(Icon.new("folder").size("sm").ink("muted")).flex_1().min_w_0())
+        .child(
+          browseButton(`browse-${id}`, (path) => {
+            if (this.adding !== folder && !this.folders.includes(folder)) return; // it was left out meanwhile
+            folder.source.set_value(path);
+            if (text(folder.alias) === "") folder.alias.set_value(aliasOf(path.split("/").pop()));
+          }),
+        ),
       SegmentedControl.new(`method-${id}`, METHOD_NAMES)
         .index(METHODS.indexOf(method))
         .on_select((index, cx) => {

@@ -43,6 +43,8 @@ impl HostApi for Nobody {
     fn send(&self, _: u64, _: Request, _: &mut App) {}
 
     fn run_action(&self, _: &'static deckhand_kit::ActionSpec, _: Origin, _: &mut App) {}
+
+    fn pick_folder(&self, _: crate::Chosen, _: &mut App) {}
 }
 
 impl Shell {

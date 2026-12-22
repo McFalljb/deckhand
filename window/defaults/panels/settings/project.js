@@ -1,4 +1,4 @@
-// Project Settings: the project of the session on screen, and all it does otherwise than the others.
+// Project Settings: one project, the one on screen at first, and all it does otherwise than the others.
 
 import { EmptyState, Button } from "deckhand-ui";
 import { run } from "deckhand";
@@ -7,7 +7,7 @@ import { openFile } from "./files.js";
 import { projectChoices } from "./harnesses.js";
 import { projectFiles } from "./instructions.js";
 import { HARNESSES, facts, harnessName } from "./model.js";
-import { beside, button, group, hero, line, paged, parts, row, said, spot, wide } from "./parts.js";
+import { beside, button, group, hero, lead, line, paged, parts, row, said, spot, wide } from "./parts.js";
 import { activation, reading, why } from "./tools.js";
 
 /** The project's own files of the agents, from its folder. */
@@ -97,14 +97,14 @@ export function project(v) {
   const here = v.planTarget;
   if (!here.id) {
     return [
-      EmptyState.new("No project on screen")
+      EmptyState.new("Choose a project")
         .icon("folder-open")
-        .description("These are the settings of the project whose session is on screen. Open one of its sessions, or start one.")
+        .description("Choose a project on the left, or start a session in one.")
         .action(Button.new("project-new-session").label("New session…").on_click(() => {
           v.leave();
           run("new_session");
         })),
     ];
   }
-  return [start(v, here), harnesses(v, here), files(v, here), projectFiles(v, "project-instructions"), memoryLinks(v, "project-memory"), ...tools(v, here)];
+  return [lead(start(v, here)), harnesses(v, here), files(v, here), projectFiles(v, "project-instructions"), memoryLinks(v, "project-memory"), ...tools(v, here)];
 }

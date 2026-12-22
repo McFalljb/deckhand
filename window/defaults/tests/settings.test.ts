@@ -125,6 +125,8 @@ function overlay(self: () => any) {
 
 let notified = 0;
 let failed: any[] = [];
+/** What the Mac's folder chooser is answered with. */
+let folder: string | null = null;
 let sent: any[] = [];
 let ran: string[] = [];
 let toasts: any[][] = [];
@@ -196,7 +198,7 @@ const made = (names: string[], make: (name: string, args: any[]) => any) => Obje
 // ones of the file that ran first.
 plugin({
   name: "the settings' own stand-ins",
-  setup: (build) => void build.onLoad({ filter: /panels\/settings\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: readFileSync(path, "utf8").replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../modals/chrome.js"', '"settings-test/chrome"') })),
+  setup: (build) => void build.onLoad({ filter: /panels\/settings\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: readFileSync(path, "utf8").replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace(/"\.\.\/modals\/(chrome|folder)\.js"/g, '"settings-test/$1"') })),
 });
 mock.module("settings-test/gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
 mock.module("settings-test/deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
@@ -204,6 +206,7 @@ mock.module("settings-test/deckhand", () => ({
   command, setUi,
   run: (id: string) => void ran.push(id),
   perfSnapshot: () => (measured++, snapshot),
+  pickFolder: async () => folder,
   toast: (...args: any[]) => void toasts.push(args),
   store: {
     getState: () => now,
@@ -218,15 +221,17 @@ mock.module("settings-test/deckhand", () => ({
   },
 }));
 
-// The bar, the list on the left and the cards are every dialog's (panels/modals/chrome.js), which other tests
-// load with stand-ins of theirs: the settings are given a copy of it that has these.
-const chrome = `${mkdtempSync(`${tmpdir()}/chrome-`)}/chrome.js`;
-writeFileSync(chrome, read("panels/modals/chrome.js").replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"'));
-mock.module("settings-test/chrome", () => require(chrome));
+// The bar, the list on the left and the cards are every dialog's (panels/modals/chrome.js), and so is the button
+// for a folder: other tests load them with stand-ins of theirs, so the settings are given copies that have these.
+const shared = mkdtempSync(`${tmpdir()}/shared-`);
+for (const name of ["chrome", "folder"]) {
+  writeFileSync(`${shared}/${name}.js`, read(`panels/modals/${name}.js`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"'));
+  mock.module(`settings-test/${name}`, () => require(`${shared}/${name}.js`));
+}
 
 const { default: Settings } = (await import("../panels/settings/main.js")) as any;
 const { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, search, stepText, LIMITS } = (await import("../panels/settings/model.js")) as any;
-const { WIDTHS } = (await import(chrome)) as any;
+const { WIDTHS } = (await import(`${shared}/chrome.js`)) as any;
 const { SHORTCUTS } = (await import("../panels/settings/shortcuts.js")) as any;
 const { profileChange } = (await import("../panels/settings/tools.js")) as any;
 const { machineCommand } = (await import("../panels/settings/web.js")) as any;
@@ -235,7 +240,7 @@ const { steps } = (await import("../panels/settings/harnesses.js")) as any;
 // The setup checklist is the overlays panel's. ide_palette.test.ts loads that with stand-ins of its own, so this is a copy.
 const copy = mkdtempSync(`${tmpdir()}/overlays-`);
 for (const name of ["main.js", "model.js", "setup.js"])
-  writeFileSync(`${copy}/${name}`, read(`panels/overlays/${name}`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../../lib/store.js"', '"settings-test/store"'));
+  writeFileSync(`${copy}/${name}`, read(`panels/overlays/${name}`).replace(/from "(deckhand|deckhand-ui|gpui-kit)"/g, 'from "settings-test/$1"').replace('"../../lib/store.js"', '"settings-test/store"').replace('"../modals/folder.js"', '"settings-test/folder"'));
 mock.module("settings-test/store", () => ({ shallow: Object.is, store: { getState: () => now } }));
 const { default: Overlays } = (await import(`${copy}/main.js`)) as any;
 rmSync(copy, { recursive: true });
@@ -358,7 +363,7 @@ const last = (one: Drawn, method: string) => one?.calls.findLast((call) => call.
 const ids = () => draw().filter((one) => ["Button", "IconButton", "Switch", "SegmentedControl", "Tabs", "SettingRow"].includes(one.component)).map((one) => one.args[0]);
 
 async function press(id: string) {
-  const button = named("Button", id)[0];
+  const button = named("Button", id)[0] ?? named("IconButton", id)[0];
   if (!button) throw new Error(`there is no button ${id}`);
   if (last(button, "disabled")) throw new Error(`${id} is disabled`);
   last(button, "on_click")({}, cx);
@@ -460,7 +465,7 @@ describe("the panel's files", () => {
       const source = readFileSync(`${PANEL}/${file}`, "utf8");
       expect([file, lint(source, file)]).toEqual([file, []]);
       expect(source).not.toContain("kit-lint-allow");
-      for (const [, module] of source.matchAll(/from "([^"]+)"/g)) expect(["deckhand", "deckhand-ui", "gpui-kit", "../modals/chrome.js", ...FILES.map((name) => `./${name}`)]).toContain(module);
+      for (const [, module] of source.matchAll(/from "([^"]+)"/g)) expect(["deckhand", "deckhand-ui", "gpui-kit", "../modals/chrome.js", "../modals/folder.js", ...FILES.map((name) => `./${name}`)]).toContain(module);
     }
   });
 
@@ -737,7 +742,7 @@ describe("the pages", () => {
   test("are in groups, in one list", async () => {
     expect(rail().filter(({ component }) => component === "Text").map(({ args }) => args[0]).filter((text) => /^[A-Z]+$/.test(text))).toEqual(["WORKSPACE", "AGENTS", "SYSTEM"]);
     expect(rows().map(([label]) => label)).toEqual([
-      "Appearance", "Inspector & Layout", "Sessions & Files", "Notifications, Keys & Updates", "Harnesses", "Instructions", "Tool Library", "Project Settings", "Atlas & Jobs", "Safety & Agent Access", "Web & Machines",
+      "Appearance", "Inspector & Layout", "Sessions & Files", "Notifications, Keys & Updates", "Harnesses", "Instructions", "Tool Library", "Atlas & Jobs", "Safety & Agent Access", "Web & Machines",
     ]);
     await click("Safety & Agent Access");
     expect([view.page, rows().filter(([, selected]) => selected).map(([label]) => label)]).toEqual(["safety", ["Safety & Agent Access"]]);
@@ -1020,28 +1025,52 @@ describe("what is changed", () => {
   });
 
   test("a project's choices say what decided each, and are changed and given back one by one", async () => {
-    await open("harnesses/claude");
+    await open("project");
     const said = () => draw().filter(({ component }) => component === "StatusPill").map(({ args }) => args[1]);
     expect(said()).toEqual(expect.arrayContaining(["This project", "Harness"]));
-    view.set(cx, { unfolded: "claude-projects" });
-    expect(said()).toContain("Last used");
-    view.set(cx, { harness: "pi", unfolded: "pi-projects" });
-    expect(said()).toContain("Global default");
-    view.set(cx, { harness: "claude", unfolded: "" });
+    view.pickProject(2, cx);
+    expect(said()).toEqual(expect.arrayContaining(["Last used", "Global default"]));
+    view.pickProject(1, cx);
+    await settle();
     sent = [];
-    await press("claude-project-1-set");
+    await press("project-harness-claude-set");
     expect(field("account").value()).toBe("claude-work"); // by its id, though the core says its name
     expect(field("thinking").options.map(({ value }: any) => value)).toEqual(["", "low", "medium", "high", "max"]);
     await fill({ thinking: "max" });
-    await press("claude-project-1-account-default");
-    await press("claude-project-1-reset");
+    await press("project-harness-claude-account-default");
+    await press("project-harness-claude-reset");
     const about = { type: "set_project_harness", project_id: 1, harness: "claude" };
     expect(changes()).toEqual([{ ...about, field: "thinking", value: "max" }, { ...about, field: "account", value: "" }, { ...about, field: "all" }]);
     // an account whose folder is gone cannot be chosen
     update({ settings: { ...settings, claude_accounts: [settings.claude_accounts[0], settings.claude_accounts[1], { id: "lost", name: "Lost", missing: true }] } });
-    await press("claude-project-1-set");
+    await press("project-harness-claude-set");
     field("account").set_value("lost");
     expect(view.missing()).toContain("folder is gone");
+  });
+
+  test("an agent lists the projects that differ, each with the way to its settings", async () => {
+    await open("harnesses/claude");
+    const listed = () => named("SettingRow").filter(({ args }) => /^claude-project-\d+$/.test(args[0])).map((one) => [one.args[1], last(one, "description")]);
+    expect(listed()).toEqual([["One", "Account: Work"]]); // Two follows the defaults
+    await press("claude-project-1-open");
+    expect([view.page, view.planTarget.id, changes()]).toEqual(["project", 1, []]);
+    // one that is not on this Mac any more has no settings to go to: its choices can still be dropped
+    await open("harnesses/claude");
+    update({ settings: { ...settings, harnesses: settings.harnesses.map((one) => (one.id === "claude" ? { ...one, projects: [inProject(99, "Gone", { model: "m", model_source: "project" })] } : one)) } });
+    expect(ids()).not.toContain("claude-project-99-open");
+    await press("claude-project-99-reset");
+    expect(changes()).toEqual([{ type: "set_project_harness", project_id: 99, harness: "claude", field: "all" }]);
+  });
+
+  test("setup rules are over an agent's settings only while one waits", async () => {
+    await open("harnesses/pi");
+    const at = () => [ids().indexOf("harness-rules"), ids().indexOf("pi-model")];
+    const [waiting, model] = at();
+    expect([waiting >= 0, waiting < model]).toEqual([true, true]);
+    update({ settings: { ...settings, harness_overlays: [] } });
+    expect(at()[0]).toBeGreaterThan(at()[1]);
+    await press("harness-rules");
+    expect([view.harness, ids().includes("overlay-add")]).toEqual(["rules", true]);
   });
 
   test("a setup rule is used as a template, and makes a new one", async () => {
@@ -1072,6 +1101,11 @@ describe("what is changed", () => {
     update({ settings: { ...settings, items: settings.items.map((item) => (item.id === "main_folder" ? { ...item, value: "/old" } : item)) } });
     await open("sessions");
     await press("main-folder-change");
+    for (const [chosen, now] of [[null, "/old"], ["/chosen", "/chosen"]]) {
+      folder = chosen;
+      await press("browse-path");
+      expect(field("path").value()).toBe(now); // it is in the form, to be saved
+    }
     await fill({ path: "/new" });
     expect(changes()).toEqual([{ type: "set_home_dir", path: "/new", create: false }]);
     update({ settings: { ...settings, items: settings.items.map((item) => (item.id === "main_folder" ? { ...item, value: "/new" } : item)) } });
@@ -1085,6 +1119,7 @@ describe("what is changed", () => {
     await settle();
     expect([view.page, sent.filter(({ type }) => type === "catalog_list")]).toEqual(["project", [{ type: "catalog_list", project_id: 1 }]]);
     expect(named("Text", "Only in One.")).toHaveLength(1);
+    expect(named("Row").filter((one) => last(one, "label") === "The setting you looked for")).toEqual([]); // nobody looked for its files
     sent = [];
     await flip("project-tool-0-on", false);
     expect(changes()).toEqual([{ type: "catalog_set_activations", changes: ["1/skill:review=off"] }]);
@@ -1104,6 +1139,32 @@ describe("what is changed", () => {
     expect(sent).toContainEqual({ type: "catalog_list", project_id: 2 });
     onScreen(null);
     expect([named("EmptyState").length, ids().filter((id) => id.startsWith("project-tool"))]).toEqual([1, []]);
+  });
+
+  test("Project Settings has the projects on its left, and shows the one that is chosen", async () => {
+    const list = () => named("ListDetailShell")[0].calls.filter(({ name }) => name === "row").flatMap(({ args }) => all(args[0])).filter((one) => one.component === "Row" && last(one, "on_click"));
+    const choose = async (label: string) => {
+      last(list().find((one) => last(one, "label") === label)!, "on_click")({}, cx);
+      await settle();
+    };
+    const chosen = () => list().filter((one) => last(one, "selected")).map((one) => last(one, "label"));
+    await open("project");
+    expect([list()[0], chosen()].map((one: any) => (Array.isArray(one) ? one : last(one, "label")))).toEqual(["All settings", ["One"]]);
+    sent = [];
+    await choose("Two");
+    expect([chosen(), named("Text", "Only in Two.").length, sent]).toEqual([["Two"], 1, [{ type: "catalog_list", project_id: 2 }]]);
+    await does("project", async () => (await choose("Two"), await press("project-start-pi-go")), { type: "new_chat", project_id: 2 });
+    await open("project");
+    await choose("Two");
+    sent = [];
+    await press("project-file-AGENTS.md-open");
+    expect(changes()[0]).toEqual({ type: "open_file", path: "/code/two/AGENTS.md" });
+    // what the core tells of the project on screen alone is not shown as another one's
+    await open("project");
+    await choose("Two");
+    expect(ids().filter((id) => id.startsWith("memory-"))).toEqual([]);
+    await choose("All settings");
+    expect([view.page, view.planTarget.id]).toEqual(["appearance", 1]);
   });
 
   test("replacing the shared instructions with nothing is warned about", async () => {
@@ -1943,7 +2004,7 @@ describe("the setup checklist", () => {
     expect(sent).toEqual([]);
     expect(named("BrandMark").map((one) => last(one, "size"))).toEqual(["xl"]);
     // pi is there; Claude Code is too old, Antigravity is missing, Copilot is still looked for, Codex only wants a sign-in
-    expect(buttons()).toEqual(["setup-check", "setup-copy-claude", "setup-install-agy", "setup-main-folder"]);
+    expect(buttons()).toEqual(["setup-check", "setup-copy-claude", "setup-install-agy", "setup-browse", "setup-main-folder"]);
     expect(named("Text", "Sign in on its own screen, in its first tab.")).toHaveLength(1);
     await press("setup-install-agy");
     expect(sent).toEqual([{ type: "install_agy" }]); // the core asks first

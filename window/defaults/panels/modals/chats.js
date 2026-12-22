@@ -5,9 +5,9 @@ import { watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { inner, send } from "../sidebar/act.js";
 import { Prompt } from "../sidebar/dialogs.js";
-import { hideRow, newChat, renameOpen, renameSaved } from "../sidebar/menus.js";
+import { chatStarts, hideRow, newChat, renameOpen, renameSaved } from "../sidebar/menus.js";
 import { ago, harness, matches, placesOf, ranked, savedId, savedSessions, statusOf, titleOf } from "../sidebar/model.js";
-import { body, empty, frame, group, header, more, page, toolbar } from "./chrome.js";
+import { body, buttons, empty, frame, group, header, inside, more, page, toolbar } from "./chrome.js";
 import { focusOn, sessionRow, words } from "./parts.js";
 
 const PAGE = 40;
@@ -30,7 +30,7 @@ export class Chats {
       cx.notify();
     });
     this.state = watch(
-      host.whileOpen("chats", (s) => ({ items: s.workspaces.items, may: s.workspaces.allowed?.new_chat !== false, open: s.sessions.open, saved: s.sessions.chat_history, current: s.sessions.current })),
+      host.whileOpen("chats", (s) => ({ items: s.workspaces.items, may: s.workspaces.allowed?.new_chat !== false, open: s.sessions.open, saved: s.sessions.chat_history, current: s.sessions.current, harnesses: s.settings.harnesses })),
       shallow,
     );
   }
@@ -66,6 +66,7 @@ export class Chats {
     const query = this.search.value().trim();
     const { open, saved } = chatsOf({ open: all, saved: history, places: placesOf(items) }, query);
     const resumable = saved.find((s) => !s.gone);
+    const agents = query ? [] : chatStarts();
     const enter = () => void (open[0] ? this.focus(open[0]) : this.resume(resumable));
     // Enter in the search goes to the first of what it finds
     return frame(this.modal, "Chats", "feed")
@@ -80,6 +81,8 @@ export class Chats {
           ),
           toolbar(SearchInput.new(this.search).label("Search chats").flex_1()),
           body("chats-list", [
+            agents.length > 0 &&
+              group("New chat with", 0, inside(buttons(agents.map(([id, name, icon, request]) => Button.new(`chats-start-${id}`).label(name).icon(icon).size("sm").disabled(!may).on_click(() => this.go(request)))))),
             open.length > 0 &&
               group(
                 "Open",

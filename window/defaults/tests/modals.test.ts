@@ -145,6 +145,7 @@ mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES
 mock.module("deckhand", () => ({
   store,
   setUi: mergeUi,
+  pickFolder: async () => null,
   toast: (text: string) => void toasts.push(text),
   async command(request: any) {
     const known = COMMANDS.get(request.type);
@@ -591,6 +592,7 @@ describe("the chats", () => {
   test("a new one, one to go to and one to resume: each closes the dialog", async () => {
     for (const [does, request] of [
       [() => press("chats-new"), { type: "new_chat", project_id: 4 }],
+      [() => press("chats-start-claude"), { type: "new_claude_session", project_id: 4 }],
       [() => press("chats-go-5"), { type: "focus_session", session: 5, reopen: true }],
       [() => click("Focus What is Odin, Claude Code"), { type: "focus_session", session: 4, reopen: true }],
       [() => press("chats-go-saved-chat"), { type: "open_session", project_id: 4, pi_session_id: "chat" }],
@@ -603,7 +605,7 @@ describe("the chats", () => {
       expect([sent, open(), flags()]).toEqual([[request], [], []]);
     }
     await opened("chats", (v) => (v.workspaces.allowed = { new_chat: false }));
-    expect(pressable(button("chats-new"))).toBe(false);
+    expect([pressable(button("chats-new")), pressable(button("chats-start-claude"))]).toEqual([false, false]);
   });
 
   test("rename and hide keep it open; only what has a name to change has the first", async () => {

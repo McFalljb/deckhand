@@ -1,7 +1,7 @@
 // Harnesses: which coding agents are here, each on a tab of its own: how it is installed and starts, its
 // accounts, and what a project chose otherwise. And the rules mods propose for their setup.
 
-import { Icon, Row, Stack, Text } from "deckhand-ui";
+import { Icon, IconButton, Row, Stack, Text } from "deckhand-ui";
 import { toast } from "deckhand";
 import { HARNESSES, INSTALL, SOURCE, effortOf, facts, globalChoice, harnessName, harnessState, nameOf, plural, titled } from "./model.js";
 import { beside, button, columns, dim, group, hero, lead, line, note, option, pill, row, said, spot, wide } from "./parts.js";
@@ -29,7 +29,7 @@ function askAccount(v, cx, harness) {
       description: "An account is a config folder of its own. Deckhand keeps the folder and the name, never a password.",
       submit: "Add account",
       fields: [
-        { key: "dir", label: "Folder", hint: `The whole path of one that is there, such as /Users/you/.${harness}-work.` },
+        { key: "dir", label: "Folder", hint: `One that is there, such as /Users/you/.${harness}-work.`, folder: true },
         { key: "label", label: "Name", hint: "Leave it empty to take the folder's.", optional: true },
       ],
       check: ({ dir }) => (dir.startsWith("/") ? "" : "Give the whole path, from /."),
@@ -41,7 +41,7 @@ function askAccount(v, cx, harness) {
     description: "Use a profile folder you have, or name a new one. You sign in from a pi tab, with /antigravity login.",
     submit: "Add account",
     fields: [
-      { key: "dir", label: "Profile folder", hint: "One that is there. Leave it empty to make a new profile.", optional: true },
+      { key: "dir", label: "Profile folder", hint: "One that is there. Leave it empty to make a new profile.", optional: true, folder: true },
       { key: "name", label: "New profile", hint: "Lower-case letters, digits and -.", optional: true },
       { key: "label", label: "Name", hint: "As it is shown in lists.", optional: true },
       { key: "method", label: "Sign in with", kind: "choice", value: METHODS[0][0], options: METHODS },
@@ -265,22 +265,29 @@ export function projectChoices(v, h, project, id, label) {
   ];
 }
 
-/** The projects a harness starts otherwise in, the one on screen first; the rest when asked for. */
+/** What a project chose itself, in one line. */
+const ownOf = (harness, project) => facts(...fieldsOf(harness).filter(([field]) => isOwn(project, field)).map(([field, name, none]) => `${name}: ${valueOf(project, field, none)}`));
+
+/** The projects a harness starts otherwise in. Each is changed in its own settings; one that has none there is only given back the default. */
 function projects(v, h) {
-  const all = h.projects ?? [];
-  const here = v.planTarget.id;
-  const shown = all.filter((project) => project.project_id === here || hasOwn(h.id, project)).toSorted((a, b) => Number(b.project_id === here) - Number(a.project_id === here));
-  const others = all.filter((project) => !shown.includes(project));
-  const id = `${h.id}-projects`;
-  const open = v.unfolded === id;
+  const own = (h.projects ?? []).filter((project) => hasOwn(h.id, project));
+  const first = v.projectOf(v.current.id) ?? v.localProjects()[0];
   return group(
-    "Per project",
-    "What it starts with there, and what decided that.",
-    all.length === 0 && spot(id, said("No projects yet.")),
-    shown.map((project) => projectChoices(v, h, project, `${h.id}-project-${project.project_id}`, project.name)),
-    others.length > 0 && row(id, `${shown.length > 0 ? "Other projects" : "Projects"} (${others.length})`, "These follow the defaults.", button(`${id}-more`, open ? "Hide" : "Show", (cx) => v.unfold(id, cx), quiet)),
-    others.length === 0 && all.length > 0 && spot(id, said("Every project is above.")),
-    open && others.map((project) => projectChoices(v, h, project, `${h.id}-project-${project.project_id}`, project.name)),
+    "Projects that differ",
+    "Every other project follows the defaults above.",
+    own.map((project) => {
+      const id = `${h.id}-project-${project.project_id}`;
+      const there = v.projectOf(project.project_id);
+      return row(
+        id,
+        project.name,
+        ownOf(h.id, project),
+        there
+          ? button(`${id}-open`, "Open", (cx) => v.pickProject(project.project_id, cx), { tip: `Settings of ${project.name}` })
+          : button(`${id}-reset`, "Reset", (cx) => v.do(cx, { type: "set_project_harness", project_id: project.project_id, harness: h.id, field: "all" }), quiet),
+      );
+    }),
+    spot(`${h.id}-projects`, row(`${h.id}-projects-all`, own.length > 0 ? "Another project" : "None yet", "", first && button(`${h.id}-projects-open`, "Project settings…", (cx) => v.pickProject(first.id, cx), quiet))),
   );
 }
 
@@ -319,8 +326,8 @@ function setUp(v, h) {
     "",
     hero(
       `${harness}_status`,
-      { icon: HARNESSES[harness].icon, title: harnessName(harness), about: facts(h.version && `Version ${h.version}`, h.plan, h.chosen && `Account: ${h.chosen}`), state: harnessState(h) },
-      button(`${harness}-again`, "Check again", (cx) => v.do(cx, { type: "rescan" }, () => void v.point("settings")), { ...quiet, icon: "refresh-cw" }),
+      { icon: HARNESSES[harness].icon, title: harnessName(harness), about: facts(h.version && `Version ${h.version}`, h.plan, h.chosen && `Account: ${h.chosen}`) },
+      IconButton.new(`${harness}-again`, "refresh-cw", "Check again").on_click((_, cx) => void v.do(cx, { type: "rescan" }, () => void v.point("settings"))),
       harness === "agy" && missing && button("agy-install-go", "Install agy…", (cx) => v.do(cx, { type: "install_agy" }), { variant: "primary", tip: "Downloaded from Google, checked, and put in your home folder. You are asked first." }),
       harness === "pi" && button("pi-restart-go", "Restart tabs", (cx) => v.do(cx, { type: "pi_restart_updated" }), { tip: "After an update: restarts the tabs that run an older pi" }),
       // Codex has no such restart (`update_bar` in `src/core/harness_adapters.odin`): the core refuses it
@@ -328,12 +335,12 @@ function setUp(v, h) {
     ),
     h.pending || (h.installed && !h.signed_out && !h.update_available)
       ? []
-      : steps(harness, h).map(({ id, done, text, command }) =>
+      : steps(harness, h).filter(({ done }) => !done).map(({ id, text, command }) =>
           row(
             `${harness}-step-${id}`,
             text,
             command,
-            beside(command && button(`${harness}-step-${id}-copy`, "Copy command", (cx) => cx.write_to_clipboard(command)), pill(done ? ["success", "Done"] : ["warning", "To do"])),
+            beside(command && button(`${harness}-step-${id}-copy`, "Copy command", (cx) => cx.write_to_clipboard(command)), pill(["warning", "To do"])),
           ),
         ),
   );
@@ -391,38 +398,41 @@ function rules(v) {
 
 const RULES = "rules";
 
-/** Every agent beside each other, each with how it is; a click shows its settings. And the way to the rules, with how many wait. */
+/** Every agent beside each other, each with how it is; a click shows its settings. */
 function agents(v, tab) {
   const all = v.s.harnesses ?? [];
-  const waits = (v.s.harness_overlays ?? []).filter(({ status }) => status === "pending").length;
-  return Stack.new()
-    .spacing("sm")
-    .child(
-      columns(
-        140,
-        Object.entries(HARNESSES).map(([id, { name, icon }]) => {
-          const h = all.find((one) => one.id === id);
-          const state = h ? harnessState(h) : harnessState({ pending: true });
-          return option(
-            `${name}, ${state[1]}`,
-            id === tab,
-            (cx) => v.turn(cx, { harness: id }),
-            Stack.new()
-              .flex_1()
-              .min_w_0()
-              .spacing("xs")
-              .child(Row.new().spacing("sm").child(Icon.new(icon).ink(id === tab ? "accent" : "secondary")).child(Text.new(name).weight("medium").flex_1().min_w_0()))
-              .child(Row.new().child(pill(state)))
-              .child(dim(h?.version ? `v${h.version}` : "–").size("xs")),
-          );
-        }),
-      ),
-    )
-    .child(
-      Row.new()
-        .justify("end")
-        .child(button("harness-rules", waits > 0 ? `Setup rules (${waits} waiting)` : "Setup rules", (cx) => v.turn(cx, { harness: RULES }), { variant: waits > 0 || tab === RULES ? "subtle" : "ghost", tip: "What mods and agents propose for installing and updating these" })),
-    );
+  return columns(
+    140,
+    Object.entries(HARNESSES).map(([id, { name, icon }]) => {
+      const h = all.find((one) => one.id === id);
+      const state = harnessState(h ?? { pending: true });
+      return option(
+        `${name}, ${state[1]}`,
+        id === tab,
+        (cx) => v.turn(cx, { harness: id }),
+        Stack.new()
+          .flex_1()
+          .min_w_0()
+          .spacing("sm")
+          .child(Row.new().spacing("sm").child(Icon.new(icon).ink(id === tab ? "accent" : "secondary")).child(Text.new(name).weight("medium").flex_1().min_w_0()))
+          .child(Row.new().child(pill(state))),
+      );
+    }),
+  );
+}
+
+/** The way to the rules. It is over the agent's settings while one waits for an answer, and under them otherwise. */
+function toRules(v, waits) {
+  return group(
+    "",
+    "",
+    row(
+      "harness-rules-row",
+      waits > 0 ? `${plural(waits, "setup rule")} ${waits === 1 ? "waits" : "wait"} for you` : "Setup rules",
+      "What mods and agents propose for how these are installed and updated.",
+      button("harness-rules", waits > 0 ? "Review" : "Show", (cx) => v.turn(cx, { harness: RULES }), { variant: waits > 0 ? "primary" : "ghost" }),
+    ),
+  );
 }
 
 export function harnesses(v) {
@@ -430,10 +440,13 @@ export function harnesses(v) {
   const known = Object.keys(HARNESSES);
   const tab = v.harness === RULES ? RULES : known.includes(v.harness) ? v.harness : known.includes(s.last_harness) ? s.last_harness : known[0];
   const h = (s.harnesses ?? []).find(({ id }) => id === tab);
+  const waits = (s.harness_overlays ?? []).filter(({ status }) => status === "pending").length;
   return [
     lead(agents(v, tab)),
+    tab !== RULES && waits > 0 && toRules(v, waits),
     s.project_harnesses_invalid &&
       group("The projects' choices cannot be read", "Their file is damaged, so projects follow the choices for every project.", row("project-harnesses", "Start over", "Every project then follows the defaults. You can undo it.", button("project-harnesses-reset", "Reset them", (cx) => v.do(cx, { type: "reset_project_harnesses" })))),
     tab === RULES ? rules(v) : h ? [setUp(v, h), HARNESSES[tab].accounts && accounts(v, h), starts(v, h), projects(v, h)] : group(harnessName(tab), "", said("Looking for installed agents…")),
+    tab !== RULES && waits === 0 && toRules(v, waits),
   ];
 }

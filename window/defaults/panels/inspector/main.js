@@ -1,52 +1,29 @@
-// The inspector, right of the work: what is in front and what it asks and runs, messages between live
-// agent tabs, the bell's feed, and the mods' panes. `ui.inspector_tab` is the tab shown.
-// Each tab is a file here; this one has what they share: what is watched, what is folded and open,
-// and the one field that is written in at a time.
+// The agent sidebar, right of the work: what the session's agents ask and run, and the mods' panes.
+// session.js draws it; this has what is watched, what is folded and open, and the one field that is
+// written in at a time. While it is shut, the work has a slim rail in its place (panels/work/rail.js).
 
 import { View } from "gpui-kit";
-import { Button, Divider, Icon, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, StatusPill, Tabs, Text } from "deckhand-ui";
-import { command, run, setUi, toast, watch } from "deckhand";
+import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
+import { command, run, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { Answer } from "./answer.js";
 import { detail } from "./detail.js";
-import { TABS, agentsOf, docOf, headOf, noticesOf, on, outlineOf, peersOf, sessionOf, tabOf, toolsOf, unseenOf } from "./model.js";
-import { modsTab } from "./mods.js";
-import { notificationsTab } from "./notifications.js";
-import { peersTab } from "./peers.js";
+import { agentsOf, docOf, outlineOf, sessionOf, toolsOf } from "./model.js";
 import { sessionTab } from "./session.js";
-
-const DRAWN = { session: sessionTab, peers: peersTab, notifications: notificationsTab, mods: modsTab };
 
 export default class Inspector extends View {
   init() {
-    this.tab = watch(tabOf);
-    this.head = watch(headOf, shallow);
-    this.unread = watch((s) => s.notifications.unread ?? 0);
-    this.held = watch((s) => noticesOf(peersOf(s)).length);
-
-    this.session = watch(on("session", sessionOf), shallow);
-    this.agents = watch(on("session", agentsOf), shallow);
-    this.doc = watch(on("session", docOf), shallow);
-    this.outline = watch(on("session", outlineOf));
-    this.tools = watch(on("session", toolsOf), shallow);
+    this.session = watch(sessionOf, shallow);
+    this.agents = watch(agentsOf, shallow);
+    this.doc = watch(docOf, shallow);
+    this.outline = watch(outlineOf);
+    this.tools = watch(toolsOf, shallow);
     /** Whether what an agent's rows offer may be done from here, and its questions answered. */
     this.mayAct = watch((s) => s.desk.allowed?.["panel.action"] === true);
     this.mayAnswer = watch((s) => s.desk.allowed?.action_item_answer !== false);
-    this.unseen = watch(on("session", unseenOf), shallow);
     /** The answers the agents have yet to receive: `tab:item:rev` to its `selected` and `text`. */
-    this.queued = watch(on("session", (s) => s.queued_answers));
-    this.ide = watch(on("session", (s) => s.ui.ide_open === true));
-
-    this.peers = watch(on("peers", peersOf), shallow);
-    this.peerAgents = watch(on("peers", (s) => s.agents?.items));
-    this.titles = watch(on("peers", (s) => Object.fromEntries((s.sessions.open ?? []).map((one) => [one.id, one.title]))), shallow);
-    this.inbox = watch(on("peers", (s) => s.atlas.inbox?.items));
-
-    this.notices = watch(on("notifications", (s) => s.notifications.items));
-    this.web = watch(on("notifications", (s) => s.notifications.web));
-    this.current = watch(on("notifications", (s) => s.desk.current_session));
-
-    this.mods = watch((s) => (["session", "mods"].includes(tabOf(s)) ? s.mods.items : null));
+    this.queued = watch((s) => s.queued_answers);
+    this.mods = watch((s) => s.mods.items);
 
     /** Sections that are closed, rows that are open, lists shown whole: by their key. */
     this.toggled = new Set();
@@ -161,33 +138,18 @@ export default class Inspector extends View {
 
   // ---- the panel ----
 
-  /** What is in front, whatever tab of the inspector is shown. It stays while what is under it scrolls. */
+  /** The way to shut it, as high as the header of the session beside it. */
   header() {
-    const { icon, title, tone, status, others } = this.head.value;
-    const counts = { peers: this.held.value, notifications: this.unread.value };
-    const labels = TABS.map(([id, label]) => (counts[id] > 0 ? `${label} ${counts[id]}` : label));
     return Stack.new()
       .flex_none()
-      .child(
-        Row.new()
-          .h(44)
-          .spacing("sm")
-          .inset("md", "none")
-          .child(Icon.new(icon))
-          .child(Text.new(title).weight("semibold").flex_1().min_w_0())
-          .when(status !== "", (el) => el.child(StatusPill.new(/** @type {any} */ (tone), status)))
-          .child(IconButton.new("inspector-close", "panel-right", "Hide the inspector").variant("ghost").on_click(() => run("toggle_right"))),
-      )
-      .when(others > 0, (el) => el.child(Row.new().inset("md", "none").pb(8).child(Button.new("needs-you").label(`Needs you (${others}) →`).tooltip("The next session that waits for you").variant("subtle").w_full().on_click(() => run("next_needing_you")))))
-      .child(Tabs.new("inspector-tabs", labels).index(TABS.findIndex(([id]) => id === this.tab.value)).on_select((index) => setUi({ inspector_tab: TABS[index][0] })).flex_none().px(12))
+      .child(Row.new().h(44).inset("sm", "none").child(IconButton.new("inspector-close", "panel-right", "Hide the agent sidebar, ⌥⌘B").variant("ghost").on_click(() => run("toggle_right"))))
       .child(Divider.new());
   }
 
   render(cx) {
-    const tab = this.tab.value;
     return Panel.new()
       .child(this.header())
-      .child(ScrollArea.new(`inspector-${tab}`).child(DRAWN[tab](this, cx)))
+      .child(ScrollArea.new("inspector-session").child(sessionTab(this, cx)))
       .child(detail(this, cx))
       .child(this.answer.render());
   }

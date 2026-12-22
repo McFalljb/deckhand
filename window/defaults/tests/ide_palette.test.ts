@@ -176,10 +176,16 @@ function watch(select: any, equality = Object.is) {
 }
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
+// A test file that ran before this one has its own stand-ins in the panels it loaded, which this one shares.
+for (const name of ["gpui-kit", "deckhand-ui", "deckhand"]) delete require.cache[name];
+for (const name of Object.keys(require.cache)) if (name.includes("/defaults/panels/")) delete require.cache[name];
 mock.module("gpui-kit", () => ({ View: class {} }));
 mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
+/** What the Mac's folder chooser is answered with. */
+let chosen: string | null = null;
 mock.module("deckhand", () => ({
   setUi,
+  pickFolder: async () => chosen,
   watch,
   run: (id: string) => void ran.push(id),
   toast: (...args: any[]) => void toasts.push(args),
@@ -237,6 +243,7 @@ const HARNESSES = [
   { id: "pi", name: "pi", installed: true, pending: false, state: "ok", version: "1.2.0" },
   { id: "claude", name: "Claude Code", installed: true, pending: false, state: "too_old", version: "2.0" },
   { id: "codex", name: "Codex", installed: false, pending: false, state: "missing", version: "" },
+  { id: "agy", name: "Antigravity", installed: true, pending: false, state: "ok", version: "1.5.25" },
   { id: "copilot", name: "Copilot", installed: false, pending: true, state: "unchecked", version: "" },
 ];
 const SESSIONS = [
@@ -1494,10 +1501,32 @@ describe("the overlays", () => {
     test("offers what is installed, and starts with the last one used", async () => {
       await open({ new_menu_open: true });
       const form = all(view.newSession()).filter((one) => one.component === "StatusPill");
-      expect(form.map((one) => one.args)).toEqual([["success", "Installed 1.2.0"], ["warning", "Update needed"], ["danger", "Missing"], ["info", "Checking"], ["success", "Built in"], ["success", "Built in"]]);
+      expect(form.map((one) => one.args)).toEqual([["success", "Installed 1.2.0"], ["warning", "Update needed"], ["danger", "Missing"], ["success", "Installed 1.5.25"], ["info", "Checking"], ["success", "Built in"], ["success", "Built in"]]);
       expect(["pi", "Claude Code", "Codex"].map((name) => last(row(name), "selected"))).toEqual([false, true, false]);
       expect(last(row("Codex"), "disabled")).toBe(true);
       expect(model.defaultHarness({ last_harness: "codex", harnesses: HARNESSES })).toBe("pi");
+    });
+
+    test("Antigravity is given no title and no prompt, as nothing is typed into it", async () => {
+      await open({ new_menu_open: true });
+      const asked = () => [...named("TextArea", view.prompt), ...named("Input", view.title)].length;
+      expect(asked()).toBe(2);
+      view.title.set_value("Audit");
+      view.prompt.set_value("Go");
+      pick("Antigravity");
+      expect(asked()).toBe(0);
+      answers.new_claude_session = () => ({ ok: true, created_id: 9 });
+      await submit();
+      expect([sent, view.starting]).toEqual([[{ type: "new_claude_session", project_id: 1, harness: "agy" }], []]);
+    });
+
+    test("a folder from the Mac's chooser becomes a project at once", async () => {
+      await open({ new_menu_open: true });
+      answers.add_project = () => ({ ok: true, created_id: 5 });
+      chosen = "/work/site";
+      press("new-browse");
+      await settle();
+      expect(of("add_project")).toEqual([{ type: "add_project", cwd: "/work/site" }]);
     });
 
     test("a shell needs a session to open in", async () => {
@@ -1512,6 +1541,10 @@ describe("the overlays", () => {
     test("a folder becomes a project, and is the one picked", async () => {
       await open({ new_menu_open: true });
       answers.add_project = () => (show({ workspaces: { ...VIEWS.workspaces, items: [PROJECT, { ...PROJECT, id: 5, display: "site", cwd: "/work/site" }] } }), { ok: true, created_id: 5 });
+      chosen = null;
+      press("new-browse");
+      await settle();
+      expect(sent).toEqual([]);
       view.folder.set_value(" /work/site ");
       press("new-add");
       await settle();
@@ -1664,7 +1697,9 @@ describe("the overlays", () => {
         expect([sent, opened()]).toEqual([[{ type: "add_project", cwd: "/work/site" }], []]);
       }
       await open({}, EMPTY);
-      view.welcomeFolder.set_value("/work/site");
+      chosen = "/work/site";
+      press("welcome-browse");
+      await settle();
       press("welcome-open");
       await settle();
       expect(sent.at(-1)).toEqual({ type: "open_workspace", path: "/work/site" });

@@ -110,6 +110,9 @@ your own files by a relative path. There is no npm, no network and no file acces
 - `command(…)` sends a core command ([PROTOCOL.md](PROTOCOL.md)) as you and resolves to its
   answer: look at `ok`. `run(id)` does what a shortcut does. `setUi({…})` changes the `ui` slice,
   which every panel sees. None of them works in `render`.
+- `pickFolder()` opens the Mac's own folder chooser and resolves to the path, or `null` if it was
+  cancelled. Call it in the handler of a click, key or submit, before the first `await`; it rejects
+  while another chooser is open. It picks folders of this Mac only.
 - Use `deckhand-ui`'s controls and tokens instead of colours and pixels of your own. For
   Deckhand's own panels, `scripts/check-ui-kit.mjs` enforces that. **Edit UI…** in the palette
   opens the kit gallery, which shows every control in its states.
@@ -311,7 +314,7 @@ you are:
 - It has a QuickJS runtime of its own with 64 MB, and 100 ms for a `render`, 250 ms for an event and
   500 ms to load. One stopped three times is not run again until its files change.
 - `action(id)` runs one of its own actions, as the mod, and only in the handler of your click, key
-  or submit, before the first `await`. `command`, `run`, `toast`, `Surface`, `ModSlot`, dialogs, page
+  or submit, before the first `await`. `command`, `run`, `toast`, `pickFolder`, `Surface`, `ModSlot`, dialogs, page
   shells, the clipboard and links are not for it.
 - It cannot take the keyboard, draw outside its pane or open anything over the window.
 

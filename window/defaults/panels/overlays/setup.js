@@ -4,6 +4,7 @@
 
 import { Button, Icon, Input, Row, Section, Stack, StatusPill, Text } from "deckhand-ui";
 import { toast } from "deckhand";
+import { browseButton } from "../modals/folder.js";
 import { iconOf, installed, needOf } from "./model.js";
 
 /** @param {string} text */
@@ -59,6 +60,7 @@ export function mainFolder(view) {
       Row.new()
         .spacing("sm")
         .child(Input.new(view.mainFolder).label("Main folder").flex_1().min_w_0())
+        .child(browseButton("setup-browse", (path) => view.mainFolder.set_value(path)))
         .child(Button.new("setup-main-folder").label(home ? "Change" : "Use folder").disabled(typed === "" || typed === home).on_click(() => void view.useMainFolder(typed))),
     )
     .child(small(home ? `Now ${home}. Nothing is moved when you change it.` : "Deckhand keeps jobs, memory, Atlas and chats in it. It is made if it is not there."));

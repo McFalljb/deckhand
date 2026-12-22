@@ -4,7 +4,8 @@
 
 import { plugin } from "bun";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { createDeckhandStore } from "../lib/store.js";
 
@@ -152,11 +153,16 @@ const made = (names: string[], make: (name: string, args: any[]) => any) => Obje
 // two panels get modules of their own.
 plugin({
   name: "jobs-atlas",
-  setup: (build) => void build.onLoad({ filter: /\/panels\/(jobs|atlas)\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: read(path).replace(/ from "(gpui-kit|deckhand-ui|deckhand)";/g, ' from "jobs-atlas/$1";') })),
+  setup: (build) => void build.onLoad({ filter: /\/panels\/(jobs|atlas)\/\w+\.js$/ }, ({ path }) => ({ loader: "js", contents: read(path).replace(/ from "(gpui-kit|deckhand-ui|deckhand)";/g, ' from "jobs-atlas/$1";').replace('"../modals/folder.js"', '"jobs-atlas/folder"') })),
 });
 mock.module("jobs-atlas/gpui-kit", () => ({ View: class {}, div: () => element("div", []) }));
 mock.module("jobs-atlas/deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
-mock.module("jobs-atlas/deckhand", () => ({ store: { getState: () => store.getState() }, setUi, command, toast: (text: string) => void toasts.push(text), run() {}, watch }));
+mock.module("jobs-atlas/deckhand", () => ({ store: { getState: () => store.getState() }, setUi, command, pickFolder: async () => null, toast: (text: string) => void toasts.push(text), run() {}, watch }));
+
+// the button for a folder is other panels' too: these get a copy of it that has their stand-ins
+const folder = `${mkdtempSync(`${tmpdir()}/folder-`)}/folder.js`;
+writeFileSync(folder, read(`${ROOT}panels/modals/folder.js`).replace(/ from "(deckhand-ui|deckhand)";/g, ' from "jobs-atlas/$1";'));
+mock.module("jobs-atlas/folder", () => require(folder));
 
 const { default: Jobs } = (await import("../panels/jobs/main.js")) as any;
 const { default: Atlas, TABS } = (await import("../panels/atlas/main.js")) as any;

@@ -3,15 +3,15 @@
 // the menus offer in menus.js, and the dialogs are in dialogs.js.
 
 import { View } from "gpui-kit";
-import { Badge, BrandMark, Button, CommandPalette, Divider, EmptyState, Icon, IconButton, InputState, PaletteState, Panel, Row, ScrollArea, SearchInput, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
+import { Badge, BrandMark, Button, CommandPalette, Divider, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
 import { Info, Prompt } from "./dialogs.js";
-import { addFolder, bridgeMenu, filterMenu, folderMenu, machineMenu, newChat, newMenu, newProject, projectMenu, savedMenu, sessionMenu } from "./menus.js";
+import { addFolder, folderMenu, kindFilter, machineMenu, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
 import {
-  ago, branchOf, gitNotes, harness, isAsking, isWaiting, machineCommand, machineTone, markOf, matchingSaved, placesOf, projectCount, projectRows, ranked, savedId, savedSessions, sessionTree,
-  shownSessions, statusOf, titleOf,
+  FILTERS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, harness, isAsking, isNarrowed, isWaiting, kindsOf, machineCommand, machineTone, markOf, needsUser, placesOf, projectCount,
+  projectRows, ranked, savedId, savedSessions, sessionTree, shownSessions, statusOf, titleOf,
 } from "./model.js";
 
 /** The core's tabs that are about a project: the projects are what goes with them. */
@@ -43,6 +43,9 @@ function numbersOf({ attention, notifications, jobs, tabs, atlas, services }) {
   };
 }
 
+/** What the search modal scopes results to. */
+const SEARCH_SCOPES = ["All", "Open", "Projects", "Saved", "Chats"];
+
 const quiet = (text) => Text.new(text).size("xs").ink("muted");
 const needYou = (n) => (n === 1 ? "1 needs you" : `${n} need you`);
 const toggled = (set, key) => (set.delete(key) ? set : set.add(key));
@@ -60,10 +63,13 @@ export default class Sidebar extends View {
     this.linked = watch((s) => /** @type {any} */ (s.settings).machines?.items); // why a machine is not there
     this.numbers = watch(numbersOf, shallow);
 
-    // the filter is the core's too: what was typed goes there, and what came from elsewhere is shown
+    // the search modal: one place to search and filter sessions, projects, saved sessions and chats
     this.text = store.getState().sessions.filter ?? "";
     this.echoes = [];
-    this.search = InputState.new("Search", this.text);
+    this.searchModal = OverlayState.new("modal");
+    this.searchScope = 0; // index into SEARCH_SCOPES
+    this.searchOnly = NO_FILTER; // of what it finds alone: the lists behind it have filters of their own
+    this.search = InputState.new("Search sessions, projects and chats…", this.text);
     this.search.on("change", (_, cx) => this.searched(cx));
     this.search.on("submit", () => this.openFirst());
     follow((s) => s.sessions.filter ?? "", (text) => this.filtered(text));
@@ -76,7 +82,9 @@ export default class Sidebar extends View {
     this.prompt = new Prompt();
     this.info = new Info();
 
-    this.folded = new Set(["saved", "chats"]); // sections, by key
+    this.folded = new Set(); // sections, by key
+    /** The filters of the sections that the core has none for. */
+    this.filters = { chats: { ...NO_FILTER, sort: "recent" }, docks: { ...NO_FILTER, sort: "recent" } };
     this.expanded = new Set(); // projects, by id
     this.git = new Map(); // the checkouts of a project that was looked at, by its id
     this.limit = PAGE;
@@ -113,11 +121,36 @@ export default class Sidebar extends View {
     }
   }
 
-  /** Filter projects and sessions: the field takes the keyboard. The core's focus goes back, or asking again would change nothing. */
+  /** Opens the unified search modal and focuses its input. */
+  openSearch(cx = null) {
+    if (!this.searchModal.is_open()) this.searchModal.open();
+    this.search.focus();
+    cx?.notify();
+  }
+
+  /** Closes the unified search modal. */
+  closeSearch(cx = null) {
+    if (this.searchModal.is_open()) this.searchModal.dismiss();
+    this.forgetSearch();
+    this.searchOnly = NO_FILTER;
+    this.searchScope = 0;
+    cx?.notify();
+  }
+
+  /** What was typed goes with the modal: the list behind it has no field that would say why it is short. */
+  forgetSearch() {
+    if (this.text === "") return;
+    this.text = "";
+    this.echoes.push("");
+    this.search.set_value("");
+    send({ type: "set_filter", text: "" });
+  }
+
+  /** Filter projects and sessions: opens the unified search modal and gives it focus. */
   filterAsked() {
     // not from within a selector
     Promise.resolve().then(() => {
-      this.search.focus();
+      this.openSearch();
       send({ type: "set_focus", widget: "" });
     });
   }
@@ -187,7 +220,7 @@ export default class Sidebar extends View {
 
   openFolder(cx) {
     this.ask(cx, {
-      title: "Open folder in the IDE", label: "Folder", submit: "Open", help: "Its full path. It is not added to your projects.",
+      title: "Open folder in the IDE", label: "Folder", submit: "Open", folder: true, help: "It is not added to your projects.",
       offers: this.recentFolders().filter((folder) => !folder.missing), make: (path) => ({ type: "open_workspace", path }),
     });
   }
@@ -202,7 +235,13 @@ export default class Sidebar extends View {
   }
 
   openFirst() {
-    if (this.text.trim()) this.first?.();
+    if (this.searchModal.is_open() || this.text.trim()) {
+      const go = this.first;
+      if (go) {
+        this.closeSearch();
+        go();
+      }
+    }
   }
 
   /** The user opened it, so one whose agent has exited starts again. */
@@ -217,18 +256,12 @@ export default class Sidebar extends View {
     send(/** @type {any} */ ({ type: "focus_session", session: s.id, reopen: true }));
   }
 
-  /** Takes every filter away; `more` goes with it. */
-  showAll(more = {}) {
-    send({ type: "set_filter", running: false, waiting: false, pinned: false, ...more });
+  /** Takes the filter of the sessions away. */
+  showAll() {
+    send({ type: "set_filter", running: false, waiting: false, pinned: false });
     if (this.sessions.value.view === "attention") send({ type: "set_sidebar_view", view: "projects" });
   }
 
-  clearFilters(cx) {
-    this.text = "";
-    this.search.set_value("");
-    this.showAll({ text: "" });
-    cx.notify();
-  }
 
   selectProject(cx, project) {
     send({ type: "select_project", project_id: project.id });
@@ -363,59 +396,72 @@ export default class Sidebar extends View {
   }
 
   /** The saved sessions and the saved chats, for as far as the filters are about them. */
-  saved(at, sortFolded = true) {
+  saved(at) {
     // a saved session neither runs nor waits
     if (at.running || at.waiting || at.attention) return [];
-    const sort = at.sessions.sort;
     return [["saved", "Saved sessions", at.history], ["chats", "Saved chats", at.chats]]
-      .map(([key, title, all]) => {
-        const folded = !sortFolded && !at.query && this.folded.has(key);
-        const rows = folded ? matchingSaved(all, at) : savedSessions(all, { ...at, sort });
-        return { key, title, rows };
-      })
+      .map(([key, title, all]) => ({ key, title, rows: savedSessions(all, { ...at, sort: at.sessions.sort }) }))
       .filter(({ rows }) => rows.length > 0);
   }
 
-  savedSections(at, parts) {
-    return parts.map(({ key: part, title, rows }) => {
-      const key = at.query ? `found-${part}` : part; // what is found is not folded away as the rest is
-      const open = !this.folded.has(key);
-      return Stack.new()
+  /** The filter in a section's heading: what it is set to, if to anything. */
+  filterButton(key, title, set, entries) {
+    const open = inner((cx) => this.openMenu(cx, entries()));
+    const tip = `Filter and sort ${title.toLowerCase()}`;
+    return set
+      ? Button.new(`filter-${key}`).label(set).icon("list-filter").size("sm").variant("ghost").selected(true).tooltip(tip).on_click(open)
+      : IconButton.new(`filter-${key}`, "list-filter", tip).size("sm").on_click(open);
+  }
+
+  /** The open chats, or the sessions in Dry Docks: a section of its own with a filter of its own, while there are any. */
+  kind(at, key, title, open) {
+    const filter = this.filters[key];
+    if (!open.some((s) => !s.home && (filter.hidden || !s.hidden || isWaiting(s) || s.error))) return [];
+    const rows = ranked(shownSessions({ ...at, ...filter, open }), filter.sort).filter((s) => !filter.attention || needsUser(s));
+    const change = (cx, more) => this.set(cx, { filters: { ...this.filters, [key]: { ...filter, ...more } } });
+    const button = this.filterButton(key, title, filterLabel(filter), () => kindFilter(title, this.filters[key], change));
+    const folded = this.folded.has(key);
+    const pinned = [...rows.filter((s) => s.pinned), ...rows.filter((s) => !s.pinned)];
+    return [
+      Stack.new()
         .spacing("xxs")
-        .child(this.heading(key, title, rows.length))
-        .children(open ? rows.slice(0, this.limit).map((s) => this.savedRow(at, s)) : [])
-        .children(open ? this.showMore(key, rows.length) : []);
-    });
+        .child(this.heading(key, title, rows.length, button))
+        .children(pinned.filter((s) => !folded || isWaiting(s)).map((s) => this.sessionRow(at, s, [title])))
+        .when(rows.length === 0, (el) => el.child(Row.new().inset("sm", "xs").child(quiet(`No ${title.toLowerCase()} fit this filter`)))),
+    ];
   }
 
   sessionList(at) {
-    const { sessions, attention, open, hidden, machines, host } = at;
-    const shown = shownSessions(at);
-    const narrowed = at.running || at.waiting || at.pinned || attention;
+    const { sessions, attention, hidden } = at;
+    const kinds = kindsOf(at.open, at.places);
+    const others = [...this.kind(at, "chats", "Chats", kinds.chats), ...this.kind(at, "docks", "Dry Docks", kinds.docks)];
+    const shown = shownSessions({ ...at, open: kinds.sessions });
+    const narrowed = isNarrowed(at);
     const { groups, hosts } = sessionTree(shown, { ...at, sort: sessions.sort ?? "recent", grouped: this.grouped, current: sessions.current, narrowed });
-    const saved = this.saved(at, false);
     const list = Stack.new().spacing("xs").inset("xs");
-    if (shown.length === 0 && hosts.length === 0 && !(narrowed && saved.length > 0)) list.child(this.noSessions({ narrowed, online: sessions.open !== undefined, some: open.some((s) => !s.home), hidden }));
-    else if (shown.length > 0) list.child(this.heading("sessions", "Sessions", shown.length));
+    const some = kinds.sessions.some((s) => !s.home);
+    // (its filter is there for as long as it could be why there is nothing)
+    if (some) list.child(this.heading("sessions", "Sessions", shown.length, this.filterButton("sessions", "Sessions", filterLabel({ ...at, hidden }), () => sessionsFilter(this, this.read()))));
+    if (shown.length === 0 && hosts.length === 0 && (some || others.length === 0)) list.child(this.noSessions({ narrowed, online: sessions.open !== undefined, some, hidden }));
     if (this.folded.has("sessions")) list.children(shown.filter(isWaiting).map((s) => this.sessionRow(at, s)));
     // with no other group beside it, "Sessions" says what "Active" would
     else if (groups.length === 1 && groups[0].key === "active") list.children(groups[0].rows.map((s) => this.sessionRow(at, s)));
     else list.children(groups.map((group) => this.section(at, group))).children(hosts.map((one) => this.machine(at, one)));
-    if (at.enabled && !narrowed) {
+    list.children(others);
+    if (at.enabled && !narrowed && !attention) {
       list.child(
         Button.new("machine-add").label("Add a machine…").icon("plus").size("sm").variant("ghost").disabled(!at.may("machine_add")).on_click(() => run("machine_add")),
       );
     }
-    list.children(this.savedSections(at, saved));
     return ScrollArea.new("sessions").child(list);
   }
 
   noSessions({ narrowed, online, some, hidden }) {
     const start = Button.new("empty-new").label("New session").icon("plus").variant("primary").on_click(() => setUi({ new_menu_open: true }));
-    const clear = Button.new("empty-clear").label("Clear filters").on_click((_, cx) => this.clearFilters(cx));
+    const clear = Button.new("empty-clear").label("Clear filters").on_click(() => this.showAll());
     const show = Button.new("empty-hidden").label("Show hidden").on_click(() => void send({ type: "set_filter", show_hidden: true }));
     if (!online) return this.empty("Waiting for Deckhand", "circle-alert", this.core.value || "The sessions come with its background core.", null);
-    if (narrowed) return this.empty("No matching sessions", "search", "Nothing open or saved fits these filters.", clear);
+    if (narrowed) return this.empty("No matching sessions", "search", "No open session fits this filter.", clear);
     if (some && !hidden) return this.empty("Every session is hidden", "eye-off", "They run on. Show them to get back to them.", show);
     return this.empty("No open sessions", "terminal", "Start an agent in one of your projects.", start);
   }
@@ -561,6 +607,7 @@ export default class Sidebar extends View {
           .inset("sm", "none")
           .child(Button.new("back").label("Sessions").icon("chevron-left").size("sm").variant("ghost").on_click(() => this.back()))
           .child(quiet(count(rows.length, "project")).flex_1())
+          .child(this.filterButton("projects", "Projects", at.hidden ? "Hidden too" : "", () => projectsFilter(this.read(), this.workspaces.value.sort ?? "recent")))
           .child(IconButton.new("rescan", "refresh-cw", "Look for projects again").size("sm").on_click(() => void send({ type: "rescan" })))
           .child(add("add-project").size("sm")),
       )
@@ -578,53 +625,160 @@ export default class Sidebar extends View {
       .child(ScrollArea.new("projects").child(list));
   }
 
-  // ---- the search ----
+  // ---- the frame ----
 
-  /** All that a search finds, open or not, in one list. */
-  results(at) {
-    const { sessions, query, attention, running, waiting, pinned } = at;
-    const open = ranked(shownSessions(at), attention ? "attention" : (sessions.sort ?? "recent"));
-    // a project neither runs nor waits
-    const projects = running || waiting || attention ? [] : projectRows({ ...at, machine: "all", sort: this.workspaces.value.sort }).filter(({ project }) => !pinned || project.pinned);
-    const saved = this.saved(at, false);
+  /** One unified IDE-style search & filter modal across open sessions, projects, saved sessions and chats. */
+  searchDialog(all) {
+    if (!this.searchModal.is_open()) return FormModal.new(this.searchModal, "Search").frameless();
+    const at = { ...all, ...this.searchOnly };
+    const scope = this.searchScope;
+    const { sessions, query, attention, running, waiting, pinned, hidden } = at;
+    const active = isNarrowed(at) || hidden || query !== "" || scope !== 0;
+    const want = (i) => scope === 0 || scope === i;
+    const open = want(1) ? ranked(shownSessions(at), sessions.sort ?? "recent").filter((s) => !attention || needsUser(s)) : [];
+    const projects = want(2) && !running && !waiting && !attention ? projectRows({ ...at, machine: "all", sort: this.workspaces.value.sort }).filter(({ project }) => !pinned || project.pinned) : [];
+    const saved = want(3) || want(4)
+      ? this.saved(at).filter(({ key }) => (key === "saved" && want(3)) || (key === "chats" && want(4)))
+      : [];
     const resumable = saved.flatMap(({ rows }) => rows).find((s) => !s.gone);
     this.first = open[0]
       ? () => this.focusSession(open[0])
       : projects[0]
         ? () => void send({ type: "select_project", project_id: projects[0].project.id })
         : resumable ? () => this.resume(resumable) : null;
-    const list = Stack.new().spacing("xs").inset("xs");
-    if (open.length > 0) list.child(this.section(at, { key: "found-open", title: "Open sessions", rows: open }));
-    if (projects.length > 0) {
-      const folded = this.folded.has("found-projects");
+
+    const chip = ([id, label]) =>
+      Button.new(`search-filter-${id}`).label(label).size("sm").variant(at[id] ? "secondary" : "ghost").selected(at[id]).on_click((_, cx) => this.set(cx, { searchOnly: { ...this.searchOnly, [id]: !at[id] }, limit: PAGE }));
+    const goAndClose = (fn) => () => {
+      this.closeSearch();
+      fn();
+    };
+
+    const list = Stack.new().spacing("xs").inset("sm");
+    if (open.length > 0) {
       list.child(
         Stack.new()
           .spacing("xxs")
-          .child(this.heading("found-projects", "Projects", projects.length))
-          .children(folded ? [] : projects.slice(0, this.limit).map((row) => this.projectRow(at, row, true)))
-          .children(folded ? [] : this.showMore("projects", projects.length)),
+          .child(Row.new().spacing("xs").inset("sm", "xs").child(Text.new("Open sessions").size("xs").weight("semibold").ink("muted")).child(quiet(String(open.length))))
+          .children(open.slice(0, this.limit).map((s) => this.searchOpenRow(at, s, goAndClose))),
       );
     }
-    list.children(this.savedSections(at, saved));
-    if (open.length + projects.length + saved.length === 0) {
-      list.child(this.empty(`Nothing matches “${query}”`, "search", "No session, project or chat has these words.", Button.new("empty-clear").label("Clear filters").on_click((_, cx) => this.clearFilters(cx))));
+    if (projects.length > 0) {
+      list.child(
+        Stack.new()
+          .spacing("xxs")
+          .child(Row.new().spacing("xs").inset("sm", "xs").child(Text.new("Projects").size("xs").weight("semibold").ink("muted")).child(quiet(String(projects.length))))
+          .children(projects.slice(0, this.limit).map((row) => this.searchProjectRow(at, row, goAndClose))),
+      );
     }
-    return ScrollArea.new("results").child(list);
+    for (const { key, title, rows } of saved) {
+      list.child(
+        Stack.new()
+          .spacing("xxs")
+          .child(Row.new().spacing("xs").inset("sm", "xs").child(Text.new(title).size("xs").weight("semibold").ink("muted")).child(quiet(String(rows.length))))
+          .children(rows.slice(0, this.limit).map((s) => this.searchSavedRow(at, key, s, goAndClose))),
+      );
+    }
+    if (open.length + projects.length + saved.length === 0) {
+      list.child(
+        this.empty(
+          query ? `Nothing matches “${query}”` : "Nothing matches these filters",
+          "search",
+          "Try another word, switch scope, or clear the active filters.",
+          active ? Button.new("search-empty-clear").label("Clear filters").on_click((_, cx) => this.clearSearch(cx)) : null,
+        ),
+      );
+    }
+
+    return FormModal.new(this.searchModal, "Search")
+      .frameless()
+      .width(680)
+      .height(560)
+      .on_close((_, cx) => this.closeSearch(cx))
+      .child(
+        Stack.new()
+          .size_full()
+          .child(
+            Stack.new()
+              .flex_none()
+              .spacing("sm")
+              .inset("md")
+              .child(
+                Row.new()
+                  .spacing("xs")
+                  .child(Stack.new().flex_1().min_w_0().child(SearchInput.new(this.search).label("Search sessions, projects and chats")))
+                  .child(Button.new("search-commands").label("Commands").icon("terminal").size("sm").variant("ghost").tooltip("Command Palette, ⌘K").on_click(goAndClose(() => run("palette"))))
+                  .child(Button.new("search-files").label("In files").icon("file-text").size("sm").variant("ghost").tooltip("Search in project files, ⇧⌘F").on_click(goAndClose(() => run("search_project"))))
+                  .child(IconButton.new("search-close", "close", "Close").variant("ghost").on_click((_, cx) => this.closeSearch(cx))),
+              )
+              .child(
+                Row.new()
+                  .spacing("sm")
+                  .flex_wrap()
+                  .child(SegmentedControl.new("search-scope", SEARCH_SCOPES).index(scope).on_select((index, cx) => this.set(cx, { searchScope: index, limit: PAGE })))
+                  .children([...FILTERS.map(chip), chip(["hidden", "Hidden"])])
+                  .when(active, (row) => row.child(Button.new("search-clear").label("Clear").size("sm").variant("ghost").on_click((_, cx) => this.clearSearch(cx)))),
+              ),
+          )
+          .child(Divider.new())
+          .child(ScrollArea.new("search-results").flex_1().min_h_0().child(list)),
+      );
   }
 
-  // ---- the frame ----
-
-  /** What the list is narrowed to, in the words of the button that changes it. */
-  filterLabel({ attention, running, waiting, pinned }) {
-    const on = [attention && "Needs you", running && "Running", waiting && "Waiting", pinned && "Pinned"].filter(Boolean);
-    return on.length > 1 ? `${on[0]} +${on.length - 1}` : (on[0] ?? "All");
+  clearSearch(cx) {
+    this.forgetSearch();
+    this.set(cx, { searchScope: 0, searchOnly: NO_FILTER });
   }
 
-  header(at, tab) {
-    const { needing, inbox, unread } = this.numbers.value;
+  searchOpenRow(at, s, goAndClose) {
+    const [icon, runs, ink] = harness(s);
+    const place = at.places.get(s.project);
+    const host = at.machines.get(s.machine);
+    const mark = markOf(s, at.online(s));
+    const about = [host?.name, place?.name ?? "Chats"].filter(Boolean).join(" · ");
+    return Row.new()
+      .spacing("sm")
+      .inset("sm", "xs")
+      .label(`${titleOf(s)}, ${runs}`)
+      .selected(s.id === at.sessions.current && !at.sessions.global_view)
+      .on_click(goAndClose(() => this.focusSession(s)))
+      .child(Icon.new(icon).size("sm").ink(ink))
+      .child(Stack.new().flex_1().min_w_0().child(Text.new(titleOf(s)).size("sm").weight("medium")).when(about !== "", (el) => el.child(quiet(about))))
+      .when(Boolean(mark), (row) => row.child(StatusPill.new(/** @type {any} */ (mark)[0], /** @type {any} */ (mark)[1])))
+      .when(s.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
+  }
+
+  searchProjectRow(at, { project, sessions }, goAndClose) {
+    const host = at.machines.get(project.machine);
+    const about = [host?.name, project.cwd, sessions.length > 0 && `${sessions.length} open`].filter(Boolean).join(" · ");
+    return Row.new()
+      .spacing("sm")
+      .inset("sm", "xs")
+      .label(project.name || project.cwd)
+      .on_click(goAndClose(() => void send({ type: "select_project", project_id: project.id })))
+      .child(Icon.new(project.missing ? "circle-alert" : "folder").size("sm").ink(project.missing ? "warning" : "accent"))
+      .child(Stack.new().flex_1().min_w_0().child(Text.new(project.name || project.cwd).size("sm").weight("medium")).when(about !== "", (el) => el.child(quiet(about))))
+      .when(project.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
+  }
+
+  searchSavedRow(at, key, s, goAndClose) {
+    const [icon, runs, ink] = harness(s);
+    const place = at.places.get(s.project_id);
+    const about = [key === "chats" ? "Chat" : place?.name, ago(s.updated_ts)].filter(Boolean).join(" · ");
+    return Row.new()
+      .spacing("sm")
+      .inset("sm", "xs")
+      .label(`${titleOf(s)}, ${runs}`)
+      .disabled(s.gone === true)
+      .on_click(goAndClose(() => this.resume(s)))
+      .child(Icon.new(icon).size("sm").ink(ink))
+      .child(Stack.new().flex_1().min_w_0().child(Text.new(titleOf(s)).size("sm")).when(about !== "", (el) => el.child(quiet(about))))
+      .when(s.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
+  }
+
+  header(at) {
+    const { inbox, unread } = this.numbers.value;
     const agent = at.sessions.agent_name || "Atlas";
-    const filter = this.filterLabel(at);
-    const by = (tab === "projects" ? this.workspaces.value.sort : at.sessions.sort) ?? "recent";
     return Stack.new()
       .flex_none()
       .spacing("sm")
@@ -634,6 +788,7 @@ export default class Sidebar extends View {
           .spacing("xs")
           .child(BrandMark.new())
           .child(Text.new("Deckhand").weight("semibold").flex_1())
+          .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").on_click((_, cx) => this.openSearch(cx)))
           .child(IconButton.new("bell", "bell", unread > 0 ? `Notifications, ${unread} unread` : "Notifications").on_click(() => run("notifications")))
           .when(unread > 0, (row) => row.child(Badge.new(short(unread)).tone("accent")))
           .child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left"))),
@@ -643,29 +798,7 @@ export default class Sidebar extends View {
           .spacing("xs")
           .child(Button.new("new").label("New…").icon("plus").variant("primary").flex_1().on_click((_, cx) => this.openMenu(cx, newMenu(this, at))))
           .child(Button.new("atlas").label(agent).icon("bot").selected(this.homeOpen.value).flex_1().on_click(() => run("ask_agent")))
-          .when(inbox > 0, (row) => row.child(Badge.new(short(inbox)).tone("accent")))
-          .child(IconButton.new("palette", "search", "Quick switch, ⌘K").on_click(() => run("palette")))
-          .child(IconButton.new("bridge-menu", "ellipsis", "Bridge actions").on_click((_, cx) => this.openMenu(cx, bridgeMenu()))),
-      )
-      .child(
-        Row.new()
-          .spacing("xs")
-          .child(Stack.new().flex_1().min_w_0().child(SearchInput.new(this.search).label("Search sessions, projects and chats")))
-          .child(
-            Button.new("filter").label(filter).icon("settings-2").variant("ghost").selected(filter !== "All" || at.hidden).on_click((_, cx) => this.openMenu(cx, filterMenu(this, at, tab, by))),
-          ),
-      )
-      .when(needing > 0, (header) =>
-        header.child(
-          Row.new()
-            .spacing("xs")
-            .inset("sm", "xs")
-            .label(`${needYou(needing)}: open the Fleet`)
-            .on_click(() => setUi({ fleet_open: true }))
-            .child(Icon.new("circle-alert").size("sm").ink("warning"))
-            .child(Text.new(`${needYou(needing)} →`).size("sm").weight("medium").ink("warning").flex_1())
-            .child(Button.new("next-needing").label("Next").size("sm").variant("ghost").on_click(inner(() => void send({ type: "next_needing_you" })))),
-        ),
+          .when(inbox > 0, (row) => row.child(Badge.new(short(inbox)).tone("accent"))),
       );
   }
 
@@ -700,13 +833,12 @@ export default class Sidebar extends View {
         .when(!!mark, (row) => row.child(Icon.new("circle-alert").size("sm").ink(/** @type {any} */ (mark)[0])))
         .when(n > 0, (row) => row.child(fresh ? Badge.new(short(n)).tone("accent") : quiet(short(n))))
         .children(end);
-    const add = IconButton.new("new-chat", "plus", "New chat").size("sm").disabled(!at.may("new_chat")).on_click(inner(newChat));
     return Stack.new()
       .flex_none()
       .inset("xs")
       .child(item("dry-dock", "info", "Dry Docks", docks, () => setUi({ dry_dock_open: true })))
       .child(item("folder", "accent", "Projects", projects, () => setUi({ projects_open: true })))
-      .child(item("inbox", "link", "Chats", chats, () => setUi({ chats_open: true }), { end: [add] }))
+      .child(item("inbox", "link", "Chats", chats, () => setUi({ chats_open: true })))
       .child(item("folder-open", "secondary", "Open in IDE", 0, (cx) => this.openFolder(cx)))
       .child(item("calendar", "warning", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
       .child(item("palette", "info", "Mods", mods, page("mods"), { on: left === "mods", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))
@@ -730,7 +862,7 @@ export default class Sidebar extends View {
       .child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left")))
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
       .child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("ask_agent"), inbox > 0 ? "accent" : "secondary", this.homeOpen.value))
-      .child(item("search", "Quick switch, ⌘K", () => run("palette")))
+      .child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx)))
       .child(item("folder", "Projects", () => setUi({ projects_open: true })))
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
@@ -740,16 +872,18 @@ export default class Sidebar extends View {
 
   bridge(at) {
     const tab = this.tab.value === "projects" ? "projects" : "sessions";
-    return [this.header(at, tab), at.query ? this.results(at) : tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at)];
+    return [this.header(at), tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at)];
   }
 
   render() {
-    const at = this.read();
+    const found = this.read();
+    const at = { ...found, query: "" }; // what is typed is for the search alone
     this.first = null;
     return Panel.new()
       .w_full()
       .h_full()
       .children(this.open.value ? this.bridge(at) : [this.rail(at)])
+      .child(this.searchDialog(found))
       .child(CommandPalette.new(this.menu).on_run((id, cx) => this.choose(id, cx)))
       .child(this.prompt.draw())
       .child(this.info.draw(at.sessions.agent_name || "Atlas"));

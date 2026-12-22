@@ -7,7 +7,8 @@ import {
 } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
-import { HARNESSES, OPENS, canName, defaultHarness, findPlan, installed, isFirstRun, isTab, jump, launch, lineTab, opensFor, paletteItems, projectsOf, quickItems } from "./model.js";
+import { browseButton } from "../modals/folder.js";
+import { HARNESSES, OPENS, canName, canTell, defaultHarness, findPlan, installed, isFirstRun, isTab, jump, launch, lineTab, opensFor, paletteItems, projectsOf, quickItems } from "./model.js";
 import { agents, mainFolder } from "./setup.js";
 
 /** A session's name, as the core takes it. */
@@ -329,7 +330,7 @@ export default class Overlays extends View {
     if (!ok) return;
     this.layers.new_menu_open.commit();
     if (isTab(harness)) send({ type: "focus_session", session: request.session });
-    else {
+    else if (canTell(harness)) {
       const pi = harness === "pi";
       if (title || (pi && prompt)) this.starting.push({ session: created_id, harness, title, prompt: pi ? prompt : "" });
       this.introduce();
@@ -391,6 +392,13 @@ export default class Overlays extends View {
     const add = Row.new()
       .spacing("sm")
       .child(Input.new(this.folder).label("Folder to add").flex_1().min_w_0())
+      .child(
+        browseButton("new-browse", (path) => {
+          if (!this.layers.new_menu_open.is_open()) return;
+          this.folder.set_value(path);
+          void this.addFolder();
+        }),
+      )
       .child(Button.new("new-add").label("Add folder").icon("plus").disabled(this.folder.value().trim() === "").on_click(() => void this.addFolder()));
     return FormModal.new(this.layers.new_menu_open, "New session")
       .description("An agent, a shell or a browser in one of your projects.")
@@ -409,7 +417,7 @@ export default class Overlays extends View {
       .child(field("Start with", Stack.new().spacing("xxs").children(HARNESSES.map((one) => this.harnessRow(one)))))
       .when(!request, (form) => form.child(hint(why, "warning")))
       .when(harness === "browser", (form) => form.child(field("Address", Input.new(this.address).label("Address"), hint("Empty: a blank tab."))))
-      .when(!isTab(harness), (form) => form.child(field("Title", Input.new(this.title).label("Title"))).child(field("Prompt", TextArea.new(this.prompt).label("Prompt").height(72), hint("Sent when the agent is ready. Optional."))));
+      .when(canTell(harness), (form) => form.child(field("Title", Input.new(this.title).label("Title"))).child(field("Prompt", TextArea.new(this.prompt).label("Prompt").height(72), hint("Sent when the agent is ready. Optional."))));
   }
 
   // ---- the first run, and the setup checklist ----
@@ -490,6 +498,7 @@ export default class Overlays extends View {
           Row.new()
             .spacing("sm")
             .child(Input.new(this.welcomeFolder).label("Folder").flex_1().min_w_0())
+            .child(browseButton("welcome-browse", (path) => this.welcomeFolder.set_value(path)))
             .child(
               Button.new("welcome-open").label("Open folder").icon("folder-open").disabled(path === "").on_click(() => void this.look(path)),
             ),

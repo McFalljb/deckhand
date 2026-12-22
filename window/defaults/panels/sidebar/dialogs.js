@@ -3,6 +3,7 @@
 
 import { Button, FormModal, Icon, Input, InputState, KeyValueRow, OverlayState, Row, Stack, Text } from "deckhand-ui";
 import { command, toast } from "deckhand";
+import { browseButton } from "../modals/folder.js";
 import { send } from "./act.js";
 import { matches } from "./model.js";
 
@@ -11,8 +12,9 @@ const OFFERED = 6;
 
 /**
  * What is asked for. `make` is the command of what was typed, or what is wrong with it. `offers` are
- * folders to choose instead of typing one.
- * @typedef {{ title: string, label: string, submit: string, value?: string, blank?: boolean, help?: string, offers?: { label: string, path: string }[], make: (text: string) => any }} Question
+ * folders to choose instead of typing one. `folder`: it is a folder of this Mac, which can be chosen in its
+ * own chooser too.
+ * @typedef {{ title: string, label: string, submit: string, value?: string, blank?: boolean, folder?: boolean, help?: string, offers?: { label: string, path: string }[], make: (text: string) => any }} Question
  */
 
 /** One field, and its command. A command that is refused leaves it open. */
@@ -57,6 +59,12 @@ export class Prompt {
     });
   }
 
+  /** A folder that was chosen is all there is to say: it is used at once, and stays in the field if it is refused. */
+  chosen(cx, path) {
+    this.field.set_value(path);
+    this.submit(cx, path);
+  }
+
   draw() {
     const { question } = this;
     const typed = this.field.value().trim();
@@ -75,7 +83,12 @@ export class Prompt {
         Stack.new()
           .spacing("xs")
           .child(Text.new(question?.label ?? "").weight("medium"))
-          .child(Input.new(this.field).label(question?.label ?? "").invalid(this.problem !== ""))
+          .child(
+            Row.new()
+              .spacing("sm")
+              .child(Input.new(this.field).label(question?.label ?? "").invalid(this.problem !== "").flex_1().min_w_0())
+              .when(!!question?.folder, (row) => row.child(browseButton("prompt-browse", (path, cx) => this.question === question && this.chosen(cx, path)))),
+          )
           .when(!!(this.problem || question?.help), (it) => it.child(Text.new(this.problem || question.help).size("sm").ink(this.problem ? "danger" : "muted").wrap())),
       )
       .when(offers.length > 0, (form) =>

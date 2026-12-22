@@ -33,7 +33,7 @@ const askMainFolder = (v, cx) => {
     description: "Jobs, memory, Atlas and chats live here. Nothing is moved from the folder before.",
     submit: "Use folder",
     fields: [
-      { key: "path", label: "Path", hint: "Absolute, or from ~/. Leave it empty to have none.", value: before, optional: true },
+      { key: "path", label: "Path", hint: "Leave it empty to have none.", value: before, optional: true, folder: true },
       { key: "create", label: "If it is not there", kind: "choice", value: "no", options: [["no", "Say so"], ["yes", "Make it"]] },
     ],
     run: ({ path, create }) => ({ type: "set_home_dir", path, create: create === "yes" }),
@@ -46,7 +46,7 @@ const askFolder = (v, cx, kind, path) =>
     title: `${titled(kind)} folder`,
     description: `${FOLDERS[kind]}. What is in the old one stays there.`,
     submit: "Use folder",
-    fields: [{ key: "path", label: "Path", hint: "Absolute, or from ~/.", value: path }],
+    fields: [{ key: "path", label: "Path", value: path, folder: true }],
     run: ({ path }) => ({ type: "set_folder", kind, path }),
   });
 

@@ -28,6 +28,7 @@ struct FakeWindow {
     sent: RefCell<Vec<(u64, Request)>>,
     ran: RefCell<Vec<&'static str>>,
     mounted: RefCell<Vec<SurfaceMount>>,
+    choosers: RefCell<Vec<Chosen>>,
 }
 
 impl SurfaceHost for FakeWindow {
@@ -44,6 +45,10 @@ impl HostApi for FakeWindow {
 
     fn run_action(&self, action: &'static ActionSpec, _: Origin, _: &mut App) {
         self.ran.borrow_mut().push(action.id);
+    }
+
+    fn pick_folder(&self, chosen: Chosen, _: &mut App) {
+        self.choosers.borrow_mut().push(chosen);
     }
 }
 
@@ -464,6 +469,45 @@ fn a_mod_does_not_hear_how_long_the_window_takes() {
     rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
     assert!(rig.pane("tidy", "main").contains("the mod tidy may not see how long the window takes"), "{}", rig.pane("tidy", "main"));
     assert!(rig.tree("mine").contains("frames"), "the user's own may: {}", rig.tree("mine"));
+}
+
+#[test]
+fn a_folder_is_chosen_as_the_user_clicks_one_at_a_time() {
+    let init = "this.said = []; this.ask = async (when) => { try { this.said.push(`${when} ${await deckhand.pickFolder()}`); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
+    let body = "div().id('all').size_full().on_click(() => { this.ask('click'); this.ask('again'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
+    let mut rig = Rig::new(&in_slot("own", "work", &panel(init, body)), &[]);
+    rig.cx.advance_clock(std::time::Duration::from_millis(100));
+    rig.settle();
+    assert_eq!(rig.host.choosers.borrow().len(), 0);
+    let answer = |rig: &mut Rig, chosen| {
+        rig.press(600., 400.);
+        rig.settle();
+        let mut open = rig.host.choosers.take();
+        assert_eq!(open.len(), 1, "one for the click, and none while it is open");
+        open.remove(0)(chosen);
+        rig.settle();
+        rig.tree("own")
+    };
+    let tree = answer(&mut rig, Ok(Some("/me/Some folder".into())));
+    assert!(["init", "timer", "again", "later"].iter().all(|when| tree.contains(&format!("{when} refused"))), "{tree}");
+    assert!(tree.contains("click /me/Some folder"), "{tree}");
+    // it was closed without one, and could not open: the next click asks again all the same
+    let tree = answer(&mut rig, Ok(None));
+    assert!(tree.contains("click null"), "{tree}");
+    let tree = answer(&mut rig, Err("no chooser".into()));
+    assert!(tree.contains("click refused"), "{tree}");
+}
+
+#[test]
+fn a_mod_asks_for_no_folder() {
+    let init = "this.said = ''; this.ask = async () => { try { this.said = await deckhand.pickFolder(); } catch (e) { this.said = String(e); } cx.notify(); };";
+    let source = panel(init, "div().id('all').size_full().on_click(() => void this.ask()).child(text(this.said))");
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    rig.press(600., 400.);
+    rig.settle();
+    assert!(rig.pane("tidy", "main").contains("the mod tidy may not ask for a folder"), "{}", rig.pane("tidy", "main"));
+    assert_eq!(rig.host.choosers.borrow().len(), 0);
 }
 
 #[test]

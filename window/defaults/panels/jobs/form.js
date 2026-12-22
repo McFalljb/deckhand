@@ -2,6 +2,7 @@
 
 import { Button, CodeEditor, CodeEditorState, Divider, FormModal, Input, InputState, OverlayState, Row, ScrollArea, Select, SelectState, Stack, Switch, Text } from "deckhand-ui";
 import { toast } from "deckhand";
+import { browseButton } from "../modals/folder.js";
 import { ask } from "./ask.js";
 import { BLANK, MORE, formErrors, newId, newNote, noteHash, readNote, writeNote } from "./note.js";
 
@@ -333,7 +334,7 @@ export class JobForm {
       )
       .when(this.more || Object.keys(errors).some((key) => HIDDEN.includes(key)), (el) =>
         el
-          .child(pair(field("Runs in", input(this.folder, "folder", "Runs in"), "", say("folder")), field("Model", input(this.model, "model", "Model"), "provider/model", say("model"))))
+          .child(pair(field("Runs in", Row.new().spacing("sm").child(input(this.folder, "folder", "Runs in").flex_1().min_w_0()).child(browseButton("job-form-browse", (path) => this.folder.set_value(path))), "", say("folder")), field("Model", input(this.model, "model", "Model"), "provider/model", say("model"))))
           .children(rows(MORE).map((two) => pair(...two.map(([key, label]) => field(label, input(this.extra[key], key, label), "", say(key)))))),
       );
   }

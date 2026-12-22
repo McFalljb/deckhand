@@ -163,7 +163,12 @@ const preview = (v) =>
 
 /** The project's own files, which the agents find there by themselves. */
 export function projectFiles(v, id, step = "") {
-  const { id: here, name } = v.planTarget;
+  const { id: here, name, workspace } = v.planTarget;
+  // of a project that is not on screen the core does not say which are there: one that is not is made if the user says so
+  if (here !== v.current.id) {
+    const open = (file) => button(`project-file-${file}-open`, file, (cx) => openFile(v, cx, `${workspace}/${file}`, true));
+    return group(`${step}Files in ${name}`, "Kept in the project's folder, for everyone who works in it.", spot(id, wide(line(["AGENTS.md", "CLAUDE.md"].map(open)))));
+  }
   const files = here > 0 ? (v.files.value ?? []) : [];
   return group(
     `${step}${here > 0 ? `Files in ${name}` : "The project's files"}`,

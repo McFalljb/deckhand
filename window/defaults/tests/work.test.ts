@@ -546,19 +546,6 @@ describe("a session of another machine", () => {
     expect([took(), ran]).toEqual([[{ type: "set_left_tab", tab: "sessions", keep_layout: true }], ["show_jobs", "show_tools", "show_project_settings"]]);
   });
 
-  test("the agents offered are those of its machine, and never Copilot", async () => {
-    mirrored();
-    const on = (harnesses?: any) => put({ workspaces: { items: [{ id: 2, name: "deckhand" }], machines: [{ no: 1, name: "Attic", harnesses: { claude: false, codex: false } }, { no: 2, name: "Studio", status: "online", ...(harnesses && { harnesses }) }] } });
-    const agents = async () => (await press("new-tab-7"), items().filter((one) => ["claude", "codex", "copilot"].includes(one.id)).map((one) => [one.id, one.disabled === true]));
-    // here it is the other way round
-    put({ settings: { harnesses: [{ id: "claude", installed: true }, { id: "codex", installed: false }, { id: "copilot", installed: true }] } });
-    on({ pi: true, claude: false, codex: true });
-    expect(await agents()).toEqual([["claude", true], ["codex", false]]);
-    // a machine that has not said yet refuses by itself
-    on();
-    expect(await agents()).toEqual([["claude", false], ["codex", false]]);
-  });
-
   test("its machine is named, and one that is not connected says so over the panes", async () => {
     mirrored();
     const machine = (more: any) => put({ workspaces: { items: [{ id: 2, name: "deckhand", group: "projects" }], machines: [{ no: 2, name: "Studio", status: "online", label: "Online", action: "", ...more }] } });
@@ -825,20 +812,15 @@ describe("the strip", () => {
     expect(has("close-71")).toBe(false);
   });
 
-  test("everything new is behind one +", async () => {
+  test("the + adds a shell, a page or a file to the session; an agent starts from its project or from Chats", async () => {
     putPanes(SPLIT);
     await press("new-tab-1");
-    expect(items().map((one) => one.label)).toEqual(["Shell", "Claude Code", "Codex", "Antigravity", "Copilot", "Browser", "App…", "Changes", "Editor…", "Markdown…", "New pi session"]);
-    expect(offered()).not.toContain("agy"); // it is not installed
+    expect(items().map((one) => one.label)).toEqual(["Shell", "Browser", "App…", "Changes", "Editor…", "Markdown…"]);
     await pick("new-tab-2", "shell");
     await pick("new-tab-1", "browser");
-    await pick("new-tab-1", "claude");
-    await pick("new-tab-1", "codex");
     await pick("new-tab-1", "changes");
-    await pick("new-tab-1", "pi");
     expect(took()).toEqual([
-      { type: "new_shell_tab", session: 7, pane: 2 }, { type: "browser_open", session: 7, url: "" }, { type: "new_claude_tab", session: 7 }, { type: "new_claude_tab", session: 7, harness: "codex" },
-      { type: "changes_open", session: 7 }, { type: "new_chat", project_id: 2 },
+      { type: "new_shell_tab", session: 7, pane: 2 }, { type: "browser_open", session: 7, url: "" }, { type: "changes_open", session: 7 },
     ]);
     // it opens where the focus is, so the focus goes first; and not at all when that is refused
     await pick("new-tab-2", "browser");

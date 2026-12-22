@@ -63,7 +63,12 @@ pub trait HostApi: SurfaceHost {
     fn send(&self, id: u64, request: Request, cx: &mut App);
     /// Runs an action, as its menu item and shortcut do, for a script of `origin`.
     fn run_action(&self, action: &'static deckhand_kit::ActionSpec, origin: Origin, cx: &mut App);
+    /// Has the user choose a folder in the system's own chooser, and calls `chosen` once with what they did.
+    fn pick_folder(&self, chosen: Chosen, cx: &mut App);
 }
+
+/// Hears of the folder the user chose; `None`: they closed the chooser without one.
+pub type Chosen = Box<dyn FnOnce(Result<Option<std::path::PathBuf>, String>)>;
 
 /// What is marked now. The same key may be drawn in two places, or in a new one before the old one goes.
 pub(crate) type Marks = RefCell<BTreeMap<(SharedString, EntityId), (Origin, Bounds<Pixels>)>>;

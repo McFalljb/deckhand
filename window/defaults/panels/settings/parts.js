@@ -1,6 +1,6 @@
 // The pieces the pages are written with. Each takes the ids it gives its controls: no two are alike.
 
-import { Button, Card, Icon, Row, SegmentedControl, SettingRow, SettingsGroup, Stack, StatusPill, Switch, Tabs, Text } from "deckhand-ui";
+import { BrandMark, Button, Card, Icon, Row, SegmentedControl, SettingRow, SettingsGroup, Stack, StatusPill, Switch, Tabs, Text } from "deckhand-ui";
 
 /** What there is of a list with lists in it: a kit element takes only elements. */
 export const present = (list) => list.flat(Infinity).filter(Boolean);
@@ -36,7 +36,10 @@ export function whole(part) {
 }
 
 /** What a page starts with, whatever is looked for on it: its tabs, or the cards that stand for them. */
-export const lead = (part) => (sought.tabs ??= part);
+export function lead(part) {
+  sought.tabs ??= part;
+  return part;
+}
 
 /** Settings in one card. A row that does not apply is left out: `cond && row(...)`. */
 export function group(title, description, ...rows) {
@@ -80,7 +83,7 @@ export const hero = (id, { icon, title, about = "", mono = false, state = null }
     Row.new()
       .spacing("md")
       .inset("lg", "md")
-      .child(Icon.new(icon).size("lg").ink("accent"))
+      .child(icon === "deckhand" ? BrandMark.new().size("md") : Icon.new(icon).size("lg").ink("accent"))
       .child(
         Stack.new()
           .flex_1()

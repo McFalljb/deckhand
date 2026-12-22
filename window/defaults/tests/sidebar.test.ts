@@ -99,6 +99,12 @@ function state(kind: string, args: any[]) {
   return self;
 }
 
+/** What the Mac's folder chooser is answered with: a folder, `null` for none, or why it did not open. */
+let chosen: string | null | Error = null;
+const pickFolder = async () => {
+  if (chosen instanceof Error) throw chosen;
+  return chosen;
+};
 let sent: any[] = [];
 let ran: string[] = [];
 let toasts: string[] = [];
@@ -112,7 +118,7 @@ const cx: any = {
   spawn: (body: (cx: any) => Promise<unknown>) => ({ task: tasks.push(body(cx)) }),
 };
 /** What the window's own link takes besides the table the types are made of (`cmd:"ui"` in commands.odin). */
-const WINDOW_ONLY = new Map([["focus_session", ["reopen"]]]);
+const WINDOW_ONLY = new Map([["focus_session", ["reopen"]], ["new_claude_session", ["harness"]]]);
 /** Until what the handlers started is done. */
 const settled = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -150,6 +156,7 @@ mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES
 mock.module("deckhand", () => ({
   store,
   setUi,
+  pickFolder: () => pickFolder(),
   toast: (text: string) => void toasts.push(text),
   async command(request: any) {
     check(request);
@@ -172,6 +179,7 @@ const { default: DryDocks, ...form } = (await import("../panels/dry_dock/main.js
 const { default: StatusBar, CORE } = (await import("../panels/status_bar/main.js")) as any;
 const { default: UpdateBar } = (await import("../panels/update_bar/main.js")) as any;
 const model = (await import("../panels/sidebar/model.js")) as any;
+const { starts } = (await import("../panels/sidebar/menus.js")) as any;
 
 // ---- looking at a panel ----
 
@@ -433,6 +441,69 @@ const saved = () => rows().filter((label) => label.startsWith("Resume ")).map((l
 const PROJECTS = ["Checkout", "deckhand", "website"];
 const projects = () => rows().filter((label) => [...PROJECTS, "secret"].includes(label));
 
+describe("each section of open sessions has a filter of its own", () => {
+  const section = (key: string) => last(button(`filter-${key}`), "label") ?? "";
+  const OPEN = [
+    { id: 51, title: "Fix it", project: 901, working: true },
+    { id: 52, title: "Plan it", project: 901 },
+    { id: 61, title: "Chat one", project: 902, waiting: true, attention_rank: 1 },
+    { id: 62, title: "Chat two", project: 902 },
+    { id: 71, title: "Dock one", project: 903, working: true },
+    { id: 72, title: "Dock two", project: 903, hidden: true },
+  ].map((one) => ({ agent: "pi", harness: "pi", machine: 0, ...one }));
+  beforeEach(() => {
+    change((v) => {
+      v.sessions.open = OPEN;
+      v.workspaces.items = [{ id: 901, name: "app", cwd: "/a" }, { id: 902, name: "Chats", group: "chats", cwd: "/c" }, { id: 903, name: "both", cwd: "/d" }];
+      v.workspaces.docks = [{ id: "d", project: 903, name: "Both" }];
+      Object.assign(v.workspaces, { machines_enabled: false, machines: [] });
+    });
+    show(Sidebar);
+  });
+
+  test("sessions, chats and Dry Docks are apart, and the header has no filter and no menu", () => {
+    expect(titles()).toEqual(["Fix it", "Plan it", "Chat one", "Chat two", "Dock one"]);
+    expect(["filter", "bridge-menu"].filter((id) => named("Button").concat(named("IconButton")).some((one) => one.args[0] === id))).toEqual([]);
+  });
+
+  test("the filter of one leaves the others, and the core, alone", () => {
+    pick("filter-chats", "waiting");
+    expect(titles()).toEqual(["Fix it", "Plan it", "Chat one", "Dock one"]);
+    pick("filter-docks", "hidden");
+    expect(titles()).toEqual(["Fix it", "Plan it", "Chat one", "Dock one", "Dock two"]);
+    expect([section("chats"), section("docks"), section("sessions")]).toEqual(["Waiting", "Hidden too", ""]);
+    expect(sent).toEqual([]);
+    pick("filter-chats", "all");
+    expect(titles()).toContain("Chat two");
+  });
+
+  test("that of the sessions is the core's, and only theirs", () => {
+    pick("filter-sessions", "running");
+    expect(lastSent()).toEqual({ type: "set_filter", running: true });
+    change((v) => (v.sessions.only_running = true));
+    expect(titles()).toEqual(["Fix it", "Chat one", "Chat two", "Dock one"]);
+  });
+
+  test("a section stays, with its filter, when nothing fits", () => {
+    pick("filter-docks", "waiting");
+    expect(titles()).not.toContain("Dock one");
+    expect(section("docks")).toBe("Waiting");
+    pick("filter-docks", "all");
+    expect(titles()).toContain("Dock one");
+  });
+
+  test("what the search is narrowed to, and what is typed there, is its own", () => {
+    press("search-open");
+    press("search-filter-waiting");
+    expect(sent).toEqual([]);
+    expect(rows().filter((label) => /^(Fix|Plan|Chat|Dock) \w+, pi$/.test(label))).toEqual(["Chat one, pi"]); // what is found
+    expect(titles()).toEqual(["Fix it", "Plan it", "Chat one", "Chat two", "Dock one"]); // the list behind it
+    press("search-close");
+    press("search-open");
+    expect(last(button("search-filter-waiting"), "selected")).toBe(false);
+  });
+});
+
 describe("the rail, while the column is shut", () => {
   const tips = () => named("Tooltip").map((one) => one.args[0]);
   const ink = (label: string) => {
@@ -499,6 +570,38 @@ describe("the header", () => {
     submit();
     await settled();
     expect([lastSent(), dialog()]).toEqual([{ type: "open_workspace", path: "/me/other" }, undefined]);
+  });
+
+  test("a folder is chosen in the Mac's own chooser, and is used at once", async () => {
+    for (const [entry, request] of [["folder", { type: "open_workspace", path: "/me/a b" }], ["project", { type: "add_project", cwd: "/me/a b" }]] as const) {
+      sent = [];
+      chosen = null; // closed without one
+      pick("new", entry);
+      press("prompt-browse");
+      await settled();
+      expect([sent, panel.prompt.modal.is_open()]).toEqual([[], true]);
+      chosen = "/me/a b";
+      press("prompt-browse");
+      await settled();
+      expect([sent, panel.prompt.modal.is_open()]).toEqual([[request], false]);
+    }
+    // it could not open: said, and the path can still be typed
+    chosen = new Error("a folder is being chosen already");
+    pick("new", "folder");
+    press("prompt-browse");
+    await settled();
+    expect([toasts, panel.prompt.modal.is_open()]).toEqual([["a folder is being chosen already"], true]);
+  });
+
+  test("a chat starts with any agent that is installed", () => {
+    change((v) => (v.settings.harnesses = [{ id: "pi", installed: true }, { id: "codex", installed: true }, { id: "agy", installed: true }, { id: "copilot", installed: false }]));
+    for (const id of ["chat-pi", "chat-codex", "chat-agy"]) pick("new", id);
+    expect(sent).toEqual([{ type: "new_chat", project_id: 4 }, { type: "new_claude_session", project_id: 4, harness: "codex" }, { type: "new_claude_session", project_id: 4, harness: "agy" }]);
+    press("new");
+    expect(menu().map(({ id }: any) => id)).not.toContain("chat-copilot");
+    change((v) => v.workspaces.items.splice(3, 1)); // with no Chats folder there is none to start
+    press("new");
+    expect(menu().filter(({ id }: any) => id.startsWith("chat-"))).toEqual([]);
   });
 
   test("the Bridge's menu has the rest", () => {
@@ -929,6 +1032,7 @@ describe("other machines", () => {
     press("folder-machine-8");
     await answer("~/work");
     expect(lastSent()).toEqual({ type: "add_project", cwd: "~/work", machine: 8 });
+    expect(button("prompt-browse")).toBeUndefined(); // the chooser is this Mac's
     pick("more-machine-8", "page");
     const before = sent.length;
     await answer("99999");
@@ -1116,6 +1220,15 @@ describe("the pages at the bottom", () => {
     expect(named("Row").filter((row) => last(row, "selected") === true && nav().includes(last(row, "label"))).map((row) => last(row, "label"))).toEqual(["Mods, 2"]);
     click("Open in IDE");
     expect(dialog().args[1]).toBe("Open folder in the IDE");
+  });
+
+  test("a project starts any agent of the machine it is on", () => {
+    const agents = (project: any) => starts(project).map(([id, , , request]: any) => [id, request]);
+    change((v) => (v.settings.harnesses = [{ id: "claude", installed: true }, { id: "codex", installed: false }, { id: "copilot", installed: true }]));
+    expect(agents({ id: 1, machine: 0 })).toEqual([["claude", { type: "new_claude_session", project_id: 1 }], ["copilot", { type: "new_claude_session", project_id: 1, harness: "copilot" }]]);
+    // another machine says what it has itself, and starts no Copilot; the folder is the one that was listed
+    change((v) => (v.workspaces.machines = [{ no: 8, harnesses: { pi: true, claude: false, codex: true, agy: false } }]));
+    expect(agents({ id: 6, machine: 8, launch_revision: "r" })).toEqual([["pi", { type: "new_chat", project_id: 6, launch_revision: "r" }], ["codex", { type: "new_claude_session", project_id: 6, launch_revision: "r", harness: "codex" }]]);
   });
 
   test("Projects and Chats open over the window, and the sessions stay listed", () => {
@@ -1329,8 +1442,15 @@ describe("the Dry Docks", () => {
     click("Checkout, 2 folders");
     press("add-checkout");
     expect(last(button("add-folder-checkout"), "disabled")).toBe(true);
+    chosen = "/me/Other files";
+    press(`browse-${panel.adding.id}`);
+    await settled();
+    expect([panel.adding.source.value(), panel.adding.alias.value()]).toEqual(["/me/Other files", "Other-files"]); // named after it
     panel.adding.alias.set_value("APP");
-    panel.adding.source.set_value("/me/other");
+    chosen = "/me/other";
+    press(`browse-${panel.adding.id}`);
+    await settled();
+    expect(panel.adding.alias.value()).toBe("APP"); // unless it has a name
     expect(texts()).toContain("There is a folder APP already.");
     panel.adding.alias.set_value("other");
     press("add-folder-checkout");

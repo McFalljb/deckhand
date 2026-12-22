@@ -2,9 +2,9 @@
 // Each is a list for `Sidebar.openMenu`. An action the core does not allow here is shown, and is off.
 
 import { run, setUi, store, toast } from "deckhand";
-import { defaultHarness, launch } from "../overlays/model.js";
+import { HARNESSES, defaultHarness, isTab, launch } from "../overlays/model.js";
 import { browse, send, startIn } from "./act.js";
-import { SORTS, harness, machineCommand, pageOf, reasonOf, savedId, titleOf } from "./model.js";
+import { FILTERS, NO_FILTER, SORTS, harness, machineCommand, pageOf, reasonOf, savedId, titleOf } from "./model.js";
 
 /**
  * An entry of a menu: `[id, label, what it does, more]`.
@@ -44,6 +44,33 @@ export const markUnread = (s, unread) =>
 /** The Chats folder, where a chat outside of the projects is. */
 const chatsFolder = () => (store.getState().workspaces.items ?? []).find((one) => one.group === "chats" && !one.machine && !one.missing);
 
+/** What binds a session on another machine to its folder as it is listed now. */
+export const placement = ({ id, launch_revision }) => ({ project_id: id, ...(launch_revision && { launch_revision }) });
+
+/**
+ * The agents that can start in a project, or in the Chats folder: the id, the name, the icon and the command of
+ * each. On another machine those it does not say it lacks; a core starts no Copilot there.
+ * @returns {[string, string, string, any][]}
+ */
+export function starts(project) {
+  const state = store.getState();
+  const agents = HARNESSES.filter(([id]) => !isTab(id));
+  if (project.machine) {
+    const there = (state.workspaces.machines ?? []).find((one) => one.no === project.machine)?.harnesses ?? {};
+    return agents
+      .filter(([id]) => id !== "copilot" && there[id] !== false)
+      .map(([id, name, icon]) => [id, name, icon, { type: id === "pi" ? "new_chat" : "new_claude_session", ...placement(project), ...(id !== "pi" && id !== "claude" && { harness: id }) }]);
+  }
+  const here = new Set((state.settings.harnesses ?? []).filter((one) => one.installed).map((one) => one.id));
+  return agents.filter(([id]) => here.has(id)).map(([id, name, icon]) => [id, name, icon, launch(state, project.id, id, "")]);
+}
+
+/** The agents a chat can start with. */
+export const chatStarts = () => {
+  const folder = chatsFolder();
+  return folder ? starts(folder) : [];
+};
+
 /** Starts a chat with the agent that was used last. */
 export function newChat() {
   const folder = chatsFolder();
@@ -53,51 +80,61 @@ export function newChat() {
   else toast(folder ? "No agent is installed for a chat" : "The Chats folder is not available", "danger");
 }
 
-/** What is new. */
-export const newMenu = (view, { may }) =>
-  under("New", [
+/** What is new. A chat starts with the agent that was used last, or with the one that is chosen. */
+export const newMenu = (view, { may }) => [
+  ...under("New", [
     ["session", "New session…", () => setUi({ new_menu_open: true }), { shortcut: "shift-cmd-n" }],
     ["chat", "New chat", newChat, { detail: "Outside your projects", off: !may("new_chat") || !chatsFolder() }],
     ["dock", "New Dry Dock", () => setUi({ dry_dock_open: true }), { detail: "Folders from several places" }],
     ["project", "Add project…", (cx) => view.addProject(cx), { off: !may("add_project") }],
     ["folder", "Open folder…", (cx) => view.openFolder(cx), { detail: "In the IDE, without adding it" }],
-  ]);
+  ]),
+  ...under("New chat with", chatStarts().map(([id, name, , request]) => [`chat-${id}`, name, () => void send(request), { off: !may("new_chat") }])),
+];
 
-/** The Bridge's `⋯`. */
-export const bridgeMenu = () =>
-  under("Bridge", [
-    ["search", "Search project…", () => run("search_project"), { shortcut: "shift-cmd-f" }],
-    ["fleet", "Fleet", () => setUi({ fleet_open: true }), { detail: "Every session at once" }],
-    ["notifications", "Notifications", () => run("notifications")],
-    ["read", "Mark all as read", () => void send({ type: "mark_all_read" }), { shortcut: "alt-shift-cmd-u" }],
-    ["usage", "Usage", () => run("usage_page")],
-    ["inspect", "Inspect UI", () => run("inspect_ui"), { shortcut: "alt-cmd-u" }],
-    ["deck", "Deck view", () => void send({ type: "show_no_session" }), { shortcut: "shift-cmd-\\" }],
-  ]);
+const ticked = (is) => (is ? { detail: "✓" } : {});
+const sorts = (by, choose) => under("Sort by", SORTS[0].map((value, i) => [`sort-${value}`, SORTS[1][i], (cx) => choose(value, cx), ticked(value === by)]));
 
-/** Which sessions are listed, in what order and how. `list` is what is on screen, as `set_sort` names it. */
-export function filterMenu(view, { sessions, hidden, machines }, list, by) {
+/** The filter of "Sessions": the core's own, which it keeps. */
+export function sessionsFilter(view, { sessions, hidden, machines }) {
   const attention = sessions.view === "attention";
-  const on = (is) => (is ? { detail: "✓" } : {});
-  const only = (id, label, is) => [id, label, () => void send({ type: "set_filter", [id]: !is }), on(is)];
-  const [values, labels] = SORTS;
+  const only = (id, label, is) => [id, label, () => void send({ type: "set_filter", [id]: !is }), ticked(is)];
   return [
-    ...under("Show", [
-      ["all", "All", () => view.showAll(), on(!attention && !sessions.only_running && !sessions.only_waiting && !sessions.only_pinned)],
-      ["attention", "Needs you", () => void send({ type: "set_sidebar_view", view: attention ? "projects" : "attention" }), on(attention)],
+    ...under("Show sessions", [
+      ["all", "All", () => view.showAll(), ticked(!attention && !sessions.only_running && !sessions.only_waiting && !sessions.only_pinned)],
+      ["attention", "By what needs you", () => void send({ type: "set_sidebar_view", view: attention ? "projects" : "attention" }), ticked(attention)],
       only("running", "Running", !!sessions.only_running),
       only("waiting", "Waiting", !!sessions.only_waiting),
       only("pinned", "Pinned", !!sessions.only_pinned),
-      ["hidden", "Hidden too", () => void send({ type: "set_filter", show_hidden: !hidden }), on(hidden)],
+      ["hidden", "Hidden too", () => void send({ type: "set_filter", show_hidden: !hidden }), ticked(hidden)],
     ]),
-    ...under(`Sort ${list}`, values.map((value, i) => [`sort-${value}`, labels[i], () => void send({ type: "set_sort", section: list, by: value }), on(value === by)])),
+    ...sorts(sessions.sort ?? "recent", (by) => void send({ type: "set_sort", section: "sessions", by })),
     ...under("List", [
       // with other machines each of them has its projects
-      machines.size === 0 && ["grouped", "Group by project", (cx) => view.set(cx, { grouped: !view.grouped }), on(view.grouped)],
-      ["dense", "Compact rows", (cx) => view.set(cx, { dense: !view.dense }), on(view.dense)],
+      machines.size === 0 && ["grouped", "Group by project", (cx) => view.set(cx, { grouped: !view.grouped }), ticked(view.grouped)],
+      ["dense", "Compact rows", (cx) => view.set(cx, { dense: !view.dense }), ticked(view.dense)],
     ]),
   ];
 }
+
+/** The filter of "Chats" or of "Dry Docks", which is the sidebar's: `filter` as it is, `change` with what is new of it. */
+export function kindFilter(title, filter, change) {
+  const only = (id, label) => [id, label, (cx) => change(cx, { [id]: !filter[id] }), ticked(filter[id])];
+  return [
+    ...under(`Show ${title.toLowerCase()}`, [
+      ["all", "All", (cx) => change(cx, NO_FILTER), ticked(!FILTERS.some(([id]) => filter[id]))],
+      ...FILTERS.map(([id, label]) => only(id, label)),
+      only("hidden", "Hidden too"),
+    ]),
+    ...sorts(filter.sort, (sort, cx) => change(cx, { sort })),
+  ];
+}
+
+/** The filter of the projects. */
+export const projectsFilter = ({ hidden }, by) => [
+  ...under("Show projects", [["hidden", "Hidden too", () => void send({ type: "set_filter", show_hidden: !hidden }), ticked(hidden)]]),
+  ...sorts(by, (to) => void send({ type: "set_sort", section: "projects", by: to })),
+];
 
 // ---- sessions ----
 
@@ -165,12 +202,9 @@ export const renameProject = (project) => ({
 
 /** What asks for a folder to work in. */
 export const newProject = (folders) => ({
-  title: "Add project", label: "Folder", submit: "Add project", help: "Its full path, or ~/folder.",
+  title: "Add project", label: "Folder", submit: "Add project", folder: true,
   offers: (folders ?? []).filter((folder) => folder.path && !folder.missing), make: (cwd) => ({ type: "add_project", cwd }),
 });
-
-/** What binds a session on another machine to its folder as it is listed now. */
-export const placement = ({ id, launch_revision }) => ({ project_id: id, ...(launch_revision && { launch_revision }) });
 
 export function projectMenu(view, { may, reachable }, project, name) {
   const target = { project_id: project.id };
@@ -178,8 +212,7 @@ export function projectMenu(view, { may, reachable }, project, name) {
   return [
     ...under(name, [
       ["start", "New session…", () => void startIn(project), { off }],
-      ["pi", "New pi chat", () => void send({ type: "new_chat", ...placement(project) }), { off: off || !may("new_chat") }],
-      ["claude", "New Claude Code session", () => void send({ type: "new_claude_session", ...placement(project) }), { off: off || !may("new_chat") }],
+      ...starts(project).map(([id, agent, , request]) => [id, `New ${agent} session`, () => void send(request), { off: off || !may("new_chat") }]),
       !project.machine && ["files", "Browse files", (cx) => {
         view.selectProject(cx, project);
         browse(project.cwd);

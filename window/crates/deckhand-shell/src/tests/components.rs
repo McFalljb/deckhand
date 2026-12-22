@@ -424,8 +424,8 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
 #[test]
 fn a_job_is_edited_in_the_place_of_its_details() {
     let _gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
-    let shipped = ["panel.json", "main.js", "form.js", "note.js", "words.js", "ask.js"].map(|name| {
-        let path = format!("panels/jobs/{name}");
+    let shipped = ["jobs/panel.json", "jobs/main.js", "jobs/form.js", "jobs/note.js", "jobs/words.js", "jobs/ask.js", "modals/folder.js"].map(|name| {
+        let path = format!("panels/{name}");
         let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
         (path, text)
     });

@@ -166,6 +166,7 @@ export const HARNESSES = [
   ["pi", "pi", "pi"],
   ["claude", "Claude Code", "claude"],
   ["codex", "Codex", "codex"],
+  ["agy", "Antigravity", "antigravity"],
   ["copilot", "Copilot", "copilot"],
   ["shell", "Shell", "terminal"],
   ["browser", "Browser", "browser"],
@@ -173,6 +174,9 @@ export const HARNESSES = [
 
 /** Those that open a tab in a session there is already: the core starts no session of its own for them. */
 export const isTab = (harness) => harness === "shell" || harness === "browser";
+
+/** Whether it can be given a title and a prompt: Deckhand types nothing into Antigravity (`AGY_NO_TYPING` in `src/core/agy.odin`). */
+export const canTell = (harness) => !isTab(harness) && harness !== "agy";
 
 /** Whether a harness is on this Mac, as a pill says it. @returns {["success" | "warning" | "danger" | "info", string]} */
 export function installed(harness) {

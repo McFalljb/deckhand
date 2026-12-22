@@ -1,12 +1,10 @@
-// What the + of a strip opens, and the two forms some of it needs first: an app, by its name in the
-// project or by a command, and a file, by its path.
+// What the + of a strip opens in the session: a shell, a page or a file. An agent is not among them: it starts
+// from its project or from Chats. And the two forms some of it needs first: an app, by its name in the project
+// or by a command, and a file, by its path.
 
 import { FormModal, Input, InputState, OverlayState, Row, ScrollArea, Stack, Text } from "deckhand-ui";
-import { store } from "deckhand";
-import { HARNESSES } from "./model.js";
 import { send } from "./send.js";
 
-const AGENTS = ["claude", "codex", "agy", "copilot"];
 const TITLES = { editor: "Open in an editor", markdown: "Open as Markdown" };
 
 export class NewTab {
@@ -38,10 +36,6 @@ export class NewTab {
   items({ session, pane, focused, ide, changes, chat }) {
     const here = !session.machine;
     const own = here && !session.home;
-    const { settings, workspaces } = store.getState();
-    // what is installed is the word of the machine the session is on; a core starts no Copilot for another machine
-    const away = workspaces?.machines?.find((one) => one.no === session.machine)?.harnesses;
-    const lacks = (harness) => (here ? settings?.harnesses?.find((one) => one.id === harness)?.installed : away?.[harness]) === false;
     /** Those that take no pane open in the one that has the focus. */
     const open = (request) => () => void this.inPane(pane, focused, request);
     const files = [
@@ -51,16 +45,10 @@ export class NewTab {
     ];
     if (ide) return files;
     return [
-      { id: "shell", label: "Shell", section: "Shell and agents", on: () => void send({ type: "new_shell_tab", session: session.id, ...(pane.id && here && { pane: pane.id }) }) },
-      ...AGENTS.filter((harness) => here || harness !== "copilot").map((harness) => {
-        const missing = lacks(harness);
-        // the core takes `harness` too; it is left out for Claude Code
-        return { id: harness, label: HARNESSES[harness], section: "Shell and agents", disabled: missing, detail: missing ? "Not installed" : "", on: open({ type: "new_claude_tab", session: session.id, ...(harness !== "claude" && { harness }) }) };
-      }),
+      { id: "shell", label: "Shell", section: "Terminal", on: () => void send({ type: "new_shell_tab", session: session.id, ...(pane.id && here && { pane: pane.id }) }) },
       { id: "browser", label: "Browser", section: "Pages", disabled: !own, on: open({ type: "browser_open", session: session.id, url: "" }) },
       { id: "app", label: "App…", section: "Pages", disabled: !own, on: (cx) => this.askApp(cx, session.id) },
       ...files,
-      ...(session.project && here ? [{ id: "pi", label: "New pi session", section: "Session", on: () => void send({ type: "new_chat", project_id: session.project }) }] : []),
     ];
   }
 

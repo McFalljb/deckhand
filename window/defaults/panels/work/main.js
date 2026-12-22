@@ -2,7 +2,7 @@
 // panes, and in the panes the terminals, editors and pages, which the window draws itself.
 
 import { View, div } from "gpui-kit";
-import { Badge, Button, Divider, EmptyState, FormModal, Icon, IconButton, Input, InputState, OverlayState, Row, SegmentedControl, Stack, Text, Tooltip } from "deckhand-ui";
+import { Badge, Button, Divider, EmptyState, FormModal, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { ModSlot, Surface, run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { deck, deckOf } from "./deck.js";
@@ -14,6 +14,7 @@ import {
 } from "./model.js";
 import { NewTab } from "./new_tab.js";
 import { Notices } from "./notices.js";
+import { rail, railNotices, railOf } from "./rail.js";
 import { follow, reopen, send } from "./send.js";
 
 const HEADER = 44;
@@ -34,7 +35,7 @@ export default class Work extends View {
     this.modPanes = watch(modPanesOf, sameRows);
     this.mainTab = watch((s) => s.tabs?.main_tab ?? 0);
     this.backSession = watch((s) => s.desk.back_session ?? 0);
-    this.rightOpen = watch((s) => s.desk.right_open === true);
+    this.rail = watch(railOf, shallow); // the agent sidebar, while it is shut
     this.ideOpen = watch((s) => s.ui.ide_open === true);
     this.modes = watch(modesOf, shallow);
     this.machine = watch(machineOf, shallow);
@@ -80,12 +81,19 @@ export default class Work extends View {
     this.colors = cx.theme().colors;
     const session = this.session.value;
     // on the window's own ground: the panes have theirs
-    const work = Stack.new().spacing("none").size_full();
+    const work = Stack.new().spacing("none").flex_1().min_w_0().h_full();
     const notices = this.notices.render(session, session && this.focusedTab());
     if (session) work.child(this.header(session)).child(Divider.new());
     if (notices) work.child(notices).child(Divider.new());
     work.child(session ? this.panes(session) : deck(this.sessions.value, (what) => void this.close(what)));
-    return work.child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments()).child(this.adding.appDialog()).child(this.adding.fileDialog()).child(this.menus.render());
+    work.child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments()).child(this.adding.appDialog()).child(this.adding.fileDialog()).child(this.menus.render());
+    const shut = session && this.rail.value;
+    return div()
+      .size_full()
+      .flex()
+      .flex_row()
+      .child(work)
+      .children(shut ? [div().flex_none().w(1).h_full().bg(this.colors.border), rail(shut, () => this.menus.show(() => railNotices(store.getState())))] : []);
   }
 
   // ---- the session ----
@@ -103,10 +111,7 @@ export default class Work extends View {
       .spacing("sm")
       .child(
         Row.new()
-          // both sides are as wide as each other, so the modes are in the middle
-          .flex_grow(1)
-          .flex_shrink(1)
-          .flex_basis(0)
+          .flex_1()
           .min_w(TITLE_MIN)
           .overflow_hidden()
           .spacing("xs")
@@ -119,31 +124,20 @@ export default class Work extends View {
           .when(renameOf(session, title) != null, (row) => row.child(IconButton.new("rename", "pencil", "Rename session").variant("ghost").size("sm").on_click(() => this.startRename(session))))
           .when(at !== "", (row) => row.child(Text.new(at).size("sm").ink("muted").flex_none())),
       )
-      .when(!session.home, (row) => row.child(this.switcher(session)))
       .child(this.actions(session));
   }
 
-  /** Jobs, Tools and Settings are pages of their own over the work: it is the core that shows them. */
-  switcher(session) {
-    const back = this.backSession.value;
-    const own = () => {
-      // a file's session has no panes but the IDE's
+  /** Switches between the session's panes and the dedicated IDE view. */
+  toggleIde(session) {
+    if (this.ide.value) {
+      const back = this.backSession.value;
+      setUi({ ide_open: false });
       if (session.agent !== "files") void send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
       else void send(back ? { type: "focus_session", session: back } : { type: "show_no_session" });
-    };
-    const opens = [own, () => void send({ type: "set_left_tab", tab: "files", keep_layout: true }), () => run("show_jobs"), () => run("show_tools"), () => run("show_project_settings")];
-    // the core has the files of this Mac only: another machine's session has no IDE to go to
-    const modes = this.modes.value.map((label, i) => ({ label, open: opens[i] })).filter(({ open }) => open !== opens[1] || !session.machine);
-    return div()
-      .id("modes")
-      .flex_shrink(1)
-      .min_w_0()
-      .overflow_x_scroll()
-      .child(
-        SegmentedControl.new("mode", modes.map(({ label }) => label))
-          .index(this.ide.value ? 1 : 0)
-          .on_select((index) => modes[index].open()),
-      );
+      return;
+    }
+    setUi({ ide_open: true, ide_tab: "tree" });
+    void send({ type: "set_left_tab", tab: "files", keep_layout: true });
   }
 
   /** What the project's name opens: the other sessions of it, and the other projects. */
@@ -181,18 +175,20 @@ export default class Work extends View {
   }
 
   actions(session) {
-    // ("tree" is the Explorer beside the session's own panes: panels/ide/model.js)
-    // the drawer has the files of this Mac's projects: Atlas and another machine's session have none there
     const away = Boolean(session.machine || session.home);
-    const explorer = () => setUi(this.ideOpen.value ? { ide_open: false } : { ide_open: true, ide_tab: "tree" });
+    const [, , jobsLabel = "Jobs", toolsLabel = "Tools"] = this.modes.value;
     return Row.new()
       .spacing("xxs")
-      .flex_grow(1)
-      .flex_shrink(0)
-      .flex_basis(0)
+      .flex_none()
       .justify("end")
-      .child(IconButton.new("ide", "folder", "Explorer").variant("ghost").selected(this.ideOpen.value).disabled(away).on_click(explorer))
-      .child(IconButton.new("inspector", "panel-right", "Inspector").variant("ghost").selected(this.rightOpen.value).on_click(() => run("toggle_right")))
+      .when(!session.home, (row) =>
+        row
+          .when(!away, (r) => r.child(IconButton.new("mode-ide", "square-code", this.ide.value ? "Return to session" : "Open IDE").variant("ghost").selected(this.ide.value === true).on_click(() => this.toggleIde(session))))
+          .child(IconButton.new("mode-jobs", "calendar", jobsLabel).variant("ghost").on_click(() => run("show_jobs")))
+          .child(IconButton.new("mode-tools", "wrench", toolsLabel).variant("ghost").on_click(() => run("show_tools")))
+          .child(IconButton.new("mode-settings", "settings", "Project settings").variant("ghost").on_click(() => run("show_project_settings")))
+          .child(Divider.new().vertical()),
+      )
       .child(IconButton.new("inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")))
       .when(Boolean(session.pi_session_id) && !session.home, (row) =>
         row.child(

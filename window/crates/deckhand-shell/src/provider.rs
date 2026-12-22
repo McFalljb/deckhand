@@ -4,6 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -66,6 +67,8 @@ pub(crate) struct Link {
     /// Commands without their result yet.
     waiting: RefCell<HashMap<u64, Waiting>>,
     next: Cell<u64>,
+    /// The folder chooser is open: there is one at a time, whoever asks.
+    picking: Cell<bool>,
     pub telemetry: RefCell<Telemetry>,
 }
 
@@ -93,6 +96,7 @@ impl Link {
             marks: Marks::default(),
             waiting: RefCell::default(),
             next: Cell::new(1),
+            picking: Cell::default(),
             telemetry: RefCell::default(),
         })
     }
@@ -134,6 +138,24 @@ impl Link {
         let (result, receiver) = async_channel::bounded(1);
         self.waiting.borrow_mut().insert(id, Waiting { result, sent });
         Ok(async move { receiver.recv().await.map(HostValue::Str).map_err(|_| HostError::new("the window closed")) })
+    }
+
+    /// Opens the system's folder chooser once the script is done, and waits for the folder: `null` for none.
+    fn pick_folder(self: &Rc<Self>) -> Result<impl Future<Output = HostResult> + Send + use<>, HostError> {
+        if self.picking.get() {
+            return Err(HostError::new("a folder is being chosen already"));
+        }
+        let (result, receiver) = async_channel::bounded(1);
+        let link = self.clone();
+        let chosen = move |chosen: Result<Option<PathBuf>, String>| {
+            link.picking.set(false);
+            let folder = chosen.and_then(|path| path.map(|path| path.into_os_string().into_string().map_err(|_| "the folder's path is no text".to_string())).transpose());
+            result.try_send(folder.map(|path| path.map_or(HostValue::Null, HostValue::Str)).map_err(HostError::new)).ok();
+        };
+        let api = self.api.clone();
+        later(move |cx| api.pick_folder(Box::new(chosen), cx))?;
+        self.picking.set(true);
+        Ok(async move { receiver.recv().await.unwrap_or_else(|_| Err(HostError::new("the window closed"))) })
     }
 
     fn tell(self: &Rc<Self>, tell: impl FnOnce(&mut Shell, &mut gpui_kit::Context<Shell>) + 'static) {
@@ -284,8 +306,9 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         Ok(HostValue::Null)
     });
     if let Trust::Mod(id) = trust {
-        let (id, own) = (id.clone(), id.clone());
+        let (id, own, asks) = (id.clone(), id.clone(), id.clone());
         return module
+            .function("pick_folder", move |_| Err(HostError::new(format!("the mod {asks} may not ask for a folder"))))
             .function("toast", move |_| Err(HostError::new(format!("the mod {id} may not show a message as the window"))))
             .function("perf_snapshot", move |_| Err(HostError::new(format!("the mod {own} may not see how long the window takes"))));
     }
@@ -297,6 +320,14 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         let from = from.clone();
         to.tell(move |shell, cx| shell.merge_ui(partial, Some(from), cx));
         Ok(HostValue::Null)
+    });
+    let to = link.clone();
+    let module = module.async_function("pick_folder", move |_| {
+        // it covers the window, and what is chosen in it is the user's word
+        if !gpui_shell::in_user_gesture() {
+            return Err(HostError::new("pickFolder() is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`"));
+        }
+        to.pick_folder()
     });
     let to = link.clone();
     let module = module.function("perf_snapshot", move |_| Ok(HostValue::Str(to.telemetry.borrow().snapshot().to_string())));

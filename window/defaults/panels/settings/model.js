@@ -2,17 +2,20 @@
 // people read.
 // `src/core/settings_registry.odin` owns the settings; the ids here are its own.
 
-/** The pages: id, label, icon, words that find it besides the settings on it, and the part of the list it is in. */
+/**
+ * The pages: id, label, icon, words that find it besides the settings on it, and the part of the list it is in.
+ * One in no part is not among those of every project: it has a list of its own, of the projects.
+ */
 export const PAGES = [
   ["appearance", "Appearance", "palette", "theme look dark light font size colour", "Workspace"],
   ["layout", "Inspector & Layout", "panel-right", "sidebar columns width reset edit ui kit gallery panels problems", "Workspace"],
   ["sessions", "Sessions & Files", "folder", "folders chats config repair setup", "Workspace"],
   ["alerts", "Notifications, Keys & Updates", "bell", "bell sound macos dock keyboard version download", "Workspace"],
-  ["harnesses", "Harnesses", "bot", "agents pi claude code codex antigravity copilot accounts", "Agents"],
+  ["harnesses", "Harnesses", "terminal", "agents pi claude code codex antigravity copilot accounts", "Agents"],
   ["instructions", "Instructions", "book-open", "agents.md claude.md rules prompt", "Agents"],
   ["tools", "Tool Library", "layout-dashboard", "skills mcp servers plugins extensions subagents crew mods setups", "Agents"],
-  ["project", "Project Settings", "folder-open", "this project overrides environment", "Agents"],
-  ["atlas", "Atlas & Jobs", "deckhand", "memory schedule cost limits", "System"],
+  ["project", "Project Settings", "folder-open", "this project overrides environment", ""],
+  ["atlas", "Atlas & Jobs", "bot", "memory schedule cost limits", "System"],
   ["safety", "Safety & Agent Access", "circle-user", "permission strict balanced free confirm grants undo", "System"],
   ["web", "Web & Machines", "globe", "browser phone pair ssh remote hub", "System"],
 ];

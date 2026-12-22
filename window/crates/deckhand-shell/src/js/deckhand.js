@@ -118,6 +118,11 @@ export function toast(text, tone) {
   host.toast(String(text), tone ?? "neutral");
 }
 
+/** Has the user choose a folder in the Mac's own chooser: its whole path, or `null` for none. */
+export async function pickFolder() {
+  return (await host.pick_folder()) ?? null;
+}
+
 /** How long the window took lately, as it is now: it tells nobody of a change. */
 export function perfSnapshot() {
   return JSON.parse(host.perf_snapshot());

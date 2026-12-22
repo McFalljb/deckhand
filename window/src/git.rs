@@ -118,6 +118,45 @@ pub fn set_index(path: &Path, was: &str, now: &str) -> Result<(), String> {
     run(Path::new(top.trim_end_matches('\n')), &["update-index".as_ref(), "--cacheinfo".as_ref(), entry.as_ref()], 1 << 16).map(drop).map_err(|why| why.to_string())
 }
 
+/// Which hunks of a changed file: those that are staged, or those that are not.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Half {
+    Staged,
+    Unstaged,
+}
+
+/// The header of a hunk of the file at `path` in the checkout `root`, as git gives it now: staging another
+/// one moves it along. `start` is the line it was seen to start at, on the side that staging leaves alone
+/// (HEAD's of what is staged, else the file's), and `body` its lines. An error when it is not there as it was seen.
+pub fn hunk_now(root: &Path, path: &str, half: Half, start: usize, body: &str) -> Result<String, String> {
+    let old = if half == Half::Staged { renamed_from(root, path.as_ref()) } else { None };
+    // as `changes_diff_read` has it (src/core/changes.odin), which finds the hunk by this header
+    let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
+    args.extend((half == Half::Staged).then_some("--cached"));
+    args.extend(["--", path]);
+    args.extend(old.as_deref());
+    let said = run(root, &args.iter().map(OsStr::new).collect::<Vec<_>>(), TEXT_MAX).map_err(|why| why.to_string())?;
+    let said = String::from_utf8_lossy(&said);
+    let hunks = said.split("\n@@ ").skip(1).filter_map(|hunk| hunk.split_once('\n'));
+    let lines = |text: &str| text.trim_end_matches('\n').to_owned();
+    for (head, now) in hunks {
+        // -a,b +c,d @@ …
+        let mut sides = head.split(' ').map(|side| side.trim_start_matches(['-', '+']).split(',').next().and_then(|line| line.parse::<usize>().ok()));
+        let at = if half == Half::Staged { sides.next() } else { sides.nth(1) };
+        if at.flatten() == Some(start) && lines(now) == lines(body) {
+            return Ok(format!("@@ {}", head.trim_end_matches('\r')));
+        }
+    }
+    Err("This change is not as it was shown any more: look at it again".into())
+}
+
+/// Takes a change that is not staged out of the file itself. `patch` is of that hunk alone; git takes it
+/// out only where the file still has its lines.
+pub fn discard(root: &Path, patch: &str) -> Result<(), String> {
+    let args = ["apply", "-R", "--whitespace=nowarn"].map(OsStr::new);
+    give(root, &args, Some(patch), 1 << 16).map(drop).map_err(|why| why.to_string())
+}
+
 /// The folder and the name git knows the file by: where a link leads, as an edit of it does. A file that
 /// is gone still has its folder.
 fn place(path: &Path) -> Option<(PathBuf, std::ffi::OsString)> {
@@ -366,6 +405,39 @@ pub mod tests {
         assert_eq!(index(&file).as_deref(), Some("ONE\r\nTWO\n"));
         assert!(set_index(&repo.write("new", ""), "", "x").is_err());
         assert_eq!(index(&repo.path("new")), None);
+    }
+
+    #[test]
+    fn a_hunk_is_found_again_only_as_it_was_seen() {
+        let repo = Repo::new();
+        let lines = |change: &[(usize, &str)]| (1..=40).map(|n| change.iter().find(|c| c.0 == n).map_or(format!("line {n}\n"), |c| c.1.to_owned())).collect::<String>();
+        let file = repo.write("src/a b.txt", lines(&[]));
+        repo.commit();
+        let [top, end] = [(3, "3\nand more\n"), (30, "30\n")];
+        std::fs::write(&file, lines(&[top, end])).unwrap();
+        let root = repo.path("");
+        let body = |from: usize, n: usize, now: &str| {
+            let near = |lines: std::ops::Range<usize>| lines.map(|n| format!(" line {n}\n")).collect::<String>();
+            format!("{}-line {n}\n{now}{}", near(from..n), near(n + 1..n + 4))
+        };
+        let last = body(27, 30, "+30\n");
+        let find = |half, start, body: &str| hunk_now(&root, "src/a b.txt", half, start, body);
+        let was = find(Half::Unstaged, 28, &last).unwrap();
+        assert!(was.starts_with("@@ -27,7 +28,7 @@"), "{was}");
+        // the one above it is staged: it has another header, and is the same change
+        set_index(&file, &lines(&[]), &lines(&[top])).unwrap();
+        assert!(find(Half::Unstaged, 28, &last).unwrap().starts_with("@@ -28,7 +28,7 @@"));
+        assert!(find(Half::Staged, 1, &body(1, 3, "+3\n+and more\n")).unwrap().starts_with("@@ -1,6 +1,7 @@"));
+        // it is written over: as many lines, at the same place
+        std::fs::write(&file, lines(&[top, (30, "thirty\n")])).unwrap();
+        assert!(find(Half::Unstaged, 28, &last).unwrap_err().contains("look at it again"));
+        // and taken out of the file, which keeps the rest
+        let patch = |now: &str| format!("--- a/src/a b.txt\t\n+++ b/src/a b.txt\t\n@@ -28,7 +28,7 @@\n{}", body(27, 30, now));
+        assert!(discard(&root, &patch("+30\n")).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), lines(&[top, (30, "thirty\n")]));
+        discard(&root, &patch("+thirty\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), lines(&[top]));
+        assert_eq!(index(&file).unwrap(), lines(&[top]), "what is staged stays");
     }
 
     #[test]

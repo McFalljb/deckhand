@@ -9,7 +9,7 @@
 //! here.
 
 use std::cell::{Ref, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use deckhand_app_tab::{AppLink, AppTabEvent, AppTabView, AppTabs, AppTabsOptions
 use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, BrowserView, CommentRecord, SessionRecord, TabRecord};
 use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::{CodeEditorEvent, CodeEditorView};
-use deckhand_editor::diff_view::DiffView;
+use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction};
 use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::git_marks::GitBase;
@@ -38,7 +38,7 @@ use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
 use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
 use gpui_kit::component::input::{Rope, RopeExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, AnyWindowHandle, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, Window, px};
+use gpui_kit::{AnyView, AnyWindowHandle, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, WeakEntity, Window, px};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -47,7 +47,7 @@ use similar::TextDiff;
 
 use crate::TEST_HOOKS;
 use crate::closed_tabs::{self, Closed, ClosedTabs};
-use crate::git::{self, Head};
+use crate::git::{self, Half, Head};
 use crate::host::AtlasFolder;
 use crate::term_find::TermFind;
 
@@ -680,9 +680,59 @@ const GIT_SETTLES: Duration = Duration::from_millis(120);
 struct ChangesDiff {
     /// its path in the checkout ("": none is chosen), its status, and which half of a partly staged file
     of: (String, String, bool),
+    /// the top folder of its checkout
+    root: String,
+    /// what can be done with a hunk of it
+    verbs: &'static [HunkVerb],
     text: String,
     /// why there is no text, or not all of it
     note: String,
+}
+
+/// What can be done with one hunk in a Changes tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HunkVerb {
+    Stage,
+    Unstage,
+    /// takes it out of the file
+    Discard,
+}
+
+impl HunkVerb {
+    /// Of the chosen `file`: the core stages no hunk of a new file or of one in a conflict, and what is
+    /// committed is neither staged nor lost.
+    fn of(file: &Value) -> &'static [Self] {
+        match file["status"].as_str() {
+            _ if file["scope"] == "committed" => &[],
+            Some("untracked" | "U") => &[],
+            _ if file["showing_staged"] == true => &[Self::Unstage],
+            Some("D") => &[Self::Stage],
+            _ => &[Self::Stage, Self::Discard],
+        }
+    }
+}
+
+/// A hunk the user pressed a button of.
+#[derive(Clone, PartialEq)]
+struct HunkWish {
+    tab_id: u64,
+    root: PathBuf,
+    path: String,
+    status: String,
+    verb: HunkVerb,
+    hunk: DiffHunk,
+}
+
+/// They are done one after the other: git changes one index, and each moves the others along.
+#[derive(Default)]
+struct HunkWishes {
+    waiting: VecDeque<HunkWish>,
+    /// the first of them is being done
+    busy: bool,
+    /// the core's command that does it
+    command: Option<String>,
+    /// done, and still in the diff that is shown
+    done: Vec<HunkWish>,
 }
 
 const NO_CHANGE_CHOSEN: &str = "Choose a file to see its changes";
@@ -703,6 +753,7 @@ impl ChangesDiff {
             return Ok(Self { note: note.into(), ..Default::default() });
         };
         let of = (text(&file["path"]), text(&file["status"]), file["showing_staged"] == true);
+        let (root, verbs) = (text(&changes["root"]), HunkVerb::of(file));
         let only = |note: &str| Self { of: of.clone(), note: note.into(), ..Default::default() };
         if file["credential"] == true {
             return Ok(only("This file may hold credentials: what is in it is not shown"));
@@ -714,8 +765,19 @@ impl ChangesDiff {
             return Err(of);
         }
         let (diff, note) = (text(&file["diff"]), text(&file["diff_notice"]));
-        Ok(if diff.is_empty() && note.is_empty() { only("There is nothing to compare") } else { Self { of, text: diff, note } })
+        Ok(if diff.is_empty() && note.is_empty() { only("There is nothing to compare") } else { Self { of, root, verbs, text: diff, note } })
     }
+}
+
+fn hunk_action(surfaces: &WeakEntity<Surfaces>, tab_id: u64, verb: HunkVerb) -> HunkAction {
+    let surfaces = surfaces.clone();
+    let label = match verb {
+        HunkVerb::Stage => "Stage",
+        HunkVerb::Unstage => "Unstage",
+        HunkVerb::Discard => "Discard",
+    };
+    let action = HunkAction::new(label, move |hunk, _, cx| drop(surfaces.update(cx, |s, cx| s.wish(tab_id, verb, hunk, cx))));
+    if verb == HunkVerb::Discard { action.asks("Discard for good") } else { action }
 }
 
 /// The unified diff of two texts. Lines that end otherwise are the same: git may check them out so.
@@ -829,6 +891,7 @@ pub struct Surfaces {
     /// what git has of the files in the editors
     bases: HashMap<u64, Base>,
     git_watch: Option<GitWatch>,
+    hunks: HunkWishes,
     app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
     /// the core's commands that are not answered yet
@@ -889,6 +952,7 @@ impl Surfaces {
             heads: HashMap::new(),
             bases: HashMap::new(),
             git_watch: None,
+            hunks: HunkWishes::default(),
             app_events: HashMap::new(),
             goto: HashMap::new(),
             calls: Vec::new(),
@@ -937,6 +1001,10 @@ impl Surfaces {
             return;
         }
         self.calls.clear(); // nobody waits for them
+        self.hunks = HunkWishes::default();
+        for tab_id in self.diffs.keys() {
+            self.mark_hunks(*tab_id, cx);
+        }
         for file in self.files.values_mut() {
             (file.told, file.unsaved) = (None, Unsaved::Unknown);
         }
@@ -1013,6 +1081,10 @@ impl Surfaces {
                     file.unsaved = Unsaved::Known;
                 } else if !result.ok && result.needs_confirmation.is_none() {
                     cx.emit(SurfacesEvent::Toast(result.error.clone()));
+                }
+                let pending = result.pending && matches!(msg, CoreMsg::Result { .. });
+                if self.hunks.command.as_ref() == Some(id) && !pending {
+                    self.hunk_wish_over(result.ok, cx);
                 }
                 true
             }
@@ -2107,6 +2179,7 @@ impl Surfaces {
             self.diff_notes.insert(tab_id, shown.note.clone());
         }
         self.changes.insert(tab_id, shown);
+        self.hunks.done.retain(|w| w.tab_id != tab_id);
         self.fill_diff(tab_id, cx);
         cx.notify();
     }
@@ -2131,13 +2204,90 @@ impl Surfaces {
         self.diff_notes.get(&tab_id).map(String::as_str)
     }
 
-    fn fill_diff(&self, tab_id: u64, cx: &mut App) {
+    fn fill_diff(&self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(view) = self.diffs.get(&tab_id) else { return };
+        let this = cx.weak_entity();
         view.update(cx, |v, cx| match self.changes.get(&tab_id) {
             Some(c) if c.text.is_empty() => v.set_message(&c.of.0, &c.note, cx),
-            Some(c) => v.set_patch_for_path(&c.of.0, &c.text, cx),
+            Some(c) => {
+                v.set_patch_for_path(&c.of.0, &c.text, cx);
+                v.set_hunk_actions(c.verbs.iter().map(|verb| hunk_action(&this, tab_id, *verb)).collect(), cx);
+            }
             None => v.set_message("", NO_CHANGE_CHOSEN, cx),
         });
+        self.mark_hunks(tab_id, cx);
+    }
+
+    // ---- hunks of a Changes tab ----
+
+    fn wish(&mut self, tab_id: u64, verb: HunkVerb, hunk: &DiffHunk, cx: &mut Context<Self>) {
+        let Some(c) = self.changes.get(&tab_id).filter(|c| c.verbs.contains(&verb) && !c.root.is_empty()) else { return };
+        let (path, status, _) = c.of.clone();
+        self.hunks.waiting.push_back(HunkWish { tab_id, root: PathBuf::from(&c.root), path, status, verb, hunk: hunk.clone() });
+        self.mark_hunks(tab_id, cx);
+        self.next_hunk_wish(cx);
+    }
+
+    /// The buttons of the hunks something is being done with wait.
+    fn mark_hunks(&self, tab_id: u64, cx: &mut App) {
+        let Some(view) = self.diffs.get(&tab_id) else { return };
+        let of = self.changes.get(&tab_id).map(|c| c.of.0.as_str());
+        let working = self.hunks.waiting.iter().chain(&self.hunks.done).filter(|w| w.tab_id == tab_id && of == Some(w.path.as_str())).map(|w| w.hunk.clone()).collect();
+        view.update(cx, |v, cx| v.set_working(working, cx));
+    }
+
+    /// Looks whether the first hunk that waits is in git as it was shown, and does what was asked with it.
+    fn next_hunk_wish(&mut self, cx: &mut Context<Self>) {
+        let Some(wish) = self.hunks.waiting.front().filter(|_| !self.hunks.busy).cloned() else { return };
+        self.hunks.busy = true;
+        let unsaved = self.docs.read(cx).unsaved().to_vec();
+        let HunkWish { root, path, verb, hunk, .. } = wish.clone();
+        let found = cx.background_spawn(async move {
+            if verb == HunkVerb::Discard {
+                let file = root.join(&path).canonicalize().map_err(|why| why.to_string())?;
+                if unsaved.iter().any(|open| Path::new(open).canonicalize().is_ok_and(|open| open == file)) {
+                    return Err("This file is open with unsaved text: save it first".to_owned());
+                }
+            }
+            let (half, start) = if verb == HunkVerb::Unstage { (Half::Staged, hunk.old_start) } else { (Half::Unstaged, hunk.new_start) };
+            let header = git::hunk_now(&root, &path, half, start, hunk.body())?;
+            if verb == HunkVerb::Discard {
+                git::discard(&root, &hunk.patch.replacen(&hunk.header, &header, 1))?;
+            }
+            Ok(header)
+        });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                // (the link was lost meanwhile, and what was asked with it)
+                if this.hunks.waiting.front() != Some(&wish) {
+                    return;
+                }
+                match found {
+                    Ok(_) if wish.verb == HunkVerb::Discard => this.hunk_wish_over(true, cx),
+                    Ok(header) => {
+                        let HunkWish { tab_id, path, status, verb, .. } = wish;
+                        let id = this.command(json!({ "type": "changes_stage_hunk", "tab_id": tab_id, "path": path, "status": status, "hunk": header, "reverse": verb == HunkVerb::Unstage }));
+                        this.hunks.command = Some(id);
+                    }
+                    Err(why) => {
+                        cx.emit(SurfacesEvent::Toast(why));
+                        this.hunk_wish_over(false, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The first of them was done, or could not be. What is done waits for the diff without it.
+    fn hunk_wish_over(&mut self, done: bool, cx: &mut Context<Self>) {
+        (self.hunks.busy, self.hunks.command) = (false, None);
+        let Some(wish) = self.hunks.waiting.pop_front() else { return };
+        let tab_id = wish.tab_id;
+        self.hunks.done.extend(done.then_some(wish));
+        self.mark_hunks(tab_id, cx);
+        self.next_hunk_wish(cx);
     }
 
     /// None: the core has no such app tab.
@@ -3739,6 +3889,128 @@ pub mod tests {
         // no Changes tab is in front: one beside it stays as it is
         choose(&mut desk, "a.rs", json!({"diff": hunk("one")}));
         assert_eq!(says(&mut desk, json!({"selected": 0, "files": []})), lines(&["+one"]));
+    }
+
+    /// A checkout with a file of two changes, its Changes tab (9) and what is in the diff.
+    fn two_changes() -> (Desk, crate::git::tests::Repo, Entity<DiffView>) {
+        let repo = crate::git::tests::Repo::new();
+        let lines = |a: &str, b: &str| format!("{a}\n{}{b}\n", (1..=20).map(|n| format!("{n}\n")).collect::<String>());
+        repo.write("a.rs", lines("one", "two"));
+        repo.commit();
+        repo.write("a.rs", lines("ONE\nmore", "TWO"));
+        let mut desk = Desk::new();
+        desk.state(json!([{"id": 9, "kind": {"changes_tab": {"root": repo.path("")}}}]));
+        let view = desk.with(|s, _, cx| s.mount_diff(9, cx));
+        (desk, repo, view)
+    }
+
+    /// The core says what is in the file now, one half of it, and `status`.
+    fn tell_changes(desk: &mut Desk, repo: &crate::git::tests::Repo, staged: bool, more: Value) {
+        let diff = repo.git(if staged { &["diff", "--cached", "--", "a.rs"] } else { &["diff", "--", "a.rs"] });
+        let hunks = diff.find("\n@@ ").map_or("", |at| &diff[at + 1..]);
+        let mut file = json!({"path": "a.rs", "status": "M", "scope": "uncommitted", "selected": true, "diff_loading": false, "showing_staged": staged, "diff": hunks});
+        file.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let changes = json!({"selected": 9, "root": repo.path(""), "files": [file]});
+        desk.with(|s, _, cx| s.set_changes(&changes, cx));
+    }
+
+    /// The commands about hunks that go out, within a moment or two.
+    fn hunk_commands(desk: &mut Desk, some: bool) -> Vec<Value> {
+        let mut all = Vec::new();
+        for _ in 0..400 {
+            all.extend(desk.commands().into_iter().filter(|c| c["command"]["type"] == "changes_stage_hunk"));
+            if some && !all.is_empty() || !some && !desk.with(|s, _, _| s.hunks.busy) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        all
+    }
+
+    #[test]
+    fn hunks_are_staged_one_after_the_other_and_never_one_that_is_gone() {
+        let (mut desk, repo, view) = two_changes();
+        tell_changes(&mut desk, &repo, false, json!({}));
+        let press = |desk: &mut Desk, ix: usize, n: usize| {
+            desk.with(|_, window, cx| {
+                view.update(cx, |v, cx| {
+                    v.go_to_hunk(ix, cx);
+                    v.act(n, window, cx);
+                });
+            });
+            desk.with(|_, _, _| ());
+        };
+        // both at once: the second waits for the first, and goes by the header it has after it
+        press(&mut desk, 0, 0);
+        press(&mut desk, 1, 0);
+        press(&mut desk, 1, 0); // (twice is once)
+        let sent = hunk_commands(&mut desk, true);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let c = &sent[0]["command"];
+        assert_eq!((&c["tab_id"], &c["path"], &c["status"], &c["reverse"]), (&json!(9), &json!("a.rs"), &json!("M"), &json!(false)));
+        assert!(c["hunk"].as_str().unwrap().starts_with("@@ -1,4 +1,5 @@"), "{c}");
+        let answer = |desk: &mut Desk, to: &Value, kind: &str, result: Value| {
+            desk.hear(json!({"type": kind, "id": to["id"], "request_id": 5, "result": result}));
+        };
+        answer(&mut desk, &sent[0], "result", json!({"ok": true, "pending": true}));
+        assert!(desk.commands().iter().all(|c| c["command"]["type"] != "changes_stage_hunk"), "git is still at it");
+        // (as the core does it)
+        let whole = std::fs::read_to_string(repo.path("a.rs")).unwrap();
+        let index = |repo: &crate::git::tests::Repo| crate::git::index(&repo.path("a.rs")).unwrap();
+        crate::git::set_index(&repo.path("a.rs"), &index(&repo), &whole.replace("TWO", "two")).unwrap();
+        answer(&mut desk, &sent[0], "finished", json!({"ok": true}));
+        let sent = hunk_commands(&mut desk, true);
+        assert!(sent.len() == 1 && sent[0]["command"]["hunk"].as_str().unwrap().starts_with("@@ -20,4 +20,4 @@"), "{sent:?}");
+        // the core refuses that one: it can be asked for again
+        answer(&mut desk, &sent[0], "result", json!({"ok": false, "error": "no"}));
+        tell_changes(&mut desk, &repo, false, json!({}));
+        // but an agent wrote over it since it was shown
+        std::fs::write(repo.path("a.rs"), whole.replace("TWO", "too")).unwrap();
+        press(&mut desk, 0, 0);
+        assert_eq!(hunk_commands(&mut desk, false), Vec::<Value>::new());
+        assert!(desk.toasts.borrow().last().unwrap().contains("look at it again"));
+        // what is staged is unstaged by HEAD's lines
+        tell_changes(&mut desk, &repo, true, json!({}));
+        press(&mut desk, 0, 0);
+        let sent = hunk_commands(&mut desk, true);
+        assert_eq!((sent.len(), &sent[0]["command"]["reverse"]), (1, &json!(true)));
+        // neither what is committed nor a new file has anything to stage
+        for more in [json!({"scope": "committed"}), json!({"status": "untracked"})] {
+            tell_changes(&mut desk, &repo, false, more);
+            assert!(desk.with(|_, _, cx| !view.read(cx).can_act(0)));
+        }
+    }
+
+    #[test]
+    fn a_hunk_is_discarded_once_the_user_is_sure_and_never_under_unsaved_text() {
+        let (mut desk, repo, view) = two_changes();
+        let file = repo.path("a.rs");
+        let was = std::fs::read_to_string(&file).unwrap();
+        tell_changes(&mut desk, &repo, false, json!({}));
+        let press = |desk: &mut Desk| {
+            desk.with(|_, window, cx| {
+                view.update(cx, |v, cx| {
+                    v.go_to_hunk(0, cx);
+                    v.act(1, window, cx);
+                });
+            });
+            desk.with(|_, _, _| ());
+            hunk_commands(desk, false);
+            std::fs::read_to_string(repo.path("a.rs")).unwrap()
+        };
+        assert_eq!(press(&mut desk), was, "it asks");
+        assert_eq!(press(&mut desk), was.replace("ONE\nmore", "one"));
+        // one that is typed in keeps its file as it is
+        std::fs::write(&file, &was).unwrap();
+        let path = file.to_str().unwrap().to_owned();
+        desk.state(json!([{"id": 9, "kind": {"changes_tab": {"root": repo.path("")}}}, {"id": 1, "kind": {"editor_tab": {"path": path}}}]));
+        desk.with(|s, window, cx| drop(s.mount_editor(&path, 1, window, cx)));
+        desk.serve();
+        desk.types_in(&path);
+        assert!(desk.dirty(&path));
+        tell_changes(&mut desk, &repo, false, json!({"diff_notice": "again"}));
+        assert_eq!((press(&mut desk), press(&mut desk)), (was.clone(), was));
+        assert!(desk.toasts.borrow().last().unwrap().contains("unsaved text"));
     }
 
     #[test]

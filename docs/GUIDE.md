@@ -2671,6 +2671,13 @@ says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**�
 the commit message is under the list. In a folder that has no session yet, choosing a file starts the
 one its tabs are in.
 
+Under each change in the diff are **Stage** and **Discard**, or **Unstage** when the staged half is
+shown. **F7** / **⇧F7** go from change to change; Stage change and Revert change in the Edit menu or the
+palette act on the one gone to. Several can be pressed one after the other: they are done in turn, and
+one that no longer is as it was shown is left alone, with a message. Discard asks once more (**Discard
+for good** / **Keep**), takes the lines out of the file and cannot be undone; it does not touch a file
+that is open with unsaved text. A new file is staged whole, in the list.
+
 **Commit** becomes available when files are staged and the message isn't blank. The rest of this
 section is about the Changes tab in a browser.
 

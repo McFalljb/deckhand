@@ -836,6 +836,30 @@ fn a_fold_opens_and_closes_and_far_hunks_scroll_in() {
     assert!(open > 300, "{folded} {open}");
 }
 
+/// Staging a hunk leaves the ones below it where they are on screen; another file starts at its top.
+#[test]
+fn a_diff_that_is_read_again_stays_where_it_was_scrolled_to() {
+    let hunk = |old: usize, new: usize| {
+        let near = |from: usize| (from..from + 3).map(|n| format!(" line {n}\n")).collect::<String>();
+        let added: String = (0..30).map(|n| format!("+added {n}\n")).collect();
+        format!("@@ -{old},6 +{new},36 @@\n{}{added}{}", near(new), near(new + 33))
+    };
+    let (before, after) = ([hunk(1, 1), hunk(101, 131), hunk(201, 261)].concat(), [hunk(131, 131), hunk(231, 261)].concat());
+    let mut desk = Desk::new(Core::new(""));
+    let (window, view) = diff(&mut desk, "");
+    let show = |desk: &mut Desk, path: &str, patch: &str| {
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_patch_for_path(path, patch, cx)));
+        desk.on(window, |_, _| {});
+        desk.on(window, |_, cx| view.read(cx).state().read(cx).top_visible_line(DiffSide::Modified).map(|at| at.line()))
+    };
+    show(&mut desk, "a.rs", &before);
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to_hunk(1, cx)));
+    desk.on(window, |_, _| {});
+    let near = show(&mut desk, "a.rs", &after).unwrap();
+    assert!((131..=136).contains(&near), "{near}");
+    assert!(show(&mut desk, "b.rs", &before).unwrap() < 5);
+}
+
 // ---- Markdown ----
 
 #[test]

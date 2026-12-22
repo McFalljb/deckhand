@@ -271,7 +271,7 @@ enum Does {
     /// ...of the page on screen
     Browser(fn(&mut BrowserView, &mut Window, &mut Context<BrowserView>)),
     /// ...of the diff on screen
-    Diff(fn(&mut DiffView, &mut Context<DiffView>)),
+    Diff(fn(&mut DiffView, &mut Window, &mut Context<DiffView>)),
     /// the terminal's find bar
     TermFind,
     /// the tab the user closed last comes back
@@ -750,8 +750,14 @@ impl DeckhandApp {
                     e.save(window, cx);
                 }));
             }
-            "next_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, cx| d.next_hunk(cx))),
-            "prev_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, cx| d.previous_hunk(cx))),
+            "next_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.next_hunk(cx))),
+            "prev_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.previous_hunk(cx))),
+            // (what is staged is unstaged by the first, as in the editor)
+            "stage_change" | "revert_change" if kind == Some(SurfaceKind::Diff) => {
+                let (surfaces, tab, _) = shown?;
+                let (n, does) = if id == "stage_change" { (0, Does::Diff(|d, window, cx| d.act(0, window, cx))) } else { (1, Does::Diff(|d, window, cx| d.act(1, window, cx))) };
+                return surfaces.diff(tab)?.read(cx).can_act(n).then_some(does);
+            }
             "next_change" => return in_editor(|e, _, cx| e.step_change(false, cx)),
             "prev_change" => return in_editor(|e, _, cx| e.step_change(true, cx)),
             "revert_change" => return in_editor(|e, window, cx| e.revert_change(window, cx)),
@@ -811,9 +817,9 @@ impl DeckhandApp {
                     browser.update(cx, |b, cx| act(b, window, cx));
                 }
             }),
-            Does::Diff(act) => self.in_tab(cx, move |surfaces, tab, _, cx| {
+            Does::Diff(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
                 if let Some(diff) = surfaces.diff(tab).cloned() {
-                    diff.update(cx, act);
+                    diff.update(cx, |d, cx| act(d, window, cx));
                 }
             }),
             Does::TermFind => self.in_tab(cx, Surfaces::find_in_terminal),

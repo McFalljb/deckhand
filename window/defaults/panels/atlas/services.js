@@ -76,6 +76,7 @@ export class Services {
     this.edited = null; // {id, name, text, changed}; no id: a new one
     this.sending = false;
     this.refusal = "";
+    this.turn = 0; // of the text that was asked for last: an answer to anything before it is of a draft that is gone
     this.confirm = OverlayState.new("modal");
     this.doomed = null;
   }
@@ -84,6 +85,7 @@ export class Services {
 
   hidden() {
     Object.assign(this, { log: null, order: [] });
+    this.turn++; // a text that is not here yet does not open over another page
   }
 
   /** From the first press on, a row does not move under the pointer. */
@@ -120,7 +122,9 @@ export class Services {
 
   /** The text that runs, or the new one of a file that changed: saving it is what approves it. */
   edit(cx, one) {
+    const turn = ++this.turn;
     const begin = (text, changed = false) => {
+      if (turn !== this.turn) return;
       Object.assign(this, { edited: { id: one?.id ?? "", name: one ? nameOf(one) : "", text, changed }, sending: false, refusal: "" });
       this.text.set_value(text);
       this.editor.set_dirty(false);
@@ -133,19 +137,25 @@ export class Services {
 
   save(cx) {
     if (this.sending) return;
-    const { id } = this.edited;
+    const { turn, edited } = this;
+    const { id } = edited;
+    const toml = this.text.value();
     Object.assign(this, { sending: true, refusal: "" });
     ask(
       cx,
-      unlisted({ type: "service_save", toml: this.text.value(), ...(id && { id }) }),
+      unlisted({ type: "service_save", toml, ...(id && { id }) }),
       (said) => {
+        if (turn !== this.turn) return;
         this.sending = false;
         this.chosen = said.id ?? id;
-        this.editor.set_dirty(false);
-        this.editor.commit();
+        const more = this.text.value() !== toml;
+        this.editor.set_dirty(more);
+        // it was typed on meanwhile: what was saved is what the rest is a change of
+        if (more) this.edited = { id: this.chosen, name: edited.name || this.chosen, text: toml, changed: false };
+        else this.editor.commit();
         if (said.note) toast(`Saved. ${said.note}`, "warning");
       },
-      (why) => Object.assign(this, { sending: false, refusal: why }),
+      (why) => void (turn === this.turn && Object.assign(this, { sending: false, refusal: why })),
     );
     cx.notify();
   }
@@ -287,7 +297,8 @@ export class Services {
         .submit_disabled(!this.text.value().trim())
         .on_submit((cx) => this.save(cx))
         .on_close((_, cx) => {
-          this.edited = null;
+          this.turn++;
+          Object.assign(this, { edited: null, sending: false });
           this.atlas.settled(cx);
         })
         .when(changed, (el) => el.child(line("Its file changed outside Deckhand, and this is the new text. What you approved before runs until you save.", "warning")))

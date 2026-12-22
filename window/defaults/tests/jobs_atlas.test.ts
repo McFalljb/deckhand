@@ -144,8 +144,15 @@ const texts = () => draw().flatMap((one) => one.args.filter((arg) => typeof arg 
 const rows = () => draw().filter((one) => one.component === "Row" && last(one, "label") && last(one, "on_click")).map((one) => last(one, "label"));
 const isClosed = () => draw().length === 1 && draw()[0].component === "div" && draw()[0].calls.length === 0;
 
+/** Until all that was asked is answered, but for what a test holds back. */
 async function settle() {
-  while (running.length > 0) await Promise.all(running.splice(0));
+  while (running.length > 0) await Promise.race([Promise.all(running.splice(0)), new Promise((done) => setTimeout(done, 0))]);
+}
+/** Holds the answers to a command back: each is given, in any order, by its place. */
+function hold(type: string) {
+  const waiting: ((data: any) => void)[] = [];
+  answers[type] = () => new Promise((done) => waiting.push(done));
+  return async (at: number, data: any) => (waiting[at](data), new Promise((done) => setTimeout(done, 0)));
 }
 async function press(id: string) {
   const one = control(id);
@@ -166,6 +173,13 @@ async function row(label: string) {
 async function modal(component: string, method: string, ...args: any[]) {
   const one = named(component).find((one) => one.args[0].shown)!;
   last(one, method)(...args, cx);
+  await settle();
+}
+/** The user leaves a form: Cancel, Escape, or a click beside it. */
+async function cancel(overlay: any) {
+  const form = named("FormModal", overlay)[0];
+  overlay.close();
+  last(form, "on_close")(false, cx);
   await settle();
 }
 /** What was sent since the last look, without the page's own claims of the focus. */
@@ -257,6 +271,67 @@ async function open(Panel: any, ui: any = {}, views: any = {}) {
   await settle();
 }
 const atlas = (atlas_tab: string) => open(Atlas, { atlas_open: true, atlas_tab });
+
+/**
+ * The notes of jobs as the core keeps them (doc_service.odin, job_note_save): a document keeps the text
+ * it was opened with until it is reloaded, and a note is written whole, or refused and left alone.
+ */
+function notes(disk: Record<string, string>) {
+  const live = new Map<string, string>();
+  const paths = Object.keys(disk);
+  const idOf = (text: string) => text.match(/^id: "?([\w-]+)/m)?.[1] ?? "";
+  const refuses = { why: "" };
+  Object.assign(answers, {
+    job_list: () => ({ jobs: Object.entries(disk).map(([path, text]) => ({ id: idOf(text), name: text.match(/^# (.*?)\r?$/m)?.[1] ?? "", path })) }),
+    doc_open: ({ path }: any) => {
+      if (!paths.includes(path)) paths.push(path);
+      if (!live.has(path)) live.set(path, disk[path]);
+      return { doc_id: paths.indexOf(path) + 1, rev: 1, text: live.get(path), dirty: false };
+    },
+    doc_reload: ({ doc_id }: any) => (live.set(paths[doc_id - 1], disk[paths[doc_id - 1]]), { rev: 2 }),
+    job_save: ({ path = "~/notes/jobs/new.md", text, based_on }: any) => {
+      if (refuses.why) return new Error(refuses.why);
+      if (based_on === undefined && Object.values(disk).some((one) => idOf(one) === idOf(text))) return new Error("id: another job's");
+      if (based_on !== undefined && based_on !== Note.noteHash(disk[path])) return new Error("the note changed on disk since you opened it");
+      disk[path] = text;
+      return { path };
+    },
+  });
+  return refuses;
+}
+
+/** The core's own part in what is on screen (commands.odin, files.odin): what it does as it is told, and tells of before it answers. */
+function desk() {
+  const at = { focus: "", left: "sessions", home: false };
+  const inAtlas = () => at.focus.split(":")[0] === "atlas";
+  const does: Record<string, (command: any) => void> = {
+    set_focus: ({ widget }) => {
+      if (widget === at.focus) return;
+      at.focus = widget;
+      if (widget === "jobs:new") at.left = "jobs";
+      if (inAtlas()) at.left = "sessions";
+    },
+    set_left_tab: ({ tab }) => {
+      if (inAtlas()) at.focus = "";
+      if (["all_jobs", "services", "docks", "inventory", "mods"].includes(tab)) at.home = false;
+      at.left = tab;
+    },
+    set_home: ({ open }) => {
+      at.home = open;
+      if (inAtlas()) at.focus = "";
+      if (open) at.left = "sessions";
+    },
+  };
+  const told = (command: any) => {
+    does[command.type](command);
+    const [focus_widget, focus_target] = at.focus.split(":");
+    store.setState({ navigation: { focus_widget, focus_target, left_tab: at.left }, atlas: { ...store.getState().atlas, open: at.home } });
+    return {};
+  };
+  for (const type of Object.keys(does)) answers[type] = async (command: any) => (await null, told(command));
+  /** The user's own way there: a menu, a shortcut, the palette. */
+  return async (command: any) => (told(command), settle());
+}
 
 let everything: Command[] = [];
 beforeEach(() => {
@@ -461,43 +536,79 @@ describe("Jobs", () => {
     expect(panel.table.rows.map((one: any) => one.id)).toEqual(["r1"]);
   });
 
-  test("a new job says what is wrong before it is sent, and one try makes one job", async () => {
-    const path = "~/notes/jobs/tidy.md";
-    let text = '---\nid: "n1"\nenabled: true\nschedule: "every 2h"\nfolder: ~/work/deckhand\nfor_project: ~/work/deckhand\n---\n\n# Tidy\n\n## Prompt\nTidy up.\n';
-    answers = { job_create: { path }, job_list: { jobs: [{ id: "n1", path }] }, doc_open: () => ({ text }), job_save: new Error("the disk is full") };
+  test("a new job says what is wrong before it is sent, and is written whole or not at all", async () => {
+    const disk: Record<string, string> = {};
+    const core = notes(disk);
     await jobs();
     await press("jobs-new");
     const { form } = panel;
     expect([form.overlay.shown, form.overlay.dirty, form.owner.value()]).toEqual([true, false, "~/work/deckhand"]);
     await modal("FormModal", "on_submit");
-    expect(take()).toEqual([]);
     expect(texts()).toEqual(expect.arrayContaining(["A job needs a name.", "Say what the job should do."]));
     expect(last(named("FormModal", form.overlay)[0], "submit_disabled")).toBe(true);
 
-    form.name.set_value("Tidy");
+    form.name.set_value("Tidy: up");
     expect(form.overlay.dirty).toBe(true);
     form.prompt.set_value("Tidy up.");
     form.schedule.set_value("every 2h");
-    form.max_turns.set_value("5");
+    form.extra.max_cost.set_value("0.50");
+    form.model.set_value("opus");
     await modal("FormModal", "on_submit");
-    expect(take().filter((one) => one.type === "job_create")).toEqual([{ type: "job_create", name: "Tidy", schedule: "every 2h", prompt: "Tidy up.", for_project: "~/work/deckhand" }]);
-    expect([form.overlay.shown, texts().includes("the disk is full")]).toEqual([true, true]);
+    expect([take(), texts().includes("Write provider/model.")]).toEqual([[], true]);
 
-    answers.job_save = {};
-    // the store moves while the form is open: the draft stays
-    slice("jobs", { items: [job("n1", "Tidy")] });
-    expect(form.name.value()).toBe("Tidy");
+    // the core has the last word, and nothing is there after it said no
+    form.model.set_value("anthropic/opus");
+    core.why = "model: not one of yours";
     await modal("FormModal", "on_submit");
-    const again = take();
-    expect(again.map((one) => one.type)).toEqual(["job_save"]);
-    expect(again[0]).toEqual({ type: "job_save", path, based_on: Note.noteHash(text), text: text.replace("\n---\n\n#", "\nmax_turns: 5\n---\n\n#") });
-    expect([form.overlay.shown, form.overlay.committed, panel.chosen]).toEqual([false, true, "0:n1"]);
+    expect([disk, form.overlay.shown, texts().includes(core.why)]).toEqual([{}, true, true]);
+    core.why = "";
+    slice("jobs", { unread: 0 }); // the store moves while the form is open: the draft stays
+    await modal("FormModal", "on_submit");
+    const tries = take();
+    expect(tries.map((one) => [one.type, Object.keys(one)])).toEqual([["job_save", ["type", "text"]], ["job_save", ["type", "text"]]]);
+    expect(tries[0].text).toBe(tries[1].text); // its id too: a try whose answer was lost makes no second job
+    const [text] = Object.values(disk);
+    const [, id] = text.match(/^id: "?([0-9a-f]{6})"?$/m)!;
+    expect(Note.readNote(text).form).toEqual({ ...Note.BLANK, name: "Tidy: up", prompt: "Tidy up.", schedule: "every 2h", folder: "~/work/deckhand", for_project: "~/work/deckhand", max_cost: "0.50", model: "anthropic/opus" });
+    expect(text).toContain("\n## Recent runs\n");
+    expect([Object.keys(disk).length, form.overlay.shown, form.overlay.committed, panel.chosen]).toEqual([1, false, true, `0:${id}`]);
+  });
+
+  test("a new note has the keys of the core's own template", () => {
+    const [, template] = read(`${CORE}jobs_note.odin`).match(/^job_template ::[\s\S]*?fmt\.tprintf\(`(---\n[\s\S]*?)`/m)!;
+    const keys = (text: string) => [...text.split("\n---\n")[0].matchAll(/^(?:%s)?(\w+):/gm)].map(([, key]) => key);
+    expect(keys(Note.newNote("a1b2c3", "A"))).toEqual(keys(template));
+    expect(keys(template)).toContain("enabled");
+  });
+
+  test("a new job runs in its owner's folder, as the core has it", async () => {
+    const disk: Record<string, string> = {};
+    notes(disk);
+    answers.get_state = { settings: { folders: { atlas: { path: "" }, chats: { path: "/Users/me/Chats" } } } };
+    await jobs();
+    for (const [owner, folder] of [["none", "~"], ["chats", "/Users/me/Chats"]]) {
+      for (const path of Object.keys(disk)) delete disk[path];
+      await press("jobs-new");
+      panel.form.name.set_value("A");
+      panel.form.prompt.set_value("B");
+      panel.form.owner.set_value(owner);
+      await modal("FormModal", "on_submit");
+      expect(Note.readNote(Object.values(disk)[0]).form).toMatchObject({ folder, for_project: owner });
+    }
+    await press("jobs-new");
+    panel.form.name.set_value("A");
+    panel.form.prompt.set_value("B");
+    panel.form.owner.set_value("atlas");
+    take();
+    await modal("FormModal", "on_submit");
+    expect([take(), panel.form.sending, texts()]).toEqual([[{ type: "get_state" }], false, expect.arrayContaining(["Its owner has no folder yet. Say where it runs, under More settings."])]);
   });
 
   test("an edit starts from the note, not from what the list shows of it, and writes only what changed", async () => {
     const path = "~/notes/jobs/a1.md";
     const text = '---\r\nid: a1 # mine\r\nenabled: true\r\nschedule: "0 7 * * *"\r\ntouches:\r\n  - src\r\nfor_project: ~/work/deckhand\r\n---\r\n# Morning review\r\n\r\n## Prompt\r\nRead the secret list.\r\n\r\n## Recent runs\r\n- r2\r\n';
-    answers = { job_list: { jobs: [{ id: "a1", path }] }, doc_open: { text } };
+    const disk = { [path]: text };
+    notes(disk);
     await jobs();
     await press("job-edit");
     const { form } = panel;
@@ -507,24 +618,172 @@ describe("Jobs", () => {
     expect(texts()).toContain("Its minute is not right.");
     form.schedule.set_value("0 8 * * *");
     await modal("FormModal", "on_submit");
-    expect(everything.filter((one) => one.type === "job_save")).toEqual([{ type: "job_save", path, based_on: Note.noteHash(text), text: text.replace('"0 7 * * *"', '"0 8 * * *"') }]);
+    const saved = text.replace('"0 7 * * *"', '"0 8 * * *"');
+    expect(everything.filter((one) => one.type === "job_save")).toEqual([{ type: "job_save", path, based_on: Note.noteHash(text), text: saved }]);
+    // the next one starts from what this one wrote, though the core has the note open
+    await press("job-edit");
+    expect(form.schedule.value()).toBe("0 8 * * *");
   });
 
-  test("a note that changed meanwhile is not written over: it can be loaded again", async () => {
-    const path = "a";
-    answers = { job_list: { jobs: [{ id: "a1", path }] }, doc_open: { text: "---\nschedule: manual\n---\n# A\n\n## Prompt\nOne\n" }, job_save: new Error("the note changed on disk since you opened it") };
+  test("a note that changed meanwhile is not written over: it is read from its file again", async () => {
+    const path = "~/notes/jobs/a1.md";
+    const note = (prompt: string) => `---\nid: a1\nschedule: manual\n---\n# A\n\n## Prompt\n${prompt}\n`;
+    const disk = { [path]: note("One") };
+    notes(disk);
+    await jobs();
+    await press("job-edit");
+    const { form } = panel;
+    form.prompt.set_value("Two");
+    disk[path] = note("Three");
+    await modal("FormModal", "on_submit");
+    expect([form.overlay.shown, form.prompt.value(), disk[path]]).toEqual([true, "Two", note("Three")]);
+    take();
+    await press("job-form-reload");
+    // doc_open alone gives the text of the first time (doc_service.odin)
+    expect(take()).toEqual([{ type: "doc_open", path }, { type: "doc_reload", doc_id: 1 }, { type: "doc_open", path }]);
+    expect([form.prompt.value(), form.overlay.dirty]).toEqual(["Three", false]);
+    form.prompt.set_value("Four");
+    await modal("FormModal", "on_submit");
+    expect([disk[path], form.overlay.shown]).toEqual([note("Four"), false]);
+
+    answers.doc_open = { doc_id: 1, text: "", dirty: true };
+    take();
+    await press("job-edit");
+    expect([form.overlay.shown, toasts.at(-1), take().map((one) => one.type)]).toEqual([false, "The note has unsaved changes in an editor tab. Save or close it first.", ["job_list", "doc_open"]]);
+  });
+
+  test("an answer that comes late is not for the form that is open by then", async () => {
+    const path = "~/notes/jobs/a1.md";
+    const text = "---\nid: a1\nschedule: manual\n---\n# A\n\n## Prompt\nOne\n";
+    const disk = { [path]: text };
+    notes(disk);
+    await jobs();
+    const { form } = panel;
+    const draft = async (name: string) => (await press("jobs-new"), form.name.set_value(name));
+    const kept = () => [form.overlay.shown, form.overlay.dirty, form.name.value(), form.note, form.sending];
+
+    // a note that was to be edited, at each of its steps
+    for (const [type, data] of [["job_list", { jobs: [{ id: "a1", path }] }], ["doc_open", { doc_id: 1, text, dirty: false }], ["doc_reload", {}]] as const) {
+      notes(disk);
+      const answer = hold(type);
+      await press("job-edit");
+      await draft("Mine");
+      await answer(0, data);
+      await settle();
+      expect([type, kept()]).toEqual([type, [true, true, "Mine", null, false]]);
+      await cancel(form.overlay);
+    }
+
+    // a save, of a form that was left
+    notes(disk);
+    for (const said of [{ path }, new Error("the disk is full")]) {
+      const answer = hold("job_save");
+      await press("job-edit");
+      form.prompt.set_value("Two");
+      await modal("FormModal", "on_submit");
+      await cancel(form.overlay);
+      await draft("Mine too");
+      const { chosen } = panel;
+      await answer(0, said);
+      expect([kept(), panel.chosen, texts().includes("the disk is full")]).toEqual([[true, true, "Mine too", null, false], chosen, false]);
+      await cancel(form.overlay);
+    }
+
+    // and one that comes after the page was left
+    const answer = hold("job_list");
+    await press("job-edit");
+    await press("jobs-close");
+    await answer(0, { jobs: [{ id: "a1", path }] });
+    await settle();
+    expect([form.overlay.shown, isClosed()]).toEqual([false, true]);
+  });
+
+  test("what is typed while a save is on its way stays, as a change of what was saved", async () => {
+    const path = "~/notes/jobs/a1.md";
+    const disk: Record<string, string> = { [path]: "---\nid: a1\nschedule: manual\n---\n# A\n\n## Prompt\nOne\n" };
+    notes(disk);
+    const write = answers.job_save;
+    await jobs();
+    const { form } = panel;
+    const late = async (typed: string) => {
+      const answer = hold("job_save");
+      await modal("FormModal", "on_submit");
+      form.prompt.set_value(typed);
+      await answer(0, write(everything.at(-1)));
+      expect([form.overlay.shown, form.overlay.dirty, form.prompt.value(), form.sending]).toEqual([true, true, typed, false]);
+      answers.job_save = write;
+      await modal("FormModal", "on_submit");
+      expect(form.overlay.shown).toBe(false);
+    };
+    await press("job-edit");
+    form.prompt.set_value("Two");
+    await late("Three");
+    expect(Note.readNote(disk[path]).form.prompt).toBe("Three");
+    await press("jobs-new");
+    form.name.set_value("B");
+    form.prompt.set_value("Four");
+    await late("Five");
+    expect(Object.keys(disk)).toHaveLength(2);
+    expect(Note.readNote(disk["~/notes/jobs/new.md"]).form).toMatchObject({ prompt: "Five", folder: "~/work/deckhand" });
+  });
+
+  test("a note loaded again does not take what was typed since", async () => {
+    notes({ a: "---\nid: a1\nschedule: manual\n---\n# A\n\n## Prompt\nOne\n" }).why = "the note changed on disk since you opened it";
     await jobs();
     await press("job-edit");
     panel.form.prompt.set_value("Two");
     await modal("FormModal", "on_submit");
-    expect([panel.form.overlay.shown, panel.form.prompt.value()]).toEqual([true, "Two"]);
-    answers.doc_open = { text: "---\nschedule: manual\n---\n# A\n\n## Prompt\nThree\n" };
+    const answer = hold("doc_reload");
     await press("job-form-reload");
-    expect([panel.form.prompt.value(), panel.form.overlay.dirty]).toEqual(["Three", false]);
-    answers.doc_open = { text: "", dirty: true };
-    panel.form.overlay.shown = false;
-    await press("job-edit");
-    expect([panel.form.overlay.shown, toasts.at(-1)]).toEqual([false, "The note has unsaved changes in an editor tab. Save or close it first."]);
+    panel.form.prompt.set_value("Three");
+    await answer(0, {});
+    await settle();
+    expect([panel.form.prompt.value(), panel.form.overlay.dirty]).toEqual(["Three", true]);
+  });
+
+  test("a run's output is the one that was opened last, though another job has a run of that name", async () => {
+    answers = { job_runs: { runs: RUNS } };
+    const answer = hold("job_run_report");
+    await jobs();
+    await press("job-last");
+    await row("Digest, Failed");
+    await press("job-last");
+    expect([panel.run, everything.filter((one) => one.type === "job_run_report").map((one) => one.job)]).toEqual(["r2", ["a1", "a3"]]);
+    await answer(1, { summary: "Of the digest" });
+    await answer(0, { summary: "Of the review" });
+    expect([texts().includes("Of the digest"), texts().includes("Of the review")]).toEqual([true, false]);
+  });
+
+  test("a note without an id of its own is only opened: a command by its id is another job's, or everyone's", async () => {
+    const copy = "id a1 is also used by morning.md: give this note its own id";
+    const items = [job("a1", "Morning review"), job("a1", "Morning copy", { broken: true, error: copy, needs_you: ["Two"] }), job("", "Nameless", { error: "id: missing" }), job("", "Nameless", { broken: true, error: "id: missing" }), job("a4", "Unreadable", { broken: true, error: "schedule: no" }), job("a1", "Unmarked copy")];
+    const paths = items.map((_, i) => `~/notes/jobs/${i}.md`);
+    answers = { job_list: { jobs: items.map(({ id, name }, i) => ({ id, name, path: paths[i] })) } };
+    const at = [["copy", 0, 1, copy], ["nameless", 0, 2, "id: missing"], ["nameless", 1, 3, "id: missing"], ["unreadable", 0, 4, "schedule: no"], ["unmarked", 0, 5, ""]] as const;
+    for (const [query, nth, place, why] of at) {
+      await jobs({}, { jobs: { ...VIEWS().jobs, items } });
+      panel.search.set_value(query === "copy" ? "morning copy" : query);
+      last(draw().filter((one) => one.component === "Row" && last(one, "label") && last(one, "on_click"))[nth], "on_click")({}, cx);
+      await settle();
+      expect(draw().filter((one) => one.component === "Row" && last(one, "selected")).length).toBe(1);
+      const pressable = draw().filter((one) => ["Button", "IconButton", "Switch", "Tabs"].includes(one.component)).map((one) => one.args[0]);
+      expect(pressable.filter((id) => !/^jobs-|^job-form-/.test(id))).toEqual(["job-fix"]);
+      expect(texts().some((text) => text.startsWith("Its note "))).toBe(true);
+      if (why) expect(texts()).toContain(why);
+      sent.length = 0;
+      await press("job-fix");
+      expect(sent).toEqual([{ type: "job_list" }, { type: "open_file", path: paths[place] }]);
+    }
+    // the one that has the id keeps its controls: the core finds it by that id
+    await jobs({}, { jobs: { ...VIEWS().jobs, items } });
+    take();
+    await press("job-pause");
+    expect(take()).toEqual([{ type: "jobs_pause", job: "a1" }]);
+    // the core's list moved meanwhile: no note is better than another one
+    await row("Unreadable, Invalid note");
+    answers.job_list = { jobs: [{ id: "a4", name: "Another", path: "x" }] };
+    await press("job-fix");
+    expect([take(), toasts]).toEqual([[{ type: "job_list" }], ["The notes changed meanwhile. Choose the job again."]]);
   });
 
   test("a draft outlives what closes the page under it", async () => {
@@ -543,6 +802,40 @@ describe("Jobs", () => {
     panel.form.overlay.shown = false;
     slice("jobs", { unread: 0 });
     expect(panel.form.overlay.shown).toBe(false);
+  });
+
+  test("each time the core asks for a new job there is a form, also after one was left", async () => {
+    const core = desk();
+    await jobs({}, {});
+    const { overlay } = panel.form;
+    for (const leave of [() => cancel(overlay), async () => (overlay.commit(), last(named("FormModal", overlay)[0], "on_close")(true, cx), settle())]) {
+      await core({ type: "set_focus", widget: "jobs:new" });
+      expect(overlay.shown).toBe(true);
+      sent.length = 0;
+      await leave();
+      expect([overlay.shown, sent, isClosed()]).toEqual([false, [{ type: "set_focus", widget: "" }], false]);
+      slice("jobs", { unread: 0 });
+      expect(overlay.shown).toBe(false);
+    }
+    // a form the user opened has no focus of the core's to give back
+    await press("jobs-new");
+    sent.length = 0;
+    await cancel(overlay);
+    expect(sent).toEqual([]);
+  });
+
+  test("the answer about an owner closes the question it is of", async () => {
+    const answer = hold("job_owner_reassign");
+    await jobs();
+    await press("job-owner");
+    await modal("FormModal", "on_submit");
+    await cancel(panel.reassign);
+    await press("job-owner");
+    await answer(0, {});
+    expect(panel.reassign.shown).toBe(true);
+    await modal("FormModal", "on_submit");
+    await answer(1, {});
+    expect(panel.reassign.shown).toBe(false);
   });
 
   test("a job changes its owner", async () => {
@@ -612,7 +905,8 @@ describe("a job's note", () => {
   test("what a form may hold", () => {
     const form = { ...Note.BLANK, name: "A", prompt: "B" };
     expect(Note.formErrors(form)).toEqual({});
-    const bad: any = { name: " ", prompt: "x\n## Script\ny", schedule: "soon", timeout: "20", max_turns: "0", max_cost: "-1", folder: "work" };
+    for (const [key, value] of Object.entries({ model: "a/b:high", handoff_model: "a/b/c", hours: "07-22", max_sessions: "20", script_timeout: "5m" })) expect(Note.formErrors({ ...form, [key]: value })).toEqual({});
+    const bad: any = { model: "opus", handoff_model: "-a/b", hours: "7-24", max_sessions: "21", script_timeout: "5", name: " ", prompt: "x\n## Script\ny", schedule: "soon", timeout: "20", max_turns: "0", max_cost: "-1", folder: "work" };
     for (const [key, value] of Object.entries(bad)) expect(Object.keys(Note.formErrors({ ...form, [key]: value }))).toEqual([key]);
   });
 });
@@ -736,6 +1030,106 @@ describe("Atlas opens and closes", () => {
   });
 });
 
+describe("Jobs and Atlas over the same window", () => {
+  /** Both, as they are in the window: Atlas above Jobs. */
+  async function both(ui: any = {}) {
+    const core = desk();
+    await open(Jobs, ui);
+    const jobs = panel;
+    panel = new Atlas();
+    panel.init(undefined, cx);
+    await settle();
+    const atlas = panel;
+    const seen = () => {
+      panel = jobs;
+      const under = isClosed() ? "" : "jobs";
+      panel = atlas;
+      return isClosed() ? under : `${under && "jobs under "}${TABS[last(control("atlas-tabs"), "index")][0]}`;
+    };
+    /** The form that the core's way to a new job opened. */
+    const leave = async () => {
+      panel = jobs;
+      if (jobs.form.overlay.shown) await cancel(jobs.form.overlay);
+      panel = atlas;
+    };
+    return { core, seen, leave };
+  }
+  const JOBS = { type: "set_left_tab", tab: "all_jobs", keep_layout: true };
+
+  test("from every page of Atlas, the core's way to Jobs shows Jobs, and closing it shows neither", async () => {
+    for (const [i, [id]] of TABS.entries()) {
+      for (const way of [JOBS, { type: "set_left_tab", tab: "jobs" }, { type: "set_focus", widget: "jobs:new" }]) {
+        const { core, seen, leave } = await both({ atlas_open: true });
+        await choose("atlas-tabs", i);
+        expect([id, seen()]).toEqual([id, id]);
+        await core(way);
+        expect([id, way, seen(), store.getState().ui.atlas_open]).toEqual([id, way, "jobs", false]);
+        await leave();
+        await core({ type: "set_left_tab", tab: "sessions" });
+        expect([id, way, seen()]).toEqual([id, way, ""]);
+      }
+    }
+  });
+
+  test("a page of Atlas over Jobs does not leave Jobs under it", async () => {
+    const asks: [string, (core: any) => any][] = [
+      ["fleet", (core) => core({ type: "set_focus", widget: "fleet" })],
+      ["usage", (core) => core({ type: "set_focus", widget: "usage" })],
+      ["memory", (core) => core({ type: "set_focus", widget: "atlas:memory" })],
+      ["services", (core) => core({ type: "set_left_tab", tab: "services", keep_layout: true })],
+      ["overview", (core) => core({ type: "set_home", open: true })],
+      // the keyboard is the palette's, and Atlas does not take it
+      ["overview", async (core) => (await core({ type: "set_focus", widget: "palette" }), core({ type: "set_home", open: true }))],
+      ["services", async () => (setUi({ atlas_open: true, atlas_tab: "services" }), settle())],
+    ];
+    for (const [id, ask] of asks) {
+      for (const ui of [{ jobs_open: true }, {}]) {
+        const { core, seen } = await both(ui);
+        if (!ui.jobs_open) await core(JOBS);
+        expect(seen()).toBe("jobs");
+        await ask(core);
+        expect([id, ui, seen(), !!store.getState().ui.jobs_open]).toEqual([id, ui, id, false]);
+        // the same way back works again: the core has something to change
+        await core(JOBS);
+        expect([id, ui, seen()]).toEqual([id, ui, "jobs"]);
+      }
+    }
+  });
+
+  test("a focus the core gave to a new job is not taken back by a page that had asked for its own", async () => {
+    answers.set_focus = () => new Promise(() => {}); // Atlas's claim is on its way
+    await atlas("memory");
+    slice("navigation", { focus_widget: "jobs", focus_target: "new", left_tab: "jobs" });
+    await settle();
+    expect([isClosed(), everything]).toEqual([true, [{ type: "set_focus", widget: "atlas:memory" }]]);
+  });
+
+  test("Fleet's way to Jobs, then Atlas's chat: neither is over its terminal", async () => {
+    for (const home of [false, true]) {
+      const { core, seen } = await both({ atlas_open: true, atlas_tab: "fleet" });
+      if (home) await press("atlas-chat");
+      setUi({ atlas_open: true });
+      await settle();
+      await row("Studio");
+      await press("fleet-jobs");
+      expect([seen(), store.getState().ui.jobs_open]).toEqual(["jobs", true]);
+      await core({ type: "set_focus", widget: "atlas:chat" });
+      expect([seen(), store.getState().atlas.open, store.getState().ui.jobs_open, store.getState().ui.atlas_open]).toEqual(["", true, false, false]);
+      await core(JOBS);
+      expect(seen()).toBe("jobs");
+      await core({ type: "set_focus", widget: "atlas:chat" });
+      expect(seen()).toBe("");
+    }
+  });
+
+  test("from Services to another page, the core's focus is that page's", async () => {
+    const { core, seen } = await both();
+    await core({ type: "set_left_tab", tab: "services", keep_layout: true });
+    await choose("atlas-tabs", 1);
+    expect([seen(), store.getState().navigation]).toEqual(["memory", { focus_widget: "atlas", focus_target: "memory", left_tab: "sessions" }]);
+  });
+});
+
 describe("Overview", () => {
   test("Atlas's status and safety, and each thing that waits", async () => {
     await atlas("overview");
@@ -827,6 +1221,92 @@ describe("Memory", () => {
     await press("note-cancel");
     slice("atlas", { memory: { ...memory, recent: [{ ...memory.recent[0], body: "Token [REDACTED JWT]" }] } });
     expect(last(control("note-edit"), "disabled")).toBe(true);
+  });
+
+  test("a save that is answered late ends its own edit, and no more than was saved", async () => {
+    await atlas("memory");
+    const { memory } = panel.pages;
+    const answer = hold("memory_write");
+    const edit = async (title: string, text: string) => (await row(title), await press("note-edit"), memory.text.set_value(text));
+    await edit("Small commits", "Smaller.");
+    await press("note-save");
+    await press("note-cancel");
+    await edit("Wants clang", "Wants gcc.");
+    await answer(0, { id: "mem_1", version: 3 });
+    expect([memory.edited?.id, memory.text.value()]).toEqual(["mem_2", "Wants gcc."]);
+    // the same note, left and begun again
+    await press("note-save");
+    await press("note-cancel");
+    await press("note-edit");
+    await answer(1, { id: "mem_2", version: 6 });
+    expect(memory.edited?.id).toBe("mem_2");
+    // typed on: the rest is an edit of what was saved
+    memory.text.set_value("Wants zig.");
+    await press("note-save");
+    memory.text.set_value("Wants zig cc.");
+    await answer(2, { id: "mem_2", version: 7 });
+    expect([memory.edited, memory.text.value()]).toEqual([{ id: "mem_2", version: 7, text: "Wants zig." }, "Wants zig cc."]);
+    const { recent } = store.getState().atlas.memory;
+    slice("atlas", { memory: { recent: [recent[0], { ...recent[1], version: 7, body: "Wants zig." }] } });
+    await press("note-save");
+    await answer(3, { id: "mem_2", version: 8 });
+    expect([memory.edited, everything.filter((one) => one.type === "memory_write").map((one) => one.version)]).toEqual([null, [2, 5, 5, 7]]);
+  });
+
+  test("what a search is kept to is a kind the core knows, and the notes' own kind is not sent", async () => {
+    const [, rule] = read(`${CORE}memory_index.odin`).match(/^memory_search_apply ::[\s\S]*?\n\tif (c\.kind .*)\{/m)!;
+    const known = [...rule.matchAll(/c\.kind != "(\w*)"/g)].map(([, kind]) => kind);
+    expect(known).toContain("transcript");
+    answers = { memory_search: { total: 0, hits: [] } };
+    await atlas("memory");
+    const { memory } = panel.pages;
+    memory.search.set_value("clang");
+    const select = (label: string) => named("Select").find((one) => last(one, "label") === label)!;
+    for (const kind of select("Kind").args[0].args[0]) {
+      memory.kind.set_value(kind);
+      memory.search.emit("submit");
+      await settle();
+    }
+    expect(new Set(take().map((one) => one.kind))).toEqual(new Set([undefined]));
+    const within = select("Search in");
+    expect(within.args[0].args[0].filter((kind: string) => !known.includes(kind))).toEqual([]);
+    expect(within.args[0].args[0].length).toBe(known.length);
+    for (const kind of known) {
+      within.args[0].set_value(kind);
+      last(within, "on_change")(kind, cx); // it is searched already: the choice asks again
+      await settle();
+    }
+    expect(take().map((one) => one.kind ?? "")).toEqual(known);
+  });
+
+  test("a search, a page and a hit that are answered late are not taken for the last one", async () => {
+    await atlas("memory");
+    const { memory } = panel.pages;
+    const found = hold("memory_search");
+    memory.search.set_value("clang");
+    memory.search.emit("submit");
+    memory.within.set_value("skill");
+    memory.search.emit("submit");
+    const hit = (id: string) => ({ id, kind: "skill", title: id, excerpt: id });
+    await found(1, { hits: [hit("new"), hit("newer")] });
+    await found(0, { hits: [hit("old")] });
+    expect(rows()).toEqual(expect.arrayContaining(["new", "newer"]));
+    expect(rows()).not.toContain("old");
+    const opened = hold("memory_open");
+    await row("new");
+    await press("hit-open");
+    await row("newer");
+    await press("hit-open");
+    await opened(1, { id: "newer", content: "All of newer" });
+    await opened(0, { id: "new", content: "All of new" });
+    expect(texts()).toContain("All of newer");
+    await press("memory-clear");
+    const page = hold("memory_list");
+    await press("memory-more");
+    await row("Small commits");
+    await press("note-archive"); // what was read is old from here on
+    await page(0, { items: [{ id: "mem_9", tier: "recall", kind: "fact", title: "Archived since" }] });
+    expect(rows()).not.toContain("Archived since");
   });
 
   test("the search filters the notes, and asks the core for the conversations", async () => {
@@ -983,6 +1463,50 @@ describe("Services", () => {
     await modal("FormModal", "on_submit");
     const save = { type: "service_save", toml: 'name = "New"' };
     expect(take()).toEqual([save, save, { type: "service_list", id: "u/web" }, { type: "service_save", id: "u/web", toml: 'name = "Web 2"' }]);
+  });
+
+  test("a text or a save that is answered late is not for the draft that is open by then", async () => {
+    await atlas("services");
+    const { services } = panel.pages;
+    const list = hold("service_list");
+    const kept = () => [services.editor.shown, services.editor.dirty, services.text.value(), services.edited?.id, services.sending];
+    const begin = async (text: string) => (await press("services-new"), services.text.set_value(text));
+    await row("Web");
+    await press("service-edit");
+    await begin("mine");
+    await list(0, { spec: "theirs" });
+    expect(kept()).toEqual([true, true, "mine", "", false]);
+    await cancel(services.editor);
+
+    const save = hold("service_save");
+    for (const [i, said] of [{ id: "u/web" }, new Error("argv is missing")].entries()) {
+      await press("service-edit");
+      await list(i + 1, { spec: "theirs" });
+      await modal("FormModal", "on_submit");
+      await cancel(services.editor);
+      await begin("mine too");
+      await save(i, said);
+      expect([kept(), texts().includes("argv is missing")]).toEqual([[true, true, "mine too", "", false], false]);
+      await cancel(services.editor);
+    }
+
+    // typed on: the rest is an edit of the one that was made
+    await begin("one");
+    await modal("FormModal", "on_submit");
+    services.text.set_value("two");
+    await save(2, { id: "u/one" });
+    expect(kept()).toEqual([true, true, "two", "u/one", false]);
+    take();
+    await modal("FormModal", "on_submit");
+    await save(3, { id: "u/one" });
+    expect([take(), services.editor.shown]).toEqual([[{ type: "service_save", id: "u/one", toml: "two" }], false]);
+
+    // a text that comes once another page is there does not open over it
+    last(named("FormModal", services.editor)[0], "on_close")(true, cx);
+    await press("service-edit");
+    await choose("atlas-tabs", 0);
+    await list(3, { spec: "theirs" });
+    expect(services.editor.shown).toBe(false);
   });
 
   test("a deletion is asked about first", async () => {

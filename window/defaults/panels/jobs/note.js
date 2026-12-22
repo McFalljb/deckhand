@@ -26,6 +26,37 @@ export const BLANK = {
 const STEP = /^## (?:script|check|prompt|follow-up|handoff)(?:\s*:\s*(?!\d+\s*$)[A-Za-z0-9_-]{1,32})?\s*$/i;
 const RECENT = /^## recent runs\s*$/i;
 
+/** An id for a new job, as the core makes them. */
+export const newId = () => Math.floor(Math.random() * 0x1000000).toString(16).padStart(6, "0");
+
+/** The note of a new job before its form is written into it: the core's own template (jobs_note.odin). */
+export function newNote(id, name) {
+  const at = new Date();
+  const two = (n) => String(n).padStart(2, "0");
+  return `---
+type: job
+project: atlas
+date: ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}
+status: active
+summary: ${quote(name.trim())}
+tags: [job]
+updated_by: deckhand
+id: ${quote(id)}
+enabled: true
+schedule: manual
+folder: ~
+access: read
+notify: always
+---
+# ${name.trim()}
+
+## Prompt
+
+## Recent runs
+<!-- written by Deckhand; edits here are overwritten -->
+`;
+}
+
 /** The core's name for a note's text: FNV-1a, 64 bits, over its bytes. */
 export function noteHash(text) {
   let hash = 0xcbf29ce484222325n;
@@ -144,16 +175,27 @@ export function scheduleError(schedule) {
   return wrong ? `Its ${wrong[0]} is not right.` : "";
 }
 
+const MODEL = /^[^\s/]+\/\S+$/;
+/** What is wrong with a field that has words in it, and may have none. @type {[string, (text: string) => boolean, string][]} */
+const CHECKS = [
+  ["timeout", (text) => /^0*[1-9]\d*[smhd]$/.test(text), "Write a time: 20m."],
+  ["script_timeout", (text) => /^0*[1-9]\d*[smhd]$/.test(text), "Write a time: 5m."],
+  ["max_turns", (text) => /^0*[1-9]\d*$/.test(text), "Write a whole number."],
+  ["max_sessions", (text) => /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 20, "Write a number from 1 to 20."],
+  ["max_cost", (text) => Number(text) > 0, "Write an amount: 0.50."],
+  ["folder", (text) => /^(~$|~\/|\/)/.test(text), "Write a whole path: ~/work or /srv."],
+  ["model", (text) => MODEL.test(text), "Write provider/model."],
+  ["handoff_model", (text) => MODEL.test(text) && !text.startsWith("-"), "Write provider/model."],
+  ["hours", (text) => /^\d+-\d+$/.test(text) && text.split("-").every((hour) => Number(hour) < 24), "Write two hours: 07-22."],
+];
+
 /** What keeps the form from being saved, by field. */
 export function formErrors(form) {
   const found = {
     name: !form.name.trim() ? "A job needs a name." : "",
     schedule: scheduleError(form.schedule),
     prompt: !form.prompt.trim() ? "Say what the job should do." : "",
-    timeout: form.timeout.trim() && !/^0*[1-9]\d*[smhd]$/.test(form.timeout.trim()) ? "Write a time: 20m." : "",
-    max_turns: form.max_turns.trim() && !/^0*[1-9]\d*$/.test(form.max_turns.trim()) ? "Write a whole number." : "",
-    max_cost: form.max_cost.trim() && !(Number(form.max_cost) > 0) ? "Write an amount: 0.50." : "",
-    folder: form.folder.trim() && !/^(~$|~\/|\/)/.test(form.folder.trim()) ? "Write a whole path: ~/work or /srv." : "",
+    ...Object.fromEntries(CHECKS.map(([key, good, why]) => [key, form[key].trim() && !good(form[key].trim()) ? why : ""])),
   };
   const lines = form.prompt.split(/\r?\n/);
   if (!found.prompt && form.plain && lines.some((line) => STEP.test(line) || RECENT.test(line))) found.prompt = "It cannot hold a step’s heading, such as ## Script. Add steps in the note.";

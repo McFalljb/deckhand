@@ -7,6 +7,8 @@ import { entry, facts, line, matches, note, plural, press, sentence } from "./wo
 
 const TIERS = ["all", "loaded", "recall"];
 const KINDS = ["all", "user", "memory", "fact", "preference", "lesson", "project"];
+/** What a search can be kept to, by the core's names: what was found has other kinds than a note. */
+const FOUND = [["", "Search everything"], ["transcript", "Search conversations"], ["memory", "Search notes"], ["skill", "Search skills"], ["timeline", "Search timelines"]];
 const ABOUT = "about";
 const HITS = 30;
 
@@ -26,10 +28,13 @@ export class Memory {
     this.search.on("submit", (_, cx) => this.find(cx));
     this.tier = 0;
     this.kind = SelectState.new(KINDS, ["Every kind", ...KINDS.slice(1).map(sentence)], "all");
+    this.within = SelectState.new(FOUND.map(([value]) => value), FOUND.map(([, label]) => label), "");
 
     this.pages = []; // of notes, after the ones the core shows by itself
     this.next = null; // where the page after those starts
+    this.reads = 0; // of the times `pages` was begun again: an answer from before is of old ones
     this.asked = ""; // the words `found` answers
+    this.finds = 0; // of the searches, the last one
     this.found = null;
     this.around = null; // {id, content} of the hit that is read
 
@@ -53,15 +58,17 @@ export class Memory {
     const query = this.search.value().trim();
     if (!query) return;
     Object.assign(this, { asked: query, found: null });
-    const kind = this.kind.value();
+    const turn = ++this.finds;
+    const kind = this.within.value();
     ask(
       cx,
-      { type: "memory_search", query, limit: HITS, ...(kind && kind !== "all" && { kind }) },
+      { type: "memory_search", query, limit: HITS, ...(kind && { kind }) },
       (found) => {
-        if (this.asked === query) this.found = found;
+        if (turn === this.finds) this.found = found;
       },
       (why) => {
-        if (this.asked === query) this.asked = "";
+        if (turn !== this.finds) return;
+        this.asked = "";
         this.atlas.refused(why);
       },
     );
@@ -77,11 +84,12 @@ export class Memory {
 
   /** After a change the pages that were read are old: the core sends the first one again. */
   fresh() {
-    Object.assign(this, { pages: [], next: null });
+    Object.assign(this, { pages: [], next: null, reads: this.reads + 1 });
   }
 
   more(cx, after) {
-    ask(cx, { type: "memory_list", after }, (page) => Object.assign(this, { pages: [...this.pages, ...(page.items ?? [])], next: page }));
+    const turn = ++this.reads;
+    ask(cx, { type: "memory_list", after }, (page) => void (turn === this.reads && Object.assign(this, { pages: [...this.pages, ...(page.items ?? [])], next: page })));
   }
 
   edit(cx, one) {
@@ -91,16 +99,21 @@ export class Memory {
   }
 
   save(cx) {
-    const { id, version } = this.edited;
-    ask(cx, { type: "memory_write", op: "update", id, version, text: this.text.value() }, () => {
-      this.edited = null;
+    const { edited } = this;
+    const { id, version } = edited;
+    const text = this.text.value();
+    ask(cx, { type: "memory_write", op: "update", id, version, text }, (said) => {
       this.fresh();
+      if (this.edited !== edited) return; // another edit began: it is not this answer's
+      // typed on meanwhile: the rest is an edit of what was saved
+      this.edited = this.text.value() === text ? null : { id, version: said.version ?? version, text };
     });
   }
 
   look(cx, view) {
-    this.view = view;
-    ask(cx, { type: "memory_timeline", ...view }, (said) => void (this.view === view && (this.timeline = said)));
+    const asked = { ...view }; // the same one can be asked for twice
+    this.view = asked;
+    ask(cx, { type: "memory_timeline", ...view }, (said) => void (this.view === asked && (this.timeline = said)));
   }
 
   // ---- drawing ----
@@ -127,6 +140,7 @@ export class Memory {
       .list_width(340, 280, 520)
       .filter(SegmentedControl.new("memory-tier", TIERS.map(sentence)).index(this.tier).on_select((tier, cx) => ((this.tier = tier), cx.notify())))
       .filter(Select.new(this.kind).label("Kind").size("sm").on_change((_, cx) => cx.notify()))
+      .when(query, (el) => el.filter(Select.new(this.within).label("Search in").size("sm").on_change((_, cx) => (this.asked === query ? this.find(cx) : cx.notify()))))
       .when(filtered, (el) => el.filter(press("memory-clear", "Clear filters", (cx) => this.clear(cx)).size("sm").variant("ghost")));
     shell.row(entry("About Atlas’s memory", !chosen, choose(ABOUT), note("Switches, a new note, timelines")));
     for (const one of notes) shell.row(this.row(one, one === chosen, choose(one.id)));
@@ -143,6 +157,7 @@ export class Memory {
   clear(cx) {
     this.search.set_value("");
     this.kind.set_value("all");
+    this.within.set_value("");
     this.tier = 0;
     cx.notify();
   }
@@ -215,7 +230,7 @@ export class Memory {
         .spacing("lg")
         .child(Text.new(hit.title || sentence(hit.kind)).size("lg").weight("semibold").wrap())
         .child(Text.new(around ? around.content : hit.excerpt).wrap())
-        .when(!around, (el) => el.child(Row.new().child(press("hit-open", "Read around it", (cx) => ask(cx, { type: "memory_open", id: hit.id }, (said) => void (this.around = said))))))
+        .when(!around, (el) => el.child(Row.new().child(press("hit-open", "Read around it", (cx) => ask(cx, { type: "memory_open", id: hit.id }, (said) => void (this.chosen === hit.id && (this.around = said)))))))
         .child(Card.new().children(facts([["Kind", sentence(hit.kind)], ["Harness", hit.harness], ["Said by", hit.role], ["Project", hit.project], ["Account", hit.account], ["Date", hit.date]]))),
     );
   }

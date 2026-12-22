@@ -25,6 +25,7 @@ export const TABS = [
 ];
 const IDS = TABS.map(([id]) => id);
 const CHAT = "atlas:chat";
+const JOBS = ["jobs", "all_jobs"]; // the left columns that are the Jobs page
 
 /** The core's focus as `set_focus` takes it. */
 const focusOf = ({ navigation }) => [navigation.focus_widget, navigation.focus_target].filter(Boolean).join(":");
@@ -63,7 +64,7 @@ export default class Atlas extends View {
   follow() {
     const state = store.getState();
     const { was } = this;
-    const now = { focus: focusOf(state), home: state.atlas.open === true, wants: wanted(state), asked: state.ui.atlas_open === true, tab: String(state.ui.atlas_tab) };
+    const now = { focus: focusOf(state), left: state.navigation.left_tab, home: state.atlas.open === true, wants: wanted(state), asked: state.ui.atlas_open === true, tab: String(state.ui.atlas_tab) };
     this.was = now;
     if (was.home && !now.home) this.aside = false;
 
@@ -73,6 +74,8 @@ export default class Atlas extends View {
     if (IDS.includes(now.tab) && (now.tab !== was.tab || (now.asked && !was.asked))) this.tab = now.tab;
     this.pages.usage.changed(state);
 
+    // the core went on to Jobs, which is under this page
+    if (was.focus !== undefined && now.left !== was.left && JOBS.includes(now.left)) return this.away();
     if (now.focus === CHAT && was.focus !== CHAT) return this.chat();
     this.show(now.asked || now.wants || (now.home && !this.aside) ? this.tab : "");
   }
@@ -84,6 +87,8 @@ export default class Atlas extends View {
     this.on = tab;
     if (before) this.pages[before].hidden();
     if (!tab) return;
+    // Jobs is not left open under this: it would come back when this closes, and the core would take asking for it as nothing new
+    if (!before && JOBS.includes(store.getState().navigation.left_tab)) ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
     this.pages[tab].shown(this.cx);
     // the core gathers most of this only for who has its focus; a field or a prompt that has it keeps it
     if (before || !focusOf(store.getState())) this.claim(TABS.find(([id]) => id === tab)[2]);
@@ -113,9 +118,10 @@ export default class Atlas extends View {
     const id = IDS[index];
     const { left_tab: left } = store.getState().navigation;
     this.tab = id;
+    // before the page claims its focus: this takes one of Atlas's away
+    if (left === "services" && id !== "services") ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
     setUi({ atlas_open: true, atlas_tab: id });
     this.follow();
-    if (left === "services" && id !== "services") ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
   }
 
   /** Takes back everything that keeps it open; `home`: what to do about Home being on screen. */
@@ -123,7 +129,7 @@ export default class Atlas extends View {
     const { navigation, atlas } = store.getState();
     const focused = focusOf(store.getState());
     setUi({ atlas_open: false });
-    if (wanted({ navigation: { ...navigation, left_tab: "" } }) || focused === CHAT || this.claimed.length > 0) {
+    if (wanted({ navigation: { ...navigation, left_tab: "" } }) || focused === CHAT || (this.claimed.length > 0 && navigation.focus_widget !== "jobs")) {
       this.claimed = [];
       ask(this.cx, { type: "set_focus", widget: "" });
     }
@@ -131,10 +137,15 @@ export default class Atlas extends View {
     if (home && atlas.open === true) ask(this.cx, { type: "set_home", open: false });
   }
 
-  /** Closes it and goes on to something else: a session, Settings, a page of the browser. */
-  leave(request) {
+  /** Closes it for something else, and leaves Home as it is. */
+  away() {
     this.close(false);
     this.step(store.getState().atlas.open === true);
+  }
+
+  /** Goes on to something else: a session, Settings, a page of the browser. */
+  leave(request) {
+    this.away();
     ask(this.cx, request);
   }
 

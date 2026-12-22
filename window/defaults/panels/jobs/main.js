@@ -7,10 +7,10 @@ import {
   Badge, Button, Card, DataTable, Divider, EmptyState, FormModal, Icon, IconButton, InputState, KeyValueRow, ListDetailShell, OverlayState, Row, ScrollArea, SegmentedControl, Select, SelectState,
   Stack, StatusPill, Switch, TableState, Tabs, Text, WorkspacePage,
 } from "deckhand-ui";
-import { setUi, store, watch } from "deckhand";
+import { setUi, store, toast, watch } from "deckhand";
 import { ask, unlisted } from "./ask.js";
 import { JobForm } from "./form.js";
-import { ACTIVITIES, SCOPES, count, duration, keyOf, machines, moment, needsYou, owner, plural, result, schedule, sentence, status } from "./words.js";
+import { ACTIVITIES, SCOPES, count, duration, keyOf, machines, moment, needsYou, owner, plural, result, schedule, sentence, status, unnamed } from "./words.js";
 
 const TABS = ["Overview", "Runs"];
 const RUNS_SHOWN = 50;
@@ -18,6 +18,8 @@ const PAUSING = "No new run starts, and no later step of a run that goes on.";
 const EMPTY = /** @type {Record<string, any>} */ (Object.freeze({}));
 
 const LEFT = ["jobs", "all_jobs"];
+/** The core's focuses that Atlas answers, its chat too. */
+const ATLAS = ["atlas", "fleet", "services", "usage"];
 
 export const isOpen = (s) => s.ui.jobs_open === true || s.navigation.focus_widget === "jobs" || LEFT.includes(s.navigation.left_tab);
 
@@ -55,13 +57,22 @@ export default class Jobs extends View {
     this.runsOf = "";
     this.run = "";
     this.report = null;
+    this.reading = 0; // of the runs that were opened, the last one
 
-    this.form = new JobForm((id, cx) => this.choose(cx, `0:${id}`));
+    this.form = new JobForm(
+      (id, cx) => this.choose(cx, `0:${id}`),
+      (cx) => {
+        // the core keeps the focus it gave: until it is let go, asking for a new job again changes nothing
+        const { focus_widget: widget, focus_target: target } = store.getState().navigation;
+        if (widget === "jobs" && target === "new") ask(cx, { type: "set_focus", widget: "" });
+      },
+    );
     this.reassign = OverlayState.new("modal");
     this.newOwner = SelectState.new(["none"], ["Standalone"], "none");
     this.reassigned = null;
 
     this.asked = false;
+    this.was = null; // what `follow` read last
     store.subscribe(() => this.follow(this.cx));
     this.follow(cx);
   }
@@ -96,17 +107,26 @@ export default class Jobs extends View {
   /** What has to be asked for once the state moves: a new job the core wants, and the runs of the job on screen. */
   follow(cx) {
     const state = store.getState();
-    const { focus_widget: widget, focus_target: target } = state.navigation;
+    const { focus_widget: widget, focus_target: target, left_tab: left } = state.navigation;
+    const { was } = this;
+    const now = { focus: `${widget}:${target ?? ""}`, left, home: state.atlas.open === true, atlas: state.ui.atlas_open === true };
+    this.was = now;
+    // Atlas or its chat was asked for after this page was: this one is not to come back over it
+    const atlas = was && ((now.focus !== was.focus && ATLAS.includes(widget)) || (left !== was.left && left === "services") || (now.home && !was.home) || (now.atlas && !was.atlas));
+    if (atlas && state.ui.jobs_open === true) return setUi({ jobs_open: false }); // which calls this again
     const asked = widget === "jobs" && target === "new";
     if (asked && !this.asked) this.create();
     this.asked = asked;
-    if (!isOpen(state)) return void (this.runsOf = "");
+    if (!isOpen(state)) {
+      this.form.drop();
+      return void (this.runsOf = "");
+    }
     const job = this.current();
-    const wanted = job && !job.machine ? `${job.id} ${job.last_run ?? ""} ${job.last_at ?? ""}` : "";
+    const wanted = job && !job.machine && !unnamed(job) ? `${job.id} ${job.last_run ?? ""} ${job.last_at ?? ""}` : "";
     if (wanted === this.runsOf) return;
     if (wanted.split(" ")[0] !== this.runsOf.split(" ")[0]) {
       this.showRuns([]);
-      Object.assign(this, { run: "", report: null });
+      this.read("");
     }
     this.runsOf = wanted;
     if (wanted) ask(cx, { type: "job_runs", job: job.id, limit: RUNS_SHOWN }, ({ runs = [] }) => this.runsOf === wanted && this.showRuns(runs), () => {});
@@ -157,10 +177,17 @@ export default class Jobs extends View {
     cx.notify();
   }
 
+  /** Shows `run`, "" for none of them. Another job can have a run of the same name: what this gives back is which reading it is. */
+  read(run) {
+    Object.assign(this, { run, report: null });
+    return ++this.reading;
+  }
+
   /** Reads what a run said, and marks it read. */
   open(cx, job, run) {
-    Object.assign(this, { run, report: null, tab: 1 });
-    const mine = (report) => this.run === run && (this.report = report);
+    const turn = this.read(run);
+    this.tab = 1;
+    const mine = (report) => turn === this.reading && (this.report = report);
     ask(cx, unlisted({ type: "job_run_report", job: job.id, run }), mine, (error) => mine({ error }));
     ask(cx, { type: "job_mark_read", job: job.id, run });
     cx.notify();
@@ -184,11 +211,21 @@ export default class Jobs extends View {
     return pi_session_id && project ? { type: "open_session", project_id: project[2], pi_session_id } : null;
   }
 
+  /** Opens a note that no id leads to: the one at the same place of the core's list, which has the paths. */
+  openNote(cx, job) {
+    ask(cx, { type: "job_list" }, ({ jobs = [] }, cx) => {
+      const twins = jobs.filter((one) => one.id === job.id);
+      const found = twins.length === job.twins ? twins[job.nth] : null;
+      if (!found?.path || found.name !== job.name) return toast("The notes changed meanwhile. Choose the job again.", "danger");
+      ask(cx, { type: "open_file", path: found.path }, () => this.close());
+    });
+  }
+
   askOwner(cx, job) {
     const owners = [["none", "Standalone"], ["atlas", "Atlas"], ["chats", "Chats"], ...this.projects().map(([, name, id]) => [String(id), name])];
     this.newOwner.set_options(owners.map(([value, label]) => ({ value, label })));
     this.newOwner.set_value(job.owner_kind === "project" ? String(job.owner_project) : ["atlas", "chats"].includes(job.owner_kind) ? job.owner_kind : "none");
-    this.reassigned = job;
+    this.reassigned = { ...job }; // of this question alone: the answer to an earlier one does not close it
     this.reassign.open();
     cx.notify();
   }
@@ -290,7 +327,7 @@ export default class Jobs extends View {
         .when(filtered, (el) => el.filter(Button.new("jobs-clear").label("Clear filters").size("sm").variant("ghost").on_click((_, cx) => this.clear(cx))))
         .empty_list("No jobs match", "Clear the filters to see every job.")
         .empty_detail("No job selected", "Choose one to see its runs.")
-        .when(current, (el) => el.detail(current.machine ? this.remote(current, listed) : this.detail(current))),
+        .when(current, (el) => el.detail(current.machine ? this.remote(current, listed) : unnamed(current) ? this.broken(current) : this.detail(current))),
     );
   }
 
@@ -361,13 +398,26 @@ export default class Jobs extends View {
     );
   }
 
+  /** A job that a command would miss, or take another one for: there is only its note to open. */
+  broken(job) {
+    return ScrollArea.new("jobs-broken").child(
+      Stack.new()
+        .spacing("lg")
+        .inset("lg")
+        .child(this.heading(job, Button.new("job-fix").label("Open its note").icon("file-text").variant("primary").on_click((_, cx) => this.openNote(cx, job))))
+        .child(Text.new(unnamed(job)).ink("warning").wrap())
+        .when(job.error, (el) => el.child(Text.new(job.error).ink("danger").wrap()))
+        .child(Card.new().child(KeyValueRow.new("Belongs to", owner(job))).child(KeyValueRow.new("Schedule", job.schedule || "Not set").mono())),
+    );
+  }
+
   detail(job) {
     const press = (id, label, icon, request) => Button.new(id).label(label).when(icon, (el) => el.icon(icon)).on_click((_, cx) => ask(cx, request));
     const paused = this.jobs.value.paused === true;
     const bar = [
       job.running
         ? press("job-stop", "Stop run", "square", { type: "job_stop", job: job.id }).variant("danger")
-        : press("job-run", "Run now", "play", { type: "job_run_now", job: job.id }).variant("primary").disabled(paused || !!job.broken).tooltip(paused ? "All jobs are paused. Resume them first." : "Run it at once"),
+        : press("job-run", "Run now", "play", { type: "job_run_now", job: job.id }).variant("primary").disabled(paused).tooltip(paused ? "All jobs are paused. Resume them first." : "Run it at once"),
       job.paused ? press("job-resume", "Resume", "play", { type: "jobs_resume", job: job.id }) : press("job-pause", "Pause", "pause", { type: "jobs_pause", job: job.id }).tooltip(PAUSING),
       Button.new("job-edit").label("Edit").icon("pencil").on_click((_, cx) => this.form.edit(cx, job, this.projects())),
       // the core asks first, and the window shows its question
@@ -389,7 +439,6 @@ export default class Jobs extends View {
           ),
         )
         .when(job.progress, (el) => el.child(Text.new(job.progress).ink("accent").wrap()))
-        .when(job.error, (el) => el.child(Text.new(job.error).ink("danger").wrap()))
         .when(job.paused_why, (el) => el.child(Text.new(job.paused_why).ink("warning").wrap()))
         .children((job.warnings ?? []).map((line) => Text.new(line).ink("warning").wrap()))
         .child(Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => this.set(cx, { tab })))
@@ -463,7 +512,7 @@ export default class Jobs extends View {
               .when(report?.status, (el) => el.child(StatusPill.new(...result(report.status, report.headline))))
               .when(report?.turns, (el) => el.child(Text.new(`${plural(report.turns, "turn")} · $${(report.cost ?? 0).toFixed(2)}`).size("sm").ink("muted"))),
           )
-          .child(IconButton.new("run-close", "close", "Hide output").on_click((_, cx) => this.set(cx, { run: "", report: null }))),
+          .child(IconButton.new("run-close", "close", "Hide output").on_click((_, cx) => (this.read(""), cx.notify()))),
       )
       .child(
         Row.new()
@@ -494,7 +543,7 @@ export default class Jobs extends View {
       .submit_label("Change owner")
       .on_submit((cx) => {
         const to = this.newOwner.value() ?? "none";
-        ask(cx, { type: "job_owner_reassign", job: job.id, ...(/^\d+$/.test(to) ? { project_id: Number(to) } : { owner: to }) }, () => this.reassign.commit());
+        ask(cx, { type: "job_owner_reassign", job: job.id, ...(/^\d+$/.test(to) ? { project_id: Number(to) } : { owner: to }) }, () => this.reassigned === job && this.reassign.commit());
       })
       .on_close((_, cx) => cx.notify())
       .child(Select.new(this.newOwner).label("Owner"));

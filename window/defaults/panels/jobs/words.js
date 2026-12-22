@@ -74,20 +74,33 @@ export function owner(job) {
   return job.owner || { atlas: "Atlas", chats: "Chats" }[job.owner_kind] || "Other";
 }
 
-/** A job of another machine can have a local one's id: only the two together name it. */
-export const keyOf = (job) => `${job.machine ?? 0}:${job.id}`;
+/** What names a job here: an id is its machine's, and a note can have none, or that of another one (`nth`). */
+export const keyOf = (job) => `${job.machine ?? 0}:${job.id}${job.nth ? `#${job.nth}` : ""}`;
+
+/**
+ * Why nothing may be done to this job by its id, "" when it may. The core does what it is told to the
+ * first job that has the id, and to every job when it is told none.
+ */
+export function unnamed(job) {
+  if (!job.id) return "Its note has no id, so nothing can be done to this job alone. Give it an id of its own.";
+  if (job.nth > 0) return "Its note has the id of another job: whatever is done to it would be done to that one. Give it an id of its own.";
+  return job.broken ? "Its note is not right, so nothing can be done with the job until it is." : "";
+}
 
 export const SCOPES = [["all", "All owners"], ["project", "This project"], ["projects", "Projects"], ["docks", "Dry Docks"], ["other", "Standalone"], ["atlas", "Atlas"], ["chats", "Chats"]];
 export const ACTIVITIES = ["All", "Running", "Attention", "Paused"];
 
 const DOES = { All: () => true, Running: (job) => job.running, Attention: attention, Paused: (job) => job.paused };
 
-/** The jobs each machine has, this Mac first, with what the filters leave. `wanted`: {query, scope, activity, project}. */
+/** The jobs each machine has, this Mac first, with what the filters leave; each knows which it is (`nth`) of those with its id (`twins`). `wanted`: {query, scope, activity, project}. */
 export function machines(jobs, workspaces, wanted) {
   const docks = new Set((workspaces.items ?? []).filter((one) => one.kind === "dry_dock").map((one) => one.id));
   const listed = [{ no: 0, name: workspaces.host || "This Mac", jobs: [] }, ...(workspaces.machines ?? []).map(({ no, name }) => ({ no, name, jobs: [] }))];
   const words = wanted.query.toLowerCase().split(/\s+/).filter(Boolean);
-  for (const job of [...(jobs.items ?? []).map((one) => ({ ...one, machine: 0 })), ...(jobs.remote ?? [])]) {
+  const all = [...(jobs.items ?? []).map((one) => ({ ...one, machine: 0 })), ...(jobs.remote ?? [])];
+  for (const one of all) {
+    const twins = all.filter((other) => other.machine === one.machine && other.id === one.id);
+    const job = { ...one, nth: twins.indexOf(one), twins: twins.length };
     let machine = listed.find((one) => one.no === job.machine);
     if (!machine) listed.push((machine = { no: job.machine, name: `Machine ${job.machine}`, jobs: [] }));
     const kind = job.owner_kind === "project" ? (docks.has(job.owner_project) ? "docks" : "projects") : job.owner_kind;

@@ -276,7 +276,7 @@ const CONTAINERS: [&str; 16] = [
 ];
 
 /// Their words are the user's own.
-const FIELDS: [&str; 5] = ["Input", "SearchInput", "TextArea", "InlineEditRow", "Select"];
+const FIELDS: [&str; 6] = ["Input", "SearchInput", "TextArea", "CodeEditor", "InlineEditRow", "Select"];
 
 /// `IconButton` as `icon_button`.
 fn role(name: &str) -> SharedString {

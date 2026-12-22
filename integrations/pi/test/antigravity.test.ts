@@ -940,11 +940,8 @@ test("extension without/with agy: /antigravity path/login/logout/remove/status, 
 // 5. Subprocess lifecycle, process groups, locks & sweeps (Finding 4 + Gaps A1–A5)
 // ============================================================================
 
-const DBG = { step: 0, set: globalThis.setTimeout };
 test("Finding 4 & Gaps A1-A5: stdin->SIGTERM->SIGKILL escalation, TMPDIR/group sweep, stale lock race, 30d ledger sweep, parallel closeAll & lazy run dir", { timeout: HANG_MS }, async (t) => {
 	const W = createWitnesses();
-	const dog = DBG.set(() => { console.error("DBG hang at line", DBG.step, JSON.stringify(process.getActiveResourcesInfo())); console.error(spawnSync("ps", ["-eo", "pid,ppid,pgid,sid,stat,etimes,args"], { encoding: "utf8" }).stdout.split("\n").filter((l) => /node|sleep|sh |defunct|PID/.test(l)).map((l) => l.slice(0, 160)).join("\n")); }, 15_000);
-	t.after(() => clearTimeout(dog));
 
 	// 5a. Finding 4: gentle stdin close sends no signal; held process escalates stdin -> SIGTERM -> SIGKILL and cleans run dir
 	{
@@ -952,13 +949,10 @@ test("Finding 4 & Gaps A1-A5: stdin->SIGTERM->SIGKILL escalation, TMPDIR/group s
 		const f = fake();
 		const c = new AcpConnection(FAKE_AGY, ["acp"], { cwd: f.cwd, env: f.env, spawnImpl });
 		c.start();
-DBG.step = 9;
 		await c.request("initialize", initializeParams());
 		const kill = t.mock.method(process, "kill");
 		t.mock.timers.enable({ apis: ["setTimeout"] });
-DBG.step = 12;
 		await c.close();
-DBG.step = 13;
 		assert.deepEqual(await c.exited, { code: 0, signal: null });
 		assert.deepEqual(kill.mock.calls.filter((x) => x.arguments[1] !== 0), []);
 		kill.mock.restore();
@@ -969,12 +963,9 @@ DBG.step = 13;
 		const dir = makeDir("run-");
 		const d = new AcpConnection(FAKE_AGY, ["acp"], { cwd: h.cwd, env: h.env, spawnImpl: spawnHeld, makeRunDir: () => dir });
 		d.start();
-DBG.step = 23;
 		await d.request("initialize", initializeParams());
 		const times = { stdinWaitMs: 150, termGraceMs: 200 };
-DBG.step = 25;
 		await checkEscalation(t, children, times, () => d.close(times));
-DBG.step = 26;
 		assert.equal((await d.exited).signal, "SIGKILL");
 		assert.equal(existsSync(dir), false);
 		t.mock.timers.reset();
@@ -990,16 +981,12 @@ DBG.step = 26;
 			const c = new AcpConnection(FAKE_AGY, ["acp"], { cwd: f.cwd, env: f.env });
 			try {
 				c.start();
-DBG.step = 41;
 				await c.request("initialize", initializeParams());
-DBG.step = 42;
 				assert.ok(await until(() => f.read().some((m) => m.event === "child" && typeof m.pid === "number"), HANG_MS));
 				const childPid = f.read().find((m) => m.event === "child").pid as number;
 				kids.push(childPid);
 				assert.equal(pidAlive(childPid), true);
-DBG.step = 46;
 				await c.close({ stdinWaitMs: 50, termGraceMs: 100 });
-DBG.step = 47;
 				assert.ok(await untilGone(childPid), "agy child in process group ended on close");
 			} finally {
 				c.killNow();
@@ -1010,14 +997,11 @@ DBG.step = 47;
 			const d = new AcpConnection(FAKE_AGY, ["acp"], { cwd: g.cwd, env: g.env });
 			try {
 				d.start();
-DBG.step = 57;
 				await d.request("initialize", initializeParams());
-DBG.step = 58;
 				assert.ok(await until(() => g.read().some((m) => m.event === "child" && typeof m.pid === "number"), HANG_MS));
 				const kid2 = g.read().find((m) => m.event === "child").pid as number;
 				kids.push(kid2);
 				d.killNow();
-DBG.step = 62;
 				assert.ok(await untilGone(kid2), "killNow ends the whole group");
 			} finally {
 				d.killNow();
@@ -1028,20 +1012,15 @@ DBG.step = 62;
 			const dead = spawnSync("true").pid!;
 			const leader = spawn("sh", ["-c", "sleep 60 & echo $!; exit 0"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
 			const exited = once(leader, "exit"); // asked for first: it may come before the output is read
-DBG.step = 71;
 			const member = Number(await new Promise<string>((r) => leader.stdout!.once("data", (d) => r(String(d).trim()))));
-DBG.step = 72;
 			await exited;
 			kids.push(member);
 			const runDir = path.join(tmpRuns, `${dead}-pgroup`);
 			mkdirSync(runDir, { recursive: true });
 			writeFileSync(path.join(runDir, "agy.pid"), String(leader.pid));
 			assert.equal(pidAlive(member), true);
-DBG.step = 78;
 			await sweepRunDirs(tmpRuns);
-DBG.step = 79;
 			assert.ok(await untilGone(member), "sweep killed leftover process group");
-DBG.step = 80;
 			assert.ok(await until(() => !existsSync(runDir), HANG_MS), "then the folder goes");
 		} finally {
 			for (const k of kids) {
@@ -1095,14 +1074,10 @@ DBG.step = 80;
 			at(`acp-server-2026-10-01-${other.pid}.log`, 10_000);
 			at("notes.txt", 10_000);
 
-DBG.step = 133;
 			await withEnv(aSw.env, async () => {
-DBG.step = 134;
 				const pi = await loadExtension();
-DBG.step = 135;
 				await pi.start();
 				const { ctx, notes } = cmdCtx(pi);
-DBG.step = 137;
 				await run(pi, "antigravity", "models", ctx);
 				assert.match(notes.at(-1)!, /2 models/);
 			});
@@ -1136,12 +1111,10 @@ DBG.step = 137;
 		assert.equal(made.length, 0, "run dir not made before start");
 		try {
 			cl.start();
-DBG.step = 170;
 			await cl.request("initialize", initializeParams());
 			assert.equal(made.length, 1);
 			assert.equal(fl.read().find((m) => m.argv).env.TMPDIR, made[0]);
 		} finally {
-DBG.step = 174;
 			await cl.close();
 		}
 		assert.equal(existsSync(made[0]), false);
@@ -1163,14 +1136,12 @@ DBG.step = 174;
 			const lock = path.join(dir, `${createHash("sha256").update("S").digest("hex").slice(0, 32)}.lock`);
 			writeFileSync(lock, JSON.stringify({ pid: dead }));
 			const me = {};
-DBG.step = 195;
 			assert.equal(await racing(lock, other.pid!, () => ledger.claim("S", me)), false, "live lock planted during race is not stolen");
 			assert.equal(readJson(lock).pid, other.pid);
 
 			const accRoot = makeDir("acct-a2-");
 			const alock = path.join(accRoot, "accounts.json.lock");
 			writeFileSync(alock, JSON.stringify({ pid: dead }));
-DBG.step = 201;
 			await assert.rejects(
 				racing(alock, other.pid!, () => updateAccounts(accRoot, (accounts) => ({ accounts }), 200)),
 				/Another pi .* is changing the Antigravity accounts/,
@@ -1182,7 +1153,6 @@ DBG.step = 201;
 			assert.equal(ledger.claim("S", me), true);
 			ledger.releaseAll(me);
 			writeFileSync(alock, JSON.stringify({ pid: dead }));
-DBG.step = 212;
 			await updateAccounts(accRoot, (accounts) => ({ accounts }), 200);
 			assert.equal(existsSync(alock), false);
 		} finally {
@@ -1198,12 +1168,9 @@ DBG.step = 212;
 		const { spawnImpl, children } = shutdownFixture(t);
 		const closeTimes = { stdinWaitMs: 150, termGraceMs: 250 };
 		const r = rig({ FAKE_AGY_HOLD_ON: "1" }, { closeTimes, spawnImpl });
-DBG.step = 227;
 		await r.turn("one", { sessionId: "par-1" });
-DBG.step = 228;
 		await r.turn("two", { sessionId: "par-2" });
 		assert.equal(children.length, 2);
-DBG.step = 230;
 		await checkEscalation(t, children, closeTimes, () => r.ag.closeAll());
 		t.mock.timers.reset();
 		t.mock.restoreAll();

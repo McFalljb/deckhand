@@ -1,0 +1,692 @@
+// The five dialogs over the work, against the shipped store and a `deckhand-ui` that writes down what it is
+// told and closes its layers as the runtime does: `on_close` comes after the handler that closed one. What
+// the runtime refuses is refused here too: a method a component does not have, a handler that answers with a
+// promise, a command, an argument, an action or an icon there is none of.
+
+import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
+import { lint } from "../../../scripts/check-ui-kit.mjs";
+import { applyViewDelta, applyViewFull, createDeckhandStore, store } from "../lib/store.js";
+
+const ROOT = new URL("..", import.meta.url).pathname;
+const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
+const UI = read("types/deckhand-ui.d.ts");
+const API = read("types/deckhand.d.ts");
+const COMPONENTS = [...UI.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
+const STATES = [...UI.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
+const REFUSED = new Map([...UI.matchAll(/export type (\w+)Element = [^\n]*\{\n([\s\S]*?)\n  \};?/g)].map(([, name, body]) => [name, new Set([...body.matchAll(/^    (\w+)\(unavailable: never\)/gm)].map(([, method]) => method))]));
+
+/** The core's commands (src/core/command_table.odin): each argument, and whether it can be left out. */
+const COMMANDS = new Map(
+  [...read("../../src/core/command_table.odin").matchAll(/^\t\{type = "([\w.]+)", (?:args = "([^"]*)", )?/gm)].map(([, type, args = ""]) => [
+    type, new Map(args.split(/, | \| /).filter(Boolean).map((arg) => [arg.replace("?", ""), arg.endsWith("?")])),
+  ]),
+);
+/** What the window's own link takes besides (`cmd:"ui"` in commands.odin; `harness` of New_Claude_Session, claude.odin). */
+const BESIDES = new Map([["focus_session", ["reopen"]], ["new_claude_session", ["harness"]]]);
+const ACTIONS = new Set([...API.slice(API.indexOf("export type ActionId ="), API.indexOf("export interface Commands {")).matchAll(/^    \| "([\w.]+)"/gm)].map(([, id]) => id));
+/** The library's icons that the shipped panels use (each is in gpui-kit-assets, default-icons.txt), and Deckhand's own. */
+const ICONS = new Set([
+  ..."bell bot chart-pie check eye-off folder folder-open inbox layout-dashboard plus star star-fill".split(" "),
+  ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", "")),
+]);
+
+// ---- the runtime ----
+
+type Drawn = { component: string; args: any[]; calls: { name: string; args: any[] }[] };
+
+const guarded = (name: string, handler: any) => (...given: any[]) => {
+  const answer = handler(...given);
+  if (answer != null && !["boolean", "number", "string"].includes(typeof answer)) throw new TypeError(`${name}: component callbacks may only return null, boolean, finite number, or string`);
+  return answer;
+};
+
+function element(component: string, args: any[]): any {
+  const drawn: Drawn = { component, args, calls: [] };
+  const self: any = new Proxy({}, {
+    get: (_, name) => {
+      if (name === "drawn") return drawn;
+      if (["id", "group", "group_hover"].includes(String(name)) || REFUSED.get(component)?.has(String(name))) throw new TypeError(`${component} has no ${String(name)}`);
+      return (...given: any[]) => {
+        const handles = String(name).startsWith("on_");
+        drawn.calls.push({ name: String(name), args: handles ? [guarded(`${component}.${String(name)}`, given[0])] : given });
+        if (name === "on_close") args[0].on_close = drawn.calls.at(-1)!.args[0];
+        if (name === "when" && given[0]) given[1](self);
+        return self;
+      };
+    },
+  });
+  return self;
+}
+
+/** What the runtime does once a handler has returned. */
+let effects: (() => void)[] = [];
+const flush = () => {
+  while (effects.length > 0) effects.shift()!();
+};
+
+function state(kind: string, args: any[]) {
+  const heard: [string, any][] = [];
+  const close = (committed: boolean) => {
+    if (!self.shown) return false;
+    self.shown = false;
+    effects.push(() => self.on_close?.(committed, cx));
+    return true;
+  };
+  const self = {
+    kind, args, shown: false, focused: 0, current: args[1] ?? "", on_close: undefined as any,
+    value: () => self.current,
+    set_value(value: string) {
+      self.current = value;
+      for (const [event, handler] of heard) if (event === "change") handler({}, cx);
+    },
+    on: (event: string, handler: any) => heard.push([event, guarded(`${kind}.on(${event})`, handler)]) > 0,
+    focus: () => void self.focused++,
+    open: () => void (self.shown = true),
+    is_open: () => self.shown,
+    dismiss: () => void close(false),
+    commit: () => close(true),
+    close() {
+      throw new Error("close() takes every layer over this one with it: dismiss()");
+    },
+    set_dirty() {},
+    release() {},
+  };
+  return self;
+}
+
+let sent: any[] = [];
+let ran: string[] = [];
+let toasts: string[] = [];
+let answers: Record<string, any> = {};
+let tasks: Promise<unknown>[] = [];
+const cx: any = {
+  notify() {},
+  stop_propagation() {},
+  sleep: async () => {},
+  spawn: (body: (cx: any) => Promise<unknown>) => ({ task: tasks.push(body(cx)) }),
+};
+const settled = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  while (tasks.length > 0) await Promise.all(tasks.splice(0));
+  flush();
+};
+
+type Watched = { select: (state: any) => any; same: (a: any, b: any) => boolean; value: any; changes: number };
+let watching: Watched[] = [];
+store.subscribe((now) => {
+  for (const one of watching) {
+    const next = one.select(now);
+    if (one.same(one.value, next)) continue;
+    one.value = next;
+    one.changes++;
+  }
+});
+const mergeUi = (partial: any) => store.setState((now) => ({ ui: Object.fromEntries(Object.entries({ ...now.ui, ...partial }).filter(([, value]) => value != null)) }));
+
+const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
+for (const name of ["gpui-kit", "deckhand-ui", "deckhand"]) delete require.cache[name];
+// and so do the panels it loaded, which this one shares: they are bound to its runtime
+for (const name of Object.keys(require.cache)) if (name.includes("/defaults/panels/")) delete require.cache[name];
+mock.module("gpui-kit", () => ({ View: class {} }));
+mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
+mock.module("deckhand", () => ({
+  store,
+  setUi: mergeUi,
+  toast: (text: string) => void toasts.push(text),
+  async command(request: any) {
+    const known = COMMANDS.get(request.type);
+    if (!known) throw new Error(`no command ${request.type}`);
+    const given = Object.keys(request).filter((name) => name !== "type" && request[name] !== undefined);
+    const wrong = given.filter((name) => !known.has(name) && !BESIDES.get(request.type)?.includes(name));
+    const missing = [...known].filter(([name, optional]) => !optional && !given.includes(name)).map(([name]) => name);
+    if (wrong.length > 0 || missing.length > 0) throw new Error(`${request.type}: unknown ${wrong}, missing ${missing}`);
+    sent.push(request);
+    return answers[request.type] ?? { ok: true };
+  },
+  run(id: string) {
+    if (!ACTIONS.has(id)) throw new Error(`no action ${id}`);
+    ran.push(id);
+  },
+  watch(select: any, same: any = Object.is) {
+    const one: Watched = { select, same, value: select(store.getState()), changes: 0 };
+    watching.push(one);
+    return { get value() { return one.value; } };
+  },
+}));
+
+const { default: Modals, FOCUS } = (await import("../panels/modals/main.js")) as any;
+const { groupOf } = (await import("../panels/modals/fleet.js")) as any;
+const { spanOf, until } = (await import("../panels/modals/usage.js")) as any;
+
+// ---- looking at the panel ----
+
+/** Another panel changes the window's own slice. */
+const setUi = (partial: any) => (mergeUi(partial), flush());
+
+let panel: any;
+function all(root: any): Drawn[] {
+  const { drawn } = root;
+  const inside = (value: any): Drawn[] => (Array.isArray(value) ? value.flatMap(inside) : value?.drawn ? all(value) : []);
+  return [drawn, ...inside(drawn.args), ...drawn.calls.flatMap((call: any) => inside(call.args))];
+}
+const draw = () => all(panel.render(cx));
+const last = (one: Drawn, method: string) => one.calls.findLast((call) => call.name === method)?.args[0];
+const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
+const texts = () => named("Text").map((one) => one.args[0]);
+const pressable = (one: Drawn) => last(one, "on_click") && last(one, "disabled") !== true;
+const button = (id: string) => draw().find((one) => /Button$/.test(one.component) && one.args[0] === id)!;
+const act = (does: () => void) => (does(), flush());
+const press = (id: string) => {
+  if (!button(id) || !pressable(button(id))) throw new Error(`cannot press ${id}`);
+  act(() => last(button(id), "on_click")({}, cx));
+};
+const rows = () => named("Row").filter(pressable).map((row) => last(row, "label"));
+const click = (label: string) => {
+  const row = named("Row").find((one) => pressable(one) && last(one, "label") === label);
+  if (!row) throw new Error(`no row ${label} in ${rows().join(" | ")}`);
+  act(() => last(row, "on_click")({}, cx));
+};
+const pick = (id: string, index: number) => act(() => last(named("SegmentedControl", id)[0], "on_select")(index, cx));
+/** The dialogs on screen, by their titles. */
+const open = () => named("FormModal").filter((one) => one.args[0].is_open()).map((one) => one.args[1]);
+const top = () => named("FormModal").filter((one) => one.args[0].is_open()).at(-1)!;
+const submit = () => {
+  if (last(top(), "submit_disabled") === true) throw new Error("it cannot be submitted");
+  act(() => last(top(), "on_submit")(cx));
+};
+/** Escape, or a click beside it: the runtime closes the layer and then says so. */
+const escape = () => act(() => top().args[0].dismiss());
+const flags = () => Object.keys(store.getState().ui).filter((name) => /^(projects|chats|fleet|usage|notifications)_open$/.test(name));
+
+// ---- the core's views ----
+
+const NOW = Math.floor(Date.now() / 1000);
+const session = (id: number, more: any = {}) => ({
+  id, project: 1, title: `Session ${id}`, agent: "pi", machine: 0, active_tab: id * 10, pi_session_id: `pi-${id}`, quick: "idle", attention_rank: 4, shown_at: NOW - 60 * id,
+  sort_order: { recent: id, name: id, created: id, attention: id }, ...more,
+});
+const spent = (tokens: number, cost: number) => ({ tokens, input: tokens, output: 0, cache_read: 0, cache_write: 0, turns: 3, cost });
+const VIEWS = () => ({
+  workspaces: {
+    selected: 1, host: "studio", sort: "name", allowed: {}, can_forget_missing: true, recent_folders: [{ id: "r1", label: "notes", path: "/me/notes" }], machines_enabled: true,
+    machines: [{ no: 7, name: "box", status: "online", label: "Online", harnesses: { pi: true, claude: true, codex: false } }, { no: 8, name: "mini", status: "offline", label: "Offline", harnesses: {} }],
+    items: [
+      { id: 1, name: "deckhand", label: "me/deckhand", cwd: "/me/deckhand", repo: true, listed: true, machine: 0 },
+      { id: 2, name: "website", label: "me/website", cwd: "/me/website", repo: true, listed: true, pinned: true, pin_index: 0, machine: 0 },
+      { id: 4, label: "Chats", group: "chats", kind: "chat", machine: 0 },
+      { id: 6, name: "server", label: "me/server", cwd: "/srv/server", repo: true, listed: true, machine: 7, launch_revision: "rev-1" },
+      { id: 7, name: "far", label: "me/far", cwd: "/srv/far", repo: true, listed: true, machine: 8 },
+    ],
+    docks: [],
+  },
+  sessions: {
+    current: 1,
+    open: [
+      session(1, { working: true, quick: "running", attention_rank: 3 }),
+      session(2, { project: 2, title: "Fix login", agent: "claude", harness: "claude", waiting: true, quick: "waiting", attention_rank: 1 }),
+      session(3, { title: "Broken", error: true, attention_rank: 1 }),
+      session(4, { project: 4, title: "What is Odin", agent: "claude", harness: "claude" }),
+      session(5, { project: 4, title: "Rename me", pi_rename: true, unseen: true, done: true, attention_rank: 2 }),
+      session(6, { project: 6, machine: 7, title: "Far away" }),
+      session(7, { project: 7, machine: 8, title: "Out of reach", working: true }),
+      session(9, { home: true, title: "Atlas itself" }),
+    ],
+    history: [{ id: "old", project_id: 1, title: "Old work", harness: "pi", updated_ts: NOW - 7200 }, { id: "gone", project_id: 1, title: "Lost work", harness: "pi", gone: true, updated_ts: 10 }],
+    chat_history: [{ id: "chat", project_id: 4, title: "A question", harness: "pi", updated_ts: NOW - 3600 }, { id: "rec", resume_id: "claude-uuid", record: true, project_id: 4, title: "A record", harness: "claude", updated_ts: 50 }],
+  },
+  desk: { left_tab: "sessions", left_open: true },
+  files: { worktrees: [{ path: "/me/deckhand", branch: "main", dirty: 3, ahead: 2, behind: 1 }, { path: "/me/wt/x", branch: "feat/x", merged: true }] },
+  attention: { needing_you: 2 },
+  navigation: {},
+  settings: { harnesses: [{ id: "pi", installed: true }, { id: "claude", installed: true }, { id: "codex", installed: false }] },
+  tabs: { items: [{ id: 20, session: 2 }, { id: 21, session: 2 }] },
+  usage: {
+    items: [
+      {
+        label: ".claude-work", source: "claude", provider: "Claude Code", plan: "Max", status: "ok", age: "5m ago", limit_hit: true, credits: "$4 left", extra_spend: "extra usage $2",
+        today: spent(1200, 1), week: spent(12000, 10), month: spent(4_000_000, 40),
+        bars: [{ name: "", known: true, used: 96, window_mins: 300, resets_at: NOW + 7000 }, { name: "opus", known: false, used: 0, window_mins: 10080, resets_at: 0 }],
+        models: [{ model: "opus", today: spent(1000, 0.9), week: spent(11000, 9), month: spent(3_000_000, 35) }, { model: "haiku", today: spent(0, 0), week: spent(1000, 1), month: spent(1000, 1) }],
+      },
+      { label: "codex", source: "codex", status: "signed_out", bars: [], models: [] },
+    ],
+    totals: { today: spent(1200, 1), week: spent(12000, 10), month: spent(4_000_000, 40) },
+  },
+  notifications: {
+    unread: 2,
+    items: [
+      { id: 1, kind: "waiting", title: "Fix login", place: "website", read: false, session: 2, tab: 21, job: "", at: NOW - 60 },
+      { id: 2, kind: "job_finished", title: "Nightly", place: "", read: false, session: 0, tab: 0, job: "nightly", at: NOW - 120 },
+      { id: 3, kind: "error", title: "Account", place: "", read: true, session: 0, tab: 0, job: "", code: "project_account_unavailable", at: NOW - 180 },
+      { id: 4, kind: "finished", title: "Long gone", place: "", read: true, session: 0, tab: 0, job: "", at: NOW - 240 },
+    ],
+  },
+});
+let views: any;
+let rev = 0;
+const change = (edit: (views: any) => void) => {
+  edit(views);
+  applyViewDelta({ type: "view.delta", rev: ++rev, views: structuredClone(views) });
+  flush();
+};
+const focus = (name: string) => change((v) => ([v.navigation.focus_widget, v.navigation.focus_target] = name.split(":")));
+
+function show(edit = (_: any) => {}) {
+  [sent, ran, toasts, tasks, effects, watching] = [[], [], [], [], [], []];
+  answers = { list_worktrees: { ok: true, data: { worktrees: [{ path: "/me/website", branch: "next" }], loading: false } } };
+  store.setState(createDeckhandStore().getState(), true);
+  views = VIEWS();
+  edit(views);
+  applyViewFull({ type: "view.full", rev: ++rev, views: structuredClone(views) });
+  panel = new Modals();
+  panel.init(undefined, cx);
+}
+const opened = async (name: string, edit?: (views: any) => void) => {
+  show(edit);
+  setUi({ [`${name}_open`]: true });
+  await settled();
+  sent = [];
+};
+
+const TITLES: [string, string][] = [["projects", "Projects"], ["chats", "Chats"], ["fleet", "Fleet"], ["usage", "Usage"], ["notifications", "Notifications"]];
+
+// ---- the files ----
+
+test("the panel is over the work, before the pages that cover it, and its scripts keep to the kit", () => {
+  expect(JSON.parse(read("panels/modals/panel.json"))).toEqual({ slot: "overlays", order: 25 });
+  const files = readdirSync(`${ROOT}panels/modals`).filter((file) => file.endsWith(".js"));
+  expect(files.length).toBeGreaterThanOrEqual(6);
+  for (const file of files) {
+    const source = read(`panels/modals/${file}`);
+    expect([file, lint(source, file)]).toEqual([file, []]);
+    expect([file, source.includes("kit-lint-allow"), /\.close\(\)/.test(source)]).toEqual([file, false, false]);
+    for (const [, type] of source.matchAll(/type: "([\w.]+)"/g)) expect([type, COMMANDS.has(type)]).toEqual([type, true]);
+  }
+  expect(COMMANDS.size).toBeGreaterThan(300);
+});
+
+test("no panel's handler is written to answer with a command's promise", () => {
+  for (const name of ["sidebar", "dry_dock", "modals", "status_bar", "update_bar"]) {
+    for (const file of readdirSync(`${ROOT}panels/${name}`).filter((file) => file.endsWith(".js"))) {
+      expect([name, file, [...read(`panels/${name}/${file}`).matchAll(/=> (send|command|copied|startIn|lookAt|cx\.spawn)\(.*/g)].map(([line]) => line)]).toEqual([name, file, []]);
+    }
+  }
+});
+
+// ---- opening and closing ----
+
+describe.each(TITLES)("%s", (name, title) => {
+  test("closed, it is not drawn, and no change of the core's draws the panel", () => {
+    show();
+    const nothing = () => draw().map(({ component }) => component);
+    const still = () => {
+      const before = watching.map((one) => one.changes);
+      change((v) => {
+        v.sessions.open[0].title += "!";
+        v.sessions.history.pop();
+        v.sessions.chat_history.pop();
+        v.workspaces.items[0].name += "!";
+        v.notifications.unread++;
+        v.notifications.items.pop();
+        v.usage.items.pop();
+        v.attention.needing_you++;
+        v.files.worktrees.pop();
+        v.settings.harnesses.pop();
+      });
+      setUi({ palette_open: !store.getState().ui.palette_open });
+      expect([watching.map((one) => one.changes), nothing()]).toEqual([before, ["Stack"]]);
+    };
+    still();
+    setUi({ [`${name}_open`]: true });
+    escape();
+    still(); // and after it was open
+    expect(sent.filter(({ type }) => type !== "list_worktrees")).toEqual([]);
+  });
+
+  test("a field of ui opens it, and Escape takes the field back", () => {
+    show();
+    setUi({ [`${name}_open`]: true });
+    expect([open(), named("FormSheet").length]).toEqual([[title], 0]);
+    expect(top().args[0].args).toEqual(["modal"]);
+    expect(last(top(), "width")).toBeGreaterThanOrEqual(720);
+    escape();
+    expect([open(), flags(), sent.filter(({ type }) => type === "set_focus")]).toEqual([[], [], []]);
+    setUi({ [`${name}_open`]: true });
+    expect(open()).toEqual([title]);
+    setUi({ [`${name}_open`]: null }); // by somebody else
+    expect(open()).toEqual([]);
+  });
+
+  test("the core's focus opens it, however it is written, and gets it back once", () => {
+    show();
+    for (const write of [() => focus(FOCUS[name]), () => change((v) => (v.navigation = { focus_widget: FOCUS[name] }))]) {
+      write();
+      expect(open()).toEqual([title]);
+      sent = [];
+      escape();
+      expect([open(), sent]).toEqual([[], [{ type: "set_focus", widget: "" }]]);
+      // asked for by a click before the core has told of it
+      setUi({ [`${name}_open`]: true });
+      expect(open()).toEqual([title]);
+      change((v) => (v.navigation = {}));
+      expect(open()).toEqual([title]);
+      setUi({ [`${name}_open`]: null });
+      expect(open()).toEqual([]);
+    }
+  });
+
+  test("it is open from the start when it was asked for before, also before the core said anything", () => {
+    show((v) => ([v.navigation.focus_widget, v.navigation.focus_target] = FOCUS[name].split(":")));
+    expect(open()).toEqual([title]);
+    watching = [];
+    store.setState(createDeckhandStore().getState(), true);
+    setUi({ [`${name}_open`]: true });
+    panel = new Modals();
+    panel.init(undefined, cx);
+    expect(open()).toEqual([title]);
+  });
+
+  test("no two controls share an id, no two a state, and every icon is in the window", async () => {
+    await opened(name);
+    const drawn = draw();
+    const ids = drawn.filter((one) => ["Button", "IconButton", "SegmentedControl", "ScrollArea", "ListDetailShell"].includes(one.component)).map((one) => one.args[0]);
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
+    const states = drawn.flatMap((one) => one.args).filter((given) => STATES.includes(given?.kind));
+    expect(states.filter((one, i) => states.indexOf(one) !== i)).toEqual([]);
+    const icons = drawn.flatMap((one) => (one.component === "Icon" ? [one.args[0]] : one.component === "IconButton" ? [one.args[1]] : one.calls.filter((call) => call.name === "icon").map(({ args }) => args[0])));
+    expect(icons.length).toBeGreaterThan(0);
+    expect(icons.filter((icon) => !ICONS.has(icon))).toEqual([]);
+    expect(sent).toEqual([]); // drawing does nothing but draw
+  });
+
+  test("whatever is pressed answers with nothing, and asks the core only for what it knows", async () => {
+    await opened(name);
+    const again = () => opened(name);
+    const count = draw().filter(pressable).length;
+    if (name !== "usage") expect(count).toBeGreaterThan(0); // all it has are its periods and its Refresh
+    for (let i = 0; i < count; i++) {
+      act(() => last(draw().filter(pressable)[i], "on_click")({}, cx));
+      await settled();
+      await again();
+    }
+    for (const { args, calls } of named("SegmentedControl")) for (let i = 0; i < args[1].length; i++) act(() => calls.find((call) => call.name === "on_select")!.args[0](i, cx));
+    await again();
+    submit();
+    await settled();
+  });
+});
+
+test("what is done from one is done after its focus is given back, and the session on screen stays until then", async () => {
+  show();
+  focus("fleet");
+  click("Go to Fix login, Claude Code");
+  await settled();
+  expect(sent).toEqual([{ type: "set_focus", widget: "" }, { type: "focus_session", session: 2, reopen: true }]);
+  expect(open()).toEqual([]);
+});
+
+// ---- the projects ----
+
+describe("the projects", () => {
+  const listed = () => named("ListDetailShell")[0].calls.filter(({ name }) => name === "row").map(({ args }) => last(args[0].drawn, "label"));
+  const heading = () => named("Text").find((one) => last(one, "size") === "lg")?.args[0];
+  beforeEach(() => opened("projects"));
+
+  test("are all listed, by a search and a scope", () => {
+    expect([listed(), last(named("ListDetailShell")[0], "count")]).toEqual([["website", "deckhand", "far", "server"], 4]);
+    expect(texts()).toContain("main · 3 changed · ↑2 ↓1");
+    expect(texts()).toContain("next"); // it was asked for as this opened
+    pick("projects-scope", 1);
+    expect(listed()).toEqual(["website"]);
+    pick("projects-scope", 2);
+    expect(listed()).toEqual(["far", "server"]);
+    pick("projects-scope", 0);
+    panel.pages.projects.search.set_value("me/deck");
+    expect([listed(), heading()]).toEqual([["deckhand"], "deckhand"]);
+    panel.pages.projects.search.set_value("nothing");
+    expect([listed(), last(named("ListDetailShell")[0], "empty_list"), last(top(), "submit_disabled")]).toEqual([[], "No matching projects", true]);
+  });
+
+  test("the one that is chosen is selected, not opened: its folder, worktrees and sessions are shown", async () => {
+    expect(heading()).toBe("deckhand");
+    click("website");
+    await settled();
+    expect(sent).toEqual([{ type: "select_project", project_id: 2 }, { type: "list_worktrees", path: "/me/website" }]);
+    expect([open(), heading()]).toEqual([["Projects"], "website"]);
+    expect(named("KeyValueRow").map((one) => one.args)).toEqual([["Path", "/me/website"], ["Branch", "next"]]);
+    expect(rows()).toContain("Focus Fix login, Claude Code");
+    click("deckhand");
+    expect(rows()).toEqual(expect.arrayContaining(["Browse feat/x", "Focus Session 1, pi", "Resume Old work, pi"]));
+    expect(rows()).not.toContain("Resume Lost work, pi"); // its file is gone
+  });
+
+  test("each opens in the IDE in its own folder, and a worktree in its own", () => {
+    for (const [does, ui] of [
+      [() => press("projects-ide"), { ide_root: "/me/deckhand" }],
+      [() => click("Browse feat/x"), { ide_root: "/me/wt/x" }],
+    ] as const) {
+      setUi({ projects_open: true });
+      does();
+      expect(store.getState().ui).toEqual({ ide_open: true, ide_tab: "explorer", ...ui });
+    }
+    expect(sent.filter(({ type }) => type === "files_set_root")).toEqual([{ type: "files_set_root", path: "/me/wt/x", base: "/me/deckhand" }]);
+  });
+
+  test("a session starts there: with the picker, with an agent at once, in a worktree, on another machine", async () => {
+    submit();
+    await settled();
+    expect([sent.splice(0), store.getState().ui]).toEqual([[{ type: "select_project", project_id: 1 }], { new_menu_open: true }]);
+    const starting = async (does: () => void, project = 1) => {
+      await opened("projects");
+      panel.pages.projects.chosen = project;
+      does();
+      await settled();
+      expect(open()).toEqual([]);
+      return sent.at(-1);
+    };
+    expect(button("projects-start-codex")).toBeUndefined(); // it is not installed
+    expect(await starting(() => press("projects-start-pi"))).toEqual({ type: "new_chat", project_id: 1 });
+    expect(await starting(() => press("projects-start-claude"))).toEqual({ type: "new_claude_session", project_id: 1 });
+    expect(await starting(() => press("projects-work-/me/wt/x"))).toEqual({ type: "worktree_session", project_id: 1, path: "/me/wt/x" });
+    expect(await starting(() => press("projects-start-claude"), 6)).toEqual({ type: "new_claude_session", project_id: 6, launch_revision: "rev-1" });
+    expect(await starting(submit, 6)).toEqual({ type: "new_chat", project_id: 6, launch_revision: "rev-1" });
+    await opened("projects");
+    panel.pages.projects.chosen = 7; // its machine is off
+    expect([last(top(), "submit_disabled"), pressable(button("projects-start-pi")), button("projects-ide")]).toEqual([true, false, undefined]);
+  });
+
+  test("pin, rename, remove, forget, and to add one: it stays open for each", async () => {
+    press("projects-pin-1");
+    press("projects-pin-2");
+    press("projects-remove");
+    press("projects-forget");
+    expect(sent.splice(0)).toEqual([
+      { type: "set_pinned", project_id: 1, pinned: true }, { type: "set_pinned", project_id: 2, pinned: false },
+      { type: "set_hidden", project_id: 1, hidden: true }, { type: "projects_forget_missing" },
+    ]);
+    press("projects-rename");
+    panel.pages.projects.prompt.field.set_value("Desk");
+    submit();
+    await settled();
+    press("projects-add");
+    expect(open()).toEqual(["Projects", "Add project"]);
+    click("Choose notes");
+    await settled();
+    expect([sent, open()]).toEqual([[{ type: "rename_project", project_id: 1, name: "Desk" }, { type: "add_project", cwd: "/me/notes" }], ["Projects"]]);
+    change((v) => ((v.workspaces.can_forget_missing = false), (v.workspaces.allowed = { add_project: false })));
+    expect([button("projects-forget"), pressable(button("projects-add"))]).toEqual([undefined, false]);
+  });
+
+  test("what asks for a folder goes with the dialog, and is not a part of it", () => {
+    press("projects-add");
+    const modal = named("FormModal").find((one) => one.args[1] === "Projects")!;
+    expect(all({ drawn: modal }).filter(({ component }) => component === "FormModal")).toHaveLength(1);
+    setUi({ projects_open: null });
+    expect([open(), panel.pages.projects.prompt.modal.is_open()]).toEqual([[], false]);
+  });
+
+  test("closed, it asks git for no more, and what comes late draws nothing", async () => {
+    show();
+    let late: (answer: any) => void = () => {};
+    answers.list_worktrees = new Promise((answer) => (late = answer));
+    setUi({ projects_open: true });
+    await Promise.resolve();
+    escape();
+    late({ ok: true, data: { worktrees: [{ path: "/me/website", branch: "late" }], loading: true } });
+    await settled();
+    expect([sent.filter(({ type }) => type === "list_worktrees").length, panel.pages.projects.git.size]).toEqual([1, 0]);
+  });
+});
+
+// ---- the chats ----
+
+describe("the chats", () => {
+  beforeEach(() => opened("chats"));
+
+  test("are the open and the saved ones, and only chats", () => {
+    expect(rows()).toEqual(["Focus What is Odin, Claude Code", "Focus Rename me, pi", "Resume A question, pi", "Resume A record, Claude Code"]);
+    expect(texts()).toContain("pi · 1h");
+    panel.pages.chats.search.set_value("RECORD");
+    expect(rows()).toEqual(["Resume A record, Claude Code"]);
+    panel.pages.chats.search.set_value("none of them");
+    expect([rows(), named("EmptyState").map((one) => one.args[0]), last(top(), "submit_disabled")]).toEqual([[], ["No chat matches “none of them”"], true]);
+  });
+
+  test("a new one, one to go to and one to resume: each closes the dialog", async () => {
+    for (const [does, request] of [
+      [() => press("chats-new"), { type: "new_chat", project_id: 4 }],
+      [() => press("chats-go-5"), { type: "focus_session", session: 5, reopen: true }],
+      [() => click("Focus What is Odin, Claude Code"), { type: "focus_session", session: 4, reopen: true }],
+      [() => press("chats-go-saved-chat"), { type: "open_session", project_id: 4, pi_session_id: "chat" }],
+      [() => click("Resume A record, Claude Code"), { type: "open_session", project_id: 4, pi_session_id: "claude-uuid" }],
+      [() => (panel.pages.chats.search.set_value("question"), submit()), { type: "open_session", project_id: 4, pi_session_id: "chat" }],
+    ] as const) {
+      await opened("chats");
+      does();
+      await settled();
+      expect([sent, open(), flags()]).toEqual([[request], [], []]);
+    }
+    await opened("chats", (v) => (v.workspaces.allowed = { new_chat: false }));
+    expect(pressable(button("chats-new"))).toBe(false);
+  });
+
+  test("rename and hide keep it open; only what has a name to change has the first", async () => {
+    const renamed = async (id: string, name: string) => {
+      press(id);
+      panel.pages.chats.prompt.field.set_value(name);
+      submit();
+      await settled();
+    };
+    await renamed("chats-rename-5", "One");
+    await renamed("chats-rename-4", "Two");
+    await renamed("chats-rename-saved-rec", "Three");
+    expect(button("chats-rename-saved-chat")).toBeUndefined();
+    press("chats-hide-4");
+    press("chats-hide-saved-rec");
+    expect(sent).toEqual([
+      { type: "pi_rename", pi_session_id: "pi-5", name: "One" }, { type: "claude_rename", claude_session_id: "pi-4", title: "Two" }, { type: "claude_rename", claude_session_id: "claude-uuid", title: "Three" },
+      { type: "set_hidden", pi_session_id: "pi-4", hidden: true }, { type: "set_hidden", pi_session_id: "claude-uuid", hidden: true },
+    ]);
+    expect(open()).toEqual(["Chats"]);
+    change((v) => (v.sessions.open[3].hidden = true));
+    expect(rows()).not.toContain("Focus What is Odin, Claude Code");
+  });
+});
+
+// ---- the Fleet ----
+
+describe("the Fleet", () => {
+  beforeEach(() => opened("fleet"));
+
+  test("has every session of every machine once, by how much it needs the user", () => {
+    const sections = named("Section").map((one) => [one.args[0], last(one, "count")]);
+    expect(sections).toEqual([["Needs you", 1], ["Waiting", 1], ["Errors", 1], ["Working", 1], ["Idle", 3]]);
+    expect(named("Badge").map((one) => one.args[0])).toEqual(["1 needs you", "1 waiting", "1 error", "1 working", "3 idle"]);
+    expect(rows().filter((label) => label.startsWith("Go to"))).toHaveLength(7); // not Atlas's own
+    expect(texts().filter((text) => /studio|box|mini/.test(text))).toHaveLength(7);
+    change((v) => (v.workspaces.machines_enabled = false));
+    expect(rows().some((label) => /Far away|Out of reach/.test(label))).toBe(false);
+  });
+
+  test("a session is in the first group that fits, and idle while its machine is off", () => {
+    const FITS: [any, string][] = [[{ waiting: true, error: true, question: true }, "waiting"], [{ error: true, unseen: true }, "errors"], [{ question: true, working: true }, "needs"], [{ unseen: true }, "needs"], [{ quick: "running" }, "working"], [{}, "idle"]];
+    for (const [s, group] of FITS) expect([s, groupOf(s), groupOf(s, false)]).toEqual([s, group, "idle"]);
+  });
+
+  test("goes to the next, marks one or all as read, and says when nobody waits", async () => {
+    press("fleet-read-5");
+    press("fleet-read-all");
+    expect([sent.splice(0), open()]).toEqual([[{ type: "set_unread", pi_session_id: "pi-5", unread: false }, { type: "mark_all_read" }], ["Fleet"]]);
+    submit();
+    expect([sent, open()]).toEqual([[{ type: "next_needing_you" }], []]);
+    await opened("fleet", (v) => ((v.attention.needing_you = 0), (v.sessions.open = [])));
+    expect([last(top(), "submit_disabled"), named("EmptyState").map((one) => one.args[0]), texts().includes("Nothing needs you")]).toEqual([true, ["No open sessions"], true]);
+  });
+});
+
+// ---- the usage ----
+
+describe("the usage", () => {
+  beforeEach(() => opened("usage"));
+  const facts = () => named("KeyValueRow").map((one) => one.args);
+
+  test("has the totals, and each account with its limits, its credits and its models", () => {
+    expect(texts()).toEqual(expect.arrayContaining(["$1.00", "1.2k tokens · 3 turns", "$10.00", "$40.00", "4.0M tokens · 3 turns", "Claude Code · .claude-work", "Read 5m ago", "5h window", "Resets in 2h", "opus · Weekly"]));
+    expect(named("Badge").map((one) => [one.args[0], last(one, "tone")])).toEqual([["Max", undefined], ["96% used", "danger"], ["Unknown", "neutral"]]);
+    expect(named("StatusPill").map((one) => one.args)).toEqual([["danger", "Limit reached"]]);
+    expect(facts()).toEqual([["Used", "1.2k tokens · $1.00"], ["Credits", "$4 left"], ["Extra spend", "extra usage $2"], ["opus", "1.0k tokens · $0.90"], ["Status", "Signed out"], ["Used", "0 tokens · $0.00"]]);
+    pick("usage-models", 2);
+    expect(facts().slice(3, 5)).toEqual([["opus", "3.0M tokens · $35.00"], ["haiku", "1.0k tokens · $1.00"]]);
+  });
+
+  test("is read again when asked, once at a time", () => {
+    submit();
+    expect([sent, open(), last(top(), "submitting")]).toEqual([[{ type: "refresh_usage" }], ["Usage"], false]);
+    change((v) => (v.usage.items[0].reading = true));
+    expect(last(top(), "submitting")).toBe(true);
+    change((v) => (v.usage = { items: [], totals: {} }));
+    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["No usage reported yet"]);
+  });
+
+  test("a limit's length and the time to its reset are in one unit", () => {
+    expect([10080, 4320, 300, 45, 0].map((window_mins) => spanOf({ window_mins }))).toEqual(["Weekly", "3d window", "5h window", "45m window", "Limit"]);
+    expect([-5, 60, 7000, 86400 * 4].map((s) => until(1000 + s, 1000))).toEqual(["0m", "1m", "2h", "4d"]);
+  });
+});
+
+// ---- the notifications ----
+
+describe("the notifications", () => {
+  beforeEach(() => opened("notifications"));
+  const titles = () => rows().map((label) => label.split(" · ")[0]);
+
+  test("are listed, all or the unread, and lead to where they are from", async () => {
+    expect(titles()).toEqual(["Fix login", "Nightly", "Account"]); // the last one leads nowhere and is read
+    expect(texts()).toContain("Long gone");
+    pick("notices-filter", 1);
+    expect([titles(), texts().includes("Long gone")]).toEqual([["Fix login", "Nightly"], false]);
+    click("Fix login · Needs you · unread");
+    // its tab is not the one in front of its session
+    expect([sent, open()]).toEqual([[{ type: "notifications_mark_read", id: 1 }, { type: "focus_session", session: 2, reopen: true }, { type: "focus_tab", tab_id: 21 }], []]);
+    await opened("notifications");
+    click("Nightly · Job finished · unread");
+    expect([sent, open()]).toEqual([[{ type: "notifications_mark_read", id: 2 }, { type: "set_left_tab", tab: "all_jobs", keep_layout: true }], []]);
+    await opened("notifications");
+    click("Account · Error");
+    expect([ran, sent]).toEqual([["settings"], []]);
+  });
+
+  test("are marked as read, one or all, and cleared; it stays open", () => {
+    press("notice-read-2");
+    submit();
+    press("notices-clear");
+    expect([sent, open()]).toEqual([[{ type: "notifications_mark_read", id: 2 }, { type: "notifications_mark_read", all: true }, { type: "notifications_clear" }], ["Notifications"]]);
+    change((v) => ((v.notifications.unread = 0), v.notifications.items.forEach((one: any) => (one.read = true))));
+    expect([last(top(), "submit_disabled"), titles()]).toEqual([true, ["Fix login", "Nightly", "Account"]]);
+    pick("notices-filter", 1);
+    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["Nothing unread"]);
+    change((v) => (v.notifications.items = []));
+    expect([named("EmptyState").map((one) => one.args[0]), pressable(button("notices-clear"))]).toEqual([["No notifications"], false]);
+  });
+});

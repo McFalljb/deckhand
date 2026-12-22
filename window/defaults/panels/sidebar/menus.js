@@ -3,7 +3,7 @@
 
 import { run, setUi, store, toast } from "deckhand";
 import { defaultHarness, launch } from "../overlays/model.js";
-import { send } from "./act.js";
+import { browse, send, startIn } from "./act.js";
 import { SORTS, harness, machineCommand, pageOf, reasonOf, savedId, titleOf } from "./model.js";
 
 /**
@@ -23,8 +23,23 @@ const copied = async (request) => {
   if ((await send(request)).ok) toast("Copied", "success");
 };
 
-const pin = (id, pinned, index) => send({ type: "set_pinned", ...id, pinned, ...(index === undefined ? {} : { index }) });
-const hide = (id, hidden) => ["hide", hidden ? "Show" : "Hide", () => send({ type: "set_hidden", ...id, hidden: !hidden })];
+export const pin = (id, pinned, index) => void send({ type: "set_pinned", ...id, pinned, ...(index === undefined ? {} : { index }) });
+/** Takes a session or a project out of the lists, or back; nothing is deleted. */
+export const hideRow = (id, hidden) => void send({ type: "set_hidden", ...id, hidden });
+const hide = (id, hidden) => ["hide", hidden ? "Show" : "Hide", () => hideRow(id, !hidden)];
+
+const renamed = (s, make) => ({ title: "Rename session", label: "Session name", submit: "Rename", value: titleOf(s), make });
+/** What asks for another name of an open session; `null`: what runs in it takes none. */
+export const renameOpen = (s) =>
+  s.pi_session_id && !s.machine && (s.agent === "claude" || s.pi_rename)
+    ? renamed(s, (name) => (s.pi_rename ? { type: "pi_rename", pi_session_id: s.pi_session_id, name } : { type: "claude_rename", claude_session_id: s.pi_session_id, title: name }))
+    : null;
+/** The same of a saved one: only the core's own records have a name to change. */
+export const renameSaved = (s) => (s.record ? renamed(s, (name) => ({ type: "claude_rename", claude_session_id: savedId(s), title: name })) : null);
+
+/** Marks an open session as seen in all its tabs, or the tab it shows as not seen. */
+export const markUnread = (s, unread) =>
+  void send(s.pi_session_id && !unread ? { type: "set_unread", pi_session_id: s.pi_session_id, unread } : { type: "set_unread", tab_id: s.active_tab, unread });
 
 /** The Chats folder, where a chat outside of the projects is. */
 const chatsFolder = () => (store.getState().workspaces.items ?? []).find((one) => one.group === "chats" && !one.machine && !one.missing);
@@ -52,30 +67,30 @@ export const newMenu = (view, { may }) =>
 export const bridgeMenu = () =>
   under("Bridge", [
     ["search", "Search project…", () => run("search_project"), { shortcut: "shift-cmd-f" }],
-    ["fleet", "Fleet", () => run("show_fleet"), { detail: "Every session at once" }],
+    ["fleet", "Fleet", () => setUi({ fleet_open: true }), { detail: "Every session at once" }],
     ["notifications", "Notifications", () => run("notifications")],
-    ["read", "Mark all as read", () => send({ type: "mark_all_read" }), { shortcut: "alt-shift-cmd-u" }],
+    ["read", "Mark all as read", () => void send({ type: "mark_all_read" }), { shortcut: "alt-shift-cmd-u" }],
     ["usage", "Usage", () => run("usage_page")],
     ["inspect", "Inspect UI", () => run("inspect_ui"), { shortcut: "alt-cmd-u" }],
-    ["deck", "Deck view", () => send({ type: "show_no_session" }), { shortcut: "shift-cmd-\\" }],
+    ["deck", "Deck view", () => void send({ type: "show_no_session" }), { shortcut: "shift-cmd-\\" }],
   ]);
 
 /** Which sessions are listed, in what order and how. `list` is what is on screen, as `set_sort` names it. */
 export function filterMenu(view, { sessions, hidden, machines }, list, by) {
   const attention = sessions.view === "attention";
   const on = (is) => (is ? { detail: "✓" } : {});
-  const only = (id, label, is) => [id, label, () => send({ type: "set_filter", [id]: !is }), on(is)];
+  const only = (id, label, is) => [id, label, () => void send({ type: "set_filter", [id]: !is }), on(is)];
   const [values, labels] = SORTS;
   return [
     ...under("Show", [
       ["all", "All", () => view.showAll(), on(!attention && !sessions.only_running && !sessions.only_waiting && !sessions.only_pinned)],
-      ["attention", "Needs you", () => send({ type: "set_sidebar_view", view: attention ? "projects" : "attention" }), on(attention)],
+      ["attention", "Needs you", () => void send({ type: "set_sidebar_view", view: attention ? "projects" : "attention" }), on(attention)],
       only("running", "Running", !!sessions.only_running),
       only("waiting", "Waiting", !!sessions.only_waiting),
       only("pinned", "Pinned", !!sessions.only_pinned),
-      ["hidden", "Hidden too", () => send({ type: "set_filter", show_hidden: !hidden }), on(hidden)],
+      ["hidden", "Hidden too", () => void send({ type: "set_filter", show_hidden: !hidden }), on(hidden)],
     ]),
-    ...under(`Sort ${list}`, values.map((value, i) => [`sort-${value}`, labels[i], () => send({ type: "set_sort", section: list, by: value }), on(value === by)])),
+    ...under(`Sort ${list}`, values.map((value, i) => [`sort-${value}`, labels[i], () => void send({ type: "set_sort", section: list, by: value }), on(value === by)])),
     ...under("List", [
       // with other machines each of them has its projects
       machines.size === 0 && ["grouped", "Group by project", (cx) => view.set(cx, { grouped: !view.grouped }), on(view.grouped)],
@@ -88,7 +103,7 @@ export function filterMenu(view, { sessions, hidden, machines }, list, by) {
 
 /** The places a conversation can go on: of an open session, or of a saved pi one. */
 const handoffs = (targets, file, may) =>
-  targets.map(({ id, run, folder, label }) => [`continue-${id}`, `Continue on ${label}`, () => send({ type: "pi_handoff", ...file, to_project_id: id, run, folder }), { off: !may("pi_handoff") }]);
+  targets.map(({ id, run, folder, label }) => [`continue-${id}`, `Continue on ${label}`, () => void send({ type: "pi_handoff", ...file, to_project_id: id, run, folder }), { off: !may("pi_handoff") }]);
 
 export function sessionMenu(view, { places, may, online }, s) {
   const [title, sid] = [titleOf(s), s.pi_session_id];
@@ -96,7 +111,7 @@ export function sessionMenu(view, { places, may, online }, s) {
   const known = sid && s.project && !s.machine;
   const onDisk = known && (s.agent !== "claude" || s.transcript);
   const moves = s.pinned && s.pin_index !== undefined ? [["up", "Move up", s.pin_index - 1], ["down", "Move down", s.pin_index + 1]] : [];
-  const unread = (unread) => send(sid && !unread ? { type: "set_unread", pi_session_id: sid, unread } : { type: "set_unread", tab_id: s.active_tab, unread });
+  const rename = renameOpen(s);
   return [
     ...under(title, [
       ["why", reasonOf(s, online(s)), () => {}, { off: true }],
@@ -104,25 +119,19 @@ export function sessionMenu(view, { places, may, online }, s) {
       ["focus", "Focus", () => view.focusSession(s)],
       ["pin", s.pinned ? "Unpin" : "Pin", () => pin({ pi_session_id: sid }, !s.pinned), { off: !sid, detail: sid ? "" : "Not saved yet" }],
       ...moves.filter(([, , to]) => to >= 0 && to < (s.pin_count ?? Infinity)).map(([id, label, to]) => [id, label, () => pin({ pi_session_id: sid }, true, to)]),
-      sid && !s.machine && (s.agent === "claude" || s.pi_rename) && [
-        "rename", "Rename…",
-        (cx) => view.ask(cx, {
-          title: "Rename session", label: "Session name", submit: "Rename", value: title,
-          make: (name) => (s.pi_rename ? { type: "pi_rename", pi_session_id: sid, name } : { type: "claude_rename", claude_session_id: sid, title: name }),
-        }),
-      ],
-      onDisk && ["reveal", "Reveal in Finder", () => send({ type: "reveal", ...file }), { off: !may("reveal") }],
-      onDisk && ["path", "Copy path", () => copied({ type: "copy_path", ...file }), { off: !may("copy_path") }],
+      rename && ["rename", "Rename…", (cx) => view.ask(cx, rename)],
+      onDisk && ["reveal", "Reveal in Finder", () => void send({ type: "reveal", ...file }), { off: !may("reveal") }],
+      onDisk && ["path", "Copy path", () => void copied({ type: "copy_path", ...file }), { off: !may("copy_path") }],
       sid && hide({ pi_session_id: sid }, s.hidden),
-      s.active_tab > 0 && (s.unseen ? ["read", "Mark as read", () => unread(false)] : ["unread", "Mark as unread", () => unread(true)]),
+      s.active_tab > 0 && (s.unseen ? ["read", "Mark as read", () => markUnread(s, false)] : ["unread", "Mark as unread", () => markUnread(s, true)]),
     ]),
     ...under("Go on elsewhere", [
       s.id === view.sessions.value.current && ["handoff", "Hand off…", () => setUi({ handoff_open: true }), { detail: "To another agent, with a note" }],
       ...handoffs((s.handoff ?? []).filter((to) => to.to_project_id > 0).map((to) => ({ ...to, id: to.to_project_id })), file, may),
     ]),
     ...under("End", [
-      ["restart", "Restart session", () => send({ type: "restart_session", session: s.id })],
-      ["close", "Close session", () => send({ type: "close_session", session: s.id }), { detail: places.get(s.project)?.name ?? "" }],
+      ["restart", "Restart session", () => void send({ type: "restart_session", session: s.id })],
+      ["close", "Close session", () => void send({ type: "close_session", session: s.id }), { detail: places.get(s.project)?.name ?? "" }],
     ]),
   ];
 }
@@ -130,15 +139,16 @@ export function sessionMenu(view, { places, may, online }, s) {
 export function savedMenu(view, { places, may }, s) {
   const [title, sid] = [titleOf(s), savedId(s)];
   const file = { project_id: s.project_id, pi_session_id: sid };
+  const rename = renameSaved(s);
   const targets = s.harness === "pi" ? (places.get(s.project_id)?.project.targets ?? []) : [];
   return [
     ...under(title, [
-      ["resume", "Resume", () => send({ type: "open_session", ...file }), { detail: s.gone ? "Its file is gone" : harness(s)[1], off: !!s.gone }],
+      ["resume", "Resume", () => void send({ type: "open_session", ...file }), { detail: s.gone ? "Its file is gone" : harness(s)[1], off: !!s.gone }],
       ["info", "Session info…", (cx) => view.showInfo(cx, file), { off: !!s.gone || !may("session_info") }],
       ["pin", s.pinned ? "Unpin" : "Pin", () => pin({ pi_session_id: sid }, !s.pinned)],
-      s.record && ["rename", "Rename…", (cx) => view.ask(cx, { title: "Rename session", label: "Session name", submit: "Rename", value: title, make: (name) => ({ type: "claude_rename", claude_session_id: sid, title: name }) })],
-      !s.gone && ["reveal", "Reveal in Finder", () => send({ type: "reveal", ...file }), { off: !may("reveal") }],
-      !s.gone && ["path", "Copy path", () => copied({ type: "copy_path", ...file }), { off: !may("copy_path") }],
+      rename && ["rename", "Rename…", (cx) => view.ask(cx, rename)],
+      !s.gone && ["reveal", "Reveal in Finder", () => void send({ type: "reveal", ...file }), { off: !may("reveal") }],
+      !s.gone && ["path", "Copy path", () => void copied({ type: "copy_path", ...file }), { off: !may("copy_path") }],
       hide({ pi_session_id: sid }, s.hidden),
     ]),
     ...under("Go on elsewhere", handoffs(targets.filter((to) => to.can_continue).map((to) => ({ ...to, id: to.project_id, label: to.label.replace(/^New session (on )?/, "") })), file, may)),
@@ -147,31 +157,42 @@ export function savedMenu(view, { places, may }, s) {
 
 // ---- projects and folders ----
 
+/** What asks for another name of a project. */
+export const renameProject = (project) => ({
+  title: "Rename project", label: "Project name", submit: "Rename", value: project.name ?? "", blank: true,
+  help: "Leave it empty to use the folder's name.", make: (name) => ({ type: "rename_project", project_id: project.id, name }),
+});
+
+/** What asks for a folder to work in. */
+export const newProject = (folders) => ({
+  title: "Add project", label: "Folder", submit: "Add project", help: "Its full path, or ~/folder.",
+  offers: (folders ?? []).filter((folder) => folder.path && !folder.missing), make: (cwd) => ({ type: "add_project", cwd }),
+});
+
+/** What binds a session on another machine to its folder as it is listed now. */
+export const placement = ({ id, launch_revision }) => ({ project_id: id, ...(launch_revision && { launch_revision }) });
+
 export function projectMenu(view, { may, reachable }, project, name) {
   const target = { project_id: project.id };
-  const revision = project.launch_revision ? { launch_revision: project.launch_revision } : {};
   const off = !reachable(project);
   return [
     ...under(name, [
-      ["start", "New session…", () => view.startIn(project), { off }],
-      ["pi", "New pi chat", () => send({ type: "new_chat", ...target, ...revision }), { off: off || !may("new_chat") }],
-      ["claude", "New Claude Code session", () => send({ type: "new_claude_session", ...target, ...revision }), { off: off || !may("new_chat") }],
+      ["start", "New session…", () => void startIn(project), { off }],
+      ["pi", "New pi chat", () => void send({ type: "new_chat", ...placement(project) }), { off: off || !may("new_chat") }],
+      ["claude", "New Claude Code session", () => void send({ type: "new_claude_session", ...placement(project) }), { off: off || !may("new_chat") }],
       !project.machine && ["files", "Browse files", (cx) => {
         view.selectProject(cx, project);
-        setUi({ ide_open: true, ide_tab: "explorer" });
+        browse(project.cwd);
       }],
       ["pin", project.pinned ? "Unpin" : "Pin", () => pin(target, !project.pinned)],
-      ["rename", "Rename…", (cx) => view.ask(cx, {
-        title: "Rename project", label: "Project name", submit: "Rename", value: project.name ?? "", blank: true,
-        help: "Leave it empty to use the folder's name.", make: (text) => ({ type: "rename_project", ...target, name: text }),
-      })],
-      !project.machine && ["reveal", "Reveal in Finder", () => send({ type: "reveal", ...target }), { off: !may("reveal") }],
-      !project.machine && ["path", "Copy path", () => copied({ type: "copy_path", ...target }), { off: !may("copy_path") }],
+      ["rename", "Rename…", (cx) => view.ask(cx, renameProject(project))],
+      !project.machine && ["reveal", "Reveal in Finder", () => void send({ type: "reveal", ...target }), { off: !may("reveal") }],
+      !project.machine && ["path", "Copy path", () => void copied({ type: "copy_path", ...target }), { off: !may("copy_path") }],
     ]),
     ...under("List", [
       project.missing
-        ? ["forget", "Forget", () => send({ type: "projects_forget_missing", cwds: [project.cwd] }), { detail: "Its folder is gone" }]
-        : ["hide", project.hidden ? "Show in the list" : "Remove from the list", () => send({ type: "set_hidden", ...target, hidden: !project.hidden }), { detail: project.hidden ? "" : "Its files stay" }],
+        ? ["forget", "Forget", () => void send({ type: "projects_forget_missing", cwds: [project.cwd] }), { detail: "Its folder is gone" }]
+        : ["hide", project.hidden ? "Show in the list" : "Remove from the list", () => hideRow(target, !project.hidden), { detail: project.hidden ? "" : "Its files stay" }],
     ]),
   ];
 }
@@ -179,9 +200,9 @@ export function projectMenu(view, { may, reachable }, project, name) {
 /** A folder that was opened in the IDE. */
 export const folderMenu = (_, { may }, { label, path, missing }) =>
   under(label, [
-    ["add", "Add as project", () => send({ type: "add_project", cwd: path }), { off: !!missing || !may("add_project") }],
-    ["reveal", "Reveal in Finder", () => send({ type: "reveal_in_finder", path }), { off: !!missing }],
-    ["forget", "Forget", () => send({ type: "forget_workspace", path }), { detail: "The folder stays" }],
+    ["add", "Add as project", () => void send({ type: "add_project", cwd: path }), { off: !!missing || !may("add_project") }],
+    ["reveal", "Reveal in Finder", () => void send({ type: "reveal_in_finder", path }), { off: !!missing }],
+    ["forget", "Forget", () => void send({ type: "forget_workspace", path }), { detail: "The folder stays" }],
   ]);
 
 // ---- machines ----
@@ -196,7 +217,7 @@ export function machineMenu(view, { may }, machine) {
   if (no === 0) return under(name, [["add", "Add a machine…", () => run("machine_add"), { off: !may("machine_add") }], settings]);
   const act = machineCommand(machine);
   return under(name, [
-    act && ["act", machine.action, () => send(act), { off: !may(act.type) }],
+    act && ["act", machine.action, () => void send(act), { off: !may(act.type) }],
     online && machine.hub_add_project && ["folder", `Add folder on ${name}…`, (cx) => addFolder(view, cx, machine), { off: !may("add_project") }],
     ["page", "Open web page…", (cx) => view.ask(cx, {
       title: `Open web page on ${name}`, label: "Port", submit: "Open page", help: "A port or a port and a path, as 3000/docs.",
@@ -206,7 +227,7 @@ export function machineMenu(view, { may }, machine) {
       },
     }), { off: !online || !may("machine_open_page") }],
     ["rename", "Rename…", (cx) => view.ask(cx, { title: `Rename ${name}`, label: "Machine name", submit: "Rename", value: name, make: (text) => ({ type: "machine_rename", no, name: text }) }), { off: !may("machine_rename") }],
-    ["remove", "Remove…", () => send({ type: "machine_remove", no }), { off: !may("machine_remove") }],
+    ["remove", "Remove…", () => void send({ type: "machine_remove", no }), { off: !may("machine_remove") }],
     settings,
   ]);
 }

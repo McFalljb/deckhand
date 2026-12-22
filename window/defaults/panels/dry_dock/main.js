@@ -1,10 +1,10 @@
-// The Dry Docks: one session's workspace made of folders from several places. A sheet with the docks
-// there are, the templates, and the form that makes one. `setUi({ dry_dock_open: true })` opens it, and
-// so does the action `new_dry_dock`; closed, it draws nothing.
+// The Dry Docks: one session's workspace made of folders from several places. A dialog over the work
+// with the docks there are and the templates, and beside them the form that makes one.
+// `setUi({ dry_dock_open: true })` opens it, and so does the action `new_dry_dock`; closed, it draws nothing.
 
 import { View } from "gpui-kit";
 import {
-  Badge, Button, Card, ConfirmModal, EmptyState, FormSheet, Icon, IconButton, Input, InputState, OverlayState, Row, SearchInput, Section, SegmentedControl, Stack, StatusPill, Text,
+  Badge, Button, Card, ConfirmModal, Divider, EmptyState, FormModal, Icon, IconButton, Input, InputState, OverlayState, Row, ScrollArea, SearchInput, Section, SegmentedControl, Stack, StatusPill, Text,
 } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
 import { count, follow, inner, send } from "../sidebar/act.js";
@@ -61,10 +61,12 @@ export const resource = ({ alias, method, source, branch }) => ({ alias, method,
 /** A project's name as a folder's name. */
 export const aliasOf = (name) => name.replace(/[^\w.-]+/g, "-").replace(/^[.-]+/, "").replace(/\.{2,}/g, ".").slice(0, 64) || "folder";
 
-// ---- the sheet ----
+// ---- the dialog ----
 
 /** How many projects are offered at once: a search finds the others. */
 const OFFERED = 6;
+/** Its size: the columns scroll apart, so the docks stay while the form is filled in. */
+const [WIDTH, HEIGHT, LIST] = [940, 560, 400];
 
 /** A field, with what helps or what is wrong under it. */
 const field = (label, control, hint = "", problem = "") =>
@@ -74,7 +76,7 @@ const field = (label, control, hint = "", problem = "") =>
     .child(control)
     .when(problem !== "" || hint !== "", (it) => it.child(Text.new(problem || hint).size("sm").ink(problem ? "danger" : "muted").wrap()));
 
-/** Whether the sheet is asked for: by a panel, or by the core's action. */
+/** Whether the dialog is asked for: by a panel, or by the core's action. */
 const isWanted = (s) => s.ui.dry_dock_open === true || s.navigation.focus_widget === "dry_dock";
 
 const note = (text) => Text.new(text).size("sm").ink("muted");
@@ -82,19 +84,19 @@ const text = (state) => state.value().trim();
 
 export default class DryDocks extends View {
   init() {
-    this.sheet = OverlayState.new("sheet");
+    this.modal = OverlayState.new("modal");
     this.question = OverlayState.new("modal"); // whether to leave a draft for `next`
     this.next = () => {};
     // while it is closed no change draws it. One with a draft stays open though it is not wanted any more
-    const shown = (read) => (s) => (isWanted(s) || this.sheet.is_open() ? read(s) : null);
+    const shown = (read) => (s) => (isWanted(s) || this.modal.is_open() ? read(s) : null);
     this.docks = follow(shown((s) => s.workspaces.docks), (docks) => this.arrived(docks ?? []));
     this.recipes = watch(shown((s) => s.workspaces.dock_recipes));
     this.items = watch(shown((s) => s.workspaces.items));
     this.allowed = watch(shown((s) => s.workspaces.allowed));
     this.sessions = watch(shown((s) => s.sessions.open));
 
-    const wanted = follow(isWanted, (open) => (open ? this.sheet.open() : this.sheet.close()));
-    if (wanted.value) this.sheet.open();
+    const wanted = follow(isWanted, (open) => (open ? this.modal.open() : this.unwanted()));
+    if (wanted.value) this.modal.open();
 
     this.find = InputState.new("Find a dock or a folder");
     this.find.on("change", (_, cx) => cx.notify());
@@ -132,19 +134,19 @@ export default class DryDocks extends View {
     for (const { alias, source, branch } of folders) for (const state of [alias, source, branch]) state.release();
   }
 
-  /** Whether closing the sheet would lose something. */
+  /** Whether closing it would lose something. */
   drafted() {
     return text(this.name) !== "" || text(this.description) !== "" || this.folders.length > 0 || (this.adding !== null && text(this.adding.source) !== "");
   }
 
   changed(cx) {
-    this.sheet.set_dirty(this.drafted());
+    this.modal.set_dirty(this.drafted());
     cx.notify();
   }
 
   /**
-   * Closes the sheet and goes elsewhere. With a draft it asks first, and nothing is done until the answer.
-   * The sheet's own question will not do: it does not say when the user keeps editing.
+   * Closes it and goes elsewhere. With a draft it asks first, and nothing is done until the answer.
+   * The dialog's own question will not do: it does not say when the user keeps editing.
    */
   leave(cx, next) {
     if (this.drafted()) {
@@ -152,9 +154,17 @@ export default class DryDocks extends View {
       this.question.open();
       cx.notify();
     } else {
-      this.sheet.close();
+      this.modal.dismiss();
       next();
     }
+  }
+
+  /** Nobody asks for it any more. A draft is not lost for that: the user says. */
+  unwanted() {
+    if (!this.modal.is_open() || this.question.is_open()) return;
+    if (!this.drafted()) return this.modal.dismiss();
+    this.next = () => {};
+    this.question.open();
   }
 
   given = (folder) => ({ method: folder.method, alias: text(folder.alias), source: text(folder.source), branch: text(folder.branch) });
@@ -209,8 +219,9 @@ export default class DryDocks extends View {
 
   finish(name) {
     toast(`${name} is ready`, "success");
-    send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
-    this.sheet.commit();
+    void send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
+    this.question.dismiss();
+    this.modal.dismiss();
   }
 
   closed(cx) {
@@ -218,7 +229,7 @@ export default class DryDocks extends View {
     this.find.set_value("");
     this.set(cx, { opened: "" });
     setUi({ dry_dock_open: false });
-    if (store.getState().navigation.focus_widget === "dry_dock") send({ type: "set_focus", widget: "" });
+    if (store.getState().navigation.focus_widget === "dry_dock") void send({ type: "set_focus", widget: "" });
   }
 
   async saveTemplate(name, description, resources) {
@@ -298,7 +309,7 @@ export default class DryDocks extends View {
             .child(Icon.new("square-terminal").size("sm").ink("muted"))
             .child(Text.new(titleOf(s)).size("sm").flex_1())
             .child(StatusPill.new(...statusOf(s)))
-            .child(Button.new(`stop-${id}-${s.id}`).label("Stop").size("sm").on_click(() => send({ type: "close_session", session: s.id }))),
+            .child(Button.new(`stop-${id}-${s.id}`).label("Stop").size("sm").on_click(() => void send({ type: "close_session", session: s.id }))),
         ),
       )
       .child(
@@ -307,8 +318,8 @@ export default class DryDocks extends View {
           .spacing("xxs")
           .child(tool("add", "plus", "Add a folder", (cx) => this.set(cx, { adding: this.adding ?? this.folder(cx) }), this.adding !== null || resources.length >= MOST))
           .child(tool("duplicate", "copy", "Duplicate", (cx) => this.startFrom(cx, { name: `${name} copy`, resources }), !whole))
-          .child(tool("template", "layout-dashboard", "Save as template", () => this.saveTemplate(name, "", template), !whole))
-          .child(tool("reveal", "folder-open", "Reveal", () => send({ type: "reveal_in_finder", path: root }), !root)),
+          .child(tool("template", "layout-dashboard", "Save as template", () => void this.saveTemplate(name, "", template), !whole))
+          .child(tool("reveal", "folder-open", "Reveal", () => void send({ type: "reveal_in_finder", path: root }), !root)),
       )
       .when(this.adding !== null, (it) => it.child(this.addFields(dock)));
   }
@@ -332,8 +343,8 @@ export default class DryDocks extends View {
                 .variant("ghost")
                 .on_click((_, cx) =>
                   this.leave(cx, () => {
-                    send({ type: "changes_open", session: latest.id, path: mount });
-                    send({ type: "focus_session", session: latest.id });
+                    void send({ type: "changes_open", session: latest.id, path: mount });
+                    void send({ type: "focus_session", session: latest.id });
                   }),
                 ),
             ),
@@ -343,7 +354,7 @@ export default class DryDocks extends View {
               .label(method === "symlink" ? "Unlink" : "Discard")
               .size("sm")
               .variant("ghost")
-              .on_click(() => send({ type: "dry_dock_remove_resource", dock_id: dock.id, alias })),
+              .on_click(() => void send({ type: "dry_dock_remove_resource", dock_id: dock.id, alias })),
           ),
       )
       .when(!!source, (it) => it.child(note(source).size("xs").mono()))
@@ -355,7 +366,7 @@ export default class DryDocks extends View {
     if (this.adding !== draft || text(draft.alias) !== alias) return;
     this.release(draft);
     this.adding = null;
-    this.sheet.set_dirty(this.drafted());
+    this.modal.set_dirty(this.drafted());
   }
 
   /** One more folder for a dock there is. */
@@ -364,7 +375,7 @@ export default class DryDocks extends View {
     const draft = this.adding;
     const given = this.given(draft);
     const problem = folderProblem(given, resources.map((one) => one.alias));
-    const add = (_, cx) =>
+    const add = (_, cx) => {
       cx.spawn(async (cx) => {
         const { alias, method, source_path, branch } = resource(given);
         draft.sent = { dock: id, alias };
@@ -373,6 +384,7 @@ export default class DryDocks extends View {
         else if (!needs_confirmation) draft.sent = null; // else it is there once the user said yes
         cx.notify();
       });
+    };
     return Stack.new()
       .spacing("sm")
       .child(this.fields(draft, given.alias || given.source ? problem : "", (cx) => {
@@ -397,7 +409,7 @@ export default class DryDocks extends View {
       .child(Icon.new("layout-dashboard").ink("muted"))
       .child(Stack.new().flex_1().min_w_0().child(Text.new(name).weight("medium")).child(note(description || resources.map((one) => one.alias).join(" / ")).size("xs")))
       .child(Button.new(`use-${id}`).label("Use").size("sm").on_click((_, cx) => this.startFrom(cx, recipe, id)))
-      .child(IconButton.new(`forget-${id}`, "delete", `Delete the template ${name}`).size("sm").on_click(() => this.forget(id)));
+      .child(IconButton.new(`forget-${id}`, "delete", `Delete the template ${name}`).size("sm").on_click(() => void this.forget(id)));
   }
 
   // ---- the form ----
@@ -457,7 +469,7 @@ export default class DryDocks extends View {
                   .size("sm")
                   .variant("ghost")
                   .disabled(setupProblems(text(this.name), this.folders.map(this.given)).hint !== "")
-                  .on_click(() => this.saveTemplate(text(this.name), text(this.description), this.folders.map((one) => resource(this.given(one))))),
+                  .on_click(() => void this.saveTemplate(text(this.name), text(this.description), this.folders.map((one) => resource(this.given(one))))),
               ),
           )
           .child(SearchInput.new(this.offer).label("Find a project"))
@@ -481,7 +493,7 @@ export default class DryDocks extends View {
   }
 
   render() {
-    if (!this.sheet.is_open()) return Stack.new();
+    if (!this.modal.is_open()) return Stack.new();
     const docks = this.docks.value ?? [];
     const recipes = this.recipes.value ?? [];
     const query = text(this.find);
@@ -489,16 +501,9 @@ export default class DryDocks extends View {
     const [shownDocks, shownRecipes] = [docks.filter(found), recipes.filter(found)];
     const { hint, problems } = setupProblems(text(this.name), this.folders.map(this.given));
     const denied = this.allowed.value?.add_project === false;
-    const sheet = FormSheet.new(this.sheet, "Dry Docks")
-      .description("One session, with folders from several places. Not a sandbox: an agent can still reach the rest.")
-      .width(560)
-      .submit_label("Create & open")
-      .submit_disabled(hint !== "" || denied)
-      .submitting(this.sending)
-      .footer_action(note(this.asked ? "Answer Deckhand's question to create it." : denied ? "Docks are made at the host itself." : hint))
-      .on_submit((cx) => this.create(cx))
-      .on_close((_, cx) => this.closed(cx))
-      .when(docks.length + recipes.length > 3, (sheet) => sheet.child(SearchInput.new(this.find).label("Find a dock")))
+    const list = Stack.new()
+      .spacing("lg")
+      .when(docks.length + recipes.length > 3, (list) => list.child(SearchInput.new(this.find).label("Find a dock")))
       .child(
         Section.new("Docks")
           .count(shownDocks.length)
@@ -509,21 +514,38 @@ export default class DryDocks extends View {
               Stack.new()
                 .h(130)
                 .flex_none()
-                .child(EmptyState.new(query ? "No matching docks" : "No Dry Docks yet").icon("dry-dock").description(query ? "Try another word." : "Name one below and choose its folders.")),
+                .child(EmptyState.new(query ? "No matching docks" : "No Dry Docks yet").icon("dry-dock").description(query ? "Try another word." : "Name one here and choose its folders.")),
             ),
           ),
       )
-      .when(shownRecipes.length > 0, (sheet) => sheet.child(Section.new("Templates").count(shownRecipes.length).spacing("sm").children(shownRecipes.map((recipe) => this.recipeRow(recipe)))))
-      .child(this.form(problems));
+      .when(shownRecipes.length > 0, (list) => list.child(Section.new("Templates").count(shownRecipes.length).spacing("sm").children(shownRecipes.map((recipe) => this.recipeRow(recipe)))));
+    const modal = FormModal.new(this.modal, "Dry Docks")
+      .description("One session, with folders from several places. Not a sandbox: an agent can still reach the rest.")
+      .width(WIDTH)
+      .submit_label("Create & open")
+      .submit_disabled(hint !== "" || denied)
+      .submitting(this.sending)
+      .footer_action(note(this.asked ? "Answer Deckhand's question to create it." : denied ? "Docks are made at the host itself." : hint))
+      .on_submit((cx) => this.create(cx))
+      .on_close((_, cx) => this.closed(cx))
+      .child(
+        Row.new()
+          .align("stretch")
+          .spacing("lg")
+          .h(HEIGHT)
+          .child(Stack.new().w(LIST).flex_none().min_h_0().child(ScrollArea.new("docks").child(list)))
+          .child(Divider.new().vertical())
+          .child(Stack.new().flex_1().min_w_0().min_h_0().child(ScrollArea.new("new-dock").child(this.form(problems)))),
+      );
     return Stack.new()
-      .child(sheet)
+      .child(modal)
       .child(
         ConfirmModal.new(this.question, "Discard changes?", "What you changed here has not been saved.")
           .confirm_label("Discard")
           .cancel_label("Keep editing")
           .danger()
           .on_confirm(() => {
-            this.sheet.commit();
+            this.modal.dismiss();
             this.next();
           }),
       );

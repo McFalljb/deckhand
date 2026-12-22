@@ -279,6 +279,8 @@ enum Does {
     Match(bool),
     Close,
     Gallery,
+    /// the tools of the project on screen, a page of Settings
+    ProjectTools,
     InspectUi,
     /// the file of the user's that this action is for opens, once the disk said where it is
     UserFile(String),
@@ -731,6 +733,7 @@ impl DeckhandApp {
         match id {
             "quit" => return Some(Does::Close),
             "edit_ui" => return Some(Does::Gallery),
+            "show_tools" => return self.transport.is_some().then_some(Does::ProjectTools),
             "inspect_ui" => return Some(Does::InspectUi),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
@@ -814,6 +817,11 @@ impl DeckhandApp {
             Does::Gallery => {
                 let open = !self.gallery_open(cx);
                 self.set_ui("kit_gallery", open.into(), cx);
+            }
+            // (the core has no focus for that page: Settings takes the field back once it is there)
+            Does::ProjectTools => {
+                let partial = serde_json::Map::from_iter([("settings_open".into(), true.into()), ("settings_page".into(), "project_tools".into())]);
+                self.shell.update(cx, |shell, cx| shell.set_ui(partial, cx));
             }
             Does::InspectUi => self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.toggle(&host::defaults_dir().0, window, cx))),
             Does::UserFile(id) => {
@@ -3160,8 +3168,11 @@ mod link_tests {
             desk.run("edit_ui");
             assert_eq!(desk.ui("kit_gallery"), false);
         }
-        assert_eq!(desk.run("show_tools"), [json!({"type": "set_focus", "widget": "settings_tools"})]);
+        assert_eq!(desk.run("show_tool_library"), [json!({"type": "set_focus", "widget": "settings_tools"})]);
         assert_eq!(desk.run("show_project_settings"), [json!({"type": "set_focus", "widget": "settings:project_files"})]);
+        // a project's tools are a page that only this window knows of: Settings opens on it, and takes the request back
+        assert_eq!(desk.run("show_tools")[0], json!({"type": "set_focus", "widget": "settings"}));
+        assert_eq!((desk.ui("settings_open"), desk.ui("settings_page")), (json!(true), Value::Null));
     }
 
     // Every request that wants an answer gets one, and what this window doesn't do is never ok:

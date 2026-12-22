@@ -381,7 +381,6 @@ const FOCUS: &[(&str, &str)] = &[
     ("new_dry_dock", "dry_dock"),
     ("job_new", "jobs:new"),
     ("show_tool_library", "settings_tools"),
-    ("show_tools", "settings_tools"),
     ("show_project_settings", "settings:project_files"),
     ("search_project", "project_search"),
 ];
@@ -861,7 +860,7 @@ mod tests {
             known(&now("shell", "/p", false).open_file(&path.unwrap()));
         }
         // the prompt's own button, and what app.rs does itself
-        assert_eq!(never, ["cancel_pending", "browser_find", "quit", "save_file", "edit_ui"], "an action that names a command, and never gets one");
+        assert_eq!(never, ["cancel_pending", "browser_find", "quit", "show_tools", "save_file", "edit_ui"], "an action that names a command, and never gets one");
     }
 
     /// The core has 0 for its own default (`Set_Terminal_Text_Size`, src/core/commands.odin), so a step
@@ -939,7 +938,7 @@ mod tests {
             ("unpin_session", json!({ "type": "set_pinned", "pi_session_id": "pi1", "pinned": false })),
             ("text_bigger", json!({ "type": "set_terminal_text_size", "pt": 15 })),
             // pages of Settings now: the left column has none of these
-            ("show_tools", json!({ "type": "set_focus", "widget": "settings_tools" })),
+            ("show_tool_library", json!({ "type": "set_focus", "widget": "settings_tools" })),
             ("show_project_settings", json!({ "type": "set_focus", "widget": "settings:project_files" })),
             ("filter", json!({ "type": "set_focus", "widget": "sidebar_filter" })),
             ("shortcuts", json!({ "type": "set_focus", "widget": "shortcuts" })),

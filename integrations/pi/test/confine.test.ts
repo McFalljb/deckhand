@@ -255,7 +255,7 @@ test("Linux: confined commands reach no process, IPC object or user service outs
 		const own = `/run/user/${process.getuid!()}`;
 		const dir = s.tempDir("dh-", own);
 		const sock = path.join(dir, "agent.sock");
-		const links = [path.join(dir, "link"), path.join(w.tmp, "agent-link")];
+		const links = [path.join(dir, "link"), path.join(s.tempDir("dhl-"), "link")];
 		for (const l of links) fs.symlinkSync(sock, l);
 		const sshRun = (at: string, c: string) => {
 			process.env.SSH_AUTH_SOCK = at;
@@ -277,6 +277,7 @@ test("Linux: confined commands reach no process, IPC object or user service outs
 				assert.equal(sshRun(at, seen).out, `${own}\n${dir}\n${sock}\n`, at);
 			}
 			assert.match(sshRun(sock, connect(`"${own}/bus"`)).out, /FileNotFoundError/, "D-Bus stays hidden");
+			assert.match(run(connect(`"${sock}"`)).out, /FileNotFoundError/, "control: hidden too when SSH_AUTH_SOCK does not name it");
 			await new Promise((r) => server.close(r)); // which removes the socket
 		}
 		// Never these, whatever SSH_AUTH_SOCK says; nor a file that is no socket.

@@ -6,6 +6,8 @@ import { STRIKES, addsOf, capability, commandLine, groupOf, isEmpty, isHeld, isW
 
 const note = (text) => Text.new(text).size("sm").ink("muted").wrap();
 const card = (...lines) => Card.new().children(lines.filter(Boolean));
+/** Whether Deckhand has something to ask about it: a held mod's approved version, or one that waits (`ModReview::asked_for`, window/src/protected.rs). */
+const isReviewable = (mod) => !mod.archived && ((isHeld(mod) && !!mod.approved_hash) || ((isHeld(mod) || isWaiting(mod)) && !!mod.hash && mod.hash !== mod.approved_hash));
 
 export function detail(view, mod) {
   const power = view.power();
@@ -32,6 +34,10 @@ function heading(view, mod, power) {
   const opens = mod.open && mod.open !== "details" && runs(mod, power);
   const first = isWaiting(mod) && !mod.approved_hash;
   const bar = [
+    // The window's own command, not the core's: it opens Deckhand's prompt, and only the answer there approves.
+    // It is taken in the click itself, never after an `await`; `act` sends it before its first.
+    isReviewable(mod) &&
+      Button.new("mod-review").label(isHeld(mod) ? "Review & enable…" : "Review in Deckhand…").variant("primary").loading(busy("review_mod")).on_click(() => view.act(`review_mod:${mod.id}`, { type: "review_mod", id: mod.id })),
     opens && Button.new("mod-open").label("Open").icon("external-link").variant("primary").tooltip(mod.open_label || "").loading(busy("mod_open")).on_click(() => view.act(`mod_open:${mod.id}`, { type: "mod_open", mod_id: mod.id })),
     Button.new("mod-reload").label("Reload").icon("rotate-cw").tooltip("Load it from its folder again. It stays off when it is off.").loading(busy("mod_reload")).on_click(() => view.act(`mod_reload:${mod.id}`, { type: "mod_reload", id: mod.id }, () => view.read())),
     mod.has_previous &&
@@ -69,14 +75,14 @@ function state(mod) {
       Row.new().child(StatusPill.new("danger", "Quarantined")),
       Text.new(`It failed ${STRIKES} times in a row, so Deckhand turned it off: its worker is stopped and its access is taken back.`).wrap(),
       mod.last_error && Text.new(mod.last_error).ink("danger").mono().wrap(),
-      note("There is no reset. Reload reads its files again but keeps it off: running it again is an approval, which only Deckhand itself can ask you for, and this window does not ask for that yet."),
+      note("There is no reset. Reload reads its files again but keeps it off: running it again is an approval, which only Deckhand itself can ask you for: Review & enable opens its prompt."),
     );
   }
   if (group === "disabled" && isHeld(mod)) {
     return card(
       Row.new().child(StatusPill.new("neutral", "Turned off")),
       Text.new("You turned it off, or rejected or reverted it. It stays off through reloads and restarts.").wrap(),
-      note("Turning it on is an approval: only Deckhand itself can ask you for one, never a panel, and this window does not ask for that yet."),
+      note("Turning it on is an approval: only Deckhand itself can ask you for one, never a panel. Review & enable opens its prompt."),
     );
   }
   if (mod.status === "out_of_band") return card(Row.new().child(StatusPill.new("danger", "Changed on disk")), Text.new("Its files are not the ones you approved. The approved worker goes on; its panes are taken out. Reload to have the new version reviewed.").wrap());

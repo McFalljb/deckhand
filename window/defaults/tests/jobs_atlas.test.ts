@@ -1097,11 +1097,34 @@ describe("Atlas opens and closes", () => {
     expect(tab()).toBe("");
   });
 
+  test("the window is told while Home is on screen without the page over it, and no longer", async () => {
+    const told = () => [store.getState().atlas.open, store.getState().navigation.focus_widget, store.getState().ui.atlas_aside ?? false];
+    const ways: [string, (core: any) => any][] = [["Open chat", () => press("atlas-chat")], ["the core's way", (core) => core({ type: "set_focus", widget: "atlas:chat" })]];
+    for (const [way, chat] of ways) {
+      const core = desk();
+      await open(Atlas);
+      await core({ type: "set_home", open: true });
+      expect([way, tab(), told()[2]]).toEqual([way, "overview", false]);
+      await chat(core);
+      expect([way, tab(), told()]).toEqual([way, "", [true, "", true]]);
+      // the page over it again, and away from it
+      setUi({ atlas_open: true });
+      await settle();
+      expect([way, tab(), told()[2]]).toEqual([way, "overview", false]);
+      await chat(core);
+      expect([way, tab(), told()]).toEqual([way, "", [true, "", true]]);
+      await core({ type: "set_home", open: false });
+      expect([way, tab(), told()]).toEqual([way, "", [false, "", false]]);
+      await core({ type: "set_home", open: true });
+      expect([way, tab(), told()[2]]).toEqual([way, "overview", false]);
+    }
+  });
+
   test("a chat that does not start is said, and the page is not lost", async () => {
     answers = { set_home: new Error("no pi") };
     await open(Atlas, {}, { atlas: { ...VIEWS().atlas, open: true } });
     await press("atlas-chat");
-    expect([tab(), toasts]).toEqual(["overview", ["no pi"]]);
+    expect([tab(), toasts, store.getState().ui.atlas_aside]).toEqual(["overview", ["no pi"], false]);
   });
 
   test("no state and no id is in two places on any page, through every switch", async () => {

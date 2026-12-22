@@ -47,6 +47,7 @@ export default class Atlas extends View {
     this.tab = "overview"; // the one that was asked for last
     this.on = ""; // the one that is shown, "" while this is closed
     this.aside = false; // Home stays on screen without this page over it, until it is left
+    this.told = store.getState().ui.atlas_aside === true; // what the window was told last of that
     this.was = {}; // what `follow` read last
     this.claimed = []; // the focuses this page asked for itself, until the core tells of them
 
@@ -60,8 +61,20 @@ export default class Atlas extends View {
     this.follow();
   }
 
-  /** Reads from the state whether it shows, and which tab. */
+  /**
+   * Reads from the state whether it shows, and which tab, and tells the window when Home is on screen
+   * without this page over it: `ui.atlas_aside`, which `Shell::page_open` reads.
+   */
   follow() {
+    this.read();
+    const aside = this.aside && !this.on;
+    // by what this said last, not by what is there: with another of this over the store, as after a reload, each would undo the other's for ever
+    if (aside === this.told) return;
+    this.told = aside;
+    setUi({ atlas_aside: aside });
+  }
+
+  read() {
     const state = store.getState();
     const { was } = this;
     const now = { focus: focusOf(state), left: state.navigation.left_tab, home: state.atlas.open === true, wants: wanted(state), asked: state.ui.atlas_open === true, tab: String(state.ui.atlas_tab) };

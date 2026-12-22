@@ -9,7 +9,7 @@ import {
 } from "deckhand-ui";
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
-import { TABS, changeGroups, checkout, excerpt, fileIcon, hitsByFile, searchPlan, statusBadge, statusByPath, uncommitted } from "./model.js";
+import { TABS, changeGroups, checkout, excerpt, fileIcon, hitsByFile, repoRoot, searchPlan, statusBadge, statusByPath, uncommitted } from "./model.js";
 
 /** How often git's word is asked for while no Changes tab has the core say it by itself. */
 const ASK_EVERY = 4000;
@@ -42,6 +42,14 @@ export default class Ide extends View {
     this.tab = watch((s) => Math.max(0, TABS.indexOf(String(s.ui.ide_tab))));
     this.files = watch((s) => s.files);
     this.leftTab = watch((s) => s.desk.left_tab);
+    // Moves when the drawer opens and when its search is asked for again. The openings are counted here:
+    // while it is closed nothing of it is drawn, so no draw sees that it was.
+    let [open, times] = [false, 0];
+    this.called = watch((s) => {
+      if (s.ui.ide_open === true && !open) times++;
+      open = s.ui.ide_open === true;
+      return `${times} ${s.ui.ide_search_focus ?? 0}`;
+    });
 
     this.filter = InputState.new("Filter files");
     this.filter.on("change", (_, cx) => this.typed(cx, "filter", () => this.sendFilter()));
@@ -96,10 +104,15 @@ export default class Ide extends View {
     return this.listed.root === root ? this.listed.files : [];
   }
 
+  /** The git checkout `this.at` is in, which may be a folder above it. */
+  repo() {
+    return repoRoot(this.at.value.root, this.files.value);
+  }
+
   /** The changes the core streams: those of the Changes tab in front, when it is this checkout's. */
   streamed() {
     const changes = this.files.value?.changes;
-    return changes?.selected && changes.root && changes.root === this.at.value.root ? changes : null;
+    return changes?.selected && changes.root && changes.root === this.repo() ? changes : null;
   }
 
   changes() {
@@ -111,11 +124,10 @@ export default class Ide extends View {
 
   /** This checkout's Changes tab, which every change is made through. `front`: it has to be the tab on screen. */
   async changesTab(front) {
-    const { root } = this.at.value;
     const { repos = [], selected } = this.files.value?.changes ?? {};
-    const open = repos.find((repo) => repo.root === root)?.tab_id;
+    const open = repos.find((repo) => repo.root === this.repo())?.tab_id;
     if (open && (!front || open === selected)) return open;
-    const { ok, created_id } = await send({ type: "changes_open", path: root });
+    const { ok, created_id } = await send({ type: "changes_open", path: this.at.value.root });
     return ok ? created_id : 0;
   }
 
@@ -296,7 +308,7 @@ export default class Ide extends View {
 
   /** The file against HEAD, in the native diff editor. */
   async openDiff(path) {
-    const { ok, created_id } = await send({ type: "open_file", path: `${this.at.value.root}/${path}`, preview: true });
+    const { ok, created_id } = await send({ type: "open_file", path: `${this.repo()}/${path}`, preview: true });
     if (ok) await send({ type: "diff_file", tab_id: created_id, against: "head" });
   }
 
@@ -412,13 +424,14 @@ export default class Ide extends View {
 
   // ---- the drawer ----
 
-  /** What a change of the checkout or of the tab asks for. After the draw: a draw sends nothing. */
+  /** What a change of the checkout or of the tab asks for, and being opened or called again. After the draw: a draw sends nothing. */
   follow() {
     const { root } = this.at.value;
     const tab = TABS[this.tab.value];
-    if (this.seen?.root === root && this.seen.tab === tab) return;
+    const called = this.called.value;
+    if (this.seen?.root === root && this.seen.tab === tab && this.seen.called === called) return;
     const moved = this.seen !== undefined && this.seen.root !== root;
-    this.seen = { root, tab };
+    this.seen = { root, tab, called };
     Promise.resolve().then(() => {
       if (tab === "search") this.query.focus();
       if (moved) {

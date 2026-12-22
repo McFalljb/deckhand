@@ -138,12 +138,29 @@ const toasts: any[][] = [];
 let answers: Record<string, (request: any) => any> = {};
 const setUi = (partial: any) => store.setState((s: any) => ({ ui: Object.fromEntries(Object.entries({ ...s.ui, ...partial }).filter(([, value]) => value != null)) }));
 
+/** Every `watch()` of the view on test. As the window's, each keeps its value and hears of every change, on screen or not. */
+let watching: { select: (state: any) => any; equality: (a: any, b: any) => boolean; value: any }[] = [];
+let redraws = 0;
+store.subscribe((state) => {
+  for (const one of watching) {
+    const next = one.select(state);
+    if (one.equality(one.value, next)) continue;
+    one.value = next;
+    redraws++;
+  }
+});
+function watch(select: any, equality = Object.is) {
+  const one = { select, equality, value: select(store.getState()) };
+  watching.push(one);
+  return { get value() { return one.value; } };
+}
+
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 mock.module("gpui-kit", () => ({ View: class {} }));
 mock.module("deckhand-ui", () => ({ ...made(COMPONENTS, element), ...made(STATES, state) }));
 mock.module("deckhand", () => ({
   setUi,
-  watch: (select: any) => ({ get value() { return select(store.getState()); } }),
+  watch,
   run: (id: string) => void ran.push(id),
   toast: (...args: any[]) => void toasts.push(args),
   async command(request: any) {
@@ -155,7 +172,7 @@ mock.module("deckhand", () => ({
 
 const { default: Ide } = (await import("../panels/ide/main.js")) as any;
 const { default: Overlays } = (await import("../panels/overlays/main.js")) as any;
-const { changeGroups, globMatcher, hitsByFile, literalOf, searchPlan, uncommitted } = (await import("../panels/ide/model.js")) as any;
+const { changeGroups, globMatcher, hitsByFile, literalOf, repoRoot, searchPlan, uncommitted } = (await import("../panels/ide/model.js")) as any;
 const model = (await import("../panels/overlays/model.js")) as any;
 
 /** Every element under one, itself first, wherever it was given. */
@@ -238,6 +255,7 @@ const NOTHING = { workspaces: { items: [], recent_folders: [] }, files: { worktr
 let rev = 1;
 const show = (views: any) => applyViewDelta({ type: "view.delta", rev: ++rev, views } as any);
 const start = (View: any, ui: any = {}, views: any = VIEWS) => {
+  watching = [];
   store.setState({ rev: null, ui: {} } as any);
   if (views) applyViewFull({ type: "view.full", rev: ++rev, views } as any);
   setUi(ui);
@@ -395,6 +413,52 @@ describe("the changes", () => {
     expect(of("changes_select").map((one) => one.tab_id)).toEqual([31]);
   });
 
+  describe("of a project in a folder of its repository", () => {
+    const TOP = "/work/mono";
+    const AT = `${TOP}/apps/web`;
+    const CHANGE = { ...CHANGED[0], path: "apps/web/src/a.ts" };
+    const inside = (root: string, repos: any[], worktrees: string[] = [TOP]) => ({
+      ...FILES, root, visible: [], worktrees: worktrees.map((path) => ({ path, branch: "main", current: path === root })),
+      changes: { ...FILES.changes, repos, root: repos.at(-1).root, selected: repos.at(-1).tab_id, files: [CHANGE] },
+    });
+
+    test("are the repository's: its tab is used again, the diff is drawn, and the file is found from its top", async () => {
+      await open(inside(AT, [{ tab_id: 30, root: TOP }]));
+      expect(groups()).toEqual([["Staged", 1], ["Unstaged", 1]]);
+      last(row(CHANGE.path), "on_click")({}, cx);
+      await settle();
+      press(`stage:unstaged:M:${CHANGE.path}`);
+      await settle();
+      expect(sent.map((one) => [one.type, one.tab_id])).toEqual([["changes_select", 30], ["changes_stage", 30]]);
+      const files = inside(AT, [{ tab_id: 30, root: TOP }]);
+      show({ files: { ...files, changes: { ...files.changes, files: [{ ...CHANGE, selected: true, showing_staged: true, diff: "@@ -1 +1 @@\n-old\n+new" }] } } });
+      expect(named("Text", "+new")).toHaveLength(1);
+      answers.open_file = () => ({ ok: true, created_id: 55 });
+      press("diff-open");
+      await settle();
+      expect(of("open_file")).toEqual([{ type: "open_file", path: `${TOP}/apps/web/src/a.ts`, preview: true }]);
+    });
+
+    test("are never those of a repository it is not in, or of one around its own", async () => {
+      const cases: [string, any[], string[]][] = [
+        ["/work/mono-two", [{ tab_id: 30, root: TOP }], []],
+        [`${TOP}/.worktrees/fix`, [{ tab_id: 30, root: TOP }], [TOP, `${TOP}/.worktrees/fix`]],
+      ];
+      for (const [root, repos, worktrees] of cases) {
+        sent.length = 0;
+        answers.changes_open = () => ({ ok: true, created_id: 31 });
+        answers.changes_list = () => ({ ok: true, data: { files: [{ path: "b.rs", status: "M", scope: "uncommitted", staged: "none" }] } });
+        await open(inside(root, repos, worktrees));
+        press("stage:unstaged:M:b.rs");
+        await settle();
+        expect([of("changes_open"), of("changes_stage").map((one) => one.tab_id)]).toEqual([[{ type: "changes_open", path: root }], [31]]);
+      }
+      // both open: the deepest
+      expect(repoRoot(`${TOP}/vendor/lib/src`, { changes: { repos: [{ root: `${TOP}/vendor/lib` }, { root: TOP }] } })).toBe(`${TOP}/vendor/lib`);
+      expect([repoRoot(TOP, { changes: { root: AT } }), repoRoot("", FILES), repoRoot(AT, undefined)]).toEqual(["", "", ""]);
+    });
+  });
+
   test("stage, unstage and revert name the entry; the core asks before it reverts", async () => {
     await open();
     answers.changes_discard = () => ({ ok: false, error: "needs_confirmation", needs_confirmation: { summary: "Discard?", by: "user", token: "" } });
@@ -470,6 +534,23 @@ describe("the search", () => {
     expect(sent.at(-1)).toEqual({ type: "open_file", path: `${REPO}/src/a.rs`, line: 40 });
   });
 
+  test("has the keyboard again when the drawer opens on it, though nothing was drawn while it was closed", async () => {
+    await open();
+    setUi({ ide_open: false });
+    setUi({ ide_open: true });
+    await settle();
+    expect(view.query.focused).toBe(2);
+    show({ files: { ...FILES, search_results: HITS } });
+    await settle();
+    expect(view.query.focused).toBe(2);
+    setUi({ ide_tab: "explorer" });
+    await settle();
+    setUi({ ide_open: false });
+    setUi({ ide_open: true });
+    await settle();
+    expect(view.query.focused).toBe(2);
+  });
+
   test("a glob and a regular expression narrow what the core finds", async () => {
     await open();
     show({ files: { ...FILES, search_results: HITS } });
@@ -492,6 +573,10 @@ describe("the search", () => {
       for (const text of matches) expect([pattern, new RegExp(pattern).test(text), text.includes(literalOf(pattern))]).toEqual([pattern, true, true]);
     }
     expect(["foo|bar", "\\d+", ".*", "(abc)"].map(literalOf)).toEqual(["", "", "", ""]);
+    // an escape is no text, and neither is what belongs to it
+    const escapes = ["\\x41", "\\u0041", "\\u{41}", "\\p{Letter}", "\\P{Letter}", "\\k<foo>", "\\cA", "\\101", "\\0"];
+    expect(escapes.map((one) => [one, literalOf(one), literalOf(`foo${one}bar`), literalOf(`ab${one}longer`)])).toEqual(escapes.map((one) => [one, "", "foo", "longer"]));
+    expect(["foo\\.bar", "a\\\\x41", "x41", "u0041"].map(literalOf)).toEqual(["foo.bar", "a\\x41", "x41", "u0041"]);
     expect(searchPlan("\\d+", { regex: true, glob: "" })).toMatchObject({ ask: "", error: expect.stringContaining("plain text") });
   });
 
@@ -597,6 +682,55 @@ describe("the overlays", () => {
     show({ navigation: { focus_widget: "project_search" } });
     await settle();
     expect(ui()).toMatchObject({ ide_open: true, ide_tab: "search" });
+  });
+
+  test("the project's search has the keyboard every time it is asked for", async () => {
+    await open();
+    answers.set_focus = ({ widget }) => (show({ navigation: { focus_widget: widget } }), { ok: true });
+    const ide = new Ide();
+    ide.init(undefined, cx);
+    const after = async () => {
+      await settle();
+      if (ui().ide_open) ide.render(cx); // as the layout has it: closed, it is not drawn
+      await settle();
+      return ide.query.focused;
+    };
+    const shortcut = () => (show({ navigation: { focus_widget: "project_search" } }), after());
+    expect(await shortcut()).toBe(1);
+    expect(await shortcut()).toBe(2); // the keyboard was in another pane
+    setUi({ ide_open: false });
+    expect(await after()).toBe(2);
+    expect(await shortcut()).toBe(3);
+    await choose("palette_open", "search_project");
+    expect(await after()).toBe(4);
+  });
+
+  test("while all are closed nothing the core says draws them again", async () => {
+    await open();
+    const values = () => watching.map((one) => one.select(store.getState()));
+    const news = [
+      { sessions: { ...VIEWS.sessions, open: SESSIONS.map((one) => ({ ...one, shown_at: 100 })) } },
+      { workspaces: { selected: 2, items: [PROJECT, { ...PROJECT, id: 2 }], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }] } },
+      { settings: { last_harness: "pi", harnesses: HARNESSES.slice(1) } },
+      { files: { ...FILES, visible: [] }, docs: { items: [] } },
+    ];
+    expect(watching.length).toBeGreaterThan(8);
+    for (const [name, drawn] of [["", false], ["new_menu_open", true]] as const) {
+      show(VIEWS);
+      if (name) setUi({ [name]: true });
+      await settle();
+      redraws = 0;
+      for (const views of news.slice(0, 3)) {
+        const before = values();
+        const count = redraws;
+        show(views);
+        if (!drawn) expect(values().map((value, i) => [i, value === before[i]])).toEqual(before.map((_, i) => [i, true]));
+        expect([Object.keys(views), redraws > count]).toEqual([Object.keys(views), drawn]);
+      }
+      const count = redraws;
+      show(news[3]);
+      expect(redraws).toBe(count);
+    }
   });
 
   test("the core's Files tab is on while the Explorer shows, and turning it on shows the Explorer", async () => {
@@ -714,13 +848,62 @@ describe("the overlays", () => {
       expect(sent.slice(1)).toEqual([{ type: "pi_rename", pi_session_id: "pi-9", name: "Audit" }, { type: "pi_prompt", tab_id: 90, text: "Check the lockfiles" }]);
     });
 
-    test("Claude Code gets both at once: the core holds the prompt", async () => {
+    test("another agent gets its prompt at once, which the core holds, and its name when the core knows its conversation, once", async () => {
+      const ready = { ...VIEWS, settings: { ...VIEWS.settings, harnesses: HARNESSES.map((one) => ({ ...one, installed: true })) } };
+      for (const [name, harness] of [["Claude Code", "claude"], ["Codex", "codex"], ["Copilot", "copilot"]]) {
+        await open({ new_menu_open: true }, ready);
+        sent.length = 0;
+        const session = { id: 9, project: 1, title: "", agent: "claude", harness, home: false, active_tab: 90, pi_session_id: "" };
+        const now = async (fields: any) => (show({ sessions: { open: [...SESSIONS, { ...session, ...fields }] } }), await settle());
+        answers.new_claude_session = () => (show({ sessions: { open: [...SESSIONS, session] } }), { ok: true, created_id: 9 });
+        pick(name);
+        view.title.set_value("Audit");
+        view.prompt.set_value("Go");
+        await submit();
+        redraws = 0;
+        await now({ shown_at: 1 });
+        expect([name, sent.slice(1)]).toEqual([name, [{ type: "claude_prompt", tab_id: 90, text: "Go" }]]);
+        if (harness === "copilot") {
+          await now({ pi_session_id: "cl-new" }); // its id is there before its conversation is in the history
+          expect(of("claude_rename")).toEqual([]);
+        }
+        for (const shown_at of [2, 3]) await now({ pi_session_id: "cl-new", transcript: false, shown_at });
+        expect([name, sent.slice(2)]).toEqual([name, [{ type: "claude_rename", claude_session_id: "cl-new", title: "Audit" }]]);
+        expect([view.starting, view.unfollow, redraws]).toEqual([[], undefined, 0]);
+      }
+    });
+
+    test("a session that is closed before it has its conversation is not waited for", async () => {
       await open({ new_menu_open: true });
-      answers.new_claude_session = () => ({ ok: true, created_id: 8 });
+      const session = { id: 9, project: 1, agent: "claude", active_tab: 90, pi_session_id: "" };
+      answers.new_claude_session = () => (show({ sessions: { open: [...SESSIONS, session] } }), { ok: true, created_id: 9 });
       view.title.set_value("Audit");
-      view.prompt.set_value("Go");
       await submit();
-      expect(sent.slice(1)).toEqual([{ type: "claude_rename", claude_session_id: "cl-8", title: "Audit" }, { type: "claude_prompt", tab_id: 80, text: "Go" }]);
+      expect([view.starting.length, typeof view.unfollow]).toEqual([1, "function"]);
+      show({ sessions: { open: SESSIONS } });
+      expect([view.starting, view.unfollow, of("claude_rename")]).toEqual([[], undefined, []]);
+    });
+
+    test("opens on the project the sidebar is on, each time, and keeps what is picked while it is open", async () => {
+      const items = [PROJECT, { ...PROJECT, id: 5, display: "site", cwd: "/work/site" }];
+      const on = (selected: number, more: any[] = []) => show({ workspaces: { ...VIEWS.workspaces, selected, items: [...items, ...more] } });
+      const reopen = async () => (setUi({ new_menu_open: true }), await settle(), view.project.value());
+      await open();
+      on(1);
+      expect(await reopen()).toBe("1");
+      setUi({ new_menu_open: false });
+      await settle();
+      on(5);
+      expect(await reopen()).toBe("5");
+      view.project.set_value("1");
+      on(5, [{ ...PROJECT, id: 6, display: "new" }]);
+      await settle();
+      expect([view.project.options.length, view.project.value()]).toEqual([3, "1"]);
+      layer("new_menu_open").leave();
+      await settle();
+      expect(await reopen()).toBe("5");
+      await submit();
+      expect(of("new_claude_session")).toEqual([{ type: "new_claude_session", project_id: 5 }]);
     });
 
     test("a refusal is said and keeps the form; a draft is not dropped unasked", async () => {

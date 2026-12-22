@@ -7,7 +7,7 @@ import {
 } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
-import { HARNESSES, OPENS, defaultHarness, installed, isFirstRun, isTab, jump, launch, opensFor, paletteItems, projectsOf, quickItems } from "./model.js";
+import { HARNESSES, OPENS, canName, defaultHarness, installed, isFirstRun, isTab, jump, launch, opensFor, paletteItems, projectsOf, quickItems } from "./model.js";
 
 /** A session's name, as the core takes it. */
 const TITLE_MAX = 80;
@@ -27,6 +27,12 @@ async function send(request) {
 /** The items of a list are made anew every time: the same words are the same list. */
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
+/** Whether `ui`, or for the welcome the core's word, wants a layer open. */
+const wants = (state, name) => (name === "welcome" ? isFirstRun(state) : state.ui[name] === true);
+
+/** The settings while nothing that shows them is open: always this one, so no change of them draws. */
+const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefined });
+
 /** @param {string} text @param {"muted" | "warning"} ink */
 const hint = (text, ink = "muted") => Text.new(text).size("sm").ink(ink).wrap();
 const field = (label, control, help) => Stack.new().spacing("xs").child(Text.new(label).weight("medium")).child(control).when(help !== undefined, (stack) => stack.child(help));
@@ -45,7 +51,9 @@ export default class Overlays extends View {
     this.shown = {}; // those this has opened and not seen closed
     this.seen = { focus: "", left: undefined, explorer: false, ide: false }; // at the last sync()
     this.asked = false; // for the core's Files tab, which is not on yet
-    this.wanted = watch((s) => ({ palette_open: s.ui.palette_open === true, quick_open: s.ui.quick_open === true, new_menu_open: s.ui.new_menu_open === true, welcome: isFirstRun(s) }), shallow);
+    // This is always on screen: what only a layer needs is watched while that layer is open, and is one
+    // and the same value while it is not. Else every step of every agent would draw this again.
+    this.wanted = watch((s) => Object.keys(this.layers).filter((name) => wants(s, name)).join());
     this.items = {
       palette_open: watch((s) => (s.ui.palette_open ? paletteItems(s) : null), same),
       quick_open: watch((s) => (s.ui.quick_open ? quickItems(s) : null), same),
@@ -60,10 +68,9 @@ export default class Overlays extends View {
 
     // a new session
     this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
-    this.selected = watch((s) => s.workspaces.selected);
-    this.settings = watch((s) => ({ harnesses: s.settings.harnesses, last_harness: s.settings.last_harness }), shallow);
-    this.sessions = watch((s) => s.sessions.open);
-    this.recent = watch((s) => s.workspaces.recent_folders);
+    this.settings = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? { harnesses: s.settings.harnesses, last_harness: s.settings.last_harness } : NO_SETTINGS), shallow);
+    this.sessions = watch((s) => (wants(s, "new_menu_open") ? s.sessions.open : null)); // request() looks for one to open a tab in
+    this.recent = watch((s) => (wants(s, "welcome") ? s.workspaces.recent_folders : null));
     this.project = SelectState.new([]);
     this.harness = ""; // "": the default
     this.folder = InputState.new("~/code/project");
@@ -72,8 +79,9 @@ export default class Overlays extends View {
     this.address = InputState.new("localhost:3000");
     for (const state of [this.folder, this.title, this.prompt, this.address]) state.on("change", (_, cx) => this.edited(cx));
     this.sending = false;
-    /** The pi sessions that started and are still to be told their name and prompt: `{ session, title, prompt }`. */
+    /** The sessions that started and are still to be told their name, and pi its prompt: `{ session, harness, title, prompt }`. */
     this.starting = [];
+    this.unfollow = undefined; // ends the wait for them
 
     this.welcomeFolder = InputState.new("~/code/project");
     this.welcomeFolder.on("change", (_, cx) => cx.notify());
@@ -88,7 +96,7 @@ export default class Overlays extends View {
     const { focus, left, explorer, ide } = this.seen;
 
     if (focus !== was.focus && focus === "project_search") {
-      setUi(OPENS.search_project);
+      this.show("search_project");
       this.release(focus);
     } else if (focus !== was.focus && focus) setUi({ [focus]: true });
 
@@ -104,7 +112,7 @@ export default class Overlays extends View {
 
     for (const [name, state] of Object.entries(this.layers)) {
       if (this.shown[name] && !state.is_open()) this.closed(name); // by Escape, or a click beside it
-      const wanted = name === "welcome" ? isFirstRun(store.getState()) : store.getState().ui[name] === true;
+      const wanted = wants(store.getState(), name);
       if (wanted) this.offer(name, state);
       if (wanted && !this.shown[name]) {
         this.shown[name] = true;
@@ -118,17 +126,23 @@ export default class Overlays extends View {
         if ("close" in state) state.close();
       }
     }
+  }
 
-    this.introduce();
+  /** Opens a part of the window. The project's search takes the keyboard every time it is asked for, open or not: `ide_search_focus` counts. */
+  show(id) {
+    const again = id === "search_project" ? { ide_search_focus: Number(store.getState().ui.ide_search_focus ?? 0) + 1 } : {};
+    setUi({ ...OPENS[id], ...again });
   }
 
   /** What a layer has to choose from, when that is not what it has. */
   offer(name, state) {
     const items = name === "new_menu_open" ? this.projects.value : this.items[name]?.value;
     if (!items || same(items, this.offered[name])) return;
+    const opening = !this.offered[name];
     this.offered[name] = items;
     if (name !== "new_menu_open") return state.set_items(items);
-    const chosen = this.project.value() ?? String(this.selected.value);
+    // the form opens on the project the sidebar is on; what is picked in it stays while it is open
+    const chosen = opening ? String(store.getState().workspaces.selected) : this.project.value();
     this.project.set_options(items);
     const value = items.some((one) => one.value === chosen) ? chosen : items[0]?.value;
     if (value) this.project.set_value(value);
@@ -152,7 +166,7 @@ export default class Overlays extends View {
     await this.closed(name);
     const to = jump(id);
     if (to) await send(to);
-    else if (Object.hasOwn(OPENS, id)) setUi(OPENS[id]);
+    else if (Object.hasOwn(OPENS, id)) this.show(id);
     else run(/** @type {import("deckhand").ActionId} */ (id));
   }
 
@@ -202,14 +216,13 @@ export default class Overlays extends View {
     if (!ok) return;
     this.layers.new_menu_open.commit();
     if (isTab(harness)) send({ type: "focus_session", session: request.session });
-    else if (harness === "pi") {
-      if (title || prompt) this.starting.push({ session: created_id, title, prompt });
+    else {
+      const pi = harness === "pi";
+      if (title || (pi && prompt)) this.starting.push({ session: created_id, harness, title, prompt: pi ? prompt : "" });
       this.introduce();
-    } else {
-      // the core holds a prompt until the agent can take it
-      const { active_tab, pi_session_id } = this.open(created_id) ?? {};
-      if (title && pi_session_id) await send({ type: "claude_rename", claude_session_id: pi_session_id, title });
-      if (prompt && active_tab) await send({ type: "claude_prompt", tab_id: active_tab, text: prompt });
+      // of another agent the core holds a prompt until it can take it
+      const tab_id = this.open(created_id)?.active_tab;
+      if (!pi && prompt && tab_id) await send({ type: "claude_prompt", tab_id, text: prompt });
     }
   }
 
@@ -217,16 +230,25 @@ export default class Overlays extends View {
     return (store.getState().sessions.open ?? []).find((one) => one.id === id);
   }
 
-  /** Tells each pi that is up by now its session's name and prompt: before that nothing reaches it. */
+  /**
+   * Tells each session that can hear it by now its name, and pi its prompt: before that nothing reaches it.
+   * While one cannot, this follows the sessions by itself: a `watch` would draw the view at each change.
+   */
   introduce() {
     for (const one of this.starting.splice(0)) {
       const session = this.open(one.session);
       if (!session) continue; // closed again
-      if (!session.pi_rename) this.starting.push(one);
+      if (!canName(one.harness, session)) this.starting.push(one);
       else {
-        if (one.title) send({ type: "pi_rename", pi_session_id: session.pi_session_id, name: one.title });
+        const id = session.pi_session_id;
+        if (one.title) send(one.harness === "pi" ? { type: "pi_rename", pi_session_id: id, name: one.title } : { type: "claude_rename", claude_session_id: id, title: one.title });
         if (one.prompt) send({ type: "pi_prompt", tab_id: session.active_tab, text: one.prompt });
       }
+    }
+    if (this.starting.length > 0) this.unfollow ??= store.subscribeWithSelector((s) => s.sessions.open, () => this.introduce());
+    else {
+      this.unfollow?.();
+      this.unfollow = undefined;
     }
   }
 

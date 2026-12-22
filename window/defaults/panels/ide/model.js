@@ -16,6 +16,20 @@ export function checkout(state) {
   return { root, name: root ? baseName(root) : "", branch: worktree?.branch ?? "" };
 }
 
+/** Whether a folder is `root` or in it, as the core's `within_dir` has it. */
+const withinDir = (path, root) => root !== "" && (path === root || path.startsWith(`${root}/`));
+
+/**
+ * The top folder of the git checkout a project's folder is in: the paths of its changes start there. Of
+ * those the core names it is the deepest, as one may be inside another (a worktree, a submodule). `""`:
+ * none is known.
+ */
+export function repoRoot(root, files) {
+  const { changes = {}, worktrees = [] } = files ?? {};
+  const known = [changes.root, ...(changes.repos ?? []).map((one) => one.root), ...worktrees.map((one) => one.path)];
+  return known.filter((one) => one && withinDir(root, one)).reduce((best, one) => (one.length > best.length ? one : best), "");
+}
+
 /** A row's icon, by what the file is. */
 export function fileIcon({ name, dir, expanded }) {
   if (dir) return expanded ? "folder-open" : "folder";
@@ -90,7 +104,8 @@ export function literalOf(pattern) {
     if (run.length > best.length) best = run;
     run = "";
   };
-  for (const [token] of pattern.matchAll(/\\.|\[(?:\\.|[^\]\\])*\]|\{\d+(?:,\d*)?\}|[^]/g)) {
+  // (an escape is one token with all that belongs to it: the `41` of `\x41` is no text)
+  for (const [token] of pattern.matchAll(/\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|u\{[^}]*\}|[pP]\{[^}]*\}|k<[^>]*>|c[a-zA-Z]|\d+|.)|\[(?:\\.|[^\]\\])*\]|\{\d+(?:,\d*)?\}|[^]/g)) {
     if (token === "|" && depth === 0) return "";
     if (token === "(" || token === ")") {
       end();

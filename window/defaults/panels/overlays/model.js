@@ -194,5 +194,12 @@ export function launch(state, project, harness, address) {
   return { type: "new_claude_session", project_id: project, ...(harness !== "claude" && { harness }) };
 }
 
+/**
+ * Whether the core can name a started session by now. pi has to be up. Another agent's conversation has
+ * to be in the core's history, which its hooks bring it to together with its id; Copilot's id is there
+ * before that, so `transcript`, which only one in the history has, says it.
+ */
+export const canName = (harness, session) => (harness === "pi" ? session.pi_rename === true : Boolean(session.pi_session_id) && (harness !== "copilot" || session.transcript !== undefined));
+
 /** Nothing to work on yet: the core has spoken and has no project. The Chats folder is always listed. */
 export const isFirstRun = ({ rev, workspaces, ui }) => rev !== null && Array.isArray(workspaces.items) && workspaces.items.every((one) => one.group === "chats") && !ui.welcome_dismissed;

@@ -1,0 +1,1123 @@
+//! What a pane shows of a browser tab: the toolbar, the bars under it, the page's newest frame and
+//! what is drawn over it. The user's input goes to the page from here; the rest are commands,
+//! which go through the core like everyone's.
+
+use std::ops::Range;
+
+use deckhand_kit::{Button, ButtonVariant, IconButton, IconName, Input, KitThemeExt as _, Tone};
+use deckhand_surfaces::{SurfaceFit, SurfaceLayout};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    Anchor, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, DismissEvent, Div, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Hitbox, HitboxBehavior,
+    KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoAction, Pixels, Point, ScrollDelta,
+    ScrollEvent, SharedString, Subscription, UTF16Selection, Window, anchored, canvas, deferred, div, point, px,
+};
+use serde_json::{Value, json};
+
+use crate::page::{MenuAsk, NOT_BUILT_IN, Page};
+use crate::polish::{Download, DownloadState, dialog_text, permission_phrase, zoom_factor, zoom_percent};
+use crate::step::Step;
+use crate::tabs::{BrowserTabs, BrowserTabsEvent};
+use crate::text::{self, one_line, origin};
+
+/// Where the page has the keyboard. The shell's own shortcuts work there; Tab stays the page's.
+const PAGE_CONTEXT: &str = "BrowserPage";
+/// A wheel's step, in the px Chromium scrolls by.
+const WHEEL_STEP: f32 = 40.0;
+const PROMPT: usize = 2;
+const ALERT: usize = 0;
+
+// cef_context_menu_type_flags_t and cef_context_menu_edit_state_flags_t
+const MENU_SELECTION: i32 = 1 << 4;
+const MENU_EDITABLE: i32 = 1 << 5;
+const CAN_CUT: i32 = 1 << 2;
+const CAN_COPY: i32 = 1 << 3;
+const CAN_PASTE: i32 = 1 << 4;
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(["tab", "shift-tab"].map(|key| KeyBinding::new(key, NoAction {}, Some(PAGE_CONTEXT))));
+}
+
+struct Fields {
+    address: Entity<InputState>,
+    find: Entity<InputState>,
+    prompt: Entity<InputState>,
+    comment: Entity<InputState>,
+    _events: [Subscription; 4],
+}
+
+pub struct BrowserView {
+    tab_id: u64,
+    tabs: Entity<BrowserTabs>,
+    focus: FocusHandle,
+    fields: Option<Fields>,
+    window_subscriptions: Vec<Subscription>,
+    /// why the typed address was not opened
+    address_error: String,
+    /// what the find, prompt and comment fields were last set for
+    find_shown: bool,
+    prompt_shown: Option<String>,
+    comment_shown: Option<String>,
+    menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    /// what an input method is composing, and its selection (UTF-16)
+    composing: Option<(String, Range<usize>)>,
+    /// a scroll's part of a px, for the next one
+    wheel_rest: (f32, f32),
+    over_page: bool,
+}
+
+impl Focusable for BrowserView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl BrowserView {
+    pub(crate) fn new(tab_id: u64, tabs: Entity<BrowserTabs>, cx: &mut Context<Self>) -> Self {
+        Self {
+            tab_id,
+            tabs,
+            focus: cx.focus_handle(),
+            fields: None,
+            window_subscriptions: Vec::new(),
+            address_error: String::new(),
+            find_shown: false,
+            prompt_shown: None,
+            comment_shown: None,
+            menu: None,
+            composing: None,
+            wheel_rest: (0.0, 0.0),
+            over_page: false,
+        }
+    }
+
+    pub fn tab_id(&self) -> u64 {
+        self.tab_id
+    }
+
+    /// Runs on the tab's page, without a turn: pointer moves come often and leave nothing to do.
+    fn with<R>(&self, cx: &mut App, f: impl FnOnce(&mut Page, &mut Step) -> R) -> Option<R> {
+        let tab_id = self.tab_id;
+        self.tabs.update(cx, |tabs, cx| tabs.with(tab_id, cx, f))
+    }
+
+    fn act<R>(&self, cx: &mut App, f: impl FnOnce(&mut Page, &mut Step) -> R) -> Option<R> {
+        let tab_id = self.tab_id;
+        self.tabs.update(cx, |tabs, cx| {
+            let r = tabs.with(tab_id, cx, f);
+            tabs.turn(cx);
+            r
+        })
+    }
+
+    /// A command of the user's about this tab.
+    fn command(&self, name: &str, mut fields: Value, cx: &mut App) {
+        (fields["type"], fields["tab_id"]) = (name.into(), self.tab_id.into());
+        self.tabs.update(cx, |tabs, _| tabs.user_command(fields));
+    }
+
+    /// A button of a bar: a click right after the bars changed is not meant for it.
+    fn bar_command(&self, name: &'static str, fields: Value, cx: &mut App) {
+        let now = cx.background_executor().now();
+        if self.tabs.read(cx).page(self.tab_id).is_some_and(|p| p.bars_take_clicks(now)) {
+            self.command(name, fields, cx);
+        }
+    }
+
+    // ---- fields ----
+
+    fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fields.is_some() {
+            return;
+        }
+        let mut field = |placeholder: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let (address, find, prompt, comment) = (field("Type a web address"), field("Find in page"), field("Answer"), field("What should the agent know about it?"));
+        let _events = [
+            cx.subscribe_in(&address, window, |view, field, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => view.go(window, cx),
+                InputEvent::Focus => field.update(cx, |f, cx| f.select_all(window, cx)),
+                InputEvent::Blur => {
+                    view.address_error.clear();
+                    cx.notify();
+                }
+                InputEvent::Change => {}
+            }),
+            cx.subscribe_in(&find, window, |view, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { shift, .. } => view.find_step(*shift, cx),
+                InputEvent::Change => view.find_typed(cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&prompt, window, |view, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    view.answer_dialog(true, cx);
+                }
+            }),
+            cx.subscribe_in(&comment, window, |view, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    view.add_comment(window, cx);
+                }
+            }),
+        ];
+        self.fields = Some(Fields { address, find, prompt, comment, _events });
+    }
+
+    /// The fields show what the tab has, while the user is not typing in them.
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = &self.fields else { return };
+        let (address, find, prompt, comment) = (fields.address.clone(), fields.find.clone(), fields.prompt.clone(), fields.comment.clone());
+        let (shown, find_text, dialog, picked, focus_address, keys_here) = {
+            let Some(page) = self.tabs.read(cx).page(self.tab_id) else { return };
+            let dialog = page.bars.dialog.as_ref().filter(|d| d.kind == PROMPT);
+            (
+                page.shown_address(),
+                page.bars.find.as_ref().map(|f| f.text.clone()),
+                dialog.map(|d| (format!("{d:?}"), d.default_text.clone())),
+                page.overlay.draft.as_ref().map(|d| d.pick.head()),
+                page.focus_address,
+                page.visible && self.focus.is_focused(window),
+            )
+        };
+        let set = |field: &Entity<InputState>, text: String, focus: bool, window: &mut Window, cx: &mut Context<Self>| {
+            field.update(cx, |f, cx| {
+                if f.value() != text {
+                    f.set_value(text, window, cx);
+                }
+                if focus {
+                    f.focus(window, cx);
+                    f.select_all(window, cx);
+                }
+            });
+        };
+        if focus_address {
+            self.with(cx, |page, _| page.focus_address = false);
+            set(&address, shown, true, window, cx);
+        } else if !address.focus_handle(cx).is_focused(window) {
+            set(&address, shown, false, window, cx);
+        }
+        if self.find_shown != find_text.is_some() {
+            self.find_shown = find_text.is_some();
+            match find_text {
+                Some(text) => set(&find, text, keys_here, window, cx),
+                None if find.focus_handle(cx).is_focused(window) => window.focus(&self.focus, cx),
+                None => {}
+            }
+        }
+        let asks = dialog.as_ref().map(|(id, _)| id.clone());
+        if self.prompt_shown != asks {
+            self.prompt_shown = asks;
+            // what was typed for another prompt is never this one's
+            set(&prompt, dialog.map(|(_, text)| text).unwrap_or_default(), self.prompt_shown.is_some() && keys_here, window, cx);
+            if self.prompt_shown.is_none() && prompt.focus_handle(cx).is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
+        }
+        if self.comment_shown != picked {
+            self.comment_shown = picked;
+            set(&comment, String::new(), self.comment_shown.is_some(), window, cx);
+            if self.comment_shown.is_none() && comment.focus_handle(cx).is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
+        }
+    }
+
+    pub fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fields(window, cx);
+        if self.tabs.read(cx).page(self.tab_id).is_some_and(|p| !p.overlay.on)
+            && let Some(fields) = &self.fields
+        {
+            fields.address.update(cx, |f, cx| {
+                f.focus(window, cx);
+                f.select_all(window, cx);
+            });
+        }
+    }
+
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = &self.fields else { return };
+        let typed = fields.address.read(cx).value().to_string();
+        match text::normalize(&typed) {
+            Err(why) => self.address_error = why,
+            Ok(_) => {
+                self.command("browser_navigate", json!({ "url": typed }), cx);
+                window.focus(&self.focus, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fields(window, cx);
+        let open = self.tabs.read(cx).page(self.tab_id).map(|p| (p.browser.is_some(), p.bars.find.is_some()));
+        match open {
+            Some((true, false)) => {
+                window.focus(&self.focus, cx); // (the bar takes the keyboard from the page when it comes)
+                self.command("browser_find", json!({ "text": "" }), cx);
+            }
+            Some((true, true)) => {
+                if let Some(fields) = &self.fields {
+                    fields.find.update(cx, |f, cx| {
+                        f.focus(window, cx);
+                        f.select_all(window, cx);
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn find_text(&self, cx: &App) -> String {
+        self.fields.as_ref().map(|f| f.find.read(cx).value().to_string()).unwrap_or_default()
+    }
+
+    fn find_typed(&mut self, cx: &mut Context<Self>) {
+        let text = self.find_text(cx);
+        if self.find_shown && self.tabs.read(cx).page(self.tab_id).and_then(|p| p.bars.find.as_ref()).is_some_and(|f| f.text != text) {
+            self.command("browser_find", json!({ "text": text }), cx);
+        }
+    }
+
+    pub fn find_step(&mut self, back: bool, cx: &mut Context<Self>) {
+        let text = self.find_text(cx);
+        if self.find_shown && !text.is_empty() {
+            self.command("browser_find", json!({ "text": text, "back": back }), cx);
+        }
+    }
+
+    fn answer_dialog(&mut self, ok: bool, cx: &mut Context<Self>) {
+        let answer = if ok && self.prompt_shown.is_some() { self.fields.as_ref().map(|f| f.prompt.read(cx).value().to_string()) } else { None };
+        self.bar_command("browser_dialog", json!({ "ok": ok, "text": answer.unwrap_or_default() }), cx);
+    }
+
+    fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.fields.as_ref().map(|f| f.comment.read(cx).value()) else { return };
+        if text.trim().is_empty() {
+            return;
+        }
+        let tab_id = self.tab_id;
+        self.tabs.update(cx, |tabs, cx| tabs.add_comment(tab_id, &text, cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn drop_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(cx, |page, _| page.overlay.drop_draft());
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Comment mode, on or off.
+    pub fn toggle_annotate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(cx, |page, step| {
+            let on = !page.overlay.on;
+            page.comment_mode(on, step);
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Escape in a field: it lets go, and what it was for is over.
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = &self.fields else { return };
+        let on = |field: &Entity<InputState>| field.focus_handle(cx).is_focused(window);
+        let (find, prompt, comment) = (on(&fields.find), on(&fields.prompt), on(&fields.comment));
+        if find {
+            self.command("browser_find_close", json!({}), cx);
+        } else if prompt {
+            self.answer_dialog(false, cx);
+        } else if comment {
+            return self.drop_comment(window, cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    // ---- the user's keys ----
+
+    fn focus_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let here = self.focus.is_focused(window) && window.is_window_active();
+        if !here && self.composing.take().is_some() {
+            self.with(cx, |page, step| page.compose("", 0..0, step));
+        }
+        self.act(cx, |page, _| page.keys_here = here && page.visible);
+    }
+
+    /// Deckhand's own keys, with the keyboard anywhere in the tab.
+    fn shortcut(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = key.modifiers;
+        if !m.platform || m.control || m.alt {
+            return false;
+        }
+        let zoom = |view: &Self, way: &str, cx: &mut Context<Self>| view.command("browser_zoom", json!({ "step": way }), cx);
+        match (key.key.as_str(), m.shift) {
+            ("l", false) => self.focus_address(window, cx),
+            ("f", false) => self.open_find(window, cx),
+            ("g", back) if self.find_shown => self.find_step(back, cx),
+            ("=" | "+", _) => zoom(self, "in", cx),
+            ("-", false) => zoom(self, "out", cx),
+            ("0", false) => zoom(self, "reset", cx),
+            ("." | ">", true) => self.toggle_annotate(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn page_key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let (key, m) = (&e.keystroke, e.keystroke.modifiers);
+        if self.tabs.read(cx).page(self.tab_id).is_some_and(|p| p.overlay.on) {
+            // the page gets no keys while commenting
+            if !m.platform {
+                if key.key == "escape" {
+                    self.act(cx, |page, step| page.comment_mode(false, step));
+                }
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let edit = match (key.key.as_str(), m == Modifiers::command(), m == Modifiers::command_shift()) {
+            ("z", true, _) => Some(0),
+            ("z", _, true) => Some(1),
+            ("x", true, _) => Some(2),
+            ("c", true, _) => Some(3),
+            ("v", true, _) => Some(4),
+            ("a", true, _) => Some(5),
+            _ => None,
+        };
+        let taken = self.act(cx, |page, step| match edit {
+            Some(op) => page.edit(op, step),
+            None => page.key_down(key, step),
+        });
+        if taken == Some(true) {
+            cx.stop_propagation(); // or the system types it too
+        }
+    }
+
+    // ---- the pointer ----
+
+    /// The pointer in the page's logical px.
+    fn at(&self, position: Point<Pixels>, cx: &App) -> Option<(f32, f32)> {
+        Some(self.tabs.read(cx).page(self.tab_id)?.layout?.local(position))
+    }
+
+    fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.at(e.position, cx) else { return };
+        window.focus(&self.focus, cx);
+        let button = button(e.button);
+        self.act(cx, |page, step| {
+            page.keys_here = page.visible && window.is_window_active();
+            page.sync_focus(step);
+            page.pointer = (at.0 as i32, at.1 as i32);
+            if page.overlay.on {
+                if button == Some(0) && !step.covered {
+                    page.comment_down(at);
+                }
+            } else if let Some(button) = button {
+                page.mouse_down(button, e.click_count, e.modifiers, step);
+            }
+        });
+        cx.notify();
+    }
+
+    fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
+        let (Some(at), Some(button)) = (self.at(e.position, cx), button(e.button)) else { return };
+        let held = self.with(cx, |page, step| {
+            if button == 0 && page.overlay.on {
+                page.comment_up(at, step);
+            }
+            if page.holds_button() {
+                page.pointer = (at.0 as i32, at.1 as i32);
+            }
+            page.mouse_up(button, e.click_count, e.modifiers, step) || page.overlay.on
+        });
+        if held == Some(true) {
+            self.act(cx, |_, _| ());
+        }
+    }
+
+    fn mouse_move(&mut self, e: &MouseMoveEvent, inside: bool, cx: &mut Context<Self>) {
+        let Some(at) = self.at(e.position, cx) else { return };
+        let was_over = std::mem::replace(&mut self.over_page, inside);
+        let redraw = self.with(cx, |page, step| {
+            if page.overlay.on && !page.holds_button() {
+                if inside || was_over || page.commenting_drag() {
+                    page.comment_move((inside || page.commenting_drag()).then_some(at), step);
+                    return true;
+                }
+                return false;
+            }
+            if inside || page.holds_button() {
+                page.pointer = (at.0 as i32, at.1 as i32);
+                page.mouse_move(e.modifiers, step);
+            } else if was_over {
+                page.mouse_leave(step);
+            }
+            !page.bars.tooltip.is_empty()
+        });
+        if redraw == Some(true) {
+            cx.notify();
+        }
+    }
+
+    fn mouse_exit(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.over_page) {
+            self.with(cx, |page, step| if page.overlay.on { page.comment_move(None, step) } else { page.mouse_leave(step) });
+            cx.notify();
+        }
+    }
+
+    fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
+        let Some(at) = self.at(e.position, cx) else { return };
+        let (dx, dy) = match e.delta {
+            ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
+            ScrollDelta::Lines(d) => (d.x * WHEEL_STEP, d.y * WHEEL_STEP),
+            ScrollDelta::Pages(d) => (d.x * WHEEL_STEP * 10.0, d.y * WHEEL_STEP * 10.0),
+        };
+        let (x, y) = (self.wheel_rest.0 + dx, self.wheel_rest.1 + dy);
+        self.wheel_rest = (x.fract(), y.fract());
+        self.with(cx, |page, step| {
+            page.pointer = (at.0 as i32, at.1 as i32);
+            page.wheel((x as i32, y as i32), e.modifiers, step);
+        });
+    }
+
+    // ---- menus ----
+
+    fn open_menu(&mut self, at: Point<Pixels>, items: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity();
+        let focus = self.focus.clone();
+        let menu = PopupMenu::build(window, cx, |mut menu, _, _| {
+            menu = menu.action_context(focus);
+            for item in items {
+                menu = match item {
+                    Item::Separator => menu.separator(),
+                    Item::Note(text) => menu.item(PopupMenuItem::label(text)),
+                    Item::Do(label, what) => {
+                        let view = view.clone();
+                        menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| view.update(cx, |view, cx| view.menu_does(what.clone(), window, cx))))
+                    }
+                };
+            }
+            menu
+        });
+        let gone = cx.subscribe_in(&menu, window, |view, _, _: &DismissEvent, window, cx| {
+            view.menu = None;
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.menu = Some((menu, at, gone));
+        cx.notify();
+    }
+
+    fn menu_does(&mut self, what: Does, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            Does::Command(name, fields) => self.command(name, fields, cx),
+            Does::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Does::Find => cx.defer_in(window, |view, window, cx| view.open_find(window, cx)),
+        }
+    }
+
+    /// ⋯
+    fn more(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.tabs.read(cx).page(self.tab_id) else { return };
+        let command = |label: &str, name, fields| Item::Do(label.into(), Does::Command(name, fields));
+        let mut items = vec![
+            Item::Do("Find in page".into(), Does::Find),
+            Item::Separator,
+            Item::Note(format!("Zoom: {}", zoom_percent(page.bars.zoom)).into()),
+            command("Zoom in", "browser_zoom", json!({ "step": "in" })),
+            command("Zoom out", "browser_zoom", json!({ "step": "out" })),
+            command("Actual size", "browser_zoom", json!({ "step": "reset" })),
+            Item::Separator,
+        ];
+        let address = page.shown_address();
+        if !address.is_empty() {
+            items.push(Item::Do("Copy URL".into(), Does::Copy(address.clone())));
+        }
+        if text::external_ok(&address) {
+            items.push(command("Open in default browser", "browser_external", json!({})));
+        }
+        let open = page.bars.devtools;
+        items.push(Item::Separator);
+        items.push(command(if open { "Close DevTools" } else { "DevTools" }, "browser_devtools", json!({ "x": -1, "y": -1, "close": open })));
+        items.push(command("Show downloads folder", "browser_download", json!({ "download_id": 0, "op": "reveal" })));
+        self.open_menu(at, items, window, cx);
+    }
+
+    fn page_menu(&mut self, ask: MenuAsk, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.tabs.read(cx).page(self.tab_id) else { return };
+        let Some(layout) = page.layout else { return };
+        let at = point(px(layout.x as f32 / layout.scale + ask.at.0 as f32), px(layout.y as f32 / layout.scale + ask.at.1 as f32));
+        let items = page_menu_items(&ask, page);
+        self.open_menu(at, items, window, cx);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Does {
+    Command(&'static str, Value),
+    Copy(String),
+    Find,
+}
+
+#[derive(Debug, PartialEq)]
+enum Item {
+    Separator,
+    Note(SharedString),
+    Do(SharedString, Does),
+}
+
+fn page_menu_items(ask: &MenuAsk, page: &Page) -> Vec<Item> {
+    let command = |label: &str, name, fields| Item::Do(label.into(), Does::Command(name, fields));
+    let mut items = Vec::new();
+    if page.can_back {
+        items.push(command("Back", "browser_back", json!({})));
+    }
+    if page.can_forward {
+        items.push(command("Forward", "browser_forward", json!({})));
+    }
+    items.push(command("Reload", "browser_reload", json!({})));
+    items.push(Item::Separator);
+    if !ask.link.is_empty() {
+        if text::normalize(&ask.link).is_ok() && text::file_link_ok(&page.url, &ask.link) {
+            items.push(command("Open link in new tab", "browser_open", json!({ "session": page.session, "url": ask.link })));
+        }
+        items.push(Item::Do("Copy link".into(), Does::Copy(ask.link.clone())));
+        items.push(Item::Separator);
+    }
+    let editable = ask.flags & MENU_EDITABLE != 0;
+    let edits = [
+        ("Cut", "cut", editable && ask.edit & CAN_CUT != 0),
+        ("Copy", "copy", ask.flags & MENU_SELECTION != 0 || editable && ask.edit & CAN_COPY != 0),
+        ("Paste", "paste", editable && ask.edit & CAN_PASTE != 0),
+        ("Select all", "select_all", editable),
+    ];
+    let before = items.len();
+    items.extend(edits.into_iter().filter(|(.., shows)| *shows).map(|(label, op, _)| command(label, "browser_edit", json!({ "op": op }))));
+    if items.len() > before {
+        items.push(Item::Separator);
+    }
+    items.push(command("Inspect", "browser_devtools", json!({ "x": ask.at.0, "y": ask.at.1 })));
+    items
+}
+
+fn button(button: MouseButton) -> Option<i32> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Middle => Some(1),
+        MouseButton::Right => Some(2),
+        MouseButton::Navigate(_) => None,
+    }
+}
+
+/// cef_cursor_type_t's nearest pointer shape.
+fn cursor(kind: i32) -> CursorStyle {
+    match kind {
+        1 | 35 => CursorStyle::Crosshair,
+        2 => CursorStyle::PointingHand,
+        3 | 34 => CursorStyle::IBeam,
+        6 | 13 | 18 | 19 => CursorStyle::ResizeLeftRight,
+        7 | 10 | 14 | 20 => CursorStyle::ResizeUpDown,
+        8 | 12 | 15 => CursorStyle::ResizeUpRightDownLeft,
+        9 | 11 | 16 => CursorStyle::ResizeUpLeftDownRight,
+        32 => CursorStyle::OpenHand,
+        41 | 43 => CursorStyle::OperationNotAllowed,
+        _ => CursorStyle::Arrow,
+    }
+}
+
+/// An address's origin. A long one loses its start: its end names the site.
+fn tail(address: &str) -> String {
+    let from = one_line(&origin(address));
+    let at = from.ceil_char_boundary(from.len().saturating_sub(48));
+    if at > 0 { format!("…{}", &from[at..]) } else { from }
+}
+
+fn size_text(bytes: i64) -> String {
+    match bytes {
+        n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / f64::from(1 << 20)),
+        n if n >= 1 << 10 => format!("{} KB", n >> 10),
+        n => format!("{n} bytes"),
+    }
+}
+
+fn download_words(d: &Download, folder: &str) -> (Tone, String) {
+    let name = one_line(&d.name());
+    match d.state {
+        DownloadState::Going if d.total > 0 => (Tone::Neutral, format!("Downloading {name} · {}%", 100 * d.received / d.total)),
+        DownloadState::Going => (Tone::Neutral, format!("Downloading {name} · {}", size_text(d.received))),
+        DownloadState::Done => (Tone::Accent, format!("Downloaded {name} to {folder}")),
+        DownloadState::Cancelled => (Tone::Neutral, format!("Download cancelled: {name}")),
+        DownloadState::Failed => (Tone::Danger, format!("Download failed: {name}")),
+    }
+}
+
+// ---- drawing ----
+
+impl BrowserView {
+    fn row(&self, id: &'static str, cx: &App) -> gpui_kit::Stateful<Div> {
+        let kit = cx.kit();
+        let (palette, spacing, typography) = (kit.palette(), kit.spacing(), kit.typography());
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .h(px(32.0))
+            .px(px(spacing.md))
+            .gap(px(spacing.sm))
+            .overflow_hidden()
+            .bg(palette.bg.elevated.hsla())
+            .border_b_1()
+            .border_color(palette.border.default.hsla())
+            .text_size(px(typography.md))
+            .text_color(palette.text.primary.hsla())
+    }
+
+    fn dot(tone: Tone, cx: &App) -> Div {
+        div().flex_none().size(px(8.0)).rounded_full().bg(tone.colors(cx).0.hsla())
+    }
+
+    fn bar(&self, id: &'static str, tone: Tone, text: impl Into<SharedString>, cx: &App) -> gpui_kit::Stateful<Div> {
+        self.row(id, cx).child(Self::dot(tone, cx)).child(div().flex_1().min_w_0().truncate().child(text.into()))
+    }
+
+    /// "<origin> wants to …"
+    fn wants(&self, id: &'static str, from: &str, asks: String, cx: &App) -> gpui_kit::Stateful<Div> {
+        self.row(id, cx).child(Self::dot(Tone::Warning, cx)).child(div().flex_none().child(tail(from))).child(div().flex_1().min_w_0().truncate().child(asks))
+    }
+
+    fn does(&self, id: &'static str, label: &'static str, name: &'static str, fields: Value, cx: &Context<Self>) -> Button {
+        Button::new(id).label(label).on_click(cx.listener(move |view, _, _, cx| view.bar_command(name, fields.clone(), cx)))
+    }
+
+    fn toolbar(&self, page: &Page, cx: &Context<Self>) -> AnyElement {
+        let plain = |id: &'static str, icon, label: &'static str, name: &'static str, on: bool, cx: &Context<Self>| {
+            IconButton::new(id, icon, label).disabled(!on).on_click(cx.listener(move |view, _, _, cx| view.command(name, json!({}), cx)))
+        };
+        let commenting = page.overlay.on;
+        let mut bar = self
+            .row("browser-bar", cx)
+            .child(plain("browser-back", IconName::ChevronLeft, "Back", "browser_back", page.can_back, cx))
+            .child(plain("browser-forward", IconName::ChevronRight, "Forward", "browser_forward", page.can_forward, cx))
+            .child(if page.loading {
+                plain("browser-stop", IconName::Close, "Stop", "browser_stop", true, cx)
+            } else {
+                plain("browser-reload", IconName::RotateCw, "Reload", "browser_reload", page.message != NOT_BUILT_IN, cx)
+            });
+        let palette = cx.kit().palette().clone();
+        if !page.opened_by.is_empty() {
+            bar = bar.child(div().flex_none().text_color(palette.text.secondary.hsla()).child(format!("Opened by mod {}", one_line(&page.opened_by))));
+        }
+        // (the bar keeps its height: the page is not resized when the mode changes)
+        bar = if commenting {
+            let hint = if page.overlay.world.is_some() { "Click an element or drag over an area to comment · Esc leaves" } else { "Waiting for the page…" };
+            bar.child(Self::dot(Tone::Accent, cx)).child(div().flex_1().min_w_0().truncate().child(hint))
+        } else {
+            let address = self.fields.as_ref().map(|f| Input::new(&f.address).accessibility_label("Web address").invalid(!self.address_error.is_empty()));
+            bar.child(div().flex_1().min_w(px(80.0)).children(address))
+        };
+        if !self.address_error.is_empty() && !commenting {
+            bar = bar.child(div().min_w_0().truncate().text_color(palette.status.danger.hsla()).child(self.address_error.clone()));
+        }
+        if let Some(words) = page.strip_text() {
+            let taken = page.agent.user_control;
+            let toggle = Button::new("browser-agent-control").label(if taken { "Hand back" } else { "Take over" }).on_click(cx.listener(move |view, _, _, cx| {
+                // both sit in one place: a double click must not hand back what it just took
+                let now = cx.background_executor().now();
+                let ready = view.tabs.read(cx).page(view.tab_id).is_some_and(|p| p.agent.control_changed.is_none_or(|at| now >= at + crate::page::BARS_GUARD));
+                if ready {
+                    view.command("browser_agent_take_over", json!({ "on": !taken }), cx);
+                }
+            }));
+            bar = bar
+                .child(Self::dot(if taken { Tone::Warning } else { Tone::Accent }, cx))
+                .child(div().min_w_0().max_w(px(260.0)).truncate().child(words))
+                .child(toggle)
+                .child(Button::new("browser-agent-stop").label("Stop").on_click(cx.listener(|view, _, _, cx| view.command("browser_agent_stop", json!({}), cx))));
+        }
+        if page.message.is_empty() {
+            bar = bar.child(
+                Button::new("browser-annotate")
+                    .label("Annotate ⇧⌘.")
+                    .variant(if commenting { ButtonVariant::Primary } else { ButtonVariant::default() })
+                    .on_click(cx.listener(|view, _, window, cx| view.toggle_annotate(window, cx))),
+            );
+        }
+        if page.browser.is_some() && (zoom_factor(page.bars.zoom) - 1.0).abs() > 0.001 {
+            bar = bar.child(
+                Button::new("browser-zoom")
+                    .label(zoom_percent(page.bars.zoom))
+                    .tooltip("Actual size")
+                    .on_click(cx.listener(|view, _, _, cx| view.command("browser_zoom", json!({ "step": "reset" }), cx))),
+            );
+        }
+        bar.child(IconButton::new("browser-more", IconName::Ellipsis, "More").on_click(cx.listener(|view, e: &gpui_kit::ClickEvent, window, cx| view.more(e.position(), window, cx))))
+            .into_any_element()
+    }
+
+    /// The bars under the toolbar: what the page or an agent asks, and what became of it.
+    fn bars(&self, page: &Page, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut bars = Vec::new();
+        let b = &page.bars;
+        if b.crashed.is_some() {
+            bars.push(self.bar("browser-crash", Tone::Danger, "This page crashed", cx).child(self.does("browser-crash-reload", "Reload", "browser_reload", json!({}), cx).primary()));
+        }
+        if let Some(d) = &b.dialog {
+            let leave = d.kind > PROMPT;
+            let field = self.fields.as_ref().filter(|_| d.kind == PROMPT).map(|f| div().flex_none().w(px(240.0)).child(Input::new(&f.prompt).accessibility_label("Answer")));
+            let (no, yes) = match d.kind {
+                3 => ("Stay", "Leave"),
+                4 => ("Stay", "Reload"),
+                _ => ("Cancel", "OK"),
+            };
+            let answer = |id: &'static str, label, ok, cx: &Context<Self>| Button::new(id).label(label).on_click(cx.listener(move |view, _, _, cx| view.answer_dialog(ok, cx)));
+            debug_assert!(leave == (yes != "OK"));
+            bars.push(
+                self.bar("browser-dialog", Tone::Warning, dialog_text(d.kind, &d.message, &d.origin, &page.url), cx)
+                    .children(field)
+                    .when(d.kind != ALERT, |bar| bar.child(answer("browser-dialog-cancel", no, false, cx)))
+                    .child(answer("browser-dialog-ok", yes, true, cx).primary()),
+            );
+        }
+        if let Some((bits, from)) = &b.permission {
+            bars.push(
+                self.wants("browser-permission", from, format!("wants to {}", permission_phrase(*bits)), cx)
+                    .child(self.does("browser-permission-block", "Block", "browser_permission", json!({ "allow": false }), cx))
+                    .child(self.does("browser-permission-allow", "Allow", "browser_permission", json!({ "allow": true }), cx).primary()),
+            );
+        }
+        if let Some((id, name)) = &b.ask {
+            bars.push(
+                self.wants("browser-download-ask", &page.url, format!("wants to download {}", one_line(name)), cx)
+                    .child(self.does("browser-download-block", "Block", "browser_download", json!({ "download_id": id, "op": "block" }), cx))
+                    .child(self.does("browser-download-allow", "Allow", "browser_download", json!({ "download_id": id, "op": "allow" }), cx).primary()),
+            );
+        }
+        let tabs = self.tabs.read(cx);
+        if let Some((who, files, to)) = page.upload_words(tabs.places()) {
+            bars.push(
+                self.row("browser-upload", cx)
+                    .child(Self::dot(Tone::Warning, cx))
+                    .child(div().flex_none().max_w(px(260.0)).truncate().child(one_line(&who)))
+                    .child(div().flex_none().child("wants to upload"))
+                    .child(div().flex_1().min_w_0().truncate().child(files))
+                    .child(div().flex_none().child(format!("to {}", tail(&to))))
+                    .child(self.does("browser-upload-block", "Block", "browser_upload_answer", json!({ "allow": false }), cx))
+                    .child(self.does("browser-upload-allow", "Allow", "browser_upload_answer", json!({ "allow": true }), cx).primary()),
+            );
+        }
+        if !b.blocked.is_empty() {
+            let what = if b.popups > 1 { format!("{} popups blocked", b.popups) } else { "Popup blocked".into() };
+            bars.push(
+                self.bar("browser-popup", Tone::Neutral, format!("{what}: {}", one_line(&text::public(&b.blocked))), cx)
+                    .child(self.does("browser-popup-close", "Dismiss", "browser_popup", json!({ "open": false }), cx))
+                    .child(self.does("browser-popup-open", "Open", "browser_popup", json!({ "open": true }), cx).primary()),
+            );
+        }
+        let download = tabs.downloads().bar(self.tab_id).map(|d| (d.id, d.state, d.open_refusal().is_none(), download_words(d, &d.path.parent().map(|p| tabs.places().shown(p)).unwrap_or_default())));
+        if let Some((id, state, opens, (tone, words))) = download {
+            let does = |button: &'static str, label, op, cx: &Context<Self>| self.does(button, label, "browser_download", json!({ "download_id": id, "op": op }), cx);
+            let mut bar = self.bar("browser-download", tone, words, cx);
+            if state == DownloadState::Going {
+                bar = bar.child(does("browser-download-cancel", "Cancel", "cancel", cx));
+            }
+            if state == DownloadState::Done {
+                let reveal = does("browser-download-reveal", "Show in Finder", "reveal", cx);
+                bar = if opens { bar.child(reveal).child(does("browser-download-open", "Open", "open", cx).primary()) } else { bar.child(reveal.primary()) };
+            }
+            bars.push(bar.child(does("browser-download-close", "Dismiss", "dismiss", cx)));
+        }
+        if let (Some(find), Some(fields)) = (&b.find, &self.fields) {
+            let count = match find.matches {
+                _ if find.text.is_empty() => String::new(),
+                0 => "No matches".into(),
+                n => format!("{} of {n}", find.active),
+            };
+            let step = |id: &'static str, icon, label: &'static str, back, cx: &Context<Self>| IconButton::new(id, icon, label).on_click(cx.listener(move |view, _, _, cx| view.find_step(back, cx)));
+            bars.push(
+                self.row("browser-find", cx)
+                    .child(div().w(px(260.0)).child(Input::new(&fields.find).accessibility_label("Find in page")))
+                    .child(div().flex_1().min_w_0().truncate().text_color(cx.kit().palette().text.muted.hsla()).child(count))
+                    .child(step("browser-find-previous", IconName::ChevronUp, "Previous match", true, cx))
+                    .child(step("browser-find-next", IconName::ChevronDown, "Next match", false, cx))
+                    .child(IconButton::new("browser-find-close", IconName::Close, "Close").on_click(cx.listener(|view, _, _, cx| view.command("browser_find_close", json!({}), cx)))),
+            );
+        }
+        if let (Some(draft), Some(fields)) = (&page.overlay.draft, &self.fields) {
+            bars.push(
+                self.row("browser-comment", cx)
+                    .child(Self::dot(Tone::Accent, cx))
+                    .child(div().flex_none().max_w(px(220.0)).truncate().child(format!("Comment on {}:", draft.pick.head())))
+                    .child(div().flex_1().min_w(px(80.0)).child(Input::new(&fields.comment).accessibility_label("Comment")))
+                    .child(Button::new("browser-comment-cancel").label("Cancel").on_click(cx.listener(|view, _, window, cx| view.drop_comment(window, cx))))
+                    .child(Button::new("browser-comment-add").label("Add").primary().on_click(cx.listener(|view, _, window, cx| view.add_comment(window, cx)))),
+            );
+        }
+        bars.into_iter().map(IntoElement::into_any_element).collect()
+    }
+
+    /// What is shown instead of a page.
+    fn notice(&self, page: &Page, cx: &Context<Self>) -> Option<AnyElement> {
+        if page.message.is_empty() {
+            return None;
+        }
+        let kit = cx.kit();
+        let (palette, spacing, typography) = (kit.palette(), kit.spacing(), kit.typography());
+        let missing = page.message == NOT_BUILT_IN;
+        let address = page.shown_address();
+        let external = text::external_ok(&address);
+        let under = if missing && external { "Open the page in your default browser instead." } else { "" };
+        let notice = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(spacing.md))
+            .p(px(spacing.md))
+            .bg(palette.bg.base.hsla())
+            .text_size(px(typography.md))
+            .text_color(palette.text.secondary.hsla())
+            .child(gpui_kit::component::Icon::new(IconName::Globe).text_color(palette.text.muted.hsla()))
+            .child(div().text_center().text_color(palette.text.primary.hsla()).child(page.message.clone()))
+            .when(missing && !address.is_empty(), |n| n.child(div().max_w_full().truncate().child(address)))
+            .when(!under.is_empty(), |n| n.child(div().text_center().child(under)));
+        let button = if missing {
+            external.then(|| self.does("browser-notice-external", "Open in default browser", "browser_external", json!({}), cx))
+        } else {
+            (!page.waiting).then(|| self.does("browser-notice-reload", "Reload", "browser_reload", json!({}), cx))
+        };
+        Some(notice.children(button).into_any_element())
+    }
+
+    /// Over the page: what comments are on, the pick's outline, an agent's click, the page's
+    /// tooltip.
+    fn over(&self, page: &Page, cx: &Context<Self>) -> Vec<AnyElement> {
+        let tabs = self.tabs.read(cx);
+        let drawn = page.drawn(tabs.session(page.session).map_or(&[], |s| &s.comments));
+        let kit = cx.kit();
+        let (palette, typography, spacing, radius) = (kit.palette().clone(), kit.typography(), kit.spacing(), kit.radius_sm());
+        let accent = palette.accent.primary.hsla();
+        let boxed = |[x, y, w, h]: [f32; 4], line: f32, fill: f32| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).border(px(line)).border_color(accent).bg(accent.opacity(fill));
+        let label = |x: f32, y: f32| div().absolute().left(px(x)).top(px(y)).px(px(spacing.xs)).rounded(radius).text_size(px(typography.sm)).whitespace_nowrap();
+        let (width, height) = (page.view.0.0 as f32, page.view.0.1 as f32);
+        let mut over: Vec<AnyElement> = Vec::new();
+        over.extend(drawn.picked.map(|b| boxed(b, 2.0, 0.18).into_any_element()));
+        for m in drawn.markers {
+            over.extend(m.outline.map(|b| boxed(b, 1.0, 0.0).into_any_element()));
+            let (tab_id, comment_id) = (self.tab_id, m.comment_id);
+            let badge = label(m.badge.0.min(width - 24.0).max(0.0), m.badge.1.min(height - 20.0).max(0.0))
+                .id(("browser-marker", comment_id))
+                .occlude()
+                .cursor_pointer()
+                .bg(accent)
+                .text_color(palette.text.on_accent.hsla())
+                .font_weight(gpui_kit::FontWeight::BOLD)
+                .child(m.label)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |view, _, _, cx| view.tabs.update(cx, |_, cx| cx.emit(BrowserTabsEvent::EditComment { tab_id, comment_id }))));
+            over.push(badge.into_any_element());
+        }
+        over.extend(drawn.drag.map(|b| boxed(b, 1.0, 0.15).into_any_element()));
+        if let Some((b, words)) = drawn.hover {
+            over.push(boxed(b, 1.0, 0.12).into_any_element());
+            let line = typography.sm * typography.line_height + 2.0;
+            let top = if b[1] >= line { b[1] - line } else { b[1] + 1.0 };
+            if !words.is_empty() {
+                over.push(label(b[0].clamp(0.0, (width - 24.0).max(0.0)), top).bg(palette.bg.elevated.hsla()).border_1().border_color(palette.border.default.hsla()).child(words).into_any_element());
+            }
+        }
+        if let Some((_, (x, y))) = page.mark {
+            let (x, y) = (x as f32 * page.zoom(), y as f32 * page.zoom());
+            over.push(boxed([x - 12.0, y - 12.0, 24.0, 24.0], 2.0, 0.0).into_any_element());
+            over.push(div().absolute().left(px(x - 2.0)).top(px(y - 2.0)).size(px(4.0)).bg(accent).into_any_element());
+        }
+        if !page.bars.tooltip.is_empty() && self.over_page && !page.overlay.on && page.browser.is_some() {
+            let (x, y) = (page.pointer.0 as f32, page.pointer.1 as f32);
+            let y = if y + 44.0 > height { y - 28.0 } else { y + 18.0 };
+            let tip = label(x.min(width * 0.6).max(0.0), y).max_w(px((width - 8.0).max(40.0))).truncate();
+            over.push(
+                tip.bg(palette.bg.elevated.hsla()).border_1().border_color(palette.border.default.hsla()).text_color(palette.text.primary.hsla()).child(page.bars.tooltip.clone()).into_any_element(),
+            );
+        }
+        over
+    }
+}
+
+impl Render for BrowserView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fields(window, cx);
+        if self.window_subscriptions.is_empty() {
+            self.window_subscriptions = vec![
+                cx.on_focus(&self.focus, window, |view, window, cx| view.focus_changed(window, cx)),
+                cx.on_blur(&self.focus, window, |view, window, cx| view.focus_changed(window, cx)),
+                cx.observe_window_activation(window, |view, window, cx| view.focus_changed(window, cx)),
+            ];
+            cx.defer_in(window, |view, window, cx| view.focus_changed(window, cx));
+        }
+        cx.defer_in(window, |view, window, cx| {
+            view.sync_fields(window, cx);
+            if let Some(ask) = view.with(cx, |page, _| page.menu.take()).flatten() {
+                view.page_menu(ask, window, cx);
+            }
+        });
+        let root = div().size_full().flex().flex_col().bg(cx.kit().palette().bg.base.hsla()).text_color(cx.kit().palette().text.primary.hsla());
+        let Some(page) = self.tabs.read(cx).page(self.tab_id) else { return root };
+        let visible = page.visible;
+        let surface = page.slot.as_ref().filter(|_| visible && page.browser.is_some()).map(|slot| slot.element().fit(SurfaceFit::Native).absolute().inset_0());
+        let pointer = if page.overlay.on { CursorStyle::Crosshair } else { cursor(page.bars.cursor) };
+        let (toolbar, bars, notice, over) = (self.toolbar(page, cx), self.bars(page, cx), self.notice(page, cx), self.over(page, cx));
+        let view = cx.entity();
+        let input = visible.then(|| {
+            let laid = view.clone();
+            canvas(
+                move |bounds, window, cx| {
+                    laid.update(cx, |view, cx| view.laid_out(SurfaceLayout::of(bounds, window.scale_factor()), window, cx));
+                    window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                },
+                move |bounds, over: Hitbox, window, cx| {
+                    window.set_cursor_style(pointer, &over);
+                    let focus = view.read(cx).focus.clone();
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                    listen(view, over, window);
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
+        let menu = self.menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).snap_to_window().anchor(Anchor::TopLeft).child(menu.clone())).with_priority(1));
+        root.on_action(cx.listener(Self::escape))
+            .on_key_down(cx.listener(|view, e: &KeyDownEvent, window, cx| {
+                if view.shortcut(&e.keystroke, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(toolbar)
+            .children(bars)
+            .child(
+                div()
+                    .id(("browser-page", self.tab_id))
+                    .key_context(PAGE_CONTEXT)
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(|view, e: &KeyDownEvent, _, cx| view.page_key_down(e, cx)))
+                    .on_key_up(cx.listener(|view, e: &KeyUpEvent, _, cx| {
+                        view.with(cx, |page, step| page.key_up(&e.keystroke, step));
+                    }))
+                    .on_modifiers_changed(cx.listener(|view, e: &ModifiersChangedEvent, _, cx| {
+                        view.with(cx, |page, step| page.modifiers_changed(e.modifiers, step));
+                    }))
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .children(surface)
+                    .children(input)
+                    .children(over)
+                    .children(notice),
+            )
+            .children(menu)
+    }
+}
+
+impl BrowserView {
+    fn laid_out(&mut self, layout: SurfaceLayout, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.with(cx, |page, _| page.layout.replace(layout) != Some(layout));
+        if changed == Some(true) {
+            cx.defer_in(window, |view, _, cx| {
+                view.act(cx, |_, _| ());
+            });
+        }
+    }
+}
+
+/// The mouse over the page, and beyond it while a button that went down there is held.
+fn listen(view: Entity<BrowserView>, over: Hitbox, window: &mut Window) {
+    let (tab, hit) = (view.clone(), over.clone());
+    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+        if phase.bubble() && hit.is_hovered(window) {
+            tab.update(cx, |view, cx| view.mouse_down(e, window, cx));
+        }
+    });
+    let tab = view.clone();
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+        if phase.bubble() {
+            tab.update(cx, |view, cx| view.mouse_up(e, cx));
+        }
+    });
+    let (tab, hit) = (view.clone(), over.clone());
+    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+        if phase.bubble() {
+            let inside = hit.is_hovered(window);
+            tab.update(cx, |view, cx| view.mouse_move(e, inside, cx));
+        }
+    });
+    let tab = view.clone();
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+        if phase.bubble() {
+            tab.update(cx, |view, cx| view.mouse_exit(cx));
+        }
+    });
+    window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+        if phase.bubble() && over.should_handle_scroll(window) {
+            view.update(cx, |view, cx| view.wheel(e, cx));
+            cx.stop_propagation();
+        }
+    });
+}
+
+/// Input methods: what they compose shows in the page's own field.
+impl EntityInputHandler for BrowserView {
+    fn text_for_range(&mut self, range: Range<usize>, adjusted: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        let units: Vec<u16> = self.composing.as_ref()?.0.encode_utf16().collect();
+        let range = range.start.min(units.len())..range.end.min(units.len());
+        let part = String::from_utf16(units.get(range.clone())?).ok()?;
+        *adjusted = Some(range);
+        Some(part)
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: self.composing.as_ref().map_or(0..0, |(_, selected)| selected.clone()), reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.composing.as_ref().map(|(text, _)| 0..text.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((text, _)) = self.composing.take() {
+            self.act(cx, |page, step| page.insert_text(&text, step));
+        }
+    }
+
+    fn paste(&mut self, _: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        self.act(cx, |page, step| page.edit(4, step)); // the page reads the clipboard itself
+    }
+
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.composing = None;
+        self.act(cx, |page, step| page.insert_text(text, step));
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
+        let end = text.encode_utf16().count();
+        let selected = selected.unwrap_or(end..end);
+        self.composing = (!text.is_empty()).then(|| (text.into(), selected.clone()));
+        self.act(cx, |page, step| page.compose(text, selected, step));
+    }
+
+    /// The candidates' window goes where the user last pointed: the page does not say where its
+    /// caret is.
+    fn bounds_for_range(&mut self, _: Range<usize>, bounds: Bounds<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let at = self.tabs.read(cx).page(self.tab_id)?.pointer;
+        Some(Bounds { origin: bounds.origin + point(px(at.0 as f32), px(at.1 as f32)), size: gpui_kit::size(px(1.0), px(18.0)) })
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}

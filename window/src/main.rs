@@ -13,6 +13,7 @@ mod menubar;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
 mod protected;
+mod surfaces;
 
 use deckhand_core_client::args::{self, Invocation};
 

@@ -43,7 +43,7 @@ deckhand-terminal = { path = "crates/deckhand-terminal" }
 deckhand-editor = { path = "crates/deckhand-editor" }
 deckhand-surfaces = { path = "crates/deckhand-surfaces" }
 deckhand-app-tab = { path = "crates/deckhand-app-tab" }
-deckhand-browser = { path = "crates/deckhand-browser" }
+deckhand-browser = { path = "crates/deckhand-browser", default-features = false }
 deckhand-kit = { path = "crates/deckhand-kit" }
 deckhand-shell = { path = "crates/deckhand-shell" }
 
@@ -83,23 +83,35 @@ name = "deckhand"
 path = "src/main.rs"
 
 [features]
-default = ["test-hooks"]
-test-hooks = []
+default = ["test-hooks", "cef"]
+test-hooks = ["deckhand-browser/test-hooks"]
+# Chromium for browser tabs (deckhand-browser/build.rs says when a build goes without it)
+cef = ["deckhand-browser/cef"]
 
 [dependencies]
 anyhow.workspace = true
 deckhand-wire.workspace = true
 deckhand-core-client.workspace = true
+deckhand-app-tab.workspace = true
+deckhand-browser.workspace = true
+deckhand-editor.workspace = true
 deckhand-kit.workspace = true
+deckhand-surfaces.workspace = true
+deckhand-terminal.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+similar = "2.7" # deckhand-editor's
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui-fast-apple.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 block2 = "0.6"

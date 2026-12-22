@@ -69,7 +69,7 @@ pub enum CoreMsg {
     /// id "": no reply wanted
     WindowRequest {
         id: String,
-        request: WindowRequest,
+        request: Box<WindowRequest>,
     },
     /// one waits in the confirmation bar; by_user: only the user can confirm it
     ConfirmationParked {
@@ -186,7 +186,7 @@ impl CoreMsg {
             }
             "window.request" => {
                 let m: RequestMsg = serde_json::from_str(text).map_err(|e| bad("window.request", e))?;
-                CoreMsg::WindowRequest { id: m.id, request: m.request }
+                CoreMsg::WindowRequest { id: m.id, request: Box::new(m.request) }
             }
             "confirmation.parked" => {
                 let m: ParkedMsg = serde_json::from_str(text).map_err(|e| bad("confirmation.parked", e))?;

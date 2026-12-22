@@ -1281,9 +1281,7 @@ impl Render for AppTabView {
         });
         let mouse = self.visible.then(|| {
             let tab = cx.entity();
-            canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |_, over, window, _| listen(tab, over, window))
-                .absolute()
-                .inset_0()
+            canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |_, over, window, _| listen(tab, over, window)).absolute().inset_0()
         });
         div().size_full().flex().flex_col().bg(cx.kit().palette().bg.base.hsla()).child(self.bar(cx)).child(
             div()

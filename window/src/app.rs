@@ -19,7 +19,7 @@ use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
-use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, ThemeAppearance, Toast, Tone};
+use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::WindowFacts;
@@ -38,7 +38,7 @@ use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
 use crate::os::{self, Machine};
 use crate::protected::{Answer, Choice, Confirmation, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
-use crate::surfaces::{self, CoreLink, EditorAct, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
 /// What apps are told the screen shows a second at most: GPUI does not say what it does.
 const DISPLAY_FPS: u32 = 60;
@@ -265,8 +265,8 @@ enum After {
 /// What an action does in this window now.
 enum Does {
     Command(Value),
-    /// something of the editor of the file on screen, wherever the keyboard is; true: which comes up for it
-    Editor(bool, EditorAct),
+    /// something of the editor of the file on screen, wherever the keyboard is
+    Editor(CodeCommand),
     /// ...of the page on screen
     Browser(fn(&mut BrowserView, &mut Window, &mut Context<BrowserView>)),
     /// the terminal's find bar
@@ -733,7 +733,6 @@ impl DeckhandApp {
         let shown = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some((s, s.active_tab(), s.kind(s.active_tab())?)));
         let kind = shown.as_ref().map(|(_, _, kind)| *kind);
         let editor = matches!(kind, Some(SurfaceKind::Editor | SurfaceKind::Markdown));
-        let in_editor = |act: EditorAct| editor.then_some(Does::Editor(true, act));
         match id {
             "quit" => return Some(Does::Close),
             "edit_ui" => return Some(Does::Gallery),
@@ -741,35 +740,21 @@ impl DeckhandApp {
             "inspect_ui" => return Some(Does::InspectUi),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
-            // (nothing comes up: the preview stays, and the keyboard where it is)
-            "save_file" => {
-                return editor.then_some(Does::Editor(false, |e, window, cx| {
-                    e.save(window, cx);
-                }));
-            }
-            "goto_line" => return in_editor(|e, window, cx| e.open_goto_bar(window, cx)),
-            "select_next_occurrence" => return in_editor(|e, _, cx| e.select_next_occurrence(cx)),
-            "select_all_occurrences" => return in_editor(|e, _, cx| e.select_all_occurrences(cx)),
-            "find_replace" => return in_editor(|e, _, cx| e.replace(cx)),
             "find_next" | "find_prev" if kind == Some(SurfaceKind::Terminal) => {
                 let (surfaces, tab, _) = shown?;
                 return surfaces.terminal(tab)?.read(cx).search().map(|_| Does::Match(id == "find_next"));
             }
             "find_next" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(false, window, cx))),
             "find_prev" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(true, window, cx))),
-            "find_next" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(false, cx))),
-            "find_prev" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(true, cx))),
             "term_find" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::TermFind),
             "browser_find" => return (kind == Some(SurfaceKind::Browser)).then_some(Does::Browser(|b, window, cx| b.open_find(window, cx))),
             "term_prev_prompt" | "term_next_prompt" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::Prompts(if id == "term_prev_prompt" { -1 } else { 1 })),
-            "find_in_file" => {
-                return match kind? {
-                    SurfaceKind::Terminal => self.does("term_find", now, cx),
-                    SurfaceKind::Browser => self.does("browser_find", now, cx),
-                    _ => in_editor(|e, _, cx| e.find(cx)),
-                };
-            }
+            "find_in_file" if kind == Some(SurfaceKind::Terminal) => return self.does("term_find", now, cx),
+            "find_in_file" if kind == Some(SurfaceKind::Browser) => return self.does("browser_find", now, cx),
             _ => {}
+        }
+        if let Some(command) = CodeCommand::of(id) {
+            return editor.then_some(Does::Editor(command));
         }
         // these keys are the page's while a browser tab has the focus
         let id = match (id, kind) {
@@ -796,7 +781,7 @@ impl DeckhandApp {
                     self.note_close(id.as_deref(), &origin, &command, cx);
                 }
             },
-            Does::Editor(shows, act) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, shows, act, window, cx)),
+            Does::Editor(command) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, command, window, cx)),
             Does::Browser(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
                 if let Some(browser) = surfaces.mount_browser_tab(tab, cx) {
                     browser.update(cx, |b, cx| act(b, window, cx));

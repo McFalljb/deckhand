@@ -23,7 +23,7 @@ use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
-use deckhand_kit::{ActiveTheme, KitThemeExt as _};
+use deckhand_kit::{ActiveTheme, CodeCommand, KitThemeExt as _};
 use deckhand_surfaces::FrameService;
 use deckhand_terminal::{LinkPattern, LinkTarget, Outgoing, StreamState, TermFont, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics};
 use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
@@ -733,9 +733,6 @@ impl SurfacesOptions {
         Self { apps: AppTabsOptions { data_dir, env: env.all(), display, pane_size: pane }, browser, terminal: TerminalOptions::default() }
     }
 }
-
-/// Something the code editor does.
-pub type EditorAct = fn(&mut CodeEditorView, &mut Window, &mut Context<CodeEditorView>);
 
 pub enum SurfacesEvent {
     Toast(String),
@@ -1602,19 +1599,20 @@ impl Surfaces {
 
     // ---- what the menus do in a tab ----
 
-    /// Runs `act` in the editor of the tab's file, wherever the keyboard is. `shows`: the user goes on in
-    /// the editor, so it comes up (a Markdown tab may show its preview) and takes the keyboard.
-    pub fn in_editor(&mut self, tab_id: u64, shows: bool, act: EditorAct, window: &mut Window, cx: &mut Context<Self>) {
+    /// Runs `command` in the editor of the tab's file, wherever the keyboard is. The user goes on in the
+    /// editor, so it comes up (a Markdown tab may show its preview) and takes the keyboard; not for a save
+    /// or a step from match to match.
+    pub fn in_editor(&mut self, tab_id: u64, command: CodeCommand, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.mount(tab_id, window, cx);
         let Some(view) = self.files.get(&tab_id).map(|m| m.view.clone()) else { return };
         let Some(code) = view.code(cx) else { return };
-        if shows {
+        if !matches!(command, CodeCommand::Save | CodeCommand::FindNext | CodeCommand::FindPrevious) {
             if let FileView::Markdown(view) = &view {
                 view.update(cx, |v, cx| v.set_mode(MarkdownMode::Source, window, cx));
             }
             window.focus(&code.focus_handle(cx), cx);
         }
-        code.update(cx, |e, cx| act(e, window, cx));
+        code.update(cx, |e, cx| e.run(command, window, cx));
     }
 
     /// The find bar over a terminal that is open.
@@ -3115,17 +3113,7 @@ pub mod tests {
             desk.serve();
             assert!(desk.dirty(path), "{path}");
             desk.with(|_, window, cx| window.blur(cx));
-            desk.with(|s, window, cx| {
-                s.in_editor(
-                    7,
-                    false,
-                    |e, window, cx| {
-                        e.save(window, cx);
-                    },
-                    window,
-                    cx,
-                );
-            });
+            desk.with(|s, window, cx| s.in_editor(7, CodeCommand::Save, window, cx));
             assert!(desk.serve().iter().any(|m| m["command"]["type"] == "doc_save"), "{path}");
             assert!(!desk.dirty(path) && desk.texts.values().all(|d| d.saved == d.rev && d.text.to_string().starts_with("zero ")), "{path}");
             desk.with(|s, window, cx| {

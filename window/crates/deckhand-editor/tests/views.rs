@@ -267,7 +267,7 @@ fn every_occurrence_is_selected_at_once() {
     let (window, view) = desk.editor("/p/a.txt");
     // the word at the caret
     desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(3, 6, cx)));
-    desk.cx.update(|cx| view.update(cx, |v, cx| v.select_all_occurrences(cx)));
+    desk.on(window, |w, cx| w.press("cmd-shift-l", cx));
     assert_eq!(selections(&mut desk, &view).len(), 4);
     desk.on(window, |w, cx| w.input("q", cx));
     desk.settle();
@@ -275,15 +275,149 @@ fn every_occurrence_is_selected_at_once() {
     // no word there: nothing changes
     desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(4, 1, cx)));
     let before = selections(&mut desk, &view);
-    desk.cx.update(|cx| view.update(cx, |v, cx| v.select_all_occurrences(cx)));
+    desk.on(window, |w, cx| w.press("cmd-shift-l", cx));
     assert_eq!(selections(&mut desk, &view), before);
 
     // a limit of the component's (`merge_overlapping`): matches that touch are one selection
     let mut desk = Desk::new(Core::new("foo\nfoofoo\n"));
-    let (_, view) = desk.editor("/p/a.txt");
+    let (window, view) = desk.editor("/p/a.txt");
     desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(1, 1, cx)));
-    desk.cx.update(|cx| view.update(cx, |v, cx| v.select_all_occurrences(cx)));
+    desk.on(window, |w, cx| w.press("cmd-shift-l", cx));
     assert_eq!(selections(&mut desk, &view).len(), 2);
+}
+
+/// Every line command by its key, over a CRLF file, with two carets: the core has the text the window
+/// shows, and one undo each brings back what was before, though the user typed just before and after.
+#[test]
+fn a_line_command_is_one_undo_step_of_the_core() {
+    let text = "fn a() {\r\n    one(1);\r\n\r\n    two(2);\r\n}\r\nlast";
+    for (keys, want) in [
+        ("cmd-/", "fn a() {\r\n    // xone(1);\r\n\r\n    // xtwo(2);\r\n}\r\nlast"),
+        ("alt-cmd-/", "fn a() {\r\n    x/*  */one(1);\r\n\r\n    x/*  */two(2);\r\n}\r\nlast"),
+        ("alt-up", "    xone(1);\r\nfn a() {\r\n    xtwo(2);\r\n\r\n}\r\nlast"),
+        ("alt-down", "fn a() {\r\n\r\n    xone(1);\r\n}\r\n    xtwo(2);\r\nlast"),
+        ("shift-alt-down", "fn a() {\r\n    xone(1);\r\n    xone(1);\r\n\r\n    xtwo(2);\r\n    xtwo(2);\r\n}\r\nlast"),
+        ("shift-alt-up", "fn a() {\r\n    xone(1);\r\n    xone(1);\r\n\r\n    xtwo(2);\r\n    xtwo(2);\r\n}\r\nlast"),
+        ("shift-cmd-k", "fn a() {\r\n\r\n}\r\nlast"),
+        ("ctrl-j", "fn a() {\r\n    xone(1);\r\n    xtwo(2); }\r\nlast"),
+    ] {
+        let mut desk = Desk::new(Core::new(text));
+        let (window, view) = desk.editor("/p/a.rs");
+        let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+        desk.on(window, |w, cx| {
+            editor.update(cx, |e, cx| e.set_selections(vec![(14..14, false), (29..29, false)], cx));
+            w.input("x", cx);
+        });
+        let typed = desk.shown(&view);
+        assert_eq!(typed.matches('x').count(), 2, "{typed:?}");
+        desk.on(window, |w, cx| w.press(keys, cx));
+        desk.settle();
+        assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), (want, want), "{keys}");
+        desk.on(window, |w, cx| w.input("y", cx));
+        desk.settle();
+        // (what was typed on a line that went and came back: `doc_undo` of the core moves its undo over
+        // the delete, and nothing is left of it)
+        let before: &[&str] = if keys == "shift-cmd-k" { &[want, &typed] } else { &[want, &typed, text] };
+        for &before in before {
+            desk.on(window, |w, cx| w.press("cmd-z", cx));
+            desk.settle();
+            assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), (before, before), "{keys}");
+        }
+    }
+}
+
+#[test]
+fn a_file_to_read_takes_no_command_that_changes_it() {
+    let mut core = Core::new("a (b)\nc\n");
+    core.readonly = true;
+    let mut desk = Desk::new(core);
+    let (window, view) = desk.editor("/p/a.rs");
+    desk.on(window, |w, cx| {
+        for row in deckhand_kit::code::COMMANDS.iter().filter(|row| row.command.edits() && row.command != deckhand_kit::CodeCommand::Save) {
+            for keys in row.keys {
+                w.press(keys, cx);
+            }
+        }
+        w.press("shift-right", cx);
+        w.input("(", cx);
+    });
+    desk.settle();
+    assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), ("a (b)\nc\n", "a (b)\nc\n"));
+    assert!(desk.unsaved().is_empty());
+}
+
+#[test]
+fn a_typed_pair_goes_round_the_selection_and_brackets_find_each_other() {
+    let mut desk = Desk::new(Core::new("call(\"a)\", [b, c]);\n"));
+    let (window, view) = desk.editor("/p/a.rs");
+    let (editor, tools) = desk.cx.update(|cx| (view.read(cx).editor().clone(), view.read(cx).tools().clone()));
+    let select = |desk: &mut Desk, r: std::ops::Range<usize>| desk.on(window, |_, cx| editor.update(cx, |e, cx| e.set_selected_range(r, cx)));
+    let marked = |desk: &mut Desk| desk.cx.update(|cx| tools.read(cx).marked_brackets().to_vec());
+    let at = |desk: &mut Desk| selections(desk, &view)[0].0.clone();
+    // the bracket in the string is none
+    select(&mut desk, 5..5);
+    assert_eq!(marked(&mut desk), [4, 17]);
+    select(&mut desk, 7..7);
+    assert_eq!(marked(&mut desk), [0; 0]);
+    // there and back, inside and outside; from between them, to the end
+    for (from, to) in [(5, 17), (4, 18), (12, 16), (14, 16)] {
+        select(&mut desk, from..from);
+        desk.on(window, |w, cx| w.press("cmd-|", cx));
+        assert_eq!(at(&mut desk), to..to, "from {from}");
+        if from != 14 {
+            desk.on(window, |w, cx| w.press("cmd-|", cx));
+            assert_eq!(at(&mut desk), from..from);
+        }
+    }
+    // the selection grows by the language, and goes back
+    select(&mut desk, 12..12);
+    let mut grown = vec![at(&mut desk)];
+    for _ in 0..4 {
+        desk.on(window, |w, cx| w.press("ctrl-shift-cmd-right", cx));
+        grown.push(at(&mut desk));
+    }
+    assert_eq!(grown, [12..12, 12..13, 12..16, 11..17, 5..17], "the word, what is in the brackets, with them, the arguments");
+    for before in grown.iter().rev().skip(1) {
+        desk.on(window, |w, cx| w.press("ctrl-shift-cmd-left", cx));
+        assert_eq!(at(&mut desk), *before);
+    }
+    // round a selection, which stays; in one step
+    select(&mut desk, 12..13);
+    desk.on(window, |w, cx| w.input("(", cx));
+    desk.on(window, |w, cx| w.input("\"", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "call(\"a)\", [(\"b\"), c]);\n");
+    assert_eq!(at(&mut desk), 14..15);
+    desk.on(window, |w, cx| w.press("cmd-z", cx));
+    desk.settle();
+    assert_eq!(desk.core.text, "call(\"a)\", [(b), c]);\n");
+}
+
+#[test]
+fn enter_indents_after_a_colon_where_that_opens_a_block() {
+    for (path, line, want) in
+        [("/p/a.py", "if x:", "if x:\n    y"), ("/p/a.yml", "on:", "on:\n    y"), ("/p/a.yml", "- run: |", "- run: |\n    y"), ("/p/a.yml", "a: 1 # b:", "a: 1 # b:\ny"), ("/p/a.rs", "a:", "a:\ny")]
+    {
+        let mut desk = Desk::new(Core::new(line));
+        let (window, _) = desk.editor(path);
+        desk.on(window, |w, cx| {
+            w.press("cmd-down", cx);
+            w.press("enter", cx);
+            w.input("y", cx);
+        });
+        desk.settle();
+        assert_eq!(desk.core.text, want, "{path}");
+    }
+    // per language: a lifetime is no string, an apostrophe no quote
+    for (path, typed, want) in [("/p/a.rs", "&'a", "&'a"), ("/p/a.js", "`", "``"), ("/p/a.md", "don't \"", "don't \"")] {
+        let mut desk = Desk::new(Core::new(""));
+        let (window, _) = desk.editor(path);
+        for c in typed.chars() {
+            desk.on(window, |w, cx| w.input(&c.to_string(), cx));
+        }
+        desk.settle();
+        assert_eq!(desk.core.text, want, "{path}");
+    }
 }
 
 #[test]

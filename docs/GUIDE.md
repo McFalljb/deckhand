@@ -2410,23 +2410,44 @@ Deckhand has a small code editor with syntax highlighting.
   Click any breadcrumb segment or the **Outline** button to toggle an inline scrollable Document
   Outline popover; click any symbol (or press Enter) to jump to its line, or press Esc / click
   outside to close.
-- **Multi-cursor editing**: in any focused editable code editor (not Markdown preview, read-only
-  diffs, refused files, or images), press ⌘D (**Select next occurrence**) to select the word under
-  the cursor and add each next case-sensitive occurrence (wrapping around), ⇧⌘L (**Select all
-  occurrences**) to select every occurrence at once, ⌥-click to add a cursor (or remove one by
-  ⌥-clicking it again), and ⌥⌘↑ / ⌥⌘↓ (**Add cursor above** / **Add cursor below**) to add cursors
-  vertically while keeping the column. Typing, Enter, Tab / ⇧Tab, Backspace, Delete, word/line
-  edits, navigation, Copy/Cut (joining selections with newlines), and Paste (distributing one line
-  per cursor when line counts match) apply across all cursors as one atomic undo step (⌘Z / ⇧⌘Z).
-  The status bar shows the active cursor count; press Esc or click normally to collapse back to a
-  single cursor. Elsewhere, ⌘D still splits panes and ⌥⌘↑ / ⌥⌘↓ still
-  switch sessions.
+- **The editor's keys** are the editor's while the caret is in its text, whatever the same key does
+  elsewhere: ⌘D there selects the next occurrence, and splits the pane everywhere else; ⌥⌘↑ / ⌥⌘↓
+  add a cursor, and elsewhere switch sessions; ⌘/ comments, and elsewhere opens the shortcuts.
+  The same keys work in the editors of Settings and of mods. All of them are in Settings ›
+  Notifications, Keys & Updates › Keyboard shortcuts, in the palette (⌘K, under Editor), and in the Edit
+  menu: under **Selection**, **Lines** and **Code view**.
+- **Several cursors**: ⌘D (**Select next occurrence**) selects the word at the caret, and then adds
+  each next occurrence (case counts; it goes round at the end); ⇧⌘L (**Select all occurrences**) selects
+  them all; ⌥-click adds a cursor or takes one away; ⌥⌘↑ / ⌥⌘↓ (**Add cursor above** / **below**) add
+  one in the same column. Typing, deleting, copy, cut and paste (a line for each cursor when their number
+  is the same) work at all of them as one undo step. Esc goes back to one.
+- **Lines and comments**: at every cursor and for every selected line, each one undo step:
+
+  | Keys | Does |
+  |---|---|
+  | ⌘/ | **Toggle comment**: the lines' comment marks go on, or off when all have one |
+  | ⌥⌘/ | **Toggle block comment**: round the selection, or the marks round it go |
+  | ⌥↑ / ⌥↓ | **Move line up** / **Move line down** |
+  | ⌥⇧↑ / ⌥⇧↓ | **Duplicate line up** / **Duplicate line down** |
+  | ⇧⌘K | **Delete line** |
+  | ⌃J | **Join lines**: the next line goes on in this one |
+  | ⌘] / ⌘[ | **Indent** / **Outdent** |
+
+- **Brackets and quotes** close themselves as each language wants (a quote does not in prose, nor `'`
+  in Rust). With something selected, typing `(`, `[`, `{`, a quote or a backtick puts the pair round it, and
+  the selection stays. The bracket at the caret and its other half are framed;
+  ⇧⌘\ (**Go to matching bracket**) goes from one to the other. Brackets in strings and comments do not count. Enter indents
+  after an open bracket, and after `:` in Python and YAML.
+- **Expand selection** ⌃⇧⌘→ selects the word, then what is round it in the language (the arguments, the
+  call, the statement, …); **Shrink selection** ⌃⇧⌘← goes back the same way.
+- **Fold** ⌥⌘[ and **Unfold** ⌥⌘] the block at the caret, or click the arrow beside the line's number;
+  **Fold all** and **Unfold all** do it for the whole file. **Show or hide whitespace** draws spaces and tabs.
 - **To search across the project**, press ⌘P and type part of a file's name: the palette lists the
   project's files, opened or not. For file contents on this Mac, use **Find in project** (⇧⌘F).
 - **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
   then a rename).
 - **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
-  redo ⇧⌘Z, toggle comment ⌘/, indent ⌘] and outdent ⌘[. The toolbar's **Wrap** (⌥Z) toggles
+  redo ⇧⌘Z. The toolbar's **Wrap** (⌥Z) toggles
   soft wrap: Markdown starts wrapped, code does not. The toolbar also shows the file's name, a dot while
   it is unsaved, its language, and the line and column.
   When the pane is narrow, **More…** lists the toolbar actions that do not fit.

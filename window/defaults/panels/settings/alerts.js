@@ -4,7 +4,7 @@ import { Kbd, Row, Select, Stack, Text } from "deckhand-ui";
 import { run } from "deckhand";
 import { TABS, facts, when } from "./model.js";
 import { beside, button, columns, dim, group, hero, parts, pill, row, said, slim, spot, toggle } from "./parts.js";
-import { SHORTCUTS } from "./shortcuts.js";
+import { EDITOR_KEYS, SHORTCUTS } from "./shortcuts.js";
 import { setting } from "./switches.js";
 
 const KINDS = {
@@ -95,7 +95,7 @@ function shortcutColumns() {
   /** @type {[any[], any[]]} */
   const sides = [[], []];
   const rows = [0, 0];
-  for (const [title, all] of SHORTCUTS) {
+  for (const [title, all] of [...SHORTCUTS, ["While you edit text", EDITOR_KEYS]]) {
     const side = rows[0] <= rows[1] ? 0 : 1;
     rows[side] += all.length + 2;
     sides[side].push(group(title, "", all.map(([action, label, keys]) => slim(`key-${action}`, label, null, Kbd.new(keys)))));

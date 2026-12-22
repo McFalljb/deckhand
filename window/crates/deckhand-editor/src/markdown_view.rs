@@ -141,7 +141,7 @@ impl MarkdownView {
         let modes = [button("preview", "Preview", MarkdownMode::Preview, cx), button("source", "Source", MarkdownMode::Source, cx)];
         let title = self.source.read(cx).title(cx);
         // (the caret, the lines and what is found are the source's)
-        let tools = (self.mode == MarkdownMode::Source).then(|| self.source.update(cx, |source, cx| source.tools(cx).into_any_element()));
+        let tools = (self.mode == MarkdownMode::Source).then(|| self.source.update(cx, |source, cx| source.bar_tools(cx).into_any_element()));
         bar(cx).children(modes).child(title).children(tools)
     }
 }

@@ -6,6 +6,7 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use deckhand_kit::code::{CODE_CONTEXT, CodeCommand, CodeTools, FILE_CONTEXT, RunCode, TEXT_CONTEXT};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffFile;
 use gpui_kit::component::input::{
@@ -14,52 +15,24 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Action, App, Context, Div, Entity, FocusHandle, Focusable, Hsla, KeyBinding, SharedString, Subscription, Task, Window, actions, div, point, px, relative};
+use gpui_kit::{App, Context, Div, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
 
 use crate::doc_store::Document;
 use crate::doc_sync::{SyncEvent, ViewId};
 use crate::git_marks::{GitMark, GitMarkKind, git_marks};
 use crate::ops::{self, Op};
 
-actions!(deckhand_editor, [Save, FindNext, FindPrevious, GoToLine, SelectNextOccurrence, ToggleWrap]);
-
-const CONTEXT: &str = "DeckhandEditor";
-
-/// The editor's keys beside gpui-component's own (find, multi-cursor, indent, word moves).
-pub(crate) fn init(cx: &mut App) {
-    let on = Some(CONTEXT);
-    #[cfg(target_os = "macos")]
-    cx.bind_keys([
-        KeyBinding::new("cmd-s", Save, on),
-        KeyBinding::new("cmd-g", FindNext, on),
-        KeyBinding::new("cmd-shift-g", FindPrevious, on),
-        KeyBinding::new("cmd-l", GoToLine, on),
-        KeyBinding::new("ctrl-g", GoToLine, on),
-        KeyBinding::new("cmd-d", SelectNextOccurrence, on),
-        KeyBinding::new("alt-z", ToggleWrap, on),
-    ]);
-    #[cfg(not(target_os = "macos"))]
-    cx.bind_keys([
-        KeyBinding::new("ctrl-s", Save, on),
-        KeyBinding::new("f3", FindNext, on),
-        KeyBinding::new("shift-f3", FindPrevious, on),
-        KeyBinding::new("ctrl-g", GoToLine, on),
-        KeyBinding::new("ctrl-d", SelectNextOccurrence, on),
-        KeyBinding::new("alt-z", ToggleWrap, on),
-    ]);
-}
-
 /// The git marks are worked out again this long after the last change (EDITOR_DIFF_DELAY).
 const MARKS_DELAY: Duration = Duration::from_millis(250);
 /// A batch of more ops than this goes into the component as one.
 const APPLY_OPS_MAX: usize = 32;
-/// Carets that "Select all occurrences" makes at most.
-const OCCURRENCES_MAX: usize = 10_000;
 
 pub struct CodeEditorView {
     doc: Entity<Document>,
     view: ViewId,
     editor: Entity<EditorState>,
+    /// Lines, comments, pairs and brackets.
+    tools: Entity<CodeTools>,
     /// What the file is written in, as the toolbar and `editor_state` name it.
     language: SharedString,
     /// The component has it, and does not say it.
@@ -95,7 +68,7 @@ impl CodeEditorView {
             (editor, gutter, ruler)
         };
         let subscriptions = vec![
-            cx.subscribe_in(&editor, window, |this, _, event: &InputEditsEvent, window, cx| this.absorb(Some(event), window, cx)),
+            cx.subscribe_in(&editor, window, |this, _, event: &InputEditsEvent, window, cx| this.absorb(Some(event_ops(event)), window, cx)),
             // a composition ended, maybe with nothing changed: batches may wait for that. After the
             // component's edits event, which comes behind this and has each caret's own edit
             cx.observe_in(&editor, window, |this, _, window, cx| {
@@ -121,10 +94,12 @@ impl CodeEditorView {
             }),
         ];
         let view = doc.update(cx, |d, cx| d.act(cx, |s| s.add_view()));
+        let tools = cx.new(|cx| CodeTools::new(&editor, cx));
         let mut this = Self {
             doc,
             view,
             editor,
+            tools,
             language,
             soft_wrap,
             show_toolbar: true,
@@ -155,6 +130,11 @@ impl CodeEditorView {
         &self.editor
     }
 
+    /// What it has beyond the component: line commands, brackets, …
+    pub fn tools(&self) -> &Entity<CodeTools> {
+        &self.tools
+    }
+
     /// The main caret's line and column (1-based, in characters).
     pub fn cursor(&self, cx: &App) -> (usize, usize) {
         let at = self.editor.read(cx).cursor_position();
@@ -176,7 +156,7 @@ impl CodeEditorView {
         cx.notify();
     }
 
-    /// Without its toolbar: whoever shows it has [`Self::title`] and [`Self::tools`] in one of its own.
+    /// Without its toolbar: whoever shows it has [`Self::title`] and [`Self::bar_tools`] in one of its own.
     pub fn show_toolbar(mut self, show: bool) -> Self {
         self.show_toolbar = show;
         self
@@ -190,12 +170,12 @@ impl CodeEditorView {
 
     /// Takes what the user did in the component to the document. The component's events come when
     /// the change that made them is over, so one may be of a text taken already: the texts decide.
-    fn absorb(&mut self, event: Option<&InputEditsEvent>, window: &mut Window, cx: &mut Context<Self>) {
+    fn absorb(&mut self, ops: Option<Vec<Op>>, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).text().clone();
         if text == self.shown {
             return;
         }
-        let exact = event.map(event_ops).filter(|ops| ops::shape(ops, self.shown.len()) && applied(&self.shown, ops) == text);
+        let exact = ops.filter(|ops| ops::shape(ops, self.shown.len()) && applied(&self.shown, ops) == text);
         let ops = exact.map_or_else(|| ops::changes(&self.shown, &text), |ops| ops::narrow(&self.shown, ops));
         self.shown = text;
         self.note = None;
@@ -348,6 +328,35 @@ impl CodeEditorView {
 
     // ---- commands ----
 
+    /// What a key, a menu, the toolbar or the palette asks of the editor.
+    pub fn run(&mut self, command: CodeCommand, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            CodeCommand::Save => {
+                self.save(window, cx);
+            }
+            CodeCommand::GoToLine => self.open_goto_bar(window, cx),
+            CodeCommand::Find => self.find(cx),
+            CodeCommand::Replace => self.replace(cx),
+            CodeCommand::FindNext | CodeCommand::FindPrevious => self.find_step(command == CodeCommand::FindPrevious, cx),
+            CodeCommand::ToggleWrap => self.set_soft_wrap(!self.soft_wrap, window, cx),
+            _ => {
+                self.with_tools(window, cx, |tools, window, cx| tools.run(command, window, cx));
+            }
+        }
+    }
+
+    /// Lets the tools change the text: whatever they do to it is one undo step.
+    fn with_tools(&mut self, window: &mut Window, cx: &mut Context<Self>, act: impl FnOnce(&mut CodeTools, &mut Window, &mut Context<CodeTools>) -> bool) -> bool {
+        self.absorb(None, window, cx);
+        let (did, made) = self.tools.update(cx, |tools, cx| (act(tools, window, cx), tools.take_made()));
+        if let Some(change) = made {
+            self.doc.update(cx, |d, cx| d.act(cx, |s| s.end_burst()));
+            self.absorb(Some(change.edits.into_iter().map(|e| Op::new(e.range.start, e.range.len(), e.text)).collect()), window, cx);
+            self.doc.update(cx, |d, cx| d.act(cx, |s| s.end_burst()));
+        }
+        did
+    }
+
     /// While an input method composes, its text is not the user's yet: the save waits for the end.
     /// Its number, when it is asked for now ([`DocSync::save_op`](crate::doc_sync::DocSync::save_op)).
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<u64> {
@@ -384,48 +393,6 @@ impl CodeEditorView {
             if back { e.previous_search_match(cx) } else { e.next_search_match(cx) }
         });
         cx.notify();
-    }
-
-    /// Adds the next place the selected text is at to the selections (the word at the caret first).
-    pub fn select_next_occurrence(&mut self, cx: &mut Context<Self>) {
-        self.editor.update(cx, |e, cx| {
-            let selections = e.selections();
-            let main = selections[0].0.clone();
-            if main.is_empty() {
-                if let Some(word) = e.text().word_range(main.start) {
-                    e.set_selected_range(word, cx);
-                }
-                return;
-            }
-            let text = e.text().to_string();
-            let from = selections.iter().map(|(r, _)| r.end).max().unwrap_or(main.end);
-            let ahead = text[from..].match_indices(&text[main.clone()]).map(|(i, _)| from + i);
-            let around = text[..from].match_indices(&text[main.clone()]).map(|(i, _)| i);
-            let next = ahead.chain(around).find(|at| selections.iter().all(|(r, _)| at + main.len() <= r.start || r.end <= *at));
-            if let Some(at) = next {
-                e.add_selection(at..at + main.len(), cx);
-            }
-        });
-    }
-
-    /// Selects every place the selected text is at (the word at the caret's, when nothing is selected).
-    /// Two that touch become one selection: the component joins them.
-    pub fn select_all_occurrences(&mut self, cx: &mut Context<Self>) {
-        self.editor.update(cx, |e, cx| {
-            let chosen = e.selections()[0].0.clone();
-            let main = if chosen.is_empty() { e.text().word_range(chosen.start).unwrap_or(chosen) } else { chosen };
-            if main.is_empty() {
-                return;
-            }
-            let text = e.text().to_string();
-            let word = &text[main.clone()];
-            let ahead = text[main.end..].match_indices(word).map(|(at, _)| main.end + at);
-            let around = text[..main.start].match_indices(word).map(|(at, _)| at);
-            // (the first is the main one: the view stays at it)
-            let all = std::iter::once(main.start).chain(ahead).chain(around).take(OCCURRENCES_MAX);
-            e.set_selections(all.map(|at| (at..at + main.len(), false)).collect(), cx);
-            cx.notify();
-        });
     }
 
     /// Puts the caret at a line and a column (1-based, in characters; past the end: the end) and
@@ -497,18 +464,22 @@ impl CodeEditorView {
     }
 
     /// Wrap, Find, Go to line and Save, then the language and where the caret is.
-    pub(crate) fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn bar_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (sync, muted) = (self.doc.read(cx).sync(), cx.theme().muted_foreground);
         let saves = sync.dirty() && !sync.readonly();
         let (line, column) = self.cursor(cx);
-        let tool = |id: &'static str, label: &'static str, tip: &'static str, action: &dyn Action| Button::new(id).xsmall().ghost().label(label).tooltip_with_action(tip, action, Some(CONTEXT));
+        let tool = |id: &'static str, label: &'static str, tip: &'static str, command: CodeCommand| Button::new(id).xsmall().ghost().label(label).tooltip_with_action(tip, &RunCode(command), None);
         h_flex()
             .flex_none()
             .gap_1()
-            .child(tool("editor-wrap", "Wrap", "Wrap long lines", &ToggleWrap).selected(self.soft_wrap).on_click(cx.listener(|this, _, window, cx| this.set_soft_wrap(!this.soft_wrap, window, cx))))
+            .child(
+                tool("editor-wrap", "Wrap", "Wrap long lines", CodeCommand::ToggleWrap)
+                    .selected(self.soft_wrap)
+                    .on_click(cx.listener(|this, _, window, cx| this.set_soft_wrap(!this.soft_wrap, window, cx))),
+            )
             .child(Button::new("editor-find").xsmall().ghost().label("Find").on_click(cx.listener(|this, _, _, cx| this.find(cx))))
-            .child(tool("editor-goto", "Go to line", "Go to a line, or line:column", &GoToLine).on_click(cx.listener(|this, _, window, cx| this.open_goto_bar(window, cx))))
-            .child(tool("editor-save", "Save", "Save the file", &Save).disabled(!saves).on_click(cx.listener(|this, _, window, cx| {
+            .child(tool("editor-goto", "Go to line", "Go to a line, or line:column", CodeCommand::GoToLine).on_click(cx.listener(|this, _, window, cx| this.open_goto_bar(window, cx))))
+            .child(tool("editor-save", "Save", "Save the file", CodeCommand::Save).disabled(!saves).on_click(cx.listener(|this, _, window, cx| {
                 this.save(window, cx);
             })))
             .child(div().text_color(muted).child(format!("{} · Ln {line}, Col {column}", self.language)))
@@ -552,7 +523,7 @@ impl Render for CodeEditorView {
             let sync = self.doc.read(cx).sync();
             (sync.readonly() || !sync.is_open(), sync.refused().map(|why| SharedString::from(why.to_owned())))
         };
-        let root = v_flex().size_full().bg(cx.theme().background).key_context(CONTEXT);
+        let root = v_flex().size_full().bg(cx.theme().background).key_context(&*format!("{CODE_CONTEXT} {FILE_CONTEXT}"));
         if let Some(why) = refused {
             return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).child(why);
         }
@@ -582,18 +553,23 @@ impl Render for CodeEditorView {
                 this.close_goto_bar(window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &Save, window, cx| {
-            this.save(window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(false, cx)))
-        .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(true, cx)))
-        .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_goto_bar(window, cx)))
-        .on_action(cx.listener(|this, _: &SelectNextOccurrence, _, cx| this.select_next_occurrence(cx)))
-        .on_action(cx.listener(|this, _: &ToggleWrap, window, cx| this.set_soft_wrap(!this.soft_wrap, window, cx)))
-        .when(self.show_toolbar, |root| root.child(bar(cx).child(self.title(cx)).child(self.tools(cx))))
+        .on_action(cx.listener(|this, RunCode(command): &RunCode, window, cx| this.run(*command, window, cx)))
+        .when(self.show_toolbar, |root| root.child(bar(cx).child(self.title(cx)).child(self.bar_tools(cx))))
         .children(self.banner(cx))
         .when_some(self.goto_bar.as_ref(), |root, (input, _)| root.child(bar(cx).child(div().w(px(280.)).child(Input::new(input).small()))))
-        .child(div().flex_1().min_h_0().w_full().child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter)))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .key_context(TEXT_CONTEXT)
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if this.with_tools(window, cx, |tools, window, cx| tools.surround(&event.keystroke, window, cx)) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter)),
+        )
     }
 }
 

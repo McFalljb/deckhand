@@ -572,6 +572,11 @@ impl DocSync {
         group
     }
 
+    /// The next edit starts an undo step, wherever it is.
+    pub fn end_burst(&mut self) {
+        self.burst = None;
+    }
+
     // ---- what the user asks ----
 
     fn ask(&mut self, item: Item) {

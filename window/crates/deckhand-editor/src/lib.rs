@@ -14,9 +14,8 @@ pub mod markdown_view;
 pub mod ops;
 pub mod palette;
 
-/// The views' keys. Once, after `gpui_kit::init`.
+/// The views' keys. Once, after `deckhand_kit::init` (which has the code editor's).
 pub fn init(cx: &mut gpui_kit::App) {
-    code_editor::init(cx);
     diff_view::init(cx);
     markdown_view::init(cx);
 }

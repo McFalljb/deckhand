@@ -312,7 +312,37 @@ const MENUS: &[(&str, &[Item])] = &[
             Edit("copy", "Copy", || Box::new(input::Copy), OsAction::Copy),
             Edit("paste", "Paste", || Box::new(input::Paste), OsAction::Paste),
             Edit("select_all", "Select All", || Box::new(input::SelectAll), OsAction::SelectAll),
-            Run("select_all_occurrences"),
+            Sub(
+                "Selection",
+                &[
+                    Run("select_next_occurrence"),
+                    Run("select_all_occurrences"),
+                    Run("add_cursor_above"),
+                    Run("add_cursor_below"),
+                    Separator,
+                    Run("expand_selection"),
+                    Run("shrink_selection"),
+                    Run("goto_bracket"),
+                ],
+            ),
+            Sub(
+                "Lines",
+                &[
+                    Run("toggle_comment"),
+                    Run("toggle_block_comment"),
+                    Separator,
+                    Run("move_line_up"),
+                    Run("move_line_down"),
+                    Run("duplicate_line_up"),
+                    Run("duplicate_line_down"),
+                    Run("delete_line"),
+                    Run("join_lines"),
+                    Separator,
+                    Run("indent_lines"),
+                    Run("outdent_lines"),
+                ],
+            ),
+            Sub("Code view", &[Run("toggle_wrap"), Run("toggle_whitespace"), Separator, Run("fold"), Run("unfold"), Run("fold_all"), Run("unfold_all")]),
             Separator,
             Titled("find_in_file", "Find…"),
             Window("find_replace", "Find and replace…", || Box::new(FindReplace)),
@@ -716,6 +746,103 @@ mod tests {
         assert_eq!(press(&off), [(0, 1); 3]);
         assert_eq!(press(&MenuState { blocked: true, ..off }), [(0, 0); 3]);
         assert_eq!(press(&MenuState { blocked: true, ..Default::default() }), [(0, 0); 3]);
+    }
+
+    /// All of an editor's keys, with the menus installed: in the text each is the editor's, whatever the
+    /// menus have it for, and elsewhere it is what the menus say. For a file's editor and the kit's own.
+    #[test]
+    fn an_editors_keys_are_its_own_before_the_menus() {
+        use deckhand_editor::{code_editor::CodeEditorView, doc_store::DocStore, doc_sync::DocCommand};
+        use deckhand_kit::{
+            CodeCommand, CodeEditor, RunCode,
+            code::{COMMANDS, Place},
+        };
+        use gpui_kit::{AnyView, Focusable as _};
+
+        struct Page {
+            editor: AnyView,
+            elsewhere: gpui_kit::FocusHandle,
+            did: Rc<RefCell<Vec<CodeCommand>>>,
+        }
+        struct Own(gpui_kit::Entity<gpui_kit::component::input::EditorState>);
+        impl Render for Own {
+            fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+                CodeEditor::new(&self.0).fill()
+            }
+        }
+        impl Render for Page {
+            fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+                let did = self.did.clone();
+                // (what the editor would do is in its own tests)
+                let editor = gpui_kit::div().size_full().child(self.editor.clone()).capture_action(move |RunCode(command): &RunCode, _, cx| {
+                    did.borrow_mut().push(*command);
+                    cx.stop_propagation();
+                });
+                gpui_kit::div().size_full().child(gpui_kit::div().track_focus(&self.elsewhere)).child(editor)
+            }
+        }
+
+        for of_file in [true, false] {
+            let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+            let (ran, did) = (Rc::new(RefCell::new(Vec::new())), Rc::<RefCell<Vec<CodeCommand>>>::default());
+            let opening = cx.update(|cx| {
+                gpui_kit::init(cx);
+                deckhand_kit::init(cx);
+                deckhand_editor::init(cx);
+                let (ran, did) = (ran.clone(), did.clone());
+                install(cx, defaults, move |command, _| ran.borrow_mut().push(command));
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    let (editor, focus) = if of_file {
+                        let store = cx.new(|_| DocStore::new(|_: &str, _: &DocCommand| true));
+                        let doc = store.update(cx, |store, cx| store.open("/p/a.rs", 1, cx));
+                        let view = cx.new(|cx| CodeEditorView::new(doc, window, cx));
+                        (AnyView::from(view.clone()), view.focus_handle(cx))
+                    } else {
+                        let state = CodeEditor::state("", "a (b)", false, window, cx);
+                        (AnyView::from(cx.new(|_| Own(state.clone()))), state.focus_handle(cx))
+                    };
+                    cx.set_global(Caret(focus));
+                    cx.new(|cx| Page { editor, elsewhere: cx.focus_handle(), did })
+                })
+            });
+            struct Caret(gpui_kit::FocusHandle);
+            impl Global for Caret {}
+            cx.run_until_parked();
+            let (window, page) = crate::app::ready(opening).unwrap();
+            let mut press = |keys: &'static str, in_text: bool| {
+                cx.update_window(window, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let focus = if in_text { cx.global::<Caret>().0.clone() } else { page.read(cx).elsewhere.clone() };
+                    window.focus(&focus, cx);
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse(keys).unwrap(), cx);
+                })
+                .unwrap();
+                (did.take(), ran.take().len())
+            };
+            let mut shared = 0;
+            for row in COMMANDS {
+                for keys in row.keys {
+                    let menus = press(keys, false);
+                    assert_eq!(menus.0, [], "{keys} away from the editor");
+                    shared += menus.1;
+                    let editors = if of_file || row.place != Place::File { (vec![row.command], 0) } else { (vec![], menus.1) };
+                    assert_eq!(press(keys, true), editors, "{keys} in the editor (of a file: {of_file})");
+                }
+            }
+            assert!(shared >= 12, "only {shared} keys are the menus' too");
+
+            // and of the component's other keys the menus have only these, on purpose: ⇧⌘F is the project's search
+            let taken: Vec<String> = cx.update(|cx| {
+                let keymap = cx.key_bindings();
+                let keymap = keymap.borrow();
+                let components = keymap.bindings().filter(|b| b.predicate().is_some_and(|p| p.to_string() == "Input")).map(|b| b.keystrokes()[0].inner().unparse(OperatingSystem::Mac));
+                let menus: HashSet<String> = keymap.bindings().filter(|b| b.predicate().is_none()).map(|b| b.keystrokes()[0].inner().unparse(OperatingSystem::Mac)).collect();
+                let editors: HashSet<String> = COMMANDS.iter().flat_map(|row| row.keys).map(|k| Keystroke::parse(k).unwrap().unparse(OperatingSystem::Mac)).collect();
+                components.filter(|k| menus.contains(k) && !editors.contains(k)).collect()
+            });
+            assert_eq!(taken, ["shift-cmd-f"].map(|k| Keystroke::parse(k).unwrap().unparse(OperatingSystem::Mac)));
+        }
     }
 
     #[test]

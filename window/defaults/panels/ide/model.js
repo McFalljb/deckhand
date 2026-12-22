@@ -60,7 +60,7 @@ export const checkoutState = ({ missing, prunable, ahead, behind, dirty, merged,
   [main && "main checkout", missing && "missing", prunable && "prunable", ahead > 0 && `↑${ahead}`, behind > 0 && `↓${behind}`, dirty > 0 && `${dirty} changed`, merged && "merged", locked && "locked"].filter(Boolean).join(" · ");
 
 /** Whether a folder is `root` or in it, as the core's `within_dir` has it. */
-const withinDir = (path, root) => root !== "" && (path === root || path.startsWith(`${root}/`));
+export const withinDir = (path, root) => root !== "" && (path === root || path.startsWith(`${root}/`));
 
 /**
  * The top folder of the git checkout a project's folder is in: the paths of its changes start there. Of
@@ -87,6 +87,13 @@ export function fileIcon({ name, dir, expanded }) {
 /** A status of the core's as git's letter, and its colour. @type {Record<string, ["success" | "warning" | "danger" | "info" | "neutral", string]>} */
 const STATUS = { M: ["warning", "M"], A: ["success", "A"], D: ["danger", "D"], R: ["info", "R"], U: ["danger", "U"], untracked: ["neutral", "?"] };
 export const statusBadge = (status) => STATUS[status] ?? STATUS.M;
+
+/** The same on a file's name in the tree, where a new file stands out; nothing for one that is as it was. @returns {["success" | "warning" | "danger" | "info" | "", string]} */
+export function statusMark(status) {
+  if (!status || status === "folder") return [status ? "warning" : "", ""];
+  const [tone, letter] = statusBadge(status);
+  return [tone === "neutral" ? "success" : tone, letter];
+}
 
 /** One changed file, of the view (`files.changes.files`) or of `changes_list`, which name some fields differently. */
 const change = (file) => {

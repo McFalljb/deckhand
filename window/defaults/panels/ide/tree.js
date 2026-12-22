@@ -1,13 +1,11 @@
-// The files of the checkout while the session's own panes are on screen. The core streams a file tree for
-// its Files tab only, and that tab puts the project's files in the place of the session: so the drawer asks
-// for each folder it shows itself, and draws rows of the same shape.
+// The files of the checkout as rows. The core streams a file tree for its Files tab only, and that tab
+// puts the project's files in the place of the session: so the drawer asks for each folder it shows itself.
 
 import { command } from "deckhand";
 import { store } from "../../lib/store.js";
+import { baseName, folderOf, withinDir } from "./model.js";
 
 const FOUND_MAX = 200;
-/** As many rows as are drawn: a folder can have any number of files. */
-const ROWS_MAX = 600;
 /** Before it asks again while the core still reads the files. */
 const READING = 400;
 
@@ -15,14 +13,24 @@ const READING = 400;
 const isSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** @typedef {{ hash: string, entries: { name: string, kind: string, ignored?: boolean }[], error: string }} Folder */
+/** `more`: words in the place of a file. `naming`: a new one, whose name is being written. @typedef {{ path: string, rel: string, name: string, dir: boolean, depth: number, expanded?: boolean, ignored?: boolean, more?: string, naming?: boolean }} File */
 
 export class Tree {
-  /** @param {any} cx one that is good across an `await` */
-  constructor(cx) {
+  /**
+   * @param {any} cx one that is good across an `await`
+   * @param {() => void} changed when there are other rows than before
+   */
+  constructor(cx, changed) {
     this.cx = cx;
+    this.changed = () => {
+      this.drawn = null;
+      changed();
+    };
     this.root = "";
     this.query = "";
     this.ignored = true;
+    /** The open folders of each checkout: it has them still when it comes back. @type {Map<string, Set<string>>} */
+    this.opened = new Map();
     this.reset();
   }
 
@@ -32,10 +40,16 @@ export class Tree {
     this.retry = undefined;
     /** What the core said of each folder, by its path. @type {Map<string, Folder>} */
     this.folders = new Map();
-    this.open = new Set();
     this.found = { text: "", paths: [], more: false, error: "" };
+    /** The rows, until something of them changes. @type {File[] | null} */
+    this.drawn = null;
     /** Which question this is: an answer to an older one is dropped. */
     this.gen = (this.gen ?? 0) + 1;
+  }
+
+  get open() {
+    if (!this.opened.has(this.root)) this.opened.set(this.root, new Set());
+    return this.opened.get(this.root);
   }
 
   /**
@@ -46,9 +60,9 @@ export class Tree {
     const ignored = store.getState().files?.hide_ignored !== true;
     if (root !== this.root) this.reset();
     else if (ignored !== this.ignored) this.folders.clear();
-    const asked = query !== this.query;
+    const asked = query !== this.query || root !== this.root;
     Object.assign(this, { root, ignored, query });
-    if (asked) this.cx.notify();
+    if (asked) this.changed();
     if (!root) return;
     if (query) await (asked || !this.retry ? this.find() : undefined); // it is asked again by itself
     else await Promise.all([root, ...this.open].map((path) => this.read(path)));
@@ -64,19 +78,29 @@ export class Tree {
     const folder = { hash: ok ? (data?.hash ?? "") : "", entries: ok ? (data?.entries ?? []) : [], error: ok ? "" : error || "The folder could not be read" };
     const same = isSame(folder, this.folders.get(path));
     this.folders.set(path, folder);
-    if (closed || !same) this.cx.notify();
+    if (closed || !same) this.changed();
   }
 
-  expand(path, expanded) {
+  /** @returns {Promise<void>} once its files are there */
+  async expand(path, expanded) {
     if (expanded) this.open.add(path);
-    else for (const one of [...this.open]) if (one === path || one.startsWith(`${path}/`)) this.open.delete(one);
-    this.cx.notify();
-    if (expanded) void this.read(path);
+    else for (const one of [...this.open]) if (withinDir(one, path)) this.open.delete(one);
+    this.changed();
+    if (expanded) await this.read(path);
   }
 
   collapse() {
     this.open.clear();
-    this.cx.notify();
+    this.changed();
+  }
+
+  /** Opens the folders a path is in. */
+  async show(path) {
+    const folders = [];
+    for (let folder = folderOf(path); folder !== this.root && withinDir(folder, this.root); folder = folderOf(folder)) folders.push(folder);
+    for (const folder of folders) this.open.add(folder);
+    await Promise.all([this.root, ...folders].map((folder) => this.read(folder)));
+    this.changed();
   }
 
   async find() {
@@ -94,29 +118,42 @@ export class Tree {
     const found = { text: query, paths: ok ? (data?.paths ?? []) : [], more: data?.more === true, error: ok ? "" : error || "The files could not be searched" };
     if (isSame(found, this.found)) return;
     this.found = found;
-    this.cx.notify();
+    this.changed();
   }
 
-  /** What there is to draw, as `files` of the core's view has it. */
-  view() {
+  /** What there is to draw. @returns {File[]} */
+  rows() {
+    return (this.drawn ??= this.query ? this.foundRows() : this.treeRows());
+  }
+
+  foundRows() {
     const { root, query, found } = this;
-    if (query) {
-      const visible = found.text === query ? found.paths.map((rel) => ({ path: `${root}/${rel}`, rel, name: rel.split("/").pop() })) : [];
-      return { filter: query, loading: found.text !== query, error: found.text === query ? found.error : "", visible: found.more && visible.length > 0 ? [...visible, { more: 1, note: "There are others: use more words" }] : visible };
-    }
-    const top = this.folders.get(root);
-    const visible = [];
-    const walk = (folder) => {
+    if (found.text !== query) return [];
+    const rows = found.paths.map((rel) => ({ path: `${root}/${rel}`, rel, name: baseName(rel), dir: false, depth: 0 }));
+    return found.more && rows.length > 0 ? [...rows, { path: "", rel: "", name: "", dir: false, depth: 0, more: "There are others: use more words" }] : rows;
+  }
+
+  treeRows() {
+    const { root, open } = this;
+    const rows = [];
+    const walk = (folder, depth) => {
       for (const { name, kind, ignored } of this.folders.get(folder)?.entries ?? []) {
         const path = `${folder}/${name}`;
         const dir = kind === "dir";
-        const expanded = dir && this.open.has(path);
-        visible.push({ path, rel: path.slice(root.length + 1), name, dir, expanded, ignored });
-        if (expanded) walk(path);
+        const expanded = dir && open.has(path);
+        rows.push({ path, rel: path.slice(root.length + 1), name, dir, depth, expanded, ignored });
+        if (expanded) walk(path, depth + 1);
       }
     };
-    walk(root);
-    const more = visible.length - ROWS_MAX;
-    return { filter: "", loading: !top, error: top?.error ?? "", visible: more > 0 ? [...visible.slice(0, ROWS_MAX), { more }] : visible };
+    walk(root, 0);
+    return rows;
+  }
+
+  /** Whether the rows are still to come, and why there are none. */
+  state() {
+    const { query, found } = this;
+    if (query) return { loading: found.text !== query, error: found.text === query ? found.error : "" };
+    const top = this.folders.get(this.root);
+    return { loading: !top, error: top?.error ?? "" };
   }
 }

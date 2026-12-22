@@ -4,37 +4,24 @@
 
 import { View, div } from "gpui-kit";
 import {
-  Badge, Button, Checkbox, Divider, EmptyState, HighlightedText, Icon, IconButton, Input, InputState, Panel, Row, ScrollArea, SearchInput, Section, Stack, Switch, Tabs, Text, TextArea,
-  TextAreaState,
+  Badge, Button, Checkbox, Divider, EmptyState, HighlightedText, Icon, IconButton, Input, InputState, Panel, Row, ScrollArea, SearchInput, Section, Stack, Tabs, Text, TextArea, TextAreaState,
 } from "deckhand-ui";
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { Checkouts } from "./checkouts.js";
-import {
-  TABS, baseName, changeGroups, changeRows, checkout, excerpt, fileIcon, findChange, folderOf, hitsByFile, onDisk, pathProblem, repoRoot, searchPlan, sessionHere, sessionOn, statusBadge, statusByPath,
-  uncommitted,
-} from "./model.js";
-import { Tree } from "./tree.js";
+import { Explorer, fileTab } from "./explorer.js";
+import { TABS, changeGroups, changeRows, checkout, excerpt, fileIcon, findChange, hitsByFile, onDisk, repoRoot, searchPlan, sessionHere, sessionOn, statusBadge, uncommitted } from "./model.js";
 
 /** How often git's word is asked for while no Changes tab has the core say it by itself. */
 const ASK_EVERY = 4000;
 /** After the last key, before a search or a filter goes to the core. */
 const TYPING = 180;
-/** What the field in the Explorer is for: its icon, its words, what it does and its command. */
-const NAMING = {
-  file: { icon: "file", label: "New file", verb: "Create" },
-  folder: { icon: "folder", label: "New folder", verb: "Create" },
-  rename: { icon: "pencil", label: "Rename or move", verb: "Rename" },
-};
 /** As wide as the widest of git's letters: the names under each other start at one place. */
 const LETTER = 22;
-/** The core takes a filter of this many bytes. */
-const FILTER_MAX = 200;
-
 /**
  * Sends a command and says why when the core refuses it. What the core wants confirmed it asks itself.
- * The types are of the last released commands; docs/PROTOCOL.md has those since (`explorer_page`,
- * `changes_select`, `search_project`).
+ * The types are of the last released commands; docs/PROTOCOL.md has those since (`changes_select`,
+ * `search_project`).
  * A handler that calls this answers nothing (`void`): the window refuses a promise from one.
  * @param {{ type: string; [argument: string]: unknown }} request
  */
@@ -43,6 +30,8 @@ async function send(request) {
   if (!result.ok && !result.needs_confirmation) toast(result.error || "The core refused it", "danger");
   return result;
 }
+
+const UNREAD = Object.freeze({ files: [], loading: true, error: "" });
 
 const muted = (text) => Text.new(text).size("sm").ink("muted");
 const note = (text) => muted(text).wrap();
@@ -53,39 +42,29 @@ export default class Ide extends View {
     this.at = watch(checkout, shallow);
     this.tab = watch((s) => Math.max(0, TABS.indexOf(String(s.ui.ide_tab))));
     this.files = watch((s) => s.files);
-    /** Whether the core streams the file tree of `at`: it does for its own Files tab only, of the project on screen. */
-    this.streams = watch((s) => s.desk.left_tab === "files" && (!s.ui.ide_root || s.ui.ide_root === s.files?.root));
-    this.tree = new Tree(cx);
     this.checkouts = new Checkouts(send);
+    this.explorer = new Explorer(cx, { send, root: () => this.at.value.root, repo: () => this.repo(), changed: () => this.said().files, ask: () => void this.ask() });
+    // the file in front, while the Explorer follows it, and what the window's own actions ask of it
+    this.front = watch((s) => (s.ui.ide_open === true && s.ui.ide_follow === true ? fileTab(s) : 0));
+    this.wish = watch((s) => JSON.stringify(s.ui.explorer_ask ?? "")); // (its text: `ui` is another object after every change)
     // Moves when the drawer opens and when its search is asked for again. The openings are counted here:
     // while it is closed nothing of it is drawn, so no draw sees that it was.
     let [open, times, shown, session] = [false, 0, "", sessionOn(store.getState())];
     this.called = watch((s) => {
       const { ide_open, ide_root } = s.ui;
       const now = `${ide_open === true} ${checkout(s).root}`;
-      if (now !== shown) this.checkouts.leave();
+      // a menu is of one checkout, and so is a name that is being written, while the drawer is open
+      if (now !== shown) {
+        this.checkouts.leave();
+        this.explorer.dropNaming();
+      }
       const moved = sessionOn(s) !== session;
       [shown, session] = [now, sessionOn(s)];
       if (ide_root && (ide_open !== true || moved)) this.letGo(ide_root, moved);
-      // a name is asked for in one checkout, while its drawer is open
-      if (this.naming && (s.ui.ide_open !== true || this.naming.root !== checkout(s).root)) this.naming = null;
       if (s.ui.ide_open === true && !open) times++;
       open = s.ui.ide_open === true;
       return `${times} ${s.ui.ide_search_focus ?? 0}`;
     });
-
-    this.filter = InputState.new("Filter files");
-    this.filter.on("change", (_, cx) => this.typed(cx, "filter", () => this.sendFilter()));
-
-    /** The new file, folder or name being written, of the checkout it was asked in: `{ op, base, from, root, sending }`. */
-    this.naming = null;
-    this.name = InputState.new("Path, such as src/main.rs");
-    this.name.on("change", (_, cx) => cx.notify());
-    this.name.on("submit", () => void this.finishNaming());
-    this.unfolded = ""; // the path whose actions are shown
-    this.acting = ""; // the path a copy or the Trash is at work on
-    /** What went to the Trash last, and the id that brings it back: `{ id, path, root }`. */
-    this.trashed = null;
 
     /** What `changes_list` last said of `this.at`: shown while the core does not stream it. */
     this.listed = { root: "", files: [], error: "", loading: false };
@@ -138,7 +117,7 @@ export default class Ide extends View {
   async ask(files = true) {
     const { root } = this.at.value;
     const { ide_open, ide_tab } = store.getState().ui;
-    if (files && ide_open && !this.streams.value && !["changes", "search"].includes(String(ide_tab))) this.reread();
+    if (files && ide_open && !["changes", "search"].includes(String(ide_tab))) void this.explorer.refresh();
     if (this.asking || !ide_open || !root || ide_tab === "search" || this.streamed()) return;
     this.asking = true;
     // (a folder that is no repository is refused: that is not worth a message every time)
@@ -169,10 +148,13 @@ export default class Ide extends View {
     return changes?.selected && changes.root && changes.root === this.repo() ? changes : null;
   }
 
+  /** Git's word on this checkout, as far as there is one. */
+  said() {
+    return this.streamed() ?? (this.listed.root === this.at.value.root ? this.listed : UNREAD);
+  }
+
   changes() {
-    const streamed = this.streamed();
-    const { root } = this.at.value;
-    const said = streamed ?? (this.listed.root === root ? this.listed : { files: [], loading: true, error: "" });
+    const said = this.said();
     return { files: uncommitted(said.files), loading: said.loading === true, error: said.error ?? "" };
   }
 
@@ -246,262 +228,6 @@ export default class Ide extends View {
   /** A hook may refuse it: the message goes only when it is in. */
   async commit() {
     if (await this.git("commit", { type: "changes_commit", message: this.message.value().trim() })) this.message.set_value("");
-  }
-
-  // ---- files ----
-
-  sendFilter() {
-    let text = this.filter.value().trim();
-    while (new TextEncoder().encode(text).length > FILTER_MAX) text = text.slice(0, -1);
-    if (this.streams.value) send({ type: "set_files_filter", text });
-    else this.reread();
-  }
-
-  /** Opens or closes a folder of the tree on screen. */
-  expand(path, expanded) {
-    if (this.streams.value) send({ type: "files_expand", path, expanded });
-    else this.tree.expand(path, expanded);
-  }
-
-  collapse() {
-    if (this.streams.value) send({ type: "files_collapse_all", root: this.at.value.root });
-    else this.tree.collapse();
-  }
-
-  open(path, line) {
-    send(line ? { type: "open_file", path, line } : { type: "open_file", path, preview: true });
-  }
-
-  /** The files again: their page of the core, and git's word on them. */
-  refresh() {
-    if (this.streams.value) send({ type: "explorer_page", page: this.files.value?.page ?? 0 });
-    this.ask();
-  }
-
-  /** Asks for a name, in the folder `base`; of a rename, for the path from the checkout. `folded`: the folder's rows are not shown yet. */
-  startNaming(op, { base, from = "", folded = false }) {
-    const { root } = this.at.value;
-    this.naming = { op, base: op === "rename" ? root : base, from, root, folded, sending: false };
-    this.unfolded = "";
-    this.name.set_value(from ? from.slice(root.length + 1) : "");
-    this.name.focus();
-    this.cx.notify();
-  }
-
-  /** It answers for the opening it was sent from: one that was left, or followed by another, changes nothing. */
-  async finishNaming() {
-    const { naming } = this;
-    const name = this.name.value().trim();
-    if (!naming || naming.sending || naming.root !== this.at.value.root || !name || pathProblem(name)) return;
-    const { op, base, from, root, folded } = naming;
-    const path = `${base}/${name}`;
-    naming.sending = true;
-    this.cx.notify();
-    const { ok, data } = await send(op === "rename" ? { type: "rename_path", from, to: path } : op === "folder" ? { type: "create_dir", path } : { type: "create_file", path });
-    naming.sending = false;
-    if (ok && this.naming === naming && this.at.value.root === root && store.getState().ui.ide_open) {
-      this.naming = null;
-      if (folded) this.expand(base, true);
-      if (op === "file") this.open(data?.path ?? path);
-    }
-    if (ok) this.reread();
-    this.cx.notify();
-  }
-
-  /** What was done to the files shows at once: the core's own tree follows by itself. */
-  reread() {
-    if (!this.streams.value) void this.tree.refresh(this.at.value.root, this.filter.value().trim());
-  }
-
-  /** One copy or Trash at a time, as the core has it. */
-  async act(path, request) {
-    if (this.acting) return { ok: false };
-    this.acting = path;
-    this.cx.notify();
-    const result = await send(request);
-    this.acting = "";
-    if (result.ok && this.unfolded === path) this.unfolded = "";
-    if (result.ok) this.reread();
-    this.cx.notify();
-    return result;
-  }
-
-  async duplicate(path) {
-    const { ok, data } = await this.act(path, { type: "fs_copy", from: path, to: path, unique: true });
-    if (ok && data?.skipped?.length > 0) toast(`Left out of the copy: ${data.skipped.map((one) => one.path).join(", ")}`, "warning");
-  }
-
-  /** `undoable`: the core asks first only where it could not bring it back. */
-  async trash(path) {
-    const { root } = this.at.value;
-    const { data } = await this.act(path, { type: "delete_path", path, undoable: true });
-    const [restore] = data?.restore ?? [];
-    if (restore) this.trashed = { ...restore, root };
-    this.cx.notify();
-  }
-
-  async untrash() {
-    const { trashed } = this;
-    this.trashed = null;
-    this.cx.notify();
-    const { ok } = await send({ type: "restore_path", id: trashed.id });
-    // its place may be taken: it can be asked for again once that is free
-    if (!ok) this.trashed ??= trashed;
-    else this.reread();
-    this.cx.notify();
-  }
-
-  /** The field for a name, and what brings back what went to the Trash: of this checkout only. */
-  fileNotices() {
-    const { root } = this.at.value;
-    const [naming, trashed] = [this.naming, this.trashed].map((one) => (one?.root === root ? one : null));
-    const rows = [];
-    if (naming) {
-      const { icon, label, verb } = NAMING[naming.op];
-      const name = this.name.value().trim();
-      const why = name ? pathProblem(name) : "";
-      rows.push(
-        Stack.new()
-          .spacing("xs")
-          .child(muted(naming.op === "rename" ? `${label} ${baseName(naming.from)}` : `${label} in ${naming.base === root ? baseName(root) : naming.base.slice(root.length + 1)}`))
-          .child(
-            Row.new()
-              .spacing("xs")
-              .child(Input.new(this.name).label(label).size("sm").prefix(Icon.new(icon).size("sm").ink("muted")).invalid(why !== "").disabled(naming.sending).flex_1().min_w_0())
-              .child(Button.new("file-name-go").label(verb).size("sm").variant("primary").loading(naming.sending).disabled(name === "" || why !== "").on_click(() => void this.finishNaming()))
-              .child(
-                IconButton.new("file-name-cancel", "close", "Cancel").size("sm").on_click((_, cx) => {
-                  this.naming = null;
-                  cx.notify();
-                }),
-              ),
-          )
-          .when(why !== "", (stack) => stack.child(Text.new(why).size("sm").ink("danger").wrap())),
-      );
-    }
-    if (trashed) {
-      rows.push(
-        Row.new()
-          .spacing("xs")
-          .child(muted(`${baseName(trashed.path)} is in the Trash`).flex_1().min_w_0().truncate())
-          .child(Button.new("file-restore").label("Undo").icon("undo-2").size("sm").on_click(() => void this.untrash()))
-          .child(
-            IconButton.new("file-restore-dismiss", "close", "Leave it in the Trash").size("sm").on_click((_, cx) => {
-              this.trashed = null;
-              cx.notify();
-            }),
-          ),
-      );
-    }
-    return rows;
-  }
-
-  /** What can be done with a file or a folder, under its row. */
-  fileActions({ path, name, dir, expanded }) {
-    const act = (id, icon, label, on) => IconButton.new(`${id}:${path}`, icon, `${label} ${name}`).size("sm").variant("ghost").disabled(this.acting !== "").on_click(on);
-    const inside = { base: path, folded: !expanded };
-    return Row.new()
-      .spacing("xs")
-      .inset("lg", "xxs")
-      .when(dir, (row) =>
-        row.child(act("file-new", "file", "New file in", () => this.startNaming("file", inside))).child(act("folder-new", "folder", "New folder in", () => this.startNaming("folder", inside))),
-      )
-      .child(act("file-rename", "pencil", "Rename or move", () => this.startNaming("rename", { base: folderOf(path), from: path })))
-      .child(act("file-duplicate", "gallery-vertical-end", "Duplicate", () => void this.duplicate(path)))
-      .child(act("file-reveal", "external-link", "Reveal in Finder:", () => void send({ type: "reveal_in_finder", path })))
-      .child(
-        act("file-copy-path", "copy", "Copy the path of", (_, cx) => {
-          cx.write_to_clipboard(path);
-          toast("Path copied", "success");
-        }),
-      )
-      .child(act("file-trash", "delete", "Move to the Trash:", () => void this.trash(path)));
-  }
-
-  fileRow(file, status, filtering) {
-    const { path, rel, name, dir, expanded, ignored, error, more, note: said, preview_tab } = file;
-    if (more) return Row.new().inset("md", "xs").child(muted(said ?? `${more} more: filter to find them`));
-    const depth = filtering ? 0 : rel.split("/").length - 1;
-    const [tone, letter] = status === undefined || status === "folder" ? [] : statusBadge(status);
-    return Row.new()
-      .spacing("xs")
-      .inset("sm", "xxs")
-      .label(dir ? `${name}, folder` : name)
-      .selected(preview_tab !== undefined)
-      .on_click(() => void (dir ? this.expand(path, !expanded) : this.open(path)))
-      .child(Stack.new().w(depth * 12).flex_none())
-      .child(Icon.new(expanded ? "chevron-down" : "chevron-right").size("sm").ink("muted").opacity(dir ? 1 : 0))
-      .child(Icon.new(fileIcon(file)).size("sm").ink(ignored ? "muted" : dir ? "accent" : "secondary"))
-      .child(Text.new(filtering ? rel : name).size("sm").ink(ignored ? "muted" : "primary").flex_1().min_w_0().truncate())
-      .when(error, (row) => row.child(Text.new(error).size("xs").ink("danger")))
-      .when(status === "folder", (row) => row.child(Icon.new("asterisk").size("sm").ink("warning")))
-      .when(letter, (row) => row.child(Badge.new(letter).tone(tone)))
-      .when(!error, (row) =>
-        row.child(
-          IconButton.new(`file-more:${path}`, "ellipsis", `Actions for ${name}`)
-            .size("sm")
-            .variant("ghost")
-            .selected(this.unfolded === path)
-            .loading(this.acting === path)
-            .on_click((_, cx) => {
-              cx.stop_propagation(); // the row under it opens the file
-              this.unfolded = this.unfolded === path ? "" : path;
-              cx.notify();
-            }),
-        ),
-      );
-  }
-
-  async showIgnored(on) {
-    if ((await send({ type: "set_files_hide_ignored", hide: !on })).ok) this.reread();
-  }
-
-  explorer() {
-    const { root } = this.at.value;
-    const hidden = this.files.value?.hide_ignored === true;
-    /** @type {any} */
-    const files = this.streams.value ? (this.files.value ?? {}) : this.tree.view();
-    const rows = (files.visible ?? []).filter((file) => file.rel !== "" || file.more);
-    const { page = 0, pages = 0, filter = "" } = files;
-    const status = statusByPath(this.changes().files);
-    const turn = (to) => () => void send({ type: "explorer_page", page: to });
-    return [
-      Stack.new()
-        .flex_none()
-        .spacing("sm")
-        .inset("md", "sm")
-        .child(
-          Row.new()
-            .spacing("xs")
-            .child(SearchInput.new(this.filter).label("Filter files").clearable().size("sm").flex_1().min_w_0())
-            .child(IconButton.new("files-new-file", "file", "New file").size("sm").on_click(() => this.startNaming("file", { base: root })))
-            .child(IconButton.new("files-new-folder", "folder", "New folder").size("sm").on_click(() => this.startNaming("folder", { base: root })))
-            .child(IconButton.new("files-collapse", "folder-closed", "Collapse all folders").size("sm").on_click(() => this.collapse()))
-            .child(IconButton.new("files-refresh", "refresh-cw", "Refresh").size("sm").loading(this.listed.loading).on_click(() => this.refresh())),
-        )
-        .child(Switch.new("files-ignored").label("Show ignored").checked(!hidden).on_change((on) => void this.showIgnored(on)))
-        .children(this.fileNotices()),
-      rows.length > 0
-        ? ScrollArea.new("files").flex_1().min_h_0().children(rows.flatMap((file) => [this.fileRow(file, status.get(file.rel), filter !== ""), ...(this.unfolded === file.path && !file.more ? [this.fileActions(file)] : [])]))
-        : files.loading || files.filter_pending
-          ? EmptyState.new("Reading the files…").icon("folder")
-          : files.error
-            ? EmptyState.new("The files could not be read").icon("folder").description(files.error)
-            : filter
-              ? EmptyState.new(`No file matches “${filter}”`).icon("search")
-              : EmptyState.new("No files here").icon("folder").description(hidden ? "Ignored files are hidden." : ""),
-      ...(pages > 1
-        ? [
-            Row.new()
-              .flex_none()
-              .justify("between")
-              .inset("md", "xs")
-              .child(IconButton.new("files-previous", "chevron-left", "Previous page").size("sm").disabled(page === 0).on_click(turn(page - 1)))
-              .child(muted(`Page ${page + 1} of ${pages}`))
-              .child(IconButton.new("files-next", "chevron-right", "Next page").size("sm").disabled(page >= pages - 1).on_click(turn(page + 1))),
-          ]
-        : []),
-    ];
   }
 
   // ---- changes ----
@@ -596,6 +322,10 @@ export default class Ide extends View {
 
   // ---- search ----
 
+  open(path, line) {
+    void send({ type: "open_file", path, line });
+  }
+
   plan() {
     return searchPlan(this.query.value(), { regex: this.regex, glob: this.glob.value() });
   }
@@ -680,19 +410,25 @@ export default class Ide extends View {
     const { root } = this.at.value;
     const tab = TABS[this.tab.value];
     const called = this.called.value;
-    const streams = this.streams.value;
-    if (this.seen?.root === root && this.seen.tab === tab && this.seen.called === called && this.seen.streams === streams) return;
-    const moved = this.seen !== undefined && this.seen.root !== root;
-    // the words in the filter are for whichever tree is on screen now
-    const other = streams && this.seen?.streams === false && this.filter.value().trim() !== (this.files.value?.filter ?? "");
-    this.seen = { root, tab, called, streams };
-    Promise.resolve().then(() => {
+    const [front, wish] = [this.front.value, this.wish.value];
+    const { seen } = this;
+    if (seen?.root === root && seen.tab === tab && seen.called === called && seen.front === front && seen.wish === wish) return;
+    const moved = seen !== undefined && seen.root !== root;
+    this.seen = { root, tab, called, front, wish };
+    // By a timer, which is this view's. What a promise does is done with whichever panel was drawn first, and
+    // what an answer draws again is then that one.
+    this.cx.timer.after(0, () => {
       if (tab === "search") this.query.focus();
       if (moved) {
         this.asked = ""; // the core let its search go with the checkout
         this.search();
       }
-      if (other) this.sendFilter();
+      const { what } = JSON.parse(wish);
+      if (what && wish !== seen?.wish) {
+        setUi({ explorer_ask: null }); // it is asked once
+        this.explorer.asked(what);
+      }
+      else if (front && front !== seen?.front && tab === "tree") void this.explorer.revealActive(true);
       this.ask();
     });
   }
@@ -724,7 +460,8 @@ export default class Ide extends View {
       )
       .child(Stack.new().flex_none().inset("md", "none").child(Tabs.new("ide-tabs", ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "Search"]).index(tab).on_select((index) => setUi({ ide_tab: TABS[index] }))))
       .child(Divider.new())
-      .children(root ? [this.explorer, this.changed, this.found][tab].call(this) : [none])
-      .children(this.checkouts.render());
+      .children(root ? [() => this.explorer.render(), this.changed, this.found][tab].call(this) : [none])
+      .children(this.checkouts.render())
+      .children(this.explorer.layers());
   }
 }

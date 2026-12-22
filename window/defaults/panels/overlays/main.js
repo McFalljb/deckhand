@@ -130,7 +130,7 @@ export default class Overlays extends View {
     // panes. When a shortcut or menu turns the core's Files tab on, show the Explorer; closing the
     // drawer while Files is active returns to sessions.
     if (!ide && left === "files" && was.ide) send({ type: "set_left_tab", tab: "sessions", keep_layout: true });
-    else if (!ide && left === "files" && was.left !== "files") setUi(OPENS.show_files);
+    else if (!ide && left === "files" && was.left !== "files") this.show("show_files");
 
     const root = this.files.value?.root;
     if (root !== this.findRoot) {
@@ -158,9 +158,9 @@ export default class Overlays extends View {
     }
   }
 
-  /** Opens a part of the window. The project's search takes the keyboard every time it is asked for, open or not: `ide_search_focus` counts. */
+  /** Opens a part of the window. The project's files and its search take the keyboard every time they are asked for, open or not: `ide_search_focus` counts. */
   show(id) {
-    const again = id === "search_project" ? { ide_search_focus: Number(store.getState().ui.ide_search_focus ?? 0) + 1 } : {};
+    const again = id === "search_project" ? { ide_search_focus: Number(store.getState().ui.ide_search_focus ?? 0) + 1 } : id === "show_files" ? { explorer_ask: { what: "focus" } } : {};
     setUi({ ...OPENS[id], ...again });
   }
 

@@ -54,6 +54,8 @@ export const COMMANDS = {
     ["show_files", "Show files", "The project's file tree", "shift-cmd-e"],
     ["search_project", "Search in project…", "Text in the project's files", "shift-cmd-f"],
     ["files_reveal_active", "Reveal active file in Files", "", ""],
+    ["files_collapse_all", "Collapse all folders", "", ""],
+    ["files_refresh", "Refresh files", "", ""],
     ["files_toggle_ignored", "Show or hide ignored files", "", ""],
     ["save_file", "Save", "", "cmd-s"],
     ["goto_line", "Go to line…", "", "cmd-l"],

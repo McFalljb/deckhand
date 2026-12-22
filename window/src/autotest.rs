@@ -8,7 +8,6 @@
 //!
 //! The log lines are what the scene runner reads: `ASSERT FAILED` or `TIMEOUT` for every failure,
 //! `done: N asserts, M failed` at the end. Exit status: 0, or 1 if anything failed.
-#![allow(dead_code, reason = "app.rs wires this in Wave 2B")]
 
 use std::{
     fs,
@@ -338,6 +337,7 @@ pub struct NodePoint {
     pub veiled: bool,
 }
 
+#[allow(dead_code)] // the real window has none of the later ones yet
 pub enum HostStep {
     Done,
     /// Done, and it was an assertion that held.

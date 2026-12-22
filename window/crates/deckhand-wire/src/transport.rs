@@ -21,11 +21,16 @@
 //! than the window takes frames waits in the kernel, not in our memory. Before the reader waits for
 //! room it calls the waker, so an owner that drains only when woken always gets to drain.
 //!
+//! Stopping: both threads wait for the stream and for [`Stop`] together, never inside a read or a
+//! write. macOS can lose the wakeup shutdown(2) owes a thread already blocked in read(2), and Drop
+//! joins the threads, so a lost one hung the owner for as long as the peer stayed open.
+//!
 //! The connection: [`Duplex`] (a Unix stream socket; Windows' named pipe is behind the same trait,
 //! W5's to fill: [`Endpoint`]).
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -208,11 +213,45 @@ impl OutQueue {
     }
 }
 
-/// A connected byte stream both threads can use.
+/// Tells both threads the transport closed: a pipe that turns readable once, for good.
+pub struct Stop {
+    rx: io::PipeReader,
+    tx: io::PipeWriter,
+    told: AtomicBool,
+}
+
+impl Stop {
+    fn new() -> io::Result<Stop> {
+        let (rx, tx) = io::pipe()?;
+        Ok(Stop { rx, tx, told: AtomicBool::new(false) })
+    }
+
+    /// A byte that is never read, not a closed end: a child that inherited the write end would
+    /// keep a closed one from being seen.
+    fn tell(&self) {
+        if !self.told.swap(true, Ordering::SeqCst) {
+            let _ = (&self.tx).write_all(&[1]);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ready {
+    Read,
+    Write,
+}
+
+/// A connected byte stream both threads can use. After `nonblocking`, a read or write that would
+/// wait fails with WouldBlock instead.
 pub trait Duplex: Read + Write + Send + Sync + 'static {
     fn try_clone_duplex(&self) -> io::Result<Box<dyn Duplex>>;
-    /// Ends both directions (the peer sees the end; a blocked read or write returns).
+    /// Ends both directions: the peer sees the end.
     fn shutdown_both(&self);
+    /// Applies to every clone.
+    fn nonblocking(&self) -> io::Result<()>;
+    /// Waits until a read (or write) has something to do, an end or an error included. False:
+    /// `stop` was told, which ends the wait whatever the peer does.
+    fn wait(&self, ready: Ready, stop: &Stop) -> io::Result<bool>;
     /// Asks the kernel for SOCK_BUFFER each way (best effort; the kernel caps it).
     fn tune_buffers(&self) {}
 }
@@ -224,6 +263,33 @@ impl Duplex for std::os::unix::net::UnixStream {
     }
     fn shutdown_both(&self) {
         let _ = self.shutdown(std::net::Shutdown::Both);
+    }
+    fn nonblocking(&self) -> io::Result<()> {
+        self.set_nonblocking(true)
+    }
+    fn wait(&self, ready: Ready, stop: &Stop) -> io::Result<bool> {
+        use std::os::fd::AsRawFd;
+        let events = match ready {
+            Ready::Read => libc::POLLIN,
+            Ready::Write => libc::POLLOUT,
+        };
+        loop {
+            let mut fds = [libc::pollfd { fd: self.as_raw_fd(), events, revents: 0 }, libc::pollfd { fd: stop.rx.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+            // SAFETY: two pollfds, both fds open while they are borrowed.
+            if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            if fds[1].revents != 0 {
+                return Ok(false);
+            }
+            if fds[0].revents != 0 {
+                return Ok(true);
+            }
+        }
     }
     fn tune_buffers(&self) {
         use std::os::fd::AsRawFd;
@@ -296,6 +362,7 @@ struct Shared {
     /// the owner waits on it for frames, the reader for room in the backlog
     in_cv: Condvar,
     conn: Box<dyn Duplex>,
+    stop: Stop,
     waker: Option<Waker>,
     backlog_bytes: usize,
 }
@@ -310,6 +377,7 @@ impl Shared {
         let mut st = self.lock();
         Self::fail_locked(&mut st, why);
         drop(st);
+        self.stop.tell();
         self.conn.shutdown_both();
         self.cv.notify_all();
         self.in_cv.notify_all();
@@ -389,10 +457,11 @@ impl Transport {
     /// Takes over a connected stream: starts its reader and writer threads.
     pub fn open(conn: Box<dyn Duplex>, mut opts: Options) -> io::Result<Transport> {
         conn.tune_buffers();
+        conn.nonblocking()?;
         let reader_conn = conn.try_clone_duplex()?;
         let writer_conn = conn.try_clone_duplex()?;
         let st = State { out: OutQueue::new(opts.cap), closed: false, reason: CloseReason::None, inq: VecDeque::new(), inq_bytes: 0 };
-        let shared = Arc::new(Shared { st: Mutex::new(st), cv: Condvar::new(), in_cv: Condvar::new(), conn, waker: opts.waker.take(), backlog_bytes: opts.backlog_bytes });
+        let shared = Arc::new(Shared { st: Mutex::new(st), cv: Condvar::new(), in_cv: Condvar::new(), conn, stop: Stop::new()?, waker: opts.waker.take(), backlog_bytes: opts.backlog_bytes });
         let r = {
             let shared = shared.clone();
             let initial = std::mem::take(&mut opts.initial);
@@ -541,6 +610,14 @@ fn read_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>, mut check: Option<P
         let n = match conn.read(&mut chunk) {
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => match conn.wait(Ready::Read, &shared.stop) {
+                Ok(true) => continue,
+                Ok(false) => return,
+                Err(_) => {
+                    shared.fail(CloseReason::IoError);
+                    return;
+                }
+            },
             Err(_) => {
                 shared.fail(CloseReason::IoError);
                 return;
@@ -554,6 +631,24 @@ fn read_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>, mut check: Option<P
             return;
         }
     }
+}
+
+/// All of `bytes`, waiting for room. An error once `stop` is told.
+fn write_whole(conn: &mut dyn Duplex, mut bytes: &[u8], stop: &Stop) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match conn.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if !conn.wait(Ready::Write, stop)? {
+                    return Err(io::ErrorKind::ConnectionAborted.into());
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    conn.flush()
 }
 
 fn write_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>) {
@@ -570,7 +665,7 @@ fn write_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>) {
                 st = shared.cv.wait(st).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let res = conn.write_all(&item.bytes).and_then(|_| conn.flush());
+        let res = write_whole(&mut *conn, &item.bytes, &shared.stop);
         let mut st = shared.lock();
         if st.closed {
             return;
@@ -589,8 +684,7 @@ fn write_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>) {
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::net::UnixStream;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Instant;
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
     use crate::frame::{encode, encode_raw};
@@ -880,6 +974,89 @@ mod tests {
         assert_eq!(r, Err(CloseReason::Local));
         assert!(took < Duration::from_secs(5));
         drop(Arc::try_unwrap(t).ok().expect("one owner left")); // joins both threads
+    }
+
+    /// Runs `f` on a thread of its own: false if it takes over 10 s.
+    fn ends(f: impl FnOnce() + Send + 'static) -> bool {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            f();
+            let _ = done.send(());
+        });
+        wait.recv_timeout(Duration::from_secs(10)).is_ok()
+    }
+
+    /// A socket whose shutdown wakes nobody on this side: the wakeup macOS loses now and then,
+    /// lost every time.
+    struct LostWake(UnixStream);
+
+    impl Read for LostWake {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+    impl Write for LostWake {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Duplex for LostWake {
+        fn try_clone_duplex(&self) -> io::Result<Box<dyn Duplex>> {
+            Ok(Box::new(LostWake(self.0.try_clone()?)))
+        }
+        fn shutdown_both(&self) {}
+        fn nonblocking(&self) -> io::Result<()> {
+            self.0.nonblocking()
+        }
+        fn wait(&self, ready: Ready, stop: &Stop) -> io::Result<bool> {
+            self.0.wait(ready, stop)
+        }
+    }
+
+    // The peer stays open and shutdown wakes nobody: the reader waits for bytes, and the writer
+    // for room in a socket the peer never reads.
+    #[test]
+    fn drop_ends_both_threads_without_the_shutdowns_wakeup() {
+        let (a, _peer) = pair();
+        let t = Transport::open(Box::new(LostWake(a)), Options::default()).unwrap();
+        let big = vec![0; MAX_PAYLOAD];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while t.queued() < OUT_CAP / 2 && Instant::now() < deadline {
+            t.send_json(std::str::from_utf8(&big).unwrap()).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50)); // both threads are in their waits
+        assert!(t.queued() > 0, "the writer is waiting for room");
+        assert!(ends(move || drop(t)));
+    }
+
+    // The real sockets, both ends in one process and many at once: a drop right after the open
+    // races the reader into its first wait.
+    #[test]
+    fn dropping_either_end_first_never_hangs() {
+        let lanes: Vec<_> = (0..8)
+            .map(|lane| {
+                std::thread::spawn(move || {
+                    for round in 0..100 {
+                        let (a, b) = pair();
+                        let a = Transport::open(Box::new(a), Options::default()).unwrap();
+                        let b = Transport::open(Box::new(b), Options::default()).unwrap();
+                        if round % 2 == 0 {
+                            a.send_json("{}").unwrap();
+                            assert!(b.recv_timeout(Duration::from_secs(5)).unwrap().is_some());
+                        }
+                        let (first, second) = if (lane + round) % 3 == 0 { (b, a) } else { (a, b) };
+                        assert!(ends(move || drop(first)), "lane {lane} round {round}: the end that goes first");
+                        assert!(ends(move || drop(second)), "lane {lane} round {round}: the end that goes second");
+                    }
+                })
+            })
+            .collect();
+        for lane in lanes {
+            lane.join().unwrap();
+        }
     }
 
     #[test]

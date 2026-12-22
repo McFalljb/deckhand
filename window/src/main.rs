@@ -2,17 +2,20 @@
 //!
 //! Entrypoints parsed via [`deckhand_core_client::args`]:
 //! - `deckhand --ctl [--wait MS] JSON...`: control-socket client ([`deckhand_core_client::ctl`]).
-//! - `deckhand check`: window runtime & toolchain checks (ready for W2-B extension).
-//! - `deckhand shot [--attach] [OUT.png]`: GPU offscreen screenshot via GPUI `render_to_image` (no screen-recording permission required); never takes a running window's link unless `--attach` says so.
+//! - `deckhand check`: reads the window's UI files, the bundled and the user's, and says what is wrong.
+//! - `deckhand shot [--attach | --panel NAME] [--theme T] [--mode dark|light] [--size WxH] [OUT.png]`: GPU offscreen screenshot via GPUI `render_to_image` (no screen-recording permission required); never takes a running window's link unless `--attach` says so.
 //! - `deckhand [--fresh] [--claude] [DIR]`: native GPUI window attached to `deckhand-core-serve`.
 
 mod app;
 #[cfg(feature = "test-hooks")]
 mod autotest;
+mod host;
 mod menubar;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
 mod protected;
+#[cfg(feature = "test-hooks")]
+mod script_host;
 mod surfaces;
 
 use deckhand_core_client::args::{self, Invocation};
@@ -44,9 +47,9 @@ fn main() {
         Invocation::Check => {
             std::process::exit(app::run_check());
         }
-        Invocation::Shot { out, attach } => {
+        Invocation::Shot(shot) => {
             let gui = startup_login_env();
-            std::process::exit(app::run_shot(out, attach, gui));
+            std::process::exit(app::run_shot(&shot, gui));
         }
         Invocation::App(app_args) => {
             let gui = startup_login_env();

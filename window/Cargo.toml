@@ -96,6 +96,7 @@ deckhand-app-tab.workspace = true
 deckhand-browser.workspace = true
 deckhand-editor.workspace = true
 deckhand-kit.workspace = true
+deckhand-shell.workspace = true
 deckhand-surfaces.workspace = true
 deckhand-terminal.workspace = true
 gpui-kit.workspace = true

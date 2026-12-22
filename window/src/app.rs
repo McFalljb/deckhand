@@ -1,7 +1,9 @@
-//! GPUI application shell, zero-polling `deckhand-core-serve` bridge, `deckhand shot`, and
-//! `deckhand check` (docs/plans/gpui-frontend-rewrite.md, W0-C).
+//! The window around the shell: the zero-polling `deckhand-core-serve` bridge, what the core says and
+//! asks, the protected prompts, the menus, `deckhand shot` and `deckhand check`
+//! (docs/plans/gpui-frontend-rewrite.md).
 
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -10,36 +12,48 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
-use deckhand_core_client::args::AppArgs;
+use deckhand_core_client::args::{AppArgs, ShotArgs};
 #[cfg(unix)]
 use deckhand_core_client::client::{CORE_START_WAIT, RECONNECT_BACKOFF};
 use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
+use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, ThemeAppearance, Toast, Tone};
+use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
+use deckhand_wire::commands::WindowCommand;
 use deckhand_wire::facts::WindowFacts;
 use deckhand_wire::frame::JSON_CHANNEL;
 use deckhand_wire::msg::out;
 use deckhand_wire::request::WindowOp;
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::{CloseReason, CoreMsg, Kind, OwnedFrame, Transport, ViewStore, WindowHost, run_request};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::{Theme, ThemeMode, v_flex};
+use gpui_kit::component::input;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, App, AsyncApp, Bounds, Context, Entity, FocusHandle, HeadlessAppContext, Role, SharedString, WeakEntity, Window, WindowBounds, WindowOptions, div, px, rgb, size};
+use gpui_kit::{Action, AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, HeadlessAppContext, SharedString, Task, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, px, size};
 use serde_json::{Value, json};
 
 use crate::TEST_HOOKS;
-use crate::surfaces::{self, CoreLink, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
+use crate::host::{self, Host, Now, Places};
+use crate::menubar::{self, MenuCommand, MenuState};
+use crate::protected::{Answer, Choice, Confirmation, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
+use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
 
 /// What apps are told the screen shows a second at most: GPUI does not say what it does.
 const DISPLAY_FPS: u32 = 60;
 
 const DEFAULT_SHOT_PATH: &str = "deckhand-shot.png";
-const SHOT_WIDTH_PX: f32 = 960.0;
-const SHOT_HEIGHT_PX: f32 = 640.0;
+const SHOT_SIZE: (u32, u32) = (960, 640);
+const PANEL_SHOT_SIZE: (u32, u32) = (1440, 960);
+/// A shot is what two drawings in a row agree on, or the last of these.
+const SHOT_FRAMES: usize = 10;
 const SHOT_CONNECT_WAIT: Duration = Duration::from_secs(3);
 const SHOT_FULL_WAIT: Duration = Duration::from_secs(3);
+
+/// The window's first size, and its least: a prompt that does not fit cannot be approved.
+const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
+const WINDOW_MIN: (f32, f32) = (640.0, 480.0);
+/// In the data dir once the user knows that the sessions run on (src/quit_notice.odin).
+const QUIT_NOTICE_FILE: &str = "background-core-noticed";
 
 /// What the bridge holds for the UI at most: past either bound the link's reader waits, then the
 /// core's socket (transport.rs's backlog), never this process's memory.
@@ -51,7 +65,7 @@ const BATCH_MAX_BYTES: usize = 1 << 20;
 /// How long the bridge blocks for a frame at a time (a close wakes it).
 const LINK_IDLE_WAIT: Duration = Duration::from_secs(3600);
 
-/// Read-only projection extracted from [`ViewStore`] for the W0-C status view.
+/// What `deckhand shot` and the test log say of the core's state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CoreSnapshot {
     pub rev: u64,
@@ -142,6 +156,20 @@ pub struct CoreInfo {
     pub core_id: String,
 }
 
+impl ConnectionState {
+    /// `ui.core`, for the panels: its state's name, and what there is to say.
+    fn said(&self) -> (&'static str, &str) {
+        match self {
+            Self::Connecting(why) => ("connecting", why),
+            Self::Connected(info) => ("connected", &info.version),
+            Self::Reconnecting(why) => ("reconnecting", why),
+            Self::Disconnected(why) => ("offline", why),
+            Self::ViewedElsewhere(who) => ("viewed_elsewhere", who),
+            Self::Detached(source) => ("snapshot", source),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ConnectionState {
     Connecting(String),
@@ -208,34 +236,79 @@ fn separate_core_notes(args: &AppArgs) -> Vec<String> {
     notes
 }
 
-struct LastResult {
-    id: String,
-    ok: bool,
-    summary: String,
+/// Where the window's files are.
+pub struct Setup {
+    pub shell: ShellOptions,
+    /// None: nothing is kept (a shot, a test)
+    pub data_dir: Option<PathBuf>,
 }
 
+/// What a command of the window's was sent for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum After {
+    /// only a refusal is said
+    Nothing,
+    /// the answer to this confirmation
+    Confirmed(u64),
+    /// the answer about this mod
+    Reviewed(String),
+}
+
+/// What an action does in this window now.
+enum Does {
+    Command(Value),
+    /// something of the editor's, wherever the keyboard is in it
+    Editor(Box<dyn Action>),
+    /// the terminal scrolls by prompts
+    Prompts(isize),
+    /// the terminal's next match, or the one before
+    Match(bool),
+    Close,
+    Gallery,
+}
+
+/// The window's state beside what it shows. Its root view, the [`ProtectedHostLayer`] around the
+/// [`Shell`], keeps it: they go together.
 pub struct DeckhandApp {
     connection: ConnectionState,
     transport: Option<Arc<Transport>>,
-    view_store: ViewStore,
     snapshot: CoreSnapshot,
-    deltas_received: u64,
     next_cmd_id: u64,
-    last_command: Option<String>,
-    last_result: Option<LastResult>,
-    last_toast: Option<(String, bool)>,
+    /// the window's own commands whose result has not come
+    asked: HashMap<String, After>,
+    /// the commands the core still works on: their message ids by its own numbers
+    running: HashMap<u64, String>,
     launch: Launch,
     /// `transport` as the surfaces have it, and window.facts
-    link: Rc<CoreLink>,
+    pub link: Rc<CoreLink>,
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+    layer: WeakEntity<ProtectedHostLayer>,
+    host: Rc<Host>,
     /// None: a picture's window (`deckhand shot`), which runs no tab
-    surfaces: Option<Entity<Surfaces>>,
-    /// the tab on screen (0: none), and its view
-    shown: u64,
-    pane: Option<AnyView>,
+    pub surfaces: Option<Entity<Surfaces>>,
+    places: Option<Rc<Places>>,
+    /// the tab that got the keyboard last because the core said so
+    focused: u64,
+    /// the look the terminals have
+    look: Option<(SharedString, ThemeAppearance)>,
+    /// the core's `pending_confirmations`, whole: the prompts show them, an approval sends them back
+    parked: Vec<Value>,
+    /// the mods' versions that were answered here, by mod: not asked about again
+    reviewed: HashMap<String, String>,
+    /// the mods asked about now
+    reviewing: HashSet<String>,
+    system_light: bool,
+    /// the menu bar is this window's
+    menus: bool,
+    data_dir: Option<PathBuf>,
+    /// the user said yes to closing
+    leaving: bool,
     quit_requested: bool,
     /// the core process last connected to (hello's `core`)
     core_id: String,
-    focus_handle: FocusHandle,
+    #[cfg(feature = "test-hooks")]
+    pub script: crate::script_host::Script,
 }
 
 /// What this window does of what the core asks (window.request). Everything else has
@@ -247,75 +320,441 @@ impl WindowHost for DeckhandApp {
         }
         self.quit_requested = true;
     }
-
-    fn viewed_from(&mut self, machine: &str, browser: bool) {
-        let who = if machine.is_empty() { "another machine" } else { machine };
-        self.set_transport(None);
-        self.connection = ConnectionState::ViewedElsewhere(if browser { format!("Viewed in a browser ({who})") } else { format!("Viewed from {who}") });
-    }
 }
 
 impl DeckhandApp {
-    fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe_window_activation(window, Self::window_changed).detach();
-        cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
-        cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
+    /// Makes the window's content: the app, and the root view that keeps it. An error is one of the
+    /// app's own UI files.
+    fn open(launch: Launch, setup: Setup, window: &mut Window, cx: &mut App) -> anyhow::Result<(Entity<Self>, Entity<ProtectedHostLayer>)> {
         let link = Rc::new(CoreLink::default());
         link.set_facts(|f| *f = window_facts(window));
-        Self {
-            connection: ConnectionState::Connecting("Connecting to Deckhand background core...".into()),
-            transport: None,
-            view_store: ViewStore::new(),
-            snapshot: CoreSnapshot::default(),
-            deltas_received: 0,
-            next_cmd_id: 1,
-            last_command: None,
-            last_result: None,
-            last_toast: None,
-            launch,
-            link,
-            surfaces: None,
-            shown: 0,
-            pane: None,
-            quit_requested: false,
-            core_id: String::new(),
-            focus_handle: cx.focus_handle(),
+        let host = Rc::new(Host::new(link.clone()));
+        let shell = Shell::open(setup.shell, host.clone(), window, cx)?;
+        let layer = cx.new(|cx| ProtectedHostLayer::new(shell.clone(), window, cx));
+        let app = cx.new(|cx| {
+            cx.observe_window_activation(window, Self::window_changed).detach();
+            cx.observe_window_bounds(window, Self::window_changed).detach(); // its size and its scale
+            cx.observe_window_visibility(window, |this, _, window, cx| this.window_changed(window, cx)).detach();
+            cx.observe_window_appearance(window, |this, window, _| {
+                this.system_light = is_light(window);
+                this.tell_appearance();
+            })
+            .detach();
+            cx.subscribe_in(&layer, window, |this: &mut Self, _, event, window, cx| match event {
+                ProtectedEvent::Answered(answer) => this.answered(answer, window, cx),
+                ProtectedEvent::EmergencyReset => this.reset_to_shipped(cx),
+            })
+            .detach();
+            cx.observe_in(&layer, window, |this, _, window, cx| this.layers_changed(window, cx)).detach();
+            let overlays = shell.read(cx).overlays().clone();
+            cx.observe_in(&overlays, window, |this, _, window, cx| this.layers_changed(window, cx)).detach();
+            cx.observe_in(&shell, window, |this, _, window, cx| this.layers_changed(window, cx)).detach();
+            cx.subscribe(&shell, |this, shell, event, cx| match event {
+                ShellEvent::KeysChanged if this.menus => {
+                    let keys = shell.read(cx).keys().clone();
+                    menubar::rebind(cx, |action| keys.shortcut(action));
+                }
+                ShellEvent::KeysChanged => {}
+                ShellEvent::ScriptFailed(why) => eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message),
+            })
+            .detach();
+            cx.observe_global::<ActiveTheme>(Self::look_changed).detach();
+            Self {
+                connection: ConnectionState::Connecting("Connecting to Deckhand's background core…".into()),
+                transport: None,
+                snapshot: CoreSnapshot::default(),
+                next_cmd_id: 1,
+                asked: HashMap::new(),
+                running: HashMap::new(),
+                launch,
+                link,
+                window: window.window_handle(),
+                shell: shell.clone(),
+                layer: layer.downgrade(),
+                host: host.clone(),
+                surfaces: None,
+                places: None,
+                focused: 0,
+                look: None,
+                parked: Vec::new(),
+                reviewed: HashMap::new(),
+                reviewing: HashSet::new(),
+                system_light: is_light(window),
+                menus: false,
+                data_dir: setup.data_dir,
+                leaving: false,
+                quit_requested: false,
+                core_id: String::new(),
+                #[cfg(feature = "test-hooks")]
+                script: Default::default(),
+            }
+        });
+        host.set_app(app.downgrade());
+        let closing = app.downgrade();
+        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
+
+        // the badges follow the panels, wherever each drawing put them
+        #[cfg(feature = "test-hooks")]
+        let frames = app.read(cx).script.frames.clone();
+        let (drawn, badged) = (shell.downgrade(), layer.downgrade());
+        let last = RefCell::new(Vec::new());
+        layer.update(cx, |layer, _| {
+            layer.after_draw(move |_, cx| {
+                #[cfg(feature = "test-hooks")]
+                frames.set(frames.get() + 1);
+                let Some(shell) = drawn.upgrade() else { return };
+                let labels: Vec<_> = shell.read(cx).origin_labels().into_iter().map(|(origin, panel)| OriginLabel { origin: origin_of(origin), panel }).collect();
+                if *last.borrow() != labels {
+                    last.replace(labels.clone());
+                    let layer = badged.clone();
+                    cx.defer(move |cx| drop(layer.update(cx, |layer, cx| layer.set_origin_labels(labels, cx))));
+                }
+            });
+        });
+        let kept = app.clone();
+        cx.observe_release(&layer, move |_, _| drop(kept)).detach();
+        Ok((app, layer))
+    }
+
+    /// Still on its way to the core's first state.
+    #[cfg(feature = "test-hooks")]
+    pub fn is_starting(&self) -> bool {
+        match self.connection {
+            ConnectionState::Connecting(_) => true,
+            ConnectionState::Connected(_) => self.snapshot.fulls == 0,
+            _ => false,
         }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn is_linked(&self) -> bool {
+        self.transport.is_some()
+    }
+
+    pub fn shell(&self) -> &Entity<Shell> {
+        &self.shell
     }
 
     /// From now on the window shows its tabs.
     fn start_surfaces(&mut self, options: SurfacesOptions, window: &mut Window, cx: &mut Context<Self>) {
         let surfaces = cx.new(|cx| Surfaces::new(self.link.clone(), options, cx));
-        cx.observe_in(&surfaces, window, |this, _, window, cx| this.show_active(window, cx)).detach();
-        cx.subscribe(&surfaces, |this, _, event, cx| {
-            if let SurfacesEvent::Toast(text) = event {
-                this.last_toast = Some((text.clone(), true));
-                cx.notify();
-            }
+        cx.observe_in(&surfaces, window, |this, _, window, cx| {
+            this.follow_focus(window, cx);
+            this.update_menus(cx);
         })
         .detach();
-        self.surfaces = Some(surfaces);
+        cx.subscribe(&surfaces, |this, _, event, cx| match event {
+            SurfacesEvent::Toast(text) => this.toast(Tone::Danger, text.clone(), cx),
+            // it is edited in the session's list, which the focus on its tab brings up
+            SurfacesEvent::EditComment { tab_id, .. } => this.command(&json!({ "type": "focus_tab", "tab_id": tab_id }), After::Nothing, cx),
+        })
+        .detach();
+        let places = Rc::new(Places::new(surfaces.clone(), window.is_visible()));
+        self.host.set_places(places.clone());
+        (self.surfaces, self.places) = (Some(surfaces), Some(places));
+        self.look_changed(cx);
     }
 
-    /// The tab with the user's focus is the one on screen, until the window has a shell.
-    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(surfaces) = self.surfaces.clone() else { return };
-        let tab = if window.is_visible() { surfaces.read(cx).active_tab() } else { 0 };
-        let pane = surfaces.update(cx, |s, cx| s.mount(tab, window, cx));
-        if self.shown != tab {
-            let was = std::mem::replace(&mut self.shown, tab);
-            surfaces.update(cx, |s, cx| {
-                s.set_visible(was, false, cx);
-                s.set_visible(tab, true, cx);
-            });
-            if let Some(focus) = surfaces.read(cx).focus_handle(tab, cx) {
-                window.focus(&focus, cx);
+    /// The menu bar and the shortcuts are this window's from now on.
+    fn start_menus(&mut self, cx: &mut Context<Self>) {
+        let (keys, this) = (self.shell.read(cx).keys().clone(), cx.weak_entity());
+        menubar::install(
+            cx,
+            |action| keys.shortcut(action),
+            move |command, cx| {
+                let this = this.clone();
+                cx.defer(move |cx| drop(this.update(cx, |this, cx| this.run_menu(command, cx))));
+            },
+        );
+        self.menus = true;
+        self.update_menus(cx);
+    }
+
+    /// Runs `f` with the window once whatever runs now is done: it may be in the middle of an update.
+    fn in_window(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        let (this, window) = (cx.weak_entity(), self.window);
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| this.update(cx, |this, cx| f(this, window, cx)));
+        });
+    }
+
+    fn toast(&self, tone: Tone, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.in_window(cx, move |_, window, cx| Toast::new(tone, text).show(window, cx));
+    }
+
+    // ---- what is on screen ----
+
+    /// A tab the core gives the focus gets the keyboard, once it is on screen and nothing is over it.
+    fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(surfaces), Some(places)) = (&self.surfaces, &self.places) else { return };
+        let tab = surfaces.read(cx).active_tab();
+        if tab == self.focused || surfaces.read(cx).is_covered() {
+            return;
+        }
+        if tab == 0 {
+            self.focused = 0;
+        } else if places.has(tab)
+            && let Some(focus) = surfaces.read(cx).focus_handle(tab, cx)
+        {
+            self.focused = tab;
+            window.focus(&focus, cx);
+        }
+    }
+
+    /// Something came over the panes, or went.
+    fn layers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = self.prompting(cx) || !self.shell.read(cx).overlays().read(cx).stack().layers().is_empty() || self.gallery_open(cx);
+        if let Some(surfaces) = &self.surfaces
+            && surfaces.read(cx).is_covered() != covered
+        {
+            surfaces.update(cx, |s, cx| s.set_covered(covered, cx));
+            self.follow_focus(window, cx);
+        }
+        self.update_menus(cx);
+    }
+
+    fn prompting(&self, cx: &App) -> bool {
+        self.layer.upgrade().is_some_and(|layer| layer.read(cx).is_active())
+    }
+
+    fn gallery_open(&self, cx: &App) -> bool {
+        self.shell.read(cx).state()["ui"]["kit_gallery"] == true
+    }
+
+    /// The panels and the kit follow the settings on their own; the terminals have palettes.
+    fn look_changed(&mut self, cx: &mut Context<Self>) {
+        let (Some(surfaces), Some(active)) = (&self.surfaces, cx.try_global::<ActiveTheme>()) else { return };
+        let look = (active.theme.name.clone(), active.appearance);
+        if self.look.as_ref() != Some(&look) {
+            self.look = Some(look.clone());
+            surfaces.update(cx, |s, cx| s.apply_theme(&look.0, look.1, cx));
+        }
+    }
+
+    fn reset_to_shipped(&mut self, cx: &mut Context<Self>) {
+        self.shell.update(cx, |shell, cx| {
+            shell.set_ui(serde_json::Map::from_iter([("kit_gallery".into(), Value::Null)]), cx);
+            shell.reset_to_shipped(cx);
+        });
+    }
+
+    // ---- actions ----
+
+    fn run_menu(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
+        let own = match command {
+            MenuCommand::Run(action) => return self.run_action(action, cx),
+            MenuCommand::EmergencyReset => {
+                let _ = self.layer.update(cx, |layer, cx| layer.emergency_reset(cx));
+                return;
+            }
+            MenuCommand::About => return self.toast(Tone::Info, concat!("Deckhand ", env!("CARGO_PKG_VERSION")), cx),
+            MenuCommand::FindReplace => "find_replace",
+            MenuCommand::FindNext => "find_next",
+            MenuCommand::FindPrevious => "find_prev",
+        };
+        if let Some(does) = self.does(own, &Now::of(self.shell.read(cx).views()), cx) {
+            self.act(does, cx);
+        }
+    }
+
+    /// What the action's menu item, its shortcut and a panel's `run` do.
+    pub fn run_action(&mut self, action: &'static ActionSpec, cx: &mut Context<Self>) {
+        match self.does(action.id, &Now::of(self.shell.read(cx).views()), cx) {
+            Some(does) => self.act(does, cx),
+            None => self.toast(Tone::Info, format!("“{}” cannot be done here now", action.label), cx),
+        }
+    }
+
+    fn does(&self, id: &str, now: &Now, cx: &App) -> Option<Does> {
+        let shown = self.surfaces.as_ref().map(|s| s.read(cx)).and_then(|s| Some((s, s.active_tab(), s.kind(s.active_tab())?)));
+        let kind = shown.as_ref().map(|(_, _, kind)| *kind);
+        let in_editor = |action: Box<dyn Action>| matches!(kind, Some(SurfaceKind::Editor | SurfaceKind::Markdown)).then_some(Does::Editor(action));
+        use deckhand_editor::code_editor as editor;
+        match id {
+            "quit" => return Some(Does::Close),
+            "edit_ui" => return Some(Does::Gallery),
+            "save_file" => return in_editor(Box::new(editor::Save)),
+            "goto_line" => return in_editor(Box::new(editor::GoToLine)),
+            "select_next_occurrence" => return in_editor(Box::new(editor::SelectNextOccurrence)),
+            "find_next" | "find_prev" if kind == Some(SurfaceKind::Terminal) => {
+                let (surfaces, tab, _) = shown?;
+                return surfaces.terminal(tab)?.read(cx).search().map(|_| Does::Match(id == "find_next"));
+            }
+            "find_next" => return in_editor(Box::new(editor::FindNext)),
+            "find_prev" => return in_editor(Box::new(editor::FindPrevious)),
+            "term_prev_prompt" | "term_next_prompt" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::Prompts(if id == "term_prev_prompt" { -1 } else { 1 })),
+            "find_in_file" if kind != Some(SurfaceKind::Browser) => return in_editor(Box::new(input::Search)),
+            _ => {}
+        }
+        // these keys are the page's while a browser tab has the focus
+        let id = match (id, kind) {
+            ("find_in_file", _) => "browser_find",
+            ("text_bigger", Some(SurfaceKind::Browser)) => "browser_zoom_in",
+            ("text_smaller", Some(SurfaceKind::Browser)) => "browser_zoom_out",
+            ("text_reset", Some(SurfaceKind::Browser)) => "browser_zoom_reset",
+            (id, _) => id,
+        };
+        host::command_of(id, now).filter(|_| self.transport.is_some()).map(Does::Command)
+    }
+
+    fn act(&mut self, does: Does, cx: &mut Context<Self>) {
+        match does {
+            Does::Command(command) => self.command(&command, After::Nothing, cx),
+            Does::Editor(action) => self.in_window(cx, move |_, window, cx| window.dispatch_action(action, cx)),
+            Does::Close => self.in_window(cx, |this, window, cx| {
+                if this.may_close(window, cx) {
+                    window.remove_window();
+                }
+            }),
+            Does::Gallery => {
+                let open = !self.gallery_open(cx);
+                self.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([("kit_gallery".into(), open.into())]), cx));
+            }
+            Does::Prompts(_) | Does::Match(_) => {
+                let Some(surfaces) = &self.surfaces else { return };
+                let surfaces = surfaces.read(cx);
+                let Some(terminal) = surfaces.terminal(surfaces.active_tab()).cloned() else { return };
+                terminal.update(cx, |terminal, cx| match does {
+                    Does::Prompts(by) => terminal.scroll_by_prompts(by, cx),
+                    Does::Match(forward) => terminal.step_search(forward, cx),
+                    _ => {}
+                });
             }
         }
-        if self.pane != pane {
-            self.pane = pane;
-            cx.notify();
+    }
+
+    fn update_menus(&self, cx: &mut Context<Self>) {
+        if !self.menus {
+            return;
         }
+        let now = Now::of(self.shell.read(cx).views());
+        let (status, settings) = (now.view("status"), now.view("settings"));
+        let ids = ACTIONS.iter().map(|action| action.id).chain(["find_next", "find_prev", "find_replace"]);
+        let checked = |id: &&str| match *id {
+            "toggle_left" => status["left_open"] == true,
+            "toggle_right" => status["right_open"] == true,
+            "toggle_agent" => status["home_open"] == true,
+            "reduce_motion" => settings["reduce_motion"] == true,
+            "dim_panes" => settings["dim_panes_off"] == false,
+            "edit_ui" => self.gallery_open(cx),
+            "files_toggle_ignored" => now.view("files")["hide_ignored"] == true,
+            id if now.is_on(id) == Some(true) => true,
+            id => id.strip_prefix("look_").is_some_and(|look| settings["theme"] == look) || id.strip_prefix("appearance_").is_some_and(|mode| settings["appearance"] == mode),
+        };
+        let state = MenuState { checked: ids.clone().filter(checked).collect(), disabled: ids.filter(|id| self.does(id, &now, cx).is_none()).collect(), blocked: self.prompting(cx) };
+        menubar::update(cx, state);
+    }
+
+    // ---- prompts ----
+
+    /// Asks about what the core waits for now, and about nothing else.
+    fn sync_prompts(&mut self, cx: &mut Context<Self>) {
+        self.in_window(cx, |this, window, cx| {
+            let Some(layer) = this.layer.upgrade() else { return };
+            // (a mod or another caller is named by the core, in the confirmation)
+            let confirmations = this.parked.iter().filter_map(|c| Confirmation::from_json(c, Origin::Bundled)).collect();
+            let views = this.shell.read(cx).views();
+            let mods = views.get("atlas").filter(|_| this.transport.is_some());
+            let mods = mods.as_ref().and_then(|v| v.value["mods"]["items"].as_array()).into_iter().flatten();
+            // (one that is off is not waiting for anybody)
+            let waiting = mods.filter(|m| m["archived"] != true && matches!(m["hold"].as_str(), None | Some("" | "none")));
+            let reviews: Vec<ModReview> = waiting.filter_map(ModReview::from_json).filter(|m| this.reviewed.get(&m.id) != Some(&m.hash)).collect();
+            let asked = std::mem::replace(&mut this.reviewing, reviews.iter().map(|m| m.id.clone()).collect());
+            layer.update(cx, |layer, cx| {
+                for id in asked.difference(&this.reviewing) {
+                    layer.dismiss(&PromptKey::ModReview(id.clone()), window, cx);
+                }
+                layer.sync_confirmations(confirmations, window, cx);
+                for review in reviews {
+                    layer.open(Prompt::ModReview(review), window, cx);
+                }
+            });
+        });
+    }
+
+    fn answered(&mut self, answer: &Answer, window: &mut Window, cx: &mut Context<Self>) {
+        let after = match answer.prompt() {
+            Prompt::Confirmation(c) => After::Confirmed(c.id),
+            Prompt::ModReview(m) => {
+                self.reviewed.insert(m.id.clone(), m.hash.clone());
+                After::Reviewed(m.id.clone())
+            }
+            Prompt::Quit(notice) => {
+                if answer.choice() == Choice::Approve {
+                    self.leave(notice, window);
+                }
+                After::Nothing
+            }
+        };
+        let command = match (&after, answer.choice()) {
+            (After::Confirmed(id), Choice::Approve) => match confirmed_command(&self.parked, *id) {
+                Ok(command) => Some(command),
+                Err(why) => {
+                    self.toast(Tone::Danger, why, cx);
+                    return self.answer_failed(&after, cx);
+                }
+            },
+            _ => answer.command(),
+        };
+        if let Some(command) = command {
+            self.command(&command, after, cx);
+        }
+    }
+
+    /// The core did not take the answer: what it still waits for is asked again.
+    fn answer_failed(&mut self, after: &After, cx: &mut Context<Self>) {
+        match after {
+            After::Nothing => return,
+            After::Confirmed(id) => drop(self.layer.update(cx, |layer, _| layer.answer_failed(*id))),
+            After::Reviewed(id) => drop(self.reviewed.remove(id)),
+        }
+        self.sync_prompts(cx);
+    }
+
+    /// Whether the window may close now; if not, the user is asked. Closing it leaves the sessions
+    /// running in the background core: the first time, that is said (src/quit_notice.odin).
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let unsaved: Vec<String> = self.link.facts().unsaved.iter().map(|path| if path.is_empty() { "A file with no name yet".into() } else { path.clone() }).collect();
+        let sessions_run_on = self.transport.is_some();
+        let unsaid = sessions_run_on && self.data_dir.as_ref().is_some_and(|dir| !dir.join(QUIT_NOTICE_FILE).exists());
+        if self.leaving || self.quit_requested || unsaved.is_empty() && !unsaid {
+            return true;
+        }
+        let notice = Prompt::Quit(QuitNotice { unsaved, job_draft: false, sessions_run_on });
+        self.layer.update(cx, |layer, cx| layer.open(notice, window, cx)).is_err()
+    }
+
+    fn leave(&mut self, notice: &QuitNotice, window: &mut Window) {
+        self.leaving = true;
+        if let Some(dir) = self.data_dir.as_ref().filter(|_| notice.sessions_run_on)
+            && let Err(why) = std::fs::write(dir.join(QUIT_NOTICE_FILE), "shown\n")
+        {
+            eprintln!("Deckhand: {QUIT_NOTICE_FILE}: {why}"); // it is said again next time
+        }
+        window.remove_window();
+    }
+
+    // ---- the core ----
+
+    fn set_connection(&mut self, connection: ConnectionState, cx: &mut Context<Self>) {
+        let (state, detail) = connection.said();
+        let ui = json!({ "core": { "state": state, "detail": detail } });
+        let said = match &connection {
+            ConnectionState::Reconnecting(why) => Some((Tone::Warning, format!("Reconnecting to Deckhand's background core: {why}"))),
+            ConnectionState::Disconnected(why) => Some((Tone::Danger, why.clone())),
+            ConnectionState::ViewedElsewhere(who) => Some((Tone::Info, who.clone())),
+            _ => None,
+        };
+        // (each try to reconnect says so again)
+        if let Some((tone, text)) = said.filter(|_| self.connection.said().0 != state) {
+            self.toast(tone, text, cx);
+        }
+        if let Value::Object(ui) = ui {
+            self.shell.update(cx, |shell, cx| shell.set_ui(ui, cx));
+        }
+        self.connection = connection;
+        self.update_menus(cx);
     }
 
     fn set_transport(&mut self, transport: Option<Arc<Transport>>) {
@@ -323,24 +762,29 @@ impl DeckhandApp {
         self.transport = transport;
     }
 
+    /// What "System" means: the core asks no screen.
+    fn tell_appearance(&self) {
+        self.link.send(&out::window_command("", &WindowCommand::SystemAppearance { light: self.system_light }, true));
+    }
+
     fn on_connected(&mut self, info: CoreInfo, transport: Arc<Transport>, cx: &mut Context<Self>) {
         let same_core = !info.core_id.is_empty() && self.core_id == info.core_id;
         self.core_id.clone_from(&info.core_id);
-        self.connection = ConnectionState::Connected(info.clone());
-        self.set_transport(Some(transport));
         if TEST_HOOKS {
             eprintln!("deckhand: connected core_version={} generation={} peer_pid={}", info.version, info.generation, info.peer_pid);
         }
+        self.set_transport(Some(transport));
+        self.set_connection(ConnectionState::Connected(info), cx);
         self.link.set_facts(|f| f.frames_device = metal_device_registry_id());
+        self.tell_appearance();
         if let Some(surfaces) = &self.surfaces {
             surfaces.update(cx, |s, cx| s.on_link_up(same_core, cx));
         }
         if let Launch::Add { dir, claude } = self.launch.clone()
-            && let Some(id) = self.dispatch_command("add_project", &json!({"type": "add_project", "cwd": dir}).to_string(), true, cx)
+            && let Some(id) = self.send_command(&json!({"type": "add_project", "cwd": dir}))
         {
             self.launch = Launch::Adding { id, dir, claude };
         }
-        cx.notify();
     }
 
     fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -351,20 +795,29 @@ impl DeckhandApp {
             surfaces.update(cx, |s, cx| s.set_display(DISPLAY_FPS, facts.scale, cx));
         }
         self.link.set_facts(|f| *f = facts);
-        self.show_active(window, cx);
+        if let Some(places) = &self.places {
+            places.set_window_visible(window.is_visible(), cx);
+        }
+        self.follow_focus(window, cx);
     }
 
-    /// The core went, for now or for good. What the tabs hold stays.
+    /// The core went, for now or for good. What the tabs hold stays; what waits for an answer gets
+    /// none, and there is nothing to confirm.
     fn link_lost(&mut self, cx: &mut Context<Self>) {
         self.set_transport(None);
+        self.asked.clear();
+        self.running.clear();
+        self.parked.clear();
+        self.shell.read(cx).link_lost();
         if let Some(surfaces) = &self.surfaces {
             surfaces.update(cx, |s, cx| s.on_link_lost(cx));
         }
+        self.sync_prompts(cx);
     }
 
     /// add_project's answer: the project to start in, or why there is none (nothing starts then,
     /// never a session in whichever project was selected before).
-    fn launch_added(&mut self, id: &str, result: &CommandResult) {
+    fn launch_added(&mut self, id: &str, result: &CommandResult, cx: &mut Context<Self>) {
         let Launch::Adding { id: adding, dir, claude } = &self.launch else { return };
         if id != adding {
             return;
@@ -372,19 +825,21 @@ impl DeckhandApp {
         self.launch = if result.ok && result.created_id != 0 {
             Launch::Start { project_id: result.created_id, claude: *claude }
         } else {
-            eprintln!("Deckhand: {dir}: {}", result.error);
+            let why = format!("{dir}: {}", result.error);
+            eprintln!("Deckhand: {why}");
+            self.toast(Tone::Danger, why, cx);
             Launch::None
         };
     }
 
     fn launch_start(&mut self, cx: &mut Context<Self>) {
         let Launch::Start { project_id, claude } = self.launch else { return };
-        let settings = self.view_store.get("settings");
+        let settings = self.shell.read(cx).views().get("settings");
         if let Some(cmd) = launch_command(project_id, claude, settings.as_ref().map(|v| &v.value))
             && self.transport.is_some()
         {
             self.launch = Launch::None;
-            self.dispatch_command("new session", &cmd.to_string(), true, cx);
+            self.command(&cmd, After::Nothing, cx);
         }
     }
 
@@ -394,19 +849,25 @@ impl DeckhandApp {
         if let Launch::Adding { dir, claude, .. } = &self.launch {
             self.launch = Launch::Add { dir: dir.clone(), claude: *claude };
         }
-        self.connection = ConnectionState::Reconnecting(why);
-        cx.notify();
+        self.set_connection(ConnectionState::Reconnecting(why), cx);
     }
 
     fn on_disconnected(&mut self, why: String, cx: &mut Context<Self>) {
         self.link_lost(cx);
-        self.connection = ConnectionState::Disconnected(why);
-        cx.notify();
+        self.set_connection(ConnectionState::Disconnected(why), cx);
+    }
+
+    #[cfg(unix)]
+    pub fn on_bridge(&mut self, event: BridgeEvent, cx: &mut Context<Self>) {
+        match event {
+            BridgeEvent::Connected(info, transport) => self.on_connected(info, transport, cx),
+            BridgeEvent::Frames(frames) => self.on_frames(frames, cx),
+            BridgeEvent::Reconnecting(why) => self.on_reconnecting(why, cx),
+            BridgeEvent::Disconnected(why) => self.on_disconnected(why, cx),
+        }
     }
 
     fn on_frames(&mut self, frames: Vec<OwnedFrame>, cx: &mut Context<Self>) {
-        let mut dirty = false;
-
         for frame in frames {
             if frame.channel != JSON_CHANNEL
                 && let Some(surfaces) = &self.surfaces
@@ -428,49 +889,30 @@ impl DeckhandApp {
                     continue;
                 }
             };
+            if let CoreMsg::State { full, text } = &msg {
+                self.on_state(*full, text, cx);
+            }
             if let Some(surfaces) = &self.surfaces
                 && surfaces.update(cx, |s, cx| s.handle_core_msg(&msg, cx))
             {
                 continue;
             }
             match msg {
-                CoreMsg::ViewFull { rev, views } => {
-                    let changed = self.view_store.apply(true, rev, &views);
-                    self.snapshot = CoreSnapshot::from_store(&self.view_store);
-                    if TEST_HOOKS {
-                        eprintln!(
-                            "deckhand: view.full rev={} selectors={} workspaces={} sessions={}",
-                            self.snapshot.rev, self.snapshot.selector_count, self.snapshot.workspace_count, self.snapshot.session_count
-                        );
+                CoreMsg::ViewFull { .. } => self.on_views(true, text, cx),
+                CoreMsg::ViewDelta { .. } => self.on_views(false, text, cx),
+                CoreMsg::Result { id, request_id, result } => {
+                    if result.pending {
+                        self.running.insert(request_id, id.clone());
                     }
-                    if !changed.is_empty() || self.snapshot.fulls == 1 {
-                        dirty = true;
-                    }
+                    self.on_result(&id, &result, false, cx);
                 }
-                CoreMsg::ViewDelta { rev, views } => {
-                    let changed = self.view_store.apply(false, rev, &views);
-                    if !changed.is_empty() {
-                        self.deltas_received += 1;
-                        self.snapshot = CoreSnapshot::from_store(&self.view_store);
-                        if TEST_HOOKS {
-                            eprintln!("deckhand: view.delta rev={} changed={} left_open={}", self.snapshot.rev, changed.iter().cloned().collect::<Vec<_>>().join(","), self.snapshot.left_open);
-                        }
-                        dirty = true;
-                    }
+                // (it has the core's own number for the command, and seldom ours)
+                CoreMsg::Finished { id, request_id, result } => {
+                    let id = self.running.remove(&request_id).unwrap_or(id);
+                    self.on_result(&id, &result, true, cx);
                 }
-                CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } => {
-                    let summary = format_command_result(&result);
-                    if TEST_HOOKS {
-                        eprintln!("deckhand: result id={id} ok={} {summary}", result.ok);
-                    }
-                    self.launch_added(&id, &result);
-                    self.last_result = Some(LastResult { id, ok: result.ok, summary });
-                    dirty = true;
-                }
-                CoreMsg::Toast { text, err } => {
-                    self.last_toast = Some((text, err));
-                    dirty = true;
-                }
+                CoreMsg::Toast { text, err } => self.toast(if err { Tone::Danger } else { Tone::Info }, text, cx),
+                CoreMsg::ModsUiBundle { body } => self.shell.update(cx, |shell, cx| shell.mods_ui_bundle(body, cx)),
                 CoreMsg::WindowRequest { id, request } => {
                     let transport = self.transport.clone(); // viewed_from lets it go
                     let surface = self.surfaces.clone().and_then(|s| s.update(cx, |s, cx| s.window_request(&request, cx)));
@@ -481,185 +923,159 @@ impl DeckhandApp {
                         let _ = t.send_json(&out::reply(&id, &reply));
                     }
                     if request.op == WindowOp::ViewedFrom {
+                        let who = if request.text.is_empty() { "another machine" } else { &request.text };
+                        let said = if request.count == 1 { format!("Viewed in a browser ({who})") } else { format!("Viewed from {who}") };
                         self.link_lost(cx);
-                        dirty = true;
+                        self.set_connection(ConnectionState::ViewedElsewhere(said), cx);
                     }
                 }
-                CoreMsg::State { .. }
-                | CoreMsg::ConfirmationParked { .. }
-                | CoreMsg::DocPatch(_)
-                | CoreMsg::TabHostCall { .. }
-                | CoreMsg::Term { .. }
-                | CoreMsg::ModsUiBundle { .. }
-                | CoreMsg::Unknown { .. } => {}
+                // (a parked confirmation is in the state too, with its id and command)
+                CoreMsg::State { .. } | CoreMsg::ConfirmationParked { .. } | CoreMsg::DocPatch(_) | CoreMsg::TabHostCall { .. } | CoreMsg::Term { .. } | CoreMsg::Unknown { .. } => {}
             }
         }
 
         self.launch_start(cx);
-        if dirty {
-            cx.notify();
-        }
         if self.quit_requested {
             cx.quit();
         }
     }
 
-    /// Sends a ui command (now: run at once, else queued behind the others). Its id, if it went.
-    fn dispatch_command(&mut self, label: &str, command_json: &str, now: bool, cx: &mut Context<Self>) -> Option<String> {
-        let Some(transport) = &self.transport else {
-            self.last_result = Some(LastResult { id: "-".into(), ok: false, summary: "not connected to core".into() });
-            cx.notify();
-            return None;
+    /// view.full, view.delta: the shell's, and what the window itself shows of them.
+    fn on_views(&mut self, full: bool, text: &str, cx: &mut Context<Self>) {
+        let changed = match self.shell.update(cx, |shell, cx| shell.view_message(full, text, cx)) {
+            Ok(changed) => changed,
+            Err(why) => return eprintln!("Deckhand: the core's views cannot be read: {why}"),
         };
+        self.snapshot = CoreSnapshot::from_store(self.shell.read(cx).views());
+        if TEST_HOOKS {
+            let s = &self.snapshot;
+            if full {
+                eprintln!("deckhand: view.full rev={} selectors={} workspaces={} sessions={}", s.rev, s.selector_count, s.workspace_count, s.session_count);
+            } else if !changed.is_empty() {
+                eprintln!("deckhand: view.delta rev={} changed={} left_open={}", s.rev, changed.iter().cloned().collect::<Vec<_>>().join(","), s.left_open);
+            }
+        }
+        if full || changed.contains("atlas") {
+            self.sync_prompts(cx);
+        }
+        if full || Now::VIEWS.iter().any(|name| changed.contains(*name)) {
+            self.update_menus(cx);
+        }
+    }
+
+    /// state.full, state.delta: the confirmations with their tokens, which no view has.
+    fn on_state(&mut self, full: bool, text: &str, cx: &mut Context<Self>) {
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Msg {
+            state: Sections,
+            sections: Sections,
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Sections {
+            #[serde(deserialize_with = "there")]
+            confirmations: Option<Option<Confirmations>>,
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Confirmations {
+            pending_confirmations: Vec<Value>,
+        }
+        /// `null` is a section that went, not one that stayed as it is.
+        fn there<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Confirmations>>, D::Error> {
+            serde::Deserialize::deserialize(d).map(Some)
+        }
+        if !full && !text.contains(r#""confirmations""#) {
+            return; // most deltas: not read twice
+        }
+        let parked = match serde_json::from_str::<Msg>(text) {
+            Ok(msg) => {
+                if full {
+                    Some(msg.state.confirmations.flatten())
+                } else {
+                    msg.sections.confirmations
+                }
+            }
+            Err(why) => return eprintln!("Deckhand: the core's confirmations cannot be read: {why}"),
+        };
+        if let Some(parked) = parked {
+            self.parked = parked.unwrap_or_default().pending_confirmations;
+            self.sync_prompts(cx);
+        }
+    }
+
+    /// A command's result; `finished`: the second one, of a command that was pending.
+    fn on_result(&mut self, id: &str, result: &CommandResult, finished: bool, cx: &mut Context<Self>) {
+        #[cfg(feature = "test-hooks")]
+        if self.script.heard(id, result, finished) {
+            return;
+        }
+        if TEST_HOOKS {
+            eprintln!("deckhand: result id={id} ok={} {}", result.ok, format_command_result(result));
+        }
+        if result.pending && !finished {
+            return;
+        }
+        if let Some(request) = host::script_request(id) {
+            let result = serde_json::to_string(result).expect("a result always encodes");
+            return self.shell.read(cx).reply(request, &result);
+        }
+        self.launch_added(id, result, cx);
+        // (one to confirm first comes as a prompt, from the state)
+        if let Some(after) = self.asked.remove(id).filter(|_| !result.ok && result.needs_confirmation.is_none()) {
+            self.toast(Tone::Danger, if result.error.is_empty() { "The core refused it" } else { &result.error }.to_string(), cx);
+            self.answer_failed(&after, cx);
+        }
+    }
+
+    /// The user's command, run at once. A refusal is said.
+    fn command(&mut self, command: &Value, after: After, cx: &mut Context<Self>) {
+        match self.send_command(command) {
+            Some(id) => drop(self.asked.insert(id, after)),
+            None => {
+                self.toast(Tone::Danger, "Deckhand is not connected to its background core", cx);
+                self.answer_failed(&after, cx);
+            }
+        }
+    }
+
+    /// Its message's id. None: there is no link.
+    fn send_command(&mut self, command: &Value) -> Option<String> {
         let id = format!("w{}", self.next_cmd_id);
         self.next_cmd_id += 1;
-        self.last_command = Some(format!("{id}: {label}"));
-        cx.notify();
-        if let Err(err) = transport.send_json(&out::command(&id, command_json, now, "")) {
-            self.last_result = Some(LastResult { id, ok: false, summary: format!("send failed: {err:?}") });
-            return None;
-        }
-        Some(id)
-    }
-
-    fn dispatch_toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        let next = !self.snapshot.left_open;
-        let json = format!(r#"{{"type":"set_layout","left_open":{next}}}"#);
-        self.dispatch_command(&format!("set_layout(left_open={next})"), &json, false, cx);
-    }
-
-    fn dispatch_get_state(&mut self, cx: &mut Context<Self>) {
-        self.dispatch_command("get_state", r#"{"type":"get_state"}"#, false, cx);
+        self.link.send(&out::command(&id, &command.to_string(), true, "")).then_some(id)
     }
 }
 
-impl Render for DeckhandApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (status_badge, status_color, core_detail) = match &self.connection {
-            ConnectionState::Connecting(msg) => ("CONNECTING", rgb(0xd08770), msg.clone()),
-            ConnectionState::Connected(info) => {
-                let ver = if info.version.is_empty() { "dev" } else { info.version.as_str() };
-                ("CONNECTED", rgb(0xa3be8c), format!("Core {ver} · gen {} · pid {}", info.generation, info.peer_pid))
-            }
-            ConnectionState::Reconnecting(why) => ("RECONNECTING", rgb(0xebcb8b), why.clone()),
-            ConnectionState::Disconnected(why) => ("OFFLINE", rgb(0xbf616a), why.clone()),
-            ConnectionState::ViewedElsewhere(who) => ("VIEWED ELSEWHERE", rgb(0xb48ead), who.clone()),
-            ConnectionState::Detached(source) => ("SNAPSHOT", rgb(0x88c0d0), source.clone()),
-        };
+/// The parked command again, with its token (confirm_gate, src/core/commands.odin): the core runs it
+/// only if it is the one it asked about. Err: it is not here whole, and is never approved unseen.
+fn confirmed_command(parked: &[Value], id: u64) -> Result<Value, String> {
+    let parked = parked.iter().find(|c| c["id"] == id).ok_or("The core no longer waits for this answer")?;
+    let token = parked["token"].as_str().filter(|token| !token.is_empty());
+    let whole = |c: &&serde_json::Map<String, Value>| {
+        let cut = |v: &Value| v.as_str().is_some_and(|text| text.starts_with("<redacted"));
+        c.get("type").is_some_and(Value::is_string) && !c.contains_key("argc") && !c.values().any(cut)
+    };
+    let command = parked["command"].as_object().filter(whole);
+    let (Some(token), Some(command)) = (token, command) else {
+        return Err("This cannot be approved here: its command did not come whole. Cancel it, or approve it where it was asked".into());
+    };
+    let mut command = command.clone();
+    command.insert("confirm".into(), token.into());
+    Ok(Value::Object(command))
+}
 
-        let device = self.link.facts().frames_device;
-        let metal_label = if device != 0 { format!("gpui-fast 0.1.24 · Metal GPU 0x{device:x}") } else { "gpui-fast 0.1.24 · Metal".to_string() };
-        let host_label = if self.snapshot.host_name.is_empty() { "local".to_string() } else { self.snapshot.host_name.clone() };
-        let theme_label = if self.snapshot.theme.is_empty() { "default".to_string() } else { self.snapshot.theme.clone() };
-        let sidebar_state = if self.snapshot.left_open { "open" } else { "collapsed" };
-
-        let result_line = match &self.last_result {
-            Some(r) => format!("[{}] {} — {}", r.id, if r.ok { "ok" } else { "error" }, r.summary),
-            None => "No command dispatched yet.".to_string(),
-        };
-        let command_line = self.last_command.clone().unwrap_or_else(|| "Idle — click a button to dispatch over core.sock".into());
-
-        let ws_preview = if self.snapshot.workspace_names.is_empty() { "No workspaces loaded yet".to_string() } else { self.snapshot.workspace_names.join(" · ") };
-
-        let dashboard = v_flex()
-            .gap(px(16.0))
-            // Live ViewStore Metrics Grid
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(12.0))
-                    .child(metric_card("Workspaces", format!("{}", self.snapshot.workspace_count), ws_preview))
-                    .child(metric_card("Sessions", format!("{}", self.snapshot.session_count), format!("{} open in view", self.snapshot.open_session_count)))
-                    .child(metric_card(
-                        "View Stream",
-                        format!("rev {}", self.snapshot.rev),
-                        format!("{} full · {} delta · {} selectors", self.snapshot.fulls, self.deltas_received, self.snapshot.selector_count),
-                    ))
-                    .child(metric_card("Desk State", sidebar_state.to_string(), format!("host: {host_label} · theme: {theme_label}"))),
-            )
-            // Interactive Command Dispatch Panel
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
-                    .bg(rgb(0x181d26))
-                    .border_1()
-                    .border_color(rgb(0x273040))
-                    .child(
-                        div().flex().flex_row().items_center().justify_between().child(Label::new("Live Core Command Dispatch")).child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(8.0))
-                                .child(Button::new("toggle-sidebar").primary().label("Toggle Sidebar").on_click(cx.listener(|this, _, _, cx| this.dispatch_toggle_sidebar(cx))))
-                                .child(Button::new("ping-core").label("Ping Core").on_click(cx.listener(|this, _, _, cx| this.dispatch_get_state(cx)))),
-                        ),
-                    )
-                    .child(div().text_sm().text_color(rgb(0x9aa7ba)).child(format!("Last command: {command_line}")))
-                    .child(div().text_sm().text_color(rgb(0xc8d4e3)).child(format!("Last result:  {result_line}")))
-                    .when_some(self.last_toast.clone(), |el, (text, is_err)| el.child(div().text_sm().text_color(if is_err { rgb(0xbf616a) } else { rgb(0x88c0d0) }).child(format!("Toast: {text}")))),
-            );
-
-        div()
-            .id("deckhand-root")
-            .track_focus(&self.focus_handle)
-            .role(Role::Main)
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(0x11141a))
-            .text_color(rgb(0xe6edf5))
-            .p(px(24.0))
-            .gap(px(16.0))
-            // Header
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .pb(px(12.0))
-                    .border_b_1()
-                    .border_color(rgb(0x252c38))
-                    .child(
-                        div().flex().flex_col().gap(px(4.0)).child(div().text_xl().text_color(rgb(0xf4f7fb)).child("Deckhand 2.0")).child(div().text_sm().text_color(rgb(0x8e9bae)).child(metal_label)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(div().px(px(10.0)).py(px(4.0)).rounded(px(6.0)).bg(rgb(0x1b212c)).text_color(status_color).text_sm().child(status_badge))
-                            .child(div().text_sm().text_color(rgb(0xa7b3c5)).child(core_detail)),
-                    ),
-            )
-            .when_some(self.pane.clone(), |el, pane| {
-                let note = self.last_toast.clone().map(|(text, _)| text).or_else(|| Some(self.surfaces.as_ref()?.read(cx).diff_note(self.shown)?.to_string()));
-                el.when_some(note, |el, note| el.child(div().text_sm().text_color(rgb(0x88c0d0)).child(note))).child(div().flex_1().min_h_0().w_full().overflow_hidden().child(pane))
-            })
-            .when(self.pane.is_none(), |el| el.child(dashboard))
+fn origin_of(origin: deckhand_shell::Origin) -> Origin {
+    match origin {
+        deckhand_shell::Origin::Bundled => Origin::Bundled,
+        deckhand_shell::Origin::UserOverride => Origin::UserOverride,
+        deckhand_shell::Origin::Mod(id) => Origin::Mod(id),
     }
 }
 
-fn metric_card(title: &str, value: String, subtitle: String) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .gap(px(6.0))
-        .p(px(14.0))
-        .rounded(px(10.0))
-        .bg(rgb(0x181d26))
-        .border_1()
-        .border_color(rgb(0x273040))
-        .child(div().text_xs().text_color(rgb(0x8e9bae)).child(SharedString::from(title.to_string())))
-        .child(div().text_2xl().text_color(rgb(0xf4f7fb)).child(SharedString::from(value)))
-        .child(div().text_xs().text_color(rgb(0x9aa7ba)).child(SharedString::from(subtitle)))
+fn is_light(window: &Window) -> bool {
+    matches!(window.appearance(), WindowAppearance::Light | WindowAppearance::VibrantLight)
 }
 
 fn format_command_result(result: &CommandResult) -> String {
@@ -696,11 +1112,69 @@ fn window_facts(window: &Window) -> WindowFacts {
     }
 }
 
-/// Runs `deckhand check`: CLI entrypoint stub ready for W2-B layout/kit/schema checks.
+/// The user's data folder. None: there is none to be found (no home).
+fn user_data_dir() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        deckhand_core_client::paths::data_dir(&Env::process(TEST_HOOKS))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// Runs `deckhand check`: reads every UI file, the app's own and the user's.
 pub fn run_check() -> i32 {
+    let user = user_data_dir().map(|dir| dir.join("ui")).filter(|dir| dir.is_dir());
+    check_files(&host::defaults_dir().0, user.as_deref(), &mut std::io::stderr())
+}
+
+fn check_files(defaults: &Path, user: Option<&Path>, errors: &mut dyn std::io::Write) -> i32 {
+    let report = Shell::check(defaults, user);
+    for (file, why) in &report.problems {
+        let _ = writeln!(errors, "{file}: {why}");
+    }
     let backend = if gpui_kit::GPUI_FAST { "gpui-fast 0.1.24" } else { "gpui 0.3.0" };
-    println!("deckhand check: ok (backend={backend}, test_hooks={TEST_HOOKS})");
+    if !report.problems.is_empty() {
+        let _ = writeln!(errors, "deckhand check: {} of {} files are wrong", report.problems.len(), report.problems.len() + report.good.len());
+        return 1;
+    }
+    println!("deckhand check: ok ({} files, backend={backend}, test_hooks={TEST_HOOKS})", report.good.len());
     0
+}
+
+/// Once, before any window.
+fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+    deckhand_kit::init(cx);
+    deckhand_shell::init(cx);
+    surfaces::init(cx);
+}
+
+/// Opens a window on [`DeckhandApp`]. `start`: what else it needs, before it is first drawn.
+fn open_desk(
+    options: WindowOptions,
+    launch: Launch,
+    setup: Setup,
+    cx: &mut App,
+    start: impl FnOnce(&mut DeckhandApp, &mut Window, &mut Context<DeckhandApp>) + 'static,
+) -> Task<anyhow::Result<(AnyWindowHandle, WeakEntity<DeckhandApp>)>> {
+    let made = Rc::<RefCell<Option<WeakEntity<DeckhandApp>>>>::default();
+    let app = made.clone();
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        let (app, layer) = DeckhandApp::open(launch, setup, window, cx).unwrap_or_else(|why| {
+            eprintln!("Deckhand: its own interface files are broken, install it again: {why:#}");
+            std::process::exit(1);
+        });
+        app.update(cx, |app, cx| start(app, window, cx));
+        *made.borrow_mut() = Some(app.downgrade());
+        layer
+    });
+    cx.spawn(async move |_| {
+        let (window, _) = opening.await?;
+        Ok((window, app.take().expect("the window was built")))
+    })
 }
 
 /// Runs the interactive GPUI window attached to live `deckhand-core-serve`.
@@ -709,44 +1183,53 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         eprintln!("Deckhand: {note}");
     }
     let launch = Launch::from_args(app_args);
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx: &mut App| {
-        gpui_kit::init(cx);
-        surfaces::init(cx);
+    gpui_kit::application().with_assets(DeckhandAssets).run(move |cx: &mut App| {
+        init(cx);
+        let (defaults_dir, follow) = host::defaults_dir();
+        let data_dir = user_data_dir();
+        let user_dir = data_dir.as_ref().map(|dir| dir.join("ui"));
+        if let Some(user) = &user_dir
+            && let Err(why) = deckhand_shell::install_guides(&defaults_dir, user)
+        {
+            eprintln!("Deckhand: the guide for changing the window was not written: {why}");
+        }
+        let watch = if follow { Watch::Everything } else { Watch::UserFiles };
+        let setup = Setup { shell: ShellOptions { defaults_dir, user_dir, watch }, data_dir };
 
-        let bounds = Bounds::centered(None, size(px(SHOT_WIDTH_PX), px(SHOT_HEIGHT_PX)), cx);
-        let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: true, show: true, ..Default::default() };
+        let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
+        let opts =
+            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))), focus: true, show: true, ..Default::default() };
 
         #[cfg(unix)]
         let queue = BridgeQueue::new();
         #[cfg(unix)]
         quit_with_last_window(queue.clone(), cx);
-        let opening = gpui_kit::open_window(opts, cx, |window, cx| {
-            cx.new(|cx| {
-                let mut app = DeckhandApp::new(launch, window, cx);
-                app.start_surfaces(SurfacesOptions::of_this_user((DISPLAY_FPS, window.scale_factor()), (SHOT_WIDTH_PX, SHOT_HEIGHT_PX)), window, cx);
-                app
-            })
+        let opening = open_desk(opts, launch, setup, cx, |app, window, cx| {
+            app.start_surfaces(SurfacesOptions::of_this_user((DISPLAY_FPS, window.scale_factor()), WINDOW_SIZE), window, cx);
+            app.start_menus(cx);
         });
         cx.spawn(async move |cx| {
-            let view = match opening.await {
-                Ok((_window, view)) => view,
+            let (window, app) = match opening.await {
+                Ok(opened) => opened,
                 Err(err) => {
                     eprintln!("Deckhand: cannot open a window: {err:#}");
                     cx.update(|cx| cx.quit());
                     return;
                 }
             };
-            let weak = view.downgrade();
-            drop(view); // the window's own: it goes when the window closes
             #[cfg(unix)]
             {
+                #[cfg(feature = "test-hooks")]
+                cx.update(|cx| crate::script_host::start(&Env::process(TEST_HOOKS), window, app.clone(), queue.clone(), cx));
+                #[cfg(not(feature = "test-hooks"))]
+                let _ = window;
                 if let Err(err) = spawn_core_bridge(queue.clone(), CoreDial { gui }) {
                     queue.push(BridgeEvent::Disconnected(format!("cannot start the core link: {err}")));
                 }
-                follow_bridge(queue, weak, cx).await;
+                follow_bridge(queue, app, cx).await;
             }
             #[cfg(not(unix))]
-            let _ = (weak, gui);
+            let _ = (window, app, gui);
         })
         .detach();
     });
@@ -765,32 +1248,38 @@ fn quit_with_last_window(queue: Arc<BridgeQueue>, cx: &mut App) {
     .detach();
 }
 
-/// Hands the bridge's events to the view until the bridge ends or the view is gone.
+/// Hands the bridge's events to the app until the bridge ends or the window is gone.
 #[cfg(unix)]
-async fn follow_bridge(queue: Arc<BridgeQueue>, view: WeakEntity<DeckhandApp>, cx: &mut AsyncApp) {
+async fn follow_bridge(queue: Arc<BridgeQueue>, app: WeakEntity<DeckhandApp>, cx: &mut AsyncApp) {
     while let Some(ev) = queue.next().await {
-        let alive = view.update(cx, |v, cx| match ev {
-            BridgeEvent::Connected(info, transport) => v.on_connected(info, transport, cx),
-            BridgeEvent::Frames(frames) => v.on_frames(frames, cx),
-            BridgeEvent::Reconnecting(why) => v.on_reconnecting(why, cx),
-            BridgeEvent::Disconnected(why) => v.on_disconnected(why, cx),
-        });
-        if alive.is_err() {
+        if app.update(cx, |app, cx| app.on_bridge(ev, cx)).is_err() {
             queue.close();
             return;
         }
     }
 }
 
-/// Runs `deckhand shot [--attach] [OUT.png]`: renders the GPUI view through GPUI's offscreen GPU
-/// renderer (`render_to_image` — no screen recording permission required), writes a PNG, and exits.
-/// Its numbers come over the control socket when DECKHAND_SOCKET and DECKHAND_TOKEN are set
+/// Runs `deckhand shot`: renders the window through GPUI's offscreen GPU renderer
+/// (`render_to_image` — no screen recording permission required), writes a PNG, and exits. With
+/// `--panel` it is the shipped shell alone, with nothing of the core's or the user's. Without, its
+/// numbers come over the control socket when DECKHAND_SOCKET and DECKHAND_TOKEN are set
 /// (populate_shot).
-pub fn run_shot(out: Option<String>, attach: bool, gui: bool) -> i32 {
-    let out_path = PathBuf::from(out.unwrap_or_else(|| DEFAULT_SHOT_PATH.to_string()));
-    match capture_shot(&out_path, attach, gui) {
+pub fn run_shot(args: &ShotArgs, gui: bool) -> i32 {
+    let out = PathBuf::from(args.out.as_deref().unwrap_or(DEFAULT_SHOT_PATH));
+    let shell = ShellOptions { defaults_dir: host::defaults_dir().0, user_dir: user_data_dir().map(|dir| dir.join("ui")).filter(|dir| args.panel.is_none() && dir.is_dir()), watch: Watch::Nothing };
+    let shot = draw_shot(args, shell, |cx, app| {
+        #[cfg(unix)]
+        if args.panel.is_none() {
+            let env = Env::process(TEST_HOOKS);
+            let target = deckhand_core_client::ctl::ctl_target(|k| env.get(k));
+            populate_shot(cx, app, args.attach, target, || dial_core(DialHow::Initial, SHOT_CONNECT_WAIT, gui));
+        }
+        #[cfg(not(unix))]
+        let _ = (cx, app, gui);
+    });
+    match shot.and_then(|(image, snap)| save_shot(&image, &out).map(|()| (image.width(), image.height(), snap))) {
         Ok((w, h, snap)) => {
-            println!("deckhand shot: {} ({w}x{h}, fulls={}, rev={}, workspaces={}, sessions={})", out_path.display(), snap.fulls, snap.rev, snap.workspace_count, snap.session_count);
+            println!("deckhand shot: {} ({w}x{h}, fulls={}, rev={}, workspaces={}, sessions={})", out.display(), snap.fulls, snap.rev, snap.workspace_count, snap.session_count);
             0
         }
         Err(err) => {
@@ -800,56 +1289,91 @@ pub fn run_shot(out: Option<String>, attach: bool, gui: bool) -> i32 {
     }
 }
 
-pub(crate) fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
-    use std::future::Future as _;
-    let mut task = std::pin::pin!(task);
-    match task.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
-        std::task::Poll::Ready(v) => v,
-        std::task::Poll::Pending => panic!("headless GPUI task did not resolve after run_until_parked"),
-    }
-}
-
-fn capture_shot(out_path: &Path, attach: bool, gui: bool) -> anyhow::Result<(u32, u32, CoreSnapshot)> {
-    let mut cx = HeadlessAppContext::with_platform(gpui_kit::platform::current_platform(true).text_system(), Arc::new(gpui_kit::assets::Assets), gpui_kit::platform::current_headless_renderer);
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
-    });
-
-    let opening = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Default::default(), size: size(px(SHOT_WIDTH_PX), px(SHOT_HEIGHT_PX)) })),
-                focus: false,
-                show: false,
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| DeckhandApp::new(Launch::None, window, cx)),
-        )
-    });
-    cx.run_until_parked();
-    let (handle, view) = ready(opening)?;
-
-    #[cfg(unix)]
-    {
-        let env = Env::process(TEST_HOOKS);
-        let target = deckhand_core_client::ctl::ctl_target(|k| env.get(k));
-        populate_shot(&mut cx, &view, attach, target, || dial_core(DialHow::Initial, SHOT_CONNECT_WAIT, gui));
-    }
-    #[cfg(not(unix))]
-    let _ = (attach, gui);
-
-    cx.run_until_parked();
-    let img = cx.capture_screenshot(handle)?;
-    if let Some(parent) = out_path.parent()
+fn save_shot(image: &image::RgbaImage, out: &Path) -> anyhow::Result<()> {
+    if let Some(parent) = out.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
-    img.save(out_path)?;
-    let snap = cx.read_entity(&view, |v, _| v.snapshot.clone());
-    Ok((img.width(), img.height(), snap))
+    Ok(image.save(out)?)
+}
+
+pub(crate) fn ready<T: 'static>(task: Task<T>) -> T {
+    let mut task = std::pin::pin!(task);
+    match task.as_mut().poll(&mut std::task::Context::from_waker(Waker::noop())) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("headless GPUI task did not resolve after run_until_parked"),
+    }
+}
+
+/// The window off screen, once it settled. `fill`: what is in it.
+fn draw_shot(args: &ShotArgs, shell: ShellOptions, fill: impl FnOnce(&mut HeadlessAppContext, &Entity<DeckhandApp>)) -> anyhow::Result<(image::RgbaImage, CoreSnapshot)> {
+    #[cfg(target_os = "macos")]
+    let text = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    #[cfg(not(target_os = "macos"))]
+    let text = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
+    cx.update(init);
+    let (width, height) = args.size.unwrap_or(if args.panel.is_some() { PANEL_SHOT_SIZE } else { SHOT_SIZE });
+    let bounds = Bounds { origin: Default::default(), size: size(px(width as f32), px(height as f32)) };
+    let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
+    let opening = cx.update(|cx| open_desk(options, Launch::None, Setup { shell, data_dir: None }, cx, |_, _, _| {}));
+    cx.run_until_parked();
+    let (window, app) = ready(opening)?;
+    let app = app.upgrade().ok_or_else(|| anyhow::anyhow!("the window closed"))?;
+    fill(&mut cx, &app);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            if let Some(panel) = &args.panel {
+                app.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter([(panel.clone(), true.into())]), cx));
+            }
+            if args.theme.is_some() || args.dark.is_some() {
+                // as if the user had just picked it: the panels say so too
+                let mut settings = app.shell.read(cx).views().get("settings").map_or_else(|| json!({}), |view| view.value.clone());
+                let now = cx.global::<ActiveTheme>();
+                settings["theme"] = args.theme.unwrap_or(&now.theme.name).into();
+                settings["appearance"] = if args.dark.unwrap_or(now.appearance == ThemeAppearance::Dark) { "dark" } else { "light" }.into();
+                app.on_views(false, &json!({ "type": "view.delta", "rev": app.snapshot.rev, "views": { "settings": settings } }).to_string(), cx);
+            }
+        });
+    });
+    let mut image = None;
+    for _ in 0..SHOT_FRAMES {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+        let now = Some(cx.capture_screenshot(window)?);
+        if std::mem::replace(&mut image, now) == image {
+            break;
+        }
+    }
+    if let Some(panel) = &args.panel {
+        panel_drawn(&cx.read_entity(&app, |app, cx| app.shell.read(cx).state()), panel)?;
+    }
+    let snap = cx.read_entity(&app, |app, _| app.snapshot.clone());
+    Ok((image.expect("drawn at least once"), snap))
+}
+
+/// Whether there is such a panel (by its name, or its slot's) and it is right.
+fn panel_drawn(state: &Value, name: &str) -> anyhow::Result<()> {
+    let panels = state["panels"].as_object().into_iter().flatten().filter(|(own, panel)| *own == name || panel["slot"] == name);
+    let mut found = false;
+    for (own, panel) in panels {
+        found = true;
+        let problem = |prefix: &str| {
+            let file = format!("{prefix}panels/{own}");
+            let in_it = |name: &str| name.strip_prefix(&file).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+            state["problems"].as_object()?.iter().find(|(name, _)| in_it(name))?.1.as_str()
+        };
+        if let Some(why) = panel["error"].as_str().or_else(|| problem("defaults/")).or_else(|| problem("")) {
+            anyhow::bail!("the panel {own}: {why}");
+        }
+    }
+    anyhow::ensure!(found, "there is no panel {name}");
+    Ok(())
 }
 
 /// The shot's numbers, synchronously (bounded). The core has one window link and the newest wins:
@@ -871,9 +1395,8 @@ fn populate_shot(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, attach
     };
     cx.update(|cx| {
         view.update(cx, |v, cx| {
-            v.connection = ConnectionState::Detached(source);
             v.snapshot = snapshot.unwrap_or_default();
-            cx.notify();
+            v.set_connection(ConnectionState::Detached(source), cx);
         });
     });
 }
@@ -916,7 +1439,7 @@ fn attach_shot(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, dialled:
                 let has_full = cx.update(|cx| {
                     view.update(cx, |v, cx| {
                         v.on_frames(batch, cx);
-                        v.view_store.fulls() > 0
+                        v.snapshot.fulls > 0
                     })
                 });
                 if has_full {
@@ -978,7 +1501,7 @@ fn dial_core(how: DialHow, start_wait: Duration, gui: bool) -> Result<Link, Dial
 }
 
 #[cfg(unix)]
-enum BridgeEvent {
+pub enum BridgeEvent {
     Connected(CoreInfo, Arc<Transport>),
     Frames(Vec<OwnedFrame>),
     Reconnecting(String),
@@ -1026,7 +1549,7 @@ impl QueueState {
 /// the bridge (so the link's own backpressure holds), and the UI is woken only through its Waker.
 #[cfg(unix)]
 #[derive(Default)]
-struct BridgeQueue {
+pub struct BridgeQueue {
     st: Mutex<QueueState>,
     /// room came, or the queue closed
     changed: Condvar,
@@ -1086,7 +1609,7 @@ impl BridgeQueue {
     }
 
     /// The owner is done: the link closes, and whatever the bridge waits for ends.
-    fn close(&self) {
+    pub fn close(&self) {
         self.finish();
         let transport = self.lock().transport.take();
         if let Some(t) = transport {
@@ -1103,6 +1626,17 @@ impl BridgeQueue {
         let _ = self.changed.wait_timeout_while(self.lock(), d, |st| !st.closed);
     }
 
+    /// What is queued, without waiting.
+    pub fn try_next(&self) -> Option<BridgeEvent> {
+        let mut st = self.lock();
+        let ev = st.events.pop_front()?;
+        st.bytes -= ev.bytes();
+        st.check();
+        drop(st);
+        self.changed.notify_all();
+        Some(ev)
+    }
+
     fn next(self: &Arc<Self>) -> BridgeNext {
         BridgeNext(self.clone())
     }
@@ -1116,13 +1650,13 @@ impl Future for BridgeNext {
     type Output = Option<BridgeEvent>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
-        let mut st = self.0.lock();
-        if let Some(ev) = st.events.pop_front() {
-            st.bytes -= ev.bytes();
-            st.check();
-            drop(st);
-            self.0.changed.notify_all();
+        if let Some(ev) = self.0.try_next() {
             return Poll::Ready(Some(ev));
+        }
+        let mut st = self.0.lock();
+        if !st.events.is_empty() {
+            cx.waker().wake_by_ref(); // it came in between
+            return Poll::Pending;
         }
         if st.closed {
             return Poll::Ready(None);
@@ -1384,11 +1918,33 @@ mod tests {
     }
 
     #[test]
-    fn check_subcommand_reports_gpui_fast_backend() {
+    fn check_reads_the_apps_files_and_the_users() {
         const {
             assert!(gpui_kit::GPUI_FAST, "W0-C locks gpui-fast backend");
         }
-        assert_eq!(run_check(), 0);
+        let defaults = host::defaults_dir().0;
+        let checked = |user: Option<&Path>| {
+            let mut errors = Vec::new();
+            (check_files(&defaults, user, &mut errors), String::from_utf8(errors).unwrap())
+        };
+        assert_eq!(checked(None), (0, String::new()));
+        let user = tempfile::tempdir().unwrap();
+        fixture_panel(user.path(), "mine", "kit_gallery", "div()");
+        assert_eq!(checked(Some(user.path())), (0, String::new()));
+        std::fs::write(user.path().join("panels/mine/main.js"), "export default class {").unwrap();
+        let (status, errors) = checked(Some(user.path()));
+        assert!(status == 1 && errors.contains("panels/mine"), "{status}: {errors}");
+    }
+
+    /// A panel in the user's folder that draws `body`.
+    pub(super) fn fixture_panel(user: &Path, name: &str, slot: &str, body: &str) {
+        let dir = user.join("panels").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("panel.json"), json!({ "slot": slot }).to_string()).unwrap();
+        let main = format!(
+            "import {{ View, div }} from \"gpui-kit\";\nimport * as ui from \"deckhand-ui\";\nimport * as deckhand from \"deckhand\";\nexport default class extends View {{\n  render(cx) {{ return {body}; }}\n}}\n"
+        );
+        std::fs::write(dir.join("main.js"), main).unwrap();
     }
 
     #[test]
@@ -1459,7 +2015,7 @@ mod link_tests {
     use deckhand_wire::skew::Skew;
     use deckhand_wire::transport::Options;
     use deckhand_wire::trust::Peer;
-    use gpui_kit::{AnyWindowHandle, NoopTextSystem, WindowVisibility};
+    use gpui_kit::{InputEvent as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoopTextSystem, WindowVisibility};
 
     use super::tests::state_json;
     use super::*;
@@ -1696,16 +2252,22 @@ mod link_tests {
     // ---- the window ----
 
     fn open_app(launch: Launch) -> (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>) {
-        let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
-        cx.update(gpui_kit::init);
+        open_app_with(launch, None, (300.0, 200.0))
+    }
+
+    /// `user`: the user's own UI files.
+    fn open_app_with(launch: Launch, user: Option<&Path>, (width, height): (f32, f32)) -> (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>) {
+        let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets));
+        cx.update(init);
         let opening = cx.update(|cx| {
-            let bounds = Bounds { origin: Default::default(), size: size(px(300.0), px(200.0)) };
+            let bounds = Bounds { origin: Default::default(), size: size(px(width), px(height)) };
             let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
-            gpui_kit::open_window(opts, cx, |window, cx| cx.new(|cx| DeckhandApp::new(launch, window, cx)))
+            let shell = ShellOptions { defaults_dir: host::defaults_dir().0, user_dir: user.map(Path::to_owned), watch: Watch::Nothing };
+            open_desk(opts, launch, Setup { shell, data_dir: None }, cx, |_, _, _| {})
         });
         cx.run_until_parked();
         let (handle, view) = ready(opening).unwrap();
-        (cx, handle, view)
+        (cx, handle, view.upgrade().unwrap())
     }
 
     /// Both ends of the app's link.
@@ -1821,41 +2383,40 @@ mod link_tests {
     // window is hidden; the next link asks for everything again.
     #[test]
     fn the_active_tab_is_on_screen() {
-        let (mut cx, handle, view) = open_app(Launch::None);
-        let dir = tempfile::tempdir().unwrap();
-        let options = crate::surfaces::tests::options(dir.path());
-        cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.start_surfaces(options, window, cx))).unwrap();
+        let user = tempfile::tempdir().unwrap();
+        super::tests::fixture_panel(user.path(), "panes", "work", "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))");
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         let link = AppLink::connect(&mut cx, &view);
         let types = |sent: &[Value]| sent.iter().map(|m| m["type"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(types(&link.sent()), ["window.facts", "state.subscribe"]);
+        assert_eq!(types(&link.sent()), ["window.facts", "window.command", "state.subscribe"]);
         let state = |active: u64| {
             let sessions = json!({"open_sessions": [{"id": 1, "active_tab": active}], "current_session": 1});
             json!({"type": "state.full", "state": {"sessions": sessions, "tabs:1": [{"id": 7, "kind": {"shell_tab": {}}}, {"id": 8, "kind": {"pi_tab": {}}}]}}).to_string()
         };
         let attaches = |cx: &mut HeadlessAppContext, link: &AppLink| {
-            cx.run_until_parked();
+            draw(cx, handle);
+            draw(cx, handle);
             link.sent().iter().filter(|m| m["type"] == "term.attach").map(|m| m["tab_id"].as_u64().unwrap()).collect::<Vec<_>>()
         };
         hear(&mut cx, &view, &[&state(7)]);
         assert_eq!(attaches(&mut cx, &link), [7]);
         hear(&mut cx, &view, &[&state(8)]);
         assert_eq!(attaches(&mut cx, &link), [8]);
-        let surfaces = cx.read_entity(&view, |v, _| {
-            assert!(v.shown == 8 && v.pane.is_some());
-            v.surfaces.clone().unwrap()
-        });
+        let shown = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, _| [7, 8].map(|tab| v.places.as_ref().unwrap().has(tab)));
+        assert_eq!(shown(&cx), [false, true]);
         assert!(cx.update_window(handle, |_, window, cx| surfaces.read(cx).focus_handle(8, cx).unwrap().is_focused(window)).unwrap());
 
         cx.simulate_window_visibility_change(handle, WindowVisibility::Hidden);
-        assert_eq!(cx.read_entity(&view, |v, _| (v.shown, v.pane.is_some())), (0, false));
+        assert_eq!(shown(&cx), [false, false]);
         cx.simulate_window_visibility_change(handle, WindowVisibility::Visible);
-        assert_eq!(cx.read_entity(&view, |v, _| (v.shown, v.pane.is_some())), (8, true));
+        assert_eq!(shown(&cx), [false, true]);
 
         cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
         let link = AppLink::connect(&mut cx, &view);
         let sent = types(&link.sent());
-        assert_eq!(sent[..2], ["window.facts", "state.subscribe"], "{sent:?}");
-        assert!(sent[2..].iter().all(|t| t == "term.attach") && sent.len() > 2, "{sent:?}");
+        assert_eq!(sent[..3], ["window.facts", "window.command", "state.subscribe"], "{sent:?}");
+        assert!(sent[3..].iter().all(|t| t == "term.attach") && sent.len() > 3, "{sent:?}");
         hear(&mut cx, &view, &[r#"{"type":"tab_host.call","id":"h1","command":{}}"#]);
         assert_eq!(types(&link.sent()), ["finished"], "unreadable, and answered");
     }
@@ -1966,7 +2527,361 @@ mod link_tests {
         assert_eq!(cx.read_entity(&view, |v, _| v.launch.clone()), Launch::None);
     }
 
+    // ---- the prompts, the reset, what a panel is from ----
+
+    const PARKED: &str = r#"{"id":3,"token":"tok3","class":"delete","summary":"Close session?","command":{"type":"close_session","session":5}}"#;
+
+    fn parked(kind: &str, confirmations: &[&str]) -> String {
+        let sections = if kind == "state.full" { "state" } else { "sections" };
+        format!(r#"{{"type":"{kind}","{sections}":{{"confirmations":{{"pending_confirmations":[{}]}}}}}}"#, confirmations.join(","))
+    }
+
+    fn draw(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        cx.run_until_parked();
+    }
+
+    fn with_surfaces(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, view: &Entity<DeckhandApp>) -> (Entity<Surfaces>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::surfaces::tests::options(dir.path());
+        let surfaces = cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |v, cx| {
+                v.start_surfaces(options, window, cx);
+                v.surfaces.clone().unwrap()
+            })
+        });
+        (surfaces.unwrap(), dir)
+    }
+
+    fn layer(cx: &HeadlessAppContext, view: &Entity<DeckhandApp>) -> Entity<ProtectedHostLayer> {
+        cx.read_entity(view, |v, _| v.layer.upgrade().unwrap())
+    }
+
+    /// The user reads the prompt on screen, then clicks one of its buttons.
+    fn answer(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, view: &Entity<DeckhandApp>, choice: Choice) {
+        draw(cx, handle);
+        cx.advance_clock(crate::protected::ARM_DELAY);
+        draw(cx, handle);
+        let layer = layer(cx, view);
+        let position = cx.read_entity(&layer, |l, _| l.button_center(choice)).expect("a prompt with this button is on screen");
+        for event in [
+            MouseMoveEvent { position, ..Default::default() }.to_platform_input(),
+            MouseDownEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }.to_platform_input(),
+            MouseUpEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }.to_platform_input(),
+        ] {
+            let _ = cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx));
+            let _ = cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx));
+        }
+        cx.run_until_parked();
+    }
+
+    fn prompt(cx: &HeadlessAppContext, view: &Entity<DeckhandApp>) -> Option<PromptKey> {
+        cx.read_entity(&layer(cx, view), |l, _| l.current().map(Prompt::key))
+    }
+
+    // What the core parks is asked over everything, and no page gets input meanwhile. An approval is
+    // the very command with its token; anything else never approves.
+    #[test]
+    fn a_parked_confirmation_is_asked_and_answered() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let link = AppLink::connect(&mut cx, &view);
+        let covered = |cx: &HeadlessAppContext| cx.read_entity(&surfaces, |s, _| s.is_covered());
+        let ask = |cx: &mut HeadlessAppContext, message: &str| {
+            hear(cx, &view, &[message]);
+            draw(cx, handle);
+        };
+        assert!(prompt(&cx, &view).is_none() && !covered(&cx));
+
+        ask(&mut cx, &parked("state.full", &[PARKED]));
+        assert_eq!((prompt(&cx, &view), covered(&cx)), (Some(PromptKey::Confirmation(3)), true));
+        link.sent();
+        answer(&mut cx, handle, &view, Choice::Approve);
+        assert_eq!(commands(&link.sent()), [json!({"type": "close_session", "session": 5, "confirm": "tok3"})]);
+        assert!(prompt(&cx, &view).is_none() && !covered(&cx), "answered");
+        ask(&mut cx, &parked("state.delta", &[PARKED]));
+        assert!(prompt(&cx, &view).is_none(), "the core still lists it: not asked twice");
+
+        let other = PARKED.replace("\"id\":3", "\"id\":4").replace("tok3", "tok4");
+        ask(&mut cx, &parked("state.delta", &[&other]));
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        let sent = commands(&link.sent());
+        assert!(matches!(&sent[..], [one] if one["type"] == "cancel_confirmation" && one["id"] == 4), "{sent:?}");
+
+        // a row that did not come whole cannot be approved, and stays
+        ask(&mut cx, &parked("state.delta", &[r#"{"id":5,"class":"delete","summary":"What?"}"#]));
+        answer(&mut cx, handle, &view, Choice::Approve);
+        assert!(commands(&link.sent()).is_empty());
+        assert_eq!(prompt(&cx, &view), Some(PromptKey::Confirmation(5)), "asked again");
+
+        // another section's delta says nothing of it; its own, and the link's end, take it away
+        ask(&mut cx, r#"{"type":"state.delta","sections":{"projects":{"projects":[]}}}"#);
+        assert!(covered(&cx));
+        ask(&mut cx, &parked("state.delta", &[]));
+        assert!(prompt(&cx, &view).is_none() && !covered(&cx));
+        ask(&mut cx, &parked("state.delta", &[&PARKED.replace("\"id\":3", "\"id\":6")]));
+        assert!(covered(&cx));
+        cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+        draw(&mut cx, handle);
+        assert!(prompt(&cx, &view).is_none() && !covered(&cx));
+    }
+
+    #[test]
+    fn a_mod_that_waits_is_reviewed_by_its_hash() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let link = AppLink::connect(&mut cx, &view);
+        let atlas = |kind: &str, rev: u64, hash: &str| {
+            let one = json!({"id": "tidy", "name": "Tidy", "version": "1.2", "hash": hash, "approved_hash": "", "waiting_approval": true, "caps": ["display"], "pending_caps": ["display", "exec"]});
+            json!({"type": kind, "rev": rev, "views": {"atlas": {"mods": {"items": [one]}}}}).to_string()
+        };
+        let (one, two) = ("ab".repeat(32), "cd".repeat(32));
+        hear(&mut cx, &view, &[&atlas("view.full", 1, &one)]);
+        draw(&mut cx, handle);
+        assert_eq!(prompt(&cx, &view), Some(PromptKey::ModReview("tidy".into())));
+        link.sent();
+        answer(&mut cx, handle, &view, Choice::Approve);
+        let sent = commands(&link.sent());
+        assert!(matches!(&sent[..], [approved] if approved["hash"] == one.as_str() && approved["id"] == "tidy"), "{sent:?}");
+        hear(&mut cx, &view, &[&atlas("view.delta", 2, &one)]);
+        draw(&mut cx, handle);
+        assert!(prompt(&cx, &view).is_none(), "this version was answered");
+        hear(&mut cx, &view, &[&atlas("view.delta", 3, &two)]);
+        draw(&mut cx, handle);
+        assert!(prompt(&cx, &view).is_some(), "another version is another question");
+    }
+
+    #[test]
+    fn dialogs_and_the_gallery_cover_the_pages() {
+        let (mut cx, handle, view) = open_app(Launch::None);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let covered = |cx: &mut HeadlessAppContext| {
+            draw(cx, handle);
+            cx.read_entity(&surfaces, |s, _| s.is_covered())
+        };
+        assert!(!covered(&mut cx));
+        let overlays = cx.read_entity(&view, |v, cx| v.shell.read(cx).overlays().clone());
+        let id = cx.update_window(handle, |_, window, cx| overlays.update(cx, |o, cx| o.open(deckhand_kit::OverlayKind::Palette, window, cx))).unwrap();
+        assert!(covered(&mut cx));
+        cx.update_window(handle, |_, window, cx| overlays.update(cx, |o, cx| o.request_close(id, window, cx))).unwrap();
+        assert!(!covered(&mut cx));
+
+        let gallery = |cx: &mut HeadlessAppContext| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), cx)));
+        gallery(&mut cx);
+        assert!(covered(&mut cx));
+        gallery(&mut cx);
+        assert!(!covered(&mut cx));
+    }
+
+    // Over whatever the user's files did, the chord brings the app's own UI back.
+    #[test]
+    fn the_chord_resets_to_the_shipped_ui() {
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(user.path().join("keys.json"), r#"{"palette":"cmd-y"}"#).unwrap();
+        super::tests::fixture_panel(user.path(), "mine", "sidebar", "div().child('mine')");
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        cx.update(|cx| view.update(cx, |v, cx| v.start_menus(cx)));
+        hear(&mut cx, &view, &[r#"{"type":"view.full","rev":1,"views":{"status":{"left_open":true,"left_width":200},"desk":{"left_open":true,"left_width":200}}}"#]);
+        draw(&mut cx, handle);
+        draw(&mut cx, handle);
+
+        // the panel's place, badged as the user's own
+        let labels = cx.read_entity(&layer(&cx, &view), |l, _| l.origin_labels().to_vec());
+        assert!(matches!(&labels[..], [OriginLabel { origin: Origin::UserOverride, panel }] if panel.size.width > px(0.0)), "{labels:?}");
+
+        let palette = || deckhand_kit::action("palette").unwrap();
+        let shortcut = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, cx| v.shell.read(cx).keys().shortcut(palette()).map(|k| k.to_string()));
+        let bound = |cx: &mut HeadlessAppContext, keys: &'static str| {
+            let typed = [gpui_kit::Keystroke::parse(keys).unwrap()];
+            cx.update(|cx| {
+                let keymap = cx.key_bindings();
+                let (found, _) = keymap.borrow().bindings_for_input(&typed, &[]);
+                found.iter().any(|b| b.action().partial_eq(&menubar::RunAction::new("palette").unwrap()))
+            })
+        };
+        assert_eq!(shortcut(&cx).as_deref(), Some("cmd-y"));
+        assert!(bound(&mut cx, "cmd-y") && !bound(&mut cx, "cmd-k"));
+        cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), cx)));
+
+        let keystroke = gpui_kit::Keystroke::parse("ctrl-alt-shift-escape").unwrap();
+        cx.update_window(handle, |_, window, cx| window.dispatch_event(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }.to_platform_input(), cx)).unwrap();
+        draw(&mut cx, handle);
+        assert_eq!(shortcut(&cx).as_deref(), Some("cmd-k"));
+        assert!(bound(&mut cx, "cmd-k") && !bound(&mut cx, "cmd-y"), "the menus' keys follow");
+        cx.read_entity(&view, |v, cx| assert!(!v.gallery_open(cx)));
+    }
+
+    #[test]
+    fn closing_with_unsaved_text_asks_first() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let may_close = |cx: &mut HeadlessAppContext| cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.may_close(window, cx))).unwrap();
+        assert!(may_close(&mut cx), "nothing to ask");
+        cx.read_entity(&view, |v, _| v.link.set_facts(|f| f.unsaved = vec!["/p/a.rs".into()]));
+        assert!(!may_close(&mut cx));
+        answer(&mut cx, handle, &view, Choice::Cancel);
+        assert!(prompt(&cx, &view).is_none());
+        assert!(!may_close(&mut cx), "it is asked again");
+        answer(&mut cx, handle, &view, Choice::Approve);
+        assert!(cx.update_window(handle, |_, _, _| ()).is_err(), "the window closed");
+    }
+
+    #[test]
+    fn closing_says_once_that_the_sessions_run_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let _link = AppLink::connect(&mut cx, &view);
+        cx.update(|cx| view.update(cx, |v, _| v.data_dir = Some(dir.path().into())));
+        assert!(!cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.may_close(window, cx))).unwrap());
+        answer(&mut cx, handle, &view, Choice::Approve);
+        assert!(cx.update_window(handle, |_, _, _| ()).is_err());
+        assert!(dir.path().join(QUIT_NOTICE_FILE).exists());
+
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let _link = AppLink::connect(&mut cx, &view);
+        cx.update(|cx| view.update(cx, |v, _| v.data_dir = Some(dir.path().into())));
+        assert!(cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.may_close(window, cx))).unwrap(), "said already");
+    }
+
+    // A scene script's whole run in this window: its steps reach the core and the panels as the user's
+    // do, and the core goes with it.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_script_plays_in_the_window() {
+        let user = tempfile::tempdir().unwrap();
+        super::tests::fixture_panel(user.path(), "mine", "work", "ui.Button.new('go').label('Go').on_click(() => deckhand.command({ type: 'mark_all_read' }))");
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let (window, core) = UnixStream::pair().unwrap();
+        let mut only = Some(link_over(window));
+        let core = std::thread::spawn(move || {
+            let core = link_over(core).transport;
+            let say = |message: Value| core.send_json(&message.to_string()).unwrap();
+            say(json!({"type": "view.full", "rev": 1, "views": {"status": {"left_open": false}}}));
+            let mut asked = Vec::new();
+            loop {
+                let frame = core.recv_timeout(Duration::from_secs(20)).unwrap().expect("the script goes on");
+                let message: Value = serde_json::from_slice(&frame.payload).unwrap();
+                if message["type"] != "command" {
+                    continue;
+                }
+                let command = &message["command"];
+                let result = match command["type"].as_str().unwrap() {
+                    "get_state" => json!({"ok": true, "data": {"current_session": 4, "asked": asked.len()}}),
+                    "rescan" => json!({"ok": true, "pending": true}),
+                    "quit" if command.get("confirm").is_none() => json!({"ok": false, "error": "confirm", "needs_confirmation": {"token": "t", "summary": "Quit?"}}),
+                    _ => json!({"ok": true}),
+                };
+                say(json!({"type": "result", "id": message["id"], "request_id": 7, "result": result}));
+                match command["type"].as_str().unwrap() {
+                    "get_state" => continue,
+                    "rescan" => say(json!({"type": "finished", "request_id": 7, "result": {"ok": true, "created_id": 12}})),
+                    _ => {}
+                }
+                asked.push((command.clone(), message["as"].clone()));
+                if command["confirm"] == "t" {
+                    return asked;
+                }
+            }
+        });
+        let queue = BridgeQueue::new();
+        let bridge = spawn_core_bridge(queue.clone(), ScriptedDialer::new(move |_| only.take().ok_or_else(|| dial_error("gone", true)))).unwrap();
+        cx.update(|cx| {
+            let (queue, app) = (queue.clone(), view.downgrade());
+            cx.spawn(async move |cx| follow_bridge(queue, app, cx).await).detach();
+        });
+        let script = "waitstate 5000 current_session 4\ncommand {\"type\":\"rescan\"}\nassert_result pending true\nassert_finished created_id 12\nassert_node go Go\nassert_no_node stop\nclicknode go\nassert_state asked 2\nquit\n";
+        let mut driver = crate::autotest::Driver::new("scene.txt", script);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let over = loop {
+            assert!(Instant::now() < deadline, "the script hangs");
+            draw(&mut cx, handle);
+            match cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view.downgrade(), &queue, "/data", cx)) {
+                crate::autotest::Next::Frame | crate::autotest::Next::At(_) => cx.advance_clock(Duration::from_millis(16)),
+                over => break over,
+            }
+        };
+        assert_eq!(over, crate::autotest::Next::Quit { status: 0, keep_core: false });
+        let script = json!({"kind": "script"});
+        let asked = core.join().unwrap();
+        assert_eq!(
+            asked,
+            [(json!({"type": "rescan"}), script), (json!({"type": "mark_all_read"}), Value::Null), (json!({"type": "quit"}), Value::Null), (json!({"type": "quit", "confirm": "t"}), Value::Null),]
+        );
+        queue.close();
+        join_within(bridge, Duration::from_secs(5));
+    }
+
+    // A long command's end has the core's number for it, not ours: the panel that asked hears it.
+    #[test]
+    fn a_pending_commands_end_finds_its_way() {
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        cx.update(|cx| view.update(cx, |v, cx| v.command(&json!({"type": "rescan"}), After::Nothing, cx)));
+        let id = link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].clone();
+        hear(&mut cx, &view, &[&json!({"type": "result", "id": id, "request_id": 77, "result": {"ok": true, "pending": true}}).to_string()]);
+        cx.read_entity(&view, |v, _| assert_eq!((v.asked.len(), v.running.len()), (1, 1)));
+        hear(&mut cx, &view, &[r#"{"type":"finished","request_id":77,"result":{"ok":false,"error":"no"}}"#]);
+        cx.read_entity(&view, |v, _| assert_eq!((v.asked.len(), v.running.len()), (0, 0)));
+    }
+
+    #[test]
+    fn a_lost_core_is_said_once() {
+        let (mut cx, handle, view) = open_app(Launch::None);
+        let _link = AppLink::connect(&mut cx, &view);
+        for lost in ["first try", "second try"] {
+            cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting(lost.into(), cx)));
+        }
+        let toasts = |cx: &mut HeadlessAppContext| cx.update_window(handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap();
+        assert_eq!(toasts(&mut cx), 1, "not for every try");
+        cx.update(|cx| view.update(cx, |v, cx| v.on_disconnected("given up".into(), cx)));
+        assert_eq!(toasts(&mut cx), 2);
+    }
+
     // ---- shot ----
+
+    fn shot(args: ShotArgs, user: Option<&Path>) -> anyhow::Result<image::RgbaImage> {
+        let shell = ShellOptions { defaults_dir: host::defaults_dir().0, user_dir: user.map(Path::to_owned), watch: Watch::Nothing };
+        draw_shot(&args, shell, |_, _| {}).map(|(image, _)| image)
+    }
+
+    // The look a shot is asked for goes over the core's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_shots_look_is_what_its_panels_are_told() {
+        let shell = ShellOptions { defaults_dir: host::defaults_dir().0, user_dir: None, watch: Watch::Nothing };
+        let args = ShotArgs { theme: Some("warm"), dark: Some(false), ..Default::default() };
+        draw_shot(&args, shell, |cx, app| {
+            hear(cx, app, &[r#"{"type":"view.full","rev":4,"views":{"settings":{"theme":"ghostty","appearance":"dark","term_text_pt":14}}}"#]);
+        })
+        .map(|(_, snap)| assert_eq!((snap.theme.as_str(), snap.rev), ("warm", 4)))
+        .unwrap();
+    }
+
+    // The real text and pixels, with no core, no network and no window on the screen.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_panel_is_drawn_offline() {
+        let user = tempfile::tempdir().unwrap();
+        super::tests::fixture_panel(user.path(), "kit_gallery", "kit_gallery", "ui.Panel.new().child(ui.Button.new('go').label('Deckhand').variant('primary'))");
+        let args = |dark, theme| ShotArgs { panel: Some("kit_gallery".into()), theme: Some(theme), dark: Some(dark), ..Default::default() };
+        let dark = shot(args(true, "deckhand"), Some(user.path())).unwrap();
+        // (two pixels to the point)
+        assert_eq!((dark.width() * PANEL_SHOT_SIZE.1, dark.width() % PANEL_SHOT_SIZE.0), (dark.height() * PANEL_SHOT_SIZE.0, 0), "{}x{}", dark.width(), dark.height());
+        let colors = |image: &image::RgbaImage| image.pixels().map(|p| p.0).collect::<HashSet<_>>().len();
+        assert!(colors(&dark) > 16, "text and a button are drawn: {} colors", colors(&dark));
+        let light = |image: &image::RgbaImage| image.pixels().map(|p| u64::from(p.0[0]) + u64::from(p.0[1]) + u64::from(p.0[2])).sum::<u64>() / u64::from(image.width() * image.height());
+        assert!(light(&dark) < 384 && light(&shot(args(false, "deckhand"), Some(user.path())).unwrap()) > 384);
+        assert_ne!(dark, shot(args(true, "warm"), Some(user.path())).unwrap(), "another theme");
+        let small = shot(ShotArgs { size: Some((400, 320)), ..args(true, "deckhand") }, Some(user.path())).unwrap();
+        assert_eq!(small.width() * 320, small.height() * 400);
+
+        let out = user.path().join("shots/gallery.png");
+        save_shot(&dark, &out).unwrap();
+        assert_eq!(image::open(&out).unwrap().into_rgba8(), dark);
+
+        assert!(shot(ShotArgs { panel: Some("nothing".into()), ..Default::default() }, Some(user.path())).unwrap_err().to_string().contains("no panel nothing"));
+        super::tests::fixture_panel(user.path(), "kit_gallery", "kit_gallery", "nothing.here");
+        assert!(shot(args(true, "deckhand"), Some(user.path())).is_err(), "a panel that throws is no picture of it");
+    }
 
     // The default shot says a control hello and get_state, never the framed hello that makes the
     // core let its window go, and never dials core.sock.

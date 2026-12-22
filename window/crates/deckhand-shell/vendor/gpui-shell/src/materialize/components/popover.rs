@@ -269,7 +269,10 @@ pub(in crate::materialize) fn hover_card(
                 let runtime = runtime.clone();
                 let open = *open;
                 window.defer(cx, move |window, cx| {
-                    dispatch_change(&runtime, callback, open, window, cx);
+                    // DECKHAND: the pointer rested, or a timer ran out: not `dispatch_change`, a press's
+                    if let Some(runtime) = runtime.upgrade() {
+                        runtime.dispatch_change(callback, open, window, cx);
+                    }
                 });
             })
         })

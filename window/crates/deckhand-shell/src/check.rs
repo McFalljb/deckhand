@@ -9,7 +9,7 @@ use crate::{
     provider::{Link, Provider, Sources, own_sources},
     shell::{Shell, check_theme, key_sources},
     surface::{HostApi, SurfaceHost, SurfaceMount},
-    trust::{Request, Trust},
+    trust::{Origin, Request, Trust},
 };
 
 /// What [`Shell::check`] found.
@@ -42,7 +42,7 @@ impl SurfaceHost for Nobody {
 impl HostApi for Nobody {
     fn send(&self, _: u64, _: Request, _: &mut App) {}
 
-    fn run_action(&self, _: &'static deckhand_kit::ActionSpec, _: &mut App) {}
+    fn run_action(&self, _: &'static deckhand_kit::ActionSpec, _: Origin, _: &mut App) {}
 }
 
 impl Shell {

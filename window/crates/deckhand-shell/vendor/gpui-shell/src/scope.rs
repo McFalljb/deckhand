@@ -105,7 +105,7 @@ impl Drop for UserGesture {
 }
 
 /// DECKHAND: held by the dispatch of a press, a key or a control's change, around the scope of its
-/// handler. That scope alone is the gesture's: not one opened inside it (a nested view's `init`), nor
+/// handler, and by none that a script can bring about itself (an action it dispatches, a layer it closes). That scope alone is the gesture's: not one opened inside it (a nested view's `init`), nor
 /// a later one (a timer, the rest of an `async` handler after what it awaited).
 pub(crate) fn user_gesture() -> UserGesture {
     GESTURE_ARMED.with(|armed| armed.set(true));

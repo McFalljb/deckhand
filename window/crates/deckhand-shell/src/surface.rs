@@ -61,8 +61,8 @@ pub trait SurfaceHost {
 pub trait HostApi: SurfaceHost {
     /// Sends `request.command()` to the core. Give its result to [`crate::Shell::reply`] with `id`.
     fn send(&self, id: u64, request: Request, cx: &mut App);
-    /// Runs an action, as its menu item and shortcut do.
-    fn run_action(&self, action: &'static deckhand_kit::ActionSpec, cx: &mut App);
+    /// Runs an action, as its menu item and shortcut do, for a script of `origin`.
+    fn run_action(&self, action: &'static deckhand_kit::ActionSpec, origin: Origin, cx: &mut App);
 }
 
 /// What is marked now. The same key may be drawn in two places, or in a new one before the old one goes.

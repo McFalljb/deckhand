@@ -1750,6 +1750,19 @@ impl ComponentCallback {
             tracing::error!("{context}: {error:#}");
         }
     }
+
+    /// DECKHAND: [`Self::invoke_and_report_with`], as the handler of what the user just did
+    /// ([`crate::in_user_gesture`]): of a press or a key, and never of what a script brought about.
+    pub fn invoke_by_user_and_report_with(
+        &self,
+        context: &str,
+        arguments: &[ComponentCallbackArgument],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let _gesture = crate::scope::user_gesture();
+        self.invoke_and_report_with(context, arguments, window, cx);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

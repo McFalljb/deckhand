@@ -183,6 +183,8 @@ fn what_a_mod_passes_the_window_is_bounded() {
         format!("{huge} return globalThis.__state(div().__id, huge)"),
         format!("{huge} return globalThis.__apply(div().__id, huge, [])"),
         format!("{huge} return globalThis.__unknown(huge)"),
+        format!("{huge} return globalThis.__host_call(huge, 'command')"),
+        format!("{huge} return globalThis.__host_async_call('deckhand_host', huge)"),
         format!("{huge} return globalThis.__table_row(huge, 1)"),
         format!("{huge} return globalThis.__component(huge, 'a', 'b', {{}})"),
         "const half = 'x'.repeat(5 << 20); return globalThis.__component('a', 'b', half, half)".into(),
@@ -215,6 +217,16 @@ fn what_a_mod_passes_the_window_is_bounded() {
     let shown = rig.pane("tidy", "main");
     let asked: u32 = shown.split_once("asked ").unwrap().1.split_once(' ').unwrap().0.parse().unwrap();
     assert!((9..100).contains(&asked), "nine of them are over the budget: {shown}");
+}
+
+/// A function the runtime makes of a mod's strings would keep them where the mod's heap does not count
+/// them: 100 of these are 800 MiB.
+#[test]
+fn nothing_keeps_a_mods_text_outside_its_heap() {
+    let (_, said) = tried(&["const long = 'x'.repeat(4 << 20), natives = Object.getOwnPropertyNames(globalThis).filter((name) => name.startsWith('__host')), kept = [];
+        for (const name of natives) for (let i = 0; i < 100; i++) { try { const made = globalThis[name](long, long); if (typeof made === 'function') kept.push(made); } catch {} }
+        return `${natives.length > 0} ${kept.length}`"]);
+    assert_eq!(said, ["got true 0"]);
 }
 
 #[test]

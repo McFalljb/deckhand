@@ -4336,12 +4336,13 @@ impl ShellRuntime {
     pub(crate) fn dispatch_action(
         self: &Rc<Self>,
         id: CallbackId,
-        action: &str,
+        action: &crate::action::ShellAction, // DECKHAND
         window: &mut Window,
         cx: &mut App,
     ) {
-        let _gesture = scope::user_gesture(); // DECKHAND
-        let action = action.to_owned();
+        // DECKHAND: a script's own dispatch comes here too, whenever it likes
+        let _gesture = (!action.is_by_script()).then(scope::user_gesture);
+        let action = action.id().to_owned();
         self.dispatch_simple_event(id, "action", window, cx, move |ctx| {
             let payload = Object::new(ctx.clone())?;
             payload.set("action", action)?;
@@ -4909,7 +4910,8 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<ComponentCallbackValue> {
-        let _gesture = scope::user_gesture(); // DECKHAND
+        // DECKHAND: no gesture by itself, for a script can bring many of these about (it closes a
+        // dialog): `ComponentCallback::invoke_by_user_and_report_with` is for those that are one
         let entry = self
             .callbacks
             .borrow()

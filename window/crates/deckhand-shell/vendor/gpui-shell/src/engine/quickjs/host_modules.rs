@@ -21,16 +21,13 @@
 //! generated source module — one `export const` per registered function:
 //!
 //! ```js
-//! export const steps = __host_function("release", "steps");
-//! ```
-//!
-//! An asynchronous function gets an arrow instead, because `Promise<'js>`
-//! borrows the context lifetime and so has to be produced by a free function
-//! rather than a bound closure:
-//!
-//! ```js
+//! export const steps = (...args) => __host_call("release", "steps", ...args);
 //! export const fetch_notes = (...args) => __host_async_call("release", "fetch_notes", ...args);
 //! ```
+//!
+//! DECKHAND: both are arrows, so the names are the script's own text. Upstream has a native that makes
+//! a bound function of two strings: any script can call it, and each function it makes keeps copies of
+//! them that are in no script's heap, and so under no limit.
 //!
 //! Two consequences follow from that shape, and both are the point:
 //!
@@ -183,10 +180,7 @@ pub(super) fn bridge_array_len(ctx: &Ctx<'_>, array: &Array<'_>) -> JsResult<usi
 /// declared. The name is in the `__` space the sandbox withholds from scripts.
 pub fn install(ctx: &Ctx<'_>) -> JsResult<()> {
     let globals = ctx.globals();
-    globals.set(
-        "__host_function",
-        Func::from(|module: String, function: String| Binding { module, function }),
-    )?;
+    globals.set("__host_call", Func::from(host_call))?; // DECKHAND
     // A free function rather than a bound closure, and called through an arrow
     // in the generated module rather than returned from one. `Promise<'js>`
     // borrows the context lifetime, and a closure cannot be inferred as
@@ -204,13 +198,8 @@ fn without_gesture<'js>(body: Function<'js>) -> JsResult<Value<'js>> {
 }
 
 /// One asynchronous call, from the arrow the generated module exports.
-fn host_async_call<'js>(
-    ctx: Ctx<'js>,
-    module: String,
-    function: String,
-    arguments: CallArguments, // DECKHAND
-) -> JsResult<Promise<'js>> {
-    let arguments = arguments.0;
+fn host_async_call<'js>(ctx: Ctx<'js>, call: HostCall) -> JsResult<Promise<'js>> {
+    let HostCall { module, function, arguments } = call; // DECKHAND
     // Argument checking happens here, on the main thread and inside the calling
     // script's scope, so a refusal is a thrown `TypeError` at the call site
     // rather than a rejected promise the script has to await to hear about.
@@ -308,7 +297,10 @@ impl Loader for HostModuleLoader {
             .get(module)
             .map_err(|error| js_error::error(ctx, error.message()))?;
 
-        let mut source = String::new();
+        // DECKHAND: taken as the module is loaded, before a script can put another in its place
+        let mut source = String::from(
+            "const { __host_call, __host_async_call } = globalThis;\n",
+        );
         for function in found.function_names() {
             // `function_names` are the keys a host registered from Rust, and a
             // JavaScript identifier is the one shape that can be exported by
@@ -332,7 +324,8 @@ impl Loader for HostModuleLoader {
             } else {
                 writeln!(
                     source,
-                    "export const {function} = __host_function({module:?}, {function:?});"
+                    "export const {function} = (...args) => \
+                     __host_call({module:?}, {function:?}, ...args);" // DECKHAND
                 )
             };
         }
@@ -363,50 +356,33 @@ fn is_identifier(name: &str) -> bool {
         && characters.all(|it| it.is_ascii_alphanumeric() || it == '_' || it == '$')
 }
 
-/// One export, on its way into the generated module.
+/// DECKHAND: one synchronous call, from the arrow the generated module exports.
 ///
-/// It holds names rather than a closure for the same reason the registry does:
-/// the function behind a name is looked up per call, so revoking a module
-/// reaches a script that already imported it.
-struct Binding {
-    module: String,
-    function: String,
-}
-
-impl<'js> IntoJs<'js> for Binding {
-    fn into_js(self, ctx: &Ctx<'js>) -> JsResult<Value<'js>> {
-        let Self { module, function } = self;
-        Func::from(
-            move |ctx: Ctx<'_>, arguments: CallArguments| -> JsResult<Bridged> {
-                let arguments = arguments.0; // DECKHAND
-                // Timed so a script render can be told apart from the host work
-                // inside it: `quotes()` reading a board out of an entity is not
-                // the script describing itself, and charging it to JavaScript
-                // would be a lie in the flattering direction.
-                // Looked up and released before dispatching: a host function
-                // reaches for the ambient `App` itself, and holding it across
-                // the call would be two borrows of one thing.
-                let runtime = scope::current_runtime()
-                    .or_else(|| scope::with_current_app(|cx| ShellRuntime::global(cx)).flatten());
-                let dispatched = match &runtime {
-                    Some(runtime) => runtime
-                        .metrics()
-                        .time_native(|| host_modules::dispatch(&module, &function, &arguments)),
-                    None => host_modules::dispatch(&module, &function, &arguments),
-                };
-                match dispatched {
-                    Ok(value) => Ok(Bridged(value)),
-                    // The registry's messages never name their own function, so
-                    // the call site is named exactly once.
-                    Err(error) => Err(js_error::error(
-                        &ctx,
-                        &format!("`{module}.{function}`: {error}"),
-                    )),
-                }
-            },
-        )
-        .into_js(ctx)
-    }
+/// It is given names rather than a closure for the same reason the registry holds them: the function
+/// behind a name is looked up per call, so revoking a module reaches a script that already imported it.
+/// And they are the call's own: a native function that kept them would hold text no script's heap counts.
+fn host_call<'js>(ctx: Ctx<'js>, call: HostCall) -> JsResult<Value<'js>> {
+    let HostCall { module, function, arguments } = call;
+    // Timed so a script render can be told apart from the host work
+    // inside it: `quotes()` reading a board out of an entity is not
+    // the script describing itself, and charging it to JavaScript
+    // would be a lie in the flattering direction.
+    // Looked up and released before dispatching: a host function
+    // reaches for the ambient `App` itself, and holding it across
+    // the call would be two borrows of one thing.
+    let runtime = scope::current_runtime()
+        .or_else(|| scope::with_current_app(|cx| ShellRuntime::global(cx)).flatten());
+    let dispatched = match &runtime {
+        Some(runtime) => runtime
+            .metrics()
+            .time_native(|| host_modules::dispatch(&module, &function, &arguments)),
+        None => host_modules::dispatch(&module, &function, &arguments),
+    };
+    // The registry's messages never name their own function, so
+    // the call site is named exactly once.
+    let value = dispatched
+        .map_err(|error| js_error::error(&ctx, &format!("`{module}.{function}`: {error}")))?;
+    into_js(&ctx, value)
 }
 
 /// One argument, converted on the way in.
@@ -418,10 +394,14 @@ impl<'js> FromJs<'js> for Argument {
     }
 }
 
-/// DECKHAND: all of a call's arguments, under one budget.
-struct CallArguments(HostArguments);
+/// DECKHAND: a call of a host's function: which, and all of its arguments, under one budget.
+struct HostCall {
+    module: String,
+    function: String,
+    arguments: HostArguments,
+}
 
-impl<'js> FromParam<'js> for CallArguments {
+impl<'js> FromParam<'js> for HostCall {
     fn param_requirement() -> ParamRequirement {
         ParamRequirement::any()
     }
@@ -433,7 +413,11 @@ impl<'js> FromParam<'js> for CallArguments {
         while !params.is_empty() {
             values.push(from_js(&ctx, params.arg(), 0, &mut budget)?);
         }
-        Ok(Self(HostArguments::new(values)))
+        let mut values = values.into_iter();
+        let (Some(HostValue::Str(module)), Some(HostValue::Str(function))) = (values.next(), values.next()) else {
+            return Err(js_error::type_error(&ctx, "a host call names its module and its function"));
+        };
+        Ok(Self { module, function, arguments: HostArguments::new(values) })
     }
 }
 

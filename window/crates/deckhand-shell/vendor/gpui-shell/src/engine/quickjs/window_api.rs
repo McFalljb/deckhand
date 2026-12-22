@@ -162,7 +162,7 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
                 ));
             }
             write(&ctx, "window.dispatch_action()", |window, app| {
-                window.dispatch_action(Box::new(ShellAction::new(action)), app);
+                window.dispatch_action(Box::new(ShellAction::by_script(action)), app); // DECKHAND
             })
         }),
     )?;

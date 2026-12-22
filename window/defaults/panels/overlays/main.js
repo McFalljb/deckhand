@@ -8,6 +8,7 @@ import {
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { HARNESSES, OPENS, canName, defaultHarness, findPlan, installed, isFirstRun, isTab, jump, launch, lineTab, opensFor, paletteItems, projectsOf, quickItems } from "./model.js";
+import { agents, mainFolder } from "./setup.js";
 
 /** A session's name, as the core takes it. */
 const TITLE_MAX = 80;
@@ -35,7 +36,10 @@ const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 const wants = (state, name) => (name === "welcome" ? state.ui.welcome_open === true || isFirstRun(state) : state.ui[name] === true);
 
 /** The settings while nothing that shows them is open: always this one, so no change of them draws. */
-const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefined });
+const NO_SETTINGS = Object.freeze({ harnesses: undefined, last_harness: undefined, home: undefined });
+
+/** The main folder, as the core's registry of settings has it. */
+const homeOf = (settings) => settings.items?.find((one) => one.id === "main_folder")?.value || "";
 
 /** @type {{ text: string, root: string, paths: string[], more: boolean, loading: boolean }} */
 const NOTHING_FOUND = Object.freeze({ text: "", root: "", paths: [], more: false, loading: false });
@@ -87,7 +91,7 @@ export default class Overlays extends View {
 
     // a new session
     this.projects = watch((s) => (s.ui.new_menu_open ? projectsOf(s.workspaces).map((one) => ({ value: String(one.id), label: one.cwd ? `${one.display ?? one.label} · ${one.cwd}` : one.display ?? one.label })) : null), same);
-    this.settings = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? { harnesses: s.settings.harnesses, last_harness: s.settings.last_harness } : NO_SETTINGS), shallow);
+    this.settings = watch((s) => (wants(s, "new_menu_open") || wants(s, "welcome") ? { harnesses: s.settings.harnesses, last_harness: s.settings.last_harness, home: homeOf(s.settings) } : NO_SETTINGS), shallow);
     this.sessions = watch((s) => (wants(s, "new_menu_open") ? s.sessions.open : null)); // request() looks for one to open a tab in
     this.recent = watch((s) => (wants(s, "welcome") ? s.workspaces.recent_folders : null));
     this.project = SelectState.new([]);
@@ -104,6 +108,8 @@ export default class Overlays extends View {
 
     this.welcomeFolder = InputState.new("~/code/project");
     this.welcomeFolder.on("change", (_, cx) => cx.notify());
+    this.mainFolder = InputState.new("~/Deckhand");
+    this.mainFolder.on("change", (_, cx) => cx.notify());
   }
 
   // ---- opening and closing ----
@@ -410,7 +416,31 @@ export default class Overlays extends View {
       .when(!isTab(harness), (form) => form.child(field("Title", Input.new(this.title).label("Title"))).child(field("Prompt", TextArea.new(this.prompt).label("Prompt").height(72), hint("Sent when the agent is ready. Optional."))));
   }
 
-  // ---- the first run ----
+  // ---- the first run, and the setup checklist ----
+
+  send(request) {
+    return send(request);
+  }
+
+  /** Has the core look for the agents again: it does for a focus on its setup, which closing this gives back. */
+  checkAgain() {
+    send({ type: "rescan" });
+    send({ type: "set_focus", widget: "setup" });
+  }
+
+  /** Keeps jobs, memory, Atlas and chats in a folder, which is made if it is not there. Whether it could. */
+  async useMainFolder(path) {
+    const { ok } = await send({ type: "set_home_dir", path, create: true });
+    if (ok) this.mainFolder.set_value("");
+    return ok;
+  }
+
+  /** What was typed and not saved yet: the main folder, then a project. */
+  async finish(home, path) {
+    if (home && !(await this.useMainFolder(home))) return;
+    if (path) await this.addFirst(path);
+    else this.layers.welcome.commit();
+  }
 
   async addFirst(path) {
     if (await this.add(path)) this.layers.welcome.commit();
@@ -423,17 +453,17 @@ export default class Overlays extends View {
 
   welcome() {
     const path = this.welcomeFolder.value().trim();
-    const harnesses = this.settings.value.harnesses ?? [];
+    const home = this.mainFolder.value().trim();
     const recent = (this.recent.value ?? []).filter((one) => one.path && !one.missing).slice(0, 5);
-    const known = new Set(HARNESSES.map(([id]) => id));
-    return FormModal.new(this.layers.welcome, "Welcome to Deckhand")
-      .description("Add a folder you work in, and start an agent in it.")
-      .width(560)
-      .submit_label("Add project")
-      .submit_disabled(path === "")
-      .on_submit(() => void this.addFirst(path))
+    return FormModal.new(this.layers.welcome, "Set up Deckhand")
+      .description("See which agents are here, choose where Deckhand keeps its files, and add a folder you work in.")
+      .width(640)
+      .submit_label(path ? "Add project" : home ? "Use folder" : "Add project")
+      .submit_disabled(path === "" && home === "")
+      .on_submit(() => void this.finish(home, path))
       .on_close((_, cx) => {
         this.welcomeFolder.set_value("");
+        this.mainFolder.set_value("");
         this.closed("welcome");
         cx.notify();
       })
@@ -448,24 +478,13 @@ export default class Overlays extends View {
           )
           .child(Button.new("welcome-dismiss").label("Dismiss").variant("ghost").on_click(() => this.layers.welcome.close())),
       )
-      .child(
-        Section.new("Agents on this Mac")
-          .spacing("xs")
-          .children(
-            harnesses.map((one) =>
-              Row.new()
-                .spacing("sm")
-                .child(Icon.new(known.has(one.id) ? one.id : one.id === "agy" ? "antigravity" : "terminal"))
-                .child(Text.new(one.name || one.id).flex_1())
-                .child(StatusPill.new(...installed(one))),
-            ),
-          )
-          .when(harnesses.length === 0, (section) => section.child(hint("Looking for them…"))),
-      )
+      .child(agents(this))
+      .child(Divider.new())
+      .child(mainFolder(this))
       .child(Divider.new())
       .child(
         field(
-          "Folder",
+          "Project folder",
           Row.new()
             .spacing("sm")
             .child(Input.new(this.welcomeFolder).label("Folder").flex_1().min_w_0())

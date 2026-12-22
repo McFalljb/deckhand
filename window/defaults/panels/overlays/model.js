@@ -182,6 +182,30 @@ export function installed(harness) {
   return ["success", harness.version ? `Installed ${harness.version}` : "Installed"];
 }
 
+/** An agent's icon: `agy` is Antigravity to the user. */
+export const iconOf = (id) => (id === "agy" ? "antigravity" : HARNESSES.some(([own]) => own === id) ? id : "terminal");
+
+/** How each agent is installed by hand (`src/core/harness_manifest.odin`). Google's agy the core installs itself. */
+const INSTALL = {
+  pi: "curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh",
+  claude: "curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash",
+  codex: "npm install -g @openai/codex@latest",
+  copilot: "brew install --cask copilot-cli",
+};
+const SIGN_IN = { pi: "Sign in with /login in a pi tab.", claude: "Sign in with /login in a Claude Code tab.", codex: "Sign in on its own screen, in its first tab.", agy: "Sign in from a pi tab with /antigravity login." };
+
+/**
+ * What an agent still needs, and what does it: a command to copy, or the core's own install. Nothing for one
+ * that is ready or still looked for.
+ * @returns {{ text: string, command?: string, installs?: boolean } | null}
+ */
+export function needOf({ id, installed: here, pending, state, signed_out }) {
+  if (pending) return null;
+  if (!here) return id === "agy" ? { text: "Downloaded from Google and checked. You are asked first.", installs: true } : { text: "Run this in a terminal.", command: INSTALL[id] };
+  if (state === "too_old") return id === "agy" ? { text: "This version is too old for Deckhand.", installs: true } : { text: "This version is too old for Deckhand.", command: INSTALL[id] };
+  return signed_out ? { text: SIGN_IN[id] ?? "Sign in in its first tab." } : null;
+}
+
 /** The one a new session starts with unless another is picked: the last one, or the first that is there. */
 export function defaultHarness({ harnesses, last_harness }) {
   const there = (harnesses ?? []).filter((one) => one.installed).map((one) => one.id);

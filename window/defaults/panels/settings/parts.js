@@ -1,21 +1,56 @@
 // The pieces the pages are written with. Each takes the ids it gives its controls: no two are alike.
 
-import { Button, Row, SegmentedControl, SettingRow, SettingsGroup, Stack, StatusPill, Switch, Text } from "deckhand-ui";
+import { Button, Row, SegmentedControl, SettingRow, SettingsGroup, Stack, StatusPill, Switch, Tabs, Text } from "deckhand-ui";
 
 /** What there is of a list with lists in it: a kit element takes only elements. */
 export const present = (list) => list.flat(Infinity).filter(Boolean);
 
+// ---- the setting a search led to: marked, and its card first, for a page cannot be scrolled from here ----
+
+/** What a page is drawn with: the setting looked for, whether the card being made has it, that card, and the page's tabs. @type {{ id: string, found: boolean, card: any, tabs: any, dismiss: (cx: any) => void }} */
+let sought = { id: "", found: false, card: null, tabs: null, dismiss: () => {} };
+
+/** Draws a page. The card with the setting `id` comes first, or right under the tabs the page starts with. */
+export function sighted(id, dismiss, draw) {
+  sought = { id, found: false, card: null, tabs: null, dismiss };
+  const page = present(draw());
+  const { card, tabs } = sought;
+  if (!card) return page;
+  const others = page.filter((one) => one !== card);
+  others.splice(tabs && others[0] === tabs ? 1 : 0, 0, card);
+  return others;
+}
+
+/** The place of a setting: `element` as it is, or marked when it is the one looked for. A click takes the mark away. */
+export function spot(id, element) {
+  if (!id || id !== sought.id || sought.found) return element;
+  const { dismiss } = sought;
+  sought.found = true;
+  return Row.new().label("The setting you looked for").selected(true).on_click((_, cx) => dismiss(cx)).child(Stack.new().flex_1().min_w_0().child(element));
+}
+
 /** Settings in one card. A row that does not apply is left out: `cond && row(...)`. */
 export function group(title, description, ...rows) {
   const card = SettingsGroup.new(title).children(present(rows));
+  if (sought.found && !sought.card) sought.card = card;
   return description ? card.description(description) : card;
+}
+
+/** The parts of a page: `labels`, the one that is shown, and what shows another. */
+export function parts(id, labels, index, change) {
+  const tabs = Tabs.new(id, labels).index(index).on_select(change);
+  sought.tabs ??= tabs;
+  return tabs;
 }
 
 /** One setting: its name, what it does, and its control. */
 export const row = (id, label, hint, control, error = "") =>
-  SettingRow.new(id, label, control)
-    .when(Boolean(hint), (it) => it.description(hint))
-    .when(Boolean(error), (it) => it.error(error));
+  spot(
+    id,
+    SettingRow.new(id, label, control)
+      .when(Boolean(hint), (it) => it.description(hint))
+      .when(Boolean(error), (it) => it.error(error)),
+  );
 
 export const button = (id, label, on, { variant = "secondary", disabled = false, loading = false } = {}) =>
   Button.new(id)

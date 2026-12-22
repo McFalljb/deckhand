@@ -1,29 +1,34 @@
-// Web, Machines & Pairing: Deckhand in a browser elsewhere, and other machines here.
+// Web & Machines: Deckhand in a browser elsewhere, and other machines here.
 
 import { InlineEditRow, Text } from "deckhand-ui";
-import { MACHINE_TONE, facts, titled, when } from "./model.js";
-import { beside, button, group, line, note, pill, row, said, wide } from "./parts.js";
+import { MACHINE_TONE, TABS, facts, plural, titled, when } from "./model.js";
+import { beside, button, group, line, note, parts, pill, row, said, spot, wide } from "./parts.js";
 import { setting } from "./switches.js";
 
 // ---- a browser ----
 
 function pairing(v) {
   const listening = v.s.web?.listening === true;
-  const shown = v.pairing;
+  const shown = v.pairing?.code ? v.pairing : null;
+  const { left } = v;
   return [
     row(
       "web_pair",
       "Pair a browser",
-      listening ? "Shows a code to type in the browser. It works once, for a few minutes." : "Turn web access on first.",
-      button("web-pair-go", shown ? "New code" : "Show code", (cx) => v.do(cx, { type: "web_pair" }, (data, cx) => v.set(cx, { pairing: data })), { disabled: !listening }),
+      listening ? "Shows a code to type in the browser. It works once, for a short time." : "Turn web access on first.",
+      beside(
+        shown && button("web-pair-hide", "Hide code", (cx) => v.set(cx, { pairing: null }), { variant: "ghost" }),
+        button("web-pair-go", shown ? "New code" : "Show code", (cx) => v.do(cx, { type: "web_pair" }, (data, cx) => v.pair(cx, data)), { disabled: !listening }),
+      ),
     ),
+    v.pairing?.over && said(v.pairing.over),
     shown &&
       wide(
         note("1. Open this address in the browser."),
         line(Text.new(shown.address ?? "").mono(), button("web-pair-copy-address", "Copy", (cx) => cx.write_to_clipboard(shown.address ?? ""), { variant: "ghost" })),
         note("2. Type this code."),
-        line(Text.new(shown.code ?? "").size("xl").mono(), button("web-pair-copy-code", "Copy", (cx) => cx.write_to_clipboard(shown.code ?? ""), { variant: "ghost" })),
-        note(shown.until ? `It ends ${when(shown.until)}. Whoever has the code can use Deckhand as you.` : "Whoever has the code can use Deckhand as you."),
+        line(Text.new(shown.code).size("xl").mono(), button("web-pair-copy-code", "Copy", (cx) => cx.write_to_clipboard(shown.code), { variant: "ghost" }), pill([left > 30 ? "info" : "warning", `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`])),
+        note("Whoever has the code can use Deckhand as you."),
       ),
   ];
 }
@@ -37,15 +42,15 @@ function browser(v) {
       "Use Deckhand from a phone or another computer.",
       setting(v, "web_access"),
       web.enabled && row("web-state", "Now", web.address ?? "", pill(web.failed ? ["danger", "Could not start"] : web.listening ? ["success", "Listening"] : ["info", "Starting…"])),
-      wide(InlineEditRow.new(v.edits.web_listen).on_save((address, cx) => v.do(cx, { type: "set_web_listen", address: address.trim() })), note("Where it listens: an IP address and a port. Empty is 0.0.0.0:7433, every network this Mac is on.")),
+      spot("web_listen", wide(InlineEditRow.new(v.edits.web_listen).on_save((address, cx) => v.do(cx, { type: "set_web_listen", address: address.trim() })), note("Where it listens: an IP address and a port. Empty is 0.0.0.0:7433, every network this Mac is on."))),
       pairing(v),
     ),
     group(
       "Paired browsers",
       "",
-      devices.length === 0 && said("None."),
+      devices.length === 0 && spot("web_devices", said("None. A browser is here once it is paired.")),
       devices.map(({ id, name, paired, last_seen, linked }, i) =>
-        row(
+        spot(i === 0 && "web_devices", row(
           `device-${i}`,
           name || "A browser",
           facts(`Paired ${when(paired)}`, `Last seen ${when(last_seen)}`),
@@ -53,7 +58,7 @@ function browser(v) {
             linked && pill(["success", "Connected"]),
             button(`device-${i}-revoke`, "Revoke…", (cx) => v.confirm(cx, { title: `Revoke ${name || "this browser"}?`, message: "It is signed out now, and has to be paired again.", label: "Revoke", command: { type: "web_revoke", id } })),
           ),
-        ),
+        )),
       ),
     ),
   ];
@@ -125,15 +130,19 @@ function machineRow(v, machine) {
 
 function machines(v) {
   const { enabled, items = [] } = v.s.machines ?? {};
-  return group(
-    "Machines",
-    "Work on another computer, from here.",
-    setting(v, "remote_machines"),
-    setting(v, "machines_reachable"),
-    items.length === 0 && said("No machines yet."),
-    items.map((machine) => machineRow(v, machine)),
-    row("machine_add", "Another machine", enabled === false ? "Turn machines on first." : "", button("machine-add", "Add machine…", (cx) => askMachine(v, cx), { disabled: enabled === false })),
-  );
+  const off = enabled === false;
+  return [
+    group("Other computers", "Work on another computer, from here.", setting(v, "remote_machines"), setting(v, "machines_reachable")),
+    group(
+      "Machines",
+      "",
+      off && spot("machines", said(`Machines are off, so Deckhand connects to none of them.${items.length > 0 ? ` ${plural(items.length, "machine")} stay${items.length === 1 ? "s" : ""} on the list, and ${items.length === 1 ? "comes" : "come"} back when you turn machines on above.` : " Turn them on above to add one."}`)),
+      off && items.map(({ no, name, target }) => row(`machine-${no}`, name, target, pill(["neutral", "Off"]))),
+      !off && items.length === 0 && spot("machines", said("No machines yet.")),
+      !off && items.map((machine, i) => (i === 0 ? machineRow(v, machine).map((one, at) => (at === 0 ? spot("machines", one) : one)) : machineRow(v, machine))),
+      row("machine_add", "Another machine", off ? "Turn machines on first." : "", button("machine-add", "Add machine…", (cx) => askMachine(v, cx), { disabled: off })),
+    ),
+  ];
 }
 
-export const web = (v) => [...browser(v), machines(v)];
+export const web = (v) => [parts("web-kinds", TABS.web, v.tab, (tab, cx) => v.turn(cx, { tab })), [browser, machines][v.tab](v)];

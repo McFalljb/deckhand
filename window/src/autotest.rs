@@ -1122,12 +1122,7 @@ pub fn spawn(mut driver: Driver, cx: &App, mut tick: impl FnMut(&mut Driver, &mu
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        cell::RefCell,
-        collections::{HashMap, HashSet},
-        rc::Rc,
-        sync::Arc,
-    };
+    use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
     use gpui_kit::{HeadlessAppContext, NoopTextSystem};
     use serde_json::json;
@@ -1146,12 +1141,29 @@ mod tests {
         Duration::from_millis(ms)
     }
 
-    /// The scenes run unchanged: every line of every one is a step the Odin window has too, read
-    /// without an error.
+    /// The steps there are: a scene that has another is wrong, or this list is out of date.
+    #[rustfmt::skip]
+    const STEPS: &[&str] = &[
+        "act_assert", "act_clipboard", "agent_assert", "annot_assert", "annot_drag", "annot_key", "annot_move", "app_click", "app_display_fps", "app_drag", "app_hover", "app_keydown",
+        "app_leave", "app_mark", "app_mouse", "app_open", "app_square", "app_stats", "app_waitframe", "app_waitlog", "app_waitring", "app_waitstatus", "assert_app_dimmed",
+        "assert_app_hover", "assert_app_log", "assert_app_moved", "assert_app_pixel", "assert_app_surfaces", "assert_apps_freed", "assert_clipboard", "assert_display_link", "assert_drawn",
+        "assert_drawn_selection", "assert_file", "assert_files", "assert_finished", "assert_focused", "assert_image_textures", "assert_in_window", "assert_link", "assert_md", "assert_menu",
+        "assert_menurows", "assert_no_node", "assert_node", "assert_not_app_log", "assert_not_drawn", "assert_not_file", "assert_not_files", "assert_not_md", "assert_not_screen",
+        "assert_notice", "assert_opened", "assert_palette", "assert_pane_cols", "assert_pane_selection", "assert_result", "assert_revealed", "assert_rows", "assert_screen",
+        "assert_selection", "assert_shot_pixel", "assert_state", "assert_tip", "assert_toast", "assert_ui_diag", "assert_under", "assert_view", "assert_window", "atlas", "attach_window",
+        "await_bg", "beeps", "click", "clickcell", "clickid", "clickmd", "clickmenu", "clicknode", "clicks", "clicktext", "clipboard_clear", "command", "control_command", "copy",
+        "core_loop", "cpu_begin", "cpu_end", "dblclicknode", "deactivate", "detach_window", "divider", "dock_quit", "drag", "dragid", "dragnode", "dropnode", "dump", "eventually", "frames",
+        "hide", "hittest", "hover", "hovernode", "ime_commit", "ime_key", "ime_mark", "ime_press", "jobs_clock", "key", "lights", "menu", "menu_key", "menubar_dump", "minimize",
+        "mousecell", "page_assert", "page_crash", "page_menu", "page_rclick", "panels", "paste", "pi_command", "pi_command_bg", "pick_folder", "quit", "quit_window", "rclickid",
+        "rclicknode", "replace_in_file", "resize", "restore", "result_file", "revealed_clear", "scene_views", "screen_hashes", "scroll", "scrollnode", "shot", "state", "state_json",
+        "sweep", "system_appearance", "thread_command", "toast_clear", "tree_dump", "type", "ui_command", "unhide", "view_file", "wait", "waitexit", "waitfor", "waitresult", "waitstate",
+        "wakes", "web_assert", "web_click", "web_comment", "web_js", "web_keydown", "web_mark", "web_mouse", "web_open", "web_pixel", "web_scroll", "web_stats", "web_title",
+        "web_waitpaint", "window", "window_active",
+    ];
+
+    /// The scenes run unchanged: every line of every one is a step there is, read without an error.
     #[test]
     fn reads_every_scene() {
-        let odin = fs::read_to_string(repo().join("src/autotest.odin")).unwrap();
-        let known: HashSet<&str> = odin.lines().filter(|l| l.trim_start().starts_with("case \"")).flat_map(|l| l.split('"').skip(1).step_by(2)).collect();
         let (mut scenes, mut steps, mut unknown) = (0, 0, Vec::new());
         for entry in fs::read_dir(repo().join("tests/scripts")).unwrap() {
             let path = entry.unwrap().path();
@@ -1163,7 +1175,7 @@ mod tests {
             assert_eq!(lines.len(), source.lines().filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#')).count());
             for line in &lines {
                 let (verb, _) = split(&line.text);
-                if !known.contains(verb) {
+                if !STEPS.contains(&verb) {
                     unknown.push(format!("{}:{}", path.file_name().unwrap().display(), line.text));
                 }
                 assert!(!matches!(line.step, Step::Bad(_)), "{}:{}: {:?}", path.display(), line.number, line.step);
@@ -1171,8 +1183,7 @@ mod tests {
             scenes += 1;
             steps += lines.len();
         }
-        // that scene is about a step that does not exist; scene_views is an `if`, not a `case`
-        unknown.retain(|line| !line.contains(":scene_views "));
+        // that scene is about a step that does not exist
         assert_eq!(unknown, ["fail-fast-bogus.txt:dragtab 9 centre 7"]);
         assert!(scenes > 150 && steps > 8000, "{scenes} scenes, {steps} steps");
     }

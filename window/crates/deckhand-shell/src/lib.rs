@@ -37,7 +37,7 @@ pub use check::Report;
 pub use files::install_guides;
 pub use keys::Keys;
 pub use layout::{Layout, Manifest, SLOTS};
-pub use provider::Failure;
+pub use provider::{Failure, REVIEW_MOD};
 pub use shell::{Shell, ShellEvent, ShellOptions, Watch};
 pub use surface::{HostApi, SurfaceHost, SurfaceKind, SurfaceMount};
 pub use trust::{Origin, Request, Trust};

@@ -210,6 +210,37 @@ fn a_reloaded_panel_takes_its_dialogs_with_it() {
     assert_eq!(layers(&mut rig), 0, "nothing would draw them, and they would take Escape");
 }
 
+/// A page that has gone closes its own layer, which may not be the top one by then.
+#[test]
+fn a_script_ends_its_own_layer_and_not_those_over_it() {
+    for under in ["", "this.edit.edit();"] {
+        let page = panel(
+            &format!(
+                "this.shell = ui.OverlayState.new('sheet'); this.edit = ui.InlineEditState.new('Title', 'old'); this.palette = ui.PaletteState.new(); this.said = [];
+                this.shell.open(); {under} cx.timer.after(20, (cx) => {{ this.palette.open(); cx.notify(); }}); cx.timer.after(40, (cx) => {{ this.edit.cancel(); this.shell.dismiss(); this.shell.dismiss(); cx.notify(); }});"
+            ),
+            "ui.Stack.new().size_full().child(ui.FormSheet.new(this.shell, 'Jobs').on_close((saved) => this.said.push(saved)).child(ui.InlineEditRow.new(this.edit))).child(ui.CommandPalette.new(this.palette)).child(text(`shell ${this.shell.is_open()}, palette ${this.palette.is_open()}, said ${this.said}, title ${this.edit.value()}`))",
+        );
+        let mut rig = Rig::new(&in_slot("page", "work", &page), &[]);
+        assert_eq!(rig.problems(), json!({}));
+        let now = |rig: &mut Rig| rig.update(|shell, window, cx| (shell.overlays().read(cx).stack().layers().iter().map(|l| l.kind).collect::<Vec<_>>(), window.focused(cx)));
+        if !under.is_empty() {
+            rig.key("x"); // typed, not saved
+            assert!(rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().iter().any(|l| l.dirty)));
+        }
+        rig.cx.advance_clock(std::time::Duration::from_millis(25));
+        rig.settle();
+        let (kinds, focused) = now(&mut rig);
+        assert_eq!((kinds.len(), kinds.last()), (2 + usize::from(!under.is_empty()), Some(&deckhand_kit::OverlayKind::Palette)));
+        rig.cx.advance_clock(std::time::Duration::from_millis(25));
+        rig.settle();
+        assert_eq!(now(&mut rig), (vec![deckhand_kit::OverlayKind::Palette], focused), "the palette is as it was, with the keyboard");
+        let tree = rig.tree("page");
+        assert!(tree.contains("shell false, palette true, said false, title old"), "{tree}");
+        assert_eq!(rig.problems(), json!({}));
+    }
+}
+
 #[test]
 fn a_component_has_the_room_its_place_gives_it() {
     let slot = |rig: &mut Rig| {

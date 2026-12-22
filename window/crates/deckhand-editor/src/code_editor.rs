@@ -254,7 +254,7 @@ impl CodeEditorView {
             SyncEvent::Remote | SyncEvent::Opened => self.take_remote(window, cx),
             SyncEvent::Failed(why) => self.note = Some(why.clone().into()),
             SyncEvent::Saved => self.note = None,
-            SyncEvent::SaveOver { .. } | SyncEvent::Conflict | SyncEvent::Compared { .. } | SyncEvent::Refused(_) | SyncEvent::Closed => {}
+            SyncEvent::OpOver { .. } | SyncEvent::Conflict | SyncEvent::Compared { .. } | SyncEvent::Refused(_) | SyncEvent::Closed => {}
         }
         cx.notify();
     }

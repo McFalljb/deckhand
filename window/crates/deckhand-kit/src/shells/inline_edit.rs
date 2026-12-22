@@ -53,7 +53,7 @@ impl InlineEditRow {
         });
         let released = cx.on_release_in(window, |this, window, cx| {
             if let Some(id) = this.editing {
-                this.overlays.update(cx, |overlays, cx| overlays.release(id, window, cx));
+                this.overlays.update(cx, |overlays, cx| overlays.dismiss(id, window, cx));
             }
         });
         Self { label: label.into(), value: value.into(), input, overlays: overlays.clone(), editing: None, edit_focus: cx.focus_handle(), _subscriptions: [typed, closed, released] }
@@ -106,6 +106,14 @@ impl InlineEditRow {
     pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.editing {
             self.overlays.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
+        }
+    }
+
+    /// Ends the edit, unsaved, and nothing over it: its owner's to call, where [`Self::cancel`] is the
+    /// user leaving it.
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.editing {
+            self.overlays.update(cx, |overlays, cx| overlays.dismiss(id, window, cx));
         }
     }
 }

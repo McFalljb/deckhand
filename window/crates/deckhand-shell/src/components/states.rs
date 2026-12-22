@@ -350,7 +350,7 @@ fn inline_edit() -> StateDescriptor {
         let subscription = window.subscribe(&row, cx, move |_, InlineEditEvent::Saved(value), window, cx| tell(&told, &[ComponentCallbackArgument::String(value.to_string())], window, cx));
         Ok(Box::new(InlineEditSlot { row, on_save, _subscription: Rc::new(subscription) }))
     })
-    .with_documentation("A named value that is edited where it is shown, by an `InlineEditRow`.")
+    .with_documentation("A named value that is edited where it is shown, by an `InlineEditRow`. `cancel()` ends the edit, unsaved, and leaves what is open over it.")
     .with_methods(vec![
         reads::<InlineEditSlot>("value", "(): string", |slot, cx| ComponentDataValue::String(slot.row.read(cx).value().to_string())),
         StateMethodDescriptor::new::<InlineEditSlot>("set_value", "(value: string): void", |slot, args, _, cx| {
@@ -360,6 +360,11 @@ fn inline_edit() -> StateDescriptor {
         }),
         StateMethodDescriptor::new::<InlineEditSlot>("edit", "(): void", |slot, _, window, cx| {
             slot.row.update(cx, |row, cx| row.edit(window, cx));
+            NOTHING
+        }),
+        // (unsaved, and whatever is open over it stays)
+        StateMethodDescriptor::new::<InlineEditSlot>("cancel", "(): void", |slot, _, window, cx| {
+            slot.row.update(cx, |row, cx| row.dismiss(window, cx));
             NOTHING
         }),
     ])
@@ -425,13 +430,13 @@ fn overlay() -> StateDescriptor {
         cx.observe_release_in(&owner, window, move |_, window, cx| {
             let open = left.0.take();
             if let Some(id) = open {
-                left.1.update(cx, |overlays, cx| overlays.release(id, window, cx)).ok();
+                left.1.update(cx, |overlays, cx| overlays.dismiss(id, window, cx)).ok();
             }
         })
         .detach();
         Ok(Box::new(OverlaySlot { overlays, kind, open, on_close, _subscriptions: Rc::new([subscription, redraw]), _owner: owner }))
     })
-    .with_documentation("Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty.")
+    .with_documentation("Whether a `FormModal`, `FormSheet` or `ConfirmModal` is open. Escape, Cancel and a click outside close it, and ask first when it is dirty; so does `close()`, with every layer over it. `dismiss()` ends this one alone and asks nothing.")
     .with_methods(vec![
         StateMethodDescriptor::new::<OverlaySlot>("open", "(): void", |slot, _, window, cx| {
             if slot.open.borrow().is_none() {
@@ -452,6 +457,14 @@ fn overlay() -> StateDescriptor {
             let open = *slot.open.borrow();
             if let Some(id) = open {
                 slot.overlays.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
+            }
+            NOTHING
+        }),
+        // (this layer alone and with no question, where `close` takes those over it too)
+        StateMethodDescriptor::new::<OverlaySlot>("dismiss", "(): void", |slot, _, window, cx| {
+            let open = *slot.open.borrow();
+            if let Some(id) = open {
+                slot.overlays.update(cx, |overlays, cx| overlays.dismiss(id, window, cx));
             }
             NOTHING
         }),

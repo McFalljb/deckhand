@@ -26,6 +26,25 @@ pub enum LinkTarget {
     File(FileLink),
 }
 
+/// The pattern of a mod's `[[link_handlers]]`: what clicked links it is for.
+#[derive(Clone, Debug)]
+pub struct LinkPattern(regex::Regex);
+
+impl LinkPattern {
+    /// What a pattern may take once it is compiled: a short one can ask for a lot.
+    const COMPILED_MAX: usize = 1 << 20;
+
+    /// None: it does not compile, or not within that.
+    pub fn new(pattern: &str) -> Option<Self> {
+        regex::RegexBuilder::new(pattern).size_limit(Self::COMPILED_MAX).build().ok().map(Self)
+    }
+
+    /// Whether it is anywhere in `text`.
+    pub fn is_in(&self, text: &str) -> bool {
+        self.0.is_match(text)
+    }
+}
+
 /// A file to show: its absolute path, and a line (1 on) or a Markdown heading's id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileLink {
@@ -542,6 +561,16 @@ mod tests {
     fn url_in(line: &str, at: usize) -> String {
         let line: Vec<char> = line.chars().collect();
         find_url(&line, at).map(|(a, b)| text_of(&line[a..=b])).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_handlers_pattern_is_anywhere_in_a_link_and_of_a_bounded_size() {
+        let pull = LinkPattern::new(r"git\.test/[^/]+/pull/\d+").unwrap();
+        assert_eq!(["https://git.test/a/pull/12#x", "https://gitstest/a/pull/12", "https://git.test/a/pull/"].map(|link| pull.is_in(link)), [true, false, false]);
+        for pattern in ["(", "a(?=b)", r"(a)\1", r"(\w{100}){100}"] {
+            assert!(LinkPattern::new(pattern).is_none(), "{pattern}");
+        }
+        assert!(regex::Regex::new(r"(\w{40}){3}").is_ok() && LinkPattern::new(r"(\w{40}){3}").is_none(), "less than the library lets it be");
     }
 
     #[test]

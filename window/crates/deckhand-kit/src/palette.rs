@@ -121,7 +121,7 @@ impl CommandPalette {
         });
         let released = cx.on_release_in(window, |this, window, cx| {
             if let Some(id) = this.open {
-                this.overlays.update(cx, |overlays, cx| overlays.release(id, window, cx));
+                this.overlays.update(cx, |overlays, cx| overlays.dismiss(id, window, cx));
             }
         });
         let mut this = Self { items, ranked: Vec::new(), selected: None, query, overlays: overlays.clone(), open: None, scroll: ScrollHandle::new(), _subscriptions: [typed, closed, released] };

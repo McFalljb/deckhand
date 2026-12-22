@@ -104,6 +104,8 @@ pub struct Shell {
     shipped: (Layout, Keys),
     /// The fields `layout` follows, as they were drawn or told last.
     followed: Vec<Option<Value>>,
+    /// [`Self::page_open`] as it was told last.
+    page: bool,
     /// The user's themes that are valid, by their file's name.
     themes: BTreeMap<String, String>,
     bundled: Provider,
@@ -153,6 +155,7 @@ impl Shell {
                 user: Sources::new(),
                 shipped: (layout.clone(), keys.clone()),
                 followed: Vec::new(),
+                page: false,
                 layout,
                 keys,
                 themes: BTreeMap::new(),
@@ -258,9 +261,13 @@ impl Shell {
         }
     }
 
-    /// Draws the layout again when a field it names is another one. The panels draw themselves.
+    /// Draws the layout again when a field it names is another one, and tells who observes this of a page
+    /// that came or went. The panels draw themselves.
     fn follow_layout(&mut self, cx: &mut Context<Self>) {
-        let fields = self.fields();
+        let (fields, page) = (self.fields(), self.page_open());
+        if std::mem::replace(&mut self.page, page) != page {
+            cx.notify();
+        }
         if fields != self.followed {
             self.followed = fields; // (back to what is drawn is a change too: who observes this heard of the other)
             cx.notify();
@@ -731,6 +738,21 @@ impl Shell {
     /// Whether the layout has `slot` over the whole window now, with a panel in it.
     pub fn slot_covers(&self, slot: &str) -> bool {
         self.panels.values().any(|panel| panel.manifest.slot == slot) && self.layout.covers(slot, &|path| self.look(path))
+    }
+
+    /// Whether one of the panels' own pages (Settings, Jobs, Atlas, Mods) is over the whole window: what
+    /// opens each, as their `isOpen` in `window/defaults/panels` have it. Atlas's chat is no page: it is
+    /// Home's tab, on screen.
+    pub fn page_open(&self) -> bool {
+        let on = |path: &str| self.look(path) == Some(Value::Bool(true));
+        let name = |path: &str| self.look(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        let (widget, target) = (name("navigation.focus_widget"), name("navigation.focus_target"));
+        let chat = widget == "atlas:chat" || widget == "atlas" && target == "chat";
+        let focused = !chat && ["settings", "jobs", "atlas", "fleet", "services", "usage"].iter().any(|page| widget.starts_with(page));
+        focused
+            || ["ui.settings_open", "ui.jobs_open", "ui.atlas_open", "ui.mods_open"].into_iter().any(on)
+            || ["jobs", "all_jobs", "services", "mods"].contains(&name("navigation.left_tab").as_str())
+            || on("atlas.open") && !chat
     }
 
     /// Whether a panel's dropdown is open. Its list is over the window, and none of [`Self::overlays`].

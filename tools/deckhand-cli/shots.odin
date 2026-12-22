@@ -74,25 +74,34 @@ run_shot :: proc(c: ^Ctx, args: []string) -> int {
 }
 
 // The GPUI window's binary for the CLI at `exe`, "" when there is none: in the app the CLI is in, itself
-// or in the Deckhand Core.app of its Helpers, or else a checkout's own build. Never the app's Deckhand:
-// that one is Odin's, has no `shot` and would open a window. Nor one that only happens to be where the
-// app would have it.
+// or in the Deckhand Core.app of its Helpers (deckhand-window, or the app's Deckhand when that is the
+// window), or else a checkout's own build. Never the CLI itself, which a disk that ignores case has as
+// Deckhand too; nor one that only happens to be where the app would have it.
 window_bin :: proc(exe: string) -> string {
 	real, ok := real_path(exe)
 	if !ok do return ""
 	dir := filepath.dir(real)
+	bundled :: proc(places: ^[dynamic]string, contents: string) {
+		for name in ([]string{"deckhand-window", "Deckhand"}) do append(places, strings.concatenate({contents, "/MacOS/", name}))
+	}
 	places := make([dynamic]string)
 	if contents := bundle_contents(dir); contents != "" {
-		append(&places, strings.concatenate({contents, "/MacOS/deckhand-window"}))
+		bundled(&places, contents)
 		helpers := filepath.dir(filepath.dir(contents))
 		if outer := filepath.dir(helpers); filepath.base(helpers) == "Helpers" && is_bundle(outer) {
-			append(&places, strings.concatenate({outer, "/MacOS/deckhand-window"}))
+			bundled(&places, outer)
 		}
 	} else {
 		for build in ([]string{"release", "debug"}) do append(&places, strings.concatenate({dir, "/../window/target/", build, "/deckhand"}))
 	}
-	for path in places do if posix.access(strings.clone_to_cstring(path), {.X_OK}) == .OK do return path
+	for path in places do if posix.access(strings.clone_to_cstring(path), {.X_OK}) == .OK && !same_file(path, real) do return path
 	return ""
+}
+
+same_file :: proc(a, b: string) -> bool {
+	sa, sb: posix.stat_t
+	if posix.stat(strings.clone_to_cstring(a), &sa) != .OK || posix.stat(strings.clone_to_cstring(b), &sb) != .OK do return false
+	return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino
 }
 
 // The Contents of the app whose MacOS folder `dir` is, "" when it is none's.

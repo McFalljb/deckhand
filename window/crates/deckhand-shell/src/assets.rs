@@ -1,4 +1,4 @@
-//! Icons: Deckhand's own from `window/defaults/assets/icons`, then the library's.
+//! Icons: Deckhand's own from `window/defaults/assets/icons`, then the library's whole catalog.
 
 use std::borrow::Cow;
 
@@ -28,13 +28,13 @@ impl AssetSource for DeckhandAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match ICONS.iter().find(|(own, _)| *own == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
-            None => gpui_kit::assets::Assets.load(path),
+            None => gpui_kit::assets::AllAssets.load(path),
         }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut all: Vec<SharedString> = ICONS.iter().filter(|(own, _)| own.starts_with(path)).map(|(own, _)| (*own).into()).collect();
-        all.extend(gpui_kit::assets::Assets.list(path)?.into_iter().filter(|name| !ICONS.iter().any(|(own, _)| *own == name.as_ref())));
+        all.extend(gpui_kit::assets::AllAssets.list(path)?.into_iter().filter(|name| !ICONS.iter().any(|(own, _)| *own == name.as_ref())));
         Ok(all)
     }
 }
@@ -56,6 +56,8 @@ mod tests {
         }
         assert!(DeckhandAssets::has_icon("pencil"));
         assert!(DeckhandAssets::has_icon("folder"), "the library's");
+        // one its components do not use themselves
+        assert!(matches!(gpui_kit::assets::Assets.load("icons/anchor.svg"), Err(_) | Ok(None)) && DeckhandAssets::has_icon("anchor"));
         assert!(!DeckhandAssets::has_icon("no-such-icon"));
         let listed = DeckhandAssets.list("icons/").unwrap();
         assert_eq!(listed.iter().filter(|name| *name == "icons/terminal.svg").count(), 1);

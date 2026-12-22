@@ -154,11 +154,12 @@ pub enum SyncEvent {
     /// The views have batches to take ([`DocSync::take_remote`]).
     Remote,
     Saved,
-    /// What became of the save [`DocSync::save_op`] gave this number: said once of each, however
-    /// often the core was asked, and of one that never went to it too.
-    SaveOver {
+    /// What became of the save, reload or keep that [`DocSync::save_op`], [`DocSync::reload_op`] or
+    /// [`DocSync::keep_op`] gave this number: said once of each, however often the core was asked,
+    /// and of one that never went to it too.
+    OpOver {
         op: u64,
-        end: SaveEnd,
+        end: OpEnd,
     },
     /// The file changed on disk under unsaved edits: compare, then reload or keep.
     Conflict,
@@ -175,10 +176,11 @@ pub enum SyncEvent {
     Closed,
 }
 
-/// How a save ended.
+/// How a save, a reload or a keep ended.
 #[derive(Clone, Debug, PartialEq)]
-pub enum SaveEnd {
-    Done,
+pub enum OpEnd {
+    /// The core did it, and the text here has it from this revision on.
+    Done(u64),
     /// The file changed on disk: compare, then reload or keep.
     Conflict,
     Failed(String),
@@ -208,9 +210,12 @@ enum Item {
     },
     /// `over`: the text it gives up, when it was asked for while the document was held.
     Reload {
+        op: u64,
         over: Option<Rope>,
     },
-    Keep,
+    Keep {
+        op: u64,
+    },
     Compare(String),
     Close {
         tab: u64,
@@ -222,7 +227,15 @@ impl Item {
     /// It may go while the document is held: it neither needs our text in the core nor changes it,
     /// or it is the user's word to give that text up.
     fn passes_hold(&self) -> bool {
-        matches!(self, Item::Compare(_) | Item::Close { .. } | Item::Reload { over: Some(_) })
+        matches!(self, Item::Compare(_) | Item::Close { .. } | Item::Reload { over: Some(_), .. })
+    }
+
+    /// Its number, when somebody may wait for its end ([`SyncEvent::OpOver`]).
+    fn op(&self) -> Option<u64> {
+        match self {
+            Item::Save { op, .. } | Item::Reload { op, .. } | Item::Keep { op } => Some(*op),
+            _ => None,
+        }
     }
 }
 
@@ -323,10 +336,14 @@ impl<F: Fn(&str, &DocCommand) -> bool> DocSink for F {
 }
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-/// Saves' numbers: as [`NEXT_VIEW`], no two the same in any document.
-static NEXT_SAVE: AtomicU64 = AtomicU64::new(1);
+/// The numbers of saves, reloads and keeps: as [`NEXT_VIEW`], no two the same in any document.
+static NEXT_OP: AtomicU64 = AtomicU64::new(1);
 /// Views' ids: no two the same in any document, so that [`DocSync::adopt`] can take them over.
 static NEXT_VIEW: AtomicU32 = AtomicU32::new(1);
+
+fn next_op() -> u64 {
+    NEXT_OP.fetch_add(1, Ordering::Relaxed)
+}
 
 impl DocSync {
     /// The document of the file at `path`, shown in editor tab `tab` (0: not a tab's).
@@ -442,7 +459,7 @@ impl DocSync {
         self.unsure = false;
         self.refused_edit = false;
         self.burst = None;
-        self.drop_queued(stays, &SaveEnd::Conflict);
+        self.drop_queued(stays, &OpEnd::Conflict);
         if !std::mem::replace(&mut self.held, true) {
             self.events.push(SyncEvent::Conflict);
         }
@@ -561,13 +578,13 @@ impl DocSync {
         self.burst = None;
         self.queue.push_back(item);
     }
-    /// Only what `stays` is still to go; the saves that are not end so.
-    fn drop_queued(&mut self, stays: impl Fn(&Item) -> bool, end: &SaveEnd) {
+    /// Only what `stays` is still to go; what has a number and does not ends so.
+    fn drop_queued(&mut self, mut stays: impl FnMut(&Item) -> bool, end: &OpEnd) {
         let events = &mut self.events;
         self.queue.retain(|i| {
             let stay = stays(i);
-            if let (false, Item::Save { op, .. }) = (stay, i) {
-                events.push(SyncEvent::SaveOver { op: *op, end: end.clone() });
+            if let (false, Some(op)) = (stay, i.op()) {
+                events.push(SyncEvent::OpOver { op, end: end.clone() });
             }
             stay
         });
@@ -588,7 +605,7 @@ impl DocSync {
     pub fn save(&mut self) {
         self.save_op();
     }
-    /// [`Self::save`], and the number [`SyncEvent::SaveOver`] tells its end by. None: held, so there
+    /// [`Self::save`], and the number [`SyncEvent::OpOver`] tells its end by. None: held, so there
     /// is no save.
     pub fn save_op(&mut self) -> Option<u64> {
         if self.held {
@@ -596,18 +613,29 @@ impl DocSync {
             return None;
         }
         self.refused_edit = false;
-        let op = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
+        let op = next_op();
         self.ask(Item::Save { op, overwrite: "" });
         Some(op)
     }
     /// The file's text replaces the document's; the user chose it. Text that is held stays until the
     /// core has done it: it may refuse, or never answer.
     pub fn reload(&mut self) {
-        let item = Item::Reload { over: self.held.then(|| self.text.clone()) };
-        match self.queue.iter_mut().find(|i| self.held && matches!(i, Item::Reload { .. })) {
-            Some(asked) => *asked = item, // asked for twice: what was typed between goes too
-            None => self.ask(item),
+        self.reload_op();
+    }
+    /// [`Self::reload`], and the number [`SyncEvent::OpOver`] tells its end by: that of the one it
+    /// joins, when the text is held and a reload is asked for already.
+    pub fn reload_op(&mut self) -> u64 {
+        if self.held {
+            for item in &mut self.queue {
+                if let Item::Reload { op, over } = item {
+                    *over = Some(self.text.clone()); // what was typed between goes too
+                    return *op;
+                }
+            }
         }
+        let op = next_op();
+        self.ask(Item::Reload { op, over: self.held.then(|| self.text.clone()) });
+        op
     }
     /// The core reloaded the file, and `over` was held: `conf` is the text, with what was typed
     /// since the reload was asked for. If the user typed after requesting Reload and the diff
@@ -634,16 +662,22 @@ impl DocSync {
     }
     /// The conflict goes and the text stays, unsaved: the next save writes over the file.
     pub fn keep_mine(&mut self) {
+        self.keep_op();
+    }
+    /// [`Self::keep_mine`], and the number [`SyncEvent::OpOver`] tells its end by. None: there is
+    /// nothing to ask the core, only the text to send.
+    pub fn keep_op(&mut self) -> Option<u64> {
         if self.held {
-            let out = usize::from(self.front_out());
-            let unsent = self.queue.split_off(out);
-            self.queue.extend(unsent.into_iter().filter(|i| !matches!(i, Item::Reload { .. })));
+            let mut out = self.front_out();
+            self.drop_queued(|i| std::mem::take(&mut out) || !matches!(i, Item::Reload { .. }), &OpEnd::Failed("not reloaded: the text here was kept instead".into()));
             self.release_hold();
             if !self.conflict {
-                return; // one found here is not the core's: it has read the file as it is now
+                return None; // one found here is not the core's: it has read the file as it is now
             }
         }
-        self.ask(Item::Keep);
+        let op = next_op();
+        self.ask(Item::Keep { op });
+        Some(op)
     }
     /// `against`: "disk" or "recovery"; the text comes as [`SyncEvent::Compared`].
     pub fn compare(&mut self, against: &str) {
@@ -710,7 +744,8 @@ impl DocSync {
             Some(Item::Save { .. } | Item::Close { .. }) => {} // done again: neither does harm twice
             _ => {
                 // an undo or a reload may have run: never twice
-                self.queue.pop_front();
+                let op = self.queue.pop_front().and_then(|i| i.op());
+                self.events.extend(op.map(|op| SyncEvent::OpOver { op, end: OpEnd::Failed("the core did not answer".into()) }));
             }
         }
     }
@@ -723,7 +758,7 @@ impl DocSync {
     /// The next command to send, with the number its reply must carry.
     pub fn poll(&mut self, now: Instant) -> Option<(u64, DocCommand)> {
         if let Some(why) = self.refused.clone() {
-            self.drop_queued(|i| !matches!(i, Item::Save { .. }), &SaveEnd::Failed(why));
+            self.drop_queued(|i| i.op().is_none(), &OpEnd::Failed(why));
             // the core has no view of it to close
             for item in std::mem::take(&mut self.queue) {
                 if let Item::Close { tab, .. } = item {
@@ -790,7 +825,7 @@ impl DocSync {
             Item::Redo => DocCommand::DocRedo { doc_id },
             Item::Save { overwrite, .. } => DocCommand::DocSave { doc_id, rev: self.rev, overwrite_disk: (*overwrite).into() },
             Item::Reload { .. } => DocCommand::DocReload { doc_id },
-            Item::Keep => DocCommand::DocKeep { doc_id },
+            Item::Keep { .. } => DocCommand::DocKeep { doc_id },
             Item::Compare(against) => DocCommand::DocCompare { doc_id, against: against.clone() },
             Item::Close { tab, discard } => {
                 let last = self.tabs.len() == 1;
@@ -867,7 +902,7 @@ impl DocSync {
                 } else {
                     // nothing after it can go either
                     self.refused_edit = true;
-                    self.drop_queued(|i| matches!(i, Item::Edit { .. } | Item::Close { .. }), &SaveEnd::Failed(r.error.clone()));
+                    self.drop_queued(|i| matches!(i, Item::Edit { .. } | Item::Close { .. }), &OpEnd::Failed(r.error.clone()));
                     self.events.push(SyncEvent::Failed(r.error.clone()));
                 }
             }
@@ -883,7 +918,7 @@ impl DocSync {
                 self.need_open |= ack.saved_rev > self.rev; // it saved a batch we never got
                 (self.conflict, self.missing) = (false, false);
                 self.disk = (self.rev == ack.saved_rev).then(|| self.conf.clone());
-                self.events.extend([SyncEvent::Saved, SyncEvent::SaveOver { op, end: SaveEnd::Done }]);
+                self.events.extend([SyncEvent::Saved, SyncEvent::OpOver { op, end: OpEnd::Done(self.rev) }]);
             }
             Item::Save { op, overwrite: "" } if r.error.starts_with(MISSING) => self.queue.push_front(Item::Save { op, overwrite: "missing" }),
             Item::Save { .. } if r.error.contains("is not the document's") => {
@@ -893,21 +928,29 @@ impl DocSync {
             }
             Item::Save { op, .. } if r.error.starts_with("conflict:") => {
                 self.conflict = true;
-                self.events.extend([SyncEvent::Conflict, SyncEvent::SaveOver { op, end: SaveEnd::Conflict }]);
+                self.events.extend([SyncEvent::Conflict, SyncEvent::OpOver { op, end: OpEnd::Conflict }]);
             }
-            Item::Save { op, .. } => self.events.extend([SyncEvent::Failed(r.error.clone()), SyncEvent::SaveOver { op, end: SaveEnd::Failed(r.error.clone()) }]),
             Item::Undo | Item::Redo if r.error.starts_with("nothing to ") => {}
-            _ if !r.ok => self.events.push(SyncEvent::Failed(r.error.clone())),
+            _ if !r.ok => {
+                self.events.push(SyncEvent::Failed(r.error.clone()));
+                self.events.extend(front.op().map(|op| SyncEvent::OpOver { op, end: OpEnd::Failed(r.error.clone()) }));
+            }
             Item::Undo | Item::Redo => self.need_open |= ack.rev > self.rev, // its patch came before this
-            Item::Reload { over } => {
+            Item::Save { .. } => unreachable!("done or refused, above"),
+            Item::Reload { op, over } => {
                 if let Some(over) = over.filter(|_| self.held) {
                     self.give_up(&over);
                 }
                 self.need_open |= ack.rev > self.rev;
                 (self.saved_rev, self.core_dirty, self.conflict) = (ack.rev, false, false);
                 self.disk = (self.rev == ack.rev).then(|| self.conf.clone());
+                // (held: what was typed since could not be moved over the file's text)
+                self.events.push(SyncEvent::OpOver { op, end: if self.held { OpEnd::Conflict } else { OpEnd::Done(ack.rev) } });
             }
-            Item::Keep => (self.conflict, self.core_dirty, self.disk) = (false, true, None),
+            Item::Keep { op } => {
+                (self.conflict, self.core_dirty, self.disk) = (false, true, None);
+                self.events.push(SyncEvent::OpOver { op, end: OpEnd::Done(self.rev) });
+            }
             Item::Compare(against) => self.events.push(SyncEvent::Compared { against, text: ack.text }),
         }
     }
@@ -1061,7 +1104,7 @@ impl DocSync {
                 self.hold();
             } else {
                 self.burst = None;
-                self.queue.retain(|i| matches!(i, Item::Close { .. } | Item::Save { .. }));
+                self.drop_queued(|i| matches!(i, Item::Close { .. } | Item::Save { .. }), &OpEnd::Failed("the document was opened again: try again".into()));
                 self.release_hold(); // as text that was held and is kept
             }
         } else {

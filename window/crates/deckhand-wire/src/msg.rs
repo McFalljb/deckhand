@@ -54,13 +54,13 @@ pub enum CoreMsg {
     Result {
         id: String,
         request_id: u64,
-        result: CommandResult,
+        result: Box<CommandResult>,
     },
     /// a pending command (or a tab_host request) ended
     Finished {
         id: String,
         request_id: u64,
-        result: CommandResult,
+        result: Box<CommandResult>,
     },
     Toast {
         text: String,
@@ -176,7 +176,7 @@ impl CoreMsg {
             "state.full" | "state.delta" => CoreMsg::State { full: env.kind == "state.full", text: text.to_string() },
             "result" | "finished" => {
                 let m: ResultMsg = serde_json::from_str(text).map_err(|e| bad(&env.kind, e))?;
-                let result = m.result.ok_or_else(|| "result: missing result".to_string())?;
+                let result = Box::new(m.result.ok_or_else(|| "result: missing result".to_string())?);
                 let request_id = u64::try_from(m.request_id).unwrap_or(0);
                 if env.kind == "result" { CoreMsg::Result { id: m.id, request_id, result } } else { CoreMsg::Finished { id: m.id, request_id, result } }
             }

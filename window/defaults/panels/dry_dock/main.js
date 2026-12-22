@@ -3,7 +3,7 @@
 // `setUi({ dry_dock_open: true })` opens it, and so does the action `new_dry_dock`; closed, it draws nothing.
 
 import { View } from "gpui-kit";
-import { Badge, Button, ConfirmModal, Icon, IconButton, Input, InputState, OverlayState, Row, SearchInput, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
+import { Area, Badge, Button, ConfirmModal, Icon, IconButton, Input, InputState, OverlayState, Row, SearchInput, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
 import { body, detail, frame, group, header, inside, railNote, railRow, railTitle, row, split, toolbar } from "../modals/chrome.js";
 import { browseButton } from "../modals/folder.js";
@@ -342,7 +342,7 @@ export default class DryDocks extends View {
         row(
           { icon: Icon.new(hasBranch(method) ? "worktree" : "folder").ink("muted"), name: `${alias}/`, about: source },
           !!branch && Text.new(branch).size("sm").ink("secondary").mono(),
-          Badge.new(methodName(method)).tone(live_write ? "warning" : "neutral"),
+          Badge.new(methodName(method)).tone(live_write ? "warning" : "accent"),
           // the core merges nothing itself: a folder's changes are committed and taken over from there
           hasBranch(method) &&
             !!mount &&
@@ -537,7 +537,7 @@ export default class DryDocks extends View {
       .on_submit((cx) => this.create(cx)) // Enter in the form
       .on_close((_, cx) => this.closed(cx))
       .child(list.detail(chosen ? this.dockDetail(chosen) : this.form(problems, denied)));
-    return Stack.new()
+    return Area.new("dock")
       .child(modal)
       .child(
         ConfirmModal.new(this.question, "Discard changes?", "What you changed here has not been saved.")

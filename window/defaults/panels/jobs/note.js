@@ -12,7 +12,7 @@ const LISTS = new Set(["touches", "script_env"]);
 export const KEYS = ["enabled", "schedule", "folder", "for_project", "access", "notify", "model", "timeout", "max_turns", "hours", "max_cost", "touches", "worktree", "script_timeout", "script_env", "max_sessions", "handoff_model"];
 
 /** @param {Kind} kind @returns {Step} */
-export const newStep = (kind, text = "") => ({ kind, name: "", text, from: 0, was: "" });
+export const newStep = (kind, text = "") => ({ kind, name: "", text, from: 0, was: text });
 
 /** What a new job is until the user says otherwise. @type {Record<string, any>} */
 export const BLANK = { ...Object.fromEntries(KEYS.map((key) => [key, ""])), name: "", steps: [newStep("prompt")], enabled: "true", schedule: "manual", for_project: "none", access: "read", notify: "always" };
@@ -96,9 +96,6 @@ function titleAt(body) {
   const at = body.findIndex((line) => /^##? /.test(line));
   return at >= 0 && body[at].startsWith("# ") ? at : -1;
 }
-
-/** The steps of a note that was just written: which is which in it, whether or not a form could be made of it. */
-export const stepsOf = (text) => readSteps(parts(text)?.body ?? []);
 
 /** The form of a note, or why it has none. @returns {{ form?: Record<string, any>, error?: string }} */
 export function readNote(text) {

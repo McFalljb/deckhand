@@ -5,7 +5,7 @@ import { CodeEditorState, InputState, OverlayState, SelectState } from "deckhand
 import { toast } from "deckhand";
 import { ask } from "./ask.js";
 import { dialog, inline } from "./editor.js";
-import { BLANK, KEYS, formErrors, newId, newNote, newStep, noteHash, readNote, sameSteps, stepsOf, writeNote } from "./note.js";
+import { BLANK, KEYS, formErrors, newId, newNote, newStep, noteHash, readNote, sameSteps, writeNote } from "./note.js";
 import { movable, moved, nameless, placeOf } from "./steps.js";
 
 const TIMES = [["manual", "Only when I run it"], ["0 * * * *", "Every hour"], ["every 2h", "Every 2 hours"], ["0 7 * * *", "Every day at 07:00"], ["0 7 * * 1-5", "Weekdays at 07:00"], ["", "Another schedule"]];
@@ -46,7 +46,10 @@ export class JobForm {
     this.turn = 0; // of what was begun last: an answer to anything before it is of a draft that is gone
     this.overlay = OverlayState.new("modal"); // of a new job
     this.editing = ""; // the job whose note is edited in place, as the list keys it
-    this.note = null; // {id, path, text, hash} of the job that is edited, `made` when this form made it
+    // {id, path, text, hash} of the job that is edited, `made` when this form made it. `text` is what the form
+    // was filled with, and every save is written from it: a step is of the same section of it for as long as the
+    // form is open, also when a save went without it. `hash` is of what its file has now.
+    this.note = null;
     this.id = ""; // what a new job will have, the same at every try: the core writes no second note with it
     this.projects = [];
     this.first = /** @type {Record<string, any>} */ ({ ...BLANK });
@@ -174,8 +177,8 @@ export class JobForm {
   }
 
   duplicate(cx, at) {
-    const { kind, text } = this.steps[at];
-    this.insert(cx, this.slot(newStep(kind, text.value())), at + 1);
+    const { kind, text } = this.values().steps[at];
+    this.insert(cx, this.slot(newStep(kind, text)), at + 1);
   }
 
   move(cx, at, by) {
@@ -316,8 +319,8 @@ export class JobForm {
       this.sending = false;
       this.refusal = why;
       // the core says which step or setting it means
-      const step = /^step (\d+)\b/i.exec(why)?.[1];
-      if (step) this.at = this.steps[Number(step) - 1]?.key ?? this.at;
+      const step = form.steps[Number(/^step (\d+)\b/i.exec(why)?.[1]) - 1];
+      if (step) this.at = this.steps.find(({ key }) => key === step.key)?.key ?? this.at;
       else if (KEYS.includes(/^(\w+):/.exec(why)?.[1] ?? "")) this.at = "";
     };
     // the core reads all of a new note before it writes any of it: a job is there as it was asked for, or not at all
@@ -344,8 +347,9 @@ export class JobForm {
   }
 
   /** Writes `form` into the note, with the folder it runs in; a note without a path is a new one. */
-  save(cx, /** @type {{ id: string, text: string, path?: string, hash?: string, made?: boolean }} */ { id, path, text: before, hash, made }, form, refused, folder = form.folder) {
-    const text = writeNote(before, { ...form, folder });
+  save(cx, /** @type {{ id: string, text: string, path?: string, hash?: string, made?: boolean }} */ { id, path, text: base, hash, made }, form, refused, folder = form.folder) {
+    const text = writeNote(base, { ...form, folder });
+    const written = noteHash(text);
     const done = (path, cx) => {
       this.sending = false;
       if (same(this.values(), form)) {
@@ -354,18 +358,12 @@ export class JobForm {
         else this.overlay.commit(); // (its fields go when it has closed)
       } else {
         // it was changed meanwhile, or a field cleared: that stays, as a change of what was saved
-        const written = stepsOf(text);
-        const steps = form.steps.map((step, i) => ({ ...step, from: written[i].from, was: step.text }));
-        for (const { key, from, was } of steps) {
-          const one = this.steps.find((step) => step.key === key);
-          if (one) Object.assign(one, { from, was, shown: was });
-        }
-        Object.assign(this, { note: { id, path, text, hash: noteHash(text), made }, first: { ...form, steps } });
+        Object.assign(this, { note: { id, path, text: base, hash: written, made }, first: form });
         this.changed(cx);
       }
       this.saved(id, cx);
     };
-    if (path && text === before) return done(path, cx);
+    if (path && written === hash) return done(path, cx);
     this.ask(cx, { type: "job_save", text, ...(path && { path, based_on: hash }) }, (said, cx) => done(path ?? said.path, cx), refused);
   }
 

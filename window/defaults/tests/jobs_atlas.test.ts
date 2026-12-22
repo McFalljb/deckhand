@@ -71,7 +71,7 @@ function state(kind: string, args: any[]) {
   const heard: [string, (event: any, cx: any) => void][] = [];
   const self = {
     kind, args, shown: false, dirty: false, committed: false, rows: [] as any[], options: [] as any[], empty: "",
-    current: ({ InputState: args[1], TextAreaState: args[1], CodeEditorState: args[2], SelectState: args[2] }[kind] ?? "") as string,
+    current: ({ InputState: args[1], TextAreaState: args[1], CodeEditorState: String(args[2] ?? "").replaceAll("\t", " "), SelectState: args[2] }[kind] ?? "") as string, // (an editor shows a tab as a space)
     value: () => self.current,
     set_value: (value: string) => ((self.current = value), self.emit("change")),
     set_options: (options: any[]) => void (self.options = options),
@@ -171,6 +171,7 @@ for (const name of ["folder", "chrome"]) {
 const { default: Jobs } = (await import("../panels/jobs/main.js")) as any;
 const { default: Atlas, TABS } = (await import("../panels/atlas/main.js")) as any;
 const Note = (await import("../panels/jobs/note.js")) as any;
+const { addable } = (await import("../panels/jobs/steps.js")) as any;
 const { offers } = (await import("../panels/atlas/services.js")) as any;
 
 // ---- what is drawn ----
@@ -769,10 +770,12 @@ describe("Jobs", () => {
     await press("job-form-remove");
     await press("job-form-restore");
     expect([list()[3], form.steps[3] === gone, gone.text.released]).toEqual(["prompt||Think.", true, false]);
+    await press("job-form-copy");
+    const [left] = form.steps.slice(4, 5);
     await press("job-form-remove");
     await submit();
-    expect(disk[path]).toBe(before.replace("## Follow-up\nSum it up.\n", "## Prompt\nThink.\n\n## Follow-up\nSum it up.\n\n## Handoff\nDo {title}.\n"));
-    expect([form.editing, gone.text.released, gone.name.released]).toEqual(["", true, true]); // no field is left behind
+    expect(disk[path]).toBe(before.replace("## Follow-up\nSum it up.\n", "## Prompt\nThink.\n\n## Prompt\nThink.\n\n## Follow-up\nSum it up.\n\n## Handoff\nDo {title}.\n"));
+    expect([form.editing, ...[gone, left].flatMap(({ name, text }: any) => [name.released, text.released])]).toEqual(["", true, true, true, true]); // no field is left behind
   });
 
   test("what is wrong is said at the step or the setting that has it, and saving goes there", async () => {
@@ -1255,6 +1258,219 @@ describe("Jobs", () => {
     await settle();
     expect([panel.form.steps[0].text.value(), panel.form.dirty()]).toEqual(["Three", true]);
   });
+
+  test("a step that comes back after a save without it has all of its section again, and no other's", async () => {
+    const path = "~/notes/jobs/a1.md";
+    const script = (name: string) => `## Script: ${name}\nWhat ${name} is for.\n\`\`\`sh\nrun-${name}\n\`\`\`\n`;
+    const disk = { [path]: `---\nid: a1\nschedule: manual\n---\n# A\n\n${script("one")}\n${script("two")}` };
+    notes(disk);
+    const write = answers.job_save;
+    await jobs();
+    const { form } = panel;
+    // gone while a save is on its way, and gone before it
+    for (const early of [false, true]) {
+      await press("job-edit");
+      form.move(cx, 0, 1);
+      if (early) form.remove(cx, 0);
+      const answer = hold("job_save");
+      await submit();
+      if (early) form.name.set_value("B");
+      else form.remove(cx, 0);
+      await answer(0, write(everything.at(-1)));
+      await settle();
+      form.restore(cx);
+      answers.job_save = write;
+      const order = form.steps.map(({ name }: any) => name.value());
+      await submit();
+      expect([form.editing, disk[path].slice(disk[path].indexOf("## ")).trimEnd()]).toEqual(["", order.map(script).join("\n").trimEnd()]);
+    }
+  });
+
+  test("a refusal that names a step goes to the one it was sent for, wherever that is by then", async () => {
+    // the first is removed by then: the page stays where it is when that is the one it says
+    for (const [said, there] of [[2, 1], [1, 2]]) {
+      const { form } = await several();
+      await press("job-edit");
+      form.steps[2].text.set_value("Sum it up twice.");
+      const keys = form.steps.map(({ key }: any) => key);
+      const answer = hold("job_save");
+      await submit();
+      form.remove(cx, 0);
+      form.choose(cx, keys[2]);
+      await answer(0, new Error(`step ${said} (Prompt): it is too long`));
+      await settle();
+      expect([said, keys.indexOf(form.at)]).toEqual([said, there]);
+    }
+  });
+
+  test("a copy of a step has its text as the note has it, not as the editor shows it", async () => {
+    const path = "~/notes/jobs/a1.md";
+    const disk = { [path]: "---\nid: a1\nschedule: manual\n---\n# A\n\n## Script\n```sh\nif a; then\n\tb\nfi\n```\n" };
+    notes(disk);
+    await jobs();
+    await press("job-edit");
+    await press("job-form-copy");
+    expect(panel.form.steps[1].text.value()).toBe("if a; then\n b\nfi");
+    await submit();
+    expect(steps(disk[path])).toBe("if a; then\n\tb\nfi / if a; then\n\tb\nfi");
+  });
+
+  /**
+   * One user at the steps of one note, for a while: each edit is one the form offers. What a section holds
+   * that the form does not show has words of its own, so that it is told which are gone, twice or elsewhere.
+   */
+  async function editSteps(seed: number, ways: Record<string, number>) {
+    let at = seed * 7919;
+    const below = (n: number) => ((at = (Math.imul(at, 1103515245) + 12345) & 0x7fffffff), Math.floor((at / 0x80000000) * n));
+    const one = <T>(list: readonly T[]): T => list[below(list.length)];
+    const went = (way: string) => void (ways[way] = (ways[way] ?? 0) + 1);
+    let words = 0;
+    const word = (what: string) => `${what}-${++words}-`;
+
+    const WORD: Record<string, string> = { script: one(["Script", "Script", "Check"]), prompt: "Prompt", "follow-up": "Follow-up", handoff: "Handoff" };
+    /** A step as the user knows it, and the words around its command, which only the note shows. */
+    type Known = { kind: string; name: string; text: string; around: string[] };
+    const section = (kind: string, name = ""): string => {
+      const head = `## ${WORD[kind]}${name && `: ${name}`}\n`;
+      if (kind !== "script") return `${head}${one(["", "\n"])}${word("ask")}\n### More\n- ${word("item")}\n\n`;
+      const command = `\`\`\`bash\n${word("run")}\n\`\`\`\n`;
+      const open = one(["", `\`\`\`sh\n${word("half")}\n`]);
+      const about = `${word("why")}\n`;
+      return `${head}${about}${old && below(2) ? open : command}${open ? "" : `\n## Notes\n${word("mine")}\n`}\n`;
+    };
+    const old = below(2) === 0;
+    const kinds = old ? one([["script", "prompt"], ["prompt", "script"], ["script", "prompt", "handoff"], ["handoff", "script", "prompt"], ["script"]]) : one([["script", "script"], ["script", "prompt", "follow-up"], ["prompt", "script", "script", "handoff"], ["prompt", "prompt", "script"]]);
+    const front = "---\nid: a1\nschedule: manual\naccess: full\n# front-0-\n---\n# A\n\nintro-0-\n\n";
+    const recent = one(["", "## Recent runs\nrecent-0-\n\n"]);
+    const runsAt = old && below(4) === 0 ? below(kinds.length) : -1; // over which step an old note has its runs, -1 for under all
+    const eol = one(["\n", "\n", "\r\n"]);
+    const path = "~/notes/jobs/a1.md";
+    const disk: Record<string, string> = { [path]: (front + kinds.map((kind, i) => (i === runsAt ? recent : "") + section(kind, old ? "" : `n${i}`)).join("") + (runsAt < 0 ? recent : "")).replaceAll("\n", eol) };
+    if (old) went("old note");
+
+    const RANK = ["script", "prompt", "follow-up", "handoff"];
+    /** The steps of the note as they run, by a reading of its own; `rest`: what is in none. */
+    const written = () => {
+      const text = disk[path].replaceAll("\r\n", "\n");
+      const found: (Known & { all: string })[] = [];
+      let rest = "";
+      for (const part of text.split(/^(?=## (?:Script|Check|Prompt|Follow-up|Handoff|Recent runs)\b)/m)) {
+        const [, title, name = "", all] = /^## (Script|Check|Prompt|Follow-up|Handoff)(?:: (\S+))?\n([^]*)$/.exec(part) ?? [];
+        if (!title) {
+          rest += part;
+          continue;
+        }
+        const kind = title === "Check" ? "script" : title.toLowerCase();
+        const command = /^```.*\n([^]*?)^```/m.exec(all)?.[1] ?? "";
+        const around = kind === "script" ? (all.match(/\b(?:why|mine|half)-\d+-/g) ?? []) : [];
+        found.push({ kind, name, text: (kind === "script" ? command : all).trim(), around, all });
+      }
+      const plain = found.every(({ kind, name }, i) => !name && kind !== "follow-up" && found.findIndex((other) => other.kind === kind) === i);
+      return { steps: plain ? found.sort((a, b) => RANK.indexOf(a.kind) - RANK.indexOf(b.kind)) : found, rest, text };
+    };
+
+    notes(disk);
+    const write = answers.job_save;
+    await jobs();
+    panels = []; // nothing here is about what is drawn
+    const { form } = panel;
+    const log: string[] = [disk[path]];
+    /** What is around the command of each step there is, or was. */
+    let around = new Map<string, string[]>();
+    const shown = (): Known[] => form.steps.map(({ key, kind, name, text }: any) => ({ kind, name: name.value().trim(), text: text.value().trim(), around: around.get(key) ?? [] }));
+    const check = (steps: Known[]) => {
+      const { steps: found, rest, text } = written();
+      expect({ log, steps: found.map(({ all, ...step }) => step) }).toEqual({ log, steps });
+      const hidden = [...steps.flatMap((step) => step.around), "front-0-", "intro-0-", ...(recent ? ["recent-0-"] : [])];
+      expect({ log, twice: hidden.filter((one) => text.split(one).length !== 2) }).toEqual({ log, twice: [] });
+      expect({ log, rest: rest.replace(/\n+/g, "\n") }).toEqual({ log, rest: (front + recent).replace(/\n+/g, "\n") });
+      expect({ log, mixed: eol === "\r\n" && /[^\r]\n/.test(disk[path]) }).toEqual({ log, mixed: false });
+    };
+    const start = async () => {
+      form.edit(cx, { id: "a1" }, []);
+      await settle();
+      // an old note with its runs over a step cannot be listed once it is none: the core has it so too
+      if (runsAt >= 0 && !form.editing) return;
+      const { steps } = written();
+      around = new Map(form.steps.map(({ key }: any, i: number) => [key, steps[i].around]));
+      expect({ log, shown: shown() }).toEqual({ log, shown: steps.map(({ all, ...step }) => step) });
+    };
+    await start();
+
+    let removedAt = 0; // how many saves there were by then
+    let saves = 0;
+    let sending = false;
+    const edit = () => {
+      const { steps } = form;
+      const i = below(steps.length || 1);
+      const says = (kind: string) => word(kind === "script" ? "run" : "ask");
+      const ways: Record<string, () => void> = {
+        add: () => {
+          const kind = one(addable(steps));
+          if (!kind) return;
+          form.add(cx, kind);
+          form.steps[form.chosen()].text.set_value(says(kind));
+        },
+        remove: () => steps[i] && (form.remove(cx, i), (removedAt = sending ? -1 : saves)),
+        undo: () => {
+          if (!form.removed || steps.length >= 12) return;
+          went(sending ? "undo during a save" : removedAt < 0 ? "undo after a save" : removedAt < saves ? "undo of one gone before a save" : "undo");
+          form.restore(cx);
+        },
+        move: () => form.move(cx, i, one([-1, 1])),
+        copy: () => steps[i] && steps[i].kind !== "handoff" && steps.length < 12 && form.duplicate(cx, i),
+        rename: () => steps[i]?.name.set_value(one(["", `x${++words}`, `x${++words}`])),
+        type: () => steps[i]?.text.set_value(says(steps[i].kind)),
+      };
+      const way = one(["add", "remove", "remove", "undo", "undo", "move", "move", "copy", "rename", "type", "type"]);
+      ways[way]();
+      log.push(`${sending ? "  while it is saved: " : ""}${way} ${i}: ${form.steps.map(({ kind, name, text }: any) => `${kind}:${name.value()}:${text.value().split("\n")[0]}`).join(" ")}`);
+    };
+    for (let turn = 0; turn < 8; turn++) {
+      for (let n = below(5); n > 0; n--) edit();
+      if (Object.keys(Note.formErrors(form.values())).length > 0) continue;
+      const [sent, before] = [shown(), written()];
+      const count = everything.length;
+      const answer = hold("job_save");
+      form.submit(cx);
+      await settle();
+      const command = everything.slice(count).find(({ type }) => type === "job_save");
+      if (command) {
+        sending = true;
+        for (let n = below(4); n > 0; n--) edit();
+        const refused = below(4) === 0;
+        log.push(refused ? "refused" : "saved");
+        await answer(0, refused ? new Error("the disk is full") : write(command));
+        await settle();
+        sending = false;
+        if (refused) {
+          went("refused");
+          expect({ log, text: written().text, sending: form.sending }).toEqual({ log, text: before.text, sending: false });
+          continue;
+        }
+        saves++;
+        went("saved");
+        const names = (steps: Known[]) => steps.flatMap((step) => step.around);
+        if (names(sent).join() !== names(before.steps).filter((one) => names(sent).includes(one)).join()) went("order changed");
+        if (sent.some(({ text }, i) => text && sent.findIndex((other) => other.text === text) < i)) went("copy saved");
+        if (before.steps.some((step) => !step.text && sent.some(({ text, around }) => text && around.join() === step.around.join()))) went("idle script written");
+      }
+      check(sent);
+      expect({ log, released: form.steps.some(({ name, text }: any) => name.released || text.released) }).toEqual({ log, released: false });
+      if (form.editing) continue;
+      went("saved and closed");
+      await start();
+      if (!form.editing) break;
+    }
+    form.stop();
+  }
+
+  test("whatever is done to the steps, and however its saves are answered, a note keeps all that was not touched, once and where it was", async () => {
+    const ways: Record<string, number> = {};
+    for (let seed = 1; seed <= Number(process.env.JOB_FORM_SEEDS ?? 160); seed++) await editSteps(seed, ways);
+    // each way was gone, and often
+    for (const way of ["old note", "undo", "undo after a save", "undo during a save", "undo of one gone before a save", "idle script written", "copy saved", "order changed", "refused", "saved", "saved and closed"]) expect([way, (ways[way] ?? 0) >= 5 || ways]).toEqual([way, true]);
+  }, 60_000);
 
   test("a run's output is the one that was opened last, though another job has a run of that name", async () => {
     answers = { job_runs: { runs: RUNS } };

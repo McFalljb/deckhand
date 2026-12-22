@@ -90,6 +90,7 @@ cef = ["deckhand-browser/cef"]
 
 [dependencies]
 anyhow.workspace = true
+async-channel = "2"
 deckhand-wire.workspace = true
 deckhand-core-client.workspace = true
 deckhand-app-tab.workspace = true

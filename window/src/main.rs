@@ -10,6 +10,7 @@ mod app;
 #[cfg(feature = "test-hooks")]
 mod autotest;
 mod closed_tabs;
+mod git;
 mod host;
 mod inspect;
 mod menubar;

@@ -146,6 +146,8 @@ export const SHORTCUTS = [
  */
 export const EDITOR_KEYS = [
   ["toggle_wrap", "Toggle soft wrap", "alt-z"],
+  ["next_change", "Next change", "alt-f5"],
+  ["prev_change", "Previous change", "alt-shift-f5"],
   ["select_next_occurrence", "Select next occurrence", "cmd-d"],
   ["add_cursor_above", "Add cursor above", "alt-cmd-up"],
   ["add_cursor_below", "Add cursor below", "alt-cmd-down"],

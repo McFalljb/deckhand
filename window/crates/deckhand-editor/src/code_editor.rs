@@ -5,30 +5,32 @@
 
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use deckhand_kit::code::edits::{Change, Edit};
 use deckhand_kit::code::{CODE_CONTEXT, CodeCommand, CodeTools, FILE_CONTEXT, RunCode, TEXT_CONTEXT};
 use deckhand_kit::{Button as KitButton, ControlSize, KitThemeExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Editor, EditorState, Escape, GutterDecoration, GutterDecorationCollection, GutterStyle, Input, InputEditsEvent, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection,
-    OverviewRulerLane, Position, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Redo, Rope, RopeExt as _, TabSize, Undo,
+    Editor, EditorState, Escape, GutterDecorationCollection, GutterStyle, Input, InputEditsEvent, InputEvent, InputState, OverviewRulerDecorationCollection, Position, RangeDecoration,
+    RangeDecorationCollection, RangeDecorationStyle, Redo, Rope, RopeExt as _, TabSize, Undo,
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
+use gpui_kit::{App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
 
 use crate::diff_view::DiffView;
 use crate::doc_store::{Document, Recover};
 use crate::doc_sync::{SyncEvent, ViewId};
 use crate::find::{self, FindBar, FindEvent};
-use crate::git_marks::{GitMark, GitMarkKind, git_marks};
+use crate::git_marks::{GitBase, GitMark};
 use crate::languages;
 use crate::ops::{self, Op};
 
-/// The git marks are worked out again this long after the last change (EDITOR_DIFF_DELAY).
-const MARKS_DELAY: Duration = Duration::from_millis(250);
+mod peek;
+pub use peek::CodeEditorEvent;
+
 /// A batch of more ops than this goes into the component as one.
 const APPLY_OPS_MAX: usize = 32;
 
@@ -75,8 +77,12 @@ pub struct CodeEditorView {
     save_after: bool,
     /// Why the last command failed, until the next one works.
     note: Option<SharedString>,
-    head: Option<String>,
+    /// The file as git has it, what changed since, and the text that is of.
+    base: Option<Arc<GitBase>>,
     marks: Vec<GitMark>,
+    marked: Rope,
+    /// The mark whose popover is open.
+    peek: Option<usize>,
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     marks_task: Option<Task<()>>,
@@ -98,6 +104,9 @@ impl CodeEditorView {
             // a composition ended, maybe with nothing changed: batches may wait for that. After the
             // component's edits event, which comes behind this and has each caret's own edit
             cx.observe_in(&editor, window, |this, _, window, cx| {
+                if this.peek.is_some() {
+                    cx.notify(); // it scrolled: the popover goes with its lines
+                }
                 let at = (this.cursor(cx), this.editor.read(cx).selections().len());
                 if std::mem::replace(&mut this.at, at) != at {
                     cx.notify();
@@ -146,8 +155,10 @@ impl CodeEditorView {
             discards: false,
             save_after: false,
             note: None,
-            head: None,
+            base: None,
             marks: Vec::new(),
+            marked: Rope::new(),
+            peek: None,
             gutter,
             ruler,
             marks_task: None,
@@ -362,49 +373,6 @@ impl CodeEditorView {
         cx.notify();
     }
 
-    // ---- git marks ----
-
-    /// The file's text in HEAD; None: not in a repository, or untracked (no marks).
-    pub fn set_head(&mut self, head: Option<String>, cx: &mut Context<Self>) {
-        self.head = head;
-        self.marks_later(cx);
-    }
-
-    fn marks_later(&mut self, cx: &mut Context<Self>) {
-        let Some(head) = self.head.clone() else {
-            self.marks_task = None;
-            if !self.marks.is_empty() {
-                self.marks.clear();
-                self.show_marks(cx);
-            }
-            return;
-        };
-        let text = self.shown.clone();
-        let wait = cx.background_executor().timer(MARKS_DELAY);
-        self.marks_task = Some(cx.spawn(async move |this, cx| {
-            wait.await;
-            let marks = cx.background_executor().spawn(async move { git_marks(&head, &text.to_string()) }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.marks = marks;
-                this.show_marks(cx);
-            });
-        }));
-    }
-
-    fn show_marks(&mut self, cx: &mut Context<Self>) {
-        let marks: Vec<(Range<usize>, Hsla)> = {
-            let status = &cx.theme().highlight_theme.style.status;
-            let color = |kind| match kind {
-                GitMarkKind::Added => status.created(cx),
-                GitMarkKind::Modified => status.modified(cx),
-                GitMarkKind::Removed => status.deleted(cx),
-            };
-            self.marks.iter().map(|m| (m.bytes(&self.shown), color(m.kind))).collect()
-        };
-        self.gutter.set(marks.iter().map(|(r, c)| GutterDecoration::new(r.clone()).with_color(*c)).collect(), cx);
-        self.ruler.set(marks.into_iter().map(|(r, c)| OverviewRulerDecoration::new(r).with_lane(OverviewRulerLane::Left).with_color(c)).collect(), cx);
-    }
-
     // ---- commands ----
 
     /// What a key, a menu, the toolbar or the palette asks of the editor.
@@ -418,6 +386,9 @@ impl CodeEditorView {
             CodeCommand::Replace => self.find(true, window, cx),
             CodeCommand::FindNext | CodeCommand::FindPrevious => self.find_step(command == CodeCommand::FindPrevious, window, cx),
             CodeCommand::ToggleWrap => self.set_soft_wrap(!self.soft_wrap, window, cx),
+            CodeCommand::NextChange | CodeCommand::PreviousChange => self.step_change(command == CodeCommand::PreviousChange, cx),
+            CodeCommand::RevertChange => self.revert_change(window, cx),
+            CodeCommand::StageChange => self.stage_change(cx),
             _ => {
                 self.with_tools(window, cx, |tools, window, cx| tools.run(command, window, cx));
             }
@@ -788,6 +759,8 @@ impl Render for CodeEditorView {
             if this.goto_bar.is_some() {
                 cx.stop_propagation();
                 this.close_goto_bar(window, cx);
+            } else if this.close_peek(cx) {
+                cx.stop_propagation();
             } else if this.finding.is_some() && this.editor.read(cx).selections().len() == 1 {
                 cx.stop_propagation();
                 this.close_find(window, cx);
@@ -808,17 +781,17 @@ impl Render for CodeEditorView {
                         .min_h_0()
                         .w_full()
                         .key_context(TEXT_CONTEXT)
+                        .capture_any_mouse_down(cx.listener(Self::press_mark))
                         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                             if this.with_tools(window, cx, |tools, window, cx| tools.surround(&event.keystroke, window, cx)) {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter).context_menu(
-                            move |menu, _, cx| match view.upgrade() {
-                                Some(view) => view.read(cx).context_menu(menu, cx),
-                                None => menu,
-                            },
-                        )),
+                        .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter).context_menu(move |menu, _, cx| match view.upgrade() {
+                            Some(view) => view.read(cx).context_menu(menu, cx),
+                            None => menu,
+                        }))
+                        .children(self.popover(window, cx)),
                 ),
         })
     }

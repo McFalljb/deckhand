@@ -45,6 +45,11 @@ pub enum CodeCommand {
     FindNext,
     FindPrevious,
     ToggleWrap,
+    /// The changes since HEAD: only a file has them.
+    NextChange,
+    PreviousChange,
+    RevertChange,
+    StageChange,
     ToggleWhitespace,
     SelectNextOccurrence,
     SelectAllOccurrences,
@@ -106,6 +111,10 @@ pub const COMMANDS: &[CommandRow] = {
         row(C::FindNext, "find_next", &["cmd-g"], Bars),
         row(C::FindPrevious, "find_prev", &["shift-cmd-g"], Bars),
         row(C::ToggleWrap, "toggle_wrap", &["alt-z"], Bars),
+        row(C::NextChange, "next_change", &["alt-f5", "f7"], File),
+        row(C::PreviousChange, "prev_change", &["alt-shift-f5", "shift-f7"], File),
+        row(C::RevertChange, "revert_change", &[], File),
+        row(C::StageChange, "stage_change", &[], File),
         row(C::ToggleWhitespace, "toggle_whitespace", &[], Text),
         row(C::SelectNextOccurrence, "select_next_occurrence", &["cmd-d"], Text),
         row(C::SelectAllOccurrences, "select_all_occurrences", &["shift-cmd-l"], Text),
@@ -156,6 +165,7 @@ impl CodeCommand {
             self,
             C::Save
                 | C::Replace
+                | C::RevertChange
                 | C::ToggleComment
                 | C::ToggleBlockComment
                 | C::MoveLineUp
@@ -275,7 +285,9 @@ impl CodeTools {
             self.state.focus_handle(cx).dispatch_action(action, window, cx);
         };
         match command {
-            C::Save | C::GoToLine | C::Find | C::Replace | C::FindNext | C::FindPrevious | C::ToggleWrap => return false,
+            C::Save | C::GoToLine | C::Find | C::Replace | C::FindNext | C::FindPrevious | C::ToggleWrap | C::NextChange | C::PreviousChange | C::RevertChange | C::StageChange => {
+                return false;
+            }
             C::AddCursorAbove => component(&AddCursorAbove, window, cx),
             C::AddCursorBelow => component(&AddCursorBelow, window, cx),
             C::SelectToStart => component(&SelectToStart, window, cx),

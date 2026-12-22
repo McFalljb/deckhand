@@ -2470,8 +2470,16 @@ Deckhand has a small code editor with syntax highlighting.
   says **Read-only**; point at that to see why.
 - **Right-click** for Cut, Copy, Paste, Select all, comments, indentation, occurrences, Find, Go to line,
   the file's preview and diff, and where it is: in the Explorer or in Finder.
-- **To diff a file with git HEAD**, click its icon in the toolbar (or right-click → Diff with
-  HEAD, or the palette's "Diff with HEAD"). It opens a read-only diff tab.
+- **What changed since the last commit** is marked left of the line numbers, and in the scrollbar:
+  lines you added, changed or removed. The marks follow your typing, and every commit or checkout; a
+  change that is staged has a paler one. Click a mark, or press **⌥F5** (**F7**) for the next change
+  and **⌥⇧F5** (**⇧F7**) for the one before, and a popover shows the old lines, with buttons to put
+  them back (⌘Z undoes that) and to stage or unstage that change alone. A change is staged as you see
+  it, also when the file is not saved yet. **Esc** closes the popover. A new file has no marks.
+- **To compare a file with the last commit**, click its icon in the toolbar, or run **Diff with HEAD** from the
+  Edit menu, the right-click menu or the palette. A read-only diff tab opens. It is of the text you see, saved or not, and follows
+  your typing. It says so when the file is new or was renamed, and says why when there is nothing to
+  compare: no Git repository, a binary file, a credentials file, or one that Git LFS keeps.
 - **When the file changes on disk**: a file without unsaved changes reloads by itself. With
   unsaved changes, a bar says "*file* changed on disk. You have unsaved changes." with
   **Compare** (a diff with the disk), **Keep mine** (your next save overwrites the file) and
@@ -2695,18 +2703,33 @@ why switching is disabled; the browser doesn’t list the other checkouts.
 What a session changed in its git checkout, and what to do about it.
 
 In the Mac window, the IDE's **Changes** lists the changed files under **Staged**, **Unstaged** and
-**Untracked**. Click one, or go through them with **↑** / **↓**, and its diff is shown in the big area
-to the right, always in the same Changes tab; **Enter** shows the chosen one again. The keyboard stays
+**Untracked**. Click one, or go through them with **J** / **K**, **↓** / **↑** or the arrows over the list,
+and its diff is shown in the big area to the right, always in the same Changes tab; **Enter** shows the
+chosen one again, and **Space** stages it, or unstages it, and goes on to the next. The keyboard stays
 in the list. A partly staged file is listed twice, once for each half. A binary or credentials file
-says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row, and
-the commit message is under the list.
+says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row; **+** and
+**−** beside a group's title are for all of it, one file at a time, and the same button stops it.
+Conflicts and files that may hold credentials are left out of that and named: stage those one by one.
+**Committed**, folded at first, has the files that the branch's own commits changed since the default
+branch. The commit message is under the list.
 
 With no session of this Mac on screen, choosing a file goes to an open session of that folder. If the
 folder has none, the file also opens in an editor tab, beside the Changes tab, and both stay open. When
 only deleted, binary or credentials files changed, the big area asks you to open one of the folder's
 files in the Explorer or start a session there first.
 
-**Commit** becomes available when files are staged and the message isn't blank. The rest of this
+Under each change in the diff are **Stage** and **Discard**, or **Unstage** when the staged half is
+shown. **F7** / **⇧F7** go from change to change; Stage or unstage change and Revert change in the menus or the
+palette act on the one gone to. Several can be pressed one after the other: they are done in turn, and
+one that no longer is as it was shown is left alone, with a message. Discard asks once more (**Discard
+for good** / **Keep**), takes the lines out of the file and cannot be undone; it does not touch a file
+that is open with unsaved text. A new file is staged whole, in the list.
+
+**Open** over the diff, or **O** in it, opens the file at the change last gone to, or at the lines in
+view. **Wrap** breaks long lines.
+
+**Commit**, or **⌘↩** in the message or the list, becomes available when files are staged and the
+message isn't blank. The rest of this
 section is about the Changes tab in a browser.
 
 - **To open it**, click **Changes** on the IDE's checkout line ([The Files tab](#the-files-tab)),
@@ -5742,7 +5765,11 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Add cursor above | ⌥⌘↑ in editor | add a cursor on the line above the topmost cursor |
 | Add cursor below | ⌥⌘↓ in editor | add a cursor on the line below the bottommost cursor |
 | Toggle soft wrap |  | |
-| Diff with HEAD |  | |
+| Diff with HEAD |  | the file on screen against the last commit |
+| Next change | ⌥F5 or F7 in an editor or a diff | the next change since the last commit, in the editor or the diff on screen |
+| Previous change | ⌥⇧F5 or ⇧F7 there | |
+| Revert change at cursor |  | puts the last commit's lines back |
+| Stage or unstage change at cursor |  | |
 | Files | ⇧⌘E | the Files tab |
 | Sessions and projects |  | return to Session mode |
 | Project tools, Project settings |  | the current project’s tools, or its session defaults and files |

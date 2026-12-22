@@ -11,8 +11,8 @@ import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { Checkouts } from "./checkouts.js";
 import {
-  TABS, baseName, changeGroups, changeRows, checkout, excerpt, fileIcon, fileToOpen, findChange, folderOf, hitsByFile, pathProblem, repoRoot, searchPlan, sessionFor, sessionHere, sessionOn, statusBadge, statusByPath,
-  uncommitted,
+  TABS, baseName, changeGroups, changeRows, checkout, committed, excerpt, fileIcon, fileToOpen, findChange, folderOf, hitsByFile, pathProblem, repoRoot, searchPlan, sessionFor, sessionHere, sessionOn,
+  stagedWithAll, statusBadge, statusByPath, uncommitted,
 } from "./model.js";
 import { Tree } from "./tree.js";
 
@@ -28,10 +28,14 @@ const NAMING = {
 };
 /** As wide as the widest of git's letters: the names under each other start at one place. */
 const LETTER = 22;
+/** As high as a row with buttons in it. */
+const CHANGE_ROW = 28;
+/** So many of the files a branch changed are listed. */
+const COMMITTED_MAX = 300;
 /** The core takes a filter of this many bytes. */
 const FILTER_MAX = 200;
 /** No change was chosen: the arrow keys start at the top. */
-const NONE_CHOSEN = Object.freeze({ path: "", staged: false, index: 0 });
+const NONE_CHOSEN = Object.freeze({ path: "", scope: "uncommitted", staged: false, index: 0 });
 
 /**
  * Sends a command and says why when the core refuses it. What the core wants confirmed it asks itself.
@@ -96,10 +100,13 @@ export default class Ide extends View {
     /** What `changes_list` last said of `this.at`: shown while the core does not stream it. `top`: where its paths start. */
     this.listed = { root: "", top: "", files: [], error: "", loading: false };
     this.asking = false;
-    this.busy = ""; // the change git works on: "stage src/a.rs", "commit"
+    this.busy = ""; // the change git works on: "stage src/a.rs", "all unstaged", "commit"
+    /** How far a whole group is, `{ done, of, stop }`, while it is staged or unstaged. */
+    this.run = null;
+    this.history = false; // whether what the branch committed is unfolded
     this.keys = cx.focus_handle(); // of the list of changes: its arrow keys
     /**
-     * The change on its way to the big area: `{ path, staged }`, and once the core took it, `before`: the
+     * The change on its way to the big area: `{ path, scope, staged }`, and once the core took it, `before`: the
      * view of then. Each later one says itself which change is there. This and `chosen` are of the
      * checkout on screen, and go with it (`called`).
      */
@@ -187,7 +194,13 @@ export default class Ide extends View {
     const streamed = this.streamed();
     const { root } = this.at.value;
     const said = streamed ?? (this.listed.root === root ? this.listed : { files: [], loading: true, error: "" });
-    return { files: uncommitted(said.files), loading: said.loading === true, error: said.error ?? "" };
+    return { files: uncommitted(said.files), committed: committed(said.files), loading: said.loading === true, error: said.error ?? "" };
+  }
+
+  /** What the list shows, top to bottom: the branch's commits are folded at first. */
+  listedChanges() {
+    const { files, committed } = this.changes();
+    return this.history ? [...files, ...committed.slice(0, COMMITTED_MAX)] : files;
   }
 
   /** This checkout's Changes tab, which every change is made through. `front`: it has to be the tab on screen. */
@@ -239,7 +252,7 @@ export default class Ide extends View {
   /** Shows a change in the big area, and leaves the keyboard in the list. Of several asked for at once the last is shown. */
   async select({ file, staged, index }) {
     const { path, scope, status } = file;
-    const mine = { path, staged };
+    const mine = { path, scope, staged };
     this.choosing = mine;
     this.chosen = { ...mine, index };
     this.keys.focus();
@@ -252,18 +265,74 @@ export default class Ide extends View {
     this.cx.notify();
   }
 
-  /** The arrow keys go through the changes, and Enter shows the one chosen last again. */
+  /** Up, down, J and K go through the changes, Enter shows the one chosen last again, and Space stages it or takes it back. */
   changeKey({ keystroke }, cx) {
-    const by = { up: -1, down: 1, enter: 0 }[keystroke];
-    // (Enter on a button of a row is the button's)
+    if (keystroke === "cmd-enter") {
+      cx.stop_propagation();
+      return void this.commit();
+    }
+    const by = { up: -1, k: -1, down: 1, j: 1, enter: 0, space: 0 }[keystroke];
+    // (Enter and Space on a button of a row are the button's)
     if (by === undefined || (by === 0 && !this.keys.is_focused())) return;
     cx.stop_propagation();
-    const rows = changeRows(this.changes().files);
-    const at = findChange(rows, this.chosen);
+    if (keystroke === "space") void this.flip();
+    else this.step(by);
+  }
+
+  /** The row of the change chosen last here, else of the one the core shows. */
+  current(rows) {
+    const shown = this.chosen.path === "" ? rows.find((row) => row.file.selected) : undefined;
+    return findChange(rows, shown ? { path: shown.file.path, scope: shown.file.scope, staged: shown.file.showing_staged === true } : this.chosen);
+  }
+
+  /** Shows the change `by` places from it. */
+  step(by) {
+    const rows = changeRows(this.listedChanges());
+    const at = this.current(rows);
     // one that is gone left its place to the next
     const to = at ? at.index + by : this.chosen.index;
     const row = rows[Math.min(Math.max(to, 0), rows.length - 1)];
     if (row && (row !== at || by === 0)) void this.select(row);
+  }
+
+  /** Stages the change chosen last, or unstages it, and goes on to the next of its group. */
+  async flip() {
+    const rows = changeRows(this.listedChanges());
+    const at = this.current(rows);
+    if (!at || at.group === "committed") return;
+    const near = [rows[at.index + 1], rows[at.index - 1]].find((row) => row?.group === at.group);
+    const { path, status } = at.file;
+    const { root } = this.at.value;
+    const verb = at.staged ? "unstage" : "stage";
+    const done = await this.git(`${verb} ${at.group}:${status}:${path}`, { type: `changes_${verb}`, path, status });
+    // (unless another was chosen meanwhile, or another checkout)
+    if (done && near && this.at.value.root === root && ["", path].includes(this.chosen.path)) void this.select(near);
+  }
+
+  /** Stages all of a group, or unstages it, a file at a time as the core does it. Asked again, it stops. */
+  async all({ id, files }) {
+    if (this.run) this.run.stop = true;
+    if (this.busy) return;
+    const type = id === "staged" ? "changes_unstage" : "changes_stage";
+    const taken = files.filter((file) => id === "staged" || stagedWithAll(file));
+    const left = files.filter((file) => !taken.includes(file)).map((file) => baseName(file.path));
+    const run = { done: 0, of: taken.length, stop: false };
+    [this.busy, this.run] = [`all ${id}`, run];
+    this.cx.notify();
+    const tab_id = await this.changesTab(false);
+    const refused = [];
+    for (const { path, status } of tab_id ? taken : []) {
+      if (run.stop) break;
+      const { ok, error } = await command(/** @type {any} */ ({ type, tab_id, path, status }));
+      if (!ok) refused.push(`${baseName(path)}: ${error || "the core refused it"}`);
+      run.done++;
+      this.cx.notify();
+    }
+    [this.busy, this.run] = ["", null];
+    if (refused.length > 0) toast(refused.length === 1 ? refused[0] : `${refused[0]}, and ${refused.length - 1} more`, "danger");
+    if (left.length > 0) toast(`Left out, stage by itself: ${left.slice(0, 3).join(", ")}${left.length > 3 ? ` and ${left.length - 3} more` : ""}`, "warning");
+    this.cx.notify();
+    this.ask();
   }
 
   /** Has git do one thing at a time; the answer comes when it is done. Whether it was. */
@@ -279,8 +348,14 @@ export default class Ide extends View {
     return done;
   }
 
+  /** Whether there is something to commit, and a message for it. */
+  ready() {
+    return this.busy === "" && this.message.value().trim() !== "" && this.changes().files.some((file) => file.staged);
+  }
+
   /** A hook may refuse it: the message goes only when it is in. */
   async commit() {
+    if (!this.ready()) return;
     if (await this.git("commit", { type: "changes_commit", message: this.message.value().trim() })) this.message.set_value("");
   }
 
@@ -560,6 +635,7 @@ export default class Ide extends View {
     const [name, ...folders] = path.replace(/\/$/, "").split("/").reverse();
     return Row.new()
       .id(`change:${key}`)
+      .min_h(CHANGE_ROW)
       .spacing("xs")
       .inset("sm", "xxs")
       .label(path)
@@ -578,55 +654,100 @@ export default class Ide extends View {
       .when(file.added > 0 && !file.binary, (row) => row.child(Text.new(`+${file.added}`).size("xs").ink("success").mono()))
       .when(file.removed > 0 && !file.binary, (row) => row.child(Text.new(`-${file.removed}`).size("xs").ink("danger").mono()))
       .when(group === "staged", (row) => row.child(act("unstage", "minus", "Unstage", "unstage", { type: "changes_unstage" })))
-      .when(group !== "staged", (row) =>
+      .when(group === "unstaged" || group === "untracked", (row) =>
         row.child(act("revert", "undo-2", "Revert", "revert", { type: "changes_discard" })).child(act("stage", "plus", "Stage", "stage", { type: "changes_stage" })),
       );
   }
 
+  /** The title of a group, with what is done to all of it. */
+  groupTitle({ id, title, files }) {
+    const section = Section.new(title).count(files.length);
+    const act = (icon, tip) => IconButton.new(`all:${id}`, icon, tip).size("sm").variant("ghost").on_click(() => void this.all({ id, files }));
+    if (this.run && this.busy === `all ${id}`) return section.action(act("close", `Stop: ${this.run.done} of ${this.run.of} done`));
+    return section.action(act(id === "staged" ? "minus" : "plus", id === "staged" ? "Unstage all" : `Stage all ${title.toLowerCase()}`).disabled(this.busy !== ""));
+  }
+
+  /** The files of the branch's own commits, folded until they are asked for. */
+  commitsTitle(files) {
+    const base = this.files.value?.worktree_default_branch || "the default branch";
+    const tip = `${this.history ? "Hide" : "Show"} what this branch changed since ${base}`;
+    return Section.new("Committed")
+      .count(files.length)
+      .action(
+        IconButton.new("commits-fold", this.history ? "chevron-down" : "chevron-right", tip).size("sm").variant("ghost").on_click((_, cx) => {
+          this.history = !this.history;
+          cx.notify();
+        }),
+      );
+  }
+
   /** The changes under the titles of their groups, with the one that is in the big area marked. @returns {any} */
-  changeList(files) {
-    const rows = changeRows(files);
-    const shown = files.find((file) => file.selected);
+  changeList(files, committed) {
+    const listed = this.listedChanges();
+    const rows = changeRows(listed);
+    const shown = listed.find((file) => file.selected);
     const { choosing } = this;
     const coming = choosing && (!("before" in choosing) || choosing.before === this.files.value?.changes) ? choosing : null;
-    const chosen = findChange(rows, coming ?? (shown && { path: shown.path, staged: shown.showing_staged === true }));
+    const chosen = findChange(rows, coming ?? (shown && { path: shown.path, scope: shown.scope, staged: shown.showing_staged === true }));
     const drawn = [];
     let reveal = -1;
-    for (const group of changeGroups(files)) {
-      if (group.files.length === 0) continue;
-      drawn.push(Stack.new().inset("sm", "none").child(Section.new(group.title).count(group.files.length)));
+    const title = (section) => drawn.push(Stack.new().inset("sm", "none").child(section));
+    for (const group of changeGroups(listed)) {
+      if (group.files.length === 0 || group.id === "committed") continue;
+      title(this.groupTitle(group));
       for (const row of rows.filter((one) => one.group === group.id)) {
         if (row === chosen) reveal = drawn.length;
         drawn.push(this.changeRow(row, row === chosen));
       }
     }
+    if (committed.length > 0) title(this.commitsTitle(committed));
+    for (const row of rows.filter((one) => one.group === "committed")) {
+      if (row === chosen) reveal = drawn.length;
+      drawn.push(this.changeRow(row, row === chosen));
+    }
+    if (this.history && committed.length > COMMITTED_MAX) drawn.push(Row.new().inset("sm", "xs").child(muted(`${committed.length - COMMITTED_MAX} more`)));
     const list = div().flex_1().min_h_0().w_full().track_focus(this.keys).tab_index(0);
     list.on_key_down((event, cx) => this.changeKey(event, cx));
     return list.child(ScrollArea.new("changes").reveal(reveal).children(drawn));
   }
 
   changed() {
-    const { files, loading, error } = this.changes();
+    const { files, committed, loading, error } = this.changes();
     const staged = files.filter((file) => file.staged).length;
-    const message = this.message.value().trim();
     const committing = this.busy === "commit";
     if (error) return [EmptyState.new("No changes to show").icon("worktree").description(error)];
+    const rows = changeRows(this.listedChanges());
+    const at = this.current(rows);
+    const go = (id, icon, tip, by) => IconButton.new(id, icon, tip).size("sm").variant("ghost").on_click(() => this.step(by));
+    const commit = div().flex_none().w_full();
+    commit.on_key_down((event, cx) => event.keystroke === "cmd-enter" && this.changeKey(event, cx));
     return [
-      files.length > 0
-        ? this.changeList(files)
+      ...(rows.length > 0
+        ? [
+            Row.new()
+              .flex_none()
+              .inset("md", "xs")
+              .child(muted(at ? `${at.index + 1} of ${rows.length}` : "").flex_1())
+              .child(go("change-previous", "chevron-up", "Previous file (K)", -1))
+              .child(go("change-next", "chevron-down", "Next file (J)", 1)),
+          ]
+        : []),
+      files.length + committed.length > 0
+        ? this.changeList(files, committed)
         : EmptyState.new(loading ? "Reading the changes…" : "No changes").icon("worktree").description(loading ? "" : "Everything here is committed."),
       Divider.new(),
-      Stack.new()
-        .flex_none()
-        .spacing("sm")
-        .inset("md")
-        .child(TextArea.new(this.message).label("Commit message").height(64).disabled(committing))
-        .child(
-          Row.new()
-            .justify("between")
-            .child(muted(staged > 0 ? `${staged} staged` : "Nothing staged"))
-            .child(Button.new("commit").label("Commit").icon("check").variant("primary").loading(committing).disabled(staged === 0 || message === "" || this.busy !== "").on_click(() => void this.commit())),
-        ),
+      commit.child(
+        Stack.new()
+          .spacing("sm")
+          .inset("md")
+          .child(TextArea.new(this.message).label("Commit message").height(64).disabled(committing))
+          .child(
+            Row.new()
+              .justify("between")
+              .child(muted(staged > 0 ? `${staged} staged` : "Nothing staged"))
+              .child(Button.new("commit").label("Commit").icon("check").tooltip("Commit what is staged (⌘↩)").variant("primary").loading(committing).disabled(!this.ready()).on_click(() => void this.commit())),
+          ),
+      ),
     ];
   }
 

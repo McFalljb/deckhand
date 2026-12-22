@@ -20,6 +20,7 @@ use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::{DialError, Link, Reconnect, Turn};
 use deckhand_editor::code_editor::is_markdown;
+use deckhand_editor::diff_view::DiffView;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, Toast, Tone};
 use deckhand_shell::{DeckhandAssets, Shell, ShellEvent, ShellOptions, Watch};
 use deckhand_wire::commands::WindowCommand;
@@ -277,6 +278,8 @@ enum Does {
     Reveal(String),
     /// ...of the page on screen
     Browser(fn(&mut BrowserView, &mut Window, &mut Context<BrowserView>)),
+    /// ...of the diff on screen
+    Diff(fn(&mut DiffView, &mut Window, &mut Context<DiffView>)),
     /// the terminal's find bar
     TermFind,
     /// the tab the user closed last comes back
@@ -742,6 +745,14 @@ impl DeckhandApp {
             "inspect_ui" => return Some(Does::InspectUi),
             id if UserFiles::has(id) => return self.transport.is_some().then(|| Does::UserFile(id.into())),
             "reopen_closed_tab" => return self.surfaces.as_ref()?.read(cx).can_reopen().then_some(Does::Reopen),
+            "next_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.next_hunk(cx))),
+            "prev_change" if kind == Some(SurfaceKind::Diff) => return Some(Does::Diff(|d, _, cx| d.previous_hunk(cx))),
+            // (what is staged is unstaged by the first, as in the editor)
+            "stage_change" | "revert_change" if kind == Some(SurfaceKind::Diff) => {
+                let (surfaces, tab, _) = shown?;
+                let (n, does) = if id == "stage_change" { (0, Does::Diff(|d, window, cx| d.act(0, window, cx))) } else { (1, Does::Diff(|d, window, cx| d.act(1, window, cx))) };
+                return surfaces.diff(tab)?.read(cx).can_act(n).then_some(does);
+            }
             "find_next" | "find_prev" if kind == Some(SurfaceKind::Terminal) => {
                 let (surfaces, tab, _) = shown?;
                 return surfaces.terminal(tab)?.read(cx).search().map(|_| Does::Match(id == "find_next"));
@@ -808,6 +819,11 @@ impl DeckhandApp {
             Does::Browser(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
                 if let Some(browser) = surfaces.mount_browser_tab(tab, cx) {
                     browser.update(cx, |b, cx| act(b, window, cx));
+                }
+            }),
+            Does::Diff(act) => self.in_tab(cx, move |surfaces, tab, window, cx| {
+                if let Some(diff) = surfaces.diff(tab).cloned() {
+                    diff.update(cx, |d, cx| act(d, window, cx));
                 }
             }),
             Does::TermFind => self.in_tab(cx, Surfaces::find_in_terminal),
@@ -3171,6 +3187,25 @@ mod link_tests {
                 assert!(desk.cx.update_window(window, |_, window, cx| window.focused(cx).is_some()).unwrap(), "{kind}: {id} has the keyboard");
             }
         }
+    }
+
+    #[test]
+    fn the_changes_of_a_file_are_gone_to_from_the_menus() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}], [8, "shell_tab", {}]]));
+        assert_eq!(desk.enabled(&["next_change", "prev_change", "revert_change", "stage_change", "diff_head"]), [true; 5]);
+        let view = desk.cx.update_window(desk.handle, |_, window, cx| desk.surfaces.update(cx, |s, cx| s.mount_editor(FILE, 7, window, cx))).unwrap();
+        let text = desk.cx.read_entity(&view, |v, cx| v.editor().read(cx).text().to_string());
+        let (first, rest) = text.split_once('\n').expect("two lines");
+        let head = format!("{first} was\n{rest}");
+        desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(deckhand_editor::git_marks::GitBase { head: head.clone(), index: Some(head.clone()) }), cx)));
+        desk.settle();
+        desk.blur();
+        desk.run("next_change");
+        assert!(desk.focused(7) && desk.cx.read_entity(&view, |v, _| v.peeked().is_some()));
+        desk.run("revert_change");
+        assert_eq!(desk.cx.read_entity(&view, |v, cx| v.editor().read(cx).text().to_string()), head);
+        desk.tabs(json!([[8, "shell_tab", {}]]));
+        assert_eq!(desk.enabled(&["next_change", "revert_change"]), [false; 2]);
     }
 
     #[test]

@@ -117,12 +117,19 @@ const change = (file) => {
 
 export const uncommitted = (files) => (files ?? []).filter((file) => file.scope === "uncommitted").map(change);
 
+/** The files the branch's own commits changed, against the default branch. */
+export const committed = (files) => (files ?? []).filter((file) => file.scope === "committed").map(change);
+
 /** The groups of the Changes tab, in order. A partly staged file is in two. */
 export const changeGroups = (files) => [
   { id: "staged", title: "Staged", files: files.filter((file) => file.staged) },
   { id: "unstaged", title: "Unstaged", files: files.filter((file) => file.unstaged && !file.untracked) },
   { id: "untracked", title: "Untracked", files: files.filter((file) => file.untracked && !file.staged) },
+  { id: "committed", title: "Committed", files: files.filter((file) => file.scope === "committed") },
 ];
+
+/** Whether a file is staged with all the others of its group: a conflict is settled first, and what may be a secret is staged on purpose. */
+export const stagedWithAll = (file) => file.status !== "U" && !file.credential;
 
 /** Those groups as one list, top to bottom: each file with its group, which half of it that is, and its place. */
 export const changeRows = (files) =>
@@ -131,7 +138,10 @@ export const changeRows = (files) =>
     .map((row, index) => ({ ...row, index }));
 
 /** The row of a change; the file's other half once that one is staged, or no longer is. */
-export const findChange = (rows, change) => change && (rows.find((row) => row.file.path === change.path && row.staged === change.staged) ?? rows.find((row) => row.file.path === change.path));
+export function findChange(rows, change) {
+  const halves = rows.filter((row) => row.file.path === change?.path && row.file.scope === change.scope);
+  return halves.find((row) => row.staged === change.staged) ?? halves[0];
+}
 
 /**
  * The changed file to open in a folder: `path`, or another when that one cannot be. `""`: none can, as

@@ -8,14 +8,14 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffMode, DiffParseOptions, DiffSide, DiffSpanHighlight, DiffState};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, FocusHandle, Focusable, KeyBinding, SharedString, Subscription, Window, actions, div};
+use gpui_kit::{App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, SharedString, Subscription, Window, actions, div};
 
 use crate::find::{FindBar, FindEvent};
 use crate::languages::language_of;
 
-actions!(deckhand_diff, [NextHunk, PreviousHunk]);
+actions!(deckhand_diff, [NextHunk, PreviousHunk, KeepHunk, OpenHere]);
 
 const CONTEXT: &str = "DeckhandDiff";
 /// Unchanged lines kept around a change; the rest folds.
@@ -24,7 +24,10 @@ const CONTEXT_LINES: usize = 3;
 const NO_PATH: &str = "changes";
 
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("f7", NextHunk, Some(CONTEXT)), KeyBinding::new("shift-f7", PreviousHunk, Some(CONTEXT))]);
+    let on = Some(CONTEXT);
+    cx.bind_keys(["f7", "alt-f5"].map(|keys| KeyBinding::new(keys, NextHunk, on)));
+    cx.bind_keys(["shift-f7", "alt-shift-f5"].map(|keys| KeyBinding::new(keys, PreviousHunk, on)));
+    cx.bind_keys([KeyBinding::new("escape", KeepHunk, Some("DeckhandDiffAsks")), KeyBinding::new("o", OpenHere, on)]);
 }
 
 /// One hunk of the patch.
@@ -40,8 +43,19 @@ pub struct DiffHunk {
     /// Its first and last changed lines.
     pub first: DiffLinePosition,
     pub last: DiffLinePosition,
-    /// The new file's line it starts at.
-    new_start: usize,
+    /// All its lines are here: none was cut off at the core's limit.
+    pub complete: bool,
+    /// The line it starts at in the old file and in the new one.
+    pub old_start: usize,
+    pub new_start: usize,
+}
+
+impl DiffHunk {
+    /// Its lines, without the header.
+    pub fn body(&self) -> &str {
+        let from = self.patch.find("\n@@ ").map_or(0, |at| at + 1);
+        self.patch[from..].split_once('\n').map_or("", |(_, body)| body)
+    }
 }
 
 /// "@@ -1,2 +3 @@": (1, 2, 3, 1).
@@ -133,7 +147,8 @@ fn hunks_of(patch: &str, files: &[DiffFile]) -> (Vec<DiffHunk>, DiffText) {
             changed = Some((changed.map_or_else(|| at.clone(), |c| c.0), at));
         }
         if let Some((first, last)) = changed {
-            out.push(DiffHunk { path, file: ix, header: line.to_owned(), patch: text, first, last, new_start });
+            let complete = old >= old_count && new >= new_count;
+            out.push(DiffHunk { path, file: ix, header: line.to_owned(), patch: text, first, last, complete, old_start, new_start });
         }
     }
     (out, whole)
@@ -165,19 +180,44 @@ type RunHunk = Rc<dyn Fn(&DiffHunk, &mut Window, &mut App)>;
 #[derive(Clone)]
 pub struct HunkAction {
     label: SharedString,
+    /// what the button says that does it, when it asks first
+    sure: Option<SharedString>,
     run: RunHunk,
 }
 
 impl HunkAction {
     pub fn new(label: impl Into<SharedString>, run: impl Fn(&DiffHunk, &mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), run: Rc::new(run) }
+        Self { label: label.into(), sure: None, run: Rc::new(run) }
+    }
+
+    /// It asks first, in its place: `sure` is the button that says yes.
+    pub fn asks(mut self, sure: impl Into<SharedString>) -> Self {
+        self.sure = Some(sure.into());
+        self
     }
 }
 
+/// The user wants the file at `path`, as the patch names it, at `line`.
+pub struct OpenFile {
+    pub path: String,
+    pub line: usize,
+}
+
+impl EventEmitter<OpenFile> for DiffView {}
+
 pub struct DiffView {
+    opens: bool,
+    /// Long lines are broken.
+    wrap: bool,
     state: Entity<DiffState>,
     hunks: Rc<Vec<DiffHunk>>,
     actions: Rc<Vec<HunkAction>>,
+    /// The hunk and the action of it that is being asked about.
+    asked: Option<(usize, usize)>,
+    /// The hunks that something is being done with.
+    working: Vec<DiffHunk>,
+    /// The file the patch is of, when it was given.
+    path: Option<String>,
     /// The hunk last gone to; none after a scroll by hand.
     current: Option<usize>,
     error: Option<SharedString>,
@@ -197,8 +237,23 @@ impl DiffView {
                 this.current = None;
             }
         });
-        let mut this =
-            Self { state, hunks: Rc::default(), actions: Rc::default(), current: None, error: None, message: None, text: Rc::default(), finding: None, focus: cx.focus_handle(), _scrolled: scrolled };
+        let mut this = Self {
+            opens: false,
+            wrap: false,
+            state,
+            hunks: Rc::default(),
+            actions: Rc::default(),
+            asked: None,
+            working: Vec::new(),
+            path: None,
+            current: None,
+            error: None,
+            message: None,
+            text: Rc::default(),
+            finding: None,
+            focus: cx.focus_handle(),
+            _scrolled: scrolled,
+        };
         this.set_patch(patch, cx);
         this
     }
@@ -231,11 +286,16 @@ impl DiffView {
             Ok(files) => (files.into_iter().map(coloured).collect::<Vec<_>>(), None),
             Err(why) => (Vec::new(), Some(format!("This diff cannot be shown: {why}").into())),
         };
+        let seen = path.filter(|path| self.path.as_deref() == Some(*path)).and_then(|_| self.scrolled_to(cx));
+        self.path = path.map(str::to_owned);
         self.error = error;
         let (hunks, text) = hunks_of(patch, &files);
         (self.hunks, self.text) = (Rc::new(hunks), Rc::new(text));
-        self.current = None;
+        (self.current, self.asked) = (None, None);
         self.state.update(cx, |s, cx| s.set_files(files, cx));
+        if let Some(seen) = seen {
+            self.scroll_near(seen, cx);
+        }
         self.look(false, cx);
         cx.notify();
     }
@@ -294,6 +354,21 @@ impl DiffView {
         }
     }
 
+    /// The line at the top of what is seen; none at the start of the diff.
+    fn scrolled_to(&self, cx: &App) -> Option<DiffLinePosition> {
+        let top = self.state.read(cx).top_visible_line(DiffSide::Modified)?;
+        (top.line() > self.hunks.first()?.new_start).then_some(top)
+    }
+
+    /// To that line, or what is left of the diff around it.
+    fn scroll_near(&mut self, seen: DiffLinePosition, cx: &mut Context<Self>) {
+        let near = || Some(self.hunks.iter().find(|h| h.new_start >= seen.line()).or(self.hunks.last())?.first.clone());
+        let to = if self.state.read(cx).has_line(&seen) { Some(seen) } else { near() };
+        if let Some(to) = to {
+            self.state.update(cx, |s, cx| s.scroll_to_line(to, cx));
+        }
+    }
+
     /// The component's state: files, folds, selected lines, scroll.
     pub fn state(&self) -> &Entity<DiffState> {
         &self.state
@@ -312,8 +387,102 @@ impl DiffView {
     }
 
     pub fn set_hunk_actions(&mut self, actions: Vec<HunkAction>, cx: &mut Context<Self>) {
-        self.actions = Rc::new(actions);
+        (self.actions, self.asked) = (Rc::new(actions), None);
         cx.notify();
+    }
+
+    /// The hunks whose buttons wait: something is being done with them.
+    pub fn set_working(&mut self, hunks: Vec<DiffHunk>, cx: &mut Context<Self>) {
+        self.working = hunks;
+        cx.notify();
+    }
+
+    fn is_working(&self, hunk: &DiffHunk) -> bool {
+        // (what is staged moves the others along: on one side their lines keep their numbers)
+        self.working.iter().any(|w| w.path == hunk.path && (w.new_start == hunk.new_start || w.old_start == hunk.old_start) && w.body() == hunk.body())
+    }
+
+    /// Whether there is a hunk with an action `n`.
+    pub fn can_act(&self, n: usize) -> bool {
+        n < self.actions.len() && !self.hunks.is_empty()
+    }
+
+    /// Does the action `n` of the hunk last gone to, or else of the first in view; one that asks first
+    /// is done the second time.
+    pub fn act(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.is_none() && self.can_act(n) {
+            self.step(true, cx);
+        }
+        if let Some(ix) = self.current {
+            self.press(ix, n, window, cx);
+        }
+    }
+
+    fn press(&mut self, ix: usize, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(hunk), Some(action)) = (self.hunks.get(ix).cloned(), self.actions.get(n).cloned()) else { return };
+        if !hunk.complete || self.is_working(&hunk) {
+            return;
+        }
+        let asks = action.sure.is_some() && self.asked != Some((ix, n));
+        self.asked = asks.then_some((ix, n));
+        cx.notify();
+        if !asks {
+            // (not in the middle of this view's own update)
+            window.defer(cx, move |window, cx| (action.run)(&hunk, window, cx));
+        }
+    }
+
+    /// The buttons under a hunk, or the question one of them asks.
+    fn hunk_buttons(&self, ix: usize, view: &Entity<Self>) -> Div {
+        // (no height of its own: the component's padding around it is as high as the buttons)
+        let row = h_flex().w_full().h_0().gap_1().justify_end();
+        let Some(hunk) = self.hunks.get(ix).filter(|h| h.complete) else { return row };
+        let button = |n: usize, label: &SharedString| {
+            let view = view.clone();
+            Button::new(SharedString::from(format!("hunk-{ix}-{n}")))
+                .xsmall()
+                .outline()
+                .label(label.clone())
+                .disabled(self.is_working(hunk))
+                .on_click(move |_, window, cx| view.update(cx, |v, cx| v.press(ix, n, window, cx)))
+        };
+        if let Some((n, sure)) = self.asked.filter(|asked| asked.0 == ix).and_then(|(_, n)| Some((n, self.actions.get(n)?.sure.clone()?))) {
+            let (keep, yes) = (view.clone(), view.clone());
+            return row.child(Button::new(SharedString::from(format!("hunk-{ix}-keep"))).xsmall().outline().label("Keep").on_click(move |_, _, cx| keep.update(cx, |v, cx| v.keep(cx)))).child(
+                Button::new(SharedString::from(format!("hunk-{ix}-sure"))).xsmall().danger().label(sure).on_click(move |event, window, cx| {
+                    // a double click on the first button is no yes
+                    if event.click_count() < 2 {
+                        yes.update(cx, |v, cx| v.press(ix, n, window, cx));
+                    }
+                }),
+            );
+        }
+        row.children(self.actions.iter().enumerate().map(|(n, action)| button(n, &action.label)))
+    }
+
+    /// No to what was asked.
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        self.asked = None;
+        cx.notify();
+    }
+
+    /// Whether the file can be opened from here ([`OpenFile`]).
+    pub fn set_opens(&mut self, opens: bool, cx: &mut Context<Self>) {
+        self.opens = opens;
+        cx.notify();
+    }
+
+    /// Asks for the file at the change last gone to, or else at what is seen.
+    pub fn open_here(&mut self, cx: &mut Context<Self>) {
+        let Some(hunk) = self.current_hunk().or(self.hunks.first()).filter(|_| self.opens) else { return };
+        let of = |h: &DiffHunk| match h.first.side() {
+            DiffSide::Modified => h.first.line(),
+            // (the lines before it are the same in both)
+            DiffSide::Original => h.new_start + h.first.line().saturating_sub(h.old_start),
+        };
+        let seen = if self.current.is_none() { self.scrolled_to(cx) } else { None };
+        let (path, line) = seen.map_or_else(|| (hunk.path.to_string(), of(hunk)), |at| (at.path().to_string(), at.line()));
+        cx.emit(OpenFile { path, line: line.max(1) });
     }
 
     pub fn mode(&self, cx: &App) -> DiffMode {
@@ -360,8 +529,12 @@ impl DiffView {
                 }
             }
         };
+        self.go_to_hunk(ix, cx);
+    }
+
+    pub fn go_to_hunk(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(first) = self.hunks.get(ix).map(|h| h.first.clone()) else { return };
         self.current = Some(ix);
-        let first = self.hunks[ix].first.clone();
         self.state.update(cx, |s, cx| s.scroll_to_line(first, cx));
         cx.notify();
     }
@@ -387,12 +560,17 @@ impl DiffView {
             .border_color(cx.theme().border)
             .child(mode_button("unified", "Unified", DiffMode::Unified, cx))
             .child(mode_button("split", "Split", DiffMode::Split, cx))
+            .child(Button::new("wrap").xsmall().ghost().label("Wrap").selected(self.wrap).on_click(cx.listener(|this, _, _, cx| {
+                this.wrap = !this.wrap;
+                cx.notify();
+            })))
             .child(div().flex_1())
             .child(div().pl_2().text_color(cx.theme().muted_foreground).child(place))
             .child(Button::new("previous-hunk").xsmall().ghost().label("‹").tooltip("Previous change").on_click(cx.listener(|this, _, _, cx| this.previous_hunk(cx))))
             .child(Button::new("next-hunk").xsmall().ghost().label("›").tooltip("Next change").on_click(cx.listener(|this, _, _, cx| this.next_hunk(cx))))
             .child(Button::new("expand").xsmall().ghost().label("Expand").on_click(cx.listener(|this, _, _, cx| this.set_expanded(true, cx))))
             .child(Button::new("collapse").xsmall().ghost().label("Collapse").on_click(cx.listener(|this, _, _, cx| this.set_expanded(false, cx))))
+            .when(self.opens, |bar| bar.child(Button::new("open-here").xsmall().ghost().label("Open").tooltip("Open the file here (O)").on_click(cx.listener(|this, _, _, cx| this.open_here(cx)))))
     }
 }
 
@@ -407,7 +585,9 @@ impl Render for DiffView {
         let root = v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .key_context(CONTEXT)
+            .key_context(if self.asked.is_some() { "DeckhandDiff DeckhandDiffAsks" } else { CONTEXT })
+            .on_action(cx.listener(|this, _: &OpenHere, _, cx| this.open_here(cx)))
+            .on_action(cx.listener(|this, _: &KeepHunk, _, cx| this.keep(cx)))
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextHunk, _, cx| this.next_hunk(cx)))
             .on_action(cx.listener(|this, _: &PreviousHunk, _, cx| this.previous_hunk(cx)));
@@ -417,7 +597,7 @@ impl Render for DiffView {
             let ink = cx.theme().foreground;
             return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).children(path.map(|path| div().text_color(ink).child(path))).child(text);
         }
-        let mut diff = Diff::new(&self.state).border_0();
+        let mut diff = Diff::new(&self.state).border_0().soft_wrap(self.wrap);
         if let Some((bar, _)) = &self.finding {
             let spans = bar.read(cx).marks().flat_map(|(range, current)| {
                 let (ground, ink) = FindBar::colors(current, cx);
@@ -430,13 +610,10 @@ impl Render for DiffView {
         }
         if !self.actions.is_empty() {
             // under each hunk's last change, which never folds; the annotation's id is its number
-            let (hunks, actions) = (self.hunks.clone(), self.actions.clone());
-            diff = diff.annotations(self.hunks.iter().enumerate().map(|(ix, h)| DiffAnnotation::line(("hunk", ix), h.last.clone()))).render_annotation(move |at, _, _| {
-                let ix = hunks.iter().enumerate().position(|(ix, _)| *at.id() == ("hunk", ix).into()).unwrap_or(0);
-                h_flex().w_full().px_3().py_0p5().gap_1().justify_end().children(actions.iter().enumerate().map(|(n, action)| {
-                    let (hunks, run) = (hunks.clone(), action.run.clone());
-                    Button::new(SharedString::from(format!("hunk-{ix}-{n}"))).xsmall().outline().label(action.label.clone()).on_click(move |_, window, cx| run(&hunks[ix], window, cx))
-                }))
+            let (hunks, view) = (self.hunks.clone(), cx.entity());
+            diff = diff.annotations(self.hunks.iter().enumerate().map(|(ix, h)| DiffAnnotation::line(("hunk", ix), h.last.clone()))).render_annotation(move |at, _, cx| {
+                let ix = (0..hunks.len()).find(|ix| *at.id() == ("hunk", *ix).into()).unwrap_or(0);
+                view.read(cx).hunk_buttons(ix, &view)
             });
         }
         root.child(self.toolbar(cx)).children(self.finding().cloned()).child(div().flex_1().min_h_0().w_full().child(diff))

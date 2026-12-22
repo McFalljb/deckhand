@@ -3,12 +3,13 @@
 // own: Deckhand has no command that changes them, so they are listed with the way to do it there.
 
 import { Select, Tabs } from "deckhand-ui";
-import { run } from "deckhand";
+import { run, toast } from "deckhand";
 import { HARNESSES, facts, harnessName, plural, titled } from "./model.js";
 import { beside, button, group, line, note, pill, row, said, toggle, wide } from "./parts.js";
+import { setups } from "./setups.js";
 import { setting } from "./switches.js";
 
-export const TABS = ["Skills & prompts", "MCP servers", "Extensions & plugins", "Subagents", "Mods"];
+export const TABS = ["Skills & prompts", "MCP servers", "Extensions & plugins", "Subagents", "Mods", "Project setups"];
 
 /** What decided, when it was not a choice: such a tool cannot be switched here. */
 const FIXED = ["missing", "unsupported", "external", "restricted", "lock"];
@@ -199,6 +200,17 @@ const adoptSkills = (v, cx) =>
     }),
   );
 
+/** Skills whose files changed since they were trusted: no agent gets those files until then. */
+const trustSkills = (v, cx, count) =>
+  v.confirm(cx, {
+    title: "Trust every changed file?",
+    message: `${plural(count, "skill")} ${count === 1 ? "has" : "have"} files that changed since you trusted them. Agents can read and run them after this.`,
+    label: "Trust all",
+    command: { type: "skills_trust_all" },
+    then: ({ trusted_count = 0, failed = [] }) =>
+      failed.length > 0 ? toast(`Not trusted: ${failed.map(({ name, error }) => `${name} (${error})`).join(", ")}`, "danger") : toast(`${plural(trusted_count, "skill")} trusted`, "success"),
+  });
+
 const askPrompt = (v, cx) => {
   const { project } = v;
   v.ask(cx, {
@@ -241,12 +253,14 @@ function skills(v) {
   const rows = (keep) => all.filter(keep).map((skill) => skillRows(v, skill, skill.i));
   const mine = rows((skill) => skill.source !== "native");
   const found = rows((skill) => skill.source === "native" && skill.enabled);
+  const changed = all.filter((skill) => skill.source !== "native" && skill.status !== "archived" && !skill.trusted).length;
   return [
     group(
       "Shared skills",
       "One copy, for every agent.",
       mine.length === 0 && said("No skills yet."),
       mine,
+      v.manages && changed > 0 && row("skills-changed", "Changed files", `${plural(changed, "skill")} with files you have not trusted yet.`, button("skills-trust-all", "Trust all…", (cx) => trustSkills(v, cx, changed))),
       v.manages && row("skill-new", "New skill", "", button("skill-add", "Write a skill…", (cx) => askSkill(v, cx))),
     ),
     found.length > 0 && group("In the agents' own folders", "Copy one into Deckhand to share it.", found, v.manages && row("skills-all", "All of them", "", button("skills-adopt-all", "Copy all…", (cx) => adoptSkills(v, cx)))),
@@ -542,6 +556,6 @@ export function tools(v) {
           ),
     ),
     Tabs.new("tool-kinds", TABS).index(v.tab).on_select((tab, cx) => v.set(cx, { tab, unfolded: "", verified: null })),
-    [skills, mcp, plugins, subagents, mods][v.tab](v),
+    [skills, mcp, plugins, subagents, mods, setups][v.tab](v),
   ];
 }

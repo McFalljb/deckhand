@@ -89,17 +89,18 @@ function element(component: string, args: any[]): any {
 
 /** A state. One of a layer closes as the real one: its panel is drawn again, and hears of it after. */
 function state(kind: string, args: any[]) {
-  const heard: ((event: any, cx: any) => void)[] = [];
+  const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
   const self: any = {
     kind, args, shown: false, dirty: false, items: [] as any[], options: [] as any[], focused: 0, on_close: undefined,
     current: kind === "SelectState" ? null : (args[1] ?? ""),
     value: () => self.current,
     set_value(value: string) {
       self.current = value;
-      for (const handler of heard) handler({}, cx);
+      self.fire("change");
     },
+    fire: (event: string) => (heard[event] ?? []).forEach((one) => one({}, cx)),
     focus: () => void self.focused++,
-    on: (_: string, handler: (event: any, cx: any) => void) => heard.push(handler) > 0,
+    on: (event: string, given: (event: any, cx: any) => void) => (heard[event] ??= []).push(handler(event, given)) > 0,
     set_items: (items: any[]) => void (self.items = items),
     set_options: (options: any[]) => void (self.options = options),
     open: () => void (self.shown = true),
@@ -370,6 +371,155 @@ describe("the explorer", () => {
   });
 });
 
+describe("the explorer's files", () => {
+  const open = async () => {
+    start(Ide, { ide_open: true, ide_tab: "explorer" });
+    await settle();
+  };
+  const more = (path: string) => press(`file-more:${REPO}/${path}`);
+  const enter = async (name: string) => {
+    view.name.set_value(name);
+    view.name.fire("submit");
+    await settle();
+  };
+  /** An answer that is given when the test wants to. */
+  const hold = (type: string) => {
+    let answer!: (result: any) => void;
+    answers[type] = () => new Promise((done) => (answer = done));
+    return async (result: any = { ok: true }) => (answer(result), settle());
+  };
+
+  test("a new file opens once it is there, a new folder does not", async () => {
+    await open();
+    expect(named("Input")).toEqual([]);
+    press("files-new-file");
+    expect(view.name.focused).toBe(1);
+    expect(last(button("file-name-go"), "disabled")).toBe(true);
+    answers.create_file = ({ path }) => ({ ok: true, data: { path } });
+    await enter(" docs/new.md ");
+    expect(sent).toEqual([{ type: "create_file", path: `${REPO}/docs/new.md` }, { type: "open_file", path: `${REPO}/docs/new.md`, preview: true }]);
+    expect(button("file-name-go")).toBeUndefined();
+    sent.length = 0;
+    press("files-new-folder");
+    await enter("lib");
+    expect(sent).toEqual([{ type: "create_dir", path: `${REPO}/lib` }]);
+  });
+
+  test("in a folder's row they go into it, and it is opened to show them", async () => {
+    await open();
+    more("src");
+    press(`folder-new:${REPO}/src`);
+    expect(named("Text", "New folder in src")).toHaveLength(1);
+    view.name.set_value("deep");
+    press("file-name-go");
+    await settle();
+    expect(sent).toEqual([{ type: "create_dir", path: `${REPO}/src/deep` }, { type: "files_expand", path: `${REPO}/src`, expanded: true }]);
+    more("README.md");
+    expect(button(`file-new:${REPO}/README.md`)).toBeUndefined(); // a file has nothing in it
+  });
+
+  test("a rename starts from the path it has, and stays with the reason when the core refuses", async () => {
+    await open();
+    more("README.md");
+    press(`file-rename:${REPO}/README.md`);
+    expect(view.name.value()).toBe("README.md");
+    answers.rename_path = () => ({ ok: false, error: "something is there" });
+    await enter("docs/README.md");
+    expect([toasts, view.name.value()]).toEqual([[["something is there", "danger"]], "docs/README.md"]);
+    answers = {};
+    press("file-name-go");
+    await settle();
+    expect(of("rename_path")).toEqual(Array(2).fill({ type: "rename_path", from: `${REPO}/README.md`, to: `${REPO}/docs/README.md` }));
+    expect(button("file-name-go")).toBeUndefined();
+  });
+
+  test("a path that leads out of the folder is not sent", async () => {
+    await open();
+    press("files-new-file");
+    for (const name of ["", "/etc/x", "../x", "a//b", "a/./b", "a/", "a\u0007"]) {
+      await enter(name);
+      expect([name, sent, last(button("file-name-go"), "disabled")]).toEqual([name, [], true]);
+    }
+    press("file-name-cancel");
+    expect(button("file-name-go")).toBeUndefined();
+  });
+
+  test("an answer to a name that was left is for nobody, and nothing is sent twice", async () => {
+    await open();
+    press("files-new-file");
+    const answer = hold("create_file");
+    await enter("a.md");
+    view.name.fire("submit");
+    press("file-name-cancel");
+    press("files-new-folder");
+    view.name.set_value("typed");
+    await answer();
+    expect(sent).toEqual([{ type: "create_file", path: `${REPO}/a.md` }]); // not opened
+    expect([view.naming.op, view.name.value()]).toEqual(["folder", "typed"]);
+    // nor does it open over a drawer that was closed
+    press("file-name-cancel");
+    press("files-new-file");
+    const late = hold("create_file");
+    await enter("b.md");
+    setUi({ ide_open: false });
+    await late();
+    expect(of("open_file")).toEqual([]);
+  });
+
+  test("a copy takes a free name beside it, one at a time, and says what was left out", async () => {
+    await open();
+    more("README.md");
+    const answer = hold("fs_copy");
+    press(`file-duplicate:${REPO}/README.md`);
+    expect(last(button(`file-trash:${REPO}/README.md`), "disabled")).toBe(true);
+    await answer({ ok: true, data: { path: `${REPO}/README copy.md`, copied: 1, skipped: [{ path: ".env", why: "a credential: not copied" }] } });
+    expect(sent).toEqual([{ type: "fs_copy", from: `${REPO}/README.md`, to: `${REPO}/README.md`, unique: true }]);
+    expect(toasts).toEqual([["Left out of the copy: .env", "warning"]]);
+    expect(button(`file-trash:${REPO}/README.md`)).toBeUndefined();
+  });
+
+  test("what goes to the Trash can be brought back, until it is in its place", async () => {
+    await open();
+    expect(button("file-restore")).toBeUndefined();
+    more("README.md");
+    answers.delete_path = ({ path }) => ({ ok: true, data: { trashed: 1, restore: [{ path, id: "r1" }] } });
+    press(`file-trash:${REPO}/README.md`);
+    await settle();
+    expect(named("Text", "README.md is in the Trash")).toHaveLength(1);
+    answers.restore_path = () => ({ ok: false, error: "its place is taken" });
+    press("file-restore");
+    await settle();
+    expect(toasts).toEqual([["its place is taken", "danger"]]);
+    delete answers.restore_path;
+    press("file-restore");
+    await settle();
+    expect(sent).toEqual([{ type: "delete_path", path: `${REPO}/README.md`, undoable: true }, ...Array(2).fill({ type: "restore_path", id: "r1" })]);
+    expect(button("file-restore")).toBeUndefined();
+    // without an id, or refused, there is nothing to offer
+    for (const answer of [{ ok: true, data: { trashed: 1 } }, { ok: false, error: "", needs_confirmation: { summary: "Move it?", by: "user", token: "" } }]) {
+      answers.delete_path = () => answer;
+      if (!button(`file-trash:${REPO}/README.md`)) more("README.md");
+      press(`file-trash:${REPO}/README.md`);
+      await settle();
+      expect(button("file-restore")).toBeUndefined();
+    }
+  });
+
+  test("the field and the Trash are of the checkout they were asked in", async () => {
+    await open();
+    press("files-new-file");
+    view.trashed = { id: "r1", path: `${REPO}/a`, root: REPO };
+    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    const other = { ...FILES, root: "/work/site", worktrees: [{ path: "/work/site", branch: "main", current: true }], visible: [] };
+    show({ files: other });
+    expect(["file-name-go", "file-restore"].map(button)).toEqual([undefined, undefined]);
+    await enter("a.md");
+    expect(of("create_file")).toEqual([]);
+    show({ files: FILES });
+    expect(button("file-restore")).toBeDefined();
+  });
+});
+
 describe("the changes", () => {
   const open = async (files: any = FILES) => {
     start(Ide, { ide_open: true, ide_tab: "changes" }, { ...VIEWS, files });
@@ -616,8 +766,8 @@ describe("the overlays", () => {
     await open();
     expect(opened()).toEqual([]);
     const [root] = draw();
-    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child"]);
-    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette"]);
+    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child"]);
+    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "FormModal", "CommandPalette", "CommandPalette"]);
     expect(sent).toEqual([]);
     mountedOnce();
   });
@@ -646,6 +796,91 @@ describe("the overlays", () => {
     expect(items.filter((item: any) => item.section === "Open sessions").map((item: any) => [item.label, item.detail])).toEqual([["Fix the handshake", "deckhand · Codex"]]);
   });
 
+  describe("Go to file", () => {
+    const tabs = { items: [{ id: 41, kind: "editor", title: "lib.rs" }, { id: 70, kind: "pi", title: "pi" }] };
+    const start = (active_tab = 41) => open({ find_open: true }, { ...VIEWS, tabs, desk: { ...VIEWS.desk, active_tab } });
+    const form = () => named("FormModal", layer("find_open"))[0];
+    const submit = async () => (last(form(), "on_submit")(cx), await settle());
+    const found = (...paths: string[]) => ({ ok: true, data: { root: REPO, paths } });
+
+    test("is in the palette and in Quick Open", async () => {
+      for (const name of ["palette_open", "quick_open"]) {
+        await open({ [name]: true });
+        await choose(name, "find_file");
+        expect([name, opened(), view.query.focused]).toEqual([name, ["find_open"], 1]);
+      }
+    });
+
+    test("the core finds the files once the typing stops, and one opens at its line", async () => {
+      await start();
+      answers.find_files = () => found("src/main.rs", "src/main_test.rs");
+      for (const text of ["m", "main", "main:12"]) view.query.set_value(text);
+      expect(last(form(), "submit_disabled")).toBe(true);
+      await typed();
+      expect(sent).toEqual([{ type: "find_files", query: "main", limit: 50, root: REPO }]);
+      last(row("Open src/main_test.rs"), "on_click")({}, cx);
+      await settle();
+      expect(sent.at(-1)).toEqual({ type: "open_file", path: `${REPO}/src/main_test.rs`, line: 12 });
+      expect([opened(), view.query.value()]).toEqual([[], ""]);
+      await start();
+      view.query.set_value("main");
+      await typed();
+      await submit(); // the first
+      expect(sent.at(-1)).toEqual({ type: "open_file", path: `${REPO}/src/main.rs` });
+    });
+
+    test("a line alone is one of the editor on screen", async () => {
+      await start();
+      view.query.set_value(":120");
+      await typed();
+      await submit();
+      expect(sent).toEqual([{ type: "goto", tab_id: 41, line: 120 }]);
+      expect(opened()).toEqual([]);
+      await start(70); // an agent's tab
+      view.query.set_value(":120");
+      expect(last(form(), "submit_disabled")).toBe(true);
+      expect(named("Text", "No file is on screen to go to a line of.")).toHaveLength(1);
+    });
+
+    test("asks again while the core reads the project, and says when nothing matches", async () => {
+      await start();
+      answers.find_files = () => ({ ok: true, data: { root: REPO, paths: [], loading: true } });
+      view.query.set_value("zzz");
+      await typed();
+      expect(named("Text", "Looking…")).toHaveLength(1);
+      answers.find_files = () => found();
+      await typed();
+      expect(of("find_files")).toHaveLength(2);
+      expect(named("Text", "No file matches.")).toHaveLength(1);
+    });
+
+    test("an answer to older words, or after it closed, is dropped", async () => {
+      await start();
+      const waiting: ((result: any) => void)[] = [];
+      answers.find_files = () => new Promise((done) => waiting.push(done));
+      view.query.set_value("old");
+      await typed();
+      view.query.set_value("new");
+      await typed();
+      waiting[1](found("new.rs"));
+      waiting[0](found("old.rs"));
+      await settle();
+      expect(view.found.paths).toEqual(["new.rs"]);
+      view.query.set_value("late");
+      await typed();
+      layer("find_open").leave();
+      waiting[2](found("late.rs"));
+      await settle();
+      expect([view.found.paths, opened()]).toEqual([[], []]);
+    });
+
+    test("what is typed is words and a line", () => {
+      expect(["main.rs:120", ":7", "a b", " x: ", "a:b:3", ""].map(model.findPlan)).toEqual([
+        { text: "main.rs", line: 120 }, { text: "", line: 7 }, { text: "a b", line: 0 }, { text: "x:", line: 0 }, { text: "a:b", line: 3 }, { text: "", line: 0 },
+      ]);
+    });
+  });
+
   test("an item runs its action, opens its part of the window, or shows its session", async () => {
     await open({ palette_open: true });
     await choose("palette_open", "split_right");
@@ -655,7 +890,7 @@ describe("the overlays", () => {
       await settle();
       await choose("palette_open", id);
       expect([id, Object.fromEntries(Object.keys(fields).map((field) => [field, ui()[field]]))]).toEqual([id, fields]);
-      setUi({ quick_open: null, new_menu_open: null });
+      setUi({ quick_open: null, new_menu_open: null, find_open: null });
       layer("quick_open").shown = false;
       await settle();
     }
@@ -712,7 +947,7 @@ describe("the overlays", () => {
       { sessions: { ...VIEWS.sessions, open: SESSIONS.map((one) => ({ ...one, shown_at: 100 })) } },
       { workspaces: { selected: 2, items: [PROJECT, { ...PROJECT, id: 2 }], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }] } },
       { settings: { last_harness: "pi", harnesses: HARNESSES.slice(1) } },
-      { files: { ...FILES, visible: [] }, docs: { items: [] } },
+      { files: { ...FILES, root: "/other", visible: [] }, docs: { items: [] } },
     ];
     expect(watching.length).toBeGreaterThan(8);
     for (const [name, drawn] of [["", false], ["new_menu_open", true]] as const) {
@@ -758,10 +993,10 @@ describe("the overlays", () => {
     await open({ quick_open: true }, { ...VIEWS, files: { ...FILES, entries: [{ path: `${REPO}/src/deep.rs`, rel: "src/deep.rs", name: "deep.rs", dir: false }, { path: `${REPO}/src`, rel: "src", name: "src", dir: true }] } });
     expect(sent).toEqual([{ type: "set_focus", widget: "palette:open_file" }]); // the core lists files for it then
     const items = layer("quick_open").items;
-    expect(items.map((item: any) => [item.section, item.label])).toEqual([["Open sessions", "Fix the handshake"], ["Projects", "deckhand"], ["Open files", "lib.rs"], ["Files", "README.md"], ["Files", "out.log"], ["Files", "src/deep.rs"]]);
+    expect(items.map((item: any) => [item.section, item.label])).toEqual([["Open sessions", "Fix the handshake"], ["Projects", "deckhand"], ["Open files", "lib.rs"], ["Files", "README.md"], ["Files", "out.log"], ["Files", "src/deep.rs"], ["Files", "Go to file…"]]);
     show({ files: { ...FILES, visible: [] } });
     await settle();
-    expect(layer("quick_open").items).toHaveLength(3);
+    expect(layer("quick_open").items.map((item: any) => item.section)).toEqual(["Open sessions", "Projects", "Open files", "Files"]); // the last is Go to file…
     const jumps = [["session:8", { type: "focus_session", session: 8 }], ["project:1", { type: "select_project", project_id: 1 }], ["tab:41", { type: "focus_tab", tab_id: 41 }], [`file:${REPO}/a:b.rs`, { type: "open_file", path: `${REPO}/a:b.rs` }]] as const;
     for (const [id, command] of jumps) {
       await choose("quick_open", id);

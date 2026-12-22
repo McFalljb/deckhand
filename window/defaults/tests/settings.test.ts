@@ -257,6 +257,10 @@ const REPLIES = {
   skill_verify: { name: "review", lint_ok: true, status: "ready", checks: [["bun", "test"]], checks_digest: "cd", commands_missing: [] },
   instructions_get: { global: { text: "Be kind.", hash: "g" }, harnesses: { pi: { mode: "append", override_text: "Pi.", override_hash: "p" } } },
   prompt_create: { path: "/p/go.md" },
+  instruction_plan: { plans: [{ layers: [{ kind: "shared", path: "~/AGENTS.md", delivery: "managed", reason: "" }, { kind: "native_unmanaged", path: "/n/CLAUDE.md", delivery: "native", reason: "", digest: "nd" }], conflicts: ["Both name a style"], managed_text: "Be kind.", evidence: { status: "stale" } }], targets: [] },
+  instructions_adopt: { dry_run: true, source_path: "/n/CLAUDE.md", dest_path: "/d/claude.md", digest: "nd", conflict: true, can_archive: true },
+  setup_template_apply: { preview: { rev: 3, items: [{ id: "skill:review", mode: "on", status: "applies" }, { id: "extension:x", mode: "off", status: "blocked", reason: "policy" }] } },
+  skills_trust_all: { trusted_count: 1, failed: [] },
   web_pair: { code: "ABC-123", expires_in: 300, until: 9, address: "http://mac:7433" },
   mod_check: { checked: 2, out_of_band: [] },
   grant_list: {
@@ -267,6 +271,16 @@ const REPLIES = {
 const CORE = {
   settings,
   status: { left_open: true, right_open: true, right_width: 320 },
+  tools: {
+    templates: {
+      error: "",
+      items: [
+        { id: "t1", rev: 3, name: "Reviewer", harness: "claude", model: "opus", selections: [{ id: "skill:review", mode: "on" }, { id: "extension:x", mode: "off" }] },
+        { id: "t2", rev: 1, name: "Plain", harness: "pi", model: "", selections: [] },
+      ],
+      links: [{ project: 2, label: "Two", template: "t1", mode: "live", pinned_rev: 0, applied_rev: 2, preview: { rev: 3, items: [{ id: "skill:review", mode: "on", status: "applies" }, { id: "extension:x", mode: "off", status: "missing", reason: "not installed" }] } }],
+    },
+  },
   workspaces: { selected: 1, items: [{ id: 1, name: "one", label: "One", group: "projects" }, { id: 2, name: "two", label: "Two", group: "projects" }] },
   atlas: {
     mods: { items: [{ id: "m", name: "M", status: "pending_approval", waiting_approval: true, hash: "mh", pending_caps: ["exec"], caps: [], has_previous: true }, { id: "n", name: "N", status: "loaded", caps: ["ui"] }, { id: "o", name: "O", status: "disabled", hold: "disabled", caps: [], hash: "oh" }, { id: "p", name: "P", status: "disabled_blame", hold: "blamed", caps: [], hash: "ph" }] },
@@ -341,7 +355,7 @@ const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
   page === "tools" ? TABS.map((name: string, tab: number) => [`tools: ${name}`, () => void view.set(cx, { page, tab })]) : page === "harnesses" ? settings.harnesses.map(({ id }) => [`harnesses: ${id}`, () => void view.set(cx, { page, harness: id })]) : [[page, () => void view.set(cx, { page })]],
 );
 /** What can be unfolded or shown on top of a page. */
-const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"], project: 0 }, pairing: REPLIES.web_pair }];
+const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"], project: 0 }, pairing: REPLIES.web_pair, planned: { harness: "claude", project: "One", plan: REPLIES.instruction_plan.plans[0] } }];
 
 async function start(core: any = CORE) {
   [sent, ran, toasts, copied, failed, watches, layers] = [[], [], [], [], [], [], []];
@@ -760,6 +774,94 @@ describe("what is changed", () => {
     expect(last(named("Switch", "skill-1-on")[0], "disabled")).toBe(true); // locked
   });
 
+  const FROM = "/n/CLAUDE.md";
+  const setupsOf = async (project: string) => {
+    await open("tools");
+    view.scope.set_value(project);
+    view.set(cx, { tab: TABS.indexOf("Project setups") });
+    await settle();
+    sent = [];
+  };
+
+  test("every changed skill file is trusted at once, after a question", async () => {
+    await open("tools");
+    await press("skills-trust-all");
+    expect(changes()).toEqual([]);
+    replies.skills_trust_all = { trusted_count: 0, failed: [{ name: "review", error: "unsafe" }] };
+    await sure();
+    expect(changes()).toEqual([{ type: "skills_trust_all" }]);
+    expect(toasts).toEqual([["Not trusted: review (unsafe)", "danger"]]);
+    // an agent's own and an archived one are not Deckhand's to trust
+    update({ settings: { ...settings, skills: settings.skills.map((skill) => ({ ...skill, trusted: skill.source !== "native" && skill.status !== "archived" })) } });
+    expect(ids()).not.toContain("skills-trust-all");
+  });
+
+  test("a project's setup is saved with its own choices, and edited without losing them", async () => {
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [tool("skill:review", "skills", "workspace"), tool("skill:draft", "skills"), { ...tool("extension:x", "extensions", "template"), resolution: { ...tool("extension:x", "extensions", "template").resolution, on: false } }] };
+    await setupsOf("1");
+    await press("setup-save");
+    await fill({ name: "Mine", harness: "codex" });
+    await press("setup-0-change");
+    await fill({ name: "Reviewer 2" });
+    const selections = ["skill:review=on", "extension:x=off"];
+    expect(changes()).toEqual([
+      { type: "setup_template_save", name: "Mine", harness: "codex", selections },
+      { type: "setup_template_save", id: "t1", name: "Reviewer 2", harness: "claude", model: "opus", selections },
+    ]);
+  });
+
+  test("a setup says what it would do, then is used, live or pinned", async () => {
+    await setupsOf("1");
+    await press("setup-0-apply");
+    expect(view.form.description).toContain("1 of 2 choices apply");
+    expect(view.form.description).toContain("extension:x: Blocked (policy)");
+    await fill({ mode: "pinned" });
+    const about = { type: "setup_template_apply", template_id: "t1", project_id: 1 };
+    expect(changes()).toEqual([{ ...about, preview: true }, { ...about, mode: "pinned" }]);
+  });
+
+  test("a setup is synced to who follows it, and a project unlinked from it", async () => {
+    await setupsOf("2");
+    expect(named("StatusPill").map((one) => one.args[1])).toContain("Sync pending");
+    expect(last(named("Button", "setup-1-apply")[0], "disabled")).toBe(true); // it follows another
+    await press("setup-0-sync");
+    await press("setup-0-unlink");
+    expect(changes()).toEqual([{ type: "setup_template_sync", template_id: "t1" }, { type: "setup_template_unlink", project_id: 2 }]);
+    await setupsOf("0"); // no project
+    expect(last(named("Button", "setup-save")[0], "disabled")).toBe(true);
+    expect(ids().filter((id) => /^setup-\d-(apply|unlink)$/.test(id))).toEqual([]);
+  });
+
+  test("what an agent gets is read, and written when asked", async () => {
+    await open("harnesses");
+    await press("instructions-claude-plan");
+    for (const text of ["Claude Code in One reads, in this order:", "Both name a style", "Be kind."]) expect([text, named("Text", text).length]).toEqual([text, 1]);
+    replies.instruction_plan = { ...REPLIES.instruction_plan, targets: [{ status: "failed", error: "read-only disk" }] };
+    await press("instructions-claude-write");
+    expect(toasts).toEqual([["read-only disk", "danger"]]);
+    const about = { type: "instruction_plan", project_id: 1, harness: "claude" };
+    expect(changes()).toEqual([about, { ...about, apply: true }]);
+    await press("instructions-claude-hide");
+    expect(ids()).not.toContain("instructions-claude-write");
+  });
+
+  test("an agent's own file is copied in as it was read, for all or for that agent", async () => {
+    await open("harnesses");
+    await press("instructions-claude-plan");
+    sent = [];
+    await press("instructions-native-0-global");
+    expect(view.form.description).toContain("This replaces what is there now");
+    await fill({ original: "keep" });
+    const kept = { type: "instructions_adopt", source_path: FROM, target: "global" };
+    expect(changes().filter(({ type }) => type === "instructions_adopt")).toEqual([kept, { ...kept, expected_digest: "nd", archive_source: false, cleanup_symlinks: false }]);
+    sent = [];
+    await press("instructions-native-0-own");
+    await fill({ mode: "replace" });
+    const own = { ...kept, target: "claude" };
+    expect(changes().filter(({ type }) => type === "instructions_adopt")).toEqual([own, { ...own, mode: "replace", expected_digest: "nd", archive_source: true, cleanup_symlinks: true }]);
+    expect(changes().at(-1).type).toBe("instruction_plan"); // read again
+  });
+
   test("tools are only looked at where they cannot be managed", async () => {
     /** What another machine's user or a browser's may do to the mods all the same (`src/core/command_table.odin`): stop them, and look; and take back the last change. */
     const ANYONES = ["set_mods_paused", "mod_check", "restart_without_mods", "ledger_undo"];
@@ -1029,6 +1131,26 @@ describe("an answer that comes late", () => {
     }
   });
 
+  test("does not replace the plan of the agent that was asked for after it, nor bring one back", async () => {
+    const plan = (text: string) => ({ plans: [{ layers: [], conflicts: [], managed_text: text }] });
+    await open("harnesses");
+    const [first, second, third] = [hold("instruction_plan"), hold("instruction_plan"), hold("instruction_plan")];
+    await press("instructions-pi-plan");
+    await press("instructions-claude-plan");
+    await second(plan("claude's"));
+    await first(plan("pi's"));
+    expect([view.planned.harness, view.planned.plan.managed_text]).toEqual(["claude", "claude's"]);
+    await press("instructions-pi-plan");
+    await press("instructions-claude-hide");
+    await third(plan("pi's"));
+    expect(view.planned).toBeNull();
+    const last = hold("instruction_plan");
+    await press("instructions-pi-plan");
+    await escape();
+    await last(plan("pi's"));
+    expect(view.planned).toBeNull();
+  });
+
   test("what the pages show is read once, also when the core points elsewhere at once", async () => {
     const reads = () => sent.filter(({ type }) => type === "catalog_list").length;
     focus("settings:skills");
@@ -1116,7 +1238,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
   };
   const given: Record<string, (one: Drawn) => any[]> = { on_click: () => [{}, cx], on_change: (one) => [one.component === "Select" ? "1" : true, cx], on_select: (one) => [one.component === "SettingsShell" ? "web" : 1, cx], on_save: () => ["5", cx], on_confirm: () => [cx], on_submit: () => [cx] };
 
-  for (const scope of ["0", "1"]) {
+  for (const scope of ["0", "1", "2"]) { // the second project has a setup
     for (const [, show] of SCENES) {
       for (const detail of DETAILS) {
         const reset = async () => {
@@ -1158,7 +1280,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     "set_theme", "set_appearance", "set_text_size", "set_terminal_text_size", "set_reduce_motion", "set_dim_panes", "set_layout", "open_workspace", "set_home_dir", "set_folder", "setup_sheet", "set_keep_sessions", "set_separate_core", "set_tidy_projects",
     "set_pi_path", "set_harness_model", "set_harness_flags", "set_claude_default_flags", "set_claude_usage", "set_project_harness", "reset_project_harnesses", "add_claude_account", "rename_claude_account", "set_claude_account_default", "remove_claude_account",
     "add_antigravity_account", "rename_antigravity_account", "set_antigravity_account_default", "remove_antigravity_account", "install_agy", "harness_overlay_set", "harness_overlay_approve", "harness_overlay_remove", "instructions_set", "set_agent_name", "set_agent_model",
-    "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
+    "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink", "instruction_plan", "instructions_adopt", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
     "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
     "set_permission_level", "set_safety_dial", "set_confirm_policy", "set_close_confirm", "set_job_limits", "jobs_pause", "set_memory_fts_retention", "set_project_memory_link", "set_atlas_learns", "set_prompt_recall", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
     "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable", "machine_add", "machine_connect", "machine_install", "machine_login", "machine_open_page", "machine_rename", "machine_remove",

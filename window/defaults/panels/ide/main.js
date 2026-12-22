@@ -9,12 +9,18 @@ import {
 } from "deckhand-ui";
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
-import { TABS, changeGroups, checkout, excerpt, fileIcon, hitsByFile, repoRoot, searchPlan, statusBadge, statusByPath, uncommitted } from "./model.js";
+import { TABS, baseName, changeGroups, checkout, excerpt, fileIcon, folderOf, hitsByFile, pathProblem, repoRoot, searchPlan, statusBadge, statusByPath, uncommitted } from "./model.js";
 
 /** How often git's word is asked for while no Changes tab has the core say it by itself. */
 const ASK_EVERY = 4000;
 /** After the last key, before a search or a filter goes to the core. */
 const TYPING = 180;
+/** What the field in the Explorer is for: its icon, its words, what it does and its command. */
+const NAMING = {
+  file: { icon: "file", label: "New file", verb: "Create" },
+  folder: { icon: "folder", label: "New folder", verb: "Create" },
+  rename: { icon: "pencil", label: "Rename or move", verb: "Rename" },
+};
 /** The core takes a filter of this many bytes. */
 const FILTER_MAX = 200;
 const DIFF_LINES = 160;
@@ -53,6 +59,16 @@ export default class Ide extends View {
 
     this.filter = InputState.new("Filter files");
     this.filter.on("change", (_, cx) => this.typed(cx, "filter", () => this.sendFilter()));
+
+    /** The new file, folder or name being written, of the checkout it was asked in: `{ op, base, from, root, sending }`. */
+    this.naming = null;
+    this.name = InputState.new("Path, such as src/main.rs");
+    this.name.on("change", (_, cx) => cx.notify());
+    this.name.on("submit", () => void this.finishNaming());
+    this.unfolded = ""; // the path whose actions are shown
+    this.acting = ""; // the path a copy or the Trash is at work on
+    /** What went to the Trash last, and the id that brings it back: `{ id, path, root }`. */
+    this.trashed = null;
 
     /** What `changes_list` last said of `this.at`: shown while the core does not stream it. */
     this.listed = { root: "", files: [], error: "", loading: false };
@@ -173,6 +189,131 @@ export default class Ide extends View {
     this.ask();
   }
 
+  /** Asks for a name, in the folder `base`; of a rename, for the path from the checkout. `folded`: the folder's rows are not shown yet. */
+  startNaming(op, { base, from = "", folded = false }) {
+    const { root } = this.at.value;
+    this.naming = { op, base: op === "rename" ? root : base, from, root, folded, sending: false };
+    this.unfolded = "";
+    this.name.set_value(from ? from.slice(root.length + 1) : "");
+    this.name.focus();
+    this.cx.notify();
+  }
+
+  /** It answers for the opening it was sent from: one that was left, or followed by another, changes nothing. */
+  async finishNaming() {
+    const { naming } = this;
+    const name = this.name.value().trim();
+    if (!naming || naming.sending || naming.root !== this.at.value.root || !name || pathProblem(name)) return;
+    const { op, base, from, folded } = naming;
+    const path = `${base}/${name}`;
+    naming.sending = true;
+    this.cx.notify();
+    const { ok, data } = await send(op === "rename" ? { type: "rename_path", from, to: path } : op === "folder" ? { type: "create_dir", path } : { type: "create_file", path });
+    naming.sending = false;
+    if (this.naming === naming) {
+      if (ok) this.naming = null;
+      if (ok && folded) send({ type: "files_expand", path: base, expanded: true });
+      if (ok && op === "file" && store.getState().ui.ide_open) this.open(data?.path ?? path);
+    }
+    this.cx.notify();
+  }
+
+  /** One copy or Trash at a time, as the core has it. */
+  async act(path, request) {
+    if (this.acting) return { ok: false };
+    this.acting = path;
+    this.cx.notify();
+    const result = await send(request);
+    this.acting = "";
+    if (result.ok && this.unfolded === path) this.unfolded = "";
+    this.cx.notify();
+    return result;
+  }
+
+  async duplicate(path) {
+    const { ok, data } = await this.act(path, { type: "fs_copy", from: path, to: path, unique: true });
+    if (ok && data?.skipped?.length > 0) toast(`Left out of the copy: ${data.skipped.map((one) => one.path).join(", ")}`, "warning");
+  }
+
+  /** `undoable`: the core asks first only where it could not bring it back. */
+  async trash(path) {
+    const { root } = this.at.value;
+    const { data } = await this.act(path, { type: "delete_path", path, undoable: true });
+    const [restore] = data?.restore ?? [];
+    if (restore) this.trashed = { ...restore, root };
+    this.cx.notify();
+  }
+
+  async untrash() {
+    const { trashed } = this;
+    this.trashed = null;
+    this.cx.notify();
+    const { ok } = await send({ type: "restore_path", id: trashed.id });
+    // its place may be taken: it can be asked for again once that is free
+    if (!ok) this.trashed ??= trashed;
+    this.cx.notify();
+  }
+
+  /** The field for a name, and what brings back what went to the Trash: of this checkout only. */
+  fileNotices() {
+    const { root } = this.at.value;
+    const [naming, trashed] = [this.naming, this.trashed].map((one) => (one?.root === root ? one : null));
+    const rows = [];
+    if (naming) {
+      const { icon, label, verb } = NAMING[naming.op];
+      const name = this.name.value().trim();
+      const why = name ? pathProblem(name) : "";
+      rows.push(
+        Stack.new()
+          .spacing("xs")
+          .child(muted(naming.op === "rename" ? `${label} ${baseName(naming.from)}` : `${label} in ${naming.base === root ? baseName(root) : naming.base.slice(root.length + 1)}`))
+          .child(
+            Row.new()
+              .spacing("xs")
+              .child(Input.new(this.name).label(label).size("sm").prefix(Icon.new(icon).size("sm").ink("muted")).invalid(why !== "").disabled(naming.sending).flex_1().min_w_0())
+              .child(Button.new("file-name-go").label(verb).size("sm").variant("primary").loading(naming.sending).disabled(name === "" || why !== "").on_click(() => void this.finishNaming()))
+              .child(
+                IconButton.new("file-name-cancel", "close", "Cancel").size("sm").on_click((_, cx) => {
+                  this.naming = null;
+                  cx.notify();
+                }),
+              ),
+          )
+          .when(why !== "", (stack) => stack.child(Text.new(why).size("sm").ink("danger").wrap())),
+      );
+    }
+    if (trashed) {
+      rows.push(
+        Row.new()
+          .spacing("xs")
+          .child(muted(`${baseName(trashed.path)} is in the Trash`).flex_1().min_w_0().truncate())
+          .child(Button.new("file-restore").label("Undo").icon("undo-2").size("sm").on_click(() => void this.untrash()))
+          .child(
+            IconButton.new("file-restore-dismiss", "close", "Leave it in the Trash").size("sm").on_click((_, cx) => {
+              this.trashed = null;
+              cx.notify();
+            }),
+          ),
+      );
+    }
+    return rows;
+  }
+
+  /** What can be done with a file or a folder, under its row. */
+  fileActions({ path, name, dir, expanded }) {
+    const act = (id, icon, label, on) => IconButton.new(`${id}:${path}`, icon, `${label} ${name}`).size("sm").variant("ghost").disabled(this.acting !== "").on_click(on);
+    const inside = { base: path, folded: !expanded };
+    return Row.new()
+      .spacing("xs")
+      .inset("lg", "xxs")
+      .when(dir, (row) =>
+        row.child(act("file-new", "file", "New file in", () => this.startNaming("file", inside))).child(act("folder-new", "folder", "New folder in", () => this.startNaming("folder", inside))),
+      )
+      .child(act("file-rename", "pencil", "Rename or move", () => this.startNaming("rename", { base: folderOf(path), from: path })))
+      .child(act("file-duplicate", "copy", "Duplicate", () => void this.duplicate(path)))
+      .child(act("file-trash", "delete", "Move to the Trash:", () => void this.trash(path)));
+  }
+
   fileRow(file, status) {
     const { path, rel, name, dir, expanded, ignored, error, more, preview_tab } = file;
     if (more) return Row.new().inset("md", "xs").child(muted(`${more} more: filter to find them`));
@@ -191,7 +332,21 @@ export default class Ide extends View {
       .child(Text.new(filtering ? rel : name).size("sm").ink(ignored ? "muted" : "primary").flex_1().min_w_0().truncate())
       .when(error, (row) => row.child(Text.new(error).size("xs").ink("danger")))
       .when(status === "folder", (row) => row.child(Icon.new("asterisk").size("sm").ink("warning")))
-      .when(letter, (row) => row.child(Badge.new(letter).tone(tone)));
+      .when(letter, (row) => row.child(Badge.new(letter).tone(tone)))
+      .when(!error, (row) =>
+        row.child(
+          IconButton.new(`file-more:${path}`, "ellipsis", `Actions for ${name}`)
+            .size("sm")
+            .variant("ghost")
+            .selected(this.unfolded === path)
+            .loading(this.acting === path)
+            .on_click((_, cx) => {
+              cx.stop_propagation(); // the row under it opens the file
+              this.unfolded = this.unfolded === path ? "" : path;
+              cx.notify();
+            }),
+        ),
+      );
   }
 
   explorer() {
@@ -210,17 +365,20 @@ export default class Ide extends View {
           Row.new()
             .spacing("xs")
             .child(SearchInput.new(this.filter).label("Filter files").clearable().size("sm").flex_1().min_w_0())
+            .child(IconButton.new("files-new-file", "file", "New file").size("sm").on_click(() => this.startNaming("file", { base: root })))
+            .child(IconButton.new("files-new-folder", "folder", "New folder").size("sm").on_click(() => this.startNaming("folder", { base: root })))
             .child(IconButton.new("files-collapse", "folder-closed", "Collapse all folders").size("sm").on_click(() => void send({ type: "files_collapse_all", root })))
             .child(IconButton.new("files-refresh", "refresh-cw", "Refresh").size("sm").loading(this.listed.loading).on_click(() => this.refresh())),
         )
-        .child(Switch.new("files-ignored").label("Show ignored").checked(files.hide_ignored !== true).on_change((on) => void send({ type: "set_files_hide_ignored", hide: !on }))),
+        .child(Switch.new("files-ignored").label("Show ignored").checked(files.hide_ignored !== true).on_change((on) => void send({ type: "set_files_hide_ignored", hide: !on })))
+        .children(this.fileNotices()),
       this.leftTab.value !== "files"
         ? // the core lists files for its own Files tab only
           EmptyState.new("The file tree is not on")
             .icon("folder")
             .action(Button.new("files-show").label("Show files").on_click(() => void send({ type: "set_left_tab", tab: "files", keep_layout: true })))
         : rows.length > 0
-          ? ScrollArea.new("files").flex_1().min_h_0().children(rows.map((file) => this.fileRow(file, status.get(file.rel))))
+          ? ScrollArea.new("files").flex_1().min_h_0().children(rows.flatMap((file) => [this.fileRow(file, status.get(file.rel)), ...(this.unfolded === file.path && !file.more ? [this.fileActions(file)] : [])]))
           : files.loading || files.filter_pending
             ? EmptyState.new("Reading the files…").icon("folder")
             : files.filter

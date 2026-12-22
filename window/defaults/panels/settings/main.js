@@ -99,6 +99,7 @@ export default class Settings extends View {
     this.selected = shown((s) => s.workspaces?.selected);
     this.mods = shown((s) => s.atlas?.mods);
     this.log = shown((s) => s.atlas?.log);
+    this.setups = shown((s) => s.tools?.templates);
 
     this.page = PAGES[0][0];
     this.search = InputState.new("Search settings");
@@ -112,6 +113,9 @@ export default class Settings extends View {
     this.verified = null;
     this.checked = "";
     this.catalog = null;
+    /** What an agent gets as instructions, as it was last read: `{ harness, project, plan }`. */
+    this.planned = null;
+    this.planGen = 0; // of what is read for it
     this.backups = null;
     this.access = null;
     this.granting = null;
@@ -236,7 +240,7 @@ export default class Settings extends View {
   /** It is closed: say so to whoever had it open. */
   closed() {
     this.ended();
-    Object.assign(this, { pairing: null, granting: null, unfolded: "", form: null, question: null });
+    Object.assign(this, { pairing: null, granting: null, planned: null, unfolded: "", form: null, question: null });
     this.search.set_value("");
     const now = store.getState();
     if (now.ui?.settings_open) setUi({ settings_open: false });

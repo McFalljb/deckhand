@@ -896,6 +896,173 @@ test("comments that were asked about before the panel was there are asked about"
   expect(work.unsent.shown).toBe(false);
 });
 
+describe("the notices", () => {
+  const putTabs = (more: any) => put((s: any) => ({ tabs: { ...s.tabs, ...more } }));
+  const says = (text: string) => named("Text", text).length > 0;
+  /** An answer that is given when the test wants to. */
+  const hold = (type: string) => {
+    let answer!: (result: any) => void;
+    answers[type] = new Promise((done) => (answer = done));
+    return async (result: any = { ok: true }) => (answer(result), settle());
+  };
+
+  test("there are none while the core has nothing to say", () => {
+    expect(work.notices.render(work.session.value, work.focusedTab())).toBeNull();
+  });
+
+  test("each reload and update has its own commands, on a session and without one", async () => {
+    const bars: [string, any, any][] = [
+      ["pi_update", { type: "pi_restart_updated" }, { type: "pi_reload_later", restart: true }],
+      ["pi_reload", { type: "pi_reload_all", only_changed: true }, { type: "pi_reload_later" }],
+      ["claude_reload", { type: "claude_restart_changed" }, { type: "claude_reload_later" }],
+      ["claude_update", { type: "claude_restart_changed", update: true }, { type: "claude_reload_later", update: true }],
+    ];
+    for (const desk of [{ current_session: 7 }, {}]) {
+      put({ desk });
+      for (const [key, now, later] of bars) {
+        putTabs({ [key]: { message: `${key} says`, can: true, details: ["one tab"] } });
+        expect([key, says(`${key} says`), says("one tab")]).toEqual([key, true, false]);
+        await press(`${key}-details`);
+        expect([key, says("one tab")]).toEqual([key, true]);
+        await press(`${key}-now`);
+        await press(`${key}-later`);
+        expect(took()).toEqual([now, later]);
+        putTabs({ [key]: { message: "busy", can: false } });
+        expect([key, has(`${key}-now`), has(`${key}-later`)]).toEqual([key, false, true]);
+        putTabs({ [key]: undefined });
+        expect([key, has(`${key}-later`)]).toEqual([key, false]);
+      }
+    }
+  });
+
+  test("the files that changed for Claude Code are listed", async () => {
+    putTabs({ claude_reload: { message: "2 files changed", can: true, files: ["~/a.md", "~/b.md"] } });
+    await press("claude_reload-details");
+    expect(["~/a.md", "~/b.md"].filter(says)).toEqual(["~/a.md", "~/b.md"]);
+  });
+
+  test("the tab in front is reloaded alone, by its own agent's command", async () => {
+    putTab(70, { reload: "changed" });
+    await press("tab-reload");
+    putTab(70, { kind: "pi", harness: "pi" });
+    await press("tab-reload");
+    expect(took()).toEqual([{ type: "claude_restart_changed", harness: "codex" }, { type: "pi_reload", tab_id: 70 }]);
+    for (const other of [{ reload: "update" }, { reload: "" }, { reload: "changed", kind: "claude", harness: "claude" }]) {
+      putTab(70, other);
+      expect(has("tab-reload")).toBe(false);
+    }
+  });
+
+  test("a warning is dismissed here until it says something else, and the core is told nothing", async () => {
+    putTab(70, { harness_warnings: ["Hooks missing"], update_command: "claude update", hooks_silent: true });
+    let copied = "";
+    last(button("warning-copy"), "on_click")({}, { ...cx, write_to_clipboard: (text: string) => void (copied = text) });
+    expect([copied, toasted.length]).toEqual(["claude update", 1]);
+    await press("warning-settings");
+    expect(took()).toEqual([{ type: "set_focus", widget: "settings:claude_status" }]);
+    await press("warning-dismiss");
+    expect([says("Hooks missing"), took()]).toEqual([false, []]);
+    putTab(70, { harness_warnings: ["Too old"] });
+    expect(says("Too old")).toBe(true);
+    putTab(70, { kind: "pi" }); // pi's goes when it is put right
+    expect([says("Too old"), has("warning-dismiss")]).toEqual([true, false]);
+  });
+
+  test("messages that wait are sent or dropped", async () => {
+    putTab(70, { held_texts: { count: 2, who: "Atlas" } });
+    expect(says("2 messages from Atlas waiting")).toBe(true);
+    await press("held-send");
+    await press("held-drop");
+    expect(took()).toEqual([{ type: "claude_held", tab_id: 70, op: "send" }, { type: "claude_held", tab_id: 70, op: "drop" }]);
+  });
+
+  describe("comments", () => {
+    beforeEach(() => {
+      putTabs({ pending_comments: 2, session_comments: [{ id: 5, text: "Review layout", resolved: false }] });
+      putTab(70, { comment_list: [{ id: 6, text: "Rename it", file: "a.ts", line: 3, resolved: false }, { id: 8, text: "hidden", resolved: false, redacted: true }] });
+    });
+
+    test("are listed when asked for, sent now, and deleted", async () => {
+      expect([says("2 comments not sent yet"), has("comment-delete-5")]).toEqual([true, false]);
+      await press("comments-send");
+      await press("comments-show");
+      expect(["a.ts:3 · Rename it", "Review layout"].filter(says)).toHaveLength(2);
+      expect([5, 6, 8].map((id) => has(`comment-edit-${id}`))).toEqual([true, true, false]); // a shortened text would be saved as it is shown
+      await press("comment-delete-8");
+      expect(took()).toEqual([{ type: "comments_send_now", session: 7 }, { type: "comment_delete", comment_id: 8 }]);
+      await press("comments-show");
+      expect(has("comment-delete-5")).toBe(false);
+    });
+
+    test("a page's go without the others", async () => {
+      putPanes({ ...SPLIT, focused: 2, active: 72 });
+      putTab(72, { comments: 1 });
+      await press("comments-send-tab");
+      expect(took()).toEqual([{ type: "comments_send_now", session: 7, tab_id: 72 }]);
+    });
+
+    test("one is written again, not as nothing, and stays with the words when it is refused", async () => {
+      await press("comments-show");
+      await press("comment-edit-6");
+      expect(work.notices.text.value()).toBe("Rename it");
+      work.notices.text.set_value("  ");
+      expect(last(button("comment-save"), "disabled")).toBe(true);
+      work.notices.text.set_value(" Rename both ");
+      answers.comment_edit = { ok: false, error: "gone" };
+      await press("comment-save");
+      expect([toasted, work.notices.text.value()]).toEqual([[["gone", "danger"]], " Rename both "]);
+      answers = {};
+      await press("comment-save");
+      expect(took()).toEqual(Array(2).fill({ type: "comment_edit", comment_id: 6, text: "Rename both" }));
+      expect(has("comment-save")).toBe(false);
+    });
+
+    test("an answer to one that was left does not close the one after it", async () => {
+      await press("comments-show");
+      await press("comment-edit-6");
+      const answer = hold("comment_edit");
+      last(button("comment-save"), "on_click")({}, cx); // (`press` would wait for the answer)
+      last(button("comment-cancel"), "on_click")({}, cx);
+      last(button("comment-edit-5"), "on_click")({}, cx);
+      work.notices.text.set_value("Half typed");
+      await answer();
+      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "Half typed"]);
+    });
+  });
+});
+
+describe("the project's apps", () => {
+  const menu = () => named("CommandPalette", work.appMenu)[0];
+
+  test("are read when asked for, and the one chosen opens in the session they were read for", async () => {
+    answers.app_declared = { ok: true, data: { apps: [{ name: "board", argv: ["bun", "board.ts"] }] } };
+    await press("new-app-1");
+    expect([work.appMenu.shown, work.appMenu.options]).toEqual([true, [{ id: "board", label: "board", section: "Apps", detail: "bun board.ts" }]]);
+    last(menu(), "on_run")("board", cx);
+    await settle();
+    expect(took()).toEqual([{ type: "app_declared", session: 7 }, { type: "new_app_tab", session: 7, name: "board" }]);
+  });
+
+  test("none, a refusal and another session open nothing", async () => {
+    answers.app_declared = { ok: true, data: { apps: [] } };
+    await press("new-app-1");
+    expect(toasted[0][0]).toContain(".deckhand/apps.json");
+    answers.app_declared = { ok: false, error: "bad apps.json" };
+    await press("new-app-1");
+    expect(toasted[1]).toEqual(["bad apps.json", "danger"]);
+    let answer!: (result: any) => void;
+    answers.app_declared = new Promise((done) => (answer = done));
+    await press("new-app-1");
+    put({ desk: { current_session: 8 } });
+    answer({ ok: true, data: { apps: [{ name: "board" }] } });
+    await settle();
+    expect(work.appMenu.shown).toBe(false);
+    putSession({ machine: 1 });
+    put({ desk: { current_session: 7 } });
+    expect(last(button("new-app-1"), "disabled")).toBe(true);
+  });
+});
+
 describe("nothing on screen", () => {
   test("offers a chat, a shell, a project and the palette", async () => {
     start({ desk: {}, sessions: { open: [{ id: 3, shown_at: 5 }, { id: 4, shown_at: 9 }, { id: 5, home: true, shown_at: 20 }] } });

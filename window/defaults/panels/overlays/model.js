@@ -11,6 +11,7 @@ export const OPENS = {
   search_project: { ide_open: true, ide_tab: "search" },
   ide_close: { ide_open: false },
   dry_dock: { dry_dock_open: true },
+  machines: { machines_open: true },
   handoff: { handoff_open: true },
   kit_gallery: { kit_gallery: true },
 };
@@ -26,6 +27,8 @@ export const COMMANDS = {
     ["toggle_agent", "Toggle Atlas", "", "cmd-j"],
     ["show_jobs", "Show jobs", "", ""],
     ["dry_dock", "Open Dry Docks", "Work across several projects", ""],
+    ["machines", "Open Machines", "Other computers you work on from here", ""],
+    ["machine_add", "Add a machine…", "user@host, or a name from ~/.ssh/config", ""],
   ],
   Sessions: [
     ["new_menu", "New session…", "Pick a project and a harness", "cmd-n"],

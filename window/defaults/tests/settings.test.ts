@@ -20,7 +20,7 @@ const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([,
 const COMMANDS = new Map([...API.matchAll(/^    "(\w+)": \{(.*)\};$/gm)].map(([, name, args]) => [name, new Map([...args.matchAll(/"(\w+)"(\??):/g)].map(([, arg, optional]) => [arg, !optional]))]));
 const ACTIONS = new Set([...API.matchAll(/^    \| "(\w+)"/gm)].map(([, id]) => id));
 /** The library's icons that Settings uses (each is in gpui-kit-assets, default-icons.txt), and Deckhand's own. */
-const ICONS = new Set([..."arrow-left arrow-right bell book-open bot check circle-check circle-user close folder folder-open globe layout-dashboard network palette panel-right plus refresh-cw search square-terminal undo-2".split(" "), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
+const ICONS = new Set([..."arrow-left arrow-right bell book-open bot check circle-check circle-user close folder folder-open globe layout-dashboard network palette panel-right plus refresh-cw search server square-terminal undo-2".split(" "), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
 /** The core's registry of settings. */
 const REGISTRY = [...read("../../src/core/settings_registry.odin").matchAll(/^\t\{id = "(\w+)".* label = "([^"]*)".* kind = \.(\w+)/gm)].map(([, id, label, kind]) => ({ id, label, kind }));
 
@@ -234,7 +234,6 @@ const { PAGES, TABS, MORE, RETIRED, harnessState, index, placeFor, readLimit, se
 const { WIDTHS } = (await import(`${shared}/chrome.js`)) as any;
 const { SHORTCUTS } = (await import("../panels/settings/shortcuts.js")) as any;
 const { profileChange } = (await import("../panels/settings/tools.js")) as any;
-const { machineCommand } = (await import("../panels/settings/web.js")) as any;
 const { steps } = (await import("../panels/settings/harnesses.js")) as any;
 
 // The setup checklist is the overlays panel's. ide_palette.test.ts loads that with stand-ins of its own, so this is a copy.
@@ -646,10 +645,10 @@ describe("open and closed", () => {
     for (const [name, go, released] of WAYS) {
       for (const typed of ["nothing", "a form", "a row"]) {
         await start();
-        await open(typed === "a form" ? "web/Machines" : "web");
+        await open(typed === "a form" ? "sessions" : "web");
         if (typed === "a form") {
-          await press("machine-add");
-          field("target").set_value("me@box");
+          await press("open-app-go");
+          field("name").set_value("docs");
           expect(view.dialog.dirty).toBe(true);
         }
         if (typed === "a row") {
@@ -674,10 +673,10 @@ describe("open and closed", () => {
   test("what the window opened over it stays, whatever is typed under that", async () => {
     for (const typed of ["nothing", "a form", "a form that is asked about", "a row"]) {
       await start();
-      await open(typed.startsWith("a form") ? "web/Machines" : "web");
+      await open(typed.startsWith("a form") ? "sessions" : "web");
       if (typed.startsWith("a form")) {
-        await press("machine-add");
-        field("target").set_value("me@box");
+        await press("open-app-go");
+        field("name").set_value("docs");
       }
       if (typed === "a form that is asked about") view.dialog.close();
       if (typed === "a row") {
@@ -1706,7 +1705,7 @@ describe("what is changed", () => {
     expect(profileChange(PROFILE, { ...values, harnesses: "", tools: "read, bash", mode: "read-only" })).toEqual({ ...same, mode: "read-only", harnesses: [""], tools: ["read", "bash"] });
   });
 
-  test("the web, pairing and machines", async () => {
+  test("the web, pairing and whether machines are on", async () => {
     await does("web", () => flip("web_access-switch", false), { type: "set_web_access", on: false });
     await does("web", () => save("web_listen", " 127.0.0.1:7433 "), { type: "set_web_listen", address: "127.0.0.1:7433" });
     await does("web", () => press("web-pair-go"), { type: "web_pair" });
@@ -1718,11 +1717,7 @@ describe("what is changed", () => {
     expect(changes()).toEqual([]); // asked first
     await sure();
     expect(changes()).toEqual([{ type: "web_revoke", id: "d1" }]);
-    await does("web/Machines", async () => (await press("machine-add"), fill({ target: "me@box" })), { type: "machine_add", target: "me@box" });
-    expect(machineCommand({ no: 1, action: "Cancel" })).toEqual({ type: "machine_install", no: 1, cancel: true });
-    expect(["Cancel", "Install…", "Update", "Retry", "Log in…", "Keep running…", "Connect", "Take back", "Try again", ""].map((action) => machineCommand({ no: 1, action, status: "offline" })?.type)).toEqual([
-      "machine_install", "machine_install", "machine_install", "machine_install", "machine_login", "machine_linger", "machine_connect", "machine_connect", "machine_connect", undefined,
-    ]);
+    await does("web/Machines", () => flip("remote_machines-switch", false), { type: "set_remote_machines", on: false });
   });
 
   test("a pairing code goes when it is over: too late, used, or web access is off", async () => {
@@ -1748,14 +1743,22 @@ describe("what is changed", () => {
     }
   });
 
-  test("machines that are off are said to be, and nothing is offered for them", async () => {
+  test("the machines are in a window of their own: Settings leads there, and the core's focus on them does not open it", async () => {
     await open("web/Machines");
-    expect(ids().filter((id) => /^machine-\d-/.test(id)).length).toBeGreaterThan(5);
-    update({ settings: { ...settings, machines: { ...settings.machines, enabled: false } } });
-    expect(ids().filter((id) => /^machine-\d-/.test(id))).toEqual([]);
-    expect(named("SettingRow", "machine-1")).toHaveLength(1); // still on the list
-    expect(last(named("Button", "machine-add")[0], "disabled")).toBe(true);
-    expect(named("Text").some(({ args }) => String(args[0]).startsWith("Machines are off, so Deckhand connects to none of them. 3 machines stay"))).toBe(true);
+    await press("machines-show");
+    expect([view.shell.is_open(), now.ui.machines_open]).toEqual([false, true]);
+    await start();
+    for (const target of ["machines", "machine_add"]) {
+      update({ navigation: { focus_widget: "settings", focus_target: target } });
+      await settle();
+      expect([target, view.shell.is_open()]).toEqual([target, false]);
+    }
+    // from Settings the window goes there, and the focus stays where it went
+    await start();
+    await open("web");
+    update({ navigation: { focus_widget: "settings", focus_target: "machine_add" } });
+    await settle();
+    expect([view.shell.is_open(), focuses()]).toEqual([false, []]);
   });
 
   test("a pairing code goes with the page", async () => {
@@ -1955,15 +1958,15 @@ describe("an answer that comes late", () => {
 });
 
 describe("the forms", () => {
-  beforeEach(() => open("web/Machines"));
+  beforeEach(() => open("sessions"));
   const submit = () => named("FormModal", view.dialog)[0];
 
   test("ask before what was typed is lost, and cannot be sent half filled", async () => {
-    await press("machine-add");
+    await press("open-app-go");
     expect([view.dialog.dirty, last(submit(), "submit_disabled")]).toEqual([false, true]);
-    field("target").set_value("me@box");
+    field("name").set_value("docs");
     expect([view.dialog.dirty, last(submit(), "submit_disabled")]).toEqual([true, false]);
-    field("target").set_value("");
+    field("name").set_value("");
     expect(view.dialog.dirty).toBe(false);
     last(submit(), "on_submit")(cx);
     await settle();
@@ -1971,12 +1974,12 @@ describe("the forms", () => {
   });
 
   test("stay open with the reason when the core refuses, and close when it does not", async () => {
-    await press("machine-add");
-    replies.machine_add = { ok: false, error: "Already added" };
-    await fill({ target: "me@box" });
+    await press("open-app-go");
+    replies.new_app_tab = { ok: false, error: "Already added" };
+    await fill({ name: "docs" });
     expect(view.dialog.is_open()).toBe(true);
     expect(named("Text", "Already added")).toHaveLength(1);
-    delete replies.machine_add;
+    delete replies.new_app_tab;
     last(submit(), "on_submit")(cx);
     last(submit(), "on_submit")(cx); // once is enough
     await settle();
@@ -2260,7 +2263,7 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink", "instruction_plan", "instructions_adopt", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
     "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
     "set_permission_level", "set_safety_dial", "set_confirm_policy", "set_close_confirm", "set_job_limits", "jobs_pause", "set_memory_fts_retention", "set_project_memory_link", "set_atlas_learns", "set_prompt_recall", "grant_create", "grant_narrow", "grant_pause", "grant_resume", "grant_revoke", "grant_undo_group", "ledger_undo", "copy_control_token",
-    "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable", "machine_add", "machine_connect", "machine_install", "machine_login", "machine_open_page", "machine_rename", "machine_remove",
+    "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable",
     "new_claude_session", "new_chat", "open_file", "create_file", "reveal_in_finder", "copy_control_token", "set_notifications", "set_notify", "update_check", "update_download", "update_later", "update_skip", "set_update_check",
   ])
     expect([type, types.has(type)]).toEqual([type, true]);

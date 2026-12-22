@@ -195,9 +195,6 @@ export function harnessState(h) {
   return ["success", "Installed"];
 }
 
-/** @type {Record<string, "neutral" | "success" | "warning" | "danger" | "info">} */
-export const MACHINE_TONE = { online: "success", connecting: "info", offline: "neutral", needs_login: "warning", needs_update: "warning", not_installed: "warning", taken: "warning", refused: "danger", unsupported: "danger" };
-
 export const CALLERS = { control: "Atlas", script: "Scripts", panel: "Project tabs" };
 export const CLASSES = {
   library_write: "Library writes",
@@ -251,7 +248,10 @@ export const facts = (...parts) => parts.filter(Boolean).join(" · ");
 /** The widgets that are Settings to the core (`settings_focus` in `src/core/commands.odin`), and the keyboard shortcuts, which are in it here; and what those that are a part of it point at. */
 const WIDGETS = { settings: "", shortcuts: "shortcuts", settings_tools: "tools", settings_crew: "crew", settings_mods: "mods_enabled", settings_instructions: "instructions" };
 
-export const focused = (s) => Object.hasOwn(WIDGETS, s.navigation?.focus_widget ?? "");
+/** The machines have a window of their own (`modals/machines.js`), though the core's focus on them is on a part of Settings. */
+const onMachines = ({ navigation: at }) => /^settings:(machines|machine_add)$/.test([at?.focus_widget, at?.focus_target].filter(Boolean).join(":"));
+
+export const focused = (s) => Object.hasOwn(WIDGETS, s.navigation?.focus_widget ?? "") && !onMachines(s);
 export const isOpen = (s) => s.ui?.settings_open === true || focused(s);
 
 /** The page or setting the core's focus points at; "" for none. */
@@ -261,7 +261,7 @@ export const targetOf = (s) => (focused(s) ? WIDGETS[s.navigation.focus_widget] 
 export const placeOf = (s) => ({
   asked: s.ui?.settings_open === true,
   focused: focused(s),
-  widget: s.navigation?.focus_widget ?? "",
+  widget: onMachines(s) ? "machines" : (s.navigation?.focus_widget ?? ""),
   target: targetOf(s),
   tab: s.navigation?.left_tab,
   home: s.navigation?.home_open === true,

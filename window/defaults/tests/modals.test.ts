@@ -1,4 +1,4 @@
-// The five dialogs over the work, against the shipped store and a `deckhand-ui` that writes down what it is
+// The six dialogs over the work, against the shipped store and a `deckhand-ui` that writes down what it is
 // told and closes its layers as the runtime does: `on_close` comes after the handler that closed one. What
 // the runtime refuses is refused here too: a method a component does not have, a handler that answers with a
 // promise, a command, an argument, an action or an icon there is none of.
@@ -25,11 +25,8 @@ const COMMANDS = new Map(
 /** What the window's own link takes besides (`cmd:"ui"` in commands.odin; `harness` of New_Claude_Session, claude.odin). */
 const BESIDES = new Map([["focus_session", ["reopen"]], ["new_claude_session", ["harness"]]]);
 const ACTIONS = new Set([...API.slice(API.indexOf("export type ActionId ="), API.indexOf("export interface Commands {")).matchAll(/^    \| "([\w.]+)"/gm)].map(([, id]) => id));
-/** The library's icons that the shipped panels use (each is in gpui-kit-assets, default-icons.txt), and Deckhand's own. */
-const ICONS = new Set([
-  ..."arrow-right bell bot chart-pie check close eye-off folder folder-open inbox layout-dashboard plus refresh-cw star star-fill".split(" "),
-  ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", "")),
-]);
+/** The icons that are in the window: the library's (assets.rs of deckhand-shell compares the list with it), and Deckhand's own. */
+const ICONS = new Set([...read("tests/library-icons.txt").split("\n"), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
 
 // ---- the runtime ----
 
@@ -211,7 +208,7 @@ const submit = () => {
 };
 /** Escape, or a click beside it: the runtime closes the layer and then says so. */
 const escape = () => act(() => top().args[0].dismiss());
-const flags = () => Object.keys(store.getState().ui).filter((name) => /^(projects|chats|fleet|usage|notifications)_open$/.test(name));
+const flags = () => Object.keys(store.getState().ui).filter((name) => /^(projects|chats|machines|fleet|usage|notifications)_open$/.test(name));
 
 // ---- the core's views ----
 
@@ -253,7 +250,18 @@ const VIEWS = () => ({
   files: { worktrees: [{ path: "/me/deckhand", branch: "main", dirty: 3, ahead: 2, behind: 1 }, { path: "/me/wt/x", branch: "feat/x", merged: true }] },
   attention: { needing_you: 2 },
   navigation: {},
-  settings: { harnesses: [{ id: "pi", installed: true }, { id: "claude", installed: true }, { id: "codex", installed: false }] },
+  settings: {
+    harnesses: [{ id: "pi", installed: true }, { id: "claude", installed: true }, { id: "codex", installed: false }],
+    machines: {
+      enabled: true,
+      items: [
+        { no: 7, name: "box", status: "online", label: "Online", action: "", target: "me@box", version: "0.31.3", os: "linux", arch: "x86_64" },
+        { no: 8, name: "mini", status: "offline", label: "Offline", action: "Connect", target: "mini", why: "It did not answer", raw: "ssh: timed out" },
+        { no: 9, name: "far", status: "needs_login", label: "Needs you to log in", action: "Log in…", target: "me@far", why: "ssh wants a password or a key" },
+        { no: 10, name: "new", status: "not_installed", label: "Installing…", action: "Cancel", target: "new" },
+      ],
+    },
+  },
   tabs: { items: [{ id: 20, session: 2 }, { id: 21, session: 2 }] },
   usage: {
     items: [
@@ -307,7 +315,7 @@ const opened = async (name: string, edit?: (views: any) => void) => {
 /** The cards on screen, by their names and how many are in each. */
 const cards = () => named("SettingsGroup").map((one) => one.args[0]);
 
-const TITLES: [string, string][] = [["projects", "Projects"], ["chats", "Chats"], ["fleet", "Fleet"], ["usage", "Usage"], ["notifications", "Notifications"]];
+const TITLES: [string, string][] = [["projects", "Projects"], ["chats", "Chats"], ["machines", "Machines"], ["fleet", "Fleet"], ["usage", "Usage"], ["notifications", "Notifications"]];
 
 // ---- the files ----
 
@@ -442,7 +450,7 @@ describe.each(TITLES)("%s", (name, title) => {
     }
     for (const { args, calls } of named("SegmentedControl")) for (let i = 0; i < args[1].length; i++) act(() => calls.find((call) => call.name === "on_select")!.args[0](i, cx));
     await again();
-    if (last(top(), "on_submit")) submit(); // Enter
+    if (last(top(), "on_submit") && last(top(), "submit_disabled") !== true) submit(); // Enter
     await settled();
   });
 });
@@ -628,6 +636,119 @@ describe("the chats", () => {
     expect(open()).toEqual(["Chats"]);
     change((v) => (v.sessions.open[3].hidden = true));
     expect(rows()).not.toContain("Focus What is Odin, Claude Code");
+  });
+});
+
+// ---- the machines ----
+
+describe("the machines", () => {
+  beforeEach(() => opened("machines"));
+  const page = () => panel.pages.machines;
+  /** Of the form, while it is there. */
+  const fields = () => named("Input").map((one) => last(one, "label")).filter((label) => /^(Address|Name)$/.test(label));
+  const off = (v: any) => (v.settings.machines.enabled = v.workspaces.machines_enabled = false);
+
+  test("are each listed with how they are, and how many sessions run there", () => {
+    expect(named("StatusPill").map((one) => one.args)).toEqual([["success", "Online"], ["neutral", "Offline"], ["warning", "Needs you to log in"], ["info", "Installing…"]]);
+    expect(texts()).toEqual(expect.arrayContaining(["me@box · Deckhand 0.31.3 · Linux x86_64 · 1 session", "It did not answer", "ssh: timed out"]));
+  });
+
+  test("each button sends its command, and only what goes to a tab closes the window", async () => {
+    for (const [id, request, stays] of [
+      ["machines-act-8", { type: "machine_connect", no: 8 }, true],
+      ["machines-act-10", { type: "machine_install", no: 10, cancel: true }, true],
+      ["machines-again-9", { type: "machine_connect", no: 9 }, true],
+      ["machines-remove-7", { type: "machine_remove", no: 7 }, true],
+      ["machines-act-9", { type: "machine_login", no: 9 }, false],
+    ] as const) {
+      await opened("machines");
+      press(id);
+      await settled();
+      expect([sent, open()]).toEqual([[request], stays ? ["Machines"] : []]);
+    }
+    await opened("machines");
+    expect(["machines-act-7", "machines-again-7", "machines-again-8", "machines-again-10"].map(button)).toEqual([undefined, undefined, undefined, undefined]);
+    expect(pressable(button("machines-page-8"))).toBe(false); // it is off
+    change((v) => (v.workspaces.allowed = { machine_connect: false, machine_add: false }));
+    expect([pressable(button("machines-act-8")), pressable(button("machines-add"))]).toEqual([false, false]);
+  });
+
+  test("a name is changed over it; a page that opens closes it, one that does not leaves both", async () => {
+    press("machines-rename-7");
+    page().prompt.field.set_value("crate");
+    submit();
+    await settled();
+    expect([sent.splice(0), open()]).toEqual([[{ type: "machine_rename", no: 7, name: "crate" }], ["Machines"]]);
+    press("machines-page-7");
+    page().prompt.field.set_value("3000/docs");
+    answers.machine_open_page = { ok: false, error: "nothing listens there" };
+    submit();
+    await settled();
+    expect([sent.splice(0), toasts, open()]).toEqual([[{ type: "machine_open_page", no: 7, port: 3000, path: "/docs" }], ["nothing listens there"], ["Machines", "Open web page on box"]]);
+    delete answers.machine_open_page;
+    submit();
+    await settled();
+    expect([open(), flags()]).toEqual([[], []]);
+  });
+
+  test("one is added right there: once, and refused it stays with the reason", async () => {
+    expect(fields()).toEqual([]);
+    press("machines-add");
+    expect([page().target.focused > 0, last(top(), "submit_disabled")]).toEqual([true, true]);
+    page().target.set_value(" me@nuc ");
+    answers.machine_add = { ok: false, error: "me@nuc is already in your machines" };
+    submit(); // Enter
+    expect(last(top(), "submit_disabled")).toBe(true);
+    await settled();
+    expect([sent.splice(0), toasts, texts().includes("me@nuc is already in your machines"), page().target.value()]).toEqual([[{ type: "machine_add", target: "me@nuc" }], [], true, " me@nuc "]);
+    page().name.set_value("Nook");
+    expect(texts()).not.toContain("me@nuc is already in your machines");
+    delete answers.machine_add;
+    press("machines-add-go");
+    await settled();
+    expect([sent, fields(), page().target.value(), open()]).toEqual([[{ type: "machine_add", target: "me@nuc", name: "Nook" }], [], "", ["Machines"]]);
+  });
+
+  test("an answer that comes after it was closed does nothing to what is typed since", async () => {
+    let late: (answer: any) => void = () => {};
+    answers.machine_add = new Promise((answer) => (late = answer));
+    press("machines-add");
+    page().target.set_value("me@one");
+    submit();
+    escape();
+    setUi({ machines_open: true });
+    press("machines-add");
+    page().target.set_value("me@two");
+    late({ ok: true });
+    await settled();
+    expect([page().target.value(), fields().length, last(top(), "submit_disabled")]).toEqual(["me@two", 2, false]);
+  });
+
+  test("the action to add one opens the form, also when the window is there already", () => {
+    for (const before of [() => {}, () => focus("settings:machines"), () => setUi({ machines_open: true })]) {
+      show();
+      before();
+      focus("settings:machine_add");
+      expect([open(), fields().length, page().target.focused]).toEqual([["Machines"], 2, 1]);
+      escape();
+      expect([open(), sent]).toEqual([[], [{ type: "set_focus", widget: "" }]]);
+    }
+  });
+
+  test("without any the form is there, with nothing to cancel it for", async () => {
+    await opened("machines", (v) => (v.settings.machines.items = []));
+    expect([fields().length, page().target.focused, button("machines-cancel"), button("machines-add"), cards()]).toEqual([2, 1, undefined, undefined, ["Add your first machine"]]);
+  });
+
+  test("off, they are kept and can be turned on here; none is acted on, and none is added", async () => {
+    await opened("machines", off);
+    expect([cards(), draw().filter(pressable).map((one) => one.args[0])]).toEqual([["Kept · 4"], ["machines-close", "machines-on"]]);
+    expect(last(top(), "submit_disabled")).toBe(true);
+    press("machines-on");
+    await settled();
+    expect(sent).toEqual([{ type: "set_remote_machines", on: true }]);
+    change((v) => (v.settings.machines.enabled = true));
+    expect(button("machines-act-8")).toBeDefined();
   });
 });
 

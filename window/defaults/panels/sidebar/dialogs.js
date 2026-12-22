@@ -1,0 +1,152 @@
+// The sidebar's two dialogs: the one that asks for a name, a path or a port, and the one with a session's
+// info. Both are over the window, so no list moves for them.
+
+import { Button, FormModal, Icon, Input, InputState, KeyValueRow, OverlayState, Row, Stack, Text } from "deckhand-ui";
+import { command, toast } from "deckhand";
+import { send } from "./act.js";
+import { matches } from "./model.js";
+
+/** How many folders are offered under a path. */
+const OFFERED = 6;
+
+/**
+ * What is asked for. `make` is the command of what was typed, or what is wrong with it. `offers` are
+ * folders to choose instead of typing one.
+ * @typedef {{ title: string, label: string, submit: string, value?: string, blank?: boolean, help?: string, offers?: { label: string, path: string }[], make: (text: string) => any }} Question
+ */
+
+/** One field, and its command. A command that is refused leaves it open. */
+export class Prompt {
+  constructor() {
+    this.modal = OverlayState.new("modal");
+    this.field = InputState.new("");
+    this.field.on("change", (_, cx) => {
+      this.problem = "";
+      cx.notify();
+    });
+    /** @type {Question | null} */
+    this.question = null;
+    this.problem = "";
+    this.sending = false;
+  }
+
+  open(cx, /** @type {Question} */ question) {
+    Object.assign(this, { question, problem: "", sending: false });
+    this.field.set_value(question.value ?? "");
+    this.modal.open();
+    this.field.focus();
+    cx.notify();
+  }
+
+  submit(cx, text = this.field.value().trim()) {
+    const { question } = this;
+    if (!question || this.sending || (!text && !question.blank)) return;
+    const request = question.make(text);
+    if (typeof request === "string") {
+      this.problem = request;
+      return cx.notify();
+    }
+    this.sending = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const { ok, needs_confirmation } = await send(request);
+      if (this.question !== question) return; // it was left, and may ask for something else by now
+      this.sending = false;
+      if (ok || needs_confirmation) this.modal.commit();
+      cx.notify();
+    });
+  }
+
+  draw() {
+    const { question } = this;
+    const typed = this.field.value().trim();
+    const offers = (question?.offers ?? []).filter((one) => matches(typed, one.label, one.path)).slice(0, OFFERED);
+    return FormModal.new(this.modal, question?.title ?? "")
+      .width(440)
+      .submit_label(question?.submit ?? "Save")
+      .submit_disabled(!typed && !question?.blank)
+      .submitting(this.sending)
+      .on_submit((cx) => this.submit(cx))
+      .on_close((_, cx) => {
+        this.question = null;
+        cx.notify();
+      })
+      .child(
+        Stack.new()
+          .spacing("xs")
+          .child(Text.new(question?.label ?? "").weight("medium"))
+          .child(Input.new(this.field).label(question?.label ?? "").invalid(this.problem !== ""))
+          .when(!!(this.problem || question?.help), (it) => it.child(Text.new(this.problem || question.help).size("sm").ink(this.problem ? "danger" : "muted").wrap())),
+      )
+      .when(offers.length > 0, (form) =>
+        form.child(
+          Stack.new().children(
+            offers.map(({ label, path }) =>
+              Row.new()
+                .spacing("sm")
+                .inset("sm", "xs")
+                .label(`Choose ${label}`)
+                .on_click((_, cx) => this.submit(cx, path))
+                .child(Icon.new("folder").size("sm").ink("muted"))
+                .child(Text.new(label).flex_none())
+                .child(Text.new(path).size("xs").ink("muted").flex_1()),
+            ),
+          ),
+        ),
+      );
+  }
+}
+
+/** The core's facts about a session, by their names on the wire. @type {[string, string, boolean?][]} */
+const FACTS = [["title", "Title"], ["project", "Project"], ["cwd", "Folder", true], ["agent", "Agent"], ["model", "Model"], ["created", "Created"], ["modified", "Modified"], ["used", "Last used"], ["id", "Session", true], ["file", "File", true]];
+
+/** `2026-11-01T12:00:03Z` as it is read. */
+const readable = (value) => String(value).replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d).*Z$/, "$1 $2 UTC");
+
+/** What the core says of a session, to read, to copy, and to send to Atlas. */
+export class Info {
+  constructor() {
+    this.modal = OverlayState.new("modal");
+    this.of = null; // the session it is about, as the commands name one
+    this.facts = null;
+    this.error = "";
+  }
+
+  open(cx, of) {
+    Object.assign(this, { of, facts: null, error: "" });
+    this.modal.open();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const { ok, data, error } = await command({ type: "session_info", ...of });
+      if (this.of !== of) return;
+      if (ok) this.facts = data ?? {};
+      else this.error = error || "Deckhand could not read it";
+      cx.notify();
+    });
+  }
+
+  async hand(to) {
+    if (!this.of || !(await send({ type: "session_info", ...this.of, to })).ok) return;
+    if (to === "clipboard") toast("Copied", "success");
+    this.modal.commit();
+  }
+
+  draw(agent) {
+    const facts = FACTS.filter(([field]) => this.facts?.[field]);
+    return FormModal.new(this.modal, "Session info")
+      .width(560)
+      .submit_label("Copy")
+      .submit_disabled(!this.facts)
+      .on_submit(() => void this.hand("clipboard"))
+      .on_close((_, cx) => {
+        this.of = null;
+        cx.notify();
+      })
+      .when(!!this.facts, (form) => form.footer_action(Button.new("info-send").label(`Send to ${agent}`).icon("bot").size("lg").on_click(() => void this.hand("agent"))))
+      .child(
+        this.facts
+          ? Stack.new().spacing("xs").children(facts.map(([field, name, mono = false]) => KeyValueRow.new(name, readable(this.facts[field])).mono(mono)))
+          : Text.new(this.error || "Loading…").ink(this.error ? "danger" : "muted").wrap(),
+      );
+  }
+}

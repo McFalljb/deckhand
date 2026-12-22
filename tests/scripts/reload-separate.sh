@@ -41,7 +41,7 @@ HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SEPARATE_CORE=1 DECKHAND_SCRIPT=tests/s
   build/deckhand > "$W/run.log" 2>&1 || true
 fail=0
 if grep -qE "ASSERT FAILED|TIMEOUT|no element|BUG: the window process" "$W/run.log" || ! grep -q "done:" "$W/run.log"; then fail=1; fi
-grep -q "core: attached to pid" "$W/run.log" || { echo "the window did not attach to a separate core"; fail=1; }
+grep -q "deckhand: connected core_version=.* peer_pid=[1-9]" "$W/run.log" || { echo "the window did not attach to a separate core"; fail=1; }
 s=$(grep -c "^start aaaa-1" "$W/bridge.log" 2>/dev/null || true)
 echo "bridge aaaa-1: $s starts"
 [ "$s" = 2 ] || fail=1

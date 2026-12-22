@@ -24,7 +24,26 @@ use deckhand_core_client::args::{self, Invocation};
 /// compiles test hooks out in release builds).
 pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
 
+/// macOS starts an app with 256 files at most: terminals, watchers, sockets and pages need more. The
+/// soft limit goes up to the hard one, 65536 at most, else to OPEN_MAX, which macOS always takes.
+#[cfg(unix)]
+fn raise_fd_limit() {
+    const WANTED: [libc::rlim_t; 2] = [65_536, 10_240];
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit writes the struct, setrlimit reads it.
+    let raised = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } == 0
+        && WANTED.map(|most| most.min(limit.rlim_max)).into_iter().any(|cur| {
+            // SAFETY: as above.
+            cur <= limit.rlim_cur || unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur: cur, ..limit }) } == 0
+        });
+    if !raised {
+        eprintln!("Deckhand: cannot raise the open-file limit: {}", std::io::Error::last_os_error());
+    }
+}
+
 fn main() {
+    #[cfg(unix)]
+    raise_fd_limit();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let Some(invocation) = args::parse(&raw_args, TEST_HOOKS) else {
         eprintln!("{}", args::usage(TEST_HOOKS));
@@ -74,6 +93,24 @@ fn startup_login_env() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn the_open_file_limit_goes_up_and_never_down() {
+        let limit = || {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: getrlimit writes the struct.
+            assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) }, 0);
+            limit
+        };
+        let before = limit();
+        super::raise_fd_limit();
+        let raised = limit();
+        assert!(raised.rlim_cur >= before.rlim_cur.max(before.rlim_max.min(10_240)), "{} of {}", raised.rlim_cur, raised.rlim_max);
+        assert_eq!(raised.rlim_max, before.rlim_max);
+        super::raise_fd_limit();
+        assert_eq!(limit().rlim_cur, raised.rlim_cur, "again: as it is");
+    }
+
     // The scene driver plays through the bridge, which only Unix has: so no other build may name it, or
     // what the app keeps for it. (No Windows toolchain is here to say so.)
     #[test]

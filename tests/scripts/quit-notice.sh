@@ -46,7 +46,7 @@ run() { # n DATA RUN: a window in the background until it closes
   if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command|core refused" "$W/run$1.log"; then
     echo "quit-notice run $1 failed (log: $W/run$1.log)"; tail -20 "$W/run$1.log"; exit 1
   fi
-  grep -q "core: attached to pid" "$W/run$1.log" || { echo "run $1: the window did not attach to a separate core"; exit 1; }
+  grep -q "deckhand: connected core_version=.* peer_pid=[1-9]" "$W/run$1.log" || { echo "run $1: the window did not attach to a separate core"; exit 1; }
 }
 noticed() { grep -c "quit notice shown" "$W/run$1.log" || true; }
 

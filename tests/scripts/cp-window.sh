@@ -42,11 +42,20 @@ printf "deck.log('notes')\n" > "$MODS/notes/worker/main.js"
 env HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/cp-window.txt \
   DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
   DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' build/deckhand "$PROJ" > "$W/run.log" 2>&1 || true
+ENDED=$(python3 -c 'import time; print(time.time())')
 if grep -qE "ASSERT FAILED|TIMEOUT|unknown command" "$W/run.log" || ! grep -q "done:" "$W/run.log"; then
   echo "cp-window scene failed (log: $W/run.log)"; tail -20 "$W/run.log"; exit 1
 fi
 # (window/src/app.rs, on_connected: a test build says which process it connected to)
 grep -Eq "deckhand: connected core_version=.* peer_pid=[1-9][0-9]*" "$W/run.log" || { echo "the window did not attach to a separate core"; exit 1; }
+# (window/src/script_host.rs, quit_core: the window goes once the core answered its quit and let the link go)
+grep -q "the core did not quit" "$W/run.log" && { echo "the core did not answer the window's quit"; exit 1; }
+python3 - "$W/run.log" "$ENDED" <<'PY'
+import re, sys
+took = float(sys.argv[2]) - float(re.search(r"\[autotest ([\d.]+)\] done:", open(sys.argv[1]).read())[1])
+print(f"quit in {took:.2f} s")
+if took > 5: sys.exit("the window waited for a core that was quitting")
+PY
 python3 - build/cp-window-tools.json build/cp-window-atlas.json build/cp-window-settings.json <<'PY'
 import json, sys
 tools, atlas, settings = (json.load(open(p)) for p in sys.argv[1:4])

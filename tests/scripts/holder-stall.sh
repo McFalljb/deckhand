@@ -78,7 +78,7 @@ grep -q "session holder lost" "$W/core.log" && { echo "the core lost the holder"
 [ "$(holders)" = "$HOLDER" ] || { echo "the holder changed: $HOLDER -> $(holders)"; exit 1; }
 
 start 2; finish 2
-grep -q "core: attached to pid $CORE" "$W/run2.log" || { echo "run 2 did not attach to the same core $CORE"; grep "core:" "$W/run2.log"; exit 1; }
+grep -q "deckhand: connected core_version=.* peer_pid=$CORE\$" "$W/run2.log" || { echo "run 2 did not attach to the same core $CORE"; grep "deckhand: connected" "$W/run2.log"; exit 1; }
 [ "$(cores)" = "$CORE" ] || { echo "the core changed after run 2: $CORE -> $(cores)"; exit 1; }
 [ "$(holders)" = "$HOLDER" ] || { echo "the holder changed after run 2"; exit 1; }
 [ "$(pgrep -P "$HOLDER" | sort | tr '\n' ' ')" = "$KIDS" ] || { echo "the sessions changed: $KIDS -> $(pgrep -P "$HOLDER" | sort | tr '\n' ' ')"; exit 1; }

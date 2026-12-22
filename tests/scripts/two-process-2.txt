@@ -3,7 +3,7 @@
 waitstate 5000 open_sessions.0.tabs.2.app_status exited
 eventually
 assert_drawn Restart
-clickid app_restart
+clicknode app-restart
 app_waitstatus running 20000
 app_waitframe 5 20000
 assert_app_pixel 5 5 202830

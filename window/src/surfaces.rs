@@ -1750,6 +1750,34 @@ impl Surfaces {
         self.terminals.get(&tab_id)
     }
 
+    /// The tabs of open sessions whose terminal the core has.
+    #[cfg(all(feature = "test-hooks", unix))]
+    pub fn terminal_tabs(&self) -> Vec<u64> {
+        self.state.all().filter(|(_, t)| t.has_term && t.surface() == SurfaceKind::Terminal).map(|(_, t)| t.id).collect()
+    }
+
+    /// The terminal of one of them, for a scene script, and whether it is on screen. Off screen its copy
+    /// would soon be frozen ([`TerminalView::set_visible`]): it is attached again for that while.
+    #[cfg(all(feature = "test-hooks", unix))]
+    pub fn watch_terminal(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) -> (Entity<TerminalView>, bool) {
+        let (terminal, on_screen) = (self.mount_terminal(tab_id, window, cx), self.visible.contains(&tab_id));
+        if self.online && !on_screen && terminal.read(cx).state() == StreamState::Detached {
+            terminal.update(cx, |t, cx| {
+                t.set_visible(true, cx);
+                t.set_visible(false, cx);
+            });
+        }
+        (terminal, on_screen)
+    }
+
+    /// A scene script's app: the one on screen, else the last one opened.
+    #[cfg(all(feature = "test-hooks", unix))]
+    pub fn script_app(&self, cx: &App) -> Option<Entity<AppTabView>> {
+        let apps = self.apps.read(cx);
+        let last = || self.state.local().map(|(_, t)| t.id).filter_map(|id| apps.view(id).map(|view| (id, view))).max_by_key(|(id, _)| *id);
+        apps.view(self.active_tab()).or_else(|| last().map(|(_, view)| view)).cloned()
+    }
+
     /// Where a mounted tab takes the keyboard.
     pub fn focus_handle(&self, tab_id: u64, cx: &App) -> Option<FocusHandle> {
         if let Some(terminal) = self.terminals.get(&tab_id) {

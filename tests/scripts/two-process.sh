@@ -50,7 +50,7 @@ finish() { # n: the window ended without a failed check
   fi
 }
 start 1 "$PROJ"; finish 1
-grep -q "core: attached to pid" "$W/run1.log" || { echo "run 1: the window did not attach to a separate core"; exit 1; }
+grep -q "deckhand: connected core_version=.* peer_pid=[1-9]" "$W/run1.log" || { echo "run 1: the window did not attach to a separate core"; exit 1; }
 python3 - "$W/data/grants.json" <<'PY' || exit 1
 import json, sys
 g = json.load(open(sys.argv[1]))["grants"][0]
@@ -67,7 +67,7 @@ DECKHAND_SOCKET="$RUN/core.sock" DECKHAND_TOKEN="$TOK" build/deckhand --ctl '{"t
 grep -q '"open_sessions"' "$W/state.json" || { echo "--ctl get_state did not answer with no window"; head -c 400 "$W/state.json"; exit 1; }
 start 2; finish 2
 [ "$(cores)" = "$CORE" ] || { echo "run 2 did not use the same core ($CORE -> $(cores))"; exit 1; }
-grep -q "core: attached to pid $CORE" "$W/run2.log" || { echo "run 2: not attached to core $CORE"; exit 1; }
+grep -q "deckhand: connected core_version=.* peer_pid=$CORE\$" "$W/run2.log" || { echo "run 2: not attached to core $CORE"; exit 1; }
 python3 - "$W/run1.log" "$W/run2.log" "$ROOT/build/two-process-1.txt" "$ROOT/build/two-process-2.txt" <<'PY'
 import re, sys
 l1, l2 = open(sys.argv[1]).read(), open(sys.argv[2]).read()
@@ -76,8 +76,8 @@ fail = []
 pid1 = re.findall(r"MARK-42 (\d+)", d1)
 pid2 = re.findall(r"MARK-42 (\d+)", d2)
 if not pid1 or pid1 != pid2: fail.append(f"the shell's pid: {pid1} then {pid2}")
-h1 = dict(re.findall(r"\[autotest\] screen_hash (\d+) view (\w+)", l1))
-h2 = dict(re.findall(r"\[autotest\] screen_hash (\d+) view (\w+)", l2))
+h1 = dict(re.findall(r"\[autotest[^]]*\] screen_hash (\d+) view (\w+)", l1))
+h2 = dict(re.findall(r"\[autotest[^]]*\] screen_hash (\d+) view (\w+)", l2))
 common = [t for t in h1 if t in h2]
 if not common: fail.append(f"no terminal shown in both windows: {h1} {h2}")
 for t in common:

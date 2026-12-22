@@ -67,7 +67,7 @@ cp "$RUN/core.log" "$W/core.log"
 kill -0 "$OLD" 2>/dev/null && { echo "the old core $OLD still runs"; exit 1; }
 [ "$(holders)" = "$HOLDER" ] || { echo "the holder changed: $HOLDER -> $(holders)"; exit 1; }
 [ "$(pgrep -P "$HOLDER" | sort | tr '\n' ' ')" = "$KIDS" ] || { echo "the sessions changed: $KIDS -> $(pgrep -P "$HOLDER" | sort | tr '\n' ' ')"; exit 1; }
-grep -q "core: attached to pid $NEW" "$W/run2.log" || { echo "run 2 did not attach to the new core $NEW"; grep "core:" "$W/run2.log"; exit 1; }
+grep -q "deckhand: connected core_version=.* peer_pid=$NEW\$" "$W/run2.log" || { echo "run 2 did not attach to the new core $NEW"; grep "deckhand: connected" "$W/run2.log"; exit 1; }
 grep -q "holder attached: previous handover, [0-9]* terminals, as the named successor" "$W/core.log" || { echo "the new core was not the holder's named successor"; grep "holder attached" "$W/core.log"; exit 1; }
 python3 - "$W/core.log" "$W/data/jobs" "$W" <<'PY'
 import glob, json, os, re, sys

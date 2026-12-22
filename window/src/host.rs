@@ -162,7 +162,7 @@ impl HostApi for Host {
             None if self.link.send(&out::command(&message, &command.to_string(), true, "")) => {
                 self.asks(&message, request.origin(), &command);
                 let (app, origin) = (self.app.borrow().clone(), request.origin());
-                return cx.defer(move |cx| drop(app.update(cx, |app, cx| app.note_close(&origin, &command, cx))));
+                return cx.defer(move |cx| drop(app.update(cx, |app, cx| app.note_close(Some(&message), &origin, &command, cx))));
             }
             None => NOT_CONNECTED.into(),
         };

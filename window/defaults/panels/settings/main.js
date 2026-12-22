@@ -226,9 +226,9 @@ export default class Settings extends View {
       this.sync(s, true);
       this.offerScopes(s);
       this.shell.open();
-      // the core gathers what the pages show (models, skills, plugins, subagents) only while it has its focus here
-      if ((this.pointed ?? (focused(s) && now.widget !== "shortcuts" ? "settings" : "")) === "") this.point("settings");
     }
+    // the core gathers what the pages show (models, skills, plugins, subagents) only while it has its focus here
+    if (now.widget === "shortcuts" || (opens && (this.pointed ?? (focused(s) ? "settings" : "")) === "")) this.point("settings");
     if (opens || page !== this.page) this.refresh();
   }
 

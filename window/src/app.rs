@@ -287,6 +287,8 @@ pub struct DeckhandApp {
     next_cmd_id: u64,
     /// the window's own commands whose result has not come
     asked: HashMap<String, After>,
+    /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
+    closing_cmds: HashMap<String, u64>,
     /// the commands the core still works on: their message ids by its own numbers
     running: HashMap<u64, String>,
     launch: Launch,
@@ -443,6 +445,7 @@ impl DeckhandApp {
                 snapshot: CoreSnapshot::default(),
                 next_cmd_id: 1,
                 asked: HashMap::new(),
+                closing_cmds: HashMap::new(),
                 running: HashMap::new(),
                 launch,
                 link,
@@ -644,10 +647,20 @@ impl DeckhandApp {
     // ---- actions ----
 
     /// The user closes a tab, if this is that: by a menu, a key or a panel, but no mod's.
-    pub fn note_close(&mut self, by: &deckhand_shell::Origin, command: &Value, cx: &mut Context<Self>) {
-        if let (Some(surfaces), Some(tab), true) = (&self.surfaces, command["tab_id"].as_u64(), command["type"] == "close_tab")
-            && !matches!(by, deckhand_shell::Origin::Mod(_))
-        {
+    pub fn note_close(&mut self, id: Option<&str>, by: &deckhand_shell::Origin, command: &Value, cx: &mut Context<Self>) {
+        let Some(surfaces) = &self.surfaces else { return };
+        if matches!(by, deckhand_shell::Origin::Mod(_)) {
+            return;
+        }
+        if command["type"] == "comments_ask_cancel" {
+            self.closing_cmds.clear();
+            surfaces.update(cx, |s, _| s.close_cancelled_all());
+            return;
+        }
+        if let (Some(tab), true) = (command["tab_id"].as_u64(), command["type"] == "close_tab") {
+            if let Some(id) = id {
+                self.closing_cmds.insert(id.to_string(), tab);
+            }
             surfaces.update(cx, |s, _| s.closing(tab));
         }
     }
@@ -707,8 +720,8 @@ impl DeckhandApp {
             }
             "find_next" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(false, window, cx))),
             "find_prev" if kind == Some(SurfaceKind::Browser) => return Some(Does::Browser(|b, window, cx| b.find_again(true, window, cx))),
-            "find_next" => return in_editor(|e, _, cx| e.find_step(false, cx)),
-            "find_prev" => return in_editor(|e, _, cx| e.find_step(true, cx)),
+            "find_next" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(false, cx))),
+            "find_prev" => return editor.then_some(Does::Editor(false, |e, _, cx| e.find_step(true, cx))),
             "term_find" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::TermFind),
             "browser_find" => return (kind == Some(SurfaceKind::Browser)).then_some(Does::Browser(|b, window, cx| b.open_find(window, cx))),
             "term_prev_prompt" | "term_next_prompt" => return (kind == Some(SurfaceKind::Terminal)).then_some(Does::Prompts(if id == "term_prev_prompt" { -1 } else { 1 })),
@@ -738,8 +751,8 @@ impl DeckhandApp {
                 Some(why) => self.toast(Tone::Danger, why, cx),
                 None => {
                     let origin = script.unwrap_or(deckhand_shell::Origin::Bundled);
-                    self.note_close(&origin, &command, cx);
-                    self.command_of(origin, &command, After::Nothing, cx);
+                    let id = self.command_of(origin.clone(), &command, After::Nothing, cx);
+                    self.note_close(id.as_deref(), &origin, &command, cx);
                 }
             },
             Does::Editor(shows, act) => self.in_tab(cx, move |surfaces, tab, window, cx| surfaces.in_editor(tab, shows, act, window, cx)),
@@ -1103,6 +1116,7 @@ impl DeckhandApp {
                 self.reviewed.remove(&id);
             }
         }
+        self.closing_cmds.clear();
         self.running.clear();
         // whose the prompts said they are stays so: no result says it any more
         for parked in std::mem::take(&mut self.parked) {
@@ -1343,6 +1357,13 @@ impl DeckhandApp {
         if result.pending && !finished {
             return;
         }
+        if let Some(tab) = self.closing_cmds.remove(id)
+            && !result.ok
+            && result.needs_confirmation.is_none()
+            && let Some(surfaces) = &self.surfaces
+        {
+            surfaces.update(cx, |s, _| s.close_cancelled(tab));
+        }
         self.note_asker(id, result, cx);
         if let Some(request) = host::script_request(id) {
             return self.shell.read(cx).reply(request, &host::script_result(result));
@@ -1365,16 +1386,18 @@ impl DeckhandApp {
         self.command_of(deckhand_shell::Origin::Bundled, command, after, cx);
     }
 
-    /// [`Self::command`], for a script of `origin`.
-    fn command_of(&mut self, origin: deckhand_shell::Origin, command: &Value, after: After, cx: &mut Context<Self>) {
+    /// [`Self::command`], for a script of `origin`. Returns the sent message id if connected.
+    fn command_of(&mut self, origin: deckhand_shell::Origin, command: &Value, after: After, cx: &mut Context<Self>) -> Option<String> {
         match self.send_command(command) {
             Some(id) => {
                 self.host.asks(&id, origin, command);
-                self.asked.insert(id, after);
+                self.asked.insert(id.clone(), after);
+                Some(id)
             }
             None => {
                 self.toast(Tone::Danger, "Deckhand is not connected to its background core", cx);
                 self.answer_failed(&after, cx);
+                None
             }
         }
     }
@@ -2972,7 +2995,7 @@ mod link_tests {
         assert_eq!(desk.enabled(&["reopen_closed_tab"]), [true]);
         // by a panel's ×, and not by a mod
         for (tab, by) in [(8, deckhand_shell::Origin::Bundled), (9, deckhand_shell::Origin::Mod("m".into()))] {
-            desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.note_close(&by, &json!({"type": "close_tab", "tab_id": tab}), cx)));
+            desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.note_close(None, &by, &json!({"type": "close_tab", "tab_id": tab}), cx)));
         }
         desk.tabs(json!([]));
         assert_eq!(desk.press("shift-cmd-t"), [json!({"type": "new_claude_tab", "session": 1, "cwd": "/w", "resume": "c1", "harness": "codex"})]);
@@ -2984,6 +3007,19 @@ mod link_tests {
         desk.run("close_tab");
         hear(&mut desk.cx, &desk.view, &[&parked("state.delta", &[r#"{"id":3,"token":"t","class":"tab_close","summary":"Close?","command":{"type":"close_tab","tab_id":7}}"#])]);
         answer(&mut desk.cx, desk.handle, &desk.view, Choice::Cancel);
+        desk.tabs(json!([]));
+        assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
+
+        // comments_ask_cancel and a core refusal both clear the pending close
+        desk.tabs(json!([one]));
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.note_close(Some("s1"), &deckhand_shell::Origin::Bundled, &json!({"type": "close_tab", "tab_id": 7}), cx)));
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.note_close(None, &deckhand_shell::Origin::Bundled, &json!({"type": "comments_ask_cancel"}), cx)));
+        desk.tabs(json!([]));
+        assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
+
+        desk.tabs(json!([one]));
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.note_close(Some("s2"), &deckhand_shell::Origin::Bundled, &json!({"type": "close_tab", "tab_id": 7}), cx)));
+        hear(&mut desk.cx, &desk.view, &[r#"{"type":"result","id":"s2","result":{"ok":false,"error":"refused"}}"#]);
         desk.tabs(json!([]));
         assert_eq!(desk.enabled(&["reopen_closed_tab"]), [false]);
     }

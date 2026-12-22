@@ -37,6 +37,11 @@ impl ClosedTabs {
         self.closing.retain(|t| t.tab_id != tab_id);
     }
 
+    /// Any pending close was called off (e.g. unsent-comments modal cancelled).
+    pub fn cancelled_all(&mut self) {
+        self.closing.clear();
+    }
+
     /// The core has the tab no more.
     pub fn gone(&mut self, tab_id: u64) {
         if let Some(at) = self.closing.iter().position(|t| t.tab_id == tab_id) {

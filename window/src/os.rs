@@ -131,17 +131,23 @@ impl Machine {
 
     /// Onto the clipboard with a secret's marks. The change count after it; None: it is there plainly.
     pub fn clipboard_secret(&mut self, text: &str, cx: &App) -> Option<i64> {
-        self.clipboard_set(text, cx);
         #[cfg(target_os = "macos")]
         {
+            let _ = cx;
             let board = self.board();
+            board.clearContents();
             for mark in SECRET_MARKS {
                 board.setData_forType(Some(&NSData::new()), &NSString::from_str(mark));
             }
+            // SAFETY: a constant of AppKit's.
+            board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
             Some(board.changeCount() as i64)
         }
         #[cfg(not(target_os = "macos"))]
-        None
+        {
+            self.clipboard_set(text, cx);
+            None
+        }
     }
 
     /// Clears the clipboard if it still has what `count` was the change count of: nothing copied since.

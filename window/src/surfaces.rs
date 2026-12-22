@@ -1508,14 +1508,20 @@ impl Surfaces {
     /// The user closes this tab: once it is gone they can have it back.
     pub fn closing(&mut self, tab_id: u64) {
         let row = self.state.local().find(|(_, t)| t.id == tab_id);
-        if let Some((session, open)) = row.and_then(|(s, t)| Some((s, t.reopens()?))) {
-            self.closed.closing(Closed { tab_id, session: session.id, open, outlives: session.agent == "files" });
+        if let Some((session, tab, open)) = row.and_then(|(s, t)| Some((s, t, t.reopens()?))) {
+            let file = matches!(tab.kind().0, "editor_tab" | "markdown_tab");
+            self.closed.closing(Closed { tab_id, session: session.id, open, outlives: session.agent == "files" && file });
         }
     }
 
     /// They were asked, and it stays.
     pub fn close_cancelled(&mut self, tab_id: u64) {
         self.closed.cancelled(tab_id);
+    }
+
+    /// A close modal outside the protected layer (unsent comments) was cancelled.
+    pub fn close_cancelled_all(&mut self) {
+        self.closed.cancelled_all();
     }
 
     pub fn can_reopen(&self) -> bool {

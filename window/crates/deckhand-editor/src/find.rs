@@ -197,11 +197,15 @@ impl FindBar {
         self.found.get(self.current?).cloned()
     }
 
-    /// Each match, and whether it is the current one, with the colour it is marked in.
-    pub fn marks(&self, cx: &App) -> Vec<(Range<usize>, bool, Hsla)> {
+    /// Each match, and whether it is the current one.
+    pub fn marks(&self) -> impl Iterator<Item = (Range<usize>, bool)> {
+        self.found.iter().cloned().enumerate().map(|(ix, range)| (range, Some(ix) == self.current))
+    }
+
+    /// The ground of a match, and the ink on it when that is not the text's own. The current one's ink is the page's ground.
+    pub fn colors(current: bool, cx: &App) -> (Hsla, Option<Hsla>) {
         let p = cx.kit().palette();
-        let (current, other) = (p.status.warning.hsla().alpha(0.55), p.status.warning.hsla().alpha(0.25));
-        self.found.iter().enumerate().map(|(ix, r)| (r.clone(), Some(ix) == self.current, if Some(ix) == self.current { current } else { other })).collect()
+        if current { (p.status.warning.hsla(), Some(p.bg.base.hsla())) } else { (p.status.warning_subtle.hsla(), None) }
     }
 
     /// Looks in `text`, beside this thread; what was asked before is of no more use. The current match is
@@ -276,7 +280,7 @@ impl Render for FindBar {
         let (muted, danger, edge) = (cx.kit().palette().text.muted.hsla(), cx.kit().palette().status.danger.hsla(), cx.kit().palette().border.default.hsla());
         let none = self.found.is_empty();
         let icon = |id: &'static str, icon: IconName, label: &'static str| IconButton::new(id, icon, label).size(ControlSize::Sm);
-        let field = |state: &Entity<InputState>, label: &'static str| div().flex_1().min_w_0().max_w(px(360.)).child(Input::new(state).size(ControlSize::Sm).accessibility_label(label)); // kit-lint-allow: no-raw-size (a field's widest)
+        let field = |state: &Entity<InputState>, label: &'static str| div().flex_initial().w(px(360.)).min_w_0().child(Input::new(state).size(ControlSize::Sm).accessibility_label(label)); // kit-lint-allow: no-raw-size (a field's widest)
         let row = || h_flex().w_full().gap(gap);
         let first = row()
             .child(field(&self.field, "Find"))
@@ -288,7 +292,13 @@ impl Render for FindBar {
             })
             .child(icon("find-previous", IconName::ChevronUp, "Previous match").disabled(none).on_click(cx.listener(|_, _, _, cx| cx.emit(FindEvent::Step { back: true }))))
             .child(icon("find-next", IconName::ChevronDown, "Next match").disabled(none).on_click(cx.listener(|_, _, _, cx| cx.emit(FindEvent::Step { back: false }))))
-            .child(div().id("find-count").min_w_0().truncate().text_color(if self.why.is_some() { danger } else { muted }).child(self.count(cx)))
+            .child(
+                div()
+                    .id("find-count")
+                    .map(|count| if self.why.is_some() { count.min_w_0().truncate() } else { count.flex_none() })
+                    .text_color(if self.why.is_some() { danger } else { muted })
+                    .child(self.count(cx)),
+            )
             .child(div().flex_1())
             .when_some(self.replaces, |row, open| {
                 row.child(icon("find-replaces", IconName::Replace, "Replace").selected(open).on_click(cx.listener(move |this, _, _, cx| this.set_replaces(true, !open, cx))))

@@ -192,10 +192,15 @@ impl MarkdownView {
         match event {
             FindEvent::Asked => self.look(true, cx),
             FindEvent::Found { goes } => {
-                let (marks, current) = bar.read_with(cx, |bar, cx| (bar.marks(cx), bar.current_match().filter(|_| *goes)));
+                let marks = bar.read(cx).marks().map(|(range, current)| {
+                    let (ground, ink) = FindBar::colors(current, cx);
+                    let mark = RangeHighlight::new(range, ground);
+                    if let Some(ink) = ink { mark.with_foreground(ink) } else { mark }
+                });
+                let (marks, current) = (marks.collect::<Vec<_>>(), bar.read(cx).current_match().filter(|_| *goes));
                 self.preview.update(cx, |p, cx| {
                     // (a page that is another by now has its own search coming)
-                    let _ = p.set_range_highlights(marks.into_iter().map(|(range, _, color)| RangeHighlight::new(range, color)), cx);
+                    let _ = p.set_range_highlights(marks, cx);
                     if let Some(current) = current {
                         let _ = p.reveal_range(current, cx);
                     }

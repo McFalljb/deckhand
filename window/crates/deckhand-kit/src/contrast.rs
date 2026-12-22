@@ -118,6 +118,8 @@ pub fn audit(p: &Palette) -> Result<Vec<Check>, String> {
     }
     // The editor is on `base` and its active line is `hover`; a Markdown code block is on `subtle`.
     let (line, code) = (p.bg.hover, p.bg.subtle);
+    // what find found; the current match is framed, or `base` on `warning` (below)
+    let found = p.status.warning_subtle;
     for (ink, color) in &inks {
         check(format!("{ink} on the active line (text selection)"), *color, &[p.bg.base, line, selection], TEXT_MIN);
     }
@@ -127,6 +129,8 @@ pub fn audit(p: &Palette) -> Result<Vec<Check>, String> {
             ("on the active line", &[p.bg.base, line]),
             ("in a selection", &[p.bg.base, selection]),
             ("on the active line, selected", &[p.bg.base, line, selection]),
+            ("found", &[p.bg.base, found]),
+            ("found, on the active line", &[p.bg.base, line, found]),
             ("in a code block", &[code]),
             ("in a code block, selected", &[code, selection]),
         ] {
@@ -136,6 +140,7 @@ pub fn audit(p: &Palette) -> Result<Vec<Check>, String> {
     for (state, fill) in [("rest", p.accent.primary), ("hover", p.accent.hover), ("active", p.accent.active)] {
         check(format!("text.on_accent ({state})"), p.text.on_accent, &[fill], TEXT_MIN);
     }
+    check("the current match".into(), p.bg.base, &[p.status.warning], TEXT_MIN);
     for (state, fill) in [("rest", p.status.danger_solid), ("hover", p.status.danger_solid_hover), ("active", p.status.danger_solid_active)] {
         check(format!("status.on_danger ({state})"), p.status.on_danger, &[fill], TEXT_MIN);
     }

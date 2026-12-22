@@ -531,10 +531,15 @@ impl CodeEditorView {
     fn show_found(&mut self, cx: &mut Context<Self>) {
         let Some(finding) = &self.finding else { return };
         let part = cx.kit().palette().bg.subtle.hsla();
-        let fill = |range: Range<usize>, color| RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color);
-        let parts = finding.within.iter().map(|part_of| fill(part_of.clone(), part));
-        let marks = parts.chain(finding.bar.read(cx).marks(cx).into_iter().map(|(range, _, color)| fill(range, color))).collect();
-        finding.marks.set(marks, cx);
+        let ((edge, _), (ground, _)) = (FindBar::colors(true, cx), FindBar::colors(false, cx));
+        let mark = |range: Range<usize>, style, color| RangeDecoration::new(range).with_style(style).with_color(color);
+        let parts = finding.within.iter().map(|part_of| mark(part_of.clone(), RangeDecorationStyle::Fill, part));
+        // (the current one is selected too: a fill of its own under that would be too dark to read on)
+        let found = finding.bar.read(cx).marks().map(|(range, current)| match current {
+            true => mark(range, RangeDecorationStyle::Frame, edge),
+            false => mark(range, RangeDecorationStyle::Fill, ground),
+        });
+        finding.marks.set(parts.chain(found).collect(), cx);
     }
 
     fn on_find(&mut self, bar: &Entity<FindBar>, event: &FindEvent, window: &mut Window, cx: &mut Context<Self>) {

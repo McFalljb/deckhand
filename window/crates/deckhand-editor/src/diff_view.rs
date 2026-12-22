@@ -419,8 +419,13 @@ impl Render for DiffView {
         }
         let mut diff = Diff::new(&self.state).border_0();
         if let Some((bar, _)) = &self.finding {
-            let marks = bar.read(cx).marks(cx);
-            let spans = marks.into_iter().flat_map(|(range, _, color)| self.text.spans(range).map(move |(at, span)| DiffSpanHighlight::new(at.clone(), span).with_background(color)));
+            let spans = bar.read(cx).marks().flat_map(|(range, current)| {
+                let (ground, ink) = FindBar::colors(current, cx);
+                self.text.spans(range).map(move |(at, span)| {
+                    let span = DiffSpanHighlight::new(at.clone(), span).with_background(ground);
+                    if let Some(ink) = ink { span.with_foreground(ink) } else { span }
+                })
+            });
             diff = diff.span_highlights(spans.collect::<Vec<_>>());
         }
         if !self.actions.is_empty() {

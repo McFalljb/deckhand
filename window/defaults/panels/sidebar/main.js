@@ -3,7 +3,7 @@
 // the menus offer in menus.js, and the dialogs are in dialogs.js.
 
 import { View } from "gpui-kit";
-import { Badge, BrandMark, Button, CommandPalette, Divider, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
+import { Area, Badge, BrandMark, Button, CommandPalette, Divider, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
@@ -50,6 +50,8 @@ const KIND_FILTER = Object.freeze({ ...NO_FILTER, sort: "recent" });
 const SEARCH_SCOPES = ["All", "Open", "Projects", "Saved", "Chats"];
 
 const quiet = (text) => Text.new(text).size("xs").ink("muted");
+/** The Dry Docks' own green, wherever they are named. */
+const dockIcon = () => Area.new("dock").flex_none().child(Icon.new("dry-dock").ink("accent"));
 const needYou = (n) => (n === 1 ? "1 needs you" : `${n} need you`);
 /** What is under a heading of the tree, along a line that starts at its chevron. */
 const nest = (...children) =>
@@ -452,7 +454,8 @@ export default class Sidebar extends View {
           : core
             ? this.groups(at, groupsOf(rows, { ...at, sort: at.sessions.sort ?? "recent", prefix }), under)
             : [...rows.filter((s) => s.pinned), ...rows.filter((s) => !s.pinned)].map((s) => this.sessionRow(at, s, [...under, title]));
-      return !at.alone && inside.length > 0 ? list.child(nest(...inside)) : list.children(inside);
+      const all = !at.alone && inside.length > 0 ? list.child(nest(...inside)) : list.children(inside);
+      return kind === "docks" ? Area.new("dock").child(all) : all;
     };
     return [{ kind, title, filter, rows, waiting, clear: (cx) => change(cx, NO_FILTER), draw }];
   }
@@ -598,7 +601,7 @@ export default class Sidebar extends View {
       .selected(selected)
       .on_click((_, cx) => this.selectProject(cx, project))
       .when(!alone, (line) => line.child(IconButton.new(`expand-${key}`, open ? "chevron-down" : "chevron-right", open ? "Fold" : "Show sessions and checkouts").size("sm").on_click(inner((cx) => this.expand(cx, project)))))
-      .child(Icon.new(dock ? "dry-dock" : "folder").ink(selected ? "accent" : "secondary"))
+      .child(dock ? dockIcon() : Icon.new("folder").ink(selected ? "accent" : "secondary"))
       .child(Stack.new().flex_1().min_w_0().child(first).child(second));
     if (!open) return line;
     const saved = savedSessions(at.history.filter((s) => s.project_id === project.id), { places: at.places, query: "", pinned: false, hidden: at.hidden }).slice(0, FEW);
@@ -866,8 +869,14 @@ export default class Sidebar extends View {
         Row.new()
           .spacing("xs")
           .child(Button.new("new").label("New…").icon("plus").variant("primary").flex_1().on_click((_, cx) => this.openMenu(cx, newMenu(this, at))))
-          .child(Button.new("atlas").label(agent).icon("bot").selected(this.homeOpen.value).flex_1().on_click(() => run("ask_agent")))
-          .when(inbox > 0, (row) => row.child(Badge.new(short(inbox)).tone("accent"))),
+          .child(
+            Area.new("atlas").flex_1().min_w_0().child(
+              Row.new()
+                .spacing("xs")
+                .child(Button.new("atlas").label(agent).icon("bot").variant("subtle").selected(this.homeOpen.value).flex_1().on_click(() => run("ask_agent")))
+                .when(inbox > 0, (row) => row.child(Badge.new(short(inbox)).tone("accent"))),
+            ),
+          ),
       );
   }
 
@@ -906,7 +915,7 @@ export default class Sidebar extends View {
     return Stack.new()
       .flex_none()
       .inset("xs")
-      .child(item("dry-dock", "info", "Dry Docks", docks, () => setUi({ dry_dock_open: true })))
+      .child(Area.new("dock").child(item("dry-dock", "accent", "Dry Docks", docks, () => setUi({ dry_dock_open: true }))))
       .child(item("folder", "accent", "Projects", projects, () => setUi({ projects_open: true })))
       .child(item("inbox", "link", "Chats", chats, () => setUi({ chats_open: true })))
       .child(item("server", "secondary", "Machines", machines, () => setUi({ machines_open: true })))
@@ -932,7 +941,7 @@ export default class Sidebar extends View {
       .inset("xs", "sm")
       .child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left")))
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
-      .child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("ask_agent"), inbox > 0 ? "accent" : "secondary", this.homeOpen.value))
+      .child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("ask_agent"), "accent", this.homeOpen.value)))
       .child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx)))
       .child(item("folder", "Projects", () => setUi({ projects_open: true })))
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))

@@ -521,7 +521,7 @@ describe("the rail, while the column is shut", () => {
     expect(rows()).toEqual(tips());
     expect([ink(atlas), ink(fleet), ink(bell)]).toEqual(["accent", "warning", "accent"]);
     change((v) => Object.assign(v, { attention: {}, notifications: {} }));
-    expect([ink("Atlas"), ink("Fleet"), ink("Notifications")]).toEqual(["secondary", "secondary", "secondary"]);
+    expect([ink("Atlas"), ink("Fleet"), ink("Notifications")]).toEqual(["accent", "secondary", "secondary"]); // Atlas has its own colour, always
   });
 
   test("goes to each of them", () => {

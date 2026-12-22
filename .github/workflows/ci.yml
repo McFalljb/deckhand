@@ -122,7 +122,7 @@ jobs:
     needs: paths
     if: needs.paths.outputs.native == 'true' || needs.paths.outputs.pi == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -131,6 +131,9 @@ jobs:
       - name: Let bubblewrap confine commands (test/confine.test.ts)
         # (and the user's own systemd running, which a confined command must not reach)
         run: sudo apt-get install -y --no-install-recommends bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && sudo loginctl enable-linger "$(id -un)"
+      - name: DEBUG (temporary)
+        run: |
+          for i in $(seq 14); do scripts/test-js.sh pi > /tmp/out.txt 2>&1 || { echo "== run $i failed"; grep -n -A60 "DBG hang" build/pi-integration-tests.log | head -90; grep -n "^not ok" build/pi-integration-tests.log; }; echo "run $i done"; done
       - name: JavaScript and bundled pi integration tests
         env:
           NATIVE: ${{ needs.paths.outputs.native }}

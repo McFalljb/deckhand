@@ -102,7 +102,7 @@ cp "$CEF/CREDITS.html" "$L/CHROMIUM-CREDITS.html"
 if [ "$(cat build/.cef-bundled-version 2>/dev/null)" != "$VERSION" ] || [ ! -d "$C/Frameworks/$FW_NAME" ]; then
   echo "bundling CEF $VERSION"
   rm -rf "$C/Frameworks/$FW_NAME"
-  cp -cR "$CEF/Release/$FW_NAME" "$C/Frameworks/$FW_NAME"
+  /bin/cp -cR "$CEF/Release/$FW_NAME" "$C/Frameworks/$FW_NAME"
   rm -f build/.cef-signed-as
   echo "$VERSION" > build/.cef-bundled-version
 fi

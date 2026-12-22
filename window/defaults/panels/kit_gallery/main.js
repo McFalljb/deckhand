@@ -41,13 +41,13 @@ export const SECTIONS = [
       ["variants", "Variants", "button primary secondary subtle ghost danger"],
       ["sizes", "Sizes", "button small medium large"],
       ["states", "States", "button disabled loading selected"],
-      ["toolbar", "Toolbar", "iconbutton icon button tooltip"],
+      ["toolbar", "Toolbar", "iconbutton icon button tooltip selected disabled loading"],
       ["segments", "Segments", "segmentedcontrol mode switch"],
       ["tabs", "Tabs", "tabs view"],
       ["switches", "Switch", "switch toggle on off disabled"],
       ["checks", "Checkbox", "checkbox checked disabled"],
       ["dialogs", "Overlays", "formmodal formsheet confirmmodal commandpalette dialog button"],
-      ["choice", "Choice", "row list radio select one harness"],
+      ["choice", "Choice", "row list radio select one harness disabled"],
     ],
   },
   {
@@ -57,8 +57,8 @@ export const SECTIONS = [
     grow: 8.8,
     specimens: [
       ["fields", "Input", "input searchinput text field placeholder disabled search"],
-      ["area", "Text area", "textarea multiline prompt"],
-      ["selects", "Select", "select dropdown harness theme"],
+      ["area", "Text area", "textarea multiline prompt disabled"],
+      ["selects", "Select", "select dropdown harness theme disabled"],
       ["match", "Match", "highlightedtext search result tooltip hover"],
       ["rows", "Setting row", "settingrow settingsgroup field hint error validation form"],
       ["inline", "Inline edit", "inlineeditrow rename edit in place"],
@@ -142,6 +142,8 @@ const COMMANDS = [
 /** What a `SelectState` is made with: values, labels. @type {[string[], string[]]} */
 const HARNESSES = [["pi", "claude", "codex", "copilot"], ["pi", "Claude Code", "Codex", "Copilot"]];
 /** @type {[string[], string[]]} */
+const THEMES = [["deckhand", "standard", "ghostty", "warm"], ["Deckhand", "Standard", "Ghostty", "Warm"]];
+/** @type {[string[], string[]]} */
 const SCHEDULES = [["hourly", "daily", "weekly"], ["Every hour", "Every day at 02:00", "Mondays at 08:30"]];
 /** @type {["neutral" | "accent" | "info" | "success" | "warning" | "danger", string][]} */
 const TONES = [["neutral", "Idle"], ["accent", "Active"], ["info", "Queued"], ["success", "Running"], ["warning", "Blocked"], ["danger", "Failed"]];
@@ -212,8 +214,10 @@ export default class KitGallery extends View {
     this.locked = InputState.new("", "deckhand-core 1.4.0");
     this.find = InputState.new("Filter sessions");
     this.notes = TextAreaState.new("What should the agent do?", PROMPT);
+    this.lockedNotes = TextAreaState.new("", "Written by the job. Edit the job to change it.");
     this.pickHarness = SelectState.new(...HARNESSES, "claude");
-    this.pickTheme = SelectState.new(["deckhand", "standard", "ghostty", "warm"], ["Deckhand", "Standard", "Ghostty", "Warm"], "deckhand");
+    this.pickTheme = SelectState.new(...THEMES, "deckhand");
+    this.lockedSchedule = SelectState.new(...SCHEDULES, "daily");
     this.budget = InputState.new("Turns", "40");
     this.port = InputState.new("Port", "99999");
     this.inlineTitle = InlineEditState.new("Session", "Port the terminal renderer");
@@ -234,6 +238,7 @@ export default class KitGallery extends View {
     this.findJob = InputState.new("Search jobs");
     this.findJob.on("change", (_, cx) => cx.notify());
     this.page = SETTINGS_PAGES[0][0];
+    this.settingsTheme = SelectState.new(...THEMES, "deckhand"); // its own: a state is one control's
     this.findSetting = InputState.new("Search settings");
     this.findSetting.on("change", (_, cx) => cx.notify());
 
@@ -350,6 +355,7 @@ export default class KitGallery extends View {
       Divider.new().vertical(),
       IconButton.new("tool-starred", "star", "Starred").selected(true),
       IconButton.new("tool-disabled", "undo-2", "Nothing to undo").disabled(true),
+      IconButton.new("tool-loading", "download", "Fetching").loading(true),
       IconButton.new("tool-stop", "circle-x", "Stop the run").variant("danger"),
     );
   }
@@ -409,6 +415,18 @@ export default class KitGallery extends View {
               .child(Text.new(names[i]).flex_1())
               .child(Icon.new("check").size("sm").ink("accent").opacity(id === this.harness ? 1 : 0)),
           ),
+        )
+        .child(
+          // only a row that can be pressed has a disabled look
+          Row.new()
+            .spacing("sm")
+            .inset("sm", "xs")
+            .label("Antigravity")
+            .disabled(true)
+            .on_click(() => toast("Would choose Antigravity", "info"))
+            .child(Icon.new("antigravity").ink("secondary"))
+            .child(Text.new("Antigravity").flex_1())
+            .child(Text.new("Not installed").size("xs").ink("muted")),
         ),
     );
   }
@@ -422,14 +440,18 @@ export default class KitGallery extends View {
   }
 
   area() {
-    return TextArea.new(this.notes).label("Prompt").height(76);
+    return Stack.new()
+      .spacing("sm")
+      .child(TextArea.new(this.notes).label("Prompt").height(76))
+      .child(TextArea.new(this.lockedNotes).label("Managed prompt").height(40).disabled(true));
   }
 
   selects() {
     return Row.new()
       .spacing("sm")
       .child(Select.new(this.pickHarness).label("Harness").flex_1().min_w_0())
-      .child(Select.new(this.pickTheme).label("Theme").flex_1().min_w_0());
+      .child(Select.new(this.pickTheme).label("Theme").flex_1().min_w_0())
+      .child(Select.new(this.lockedSchedule).label("Managed schedule").disabled(true).flex_1().min_w_0());
   }
 
   rows() {
@@ -548,7 +570,7 @@ export default class KitGallery extends View {
         .child(
           SettingsGroup.new(title)
             .description("Settings that belong together share a card.")
-            .child(SettingRow.new("settings-theme", "Theme", Select.new(this.pickTheme).label("Theme").w(160)).description("Colours, corners and the terminal's palette."))
+            .child(SettingRow.new("settings-theme", "Theme", Select.new(this.settingsTheme).label("Theme").w(160)).description("Colours, corners and the terminal's palette."))
             .child(SettingRow.new("settings-notify", "Notify when an agent needs you", Switch.new("settings-switch").checked(this.notify).on_change((notify, cx) => this.set(cx, { notify })))),
         ),
     );

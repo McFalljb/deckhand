@@ -74,6 +74,9 @@ function all(root: any): Drawn[] {
   return [drawn, ...inside(drawn.args), ...drawn.calls.flatMap((call: Call) => inside(call.args))];
 }
 
+/** The states these elements were given, each as often as it was. */
+const mounted = (drawn: Drawn[]) => drawn.flatMap((one) => [one.args, ...one.calls.map((call) => call.args)].flat()).filter((given) => STATES.includes(given?.kind));
+
 let gallery: any;
 const draw = () => all(gallery.render(cx));
 const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
@@ -82,6 +85,7 @@ const press = (id: string) => last([...named("Button", id), ...named("IconButton
 
 beforeEach(() => {
   told.length = 0;
+  notified = 0;
   for (const name of Object.keys(settings)) delete settings[name];
   gallery = new KitGallery();
   gallery.init(undefined, cx);
@@ -136,6 +140,25 @@ describe("what it draws", () => {
     expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
   });
 
+  test("a state is one control's: none is mounted twice, whichever shell is shown", () => {
+    const seen = new Set<string>();
+    for (const index of named("Tabs", "shells")[0].args[1].keys()) {
+      last(named("Tabs", "shells")[0], "on_select")(index, cx);
+      const states = mounted(draw());
+      expect(states.filter((one, i) => states.indexOf(one) !== i).map(({ kind, args }) => [kind, ...args])).toEqual([]);
+      for (const { kind } of states) seen.add(kind);
+    }
+    expect([...seen].sort()).toEqual([...STATES].sort());
+  });
+
+  test("the states a control can be in", () => {
+    const on = (component: string, method: string) => named(component).filter((one) => one.calls.some((call) => call.name === method && (call.args[0] ?? true) === true));
+    for (const component of ["Button", "IconButton"]) for (const method of ["disabled", "loading", "selected"]) expect([component, method, on(component, method).length > 0]).toEqual([component, method, true]);
+    for (const component of ["Input", "TextArea", "Select", "Switch", "Checkbox", "Row"]) expect([component, on(component, "disabled").length > 0]).toEqual([component, true]);
+    // a row that nothing can press is drawn without its disabled look
+    expect(on("Row", "disabled").every((row) => last(row, "on_click"))).toBe(true);
+  });
+
   test("the theme that is on, and the defaults before the core says", () => {
     const pills = () => named("StatusPill").slice(0, 2).map((one) => one.args[1]);
     expect(pills()).toEqual(["Deckhand", "System"]);
@@ -185,7 +208,7 @@ describe("the search", () => {
 
   test("draws only what it found, and the way back from nothing", () => {
     gallery.search.set_value("datatable");
-    expect(notified).toBeGreaterThan(0);
+    expect(notified).toBe(1);
     expect(named("DataTable")).toHaveLength(1);
     expect(named("TextArea", gallery.notes)).toHaveLength(0);
     gallery.search.set_value("no such thing");

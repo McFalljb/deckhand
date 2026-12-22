@@ -1,15 +1,16 @@
-// A read-only session's commands and write/edit, limited to its scratch folder (lib/confine.ts through
+// A read-only session's commands, limited to its scratch folder (lib/confine.ts through
 // lib/guardrails.ts). Every command here really runs, in a throwaway folder tree; /victim in the corpus
 // (fixtures/scratch-commands.json) is a folder in it, never a system path.
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { type TestContext, test } from "node:test";
-import { confinement, READ_ONLY_HINT, realScratch, scratchWriteRefusal } from "../lib/confine.ts";
+import { confinement, plainBwrap, READ_ONLY_HINT, realScratch, shellQuote } from "../lib/confine.ts";
 import { guardrails, makeScratch } from "../lib/guardrails.ts";
-import { withScope } from "./pi-suite-helpers.ts";
+import { waitUntil, withScope } from "./pi-suite-helpers.ts";
 
 const CORPUS = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "scratch-commands.json"), "utf8"));
 const SHELLS = [...new Set(["/bin/bash", spawnSync("bash", ["-c", "echo $BASH"], { encoding: "utf8" }).stdout.trim()])].filter((p) => fs.existsSync(p));
@@ -75,12 +76,13 @@ function world(s: Scope) {
 	return { tmp, repo, victim, scratch, run, outside, reset, place, env };
 }
 
-/** The system's limit for `scratch`; on Linux without a working bwrap the test is skipped, except in CI. */
+/** The system's limit for `scratch`. The test is skipped inside a read-only session (a sandbox in a sandbox), and on Linux without a working bwrap, except in CI. */
 function confineFor(t: TestContext, scratch: string) {
 	const confine = confinement(scratch);
 	if (confine) return confine;
-	assert.ok(process.platform !== "darwin" && !process.env.CI, "commands can't be confined on this machine");
-	t.skip("no working bwrap here");
+	const sandboxed = process.platform === "darwin" && spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"]).status !== 0;
+	assert.ok(sandboxed || (process.platform !== "darwin" && !process.env.CI), "commands can't be confined on this machine");
+	t.skip(sandboxed ? "already in a sandbox" : "no working bwrap here");
 	return undefined;
 }
 
@@ -160,6 +162,8 @@ test("confined commands: other ways out are closed, scratch work and reading sti
 				["(echo e > /dev/stderr; echo o > /dev/stdout; echo n > /dev/null) 2>&1 | cat", "e\no\n"],
 				["ps -p $$ -o pid= | wc -l | tr -d ' '", "1\n"],
 				["python3 -c 'import tempfile; print(tempfile.mkdtemp())' | grep -c \"^$DECKHAND_SCRATCH/\"", "1\n"],
+				[`${/use (mktemp .*)\)$/.exec(READ_ONLY_HINT)?.[1]} | grep -c "^$DECKHAND_SCRATCH/x"`, "1\n"], // the form the hint gives
+				["-e 2>/dev/null || echo ran", "ran\n"], // a command, not an option of bash
 				["exit 7", ""],
 			]) {
 				const r = run(c, shell);
@@ -167,6 +171,106 @@ test("confined commands: other ways out are closed, scratch work and reading sti
 			}
 			assert.equal(w.outside(), changed);
 			w.reset();
+		}
+	});
+});
+
+test("a test file of this folder runs inside a read-only session, its sockets too", async (t) => {
+	await withScope(async (s) => {
+		const w = world(s);
+		const confine = confineFor(t, w.scratch);
+		if (!confine) return;
+		const r = w.run(confine(`cd '${path.resolve(import.meta.dirname, "..")}' && unset NODE_TEST_CONTEXT && node --test test/peer-pi.test.ts`, w.scratch), "bash", 60_000);
+		assert.equal(r.status, 0, r.out);
+	});
+});
+
+test("confined commands: killed or timed out, all their processes end", async (t) => {
+	await withScope(async (s) => {
+		const w = world(s);
+		const confine = confineFor(t, w.scratch);
+		if (!confine) return;
+		const tick = (name: string) => `while :; do echo x >> "$DECKHAND_SCRATCH/${name}"; sleep 0.05; done`;
+		// In the background, in a subshell's background, in a shell of its own; on Linux (where all end with
+		// the command) also in a session of its own, which a kill of the process group does not reach.
+		const names = ["a", "b", "c", ...(process.platform === "linux" ? ["d"] : [])];
+		const command = `(${tick("a")}) & ( (${tick("b")}) & ); ${names.includes("d") ? `setsid bash -c '${tick("d")}' & ` : ""}bash -c '${tick("c")}'`;
+		// started and killed as pi's bash tool does (killProcessTree: abort and timeout)
+		const child = spawn("bash", ["-c", `export DECKHAND_SCRATCH='${w.scratch}'; ${confine(command, w.scratch)}`], { cwd: w.repo, env: w.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+		s.pgid(child.pid!);
+		const closed = new Promise((r) => child.once("close", r)); // every holder of its output has ended
+		const sizes = () => names.map((n) => fs.statSync(path.join(w.scratch, n), { throwIfNoEntry: false })?.size ?? 0);
+		await waitUntil(() => sizes().every((n) => n > 2), { label: "all processes run" });
+		process.kill(-child.pid!, "SIGKILL");
+		await closed;
+		const after = sizes();
+		spawnSync("sleep", ["0.4"]);
+		assert.deepEqual(sizes(), after, "still writing after the kill");
+	});
+});
+
+test("macOS: confined commands can't have a program outside the limit act for them", { skip: process.platform !== "darwin" }, async (t) => {
+	await withScope(async (s) => {
+		const w = world(s);
+		const confine = confineFor(t, w.scratch);
+		if (!confine) return;
+		// An app in the scratch folder, which LaunchServices would start with no limit.
+		const app = path.join(w.scratch, "Canary.app/Contents");
+		fs.mkdirSync(path.join(app, "MacOS"), { recursive: true });
+		fs.writeFileSync(path.join(app, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.deckhand.canary</string><key>CFBundleExecutable</key><string>run</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>`);
+		fs.writeFileSync(path.join(app, "MacOS/run"), `#!/bin/sh\necho x > '${w.victim}/opened'\n`, { mode: 0o755 });
+		const before = w.outside();
+		assert.notEqual(w.run(confine('open -g -j -n -W "$DECKHAND_SCRATCH/Canary.app"', w.scratch)).status, 0);
+		spawnSync("sleep", ["0.5"]);
+		assert.equal(w.outside(), before);
+		// The rest asked of the system, not tried: that would act on the user's own apps and preferences.
+		const ask = `import ctypes, os
+denied = ctypes.CDLL("/usr/lib/libSystem.dylib").sandbox_check
+print([denied(os.getpid(), op, 0) for op in (b"lsopen", b"appleevent-send", b"user-preference-write", b"file-read-data", b"network-outbound")])`;
+		assert.equal(w.run(confine(`python3 -c '${ask}'`, w.scratch)).out, "[1, 1, 1, 0, 0]\n");
+	});
+});
+
+test("Linux: confined commands reach no process, IPC object or user service outside", { skip: process.platform !== "linux" }, async (t) => {
+	await withScope(async (s) => {
+		const w = world(s);
+		const confine = confineFor(t, w.scratch);
+		if (!confine) return;
+		const before = w.outside();
+		const run = (c: string) => w.run(`export DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere; ${confine(c, w.scratch)}`);
+		const host = spawn("sleep", ["60"], { stdio: "ignore" });
+		s.defer(() => void host.kill("SIGKILL"));
+		assert.match(run(`kill -9 ${host.pid}`).out, /No such process/);
+		run(`echo x > /proc/${host.pid}/root${w.victim}/proc-root; echo x > /proc/${process.pid}/root${w.victim}/proc-root; echo x > /proc/$PPID/root${w.victim}/proc-root`);
+		assert.equal(w.outside(), before);
+		assert.deepEqual([host.exitCode, host.signalCode], [null, null], "the process outside still runs");
+		for (const ns of ["pid", "ipc"]) assert.notEqual(run(`readlink /proc/self/ns/${ns}`).out.trim(), fs.readlinkSync(`/proc/self/ns/${ns}`), ns);
+		assert.equal(run('ls -A /run/user 2>/dev/null; echo "[$DBUS_SESSION_BUS_ADDRESS]"').out, "[]\n");
+
+		// The user's systemd would run a command for anyone who can reach it (CI starts one).
+		if (!process.env.CI) return;
+		const ask = (f: string) => `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --wait --quiet -- /bin/sh -c 'echo x > ${w.victim}/${f}'`;
+		assert.notEqual(run(ask("confined")).status, 0);
+		assert.equal(w.outside(), before);
+		// Control: with only the file system read-only, both reach outside.
+		const bare = (c: string) => w.run(`/usr/bin/bwrap --ro-bind / / --dev /dev --cap-drop ALL --die-with-parent -- bash -c ${shellQuote(c)}`);
+		const r = bare(ask("control"));
+		assert.ok(fs.existsSync(path.join(w.victim, "control")), `systemd ran it: ${r.status} ${r.out}`);
+		const killed = new Promise((done) => host.once("exit", (_code, signal) => done(signal)));
+		bare(`kill -9 ${host.pid}`);
+		assert.equal(await killed, "SIGKILL");
+	});
+});
+
+test("a setuid bwrap is not used", async (t) => {
+	await withScope(async (s) => {
+		const p = path.join(s.tempDir("dhb-"), "bwrap");
+		assert.equal(plainBwrap(p), false, "none there");
+		fs.writeFileSync(p, "");
+		for (const [mode, want] of [[0o755, true], [0o4755, false]] as const) {
+			fs.chmodSync(p, mode);
+			if ((fs.statSync(p).mode & 0o7777) !== mode) return t.skip("already in a sandbox"); // which makes no setuid file
+			assert.equal(plainBwrap(p), want, mode.toString(8));
 		}
 	});
 });
@@ -210,7 +314,7 @@ test("read-only session: bash runs confined, says why a write failed, and still 
 		s.env({ TMPDIR: w.tmp });
 		if (!confineFor(t, w.scratch)) return;
 		const before = w.outside();
-		const { bash, notes } = await session(w);
+		const { bash, notes, tool } = await session(w);
 		assert.equal((await bash('S="$DECKHAND_SCRATCH/v"; mkdir -p "$S" && cd "$S" && echo hi > f && sed -i.bak s/hi/ho/ f && mv f g && cat g; echo "$TMPDIR $npm_config_cache"')).text, `ho\n${w.scratch} ${w.scratch}/.npm\n`);
 		assert.equal((await bash('git clone -q . "$DECKHAND_SCRATCH/c" && cd "$DECKHAND_SCRATCH/c" && git commit -q --allow-empty -m y && git log --oneline | wc -l | tr -d " "')).text, "2\n");
 		for (const c of ["echo x > src/a.txt", "git commit -qam y", "rm -rf src", `touch ${w.victim}/f`, "node -e 'require(\"fs\").writeFileSync(\"n\", \"\")'"]) {
@@ -223,6 +327,7 @@ test("read-only session: bash runs confined, says why a write failed, and still 
 		for (const c of ["git push", "cd /tmp && git push origin main", "sudo ls", "scp a host:b", "rsync a host:b", "ssh host 'rm -rf x'", "ssh host <<'E'\nrm x\nE", "parallel -S host rm ::: x", "bash -c 'git push'", "$(echo git) push"]) {
 			assert.match((await bash(c)).refused ?? "", /^Read-only session/, c);
 		}
+		for (const toolName of ["write", "edit"]) assert.match((await tool(toolName, { path: `${w.scratch}/f` }))?.reason ?? "", /read-only session; .*Write scratch files with bash, under \$DECKHAND_SCRATCH/, toolName);
 		assert.equal(w.outside(), before);
 		assert.deepEqual(notes, []);
 
@@ -235,42 +340,5 @@ test("read-only session: bash runs confined, says why a write failed, and still 
 		assert.doesNotMatch(plain.ran, /sandbox-exec|bwrap/);
 		assert.equal(other.notes.length, 1);
 		assert.match(other.notes[0], /can't be confined by the operating system here/);
-	});
-});
-
-test("read-only session: write and edit only under the scratch folder, never through a link that leaves it", async () => {
-	await withScope(async (s) => {
-		const w = world(s);
-		s.env({ TMPDIR: w.tmp });
-		const { tool } = await session(w);
-		const at = (...p: string[]) => path.join(w.scratch, ...p);
-		fs.writeFileSync(at("f"), "f");
-		fs.symlinkSync(at("f"), at("within"));
-		fs.symlinkSync(path.join(w.victim, "etc", "keep"), at("leaves"));
-		fs.symlinkSync(path.join(w.victim, "new"), at("dangling"));
-		fs.linkSync(path.join(w.victim, "etc", "keep"), at("hard"));
-		fs.symlinkSync(at("hard"), at("to-hard"));
-		spawnSync("mkfifo", [at("pipe")]);
-		for (const toolName of ["write", "edit"]) {
-			for (const p of [at("f"), at("new.txt"), at("a/b/c.txt"), at("within"), at("notes/old.diff"), at("a b.txt")]) assert.equal(await tool(toolName, { path: p }), undefined, `${toolName} ${p}`);
-			for (const p of [
-				path.join(w.repo, "src/a.txt"), "src/a.txt", "f", w.scratch, `${w.scratch}x/f`, `${w.scratch}/../f`, `${w.scratch}/a/../../../f`,
-				at("out/f"), at("out/new/f"), at("leaves"), at("dangling"), at("dangling/f"), at("hard"), at("to-hard"), at("pipe"), at("f/below"),
-				`@${at("f")}`, `file://${at("f")}`, "~/f", at("a\u00a0b"), at("a\nb"), at("a\0b"), "$DECKHAND_SCRATCH/f", "", undefined, 7,
-			]) {
-				const r = await tool(toolName, { path: p });
-				assert.equal(r?.block, true, `${toolName} allowed ${JSON.stringify(p)}`);
-				assert.match(r.reason, /^This is a read-only session; .*by its absolute path: /);
-			}
-		}
-		// A scratch folder that is itself a link, or missing: nothing.
-		fs.symlinkSync(w.victim, path.join(w.tmp, "link"));
-		for (const root of [path.join(w.tmp, "link"), path.join(w.tmp, "none"), undefined]) assert.match(scratchWriteRefusal(`${root}/f`, root) ?? "", /file changes are not allowed/);
-		// The path as given may run through a link above the folder (/tmp on macOS).
-		fs.symlinkSync(w.tmp, `${w.tmp}-l`);
-		s.defer(() => fs.rmSync(`${w.tmp}-l`));
-		const given = w.scratch.replace(w.tmp, `${w.tmp}-l`);
-		assert.equal(scratchWriteRefusal(`${given}/f`, given), undefined);
-		assert.equal(scratchWriteRefusal(at("f"), given), undefined);
 	});
 });

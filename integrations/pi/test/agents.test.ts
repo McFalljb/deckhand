@@ -1,5 +1,6 @@
 // Deckhand's bundled subagents (`agents`), read-only guardrails, GPT `model-rules`, Antigravity
 // subagent prompt hints, profile customization/sanitization, and native pi-subagents collision guard.
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
@@ -162,8 +163,7 @@ test("bundled agent specs, default bodies, pi footers, web-tool filtering, and r
 
 	for (const ro of ["deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]) {
 		assert.equal(byName[ro].acceptanceRole, "read-only", ro);
-		for (const t of ["edit", "write"]) assert.ok(byName[ro].tools?.includes(t), `${ro} ${t}: scratch files (test/confine.test.ts)`);
-		for (const forbid of ["bash_bg", "monitor", "subagent_wait", "bg_wait"]) assert.ok(!byName[ro].tools?.includes(forbid), `${ro} !${forbid}`);
+		for (const forbid of ["edit", "write", "bash_bg", "monitor", "subagent_wait", "bg_wait"]) assert.ok(!byName[ro].tools?.includes(forbid), `${ro} !${forbid}`);
 		assert.equal(byName[ro].thinking, "high");
 		assert.equal(byName[ro].defaultContext, "fresh");
 		assert.ok(byName[ro].subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
@@ -211,7 +211,11 @@ test("bundled agent specs, default bodies, pi footers, web-tool filtering, and r
 		/wait for them with `subagent_wait` or `shell_stop` them first/,
 	]) assert.match(wp, re);
 	assert.doesNotMatch(wp, /`all: true` for every task|Run long builds and test runs in plain `bash`|belongs in plain `bash`, not `bash_bg`/);
-	for (const ro of ["deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]) assert.match(byName[ro].systemPrompt, /Scratch files only under `\$DECKHAND_SCRATCH` \(`write` and `edit` take its absolute path\)\./, ro);
+	for (const ro of ["deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]) {
+		assert.match(byName[ro].systemPrompt, /Scratch files are the one exception to read-only: write them with `bash`, only under `\$DECKHAND_SCRATCH` \(you have no `write` or `edit` tool\)\./, ro);
+		// what else the prompt says of these tools (the shared body) must not differ
+		for (const line of byName[ro].systemPrompt.split("\n").filter((l) => /\b(?:edit\W+or\W+write|write\W+(?:and|or)\W+edit)\b/.test(l))) assert.match(line, /you have no /i, `${ro}: ${line}`);
+	}
 	assert.match(byName["deckhand.reviewer"].systemPrompt, /contact_supervisor[\s\S]*VERDICT: approve \| approve-with-fixes \| block/);
 	assert.match(byName["deckhand.researcher"].systemPrompt, /contact_supervisor[\s\S]*## Bottom line/);
 	assert.match(byName["deckhand.simplifier"].systemPrompt, /contact_supervisor[\s\S]*VERDICT: simplify \| pivot \| keep-current/);
@@ -341,9 +345,8 @@ test("registerDeckhandAgents, extensions/agents lifecycle, DECKHAND_PI_DIR resol
 			for (const fn of handlers.get("tool_call") ?? []) { const r = await fn(ev, ctx); if (r) return r; }
 			return undefined;
 		};
+		for (const toolName of ["edit", "write"]) assert.match((await call({ toolName, input: { path: "foo.txt" } }))?.reason, /Write scratch files with bash, under \$DECKHAND_SCRATCH/);
 		for (const ev of [
-			{ toolName: "edit", input: { path: "foo.txt" } },
-			{ toolName: "write", input: { path: "foo.txt" } },
 			{ toolName: "bash_bg", input: { command: "echo hi" } },
 			{ toolName: "bash", input: { command: "rm -rf /tmp/foo" } },
 			{ toolName: "bash", input: { command: "git commit -m x" } },

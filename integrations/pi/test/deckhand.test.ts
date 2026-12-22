@@ -2,6 +2,7 @@
 // routes, panels merged by name from several producers, the capability claims, and its variables kept out of
 // every child process's environment.
 // node --test test/*.test.ts (Node 22.18+ strips the types).
+import { SUBAGENT_CHILD } from "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
@@ -11,7 +12,6 @@ import path from "node:path";
 import * as claims from "../lib/claims.ts";
 import { CAPS_CLAIM, CAPS_QUERY, PANEL_CAPS, parseClaim } from "../lib/claims.ts";
 import { COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, deckhandEnv, deskSocket, deskToken, envToken, inDesk, mergePanels, MODE_EVENT, PANELS_EVENT, RELOAD_COMMAND, TAB_EVENT } from "../lib/protocol.ts";
-import { SUBAGENT_CHILD } from "./subagent-env.ts";
 
 const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "DECKHAND_JOB", "PI_DESK_SOCKET", "PI_DESK_TOKEN", "PI_DESK_CONTROL_TOKEN", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID"] as const;
 

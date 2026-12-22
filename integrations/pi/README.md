@@ -91,8 +91,9 @@ lets files change only in the session's scratch folder. Every session and subage
 `$TMPDIR/deckhand-scratch/<session-id>` (0700; `/tmp/deckhand-scratch-<uid>/<session-id>` when
 `$TMPDIR` is too long for a socket under it), as `DECKHAND_SCRATCH` and `TMPDIR` in its `bash`,
 `bash_bg` and `monitor` shells (never in pi's own environment, which subagents in one process
-share). A read-only session's `bash` commands run confined to it by the operating system
-(`lib/confine.ts`: `sandbox-exec`, or `bwrap` on Linux), and `write` and `edit` are checked by path.
+share). A read-only session has no `write` and `edit`; its `bash` commands run confined to the folder
+by the operating system (`lib/confine.ts`, which lists what that does not cover: `sandbox-exec`, or
+`bwrap` on Linux).
 `lib/shell-scanner.ts` then only refuses early what acts elsewhere (`git push`, `ssh`). With no
 working confinement, or a `bash` tool that is not pi's own, the scanner alone refuses mutating
 commands, as said once per session: best effort, interpreters and scripts can still write anywhere.
@@ -101,8 +102,10 @@ commands, as said once per session: best effort, interpreters and scripts can st
 
 `node --test --import ./test/subagent-env.ts test/unit.test.ts test/deckhand.test.ts test/kit.test.ts test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts test/memory.test.ts test/action-items.test.ts test/tool-batch.test.ts test/confine.test.ts`
 (Node 22.18 or newer strips the types; no `node_modules`, no pi). `./build.sh test` runs them.
-`test/subagent-env.ts` starts each test process as one a subagent child started (the child marks
-inherited, the runner's pid not its own; the outer `DECKHAND_WORKER_BRIEF_FILE` removed), so the
+One file runs alone too: `node --test test/unit.test.ts`. `test/subagent-env.ts`, each file's first
+import, gives the test process a home, pi folder, temp folder and environment of its own (in
+`$DECKHAND_SCRATCH` when set, so a read-only session can run a test file), and starts it as one a
+subagent child started (the child marks inherited, the runner's pid not its own), so the
 tests run the same inside a subagent and out; a test that wants a real child sets `SUBAGENT_CHILD`.
 They never start pi, or a real agy: `antigravity.test.ts` drives the ACP client, sign-in and provider
 against `test/fake-agy.mjs`, a stand-in agy, and `agy-approvals.test.ts` the approvals. `kit.test.ts` tests the guardrails and shell code;

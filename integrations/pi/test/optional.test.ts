@@ -1,5 +1,6 @@
 // Deckhand's optional pi extensions (guardrails, shell; extensions.json `required: false`),
 // Atlas's desk skill, and shell's pi-subagents bg_wait background-work provider (never runs pi).
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";

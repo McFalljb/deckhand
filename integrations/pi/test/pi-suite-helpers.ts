@@ -6,8 +6,8 @@ import { registerHooks } from "node:module";
 import type net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { scratchTmp } from "../lib/guardrails.ts";
 import { forgetDeckhandEnv } from "../lib/protocol.ts";
+import { assertOwnScratch } from "./subagent-env.ts";
 
 const ESC_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const GRAPHEME_SEG = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -120,7 +120,7 @@ export class Scope {
 
 	/** Sets/unsets env vars and restores exact prior state (distinguishing undefined vs ""). */
 	env(vars: Record<string, string | undefined>): void {
-		if (vars.TMPDIR !== undefined && scratchTmp(vars.TMPDIR) === "/tmp") throw new Error(`TMPDIR ${vars.TMPDIR} would put this test in the user's real scratch folders (/tmp/deckhand-scratch-<uid>)`);
+		if (vars.TMPDIR !== undefined) assertOwnScratch(vars.TMPDIR);
 		const saved: [string, string | undefined][] = Object.keys(vars).map((k) => [
 			k,
 			Object.prototype.hasOwnProperty.call(process.env, k) ? process.env[k] : undefined,

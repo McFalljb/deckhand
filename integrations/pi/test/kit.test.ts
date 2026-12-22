@@ -1,4 +1,5 @@
 // Tests of bundled guardrails and shell pure/OS libraries (lib/guardrails.ts, lib/shell.ts; never runs pi).
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs, { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -15,6 +16,7 @@ import {
 	isShellLog,
 	loadRules,
 	makeScratch,
+	SCRATCH_TMP_MAX,
 	scratchRoot,
 	scratchTmp,
 	mergeLayers,
@@ -755,18 +757,34 @@ test("read-only scanner: full table, wrapper preservation laws, redaction/clippi
 
 // ---- Read-only scratch folder security boundaries, makeScratch, and session lifecycle ----
 
-test("scratch folders of the tests never go in the user's real root", () => {
+test("a test file run on its own reaches nothing of the user's: not their scratch folders, home, desk or git repository", () => {
 	withScopeSync((s) => {
-		// Whatever TMPDIR a test process inherits, its own is short: a folder nested in it, given as
-		// TMPDIR, is still under scratchTmp's limit. (26 characters once passed, and its nested 43 did not.)
-		const inherited = path.join(s.tempDir("i-"), "x");
-		mkdirSync(inherited);
-		for (const TMPDIR of [inherited, "/tmp", `/tmp/${"n".repeat(60)}`]) {
-			const own = execFileSync(process.execPath, ["--import", path.join(import.meta.dirname, "subagent-env.ts"), "-p", "os.tmpdir()"], { env: { ...process.env, TMPDIR }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-			assert.match(own, /^\/tmp\/dh\w{6}$/, `TMPDIR=${TMPDIR}`);
-			assert.equal(fs.existsSync(own), false, "removed at exit");
+		const files = fs.readdirSync(import.meta.dirname).filter((f) => f.endsWith(".test.ts"));
+		assert.ok(files.length > 10);
+		const first = (f: string) => /^import (?:.* from )?"(.*)";/m.exec(fs.readFileSync(path.join(import.meta.dirname, f), "utf8"))?.[1];
+		assert.equal(first("temp-home.ts"), "./subagent-env.ts");
+		for (const f of files) assert.match(first(f) ?? "", /^\.\/(?:subagent-env|temp-home)\.ts$/, `${f}: its first import gives it an environment of its own`);
+
+		// As a process a git hook in a desk's tab starts, with macOS's long TMPDIR; and in a session with a scratch folder.
+		const real = s.tempDir("u-");
+		const outer = { PATH: process.env.PATH, HOME: real, TMPDIR: `/var/folders/${"x".repeat(40)}/T`, GIT_DIR: real, GIT_WORK_TREE: real, GIT_INDEX_FILE: `${real}/index`, DECKHAND_SOCKET: `${real}/sock`, DECKHAND_TOKEN: "t", PI_KIT_NOTES_DIR: real, PI_CODING_AGENT_DIR: real };
+		const show = `await import(${JSON.stringify(path.join(import.meta.dirname, "subagent-env.ts"))});
+			const { makeScratch } = await import(${JSON.stringify(path.join(import.meta.dirname, "../lib/guardrails.ts"))});
+			const env = Object.entries(process.env).filter(([k, v]) => /^(?:DECKHAND|PI|GIT)_/.test(k) || v.includes(${JSON.stringify(real)}));
+			console.log(JSON.stringify({ tmp: process.env.TMPDIR, made: makeScratch("id"), env: env.map(([k]) => k).sort(), home: process.env.HOME, agent: process.env.PI_CODING_AGENT_DIR }));`;
+		const inScratch = path.dirname(path.dirname(real)) !== "/tmp"; // this test itself: perhaps it can't write in /tmp
+		for (const DECKHAND_SCRATCH of [s.tempDir("a-session-id-of-the-usual-length-"), ...(inScratch ? [] : [undefined, `${real}/gone`])]) {
+			const r = spawnSync(process.execPath, ["--input-type=module", "-e", show], { env: { ...outer, DECKHAND_SCRATCH }, encoding: "utf8" });
+			assert.equal(r.status, 0, r.stderr);
+			const got = JSON.parse(r.stdout);
+			const own = DECKHAND_SCRATCH && fs.existsSync(DECKHAND_SCRATCH) ? DECKHAND_SCRATCH : "/tmp";
+			assert.equal(path.dirname(got.tmp), own);
+			assert.deepEqual([got.made, got.home, got.agent], [`${got.tmp}/deckhand-scratch/id`, `${got.tmp}/home`, `${got.tmp}/home/.pi/agent`]);
+			assert.deepEqual(got.env.filter((k: string) => own === "/tmp" || !["HOME", "TMPDIR"].includes(k)), ["PI_CODING_AGENT_DIR", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID"]);
+			assert.equal(fs.existsSync(got.tmp), false, "removed at exit");
 		}
-		assert.throws(() => s.env({ TMPDIR: `/tmp/${"n".repeat(60)}` }), /real scratch folders/);
+		assert.deepEqual(fs.readdirSync(real), []);
+		assert.throws(() => s.env({ TMPDIR: "/tmp" }), /refusing to run/);
 	});
 });
 
@@ -962,8 +980,8 @@ test("read-only scratch folder: allowed ops, security review round 1+2 bypasses,
 
 		// A long $TMPDIR (macOS's own) leaves no room for a socket's path under a session's folder: /tmp then.
 		// (Only the choice: making one there would prune the user's real sessions' folders.)
-		assert.equal(scratchTmp(`/var/folders/${"x".repeat(40)}/T`), "/tmp");
-		assert.equal(scratchTmp("/tmp/short"), "/tmp/short");
+		assert.equal(scratchTmp(`/var/folders/${"x".repeat(40)}/T`, SCRATCH_TMP_MAX), "/tmp");
+		assert.equal(scratchTmp("/tmp/short", SCRATCH_TMP_MAX), "/tmp/short");
 		assert.deepEqual([scratchRoot("/tmp", 501), scratchRoot("/tmp/short", 501)], ["/tmp/deckhand-scratch-501", "/tmp/short/deckhand-scratch"]);
 		rmSync(dir, { recursive: true, force: true });
 		assert.equal(await bash("echo hi > $DECKHAND_SCRATCH/y"), undefined);

@@ -5,27 +5,35 @@
  * and what may be run stay as they are.
  *
  * - macOS: /usr/bin/sandbox-exec with PROFILE.
- * - Linux: bubblewrap (`bwrap`), where it is installed and may make its namespace.
+ * - Linux: bubblewrap (`bwrap`), where it is installed and may make its namespaces. Its processes see
+ *   only each other, and all end with the command. A setuid bwrap is not used.
  * - Elsewhere, or when the check in confinement() fails (pi itself in a sandbox, say): none, and
  *   the text guard (lib/shell-scanner.ts) refuses commands as before.
  *
- * Not covered: what another program already running does when asked (a tmux or Docker server, macOS
- * preferences through `defaults`, the desk itself), and remote machines.
+ * It stops an agent's mistakes and careless commands; it is not a sandbox for hostile code. Not
+ * covered:
+ * - what a program that already runs does when asked over a socket or a system service: a tmux or
+ *   Docker server, the desk itself, on Linux system services and sockets outside /run/user;
+ * - on macOS, signals to the user's other processes, and two kinds of temporary files with fixed
+ *   names outside the folder (PROFILE);
+ * - remote machines, reading, and the network.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 
 /** Rewrites a bash command so that it runs with writes only under `scratch` (a real path: realScratch). */
 export type Confine = (command: string, scratch: string) => string;
 
-export const READ_ONLY_HINT = "read-only session: writes are only allowed under $DECKHAND_SCRATCH";
+// macOS's mktemp ignores TMPDIR unless it is given a template.
+export const READ_ONLY_HINT = 'read-only session: writes are only allowed under $DECKHAND_SCRATCH (mktemp: use mktemp "$TMPDIR/x.XXXX")';
 
 // The last matching rule wins. S: the scratch folder's real path.
 // - The folder itself can't be removed or renamed: a symlink put in its place would move the next
 //   command's limit to wherever it points.
 // - /bin/bash 3.2 keeps heredocs in /var/tmp/sh-thd-<n>, and Apple's diff copies a pipe (`diff <(a) <(b)`)
-//   to /tmp/diff.<random>, whatever TMPDIR says.
+//   to /tmp/diff.<random>, whatever TMPDIR says. Any command may make, change or remove files so named.
+// - `open`, Apple Events (osascript) and `defaults write` have a program outside the limit do the work.
 // - A sandboxed process can't start a setuid program. ps is one; it writes nothing.
 const PROFILE = `(version 1)
 (allow default)
@@ -36,7 +44,10 @@ const PROFILE = `(version 1)
 (allow file-write-data (literal "/private/var/tmp"))
 (allow file-write-create file-write-data file-write-unlink
 	(regex #"^/private/var/tmp/sh-thd-[0-9]+$") (regex #"^/private/tmp/diff\\.[A-Za-z0-9]+$"))
-(allow process-exec (with no-sandbox) (literal "/bin/ps"))`;
+(allow process-exec (with no-sandbox) (literal "/bin/ps"))
+(deny lsopen)
+(deny appleevent-send)
+(deny user-preference-write)`;
 
 export const shellQuote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
 
@@ -44,13 +55,26 @@ export const shellQuote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const BWRAPS = ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/run/wrappers/bin/bwrap", "/run/current-system/sw/bin/bwrap"];
 
+/** Whether `p` is a bwrap to use, so not a setuid one: that makes no user namespace, and the command keeps the user's rights over their other processes. */
+export function plainBwrap(p: string): boolean {
+	try {
+		return (statSync(p).mode & 0o4000) === 0;
+	} catch {
+		return false;
+	}
+}
+
 function candidate(): Confine | undefined {
 	// `exec`: the shell pi started becomes the confined one, so its process group and exit code hold.
-	const run = (argv: string[], command: string) => `exec ${argv.map(shellQuote).join(" ")} "\${BASH:-bash}" -c ${shellQuote(command)}`;
+	const run = (argv: string[], command: string) => `exec ${argv.map(shellQuote).join(" ")} "\${BASH:-bash}" -c -- ${shellQuote(command)}`;
 	if (process.platform === "darwin" && existsSync(SANDBOX_EXEC)) return (command, scratch) => run([SANDBOX_EXEC, "-D", `S=${scratch}`, "-p", PROFILE], command);
-	const bwrap = process.platform === "linux" ? BWRAPS.find((p) => existsSync(p)) : undefined;
+	const bwrap = process.platform === "linux" ? BWRAPS.find(plainBwrap) : undefined;
 	if (!bwrap) return undefined;
-	return (command, scratch) => run([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--bind", scratch, scratch, "--cap-drop", "ALL", "--die-with-parent", "--"], command);
+	// /run/user: the user's own services (systemd, D-Bus) listen there and would run a command unconfined.
+	const hidden = existsSync("/run/user") ? ["--tmpfs", "/run/user"] : [];
+	return (command, scratch) =>
+		run([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--unshare-ipc", ...hidden, "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
+			"--bind", scratch, scratch, "--cap-drop", "ALL", "--die-with-parent", "--"], command);
 }
 
 /**
@@ -78,32 +102,5 @@ export function realScratch(scratch: string): string | undefined {
 		return lstatSync(scratch).isDirectory() ? realpathSync(scratch) : undefined;
 	} catch {
 		return undefined;
-	}
-}
-
-const under = (p: string, root: string) => p.startsWith(`${root}/`);
-
-/**
- * Why pi's `write` or `edit`, which run in pi itself, may not change `target` in a read-only
- * session; undefined when it is a file under the scratch folder. Fails closed: only a plain absolute
- * path, no symlink on the way that leads out, and no file with a second (hard) link.
- */
-export function scratchWriteRefusal(target: unknown, scratch: string | undefined): string | undefined {
-	const real = scratch && realScratch(scratch);
-	const refuse = (why: string) => `This is a read-only session; ${why}.${real ? ` You can write files under your scratch folder, by its absolute path: ${scratch}/` : ""}`;
-	if (!real || typeof target !== "string") return refuse("file changes are not allowed");
-	// pi reads other forms its own way (~, @, file://, Unicode spaces as plain ones)
-	if ((!under(target, scratch) && !under(target, real)) || /[^\S ]|\0/.test(target) || target.split("/").includes("..")) return refuse("file changes are only allowed in the scratch folder");
-	try {
-		// the nearest part that exists, a dangling symlink too (realpath then throws)
-		let probe = path.normalize(target);
-		while (!lstatSync(probe, { throwIfNoEntry: false })) probe = path.dirname(probe);
-		const at = realpathSync(probe);
-		if (at !== real && !under(at, real)) return refuse("this path leads out of the scratch folder");
-		const st = lstatSync(at);
-		if (!st.isDirectory() && (!st.isFile() || st.nlink > 1)) return refuse("this file has another name (a hard link) or is not a regular file");
-		return undefined;
-	} catch {
-		return refuse("this path could not be checked");
 	}
 }

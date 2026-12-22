@@ -20,7 +20,7 @@ function projectMatches(p: any, f: Filter): boolean {
 	return [p?.name, p?.label, p?.cwd].some((s) => typeof s === "string" && s.toLowerCase().includes(q));
 }
 
-/** The snapshot narrowed to the filter's projects and open sessions, with only their history and machines (same shape). */
+/** The snapshot narrowed to the filter's projects and open sessions, with only their history and jobs (same shape). */
 export function filterState(state: any, f: Filter): any {
 	if (!state || typeof state !== "object") return state;
 	const bySession = f.session !== undefined;
@@ -33,7 +33,9 @@ export function filterState(state: any, f: Filter): any {
 	// a session's own conversations: its pi's, and its Claude, Codex... tabs'
 	const own = new Set(open.flatMap((s) => [s.pi_session_id, s.claude_session_id, ...arr(s.tabs).map((t) => t?.claude_session_id)]).filter(Boolean));
 	const cwds = new Set(projects.filter((p) => !p.machine).map((p) => p.cwd));
-	const machines = new Set(projects.map((p) => p.machine).filter(Boolean));
+	// this Mac's jobs name their project's folder; another machine's only its name as shown there (none: an older core's)
+	const ownJob = (j: any) => (j.owner === "chats" ? projects.some((p) => p.group === "chats" && !p.machine) : cwds.has(j.owner_path));
+	const ownMachineJob = (j: any) => projects.some((p) => p.machine === j.machine && (!j.owner || (j.owner === "project" && [p.name, p.label, one(p.cwd).split("/").pop()].includes(j.owner_name))));
 	return {
 		...state,
 		projects,
@@ -42,7 +44,8 @@ export function filterState(state: any, f: Filter): any {
 		// saved chats are the Chats project's conversations, listed whichever project is selected
 		...(state.chats && { chats: arr(state.chats).filter((c) => (bySession ? own.has(c.id) : projects.some((p) => p.group === "chats" && !p.machine))) }),
 		...(state.claude_sessions && { claude_sessions: arr(state.claude_sessions).filter((c) => (bySession ? own.has(c.id) : cwds.has(c.project))) }),
-		...(state.machine_jobs && { machine_jobs: arr(state.machine_jobs).filter((j) => machines.has(j.machine)) }),
+		...(state.machine_jobs && { machine_jobs: arr(state.machine_jobs).filter(ownMachineJob) }),
+		...(state.jobs && { jobs: arr(state.jobs).filter(ownJob) }),
 	};
 }
 
@@ -124,11 +127,14 @@ export const SUMMARY_MAX = 16_000;
 export const FULL_MAX = 32_000;
 const IDLE_PROJECTS = 20; // projects with nothing open listed by the summary, here and per machine
 const LINE_MAX = 600;
-const NARROWER = "narrow it with project (id, or a piece of its name or path) or session (open session id)";
+const PROJECT_HINT = "project (id, or a piece of its name or path)";
+const SESSION_HINT = "session (open session id)";
+/** How to ask for less, after "; ": the filters not used yet, or "" when none is left (a session is in one project). */
+const narrower = (f: Filter) => (f.session !== undefined ? "" : `; narrow it with ${f.project !== undefined && f.project !== "" ? SESSION_HINT : `${PROJECT_HINT} or ${SESSION_HINT}`}`);
 
-/** desk_state's output: the data note, then the summary or the raw JSON (`history`: with the conversations found on disk). */
-export function stateText(state: any, full: boolean, history = false): string {
-	if (!full || !state || typeof state !== "object") return `${DATA_NOTE}\n${full ? JSON.stringify(state) : summarize(state)}`;
+/** desk_state's output for a snapshot narrowed to `f` (filterState): the data note, then the summary or the raw JSON (`history`: with the conversations found on disk). */
+export function stateText(state: any, full: boolean, history = false, f: Filter = {}): string {
+	if (!full || !state || typeof state !== "object") return `${DATA_NOTE}\n${full ? JSON.stringify(state) : summarize(state, f)}`;
 	const kept = history ? arr(state.claude_sessions) : arr(state.claude_sessions).filter((c) => !c?.found);
 	const left = arr(state.claude_sessions).length - kept.length;
 	const shown = left ? { ...state, claude_sessions: kept } : state;
@@ -136,7 +142,7 @@ export function stateText(state: any, full: boolean, history = false): string {
 	if (json.length > FULL_MAX) {
 		const parts = Object.entries(shown).map(([k, v]) => [k, JSON.stringify(v)?.length ?? 0] as const).sort((a, b) => b[1] - a[1]);
 		const largest = parts.slice(0, 3).map(([k, n]) => `${k} ${n}`).join(", ");
-		return `${DATA_NOTE}\nThe raw snapshot is ${json.length} characters, over the limit of ${FULL_MAX} (largest: ${largest}), so this is the summary; ${NARROWER}.\n${summarize(state)}`;
+		return `${DATA_NOTE}\nThe raw snapshot is ${json.length} characters, over the limit of ${FULL_MAX} (largest: ${largest}), so this is the summary${narrower(f)}.\n${summarize(state, f)}`;
 	}
 	const remote = machineNames(state).length ? `\n${REMOTE_NOTE.replace("Text inside a machine's fence", 'Every entry with a "machine"')}` : "";
 	return `${DATA_NOTE}${remote}\n${json}${left ? `\n(${left} past conversations found on disk left out of claude_sessions; history: true adds them.)` : ""}`;
@@ -163,17 +169,17 @@ function projectLines(state: any, p: any, open: any[], out: string[]) {
 }
 
 /** Projects' lines: those with an open session and the selected one, then at most IDLE_PROJECTS others. */
-function projectsLines(state: any, projects: any[], open: any[]): string[] {
+function projectsLines(state: any, projects: any[], open: any[], f: Filter): string[] {
 	const busy = new Set([state.selected_project, ...open.map((s) => s.project_id)]);
 	const idle = projects.filter((p) => !busy.has(p.id));
 	const out: string[] = [];
 	for (const p of [...projects.filter((p) => busy.has(p.id)), ...idle.slice(0, IDLE_PROJECTS)]) projectLines(state, p, open, out);
-	if (idle.length > IDLE_PROJECTS) out.push(`- … ${idle.length - IDLE_PROJECTS} more projects with nothing open (project: "part of a name or path" finds one)`);
+	if (idle.length > IDLE_PROJECTS) out.push(`- … ${idle.length - IDLE_PROJECTS} more projects with nothing open${narrower(f).includes(PROJECT_HINT) ? ' (project: "part of a name or path" finds one)' : ""}`);
 	return out;
 }
 
-/** A compact, readable summary of the snapshot (already filtered), about SUMMARY_MAX characters at most. */
-export function summarize(state: any): string {
+/** A compact, readable summary of the snapshot (already narrowed to `f`), SUMMARY_MAX characters at most. */
+export function summarize(state: any, f: Filter = {}): string {
 	if (!state || typeof state !== "object") return "Deckhand sent no state.";
 	let room = SUMMARY_MAX - 200; // for the cut's own line
 	let cut = 0;
@@ -196,18 +202,20 @@ export function summarize(state: any): string {
 	const projects = arr(state.projects);
 	const open = arr(state.open_sessions);
 	const local = projects.filter((p) => !p.machine);
-	const out = fit([`Deckhand state v${state.version ?? "?"}`, local.length ? "Projects:" : "Projects: none", ...projectsLines(state, local, open)]);
+	const out = fit([`Deckhand state v${state.version ?? "?"}`, local.length ? "Projects:" : "Projects: none", ...projectsLines(state, local, open, f)]);
 	// other machines (M6-F): each in its own fence, its text data only
 	const names = machineNames(state);
 	names.forEach((name, i) => {
 		const m = arr(state.machines).find((m) => one(m?.name) === name);
-		const body = projectsLines(state, projects.filter((p) => one(p.machine) === name), open);
+		const body = projectsLines(state, projects.filter((p) => one(p.machine) === name), open, f);
 		for (const j of arr(state.machine_jobs).filter((j) => one(j.machine) === name)) {
 			const needs = arr(j.needs_you).map(one).filter(Boolean);
 			body.push(`- job ${one(j.id)} "${one(j.name)}" ${j.running ? "running" : one(j.last_status) || "no runs yet"}${j.last_headline ? `: ${one(j.last_headline)}` : ""}${needs.length ? ` · needs the user: ${needs.join("; ")}` : ""}`);
 		}
 		const head = `Machine ${name}${m?.status && m.status !== "online" ? ` (${one(m.status)}: as last seen)` : ""}:`;
-		const frame = (i ? 0 : REMOTE_NOTE.length + 1) + head.length + 2 * name.length + 200; // the note, the heading and the fence
+		// the note, the heading and the fence around "(nothing)" (its marks are longer than any run of them in the lines)
+		const all = body.map((l) => cap(l, LINE_MAX)).join("\n");
+		const frame = (i ? 0 : REMOTE_NOTE.length + 1) + head.length + 1 + fence(`machine ${name}`, all).length - all.length + 10;
 		if (cut || frame > room) {
 			cut += body.length + 1;
 			return;
@@ -224,7 +232,7 @@ export function summarize(state: any): string {
 			...(sessions.length > 5 ? [`- … ${sessions.length - 5} more (full: true lists them)`] : []),
 		]));
 	}
-	if (cut) out.push(`… ${cut} more lines left out (limit ${SUMMARY_MAX} characters); ${NARROWER}.`);
+	if (cut) out.push(`… ${cut} more lines left out (limit ${SUMMARY_MAX} characters)${narrower(f)}.`);
 	return [...out, ...waiting].join("\n");
 }
 

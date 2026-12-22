@@ -1,3 +1,4 @@
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks } from "node:module";

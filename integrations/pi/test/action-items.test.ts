@@ -1,3 +1,4 @@
+import { SUBAGENT_CHILD } from "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -30,7 +31,6 @@ import {
 	withdrawItem,
 } from "../lib/action-items.ts";
 import { forgetDeckhandEnv } from "../lib/protocol.ts";
-import { SUBAGENT_CHILD } from "./subagent-env.ts";
 
 const ANSI_STRIP = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 function testVisibleWidth(s: string): number {
@@ -877,7 +877,7 @@ test("A3: end-to-end bridge test (pi.action_item_answer -> action_items.set befo
 	const bridgeMod = (await import("../extensions/bridge/index.ts")).default;
 	const itemsMod = (await import("../extensions/action-items/index.ts")).default;
 
-	const dir = mkdtempSync("/tmp/dh-act-");
+	const dir = mkdtempSync(path.join(os.tmpdir(), "dh-act-"));
 	const sockPath = path.join(dir, "core.sock");
 	const received: any[] = [];
 	const sockets: net.Socket[] = [];

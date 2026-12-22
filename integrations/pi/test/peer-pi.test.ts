@@ -1,5 +1,6 @@
 // Tests for Deckhand peer Pi tab controls (lib/peer-pi.ts + extensions/bridge/index.ts).
 // Uses a local mock Unix socket; never starts a real Deckhand or pi.
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";

@@ -11,10 +11,10 @@
  *   or weaken what the global file enabled (a repo or an agent could write it). `ask` confirms
  *   with a UI; without one (print/json mode, subagent children) it blocks. Bad config warns once
  *   and keeps the valid rules.
- * - Read-only sessions (always on) change files only in their scratch folder. `write` and `edit` are
- *   checked by path (scratchWriteRefusal). Each `bash` command runs confined by the operating system
- *   where it can be (lib/confine.ts); the text guard (lib/shell-scanner.ts) then only answers early
- *   for commands that act elsewhere. Where it can't, the text guard alone refuses mutating commands.
+ * - Read-only sessions (always on) change files only in their scratch folder, and only with `bash`:
+ *   `write` and `edit` are refused. Each `bash` command runs confined by the operating system where
+ *   it can be (lib/confine.ts); the text guard (lib/shell-scanner.ts) then only answers early for
+ *   commands that act elsewhere. Where it can't, the text guard alone refuses mutating commands.
  * - Gives every session (pi tabs and subagent children, writers too) a private scratch folder
  *   (makeScratch, 0700). Its shells get it as DECKHAND_SCRATCH and TMPDIR (scratchPrefix for bash,
  *   scratchEnv for bash_bg and monitor).
@@ -38,7 +38,7 @@ import path from "node:path";
 // Type-only import, so the pure functions here load under plain node for test/unit.test.ts.
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP, loadedCommands, parseClaim } from "./claims.ts";
-import { type Confine, confinement, READ_ONLY_HINT, realScratch, scratchWriteRefusal, shellQuote } from "./confine.ts";
+import { type Confine, confinement, READ_ONLY_HINT, realScratch, shellQuote } from "./confine.ts";
 import { isMutatingCommand, mutatingReason } from "./shell-scanner.ts";
 import { registerToolBatch } from "./tool-batch.ts";
 
@@ -345,6 +345,7 @@ export const MAX_TESTED = 64 * 1024;
 // scratch folder may answer.
 const SCRATCH_WRITE_REASON = /^(?:redirects |tee writes |(?:mkdir|rm|cp|touch)$)/;
 const SCRATCH_HINT = 'write scratch files under $DECKHAND_SCRATCH (absolute paths, e.g. > "$DECKHAND_SCRATCH/out.txt")';
+const NO_FILE_TOOLS = "This is a read-only session; file changes are not allowed. Write scratch files with bash, under $DECKHAND_SCRATCH.";
 // How a program reports a write the system refused (macOS; bwrap; Node and npm).
 const WRITE_DENIED = /Operation not permitted|Read-only file system|\b(?:EPERM|EROFS)\b/;
 const SCRATCH_MAX_AGE_MS = 7 * 86400_000;
@@ -429,8 +430,10 @@ export function markerWrite(toolName: string, input: unknown, redactedHere: bool
 // The scratch folder is also its shells' TMPDIR, where programs make Unix sockets, whose whole path
 // must fit in 104 bytes. macOS's own $TMPDIR (49) with a session id under it leaves no room: a long
 // one gives way to /tmp.
-const SCRATCH_TMP_MAX = 40;
-export const scratchTmp = (tmp = os.tmpdir()): string => (tmp.length > SCRATCH_TMP_MAX ? "/tmp" : tmp);
+export const SCRATCH_TMP_MAX = 40;
+// (the symbol: tests lift the limit, so that none of their folders is made among the user's in /tmp)
+const tmpMax = (): number => (globalThis as any)[Symbol.for("test.deckhand.scratchTmpMax")] ?? SCRATCH_TMP_MAX;
+export const scratchTmp = (tmp = os.tmpdir(), max = tmpMax()): string => (tmp.length > max ? "/tmp" : tmp);
 /** The folder in `tmp` that holds the sessions' scratch folders; users share /tmp, so there it names the user. */
 export const scratchRoot = (tmp: string, uid = process.getuid?.()): string => path.join(tmp, tmp === "/tmp" ? `deckhand-scratch-${uid}` : "deckhand-scratch");
 
@@ -599,8 +602,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 		// never yield read-only blocking to an ambient non-readonly guardrails extension.
 		if (forceReadOnly && readonly) {
 			if (event.toolName === "edit" || event.toolName === "write") {
-				const refusal = scratchWriteRefusal((event.input as { path?: unknown }).path, scratch);
-				if (refusal) return { block: true, reason: refusal };
+				return { block: true, reason: NO_FILE_TOOLS };
 			}
 			if (SHELL_TOOLS.has(event.toolName)) {
 				return { block: true, reason: "This is a read-only session; background shell tools are not allowed." };
@@ -616,8 +618,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 		const marker = markerWrite(event.toolName, event.input, redactedHere);
 		if (marker) return { block: true, reason: marker };
 		if (readonly && (event.toolName === "edit" || event.toolName === "write")) {
-			const refusal = scratchWriteRefusal((event.input as { path?: unknown }).path, scratch);
-			return refusal ? { block: true, reason: refusal } : undefined;
+			return { block: true, reason: NO_FILE_TOOLS };
 		}
 		if (readonly && SHELL_TOOLS.has(event.toolName)) {
 			return { block: true, reason: "This is a read-only session; background shell tools are not allowed." };

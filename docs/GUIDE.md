@@ -3089,18 +3089,27 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   strings redacted from tool output, file reads included: the agent sees `[REDACTED]` where a key
   or token is. So that a file it read is never saved with the marker in place of the real value,
   a write or edit carrying `[REDACTED]` is refused once something was redacted in that session.
-  In a read-only session (`PI_KIT_READONLY=1`, read-only subagents such as the reviewer), the
-  operating system limits each `bash` command, and everything it starts, to writing files in the
-  session's scratch folder: macOS's `sandbox-exec`, or `bwrap` (bubblewrap) on Linux where it is
-  installed and allowed to work. Reading, the network and running programs stay as they are. A
-  refused write fails as `Operation not permitted` (`Read-only file system` on Linux) with the note
-  `read-only session: writes are only allowed under $DECKHAND_SCRATCH`. So builds and tests need
-  their output there (`-out:"$DECKHAND_SCRATCH/x"`), and so does `mktemp` on macOS
-  (`mktemp "$TMPDIR/x.XXXX"`); npm's cache is there too, so `npx` works. pi's `write` and `edit` work there as
-  well, by the folder's absolute path, but not through a link that leads out. Two exceptions on
-  macOS: the temporary files bash and `diff` make by fixed names in `/var/tmp` and `/tmp`. Not
-  limited: what a program that already runs does when asked (a tmux or Docker server, `defaults`),
-  and other machines.
+  In a read-only session (`PI_KIT_READONLY=1`, read-only subagents such as the reviewer), pi's
+  `write` and `edit` are refused, and the operating system limits each `bash` command, and
+  everything it starts, to writing files in the session's scratch folder: macOS's `sandbox-exec`,
+  or `bwrap` (bubblewrap) on Linux where it is installed, not setuid, and allowed to work. Reading,
+  the network and running programs stay as they are. A refused write fails as `Operation not
+  permitted` (`Read-only file system` on Linux) with a note that writes are only allowed under
+  `$DECKHAND_SCRATCH`. So builds and tests need their output there (`-out:"$DECKHAND_SCRATCH/x"`),
+  and so does `mktemp` on macOS (`mktemp "$TMPDIR/x.XXXX"`); npm's cache is there too, so `npx`
+  works. On macOS a command also can't `open` an app, file or link, send Apple Events
+  (`osascript` telling an app what to do) or change preferences (`defaults write`). On Linux it
+  sees only its own processes, what it leaves in the background ends with it, and `/run/user` is
+  empty, so an `ssh` agent whose socket is there can't be used.
+  This stops an agent's mistakes and careless commands. It is not a sandbox for hostile code. Not
+  covered:
+  - what a program that already runs does when asked: a tmux or Docker server, Deckhand itself,
+    Linux system services;
+  - on macOS, stopping the user's other processes (`kill`), and files named as the temporary files
+    of bash (`/private/var/tmp/sh-thd-<number>`) and `diff` (`/private/tmp/diff.<letters>`), which
+    any command may make, change or remove, because those programs always use these names;
+  - reading files, the network, and other machines.
+
   Before a command runs, a check of its text (an accident guard, not a sandbox) refuses what acts
   elsewhere: `git push`, `sudo`, `scp`, `rsync` to a host, changes through `ssh`, and syntax it
   cannot parse. Where the system can't limit commands (another system, no working `bwrap`, a `bash`

@@ -225,9 +225,10 @@ build, pi starts without it.
 **Read-only.** Read-only jobs (`access: read`) pass `--tools read,grep,find,ls --exclude-tools
 mcp__* --no-mcp`, which keeps every extension tool from the model. `PI_KIT_READONLY=1` also keeps
 `shell` from registering at all, and turns the optional `guardrails` read-only: files change only in
-the session's scratch folder, and secrets are redacted in what `read` returns. `lib/confine.ts` has
-the operating system hold `bash` to that (`sandbox-exec`; `bwrap` on Linux), and `edit` and `write`
-are checked by path. `lib/shell-scanner.ts`, an accident guard rather than a sandbox, then only
+the session's scratch folder and only with `bash` (`edit` and `write` are refused), and secrets are
+redacted in what `read` returns. `lib/confine.ts` has the operating system hold `bash` to that
+(`sandbox-exec`; `bwrap` on Linux) and lists what that does not cover: it stops mistakes, not hostile
+code. `lib/shell-scanner.ts`, an accident guard rather than a sandbox, then only
 refuses what acts elsewhere (`git push`, `ssh`); where nothing confines commands it alone refuses the
 mutating ones, as follows. Refusals name the
 reason and fail closed on syntax it cannot parse. In scope: output redirections to files, mutating

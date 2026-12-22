@@ -451,8 +451,8 @@ export default function (pi: ExtensionAPI) {
 				history: Type.Optional(Type.Boolean({ description: "With full: also the past conversations found on disk (claude_sessions with found: true)" })),
 			}),
 			async execute(_id, p, signal) {
-				const st = filterState(await getState(signal), { project: p.project, session: p.session });
-				return text(stateText(st, !!p.full, !!p.history));
+				const f = { project: p.project, session: p.session };
+				return text(stateText(filterState(await getState(signal), f), !!p.full, !!p.history, f));
 			},
 		});
 

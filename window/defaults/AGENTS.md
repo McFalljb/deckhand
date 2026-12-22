@@ -143,7 +143,11 @@ export default class extends View {
 - **Looks:** use `deckhand-ui` with its tokens (`spacing("sm")`, `ink("muted")`, `tone("danger")`),
   not colours and pixels of your own. A dialog is a `FormModal`, a `FormSheet` or a `ConfirmModal`, and
   a page a `WorkspacePage`, a `ListDetailShell` or a `SettingsShell`; they have the focus, the Escape
-  key and the unsaved changes right already.
+  key and the unsaved changes right already. In Deckhand's repository the native (Rust) screens keep
+  the same rule: only `deckhand-kit` pieces and theme tokens. A piece that is missing is added to
+  `deckhand-kit` first, with an entry in `panels/kit_gallery/`, not built by hand in a screen or a panel.
+  `node scripts/check-ui-kit.mjs` (panels) and `node scripts/check-native-kit.mjs` (Rust) check it; a
+  line that has to break it ends with `// kit-lint-allow: <rule> (<why>)`.
 - **States** such as `InputState.new()` and `OverlayState.new("modal")` are made in `init` and kept.
 - **Surfaces:** `Surface.new(id, { kind: "terminal", … })` is a place the window fills: a terminal, an
   editor, a diff, a page. It is as large as what it is in.

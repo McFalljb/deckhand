@@ -1,0 +1,43 @@
+{
+  "window/crates/deckhand-app-tab/src/view.rs": {
+    "no-raw-size": 2
+  },
+  "window/crates/deckhand-browser/src/view.rs": {
+    "no-raw-size": 9
+  },
+  "window/crates/deckhand-editor/src/code_editor.rs": {
+    "no-raw-size": 8
+  },
+  "window/crates/deckhand-editor/src/diff_view.rs": {
+    "no-raw-size": 9
+  },
+  "window/crates/deckhand-editor/src/image_view.rs": {
+    "no-raw-size": 6
+  },
+  "window/crates/deckhand-editor/src/markdown_view.rs": {
+    "no-raw-size": 6
+  },
+  "window/crates/deckhand-editor/src/palette.rs": {
+    "no-raw-color": 25
+  },
+  "window/crates/deckhand-shell/src/shell.rs": {
+    "no-raw-size": 5
+  },
+  "window/crates/deckhand-terminal/src/palette.rs": {
+    "no-raw-color": 2
+  },
+  "window/crates/deckhand-terminal/src/view.rs": {
+    "no-raw-size": 12,
+    "no-raw-color": 2
+  },
+  "window/src/host.rs": {
+    "no-raw-size": 1
+  },
+  "window/src/protected.rs": {
+    "no-raw-size": 47,
+    "no-raw-color": 1
+  },
+  "window/src/term_find.rs": {
+    "no-raw-size": 2
+  }
+}

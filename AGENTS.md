@@ -40,7 +40,8 @@ integrations are in `integrations/`.
   - Core Odin tests: `python3 tests/unit.py --only name1,name2` (add `--no-build` to
     rerun without rebuilding; `--build-only --package src/core` to compile only)
   - Window: `cargo test` for the crate you touched (above); `cd window/defaults && bun test && bun run
-    typecheck`; `node scripts/check-ui-kit.mjs`
+    typecheck`; `node scripts/check-ui-kit.mjs` (panels) and `node scripts/check-native-kit.mjs`
+    (Rust screens; under a second, no build)
   - JavaScript sandbox: `odin test src/js_sandbox -out:build/js-sandbox-tests`
   - CLI: `odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false`
   - Pi integration: `scripts/test-js.sh pi` (clears outer `DECKHAND_*`/`PI_*` env and uses a short
@@ -77,9 +78,20 @@ integrations are in `integrations/`.
   - `src/core` must not import window code (`scripts/check-core-boundary.sh`).
   - Every env read must name a known variable; test knobs go through `hook_env` (`scripts/check-env-reads.py`).
   - Window UI & themes: `scripts/check-ui-kit.mjs` (panels are built from the design system),
+    `scripts/check-native-kit.mjs` (so are the native screens, below),
     `scripts/check-ui-parity.py`, `scripts/check-docs-coverage.py`, `tools/theme-sync.py --check`
     (after a theme change, run it without `--check`).
   - Tests must only stop processes they started — no bare `pkill`/`killall` (`scripts/check-scoped-kills.py`).
+- **Native screens** (`window/src`, `window/crates/*`) are built only from `deckhand-kit` pieces and
+  theme tokens (`cx.kit().spacing()`, `typography()`, `radius_md()`, `palette()`): no `px(12.)`,
+  `.p_2()`, `.text_sm()` or `rgb(0x…)`.
+  - The piece you need doesn't exist? Add it to `deckhand-kit` first, with an entry in
+    `window/defaults/panels/kit_gallery/`; never build it by hand in a screen.
+  - `node scripts/check-native-kit.mjs` fails on a new raw value (`--list` shows every one there is).
+    When you removed some, run it with `--update-baseline`; never raise
+    `tests/native-kit-baseline.json` by hand.
+  - Only where a token cannot be right (geometry, not looks), end that line with
+    `// kit-lint-allow: no-raw-size (<why>)`, or `no-raw-color`.
 - **Holder & wire schema:** any change to `src/holder`, `src/holderwire` or `src/trust` needs a
   `HOLDER_REV` bump (`scripts/check-holder-rev.sh`). Before 1.0, the window/core command and state
   lists may shrink by deliberately re-cutting `schema/released-v1.json` (`docs/DEVELOPING.md`); the

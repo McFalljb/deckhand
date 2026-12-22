@@ -417,6 +417,9 @@ test_guards() {
   # the bundled panels are built from the design system (window/defaults/AGENTS.md)
   node scripts/check-ui-kit.mjs --self-test
   node scripts/check-ui-kit.mjs
+  # and so are the native screens: no new raw size or colour outside deckhand-kit
+  node scripts/check-native-kit.mjs --self-test
+  node scripts/check-native-kit.mjs
   # every action, menu item, key and wire command is in the guide or the protocol
   python3 -I scripts/check-docs-coverage.py
   # UI-only redesigns keep every action a screen had at 0.26.1 (docs/programmable-ide/POLISH-V2.md)

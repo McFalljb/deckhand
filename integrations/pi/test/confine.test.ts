@@ -156,7 +156,8 @@ test("confined commands: other ways out are closed, scratch work and reading sti
 				["cat <<E\nhere $((1 + 1))\nE", "here 2\n"],
 				["cat <<< word", "word\n"],
 				["diff <(echo a) <(echo a) && echo same", "same\n"],
-				["echo e > /dev/stderr; echo o > /dev/stdout; echo n > /dev/null", "o\ne\n"],
+				// through cat: Node's own stdio are sockets on Linux, which /dev/stderr can't open
+				["(echo e > /dev/stderr; echo o > /dev/stdout; echo n > /dev/null) 2>&1 | cat", "e\no\n"],
 				["ps -p $$ -o pid= | wc -l | tr -d ' '", "1\n"],
 				["python3 -c 'import tempfile; print(tempfile.mkdtemp())' | grep -c \"^$DECKHAND_SCRATCH/\"", "1\n"],
 				["exit 7", ""],

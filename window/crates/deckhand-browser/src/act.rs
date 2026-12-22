@@ -394,12 +394,12 @@ impl Page {
         self.acts.front().filter(|a| a.asks_user())
     }
 
-    /// The upload bar's words: who asks, the files as the user knows them, and where they go.
-    pub fn upload_words(&self, places: &crate::files::Places) -> Option<(String, String, String)> {
+    /// The upload bar's words: who asks, every file's real path, and where they go.
+    pub fn upload_words(&self) -> Option<(String, Vec<String>, String)> {
         let act = self.upload_asking()?;
         let Kind::Upload { paths, who } = &act.kind else { return None };
-        let files: Vec<String> = paths.iter().map(|p| places.shown(p)).collect();
-        Some((who.clone(), files.join(", "), act.upload_origin.clone()))
+        let files = paths.iter().map(|p| crate::text::spelled_out(&p.to_string_lossy())).collect();
+        Some((who.clone(), files, act.upload_origin.clone()))
     }
 
     /// State has the files' names only.

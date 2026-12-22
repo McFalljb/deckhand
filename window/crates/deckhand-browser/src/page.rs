@@ -174,6 +174,8 @@ pub struct Page {
     pub pointer: (i32, i32),
     pub bars: Bars,
     pub menu: Option<MenuAsk>,
+    /// one of the tab's own menus is open over it
+    pub menu_open: bool,
     /// the address field takes the keyboard when the tab is drawn
     pub focus_address: bool,
 
@@ -246,6 +248,7 @@ impl Page {
             pointer: (0, 0),
             bars: Bars::default(),
             menu: None,
+            menu_open: false,
             focus_address: false,
             calls: HashMap::new(),
             next_call: 0,
@@ -446,7 +449,7 @@ impl Page {
                 // the menu takes the input: the release may never reach the page
                 self.release_button(2, step);
                 // (an agent's right click has its event; the user gets no menu for it)
-                if self.acts.is_empty() && !self.overlay.on && self.visible && !step.covered {
+                if self.acts.is_empty() && !self.overlay.on && self.visible && !self.covered(step) {
                     self.menu = Some(MenuAsk { flags, edit, link, at: self.pointer });
                 }
             }
@@ -566,9 +569,14 @@ impl Page {
         }
     }
 
+    /// Something of Deckhand's is over the page, a menu of the tab's own too: it gets no input.
+    pub fn covered(&self, step: &Step) -> bool {
+        step.covered || self.menu_open
+    }
+
     /// Only a page that is seen, focused and not covered has the keyboard.
     pub fn sync_focus(&mut self, step: &mut Step) {
-        let focused = self.keys_here && self.visible && !step.covered;
+        let focused = self.keys_here && self.visible && !self.covered(step);
         if self.focused != focused
             && let Some(id) = self.ready(step)
         {
@@ -846,7 +854,7 @@ impl Page {
     }
 
     pub fn mouse_down(&mut self, button: i32, clicks: usize, mods: Modifiers, step: &mut Step) {
-        let Some(id) = self.browser.filter(|_| self.visible && !step.covered) else { return };
+        let Some(id) = self.browser.filter(|_| self.visible && !self.covered(step)) else { return };
         self.user_input(step);
         self.input_at = Some(step.now);
         self.held.buttons |= keys::button_flag(button);
@@ -867,25 +875,25 @@ impl Page {
     }
 
     pub fn mouse_move(&mut self, mods: Modifiers, step: &Step) {
-        if let Some(id) = self.browser.filter(|_| self.visible && (!step.covered || self.holds_button())) {
+        if let Some(id) = self.browser.filter(|_| self.visible && (!self.covered(step) || self.holds_button())) {
             step.engine.mouse_move(id, self.pointer, keys::flags(mods) | self.held.buttons, false);
         }
     }
 
     pub fn mouse_leave(&mut self, step: &Step) {
-        if let Some(id) = self.browser {
+        if let Some(id) = self.browser.filter(|_| !self.covered(step)) {
             step.engine.mouse_move(id, self.pointer, self.held.buttons, true);
         }
     }
 
     pub fn wheel(&mut self, delta: (i32, i32), mods: Modifiers, step: &Step) {
-        if let Some(id) = self.browser.filter(|_| self.visible && !step.covered && delta != (0, 0)) {
+        if let Some(id) = self.browser.filter(|_| self.visible && !self.covered(step) && delta != (0, 0)) {
             step.engine.wheel(id, self.pointer, keys::flags(mods), delta);
         }
     }
 
     fn takes_keys(&self, step: &Step) -> Option<BrowserId> {
-        self.browser.filter(|_| self.focused && self.visible && !step.covered)
+        self.browser.filter(|_| self.focused && self.visible && !self.covered(step))
     }
 
     /// True: the page took it. With ⌘ a key is Deckhand's.

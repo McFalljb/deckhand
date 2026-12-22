@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use deckhand_surfaces::{FrameRing, Polled, SurfaceError, SurfaceSlot};
@@ -17,8 +19,8 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use serde_json::{Value, json};
 
 use crate::act::Act;
-use crate::agent::{Doing, is_agent};
-use crate::command::{Command, Rect, done, refused};
+use crate::agent::{Doing, Picture, is_agent, shots_busy};
+use crate::command::{Command, done, refused};
 use crate::engine::{BrowserId, Engine, NO_BROWSER, NoEngine, Report, StartOptions, built_in};
 use crate::files::Places;
 use crate::overlay::Marker;
@@ -89,10 +91,16 @@ struct Popup {
     reports: Vec<Report>,
 }
 
-/// A screenshot being written.
+/// A screenshot being written. It has its place among [`SHOTS_IN_FLIGHT`] until its worker is done,
+/// called off or not.
 struct Writing {
+    job: u64,
     request_id: u64,
     tab_id: u64,
+    /// the link it was asked on ([`BrowserTabs::epoch`])
+    epoch: u64,
+    /// its request ended some other way: no file stays, and nobody is answered
+    called_off: Arc<AtomicBool>,
 }
 
 pub struct BrowserTabs {
@@ -114,7 +122,14 @@ pub struct BrowserTabs {
     asked: HashMap<String, Asked>,
     next_id: u64,
     facts: HashMap<u64, TabFacts>,
+    /// there is a core to ask
+    linked: bool,
+    /// counts the links: another core knows nothing of an older one's requests
+    epoch: u64,
+    /// the session the user is in (0: none)
+    current: u64,
     writing: Vec<Writing>,
+    next_job: u64,
     shots: HashMap<u64, u64>,
     crops: u64,
     /// the nearest deadline, and its timer
@@ -172,7 +187,11 @@ impl BrowserTabs {
             asked: HashMap::new(),
             next_id: 0,
             facts: HashMap::new(),
+            linked: true,
+            epoch: 0,
+            current: 0,
             writing: Vec::new(),
+            next_job: 0,
             shots: HashMap::new(),
             crops: 0,
             next: None,
@@ -259,6 +278,11 @@ impl BrowserTabs {
         self.turn(cx);
     }
 
+    /// The session the user is in (0: none), whatever its tab on screen shows.
+    pub fn set_current_session(&mut self, session: u64) {
+        self.current = session;
+    }
+
     /// The user's name for Deckhand's own agent (settings.agent_name).
     pub fn set_agent_name(&mut self, name: &str, cx: &mut Context<Self>) {
         if *self.agent_name != *name && !name.is_empty() {
@@ -298,9 +322,6 @@ impl BrowserTabs {
         let Some(mut page) = self.pages.remove(&tab_id) else { return };
         let (_, mut step) = self.split(cx);
         page.close(&mut step);
-        for shot in self.writing.extract_if(.., |w| w.tab_id == tab_id) {
-            self.effects.push(Effect::Finish { request_id: shot.request_id, result: refused("tab_gone", "the tab closed"), private: false });
-        }
         self.watches.remove(&tab_id);
         self.shots.remove(&tab_id);
         if self.facts.remove(&tab_id).is_some() {
@@ -315,6 +336,7 @@ impl BrowserTabs {
 
     /// Every page closes and the engine stops: the window is going. Blocks for 2 s at most.
     pub fn shutdown(&mut self) {
+        self.call_off(|_| true);
         for page in self.pages.values_mut() {
             page.overlay.drop_draft();
             (page.browser, page.slot) = (None, None);
@@ -330,8 +352,11 @@ impl BrowserTabs {
         let Some(page) = self.pages.get_mut(&tab_id).filter(|p| p.visible != visible) else { return };
         page.visible = visible;
         if !visible {
-            (page.keys_here, page.menu) = (false, None);
+            (page.keys_here, page.menu, page.menu_open) = (false, None, false);
             page.comment_move_away();
+            if let Some(view) = self.views.get(&tab_id) {
+                view.update(cx, |view, _| view.drop_menu());
+            }
         }
         if let Some(view) = self.views.get(&tab_id) {
             App::notify(cx, view.entity_id());
@@ -352,17 +377,25 @@ impl BrowserTabs {
         for page in pages.values_mut() {
             page.end_agents(&mut step, "no_window", "the window lost its core");
         }
-        self.writing.clear();
+        self.new_link(false);
+        self.effects.retain(|e| !matches!(e, Effect::Finish { .. } | Effect::Shot { .. } | Effect::CallOffShots { .. }));
+        self.turn(cx);
+    }
+
+    /// What waits for the last link's core waits for nothing.
+    fn new_link(&mut self, linked: bool) {
+        self.linked = linked;
+        self.epoch += 1;
+        self.call_off(|_| true);
         for (_, asked) in std::mem::take(&mut self.asked) {
             self.unanswered(asked);
         }
         self.pages.values_mut().for_each(|p| p.held_back = false);
-        self.effects.retain(|e| !matches!(e, Effect::Finish { .. }));
-        self.turn(cx);
     }
 
     /// The window has a core (again): it hears every tab's facts and page.
     pub fn link_up(&mut self, cx: &mut Context<Self>) {
+        self.new_link(true);
         self.facts.clear();
         let (pages, mut step) = self.split(cx);
         pages.values().filter(|p| p.browser.is_some()).for_each(|p| p.report_all(&mut step));
@@ -424,7 +457,7 @@ impl BrowserTabs {
 
     fn cancel(&mut self, request_id: u64, closed: bool, cx: &mut Context<Self>) -> bool {
         let why = if closed { "the requester's connection closed" } else { "cancelled by the requester" };
-        if self.writing.extract_if(.., |w| w.request_id == request_id).next().is_some() {
+        if !self.call_off(|w| w.request_id == request_id).is_empty() {
             self.effects.push(Effect::Finish { request_id, result: refused("cancelled", why), private: false });
             return true;
         }
@@ -526,9 +559,8 @@ impl BrowserTabs {
         } else if session != 0 {
             self.session(session)
         } else {
-            // the user's own call: the session on screen
-            let on_screen = self.pages.values().find(|p| p.visible).filter(|_| !is_agent(caller));
-            own.or_else(|| on_screen.and_then(|p| self.session(p.session)))
+            // the user's own call: the session they are in
+            own.or_else(|| self.session(self.current).filter(|_| !is_agent(caller)))
         };
         if own.is_some() && asked.map(|s| s.id) != own.map(|s| s.id) {
             return CommandResult::fail("a pi tab sees only its own session's comments");
@@ -657,6 +689,11 @@ impl BrowserTabs {
     }
 
     fn popup(&mut self, opener: BrowserId, browser: BrowserId, channel: u64, url: String, background: bool, cx: &mut Context<Self>) {
+        if !self.linked {
+            eprintln!("[browser] popup refused: there is no core to make its tab ({})", text::redacted(&url));
+            self.effects.push(Effect::Toast("A popup could not open: Deckhand is not connected to its core".into()));
+            return self.engine.close(browser);
+        }
         let ring = self.ring(channel, cx);
         let page = self.pages.values().find(|p| p.browser == Some(opener));
         let (Some(page), Ok((slot, watch))) = (page, ring) else {
@@ -839,6 +876,7 @@ impl BrowserTabs {
             downloads_dir: &self.options.downloads_dir,
             sessions: &self.sessions,
             covered: self.covered,
+            pictures: SHOTS_IN_FLIGHT.saturating_sub(self.writing.len() + self.pages.values().map(|p| p.agent.pictures()).sum::<usize>()),
         };
         (&mut self.pages, step)
     }
@@ -906,9 +944,10 @@ impl BrowserTabs {
         match effect {
             Effect::Report(command) => self.link.send(out::tab_host_event("", &command.to_string(), true)),
             Effect::Finish { request_id, result, private } => self.finish(request_id, &result, private),
-            Effect::Shot { request_id, tab_id, rect, scale, on_screen } => {
-                if let Err(refusal) = self.shoot(request_id, tab_id, rect, scale, on_screen, cx) {
-                    self.finish(request_id, &refusal, false);
+            Effect::Shot { request_id, tab_id, picture } => self.write_shot(request_id, tab_id, picture, cx),
+            Effect::CallOffShots { tab_id, result } => {
+                for request_id in self.call_off(|w| w.tab_id == tab_id) {
+                    self.finish(request_id, &result, false);
                 }
             }
             Effect::Toast(text) => cx.emit(BrowserTabsEvent::Toast(text)),
@@ -938,46 +977,53 @@ impl BrowserTabs {
 
     // ---- pictures ----
 
-    fn shoot(&mut self, request_id: u64, tab_id: u64, rect: Option<Rect>, scale: f32, on_screen: bool, cx: &mut Context<Self>) -> Result<(), CommandResult> {
+    fn write_shot(&mut self, request_id: u64, tab_id: u64, picture: Picture, cx: &mut Context<Self>) {
         if self.writing.len() >= SHOTS_IN_FLIGHT {
-            return Err(refused("busy", "screenshots are still being written; try again"));
+            return self.finish(request_id, &shots_busy(), false);
         }
-        let slot = self.pages.get(&tab_id).and_then(|p| p.slot.clone());
-        let Some((slot, frame)) = slot.and_then(|s| s.ring().newest().map(|f| (s.clone(), f))) else {
-            return Err(refused("no_frame", "the page has painted no frame yet"));
-        };
-        let Some(area) = shot::frame_rect(rect, scale, (frame.width, frame.height)) else {
-            return Err(refused("bad_args", "the rect is outside the page"));
-        };
-        let Some(pixels) = slot.ring().read(area) else {
-            return Err(refused("no_frame", "the frame could not be read"));
-        };
         let n = self.shots.entry(tab_id).or_default();
         *n += 1;
-        let (n, dir, [x, y, w, h]) = (*n, shot::shots_dir(&self.options.data_dir), area);
-        self.writing.push(Writing { request_id, tab_id });
-        let written = cx.background_spawn(async move { shot::write_shot(&dir, tab_id, n, pixels, (w, h)) });
+        self.next_job += 1;
+        let Picture { pixels, area: [x, y, w, h], scale, on_screen } = picture;
+        let (n, job, dir, called_off) = (*n, self.next_job, shot::shots_dir(&self.options.data_dir), Arc::new(AtomicBool::new(false)));
+        self.writing.push(Writing { job, request_id, tab_id, epoch: self.epoch, called_off: called_off.clone() });
+        debug_assert!(self.writing.len() <= SHOTS_IN_FLIGHT);
+        let written = cx.background_spawn(async move { shot::write_shot(&dir, tab_id, n, pixels, (w, h), &called_off) });
         cx.spawn(async move |tabs, cx| {
             let written = written.await;
-            let waited = tabs.update(cx, |tabs, _| {
-                tabs.writing.extract_if(.., |w| w.request_id == request_id).next()?;
+            let answered = tabs.update(cx, |tabs, _| {
+                let done_with = tabs.writing.extract_if(.., |w| w.job == job).next()?;
+                if done_with.called_off.load(Ordering::SeqCst) || done_with.epoch != tabs.epoch {
+                    return None;
+                }
                 let result = match &written {
-                    Ok((path, bytes)) => done(json!({
+                    Ok(Some((path, bytes))) => done(json!({
                         "path": path.to_string_lossy(), "w": w, "h": h, "bytes": bytes, "scale": scale, "rect": { "x": x, "y": y, "w": w, "h": h }, "on_screen": on_screen,
                     })),
+                    Ok(None) => return None,
                     Err(e) => refused("write_failed", format!("the screenshot could not be written: {e}")),
                 };
                 tabs.finish(request_id, &result, false);
                 Some(())
             });
-            if !matches!(waited, Ok(Some(())))
-                && let Ok((path, _)) = written
+            if !matches!(answered, Ok(Some(())))
+                && let Ok(Some((path, _))) = written
             {
                 remove(Some(path)); // nobody reads it
             }
         })
         .detach();
-        Ok(())
+    }
+
+    /// These screenshots are not to be. The requests nobody has ended yet.
+    fn call_off(&self, which: impl Fn(&Writing) -> bool) -> Vec<u64> {
+        self.writing.iter().filter(|w| which(w) && !w.called_off.swap(true, Ordering::SeqCst)).map(|w| w.request_id).collect()
+    }
+
+    /// Screenshots whose worker is not done.
+    #[cfg(test)]
+    pub(crate) fn writing(&self) -> usize {
+        self.writing.len()
     }
 
     /// The picture of what was picked, from the frame on screen at the click.

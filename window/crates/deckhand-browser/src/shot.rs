@@ -3,6 +3,7 @@
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use image::ImageEncoder as _;
@@ -63,15 +64,22 @@ fn write(path: &Path, mut pixels: Vec<u8>, (width, height): (u32, u32), side_max
     written.map(|()| png.len())
 }
 
-/// The tab's `n`th screenshot. The file and its bytes.
-pub fn write_shot(dir: &Path, tab_id: u64, n: u64, pixels: Vec<u8>, size: (u32, u32)) -> io::Result<(PathBuf, usize)> {
+/// The tab's `n`th screenshot. The file and its bytes. None: called off, and there is no file.
+pub fn write_shot(dir: &Path, tab_id: u64, n: u64, pixels: Vec<u8>, size: (u32, u32), called_off: &AtomicBool) -> io::Result<Option<(PathBuf, usize)>> {
     let file = |n: u64| dir.join(format!("{tab_id}-{n}.png"));
+    if called_off.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     std::fs::create_dir_all(dir)?;
     let bytes = write(&file(n), pixels, size, u32::MAX)?;
+    if called_off.load(Ordering::SeqCst) {
+        std::fs::remove_file(file(n))?;
+        return Ok(None);
+    }
     if let Some(old) = n.checked_sub(KEPT) {
         let _ = std::fs::remove_file(file(old));
     }
-    Ok((file(n), bytes))
+    Ok(Some((file(n), bytes)))
 }
 
 /// A comment's crop: the core takes only this name, from this folder.
@@ -134,10 +142,11 @@ mod tests {
     fn files_hold_the_pixels_and_do_not_pile_up() {
         let data = tempfile::tempdir().unwrap();
         let shots = shots_dir(data.path());
+        let on = AtomicBool::new(false);
         for n in 1..=KEPT + 2 {
-            write_shot(&shots, 7, n, vec![1, 2, 3, 0, 4, 5, 6, 255], (2, 1)).unwrap();
+            write_shot(&shots, 7, n, vec![1, 2, 3, 0, 4, 5, 6, 255], (2, 1), &on).unwrap();
         }
-        let (path, bytes) = write_shot(&shots, 7, KEPT + 3, vec![1, 2, 3, 0, 4, 5, 6, 255], (2, 1)).unwrap();
+        let (path, bytes) = write_shot(&shots, 7, KEPT + 3, vec![1, 2, 3, 0, 4, 5, 6, 255], (2, 1), &on).unwrap().unwrap();
         assert_eq!(bytes as u64, path.metadata().unwrap().len());
         assert_eq!(image::open(&path).unwrap().to_rgba8().into_raw(), [3, 2, 1, 255, 6, 5, 4, 255]);
         let count = |dir: &Path| std::fs::read_dir(dir).unwrap().count() as u64;
@@ -149,6 +158,7 @@ mod tests {
         std::fs::write(crops.join("c-999999999-1.png"), "").unwrap();
         prune(data.path(), SystemTime::now() + MAX_AGE + Duration::from_secs(60));
         assert_eq!((count(&shots), count(&crops)), (0, 1), "this process's crop stays");
-        assert!(write_shot(&crop, 1, 1, vec![0; 4], (1, 1)).is_err());
+        assert!(write_shot(&crop, 1, 1, vec![0; 4], (1, 1), &on).is_err());
+        assert!(write_shot(&shots, 8, 1, vec![0; 4], (1, 1), &AtomicBool::new(true)).unwrap().is_none() && !shots.join("8-1.png").exists());
     }
 }

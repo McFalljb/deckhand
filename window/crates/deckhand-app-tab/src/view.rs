@@ -779,6 +779,12 @@ impl AppTabView {
         }
     }
 
+    /// Another link: its core has none of the tab's facts.
+    pub(crate) fn link_up(&mut self, cx: &mut Context<Self>) {
+        self.facts = None;
+        self.turn(cx);
+    }
+
     /// window.tab_facts, when they changed.
     fn send_facts(&mut self, clock: &mut Clock) {
         let ring = self.slot.as_ref().map(|slot| slot.ring());
@@ -1349,4 +1355,54 @@ fn listen(tab: gpui_kit::Entity<AppTabView>, over: Hitbox, window: &mut Window) 
             cx.stop_propagation();
         }
     });
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    use deckhand_surfaces::FrameService;
+    use gpui_kit::{HeadlessAppContext, NoopTextSystem};
+
+    use super::*;
+    use crate::{AppLink, AppTabs, AppTabsOptions};
+
+    struct Link(Rc<RefCell<Vec<Value>>>);
+
+    impl AppLink for Link {
+        fn send(&self, message: String) {
+            self.0.borrow_mut().push(serde_json::from_str(&message).unwrap());
+        }
+        fn frame_service(&self, _: &FrameService) {}
+    }
+
+    // A tab nobody looks at, whose app draws nothing new: only the link is another.
+    #[test]
+    fn a_new_links_core_hears_of_the_ring_of_a_still_hidden_tab() {
+        let _renderer = gpui_kit::platform::current_headless_renderer(); // rings are on its device
+        let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let options = AppTabsOptions { data_dir: dir.path().into(), env: Vec::new(), display: (60, 1.0), pane_size: (320.0, 240.0) };
+        let tabs = cx.update(|cx| cx.new(|cx| AppTabs::new(Link(sent.clone()), options, cx)));
+        cx.update(|cx| {
+            tabs.update(cx, |tabs, cx| {
+                tabs.restore(Launch { tab_id: 5, session: 1, title: "A".into(), argv: vec!["/usr/bin/false".into()], cwd: "/".into(), by_agent: false }, cx);
+                let mut ring = FrameRing::local(5, cx).unwrap();
+                assert!(ring.resize(64, 48, 1.0));
+                tabs.view(5).unwrap().clone().update(cx, |tab, cx| {
+                    tab.slot = Some(SurfaceSlot::new(ring));
+                    tab.turn(cx);
+                });
+            });
+        });
+        let facts = || std::mem::take(&mut *sent.borrow_mut()).into_iter().filter(|m| m["type"] == "window.tab_facts").map(|m| m["facts"].clone()).collect::<Vec<_>>();
+        let first = facts();
+        assert_eq!((first.len(), &first[0]["app"]["has_ring"], &first[0]["app"]["ring_w"], &first[0]["app"]["ring_h"]), (1, &json!(true), &json!(64), &json!(48)));
+        cx.update(|cx| tabs.update(cx, |tabs, cx| tabs.set_display(60, 1.0, cx)));
+        assert!(facts().is_empty(), "it has them");
+        cx.update(|cx| tabs.update(cx, |tabs, cx| tabs.link_up(cx)));
+        assert_eq!(facts(), first);
+    }
 }

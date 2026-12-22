@@ -661,6 +661,43 @@ fn a_refused_popup_closes_and_a_blocked_one_is_told() {
     assert_eq!(blocked(&d), ["https://ad.s/1", "https://ad.s/2"]);
 }
 
+// A popup nobody can be asked about closes at once, and holds no later tab back.
+#[test]
+fn a_popup_while_disconnected_holds_nothing_back() {
+    let mut d = Desk::new(8);
+    d.open(9, "https://a.b");
+    d.update(|t, cx| t.link_lost(cx));
+    let id = popup(&mut d, 9, false);
+    assert!(!d.engine.live(id), "nobody can make its tab");
+    assert_eq!(d.toasts.borrow().len(), 1, "and the user is told");
+    d.update(|t, cx| t.link_up(cx));
+    d.open(10, "https://c.d");
+    assert!(!d.update(|t, _| t.page(10).unwrap().held_back));
+    assert!(d.browser(10).is_some(), "its page loads");
+
+    // one that was asked on a link whose end was not heard of
+    let id = popup(&mut d, 9, false);
+    d.update(|t, cx| t.link_up(cx));
+    assert!(!d.engine.live(id));
+    d.open(11, "https://e.f");
+    assert!(d.browser(11).is_some());
+}
+
+#[test]
+fn the_users_comments_are_their_sessions_whatever_is_on_screen() {
+    let mut d = Desk::new(8);
+    d.session(&[(9, "https://a.b")]);
+    let asked = |d: &mut Desk, caller: &str| d.call(caller, 0, json!({ "browser_comments": {} }));
+    assert_eq!(asked(&mut d, USER)["error"], "session or tab_id is needed", "no session is on screen");
+    // the session's terminal is in front: none of its pages is on screen
+    d.update(|t, _| t.set_current_session(1));
+    let got = asked(&mut d, USER);
+    assert_eq!((&got["ok"], &got["data"]["session"]), (&json!(true), &json!(1)), "{got}");
+    assert_eq!(got["data"]["comments"][0]["text"], "wide");
+    assert_eq!(asked(&mut d, ATLAS)["error"], "session or tab_id is needed", "an agent names it");
+    assert_eq!(asked(&mut d, PI)["data"]["session"], 1, "a pi tab has its own");
+}
+
 // ---- the user's input, bars ----
 
 impl Desk {
@@ -838,6 +875,7 @@ mod window {
         d: Desk,
         window: AnyWindowHandle,
         pane: Entity<Pane>,
+        seq: u64,
         _gpu: MutexGuard<'static, ()>,
     }
 
@@ -864,7 +902,7 @@ mod window {
             let (window, pane) = opened.expect("open_window");
             d.cx.simulate_window_scale_factor_change(window, 1.0);
             d.cx.update_window(window, |_, window, _| window.activate_window()).unwrap();
-            let mut shown = Self { d, window, pane, _gpu: gpu };
+            let mut shown = Self { d, window, pane, seq: 0, _gpu: gpu };
             shown.d.update(|t, cx| t.set_visible(9, true, cx));
             shown.draw();
             shown.shot(); // (a drawn window has the GPU)
@@ -913,6 +951,10 @@ mod window {
         }
 
         fn paint(&mut self) {
+            self.paint_as(1);
+        }
+
+        fn paint_as(&mut self, seq: u64) {
             let slot = self.d.update(|t, _| t.page(9).unwrap().slot.clone()).expect("a slot");
             assert!(slot.ring_mut().resize(1024, 512, 1.0));
             let Acquired::Slot { generation, slot: index, surface, .. } = slot.ring_mut().acquire(900, 368) else { panic!("no slot") };
@@ -924,9 +966,49 @@ mod window {
                 bytes.as_chunks_mut::<4>().0.fill([PAGE[2], PAGE[1], PAGE[0], PAGE[3]]);
                 assert_eq!(s.unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()), 0);
             }
-            assert!(slot.ring_mut().submit(generation, index, 1, 900, 368));
+            assert!(slot.ring_mut().submit(generation, index, seq, 900, 368));
             self.d.say(9, Report::Painted(900, 368));
             self.draw();
+        }
+
+        /// The page's next frame.
+        fn frame(&mut self) {
+            self.seq += 1;
+            self.paint_as(self.seq);
+        }
+
+        /// Our world in the page, which says that `revealed` passwords show; time enough for a shot.
+        fn ready(&mut self, revealed: &Rc<Cell<i32>>) {
+            let shows = revealed.clone();
+            *self.d.engine.answers.borrow_mut() = Some(Box::new(move |e| if e.contains(r#""op":"revealed""#) { json!({ "revealed": shows.get() }) } else { Value::Null }));
+            self.frame();
+            self.d.document(9, json!({ "id": "F", "url": "https://a.b/x" }));
+            self.wait(1000);
+        }
+
+        fn wait(&mut self, ms: u64) {
+            self.d.cx.advance_clock(Duration::from_millis(ms));
+            self.d.settle();
+        }
+
+        fn shoot(&mut self, request_id: u64) {
+            let answer = self.d.call(ATLAS, request_id, json!({ "browser_screenshot": { "tab_id": 9 } }));
+            assert_eq!(answer["pending"], true, "{answer}");
+        }
+
+        fn pngs(&self) -> Vec<PathBuf> {
+            std::fs::read_dir(self.d.dir.path().join("data/apps/shots")).into_iter().flatten().flatten().map(|e| e.path()).collect()
+        }
+
+        /// What is written on screen, by where.
+        fn texts(&mut self) -> Vec<gpui_kit::base::test_support::TextSnapshot> {
+            self.draw();
+            let all = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                window.refresh(); // (what is not painted again is not told again)
+                window.draw(cx).clear(cx);
+                gpui_kit::base::test_support::texts(window)
+            };
+            self.d.cx.update_window(self.window, |_, window, cx| all(window, cx)).unwrap()
         }
 
         fn commands(&self) -> Vec<Value> {
@@ -1011,5 +1093,191 @@ mod window {
         s.click(point(px(450.0), px(350.0)));
         s.keys("a");
         assert!(s.d.log().is_empty());
+    }
+
+    // A picture is of the page that was looked at, and it is looked at again once its frame is there.
+    #[test]
+    fn a_shot_is_checked_with_the_frame_it_gives() {
+        let revealed = Rc::new(Cell::new(0));
+        let mut s = Shown::new(false);
+        s.ready(&revealed);
+        s.shoot(5);
+        assert!(s.d.ended(5).is_none() && s.pngs().is_empty(), "it waits for a frame");
+        s.frame();
+        let end = s.d.ended(5).expect("a picture")["result"].clone();
+        assert_eq!((&end["ok"], &end["data"]["w"], &end["data"]["on_screen"]), (&json!(true), &json!(900), &json!(true)), "{end}");
+        let path = PathBuf::from(end["data"]["path"].as_str().unwrap());
+        assert_eq!(image::open(&path).unwrap().to_rgba8().get_pixel(3, 3).0, PAGE);
+
+        // the password is shown after the page was looked at, before its frame came
+        s.shoot(6);
+        revealed.set(1);
+        s.frame();
+        let end = s.d.ended(6).expect("refused")["result"].clone();
+        assert_eq!(end["data"]["code"], "sensitive_visible", "{end}");
+        assert_eq!(s.pngs(), [path], "the frame went nowhere");
+    }
+
+    #[test]
+    fn a_shot_starts_again_on_the_page_it_was_led_to() {
+        let revealed = Rc::new(Cell::new(0));
+        let mut s = Shown::new(false);
+        s.ready(&revealed);
+        // another document comes while it waits for a frame: a login, with its password shown
+        s.shoot(5);
+        revealed.set(1);
+        s.d.document(9, json!({ "id": "F", "url": "https://a.b/login" }));
+        s.frame();
+        assert!(s.d.ended(5).is_none() && s.pngs().is_empty(), "this frame may be of either document");
+        s.wait(700);
+        s.frame();
+        assert_eq!(s.d.ended(5).expect("refused")["result"]["data"]["code"], "sensitive_visible");
+
+        // a navigation makes it look again before any frame; a page with nothing to hide is shot
+        revealed.set(0);
+        s.shoot(6);
+        revealed.set(1);
+        s.d.say(9, Report::Navigated);
+        assert_eq!(s.d.ended(6).expect("refused")["result"]["data"]["code"], "sensitive_visible");
+        revealed.set(0);
+        s.shoot(8);
+        s.d.say(9, Report::Navigated);
+        s.frame();
+        assert_eq!(s.d.ended(8).expect("a picture")["result"]["ok"], true);
+        assert_eq!(s.pngs().len(), 1);
+
+        // a page that does not answer once its frame is there gives none
+        s.shoot(7);
+        *s.d.engine.answers.borrow_mut() = None;
+        s.frame();
+        assert!(s.d.ended(7).is_none());
+        s.wait(5100);
+        assert_eq!(s.d.ended(7).expect("late")["result"]["data"]["code"], "timeout");
+        assert_eq!(s.pngs().len(), 1);
+    }
+
+    // One called off while its file is written leaves none and is answered once; its place is taken
+    // until its worker is done.
+    #[test]
+    fn a_shot_that_is_called_off_leaves_no_file_and_no_answer() {
+        const FOUR: std::ops::Range<u64> = 10..14;
+        let revealed = Rc::new(Cell::new(0));
+        let mut s = Shown::new(false);
+        s.ready(&revealed);
+        type Ends = fn(&mut BrowserTabs, &mut gpui_kit::Context<BrowserTabs>);
+        fn run(t: &mut BrowserTabs, cx: &mut gpui_kit::Context<BrowserTabs>, command: Value) {
+            let call = json!({ "v": 1, "type": "tab_host.call", "id": "e", "request_id": 0, "tab_id": 0, "caller": { "kind": "window" }, "command": command });
+            assert!(t.message(&CoreMsg::parse(&call.to_string()).unwrap(), cx));
+        }
+        let ends: [(Option<&str>, Ends); 6] = [
+            (Some("stopped"), |t, cx| run(t, cx, json!({ "browser_agent_stop": { "tab_id": 9 } }))),
+            (Some("user_has_control"), |t, cx| {
+                run(t, cx, json!({ "browser_agent_take_over": { "tab_id": 9, "on": true } }));
+                run(t, cx, json!({ "browser_agent_take_over": { "tab_id": 9, "on": false } }));
+            }),
+            (Some("cancelled"), |t, cx| FOUR.for_each(|id| run(t, cx, json!({ "request_cancel": { "request_id": id } })))),
+            (None, |t, cx| t.link_lost(cx)),
+            (None, |t, cx| t.link_up(cx)), // the lost one was not heard of
+            (Some("tab_gone"), |t, cx| t.close(9, cx)),
+        ];
+        for (code, end) in ends {
+            s.d.sent.borrow_mut().clear();
+            FOUR.for_each(|id| s.shoot(id));
+            let answers = s.d.engine.answers.take(); // the page looks again, and is slow to say
+            s.frame();
+            *s.d.engine.answers.borrow_mut() = answers;
+            let tabs = s.d.tabs.clone();
+            // (the workers run only once everything here is done)
+            s.d.cx.update(|cx| {
+                tabs.update(cx, |t, cx| {
+                    let nothing = json!({ "result": { "value": r#"{"revealed":0}"# } }).to_string();
+                    t.with(9, cx, |p, step| {
+                        (1..1000).for_each(|call| {
+                            p.reported(Report::Devtools { call, ok: true, method: String::new(), json: nothing.clone() }, step);
+                        })
+                    });
+                    t.turn(cx);
+                    assert_eq!(t.writing(), 4, "{code:?}: all being written");
+                    end(t, cx);
+                    assert_eq!(t.writing(), 4, "{code:?}: called off, but their workers are not done");
+                    assert_eq!(t.with(9, cx, |_, step| step.pictures).unwrap_or(0), 0, "no more until then");
+                })
+            });
+            s.d.settle();
+            assert_eq!(s.d.update(|t, _| t.writing()), 0);
+            assert_eq!(s.pngs(), Vec::<PathBuf>::new(), "{code:?}");
+            for id in FOUR {
+                assert_eq!(s.d.ended(id).map(|e| e["result"]["data"]["code"].clone()), code.map(|c| json!(c)), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_upload_shows_every_path_it_asks_for() {
+        let mut s = Shown::new(false);
+        let home = s.d.dir.path().canonicalize().unwrap();
+        s.d.update(|t, _| t.places_mut().home = home.clone());
+        let deep = home.join(["a-folder-with-a-rather-long-name"; 6].join("/"));
+        std::fs::create_dir_all(&deep).unwrap();
+        let files = [deep.join("report.txt"), home.join("id_rsa_backup"), home.join("a\u{202e}txt.exe")];
+        files.iter().for_each(|f| std::fs::write(f, "x").unwrap());
+        s.d.document(9, json!({ "id": "F", "url": "https://a.b/x" }));
+        *s.d.engine.answers.borrow_mut() = Some(Box::new(|_| json!({ "x": 10, "y": 20, "hit": {}, "multiple": true })));
+        let answer = s.d.call(ATLAS, 5, json!({ "browser_upload": { "tab_id": 9, "selector": "input", "paths": files } }));
+        assert_eq!(answer["pending"], true, "{answer}");
+
+        let texts = s.texts();
+        let shown = |path: &str| texts.iter().find(|t| t.text() == path).unwrap_or_else(|| panic!("{path} is not on screen: {:?}", texts.iter().map(|t| t.text().to_string()).collect::<Vec<_>>()));
+        let rows = [shown(files[0].to_str().unwrap()), shown(files[1].to_str().unwrap()), shown(&home.join("a\\u{202e}txt.exe").to_string_lossy())];
+        assert!(rows.iter().all(|r| r.visible() && r.bounds().right() <= px(900.0)));
+        let height = |i: usize| f32::from(rows[i].bounds().size.height);
+        assert!(height(0) >= 2.0 * height(1), "the long one goes on, on the next line: {} {}", height(0), height(1));
+        assert!(rows[0].bounds().bottom() <= rows[1].bounds().top() && rows[1].bounds().bottom() <= rows[2].bounds().top(), "each on its own");
+    }
+
+    // While one of the tab's own menus is open the page hears nothing, nor of the click that closes it.
+    #[test]
+    fn an_open_menu_keeps_the_pointer_from_the_page() {
+        for own_menu in [true, false] {
+            let mut s = Shown::new(false);
+            s.paint();
+            let (inside, outside) = (point(px(100.0), px(300.0)), point(px(100.0), px(10.0)));
+            s.send(PlatformInput::MouseMove(MouseMoveEvent { position: inside, ..Default::default() }));
+            if own_menu {
+                let more = point(px(900.0 - 24.0), px(16.0));
+                let button = MouseButton::Left;
+                s.send(PlatformInput::MouseDown(MouseDownEvent { button, position: more, click_count: 1, ..Default::default() }));
+                s.send(PlatformInput::MouseUp(MouseUpEvent { button, position: more, click_count: 1, ..Default::default() }));
+            } else {
+                s.d.say(9, Report::ContextMenu { flags: 0, edit: 0, link: String::new() });
+                s.draw();
+            }
+            assert!(s.d.update(|t, _| t.page(9).unwrap().menu_open), "own menu: {own_menu}");
+            let input = |log: Vec<String>| log.into_iter().filter(|l| ["down", "up", "move", "wheel", "key"].iter().any(|k| l.starts_with(k))).collect::<Vec<_>>();
+            s.d.log();
+            s.send(PlatformInput::Scroll(ScrollEvent { position: inside, delta: ScrollDelta::Lines(point(0.0, -1.0)), ..Default::default() }));
+            for position in [inside, outside, inside] {
+                s.send(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+            }
+            s.send(PlatformInput::MouseExited(gpui_kit::MouseExitEvent { position: outside, ..Default::default() }));
+            // whatever a window's hit test misses is refused by the page itself
+            s.d.with(9, |p, step| {
+                p.wheel((0, 9), Modifiers::default(), step);
+                p.mouse_move(Modifiers::default(), step);
+                p.mouse_leave(step);
+                p.mouse_down(0, 1, Modifiers::default(), step);
+            });
+            assert_eq!(input(s.d.log()), [""; 0], "own menu: {own_menu}");
+            let (button, position) = (MouseButton::Left, point(px(500.0), px(350.0))); // (the page's menu is at `inside`)
+            s.send(PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }));
+            s.send(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }));
+            assert_eq!(input(s.d.log()), [""; 0], "the click that closed it, own menu: {own_menu}");
+            assert!(!s.d.update(|t, _| t.page(9).unwrap().menu_open), "it closed");
+            // and the page has the pointer and the keyboard again
+            s.click(inside);
+            s.keys("a");
+            let log = input(s.d.log());
+            assert!(log.iter().any(|l| l.starts_with("down 0")) && log.contains(&"key 3 0 97".into()), "{log:?}");
+        }
     }
 }

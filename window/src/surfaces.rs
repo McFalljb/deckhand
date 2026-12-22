@@ -10,7 +10,7 @@
 
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -22,17 +22,19 @@ use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, SyncEvent};
 use deckhand_editor::image_view::ImageView;
-use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownView};
+use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_kit::ThemeAppearance;
 use deckhand_surfaces::FrameService;
 use deckhand_terminal::{LinkTarget, Look, Outgoing, StreamState, TermPalette, TerminalEvent, TerminalOptions, TerminalView, grid::Metrics};
-use deckhand_wire::facts::WindowFacts;
+use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
 use deckhand_wire::request::{WindowOp, WindowReply, WindowRequest};
 use deckhand_wire::result::CommandResult;
 use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
+use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
+use gpui_kit::component::input::{Rope, RopeExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window, px};
+use gpui_kit::{AnyView, AnyWindowHandle, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, Window, px};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
@@ -217,6 +219,8 @@ struct KindRow {
     opened_by_name: String,
     argv: Vec<String>,
     cwd: String,
+    /// a Markdown tab shows its source
+    source: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -348,7 +352,184 @@ struct Mounted {
     path: String,
     view: FileView,
     /// an image has none
-    doc: Option<(Entity<Document>, Subscription)>,
+    doc: Option<(Entity<Document>, Vec<Subscription>)>,
+    wrap: bool,
+    /// a Markdown tab's view, as the core has it or is being told
+    source: bool,
+    outline: Outline,
+    outlining: Option<Task<()>>,
+    /// window.tab_facts as this link's core has them
+    told: Option<TabFacts>,
+    unsaved: Unsaved,
+}
+
+/// Whether this link's core has read that an editor tab's text is not saved. It asks the user before
+/// it closes such a tab: only then is a close their word to lose the text. (A Markdown tab it never
+/// asks about.)
+#[derive(Debug, PartialEq)]
+enum Unsaved {
+    Unknown,
+    /// told, and asked something right after: this command's answer says it has read both
+    Told(String),
+    Known,
+}
+
+/// A command about a file's tab that is answered once its text is there, or is what was asked for.
+struct Call {
+    id: String,
+    tab_id: u64,
+    name: String,
+    args: Value,
+    /// The document does it now; false: it waits for the document to open.
+    doing: bool,
+}
+
+/// What the core asks of a Markdown document: its links and headings, and the line each block of
+/// the preview starts at.
+#[derive(Default)]
+struct Outline {
+    of: Rope,
+    links: Vec<String>,
+    headings: i64,
+    blocks: Vec<i64>,
+}
+
+impl Outline {
+    fn of(text: Rope) -> Self {
+        let mut this = Self::default();
+        let blocks = parse_markdown(&text.to_string(), Arc::default()).unwrap_or_default();
+        let mut named = HashMap::new();
+        definitions(&blocks, &mut named);
+        for block in &blocks {
+            this.add(block, &named);
+            this.blocks.push(block.span().map_or(1, |s| text.offset_to_point(s.start).row as i64 + 1));
+        }
+        this.of = text;
+        this
+    }
+
+    fn add(&mut self, block: &BlockNode, named: &HashMap<String, String>) {
+        match block {
+            BlockNode::Heading { children, .. } => {
+                self.headings += 1;
+                self.add_links(children, named);
+            }
+            BlockNode::Paragraph(p) => self.add_links(p, named),
+            BlockNode::Table(t) => t.rows().flatten().for_each(|cell| self.add_links(cell, named)),
+            _ => inside(block).iter().for_each(|b| self.add(b, named)),
+        }
+    }
+
+    fn add_links(&mut self, text: &Paragraph, named: &HashMap<String, String>) {
+        let mut last: Option<&LinkMark> = None;
+        for node in text.children() {
+            for link in node.mark_runs().iter().map(|(_, m)| m.link.as_ref()).chain(node.as_image().map(|i| i.link.as_ref())) {
+                // (one link's text in two styles is two runs)
+                if let Some(link) = link.filter(|l| Some(*l) != last) {
+                    let url = link.identifier.as_ref().and_then(|id| named.get(id.as_ref())).map_or(link.url.as_ref(), String::as_str);
+                    self.links.push(url.into());
+                }
+                last = link;
+            }
+        }
+    }
+}
+
+fn inside(block: &BlockNode) -> &[BlockNode] {
+    match block {
+        BlockNode::Root { children, .. } | BlockNode::Blockquote { children, .. } | BlockNode::Surface { children, .. } | BlockNode::List { children, .. } | BlockNode::ListItem { children, .. } => {
+            children
+        }
+        _ => &[],
+    }
+}
+
+/// `[name]: url`, wherever it is; the first of a name counts.
+fn definitions(blocks: &[BlockNode], named: &mut HashMap<String, String>) {
+    for block in blocks {
+        if let BlockNode::Definition { identifier, url, .. } = block {
+            named.entry(identifier.to_string()).or_insert_with(|| url.to_string());
+        }
+        definitions(inside(block), named);
+    }
+}
+
+/// `https` of `https://…`; None: a path (as md_follow reads one).
+fn scheme(url: &str) -> Option<String> {
+    let (scheme, _) = url.split_once(':')?;
+    let is_one = scheme.len() > 1 && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    is_one.then(|| scheme.to_ascii_lowercase())
+}
+
+fn percent_decode(s: &str) -> String {
+    let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16));
+    let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
+    while i < b.len() {
+        match (b[i], hex(b.get(i + 1)), hex(b.get(i + 2))) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The file a document's link names, and the `#section` in it.
+fn linked_file(document: &str, url: &str) -> (PathBuf, String) {
+    let (path, anchor) = url.split_once('#').unwrap_or((url, ""));
+    let path = percent_decode(path.split('?').next().unwrap_or_default());
+    let mut file = PathBuf::new();
+    for part in Path::new(document).parent().unwrap_or(Path::new("/")).join(&path).components() {
+        match part {
+            Component::ParentDir => drop(file.pop()),
+            Component::CurDir => {}
+            part => file.push(part),
+        }
+    }
+    (file, percent_decode(anchor))
+}
+
+fn ok_with(data: Value) -> CommandResult {
+    CommandResult { data: serde_json::value::to_raw_value(&data).ok(), ..CommandResult::ok() }
+}
+
+impl FileView {
+    fn code(&self, cx: &App) -> Option<Entity<CodeEditorView>> {
+        match self {
+            FileView::Editor(view) => Some(view.clone()),
+            FileView::Markdown(view) => Some(view.read(cx).source().clone()),
+            FileView::Image(_) | FileView::Compare(..) => None,
+        }
+    }
+}
+
+/// The preview's line at its top.
+fn preview_line(view: &MarkdownView, outline: &Outline, cx: &App) -> i64 {
+    let top = view.preview().read(cx).list_state().logical_scroll_top().item_ix;
+    outline.blocks.get(top).or(outline.blocks.last()).copied().unwrap_or(1)
+}
+
+/// Scrolls the preview to what the source shows from this line (1-based) on.
+fn show_line(view: &MarkdownView, line: usize, cx: &mut App) {
+    view.preview().clone().update(cx, |p, cx| {
+        let text = p.rendered_text();
+        let mut at = 0;
+        for (row, line_text) in text.source().split_inclusive('\n').enumerate() {
+            let range = at..at + line_text.len();
+            at = range.end;
+            if row + 1 >= line
+                && let Some(shown) = text.range_for_source(range)
+            {
+                let _ = p.reveal_range(shown, cx);
+                return;
+            }
+        }
+    });
 }
 
 /// Where a file is to be shown, until its text is there.
@@ -430,6 +611,10 @@ pub struct Surfaces {
     comparing: HashSet<u64>,
     app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
+    /// the core's commands that are not answered yet
+    calls: Vec<Call>,
+    /// where the tabs are mounted
+    window: Option<AnyWindowHandle>,
     visible: HashSet<u64>,
     state: Replica,
     /// the tabs State last listed: one that is no longer there closed
@@ -476,6 +661,8 @@ impl Surfaces {
             comparing: HashSet::new(),
             app_events: HashMap::new(),
             goto: HashMap::new(),
+            calls: Vec::new(),
+            window: None,
             visible: HashSet::new(),
             state: Replica::default(),
             listed: BTreeSet::new(),
@@ -503,8 +690,9 @@ impl Surfaces {
         self.on_link_lost(cx); // the old one's end may not have been heard of
         self.online = true;
         self.link.send(&out::state_subscribe());
-        self.docs.update(cx, |d, cx| d.link_up(same_core, cx));
+        self.docs.update(cx, |d, cx| d.link_up(same_core, cx)); // (every document changes: its tabs' facts go out)
         self.browsers.update(cx, |b, cx| b.link_up(cx));
+        self.apps.update(cx, |a, cx| a.link_up(cx));
         for terminal in self.terminals.values() {
             terminal.update(cx, |t, cx| t.connected(cx));
         }
@@ -515,6 +703,10 @@ impl Surfaces {
         if !std::mem::take(&mut self.online) {
             return;
         }
+        self.calls.clear(); // nobody waits for them
+        for file in self.files.values_mut() {
+            (file.told, file.unsaved) = (None, Unsaved::Unknown);
+        }
         self.docs.update(cx, |d, cx| d.link_lost(cx));
         self.browsers.update(cx, |b, cx| b.link_lost(cx));
         for terminal in self.terminals.values() {
@@ -522,11 +714,12 @@ impl Surfaces {
         }
     }
 
-    /// The user's command (a click on a surface). A refusal is a toast.
-    fn command(&mut self, command: Value) {
+    /// The user's command (a click on a surface). A refusal is a toast. Its message's id.
+    fn command(&mut self, command: Value) -> String {
         let id = format!("{ID_PREFIX}{}", self.next_command);
         self.next_command += 1;
         self.link.send(&out::command(&id, &command.to_string(), true, ""));
+        id
     }
 
     /// A frame of a terminal's channel. False: nobody's (its view just went).
@@ -552,7 +745,9 @@ impl Surfaces {
                 true
             }
             CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } if id.starts_with(ID_PREFIX) => {
-                if !result.ok && result.needs_confirmation.is_none() {
+                if let Some(file) = self.files.values_mut().find(|f| f.unsaved == Unsaved::Told(id.clone())) {
+                    file.unsaved = Unsaved::Known;
+                } else if !result.ok && result.needs_confirmation.is_none() {
                     cx.emit(SurfacesEvent::Toast(result.error.clone()));
                 }
                 true
@@ -561,9 +756,11 @@ impl Surfaces {
                 self.docs.update(cx, |d, cx| d.on_result(id, result, cx)) || self.apps.update(cx, |a, cx| a.message(msg, cx)) || self.browsers.update(cx, |b, cx| b.message(msg, cx))
             }
             CoreMsg::TabHostCall { id, tab_id, command, .. } => {
-                if !self.apps.update(cx, |a, cx| a.message(msg, cx)) && !self.browsers.update(cx, |b, cx| b.message(msg, cx)) {
-                    let (result, changed) = self.tab_host(*tab_id, command, cx);
-                    self.link.send(&out::tab_host_finished(id, &result, changed, false, 0));
+                if !self.apps.update(cx, |a, cx| a.message(msg, cx))
+                    && !self.browsers.update(cx, |b, cx| b.message(msg, cx))
+                    && let Some((result, changed)) = self.tab_host(id, *tab_id, command, cx)
+                {
+                    self.answer(id, &result, changed);
                 }
                 true
             }
@@ -605,16 +802,26 @@ impl Surfaces {
         }
     }
 
-    /// The files' part of a tab host call. Every call is answered: the core waits for it.
-    fn tab_host(&mut self, new_tab: u64, command: &Value, cx: &mut Context<Self>) -> (CommandResult, bool) {
+    fn answer(&self, id: &str, result: &CommandResult, changed: bool) {
+        self.link.send(&out::tab_host_finished(id, result, changed, false, 0));
+    }
+
+    /// The files' part of a tab host call. Every call is answered: the core waits for it. None: later
+    /// ([`Self::run`]).
+    fn tab_host(&mut self, id: &str, new_tab: u64, command: &Value, cx: &mut Context<Self>) -> Option<(CommandResult, bool)> {
         let Some((name, args)) = command.as_object().filter(|c| c.len() == 1).and_then(|c| c.iter().next()) else {
-            return (CommandResult::fail("the window cannot read the call"), false);
+            return Some((CommandResult::fail("the window cannot read the call"), false));
         };
+        if ["save_file", "reload_file", "keep_buffer", "editor_state", "set_wrap", "markdown_set_view", "markdown_scroll", "markdown_follow"].contains(&name.as_str()) {
+            let tab_id = args["tab_id"].as_u64().unwrap_or(0);
+            self.run_soon(Call { id: id.into(), tab_id, name: name.clone(), args: args.clone(), doing: false }, cx);
+            return None;
+        }
         let number = |k: &str| args[k].as_u64().unwrap_or(0);
         let text = |k: &str| args[k].as_str().unwrap_or_default().to_string();
         let goto = Goto { line: number("line") as usize, column: number("col") as usize, anchor: text("anchor") };
         let opened = || (CommandResult { created_id: new_tab, ..CommandResult::ok() }, true);
-        match name.as_str() {
+        Some(match name.as_str() {
             "open_file" | "markdown_open" if new_tab == 0 => (CommandResult::fail("no tab for the file"), false),
             // its view is made when the tab is mounted
             "open_file" | "markdown_open" => {
@@ -625,10 +832,6 @@ impl Surfaces {
             "diff_file" => {
                 self.compare(new_tab, cx); // one that is there: again
                 opened()
-            }
-            "markdown_scroll" if !goto.anchor.is_empty() => {
-                self.go_to(number("tab_id"), goto, cx);
-                (CommandResult::ok(), false)
             }
             "goto_line" if goto.line == 0 => (CommandResult::fail("line starts at 1"), false),
             "goto_line" => {
@@ -646,7 +849,258 @@ impl Surfaces {
             }
             "request_cancel" => (CommandResult::fail("no running request with that id"), false),
             _ => (CommandResult::fail(format!("this window cannot do that yet: {name}")), false),
+        })
+    }
+
+    // ---- commands about a file's tab ----
+
+    /// The views need the window, and it may be in the middle of an update.
+    fn run_soon(&self, call: Call, cx: &mut Context<Self>) {
+        let (this, window) = (cx.weak_entity(), self.window);
+        cx.defer(move |cx| {
+            let id = call.id.clone();
+            let ran = window.is_some_and(|w| w.update(cx, |_, window, cx| this.update(cx, |this, cx| this.run(call, window, cx))).is_ok());
+            if !ran {
+                let _ = this.update(cx, |this, _| this.answer(&id, &CommandResult::fail("the window shows no tabs yet"), false));
+            }
+        });
+    }
+
+    fn run(&mut self, mut call: Call, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.online {
+            return;
         }
+        match self.file_command(&call, window, cx) {
+            Some((result, changed)) => self.answer(&call.id, &result, changed),
+            None => {
+                call.doing = self.files.get(&call.tab_id).and_then(|m| m.doc.as_ref()).is_some_and(|(doc, _)| doc.read(cx).sync().is_open());
+                self.calls.push(call);
+            }
+        }
+    }
+
+    /// The answer to a command about a file's tab, on screen or not (editor_apply, markdown_apply; the
+    /// core checked the caller and the tab). None: once its document is open, or has done it.
+    fn file_command(&mut self, call: &Call, window: &mut Window, cx: &mut Context<Self>) -> Option<(CommandResult, bool)> {
+        let fail = |why: &str| Some((CommandResult::fail(why), false));
+        let done = |changed: bool| Some((CommandResult::ok(), changed));
+        let (tab_id, args) = (call.tab_id, &call.args);
+        let _ = self.mount(tab_id, window, cx);
+        let Some(Mounted { path, view, doc, wrap, .. }) = self.files.get_mut(&tab_id) else { return fail("no such editor tab") };
+        let (path, view) = (path.clone(), view.clone());
+        let (Some(code), Some((doc, _))) = (view.code(cx), doc) else {
+            return match (call.name.as_str(), &view) {
+                ("editor_state", FileView::Compare(diff, against)) => {
+                    let text: String = diff.read(cx).hunks().iter().map(|h| h.patch.as_str()).collect();
+                    let (view, lines) = (format!("diff_{against}"), text.lines().count());
+                    Some((ok_with(json!({ "tab_id": tab_id, "path": path, "view": view, "dirty": false, "language": "diff", "lines": lines, "bytes": text.len() })), false))
+                }
+                ("editor_state", _) => Some((ok_with(json!({ "tab_id": tab_id, "path": path, "view": "file", "dirty": false })), false)),
+                ("save_file", FileView::Compare(..)) => fail("a diff view cannot be saved"),
+                ("reload_file", _) => fail("nothing to reload"),
+                _ => fail("not a text file's tab"),
+            };
+        };
+        let doc = doc.clone();
+        if call.name == "set_wrap" {
+            *wrap = args["on"] == true;
+            let on = *wrap;
+            code.read(cx).editor().clone().update(cx, |e, cx| e.set_soft_wrap(on, window, cx));
+            return done(false);
+        }
+        let (refused, open, conflict) = {
+            let sync = doc.read(cx).sync();
+            (sync.refused().map(str::to_owned), sync.is_open(), sync.conflict())
+        };
+        if !open && refused.is_none() {
+            return None;
+        }
+        match (call.name.as_str(), view) {
+            ("editor_state", _) => Some((ok_with(self.editor_state(tab_id, &code, cx)), false)),
+            ("reload_file", _) if refused.is_some() => fail("nothing to reload"),
+            (_, _) if refused.is_some() => fail(&refused.unwrap_or_default()),
+            ("save_file", _) if conflict => fail("the file changed on disk: reload_file or keep_buffer first"),
+            ("save_file", _) if code.read(cx).editor().read(cx).is_composing() => fail("not saved: an input method is composing in the tab"),
+            ("save_file", _) => {
+                code.update(cx, |e, cx| e.save(window, cx));
+                None
+            }
+            ("reload_file", _) => {
+                doc.update(cx, |d, cx| d.act(cx, |s| s.reload()));
+                None
+            }
+            ("keep_buffer", _) if !conflict => done(false),
+            ("keep_buffer", _) => {
+                doc.update(cx, |d, cx| d.act(cx, |s| s.keep_mine()));
+                None
+            }
+            ("markdown_set_view", FileView::Markdown(_)) => {
+                self.show_source(tab_id, args["source"] == true, window, cx);
+                done(true)
+            }
+            ("markdown_scroll", FileView::Markdown(view)) => {
+                let anchor = args["anchor"].as_str().unwrap_or_default();
+                match (anchor.strip_prefix('#').unwrap_or(anchor), args["line"].as_u64().unwrap_or(0)) {
+                    ("", 0) => fail("anchor or line is needed"),
+                    ("", line) => {
+                        view.update(cx, |v, cx| show_line(v, line as usize, cx));
+                        done(false)
+                    }
+                    (anchor, _) if view.update(cx, |v, cx| v.scroll_to_heading(anchor, cx)) => done(false),
+                    _ => fail("no such heading"),
+                }
+            }
+            ("markdown_follow", FileView::Markdown(view)) => {
+                let text = doc.read(cx).sync().text().clone();
+                Some((follow(&view, &path, text, args["url"].as_str().unwrap_or_default(), cx), false))
+            }
+            _ => fail("no such Markdown tab"),
+        }
+    }
+
+    /// editor_state's data (docs/PROTOCOL.md). No `git`: nothing here reads HEAD yet.
+    fn editor_state(&self, tab_id: u64, code: &Entity<CodeEditorView>, cx: &App) -> Value {
+        const TEXT_MAX: usize = 64 * 1024;
+        let wrap = self.files.get(&tab_id).is_some_and(|m| m.wrap);
+        let (view, editor) = (code.read(cx), code.read(cx).editor().read(cx));
+        let (sync, text) = (view.document().read(cx).sync(), editor.text());
+        let place = |at: usize| {
+            let at = text.offset_to_position(at);
+            json!({ "line": at.line + 1, "col": at.character + 1 })
+        };
+        let (line, col) = view.cursor(cx);
+        let chosen = editor.selected_range();
+        let selection = (!chosen.is_empty()).then(|| {
+            let mut shown = text.slice(chosen.clone()).to_string();
+            shown.truncate(shown.floor_char_boundary(TEXT_MAX));
+            json!({ "from": place(chosen.start), "to": place(chosen.end), "bytes": chosen.len(), "text": shown })
+        });
+        let (tabs, lines) = (editor.indent_tab_size(), text.lines_len());
+        let rows = editor.visible_row_range().unwrap_or(0..0);
+        let language = Some(editor.language_name().to_string()).filter(|l| !l.is_empty() && l != "text").unwrap_or_else(|| "plain".into());
+        let mut state = json!({
+            "tab_id": tab_id,
+            "path": sync.path(),
+            "view": "file",
+            "dirty": sync.dirty(),
+            "language": language,
+            "lines": lines,
+            "bytes": text.len(),
+            "eol": if sync.eol() == "\r\n" { "crlf" } else { "lf" },
+            "indent": if tabs.hard_tabs { "tabs".into() } else { format!("spaces:{}", tabs.tab_size) },
+            "cursor": { "line": line, "col": col },
+            "selection": selection,
+            "disk": if sync.missing() { "missing" } else if sync.conflict() { "changed" } else { "same" },
+            "wrap": wrap,
+            "visible": { "from": rows.start + 1, "to": rows.end.min(lines) },
+        });
+        if let Some(why) = sync.refused() {
+            state["refused"] = why.into();
+        }
+        state
+    }
+
+    /// Shows a Markdown tab's source or its preview, at the same place; the keyboard stays where it is.
+    fn show_source(&mut self, tab_id: u64, source: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Mounted { view: FileView::Markdown(view), doc: Some((doc, _)), source: known, .. }) = self.files.get_mut(&tab_id) else { return };
+        *known = source;
+        let (view, text) = (view.clone(), doc.read(cx).sync().text().clone());
+        let mode = if source { MarkdownMode::Source } else { MarkdownMode::Preview };
+        if view.read(cx).mode() == mode {
+            return;
+        }
+        let (code, focused) = (view.read(cx).source().clone(), window.focused(cx));
+        let ours = view.focus_handle(cx).contains_focused(window, cx);
+        if source {
+            let line = preview_line(view.read(cx), &Outline::of(text), cx);
+            code.update(cx, |e, cx| e.go_to(line as usize, 1, cx));
+        }
+        view.update(cx, |v, cx| v.set_mode(mode, window, cx));
+        if !source {
+            let line = code.read(cx).editor().read(cx).visible_row_range().map_or(code.read(cx).cursor(cx).0, |rows| rows.start + 1);
+            view.update(cx, |v, cx| show_line(v, line, cx));
+        }
+        match focused {
+            _ if ours => {}
+            Some(focused) => window.focus(&focused, cx),
+            None => window.blur(cx),
+        }
+    }
+
+    /// The tab's document changed in some way: its facts, and the commands that waited for it.
+    fn doc_changed(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        self.tell(tab_id, cx);
+        self.outline(tab_id, cx);
+        let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
+        let (open, settled) = {
+            let sync = doc.read(cx).sync();
+            (sync.is_open() || sync.refused().is_some(), sync.settled())
+        };
+        for call in self.calls.extract_if(.., |c| c.tab_id == tab_id && if c.doing { settled } else { open }).collect::<Vec<_>>() {
+            if call.doing {
+                self.answer(&call.id, &CommandResult::ok(), true);
+            } else {
+                self.run_soon(call, cx);
+            }
+        }
+    }
+
+    /// What the document was doing for these commands came to nothing.
+    fn calls_failed(&mut self, tab_id: u64, why: &str) {
+        for call in self.calls.extract_if(.., |c| c.tab_id == tab_id && c.doing).collect::<Vec<_>>() {
+            self.answer(&call.id, &CommandResult::fail(why), false);
+        }
+    }
+
+    // ---- window.tab_facts of the files ----
+
+    /// Tells the core what it does not have of a file's tab. An editor's text that is not saved: the
+    /// tab is no preview any more, which another file would replace, and the answer to that says the
+    /// core knows ([`Unsaved`]).
+    fn tell(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get_mut(&tab_id).filter(|_| self.online) else { return };
+        let Some((doc, _)) = &file.doc else { return };
+        let (md, editor) = match &file.view {
+            FileView::Editor(_) => (None, true),
+            // (the preview has no find bar)
+            FileView::Markdown(view) => {
+                let o = &file.outline;
+                (doc.read(cx).sync().is_open().then(|| MdFacts { line: preview_line(view.read(cx), o, cx), links: o.links.len() as i64, headings: o.headings, matches: -1 }), false)
+            }
+            FileView::Image(_) | FileView::Compare(..) => return,
+        };
+        let facts = TabFacts { dirty: doc.read(cx).sync().dirty(), md, ..Default::default() };
+        if file.told.as_ref() == Some(&facts) || !self.link.send(&out::tab_facts(tab_id, Some(&facts))) {
+            return;
+        }
+        let (dirty, was) = (facts.dirty, file.told.replace(facts).is_some_and(|f| f.dirty));
+        if dirty != was && editor {
+            let unsaved = if dirty { Unsaved::Told(self.command(json!({ "type": "keep_tab", "tab_id": tab_id }))) } else { Unsaved::Unknown };
+            if let Some(file) = self.files.get_mut(&tab_id) {
+                file.unsaved = unsaved;
+            }
+        }
+    }
+
+    /// Reads a Markdown tab's text again, off the main thread.
+    fn outline(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get_mut(&tab_id).filter(|f| matches!(f.view, FileView::Markdown(_))) else { return };
+        let Some((doc, _)) = &file.doc else { return };
+        let text = doc.read(cx).sync().text().clone();
+        if text == file.outline.of {
+            file.outlining = None;
+            return;
+        }
+        let read = cx.background_spawn(async move { Outline::of(text) });
+        file.outlining = Some(cx.spawn(async move |this, cx| {
+            let outline = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(file) = this.files.get_mut(&tab_id) {
+                    file.outline = outline;
+                    this.tell(tab_id, cx);
+                }
+            });
+        }));
     }
 
     fn on_request(&mut self, request: &WindowRequest, msg: &CoreMsg, cx: &mut Context<Self>) {
@@ -756,7 +1210,10 @@ impl Surfaces {
         for tab_id in std::mem::replace(&mut self.listed, now.clone()).difference(&now) {
             self.drop_tab(*tab_id, false, cx); // nobody was asked: the core keeps unsaved text
         }
-        self.browsers.update(cx, |b, cx| b.set_sessions(self.state.browser_sessions(), cx));
+        self.browsers.update(cx, |b, cx| {
+            b.set_sessions(self.state.browser_sessions(), cx);
+            b.set_current_session(self.state.current);
+        });
         self.apps.update(cx, |apps, cx| {
             for (s, t) in self.state.local().filter(|(_, t)| t.surface() == SurfaceKind::App) {
                 let fields = t.kind().1.cloned().unwrap_or_default();
@@ -820,6 +1277,7 @@ impl Surfaces {
 
     /// The tab's view, by its kind in State. None: not a surface, or one this window can't show.
     pub fn mount(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
+        self.window = Some(window.window_handle());
         let row = self.state.tab(tab_id)?;
         let (path, compared) = row.kind().1.map(|f| (f.path.clone(), f.view.strip_prefix("diff_").map(str::to_owned))).unwrap_or_default();
         let (kind, local) = (row.surface(), self.state.local().any(|(_, t)| t.id == tab_id));
@@ -879,14 +1337,26 @@ impl Surfaces {
 
     fn insert_file(&mut self, path: &str, tab_id: u64, view: FileView, doc: Option<Entity<Document>>, cx: &mut Context<Self>) {
         let doc = doc.map(|doc| {
-            let events = cx.subscribe(&doc, move |this, _, event, cx| this.on_doc(tab_id, event, cx));
+            let mut events = vec![cx.subscribe(&doc, move |this, _, event, cx| this.on_doc(tab_id, event, cx)), cx.observe(&doc, move |this, _, cx| this.doc_changed(tab_id, cx))];
+            if let FileView::Markdown(view) = &view {
+                let preview = view.read(cx).preview().clone();
+                events.extend([cx.observe(view, move |this, _, cx| this.tell(tab_id, cx)), cx.observe(&preview, move |this, _, cx| this.tell(tab_id, cx))]); // it scrolled
+            }
             (doc, events)
         });
-        self.files.insert(tab_id, Mounted { path: path.into(), view, doc });
+        let (outline, unsaved) = (Outline::default(), Unsaved::Unknown);
+        self.files.insert(tab_id, Mounted { path: path.into(), view, doc, wrap: false, source: false, outline, outlining: None, told: None, unsaved });
         self.apply_goto(tab_id, cx);
+        self.tell(tab_id, cx);
+        self.outline(tab_id, cx);
     }
 
     fn on_doc(&mut self, tab_id: u64, event: &SyncEvent, cx: &mut Context<Self>) {
+        match event {
+            SyncEvent::Failed(why) | SyncEvent::Refused(why) => self.calls_failed(tab_id, why),
+            SyncEvent::Conflict => self.calls_failed(tab_id, "the file changed on disk: reload_file or keep_buffer first"),
+            _ => {}
+        }
         let Some(Mounted { path, view, .. }) = self.files.get(&tab_id) else { return };
         match event {
             SyncEvent::Opened => {
@@ -925,7 +1395,7 @@ impl Surfaces {
     }
 
     fn show_comparison(&mut self, tab_id: u64, base: String, cx: &mut Context<Self>) {
-        let Some(Mounted { path, view: FileView::Compare(view, _), doc: Some((doc, _)) }) = self.files.get(&tab_id) else { return };
+        let Some(Mounted { path, view: FileView::Compare(view, _), doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
         // (after this event: the file's other tabs still ask who wanted it)
         let this = cx.weak_entity();
         cx.defer(move |cx| drop(this.update(cx, |this, _| this.comparing.remove(&tab_id))));
@@ -957,13 +1427,24 @@ impl Surfaces {
         }
         let doc = self.open_doc(path, tab_id, cx);
         let view = cx.new(|cx| MarkdownView::new(doc.clone(), window, cx));
-        cx.subscribe(&view, move |this, _, event, _| {
-            if let MarkdownEvent::LinkClicked(url) = event {
-                this.command(json!({ "type": "markdown_follow", "tab_id": tab_id, "url": url.as_str() }));
+        cx.subscribe(&view, move |this, _, event, _| match event {
+            // the core asks back what it is (markdown_follow)
+            MarkdownEvent::LinkClicked(url) => {
+                this.command(json!({ "type": "markdown_link", "tab_id": tab_id, "url": url.as_str() }));
+            }
+            MarkdownEvent::ModeChanged(mode) => {
+                let source = *mode == MarkdownMode::Source;
+                if let Some(file) = this.files.get_mut(&tab_id)
+                    && std::mem::replace(&mut file.source, source) != source
+                {
+                    this.command(json!({ "type": "markdown_view", "tab_id": tab_id, "source": source }));
+                }
             }
         })
         .detach();
         self.insert_file(path, tab_id, FileView::Markdown(view.clone()), Some(doc), cx);
+        let source = self.state.tab(tab_id).and_then(|t| t.kind().1).is_some_and(|f| f.source);
+        self.show_source(tab_id, source, window, cx);
         view
     }
 
@@ -1018,7 +1499,9 @@ impl Surfaces {
         let view = self.apps.read(cx).view(tab_id)?.clone();
         self.app_events.entry(tab_id).or_insert_with(|| {
             cx.subscribe(&view, move |this, _, event, cx| match event {
-                AppTabEvent::OpenLog(path) => this.command(json!({ "type": "show_file", "path": path, "session": this.state.session_of(tab_id) })),
+                AppTabEvent::OpenLog(path) => {
+                    this.command(json!({ "type": "show_file", "path": path, "session": this.state.session_of(tab_id) }));
+                }
                 AppTabEvent::Failed(why) => cx.emit(SurfacesEvent::Toast(why.clone())),
                 AppTabEvent::BoxPicked(_) => {} // a comment on it is the shell's to make
             })
@@ -1071,12 +1554,21 @@ impl Surfaces {
         self.browsers.update(cx, |b, cx| b.set_covered(covered, cx));
     }
 
-    /// The tab closed, and the user agreed to lose what was not saved in it (the core asked).
+    /// The core closed the tab. What was not saved in it goes only if the core knew of it, and so
+    /// asked the user; else the core keeps that text, and the user is told.
     pub fn close_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
-        self.drop_tab(tab_id, true, cx);
+        let agreed = self.files.get(&tab_id).is_some_and(|m| m.unsaved == Unsaved::Known);
+        self.drop_tab(tab_id, agreed, cx);
     }
 
     fn drop_tab(&mut self, tab_id: u64, discard: bool, cx: &mut Context<Self>) {
+        if !discard
+            && let Some(Mounted { path, doc: Some((doc, _)), .. }) = self.files.get(&tab_id)
+            && doc.read(cx).sync().dirty()
+            && doc.read(cx).sync().tabs().all(|t| t == tab_id)
+        {
+            cx.emit(SurfacesEvent::Toast(format!("{path} closed with unsaved changes. They are kept: open it again to save or discard them")));
+        }
         self.terminals.remove(&tab_id); // (its view detaches as it goes; see on_term)
         self.unmount_file(tab_id, discard, cx);
         self.diffs.remove(&tab_id);
@@ -1092,7 +1584,14 @@ impl Surfaces {
     fn unmount_file(&mut self, tab_id: u64, discard: bool, cx: &mut Context<Self>) {
         self.comparing.remove(&tab_id);
         self.diff_notes.remove(&tab_id);
-        if let Some((doc, _)) = self.files.remove(&tab_id).and_then(|m| m.doc) {
+        for call in self.calls.extract_if(.., |c| c.tab_id == tab_id).collect::<Vec<_>>() {
+            self.answer(&call.id, &CommandResult::fail("the tab closed"), false);
+        }
+        let Some(file) = self.files.remove(&tab_id) else { return };
+        if file.told.is_some() {
+            self.link.send(&out::tab_facts(tab_id, None));
+        }
+        if let Some((doc, _)) = file.doc {
             doc.update(cx, |d, cx| d.act(cx, |s| s.close_tab(tab_id, discard)));
         }
     }
@@ -1105,7 +1604,7 @@ impl Surfaces {
             cx.emit(SurfacesEvent::Toast(format!("{} moved, and has unsaved changes here: save it, or close its tab", mounted.path)));
             return;
         }
-        self.unmount_file(tab_id, true, cx);
+        self.unmount_file(tab_id, false, cx);
         cx.notify();
     }
 
@@ -1136,12 +1635,42 @@ impl Surfaces {
     }
 }
 
+/// What a link of the document is, for the core to open; a `#section` is gone to here (md_follow).
+fn follow(view: &Entity<MarkdownView>, document: &str, text: Rope, url: &str, cx: &mut App) -> CommandResult {
+    let known = Outline::of(text).links.iter().any(|l| l == url);
+    if let Some(anchor) = url.strip_prefix('#') {
+        return match view.update(cx, |v, cx| v.scroll_to_heading(&percent_decode(anchor), cx)) {
+            true => CommandResult::ok(),
+            false => CommandResult::fail(if known { "no such heading" } else { "not a link of this document" }),
+        };
+    }
+    if !known {
+        return CommandResult::fail("not a link of this document");
+    }
+    match scheme(url).as_deref() {
+        Some("http" | "https" | "mailto") => return ok_with(json!({ "follow": "external" })),
+        Some(_) => return CommandResult::fail("only http, https and mailto links open"),
+        None => {}
+    }
+    let (file, anchor) = linked_file(document, url);
+    match std::fs::metadata(&file) {
+        Err(_) => CommandResult::fail("no such file"),
+        Ok(m) if m.is_dir() => {
+            cx.reveal_path(&file);
+            CommandResult::ok()
+        }
+        Ok(_) => ok_with(json!({ "follow": "open", "path": file, "anchor": anchor })),
+    }
+}
+
 #[cfg(all(test, unix))]
 pub mod tests {
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
+    use deckhand_editor::ops::Op;
     use deckhand_wire::Kind;
+    use deckhand_wire::doc::DocOp;
     use deckhand_wire::transport::Options;
     use gpui_kit::{AnyWindowHandle, Bounds, HeadlessAppContext, NoopTextSystem, Render, WindowBounds, WindowOptions, div, size};
 
@@ -1179,6 +1708,17 @@ pub mod tests {
         ends: (Arc<Transport>, Transport),
         toasts: Rc<RefCell<Vec<String>>>,
         dir: tempfile::TempDir,
+        /// [`Desk::serve`]'s documents, by id
+        texts: BTreeMap<u64, Text>,
+    }
+
+    /// A document as the core has it.
+    struct Text {
+        path: String,
+        rev: u64,
+        saved: u64,
+        text: Rope,
+        disk: Rope,
     }
 
     impl Desk {
@@ -1206,14 +1746,26 @@ pub mod tests {
                 })
                 .detach();
             });
-            let mut desk = Self { cx, window, surfaces, link, ends: link_pair(), toasts, dir };
-            desk.up(false);
+            let mut desk = Self { cx, window, surfaces, link, ends: link_pair(), toasts, dir, texts: BTreeMap::new() };
+            desk.connect(false);
             assert_eq!(types(&desk.sent()), ["state.subscribe"]);
             desk
         }
 
+        /// On another link.
         fn up(&mut self, same_core: bool) {
+            self.end();
             self.ends = link_pair();
+            self.connect(same_core);
+        }
+
+        /// Both ends: a transport's drop waits for its reader, which may hear only of the other's end.
+        fn end(&self) {
+            self.ends.0.close();
+            self.ends.1.close();
+        }
+
+        fn connect(&mut self, same_core: bool) {
             self.link.connect(Some(self.ends.0.clone()));
             self.with(|s, _, cx| s.on_link_up(same_core, cx));
         }
@@ -1270,10 +1822,126 @@ pub mod tests {
             self.sent().into_iter().filter(|m| m["type"] == "command").collect()
         }
 
+        /// Does the document commands as the core would, until there are no more. All that was sent.
+        fn serve(&mut self) -> Vec<Value> {
+            let mut all = Vec::new();
+            loop {
+                let sent = self.sent();
+                if sent.is_empty() {
+                    return all;
+                }
+                for m in sent.iter().filter(|m| m["type"] == "command" || m["type"] == "window.command" && m["command"]["doc_reload"].is_object()) {
+                    let mut c = m["command"].clone();
+                    if m["type"] == "window.command" {
+                        c = json!({"type": "doc_reload", "doc_id": c["doc_reload"]["doc_id"]});
+                    }
+                    let result = self.does(&c);
+                    self.answer(m, result);
+                }
+                all.extend(sent);
+            }
+        }
+
+        fn does(&mut self, c: &Value) -> Value {
+            let id = c["path"].as_str().map_or(c["doc_id"].as_u64(), |path| {
+                let known = self.texts.iter().find(|(_, d)| d.path == path).map(|(id, _)| *id);
+                Some(known.unwrap_or_else(|| {
+                    let (id, text) = (self.texts.len() as u64 + 3, Rope::from(if path.ends_with(".md") { NOTES } else { "one\ntwo\n" }));
+                    self.texts.insert(id, Text { path: path.into(), rev: 1, saved: 1, text: text.clone(), disk: text });
+                    id
+                }))
+            });
+            let Some((id, d)) = id.and_then(|id| Some((id, self.texts.get_mut(&id)?))) else { return json!({"ok": true}) };
+            let data = match c["type"].as_str().unwrap() {
+                "doc_open" => {
+                    let mut snapshot = opened(id, &d.text.to_string());
+                    let data = &mut snapshot["data"];
+                    (data["rev"], data["saved_rev"], data["dirty"], data["mine_rev"]) = (json!(d.rev), json!(d.saved), json!(d.rev != d.saved), json!(d.rev));
+                    return snapshot;
+                }
+                "doc_edit" => {
+                    let wire: Vec<DocOp> = serde_json::from_value(c["ops"].clone()).unwrap();
+                    let ops: Vec<Op> = wire.into_iter().map(|o| Op { at: o.at as usize, del: o.del as usize, ins: o.ins }).collect();
+                    deckhand_editor::ops::apply(&mut d.text, &ops);
+                    d.rev += 1;
+                    json!({"rev": d.rev})
+                }
+                "doc_save" => {
+                    (d.saved, d.disk) = (d.rev, d.text.clone());
+                    json!({"saved_rev": d.saved})
+                }
+                "doc_reload" => {
+                    d.rev += u64::from(d.text != d.disk);
+                    (d.saved, d.text) = (d.rev, d.disk.clone());
+                    json!({"rev": d.rev})
+                }
+                "doc_close" if c["discard"] == true || d.rev == d.saved => {
+                    self.texts.remove(&id);
+                    json!({})
+                }
+                _ => json!({}),
+            };
+            json!({"ok": true, "data": data})
+        }
+
+        fn doc(&mut self, path: &str) -> Entity<Document> {
+            self.with(|s, _, cx| s.docs.read(cx).get(path, cx).unwrap())
+        }
+
+        fn text(&mut self, path: &str) -> String {
+            let doc = self.doc(path);
+            self.cx.read_entity(&doc, |d, _| d.sync().text().to_string())
+        }
+
+        fn dirty(&mut self, path: &str) -> bool {
+            let doc = self.doc(path);
+            self.cx.read_entity(&doc, |d, _| d.sync().dirty())
+        }
+
+        /// The user types at the top of the file.
+        fn types_in(&mut self, path: &str) {
+            let doc = self.doc(path);
+            self.cx.update(|cx| {
+                doc.update(cx, |d, cx| {
+                    d.act(cx, |s| {
+                        let view = s.add_view();
+                        assert!(s.local_edit(view, vec![Op { at: 0, del: 0, ins: "zero ".into() }], Instant::now()));
+                    })
+                })
+            });
+            self.cx.run_until_parked();
+        }
+
+        /// The window's answer to a call of the core's, which does what it sends meanwhile.
+        fn call(&mut self, command: Value) -> Value {
+            self.hear(json!({"type": "tab_host.call", "id": "h", "request_id": 4, "tab_id": 0, "caller": {"kind": "ui"}, "command": command}));
+            let mut answers: Vec<Value> = self.serve().into_iter().filter(|m| m["type"] == "finished" && m["id"] == "h").collect();
+            assert_eq!(answers.len(), 1, "one answer to {command}");
+            answers.remove(0)
+        }
+
         /// The core's answer to a command it was sent.
         fn answer(&mut self, to: &Value, result: Value) {
             assert!(self.hear(json!({"type": "result", "id": to["id"], "result": result})));
         }
+    }
+
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            self.end();
+        }
+    }
+
+    /// A Markdown file for [`Desk::serve`].
+    const NOTES: &str = "# Notes\n\nSee [the site](https://a.test/x), [**more** here](b.md#sub%20part) and [ref].\n\n## Later\n\n[top](#notes) [gone](#nowhere) [app](foo:bar) [no](missing.md)\n\n[ref]: mailto:me@a.test\n";
+
+    fn markdown(id: u64, path: &str) -> Value {
+        json!({"id": id, "machine": 0, "kind": {"markdown_tab": {"path": path}}, "title": "m", "pane": 1})
+    }
+
+    /// The window.tab_facts of a tab among the messages.
+    fn tab_facts(sent: &[Value], tab_id: u64) -> Vec<Value> {
+        sent.iter().filter(|m| m["type"] == "window.tab_facts" && m["tab_id"] == tab_id).map(|m| m["facts"].clone()).collect()
     }
 
     fn types(sent: &[Value]) -> Vec<&str> {
@@ -1511,8 +2179,6 @@ pub mod tests {
             "diff_file",
             "terminal_link",
             "request_cancel",
-            "reload_file",
-            "save_file",
             "changes_open",
             "browser_open",
             "browser_navigate",
@@ -1533,11 +2199,252 @@ pub mod tests {
                 assert_eq!(sent.iter().filter(|m| m["type"] == "finished" && m["id"] == "h").count(), 1, "{name} {tab_id}: {sent:?}");
             }
         }
+        // a file's commands, on tabs nobody has looked at; they wait for the text, then do it
+        desk.state(json!([shell(1), file(6, "/p/a.rs", "file"), markdown(11, "/p/a.md")]));
+        desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
+        for (name, tab_id) in
+            [("editor_state", 6), ("save_file", 6), ("reload_file", 6), ("keep_buffer", 6), ("set_wrap", 6), ("markdown_set_view", 11), ("markdown_scroll", 11), ("markdown_follow", 11)]
+        {
+            let answer = desk.call(json!({name: {"tab_id": tab_id, "on": true, "source": true, "line": 1, "url": "#later"}}));
+            assert_eq!(answer["result"]["ok"], true, "{name}: {answer}");
+            let answer = desk.call(json!({name: {"tab_id": 99}}));
+            assert_eq!(answer["result"]["ok"], false, "{name}: {answer}");
+        }
         for unreadable in [json!({"type": "tab_host.call", "id": "h", "command": {"goto_line": {}}}), json!({"type": "tab_host.call", "id": "h", "caller": {"kind": "ui"}, "command": 5})] {
             desk.hear(unreadable);
             let sent = desk.sent();
             assert_eq!((sent.len(), &sent[0]["id"], &sent[0]["result"]["ok"]), (1, &json!("h"), &json!(false)));
         }
+    }
+
+    #[test]
+    fn the_core_hears_which_tabs_are_not_saved() {
+        let mut desk = Desk::new();
+        desk.state(json!([file(6, "/p/a.rs", "file"), markdown(11, "/p/a.md")]));
+        desk.with(|s, window, cx| [6, 11].map(|id| s.mount(id, window, cx).unwrap()));
+        let sent = desk.serve();
+        assert_eq!(tab_facts(&sent, 6).iter().map(|f| f["dirty"].clone()).collect::<Vec<_>>(), [json!(false)], "as it is mounted");
+        let last = tab_facts(&sent, 11).pop().unwrap();
+        assert_eq!((&last["dirty"], &last["md"]), (&json!(false), &json!({"line": 1, "links": 7, "headings": 2, "matches": -1})));
+
+        for (tab_id, path) in [(6, "/p/a.rs"), (11, "/p/a.md")] {
+            let last = |sent: Vec<Value>| tab_facts(&sent, tab_id).pop().map(|f| f["dirty"].clone());
+            desk.types_in(path);
+            let sent = desk.serve();
+            assert_eq!(tab_facts(&sent, tab_id)[0]["dirty"], true, "{path}");
+            // an edited preview is one no more, once the core knows why
+            let at = |what: &dyn Fn(&Value) -> bool| sent.iter().position(what);
+            let (told, kept) = (at(&|m| m["type"] == "window.tab_facts" && m["tab_id"] == tab_id), at(&|m| m["command"]["type"] == "keep_tab"));
+            assert!(if tab_id == 6 { told < kept } else { kept.is_none() }, "{sent:?}");
+            desk.types_in(path);
+            assert_eq!(last(desk.serve()), None, "it knows");
+            desk.lost();
+            desk.types_in(path);
+            desk.up(true);
+            let sent = desk.serve();
+            assert_eq!(tab_facts(&sent, tab_id)[0]["dirty"], true, "{path}: another link's core is told at once");
+            let doc = desk.doc(path);
+            desk.cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| s.save())));
+            assert_eq!(last(desk.serve()), Some(json!(false)), "{path}: saved");
+        }
+        desk.with(|s, _, cx| s.close_tab(6, cx));
+        assert_eq!(tab_facts(&desk.serve(), 6), [Value::Null]);
+    }
+
+    // The core asks before it closes a tab it knows is not saved. One it closes without knowing, or a
+    // Markdown tab's source (it never asks), nobody agreed to lose.
+    #[test]
+    fn unsaved_text_goes_only_where_the_user_agreed() {
+        let mut desk = Desk::new();
+        let mut closed = |path: &str, act: &dyn Fn(&mut Desk)| {
+            desk.state(json!([if path.ends_with(".md") { markdown(6, path) } else { file(6, path, "file") }]));
+            desk.with(|s, window, cx| drop(s.mount(6, window, cx)));
+            desk.serve();
+            desk.toasts.borrow_mut().clear();
+            desk.types_in(path);
+            act(&mut desk);
+            let closes: Vec<Value> = desk.serve().iter().filter(|m| m["command"]["type"] == "doc_close").map(|m| m["command"]["discard"].clone()).collect();
+            desk.state(json!([]));
+            desk.texts.clear();
+            (closes, desk.toasts.borrow().len())
+        };
+        let drop_it = |desk: &mut Desk| {
+            desk.hear(json!({"type": "window.request", "id": "", "request": {"op": "view_drop", "tab_id": 6}}));
+        };
+        let (kept, lost) = ((vec![json!(false)], 1), (vec![json!(true)], 0));
+        assert_eq!(closed("/p/a.rs", &drop_it), kept, "typed as the core closed it, or put another file in its place");
+        let known = |desk: &mut Desk| {
+            desk.serve();
+            drop_it(desk)
+        };
+        assert_eq!(closed("/p/a.rs", &known), lost, "the user was asked");
+        assert_eq!(closed("/p/a.md", &known), kept, "a Markdown tab's source");
+        assert_eq!(
+            closed("/p/a.rs", &|desk| {
+                desk.serve();
+                desk.lost();
+                desk.up(true);
+                drop_it(desk)
+            }),
+            kept,
+            "this core has not read it yet"
+        );
+        assert_eq!(closed("/p/a.rs", &|desk| desk.state(json!([]))), kept, "gone from State");
+        let saved = |desk: &mut Desk| {
+            desk.serve();
+            assert_eq!(desk.call(json!({"save_file": {"tab_id": 6}}))["result"]["ok"], true);
+            desk.types_in("/p/a.rs");
+            drop_it(desk)
+        };
+        assert_eq!(closed("/p/a.rs", &saved), kept, "typed after a save, which the core does not know");
+    }
+
+    #[test]
+    fn an_editors_commands_are_answered_when_they_are_done() {
+        let mut desk = Desk::new();
+        desk.state(json!([shell(1), file(6, "/p/a.rs", "file"), file(8, "/p/a.rs", "diff_head")]));
+        desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
+        let state = |desk: &mut Desk| desk.call(json!({"editor_state": {"tab_id": 6}}))["result"]["data"].clone();
+        let was = state(&mut desk);
+        assert_eq!((&was["path"], &was["view"], &was["dirty"], &was["disk"]), (&json!("/p/a.rs"), &json!("file"), &json!(false), &json!("same")));
+        assert_eq!((&was["lines"], &was["bytes"], &was["eol"], &was["language"]), (&json!(3), &json!(8), &json!("lf"), &json!("rust")));
+        assert_eq!((&was["cursor"], &was["selection"], &was["wrap"]), (&json!({"line": 1, "col": 1}), &Value::Null, &json!(false)));
+        assert_eq!(desk.call(json!({"set_wrap": {"tab_id": 6, "on": true}}))["result"]["ok"], true);
+        let editor = desk.with(|s, window, cx| s.mount_editor("/p/a.rs", 6, window, cx).read(cx).editor().clone());
+        desk.cx.update(|cx| editor.update(cx, |e, cx| e.set_selected_range(4..7, cx)));
+        let now = state(&mut desk);
+        assert_eq!((&now["wrap"], &now["selection"]["text"], &now["selection"]["to"]), (&json!(true), &json!("two"), &json!({"line": 2, "col": 4})));
+
+        // a save: only once the core wrote it, and as the core says
+        let ask = |desk: &mut Desk, command: Value| {
+            desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": 0, "caller": {"kind": "ui"}, "command": command}));
+        };
+        let answers =
+            |sent: &[Value]| sent.iter().filter(|m| m["type"] == "finished").map(|m| (m["result"]["ok"] == true, m["result"]["error"].as_str().unwrap_or_default().to_owned())).collect::<Vec<_>>();
+        desk.types_in("/p/a.rs");
+        desk.serve();
+        ask(&mut desk, json!({"save_file": {"tab_id": 6}}));
+        let sent = desk.sent();
+        assert_eq!((command_types(&sent), answers(&sent)), (vec!["doc_save"], vec![]), "not before the core did");
+        desk.answer(&sent[0], json!({"ok": true, "data": {"saved_rev": sent[0]["command"]["rev"]}}));
+        assert_eq!(answers(&desk.sent()), [(true, String::new())]);
+        assert!(!desk.dirty("/p/a.rs"));
+
+        desk.types_in("/p/a.rs");
+        desk.serve();
+        for (error, says) in [("the disk is full", "the disk is full"), ("conflict: the file changed", "the file changed on disk: reload_file or keep_buffer first")] {
+            ask(&mut desk, json!({"save_file": {"tab_id": 6}}));
+            let save = desk.commands().remove(0);
+            desk.answer(&save, json!({"ok": false, "error": error}));
+            assert_eq!(answers(&desk.sent()), [(false, says.into())]);
+        }
+        assert_eq!(state(&mut desk)["disk"], "changed");
+        assert_eq!(desk.call(json!({"save_file": {"tab_id": 6}}))["result"]["ok"], false, "not over what nobody has seen");
+        let kept = desk.call(json!({"keep_buffer": {"tab_id": 6}}));
+        assert_eq!((&kept["result"]["ok"], &kept["changed"]), (&json!(true), &json!(true)));
+        assert_eq!((&state(&mut desk)["disk"], desk.dirty("/p/a.rs")), (&json!("same"), true));
+
+        // the file's text again
+        assert_eq!(desk.text("/p/a.rs"), "zero zero one\ntwo\n");
+        ask(&mut desk, json!({"reload_file": {"tab_id": 6}}));
+        let reload = desk.sent();
+        assert_eq!((command_types(&reload[1..]).len(), answers(&reload)), (0, vec![]));
+        desk.answer(&reload[0], json!({"ok": true, "data": {"rev": 9}}));
+        let open = desk.commands().remove(0);
+        let mut disk = opened(3, "from disk\n");
+        (disk["data"]["rev"], disk["data"]["saved_rev"]) = (json!(9), json!(9));
+        desk.answer(&open, disk);
+        assert_eq!(answers(&desk.sent()), [(true, String::new())]);
+        assert_eq!((desk.text("/p/a.rs"), desk.dirty("/p/a.rs")), ("from disk\n".into(), false));
+
+        // a diff has nothing to save; a tab that closes meanwhile says so
+        assert_eq!(desk.call(json!({"editor_state": {"tab_id": 8}}))["result"]["data"]["view"], "diff_head");
+        assert_eq!(desk.call(json!({"save_file": {"tab_id": 8}}))["result"]["error"], "a diff view cannot be saved");
+        ask(&mut desk, json!({"save_file": {"tab_id": 6}}));
+        desk.with(|s, _, cx| s.close_tab(6, cx));
+        assert_eq!(answers(&desk.sent()), [(false, "the tab closed".into())]);
+    }
+
+    #[test]
+    fn a_markdown_tabs_commands_change_its_view_and_say_what_links_are() {
+        let mut desk = Desk::new();
+        let dir = desk.dir.path().canonicalize().unwrap();
+        let path = dir.join("a.md").to_string_lossy().into_owned();
+        std::fs::write(dir.join("b.md"), "x").unwrap();
+        desk.state(json!([shell(1), markdown(11, &path)]));
+        let keyboard = desk.with(|s, window, cx| {
+            s.mount(1, window, cx);
+            let handle = s.focus_handle(1, cx).unwrap();
+            window.focus(&handle, cx);
+            handle
+        });
+        let view = desk.with(|s, window, cx| s.mount_markdown(&path, 11, window, cx));
+        desk.serve();
+        for source in [true, false] {
+            let answer = desk.call(json!({"markdown_set_view": {"tab_id": 11, "source": source}}));
+            assert_eq!((&answer["result"]["ok"], &answer["changed"]), (&json!(true), &json!(true)));
+            assert_eq!(desk.cx.read_entity(&view, |v, _| v.mode() == MarkdownMode::Source), source);
+            assert!(desk.with(|_, window, _| keyboard.is_focused(window)), "the keyboard stays where the user is");
+        }
+        // the user's own click on Source is the core's to record
+        desk.with(|_, window, cx| view.update(cx, |v, cx| v.set_mode(MarkdownMode::Source, window, cx)));
+        assert_eq!(desk.commands()[0]["command"], json!({"type": "markdown_view", "tab_id": 11, "source": true}));
+
+        let mut follow = |url: &str| desk.call(json!({"markdown_follow": {"tab_id": 11, "url": url}}))["result"].clone();
+        for url in ["https://a.test/x", "mailto:me@a.test"] {
+            assert_eq!(follow(url)["data"], json!({"follow": "external"}), "{url}");
+        }
+        assert_eq!(follow("b.md#sub%20part")["data"], json!({"follow": "open", "path": dir.join("b.md"), "anchor": "sub part"}));
+        assert_eq!(follow("#notes"), json!({"ok": true}));
+        for (url, why) in [
+            ("https://evil.test", "not a link of this document"),
+            ("#other", "not a link of this document"),
+            ("#nowhere", "no such heading"),
+            ("foo:bar", "only http, https and mailto links open"),
+            ("missing.md", "no such file"),
+        ] {
+            assert_eq!(follow(url)["error"], why, "{url}");
+        }
+        assert_eq!(desk.call(json!({"markdown_scroll": {"tab_id": 11, "anchor": "#later"}}))["result"]["ok"], true);
+        assert_eq!(desk.call(json!({"markdown_scroll": {"tab_id": 11, "anchor": "nowhere"}}))["result"]["error"], "no such heading");
+
+        // one whose source the user left open is shown so again
+        let mut kept = markdown(12, &path);
+        kept["kind"]["markdown_tab"]["source"] = json!(true);
+        desk.state(json!([shell(1), kept]));
+        let view = desk.with(|s, window, cx| s.mount_markdown(&path, 12, window, cx));
+        assert_eq!(desk.cx.read_entity(&view, |v, _| v.mode()), MarkdownMode::Source);
+    }
+
+    // Another link's core has none of an app tab's facts, though nothing of a still one changes.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_app_tabs_facts_go_out_again_on_a_new_link() {
+        let _renderer = gpui_kit::platform::current_headless_renderer(); // the frames' device
+        let mut desk = Desk::new();
+        // (it starts once the core gave a token: no program runs)
+        desk.hear(
+            json!({"type": "tab_host.call", "id": "h", "tab_id": 13, "caller": {"kind": "ui"}, "command": {"new_app_tab": {"session": 10, "title": "A", "argv": ["/usr/bin/false"], "cwd": "/"}}}),
+        );
+        let first = tab_facts(&desk.sent(), 13).pop().expect("its facts");
+        assert!(first["frames_key"].as_str().is_some_and(|k| !k.is_empty()) && first["app"].is_object(), "{first}");
+        for same_core in [true, false] {
+            desk.lost();
+            desk.up(same_core);
+            assert_eq!(tab_facts(&desk.sent(), 13), std::slice::from_ref(&first), "hidden, and as it was");
+        }
+    }
+
+    #[test]
+    fn the_users_browser_comments_are_the_session_theirs_is() {
+        let mut desk = Desk::new();
+        let comment = json!({"id": 3, "source": "browser", "tab_id": 12, "what": "area", "text": "wide", "crop": ""});
+        let sessions = json!({"open_sessions": [{"id": 10, "machine": 0, "title": "s", "active_tab": 7, "comments": [comment]}], "current_session": 10, "home": 0});
+        let tabs = json!([shell(7), {"id": 12, "kind": {"browser_tab": {"url": "https://a.test"}}, "title": "A", "pane": 2}]);
+        desk.hear(json!({"type": "state.full", "version": 1, "state": {"sessions": sessions, "view": {"home_open": false}, "tabs:10": tabs}}));
+        desk.with(|s, _, cx| s.set_visible(7, true, cx));
+        let answer = desk.call(json!({"browser_comments": {}}));
+        assert_eq!((&answer["result"]["ok"], &answer["result"]["data"]["comments"][0]["text"]), (&json!(true), &json!("wide")), "{answer}");
     }
 
     #[test]
@@ -1640,7 +2547,7 @@ pub mod tests {
                 json!({"type": "terminal_link", "tab_id": 7, "url": "https://a.test", "external": true}),
                 json!({"type": "terminal_link", "tab_id": 7, "url": "https://a.test", "external": false}),
                 json!({"type": "show_file", "path": "/p/x.rs", "line": 4, "anchor": "", "session": 10}),
-                json!({"type": "markdown_follow", "tab_id": 11, "url": "b.md"}),
+                json!({"type": "markdown_link", "tab_id": 11, "url": "b.md"}),
             ]
         );
     }

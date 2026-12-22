@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use deckhand_wire::result::CommandResult;
 use serde_json::Value;
 
-use crate::command::Rect;
+use crate::agent::Picture;
 use crate::engine::{BrowserId, Engine};
 use crate::files::Places;
 use crate::polish::{DOWNLOADS_PER_TAB, Download, DownloadState};
@@ -23,13 +23,16 @@ pub enum Effect {
         result: CommandResult,
         private: bool,
     },
-    /// a request ends with a picture of the frame the tab holds
+    /// a request ends with this picture of the tab
     Shot {
         request_id: u64,
         tab_id: u64,
-        rect: Option<Rect>,
-        scale: f32,
-        on_screen: bool,
+        picture: Picture,
+    },
+    /// the tab's pictures that are being written are nobody's any more: their requests end with this
+    CallOffShots {
+        tab_id: u64,
+        result: CommandResult,
     },
     /// the user is told
     Toast(String),
@@ -121,6 +124,8 @@ pub struct Step<'a> {
     pub sessions: &'a [SessionRecord],
     /// a dialog, a menu or another layer of Deckhand's is over the panes: no page gets input
     pub covered: bool,
+    /// how many more frames may be copied for screenshots
+    pub pictures: usize,
 }
 
 impl Step<'_> {

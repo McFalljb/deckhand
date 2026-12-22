@@ -21,6 +21,11 @@ pub fn one_line(s: &str) -> String {
     s.chars().filter(|c| !hidden(*c)).map(|c| if breaks_line(c) { ' ' } else { c }).collect()
 }
 
+/// All of `s` on one line: what [`one_line`] would leave out or change is spelled out.
+pub fn spelled_out(s: &str) -> String {
+    s.chars().map(|c| if hidden(c) || breaks_line(c) { c.escape_unicode().to_string() } else { c.to_string() }).collect()
+}
+
 /// At most `max` bytes, cut at a character.
 pub fn cut(s: &str, max: usize) -> &str {
     &s[..s.floor_char_boundary(max)]

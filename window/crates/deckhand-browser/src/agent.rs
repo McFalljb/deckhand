@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::command::{Command, Rect, done, pending, refused};
 use crate::page::{Answer, Call, Page, string_value};
+use crate::shot::frame_rect;
 use crate::step::{Effect, Step};
 use crate::text::{self, SELECTOR_UNSUPPORTED, cut, masked, selector_ok, text_masked};
 
@@ -33,6 +34,11 @@ const POLL: Duration = Duration::from_millis(200);
 const SHOT_SETTLE: Duration = Duration::from_millis(200);
 /// A page without our world (an error page) has no fields to look at.
 const SHOT_NO_WORLD: Duration = Duration::from_secs(1);
+/// Chromium may go on painting the old page this long after the new document came (it holds the
+/// paint until that has something to show): a frame from then says nothing of the new one.
+const SHOT_NEW_DOCUMENT: Duration = Duration::from_millis(600);
+/// Kept of [`SHOT_TIMEOUT`] to look at the page again once its frame is there.
+const SHOT_VERIFY: Duration = Duration::from_millis(500);
 /// A wait for a load right after a navigation: its document, or this long.
 const NAVIGATION_SETTLE: Duration = Duration::from_secs(3);
 const RECORD_FOR: Duration = Duration::from_secs(5 * 60);
@@ -176,11 +182,36 @@ enum What {
         mode: &'static str,
         value: String,
     },
-    Shot {
-        rect: Option<Rect>,
-        checked: bool,
-        newer_than: Option<u64>,
-    },
+    Shot(Shot),
+}
+
+/// A screenshot on its way: no password shows on the page, then a frame painted after that is
+/// copied, then no password shows still. Only then is the copy a picture anyone gets. All of it is
+/// about one document: another one starts it again.
+#[derive(Default)]
+struct Shot {
+    rect: Option<Rect>,
+    of: DocumentId,
+    /// since when it is about this document
+    since: Option<Instant>,
+    /// no password showed: the newest frame there was then
+    passed: Option<u64>,
+    /// the page was asked to paint: the newest frame there was then
+    newer_than: Option<u64>,
+    picture: Option<Picture>,
+}
+
+/// Navigations begun, documents come, and our world in the last one.
+type DocumentId = (u64, u64, Option<i64>);
+
+/// A frame's pixels, or a part's.
+#[derive(Debug)]
+pub struct Picture {
+    pub pixels: Vec<u8>,
+    /// x, y, w, h (frame px)
+    pub area: [u32; 4],
+    pub scale: f32,
+    pub on_screen: bool,
 }
 
 fn read_max(max: i64) -> i64 {
@@ -189,6 +220,10 @@ fn read_max(max: i64) -> i64 {
 
 fn wait_timeout(ms: i64) -> Duration {
     u64::try_from(ms).ok().filter(|ms| *ms > 0).map_or(WAIT_DEFAULT, |ms| Duration::from_millis(ms).min(WAIT_MAX))
+}
+
+pub fn shots_busy() -> CommandResult {
+    refused("busy", "screenshots are still being written; try again")
 }
 
 pub fn unsupported_selector() -> CommandResult {
@@ -247,7 +282,12 @@ impl Agent {
     }
 
     pub fn shot_wakes(&self) -> bool {
-        self.reads.iter().any(|r| matches!(r.what, What::Shot { checked: true, .. }))
+        self.reads.iter().any(|r| matches!(&r.what, What::Shot(Shot { passed: Some(_), picture: None, .. })))
+    }
+
+    /// Frames copied for screenshots that are not written yet.
+    pub fn pictures(&self) -> usize {
+        self.reads.iter().filter(|r| matches!(&r.what, What::Shot(Shot { picture: Some(_), .. }))).count()
     }
 
     /// A frame ends or furthers something here.
@@ -415,7 +455,8 @@ impl Page {
                 if has_rect && !(rect.w > 0.0 && rect.h > 0.0) {
                     return refused("bad_args", "rect needs a width and a height").into();
                 }
-                (What::Shot { rect: has_rect.then_some(rect), checked: false, newer_than: None }, SHOT_TIMEOUT, Doing::Reading)
+                let shot = Shot { rect: has_rect.then_some(rect), of: self.document_id(), since: Some(step.now), ..Shot::default() };
+                (What::Shot(shot), SHOT_TIMEOUT, Doing::Reading)
             }
             Command::BrowserConsole { since, limit, .. } => return self.record(true, since, limit, caller, step.now),
             Command::BrowserNetwork { since, limit, .. } => return self.record(false, since, limit, caller, step.now),
@@ -442,6 +483,7 @@ impl Page {
 
     /// Everything agents have running or queued on the tab ends with this.
     pub fn end_agents(&mut self, step: &mut Step, code: &str, why: &str) {
+        step.effects.push(Effect::CallOffShots { tab_id: self.tab_id, result: refused(code, why) });
         for read in std::mem::take(&mut self.agent.reads) {
             step.finish(read.request_id, refused(code, why), false);
         }
@@ -545,8 +587,19 @@ impl Page {
             };
         }
         let world = self.overlay.world;
-        if !matches!(read.what, What::Shot { .. }) && read.asked.is_some() && read.asked != world {
-            (read.asked, read.reply) = (None, None); // the old document's answer may never come
+        let document = self.document_id();
+        let another = match &mut read.what {
+            What::Shot(shot) if shot.of != document => {
+                *shot = Shot { rect: shot.rect, of: document, since: Some(step.now), ..Shot::default() };
+                true
+            }
+            _ => read.asked.is_some() && read.asked != world,
+        };
+        if another {
+            // the old document's answer may never come, and is not about this one if it does
+            (read.asked, read.reply) = (None, None);
+            self.agent.next_id += 1;
+            read.id = self.agent.next_id;
         }
         if let Some(reply) = read.reply.take() {
             read.asked = None;
@@ -577,23 +630,39 @@ impl Page {
                     }
                     read.next_try = step.now + POLL;
                 }
-                What::Shot { checked, .. } => {
+                What::Shot(shot) => {
                     if answer["revealed"].as_i64().unwrap_or(0) > 0 {
                         return ended(
                             "sensitive_visible",
                             "a password field on the page shows its text (a \"show password\" button was used): no screenshot while it shows. Ask the user to hide it, or to press Take over",
                         );
                     }
-                    *checked = true;
+                    if let Some(picture) = shot.picture.take() {
+                        return self.shot_taken(read.request_id, picture, step);
+                    }
+                    shot.passed = Some(self.newest_frame());
                 }
             }
         }
-        if let What::Shot { checked, .. } = &mut read.what {
-            if !*checked && world.is_none() && step.since(read.started, SHOT_NO_WORLD) {
-                *checked = true;
+        if let What::Shot(shot) = &mut read.what {
+            if self.overlay.document_at.is_some_and(|at| !step.since(at, SHOT_NEW_DOCUMENT)) && !late {
+                return Next::Wait;
             }
-            if *checked {
-                return self.shot_step(read, late, step);
+            let no_world = world.is_none() && shot.since.is_none_or(|at| step.since(at, SHOT_NO_WORLD));
+            if no_world && shot.passed.is_none() {
+                shot.passed = Some(self.newest_frame());
+            }
+            if shot.passed.is_some() && shot.picture.is_none() {
+                let last = step.due(read.deadline - SHOT_VERIFY);
+                if let Err(refusal) = self.take_picture(shot, last, step) {
+                    return Next::Done(refusal, false);
+                }
+                if shot.picture.is_none() {
+                    return Next::Wait;
+                }
+            }
+            if no_world && let Some(picture) = shot.picture.take() {
+                return self.shot_taken(read.request_id, picture, step);
             }
         }
         if late {
@@ -623,7 +692,7 @@ impl Page {
                 let (selector, text) = if *mode == "has_selector" { (value.as_str(), "") } else { ("", value.as_str()) };
                 format!("({READ_JS})({},{},0,{})", json!(mode), json!(selector), json!(text))
             }
-            What::Shot { .. } => format!(r#"({ACT_JS})({{"op":"revealed"}})"#),
+            What::Shot(_) => format!(r#"({ACT_JS})({{"op":"revealed"}})"#),
         };
         if self.evaluate(step, context, &expression, true, Call::Read(read.id)) {
             read.asked = Some(context);
@@ -648,28 +717,45 @@ impl Page {
         self.call(step, "Runtime.evaluate", params, call)
     }
 
-    /// A tab on screen gives a frame from after its size settled; one that is not is painted for
-    /// this, unseen.
-    fn shot_step(&mut self, read: &mut Read, late: bool, step: &mut Step) -> Next {
-        let (Some(id), What::Shot { rect, newer_than, .. }) = (self.browser, &mut read.what) else { return Next::Wait };
-        let newest = self.slot.as_ref().and_then(|s| s.ring().newest()).map(|f| f.seq);
-        if !late {
-            if newer_than.is_none() {
-                let settled = !self.visible || step.since(self.resized, SHOT_SETTLE) && step.since(self.paint_since, SHOT_SETTLE);
-                if settled {
-                    *newer_than = Some(newest.unwrap_or(0));
-                    step.engine.set_hidden(id, false);
-                    step.engine.invalidate(id);
-                }
-                return Next::Wait;
-            }
-            if newest <= *newer_than {
-                return Next::Wait;
-            }
-        } else if newest.is_none() || !self.visible && newest <= newer_than.or(Some(0)) {
-            return ended("no_frame", "the page has painted no frame yet");
+    fn document_id(&self) -> DocumentId {
+        (self.navigations, self.documents, self.overlay.world)
+    }
+
+    /// 0: none.
+    fn newest_frame(&self) -> u64 {
+        self.slot.as_ref().and_then(|s| s.ring().newest()).map_or(0, |f| f.seq)
+    }
+
+    /// Copies the frame a screenshot waits for, once it is there. A tab on screen gives one from
+    /// after its size settled; one that is not is painted for this, unseen. `last`: a tab whose size
+    /// never settles gives what it has, if that was painted after the page was looked at.
+    fn take_picture(&mut self, shot: &mut Shot, last: bool, step: &mut Step) -> Result<(), CommandResult> {
+        let (Some(id), Some(passed)) = (self.browser, shot.passed) else { return Ok(()) };
+        let newest = self.newest_frame();
+        if shot.newer_than.is_none() && (!self.visible || step.since(self.resized, SHOT_SETTLE) && step.since(self.paint_since, SHOT_SETTLE)) {
+            shot.newer_than = Some(newest);
+            step.engine.set_hidden(id, false);
+            step.engine.invalidate(id);
         }
-        step.effects.push(Effect::Shot { request_id: read.request_id, tab_id: self.tab_id, rect: *rect, scale: self.view.1, on_screen: self.visible });
+        let no_frame = |why: &str| refused("no_frame", why);
+        if !shot.newer_than.is_some_and(|before| newest > before) && !(last && newest > passed) {
+            return if last { Err(no_frame("the page has painted no frame yet")) } else { Ok(()) };
+        }
+        if step.pictures == 0 {
+            return Err(shots_busy());
+        }
+        let slot = self.slot.clone();
+        let Some((slot, frame)) = slot.and_then(|s| s.ring().newest().map(|f| (s.clone(), f))) else { return Err(no_frame("the page has painted no frame yet")) };
+        let scale = self.view.1;
+        let Some(area) = frame_rect(shot.rect, scale, (frame.width, frame.height)) else { return Err(refused("bad_args", "the rect is outside the page")) };
+        let Some(pixels) = slot.ring().read(area) else { return Err(no_frame("the frame could not be read")) };
+        step.pictures -= 1;
+        shot.picture = Some(Picture { pixels, area, scale, on_screen: self.visible });
+        Ok(())
+    }
+
+    fn shot_taken(&self, request_id: u64, picture: Picture, step: &mut Step) -> Next {
+        step.effects.push(Effect::Shot { request_id, tab_id: self.tab_id, picture });
         Next::Done(pending(), false)
     }
 

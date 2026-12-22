@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use deckhand_kit::{Button, ButtonVariant, IconButton, IconName, Input, KitThemeExt as _, Tone};
 use deckhand_surfaces::{SurfaceFit, SurfaceLayout};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
@@ -26,6 +27,8 @@ use crate::text::{self, one_line, origin};
 const PAGE_CONTEXT: &str = "BrowserPage";
 /// A wheel's step, in the px Chromium scrolls by.
 const WHEEL_STEP: f32 = 40.0;
+/// The upload bar's list of files scrolls beyond this height.
+const FILES_HEIGHT: f32 = 160.0;
 const PROMPT: usize = 2;
 const ALERT: usize = 0;
 
@@ -409,7 +412,7 @@ impl BrowserView {
             page.sync_focus(step);
             page.pointer = (at.0 as i32, at.1 as i32);
             if page.overlay.on {
-                if button == Some(0) && !step.covered {
+                if button == Some(0) && !page.covered(step) {
                     page.comment_down(at);
                 }
             } else if let Some(button) = button {
@@ -437,6 +440,9 @@ impl BrowserView {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, inside: bool, cx: &mut Context<Self>) {
         let Some(at) = self.at(e.position, cx) else { return };
+        if self.with(cx, |page, step| page.covered(step) && !page.holds_button()) == Some(true) {
+            return; // (over_page stays: the page hears that the pointer left once nothing covers it)
+        }
         let was_over = std::mem::replace(&mut self.over_page, inside);
         let redraw = self.with(cx, |page, step| {
             if page.overlay.on && !page.holds_button() {
@@ -460,13 +466,16 @@ impl BrowserView {
     }
 
     fn mouse_exit(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.over_page) {
+        if self.with(cx, |page, step| page.covered(step)) != Some(true) && std::mem::take(&mut self.over_page) {
             self.with(cx, |page, step| if page.overlay.on { page.comment_move(None, step) } else { page.mouse_leave(step) });
             cx.notify();
         }
     }
 
     fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.with(cx, |page, step| page.covered(step)) == Some(true) {
+            return;
+        }
         let Some(at) = self.at(e.position, cx) else { return };
         let (dx, dy) = match e.delta {
             ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
@@ -503,11 +512,22 @@ impl BrowserView {
         let gone = cx.subscribe_in(&menu, window, |view, _, _: &DismissEvent, window, cx| {
             view.menu = None;
             window.focus(&view.focus, cx);
+            view.act(cx, |page, _| page.menu_open = false);
             cx.notify();
         });
         menu.read(cx).focus_handle(cx).focus(window, cx);
         self.menu = Some((menu, at, gone));
+        // the menu takes the input: what is held in the page is let go before it is out of reach
+        self.act(cx, |page, step| {
+            page.release_input(step);
+            page.menu_open = true;
+        });
         cx.notify();
+    }
+
+    /// The tab left the screen: its menu does not come back with it.
+    pub(crate) fn drop_menu(&mut self) {
+        self.menu = None;
     }
 
     fn menu_does(&mut self, what: Does, window: &mut Window, cx: &mut Context<Self>) {
@@ -689,6 +709,30 @@ impl BrowserView {
         self.row(id, cx).child(Self::dot(Tone::Warning, cx)).child(div().flex_none().child(tail(from))).child(div().flex_1().min_w_0().truncate().child(asks))
     }
 
+    /// What an Allow sends: each file's whole path on lines of its own, however long, none left out.
+    fn upload_files(&self, files: Vec<String>, cx: &App) -> gpui_kit::Stateful<Div> {
+        let kit = cx.kit();
+        let (palette, spacing, typography) = (kit.palette(), kit.spacing(), kit.typography());
+        let row = |path: String| div().flex_none().w_full().whitespace_normal().child(path.clone()).test_text(path);
+        div()
+            .id("browser-upload-files")
+            .flex()
+            .flex_none()
+            .flex_col()
+            .w_full()
+            .max_h(px(FILES_HEIGHT))
+            .overflow_y_scroll()
+            .px(px(spacing.md))
+            .py(px(spacing.xs))
+            .gap(px(spacing.xs))
+            .bg(palette.bg.elevated.hsla())
+            .border_b_1()
+            .border_color(palette.border.default.hsla())
+            .text_size(px(typography.md))
+            .text_color(palette.text.primary.hsla())
+            .children(files.into_iter().map(row))
+    }
+
     fn does(&self, id: &'static str, label: &'static str, name: &'static str, fields: Value, cx: &Context<Self>) -> Button {
         Button::new(id).label(label).on_click(cx.listener(move |view, _, _, cx| view.bar_command(name, fields.clone(), cx)))
     }
@@ -797,17 +841,17 @@ impl BrowserView {
             );
         }
         let tabs = self.tabs.read(cx);
-        if let Some((who, files, to)) = page.upload_words(tabs.places()) {
+        if let Some((who, files, to)) = page.upload_words() {
+            let count = if files.len() == 1 { "this file".into() } else { format!("these {} files", files.len()) };
             bars.push(
                 self.row("browser-upload", cx)
                     .child(Self::dot(Tone::Warning, cx))
                     .child(div().flex_none().max_w(px(260.0)).truncate().child(one_line(&who)))
-                    .child(div().flex_none().child("wants to upload"))
-                    .child(div().flex_1().min_w_0().truncate().child(files))
-                    .child(div().flex_none().child(format!("to {}", tail(&to))))
+                    .child(div().flex_1().min_w_0().truncate().child(format!("wants to upload {count} to {}", tail(&to))))
                     .child(self.does("browser-upload-block", "Block", "browser_upload_answer", json!({ "allow": false }), cx))
                     .child(self.does("browser-upload-allow", "Allow", "browser_upload_answer", json!({ "allow": true }), cx).primary()),
             );
+            bars.push(self.upload_files(files, cx));
         }
         if !b.blocked.is_empty() {
             let what = if b.popups > 1 { format!("{} popups blocked", b.popups) } else { "Popup blocked".into() };
@@ -966,7 +1010,7 @@ impl Render for BrowserView {
                 view.page_menu(ask, window, cx);
             }
         });
-        let root = div().size_full().flex().flex_col().bg(cx.kit().palette().bg.base.hsla()).text_color(cx.kit().palette().text.primary.hsla());
+        let root = div().size_full().relative().flex().flex_col().bg(cx.kit().palette().bg.base.hsla()).text_color(cx.kit().palette().text.primary.hsla());
         let Some(page) = self.tabs.read(cx).page(self.tab_id) else { return root };
         let visible = page.visible;
         let surface = page.slot.as_ref().filter(|_| visible && page.browser.is_some()).map(|slot| slot.element().fit(SurfaceFit::Native).absolute().inset_0());
@@ -990,7 +1034,12 @@ impl Render for BrowserView {
             .absolute()
             .inset_0()
         });
-        let menu = self.menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).snap_to_window().anchor(Anchor::TopLeft).child(menu.clone())).with_priority(1));
+        // under the menu, over the tab: a click there only closes the menu
+        let menu = self.menu.as_ref().map(|(menu, at, _)| {
+            let shield = div().absolute().inset_0().occlude().on_any_mouse_down(|_, _, cx| cx.stop_propagation()).on_scroll(|_, _, cx| cx.stop_propagation());
+            let menu = anchored().position(*at).snap_to_window().anchor(Anchor::TopLeft).child(menu.clone());
+            deferred(div().absolute().inset_0().child(shield).child(menu)).with_priority(1)
+        });
         root.on_action(cx.listener(Self::escape))
             .on_key_down(cx.listener(|view, e: &KeyDownEvent, window, cx| {
                 if view.shortcut(&e.keystroke, window, cx) {

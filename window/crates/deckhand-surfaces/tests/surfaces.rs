@@ -597,11 +597,11 @@ fn an_apps_rings_follow_its_resizes_and_its_last_frame_stays() {
     desk.until("the second HELLO", |_| events.get().connected);
     assert_px(&desk.shot(), 0, 0, colour(last.seq as u32), "still the last frame");
     assert!(slot.ring_mut().resize(96, 96, 1.0));
-    engine.seq = 100;
+    engine.seq = last.seq as u32; // however many the first one drew, the kept frame is not taken for a new one
     desk.until("the new app's frame", |desk| {
         engine.draw();
         desk.shot();
-        slot.ring().newest().is_some_and(|f| f.seq > 100)
+        slot.ring().newest().is_some_and(|f| f.seq > last.seq)
     });
     desk.shot(); // (it may have come after the last picture was painted)
     assert_eq!(slot.ring().surface_count(), 3, "the kept frame went");

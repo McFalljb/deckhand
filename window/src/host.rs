@@ -32,8 +32,8 @@ pub struct Host {
     app: RefCell<WeakEntity<DeckhandApp>>,
     places: RefCell<Option<Rc<Places>>>,
     /// The commands scripts that are not the app's own asked for, and whose result has not come: by their
-    /// message ids, whose each is and its type.
-    asking: RefCell<BTreeMap<String, (Origin, String)>>,
+    /// message ids, whose each is and what it asks.
+    asking: RefCell<BTreeMap<String, (Origin, Value)>>,
 }
 
 impl Host {
@@ -44,7 +44,7 @@ impl Host {
     /// `command` went to the core as message `id`, for a script of `origin`.
     pub fn asks(&self, id: &str, origin: Origin, command: &Value) {
         if origin != Origin::Bundled {
-            self.asking.borrow_mut().insert(id.into(), (origin, command["type"].as_str().unwrap_or_default().into()));
+            self.asking.borrow_mut().insert(id.into(), (origin, command.clone()));
         }
     }
 
@@ -64,13 +64,19 @@ impl Host {
     }
 
     /// Whose script a confirmation the core parked is likely for, while the result that says it is on
-    /// its way: the core sends its state first.
+    /// its way: the core sends its state first. Of several it may be for, the one trusted least.
     pub fn may_have_asked(&self, parked: &Value) -> Option<Origin> {
         let caller = &parked["caller"];
         if !matches!(caller["kind"].as_str().or(caller.as_str()), None | Some("ui")) {
             return None;
         }
-        self.asking.borrow().values().find(|(_, kind)| parked["command"]["type"] == *kind).map(|(origin, _)| origin.clone())
+        let trusted_least = |origin: &&Origin| match origin {
+            Origin::Bundled => 0,
+            Origin::UserOverride => 1,
+            Origin::Mod(_) => 2,
+        };
+        let asking = self.asking.borrow();
+        asking.values().filter(|(_, asked)| may_be_parked_as(asked, &parked["command"])).map(|(origin, _)| origin).max_by_key(trusted_least).cloned()
     }
 
     pub fn set_app(&self, app: WeakEntity<DeckhandApp>) {
@@ -82,12 +88,24 @@ impl Host {
     }
 }
 
+/// Whether the core may have parked `asked` as `parked`. It parks some commands in words of its own
+/// (`confirm_gate`'s callers, src/core): a path made absolute, the tab that 0 stood for, fields left out.
+/// So only another number or switch than the one asked for says that it is another command.
+fn may_be_parked_as(asked: &Value, parked: &Value) -> bool {
+    let other = |key: &String, value: &Value| match (value, &parked[key]) {
+        (Value::Number(asked), Value::Number(parked)) => asked.as_u64() != Some(0) && asked != parked,
+        (Value::Bool(asked), Value::Bool(parked)) => asked != parked,
+        _ => false,
+    };
+    asked["type"] == parked["type"] && !asked.as_object().into_iter().flatten().any(|(key, value)| other(key, value))
+}
+
 /// Why a script may not send this, whoever's script it is. What the user answers in the
 /// `ProtectedHostLayer` is that layer's alone to send: an approval's token, and the commands of its
 /// buttons that approve a mod or drop a question. `mod_propose` is one of them because the core takes a
 /// mod from this window as the user's own, and approved. A browser tab's own bars answer what its page
 /// asks (they send by the link), and `holder_replace` is an answer to Deckhand too.
-fn refusal(command: &Value) -> Option<String> {
+pub(crate) fn refusal(command: &Value) -> Option<String> {
     let kind = command["type"].as_str().unwrap_or_default();
     if matches!(
         kind,
@@ -150,7 +168,7 @@ impl HostApi for Host {
 
     fn run_action(&self, action: &'static ActionSpec, origin: Origin, cx: &mut App) {
         let app = self.app.borrow().clone();
-        cx.defer(move |cx| drop(app.update(cx, |app, cx| app.run_action(action, origin, cx))));
+        cx.defer(move |cx| drop(app.update(cx, |app, cx| app.run_action(action, Some(origin), cx))));
     }
 }
 

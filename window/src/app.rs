@@ -298,7 +298,8 @@ pub struct DeckhandApp {
     look: Option<(SharedString, ThemeAppearance)>,
     /// the core's `pending_confirmations`, whole: the prompts show them, an approval sends them back
     parked: Vec<Value>,
-    /// whose script each of them is for, by its id, once a result said it
+    /// whose script each of them is for, by its id, once a result said it. They outlive the link: the same
+    /// core has the same ones parked when it is back
     askers: HashMap<u64, Origin>,
     /// the mods' versions that were answered here, by mod: not asked about again
     reviewed: HashMap<String, String>,
@@ -320,8 +321,9 @@ pub struct DeckhandApp {
     /// the user said yes to closing
     leaving: bool,
     quit_requested: bool,
-    /// the core process last connected to (hello's `core`)
+    /// the core process last connected to (hello's `core`), and its pid
     core_id: String,
+    core_pid: i32,
     #[cfg(all(feature = "test-hooks", unix))]
     pub script: crate::script_host::Script,
 }
@@ -414,6 +416,7 @@ impl DeckhandApp {
                 leaving: false,
                 quit_requested: false,
                 core_id: String::new(),
+                core_pid: 0,
                 #[cfg(all(feature = "test-hooks", unix))]
                 script: Default::default(),
             }
@@ -561,7 +564,7 @@ impl DeckhandApp {
 
     fn run_menu(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
         let own = match command {
-            MenuCommand::Run(action) => return self.run_action(action, deckhand_shell::Origin::Bundled, cx),
+            MenuCommand::Run(action) => return self.run_action(action, None, cx),
             MenuCommand::EmergencyReset => {
                 let _ = self.layer.update(cx, |layer, cx| layer.emergency_reset(cx));
                 return;
@@ -572,15 +575,15 @@ impl DeckhandApp {
             MenuCommand::FindPrevious => "find_prev",
         };
         if let Some(does) = self.does(own, &self.now(cx), cx) {
-            self.act(does, deckhand_shell::Origin::Bundled, cx);
+            self.act(does, None, cx);
         }
     }
 
-    /// What the action's menu item, its shortcut and a panel's `run` do. `origin`: the panel's, or the
-    /// app's own.
-    pub fn run_action(&mut self, action: &'static ActionSpec, origin: deckhand_shell::Origin, cx: &mut Context<Self>) {
+    /// What the action's menu item, its shortcut and a panel's `run` do. `script`: whose
+    /// script runs it. None: the user does, by a menu or a key.
+    pub fn run_action(&mut self, action: &'static ActionSpec, script: Option<deckhand_shell::Origin>, cx: &mut Context<Self>) {
         match self.does(action.id, &self.now(cx), cx) {
-            Some(does) => self.act(does, origin, cx),
+            Some(does) => self.act(does, script, cx),
             None => self.toast(Tone::Info, format!("“{}” cannot be done here now", action.label), cx),
         }
     }
@@ -621,9 +624,13 @@ impl DeckhandApp {
         host::command_of(id, now).filter(|_| self.transport.is_some()).map(Does::Command)
     }
 
-    fn act(&mut self, does: Does, origin: deckhand_shell::Origin, cx: &mut Context<Self>) {
+    fn act(&mut self, does: Does, script: Option<deckhand_shell::Origin>, cx: &mut Context<Self>) {
         match does {
-            Does::Command(command) => self.command_of(origin, &command, After::Nothing, cx),
+            // (what a script may not send, it may not have an action send)
+            Does::Command(command) => match script.as_ref().and_then(|_| host::refusal(&command)) {
+                Some(why) => self.toast(Tone::Danger, why, cx),
+                None => self.command_of(script.unwrap_or(deckhand_shell::Origin::Bundled), &command, After::Nothing, cx),
+            },
             Does::Editor(action) => self.in_window(cx, move |_, window, cx| window.dispatch_action(action, cx)),
             Does::Close => self.in_window(cx, |this, window, cx| {
                 if this.may_close(window, cx) {
@@ -901,7 +908,13 @@ impl DeckhandApp {
 
     fn on_connected(&mut self, info: CoreInfo, transport: Arc<Transport>, cx: &mut Context<Self>) {
         let same_core = !info.core_id.is_empty() && self.core_id == info.core_id;
+        // (one that says no id is known by its pid)
+        let same_pid = (info.core_id.is_empty() || self.core_id.is_empty()) && info.peer_pid != 0 && self.core_pid == info.peer_pid;
+        if !same_core && !same_pid {
+            self.askers.clear(); // another core counts its confirmations from the start
+        }
         self.core_id.clone_from(&info.core_id);
+        self.core_pid = info.peer_pid;
         if TEST_HOOKS {
             eprintln!("deckhand: connected core_version={} generation={} peer_pid={}", info.version, info.generation, info.peer_pid);
         }
@@ -944,8 +957,12 @@ impl DeckhandApp {
             }
         }
         self.running.clear();
-        self.parked.clear();
-        self.askers.clear();
+        // whose the prompts said they are stays so: no result says it any more
+        for parked in std::mem::take(&mut self.parked) {
+            if let (Some(id), Some(origin)) = (parked["id"].as_u64(), self.host.may_have_asked(&parked)) {
+                self.askers.entry(id).or_insert(origin_of(origin));
+            }
+        }
         self.host.link_lost();
         (self.mod_prompt, self.replied) = (None, 0); // (another core counts its requests from the start)
         self.shell.read(cx).link_lost();
@@ -2493,9 +2510,13 @@ mod link_tests {
 
     impl AppLink {
         fn connect(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>) -> Self {
+            Self::connect_to(CoreInfo::default(), cx, view)
+        }
+
+        fn connect_to(info: CoreInfo, cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>) -> Self {
             let (window, core) = UnixStream::pair().unwrap();
             let link = Self { window: Arc::new(link_over(window).transport), core: link_over(core).transport };
-            cx.update(|cx| view.update(cx, |v, cx| v.on_connected(CoreInfo::default(), link.window.clone(), cx)));
+            cx.update(|cx| view.update(cx, |v, cx| v.on_connected(info, link.window.clone(), cx)));
             link
         }
 
@@ -3140,21 +3161,25 @@ mod link_tests {
         assert_eq!(commands(&link.sent()), [json!({"type": "close_session", "session": 5, "confirm": "tok3"})]);
     }
 
+    /// Whose the confirmation on screen says it is.
+    fn origin(cx: &HeadlessAppContext, view: &Entity<DeckhandApp>) -> Option<Origin> {
+        cx.read_entity(&layer(cx, view), |l, _| match l.current() {
+            Some(Prompt::Confirmation(one)) => Some(one.origin.clone()),
+            _ => None,
+        })
+    }
+
+    /// The core's answer to message `id`: it parked that as `parked`.
+    fn needs_confirmation(id: &Value, parked: u64) -> String {
+        let asked = json!({"token": "tok3", "summary": "Close session?", "by": "caller", "id": parked});
+        json!({"type": "result", "id": id, "result": {"ok": false, "error": "needs_confirmation", "needs_confirmation": asked}}).to_string()
+    }
+
     // A question the core asks about what a script did says whose script it was, from its first draw,
     // whichever comes first of the core's state and the command's result.
     #[test]
     fn a_confirmation_says_whose_panel_asked() {
         use deckhand_shell::{HostApi as _, Origin as Of, Request};
-        let origin = |cx: &HeadlessAppContext, view: &Entity<DeckhandApp>| {
-            cx.read_entity(&layer(cx, view), |l, _| match l.current() {
-                Some(Prompt::Confirmation(one)) => Some(one.origin.clone()),
-                _ => None,
-            })
-        };
-        let result = |id: &Value, parked: u64| {
-            let asked = json!({"token": "tok3", "summary": "Close session?", "by": "caller", "id": parked});
-            json!({"type": "result", "id": id, "result": {"ok": false, "error": "needs_confirmation", "needs_confirmation": asked}}).to_string()
-        };
         for (of, shown) in [(Of::UserOverride, Origin::UserOverride), (Of::Bundled, Origin::Bundled), (Of::Mod("tidy".into()), Origin::Mod("tidy".into()))] {
             for state_first in [true, false] {
                 let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
@@ -3164,7 +3189,7 @@ mod link_tests {
                 let command = json!({"type": "close_session", "session": 5});
                 cx.update(|cx| host.send(7, Request::Ui { origin: of.clone(), command: command.clone() }, cx));
                 let id = link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].clone();
-                let mut messages = [parked("state.full", &[PARKED]), result(&id, 3)];
+                let mut messages = [parked("state.full", &[PARKED]), needs_confirmation(&id, 3)];
                 if !state_first {
                     messages.reverse();
                 }
@@ -3197,6 +3222,150 @@ mod link_tests {
         hear(&mut cx, &view, &[&parked("state.full", &[PARKED])]);
         draw(&mut cx, handle);
         assert_eq!(origin(&cx, &view), Some(Origin::Bundled));
+    }
+
+    // An action is no way around what a script may not send. The user's own menus and keys run them all.
+    #[test]
+    fn a_scripts_action_sends_nothing_a_script_may_not() {
+        use deckhand_shell::{HostApi as _, Origin as Of};
+        let (mut cx, _, view) = open_app(Launch::None);
+        let link = AppLink::connect(&mut cx, &view);
+        let views = json!({ "status": { "current_session": 1, "active_tab": 11 }, "tabs": { "items": [{ "id": 11, "session": 1, "kind": "browser" }] } });
+        hear(&mut cx, &view, &[&json!({ "type": "view.full", "rev": 1, "views": views }).to_string()]);
+        link.sent();
+        let (host, now) = cx.read_entity(&view, |v, cx| (v.host.clone(), v.now(cx)));
+        let mut refused = Vec::new();
+        for action in ACTIONS {
+            let Some(command) = host::command_of(action.id, &now) else { continue };
+            let allowed = host::refusal(&command).is_none();
+            for of in [Of::Bundled, Of::UserOverride] {
+                cx.update(|cx| view.update(cx, |_, cx| host.run_action(action, of, cx)));
+                assert_eq!(!commands(&link.sent()).is_empty(), allowed, "{}", action.id);
+            }
+            if !allowed {
+                refused.push(action.id);
+                cx.update(|cx| view.update(cx, |v, cx| v.run_menu(MenuCommand::Run(action), cx)));
+                assert_eq!(commands(&link.sent()), [command], "the user's own");
+            }
+        }
+        assert_eq!(refused, ["browser_open_popup", "browser_downloads"]);
+
+        // whatever an action may come to send
+        for command in [json!({ "type": "holder_replace", "stop": true }), json!({ "type": "close_session", "session": 5, "confirm": "tok3" })] {
+            let act = |cx: &mut HeadlessAppContext, script| cx.update(|cx| view.update(cx, |v, cx| v.act(Does::Command(command.clone()), script, cx)));
+            act(&mut cx, Some(Of::Bundled));
+            assert!(commands(&link.sent()).is_empty(), "{command}");
+            act(&mut cx, None);
+            assert_eq!(commands(&link.sent()), [command]);
+        }
+    }
+
+    // Scripts that ask the same kind of thing at once: each question says whose it is, and one that may
+    // be of either says the less trusted.
+    #[test]
+    fn of_two_that_ask_at_once_a_confirmation_says_the_right_one() {
+        use deckhand_shell::{HostApi as _, Origin as Of, Request};
+        let close = |session: u64| json!({ "type": "close_session", "session": session });
+        let restart = |session: u64| json!({ "type": "restart_session", "session": session });
+        // what the app's own panel asks, what the user's does, what is parked first, and whose that is
+        for (own, users, first, shown) in [
+            (close(6), close(5), close(5), Origin::UserOverride),
+            (close(6), close(5), close(6), Origin::Bundled),
+            (close(5), close(5), close(5), Origin::UserOverride),
+            // the core names the session and the tab
+            (restart(6), restart(0), json!({ "type": "restart_session", "session": 5, "tab_id": 9 }), Origin::UserOverride),
+            (
+                json!({ "type": "worktree_cleanup", "path": "/w/a" }),
+                json!({ "type": "worktree_cleanup", "path": "/w/../w/b" }),
+                json!({ "type": "worktree_cleanup", "path": "/w/b" }),
+                Origin::UserOverride,
+            ),
+        ] {
+            for users_first in [true, false] {
+                let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+                let link = AppLink::connect(&mut cx, &view);
+                let host = cx.read_entity(&view, |v, _| v.host.clone());
+                let mut asked = [(Of::Bundled, &own), (Of::UserOverride, &users)];
+                if users_first {
+                    asked.reverse();
+                }
+                link.sent();
+                for (id, (origin, command)) in asked.into_iter().enumerate() {
+                    cx.update(|cx| host.send(id as u64 + 1, Request::Ui { origin, command: command.clone() }, cx));
+                }
+                let sent = link.sent();
+                assert_eq!(commands(&sent).len(), 2);
+                let one = json!({ "id": 3, "token": "tok3", "class": "delete", "summary": "Do it?", "command": first }).to_string();
+                hear(&mut cx, &view, &[&parked("state.full", &[&one])]);
+                draw(&mut cx, handle);
+                assert_eq!(origin(&cx, &view), Some(shown.clone()), "{first}, the user's first: {users_first}");
+
+                // the result has the last word
+                let of = if shown == Origin::Bundled { Of::Bundled } else { Of::UserOverride };
+                let at = if (of == Of::UserOverride) == users_first { 0 } else { 1 };
+                let ids: Vec<&Value> = sent.iter().filter(|m| m["type"] == "command").map(|m| &m["id"]).collect();
+                hear(&mut cx, &view, &[&needs_confirmation(ids[at], 3)]);
+                draw(&mut cx, handle);
+                assert_eq!(origin(&cx, &view), Some(shown.clone()), "{first}, the user's first: {users_first}");
+            }
+        }
+
+        // of the others too, the least trusted
+        let host = Host::new(Rc::new(CoreLink::default()));
+        host.asks("script:1", Of::Mod("tidy".into()), &close(5));
+        host.asks("script:2", Of::UserOverride, &close(5));
+        let asked = json!({ "id": 3, "command": close(5) });
+        assert_eq!(host.may_have_asked(&asked), Some(Of::Mod("tidy".into())));
+        assert_eq!(host.answered("script:1"), Some(Of::Mod("tidy".into())));
+        assert_eq!(host.may_have_asked(&asked), Some(Of::UserOverride));
+    }
+
+    // The core that is back still waits for the answer, and it is still the same one's question. In
+    // another core the same id is another question.
+    #[test]
+    fn a_confirmation_says_whose_it_is_after_the_link_was_lost() {
+        use deckhand_shell::{HostApi as _, Origin as Of, Request};
+        let core = |core_id: &str, peer_pid: i32| CoreInfo { core_id: core_id.into(), peer_pid, ..Default::default() };
+        for (first, next, same) in [
+            (core("", 70), core("", 70), true),
+            (core("a", 70), core("a", 70), true),
+            (core("", 70), core("", 71), false),
+            (core("a", 70), core("b", 71), false),
+            (core("a", 70), core("b", 70), false), // the pid was used again
+            (core("", 0), core("", 0), false),
+        ] {
+            for result_came in [true, false] {
+                let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+                let link = AppLink::connect_to(first.clone(), &mut cx, &view);
+                let host = cx.read_entity(&view, |v, _| v.host.clone());
+                link.sent();
+                cx.update(|cx| host.send(7, Request::Ui { origin: Of::UserOverride, command: json!({ "type": "close_session", "session": 5 }) }, cx));
+                let id = link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].clone();
+                hear(&mut cx, &view, &[&parked("state.full", &[PARKED])]);
+                if result_came {
+                    hear(&mut cx, &view, &[&needs_confirmation(&id, 3)]);
+                }
+                draw(&mut cx, handle);
+                assert_eq!(origin(&cx, &view), Some(Origin::UserOverride));
+
+                let mut link = link;
+                for _ in 0..2 {
+                    cx.update(|cx| view.update(cx, |v, cx| v.on_reconnecting("lost".into(), cx)));
+                    draw(&mut cx, handle);
+                    assert_eq!(origin(&cx, &view), None, "nothing to ask without a core");
+                    link = AppLink::connect_to(next.clone(), &mut cx, &view);
+                    hear(&mut cx, &view, &[&parked("state.full", &[PARKED])]);
+                    draw(&mut cx, handle);
+                    let shown = if same { Origin::UserOverride } else { Origin::Bundled };
+                    assert_eq!(origin(&cx, &view), Some(shown), "{first:?}, then {next:?}, its result came: {result_came}");
+                }
+                drop(link);
+
+                // it was answered meanwhile: nothing is kept of it
+                hear(&mut cx, &view, &[&parked("state.full", &[])]);
+                assert!(cx.read_entity(&view, |v, _| v.askers.is_empty()));
+            }
+        }
     }
 
     // The badges are what is on screen now, though only the panel that changed is drawn again, and
@@ -3372,7 +3541,7 @@ mod link_tests {
         let (mut cx, handle, view) = open_app_from(defaults.path(), Launch::None, Some(user.path()), WINDOW_MIN);
         let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
         let covered = |cx: &HeadlessAppContext| cx.read_entity(&surfaces, |s, _| s.is_covered());
-        let gallery = |cx: &mut HeadlessAppContext| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), deckhand_shell::Origin::Bundled, cx)));
+        let gallery = |cx: &mut HeadlessAppContext| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), None, cx)));
         gallery(&mut cx);
         assert!(!covered(&cx), "nothing is in it");
         super::tests::fixture_panel(user.path(), "gallery", "kit_gallery", "div()");
@@ -3431,7 +3600,7 @@ mod link_tests {
         cx.run_until_parked();
         assert_eq!(enabled(&mut cx), [true, false]);
         link.sent();
-        cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_project_settings").unwrap(), deckhand_shell::Origin::Bundled, cx)));
+        cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_project_settings").unwrap(), None, cx)));
         assert_eq!(commands(&link.sent()), [json!({"type": "show_file", "path": with.path().join(".pi/settings.json")})]);
 
         // what was found of a project that is no longer on screen
@@ -3489,7 +3658,7 @@ mod link_tests {
         cx.update_window(handle, |_, window, cx| overlays.update(cx, |o, cx| o.request_close(id, window, cx))).unwrap();
         assert!(!covered(&mut cx));
 
-        let gallery = |cx: &mut HeadlessAppContext| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), deckhand_shell::Origin::Bundled, cx)));
+        let gallery = |cx: &mut HeadlessAppContext| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), None, cx)));
         gallery(&mut cx);
         assert!(covered(&mut cx));
         gallery(&mut cx);
@@ -3524,7 +3693,7 @@ mod link_tests {
         };
         assert_eq!(shortcut(&cx).as_deref(), Some("cmd-y"));
         assert!(bound(&mut cx, "cmd-y") && !bound(&mut cx, "cmd-k"));
-        cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), deckhand_shell::Origin::Bundled, cx)));
+        cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), None, cx)));
 
         let keystroke = gpui_kit::Keystroke::parse("ctrl-alt-shift-escape").unwrap();
         cx.update_window(handle, |_, window, cx| window.dispatch_event(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }.to_platform_input(), cx)).unwrap();

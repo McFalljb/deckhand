@@ -289,6 +289,8 @@ pub struct DeckhandApp {
     next_cmd_id: u64,
     /// the window's own commands whose result has not come
     asked: HashMap<String, After>,
+    /// their `type`, and when each was sent, until the core's first answer
+    sent: HashMap<String, (String, Instant)>,
     /// in-flight `close_tab` commands by message id, so a refusal cancels the pending reopen entry
     closing_cmds: HashMap<String, u64>,
     /// the commands the core still works on: their message ids by its own numbers
@@ -446,6 +448,7 @@ impl DeckhandApp {
                 snapshot: CoreSnapshot::default(),
                 next_cmd_id: 1,
                 asked: HashMap::new(),
+                sent: HashMap::new(),
                 closing_cmds: HashMap::new(),
                 running: HashMap::new(),
                 launch,
@@ -1124,6 +1127,7 @@ impl DeckhandApp {
                 self.reviewed.remove(&id);
             }
         }
+        self.sent.clear();
         self.closing_cmds.clear();
         self.running.clear();
         // whose the prompts said they are stays so: no result says it any more
@@ -1362,6 +1366,11 @@ impl DeckhandApp {
         if TEST_HOOKS {
             eprintln!("deckhand: result id={id} ok={} {}", result.ok, format_command_result(result));
         }
+        if let Some(request) = host::script_request(id) {
+            self.shell.read(cx).answered(request);
+        } else if let Some((kind, at)) = self.sent.remove(id) {
+            self.shell.read(cx).command_took(&kind, at.elapsed());
+        }
         if result.pending && !finished {
             return;
         }
@@ -1414,7 +1423,11 @@ impl DeckhandApp {
     fn send_command(&mut self, command: &Value) -> Option<String> {
         let id = format!("w{}", self.next_cmd_id);
         self.next_cmd_id += 1;
-        self.link.send(&out::command(&id, &command.to_string(), true, "")).then_some(id)
+        if !self.link.send(&out::command(&id, &command.to_string(), true, "")) {
+            return None;
+        }
+        self.sent.insert(id.clone(), (command["type"].as_str().unwrap_or_default().into(), Instant::now()));
+        Some(id)
     }
 }
 
@@ -4005,7 +4018,7 @@ mod link_tests {
         cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
         // one draw, and nothing more happens
         let inspector = |cx: &mut HeadlessAppContext, rev: u64, open: bool| {
-            hear(cx, &view, &[&json!({"type": "view.delta", "rev": rev, "views": {"desk": {"right_open": open, "right_width": 240}}}).to_string()]);
+            hear(cx, &view, &[&json!({"type": "view.delta", "rev": rev, "views": {"desk": {"right_open": open, "right_width": 240}, "sessions": {"current": 1}}}).to_string()]);
             draw(cx, handle);
             cx.read_entity(&surfaces, |s, _| s.is_covered())
         };
@@ -4064,6 +4077,8 @@ mod link_tests {
             ("sessions", "settings", "machines", false),
             ("sessions", "jobs", "new", false),
             ("sessions", "atlas", "memory", false),
+            ("sessions", "fleet", "", false),
+            ("sessions", "usage", "", false),
             ("sessions", "", "", true),
         ] {
             core(&mut cx, left, widget, target, home);
@@ -4072,6 +4087,71 @@ mod link_tests {
             core(&mut cx, "sessions", "atlas", "chat", home);
             assert!(!covered(&mut cx), "{left} {widget}:{target} {home}: it went");
         }
+    }
+
+    // The inspector goes with a page and comes back after it, and what the user set stays.
+    #[test]
+    fn a_page_hides_the_inspector_and_covers_the_tabs() {
+        let user = tempfile::tempdir().unwrap();
+        super::tests::fixture_panel(user.path(), "aside", "inspector", "div().size_full()");
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let (surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let shell = cx.read_entity(&view, |v, _| v.shell.clone());
+        let mut rev = 0;
+        // whether the inspector is on screen, and whether the tabs are covered
+        let mut now = |cx: &mut HeadlessAppContext, session: u64, left: &str, workspace: &str| {
+            rev += 1;
+            let views = json!({ "desk": { "right_open": true, "right_width": 240 }, "sessions": { "current": session }, "navigation": { "left_tab": left }, "files": { "workspace": workspace } });
+            hear(cx, &view, &[&json!({ "type": "view.delta", "rev": rev, "views": views }).to_string()]);
+            draw(cx, handle);
+            (cx.read_entity(&shell, |s, _| s.origin_labels().len() == 1), cx.read_entity(&surfaces, |s, _| s.is_covered()))
+        };
+        assert_eq!(now(&mut cx, 0, "sessions", ""), (false, false), "an empty desk");
+        assert_eq!(now(&mut cx, 1, "sessions", ""), (true, false));
+        for page in ["jobs", "all_jobs", "mods", "services"] {
+            assert_eq!(now(&mut cx, 1, page, ""), (false, true), "{page}");
+            assert_eq!(now(&mut cx, 0, "sessions", "/p"), (true, false), "after {page}");
+        }
+        assert!(commands(&link.sent()).iter().all(|c| c["type"] != "set_layout"));
+    }
+
+    // Until the core's first answer; one that takes its time has its result later.
+    #[test]
+    fn a_command_is_timed_until_the_core_answers() {
+        let user = tempfile::tempdir().unwrap();
+        super::tests::fixture_panel(user.path(), "mine", "work", "div().id('all').size_full().on_click(() => deckhand.command({ type: 'mark_all_read' }))");
+        let (mut cx, handle, view) = open_app_with(Launch::None, Some(user.path()), WINDOW_MIN);
+        let link = AppLink::connect(&mut cx, &view);
+        link.sent();
+        let timed = |cx: &HeadlessAppContext| {
+            let shot = cx.read_entity(&view, |v, cx| v.shell.read(cx).perf_snapshot());
+            shot["commands"].as_array().unwrap().iter().map(|c| (c["type"].as_str().unwrap().to_string(), c["count"].as_u64().unwrap())).collect::<Vec<_>>()
+        };
+        let send = |cx: &mut HeadlessAppContext, kind: &str| {
+            cx.update(|cx| view.update(cx, |v, cx| v.command(&json!({ "type": kind }), After::Nothing, cx)));
+            link.sent().iter().find(|m| m["type"] == "command").unwrap()["id"].as_str().unwrap().to_string()
+        };
+        let slow = send(&mut cx, "mod_reload");
+        assert!(timed(&cx).is_empty());
+        hear(&mut cx, &view, &[&json!({ "type": "result", "id": slow, "result": { "ok": true, "pending": true, "request_id": 5 } }).to_string()]);
+        assert_eq!(timed(&cx), [("mod_reload".to_string(), 1)]);
+        hear(&mut cx, &view, &[&json!({ "type": "finished", "id": slow, "request_id": 5, "result": { "ok": true } }).to_string()]);
+        assert_eq!(timed(&cx), [("mod_reload".to_string(), 1)], "once");
+
+        // a script's
+        draw(&mut cx, handle);
+        click(&mut cx, handle, gpui_kit::point(px(WINDOW_MIN.0 / 2.0), px(WINDOW_MIN.1 / 2.0)));
+        cx.run_until_parked();
+        let asked = link.sent().iter().find(|m| m["command"]["type"] == "mark_all_read").expect("the script's command")["id"].clone();
+        hear(&mut cx, &view, &[&json!({ "type": "result", "id": asked, "result": { "ok": true } }).to_string()]);
+        assert_eq!(timed(&cx), [("mark_all_read".to_string(), 1), ("mod_reload".to_string(), 1)]);
+
+        let lost = send(&mut cx, "close_tab");
+        cx.update(|cx| view.update(cx, |v, cx| v.link_lost(cx)));
+        hear(&mut cx, &view, &[&json!({ "type": "result", "id": lost, "result": { "ok": true } }).to_string()]);
+        assert_eq!(timed(&cx).len(), 2, "another core's answer says nothing of it");
     }
 
     #[test]

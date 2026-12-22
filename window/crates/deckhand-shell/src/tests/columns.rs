@@ -15,7 +15,7 @@ fn columns(views: Value) -> Rig {
 }
 
 fn desk(left_open: bool, right_open: bool, left: u32, right: u32) -> Value {
-    json!({ "desk": { "left_open": left_open, "right_open": right_open, "left_width": left, "right_width": right } })
+    json!({ "desk": { "left_open": left_open, "right_open": right_open, "left_width": left, "right_width": right }, "sessions": { "current": 1 } })
 }
 
 impl Rig {
@@ -115,6 +115,78 @@ fn an_edge_clicked_twice_is_where_it_was_at_first() {
         rig.delta(rev, then);
     }
     assert_eq!(rig.spans(), [(0., 280.), (281., 879.), (880., 1200.)]);
+}
+
+/// The work's panels are over each other in its own column, by their order and then their names.
+#[test]
+fn a_page_over_the_work_leaves_the_sidebar() {
+    // (a page of the window's own keeps the mouse from what is under it in the same way)
+    let fill = panel("this.by = props.panel;", "div().size_full().on_mouse_down('left', (_, cx) => { command({ type: 'pressed', by: this.by }); cx.stop_propagation(); })");
+    let mut files = [in_slot("side", "sidebar", &fill), in_slot("a_page", "work", &fill), in_slot("z_work", "work", &fill)].concat();
+    files[2].1 = json!({ "slot": "work", "order": 40 }).to_string();
+    let mut rig = Rig::new(&[], &files);
+    assert_eq!(rig.problems(), json!({}));
+    rig.full(desk(true, false, 280, 320));
+    // (by the panels' names)
+    assert_eq!(rig.spans(), [(281., 1200.), (0., 280.), (281., 1200.)]);
+    let tall: Vec<f32> = rig.update(|shell, _, _| shell.origin_labels()).into_iter().map(|(_, b)| b.size.height.into()).collect();
+    assert_eq!(tall, [800.; 3], "each has all of the column");
+    for x in [600., 100.] {
+        rig.press(x, 400.);
+    }
+    let by: Vec<Value> = rig.sent().iter().map(|sent| sent["by"].clone()).collect();
+    assert_eq!(by, ["a_page", "side"], "the last in the order is on top, and the sidebar is beside it");
+}
+
+#[test]
+fn the_inspector_is_there_only_with_something_to_inspect() {
+    let mut rig = columns(desk(true, true, 280, 320));
+    let nav = |left: &str, widget: &str, target: &str| json!({ "left_tab": left, "focus_widget": widget, "focus_target": target });
+    let mut rev = 1;
+    let mut shown = |views: Value, ui: Value| {
+        // everything the last one had goes first
+        let mut all = json!({ "navigation": nav("sessions", "", ""), "sessions": { "current": 0 }, "atlas": { "open": false }, "files": {}, "desk": { "left_open": true, "right_open": true } });
+        all.as_object_mut().unwrap().extend(views.as_object().unwrap().clone());
+        let mut slice = json!({ "jobs_open": null, "mods_open": null, "atlas_open": null, "atlas_aside": null, "settings_open": null });
+        slice.as_object_mut().unwrap().extend(ui.as_object().unwrap().clone());
+        rev += 1;
+        rig.delta(rev, all);
+        rig.update(|shell, _, cx| shell.set_ui(serde_json::from_value(slice).unwrap(), cx));
+        assert_eq!(rig.sent(), [] as [Value; 0], "it is the user's to close");
+        let spans = rig.spans();
+        // without it there is no line for it either
+        assert!(spans.len() == 3 || spans[1..] == [(281., 1200.)], "{spans:?}");
+        spans.len() == 3
+    };
+    let session = json!({ "current": 3 });
+    for (views, ui) in [
+        (json!({ "sessions": session }), json!({})),
+        (json!({ "sessions": session }), json!({ "settings_open": true })),
+        (json!({ "sessions": session, "navigation": nav("sessions", "fleet", "") }), json!({})),
+        (json!({ "sessions": session, "navigation": nav("sessions", "atlas", "chat"), "atlas": { "open": true } }), json!({})),
+        (json!({ "files": { "workspace": "/p" } }), json!({})),
+        (json!({ "desk": { "left_open": true, "right_open": true, "workspace": "p" } }), json!({})),
+        (json!({ "atlas": { "open": true } }), json!({ "atlas_aside": true })),
+    ] {
+        assert!(shown(views.clone(), ui.clone()), "{views} {ui}");
+    }
+    for (views, ui) in [
+        (json!({}), json!({})),
+        (json!({}), json!({ "inspector_shown": true })), // no script's to say
+        (json!({ "sessions": session, "desk": { "left_open": true, "right_open": false } }), json!({})),
+        (json!({ "sessions": session, "navigation": nav("jobs", "", "") }), json!({})),
+        (json!({ "sessions": session, "navigation": nav("all_jobs", "", "") }), json!({})),
+        (json!({ "sessions": session, "navigation": nav("mods", "", "") }), json!({})),
+        (json!({ "sessions": session, "navigation": nav("services", "", "") }), json!({})),
+        (json!({ "sessions": session, "navigation": nav("sessions", "atlas", "memory") }), json!({})),
+        (json!({ "sessions": session, "atlas": { "open": true } }), json!({ "atlas_aside": false })),
+        (json!({ "sessions": session }), json!({ "jobs_open": true })),
+        (json!({ "sessions": session }), json!({ "mods_open": true })),
+        (json!({ "sessions": session }), json!({ "atlas_open": true })),
+    ] {
+        assert!(!shown(views.clone(), ui.clone()), "{views} {ui}");
+    }
+    assert!(shown(json!({ "sessions": session }), json!({})), "it comes back by itself");
 }
 
 /// The files' width is the window's own; a closed sidebar has no edge to drag.

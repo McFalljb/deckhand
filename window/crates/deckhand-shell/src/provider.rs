@@ -5,7 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use deckhand_kit::Toast;
@@ -21,6 +21,7 @@ use crate::{
     components,
     shell::Shell,
     surface::{HostApi, Marked, Marks, SurfaceKind, SurfaceMount},
+    telemetry::{Telemetry, Timing},
     trust::{self, Call, Origin, Trust},
 };
 
@@ -63,8 +64,15 @@ pub(crate) struct Link {
     pub panes: RefCell<HashMap<(String, String), Pane>>,
     pub marks: Marks,
     /// Commands without their result yet.
-    waiting: RefCell<HashMap<u64, async_channel::Sender<String>>>,
+    waiting: RefCell<HashMap<u64, Waiting>>,
     next: Cell<u64>,
+    pub telemetry: RefCell<Telemetry>,
+}
+
+struct Waiting {
+    result: async_channel::Sender<String>,
+    /// The command's `type`, and when it was sent, until the core's first answer.
+    sent: Option<(String, Instant)>,
 }
 
 #[derive(Clone)]
@@ -85,19 +93,35 @@ impl Link {
             marks: Marks::default(),
             waiting: RefCell::default(),
             next: Cell::new(1),
+            telemetry: RefCell::default(),
         })
+    }
+
+    pub fn took(&self, timing: Timing, name: &str, took: Duration) {
+        let slow = self.telemetry.borrow_mut().record(timing, name, took, Instant::now());
+        if let Some(slow) = slow {
+            eprintln!("{slow}");
+        }
+    }
+
+    /// The core answered: for a command that takes its time, before its result.
+    pub fn answered(&self, id: u64) {
+        let sent = self.waiting.borrow_mut().get_mut(&id).and_then(|waiting| waiting.sent.take());
+        if let Some((kind, at)) = sent {
+            self.took(Timing::Command, &kind, at.elapsed());
+        }
     }
 
     pub fn reply(&self, id: u64, result: &str) {
         if let Some(waiting) = self.waiting.borrow_mut().remove(&id) {
-            waiting.try_send(result.into()).ok();
+            waiting.result.try_send(result.into()).ok();
         }
     }
 
     pub fn lost(&self) {
         let waiting = std::mem::take(&mut *self.waiting.borrow_mut());
         for one in waiting.into_values() {
-            one.try_send(r#"{"ok":false,"error":"the connection to the core was lost"}"#.into()).ok();
+            one.result.try_send(r#"{"ok":false,"error":"the connection to the core was lost"}"#.into()).ok();
         }
     }
 
@@ -105,9 +129,10 @@ impl Link {
     fn send(self: &Rc<Self>, request: trust::Request) -> Result<impl Future<Output = HostResult> + Send + use<>, HostError> {
         let id = self.next.replace(self.next.get() + 1);
         let link = self.clone();
+        let sent = Some((request.command()["type"].as_str().unwrap_or_default().to_string(), Instant::now()));
         later(move |cx| link.api.send(id, request, cx))?;
-        let (sender, receiver) = async_channel::bounded(1);
-        self.waiting.borrow_mut().insert(id, sender);
+        let (result, receiver) = async_channel::bounded(1);
+        self.waiting.borrow_mut().insert(id, Waiting { result, sent });
         Ok(async move { receiver.recv().await.map(HostValue::Str).map_err(|_| HostError::new("the window closed")) })
     }
 
@@ -259,8 +284,10 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         Ok(HostValue::Null)
     });
     if let Trust::Mod(id) = trust {
-        let id = id.clone();
-        return module.function("toast", move |_| Err(HostError::new(format!("the mod {id} may not show a message as the window"))));
+        let (id, own) = (id.clone(), id.clone());
+        return module
+            .function("toast", move |_| Err(HostError::new(format!("the mod {id} may not show a message as the window"))))
+            .function("perf_snapshot", move |_| Err(HostError::new(format!("the mod {own} may not see how long the window takes"))));
     }
 
     let (to, from) = (link.clone(), trust.clone());
@@ -271,6 +298,8 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         to.tell(move |shell, cx| shell.merge_ui(partial, Some(from), cx));
         Ok(HostValue::Null)
     });
+    let to = link.clone();
+    let module = module.function("perf_snapshot", move |_| Ok(HostValue::Str(to.telemetry.borrow().snapshot().to_string())));
     let to = link.clone();
     let module = module.function("toast", move |args| {
         let tone = components::tone_named(args.string(1)?).ok_or_else(|| HostError::new("there is no such tone"))?;
@@ -345,6 +374,10 @@ impl Provider {
         let this = Self { trust, runtime: ShellRuntime::new_embedded(&options)?, policy: Rc::new(policy), strikes, link: link.clone(), gone, roots };
         this.runtime.load_shared("deckhand", &this.policy).context("the window's own lib/ does not load")?;
         Ok(this)
+    }
+
+    pub fn runtime(&self) -> &Rc<ShellRuntime> {
+        &self.runtime
     }
 
     /// Whether it was stopped too often to be run again.

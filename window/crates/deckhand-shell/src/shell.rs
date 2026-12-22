@@ -1,11 +1,12 @@
 //! The window's programmable part: its layout, and the panels and mods' panes in it.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TextSize, ThemeAppearance, ThemeRegistry, apply_theme};
@@ -25,6 +26,7 @@ use crate::{
     layout::{self, Kind, Layout, Manifest, Node},
     provider::{Failure, Link, Pane, Provider, Sources, own_sources},
     surface::{HostApi, Marked},
+    telemetry::{TimedPanel, Timing},
     trust::{Origin, Request, Trust},
     views::{self, BundledOnly, ViewMessage},
 };
@@ -33,6 +35,9 @@ use crate::{
 const GROW_MIN: f32 = 360.;
 /// How wide the place is that takes hold of a column's edge. The line between two columns is in it.
 const GRIP: f32 = 5.;
+
+/// The field the shipped layout shows the inspector by. No script sets it: [`Shell::inspector_shown`].
+const INSPECTOR_SHOWN: &str = "ui.inspector_shown";
 
 /// Longer than an editor takes to replace a file, shorter than anyone waits.
 const SETTLE: Duration = Duration::from_millis(60);
@@ -71,6 +76,8 @@ struct Panel {
     origin: Origin,
     /// Or why there is nothing to draw.
     view: Result<Entity<ScriptView>, String>,
+    /// `view`, as it is drawn.
+    timed: Option<Entity<TimedPanel>>,
 }
 
 struct Mod {
@@ -86,6 +93,8 @@ struct Pending {
     full: bool,
     changed: BTreeSet<String>,
     mods: Option<Value>,
+    /// What reading the views took.
+    took: Duration,
 }
 
 /// The field of the column whose edge the pointer drags.
@@ -201,6 +210,7 @@ impl Shell {
     /// The core's `view.full` or `view.delta`, as it came. The window's own Rust reads the result from
     /// [`Self::views`]. Panels are told once for all messages of one turn. The selectors that changed.
     pub fn view_message(&mut self, full: bool, text: &str, cx: &mut Context<Self>) -> Result<BTreeSet<String>, String> {
+        let started = Instant::now();
         let message: ViewMessage = serde_json::from_str(text).map_err(|error| error.to_string())?;
         if full {
             self.bundled_only = BundledOnly::new(message.bundled_only);
@@ -210,6 +220,7 @@ impl Shell {
         self.pend(cx, |pending| {
             pending.full |= full;
             pending.changed.extend(changed.iter().cloned());
+            pending.took += started.elapsed();
         });
         Ok(changed)
     }
@@ -228,6 +239,21 @@ impl Shell {
     /// A command's result, for the script that sent it ([`HostApi::send`]).
     pub fn reply(&self, id: u64, result: &str) {
         self.link.reply(id, result);
+    }
+
+    /// The core answered the command that [`HostApi::send`] had as `id`, though its result may come later.
+    pub fn answered(&self, id: u64) {
+        self.link.answered(id);
+    }
+
+    /// How long the core took to answer a command that is no script's.
+    pub fn command_took(&self, kind: &str, took: Duration) {
+        self.link.took(Timing::Command, kind, took);
+    }
+
+    /// How long the window took lately: `PerfSnapshot` in `deckhand.d.ts`.
+    pub fn perf_snapshot(&self) -> Value {
+        self.link.telemetry.borrow().snapshot()
     }
 
     /// The core is gone: what waits for a result gets none.
@@ -257,6 +283,7 @@ impl Shell {
     pub(crate) fn flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.pending.take() else { return };
         if pending.full || !pending.changed.is_empty() {
+            let started = Instant::now();
             let changed = (!pending.full).then_some(&pending.changed);
             let function = if pending.full { "full" } else { "delta" };
             if let Some(text) = views::message(&self.views, changed, &Trust::Bundled, &self.bundled_only) {
@@ -276,6 +303,7 @@ impl Shell {
                 self.follow_theme(window, cx);
             }
             self.follow_layout(cx);
+            self.link.took(Timing::Frame, "views", pending.took + started.elapsed());
         }
         if let Some(bundle) = pending.mods {
             self.run_mods(&bundle, window, cx);
@@ -372,6 +400,9 @@ impl Shell {
     /// A field by its path: `ui.…` is the window's own, any other a view's.
     fn look(&self, path: &str) -> Option<Value> {
         let (view, field) = path.split_once('.')?;
+        if path == INSPECTOR_SHOWN {
+            return Some(self.inspector_shown().into());
+        }
         if view == "ui" {
             return self.link.ui.borrow().get(field).cloned();
         }
@@ -590,7 +621,7 @@ impl Shell {
                     let Ok(manifest) = manifest else { continue };
                     let shows = self.panels.get(name).is_some_and(|panel| panel.origin == Origin::Bundled && panel.view.is_ok());
                     if view.is_ok() || !shows {
-                        self.replace_panel(name, Some(Panel { manifest, origin: Origin::Bundled, view }), window, cx);
+                        self.replace_panel(name, Some((manifest, Origin::Bundled, view)), window, cx);
                     }
                 }
                 None => self.replace_panel(name, None, window, cx),
@@ -598,9 +629,16 @@ impl Shell {
         }
     }
 
-    fn replace_panel(&mut self, name: &str, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
+    fn replace_panel(&mut self, name: &str, panel: Option<(Manifest, Origin, Result<Entity<ScriptView>, String>)>, window: &mut Window, cx: &mut Context<Self>) {
         let before = match panel {
-            Some(panel) => self.panels.insert(name.into(), panel),
+            Some((manifest, origin, view)) => {
+                let provider = if origin == Origin::Bundled { Some(&self.bundled) } else { self.local.as_ref() };
+                let timed = view.as_ref().ok().zip(provider).map(|(view, provider)| {
+                    let (link, runtime) = (self.link.clone(), provider.runtime().clone());
+                    cx.new(|_| TimedPanel { link, name: name.to_string().into(), runtime, view: view.clone(), alone: Cell::default() })
+                });
+                self.panels.insert(name.into(), Panel { manifest, origin, view, timed })
+            }
             None => self.panels.remove(name),
         };
         if let Some(Panel { view: Ok(view), .. }) = before {
@@ -621,7 +659,7 @@ impl Shell {
         }
         let provider = self.local.as_ref().expect("it was just made");
         let view = provider.mount(sources, entry, &json!({ "panel": name }), window, cx).map_err(|error| format!("{error:#}"))?;
-        self.replace_panel(name, Some(Panel { manifest, origin: Origin::UserOverride, view: Ok(view) }), window, cx);
+        self.replace_panel(name, Some((manifest, Origin::UserOverride, Ok(view))), window, cx);
         Ok(())
     }
 
@@ -767,19 +805,38 @@ impl Shell {
         self.panels.values().any(|panel| panel.manifest.slot == slot) && self.layout.covers(slot, &|path| self.look(path))
     }
 
-    /// Whether one of the panels' own pages (Settings, Jobs, Atlas, Mods) is over the whole window: what
-    /// opens each, as their `isOpen` in `window/defaults/panels` have it. Atlas's chat is no page: it is
-    /// Home's tab, on screen.
-    pub fn page_open(&self) -> bool {
-        let on = |path: &str| self.look(path) == Some(Value::Bool(true));
-        let name = |path: &str| self.look(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-        let (widget, target) = (name("navigation.focus_widget"), name("navigation.focus_target"));
+    fn is_on(&self, path: &str) -> bool {
+        self.look(path) == Some(Value::Bool(true))
+    }
+
+    fn text(&self, path: &str) -> String {
+        self.look(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+    }
+
+    /// Whether a page (Jobs, Mods, Atlas, Services) is over the work: what opens each, as their `isOpen` in
+    /// `window/defaults/panels` have it. Atlas's chat is no page: it is Home's tab, on screen.
+    pub fn canvas_page_open(&self) -> bool {
+        let (widget, target) = (self.text("navigation.focus_widget"), self.text("navigation.focus_target"));
         let chat = widget == "atlas:chat" || widget == "atlas" && target == "chat";
-        let focused = !chat && ["settings", "jobs", "atlas", "fleet", "services", "usage"].iter().any(|page| widget.starts_with(page));
-        focused
-            || ["ui.settings_open", "ui.jobs_open", "ui.atlas_open", "ui.mods_open"].into_iter().any(on)
-            || ["jobs", "all_jobs", "services", "mods"].contains(&name("navigation.left_tab").as_str())
-            || on("atlas.open") && !chat && !on("ui.atlas_aside")
+        !chat && ["jobs", "services", "atlas"].iter().any(|page| widget.starts_with(page))
+            || ["ui.jobs_open", "ui.mods_open", "ui.atlas_open"].into_iter().any(|path| self.is_on(path))
+            || ["jobs", "all_jobs", "services", "mods"].contains(&self.text("navigation.left_tab").as_str())
+            || self.is_on("atlas.open") && !chat && !self.is_on("ui.atlas_aside")
+    }
+
+    /// Whether something of the panels' own is over the tabs: a page, or Settings, Fleet or Usage.
+    pub fn page_open(&self) -> bool {
+        let widget = self.text("navigation.focus_widget");
+        self.canvas_page_open() || self.is_on("ui.settings_open") || ["settings", "fleet", "usage"].iter().any(|page| widget.starts_with(page))
+    }
+
+    /// Whether the user wants the inspector, and there is a thing on screen to inspect.
+    fn inspector_shown(&self) -> bool {
+        self.is_on("desk.right_open")
+            && !self.canvas_page_open()
+            && (self.look("sessions.current").and_then(|id| id.as_u64()).is_some_and(|id| id > 0)
+                || ["desk.workspace", "files.workspace"].into_iter().any(|path| !self.text(path).is_empty())
+                || self.is_on("atlas.open") && self.is_on("ui.atlas_aside"))
     }
 
     /// Whether a panel's dropdown is open. Its list is over the window, and none of [`Self::overlays`].
@@ -891,7 +948,8 @@ impl Shell {
     /// What is in `node`, as large as the place it is given.
     fn content(&self, node: &Node, fixed: bool, cx: &Context<Self>) -> Option<AnyElement> {
         Some(match node.kind() {
-            Kind::Slot(slot) => self.slot(slot, fixed)?,
+            Kind::Slot(slot) if node.stack => div().relative().size_full().children(self.stacked(slot, cx)?).into_any_element(),
+            Kind::Slot(slot) => self.slot(slot, fixed, cx)?,
             Kind::Row(nodes) => {
                 let line = || div().flex_none().w(px(1.)).h_full().bg(cx.kit().palette().border.subtle.hsla()).into_any_element();
                 let grows = nodes.iter().position(|node| node.grow).unwrap_or(nodes.len());
@@ -910,14 +968,20 @@ impl Shell {
         panels
     }
 
+    /// The panels of a slot, each over the last and as large as what they are in, `None` without any.
+    fn stacked(&self, slot: &str, cx: &App) -> Option<impl Iterator<Item = Div>> {
+        let panels = self.panels_in(slot);
+        (!panels.is_empty()).then(|| panels.into_iter().map(|(name, panel)| div().absolute().inset_0().child(self.panel(name, panel, true, cx))))
+    }
+
     /// The panels of a slot in a column, `None` without any.
-    fn slot(&self, slot: &str, fixed: bool) -> Option<AnyElement> {
+    fn slot(&self, slot: &str, fixed: bool, cx: &App) -> Option<AnyElement> {
         let panels = self.panels_in(slot);
         if panels.is_empty() {
             return None;
         }
         let panels = panels.into_iter().map(|(name, panel)| {
-            div().relative().w_full().min_h_0().child(self.panel(name, panel, fixed)).map(|this| match panel.manifest.height {
+            div().relative().w_full().min_h_0().child(self.panel(name, panel, fixed, cx)).map(|this| match panel.manifest.height {
                 Some(height) => this.flex_none().h(px(height)),
                 None if fixed => this.flex_1(),
                 None => this.flex_none(),
@@ -927,11 +991,13 @@ impl Shell {
     }
 
     /// `fixed`: its size is not its own to say, so it is drawn again only when it or its size changed.
-    fn panel(&self, name: &str, panel: &Panel, fixed: bool) -> AnyElement {
-        let drawn = match &panel.view {
-            Ok(view) if fixed => AnyView::from(view.clone()).cached(StyleRefinement::default().size_full()).into_any_element(),
-            Ok(view) => view.clone().into_any_element(),
-            Err(why) => components::problem(format!("The panel {name} could not start"), why.clone()),
+    fn panel(&self, name: &str, panel: &Panel, fixed: bool, cx: &App) -> AnyElement {
+        let drawn = match (&panel.timed, &panel.view) {
+            (Some(timed), _) => {
+                timed.read(cx).alone.set(fixed);
+                if fixed { AnyView::from(timed.clone()).cached(StyleRefinement::default().size_full()).into_any_element() } else { timed.clone().into_any_element() }
+            }
+            (None, view) => components::problem(format!("The panel {name} could not start"), view.as_ref().err().cloned().unwrap_or_default()),
         };
         match &panel.origin {
             Origin::Bundled => drawn,
@@ -946,11 +1012,8 @@ impl Render for Shell {
         self.followed = self.fields();
         let look = |path: &str| self.look(path);
         let layers = self.layout.layers.iter().filter(|node| node.shown(&look)).filter_map(|node| match node.kind() {
-            Kind::Slot(slot) => {
-                // each over the last: they are over the window, not beside each other
-                let each = self.panels_in(slot).into_iter().map(|(name, panel)| div().absolute().inset_0().child(self.panel(name, panel, true)));
-                Some(div().absolute().inset_0().children(each).into_any_element())
-            }
+            // (they are over the window, not beside each other)
+            Kind::Slot(slot) => self.stacked(slot, cx).map(|each| div().absolute().inset_0().children(each).into_any_element()),
             _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
         });
         div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers)

@@ -118,6 +118,11 @@ export function toast(text, tone) {
   host.toast(String(text), tone ?? "neutral");
 }
 
+/** How long the window took lately, as it is now: it tells nobody of a change. */
+export function perfSnapshot() {
+  return JSON.parse(host.perf_snapshot());
+}
+
 // The host's way in.
 Object.defineProperty(globalThis, "__deckhand", {
   value: Object.freeze({

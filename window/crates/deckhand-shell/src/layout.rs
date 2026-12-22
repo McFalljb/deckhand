@@ -35,10 +35,14 @@ pub struct Node {
     /// Its width in a row, its height in a column. Without one it is as large as what is in it.
     size: Option<Size>,
     /// Shown only while this is true: a view's field (`desk.left_open`) or the window's own
-    /// (`ui.ide_open`), `!` before it for the opposite.
+    /// (`ui.ide_open`, and `ui.inspector_shown`, which it works out itself), `!` before it for the opposite.
     when: Option<String>,
     /// It stays there while `when` is not so, this large: the panel in it draws what fits.
     collapsed_size: Option<f32>,
+    /// The panels of its slot are each over the last, as large as the slot, not below each other. It
+    /// needs a size or `grow`: nothing in it says how large it is.
+    #[serde(default)]
+    pub stack: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize)]
@@ -124,6 +128,9 @@ impl Node {
         }
         if self.collapsed_size.is_some_and(|size| size <= 0. || self.when.is_none()) {
             return Err("a `collapsed_size` is more than 0, and for a node with a `when`".into());
+        }
+        if self.stack && self.slot.is_none() {
+            return Err("a `stack` is for a `slot`".into());
         }
         match &self.size {
             Some(Size::Fixed(size)) if *size <= 0. => return Err(format!("a size of {size}")),
@@ -241,6 +248,8 @@ mod tests {
             (json!({"slot": "work", "widht": 1}), "widht"),
             (json!({"slot": "work", "collapsed_size": 48}), "collapsed_size"),
             (json!({"slot": "work", "when": "a.b", "collapsed_size": 0}), "collapsed_size"),
+            (json!({"row": [{"slot": "work"}], "stack": true}), "`stack`"),
+            (json!({"column": [{"slot": "work"}], "stack": true}), "`stack`"),
         ] {
             let error = Layout::parse(&json!({"name": "main", "root": root}).to_string()).unwrap_err();
             assert!(error.contains(why), "{root}: {error}");

@@ -192,13 +192,23 @@ peer_pi_title :: proc(s: ^Open_Session) -> string {
 	return ""
 }
 
-// Whether any blocker string names an active subagent run ("subagent ...").
-@(private = "file")
-peer_has_subagent_blocker :: proc(blockers: []string) -> bool {
+// Whether a pi tab's blockers name work it started that still runs or has yet to report back: a
+// subagent run ("subagent ..."), a background shell ("shell sh1: ...") or a shell's exit notice pi
+// has not taken yet ("shell notice"). The tab is not idle meanwhile, whatever its turn says. A timer
+// ("timer wk1: ...") is no work: it only starts a turn later.
+pi_has_work_blocker :: proc(blockers: []string) -> bool {
 	for b in blockers {
-		if strings.has_prefix(b, "subagent ") || b == "subagent" do return true
+		if b == "subagent" || strings.has_prefix(b, "subagent ") || strings.has_prefix(b, "shell ") do return true
 	}
 	return false
+}
+
+// Whether a parked message must stay parked: a slash command runs at once in pi, so (as
+// peer_pi_send_apply refuses one) not while the peer's own work runs. It goes once a status reports
+// that work done, or its deadline fails it.
+@(private = "file")
+peer_slash_waits :: proc(text: string, tab: ^Tab) -> bool {
+	return strings.has_prefix(text, "/") && pi_has_work_blocker(tab.blockers[:])
 }
 
 // Validates a peer tab's optional model string (single non-flag token, no control chars/whitespace).
@@ -635,7 +645,7 @@ peer_pi_status_apply :: proc(c: Pi_Tab_Status, caller: Caller) -> (Result, bool)
 	peer_state := "idle"
 	if tab.status == .Exited {
 		peer_state = "stopped"
-	} else if tab.agent == .Working || entry.awaiting_start || entry.followup_queued || entry.pending_prompt != "" || entry.init_prompt_req != 0 || entry.pending_send_req != 0 || peer_has_subagent_blocker(tab.blockers[:]) {
+	} else if tab.agent == .Working || entry.awaiting_start || entry.followup_queued || entry.pending_prompt != "" || entry.init_prompt_req != 0 || entry.pending_send_req != 0 || pi_has_work_blocker(tab.blockers[:]) {
 		peer_state = "working"
 	} else if tab.agent == .Unknown {
 		peer_state = boot_timed_out ? "idle" : "working"
@@ -688,7 +698,7 @@ peer_pi_send_apply :: proc(c: Pi_Tab_Send, caller: Caller, request_id: u64) -> (
 	is_slash := strings.has_prefix(c.message, "/")
 	booting := !peer_bridge_connected(tab.id) || tab.agent == .Unknown
 	starting_or_queued := entry.pending_prompt != "" || entry.init_prompt_req != 0 || entry.awaiting_start || entry.inflight_send_req != 0
-	working := tab.agent == .Working || peer_has_subagent_blocker(tab.blockers[:])
+	working := tab.agent == .Working || pi_has_work_blocker(tab.blockers[:])
 
 	// Slash commands run immediately in pi and ignore deliverAs: refuse them while peer is busy.
 	if is_slash && (working || starting_or_queued) {
@@ -779,7 +789,7 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 				return // do NOT run idle wakeup check in the same update!
 			}
 		}
-		if entry.pending_send_req != 0 && entry.pending_prompt == "" && entry.init_prompt_req == 0 && entry.inflight_send_req == 0 && !entry.awaiting_start {
+		if entry.pending_send_req != 0 && entry.pending_prompt == "" && entry.init_prompt_req == 0 && entry.inflight_send_req == 0 && !entry.awaiting_start && !peer_slash_waits(entry.pending_send_text, tab) {
 			req_id := entry.pending_send_req
 			text := entry.pending_send_text
 			if peer_bridge_send(tab.id, req_id, peer_prompt_wire_body(text)) {
@@ -821,23 +831,21 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 		return
 	}
 
-	// 4. Peer transitioned from busy -> idle (requiring !awaiting_start, no in-flight send, and no active subagent blockers).
-	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Idle && !tab.waiting && !peer_has_subagent_blocker(tab.blockers[:]) {
-		entry.was_busy = false
-		entry.followup_queued = false
-		peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = "idle", question = tab.question, blockers = tab.blockers[:])
-		return
-	}
-
-	// 5. Peer transitioned from busy -> error.
-	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Error {
-		entry.was_busy = false
-		entry.followup_queued = false
-		peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = "error", question = tab.question, blockers = tab.blockers[:])
-		return
-	}
-
+	// 4. Peer's work ended.
+	peer_work_ended(ps, tab, entry)
 	_ = prev_agent
+}
+
+// Wakes the owner once when the peer's work ended: busy -> idle or error, with no message starting
+// or in flight and no work of the peer's own (pi_has_work_blocker) still running.
+@(private = "file")
+peer_work_ended :: proc(ps: ^Open_Session, tab: ^Tab, entry: ^Peer_Tab_Entry) {
+	if !(entry.was_busy || entry.followup_queued) || entry.awaiting_start || entry.inflight_send_req != 0 do return
+	if pi_has_work_blocker(tab.blockers[:]) do return
+	if !((tab.agent == .Idle && !tab.waiting) || tab.agent == .Error) do return
+	entry.was_busy = false
+	entry.followup_queued = false
+	peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = peer_agent_name(tab.agent), question = tab.question, blockers = tab.blockers[:])
 }
 
 // Called from Bridge_Done. Returns true if c.request_id was an internal peer request
@@ -869,7 +877,7 @@ peer_pi_on_bridge_done :: proc(c: Bridge_Done) -> bool {
 			if e.pending_send_req != 0 && e.pending_prompt == "" && e.init_prompt_req == 0 && !e.awaiting_start && peer_bridge_connected(tab_id) {
 				_, tab := pi_tab(tab_id)
 				if tab != nil && tab.status == .Running && !tab.waiting {
-					if tab.agent == .Idle || tab.agent == .Error {
+					if (tab.agent == .Idle || tab.agent == .Error) && !peer_slash_waits(e.pending_send_text, tab) {
 						rid := e.pending_send_req
 						text := e.pending_send_text
 						if peer_bridge_send(tab_id, rid, peer_prompt_wire_body(text)) {
@@ -892,6 +900,10 @@ peer_pi_on_bridge_done :: proc(c: Bridge_Done) -> bool {
 						}
 					}
 				}
+			}
+			// Refused: a turn that ended while it was in flight still owes its wakeup.
+			if !c.ok {
+				if ps, tab := pi_tab(tab_id); tab != nil do peer_work_ended(ps, tab, &e)
 			}
 			break
 		}
@@ -1131,8 +1143,11 @@ peer_pi_tick :: proc(now := time.Tick{}) {
 		// that only displayed status and started no LLM run, including when peer was in .Error).
 		if e.awaiting_start && e.inflight_send_req == 0 && time.tick_diff(e.awaiting_deadline, n) >= 0 {
 			s, tab := pi_tab(tab_id)
-			if s != nil && tab != nil && tab.status == .Running && (tab.agent == .Idle || tab.agent == .Error) && !tab.waiting && !peer_has_subagent_blocker(tab.blockers[:]) {
+			if s != nil && tab != nil && tab.status == .Running && (tab.agent == .Idle || tab.agent == .Error) && !tab.waiting && !pi_has_work_blocker(tab.blockers[:]) {
 				e.awaiting_start = false
+				// this wakeup also covers a turn that ended before the message went out
+				e.was_busy = false
+				e.followup_queued = false
 				peer_emit_event(e.owner_tab, e.owner_pi_session_id, tab_id, s.id, e.title, "idle", agent = peer_agent_name(tab.agent), ran_known = true, ran = false, blockers = tab.blockers[:])
 				// If a follow-up send was parked waiting on awaiting_start, flush it now.
 				if e.pending_send_req != 0 && peer_bridge_connected(tab_id) {

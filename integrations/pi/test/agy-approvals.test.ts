@@ -4,7 +4,7 @@
 import { assertTempData } from "./temp-home.ts"; // first: HOME and XDG_DATA_HOME in a temp folder
 import "./typebox-stub.ts";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -18,7 +18,6 @@ import { piRules } from "./pi-rules.ts";
 const TMP_ROOT = realpathSync(mkdtempSync(path.join(os.tmpdir(), "deckhand-agy-appr-")));
 process.on("exit", () => rmSync(TMP_ROOT, { recursive: true, force: true }));
 const FAKE = path.join(path.dirname(new URL(import.meta.url).pathname), "fake-agy.mjs");
-chmodSync(FAKE, 0o755);
 const HOME = process.env.HOME!;
 
 let n = 0;

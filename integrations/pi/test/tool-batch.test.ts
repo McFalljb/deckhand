@@ -1,6 +1,7 @@
 // Sibling tool calls in one assistant message (lib/tool-batch.ts): a read racing a sibling bash,
 // a subagent cwd a sibling bash creates, and oversized subagent briefs moved to files.
 // node --test test/tool-batch.test.ts (Node 22.18+ strips types; never runs pi).
+import "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";

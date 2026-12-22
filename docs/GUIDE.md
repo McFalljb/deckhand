@@ -3084,14 +3084,38 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
 
 - **Guardrails** (`guardrails`, on by default): your ask/block rules on shell commands (config
   files: `~/.pi/agent/extensions/guardrails/config.json`, a project's
-  `.pi/guardrails.json`; with no rules nothing asks), read-only sessions enforced (blocks `edit`,
-  `write`, background shell tools, and mutating `bash` commands), secret-looking
+  `.pi/guardrails.json`; with no rules nothing asks), read-only sessions enforced (files change
+  only in the session's scratch folder; no background shell tools), secret-looking
   strings redacted from tool output, file reads included: the agent sees `[REDACTED]` where a key
   or token is. So that a file it read is never saved with the marker in place of the real value,
   a write or edit carrying `[REDACTED]` is refused once something was redacted in that session.
-  In a read-only session (`PI_KIT_READONLY=1`, read-only subagents and jobs), shell commands are
-  checked by an accident guard (not a sandbox), and every refusal names the reason in parentheses
-  (and fails closed on syntax the scanner cannot parse with confidence):
+  In a read-only session (`PI_KIT_READONLY=1`, read-only subagents such as the reviewer), pi's
+  `write` and `edit` are refused, and the operating system limits each `bash` command, and
+  everything it starts, to writing files in the session's scratch folder: macOS's `sandbox-exec`,
+  or `bwrap` (bubblewrap) on Linux where it is installed, not setuid, and allowed to work. Reading,
+  the network and running programs stay as they are. A refused write fails as `Operation not
+  permitted` (`Read-only file system` on Linux) with a note that writes are only allowed under
+  `$DECKHAND_SCRATCH`. So builds and tests need their output there (`-out:"$DECKHAND_SCRATCH/x"`),
+  and so does `mktemp` on macOS (`mktemp "$TMPDIR/x.XXXX"`); npm's cache is there too, so `npx`
+  works. On macOS a command also can't `open` an app, file or link, send Apple Events
+  (`osascript` telling an app what to do) or change preferences (`defaults write`). On Linux it
+  sees only its own processes, what it leaves in the background ends with it, and `/run/user` is
+  empty but for the socket of your `ssh` agent, when `SSH_AUTH_SOCK` names one there.
+  This stops an agent's mistakes and careless commands. It is not a sandbox for hostile code. Not
+  covered:
+  - what a program that already runs does when asked: a tmux or Docker server, Deckhand itself,
+    Linux system services;
+  - on macOS, stopping the user's other processes (`kill`), and two kinds of temporary files outside
+    the scratch folder, `/private/var/tmp/sh-thd-<number>` from bash and `/private/tmp/diff.<letters>`
+    from Apple's `diff` command: those programs always use these names, so any command may make,
+    change or remove files named so;
+  - reading files, the network, and other machines.
+
+  Before a command runs, a check of its text (an accident guard, not a sandbox) refuses what acts
+  elsewhere: `git push`, `sudo`, `scp`, `rsync` to a host, changes through `ssh`, and syntax it
+  cannot parse. Where the system can't limit commands (another system, no working `bwrap`, a `bash`
+  tool of another extension), the session says so once and that check alone decides, as below. Every
+  refusal names the reason in parentheses:
   - **In scope:** output redirections to a file (other than `/dev/null`, `/dev/stdout`,
     `/dev/stderr`, and fd duplications like `2>&1`); mutating command words (also behind
     transparent wrappers); `git` subcommands per the read-only/mutating rules; in-place flags
@@ -3105,22 +3129,22 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
     `tar`, `make`, package managers, `docker`, `kubectl`, editors); input the guard cannot see
     (script files, stdin into groups/compounds, `<` file or process-substitution stdin into a
     shell, plain `$VAR` command words); and interpreters (`python3 -c`, `node -e`, `ruby -e`).
-  - **Scratch folder:** a read-only pi session gets its own folder,
-    `$TMPDIR/deckhand-scratch/<session-id>` (mode 0700, made when the session starts), as
-    `DECKHAND_SCRATCH` in its shell environment. There, output redirections and `mkdir`, `rm`,
-    `touch`, `tee` and `cp` of plain files (no `-r`, `-R`, `-a` or `-P`; no `mv`) are allowed
-    when every path is under that folder: written as `$DECKHAND_SCRATCH/...`,
-    `${DECKHAND_SCRATCH}/...` or the folder's literal path, with no `..`, no glob, no `{ }`, no
-    `$'...'` quoting and no symlink leading out of it, and not run through `xargs`, `parallel`,
-    `find -exec` or `fd -x`. It holds only in the command's own shell, never in text another
-    shell runs (`bash -c`, `eval`, `ssh`, a heredoc fed to a shell), and not for a command that
-    sets, unsets or exports `DECKHAND_SCRATCH` (or mentions it other than as
-    `$DECKHAND_SCRATCH`) or touches `IFS`. `rm` of the folder itself is refused. A refused write
-    says where scratch files go. The reviewer, researcher and simplifier subagents are told to
-    keep scratch files there. Everything else stays blocked. Folders not used for 7 days are
-    removed when a later read-only session starts; a session whose folder is gone gets it back
-    at its next command. Interpreters and scripts (including one written to the scratch folder
-    and then run) can still write anywhere: the read-only guard is best effort, not a sandbox.
+  - **Scratch folder:** every pi session and subagent gets its own folder,
+    `$TMPDIR/deckhand-scratch/<session-id>` (mode 0700, made when the session starts;
+    `/tmp/deckhand-scratch-<uid>/<session-id>` when `$TMPDIR` is long, as macOS's is), as
+    `DECKHAND_SCRATCH` and `TMPDIR` in the shells its agent runs. Where the
+    system can't limit a read-only session's commands, it may write there with output redirections
+    and `mkdir`, `rm`, `touch`, `tee` and `cp` of plain files (no `-r`, `-R`, `-a` or `-P`; no
+    `mv`), when every path is written as `$DECKHAND_SCRATCH/...`, `${DECKHAND_SCRATCH}/...` or the
+    folder's literal path, with no `..`, no glob, no `{ }`, no `$'...'` quoting and no symlink
+    leading out of it, and not run through `xargs`, `parallel`, `find -exec` or `fd -x`. It holds
+    only in the command's own shell, never in text another shell runs (`bash -c`, `eval`, `ssh`, a
+    heredoc fed to a shell), and not for a command that sets, unsets or exports `DECKHAND_SCRATCH`
+    (or mentions it other than as `$DECKHAND_SCRATCH`) or touches `IFS`. `rm` of the folder itself
+    is refused. A refused write says where scratch files go. Interpreters and scripts can still
+    write anywhere there. The reviewer, researcher and simplifier subagents are told to keep
+    scratch files in the folder. Folders not used for 7 days are removed when a later session
+    starts; a session whose folder is gone gets it back at its next command.
   `/guardrails` lists the rules.
   It also smooths tool calls the agent sends together in one message (in subagent workers too, and
   even when pi-kit's guardrails rules apply instead): a `read` of a file that a `bash` call in the
@@ -4020,7 +4044,8 @@ In short, Atlas can:
 - open **peer Pi tabs** behind your view (`pi_tab_open`, `pi_tab_status`, `pi_tab_send`,
   `pi_tab_close`), as any pi tab can: in any of this Mac's projects or a git worktree of one
   (never inside `.git`), each a fresh session it can monitor and prompt even if you watch or type
-  in it (once you type or prompt in a peer tab, only you can close it; switching it to another
+  in it; its background shells and subagents count as work, so it is not reported idle while they
+  run (once you type or prompt in a peer tab, only you can close it; switching it to another
   conversation with `/resume` or `/new` detaches it from the coordinator); a peer tab cannot open
   peers of its own;
 - tell you **what happened while you were away**, from the bell's entries (`desk_events`);

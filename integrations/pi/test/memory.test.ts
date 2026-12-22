@@ -1,5 +1,6 @@
 // Tests for Deckhand's optional shared Atlas memory extension (docs/ATLAS.md §6 & §9 Step 3).
 // node --test --import ./test/subagent-env.ts test/memory.test.ts (Node 22.18+; never runs pi).
+import { SUBAGENT_CHILD } from "./subagent-env.ts"; // first: a home, temp folder and environment of its own
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
@@ -12,7 +13,6 @@ import { CAPS_CLAIM, MEMORY_CAP, MEMORY_TOOLS } from "../lib/claims.ts";
 import { buildMemorySnapshot, readMemoryFile, resolveUnderRoot } from "../lib/memory-notes.ts";
 import { adoptEnv, browserRefusal, CONTROL_EVENT, CONTROL_READY, forgetDeckhandEnv } from "../lib/protocol.ts";
 import { piRules } from "./pi-rules.ts";
-import { SUBAGENT_CHILD } from "./subagent-env.ts";
 import { createTempRoot, createWitnesses, withEnv as withEnvBase, withScope } from "./test-harness.ts";
 
 const TMP = createTempRoot("deckhand-memory-test-");
@@ -1336,8 +1336,9 @@ test("memory extension: top-level tool_result error recall state machine (redact
 
 test("memory extension + real bridge: skills_inventory flows through real browserRefusal over Unix socket to fake core", async () => {
 	await withScope(async (scope) => {
-		const dir = scope.mkdtemp("bridge-cust-");
-		const sockPath = path.join(dir, "deckhand.sock");
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dh-m-")); // short: a socket's path
+		scope.defer(() => fs.rmSync(dir, { recursive: true, force: true }));
+		const sockPath = path.join(dir, "s");
 		const received: any[] = [];
 		let clientSock: net.Socket | undefined;
 		const helloP = Promise.withResolvers<void>();

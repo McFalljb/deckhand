@@ -553,6 +553,10 @@ pub fn apply_param(
 /// edits, relaxed to a third of the name for longer identifiers where two edits
 /// is proportionally stricter.
 pub fn suggest(name: &str) -> Option<&'static str> {
+    // DECKHAND: skip O(|name| * |candidate|) edit-distance scan for overly long unknown names
+    if name.len() > 64 {
+        return None;
+    }
     let budget = 2.max(name.chars().count() / 3);
     let mut best: Option<(usize, &'static str)> = None;
     for candidate in known_names() {

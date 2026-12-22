@@ -40,9 +40,23 @@ class MutationObserver {
 		this.cb = cb;
 	}
 	observe(root, opts) {
-		observers.push({ root, opts, mo: this });
+		const same = observers.find((o) => o.root === root && o.mo === this);
+		if (same) same.opts = opts;
+		else observers.push({ root, opts, mo: this });
+	}
+	disconnect() {
+		for (let i = observers.length - 1; i >= 0; i--) if (observers[i].mo === this) observers.splice(i, 1);
 	}
 }
+// a change as the page makes it, told to who watches it: an attribute (attr), or a node come or gone
+const mutated = (el, attr) => {
+	for (const o of [...observers]) {
+		if (attr ? !(o.opts.attributes && o.opts.attributeFilter.includes(attr)) : !o.opts.childList) continue;
+		let inRoot = false;
+		for (let n = el; n; n = n.parentNode || null) if (n === o.root) inRoot = true;
+		if (inRoot) o.mo.cb([{ type: attr ? "attributes" : "childList", attributeName: attr || null, oldValue: null, target: el }]);
+	}
+};
 // a type change as the page makes it: observers of an ancestor root hear it (attributeOldValue)
 const setType = (el, type) => {
 	const old = el.type;
@@ -401,6 +415,98 @@ test("revealed: a visible ex-password (or password-autocomplete) field with text
 	body.append(ac);
 	assert.equal(run({ op: "revealed" }).revealed, 1, "password autocomplete");
 	ac.hidden = true;
+});
+test("a shot's window: a password that showed at any moment of it taints it, hidden again or not", () => {
+	for (const el of walkAll(body, [])) el.hidden = true;
+	run({ op: "init" });
+	const frames = [];
+	g.requestAnimationFrame = (f) => frames.push(f);
+	g.cancelAnimationFrame = () => (frames.length = 0);
+	const frame = () => frames.splice(0).forEach((f) => f());
+	const form = new HTMLElement("form");
+	const pw = new HTMLInputElement({ type: "password" });
+	pw.value = "hunter2";
+	const ac = new HTMLInputElement({ type: "text", autocomplete: "current-password" });
+	ac.hidden = true;
+	const host = new HTMLElement("log-in");
+	const inner = new HTMLInputElement({ type: "password" });
+	inner.value = "hunter3";
+	host.attachShadow().append(inner);
+	form.append(pw, ac, host);
+	body.append(form);
+	run({ op: "check" });
+	const idle = observers.length;
+	const hide = (el, attr, on) => {
+		el.hidden = on;
+		mutated(el, attr);
+	};
+	const flip = (el) => {
+		setType(el, "text");
+		setType(el, "password");
+	};
+	let id = 0;
+	const shot = (between) => {
+		const a = run({ op: "revealed", arm: ++id });
+		assert.deepEqual([a.revealed, a.tainted], [0, false], "nothing shows at first");
+		assert.ok(observers.length > idle, "watched");
+		between();
+		const v = run({ op: "revealed", verify: id });
+		assert.equal(v.revealed, 0, "nor at last");
+		assert.ok(v.reveal_epoch >= a.reveal_epoch, "it only grows");
+		assert.equal(v.tainted, v.reveal_epoch > a.reveal_epoch);
+		assert.ok(!JSON.stringify([a, v]).includes("hunter"), "never the value");
+		assert.equal(observers.length, idle, "watched no more");
+		assert.equal(frames.length, 0, "nor on any frame");
+		return v.tainted;
+	};
+	assert.equal(shot(() => {}), false, "a quiet page");
+	assert.equal(shot(() => (mutated(form, "class"), mutated(form), frame(), frame())), false, "a busy one");
+	assert.equal(shot(() => flip(pw)), true, "shown and hidden by its type");
+	assert.equal(shot(() => flip(inner)), true, "in a shadow root");
+	assert.equal(shot(() => {}), false, "the next one is clean again");
+	ac.value = "secret";
+	for (const attr of ["hidden", "class", "style"]) assert.equal(shot(() => (hide(ac, attr, false), hide(ac, attr, true))), true, `by its ${attr}`);
+	assert.equal(shot(() => {
+		const late = new HTMLInputElement({ type: "text", autocomplete: "new-password" });
+		late.value = "secret";
+		form.append(late);
+		mutated(form);
+		late.hidden = true;
+		mutated(late, "hidden");
+	}), true, "a field that came meanwhile");
+	assert.equal(shot(() => {
+		ac.hidden = false; // by a style sheet: no mutation tells
+		frame();
+		ac.hidden = true;
+	}), true, "seen by a frame");
+
+	// two at a time: one's end is not the other's, and each has its own window
+	run({ op: "revealed", arm: 101 });
+	flip(pw);
+	run({ op: "revealed", arm: 102 });
+	assert.equal(run({ op: "revealed", verify: 101 }).tainted, true);
+	assert.ok(observers.length > idle, "the other is still taken");
+	assert.equal(run({ op: "revealed", verify: 102 }).tainted, false);
+	assert.equal(observers.length, idle);
+	// nobody watched: it cannot be said that none showed
+	assert.equal(run({ op: "revealed", verify: 103 }).tainted, true);
+	// one that shows at once is not watched for
+	setType(pw, "text");
+	assert.deepEqual([run({ op: "revealed", arm: 104 }).tainted, observers.length], [true, idle]);
+	assert.deepEqual(Object.keys(run({ op: "revealed" })), ["revealed"], "as it always was, without either");
+	setType(pw, "password");
+	// a shot that was called off: it ends by itself
+	const later = [];
+	const real = g.setTimeout;
+	g.setTimeout = (f) => later.push(f);
+	run({ op: "revealed", arm: 105 });
+	g.setTimeout = real;
+	assert.ok(observers.length > idle);
+	later.forEach((f) => f());
+	assert.equal(observers.length, idle);
+	assert.equal(run({ op: "revealed", verify: 105 }).tainted, true);
+	delete g.requestAnimationFrame;
+	delete g.cancelAnimationFrame;
 });
 test("no key guard any more: the op is unknown", () => {
 	assert.equal(run({ op: "guard", on: true }).code, "bad_args");

@@ -8,7 +8,7 @@
 //! the core's to say: its State stream (`state.full`, `state.delta`) restores them and closes them
 //! here.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -20,7 +20,7 @@ use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::CodeEditorView;
 use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
-use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, SyncEvent};
+use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, SyncEvent};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_kit::ThemeAppearance;
@@ -70,6 +70,48 @@ pub struct CoreLink {
     /// window.facts as they are now, and as this link's core has them
     facts: RefCell<WindowFacts>,
     told: RefCell<Option<WindowFacts>>,
+    /// the document commands this link's core has not answered, by their message's id
+    asked: RefCell<HashMap<String, Asked>>,
+    /// document commands sent, ever
+    doc_commands: Cell<u64>,
+}
+
+/// A document command that went out.
+#[derive(Clone, Debug)]
+struct Asked {
+    /// they are counted: a later one has a higher
+    no: u64,
+    /// 0: a doc_open's
+    doc_id: u64,
+    what: Doing,
+}
+
+/// What a reply can be about. One document's commands go out one at a time, in the order they were
+/// asked for.
+#[derive(Clone, Debug, PartialEq)]
+enum Doing {
+    Open,
+    Edit,
+    Save,
+    Reload,
+    Keep,
+    Compare(String),
+    Other,
+}
+
+impl Asked {
+    fn new(no: u64, command: &DocCommand) -> Self {
+        let (doc_id, what) = match command {
+            DocCommand::DocOpen { .. } => (0, Doing::Open),
+            DocCommand::DocEdit { doc_id, .. } => (*doc_id, Doing::Edit),
+            DocCommand::DocSave { doc_id, .. } => (*doc_id, Doing::Save),
+            DocCommand::DocReload { doc_id } => (*doc_id, Doing::Reload),
+            DocCommand::DocKeep { doc_id } => (*doc_id, Doing::Keep),
+            DocCommand::DocCompare { doc_id, against } => (*doc_id, Doing::Compare(against.clone())),
+            DocCommand::DocUndo { doc_id } | DocCommand::DocRedo { doc_id } | DocCommand::DocClose { doc_id, .. } => (*doc_id, Doing::Other),
+        };
+        Self { no, doc_id, what }
+    }
 }
 
 impl CoreLink {
@@ -77,6 +119,7 @@ impl CoreLink {
     pub fn connect(&self, transport: Option<Arc<Transport>>) {
         *self.transport.borrow_mut() = transport;
         *self.told.borrow_mut() = None;
+        self.asked.borrow_mut().clear();
     }
 
     /// False: there is no link.
@@ -123,7 +166,13 @@ impl BrowserLink for Way {
 
 impl DocSink for Way {
     fn send(&self, id: &str, command: &DocCommand) -> bool {
-        self.0.send(&command.frame(id))
+        let sent = self.0.send(&command.frame(id));
+        if sent {
+            let no = self.0.doc_commands.get() + 1;
+            self.0.doc_commands.set(no);
+            self.0.asked.borrow_mut().insert(id.into(), Asked::new(no, command));
+        }
+        sent
     }
 }
 
@@ -380,8 +429,36 @@ struct Call {
     tab_id: u64,
     name: String,
     args: Value,
-    /// The document does it now; false: it waits for the document to open.
-    doing: bool,
+    /// As it came, unsaved text could go with a reload: the user's own, one they confirmed, or of a
+    /// tab the core knew was not saved, and so asked them about.
+    agreed: bool,
+    waits: Waits,
+}
+
+/// What a [`Call`] waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Waits {
+    /// its document opens
+    Open,
+    /// the preview has the document's text: a long one is parsed in the background
+    Preview,
+    /// the document does it, by a command that goes out after this many
+    Done(u64),
+    /// it is done, and the text of this revision is on its way here
+    Text(u64),
+}
+
+impl Call {
+    /// Whether `asked` may be this call's: what went out before it came was not for it.
+    fn is(&self, asked: &Asked) -> bool {
+        let what = match self.name.as_str() {
+            "save_file" => Doing::Save,
+            "reload_file" => Doing::Reload,
+            "keep_buffer" => Doing::Keep,
+            _ => return false,
+        };
+        what == asked.what && matches!(self.waits, Waits::Done(before) if asked.no > before)
+    }
 }
 
 /// What the core asks of a Markdown document: its links and headings, and the line each block of
@@ -508,6 +585,11 @@ impl FileView {
     }
 }
 
+/// Whether the preview shows the document's text as it is now. (Behind the source it follows nothing.)
+fn preview_current(view: &MarkdownView, doc: &Document, cx: &App) -> bool {
+    view.mode() == MarkdownMode::Source || *doc.sync().text() == *view.preview().read(cx).rendered_text().source()
+}
+
 /// The preview's line at its top.
 fn preview_line(view: &MarkdownView, outline: &Outline, cx: &App) -> i64 {
     let top = view.preview().read(cx).list_state().logical_scroll_top().item_ix;
@@ -546,6 +628,8 @@ struct ChangesDiff {
     path: String,
     text: String,
 }
+
+const CHANGED_ON_DISK: &str = "the file changed on disk: reload_file or keep_buffer first";
 
 /// The ids of the commands sent here for the user.
 const ID_PREFIX: &str = "surface:";
@@ -613,6 +697,8 @@ pub struct Surfaces {
     goto: HashMap<u64, Goto>,
     /// the core's commands that are not answered yet
     calls: Vec<Call>,
+    /// the document command whose reply's events are being heard
+    replied: Option<Asked>,
     /// where the tabs are mounted
     window: Option<AnyWindowHandle>,
     visible: HashSet<u64>,
@@ -662,6 +748,7 @@ impl Surfaces {
             app_events: HashMap::new(),
             goto: HashMap::new(),
             calls: Vec::new(),
+            replied: None,
             window: None,
             visible: HashSet::new(),
             state: Replica::default(),
@@ -753,12 +840,12 @@ impl Surfaces {
                 true
             }
             CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } => {
-                self.docs.update(cx, |d, cx| d.on_result(id, result, cx)) || self.apps.update(cx, |a, cx| a.message(msg, cx)) || self.browsers.update(cx, |b, cx| b.message(msg, cx))
+                self.on_doc_result(id, result, cx) || self.apps.update(cx, |a, cx| a.message(msg, cx)) || self.browsers.update(cx, |b, cx| b.message(msg, cx))
             }
-            CoreMsg::TabHostCall { id, tab_id, command, .. } => {
+            CoreMsg::TabHostCall { id, tab_id, caller, command, .. } => {
                 if !self.apps.update(cx, |a, cx| a.message(msg, cx))
                     && !self.browsers.update(cx, |b, cx| b.message(msg, cx))
-                    && let Some((result, changed)) = self.tab_host(id, *tab_id, command, cx)
+                    && let Some((result, changed)) = self.tab_host(id, *tab_id, caller.kind == "ui", command, cx)
                 {
                     self.answer(id, &result, changed);
                 }
@@ -808,13 +895,16 @@ impl Surfaces {
 
     /// The files' part of a tab host call. Every call is answered: the core waits for it. None: later
     /// ([`Self::run`]).
-    fn tab_host(&mut self, id: &str, new_tab: u64, command: &Value, cx: &mut Context<Self>) -> Option<(CommandResult, bool)> {
+    fn tab_host(&mut self, id: &str, new_tab: u64, by_user: bool, command: &Value, cx: &mut Context<Self>) -> Option<(CommandResult, bool)> {
         let Some((name, args)) = command.as_object().filter(|c| c.len() == 1).and_then(|c| c.iter().next()) else {
             return Some((CommandResult::fail("the window cannot read the call"), false));
         };
         if ["save_file", "reload_file", "keep_buffer", "editor_state", "set_wrap", "markdown_set_view", "markdown_scroll", "markdown_follow"].contains(&name.as_str()) {
             let tab_id = args["tab_id"].as_u64().unwrap_or(0);
-            self.run_soon(Call { id: id.into(), tab_id, name: name.clone(), args: args.clone(), doing: false }, cx);
+            // (now: what the core hears later, it did not ask about)
+            let known = self.files.get(&tab_id).is_some_and(|m| m.unsaved == Unsaved::Known);
+            let agreed = by_user || known || args["confirm"].as_str().is_some_and(|c| !c.is_empty());
+            self.run_soon(Call { id: id.into(), tab_id, name: name.clone(), args: args.clone(), agreed, waits: Waits::Open }, cx);
             return None;
         }
         let number = |k: &str| args[k].as_u64().unwrap_or(0);
@@ -871,19 +961,19 @@ impl Surfaces {
             return;
         }
         match self.file_command(&call, window, cx) {
-            Some((result, changed)) => self.answer(&call.id, &result, changed),
-            None => {
-                call.doing = self.files.get(&call.tab_id).and_then(|m| m.doc.as_ref()).is_some_and(|(doc, _)| doc.read(cx).sync().is_open());
+            Ok((result, changed)) => self.answer(&call.id, &result, changed),
+            Err(waits) => {
+                call.waits = waits;
                 self.calls.push(call);
             }
         }
     }
 
     /// The answer to a command about a file's tab, on screen or not (editor_apply, markdown_apply; the
-    /// core checked the caller and the tab). None: once its document is open, or has done it.
-    fn file_command(&mut self, call: &Call, window: &mut Window, cx: &mut Context<Self>) -> Option<(CommandResult, bool)> {
-        let fail = |why: &str| Some((CommandResult::fail(why), false));
-        let done = |changed: bool| Some((CommandResult::ok(), changed));
+    /// core checked the caller and the tab). Err: not before that.
+    fn file_command(&mut self, call: &Call, window: &mut Window, cx: &mut Context<Self>) -> Result<(CommandResult, bool), Waits> {
+        let fail = |why: &str| Ok((CommandResult::fail(why), false));
+        let done = |changed: bool| Ok((CommandResult::ok(), changed));
         let (tab_id, args) = (call.tab_id, &call.args);
         let _ = self.mount(tab_id, window, cx);
         let Some(Mounted { path, view, doc, wrap, .. }) = self.files.get_mut(&tab_id) else { return fail("no such editor tab") };
@@ -893,9 +983,9 @@ impl Surfaces {
                 ("editor_state", FileView::Compare(diff, against)) => {
                     let text: String = diff.read(cx).hunks().iter().map(|h| h.patch.as_str()).collect();
                     let (view, lines) = (format!("diff_{against}"), text.lines().count());
-                    Some((ok_with(json!({ "tab_id": tab_id, "path": path, "view": view, "dirty": false, "language": "diff", "lines": lines, "bytes": text.len() })), false))
+                    Ok((ok_with(json!({ "tab_id": tab_id, "path": path, "view": view, "dirty": false, "language": "diff", "lines": lines, "bytes": text.len() })), false))
                 }
-                ("editor_state", _) => Some((ok_with(json!({ "tab_id": tab_id, "path": path, "view": "file", "dirty": false })), false)),
+                ("editor_state", _) => Ok((ok_with(json!({ "tab_id": tab_id, "path": path, "view": "file", "dirty": false })), false)),
                 ("save_file", FileView::Compare(..)) => fail("a diff view cannot be saved"),
                 ("reload_file", _) => fail("nothing to reload"),
                 _ => fail("not a text file's tab"),
@@ -913,31 +1003,36 @@ impl Surfaces {
             (sync.refused().map(str::to_owned), sync.is_open(), sync.conflict())
         };
         if !open && refused.is_none() {
-            return None;
+            return Err(Waits::Open);
         }
+        let does = Err(Waits::Done(self.link.doc_commands.get()));
         match (call.name.as_str(), view) {
-            ("editor_state", _) => Some((ok_with(self.editor_state(tab_id, &code, cx)), false)),
+            ("editor_state", _) => Ok((ok_with(self.editor_state(tab_id, &code, cx)), false)),
             ("reload_file", _) if refused.is_some() => fail("nothing to reload"),
             (_, _) if refused.is_some() => fail(&refused.unwrap_or_default()),
-            ("save_file", _) if conflict => fail("the file changed on disk: reload_file or keep_buffer first"),
+            ("save_file", _) if conflict => fail(CHANGED_ON_DISK),
             ("save_file", _) if code.read(cx).editor().read(cx).is_composing() => fail("not saved: an input method is composing in the tab"),
             ("save_file", _) => {
                 code.update(cx, |e, cx| e.save(window, cx));
-                None
+                does
+            }
+            ("reload_file", _) if !call.agreed && doc.read(cx).sync().dirty() => {
+                fail("not reloaded: the file has unsaved changes here, in another of its tabs or since the core last heard. It knows now: try again, and the user is asked")
             }
             ("reload_file", _) => {
                 doc.update(cx, |d, cx| d.act(cx, |s| s.reload()));
-                None
+                does
             }
             ("keep_buffer", _) if !conflict => done(false),
             ("keep_buffer", _) => {
                 doc.update(cx, |d, cx| d.act(cx, |s| s.keep_mine()));
-                None
+                does
             }
             ("markdown_set_view", FileView::Markdown(_)) => {
                 self.show_source(tab_id, args["source"] == true, window, cx);
                 done(true)
             }
+            ("markdown_scroll" | "markdown_follow", FileView::Markdown(view)) if !preview_current(view.read(cx), doc.read(cx), cx) => Err(Waits::Preview),
             ("markdown_scroll", FileView::Markdown(view)) => {
                 let anchor = args["anchor"].as_str().unwrap_or_default();
                 match (anchor.strip_prefix('#').unwrap_or(anchor), args["line"].as_u64().unwrap_or(0)) {
@@ -952,7 +1047,7 @@ impl Surfaces {
             }
             ("markdown_follow", FileView::Markdown(view)) => {
                 let text = doc.read(cx).sync().text().clone();
-                Some((follow(&view, &path, text, args["url"].as_str().unwrap_or_default(), cx), false))
+                Ok((follow(&view, &path, text, args["url"].as_str().unwrap_or_default(), cx), false))
             }
             _ => fail("no such Markdown tab"),
         }
@@ -1032,23 +1127,115 @@ impl Surfaces {
         self.tell(tab_id, cx);
         self.outline(tab_id, cx);
         let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
-        let (open, settled) = {
+        let (open, settled, rev) = {
             let sync = doc.read(cx).sync();
-            (sync.is_open() || sync.refused().is_some(), sync.settled())
+            (sync.is_open() || sync.refused().is_some(), sync.settled(), sync.rev())
         };
-        for call in self.calls.extract_if(.., |c| c.tab_id == tab_id && if c.doing { settled } else { open }).collect::<Vec<_>>() {
-            if call.doing {
-                self.answer(&call.id, &CommandResult::ok(), true);
+        let ready = |c: &mut Call| {
+            c.tab_id == tab_id
+                && match c.waits {
+                    Waits::Open => open,
+                    Waits::Preview => false,   // (preview_changed)
+                    Waits::Done(_) => settled, // it had nothing to send, or one command did for two
+                    Waits::Text(of) => rev >= of,
+                }
+        };
+        for call in self.calls.extract_if(.., ready).collect::<Vec<_>>() {
+            if call.waits == Waits::Open {
+                self.run_soon(call, cx);
             } else {
+                self.answer(&call.id, &CommandResult::ok(), true);
+            }
+        }
+    }
+
+    /// The Markdown tab's preview changed in some way: its facts, and what waited for its text.
+    fn preview_changed(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        self.tell(tab_id, cx);
+        self.apply_goto(tab_id, cx);
+        let Some(Mounted { view: FileView::Markdown(view), doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
+        if self.calls.iter().any(|c| c.tab_id == tab_id && c.waits == Waits::Preview) && preview_current(view.read(cx), doc.read(cx), cx) {
+            for call in self.calls.extract_if(.., |c| c.tab_id == tab_id && c.waits == Waits::Preview).collect::<Vec<_>>() {
                 self.run_soon(call, cx);
             }
         }
     }
 
-    /// What the document was doing for these commands came to nothing.
-    fn calls_failed(&mut self, tab_id: u64, why: &str) {
-        for call in self.calls.extract_if(.., |c| c.tab_id == tab_id && c.doing).collect::<Vec<_>>() {
+    // ---- what becomes of the document commands ----
+
+    /// The core's answer to a document command. What the document makes of it (it may ask again) it
+    /// says in events, which are heard once this update is over: between these two.
+    fn on_doc_result(&mut self, id: &str, result: &CommandResult, cx: &mut Context<Self>) -> bool {
+        let asked = self.link.asked.borrow_mut().remove(id).filter(|_| !result.pending);
+        let Some(asked) = asked else { return self.docs.update(cx, |d, cx| d.on_result(id, result, cx)) };
+        let this = cx.weak_entity();
+        if !result.ok || asked.what == Doing::Open {
+            let (this, asked) = (this.clone(), asked.clone());
+            cx.defer(move |cx| drop(this.update(cx, |this, _| this.replied = Some(asked))));
+        }
+        let ours = self.docs.update(cx, |d, cx| d.on_result(id, result, cx));
+        let done = result.ok.then(|| serde_json::from_str::<Value>(result.data_text()).unwrap_or_default());
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.replied = None;
+                if let Some(data) = done {
+                    this.command_done(&asked, data["rev"].as_u64().unwrap_or(0), cx);
+                }
+            });
+        });
+        ours
+    }
+
+    /// The tab's document as it is now, if it is this one.
+    fn sync_of<'a>(&self, tab_id: u64, doc_id: u64, cx: &'a App) -> Option<Ref<'a, DocSync>> {
+        let (doc, _) = self.files.get(&tab_id)?.doc.as_ref()?;
+        Some(doc.read(cx).sync()).filter(|s| s.doc_id() == doc_id)
+    }
+
+    /// The core did this: the first call that asked for it is answered, and no other.
+    fn command_done(&mut self, asked: &Asked, rev: u64, cx: &App) {
+        let mine = |c: &Call| self.sync_of(c.tab_id, asked.doc_id, cx).filter(|_| c.is(asked)).map(|s| (s.conflict(), s.rev()));
+        let Some((at, (conflict, now))) = self.calls.iter().enumerate().find_map(|(at, c)| Some((at, mine(c)?))) else { return };
+        if asked.what == Doing::Reload && !conflict && now < rev {
+            self.calls[at].waits = Waits::Text(rev);
+            return;
+        }
+        let call = self.calls.remove(at);
+        // (reloaded, but what was typed meanwhile is held)
+        let kept = asked.what == Doing::Reload && conflict;
+        self.answer(&call.id, &if kept { CommandResult::fail(CHANGED_ON_DISK) } else { CommandResult::ok() }, !kept);
+    }
+
+    /// What `asked` was for came to nothing: only who asked for that hears of it. After an edit the
+    /// core refused, or a snapshot that leaves the text to the user, nothing that waited goes either.
+    fn command_failed(&mut self, doc_id: u64, asked: &Asked, event: &SyncEvent, cx: &mut Context<Self>) {
+        let (why, held) = match event {
+            SyncEvent::Failed(why) => (why.as_str(), false),
+            SyncEvent::Conflict => (CHANGED_ON_DISK, true),
+            _ => return,
+        };
+        let ours: HashSet<u64> = self.files.keys().copied().filter(|id| self.sync_of(*id, doc_id, cx).is_some()).collect();
+        // (the file changed, and that is all: what waited goes on, and hears of it from the core)
+        let goes_on = || self.link.asked.borrow().values().any(|a| a.doc_id == doc_id && matches!(a.what, Doing::Edit | Doing::Save | Doing::Reload | Doing::Keep));
+
+        let (calls, comparisons): (Vec<Call>, bool) = match &asked.what {
+            Doing::Open if !held || goes_on() => return, // (not held: it is opened again, and then they go)
+            Doing::Open | Doing::Edit => (self.calls.extract_if(.., |c| ours.contains(&c.tab_id) && matches!(c.waits, Waits::Done(_))).collect(), !held),
+            Doing::Compare(_) => (Vec::new(), true),
+            _ => (self.calls.iter().position(|c| ours.contains(&c.tab_id) && c.is(asked)).map(|at| self.calls.remove(at)).into_iter().collect(), false),
+        };
+        for call in calls {
             self.answer(&call.id, &CommandResult::fail(why), false);
+        }
+        if comparisons {
+            let of = |id: &u64| match (&asked.what, self.files.get(id).map(|m| &m.view)) {
+                (Doing::Compare(asked), Some(FileView::Compare(_, against))) => asked == against,
+                _ => true,
+            };
+            for tab_id in self.comparing.extract_if(|id| ours.contains(id) && of(id)).collect::<Vec<_>>() {
+                self.diff_notes.insert(tab_id, why.into());
+            }
+            cx.notify();
         }
     }
 
@@ -1332,7 +1519,21 @@ impl Surfaces {
 
     fn open_doc(&mut self, path: &str, tab_id: u64, cx: &mut Context<Self>) -> Entity<Document> {
         self.unmount_file(tab_id, false, cx);
-        self.docs.update(cx, |d, cx| d.open(path, tab_id, cx))
+        let known = self.docs.read(cx).get(path, cx).is_some();
+        let doc = self.docs.update(cx, |d, cx| d.open(path, tab_id, cx));
+        if !known {
+            // (once for the document, however many tabs show it)
+            cx.subscribe(&doc, |this, doc, event, cx| {
+                if matches!(event, SyncEvent::Failed(_) | SyncEvent::Conflict)
+                    && let Some(asked) = this.replied.take()
+                {
+                    let doc_id = doc.read(cx).sync().doc_id();
+                    this.command_failed(doc_id, &asked, event, cx);
+                }
+            })
+            .detach();
+        }
+        doc
     }
 
     fn insert_file(&mut self, path: &str, tab_id: u64, view: FileView, doc: Option<Entity<Document>>, cx: &mut Context<Self>) {
@@ -1340,7 +1541,8 @@ impl Surfaces {
             let mut events = vec![cx.subscribe(&doc, move |this, _, event, cx| this.on_doc(tab_id, event, cx)), cx.observe(&doc, move |this, _, cx| this.doc_changed(tab_id, cx))];
             if let FileView::Markdown(view) = &view {
                 let preview = view.read(cx).preview().clone();
-                events.extend([cx.observe(view, move |this, _, cx| this.tell(tab_id, cx)), cx.observe(&preview, move |this, _, cx| this.tell(tab_id, cx))]); // it scrolled
+                let changed = move |this: &mut Self, cx: &mut Context<Self>| this.preview_changed(tab_id, cx);
+                events.extend([cx.observe(view, move |this, _, cx| changed(this, cx)), cx.observe(&preview, move |this, _, cx| changed(this, cx))]); // it scrolled, or has a text
             }
             (doc, events)
         });
@@ -1352,11 +1554,6 @@ impl Surfaces {
     }
 
     fn on_doc(&mut self, tab_id: u64, event: &SyncEvent, cx: &mut Context<Self>) {
-        match event {
-            SyncEvent::Failed(why) | SyncEvent::Refused(why) => self.calls_failed(tab_id, why),
-            SyncEvent::Conflict => self.calls_failed(tab_id, "the file changed on disk: reload_file or keep_buffer first"),
-            _ => {}
-        }
         let Some(Mounted { path, view, .. }) = self.files.get(&tab_id) else { return };
         match event {
             SyncEvent::Opened => {
@@ -1376,7 +1573,7 @@ impl Surfaces {
                     self.command(json!({ "type": "diff_file", "tab_id": tab_id, "against": against }));
                 }
             }
-            SyncEvent::Failed(why) | SyncEvent::Refused(why) if self.comparing.remove(&tab_id) => {
+            SyncEvent::Refused(why) if self.comparing.remove(&tab_id) => {
                 self.diff_notes.insert(tab_id, why.clone());
                 cx.notify();
             }
@@ -1624,6 +1821,12 @@ impl Surfaces {
             return;
         }
         let Some(goto) = self.goto.remove(&tab_id) else { return };
+        if let FileView::Markdown(view) = view
+            && !preview_current(view.read(cx), doc.read(cx), cx)
+        {
+            self.goto.insert(tab_id, goto); // (preview_changed)
+            return;
+        }
         match view {
             FileView::Editor(view) => view.update(cx, |v, cx| v.go_to(goto.line, goto.column, cx)),
             FileView::Markdown(view) if !goto.anchor.is_empty() => {
@@ -1692,17 +1895,19 @@ pub mod tests {
         }
     }
 
-    struct Bare;
+    /// A window, with a tab's view all over it or none.
+    struct Bare(Option<AnyView>);
 
     impl Render for Bare {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
+            div().size_full().children(self.0.clone())
         }
     }
 
     struct Desk {
         cx: HeadlessAppContext,
         window: AnyWindowHandle,
+        root: Entity<Bare>,
         surfaces: Entity<Surfaces>,
         link: Rc<CoreLink>,
         ends: (Arc<Transport>, Transport),
@@ -1732,10 +1937,10 @@ pub mod tests {
                 init(cx);
                 let bounds = Bounds { origin: Default::default(), size: size(px(400.0), px(300.0)) };
                 let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
-                (cx.new(|cx| Surfaces::new(link.clone(), options(dir.path()), cx)), gpui_kit::open_window(opts, cx, |_, cx| cx.new(|_| Bare)))
+                (cx.new(|cx| Surfaces::new(link.clone(), options(dir.path()), cx)), gpui_kit::open_window(opts, cx, |_, cx| cx.new(|_| Bare(None))))
             });
             cx.run_until_parked();
-            let (window, _) = crate::app::ready(opening).unwrap();
+            let (window, root) = crate::app::ready(opening).unwrap();
             let toasts = Rc::new(RefCell::new(Vec::new()));
             let heard = toasts.clone();
             cx.update(|cx| {
@@ -1746,7 +1951,7 @@ pub mod tests {
                 })
                 .detach();
             });
-            let mut desk = Self { cx, window, surfaces, link, ends: link_pair(), toasts, dir, texts: BTreeMap::new() };
+            let mut desk = Self { cx, window, root, surfaces, link, ends: link_pair(), toasts, dir, texts: BTreeMap::new() };
             desk.connect(false);
             assert_eq!(types(&desk.sent()), ["state.subscribe"]);
             desk
@@ -1914,10 +2119,32 @@ pub mod tests {
 
         /// The window's answer to a call of the core's, which does what it sends meanwhile.
         fn call(&mut self, command: Value) -> Value {
-            self.hear(json!({"type": "tab_host.call", "id": "h", "request_id": 4, "tab_id": 0, "caller": {"kind": "ui"}, "command": command}));
+            self.call_by("ui", command)
+        }
+
+        fn call_by(&mut self, caller: &str, command: Value) -> Value {
+            self.hear(json!({"type": "tab_host.call", "id": "h", "request_id": 4, "tab_id": 0, "caller": {"kind": caller}, "command": command}));
             let mut answers: Vec<Value> = self.serve().into_iter().filter(|m| m["type"] == "finished" && m["id"] == "h").collect();
             assert_eq!(answers.len(), 1, "one answer to {command}");
             answers.remove(0)
+        }
+
+        /// Puts the tab's view on screen, for as many frames as it needs to come to rest.
+        fn show(&mut self, tab_id: u64) {
+            let root = self.root.clone();
+            self.with(|s, window, cx| {
+                let view = s.mount(tab_id, window, cx);
+                root.update(cx, |r, _| r.0 = view);
+            });
+            for _ in 0..4 {
+                self.cx
+                    .update_window(self.window, |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+                self.cx.run_until_parked();
+            }
         }
 
         /// The core's answer to a command it was sent.
@@ -2414,6 +2641,182 @@ pub mod tests {
         desk.state(json!([shell(1), kept]));
         let view = desk.with(|s, window, cx| s.mount_markdown(&path, 12, window, cx));
         assert_eq!(desk.cx.read_entity(&view, |v, _| v.mode()), MarkdownMode::Source);
+    }
+
+    // The core asks before it reloads a tab it knows is not saved. Of one nobody has looked at it
+    // knows nothing, though its file has unsaved text in another tab.
+    #[test]
+    fn a_reload_nobody_agreed_to_leaves_unsaved_text() {
+        const PATH: &str = "/p/a.md";
+        let reloads = |sent: &[Value]| sent.iter().filter(|m| m["command"]["doc_reload"].is_object()).count();
+        let reload = |confirm: &str| json!({"reload_file": {"tab_id": 7, "confirm": confirm}});
+        // typed in a Markdown tab; tab 7 is behind it, and was never mounted
+        let dirty = || {
+            let mut desk = Desk::new();
+            desk.state(json!([markdown(11, PATH), file(7, PATH, "file")]));
+            desk.with(|s, window, cx| drop(s.mount(11, window, cx)));
+            desk.serve();
+            desk.types_in(PATH);
+            desk.serve();
+            assert!(desk.with(|s, _, _| !s.files.contains_key(&7)));
+            desk
+        };
+        let ask = |desk: &mut Desk, caller: &str, command: Value| {
+            desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": 0, "caller": {"kind": caller}, "command": command}));
+            let sent = desk.serve();
+            let answers: Vec<Value> = sent.iter().filter(|m| m["type"] == "finished").map(|m| m["result"]["ok"].clone()).collect();
+            (answers, reloads(&sent), tab_facts(&sent, 7).pop().map(|f| f["dirty"].clone()))
+        };
+        let typed = format!("zero {NOTES}");
+
+        for caller in ["control", "panel", "mod", "script", ""] {
+            let mut desk = dirty();
+            assert_eq!(ask(&mut desk, caller, reload("")), (vec![json!(false)], 0, Some(json!(true))), "{caller}: refused, and the core is told why");
+            assert_eq!((desk.text(PATH), desk.dirty(PATH)), (typed.clone(), true), "{caller}");
+            // the core has read that now: another call is one it asked the user about
+            assert_eq!(ask(&mut desk, caller, reload("")), (vec![json!(true)], 1, Some(json!(false))), "{caller}");
+            assert_eq!((desk.text(PATH), desk.dirty(PATH)), (NOTES.into(), false), "{caller}");
+        }
+        // the user's own, and one they confirmed
+        for (caller, confirm) in [("ui", ""), ("control", "a-token")] {
+            let mut desk = dirty();
+            assert_eq!(ask(&mut desk, caller, reload(confirm)).0, [json!(true)], "{caller}");
+            assert_eq!(desk.text(PATH), NOTES, "{caller}");
+        }
+        // told, but the call left the core before it can have read that
+        let mut desk = dirty();
+        desk.with(|s, window, cx| drop(s.mount(7, window, cx)));
+        assert!(desk.with(|s, _, _| matches!(s.files[&7].unsaved, Unsaved::Told(_))));
+        assert_eq!(ask(&mut desk, "control", reload("")).0, [json!(false)]);
+        assert_eq!(desk.text(PATH), typed);
+        // a file no tab here has open, with unsaved text in the core
+        let mut desk = Desk::new();
+        desk.state(json!([shell(1), file(7, PATH, "file")]));
+        desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
+        desk.texts.insert(3, Text { path: PATH.into(), rev: 2, saved: 1, text: Rope::from(typed.as_str()), disk: Rope::from(NOTES) });
+        assert_eq!(ask(&mut desk, "control", reload("")), (vec![json!(false)], 0, Some(json!(true))));
+        assert_eq!(desk.text(PATH), typed);
+    }
+
+    // The preview parses a long text in the background: until then it has another, or none.
+    #[test]
+    fn a_long_markdown_file_is_scrolled_once_its_preview_has_it() {
+        const PATH: &str = "/p/long.md";
+        let long: String = (0..200).map(|n| format!("## Part {n}\n\nSome words about part {n} of it all.\n\n")).collect();
+        assert!((8 << 10..12 << 10).contains(&long.len()), "{}", long.len());
+        let line = long.lines().position(|l| l == "## Part 180").unwrap() + 1;
+        for command in [
+            json!({"markdown_scroll": {"tab_id": 11, "anchor": "#part-180"}}),
+            json!({"markdown_scroll": {"tab_id": 11, "line": line}}),
+            json!({"markdown_open": {"path": PATH, "session": 10, "anchor": "part-180"}}),
+        ] {
+            let mut desk = Desk::new();
+            desk.state(json!([shell(1), markdown(11, PATH)]));
+            desk.with(|s, window, cx| drop(s.mount(1, window, cx)));
+            desk.texts.insert(3, Text { path: PATH.into(), rev: 1, saved: 1, text: Rope::from(long.as_str()), disk: Rope::from(long.as_str()) });
+            let opens = command["markdown_open"].is_object();
+            desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": if opens { 11 } else { 0 }, "caller": {"kind": "ui"}, "command": command}));
+            if opens {
+                desk.with(|s, window, cx| drop(s.mount(11, window, cx)));
+            }
+            let answers: Vec<Value> = desk.serve().into_iter().filter(|m| m["type"] == "finished").map(|m| m["result"].clone()).collect();
+            assert_eq!(answers.iter().map(|r| &r["ok"]).collect::<Vec<_>>(), [&json!(true)], "{command}: {answers:?}");
+            desk.show(11);
+            let preview = desk.with(|s, window, cx| s.mount_markdown(PATH, 11, window, cx).read(cx).preview().clone());
+            let top = desk.cx.read_entity(&preview, |p, _| p.list_state().logical_scroll_top().item_ix);
+            assert!((300..=360).contains(&top), "{command}: block {top} is at the top, and part 180 is block 360");
+        }
+    }
+
+    // One document's commands go one after the other: what becomes of one is said of it alone.
+    #[test]
+    fn a_document_commands_failure_is_not_the_others() {
+        const PATH: &str = "/p/a.rs";
+        let mut desk = Desk::new();
+        desk.state(json!([file(6, PATH, "file"), file(7, PATH, "file"), file(8, PATH, "diff_disk")]));
+        desk.with(|s, window, cx| [6, 7, 8].map(|id| s.mount(id, window, cx).unwrap()));
+        desk.serve();
+        desk.types_in(PATH);
+        desk.serve();
+        let ask = |desk: &mut Desk, id: &str, command: Value| {
+            desk.hear(json!({"type": "tab_host.call", "id": id, "tab_id": 8, "caller": {"kind": "ui"}, "command": command}));
+        };
+        let save = |tab_id: u64| json!({"save_file": {"tab_id": tab_id}});
+        let compare = json!({"diff_file": {"tab_id": 6, "against": "disk"}});
+        let answers = |sent: &[Value]| {
+            let finished = sent.iter().filter(|m| m["type"] == "finished");
+            finished.map(|m| (m["id"].as_str().unwrap().to_owned(), m["result"]["error"].as_str().unwrap_or("ok").to_owned())).collect::<Vec<_>>()
+        };
+        let one = |id: &str, says: &str| vec![(id.to_owned(), says.to_owned())];
+        // the document's command among them
+        let out = |sent: &[Value]| {
+            let out: Vec<Value> = sent.iter().filter(|m| m["type"] == "command").cloned().collect();
+            assert_eq!(out.len(), 1, "one at a time: {out:?}");
+            out[0].clone()
+        };
+        let kind = |message: &Value| message["command"]["type"].as_str().unwrap().to_owned();
+        let (failed, saved) = (|why: &str| json!({"ok": false, "error": why}), json!({"ok": true, "data": {"saved_rev": 2}}));
+        let note = |desk: &mut Desk| desk.with(|s, _, _| s.diff_note(8).map(str::to_owned));
+
+        // the comparison fails, and the save behind it goes on
+        ask(&mut desk, "c", compare.clone());
+        ask(&mut desk, "s", save(6));
+        let sent = desk.sent();
+        assert_eq!((answers(&sent), kind(&out(&sent))), (one("c", "ok"), "doc_compare".into()));
+        desk.answer(&out(&sent), failed("no such text"));
+        let sent = desk.sent();
+        assert_eq!((kind(&out(&sent)), answers(&sent)), ("doc_save".into(), vec![]), "the save waits for its own answer");
+        assert_eq!(note(&mut desk).as_deref(), Some("no such text"));
+        desk.answer(&out(&sent), saved);
+        assert_eq!(answers(&desk.sent()), one("s", "ok"));
+
+        // a save fails: neither the comparison behind it nor another tab's save does
+        desk.types_in(PATH);
+        desk.serve();
+        ask(&mut desk, "1", save(6));
+        ask(&mut desk, "c", compare);
+        ask(&mut desk, "2", save(7));
+        let sent = desk.sent();
+        assert_eq!((answers(&sent), kind(&out(&sent))), (one("c", "ok"), "doc_save".into()));
+        desk.answer(&out(&sent), failed("the disk is full"));
+        let sent = desk.sent();
+        assert_eq!((answers(&sent), kind(&out(&sent))), (one("1", "the disk is full"), "doc_compare".into()));
+        assert!(desk.with(|s, _, _| s.comparing.contains(&8)), "the comparison is not what failed");
+        desk.answer(&out(&sent), json!({"ok": true, "data": {"against": "disk", "text": "one\n"}}));
+        let sent = desk.sent();
+        assert_eq!((kind(&out(&sent)), answers(&sent)), ("doc_save".into(), vec![]));
+        // the file is gone: the document asks to make it again, and only that answer counts
+        desk.answer(&out(&sent), failed("the file is gone from disk"));
+        let sent = desk.sent();
+        assert_eq!((&out(&sent)["command"]["overwrite_disk"], answers(&sent)), (&json!("missing"), vec![]));
+        desk.answer(&out(&sent), json!({"ok": true, "data": {"saved_rev": 3}}));
+        assert_eq!(answers(&desk.sent()), one("2", "ok"));
+
+        // two documents' saves, the later one done first
+        const OTHER: &str = "/p/b.rs";
+        desk.state(json!([file(6, PATH, "file"), file(7, PATH, "file"), file(8, PATH, "diff_disk"), file(9, OTHER, "file")]));
+        desk.with(|s, window, cx| drop(s.mount(9, window, cx)));
+        desk.serve();
+        for path in [PATH, OTHER] {
+            desk.types_in(path);
+        }
+        desk.serve();
+        ask(&mut desk, "a", save(6));
+        ask(&mut desk, "b", save(9));
+        let sent = desk.commands();
+        assert_eq!(command_types(&sent), ["doc_save", "doc_save"]);
+        desk.answer(&sent[1], json!({"ok": true, "data": {"saved_rev": 2}}));
+        assert_eq!(answers(&desk.sent()), one("b", "ok"));
+        desk.answer(&sent[0], failed("the disk is full"));
+        assert_eq!(answers(&desk.sent()), one("a", "the disk is full"));
+
+        // an edit the core refuses takes what waited behind it along
+        desk.types_in(PATH);
+        let edit = desk.sent().into_iter().find(|m| m["command"]["type"] == "doc_edit").unwrap();
+        ask(&mut desk, "s", save(6));
+        assert_eq!(answers(&desk.sent()), []);
+        desk.answer(&edit, failed("too large"));
+        assert_eq!(answers(&desk.sent()), one("s", "too large"));
     }
 
     // Another link's core has none of an app tab's facts, though nothing of a still one changes.

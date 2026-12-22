@@ -709,6 +709,39 @@ impl BrowserView {
         self.row(id, cx).child(Self::dot(Tone::Warning, cx)).child(div().flex_none().child(tail(from))).child(div().flex_1().min_w_0().truncate().child(asks))
     }
 
+    /// Who wants to send files, and where to: the whole origin, on as many lines as it takes, over the
+    /// buttons. However narrow the pane, no Allow shows without what it allows.
+    fn upload_ask(&self, who: &str, count: &str, to: &str, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
+        let to = text::spelled_out(&origin(to));
+        let spacing = cx.kit().spacing();
+        self.row("browser-upload", cx)
+            .h_auto()
+            .flex_col()
+            .items_start()
+            .py(px(spacing.xs))
+            .gap(px(spacing.xs))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .w_full()
+                    .gap(px(spacing.sm))
+                    .child(Self::dot(Tone::Warning, cx))
+                    .child(div().min_w_0().truncate().child(one_line(who)))
+                    .child(div().flex_none().child(format!("wants to upload {count} to"))),
+            )
+            .child(div().flex_none().w_full().whitespace_normal().font_weight(gpui_kit::FontWeight::BOLD).child(to.clone()).test_text(to))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(spacing.sm))
+                    .child(self.does("browser-upload-block", "Block", "browser_upload_answer", json!({ "allow": false }), cx))
+                    .child(self.does("browser-upload-allow", "Allow", "browser_upload_answer", json!({ "allow": true }), cx).primary()),
+            )
+    }
+
     /// What an Allow sends: each file's whole path on lines of its own, however long, none left out.
     fn upload_files(&self, files: Vec<String>, cx: &App) -> gpui_kit::Stateful<Div> {
         let kit = cx.kit();
@@ -843,14 +876,7 @@ impl BrowserView {
         let tabs = self.tabs.read(cx);
         if let Some((who, files, to)) = page.upload_words() {
             let count = if files.len() == 1 { "this file".into() } else { format!("these {} files", files.len()) };
-            bars.push(
-                self.row("browser-upload", cx)
-                    .child(Self::dot(Tone::Warning, cx))
-                    .child(div().flex_none().max_w(px(260.0)).truncate().child(one_line(&who)))
-                    .child(div().flex_1().min_w_0().truncate().child(format!("wants to upload {count} to {}", tail(&to))))
-                    .child(self.does("browser-upload-block", "Block", "browser_upload_answer", json!({ "allow": false }), cx))
-                    .child(self.does("browser-upload-allow", "Allow", "browser_upload_answer", json!({ "allow": true }), cx).primary()),
-            );
+            bars.push(self.upload_ask(&who, &count, &to, cx));
             bars.push(self.upload_files(files, cx));
         }
         if !b.blocked.is_empty() {

@@ -19,6 +19,9 @@
 //           is selected (clear: the text Deckhand inserts next replaces it)
 //   revealed {}    how many password fields show their text now (type flipped by a "show
 //           password" button, or a password autocomplete field with text): screenshots wait
+//           {arm: id}: and, with none, watch from now on; {verify: id}: and stop. Both add tainted:
+//           one showed at some moment since that arm, hidden again or not (or nobody watched), and
+//           reveal_epoch, which counts such moments
 //   select  {sel, label?, value?}  choose an option of a <select> (input and change events)
 //   scroll  {x, y}  the scroll offsets: the page's and the scrollers' under x,y
 //   file_el {sel, origin}   the file input itself (returnByValue false: DOM.setFileInputFiles takes
@@ -305,6 +308,64 @@
     };
   };
 
+  // ---- passwords that show ----
+  // a password field (or once one) whose text can be read on screen now
+  const shows = (e) => {
+    if (!(e instanceof HTMLInputElement) || isPw(e)) return false;
+    if (!PW.has(e) && !String(e.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).some((t) => t === "current-password" || t === "new-password")) return false;
+    return String(e.value || "").length > 0 && visible(e) && !!centre(e);
+  };
+  // a screenshot being taken: what shows for one frame may be in it, whatever shows once it is there.
+  // Only from arm to verify is there anything to run; one whose verify never comes ends by itself.
+  const SHOT_MS = 6000; // (longer than a screenshot may take: agent.rs SHOT_TIMEOUT)
+  const SHOTS = globalThis.__pdShots || (globalThis.__pdShots = { epoch: 0, armed: new Map(), stop: null });
+  const watchShots = () => {
+    let fields = [];
+    const look = () => {
+      if (fields.some(shows)) SHOTS.epoch++;
+    };
+    const mo = new MutationObserver((recs) => {
+      if (recs.some((r) => r.type === "childList")) find();
+      look();
+    });
+    // the fields there are, and every root watched (again: the same as once)
+    const find = () => {
+      const all = scan();
+      for (const root of [document, ...all.map((e) => e.shadowRoot).filter(Boolean)]) mo.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["type", "style", "class", "hidden"] });
+      fields = all.filter((e) => e instanceof HTMLInputElement);
+    };
+    find();
+    // what is no mutation (a value set by a script, a style sheet's rule) is seen by the next frame
+    let frame = 0;
+    const tick = () => {
+      look();
+      frame = requestAnimationFrame(tick);
+    };
+    if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(tick);
+    return () => {
+      mo.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  };
+  // the epoch it was armed at (undefined: it is not)
+  const disarm = (id) => {
+    const a = SHOTS.armed.get(id);
+    if (!a) return undefined;
+    clearTimeout(a.timer);
+    SHOTS.armed.delete(id);
+    if (!SHOTS.armed.size) {
+      SHOTS.stop();
+      SHOTS.stop = null;
+    }
+    return a.epoch;
+  };
+  const arm = (id) => {
+    if (!SHOTS.stop) SHOTS.stop = watchShots();
+    const again = SHOTS.armed.get(id);
+    if (again) clearTimeout(again.timer);
+    SHOTS.armed.set(id, { epoch: SHOTS.epoch, timer: setTimeout(() => disarm(id), SHOT_MS) });
+  };
+
   const op = req && req.op;
   if (op === "init") {
     scan();
@@ -334,14 +395,12 @@
     return out({ ok: true });
   }
   if (op === "revealed") {
-    let n = 0;
-    for (const e of scan()) {
-      if (!(e instanceof HTMLInputElement) || isPw(e)) continue;
-      if (!PW.has(e) && !String(e.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).some((t) => t === "current-password" || t === "new-password")) continue;
-      if (!(String(e.value || "").length > 0) || !visible(e) || !centre(e)) continue;
-      n++;
-    }
-    return out({ revealed: n });
+    const n = scan().filter(shows).length;
+    if (!req.arm && !req.verify) return out({ revealed: n });
+    if (n) SHOTS.epoch++;
+    if (req.arm && !n) arm(req.arm);
+    const tainted = req.verify ? disarm(req.verify) !== SHOTS.epoch : n > 0;
+    return out({ revealed: n, tainted, reveal_epoch: SHOTS.epoch });
   }
   if (op === "scroll") {
     let inner = 0;

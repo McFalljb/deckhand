@@ -862,12 +862,19 @@ mod window {
     struct Pane {
         tabs: Entity<BrowserTabs>,
         modal: bool,
+        /// (px; none: the window's)
+        width: Option<f32>,
     }
 
     impl Render for Pane {
         fn render(&mut self, _: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
             let view = self.tabs.read(cx).view(9).cloned();
-            div().size_full().relative().children(view).when(self.modal, |d| d.child(div().absolute().top_0().right_0().w(px(300.0)).h_full().occlude().bg(rgb(0x209030))))
+            div()
+                .size_full()
+                .when_some(self.width, |d, w| d.w(px(w)))
+                .relative()
+                .children(view)
+                .when(self.modal, |d| d.child(div().absolute().top_0().right_0().w(px(300.0)).h_full().occlude().bg(rgb(0x209030))))
         }
     }
 
@@ -876,6 +883,8 @@ mod window {
         window: AnyWindowHandle,
         pane: Entity<Pane>,
         seq: u64,
+        /// moments at which a password showed ([`Shown::ready`]'s page counts them while it is watched)
+        reveals: Rc<Cell<u64>>,
         _gpu: MutexGuard<'static, ()>,
     }
 
@@ -894,7 +903,7 @@ mod window {
             let opening = d.cx.update(|cx| {
                 let bounds = Bounds { origin: Default::default(), size: size(px(900.0), px(400.0)) };
                 gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: true, show: false, ..Default::default() }, cx, |_, cx| {
-                    cx.new(|_| Pane { tabs, modal: false })
+                    cx.new(|_| Pane { tabs, modal: false, width: None })
                 })
             });
             d.settle();
@@ -902,7 +911,7 @@ mod window {
             let (window, pane) = opened.expect("open_window");
             d.cx.simulate_window_scale_factor_change(window, 1.0);
             d.cx.update_window(window, |_, window, _| window.activate_window()).unwrap();
-            let mut shown = Self { d, window, pane, seq: 0, _gpu: gpu };
+            let mut shown = Self { d, window, pane, seq: 0, reveals: Rc::default(), _gpu: gpu };
             shown.d.update(|t, cx| t.set_visible(9, true, cx));
             shown.draw();
             shown.shot(); // (a drawn window has the GPU)
@@ -977,10 +986,26 @@ mod window {
             self.paint_as(self.seq);
         }
 
-        /// Our world in the page, which says that `revealed` passwords show; time enough for a shot.
+        /// Our world in the page, which says that `revealed` passwords show, and between an arm and its
+        /// verify whether one did (as browser_act.js: tests/browser_act_js_test.mjs); time enough for a
+        /// shot.
         fn ready(&mut self, revealed: &Rc<Cell<i32>>) {
-            let shows = revealed.clone();
-            *self.d.engine.answers.borrow_mut() = Some(Box::new(move |e| if e.contains(r#""op":"revealed""#) { json!({ "revealed": shows.get() }) } else { Value::Null }));
+            let (shows, reveals, armed) = (revealed.clone(), self.reveals.clone(), RefCell::new(BTreeMap::new()));
+            *self.d.engine.answers.borrow_mut() = Some(Box::new(move |e| {
+                let request = e.rsplit_once(")(").and_then(|(_, r)| serde_json::from_str::<Value>(r.strip_suffix(')')?).ok()).unwrap_or_default();
+                if request["op"] != "revealed" {
+                    return Value::Null;
+                }
+                let tainted = match (request["arm"].as_u64(), request["verify"].as_u64()) {
+                    (Some(id), None) => {
+                        armed.borrow_mut().insert(id, reveals.get());
+                        shows.get() > 0
+                    }
+                    (None, Some(id)) => armed.borrow_mut().remove(&id) != Some(reveals.get()),
+                    _ => return json!({ "revealed": shows.get() }),
+                };
+                json!({ "revealed": shows.get(), "tainted": tainted, "reveal_epoch": reveals.get() })
+            }));
             self.frame();
             self.d.document(9, json!({ "id": "F", "url": "https://a.b/x" }));
             self.wait(1000);
@@ -1118,6 +1143,28 @@ mod window {
         assert_eq!(s.pngs(), [path], "the frame went nowhere");
     }
 
+    // The page showed a password for the one frame that was copied, and hides it before it is asked
+    // again: nothing shows by then, but the picture has it.
+    #[test]
+    fn a_password_shown_for_one_frame_is_in_no_picture() {
+        let revealed = Rc::new(Cell::new(0));
+        let mut s = Shown::new(false);
+        s.ready(&revealed);
+        s.shoot(5);
+        assert!(s.d.ended(5).is_none(), "looked at, and waiting for a frame");
+        s.reveals.set(s.reveals.get() + 1); // shown, and hidden again
+        s.frame();
+        assert_eq!(revealed.get(), 0, "none shows now");
+        let end = s.d.ended(5).expect("refused")["result"].clone();
+        assert_eq!((&end["ok"], &end["data"]["code"]), (&json!(false), &json!("sensitive_visible")), "{end}");
+        assert_eq!(s.pngs(), Vec::<PathBuf>::new());
+        // what showed before a shot is not in it
+        s.shoot(6);
+        s.frame();
+        assert_eq!(s.d.ended(6).expect("a picture")["result"]["ok"], true);
+        assert_eq!(s.pngs().len(), 1);
+    }
+
     #[test]
     fn a_shot_starts_again_on_the_page_it_was_led_to() {
         let revealed = Rc::new(Cell::new(0));
@@ -1233,6 +1280,56 @@ mod window {
         let height = |i: usize| f32::from(rows[i].bounds().size.height);
         assert!(height(0) >= 2.0 * height(1), "the long one goes on, on the next line: {} {}", height(0), height(1));
         assert!(rows[0].bounds().bottom() <= rows[1].bounds().top() && rows[1].bounds().bottom() <= rows[2].bounds().top(), "each on its own");
+    }
+
+    // However narrow the pane and long the names, the whole origin is over the button that allows it.
+    #[test]
+    fn an_upload_shows_all_of_where_it_goes() {
+        let long = format!("https://{}.example.com:8443", ["accounts-login-verification-secure"; 5].join("."));
+        for (origin, width) in [("https://a.b", 900.0), ("https://a.b", 260.0), (&*long, 900.0), (&*long, 260.0)] {
+            let mut s = Shown::new(false);
+            let home = s.d.dir.path().canonicalize().unwrap();
+            s.d.update(|t, _| t.places_mut().home = home.clone());
+            let file = home.join("a.txt");
+            std::fs::write(&file, "x").unwrap();
+            let title = "A session about a great many things, and with a title that goes on and on ".repeat(4);
+            let session = SessionRecord { id: 1, title, tabs: vec![TabRecord { tab_id: 9, url: origin.into(), ..Default::default() }], panes: BTreeMap::from([(50, 1), (9, 2)]), ..Default::default() };
+            s.d.update(|t, cx| t.set_sessions(vec![session], cx));
+            let pane = s.pane.clone();
+            s.d.cx.update(|cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.width = Some(width);
+                    cx.notify();
+                })
+            });
+            s.d.say(9, Report::Address(format!("{origin}/upload")));
+            s.d.document(9, json!({ "id": "F", "url": format!("{origin}/upload") }));
+            *s.d.engine.answers.borrow_mut() = Some(Box::new(|_| json!({ "x": 10, "y": 20, "hit": {}, "multiple": true })));
+            let answer = s.d.call(PI, 5, json!({ "browser_upload": { "tab_id": 9, "selector": "input", "paths": [file] } }));
+            assert_eq!(answer["pending"], true, "{answer}");
+            assert!(s.d.facts(9)["browser"]["upload_ask"]["who"].as_str().unwrap().len() > 200);
+
+            let texts = s.texts();
+            let shown = |text: &str| texts.iter().find(|t| t.text() == text).unwrap_or_else(|| panic!("{text} is not on screen: {:?}", texts.iter().map(|t| t.text().to_string()).collect::<Vec<_>>()));
+            let (to, path) = (shown(origin), shown(file.to_str().unwrap()));
+            let at = to.bounds();
+            assert!(to.visible() && at.left() >= px(0.0) && at.right() <= px(width), "{origin} in {width}: {at:?}");
+            // wrapped, not cut: room for each of its characters (none is narrower than 3 px, a line is 24 px at most)
+            let lines = f32::from(at.size.height) / 24.0;
+            assert!((origin.len() as f32) * 3.0 <= lines.ceil() * width, "{origin} in {width}: {at:?}");
+            assert!(at.bottom() < path.bounds().top(), "over the files");
+
+            // the first place under it that allows, or that takes any click at all
+            let mut y = f32::from(at.bottom()) + 2.0;
+            s.wait(1000);
+            while s.commands().is_empty() && y < f32::from(path.bounds().top()) {
+                for x in [90.0, 100.0, 110.0] {
+                    s.click(point(px(x), px(y)));
+                }
+                y += 6.0;
+            }
+            assert_eq!(s.commands().first(), Some(&json!({ "type": "browser_upload_answer", "tab_id": 9, "allow": true })), "Allow is under it, and in the pane");
+        }
     }
 
     // While one of the tab's own menus is open the page hears nothing, nor of the click that closes it.

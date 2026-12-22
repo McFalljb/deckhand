@@ -186,8 +186,9 @@ enum What {
 }
 
 /// A screenshot on its way: no password shows on the page, then a frame painted after that is
-/// copied, then no password shows still. Only then is the copy a picture anyone gets. All of it is
-/// about one document: another one starts it again.
+/// copied, then the page says that none showed at any moment between (one hidden again may be in the
+/// frame). Only then is the copy a picture anyone gets. All of it is about one document: another one
+/// starts it again.
 #[derive(Default)]
 struct Shot {
     rect: Option<Rect>,
@@ -637,6 +638,12 @@ impl Page {
                             "a password field on the page shows its text (a \"show password\" button was used): no screenshot while it shows. Ask the user to hide it, or to press Take over",
                         );
                     }
+                    if answer["tainted"] == true {
+                        return ended(
+                            "sensitive_visible",
+                            "a password field on the page showed its text while the screenshot was taken, which was thrown away: take it again once the field is hidden",
+                        );
+                    }
                     if let Some(picture) = shot.picture.take() {
                         return self.shot_taken(read.request_id, picture, step);
                     }
@@ -692,7 +699,11 @@ impl Page {
                 let (selector, text) = if *mode == "has_selector" { (value.as_str(), "") } else { ("", value.as_str()) };
                 format!("({READ_JS})({},{},0,{})", json!(mode), json!(selector), json!(text))
             }
-            What::Shot(_) => format!(r#"({ACT_JS})({{"op":"revealed"}})"#),
+            What::Shot(shot) => {
+                // watched from the first look until the one that has the picture
+                let look = if shot.picture.is_some() { "verify" } else { "arm" };
+                format!("({ACT_JS})({})", json!({ "op": "revealed", look: read.id }))
+            }
         };
         if self.evaluate(step, context, &expression, true, Call::Read(read.id)) {
             read.asked = Some(context);

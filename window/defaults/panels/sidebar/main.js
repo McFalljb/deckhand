@@ -10,8 +10,8 @@ import { browse, count, follow, inner, lookAt, send, short, startIn } from "./ac
 import { Info, Prompt } from "./dialogs.js";
 import { folderMenu, kindFilter, machineMenu, newFolder, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
 import {
-  FILTERS, KINDS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, groupsOf, harness, isAsking, isNarrowed, isWaiting, machineCommand, machineIcon, machineTone, machineTree, markOf, needsUser,
-  placesOf, projectCount, projectRows, ranked, savedId, savedSessions, shownSessions, statusOf, titleOf,
+  FILTERS, KINDS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, groupsOf, harness, isAsking, isNarrowed, isUrgent, isWaiting, machineCommand, machineIcon, machineTone, machineTree, markOf, needsUser,
+  placesOf, projectCount, projectRows, ranked, savedId, savedSessions, sessionKey, shownSessions, statusOf, titleOf,
 } from "./model.js";
 
 /** The core's tabs that are about a project: the projects are what goes with them. */
@@ -173,6 +173,7 @@ export default class Sidebar extends View {
     const known = [...[...this.git.values()].flat(), ...(this.checkouts.value ?? [])]; // the last of a path wins: the live one
     const linked = new Map((machines_enabled ? machines : []).map((one) => [one.no, one]));
     const there = (no) => !no || linked.get(no)?.status === "online";
+    const online = (s) => there(s.machine);
     return {
       sessions,
       places: placesOf(items, docks),
@@ -192,7 +193,8 @@ export default class Sidebar extends View {
       host: host || "this Mac",
       branches: new Map(known.map((one) => [one.path, branchOf(one)])),
       may: (type) => allowed[type] !== false,
-      online: (s) => there(s.machine),
+      online,
+      waits: (s) => online(s) && isWaiting(s),
       reachable: (project) => !project.missing && there(project.machine),
     };
   }
@@ -338,7 +340,7 @@ export default class Sidebar extends View {
   /** `under`: what the section it is in says already. */
   sessionRow(at, s, under = []) {
     const { sessions, places, machines, branches, may } = at;
-    const key = `session-${s.id}`;
+    const key = `session-${sessionKey(s)}`;
     const [host, place, title, online] = [machines.get(s.machine), places.get(s.project), titleOf(s), at.online(s)];
     const [icon, runs, ink] = harness(s);
     const current = s.id === sessions.current && !sessions.global_view;
@@ -405,7 +407,7 @@ export default class Sidebar extends View {
     return Stack.new()
       .spacing("xxs")
       .child(this.heading(key, title, rows.length, ...actions))
-      .children(rows.filter((s) => !folded || isWaiting(s)).map((s) => this.sessionRow(at, s, [...under, title])));
+      .children(rows.filter((s) => !folded || at.waits(s)).map((s) => this.sessionRow(at, s, [...under, title])));
   }
 
   /** The saved sessions and the saved chats, for as far as the filters are about them. */
@@ -428,17 +430,17 @@ export default class Sidebar extends View {
 
   /**
    * A section of a machine, while it has any: its heading, with a filter of its own, and what that leaves. The
-   * filter of the sessions is the core's, and so the same on every machine.
-   * @returns {{ kind: string, rows: any[], waiting: any[], draw: (under?: string[]) => any }[]}
+   * filter of the sessions is the core's, and so the same on every machine. `clear`: takes its own away.
+   * @returns {{ kind: string, title: string, filter: any, rows: any[], waiting: any[], clear: (cx: any) => void, draw: (under?: string[]) => any }[]}
    */
   kind(at, prefix, kind, title, open) {
     const key = prefix + kind;
     const core = kind === "sessions";
     const filter = core ? at : (this.filters[key] ?? KIND_FILTER);
-    if (!open.some((s) => core || filter.hidden || !s.hidden || isWaiting(s) || s.error)) return [];
+    if (!open.some((s) => core || filter.hidden || !s.hidden || isUrgent(s, at.online(s)))) return [];
     const fit = shownSessions({ ...at, ...filter, open });
-    const rows = core ? fit : ranked(fit, filter.sort).filter((s) => !filter.attention || needsUser(s));
-    const waiting = rows.filter(isWaiting);
+    const rows = core ? fit : ranked(fit, filter.sort).filter((s) => !filter.attention || needsUser(s, at.online(s)));
+    const waiting = rows.filter(at.waits);
     const change = (cx, more) => this.set(cx, { filters: { ...this.filters, [key]: { ...(this.filters[key] ?? KIND_FILTER), ...more } } });
     const entries = () => (core ? sessionsFilter(this, this.read()) : kindFilter(title, this.filters[key] ?? KIND_FILTER, change));
     const draw = (under = []) => {
@@ -452,7 +454,7 @@ export default class Sidebar extends View {
             : [...rows.filter((s) => s.pinned), ...rows.filter((s) => !s.pinned)].map((s) => this.sessionRow(at, s, [...under, title]));
       return !at.alone && inside.length > 0 ? list.child(nest(...inside)) : list.children(inside);
     };
-    return [{ kind, rows, waiting, draw }];
+    return [{ kind, title, filter, rows, waiting, clear: (cx) => change(cx, NO_FILTER), draw }];
   }
 
   /** With no other group beside it, "Sessions" says what "Active" would. */
@@ -467,13 +469,50 @@ export default class Sidebar extends View {
     // of a filter only what it leaves: a machine without any says nothing of it
     const shown = isNarrowed(at) ? tree.filter(({ parts }) => parts.some(({ rows }) => rows.length > 0)) : tree;
     const rows = at.alone ? tree[0].parts.map(({ draw }) => draw()) : shown.map((one) => this.machine(at, one));
-    return ScrollArea.new("sessions").child(Stack.new().spacing("xs").inset("xs").children(rows.length > 0 ? rows : [this.noSessions(at, tree.some(({ kinds }) => kinds.sessions.length > 0))]));
+    const lost = this.lostFilters(at, tree, at.alone ? tree : shown.filter(({ machine }) => !this.folded.has(`machine-${machine.no}`)));
+    const clear = (cx) => lost.forEach((one) => one.clear(cx));
+    const some = tree.some(({ kinds }) => kinds.sessions.length > 0);
+    return Stack.new()
+      .flex_1()
+      .min_h_0()
+      .child(ScrollArea.new("sessions").child(Stack.new().spacing("xs").inset("xs").children(rows.length > 0 ? rows : [this.noSessions(at, some, clear)])))
+      .when(rows.length > 0 && lost.length > 0, (part) =>
+        part.child(
+          Stack.new()
+            .flex_none()
+            .inset("xs", "none")
+            .child(
+              Row.new()
+                .spacing("sm")
+                .inset("sm", "xs")
+                .child(Icon.new("list-filter").ink("accent"))
+                .child(quiet(lost.map(({ says }) => says).join(" · ")).flex_1().min_w_0())
+                .child(Button.new("filters-clear").label("Clear").size("sm").variant("ghost").tooltip("Show what this filter leaves out").on_click((_, cx) => clear(cx))),
+            ),
+        ),
+      );
+  }
+
+  /**
+   * The filters that are on while their buttons are out of sight: `open` are the machines whose sections are drawn.
+   * @returns {{ says: string, clear: (cx: any) => void }[]}
+   */
+  lostFilters(at, tree, open) {
+    const drawn = new Set(open.flatMap(({ parts }) => parts));
+    const lost = tree.flatMap(({ machine, parts }) =>
+      parts
+        .filter((part) => part.kind !== "sessions" && isNarrowed(part.filter) && !drawn.has(part))
+        .map(({ title, filter, clear }) => ({ says: `${title} on ${machine.name}: ${filterLabel({ ...filter, hidden: false })}`, clear })),
+    );
+    // that of the sessions is one for all: any of its buttons will do
+    if (!isNarrowed(at) || [...drawn].some(({ kind }) => kind === "sessions")) return lost;
+    return [{ says: `Sessions: ${filterLabel({ ...at, hidden: false })}`, clear: () => this.showAll() }, ...lost];
   }
 
   /** Why there is nothing, and what gets the user on. `some`: there are sessions that are not shown. */
-  noSessions(at, some) {
+  noSessions(at, some, clearing = (/** @type {any} */ _) => this.showAll()) {
     const start = Button.new("empty-new").label("New session").icon("plus").variant("primary").on_click(() => setUi({ new_menu_open: true }));
-    const clear = Button.new("empty-clear").label("Clear filters").on_click(() => this.showAll());
+    const clear = Button.new("empty-clear").label("Clear filters").on_click((_, cx) => clearing(cx));
     const show = Button.new("empty-hidden").label("Show hidden").on_click(() => void send({ type: "set_filter", show_hidden: true }));
     if (at.sessions.open === undefined) return this.empty("Waiting for Deckhand", "circle-alert", this.core.value || "The sessions come with its background core.", null);
     if (isNarrowed(at)) return this.empty("No matching sessions", "search", "No open session fits this filter.", clear);
@@ -510,15 +549,17 @@ export default class Sidebar extends View {
     return Stack.new().spacing("xxs").child(line).when(inside.length > 0, (part) => part.child(nest(...inside)));
   }
 
-  /** What is wrong with a machine, or that nothing is open there: one line, or none. */
+  /** What there is to say of a machine, and that nothing is open there: a line each. */
   machineNote(at, machine, why, some) {
     const { no, name, status } = machine;
     const bad = ["warning", "danger"].includes(machineTone(machine));
-    if (why) return [Row.new().inset("sm", "xs").child(Text.new(why).size("xs").ink(bad ? "warning" : "muted").wrap().flex_1().min_w_0())];
-    if (some) return [];
+    const said = why ? [Row.new().inset("sm", "xs").child(Text.new(why).size("xs").ink(bad ? "warning" : "muted").wrap().flex_1().min_w_0())] : [];
+    // why it is not there says that nothing is open too
+    if (some || (why && status !== "online")) return said;
     // one without a project has nothing to start a session in
     const bare = status === "online" && machine.hub_add_project && ![...at.places.values()].some(({ project, chats }) => !chats && project.machine === no);
     return [
+      ...said,
       Row.new()
         .spacing("xs")
         .inset("sm", "xs")
@@ -663,7 +704,7 @@ export default class Sidebar extends View {
     const { sessions, query, attention, running, waiting, pinned, hidden } = at;
     const active = isNarrowed(at) || hidden || query !== "" || scope !== 0;
     const want = (i) => scope === 0 || scope === i;
-    const open = want(1) ? ranked(shownSessions(at), sessions.sort ?? "recent").filter((s) => !attention || needsUser(s)) : [];
+    const open = want(1) ? ranked(shownSessions(at), sessions.sort ?? "recent").filter((s) => !attention || needsUser(s, at.online(s))) : [];
     const projects = want(2) && !running && !waiting && !attention ? projectRows({ ...at, machine: "all", sort: this.workspaces.value.sort }).filter(({ project }) => !pinned || project.pinned) : [];
     const saved = want(3) || want(4)
       ? this.saved(at).filter(({ key }) => (key === "saved" && want(3)) || (key === "chats" && want(4)))

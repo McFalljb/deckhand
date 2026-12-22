@@ -60,6 +60,9 @@ export function markOf(s, online = true) {
   return MARKED.has(status[1]) ? status : null;
 }
 
+/** A session's number, for the ids of its buttons: each machine counts its own. */
+export const sessionKey = ({ machine, id }) => (machine ? `m${machine}-${id}` : String(id));
+
 /** Whether a row has the `!`: it waits for the user, or asked something. */
 export const isAsking = (s, online = true) => online && (isWaiting(s) || !!s.question);
 
@@ -100,19 +103,22 @@ export function placesOf(items = [], docks = []) {
   );
 }
 
+/** Whether a session is shown though it is hidden: it waits for the user, or failed. */
+export const isUrgent = (s, online = true) => online && (isWaiting(s) || !!s.error);
+
 /**
- * The open sessions the filters leave. One that waits for the user is shown though it is hidden.
- * @param {{ open: readonly any[], places: Map<number, any>, machines: Map<number, any>, enabled: boolean, query: string, running?: boolean, waiting?: boolean, pinned?: boolean, hidden?: boolean }} given
+ * The open sessions the filters leave. What was last heard of one that is not `online` is no wait and no work.
+ * @param {{ open: readonly any[], places: Map<number, any>, machines: Map<number, any>, enabled: boolean, online: (s: any) => boolean, query: string, running?: boolean, waiting?: boolean, pinned?: boolean, hidden?: boolean }} given
  */
-export function shownSessions({ open, places, machines, enabled, query, running, waiting, pinned, hidden }) {
+export function shownSessions({ open, places, machines, enabled, online, query, running, waiting, pinned, hidden }) {
   return open.filter(
     (s) =>
       !s.home &&
       (enabled || !s.machine) &&
-      (!s.hidden || hidden || isWaiting(s) || s.error) &&
+      (!s.hidden || hidden || isUrgent(s, online(s))) &&
       (!pinned || s.pinned) &&
-      (!(running || waiting) || (running && isWorking(s)) || (waiting && isWaiting(s))) &&
-      matches(query, titleOf(s), places.get(s.project)?.name ?? "Chats", s.cwd, machines.get(s.machine)?.name, harness(s)[1], statusOf(s)[1]),
+      (!(running || waiting) || (online(s) && ((running && isWorking(s)) || (waiting && isWaiting(s))))) &&
+      matches(query, titleOf(s), places.get(s.project)?.name ?? "Chats", s.cwd, machines.get(s.machine)?.name, harness(s)[1], statusOf(s, online(s))[1]),
   );
 }
 
@@ -128,7 +134,7 @@ export function filterLabel(filter) {
 }
 
 /** Whether the user is what a session waits for: the first of the core's ranks. */
-export const needsUser = (s) => (s.attention_rank ? s.attention_rank === 1 : isAsking(s) || !!s.error);
+export const needsUser = (s, online = true) => online && (s.attention_rank ? s.attention_rank === 1 : isAsking(s) || !!s.error);
 
 /** The sections of a machine, in their order: a key, and its name. */
 export const KINDS = [["sessions", "Sessions"], ["chats", "Chats"], ["docks", "Dry Docks"]];

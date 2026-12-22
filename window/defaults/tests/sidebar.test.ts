@@ -1016,10 +1016,70 @@ describe("other machines", () => {
     expect(tree()).toEqual(["studio", "Sessions", "deckhand", "Session 1", "Chats", "A chat here", "Dry Docks", "Payments", "mini", "Chats", "Far away"]);
   });
 
+  test("a filter that is on has its button in sight, or one that clears it, whatever is folded or left out", () => {
+    const seen = { buttons: 0, line: 0, empty: 0 };
+    const clearing = () => ["filters-clear", "empty-clear"].filter(button);
+    const set = (key: string) => !!button(`filter-${key}`) && last(button(`filter-${key}`), "label") !== undefined;
+    for (const here of [[1, 6], [1], [6], []]) for (const core of [{}, { only_waiting: true }, { only_running: true }, { view: "attention" }]) for (const own of ["", "waiting", "running"]) for (const folds of [[], [0], [8], [0, 8]]) {
+      change((v) => {
+        v.sessions.open = [session(1), session(6, { project: 4, title: "A chat here", waiting: true })].filter(({ id }) => here.includes(id)).concat(session(4, { project: 0, machine: 8, title: "Far away" }));
+        Object.assign(v.sessions, { only_waiting: false, only_running: false, view: "projects" }, core);
+      });
+      show(Sidebar);
+      if (own) panel.filters = { "m8-chats": { ...model.NO_FILTER, sort: "name", [own]: true } };
+      for (const no of folds) panel.folded.add(`machine-${no}`);
+      const which = JSON.stringify([here, core, own, folds]);
+      const on = Object.keys(core).length > 0;
+      const buttons = [on && set("sessions"), !!own && set("m8-chats")];
+      expect([which, on && !buttons[0] && clearing().length === 0, !!own && !buttons[1] && clearing().length === 0]).toEqual([which, false, false]);
+      expect([which, clearing().length < 2]).toEqual([which, true]);
+      if (buttons.some(Boolean)) seen.buttons++;
+      const [clear] = clearing();
+      if (!clear) continue;
+      seen[clear === "filters-clear" ? "line" : "empty"]++;
+      sent = [];
+      press(clear);
+      // it takes away what has no button of its own, and only that
+      expect([which, sent.some(({ type, waiting }) => type === "set_filter" && waiting === false)]).toEqual([which, on && !buttons[0]]);
+      expect([which, model.isNarrowed(panel.filters["m8-chats"] ?? {})]).toEqual([which, !!own && buttons[1]]);
+    }
+    expect(Object.values(seen).every((n) => n > 0)).toBe(true);
+  });
+
+  test("what was waiting on a machine that is off is no wait: it folds away, stays hidden, and fits no such filter", () => {
+    const off = (status: string) => change((v) => (v.workspaces.machines[1].status = status));
+    change((v) => {
+      Object.assign(v.sessions.open.find((s: any) => s.id === 4), { waiting: true, attention_rank: 1 });
+      v.sessions.open.push(session(6, { project: 0, machine: 8, title: "Put away", waiting: true, hidden: true, attention_rank: 1 }));
+    });
+    const far = () => tree().filter((name) => ["Far away", "Put away"].includes(name));
+    for (const [status, waits] of [["online", ["Far away", "Put away"]], ["offline", []]] as const) {
+      off(status);
+      show(Sidebar);
+      expect(far()).toEqual(waits.length > 0 ? [...waits] : ["Far away"]);
+      for (const id of ["waiting", "attention"]) {
+        pick("filter-m8-chats", id);
+        expect([status, id, far()]).toEqual([status, id, [...waits]]);
+        pick("filter-m8-chats", "all");
+      }
+      click(/^Chats, /);
+      expect([status, far()]).toEqual([status, [...waits]]);
+      click(/^mini, /);
+      expect([status, far()]).toEqual([status, [...waits]]);
+    }
+  });
+
+  test("two machines can have a session of the same number", () => {
+    change((v) => v.sessions.open.push(session(1, { project: 0, machine: 8, title: "Also one" })));
+    const ids = named("IconButton").map((one) => one.args[0]);
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
+  });
+
   test("one with nothing open says so in a line, with the way to a first folder", async () => {
     expect(button("folder-machine-8")).toBeUndefined();
     change((v) => (v.sessions.open = v.sessions.open.filter((s: any) => s.id !== 4)));
-    expect(texts()).toContain("Nothing open");
+    change((v) => v.settings.machines.items.push({ no: 8, why: "Its jobs stop when you log out" })); // which is no reason for that
+    expect(texts()).toEqual(expect.arrayContaining(["Its jobs stop when you log out", "Nothing open"]));
     press("folder-machine-8");
     panel.prompt.field.set_value("~/work");
     submit();

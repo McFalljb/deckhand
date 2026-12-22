@@ -19,22 +19,22 @@ export function targetsOf(session, harnesses) {
   return [...here, ...elsewhere];
 }
 
-/** The commands that hand `session` to `target`, one after the other. Returns whether all of them went. */
-async function handOff(session, target, note) {
+/** The commands that hand `session` to `target`, one after the other. Returns whether all of them went; `wanted` is `send`'s. */
+async function handOff(session, target, note, wanted) {
   if (target.startsWith(MACHINE)) {
     const { project_id, pi_session_id, to_project_id, run, folder } = session.handoff.find((one) => `${MACHINE}${one.to_project_id}` === target);
-    return (await send({ type: "pi_handoff", project_id, pi_session_id, to_project_id, run, folder })).ok;
+    return (await send({ type: "pi_handoff", project_id, pi_session_id, to_project_id, run, folder }, wanted)).ok;
   }
   if (target === "pi") {
-    const opened = await send({ type: "pi_tab_open", cwd: session.cwd, title: session.title, ...(note && { prompt: note }) });
+    const opened = await send({ type: "pi_tab_open", cwd: session.cwd, title: session.title, ...(note && { prompt: note }) }, wanted);
     // it opens behind what is on screen
-    return opened.ok && (await send({ type: "focus_tab", tab_id: opened.created_id })).ok;
+    return opened.ok && (await send({ type: "focus_tab", tab_id: opened.created_id }, wanted)).ok;
   }
   // the core takes `harness` too; it is left out for Claude Code
-  const opened = await send({ type: "new_claude_tab", session: session.id, ...(target !== "claude" && { harness: target }) });
+  const opened = await send({ type: "new_claude_tab", session: session.id, ...(target !== "claude" && { harness: target }) }, wanted);
   if (!opened.ok || !note) return opened.ok;
   const told = await command({ type: "claude_prompt", tab_id: opened.created_id, text: note });
-  if (!told.ok) toast(`${HARNESSES[target]} is open, but did not get your note: ${told.error}`, "danger");
+  if (!told.ok && wanted()) toast(`${HARNESSES[target]} is open, but did not get your note: ${told.error}`, "danger");
   return told.ok;
 }
 
@@ -48,6 +48,8 @@ export class Handoff {
     this.session = null;
     this.targets = [];
     this.sending = false;
+    /** Which opening of the sheet this is: an answer to what an earlier one sent is not for it. */
+    this.gen = 0;
     const opened = follow((s) => s.ui.handoff_open === true, (open) => (open ? this.open() : this.sheet.close()));
     if (opened.value) this.open();
   }
@@ -55,6 +57,7 @@ export class Handoff {
   /** For the session on screen now, whatever is on screen when it is sent. */
   open() {
     if (this.sheet.is_open()) return;
+    this.renew();
     const state = store.getState();
     this.session = sessionOf(state);
     this.targets = targetsOf(this.session, state.settings.harnesses);
@@ -64,13 +67,21 @@ export class Handoff {
     this.sheet.open();
   }
 
+  renew() {
+    this.gen++;
+    this.sending = false;
+  }
+
   submit(cx) {
     const target = this.target.value();
     if (this.sending || !this.targets.some((one) => one.value === target)) return;
     this.sending = true;
+    const { gen } = this;
+    const wanted = () => gen === this.gen;
     cx.notify();
     cx.spawn(async (cx) => {
-      const done = await handOff(this.session, target, this.note.value().trim());
+      const done = await handOff(this.session, target, this.note.value().trim(), wanted);
+      if (!wanted()) return;
       this.sending = false;
       if (done) this.sheet.commit();
       cx.notify();
@@ -87,6 +98,7 @@ export class Handoff {
       .submitting(this.sending)
       .on_submit((cx) => this.submit(cx))
       .on_close((_, cx) => {
+        this.renew();
         this.note.set_value("");
         setUi({ handoff_open: false });
         cx.notify();

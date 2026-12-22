@@ -3,13 +3,14 @@
 
 import { View, div } from "gpui-kit";
 import {
-  Badge, Button, Divider, EmptyState, FormModal, Icon, IconButton, Input, InputState, OverlayState, Panel, Row, SegmentedControl, StatusPill, Text, Tooltip,
+  Badge, Button, CommandPalette, Divider, EmptyState, FormModal, Icon, IconButton, Input, InputState, OverlayState, PaletteState, Panel, Row, SegmentedControl, StatusPill, Text, Tooltip,
 } from "deckhand-ui";
 import { ModSlot, Surface, run, setUi, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { Handoff } from "./handoff.js";
 import {
-  describe, harnessOf, iconOf, inIde, isAgent, markOf, panesOf, placeOf, renameOf, sessionIdOf, sessionOf, statusOf, surfaceKindOf, tabsOf, titleOf, treeOf,
+  canArrange, describe, dragOf, droppedOf, harnessOf, iconOf, inIde, isAgent, isLoose, markOf, modPanesOf, panesOf, placeOf, renameOf, sessionIdOf, sessionOf, statusOf, surfaceKindOf,
+  tabActionsOf, tabsOf, titleOf, treeOf,
 } from "./model.js";
 import { follow, send } from "./send.js";
 
@@ -20,6 +21,8 @@ const DIVIDER = 5;
 
 const newChat = () => setUi({ new_menu_open: true });
 
+const sameRows = (a, b) => a.length === b.length && a.every((one, i) => shallow(one, b[i]));
+
 export default class Work extends View {
   init() {
     this.session = watch(sessionOf, shallow);
@@ -27,6 +30,7 @@ export default class Work extends View {
     this.tabs = watch(tabsOf, shallow);
     this.tree = watch(treeOf);
     this.ide = watch(inIde);
+    this.modPanes = watch(modPanesOf, sameRows);
     this.mainTab = watch((s) => s.tabs?.main_tab ?? 0);
     this.backSession = watch((s) => s.desk.back_session ?? 0);
     this.rightOpen = watch((s) => s.desk.right_open === true);
@@ -42,12 +46,24 @@ export default class Work extends View {
     });
     /** The session being renamed, whatever comes on screen meanwhile. */
     this.named = null;
+    /** Which opening of the form this is: an answer to what an earlier one sent is not for it. */
+    this.renameGen = 0;
 
     this.handoff = new Handoff();
     this.unsent = OverlayState.new("modal");
     /** What waits for an answer about its unsent comments: a tab, or a session. */
     this.closing = null;
-    follow((s) => s.tabs?.items?.find((tab) => tab.comments_ask)?.id, (tab_id) => (tab_id ? this.askComments({ tab_id }) : this.closing?.tab_id && this.unsent.close()));
+    const asked = follow((s) => s.tabs?.items?.find((tab) => tab.comments_ask)?.id, (tab_id) => (tab_id ? this.askComments({ tab_id }) : this.closing?.tab_id && this.unsent.close()));
+    if (asked.value) this.askComments({ tab_id: asked.value }); // since before the panel was there
+
+    this.tabMenu = PaletteState.new();
+    /** The tab whose menu it is. */
+    this.menuTab = 0;
+    /**
+     * The mod's pane in front, `{ mod, pane, over }`. The core knows of no such tab: it is over the tab
+     * the core has in front, until the core puts another one there.
+     */
+    this.modFront = null;
 
     /** The divider being dragged, `{ split, share }`: the core hears of it when it is let go. */
     this.drag = null;
@@ -58,7 +74,7 @@ export default class Work extends View {
     const work = Panel.new().spacing("none").size_full();
     if (session) work.child(this.header(session)).child(Divider.new()).child(this.panes(session));
     else work.child(this.home());
-    return work.child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments());
+    return work.child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments()).child(CommandPalette.new(this.tabMenu).on_run((id) => void this.runTabAction(id)));
   }
 
   // ---- nothing on screen ----
@@ -83,7 +99,7 @@ export default class Work extends View {
   header(session) {
     const { project, branch, worktree } = this.place.value;
     const back = this.backSession.value;
-    const title = session.title || "Untitled session";
+    const title = session.title || (session.agent === "files" ? "Files" : "Untitled session");
     const hasIde = this.ide.value || this.tabs.value.some((tab) => tab.set === "ide");
     return Row.new()
       .h(HEADER)
@@ -114,13 +130,14 @@ export default class Work extends View {
         row.child(
           SegmentedControl.new("set", ["Session", "Files"])
             .index(this.ide.value ? 1 : 0)
-            .on_select((index) => send({ type: "set_left_tab", tab: index ? "files" : "sessions", keep_layout: true })),
+            .on_select((index) => void send({ type: "set_left_tab", tab: index ? "files" : "sessions", keep_layout: true })),
         ),
       )
       .child(this.actions(session));
   }
 
   startRename(session) {
+    this.renameGen++;
     this.named = session;
     this.renaming.open();
     this.name.set_value(session.title ?? "");
@@ -133,10 +150,15 @@ export default class Work extends View {
     return FormModal.new(this.renaming, "Rename session")
       .submit_label("Rename")
       .submit_disabled(name === "")
-      .on_submit(async () => {
-        if ((await send(renameOf(this.named, name))).ok) this.renaming.commit();
-      })
+      .on_submit(() => void this.rename(name))
+      .on_close(() => void this.renameGen++)
       .child(Input.new(this.name).label("Name"));
+  }
+
+  async rename(name) {
+    const gen = this.renameGen;
+    const wanted = () => gen === this.renameGen;
+    if ((await send(renameOf(this.named, name), wanted)).ok && wanted()) this.renaming.commit();
   }
 
   actions(session) {
@@ -144,7 +166,7 @@ export default class Work extends View {
     // the agent in front, or the session's own
     const agent = isAgent(tab) ? tab : this.tabs.value.find((one) => one.id === this.mainTab.value && isAgent(one));
     const row = Row.new().spacing("xxs").flex_none();
-    if (!session.home) row.children(this.splitButtons("header", this.focusedPane()));
+    if (canArrange(session)) row.children(this.splitButtons("header", this.focusedPane()));
     row
       .child(IconButton.new("ide", "folder", "Explorer").variant("ghost").selected(this.ideOpen.value).on_click(() => setUi({ ide_open: !this.ideOpen.value })))
       .child(IconButton.new("inspector", "panel-right", "Inspector").variant("ghost").selected(this.rightOpen.value).on_click(() => run("toggle_right")));
@@ -161,6 +183,8 @@ export default class Work extends View {
           .on_click(() => send({ type: "set_pinned", pi_session_id: session.pi_session_id, pinned: !session.pinned })),
       );
     }
+    // a folder with no file open has no session yet
+    if (!session.id) return row;
     return row.child(IconButton.new("close-session", "close", "Close session").variant("ghost").on_click(() => this.close({ session: session.id })));
   }
 
@@ -193,13 +217,24 @@ export default class Work extends View {
 
   /**
    * A new pane has a new shell in it; one of the IDE's takes the tab in front along, as a shell is not
-   * a file's neighbour.
+   * a file's neighbour. A tab that is dropped on one goes into the new pane.
    */
   splitButtons(where, pane) {
     const alone = this.ide.value && !(pane?.tabs.length > 1);
     const split = (direction) => () => send({ type: "split_pane", direction, ...(pane?.id && { pane: pane.id }), ...(this.ide.value && { tab_id: pane.active }) });
     return [["split-h", "right", "Split right"], ["split-v", "down", "Split down"]].map(([icon, direction, label]) =>
-      IconButton.new(`${where}-${icon}`, icon, label).variant("ghost").size("sm").disabled(!pane || alone).on_click(split(direction)));
+      div()
+        .id(`${where}-${icon}-drop`)
+        .flex_none()
+        .on_drop(({ paths }) => this.dropped(paths, (tab) => ({ type: "split_pane", direction, ...(pane?.id && { pane: pane.id }), tab_id: tab.id })))
+        .child(IconButton.new(`${where}-${icon}`, icon, label).variant("ghost").size("sm").disabled(!pane || alone).on_click(split(direction))));
+  }
+
+  /** Sends what `request` makes of the tab that was dropped; nothing for a file, or a tab that is gone. */
+  dropped(paths, request) {
+    const tab = this.tabs.value.find((one) => one.id === droppedOf(paths));
+    const command = tab && request(tab);
+    if (command) send(command);
   }
 
   panes(session) {
@@ -268,6 +303,10 @@ export default class Work extends View {
   pane(session, pane, split) {
     const focused = !split || pane.id === this.tree.value.focused;
     const tab = pane.tabs.find((one) => one.id === pane.active);
+    const front = this.modOver(pane);
+    let content;
+    if (front) content = ModSlot.new(`mod-${front.mod}-${front.pane}`, { mod: front.mod, pane: front.pane });
+    else content = tab ? this.surface(session, tab) : EmptyState.new("This pane is empty");
     return div()
       .id(`pane-${pane.id}`)
       .size_full()
@@ -276,9 +315,34 @@ export default class Work extends View {
       .flex()
       .flex_col()
       .when(!focused, (box) => box.on_mouse_down("left", () => send({ type: "focus_pane", pane: pane.id })))
-      .child(this.strip(session, pane, split, focused))
+      .child(this.strip(session, pane, split, focused, front))
       .child(Divider.new())
-      .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(tab ? this.surface(session, tab) : EmptyState.new("This pane is empty")));
+      .child(
+        div()
+          .id(`body-${pane.id}`)
+          .flex_1()
+          .min_h_0()
+          .w_full()
+          .overflow_hidden()
+          .when(split, (box) => box.on_drop(({ paths }) => this.dropped(paths, (one) => one.pane !== pane.id && { type: "move_tab", tab_id: one.id, pane: pane.id })))
+          .child(content),
+      );
+  }
+
+  /**
+   * The mods' panes are in one strip only, as each is one view: that of the first pane, or of the one
+   * that is zoomed.
+   */
+  hasMods(pane) {
+    const panes = this.paneList();
+    return pane.id === (panes.find((one) => one.id === this.tree.value?.zoomed) ?? panes[0]).id;
+  }
+
+  /** The mod's pane that is in front in `pane`. */
+  modOver(pane) {
+    const front = this.modFront;
+    if (front?.over !== pane.active || !this.hasMods(pane)) return undefined;
+    return this.modPanes.value.find((one) => one.mod === front.mod && one.pane === front.pane);
   }
 
   /** What a tab shows. Its id is the tab's own, so the window keeps the same one wherever the tab goes. */
@@ -291,7 +355,7 @@ export default class Work extends View {
 
   // ---- a pane's strip ----
 
-  strip(session, pane, split, focused) {
+  strip(session, pane, split, focused, front) {
     const zoomed = this.tree.value?.zoomed === pane.id;
     const small = (id, icon, label) => IconButton.new(`${id}-${pane.id}`, icon, label).variant("ghost").size("sm");
     const strip = Row.new()
@@ -299,17 +363,30 @@ export default class Work extends View {
       .flex_none()
       .inset("xs", "none")
       .spacing("xxs")
-      .child(div().id(`tabs-${pane.id}`).flex().flex_1().min_w_0().overflow_x_scroll().children(pane.tabs.map((tab) => this.tab(tab, tab.id === pane.active, focused))));
+      .child(
+        div()
+          .id(`tabs-${pane.id}`)
+          .flex()
+          .flex_1()
+          .min_w_0()
+          .overflow_x_scroll()
+          .when(Boolean(pane.id) && canArrange(session), (box) => box.on_drop(({ paths }) => this.dropped(paths, (tab) => ({ type: "move_tab", tab_id: tab.id, pane: pane.id }))))
+          .children([
+            ...pane.tabs.map((tab, i) => this.tab(session, pane, tab, i, !front && tab.id === pane.active, focused)),
+            ...(this.hasMods(pane) ? this.modPanes.value.map((one) => this.modTab(pane, one, one === front, focused)) : []),
+          ]),
+      );
+    if (pane.active) strip.child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.openTabMenu(pane.active)));
     if (!this.ide.value) {
       strip
-        .child(small("new-shell", "terminal", "New shell").on_click(() => send({ type: "new_shell_tab", session: session.id, ...(pane.id && { pane: pane.id }) })))
+        .child(small("new-shell", "terminal", "New shell").on_click(() => send({ type: "new_shell_tab", session: session.id, ...(pane.id && !session.machine && { pane: pane.id }) })))
         .child(small("new-browser", "browser", "New browser").disabled(Boolean(session.home || session.machine)).on_click(() => this.newBrowser(session, pane, focused)));
     }
     strip.child(small("new-chat", "plus", "New chat").on_click(newChat));
     if (!split) return strip;
     return strip
       .child(Divider.new().vertical())
-      .children(this.splitButtons(`pane-${pane.id}`, pane))
+      .children(canArrange(session) ? this.splitButtons(`pane-${pane.id}`, pane) : [])
       .child(small("zoom", zoomed ? "minimize" : "maximize", zoomed ? "Show every pane" : "Zoom pane").on_click(() => send({ type: "zoom_pane", pane: pane.id, zoom: !zoomed })))
       .child(small("close-pane", "close", "Close pane, keep its tabs").on_click(() => send({ type: "close_pane", pane: pane.id })));
   }
@@ -320,7 +397,7 @@ export default class Work extends View {
     await send({ type: "browser_open", session: session.id, url: "" });
   }
 
-  tab(tab, active, focused) {
+  tab(session, pane, tab, index, active, focused) {
     const mark = markOf(tab);
     /** @type {"primary" | "secondary" | "muted"} */
     const ink = active && focused && !tab.preview ? "primary" : active ? "secondary" : "muted";
@@ -331,19 +408,72 @@ export default class Work extends View {
       .spacing("xs")
       .inset("sm", "xxs")
       .min_w_0()
-      .on_click(({ click_count }) => send(tab.preview && click_count > 1 ? { type: "keep_tab", tab_id: tab.id } : { type: "focus_tab", tab_id: tab.id }))
+      .on_click(({ click_count }, cx) => {
+        this.modFront = null;
+        cx.notify();
+        send(tab.preview && click_count > 1 ? { type: "keep_tab", tab_id: tab.id } : { type: "focus_tab", tab_id: tab.id });
+      })
       .child(Icon.new(iconOf(tab)).size("sm").ink(ink))
       .child(tab.preview ? title.italic() : title)
       .when(mark != null, (row) => row.child(Icon.new(mark.icon).size("sm").ink(mark.ink)))
       .when(tab.dirty === true, (row) => row.child(Text.new("●").size("xs").ink("accent").flex_none()))
       .when(tab.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
     // beside the label, not in it: closing a tab does not focus it first
-    const closes = !tab.pinned && tab.id !== this.mainTab.value;
-    return Row.new()
-      .flex_none()
-      .max_w(240)
+    const closes = isLoose(tab, this.mainTab.value);
+    const row = Row.new()
       .child(label)
       .when(closes, (row) => row.child(IconButton.new(`close-${tab.id}`, "close", `Close ${titleOf(tab)}`).variant("ghost").size("sm").on_click(() => this.close({ tab_id: tab.id }))));
+    // a tab that is dropped on this one takes its place
+    const place = (one) => one.id !== tab.id && { type: "move_tab", tab_id: one.id, pane: pane.id, index };
+    return div()
+      .id(`strip-tab-${tab.id}`)
+      .flex_none()
+      .max_w(240)
+      .on_mouse_down("right", () => this.openTabMenu(tab.id))
+      .when(Boolean(pane.id) && canArrange(session), (box) => box.drag_paths(dragOf(tab)).on_drop(({ paths }) => this.dropped(paths, place)))
+      .child(row);
+  }
+
+  /** A mod's pane among the tabs. It is there while its mod runs, so it has no close and no menu. */
+  modTab(pane, one, active, focused) {
+    /** @type {"primary" | "secondary" | "muted"} */
+    const ink = active && focused ? "primary" : active ? "secondary" : "muted";
+    return Row.new()
+      .label(`${one.title}, mod ${one.mod}`)
+      .selected(active)
+      .spacing("xs")
+      .inset("sm", "xxs")
+      .flex_none()
+      .max_w(240)
+      .on_click((_, cx) => {
+        this.modFront = { mod: one.mod, pane: one.pane, over: pane.active };
+        cx.notify();
+      })
+      .child(Icon.new(iconOf({ kind: "mod" })).size("sm").ink(ink))
+      .child(Text.new(one.title).size("sm").ink(ink).min_w_0());
+  }
+
+  // ---- a tab's menu ----
+
+  /** By what is so now: the menu may have been open for a while. */
+  tabActions() {
+    const pane = this.paneList().find((one) => one.tabs.some((tab) => tab.id === this.menuTab));
+    if (!pane) return [];
+    return tabActionsOf(this.session.value, this.tree.value, pane, pane.tabs.find((tab) => tab.id === this.menuTab), this.mainTab.value);
+  }
+
+  openTabMenu(tab_id) {
+    this.menuTab = tab_id;
+    this.tabMenu.set_items(this.tabActions().map(({ commands, ...item }) => item));
+    this.tabMenu.open();
+  }
+
+  async runTabAction(id) {
+    const action = this.tabActions().find((one) => one.id === id && !one.disabled);
+    for (const command of action?.commands ?? []) {
+      // one question about unsent comments at a time: the core keeps only the last
+      if ((await send(command)).error === "pending_comments") return;
+    }
   }
 
   // ---- closing ----
@@ -372,7 +502,7 @@ export default class Work extends View {
     return FormModal.new(this.unsent, tab ? "Send this tab's comments first?" : "Drop this session's comments?")
       .description(tab ? "The agent has not got the comments you made here." : "The agent has not got the comments you made. They go with the session.")
       .submit_label(tab ? "Send and close" : "Drop and close")
-      .on_submit(() => answer(tab ? "send" : "drop"))
+      .on_submit(() => void answer(tab ? "send" : "drop"))
       .when(Boolean(tab), (modal) => modal.footer_action(Button.new("drop-comments").label("Drop and close").variant("danger").on_click(() => answer("drop"))))
       .on_close((committed) => {
         this.closing = null;

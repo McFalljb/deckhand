@@ -5,11 +5,12 @@ import { command, toast, watch } from "deckhand";
 /**
  * Sends a command and says so when it is refused. What the core asks to confirm, the window asks.
  * @param {import("deckhand").Command} request
+ * @param {() => boolean} wanted Whether who sent it is still there to hear of a refusal.
  */
-export async function send(request) {
+export async function send(request, wanted = () => true) {
   const result = await command(request);
   // unsent comments: the core asks about them in the store (CommentsAsk)
-  if (!result.ok && !result.needs_confirmation && result.error !== "pending_comments") toast(result.error || "Deckhand refused it", "danger");
+  if (!result.ok && !result.needs_confirmation && result.error !== "pending_comments" && wanted()) toast(result.error || "Deckhand refused it", "danger");
   return result;
 }
 

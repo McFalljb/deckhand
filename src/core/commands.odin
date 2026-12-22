@@ -937,7 +937,7 @@ Command :: union {
 	Proposal_List,
 	Proposal_Approve,
 	Proposal_Dismiss,
-	// Supervised Lua mod host, manifest, proposals, actions, and UI prompt bridge (mod_host.odin; #191 items 5, 7, 8)
+	// Supervised mod host, manifest, proposals, actions, and UI prompt bridge (mod_host.odin; #191 items 5, 7, 8)
 	Mod_List,
 	Mod_Check,
 	Mod_Reload,
@@ -3321,10 +3321,6 @@ bucket_b_confirm_gate :: proc(cmd: Command, caller: Caller) -> (r: Result, proce
 
 pending_confirmation_remove :: proc(i: int) {
 	p := state.pending_confirmations[i]
-	if p.id != confirmation_consumed && p.id in ui_sup.web_cleanup {
-		delete_key(&ui_sup.web_cleanup, p.id)
-		link_web_result("worktree_cleanup", fail("Cancelled"), 0, followed = true)
-	}
 	if p.caller.mod_id != "" do delete(p.caller.mod_id, runtime.heap_allocator())
 	if p.key != "" do delete(p.key, runtime.heap_allocator())
 	ordered_remove(&state.pending_confirmations, i)
@@ -3378,7 +3374,7 @@ quit_services_note :: proc() -> string {
 }
 
 // s as one line for the chrome: control characters (C0, DEL, C1) become
-// spaces (Clay breaks lines at \n even without wrapping) and bidi
+// spaces (views break lines at \n even without wrapping) and bidi
 // embeddings, overrides and isolates (U+202A–202E, U+2066–2069) are dropped,
 // as are invisible characters (format controls, zero-width marks, BOM, tag
 // characters, soft hyphen, Hangul fillers, variation selectors: rune_hidden),

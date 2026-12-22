@@ -356,16 +356,3 @@ core_serve_bin_find :: proc(allocator := context.allocator) -> string {
 	p := fmt.tprintf("%s/%s", filepath.dir(h), CORE_SERVE_BIN)
 	return os.is_file(p) ? strings.clone(p, allocator) : ""
 }
-
-// What to run for a separate core: bin itself in test mode, or for a bare development build (no
-// Core.app); else the serve binary of bin's Core.app installed as current in <data>/core/
-// (core_versions.odin: a running core keeps its files when the app is updated or rebuilt).
-core_install :: proc(bin, data: string) -> (path: string, ok: bool, why: string) {
-	if autotest_active do return strings.clone(bin), true, ""
-	app := holder_bundle_of(fmt.tprintf("%s/%s", filepath.dir(bin), HOLDER_BIN))
-	if app == "" {
-		log_ln("Deckhand: background core: no Deckhand Core.app (a bare development build): running", bin, "in place")
-		return strings.clone(bin), true, ""
-	}
-	return core_install_app(app, data)
-}

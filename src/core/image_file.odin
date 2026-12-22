@@ -12,7 +12,6 @@ import "core:strings"
 import "core:sys/posix"
 
 IMAGE_FILE_MAX :: 64 << 20 // an image file the window shows: at most this many bytes on disk
-IMAGE_PIXELS_MAX :: 100_000_000 // and at most this many pixels (width x height), checked before decoding
 
 Image_Format :: enum u8 {
 	None,

@@ -58,13 +58,6 @@ viewport_projection :: proc(t: ^testing.T) {
 	ui_view_json(&state, "files", {web = true}, &cp)
 	viewport_wait_files(t, root)
 	for web in ([]bool{false, true}) {
-		limit := (FILES_ROWS_MAX - 1) / UI_VIEW_EXPLORER_PAGE_MAX
-		args := make(json.Object, context.temp_allocator)
-		args["page"] = json.Integer(limit)
-		page_no := 0
-		testing.expect(t, ui_native_page(args, &page_no, web) == "" && page_no == limit)
-		args["page"] = json.Integer(limit + 1)
-		testing.expect(t, ui_native_page(args, &page_no, web) != "" && page_no == limit)
 		seen := make(map[string]bool, context.temp_allocator)
 		for count, page in ([]int{200, 200, 100}) {
 			cp.explorer_page = page

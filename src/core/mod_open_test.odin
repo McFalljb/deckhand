@@ -129,20 +129,20 @@ mod_icon_values_accepted_iff_listed :: proc(t: ^testing.T) {
 mod_hash_unchanged_without_card_keys :: proc(t: ^testing.T) {
 	TOML :: "id = \"pr-dash\"\nversion = \"1.4\"\napi = 1\nname = \"PR Dashboard\"\ncapabilities = [\"display\"]\n"
 	toml := TOML
-	lua := "deck.log('hi')\n"
-	testing.expect_value(t, mod_snapshot_hash(toml, lua), MOD_HASH_GOLDEN)
+	worker := "deck.log('hi')\n"
+	testing.expect_value(t, mod_snapshot_hash(toml, worker), MOD_HASH_GOLDEN)
 	_, ok, _ := mod_manifest_parse(toml)
 	testing.expect(t, ok)
 	with_icon := TOML + "icon = \"clock\"\n"
 	_, iok, _ := mod_manifest_parse(with_icon)
-	testing.expect(t, iok && mod_snapshot_hash(with_icon, lua) != MOD_HASH_GOLDEN, "icon is inside the approved hash")
+	testing.expect(t, iok && mod_snapshot_hash(with_icon, worker) != MOD_HASH_GOLDEN, "icon is inside the approved hash")
 	with_open := TOML + "open = \"url:http://127.0.0.1:8787/\"\n"
 	_, ook, _ := mod_manifest_parse(with_open)
-	testing.expect(t, ook && mod_snapshot_hash(with_open, lua) != MOD_HASH_GOLDEN, "open is inside the approved hash")
+	testing.expect(t, ook && mod_snapshot_hash(with_open, worker) != MOD_HASH_GOLDEN, "open is inside the approved hash")
 }
 
 @(private = "file")
-MOD_HASH_GOLDEN :: "dc7049445d747f4ada9c0b5cf1355ca231be13eb5f24267d16c75e9787e20589"
+MOD_HASH_GOLDEN :: "f1f0d4a7ea903661f8f417495bc8582a9f20e0b8839cb43a481bd3329a24b59c"
 
 // What a card says a click does is Deckhand's wording, for every form of open.
 @(test)

@@ -82,8 +82,6 @@ COMMENT_TEXT_MAX :: 2000 // bytes of the user's text
 COMMENT_WHAT_MAX :: 600 // bytes of the label (a picked element: its name, selector, text, box, page)
 COMMENT_IMAGES_MAX :: 8 // images in one message; later comments go as text and say so
 COMMENT_IMAGE_BYTES_MAX :: 2 << 20 // raw bytes of one message's images: the line to the bridge stays under socket_out_cap
-COMMENT_CROP_SIDE :: 1024 // px, the long side of a crop
-COMMENT_CROP_MARGIN :: 24 // logical px around a picked box
 @(private = "file")
 ATTACH_HISTORY_MAX :: 8
 
@@ -837,12 +835,6 @@ browser_comment_what :: proc(box: [4]int, what, title, url: string) -> string {
 	q :: proc(s: string) -> string {return fmt.tprintf("%q", one_line(s, context.temp_allocator))}
 	pick := what != "" ? q(what) : fmt.tprintf("area %d,%d %d×%d", box[0], box[1], box[2], box[3])
 	return fmt.tprintf("%s on %s (%s)", pick, q(title != "" ? title : "untitled page"), q(url))
-}
-
-// What an app tab's Inspect box comment names (ui_comments.odin's app_comment_add): box `box_id`
-// (label, rect as the app sent them). Temp allocator.
-app_comment_what :: proc(box_id, label: string, rect: App_Rect) -> string {
-	return fmt.tprintf("box %q (%q) at %d,%d %d×%d", label != "" ? label : box_id, box_id, int(rect.x), int(rect.y), int(rect.w), int(rect.h))
 }
 
 // What a code comment names (diffs and editors): unambiguous `file:line` (or `file:line-end_line`)

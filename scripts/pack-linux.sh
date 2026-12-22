@@ -5,6 +5,7 @@
 #     deckhand-core-serve   the core (-define:DECKHAND_TEST_HOOKS=false, DECKHAND_VERSION=X.Y.Z)
 #     deckhand-core         the session holder (its test hooks are off unless asked for)
 #     deckhand              the CLI (tools/deckhand-cli)
+#     deckhand-mod-host     the sandboxed mod host (tools/deckhand-mod-host)
 #     pi/  claude-code/     the integrations (pi/ is build.sh's build_pi set)
 #     LICENSE  THIRD_PARTY_NOTICES.md
 # Regular files and folders only (no links), owner 0:0, modes 0755/0644, sorted, every mtime the
@@ -58,24 +59,20 @@ jobs_wait() {
 # the browser client, embedded in the core (Node 22.18+; never the placeholder in a release); the
 # shared editor grammars (src/syntax): build/ts.a; the zstd decoder the core links (src/zstd,
 # vendor/zstd): build/zstd/libzstddec.a; SQLite the core links, read only (src/sqlite, vendor/sqlite):
-# build/sqlite/libsqlite3.a; Lua 5.4.7 for `deckhand do` (src/lua_sandbox, vendor/lua):
-# build/lua/liblua.a
+# build/sqlite/libsqlite3.a; QuickJS-NG for `deckhand do` and the mod host (src/js_sandbox,
+# vendor/quickjs-ng): build/libquickjs.a
 job web env DECKHAND_WEB_REQUIRED=1 scripts/build-web.sh
 job tree-sitter scripts/build-tree-sitter.sh
 job zstd scripts/build-zstd.sh
 job sqlite scripts/build-sqlite.sh
-job lua scripts/build-lua.sh
 job quickjs scripts/build-quickjs.sh
 jobs_wait
-# the core first (the longest), then the holder, the CLI, the mod host and the headless Lua UI host
-# (src/core/ui_supervisor.odin finds its bundled ui/ package beside it)
+# the core first (the longest), then the holder, the CLI and the mod host
 job core-serve odin build src/coremain -out:"$S/deckhand-core-serve" -o:speed -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true -define:DECKHAND_VERSION="$VERSION"
-job ui-host odin build tools/deckhand-ui-host -out:"$S/deckhand-ui-host" -o:speed
 job holder odin build src/holder -out:"$S/deckhand-core" -o:speed
 job cli odin build tools/deckhand-cli -out:"$S/deckhand" -o:speed
 job mod-host odin build tools/deckhand-mod-host -out:"$S/deckhand-mod-host" -o:speed
 jobs_wait
-cp -R ui "$S/ui"
 # what pi loads (build.sh's build_pi: its tests stay behind), and the Claude Code plugin
 mkdir "$S/pi"
 cp -R integrations/pi/extensions integrations/pi/lib integrations/pi/skills integrations/pi/prompts integrations/pi/rules "$S/pi/"
@@ -83,7 +80,7 @@ cp integrations/pi/extensions.json integrations/pi/package.json integrations/pi/
 cp -R integrations/claude-code "$S/claude-code"
 cp LICENSE THIRD_PARTY_NOTICES.md "$S/"
 
-scripts/check-release-build.sh "$S/deckhand-core-serve" "$S/deckhand-core" "$S/deckhand" "$S/deckhand-mod-host" "$S/deckhand-ui-host"
+scripts/check-release-build.sh "$S/deckhand-core-serve" "$S/deckhand-core" "$S/deckhand" "$S/deckhand-mod-host"
 # the version is baked in (core_version, the install's key and the hello)
 GOT=$("$S/deckhand-core-serve" check | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 [ "$GOT" = "$VERSION" ] || { echo "pack-linux: deckhand-core-serve check says version '$GOT', not $VERSION" >&2; exit 1; }

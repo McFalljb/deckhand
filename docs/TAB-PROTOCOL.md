@@ -18,17 +18,16 @@ vocabulary: an app answers what it chooses.
 ## 1. Display
 
 Preferred: **shared GPU texture.** Deckhand creates (or imports) a texture the program renders
-into, and draws it with Clay as an image, so Deckhand's overlays (palette, confirmation bar,
+into, and draws it as a GPUI surface, so Deckhand's overlays (palette, confirmation bar,
 annotation boxes, focus rings) and shortcuts keep working on top.
 
-| OS | Shared surface | Into sokol_gfx |
+| OS | Shared surface | Into the window |
 |---|---|---|
-| macOS | IOSurface → `MTLTexture` | `sg_image_desc.mtl_textures` |
-| Windows | D3D11 shared handle (`IDXGISharedResource` / NT handle) | `sg_image_desc.d3d11_texture` |
-| Linux | dmabuf fd → EGL image → GL texture | `sg_image_desc.gl_textures` |
+| macOS | IOSurface → `CVPixelBuffer` | `gpui::surface()`, zero copy (`window/crates/deckhand-surfaces`) |
+| Windows | D3D11 shared handle (`IDXGISharedResource` / NT handle) | not built |
+| Linux | dmabuf fd | not built |
 
-sokol_gfx supports wrapping native textures ("ADVANCED TOPIC: Injecting native 3D-API textures"
-in `vendor/sokol-odin/sokol/c/sokol_gfx.h`). Frame handshake: the program signals "frame ready"
+Frame handshake: the program signals "frame ready"
 (control channel event or a shared fence); Deckhand redraws on it, so idle tabs cost nothing. The
 size follows the tab's pane: Deckhand hands the program new surfaces (app tabs: a new ring,
 ENGINE-BRIDGE.md §2), or (planned, other programs) sends `resize{w, h, scale}`.
@@ -94,23 +93,22 @@ in logical px) for Deckhand's Inspect overlay.
 | Tab | Display | Input | Control |
 |---|---|---|---|
 | terminal (pi, shell, Claude, Codex) | drawn by the window from its own libghostty-vt copy, fed by the core (PROTOCOL.md §5a) | encoded by the window, sent to the core, which writes it to the PTY | pi tabs: the bridge (PROTOCOL.md §4); Claude tabs: the plugin's hooks and `deckhand` CLI (CLAUDE-TABS.md); Codex tabs: hooks and a per-run MCP server (CODEX.md) |
-| markdown | drawn by Deckhand (own parser, `src/markdown.odin`) | Deckhand | Deckhand commands (open, scroll, find) |
+| markdown | drawn by Deckhand (own parser, `window/crates/deckhand-editor/src/markdown_view.rs`) | Deckhand | Deckhand commands (open, scroll, find) |
 | game engine | texture, via a small Odin package linked into the engine | forwarded input events | the package implements `tab.*`: this **is** the engine bridge ([ENGINE-BRIDGE.md](ENGINE-BRIDGE.md)): inspect/set state, pause/step, capture, inject input, hit test |
 | browser | CEF off-screen rendering into the texture | forwarded to CEF | Deckhand's `browser_*` commands over the Chrome DevTools Protocol (BROWSER.md); no `tab.*` adapter |
 | any other app | native view or own window | native | none, or whatever it implements |
 
 ## 5. In code
 
-`src/tabhost.odin` has the in-process interface as types: `Tab_Display` and `Tab_View` (draw,
-texture, input, capture, control), and `tab_view(kind)` picks the host for each tab kind. The
-frame draws each pane's shown tab through `tab_view(kind).draw`. Terminal, editor, Changes and Markdown
-tabs are `.Drawn`; browser tabs (`src/browser.odin`) and app tabs (`src/app_tab.odin`, frames
-over IOSurface) are `.Texture` and draw their texture themselves. Input is routed per tab kind in
-`main.odin`, and an app's control requests go through `app_call` on the core's socket
-(PROTOCOL.md), not through `Tab_View.control`. Clay `.Image` render commands are not used (`ui_draw`).
+`window/src/surfaces.rs` makes the native view of each tab and puts it where a panel left a place for
+it (`Surface`, [UI-API.md](UI-API.md#panels)). Terminals (`window/crates/deckhand-terminal`), editors,
+Changes and Markdown (`window/crates/deckhand-editor`) are drawn by the window; browser tabs
+(`window/crates/deckhand-browser`) and app tabs (`window/crates/deckhand-app-tab`) show a texture
+through `window/crates/deckhand-surfaces`. Each view takes its own input, and an app's control
+requests go through `app_call` on the core's socket (PROTOCOL.md).
 
 ## Open questions
 
 - Who allocates the shared surface (Deckhand, so it controls size and format, is the default) and
   how a crashed program's surface is released.
-- Linux: dmabuf import needs EGL; sokol's Linux backend uses GLX by default.
+- Linux and Windows: how the window's GPUI backend there imports a shared texture.

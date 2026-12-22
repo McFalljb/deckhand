@@ -88,17 +88,10 @@ update_view :: proc() -> Update_Live {
 	return update_live_now()
 }
 
-// The setup sheet's install run: the core's (a replica's live section) or this process's.
-harness_run_now :: proc() -> Harness_Run_Live {
-	if replica_process do return state.live.harness
-	r := harness_run
-	return {term_id = r.term_id, item = r.item, action = r.action, command = r.command, status = r.status, exit = r.exit}
-}
-
 // Each tick, while a window is attached (over core.sock or in process): state.live again, if it changed (made
 // in the temp allocator to compare, then again in an arena of its own).
 core_live_tick :: proc() {
-	// any window's link: in process too, the window's replica is what its Lua UI reads
+	// any window's link: in process too, the window's replica is what its panels read
 	if !window_attached() do return
 	// a hub (another machine's core) shows this machine's checklist on its row: looked at once per
 	// hub link, and again when the login shell's answer about pi comes. A window over core.sock

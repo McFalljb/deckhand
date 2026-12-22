@@ -213,7 +213,7 @@ its own hooks for that run in the same `-c` layer, an inline table:
 
 The hash is Codex 0.167.2's recipe (`codex_hook_hash`): sha256 of the compact, key-sorted JSON
 `{"event_name":"stop","hooks":[{"async":false,"command":"…","timeout":10,"type":"command"}]}`.
-`src/codex_test.odin` pins vectors (`CODEX_HASH_PINNED`); they were checked against the
+`src/core/codex_test.odin` pins vectors (`CODEX_HASH_PINNED`); they were checked against the
 app-server's `hooks/list` `currentHash`. The layer merges with the user's: their own hooks keep
 their own trust (checked: a user hook stays `trusted` or `untrusted` as it was). If a newer Codex
 changes the recipe, Codex shows its review dialog and the hooks do not run until the user answers

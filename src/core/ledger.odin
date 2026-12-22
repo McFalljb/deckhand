@@ -2,7 +2,7 @@ package core
 
 // Shared provenance & content-hash ledger.
 //
-// Used by both Lua mods and the Atlas learning loop.
+// Used by both mods and the Atlas learning loop.
 // Stored at <data_dir>/ledger.json as plain 0600 atomic JSON (O_CREAT|O_EXCL|O_NOFOLLOW temp
 // file + fsync + rename), matching workspace.json.
 //

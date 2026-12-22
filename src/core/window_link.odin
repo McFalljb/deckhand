@@ -178,7 +178,7 @@ window_attached :: proc() -> bool {return link != nil && !link.held_off}
 window_link_is_window :: proc() -> bool {return window_attached() && !link.hub && !link.web}
 
 // The attached window is another process's (over core.sock): it shows the core's control plane
-// (the control_plane section, ui_supervisor.odin). In process the window reads the core's own.
+// (the control_plane section, ui_control_plane.odin). In process the window reads the core's own.
 window_link_window_apart :: proc() -> bool {return window_link_is_window() && link.sock != nil}
 
 // Attaches the window: the only way to get the ui caller (main.odin's client, at init). Returns
@@ -238,7 +238,6 @@ window_link_orphans_for_test :: proc() -> int {return len(link_orphans)}
 core_detach_window :: proc(keep_transport := false) {
 	if link == nil do return
 	view_stream_drop() // its view stream goes with it (view_stream.odin)
-	if link.web do ui_web_copies_clear(&viewer.copies)
 	heap := runtime.heap_allocator()
 	term_streams_window_gone() // its terminal streams end (term_stream.odin)
 	link_free_replies() // the delivered ones; the inbox may still hold the others
@@ -1004,48 +1003,19 @@ link_reply_now :: proc(id: string, r: Result, request_id: u64) {
 // to the window too (window_link_finished), as a socket's own pending request's does. In process
 // the window's script sees every event already (window_test_event).
 @(private = "file")
-link_follow :: proc(r: Result, request_id: u64, send_finished := true) {
+link_follow :: proc(r: Result, request_id: u64) {
 	if link.sock == nil || !r.pending || request_id == 0 do return
 	if link.following == nil do link.following = make(map[u64]bool, runtime.heap_allocator())
-	link.following[request_id] = send_finished
+	link.following[request_id] = true
 }
 
 // Every event (emit_event): a finished the window follows, as
 // {"type":"finished","request_id":N,"result":{...}}. Main thread.
 window_link_finished :: proc(ev: Event) {
-	// A Mac approval starts a second worker, with the approving request's id.
-	if c, ok := ev.(Command_Event); ok && c.confirmation in ui_sup.web_cleanup {
-		delete_key(&ui_sup.web_cleanup, c.confirmation)
-		if c.result.pending do ui_sup.web_results[c.request_id] = {"worktree_cleanup", 0}
-		else do link_web_result("worktree_cleanup", c.result, 0, followed = true)
-	}
 	f, ok := ev.(Finished_Event)
 	if !ok do return
-	// Completion belongs to the retained VM even between two links from its device.
-	if outcome, pending := ui_sup.web_results[f.request_id]; pending {
-		delete_key(&ui_sup.web_results, f.request_id)
-		if outcome.name == "worktree_cleanup" && f.result.error == "needs_confirmation" && f.result.confirm_id != 0 {
-			if ui_sup.web_cleanup == nil do ui_sup.web_cleanup = make(map[u64]bool, runtime.heap_allocator())
-			ui_sup.web_cleanup[f.result.confirm_id] = true
-			// The browser has no confirmation bar for this Mac-only question.
-			if window_link_web() && ui_sup.owner == viewport_live do window_link_toast(f.result.confirm_summary, false)
-		} else do link_web_result(outcome.name, f.result, 0, save_serial = outcome.save_serial, followed = true)
-	}
-	if c := &viewer.copies; c.request != 0 && c.request == f.request_id && c.serial == window_link_serial() {
-		if f.result.ok {
-			_, skipped := files_copy_result(f.result.data)
-			c.skipped += len(skipped)
-			c.done += 1
-			c.request = 0
-		} else do ui_web_copy_stopped(c, f.result.error)
-	}
 	if link == nil || link.sock == nil do return
-	send_finished := link.following[f.request_id]
 	if _, had := delete_key(&link.following, f.request_id); !had do return
-	if !send_finished {
-		link_effect_result(f.result)
-		return
-	}
 	window_link_flush(sweep = true) // what it changed first (Q9)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"type":"finished","request_id":%d,"result":`, PROTOCOL_VERSION, f.request_id)
@@ -1095,14 +1065,6 @@ link_message :: proc(text: string) -> (command: bool) {
 			return
 		}
 		link_send(reply_json(id, {ok = true, data = web_hello_data(link.web_name)}, 0))
-	case "ui.subscribe", "ui.unsubscribe", "ui.event", "ui.ack":
-		// a browser's Lua UI tree, composed by the headless UI host (ui_supervisor.odin); the
-		// native window composes its own
-		if !link.web {
-			log_ln("Deckhand: a", type, "from a link that is not a browser (refused)")
-			return
-		}
-		ui_supervisor_client_message(obj, type)
 	case "view.subscribe":
 		// the deck.view selectors, straight to this client (view_stream.odin): its link's redaction
 		if why := view_stream_subscribe(obj, link.web, link.hub); why != "" {
@@ -1148,10 +1110,6 @@ link_message :: proc(text: string) -> (command: bool) {
 		cmd: Command
 		if err == "" do cmd, err = link_parse_command(raw, caller)
 		if err != "" {
-			if caller.web {
-				data, _ := obj["command"].(json.Object)
-				link_web_result(string(data["type"].(json.String) or_else ""), fail(err), 0)
-			}
 			link_reply_now(id, fail(err), 0)
 			return
 		}
@@ -1255,17 +1213,6 @@ when TEST_HOOKS {
 	}
 }
 
-// A script line for the core's process (test mode over core.sock: script_core_line).
-window_msg_script_core :: proc(line, id: string) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"v":%d,"type":"script.core","id":`, PROTOCOL_VERSION)
-	json_quote(&b, id)
-	strings.write_string(&b, `,"line":`)
-	json_quote(&b, line)
-	strings.write_string(&b, "}")
-	return strings.to_string(b)
-}
-
 // The callers test mode's script may run a line as (window_msg_command's "as").
 SCRIPT_AS_NAMES := #partial [Caller_Kind]string{.Script = "script", .Control = "control", .Panel = "panel"}
 
@@ -1302,10 +1249,10 @@ link_command_caller :: proc(obj: json.Object) -> Caller {
 	return c
 }
 
-// Direct commands and bundled intent dispatches get the same UI fields and picker history.
+// The UI-only fields and the picker's history are the ui caller's alone.
 @(private = "file")
-link_parse_command :: proc(raw: string, caller: Caller, user_file := false) -> (cmd: Command, err: string) {
-	if caller.kind == .UI && !user_file do cmd, err = parse_command_ui(raw, context.temp_allocator)
+link_parse_command :: proc(raw: string, caller: Caller) -> (cmd: Command, err: string) {
+	if caller.kind == .UI do cmd, err = parse_command_ui(raw, context.temp_allocator)
 	else do cmd, err = parse_command(raw, context.temp_allocator)
 	if err == "" do web_note_harness(cmd, caller)
 	return
@@ -1327,256 +1274,139 @@ link_web_handles :: proc(raw: string, command: json.Value) -> (out, err: string)
 	return string(text), ""
 }
 
-// The supervisor supplies only a command, never caller fields, menu, watch or reply id.
+// Resolve handles only for the current projected checkout. Refuse even a dangling
+// symlink along a not-yet-created path. The command still runs its own fs_check.
 @(private)
-link_web_effect :: proc(raw: string, user_file: bool, batch: ^Web_Batch_Result = nil, save_serial := u64(0)) -> string {
-	if !window_link_web() do return "No browser attached"
-	caller := link_command_caller(nil)
-	cmd, err := link_parse_command(raw, caller, user_file)
-	if err != "" do return err
-	r, rid := link_run(cmd, caller, "", true, "", effect = true, save_serial = save_serial)
-	if batch != nil do batch^ = {r, rid}
+ui_web_file_path :: proc(root, path: string) -> string {
+	prefix := fmt.tprintf("%s/", ui_web_root_id(root))
+	if len(path) > 4096 || !strings.has_prefix(path, prefix) || strings.contains_any(path, "\x00\\") do return ""
+	rel := path[len(prefix):]
+	if fs_in_git(rel) do return ""
+	full := root
+	for part in strings.split(rel, "/", context.temp_allocator) {
+		if part == "" || part == "." || part == ".." do return ""
+		full = fmt.tprintf("%s/%s", full, part)
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(full, context.temp_allocator), &st) == .OK {
+			if posix.S_ISLNK(st.st_mode) do return ""
+		} else if posix.errno() != .ENOENT do return ""
+	}
+	if fs_real(full) != full || !within(full, root) || fs_credential_named(full) || changes_credential(full) || fs_credential_place(full) do return ""
+	return full
+}
+
+// Fixed project-file shortcuts obey the same root, link and credential rules as the explorer.
+@(private)
+ui_web_project_file :: proc(root, name: string, create: ^bool = nil) -> string {
+	if root == "" do return ""
+	handle := fmt.tprintf("%s/%s", ui_web_root_id(root), name)
+	path := ui_web_file_path(root, handle)
+	if path == "" || settings_credential(path) do return ""
+	kind := path_kind(path)
+	if create != nil do create^ = kind == .Missing
+	if kind == .File || (kind == .Missing && create != nil) do return handle
 	return ""
 }
 
-// A browser command the supervisor holds back (debounced Chats search): parsed through the
-// link's one door, as the browser, never by the supervisor itself.
+// Whether s has the shape of a browser's handle: "@<32 hex>" or "@<32 hex>/rel" (ui_web_root_id).
 @(private)
-link_web_command :: proc(raw: string) -> (Command, string) {
-	if !window_link_web() do return {}, "No browser attached"
-	return link_parse_command(raw, link_command_caller(nil), false)
+ui_web_is_handle :: proc(s: string) -> bool {
+	if len(s) < 33 || s[0] != '@' || (len(s) > 33 && s[33] != '/') do return false
+	for c in transmute([]u8)s[1:33] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') do return false
+	return true
 }
 
+// Whether an argument that names a path, at any depth (path, paths, source_path, project_cwd…), is a
+// browser's handle. Text that only looks like one (a prompt, a comment) is not looked at.
 @(private)
-ui_supervisor_chat_tick :: proc() {
-	if !chat_search_due(&ui_sup.chat_timer) || ui_sup.owner != viewport_live || !window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
-	if state.focus_widget != "picker:chats" {
-		chat_search_delay(&ui_sup.chat_timer)
-		return
+ui_web_names_handle :: proc(v: json.Value, key := "") -> bool {
+	#partial switch x in v {
+	case json.String:
+		switch key[strings.last_index_byte(key, '_') + 1:] {
+		case "path", "paths", "from", "to", "cwd", "cwds", "root", "base", "dir", "file", "files", "folder":
+			return ui_web_is_handle(string(x))
+		}
+	case json.Array:
+		for e in x do if ui_web_names_handle(e, key) do return true
+	case json.Object:
+		for k, e in x do if ui_web_names_handle(e, k) do return true
 	}
-	for _, outcome in ui_sup.web_results do if outcome.name == "search_chats" do return
-	cmd := chat_search_take(&ui_sup.chat_timer)
-	link_run(cmd, link_command_caller(nil), "", true, "", effect = true)
+	return false
 }
 
+// A browser's arguments, each handle replaced by the path it stands for, checked against the checkout
+// on its screen. False: one is not what the command takes. A command not listed here takes none.
 @(private)
-Web_Outcome :: struct {name: string, save_serial: u64}
-
-// Mirror only outcomes consumed by the bundled web controls. Never send a confirmation,
-// arbitrary Result.data, or the native window selector to the headless host.
-@(private)
-link_web_result :: proc(name: string, r: Result, request: u64, query := "", save_serial := u64(0), followed := false) {
-	if !ui_supervisor_running() do return
-	attached := ui_sup.owner == viewport_live && window_link_web() && ui_supervisor_client_id() in ui_sup.subscribers
-	if !attached && !followed do return
-	// Unlike a saved draft, Chats results require the owner’s live picker.
-	if name == "search_chats" && (!attached || state.focus_widget != "picker:chats") do return
-	switch name {
-	case "rename_claude_account", "rename_antigravity_account",
-	     "memory_list", "session_info", "instruction_plan", "worktree_cleanup", "search_chats", "action_item_answer", "comment_add", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "job_run_report", "find_files":
-	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
-		if r.ok {
-			switch name {
-			case "rescan": window_link_toast(r.pending ? "Rescanning sessions…" : "Session scan complete", false)
-			case "refresh_shell_env": window_link_toast(r.pending ? "Refreshing shell environment…" : "Shell environment refreshed", false)
-			case "pi_reload_all": window_link_toast("Reload requested for pi tabs", false)
-			case "claude_restart_changed": window_link_toast("Restart requested for Claude tabs", false)
-			}
-		}
-		return
-	case: return
+ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
+	args := args
+	keys: []string
+	checkout_key := ""
+	switch id {
+	case "markdown_open":
+		// The palette names an existing tab or the built-in guide, never a path.
+		if "tab" in args || "guide" in args do return "path" not_in args
+		keys = {"path"}
+	case "open_file", "show_file", "files_expand", "create_file", "create_dir", "delete_path": keys = {"path"}
+	case "rename_path", "fs_copy": keys = {"from", "to"}
+	case "changes_open":
+		if "path" not_in args do return true // the active session, not a checkout button
+		checkout_key = "path"
+	case "new_shell_tab", "new_claude_session":
+		if "cwd" not_in args do return true
+		checkout_key = "cwd"
+	case "worktree_session", "files_set_root", "worktree_cleanup": checkout_key = "path"
+	case "restore_path": keys = {}
+	case: return !ui_web_names_handle(args) // it takes none: never read as a relative path
 	}
-	if r.pending {
-		// link_follow owns the lifetime. An id-less command is not followed.
-		if request in link.following {
-			if ui_sup.web_results == nil do ui_sup.web_results = make(map[u64]Web_Outcome, runtime.heap_allocator())
-			ui_sup.web_results[request] = {name, save_serial}
+	root := ui_web_files_root()
+	if root == "" || ui_view_hash(root) != viewer.explorer_hash do return false
+	if checkout_key != "" {
+		if "base" in args || "confirm" in args do return false
+		handle := string(args[checkout_key].(json.String) or_else "")
+		if id == "changes_open" && handle == ui_web_root_id(root) {
+			args["path"] = json.String(root)
+			return true
 		}
-		return
+		if !wt_switchable_base(root) do return false
+		repo := wt_repo_for(root, counts = false)
+		if repo == nil || !repo.loaded do return false
+		for &x in repo.checkouts {
+			if x.bare || x.missing || handle != ui_web_root_id(x.path) do continue
+			if wt_sibling_err(root, x.path, true) != "" || fs_credential_place(x.path, fresh = true) do return false
+			args[checkout_key] = json.String(x.path)
+			return true
+		}
+		return false
 	}
-	if r.error == "needs_confirmation" do return
-	b := strings.builder_make(context.temp_allocator)
-	ui_sup.web_result_seq += 1
-	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, ui_sup.web_result_seq, name, r.ok)
-	json_quote(&b, uv_red(cut_utf8(r.error, 2048), false))
-	if name == "job_create" && save_serial != 0 do fmt.sbprintf(&b, `,"save_serial":%d`, save_serial)
-	if name == "memory_list" && r.ok {
-		page: Atlas_Wire_Memory_List
-		if decoded, _ := atlas_wire_decode(r.data, &page); decoded {
-			uv_b(&b, `,"data":{"has_more":`, page.has_more)
-			uv_s(&b, `,"next_cursor":`, uv_red(page.next_cursor, false))
-			strings.write_string(&b, `,"items":[`)
-			uv_memory_items(&b, page.items, false)
-			strings.write_string(&b, `]}`)
+	if id == "restore_path" {
+		for f in fs_trashed do if f.id == string(args["id"].(json.String) or_else "") {
+			return within(f.path, root) && ui_web_file_path(root, fmt.tprintf("%s%s", ui_web_root_id(root), f.path[len(root):])) == f.path
 		}
+		return false
 	}
-	if name == "session_info" && r.ok {
-		info: struct {id, text: string}
-		if decoded, _ := atlas_wire_decode(r.data, &info); decoded {
-			uv_s(&b, `,"data":{"id":`, redact_secrets(info.id))
-			uv_s(&b, `,"text":`, redact_secrets(info.text))
-			strings.write_byte(&b, '}')
+	if id == "delete_path" && "paths" in args {
+		paths, ok := args["paths"].(json.Array)
+		if !ok || len(paths) == 0 || len(paths) > 500 || "path" in args do return false
+		for &x in paths {
+			full := ui_web_file_path(root, string(x.(json.String) or_else ""))
+			if full == "" do return false
+			x = json.String(full)
 		}
+		return true
 	}
-	if name == "instruction_plan" && r.ok {
-		preview: struct {workspace: string, plans: []struct {harness, managed_text: string}}
-		if decoded, _ := atlas_wire_decode(r.data, &preview); decoded {
-			// Match by project id, never by the private workspace path.
-			pid: u64
-			if p := project_by_cwd(preview.workspace); p != nil do pid = p.id
-			fmt.sbprintf(&b, `,"data":{{"project_id":%d,"plans":[`, pid)
-			for x, i in preview.plans {
-				if i > 0 do strings.write_byte(&b, ',')
-				uv_s(&b, `{"harness":`, x.harness)
-				uv_s(&b, `,"managed_text":`, uv_red(x.managed_text, false))
-				strings.write_byte(&b, '}')
-			}
-			strings.write_string(&b, `]}`)
-		}
+	for k in keys {
+		full := ui_web_file_path(root, string(args[k].(json.String) or_else ""))
+		if full == "" do return false
+		args[k] = json.String(full)
 	}
-	if name == "job_runs" && r.ok {
-		// Only the fields shown by the history list. The original result also
-		// names absolute summary paths and sessions opened by the agent.
-		history: struct {
-			job: string,
-			runs: []struct {run: string, meta: struct {status, headline: string, turns: int, cost: f64}},
-		}
-		if decoded, _ := atlas_wire_decode(r.data, &history); decoded {
-			history.job = uv_red(history.job, false)
-			history.runs = history.runs[:min(30, len(history.runs))]
-			for &row in history.runs {
-				row.run = uv_red(row.run, false)
-				row.meta.status = uv_red(row.meta.status, false)
-				row.meta.headline = uv_red(cut_utf8(row.meta.headline, 2048), false)
-			}
-			if data, err := json.marshal(history, allocator = context.temp_allocator); err == nil {
-				strings.write_string(&b, `,"data":`)
-				strings.write_string(&b, string(data))
-			}
-		}
-	}
-	if name == "job_run_report" && r.ok {
-		report: struct {
-			job, run, status, headline, summary: string,
-			turns:                               int,
-			cost:                                f64,
-			read, truncated:                     bool,
-			needs_you:                           []string,
-		}
-		if decoded, _ := atlas_wire_decode(r.data, &report); decoded {
-			report.job = uv_red(report.job, false)
-			report.run = uv_red(report.run, false)
-			report.status = uv_red(report.status, false)
-			report.headline = uv_red(cut_utf8(report.headline, 2048), false)
-			report.summary = uv_red(cut_utf8(report.summary, JOB_REPORT_MAX_BYTES), false)
-			for &item in report.needs_you do item = uv_red(cut_utf8(item, 512), false)
-			if data, err := json.marshal(report, allocator = context.temp_allocator); err == nil {
-				strings.write_string(&b, `,"data":`)
-				strings.write_string(&b, string(data))
-			}
-		}
-	}
-	if name == "find_files" && r.ok && query != "" {
-		// find_files returns an absolute root. Recheck the checkout and each hit,
-		// projecting only the opaque handle, the matching query and relative names.
-		hits: struct {root: string, paths: []string, more: bool}
-		root := ui_web_files_root()
-		if decoded, _ := atlas_wire_decode(r.data, &hits); decoded && root != "" && hits.root == root && ui_view_hash(root) == viewer.explorer_hash {
-			handle := ui_web_root_id(root)
-			strings.write_string(&b, `,"data":{"root":`)
-			json_quote(&b, handle)
-			strings.write_string(&b, `,"query":`)
-			json_quote(&b, query)
-			strings.write_string(&b, `,"paths":[`)
-			first := true
-			for path in hits.paths {
-				if ui_web_file_path(root, fmt.tprintf("%s/%s", handle, path)) == "" do continue
-				if !first do strings.write_byte(&b, ',')
-				json_quote(&b, path)
-				first = false
-			}
-			strings.write_string(&b, `]}`)
-		}
-	}
-	if name == "search_chats" && r.ok {
-		// Chats intersects handles with this device's rows. No excerpts, account
-		// labels, project paths or raw memory replies go to the UI host.
-		hits: struct {serial: u64, hits: []struct {session_id: string}}
-		if decoded, _ := atlas_wire_decode(r.data, &hits); decoded {
-			fmt.sbprintf(&b, `,"data":{{"serial":%d,"hits":[`, hits.serial)
-			n := 0
-			for h in hits.hits {
-				if !memory_session_id_valid(h.session_id) do continue
-				if n > 0 do strings.write_byte(&b, ',')
-				uv_s(&b, `{"session_id":`, h.session_id)
-				strings.write_byte(&b, '}')
-				n += 1
-			}
-			strings.write_string(&b, `]}`)
-		}
-	}
-	if attached && name == "delete_path" && r.data != "" {
-		root := ui_web_files_root()
-		n, restore := files_trash_result(r.data)
-		if n > 0 {
-			files_undo_clear(&viewer.undo, "")
-			if n > 1 && len(restore) > 0 && ui_view_hash(root) == viewer.explorer_hash do files_batch_trash(&viewer.undo, root, restore)
-			ui_sup.sent_version = ~state.version
-			msg := fmt.tprintf("Moved %d %s to the Trash", n, n == 1 ? "item" : "items")
-			if len(restore) < n do msg = fmt.tprintf("%s; %d cannot be undone", msg, n-len(restore))
-			window_link_toast(msg, false)
-		}
-		if n == 1 && len(restore) == 1 && root != "" && ui_view_hash(root) == viewer.explorer_hash {
-			x := restore[0]
-			if within(x.path, root) && x.path != root {
-				strings.write_string(&b, `,"data":{"restore":[{"path":`)
-				json_quote(&b, fmt.tprintf("%s%s", ui_web_root_id(root), x.path[len(root):]))
-				strings.write_string(&b, `,"id":`)
-				json_quote(&b, x.id)
-				strings.write_string(&b, `}]}`)
-			}
-		}
-	}
-	strings.write_string(&b, `}}}}`)
-	ui_supervisor_write(strings.to_string(b))
-}
-
-// A browser intent has no page-side promise. Flush confirmations as usual and show failures
-// on this link only, including a command that answered pending and failed later.
-@(private = "file")
-link_effect_result :: proc(r: Result) {
-	window_link_flush(sweep = true)
-	if !r.ok && !r.pending && r.error != "needs_confirmation" {
-		ui_sup.effects_refused += 1
-		window_link_toast(r.error != "" ? r.error : "That did not work", true)
-	}
+	return true
 }
 
 @(private = "file")
-link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: string, effect := false, save_serial := u64(0)) -> (r: Result, rid: u64) {
+link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: string) -> (r: Result, rid: u64) {
 	if now {
-		serial := link.serial
-		cancelled := ""
-		if c, ok := cmd.(Cancel_Confirmation); ok && caller.web {
-			for p in state.pending_confirmations do if p.token == c.token && p.caller.web && p.caller.web_device == caller.web_device {
-				cancelled = command_type(p.command)
-			}
-		}
 		r, rid = inbox_run_now(cmd, caller, menu)
-		if effect {
-			if !window_link_web() || link.serial != serial do return
-			link_follow(r, rid, send_finished = false)
-			link_effect_result(r)
-		} else do link_reply_now(id, r, rid)
-		if !caller.web || !window_link_web() || link.serial != serial do return
-		if cancelled != "" && r.ok do link_web_result(cancelled, fail("Cancelled"), 0)
-		query := ""
-		if c, ok := cmd.(Find_Files); ok && effect do query = c.query
-		link_web_result(command_type(cmd), r, rid, query, save_serial)
-		// The explorer's exclusive create opens only the file it actually created.
-		if c, ok := cmd.(Create_File); ok && effect && r.ok && !r.pending && window_link_serial() == serial {
-			link_run(Show_File{path = c.path}, caller, "", true, "", effect = true)
-		}
+		link_reply_now(id, r, rid)
 		return
 	}
 	if id == "" {
@@ -1805,7 +1635,6 @@ web_hello_data :: proc(name: string) -> string {
 	json_quote(&b, machine_here_name())
 	fmt.sbprintf(&b, `,"os":"%s","arch":"%s"}},"snapshot":["%s"],"build":`, ODIN_OS_STRING, ODIN_ARCH_STRING, SNAPSHOT_VT)
 	json_quote(&b, core_build())
-	if project := inspect_project(ui_host_ui_dir_find()); project != 0 do fmt.sbprintf(&b, `,"ui_project":%d`, project)
 	strings.write_byte(&b, '}')
 	return strings.to_string(b)
 }
@@ -1828,7 +1657,6 @@ window_link_web_device :: proc() -> string {return link != nil && link.web ? lin
 window_link_web_revoked :: proc(device: string) {
 	key := web_device_key(device)
 	defer viewport_drop(key)
-	if key != 0 && key == ui_sup.owner do ui_supervisor_stop()
 	if link == nil || !link.web || link.web_device != device do return
 	link_send(fmt.tprintf(`{{"v":%d,"type":"web.revoked"}}`, PROTOCOL_VERSION))
 	log_ln("Deckhand: a revoked browser's link is let go:", link_who())

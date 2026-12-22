@@ -65,7 +65,7 @@ doc_syntax_attached :: proc(d: ^Doc, client: u64, tab: u64 = 0) -> bool {
 	return interactive && attached
 }
 
-// Borrowed by exactly one Lua view projection. No symbol names in State or events.
+// Borrowed by exactly one view projection. No symbol names in State or events.
 doc_syntax_outline :: proc(tab: u64) -> []Ui_Outline_Symbol {
 	caller, ok := window_link_doc_caller()
 	if !ok || !caller.web || tab == 0 do return nil
@@ -184,8 +184,7 @@ doc_syntax_tick :: proc(docs: []^Doc, shutdown := false) {
 			} else {
 				d.code = {client = client, link = link, rev = d.rev}
 			}
-			ui_sup.sent_version = ~state.version
-			view_stream_mark_dirty() // its outline goes to a view.subscribe client too (view_stream.odin)
+			view_stream_mark_dirty() // its outline goes to a view.subscribe client (view_stream.odin)
 		} else if attached && j.result.rev != d.rev {
 			// Still the same reader: its next splice uses the last delivery.
 			d.code, j.prev = j.prev, {}

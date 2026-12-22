@@ -12,7 +12,7 @@ package core
 //
 // Computed only when something it reads changed (web_view_cached: a hash of the other sections and
 // the harness choices key). Open sessions' titles and stamps are refreshed periodically by
-// web_view_tick (at most once a second per open session) for the Lua desk and browser.
+// web_view_tick (at most once a second per open session) for the desk and browser.
 
 import "base:runtime"
 import "core:fmt"
@@ -67,7 +67,7 @@ web_view_cached :: proc(sections: [][2]string) -> [][2]string {
 }
 
 // Each open session's file looked at (title, stamp), at most once a second (open_session_refresh):
-// the Lua desk's rows read the title from the view, which never reads a file.
+// the desk's rows read the title from the view, which never reads a file.
 web_view_tick :: proc() {
 	for &s in state.open_sessions {
 		if s.home do continue

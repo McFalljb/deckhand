@@ -1,4 +1,4 @@
-"""Input for the Projects tree dry run (src/project_tree_dryrun_test.odin).
+"""Input for the Projects tree dry run (src/core/project_tree_dryrun_test.odin).
 Header-only read of pi's session store: for each store folder, the newest
 .jsonl's FIRST LINE only, keeping only its "cwd" field (as Deckhand's
 scan_projects does). Prints TSV: store_dir, cwd, newest_ns, oldest_ns.

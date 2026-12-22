@@ -402,7 +402,7 @@ ledger_persistence_recovery_and_backup_gc :: proc(t: ^testing.T) {
 	bak3 := lt_bak(dir, e3.snapshot_path)
 	testing.expect(t, !os.exists(bak1) && os.exists(bak2) && os.exists(bak3))
 	d_item := fmt.tprintf("%s/item_dir", dir)
-	testing.expect(t, tk_write(fmt.tprintf("%s/init.lua", d_item), "return {}\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/worker/main.js", d_item), "1\n"))
 	ed, okd, errd := ledger_record_internal("memory:note.md", .Mod, d_item, "user", "switch to dir", "")
 	testing.expectf(t, okd && ed.snapshot_path == "" && ed.prev_snapshot_path == "" && !os.exists(bak2) && !os.exists(bak3), "dir switch: %s", errd)
 	testing.expect(t, strings.contains(run_command(Ledger_List{kind = "mod", limit = 1}, {kind = .UI}).data, `"undoable":false`))
@@ -459,8 +459,8 @@ ledger_hashing_domain_security_and_memory_bounds :: proc(t: ^testing.T) {
 
 	// Empty subdir add/remove & chmod +x alter dir digest; directory records with empty snapshot_path.
 	d1 := fmt.tprintf("%s/mod1", dir)
-	f_lua := fmt.tprintf("%s/sub/b.lua", d1)
-	testing.expect(t, tk_write(f_lua, "return 2\n"))
+	f_js := fmt.tprintf("%s/sub/b.js", d1)
+	testing.expect(t, tk_write(f_js, "2\n"))
 	h_base, _, ok_base, _ := ledger_hash_path(d1)
 	empty_sub := fmt.tprintf("%s/empty_sub", d1)
 	_ = os.make_directory_all(empty_sub, {.Read_User, .Write_User, .Execute_User})
@@ -469,7 +469,7 @@ ledger_hashing_domain_security_and_memory_bounds :: proc(t: ^testing.T) {
 	h_back, _, _, _ := ledger_hash_path(d1)
 	testing.expect(t, ok_base && ok_empty && h_empty != h_base && h_back == h_base)
 
-	cf := strings.clone_to_cstring(f_lua, context.temp_allocator)
+	cf := strings.clone_to_cstring(f_js, context.temp_allocator)
 	testing.expect(t, posix.chmod(cf, {.IRUSR, .IWUSR, .IXUSR}) == .OK)
 	h_exec, _, ok_exec, _ := ledger_hash_path(d1)
 	testing.expect(t, ok_exec && h_exec != h_base)
@@ -483,7 +483,7 @@ ledger_hashing_domain_security_and_memory_bounds :: proc(t: ^testing.T) {
 	_, _, ok_cred, why_cred := ledger_hash_path(cred_dir)
 	testing.expect(t, !ok_cred && (strings.contains(why_cred, "credential") || strings.contains(why_cred, "secret")), why_cred)
 
-	outside, sym := fmt.tprintf("%s/outside.txt", dir), fmt.tprintf("%s/sub/link.lua", d1)
+	outside, sym := fmt.tprintf("%s/outside.txt", dir), fmt.tprintf("%s/sub/link.js", d1)
 	testing.expect(t, tk_write(outside, "secret"))
 	lt_symlink(t, outside, sym)
 	_, _, ok_sym, why_sym := ledger_hash_path(d1)

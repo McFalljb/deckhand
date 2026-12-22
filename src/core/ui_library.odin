@@ -1,6 +1,6 @@
 package core
 
-// Independent history and repository scans per UI host. Its input owns every string: a Rescan,
+// Independent history and repository scans per view stream. Its input owns every string: a Rescan,
 // handoff or account change can replace the live stores while the worker runs.
 import "base:runtime"
 import "core:c"
@@ -421,28 +421,6 @@ library_json :: proc(cache: ^Ui_Library, s: ^State) -> (string, u64) {
 Search_Chats :: struct {
 	query: string `cmd:"red=len"`,
 	project_id, serial: u64,
-}
-
-Chat_Search_Timer :: struct {
-	cmd: Search_Chats,
-	at: time.Tick,
-}
-
-chat_search_delay :: proc(timer: ^Chat_Search_Timer, cmd := Search_Chats{}) {
-	delete(timer.cmd.query, runtime.heap_allocator())
-	timer^ = {cmd, time.tick_now()}
-	timer.cmd.query = strings.clone(strings.trim_space(cmd.query), runtime.heap_allocator())
-}
-
-chat_search_due :: proc(timer: ^Chat_Search_Timer) -> bool {
-	return timer.cmd.query != "" && time.tick_since(timer.at) >= 250 * time.Millisecond
-}
-
-chat_search_take :: proc(timer: ^Chat_Search_Timer) -> Search_Chats {
-	cmd := timer.cmd
-	cmd.query = strings.clone(cmd.query, context.temp_allocator)
-	chat_search_delay(timer)
-	return cmd
 }
 
 @(private)

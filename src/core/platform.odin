@@ -1,7 +1,7 @@
 package core
 
 // What commands may ask of the window/OS layer. State, commands and services
-// never call sokol or OS UI APIs; main.odin fills these in at startup (tests
+// never call window or OS UI APIs; src/coremain fills these in at startup (tests
 // leave them nil or set fakes). A headless core would provide its own.
 
 import "base:runtime"
@@ -33,7 +33,7 @@ Platform :: struct {
 	notify_rich:    proc(title, body: string, meta: Notify_Meta), // rich OS notification with grouping/action metadata (nil: falls back to notify_front/notify)
 	trash:          proc(path: string) -> bool, // moves path to the Trash; nil or false: not moved
 	activity:       proc(on: bool), // holds off App Nap while on (activity_hold: jobs, recent output); nil: nothing
-	// main thread: calls fire every `every` from the main run loop, outside sokol's callbacks, also
+	// main thread: calls fire every `every` from the main run loop, also
 	// while no frames run (hidden, minimised, App Nap); core_loop.odin decides what it does. nil:
 	// nothing (unit tests: frames, or the tests themselves, tick the core)
 	core_timer:     proc(every: time.Duration, fire: proc()),

@@ -116,13 +116,6 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 			testing.expectf(t, ok == (path == ui_web_root_id(wt)) && (!ok || args[key].(json.String) == json.String(wt)), "%s: only a listed handle", action)
 		}
 	}
-	args := make(json.Object, context.temp_allocator)
-	args["path"] = json.String(wt)
-	testing.expect_value(t, ui_worktree_copy_text(proj, args, web = false), wt)
-	args["branch"] = json.String("feature")
-	testing.expect_value(t, ui_worktree_copy_text(proj, args, web = false), "feature")
-	args["path"] = json.String(fake)
-	testing.expect_value(t, ui_worktree_copy_text(proj, args, web = false), "")
 	// the read check answers from the last scan: a file changed in a checkout (the counts stale)
 	// starts no scan, however often the page polls
 	if repo := wt_repo_for(proj, counts = false); repo != nil {

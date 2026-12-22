@@ -46,7 +46,6 @@ SERVICE_LOG_MAX :: 10 * 1024 * 1024 // then rotated: current.log, .1 and .2 (10 
 SERVICE_LOG_KEEP :: 2 // rotated files
 SERVICE_LOGS_DEFAULT :: 64 * 1024
 SERVICE_LOGS_MAX :: 256 * 1024
-SERVICE_TAIL_EVERY :: time.Second // the window's log drawer reads the log's end this often (ui_bridge_tail_tick)
 SERVICES_STOP_ALL_WAIT :: 12 * time.Second // Stop All, every service in parallel
 SERVICE_ROTATE_EVERY :: time.Minute
 SERVICE_FILE_EVERY :: 2 * time.Second // the spec file is read again this often (changed: review)

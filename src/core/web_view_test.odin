@@ -43,7 +43,7 @@ web_view_section :: proc(t: ^testing.T) {
 	testing.expect(t, "new" in o, "web.new present")
 	_, has_st := sec(out, fmt.tprintf("webst:%d", s.id))
 	testing.expect(t, has_st, "webst section present")
-	// Legacy pre-Lua projection sections are no longer emitted.
+	// Legacy projection sections are no longer emitted.
 	for dead in ([]string{"webtree", "webm", "webcl", "webbars", fmt.tprintf("webo:%d", s.id), fmt.tprintf("webp:%d", p.id)}) {
 		_, exists := sec(out, dead)
 		testing.expectf(t, !exists, "legacy section %q should not be emitted", dead)

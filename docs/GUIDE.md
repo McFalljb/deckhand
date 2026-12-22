@@ -609,18 +609,16 @@ moment." It is not kept for later; ⌘S still saves an open file. The window giv
 core answers for 15 seconds (a sleep of the Mac doesn't count) or six tries in a minute fail: then it
 says "Deckhand lost its background core", with the reason, how the connection ended, and where
 its log is; files with unsaved changes stay open so you can save them. If it keeps crashing (or never
-comes up), the window offers **Use Previous Core** (the one from before the last update) or **Run
-Sessions in Deckhand Itself**. The palette's **Use previous core** does the first at any time;
+comes up), the window offers **Use Previous Core** (the one from before the last update) . The palette's **Use previous core** does the first at any time;
 that choice holds until you install another version.
 
-**Settings that change this** (both on by default, both in Settings › Sessions & files and the
-palette, and only you can change them):
+**Settings that change this** (in Settings › Sessions & files and the palette; only you can change
+them):
 
-- **Keep sessions running when Deckhand quits**:
+- **Keep sessions running when Deckhand quits** (on by default):
   tabs' programs run in the session holder. Off, they stop whenever Deckhand Core stops.
-- **Run sessions in a background core** (applies at the next launch): off, Deckhand runs as one program again, and ⌘Q asks while sessions run (Keep
-  sessions still keeps them in the holder). It takes effect once Deckhand Core has stopped (**Quit
-  Deckhand and Stop All Sessions…**).
+- **Run sessions in a background core** has no effect any more: sessions always run there, and the
+  switch is on again at the next launch.
 
 **Sessions with no tab.** Sessions the holder keeps that no tab comes back for (you started with
 `--fresh`, or the saved workspace couldn't be read) are never stopped behind your back: they keep
@@ -1111,7 +1109,7 @@ WORKING  3 ───────────────────────
   shortcuts, ⌥⌘`) go there, and the deck goes. The window's title is "Deckhand" and the Open
   section has no current row while it shows. If ⌘Q closes only the window while the deck
   shows (the default), the window comes back to the deck; if Deckhand Core stops too (**Quit
-  Deckhand and Stop All Sessions…**, ⌘Q with the background core off, a restart of the Mac),
+  Deckhand and Stop All Sessions…**, a restart of the Mac),
   Deckhand opens next time on the session you were in.
 - Every card is 288 px wide, as many columns as fit, never stretched (one column: up to 360 px);
   the grid scrolls when it is taller than the window. Use **New…** at the top to start work. With nothing open
@@ -2727,8 +2725,8 @@ templates and defaults; **Tool library** for skills and Crew; **Machines** for W
 access and mods. The search box on top searches every setting by its label and section
 names and jumps straight to matching sections. **Instructions** edits the file in the same editor
 as an editor tab (one document, never a second copy), in Settings’ place: **‹ Instructions**
-goes back and **Return to _where you were_** (**Done** on a phone) closes Settings; **Edit UI** is the [component
-explorer](#lua-ui-components-and-edit-ui). On a phone, Settings is a section list, then one
+goes back and **Return to _where you were_** (**Done** on a phone) closes Settings; **Edit UI** is the [kit
+gallery](#change-the-window). On a phone, Settings is a section list, then one
 section's controls. The sections below describe each setting where it lives.
 
 Under **Job defaults**, **Pause all schedules** prevents future starts without stopping a
@@ -2749,7 +2747,7 @@ deletes, and **Free** lets interactive Atlas auto-run reversible library and wor
 deletions cannot be undone—with unlimited daily memory writes, direct active skills, and undo
 breakers off (live peer concurrency caps remain 16 per owner / 32 global). Even in Free mode,
 Deckhand keeps Trust-Root settings strictly Mac-only—agents can never change permissions, add SSH
-machines/browsers/accounts, weaken sandbox flags, approve Lua mods, or self-update, and unattended
+machines/browsers/accounts, weaken sandbox flags, approve mods, or self-update, and unattended
 job runs never auto-run permanent deletes. If legacy per-area dial overrides differ from the
 selected level, Safety discloses the active per-area values (and offers **Apply `<Level>`
 uniformly** on this Mac to normalize all three dials). Expand **Fine-grained confirmation
@@ -2932,7 +2930,7 @@ in an editor tab.
 
 ### Appearance
 
-Study 06, Ghostty, Graphite and Warm each have light and dark palettes. The phone's
+Every look has a light and a dark palette. The phone's
 session header, Inspector and terminal keys follow the chosen look too. A focus ring marks
 the keyboard target; a filled row or underlined tab marks the selection. Opening a dialog
 does not show a ring or tooltip. Use Tab or arrow keys to move focus and see tips. Focus or hover
@@ -2945,10 +2943,10 @@ A reconnect notice uses its own row above the last view. Controls in that view a
 until the connection returns. If the host terminal is wider than the phone, swipe sideways
 to read the rest of a line. Vertical swipes still scroll the terminal history.
 
-New installations start with the **Study 06** look and **Dark** appearance.
+New installations start with the **Deckhand Signature** look and **Dark** appearance.
 
 - **Appearance**: System (follows macOS), Light or Dark.
-- **Look**: Study 06, Graphite, Warm or Ghostty. The window, the terminals and the editor follow
+- **Look**: Deckhand Signature, Standard, Warm or Ghostty. The window, the terminals and the editor follow
   the look, so pi blends in.
 - **Text size**: Small, Medium, Default or Large, for the sidebar, tabs, menus, popovers and
   panels (body and secondary text: 12/11, 13/11, 14/12, 15/13 pt). Terminals and the editor
@@ -3266,7 +3264,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   rather than falling back to global). Static active exports under `<data_dir>/harness-skills/` skip
   invalid-scope and project/model-scoped skills (which are delivered at runtime via `memory_recall`)
   and export harness-scoped skills only to matching harnesses. Tracked memory notes, skills,
-  prompts, and Lua mods are recorded in
+  prompts, and mods are recorded in
   Deckhand's shared provenance ledger (`<data_dir>/ledger.json`, plain `0600` atomic JSON like
   `workspace.json` for provenance and out-of-band edit detection across restarts — not a defense
   against a malicious same-user process — with `0600` single-file undo backups under
@@ -3500,8 +3498,8 @@ holder ends every session Deckhand runs on that machine.
 
 Open **Settings › Sessions & files** for these controls:
 
-- **Keep sessions running when Deckhand quits** and **Run sessions in a background core** (both
-  on by default): see [How Deckhand runs](#how-deckhand-runs).
+- **Keep sessions running when Deckhand quits** (on by default) and **Run sessions in a background
+  core** (always on): see [How Deckhand runs](#how-deckhand-runs).
 - **Tidy project list** (on by default): hide temp folders, nest subfolders and group
   sibling folders (see [A tidy project list](#a-tidy-project-list)).
 - **Chats**: **Chats folder…** (see
@@ -3562,10 +3560,10 @@ project’s `AGENTS.md` or `CLAUDE.md`. Use **Activity & Audit** to restore an a
 
 ### Extensions & mods
 
-Click **Mods** in the Bridge (palette: **Show mods**) to see and manage your Lua mods on
+Click **Mods** in the Bridge (palette: **Show mods**) to see and manage your mods on
 [the Mods page](#the-mods-page). **Settings › Safety › Mods** keeps the switches for all of them.
 
-The **Lua mods enabled** and **Mods may hide rows** switches, then **Check mods** (each mod's files
+The **Mods enabled** and **Mods may hide rows** switches, then **Check mods** (each mod's files
 against what you approved), **Reload all** and **Restart without mods**. **Restart without
 mods** asks first, right under the button: it pauses every mod and stops its host; **Resume
 mods** takes its place until you run them again. Below them, the number of mods and how many need
@@ -3574,8 +3572,8 @@ you, and **Open Mods page →**. A mod that may run commands
 **Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
 setting (Free too). The version you approved keeps running until Deckhand restarts; after a
 restart the mod waits until you approve (or reject) the pending version, and never runs it
-unapproved. Your own local mods load as today. A mod's `ui/` files (`ui/**.lua`, the panels it
-adds to the window's Lua UI) are part of the version you approve: adding or editing one after the
+unapproved. Your own local mods load as today. A mod's `ui/` files (`ui/**/*.js`, the panes it
+adds to the window) are part of the version you approve: adding or editing one after the
 approval is drift (**Check mods** shows it), and the window shows none of that mod's UI until you
 approve the new version. A button in a mod's UI never acts as you: it asks the mod to act under
 the permissions you approved for it, and anything those do not cover is refused.
@@ -3592,9 +3590,8 @@ first, and if you saved the mod since the agent read it, its edit is a conflict 
 written. Undo never approves more permissions than the mod has now: such a version waits for your
 approval. An agent is one Claude or Codex account; tabs on the default account get access only in
 the projects you name. A Strict Safety Dial makes agents only propose there, whatever access they
-have. **This session** access ends when Deckhand's core stops: with sessions in a background
-core (the default), closing or reopening the window does not end it, and an update restarts the
-core, so it ends then; with **Run sessions in a background core** off, quitting Deckhand ends it.
+have. **This session** access ends when Deckhand's core stops: closing or reopening the window does not end it, and an update
+restarts the core, so it ends then.
 The window's list shows each grant as the core keeps it, and if you fix or remove an unreadable
 `grants.json` (or edit it), Deckhand reads it again without a restart.
 **Last use: Not reported** means no reliable date was supplied for a grant.
@@ -3629,13 +3626,13 @@ while [Restart without mods](#extensions--mods) holds every mod (**Resume** in t
 top). A mod needs you when it needs approval, has a new version waiting (even one you turned off),
 changed outside Deckhand, was quarantined or has an error; the dot beside **Mods** in the Bridge
 counts those, the same cards **Needs you** shows, and says how many in words (**1 mod needs
-you**). When Lua mods are off, the page says so with **Turn on…** (Settings › Safety › Mods). With
+you**). When mods are off, the page says so with **Turn on…** (Settings › Safety › Mods). With
 no mods, **Ask Atlas to make one** opens Atlas's chat.
 
 The switch on a card is on while the mod runs (**On**, **Changed outside Deckhand**). It turns
 the mod off (`mod_disable`), or on again a mod you turned off or that was quarantined
 (`mod_approve` with the hash of the version you approved, never a waiting one's: only at this
-Mac). It is off and cannot be turned on while Lua mods are off or paused, or when the mod's own
+Mac). It is off and cannot be turned on while mods are off or paused, or when the mod's own
 `mod.toml` says `enabled = false` (the card says so). A mod with a version waiting for your
 approval, or none approved yet, shows **Review…** instead: it opens the details, where that
 version is approved. Clicking anywhere else on a card, its status and lines included, opens it. The **⋯** on a card has
@@ -3827,7 +3824,7 @@ when the build session finishes").
   front: if Atlas never started since Deckhand opened, that starts it (nothing is sent to it).
   Atlas has no IDE, so nothing opened in it is kept there; a workspace saved by an older Deckhand
   with Atlas files in its IDE brings them back in this strip.
-- **Files opened from Atlas**: clicking `USER.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
+- **Files opened from Atlas**: clicking `USER.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `worker/main.js`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
@@ -3948,7 +3945,7 @@ For the profile commands, see [PROTOCOL.md](PROTOCOL.md) (`subagent_profiles_get
 
 #### Mods (in Settings)
 
-Open **Settings → Safety → Mods** to [pause or reload all Lua mods](#extensions--mods); review,
+Open **Settings → Safety → Mods** to [pause or reload all mods](#extensions--mods); review,
 turn on or off and approve each one on [the Mods page](#the-mods-page) (**Open Mods page →**).
 Only the local Mac can **Approve** or **Enable** a mod, and approval applies to the reviewed
 hash. **Mods may hide rows** is off by default. For harness changes, use
@@ -4715,7 +4712,7 @@ Only stable choices are remembered between runs, not tab numbers, typed paths or
 What you change often is one step away in the View menu and the palette:
 
 - **Appearance**: System (follows macOS), Light or Dark.
-- **Look**: Study 06, Graphite, Warm or Ghostty, each dark and light. The window, the terminals
+- **Look**: Deckhand Signature, Standard, Warm or Ghostty, each dark and light. The window, the terminals
   and the editor follow the look, so pi blends in.
 - **Text size**: Small, Medium, Default or Large (see [Settings › Appearance](#appearance)).
 - **Rescan sessions**, **Reload all pi tabs** and **Restart all Claude tabs** (see
@@ -4857,10 +4854,11 @@ A folder opened without adding a project stays at the Mac.
 A brief disconnect (under 60 seconds) keeps your forms and drafts if no other browser
 takes over. Unpairing removes the device’s view and drafts.
 
-A browser draws the same Lua interface as the window ([The window](#the-window)), composed by the
-core: the Bridge and the session list, the work column (Session · IDE · Jobs · Tools · Settings), the
+A browser has an interface of its own over the same state as the window ([The window](#the-window)):
+the Bridge and the session list, the work column (Session · IDE · Jobs · Tools · Settings), the
 Inspector with Crew, Atlas's Control Center with its Ship's Log, Settings, Dry Docks and the
-dialogs. Your own Lua components and approved mods' show there too.
+dialogs, in the look you chose. Your own [panels](#change-the-window) and mods' panes show in the
+window only.
 
 **What a paired browser sees.** A browser you pair acts as you. It can see host paths,
 project names and terminal output, even if a list shows only the last part of a path.
@@ -5314,45 +5312,30 @@ it is stopped once. No sessions are lost.
 
 ### Diagnose a slow window
 
-Repeat the slow action, then allow about ten seconds for the next performance summary.
-Run `deckhand diagnostics` in Terminal. If the command isn't on your path, use:
+`deckhand diagnostics` in Terminal ranks the slowest operations recorded on this Mac. If the command
+isn't on your path, use:
 
 ```sh
 /Applications/Deckhand.app/Contents/MacOS/deckhand-cli diagnostics
 ```
 
-The report works even when the core is offline. It reads `run/diagnostics.log` and its previous
-copy (`.1`) on this Mac. **No local diagnostics yet** means no usable entries were found.
-Open Deckhand, reproduce the delay and try again.
-
-Start with the slowest operation. Rows are ranked by worst elapsed time. Errors and warnings
-are grouped by category, component and source where known.
-
-`InputToCommit` measures a key or click requesting a redraw until the next GPU submission, not
-physical display time. `Frame` includes `ViewSync` (including `ControlPlane` and `Compose`),
-`Layout` and `Paint`; don’t add overlapping rows. CPU time is for the window thread. RSS and
-bundled Lua memory are observed sizes; `+RSS` and `+Lua` are the largest observed increases
-across a call, not all allocations. Performance totals flush about every ten seconds and on normal
-quit. Issues such as a Lua memory refusal or a lost core link log immediately. The two private
-files are capped at 1 MiB each. Diagnostics never send data off the Mac or record prompts,
-command arguments, document contents or raw error messages.
+It reads `run/diagnostics.log` and its previous copy (`.1`), also when the core is offline. The
+window does not write that log since Deckhand 2.0, so the report covers what an older version
+recorded; **No local diagnostics yet** means there is nothing. Diagnostics never send data off the
+Mac or record prompts, command arguments, document contents or raw error messages.
 
 ### Find logs and recover the window
 
 **Where are the logs?** `commands.log` in the data dir (every command and its result), and
 `run/core.log` and `run/holder.log` (what Deckhand Core and the session holder print).
-`run/window.log` is the window's own: each time its link to the core ended and why, each
-reconnect and its result, a give-up's full reason, another machine or a browser taking the
-sessions, and the file watcher's failures. It is kept under 1 MB (the one before is
-`window.log.1`), and key-, token- and password-shaped text in it is redacted. When a window, a
+When a window, a
 browser or another machine's link to the core ends, `core.log` says which one (its pid, or a
 browser's name and device), whether the core or the other side closed it, and why. A pi
 session's own logs are pi's.
 
 **Deckhand says it can't start its background core.** The message says why. **Use Previous Core**
-goes back to the core from before the last update; **Run Sessions in Deckhand Itself** turns off
-[Run sessions in a background core](#how-deckhand-runs) so Deckhand runs as one program. `run/core.log`
-has the details.
+goes back to the core from before the last update ([How Deckhand runs](#how-deckhand-runs)).
+`run/core.log` has the details.
 
 **Deckhand says another process holds `core.lock` or `instance.lock`.** The message names the
 process (its pid and program). When it is a Deckhand process left over after its app quit (an
@@ -5366,8 +5349,8 @@ column's width, double-click its edge.
 
 ## All shortcuts
 
-Deckhand has a macOS **menu bar**, built from the same action table (`src/actions.odin`,
-`src/menubar.odin`) as the palette (⌘K) and the shortcuts sheet (⌘/), so the three always agree.
+Deckhand has a macOS **menu bar**, built from the same action table
+(`window/crates/deckhand-kit/src/actions.rs`, `window/src/menubar.rs`) as the palette (⌘K) and the shortcuts sheet (⌘/), so the three always agree.
 Items that do not apply right now are greyed out (Save without unsaved changes, Close tab on the
 pi tab), and switches show a checkmark (the columns, Atlas, the appearance and the look).
 
@@ -5384,10 +5367,11 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Check for Updates… |  | checks now, whatever the setting ([Updates](#updates)) |
 | Settings… | ⌘, | the Settings page (again: back to the session) |
 | Set up Deckhand… |  | the first-run sheet: coding agents, main folder, chats (see [the first run](#the-first-run)) |
-| Edit UI… |  | the interface's Lua components: who provides each, their status and errors ([Lua UI components and Edit UI](#lua-ui-components-and-edit-ui)) |
+| Edit UI… |  | the kit gallery: every control the window's panels are made of ([Change the window](#change-the-window)) |
 | Hide Deckhand | ⌘H | |
-| Hide others | ⌥⌘H | Show all brings them back |
-| Quit Deckhand | ⌘Q | closes the window; sessions keep running in Deckhand Core (with the background core off: asks while sessions run) |
+| Hide Others | ⌥⌘H | |
+| Show All |  | brings them back |
+| Quit Deckhand | ⌘Q | closes the window; sessions keep running in Deckhand Core |
 | Quit Deckhand and Stop All Sessions… |  | stops Deckhand Core and every session, kept ones too (asks) |
 
 **File**
@@ -5400,7 +5384,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | New shell tab | ⌘T | |
 | New Claude tab | ⌥⌘T | Claude Code in the session on screen |
 | New browser tab |  | a blank page, its address field ready |
-| Add project… |  | |
+| New Workspace… |  | adds a project (the palette: **Add project…**) |
 | New Dry Dock… |  | **Create Dry Dock**: one session with folders from several places ([Dry Docks](#dry-docks)) |
 | Add a machine… |  | the add field in Settings › Machines; with Machines over SSH off, its row there, to turn it on |
 | Open file… | ⌘P | the current project's files |
@@ -5418,7 +5402,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Cut | ⌘X | a text field or the editor |
 | Copy | ⌘C | a text field, the editor or the terminal's selection |
 | Paste | ⌘V | a text field, the editor or the terminal |
-| Select all | ⌘A | a text field or the editor |
+| Select All | ⌘A | a text field or the editor |
 | Select all occurrences | ⇧⌘L | select every occurrence of the selection or word in the active editor |
 | Find… | ⌘F | Find in file, in the editor |
 | Find and replace… | ⌥⌘F | |
@@ -5427,7 +5411,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Find in terminal | ⌘F | the terminal or agent tab on screen: the scrollback find bar |
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
-| Search in project… | ⇧⌘F | find text in project files |
+| Project Search… | ⇧⌘F | find text in project files (the palette: **Search in project…**) |
 | Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | in a browser tab: its address field |
 | Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
@@ -5440,7 +5424,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 
 | Menu item | Shortcut | Notes |
 |---|---|---|
-| Toggle left column | ⌘B | |
+| Toggle Sidebar | ⌘B | the left column |
 | Sessions |  | the Session work area |
 | Attention view | ⌥⌘. | group open sessions across machines by what needs you, or return to All ([The Attention view](#what-needs-you-everywhere)) |
 | Deck view | ⇧⌘\ | the centre as a grid of cards, one per open session on every machine, or back to the session ([The Deck view](#what-needs-you-everywhere)) |
@@ -5448,19 +5432,19 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Jobs |  | the project's Jobs mode |
 | Fleet |  | every agent and subagent running, across sessions and machines |
 | Show changes |  | the Changes tab of the session's checkout |
-| Toggle right panels | ⌥⌘B | the right column |
-| Command palette | ⌘K | Search or run a command (the palette) |
+| Toggle Inspector | ⌥⌘B | the right column |
+| Command Palette | ⌘K | Search or run a command (the palette) |
 | Notifications |  | the bell's list |
 | Toggle Atlas | ⌘J | |
 | Markdown preview | ⇧⌘V | a `.md` file as a document, or back to its source (Markdown tabs) |
-| Appearance ▸ System, Light, Dark |  | |
-| Look ▸ Study 06, Graphite, Warm, Ghostty |  | |
+| Mode ▸ Desk, IDE, Jobs, Atlas, Mods |  | the same pages as the Bridge |
+| Themes ▸ Deckhand Signature, Standard, Warm, Ghostty; System, Light, Dark |  | the look, and its dark or light side |
 | Reduce motion |  | |
 | Dim inactive panes |  | split panes: the ones without the keyboard dim slightly (on by default) |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text (9–28 pt; remembered) |
 | Zoom page in, Zoom page out, Page actual size | ⌘+, ⌘−, ⌘0 with a browser tab on screen | the page's zoom |
 | Developer tools |  | DevTools for the browser tab on screen |
-| Enter full screen | ⌃⌘F | |
+| Toggle Full Screen | ⌃⌘F | |
 
 **Window**
 
@@ -5469,7 +5453,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Minimize | ⌘M | |
 | Zoom |  | |
 | Next tab, Previous tab | ⇧⌘], ⇧⌘[ | round the tabs of the pane with the keyboard |
-| Tab 1, Tab 2, Tab 3, Tab 4, Tab 5, Tab 6, Tab 7, Tab 8, Tab 9 | ⌘1, ⌘2, ⌘3, ⌘4, ⌘5, ⌘6, ⌘7, ⌘8, ⌘9 (⌘1–⌘9) | the pane with the keyboard's tabs; in the palette: run its rows |
+| Go to Tab ▸ Tab 1, Tab 2, Tab 3, Tab 4, Tab 5, Tab 6, Tab 7, Tab 8, Tab 9 | ⌘1, ⌘2, ⌘3, ⌘4, ⌘5, ⌘6, ⌘7, ⌘8, ⌘9 (⌘1–⌘9) | the pane with the keyboard's tabs; in the palette: run its rows |
 | Split pane right, Split pane down | ⌘D, ⇧⌘D | a new shell in the new pane |
 | Close pane (its tabs stay) | ⇧⌘W | its tabs join the pane next to it |
 | Even out panes |  | every pane gets equal room |
@@ -5482,7 +5466,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Go to open session 1–6 | ⌥⌘1–⌥⌘6 | the Open section's rows |
 | Mark as unread, Mark all sessions as read | ⇧⌘U, ⌥⇧⌘U | the tab (or session) on screen, on its machine; every open session on this Mac and every online machine |
 | Peek at next needing you | ⌃⌥⌘A | open Fleet without switching sessions |
-| Bring all to front |  | |
+| Bring All to Front |  | |
 
 **Help**
 
@@ -5490,6 +5474,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 |---|---|---|
 | Deckhand user guide |  | this guide, in a Markdown tab (Atlas's copy in the data dir) |
 | Keyboard shortcuts | ⌘/ | the shortcuts sheet (in an editor: toggle comment) |
+| Emergency UI Reset (⌃⌥⇧Esc) | ⌃⌥⇧Esc | back to the shipped layout and shortcuts, when a change to them left the window unusable ([Change the window](#change-the-window)) |
 
 **Terminal**
 
@@ -5657,7 +5642,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Refresh shell environment |  | ask your login shell for its environment again (started from the Dock or Finder); new tabs use it, open tabs keep theirs |
 | Tidy project list |  | on or off: see [A tidy project list](#a-tidy-project-list) |
 | Keep sessions running when Deckhand quits |  | on by default: on or off (Settings › Sessions & files) |
-| Run sessions in a background core |  | on by default: on or off (Settings › Sessions & files) |
+| Run sessions in a background core |  | no effect any more: they always do ([How Deckhand runs](#how-deckhand-runs)) |
 | Machines over SSH |  | on by default: on or off; see [Settings › Machines](#machines) |
 | Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
@@ -5701,7 +5686,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Project tools, Project settings |  | the current project’s tools or session defaults and tools |
 | Tool library |  | View → Tool library opens shared definitions and project assignments |
 | Fleet |  | every agent and subagent running |
-| Edit UI… |  | the interface's Lua components ([Edit UI](#lua-ui-components-and-edit-ui)) |
+| Edit UI… |  | the kit gallery ([Change the window](#change-the-window)) |
 | New Dry Dock… |  | Create Dry Dock ([Dry Docks](#dry-docks)) |
 | Collapse all folders, Refresh files, Hide ignored files |  | the Files tab's project files |
 | Reveal active file in Files |  | open Files at the current editor’s file |
@@ -5730,8 +5715,7 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
 
 - **What a mod is:** a folder `<data dir>/mods/<id>/` with `mod.toml`, and any of: `worker/main.js`,
   JavaScript that runs without a window; `ui/main.js` and other `ui/**/*.js` files, for Deckhand's
-  window; and panes in `mod.toml`. (A mod may still have a Lua `init.lua` instead of a worker, not
-  both.) The version you approve is all of these files: a change to any of them on disk stops the
+  window; and panes in `mod.toml`. The version you approve is all of these files: a change to any of them on disk stops the
   mod's window parts at once and asks again, and the worker goes on running what you approved.
 - **What a worker can do:** the JavaScript language and `deck.*`, nothing else: no files, no
   network, no `import`, no `eval`. `deck.on(event, handler)` and `deck.action(name, handler)` (while
@@ -5763,8 +5747,7 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   with no list of allowed programs: approving it is trusting it. `await deck.exec("git",
   ["fetch"], {cwd, stdin, env, timeout_s})` runs the program directly and `deck.exec("git fetch |
   tail -1", {…})` a line through your login shell (`mod_exec`), in `cwd` (default: your home folder)
-  with the PATH jobs use plus the mod's `env`. (In a Lua mod: `deck.exec({argv = {...}} or
-  {cmd = "..."}, function(done) ... end)`.) The promise resolves when
+  with the PATH jobs use plus the mod's `env`. The promise resolves when
   the command ends, whatever its exit code, with `code`, `signal`, `timed_out`, `cancelled`, `truncated`, `stdout`,
   `stderr` and `duration_ms` (the `mod.exec.done` event, which only that mod receives; it needs no
   `read_state`); `mod_exec_status` and `mod_exec_cancel` look at or stop one. The wait
@@ -5793,33 +5776,29 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   a card or opens details (`set_page_detail`), Deckhand writes what the card says a click does,
   and the browser tab it opens says which mod opened it.
 
-### Lua UI components and Edit UI
+### Change the window
 
-Mods and you can change the interface itself with Lua UI components: extend a slot with a new
-component, override a stock one (`<data_dir>/ui/overrides/<component id>.lua`) or replace it
-(`deck.ui.replace`), and add themes. A mod's components live in `<data_dir>/mods/<id>/ui/`.
-**Edit UI** lists every component, who provides it and its status (Bundled, Modified, Added,
-Conflict, Error). Filter by component or provider, then expand the component name for
-**Open source**, **Edit copy** and restore actions. Every bundled component can be copied with
-**Edit copy** to `<data_dir>/ui/overrides/<component id>.lua` and hot-reloaded live as a local
-user override with full local-UI permissions (native controls and window actions, privileged views
-and props). Keep the first comment in your copy so Edit UI can flag it as **Outdated** if the
-bundled source changes. Your edits are never overwritten. Deckhand runs bundled components
-(`VM_BUNDLED`), your local overrides and components (`VM_USER`) and third-party mods
-(`VM_UNTRUSTED`) in three separate Lua VMs: local bundled and user VMs grow their Lua memory
-budget on demand for large workspaces, from 32 MiB up to 256 MiB, while third-party mods stay
-strictly sandboxed within their own fixed 32 MiB limit (and paired browsers enforce their own
-narrow client authority). Both the user and mod VMs keep the Lua string-pattern guard active so an
-accidental catastrophic-backtracking pattern fails cleanly with a diagnostic and falls back to the
-bundled component instead of hanging the window; repeated failures drop into safe mode. **Reload UI** reloads all components. **Kit gallery**, beside
-it, shows every `ui.kit` helper (buttons, fields, rows, status pills, tables and the rest) in its
-states, and the type sizes, in the look in use: a reference for building components. Its controls
-are a demo and run nothing; **‹ Components** goes back to the list. When two mods replace the same component,
-neither applies until you pick one in its **Conflict Chooser** (or **Restore default**). A file
-with an error, or written for another UI API revision, is left out with its exact error, file and
-line, the stock component stands in, and the file itself is never changed. From a browser, the
-actions on this Mac's files are off ("At your Mac"). The reference is
-[UI-API.md](UI-API.md); the examples are in [`examples/mods`](../examples/mods/).
+The window's looks, shortcuts, layout and panels are files, and yours win over Deckhand's. Put them
+in `ui` in the data dir (`~/Library/Application Support/Deckhand/ui/`):
+
+- `themes/<name>.json`: a look, dark and light, in place of Deckhand's of that name (`deckhand`,
+  `standard`, `warm` or `ghostty`).
+- `keys.json`: shortcuts by action, such as `{"palette": "cmd-k", "usage_page": null}`.
+- `layouts/main.json`: where the sidebar, the work column, the Inspector and the rest are.
+- `panels/<name>/`: a panel in JavaScript, new or in place of one of Deckhand's.
+
+Save a file and the window has it at once. When a file is wrong, the window keeps what it had and
+writes why beside it, as `<name>.error`. `deckhand check` reads every file and says what is wrong;
+`deckhand shot out.png` draws the window to a picture. If a change leaves nothing to see or press,
+**⌃⌥⇧Esc** goes back to the shipped layout and shortcuts until the next save.
+
+You can ask an agent to do it: Deckhand keeps an `AGENTS.md` in that folder that explains the files,
+beside the types of everything a panel can use. **Edit UI…** in the palette opens the kit gallery,
+every control in its states and in the look in use. A mod can add panes too (`[[panes]]`, above),
+in a runtime of its own and without your permissions. Deckhand draws approvals, confirmations and
+the labels that say where something comes from itself, above every panel and mod: none can cover or
+answer them. The reference is [UI-API.md](UI-API.md); the examples are in
+[`examples/mods`](../examples/mods/).
 
 ## Peer messaging
 

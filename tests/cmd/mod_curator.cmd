@@ -9,12 +9,12 @@ files -data/ledger* -data/harness-* -data/mods/*/*
 # -- 3 agent mods, each updated: 6 changes with backups; under Strict (>= 5 & > 30%), 2 reverted
 # is 2/6 (33%), not 2/8: paused
 as control
-> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
-> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
-> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
+> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "2"}
+> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "2"}
+> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "1"}
+> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "worker_js": "2"}
 as ui
 > {"type":"set_permission_level","level":"strict"}
 > {"type":"mod_revert","id":"dil_mod_0"}

@@ -11,7 +11,7 @@ package core
 // ui_control_plane_rev moves after every successful command that changes one of those stores
 // (ui_control_plane_note, from run_command), and when what Atlas's lists and the jobs show moves
 // on its own (a new proposal or memory sync: atlas_live_state_sync; a job's rows or its run going
-// now: Jobs_Sync, Jobs_Tick), so the UI host supervisor sends the views again even though
+// now: Jobs_Sync, Jobs_Tick), so the view streams send the views again even though
 // state.version did not move. Each control-plane part has its own key and arena (Ui_Cp_Cache):
 // a part is read again only when an input it actually reads moved (its own fsnap_part_moved,
 // ui_control_plane_part_rev[part], ui_control_plane_input_rev[part], and only the focus/settings/
@@ -20,6 +20,8 @@ package core
 // The snapshot holds what the stores hold, paths included: ui_view.odin's whitelist decides what
 // a scope sees (never a path for a browser or a hub, never an account hash, never a flag).
 
+import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
 import "core:mem"
@@ -1120,7 +1122,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	cp.undo_change, cp.undo_area, cp.undo_project = ui_control_plane_undo.change_id, ui_control_plane_undo.area, ui_control_plane_undo.project_id
 	cp.focus_project, cp.project, cp.workspace, cp.has_project, cp.harness = project, hp.project, hp.workspace, hp.has_project, harness
 
-	cat := ui_cp_gather_catalog(eff_project, workspace, has_project, harness, ui_supervisor_wants_assignments())
+	cat := ui_cp_gather_catalog(eff_project, workspace, has_project, harness, ui_cp_wants_assignments())
 	ins := ui_cp_gather_instructions(workspace, has_project)
 
 	// Merge catalog tool counts and instruction modes into a fresh slice (never mutate hp.harnesses).
@@ -1465,7 +1467,7 @@ ui_cp_gather_catalog :: proc(project: u64, workspace: string, has_project: bool,
 // Compatibility wrapper for direct callers/tests that populate an uncached Ui_Control_Plane.
 @(private = "package")
 ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
-	cat := ui_cp_gather_catalog(cp.project, cp.workspace, cp.has_project, cp.harness, ui_supervisor_wants_assignments())
+	cat := ui_cp_gather_catalog(cp.project, cp.workspace, cp.has_project, cp.harness, ui_cp_wants_assignments())
 	cp.tools, cp.assignments, cp.catalog_error = cat.tools, cat.assignments, cat.catalog_error
 	cp.managed_only_default, cp.managed_only_here, cp.managed_only_effective = cat.managed_only_default, cat.managed_only_here, cat.managed_only_effective
 	cp.workspaces, cp.compare, cp.templates, cp.links, cp.templates_error = cat.workspaces, cat.compare, cat.templates, cat.links, cat.templates_error
@@ -1571,7 +1573,7 @@ ui_cp_gather_atlas_ledger :: proc() -> (out: Ui_Cp_Atlas_Ledger_Part) {
 @(private = "package")
 ui_cp_gather_atlas_mods :: proc() -> (out: Ui_Cp_Atlas_Mods_Part) {
 	frame_io_part("atlas") // frame_io.odin
-	// the mods live in the core, which sends its list (ui_supervisor.odin); a window gathering its own
+	// the mods live in the core, which sends its list (the control_plane section); a window gathering its own
 	// (an older core) has none in its process
 	if replica_process do out.mods_error = "Update Deckhand's core to list its mods here"
 	else {
@@ -1587,7 +1589,7 @@ ui_cp_gather_atlas_proposals :: proc() -> (out: Ui_Cp_Atlas_Proposals_Part) {
 	out.notes_warning = agent_prompt_warning()
 	out.dismissed, _ = rejection_list_collect()
 	out.proposals, out.proposals_error = proposal_list_collect()
-	// Bridge is visible without Settings. Mirror atlas.lua's reviews using only
+	// Bridge is visible without Settings. Mirror the Atlas page's reviews using only
 	// managed records, never skills_inventory_collect's native discovery.
 	records, err := skills_list_records()
 	if err == "" && len(records) > 0 {
@@ -1769,3 +1771,512 @@ ui_cp_codex_mcp_parse :: proc(dst: ^[dynamic]Ui_Cp_Mcp, name, raw: string, path 
 		append(dst, Ui_Cp_Mcp{"codex", strings.clone(name, allocator), strings.clone(id, allocator), "", strings.clone(path, allocator)})
 	}
 }
+
+// ---- the live control plane: what every client's views show, gathered on demand ----
+
+Ui_Cp_Live :: struct {
+	cp:            Ui_Control_Plane, // assembled control plane (pointers live in cp_cache's per-part arenas)
+	cp_cache:      Ui_Cp_Cache, // independent per-part keys & arenas
+	cp_waiting:    bool, // at least one due part has not gathered whole yet: the last result stays
+	cp_gen:        u64, // moves when any part or undo changes (the control_plane section's key)
+	gathers:       int, // gathers run (tests: a window's frame runs none)
+	replica_moved: u64, // fsnap_moved() when replica_cp_fed last drew (for worktrees/Changes)
+}
+ui_cp_live: Ui_Cp_Live
+
+// The Settings section is the client's own. While Settings has focus it can switch
+// to the library without another command. A browser connection alone is not a view.
+ui_cp_wants_assignments :: proc() -> bool {
+	return settings_focus(state.focus_widget) || state.layout.left_tab == .Tools ||
+		state.layout.left_tab == .Inventory || state.layout.left_tab == .Project_Settings
+}
+
+// Whether any active view shows native third-party discovery (instructions, skills, Crew,
+// prompts, Codex plugins/MCP). Never true on .Sessions, .Files, .Jobs, or Atlas, even when
+// a browser client is connected.
+ui_cp_wants_discovery :: proc() -> bool {
+	return ui_cp_wants_assignments() || state.focus_widget == "setup"
+}
+
+// Whether any active view reads the heavy Settings / Tool Library inventory (skills,
+// subagent profiles, policies, harness overlays, plugins, MCP servers, models).
+// A browser client on .Sessions no longer forces Settings/native discovery.
+ui_cp_wants_settings :: proc() -> bool {
+	return ui_cp_wants_assignments() ||
+		state.focus_widget == "shortcuts" ||
+		state.focus_widget == "setup"
+}
+
+// The file snapshot (fsnap.odin) moved since the parts were gathered, or a part waits for it and
+// it is ready now: the window draws a frame for it (main.odin), the core's tick sends the views.
+// A gather that missed waits for the next snapshot (its misses woke the thread): never due on
+// every frame or tick meanwhile.
+ui_cp_snapshot_due :: proc() -> bool {
+	// a window fed by its core: its own snapshot answers only its worktrees and Changes (ui_window_view)
+	if replica_cp_fed do return fsnap_ready() && fsnap_moved() != ui_cp_live.replica_moved
+	project, harness := ui_control_plane_focus(&state)
+	keys := ui_cp_keys(project, harness, ui_cp_wants_assignments())
+	c := &ui_cp_live.cp_cache
+	stale := ui_cp_stale(keys, ui_cp_wants_settings())
+	if c.missed && !ui_cp_keys_moved_since_miss(c, keys, stale) do return false
+	// (never before this process's first gather: one that does not gather, a window fed by the
+	// core, would draw every frame)
+	return (ui_cp_live.cp_waiting || (ui_cp_live.cp.gathered && stale != {})) && fsnap_ready()
+}
+
+// The window's control plane for a frame, with what the window adds itself (its jobs, worktrees,
+// Changes): a separate core's as the state stream carried it (replica_cp), in process the core's
+// own gather. A separate core without FEATURE_CONTROL_PLANE (an older one: Use previous core, a
+// handover's predecessor) sends none: the window then gathers its own from its own snapshot, as
+// before (a fallback kept until a later clean-up; docs/plans/state-model.md).
+ui_window_view :: proc() -> (view: Ui_Control_Plane) {
+	frame_io_scope("the window's frame", strict = frame_io_strict || fsnap_on) // never the disk (#635; frame_io.odin)
+	fsnap_scope() // every file read here answers from the snapshot (fsnap.odin)
+	if replica_cp_fed {
+		view = replica_cp
+		ui_cp_live.replica_moved = fsnap_moved() // the snapshot its worktrees and Changes read (ui_cp_snapshot_due)
+		// a delta can bring another focus before the core's section for it (a reply flushed mid-drain):
+		// its parts show empty until the section is the focus's, never the last one's under its name
+		if p, h := ui_control_plane_focus(&state); p != replica_cp.focus_project || h != replica_cp.harness {
+			c := &replica_cp
+			view = {gathered = true, focus_project = p, harness = h, assignments = c.assignments, pi_extras = c.pi_extras, atlas = c.atlas, undo_change = c.undo_change, undo_area = c.undo_area, undo_project = c.undo_project}
+		}
+	} else do view = ui_cp_now()^
+	view.jobs = jobs_view()
+	frame_io_part("worktrees, changes")
+	root := uv_files_root(&state)
+	if root != "" do view.worktrees = wt_repo_for(root)
+	if t := active_tab(); t != nil do if changes, ok := t.kind.(Changes_Tab); ok {
+		view.changes = changes_repo(changes.root)
+		changes_ask(view.changes)
+	}
+	return
+}
+
+// ---- the control_plane section: the core's control plane, to its window ----
+
+FEATURE_CONTROL_PLANE :: "control_plane_v5" // the core sends a window link the control_plane section
+SECTION_CONTROL_PLANE :: "control_plane"
+
+// The window's (with a separate core): the core's control plane as the state stream last carried it
+// (state_read.odin: the replica's allocator, so freed as the replica's sections are), whether its
+// core sends one (its hello listed FEATURE_CONTROL_PLANE: client_core.odin), and whether the last
+// section was read (else the window gathers its own). In process the window reads the core's own
+// (ui_cp_now).
+replica_cp: Ui_Control_Plane
+replica_cp_offered: bool
+replica_cp_fed: bool
+
+// A window in another process is attached (never a hub's or a browser's link): what it shows is
+// gathered here, from the snapshot as the browser's is, and the link goes dirty when it moved, so
+// the section goes with this drain's delta. Between commands (inbox_drain), main thread.
+ui_cp_window_tick :: proc() {
+	if !window_link_window_apart() do return
+	gen := ui_cp_live.cp_gen
+	_ = ui_cp_now()
+	if ui_cp_live.cp_gen != gen do window_link_dirty()
+}
+
+@(private = "file")
+ui_cp_wire: struct {
+	gen:  u64, // ui_cp_live.cp_gen when encoded (ui_cp_free frees cp, not gen: the last text stays until the next gather)
+	text: string, // heap
+}
+
+// The control_plane section (state_wire.odin): the control plane as last gathered, in the stream's
+// encoding of its type (STATE_WIRE_SKIPS leaves out what the window adds itself). Encoded again only
+// when it moved.
+ui_cp_section :: proc() -> string {
+	if ui_cp_wire.text != "" && ui_cp_wire.gen == ui_cp_live.cp_gen do return ui_cp_wire.text
+	b := strings.builder_make(context.temp_allocator)
+	wire_write(&b, &ui_cp_live.cp, type_info_of(Ui_Control_Plane))
+	delete(ui_cp_wire.text, runtime.heap_allocator())
+	ui_cp_wire = {ui_cp_live.cp_gen, strings.clone(strings.to_string(b), runtime.heap_allocator())}
+	return ui_cp_wire.text
+}
+
+// Why a decoded control plane can't be shown ("" = it can): what a view indexes is in range.
+ui_cp_problem :: proc(cp: ^Ui_Control_Plane) -> string {
+	for &t in cp.tools do for p in t.projects do if p.ws < 0 || p.ws >= len(cp.workspaces) do return "a tool's workspace is out of range"
+	for &h in cp.harnesses do if len(h.account_dirs) > len(h.accounts) do return "an account folder has no label"
+	return ""
+}
+
+// The window reads the control_plane section v (state_read.odin; a: the replica's allocator):
+// null (or a state.full without it) is none; one it can't read is dropped, the rest of the message
+// still applies. Either way the window gathers its own until a section reads again.
+replica_cp_take :: proc(v: json.Value, a: runtime.Allocator) {
+	@(static) logged: bool
+	cp: Ui_Control_Plane
+	_, null := v.(json.Null)
+	ok := v != nil && !null
+	if ok {
+		why := wire_read(v, &cp, type_info_of(Ui_Control_Plane), a)
+		if why == "" do why = ui_cp_problem(&cp)
+		if why != "" {
+			if !logged do fmt.eprintln("Deckhand: the core's control plane did not read, the window gathers its own:", why)
+			logged = true
+			wire_free(&cp, type_info_of(Ui_Control_Plane), a)
+			ok = false
+		}
+	}
+	replica_cp_set(cp, a)
+	replica_cp_fed = ok
+}
+
+// The window takes the section's control plane (a: the replica's allocator).
+replica_cp_set :: proc(cp: Ui_Control_Plane, a: runtime.Allocator) {
+	wire_free(&replica_cp, type_info_of(Ui_Control_Plane), a)
+	replica_cp = cp
+	ui_tools_generation += 1 // the window's own numbering: another core's could repeat one
+	replica_cp.tools_generation = ui_tools_generation
+	ui_control_plane_rev += 1 // its views are projected again
+}
+
+@(private = "file")
+ui_cp_commit_slot :: proc(slot: ^Ui_Cp_Slot($K, $V), key: K, val: V, ok: bool) -> bool {
+	ui_cp_done(&slot.arenas, ok)
+	if ok {
+		slot.data = val
+		slot.key = key
+		slot.valid = true
+		slot.gen += 1
+		slot.rebuilds += 1
+	}
+	return ok
+}
+
+// The control plane's parts, each read again only when an input that part actually reads moved
+// (Ui_Cp_Keys / Ui_Cp_Cache: per-part fsnap movement, per-part revision, per-part in-memory input,
+// plus only the focus/settings/ledger/projects fields that part depends on). The heavy Settings
+// sub-parts only while a view shows them. Never on a timer, never on every State change. Each due
+// part gathers into its own independent double-buffered arena: whole (no miss) commits, or dropped
+// while its last whole arena stays.
+@(private = "package")
+ui_cp_now :: proc() -> ^Ui_Control_Plane {
+	frame_io_scope("the core's tick", strict = frame_io_strict || fsnap_on) // the window's frame too (ui_window_view); never the disk (#635)
+	fsnap_scope()
+	project, harness := ui_control_plane_focus(&state)
+	// Trigger on-demand background discovery ONLY while a view showing native discovery is open.
+	// Zero discovery I/O or active discovery watch roots on .Sessions, .Files, .Jobs, or Atlas.
+	if ui_cp_wants_discovery() {
+		ws := ""
+		if project != 0 {
+			if w, werr := catalog_workspace_key(project); werr == "" do ws = w
+		}
+		discovery_want(ws, view_driven = true)
+	} else {
+		discovery_note_closed()
+	}
+	assignments := ui_cp_wants_assignments()
+	wants_settings := ui_cp_wants_settings()
+	keys := ui_cp_keys(project, harness, assignments)
+	c := &ui_cp_live.cp_cache
+	stale := ui_cp_stale(keys, wants_settings)
+	ui_cp_live.cp_waiting = stale != {}
+
+	any_committed := false
+	non_atlas_committed := false
+	ran_models_refresh := false
+	if ui_cp_live.cp_waiting && ui_cp_snapshot_due() {
+		ui_cp_live.gathers += 1
+		eff_project: u64
+		workspace := ""
+		has_project := false
+		if project != 0 {
+			if ws, err := catalog_workspace_key(project); err == "" && ws != "" {
+				eff_project, workspace, has_project = project, ws, true
+			}
+		}
+		outer_temp := context.temp_allocator
+		missed_parts: Ui_Cp_Parts
+
+		if .Harnesses in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Harnesses_Part
+			next := ui_cp_next(&c.harnesses.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Harnesses)
+				ws := workspace != "" ? strings.clone(workspace, context.temp_allocator) : ""
+				val = ui_cp_gather_harnesses(project, eff_project, ws, has_project)
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.harnesses, keys.harnesses, val, next != nil && fsnap_misses() == m0) {
+				any_committed, non_atlas_committed = true, true
+			} else do missed_parts += {.Harnesses}
+		}
+		if .Catalog in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Catalog_Part
+			next := ui_cp_next(&c.catalog.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Catalog)
+				ws := workspace != "" ? strings.clone(workspace, context.temp_allocator) : ""
+				val = ui_cp_gather_catalog(eff_project, ws, has_project, harness, assignments)
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.catalog, keys.catalog, val, next != nil && fsnap_misses() == m0) {
+				any_committed, non_atlas_committed = true, true
+			} else do missed_parts += {.Catalog}
+		}
+		if .Instructions in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Instructions_Part
+			next := ui_cp_next(&c.instructions.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Instructions)
+				ws := workspace != "" ? strings.clone(workspace, context.temp_allocator) : ""
+				val = ui_cp_gather_instructions(ws, has_project)
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.instructions, keys.instructions, val, next != nil && fsnap_misses() == m0) {
+				any_committed, non_atlas_committed = true, true
+			} else do missed_parts += {.Instructions}
+		}
+		if .Grants in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Grants_Part
+			next := ui_cp_next(&c.grants.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Grants)
+				val = ui_cp_gather_grants()
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.grants, keys.grants, val, next != nil && fsnap_misses() == m0) {
+				any_committed, non_atlas_committed = true, true
+			} else do missed_parts += {.Grants}
+		}
+		if .Settings_Models in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Settings_Models_Part
+			next := ui_cp_next(&c.settings_models.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Settings_Models)
+				if settings_focus(state.focus_widget) || state.focus_widget == "setup" do ran_models_refresh = true
+				val = ui_cp_gather_settings_models()
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.settings_models, keys.settings_models, val, next != nil && fsnap_misses() == m0) {
+				any_committed, non_atlas_committed = true, true
+			} else do missed_parts += {.Settings_Models}
+		}
+		if .Settings_Skills in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Settings_Skills_Part
+			next := ui_cp_next(&c.settings_skills.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Settings_Skills)
+				val = ui_cp_gather_settings_skills(project)
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.settings_skills, keys.settings_skills, val, next != nil && fsnap_misses() == m0) {
+				any_committed, non_atlas_committed = true, true
+			} else do missed_parts += {.Settings_Skills}
+		}
+		if .Settings_Profiles in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Settings_Profiles_Part
+			next := ui_cp_next(&c.settings_profiles.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Settings_Profiles)
+				val = ui_cp_gather_settings_profiles()
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.settings_profiles, keys.settings_profiles, val, next != nil && fsnap_misses() == m0) {
+				any_committed, non_atlas_committed = true, true
+			} else do missed_parts += {.Settings_Profiles}
+		}
+		if .Settings_Overlays in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Settings_Overlays_Part
+			next := ui_cp_next(&c.settings_overlays.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Settings_Overlays)
+				val = ui_cp_gather_settings_overlays()
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.settings_overlays, keys.settings_overlays, val, next != nil && fsnap_misses() == m0) {
+				any_committed, non_atlas_committed = true, true
+			} else do missed_parts += {.Settings_Overlays}
+		}
+		if .Settings_Plugins in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Settings_Plugins_Part
+			next := ui_cp_next(&c.settings_plugins.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Settings_Plugins)
+				val = ui_cp_gather_settings_plugins()
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.settings_plugins, keys.settings_plugins, val, next != nil && fsnap_misses() == m0) {
+				any_committed, non_atlas_committed = true, true
+			} else do missed_parts += {.Settings_Plugins}
+		}
+		if .Atlas_Ledger in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Atlas_Ledger_Part
+			next := ui_cp_next(&c.atlas_ledger.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Atlas_Ledger)
+				val = ui_cp_gather_atlas_ledger()
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.atlas_ledger, keys.atlas_ledger, val, next != nil && fsnap_misses() == m0) {
+				any_committed = true
+			} else do missed_parts += {.Atlas_Ledger}
+		}
+		if .Atlas_Mods in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Atlas_Mods_Part
+			next := ui_cp_next(&c.atlas_mods.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Atlas_Mods)
+				val = ui_cp_gather_atlas_mods()
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.atlas_mods, keys.atlas_mods, val, next != nil && fsnap_misses() == m0) {
+				any_committed = true
+			} else do missed_parts += {.Atlas_Mods}
+		}
+		if .Atlas_Proposals in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Atlas_Proposals_Part
+			next := ui_cp_next(&c.atlas_proposals.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Atlas_Proposals)
+				val = ui_cp_gather_atlas_proposals()
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.atlas_proposals, keys.atlas_proposals, val, next != nil && fsnap_misses() == m0) {
+				any_committed = true
+			} else do missed_parts += {.Atlas_Proposals}
+		}
+		if .Atlas_Memory in stale {
+			m0 := fsnap_misses()
+			val: Ui_Cp_Atlas_Memory_Part
+			next := ui_cp_next(&c.atlas_memory.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				fsnap_part_scope(.Atlas_Memory)
+				val = ui_cp_gather_atlas_memory()
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.atlas_memory, keys.atlas_memory, val, next != nil && fsnap_misses() == m0) {
+				any_committed = true
+			} else do missed_parts += {.Atlas_Memory}
+		}
+
+		if missed_parts != {} do fsnap_note_incomplete()
+		c.missed = missed_parts != {}
+		c.miss_parts = missed_parts
+		c.miss_keys = keys
+		ui_cp_live.cp_waiting = ui_cp_stale(keys, wants_settings) != {}
+	}
+	if !ran_models_refresh && (settings_focus(state.focus_widget) || state.focus_widget == "setup") {
+		frame_io_part("settings")
+		fsnap_part_scope(.Settings_Models)
+		pi_models_refresh()
+	}
+
+	// Another project or harness not read whole yet (snapshot not ready or a miss): its focus-
+	// dependent parts show empty until ready, never the previous project's under its name.
+	focus_ready := c.harnesses.valid && c.harnesses.key.project == project &&
+		c.catalog.valid && c.catalog.key.project == project && c.catalog.key.harness == harness &&
+		c.instructions.valid && c.instructions.key.project == project
+	was_loading := c.loading
+	focus_changed := c.focus_project != project || c.focus_harness != harness
+	c.loading = !focus_ready
+
+	// Applied is a pure in-memory derivation over catalog + instructions + focus (zero disk I/O).
+	if focus_ready {
+		applied_key := Ui_Cp_Applied_Key{
+			catalog_gen      = c.catalog.gen,
+			instructions_gen = c.instructions.gen,
+			project          = c.harnesses.data.project,
+			has_project      = c.harnesses.data.has_project,
+			harness          = harness,
+		}
+		if !c.applied.valid || c.applied.key != applied_key {
+			outer_temp := context.temp_allocator
+			val: Ui_Cp_Applied_Part
+			next := ui_cp_next(&c.applied.arenas)
+			if next != nil {
+				context.temp_allocator = virtual.arena_allocator(next)
+				tmp := Ui_Control_Plane{
+					project       = c.harnesses.data.project,
+					workspace     = c.harnesses.data.workspace,
+					has_project   = c.harnesses.data.has_project,
+					harness       = harness,
+					plans         = c.instructions.data.plans,
+					tools         = c.catalog.data.tools,
+					catalog_error = c.catalog.data.catalog_error,
+				}
+				val = ui_cp_gather_applied(&tmp)
+			}
+			context.temp_allocator = outer_temp
+			if ui_cp_commit_slot(&c.applied, applied_key, val, next != nil) {
+				any_committed, non_atlas_committed = true, true
+			}
+		}
+	}
+
+	if any_committed || was_loading != c.loading || focus_changed || !ui_cp_live.cp.gathered {
+		if non_atlas_committed || was_loading != c.loading || focus_changed || !ui_cp_live.cp.gathered {
+			ui_tools_generation += 1
+			ui_cp_live.cp.tools_generation = ui_tools_generation
+		}
+		c.focus_project, c.focus_harness = project, harness
+		ui_cp_assemble(&ui_cp_live.cp, c, project, harness, assignments)
+		ui_cp_live.cp_gen += 1
+	}
+
+	// in memory: as they are now
+	u := &ui_control_plane_undo
+	if ui_cp_live.cp.undo_change != u.change_id || ui_cp_live.cp.undo_area != u.area || ui_cp_live.cp.undo_project != u.project_id do ui_cp_live.cp_gen += 1
+	ui_cp_live.cp.undo_change, ui_cp_live.cp.undo_area, ui_cp_live.cp.undo_project = u.change_id, u.area, u.project_id
+	when TEST_HOOKS do if why := ui_cp_cache_check(c, &ui_cp_live.cp); why != "" do panic(why)
+	return &ui_cp_live.cp
+}
+
+// Which parts must be read again (keys: current per-part keys; wants_settings: whether any active
+// view displays Settings / Tool Library inventory).
+ui_cp_stale :: proc(keys: Ui_Cp_Keys, wants_settings := false) -> Ui_Cp_Parts {
+	// Atlas shows the Inbox badge on every section. Don't wake the rest of Settings
+	// for it, or read inventory for a Home session behind another canvas.
+	// Compact home also renders the Unified Atlas Inbox on cold start without
+	// opening desktop Settings or full Atlas.
+	inbox := state.layout.left_tab == .Sessions && (state.home_open || ui_focus_widget(state.focus_widget) == "atlas" || view_stream_compact())
+	return ui_cp_cache_stale(&ui_cp_live.cp_cache, keys, wants_settings, inbox)
+}
+
+// Which Settings sub-parts must be read again now: only while a view shows them, and then only the
+// sub-parts whose own inputs moved since their own last read (including while Settings was closed).
+ui_cp_settings_stale :: proc(keys: Ui_Cp_Keys) -> Ui_Cp_Parts {
+	return ui_cp_stale(keys, ui_cp_wants_settings()) & UI_CP_SETTINGS_PARTS
+}
+
+// The snapshot and everything its gather left in the per-part arenas, gone (the next
+// gather reads the stores again).
+@(private = "package")
+ui_cp_free :: proc() {
+	ui_cp_cache_free(&ui_cp_live.cp_cache)
+	ui_cp_live.cp = {}
+	ui_cp_live.cp_waiting = false
+	ui_cp_live.replica_moved = 0
+}
+
+// Never reuse a generation, even after the store arenas have been freed.
+@(private = "file")
+ui_tools_generation: u64

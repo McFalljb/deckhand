@@ -14,18 +14,12 @@ inputs:
   vendor:
     description: restore the compiled vendor archives (with odin; not the unit shards, which only run tests)
     default: "true"
-  submodules:
-    description: fetch the vendor/sokol-odin and vendor/clay submodules, shallow (jobs that call build.sh); vendor/ghostty is never needed in CI
+  rust:
+    description: install the Rust release window/rust-toolchain.toml pins and restore cargo's caches (jobs that build the window)
     default: "false"
 runs:
   using: composite
   steps:
-    # Before the vendor cache: its key hashes files in both submodules
-    - name: Submodules (sokol-odin and clay, shallow)
-      if: inputs.submodules == 'true'
-      shell: bash
-      run: git submodule update --init --depth 1 --jobs 2 vendor/sokol-odin vendor/clay
-
     # The release tarball is cached by version and checksum (GitHub's release downloads sometimes
     # answer 504) and checked against ODIN_SHA256 on every run, cached or not
     - name: Cache Odin
@@ -63,7 +57,7 @@ runs:
         if [ "$RUNNER_OS" = macOS ]; then
           # xcrun's default CPATH on the runners is /usr/local/include, which does not exist there:
           # scripts/cache-archive.sh then cannot prove the compile hermetic and neither reuses nor
-          # caches zstd, SQLite, Lua and Tree-sitter (~35 s of compiles per job). Empty, it can.
+          # caches zstd, SQLite, QuickJS-NG and Tree-sitter (~35 s of compiles per job). Empty, it can.
           [ -d /usr/local/include ] || sudo mkdir -p /usr/local/include
           fingerprint=$( { clang --version; xcrun --sdk macosx --show-sdk-build-version; } | shasum -a 256)
         else
@@ -76,7 +70,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/deckhand-build
-        key: vendor-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.vendor.outputs.toolchain }}-${{ env.ODIN_VERSION }}-${{ hashFiles('scripts/cache-archive.sh', 'scripts/build-vendor.sh', 'scripts/build-tree-sitter.sh', 'scripts/build-zstd.sh', 'scripts/build-sqlite.sh', 'scripts/build-lua.sh', 'scripts/build-quickjs.sh', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/lua/**', 'vendor/quickjs-ng/**', 'src/js_sandbox/guard.c', 'vendor/clay/clay.h', 'vendor/sokol-odin/sokol/c/**') }}
+        key: vendor-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.vendor.outputs.toolchain }}-${{ env.ODIN_VERSION }}-${{ hashFiles('scripts/cache-archive.sh', 'scripts/build-tree-sitter.sh', 'scripts/build-zstd.sh', 'scripts/build-sqlite.sh', 'scripts/build-quickjs.sh', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/quickjs-ng/**', 'src/js_sandbox/guard.c') }}
 
     - name: Set up Node for the embedded web client and integration tests
       if: inputs.web == 'true'
@@ -89,7 +83,30 @@ runs:
         path: |
           web/dist
           build/web-dist.key
-        key: web-dist-v1-node22.18.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/src/**', 'web/tools/**', 'web/build.mjs', 'web/package*.json', 'web/index.html', 'scripts/build-web.sh', 'assets/icon/deckhand.svg', 'src/theme.odin', 'src/core/term_palette.odin') }}
+        key: web-dist-v1-node22.18.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/src/**', 'web/tools/**', 'web/build.mjs', 'web/package*.json', 'web/index.html', 'scripts/build-web.sh', 'web/public/**', 'assets/icon/Mark.svg', 'assets/icon/deckhand.svg', 'window/defaults/themes/*.json') }}
+
+    # rustup is on every GitHub runner and reads the pinned release from window/ itself
+    - name: Rust (window/rust-toolchain.toml)
+      if: inputs.rust == 'true'
+      shell: bash
+      run: cd window && rustup toolchain install && rustc --version
+    - name: Libraries the window links (Linux)
+      if: inputs.rust == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -yq --no-install-recommends libasound2-dev libfontconfig-dev libwayland-dev \
+          libx11-xcb-dev libxkbcommon-x11-dev libxcb1-dev libssl-dev pkg-config
+    - name: Cache cargo's downloads and the window's dependencies
+      if: inputs.rust == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          window/target
+        key: window-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.DECKHAND_NO_CEF }}-${{ hashFiles('window/Cargo.lock', 'window/rust-toolchain.toml', 'window/vendor/**') }}
 
     - name: Cache CEF
       if: inputs.cef == 'true'

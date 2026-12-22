@@ -208,7 +208,7 @@ panes_saved_round_trip :: proc(t: ^testing.T) {
 	pi_pane := s.tabs[0].pane
 	r = run_command(Split_Pane{pane = pi_pane, direction = .Down, tab_id = sh3})
 	testing.expect(t, r.ok, r.error)
-	// set_split before Clay ever ran in this process (no layout to keep the ratio at)
+	// set_split before any layout ran in this process (nothing to keep the ratio at)
 	for n in s.nodes do if !n.leaf && n.dir == .Right do testing.expect(t, run_command(Set_Split{split = n.id, ratio = 0.3472}).ok)
 	for n in s.nodes do if !n.leaf && n.dir == .Down do testing.expect(t, run_command(Set_Split{split = n.id, ratio = 0.62}).ok)
 	run_command(Focus_Tab{tab_id = sh2}) // pi's pane shows shell 2

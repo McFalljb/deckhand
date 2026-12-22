@@ -92,12 +92,6 @@ files_cut_refused :: proc(sources: []string, dir, label: string, exists: proc(pa
 	return ""
 }
 
-// "a.txt" for one path, else "N items".
-files_what :: proc(paths: []string) -> string {
-	if len(paths) == 1 do return filepath.base(paths[0])
-	return fmt.tprintf("%d items", len(paths))
-}
-
 // ---- results ----
 
 // fs_copy's finished data: the copy's path and what it left out, each named as a toast says it
@@ -432,19 +426,6 @@ files_undo_commands :: proc(u: Files_Undo) -> []Command {
 	return out[:]
 }
 
-// What undoing u did, for its toast: "Moved a.txt back", "Put back 3 items".
-files_undo_done_text :: proc(u: Files_Undo) -> string {
-	paths := make([]string, len(u.items), context.temp_allocator)
-	for it, i in u.items do paths[i] = it.path
-	what := files_what(paths)
-	switch u.kind {
-	case .Create, .Copy: return fmt.tprintf("Undone: %s moved to the Trash", what)
-	case .Move:   return fmt.tprintf("Undone: %s moved back", what)
-	case .Trash:  return fmt.tprintf("Undone: %s put back", what)
-	}
-	return "Undone"
-}
-
 // Why the window's file clipboard cannot paste into the tree at root now ("" = it can): a cut is
 // that tree's only (clip_root: where it was cut; never moved into another project or checkout
 // from a clipboard); a path the tree hides now (ignored rows hidden: hidden, files_path_hidden) is
@@ -495,40 +476,4 @@ files_batch_paths :: proc(root: string, paths: []string, page: int, web := false
 		shown[p] = false
 	}
 	return true
-}
-
-// Both runners have checked these paths against the displayed Explorer page.
-// A changed focus never redirects the user's paste to a different program.
-files_insert_paths :: proc(root: string, paths: []string, args: json.Object) -> (Send_Text, string) {
-	tab := session_work_tab(cur())
-	if tab == nil || tab.machine != 0 || tab.id != u64(args["tab_id"].(json.Integer) or_else 0) do return {}, "Focus a local terminal or agent again"
-	kind := pane_drop_tab_of(tab)
-	if args["relative"].(json.Boolean) or_else false {
-		for &path in paths do path = path[len(root)+1:]
-	}
-	text, why := pane_drop_text(pane_drop_action(kind), kind, paths)
-	if why != "" do return {}, why
-	return {tab_id = tab.id, text = text, generated = true}, ""
-}
-
-files_batch_plan :: proc(root, dir: string, paths: []string, move: bool) -> (items: []Files_Copy_Item, why: string) {
-	if dir != "" && !within(dir, root) do return nil, "Not in this checkout"
-	exists :: proc(path: string) -> bool {_, _, ok := files_lstamp(path); return ok}
-	if !move do return dir == "" ? files_duplicate_items(paths) : files_copy_items(paths, dir, exists), ""
-	if dir == "" do return nil, "Choose a folder"
-	if err := files_cut_refused(paths, dir, files_drop_dir_label(root, dir), exists); err != "" do return nil, err
-	moves := files_drop_moves(paths, dir)
-	if len(moves) == 0 do return nil, "Already here"
-	items = make([]Files_Copy_Item, len(moves), context.temp_allocator)
-	for m, i in moves do items[i] = {from = m.from, to = m.to}
-	return
-}
-
-files_batch_trash :: proc(stack: ^Files_Undo_Stack, root: string, restore: []Files_Restore) -> u64 {
-	paths, ids := make([]string, len(restore), context.temp_allocator), make([]string, len(restore), context.temp_allocator)
-	for item, i in restore {
-		if root == "" || !within(item.path, root) || item.path == root do return 0
-		paths[i], ids[i] = item.path, item.id
-	}
-	return files_undo_push(stack, root, files_undo_make(.Trash, root, paths, ids = ids))
 }

@@ -133,10 +133,10 @@ doc_recovery_class :: proc(path: string, size: int, readonly: bool) -> Doc_Recov
 	return .Eligible
 }
 
-// A mod's UI override (a JavaScript or, until Lua goes, a Lua file under a ui/ folder).
+// A mod's UI override (a JavaScript file under a ui/ folder).
 @(private = "file")
 journal_mod_override :: proc(path: string) -> bool {
-	return (strings.has_suffix(path, ".js") || strings.has_suffix(path, ".lua")) && strings.contains(path, "/ui/")
+	return strings.has_suffix(path, ".js") && strings.contains(path, "/ui/")
 }
 
 // ---- writing ----

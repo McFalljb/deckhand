@@ -1,7 +1,9 @@
 #!/bin/sh
 # Lays out build/Deckhand.app around the binary build.sh just linked
 # (docs/BROWSER.md §1.5) and writes the build/deckhand wrapper (and build/pi-desk, the same).
-#   Contents/MacOS/Deckhand                        the Odin binary (already there)
+#   Contents/MacOS/Deckhand                        the window (window/, Rust; already there)
+#   Contents/Resources/window/defaults/            its panels, themes, layout, keys and icons
+#     (window/src/host.rs, defaults_dir: read as they are; without them it falls back to the source tree)
 #   Contents/Frameworks/Chromium Embedded Framework.framework   APFS clone of the pinned one
 #   Contents/Frameworks/Deckhand Helper[ (GPU|Renderer|Plugin|Alerts)].app   one C binary
 #     (CEF finds them by the main executable's name: "<CFBundleExecutable> Helper (...).app")
@@ -80,6 +82,13 @@ plist() { # PATH EXECUTABLE ID NAME [LSUIElement]
 mkdir -p "$C/MacOS" "$C/Frameworks" "$C/Resources"
 plist "$C/Info.plist" "$NAME" "$ID" "$NAME"
 cp assets/icon/Deckhand.icns "$C/Resources/Deckhand.icns"
+# what the window reads at run time; its own tests stay behind
+rm -rf "$C/Resources/window"
+mkdir -p "$C/Resources/window/defaults"
+for f in AGENTS.md assets keys.json layouts lib package.json panels themes tsconfig.json types; do
+  cp -R "window/defaults/$f" "$C/Resources/window/defaults/$f"
+done
+find "$C/Resources/window/defaults" -name '*.test.ts' -delete
 
 # licences (THIRD_PARTY_NOTICES.md): Deckhand's, the notices, CEF's and Chromium's credits
 L="$C/Resources/licenses"
@@ -148,9 +157,6 @@ if [ -f build/deckhand-core ]; then
   cp build/deckhand-core "$N/Contents/MacOS/deckhand-core"
   [ -f build/deckhand-cli ] && cp build/deckhand-cli "$N/Contents/MacOS/deckhand"
   [ -f build/deckhand-mod-host ] && cp build/deckhand-mod-host "$N/Contents/MacOS/deckhand-mod-host"
-  # the headless Lua UI host and the bundled ui/ package it composes (src/core/ui_supervisor.odin)
-  [ -f build/deckhand-ui-host ] && cp build/deckhand-ui-host "$N/Contents/MacOS/deckhand-ui-host"
-  [ -d ui ] && cp -R ui "$N/Contents/Resources/ui"
   # a separate core (src/coremain, §10.3 M4-C): `deckhand-core-serve serve`, the same identifier
   [ -f build/deckhand-core-serve ] && cp build/deckhand-core-serve "$N/Contents/MacOS/deckhand-core-serve"
   [ -d build/pi ] && cp -R build/pi "$N/Contents/Resources/integrations/pi"

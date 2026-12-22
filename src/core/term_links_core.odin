@@ -15,39 +15,6 @@ Terminal_Link :: struct {
 	external: bool `cmd:"omit"`, // the default browser even for http(s) (⌘-click, Open link; ⇧⌘-click: a browser tab)
 }
 
-// A link on the grid: its URL (or resolved absolute file path when is_file) and
-// its first and last cells (viewport col, row; in reading order, the rows
-// between are whole).
-Term_Link :: struct {
-	url:     string,
-	a, b:    [2]int,
-	osc8:    bool, // an OSC 8 hyperlink (its text may differ from its target)
-	is_file: bool, // a local file path (opened inside Deckhand, never via Terminal_Link)
-	line:    int, // 1-based source line (0 = none)
-	anchor:  string, // Markdown heading id without '#' ("" = none)
-	// an OSC 8 web link's cells on its rows, hard-wrapped ones too (a program re-opens the link on
-	// each row it breaks it onto, as in a table cell): underlined instead of a..b when nsegs > 0
-	segs:    [TERM_LINK_SEGS]Term_Link_Seg,
-	nsegs:   int,
-}
-
-TERM_LINK_SEGS :: 24
-
-// A run of cells on viewport row y, columns x0 ..= x1.
-Term_Link_Seg :: struct {
-	y, x0, x1: int,
-}
-
-// What a hover lookup depended on: looked up again only when it changes.
-Link_Key :: struct {
-	at:     [2]f32,
-	pane:   [2]f32, // the pane's x, y (a moved pane under a still pointer)
-	bytes:  int, // the terminal's output so far
-	offset: u64, // its scroll position
-	cols, rows: u16,
-	cmd:    bool,
-}
-
 // Whether url may open from terminal output: http(s) with a host, or mailto
 // with an address. Refused: spaces, control, invisible and direction
 // characters (anything one_line would change), invalid UTF-8, a backslash
@@ -185,14 +152,6 @@ file_url_parse :: proc(uri: string, allocator := context.temp_allocator) -> (pat
 	if !utf8.valid_string(decoded) || !strings.has_prefix(decoded, "/") do return
 	line, anchor = file_parse_fragment(frag)
 	return decoded, line, anchor, true
-}
-
-// Cheap pure-string pre-check (zero filesystem I/O) before any stat/realpath:
-// refuses slow network/automount paths (/net, /Volumes) and devices (/dev/...).
-term_file_precheck_refused :: proc(path: string) -> bool {
-	if path == "" do return true
-	clean, _ := filepath.clean(path, context.temp_allocator)
-	return show_slow_path(clean) || show_device(clean)
 }
 
 // Whether a resolved local file path is refused as a terminal file link:

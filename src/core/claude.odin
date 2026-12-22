@@ -528,12 +528,6 @@ claude_missing :: proc(caller: Caller) -> (r: Result, missing: bool) {
 	return fail(CLAUDE_MISSING), true
 }
 
-// A menu or palette label, with the note while Claude Code is not installed (temp).
-claude_label :: proc(label: string) -> string {
-	if claude_installed() do return label
-	return strings.concatenate({label, CLAUDE_MISSING_NOTE}, context.temp_allocator)
-}
-
 // ---- checks ----
 
 // A Claude session id as Claude Code makes them (a UUID): letters, digits and '-', not

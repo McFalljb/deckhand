@@ -51,7 +51,7 @@ is opened.
   `GetViewRect` (the pane below the toolbar, logical px) and `GetScreenInfo` (the DPI scale).
 - **The frame ring.** Each tab owns a ring of 3 BGRA8 IOSurfaces, the same one app tabs use
   ([ENGINE-BRIDGE §2.4](ENGINE-BRIDGE.md#24-shared-code-with-the-cef-texture-path);
-  `src/native/frames_macos.m`, a *local channel*; `src/browser.odin`).
+  `src/native/frames_macos.m`, a *local channel*; `window/crates/deckhand-browser`).
   - A paint takes a slot Deckhand does not sample (`dh_frames_local_acquire`), fills it and hands
     it over (`dh_frames_local_frame`). The frame loop takes the newest frame before drawing
     (`browser_frames_tick`). The slot it replaces goes back only after that frame's GPU work
@@ -81,8 +81,8 @@ is opened.
 - Deckhand takes its shortcuts first (⌘T/W/1–9, ⌘K, ⌘J, ⌃Tab, ⌘L, ⇧⌘.), then forwards the rest
   to the focused browser tab.
 - Mouse and wheel go in view coordinates with modifiers; trackpads send pixel deltas.
-- Keys: CEF wants the macOS key code and characters, which sokol drops, so `platform_macos.m`
-  passes the NSEvent's fields along. A key the page does not handle stops in `on_key_event`:
+- Keys: CEF wants the macOS key code and characters, so the window passes them along
+  (`window/crates/deckhand-browser/src/keys.rs`). A key the page does not handle stops in `on_key_event`:
   otherwise AppKit's hidden Edit items would take a plain e (Emoji & Symbols) or d (dictation).
 - IME goes through the existing `NSTextInputClient` path; the caret rect places the candidate
   window.
@@ -95,8 +95,8 @@ is opened.
 - `cef_initialize` runs on the main thread with `external_message_pump`, lazily at the first
   browser tab, so a window with no browser tab costs nothing extra. Chromium allows one
   initialise per process.
-- `NSApp` must implement `CefAppProtocol`; `platform_macos.m` adds the methods to sokol's
-  `NSApplication`.
+- `NSApp` must implement `CefAppProtocol`; `src/native/cef_macos.m` adds the methods to the
+  window's `NSApplication`.
 - **Pump:** `OnScheduleMessagePumpWork` posts work to the main queue. A main-thread timer also
   pumps every 33 ms while a browser is visible or loading, every 1 s otherwise, and the frame
   loop runs an overdue pump itself (a busy frame loop can starve the main queue). Never pump
@@ -160,7 +160,7 @@ Deckhand.app/Contents/
 ### 2.1 Where browser tabs live
 
 - `Browser_Tab` is a `Tab_Kind` (`src/core/state.odin`); a session may have any number.
-- **A browser tab belongs to exactly one session** (`src/browser.odin`, test
+- **A browser tab belongs to exactly one session** (`window/crates/deckhand-browser`, test
   `tabs_belong_to_one_session`):
   - it is created in a named session: the user's action passes the session on screen; a command
     or agent passes its own (the caller's) session, never "whatever is focused";
@@ -169,7 +169,7 @@ Deckhand.app/Contents/
   - a link in a terminal: **⇧⌘-click** opens an http(s) link in a new browser tab of that
     terminal's session, in front; **⌘-click** opens the default browser (mailto: the mail app).
     From Atlas's terminal, or without a browser, ⇧⌘-click opens the default browser too
-    (`terminal_link`, the user's only; `src/term_links.odin`; GUIDE.md "The terminal");
+    (`terminal_link`, the user's only; `window/crates/deckhand-terminal/src/links.rs`; GUIDE.md "The terminal");
   - tabs never move between sessions;
   - comments made on it go to its session's agent, whichever session is on screen (§3.6).
 - The record (in the core's State): `url`, `title`, `loading`, `can_back`, `can_forward`, `zoom`,
@@ -283,7 +283,7 @@ State reports each tab's `page`: `open`, `opening`, `waiting`, `unloaded` or `cl
 
 ## 3. Annotation
 
-`src/browser_annotate.odin`, overlay `src/native/browser_overlay.js`; scene
+`window/crates/deckhand-browser/src/overlay.rs`, overlay `src/native/browser_overlay.js`; scene
 `tests/scripts/browser-annotate.txt`.
 
 ### 3.1 Modes
@@ -381,8 +381,8 @@ Codex's Adjust (change a picked element's style with a live preview) is not plan
 
 ## 4. Agent control
 
-Code: `src/browser_agent.odin` (reads, reader `src/native/browser_read.js`) and
-`src/browser_act.odin` (actions, `src/native/browser_act.js`). Scenes `browser-agent`,
+Code: `window/crates/deckhand-browser/src/agent.rs` (reads, reader `src/native/browser_read.js`) and
+`window/crates/deckhand-browser/src/act.rs` (actions, `src/native/browser_act.js`). Scenes `browser-agent`,
 `browser-read`, `browser-act`.
 
 ### 4.1 Tools and path
@@ -472,13 +472,13 @@ All built except where noted. Each step has its scenes in `tests/scripts/browser
 | # | Step | Code |
 |---|---|---|
 | 1 | Spike: CEF renders into a tab, takes input | `src/native/cef_macos.m`, `cef_helper.c`, `scripts/bundle-app.sh` |
-| 2 | Navigation, toolbar, popups, saved tabs, page slots | `src/browser_nav.odin` |
-| 3 | Tab polish: host UI | `src/browser_polish.odin`, `src/native/cef_polish.inc` |
-| 4 | Comment mode and markers | `src/browser_annotate.odin` |
+| 2 | Navigation, toolbar, popups, saved tabs, page slots | `window/crates/deckhand-browser/src/tabs.rs` |
+| 3 | Tab polish: host UI | `window/crates/deckhand-browser/src/polish.rs`, `src/native/cef_polish.inc` |
+| 4 | Comment mode and markers | `window/crates/deckhand-browser/src/overlay.rs` |
 | 5 | Comments to the agent | `src/core/comments.odin`, the pi bridge |
-| 6 | Areas, scrolling (cross-page re-show and iframes not built) | `src/browser_annotate.odin` |
-| 7 | Agent reads | `src/browser_agent.odin` |
-| 8 | Agent actions | `src/browser_act.odin` |
+| 6 | Areas, scrolling (cross-page re-show and iframes not built) | `window/crates/deckhand-browser/src/overlay.rs` |
+| 7 | Agent reads | `window/crates/deckhand-browser/src/agent.rs` |
+| 8 | Agent actions | `window/crates/deckhand-browser/src/act.rs` |
 | 9 | Later: Adjust mode, search, per-site permissions, Linux and Windows | — |
 
 The spike's numbers (CEF 156, Apple silicon): first paint 144–259 ms warm; idle CPU 0.7–1.6 %
@@ -489,7 +489,7 @@ as `deckhand-test://web/NAME`, a scheme registered as secure.
 ### Step 3 results
 
 What CEF expects from its host besides painting, decided and drawn by Deckhand
-(`src/browser_polish.odin`); the shim only translates (`src/native/cef_polish.inc`). These
+(`window/crates/deckhand-browser/src/polish.rs`); the shim only translates (`src/native/cef_polish.inc`). These
 commands are the user's only: `browser_zoom`, `browser_find`, `browser_find_close`,
 `browser_dialog`, `browser_permission`, `browser_popup`, `browser_edit`, `browser_devtools`,
 `browser_external`, `browser_download`. No CDP domain is turned on.

@@ -535,7 +535,7 @@ atlas_wire_writers_overview_inbox_ledger_mods :: proc(t: ^testing.T) {
 	mods: Atlas_Wire_Mod_List
 	if wire_run(t, Mod_List{}, &mods) do testing.expect(t, mods.enabled && !mods.paused && mods.dial != "" && len(mods.mods) == 0, "empty mod_list")
 	toml := "id = \"hello_mod\"\nversion = \"1.2.0\"\napi = 1\nname = \"Hello \\\"Mod\\\"\"\ndescription = \"A test mod\"\ncreated_by = \"user\"\nclaim = \"shows a greeting\"\nmetric = \"clicks\"\nenabled = true\ncapabilities = [\"display\", \"read_state\"]\n"
-	testing.expect(t, run_command(Mod_Propose{id = "hello_mod", manifest_toml = toml, init_lua = "return 1\n"}, ui).ok, "mod_propose")
+	testing.expect(t, run_command(Mod_Propose{id = "hello_mod", manifest_toml = toml, worker_js = "1\n"}, ui).ok, "mod_propose")
 	if wire_run(t, Mod_List{}, &mods) && testing.expect_value(t, len(mods.mods), 1) {
 		m := mods.mods[0]
 		testing.expect(t, m.id == "hello_mod" && m.name == "Hello \"Mod\"" && m.version == "1.2.0" && m.description == "A test mod" && m.created_by == "user" && m.claim == "shows a greeting" && m.metric == "clicks" && m.status != "" && m.hold != "" && m.host_mode != "" && len(m.hash) > 0 && len(m.caps) == 2 && m.caps[0] == "display" && m.caps[1] == "read_state" && len(m.pending_caps) == 0 && m.baseline_metric == -1.0 && m.first_seen_ts > 0 && m.errors == 0 && !m.archived, "proposed mod")
@@ -552,27 +552,27 @@ atlas_wire_writers_overview_inbox_ledger_mods :: proc(t: ^testing.T) {
 @(test)
 ui_attention_inbox_on_sessions :: proc(t: ^testing.T) {
 	env, alloc := wire_env_setup(t, "bridge"); context.allocator = alloc
-	saved_sup, saved_rev, saved_parts := ui_sup, ui_control_plane_rev, ui_control_plane_part_rev
-	ui_sup = {}
+	saved_sup, saved_rev, saved_parts := ui_cp_live, ui_control_plane_rev, ui_control_plane_part_rev
+	ui_cp_live = {}
 	discovery_reset()
 	harness_overlays_reset(env.data)
 	defer {
 		discovery_reset()
-		ui_supervisor_cp_free()
-		ui_sup, ui_control_plane_rev, ui_control_plane_part_rev = saved_sup, saved_rev, saved_parts
+		ui_cp_free()
+		ui_cp_live, ui_control_plane_rev, ui_control_plane_part_rev = saved_sup, saved_rev, saved_parts
 		harness_overlays_reset()
 	}
 	state.layout.left_tab = .Sessions
 	state.settings.mods_enabled, state.settings.dial_mods = true, .Strict
 	ui := Caller{kind = .UI}
 	check :: proc(t: ^testing.T, total, proposals: string, loc := #caller_location) {
-		testing.expect(t, !ui_supervisor_wants_settings(), "no Settings demand", loc = loc)
-		cp := ui_supervisor_cp()
+		testing.expect(t, !ui_cp_wants_settings(), "no Settings demand", loc = loc)
+		cp := ui_cp_now()
 		att, _ := ui_view_json(&state, "attention", {}, cp)
 		testing.expect_value(t, json_path(att, "pending_proposals"), proposals, loc = loc)
 		testing.expect_value(t, json_path(att, "inbox_pending"), total, loc = loc)
-		testing.expect(t, !ui_sup.cp_cache.settings_skills.valid && !ui_sup.cp_cache.settings_overlays.valid, "no Settings gathers", loc = loc)
-		testing.expect_value(t, ui_cp_cache_check(&ui_sup.cp_cache, cp), "", loc = loc)
+		testing.expect(t, !ui_cp_live.cp_cache.settings_skills.valid && !ui_cp_live.cp_cache.settings_overlays.valid, "no Settings gathers", loc = loc)
+		testing.expect_value(t, ui_cp_cache_check(&ui_cp_live.cp_cache, cp), "", loc = loc)
 	}
 	wire_write_file(t, fmt.tprintf("%s/.agents/skills/native/SKILL.md", env.home), "---\nname: native\ndescription: Native skill\n---\nBody\n")
 	for status in ([]string{"draft", "archived"}) {
@@ -583,7 +583,7 @@ ui_attention_inbox_on_sessions :: proc(t: ^testing.T) {
 	id, _, err := pending_proposals_stage({kind = "customization", signature = "bridge", summary = "Theme"})
 	testing.expect_value(t, err, "")
 	toml := "id = \"inbox\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
-	r := run_command(Mod_Propose{id = "inbox", manifest_toml = toml, init_lua = "return 1\n"}, {kind = .Control})
+	r := run_command(Mod_Propose{id = "inbox", manifest_toml = toml, worker_js = "1\n"}, {kind = .Control})
 	testing.expect(t, r.ok, r.error)
 	mod := Caller{kind = .Mod, mod_id = "example", mod_caps = {.Harness_Overlay}}
 	r = run_command(Harness_Overlay_Set{harness = .Pi, row_id = "pi-subagents", min_version = "0.92.0"}, mod)
@@ -602,8 +602,8 @@ ui_attention_inbox_on_sessions :: proc(t: ^testing.T) {
 
 	// Opening Atlas loads the managed inventory for Inbox without waking native discovery.
 	state.home_open = true
-	cp := ui_supervisor_cp()
-	testing.expect(t, ui_sup.cp_cache.settings_skills.valid && ui_sup.cp_cache.settings_overlays.valid, "Atlas Inbox gathers managed settings parts")
+	cp := ui_cp_now()
+	testing.expect(t, ui_cp_live.cp_cache.settings_skills.valid && ui_cp_live.cp_cache.settings_overlays.valid, "Atlas Inbox gathers managed settings parts")
 	testing.expect_value(t, len(cp.skills.native_skills), 0)
 	att, _ := ui_view_json(&state, "attention", {}, cp)
 	testing.expect_value(t, json_path(att, "inbox_pending"), "1")
@@ -611,7 +611,7 @@ ui_attention_inbox_on_sessions :: proc(t: ^testing.T) {
 	// Opening Tools discovers the native skill, which still does not change the Inbox count.
 	state.layout.left_tab = .Tools
 	discovery_run_sync_for_test()
-	cp = ui_supervisor_cp()
+	cp = ui_cp_now()
 	testing.expect_value(t, len(cp.skills.native_skills), 1)
 	att, _ = ui_view_json(&state, "attention", {}, cp)
 	testing.expect_value(t, json_path(att, "inbox_pending"), "1")
@@ -1318,7 +1318,7 @@ atlas_wire_typed_producers_match_decoded_handlers :: proc(t: ^testing.T) {
 		state.settings.mods_paused = false
 		state.settings.dial_mods = .Balanced
 		toml := "id = \"float_mod\"\nversion = \"1.0.0\"\napi = 1\nname = \"Float \\\"Mod\\\"\"\ndescription = \"Tests rounding\"\ncreated_by = \"user\"\nclaim = \"rounds\"\nmetric = \"ratio\"\nenabled = true\ncapabilities = [\"display\", \"read_state\"]\n"
-		testing.expect(t, run_command(Mod_Propose{id = "float_mod", manifest_toml = toml, init_lua = "return 1\n"}, ui).ok, "mod_propose")
+		testing.expect(t, run_command(Mod_Propose{id = "float_mod", manifest_toml = toml, worker_js = "1\n"}, ui).ok, "mod_propose")
 		append(&state.mod_actions, Mod_Registered_Action{
 			mod_id    = strings.clone("float_mod", alloc),
 			action_id = strings.clone("run_it", alloc),

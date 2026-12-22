@@ -1,10 +1,8 @@
 package core
 
-// deck.view projections (docs/programmable-ide/W01-ARCHITECTURE.md DR-09, §3.2): what a Lua UI
-// component's select(view) reads, one selector at a time, computed from State by these pure
-// procs for both UI hosts: the window's local VM (over its replica) and the core's headless
-// deckhand-ui-host (ui_supervisor.odin sends them as view.full / view.delta). One set of
-// procs, so both hosts see equal JSON for equal State.
+// deck.view projections (docs/programmable-ide/W01-ARCHITECTURE.md DR-09, §3.2): what a
+// client's panels read, one selector at a time, computed from State by these pure procs and sent
+// as view.full / view.delta (view_stream.odin), so every client sees equal JSON for equal State.
 //
 // Each selector is a whitelist: only the fields named here, never State's encoding, so a field
 // added to State is never projected by accident. Never in a projection (the redaction rules of
@@ -39,7 +37,6 @@ Ui_View_Scope :: struct {
 	platform: string, // "macos" | "linux" | "windows" | "web"
 	usage_as_of: i64, // window snapshot time for ages and expired windows; not a clock subscription
 	mod:      bool, // a mod's view stream: never the user's selected change, its diff or search hits
-	diff_max: int, // bytes of the selected change's diff at most (0: what a Lua tree's text holds, UI_LUA_DIFF_MAX)
 }
 
 Ui_Outline_Symbol :: struct {name, kind: string, line, end_line, depth: int}
@@ -375,8 +372,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 }
 
 // Width in logical points after text scaling, as a client's layout class (an older subscription
-// has no size: wide). The same rule as the Lua hosts' (src/uiir width_class), kept here so the
-// core's projections need no UI package.
+// has no size: wide).
 ui_view_width_class :: proc(width: int) -> string {
 	if width <= 0 || width >= 1200 do return "wide"
 	return width >= 960 ? "medium" : "narrow"

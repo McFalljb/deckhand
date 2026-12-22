@@ -1,7 +1,7 @@
 package core
 
 // The view stream (docs/PROTOCOL.md, "View stream"; docs/plans/gpui-frontend-rewrite.md W0-A): the
-// deck.view selectors (ui_view.odin) sent straight to a client, with no UI host between: the
+// deck.view selectors (ui_view.odin) sent straight to a client: the
 // attached window over core.sock, a paired browser over web access, or another machine's core.
 //
 //   client -> core   {"v":1,"type":"view.subscribe","profile":"desktop"|"compact",
@@ -32,33 +32,13 @@ package core
 //   (window_link_dirty -> view_stream_mark_dirty): the next flush, a tick's, sends its delta.
 // - One stream per link (a link is one client): a link that went, or another one now, drops it.
 //
-// The per-client state both this stream and the headless Lua host (ui_supervisor.odin) read lives
-// in View_Shared: the control plane's gather and its per-part caches, the browser's request
-// follow-ups (web_results, web_cleanup), its timers and find stepping. Ui_Supervisor embeds it
-// (`using`) until the host goes (Wave 5).
+// The control plane every stream projects is gathered once (ui_cp_live, ui_control_plane.odin).
 
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "core:time"
-
-// Shared per-client view state (from Ui_Supervisor; embedded there with `using`, so ui_sup.cp,
-// ui_sup.web_results... still name it).
-View_Shared :: struct {
-	chat_timer:     Chat_Search_Timer,
-	filter_timer:   Files_Filter_Timer,
-	cp:             Ui_Control_Plane, // assembled control plane (pointers live in cp_cache's per-part arenas)
-	cp_cache:       Ui_Cp_Cache, // independent per-part keys & arenas (ui_control_plane.odin)
-	cp_waiting:     bool, // at least one due part has not gathered whole yet: the last result stays
-	cp_gen:         u64, // moves when any part or undo changes (the control_plane section's key)
-	gathers:        int, // gathers run (tests: a window's frame runs none)
-	replica_moved:  u64, // fsnap_moved() when replica_cp_fed last drew (for worktrees/Changes)
-	find:           struct {root, query: string, serial: u64, started: time.Tick, waiting: u64},
-	web_result_seq: u64,
-	web_cleanup:    map[u64]bool, // Mac-owned cleanup confirmation IDs for this VM
-	web_results:    map[u64]Web_Outcome, // followed request -> command and originating save serial
-}
 
 // What the stream's client holds: per selector (and queued_answers, the last slot) the hash of the
 // JSON it was sent, 0 none.
@@ -119,7 +99,7 @@ view_stream_subscribe :: proc(obj: json.Object, web, hub: bool) -> string {
 VIEW_QUEUED_ANSWERS_SLOT :: len(Ui_View_Selector)
 
 // The selectors no mod stream ever gets (named in view.full): the bundled_only declarations and
-// queued_answers (the user's drafted replies: ui_queued_answers; the Lua host's BUNDLED_ONLY too).
+// queued_answers (the user's drafted replies: ui_queued_answers).
 view_stream_bundled_only :: proc(slot: int) -> bool {
 	if slot == VIEW_QUEUED_ANSWERS_SLOT do return true
 	return UI_VIEW_SELECTOR_DECLS[Ui_View_Selector(slot)].bundled_only
@@ -143,19 +123,18 @@ view_stream_drop :: proc() {
 	vs^ = {}
 }
 
-// A compact client's stream is open (its home renders the Unified Inbox: ui_supervisor_cp_stale).
+// A compact client's stream is open (its home renders the Unified Inbox: ui_cp_stale).
 view_stream_compact :: proc() -> bool {return view_stream.serial != 0 && view_stream.profile == "compact"}
 
 // The scope the stream projects with: its link's redaction, its profile and platform.
 view_stream_scope :: proc(vs: ^View_Stream, cached := true) -> Ui_View_Scope {
-	scope := Ui_View_Scope{web = vs.web, hub = vs.hub, profile = vs.profile, platform = vs.platform, library = &vs.library, mod = vs.caller.kind == .Mod, diff_max = VIEW_DIFF_MAX}
+	scope := Ui_View_Scope{web = vs.web, hub = vs.hub, profile = vs.profile, platform = vs.platform, library = &vs.library, mod = vs.caller.kind == .Mod}
 	if cached do scope.cache = &vs.cache
 	if !vs.web && !vs.hub && len(state.usage) > 0 do scope.usage_as_of = time.to_unix_seconds(time.now())
 	return scope
 }
 
-// The browser's control plane for one projection (the headless host's and a browser's or a hub's
-// stream), after the gathered stores were copied into view: its editor outline, the library, the
+// The browser's control plane for one projection (a browser's stream), after the gathered stores were copied into view: its editor outline, the library, the
 // checkout a browser may list (ui_web_files_root), its worktrees, a Changes tab's model (only a
 // checkout a browser may see) and the jobs.
 view_compose_web :: proc(view: ^Ui_Control_Plane, library: ^Ui_Library) {
@@ -215,7 +194,7 @@ Search_Project :: struct {
 EXPLORER_PAGE_LAST :: (FILES_ROWS_MAX - 1) / UI_VIEW_EXPLORER_PAGE_MAX
 SEARCH_PROJECT_MAX :: 4096
 // The most of one diff the viewer keeps and a direct client gets (about CHANGES_LINES_STEP lines):
-// the whole files selector goes again whenever it moves. A Lua host gets UI_LUA_DIFF_MAX of it.
+// the whole files selector goes again whenever it moves.
 VIEW_DIFF_MAX :: 256 * 1024
 DIFF_TRUNCATED :: "Diff truncated. Open the file to see more."
 
@@ -258,6 +237,59 @@ viewer_changes_select :: proc(c: Changes_Select, web: bool) -> string {
 	}
 	changes_select(v, f.path, f.scope, f.status, c.staged && f.staged == .Partly)
 	return ""
+}
+
+web_changes_clear :: proc(v: ^Changes_View) {
+	delete(v.root)
+	delete(v.sel_path)
+	delete(v.diff)
+	delete(v.notice)
+	v^ = {}
+}
+
+web_change_allowed :: proc(root: string, f: ^Change_File) -> bool {
+	if f == nil || f.credential || f.binary do return false
+	h := ui_web_root_id(root)
+	for path in ([2]string{f.path, f.old_path}) do if path != "" {
+		if ui_web_file_path(root, fmt.tprintf("%s/%s", h, path)) == "" do return false
+	}
+	return f.path != ""
+}
+
+// Reviewing or editing a listed sibling never changes the Files write root.
+web_changes_root_allowed :: proc(root: string) -> bool {
+	if root == "" || fs_credential_place(root, fresh = true) do return false
+	if list_index(fs_roots_for({kind = .UI, web = true}), root) >= 0 do return true
+	base := ui_web_files_root()
+	return base != "" && wt_sibling_err(base, root, true) == ""
+}
+
+web_diff_done :: proc(c: Changes_Diff_Done) {
+	if c.gen == 0 do return
+	rt := viewer
+	if rt.changes.diff_gen != c.gen {
+		for _, slot in viewports do if slot.rt.changes.diff_gen == c.gen {
+			rt = slot.rt
+			break
+		}
+	}
+	v := &rt.changes
+	if v.tab_id != c.tab_id || v.diff_gen != c.gen || !v.diff_loading do return
+	v.diff_loading = false
+	delete(v.diff)
+	delete(v.notice)
+	v.diff, v.notice = "", ""
+	if rt == viewer do view_stream_mark_dirty()
+	_, f := changes_selected(v)
+	window := rt == &mac_runtime // the native window's stream: its own paths
+	allowed := window ? f != nil && !f.credential && !f.binary : web_change_allowed(v.root, f)
+	if !allowed || looks_binary(transmute([]u8)c.text) do return
+	if c.err != "" {
+		v.notice = strings.clone(uv_red(cut_utf8(c.err, 1024), window))
+		return
+	}
+	v.diff = strings.clone(cut_utf8(uv_red(cut_utf8(c.text, VIEW_DIFF_MAX), window), VIEW_DIFF_MAX))
+	if len(c.text) > VIEW_DIFF_MAX do v.notice = strings.clone(DIFF_TRUNCATED)
 }
 
 // The Changes tab's model and this viewer's selection in it, read again after a scan (diff_gen 0:
@@ -308,7 +340,7 @@ view_stream_search_step :: proc(vs: ^View_Stream) {
 
 // The stream's control plane now (temp: its pointers live in the gather's arenas).
 view_stream_cp :: proc(vs: ^View_Stream) -> Ui_Control_Plane {
-	view := ui_supervisor_cp()^
+	view := ui_cp_now()^
 	frame_io_part("library, worktrees, changes")
 	// a hub reads the gathered stores only: no browser checkout, Changes or library of this Mac's
 	if vs.hub do return view
@@ -418,7 +450,7 @@ view_stream_mods :: proc(vs: ^View_Stream) {
 	vs.mods_stamp = stamp
 }
 
-// The core's tick (ui_supervisor_tick): what moved without a command (a run's progress, a snapshot
+// The core's tick: what moved without a command (a run's progress, a snapshot
 // that became ready, the library's worker) goes out now.
 view_stream_tick :: proc() {
 	if view_stream.serial == 0 do return

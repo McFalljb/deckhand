@@ -17,7 +17,6 @@ import "core:thread"
 import "core:time"
 import gh "../ghostty"
 
-OPTION_AS_ALT :: gh.Option_As_Alt.True // macOS: Option+key sends Alt (pi's Alt+Enter)
 READ_BUDGET :: 4 * 1024 * 1024 // max PTY bytes parsed per frame
 EXIT_REAP_WAIT :: time.Second // after a child's output ended, how long it may take to exit
 
@@ -559,4 +558,3 @@ term_scroll_to_bottom :: proc(t: ^Term) {
 	term_stream_scroll_bottom(t)
 	t.changed = true
 }
-

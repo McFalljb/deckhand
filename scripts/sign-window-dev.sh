@@ -1,6 +1,6 @@
 #!/bin/sh
-# Signs the cargo-built Rust window (window/, docs/plans/gpui-frontend-rewrite.md) as build.sh
-# signs the Odin one: identifier dev.deckhand.app with scripts/sign.sh's identity, so a core
+# Signs a cargo-built window (window/, run without ./build.sh) as scripts/bundle-app.sh signs the
+# app's: identifier dev.deckhand.app with scripts/sign.sh's identity, so a core
 # (src/core/window_sock.odin's WINDOW_IDS) takes its hello and macOS keeps its privacy grants.
 #
 #   scripts/sign-window-dev.sh [BINARY]   default: window/target/debug/deckhand

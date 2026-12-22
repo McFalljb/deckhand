@@ -1,6 +1,6 @@
 # Wave 4 · Polish inventory
 
-**Baseline `22b8e9a7`** plus an isolated scene-only selector hook. [Capture instructions](../../tools/polish-capture/README.md) · [Plan and F1–F8](POLISH-PLAN.md#wave-4--design-system-and-whole-product-polish-same-release).
+**Baseline `22b8e9a7`** plus an isolated scene-only selector hook. Capture instructions: `tools/polish-capture/README.md` (removed since) · [Plan and F1–F8](POLISH-PLAN.md#wave-4--design-system-and-whole-product-polish-same-release).
 
 `~/Documents/Deckhand-UX-Review/polish-report/before/manifest.json` indexes 172 native, 330 desktop web and 60 phone PNGs. Find a row by its screen prefix: `platform/screen__theme-mode__size.png`. The matrix uses Study 06 dark and light plus Ghostty, Graphite and Warm pairs on the busy desk, widened agent Inspector, account list, launch picker and phone session. Desktop includes 900×600 pressure and enlarged text; phones include landscape, safe areas and a smaller keyboard viewport.
 

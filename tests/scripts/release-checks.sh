@@ -7,7 +7,7 @@
 #   release.sh: a dirty tree, HEAD not exactly vX.Y.Z, another version's tag, the placeholder
 #   key, a key file readable by others, a key that is not UPDATE_PUBLIC_KEY, a rotation bridge
 #   whose key is not the old one: refused
-#   test hooks (src/core/test_hooks.odin): src built with -define:DECKHAND_TEST_HOOKS=false holds no
+#   test hooks (src/core/test_hooks.odin): src/coremain built with -define:DECKHAND_TEST_HOOKS=false holds no
 #   hook name, --print-token or test key (scripts/check-release-build.sh passes it), binaries
 #   planted with a single hook string, or any DECKHAND_ name the check does not allow, fail it;
 #   the source lint (scripts/check-env-reads.py) refuses an env read of a built or unknown name;
@@ -271,13 +271,25 @@ H="$W/hooks"
 mkdir -p "$H"
 scripts/build-tree-sitter.sh
 scripts/build-zstd.sh >/dev/null # the zstd decoder the core links (src/zstd)
-odin build src -out:"$H/nohooks" -define:DECKHAND_TEST_HOOKS=false -minimum-os-version:14.0 >"$H/build.log" 2>&1 || { cat "$H/build.log"; bad "src did not build without hooks"; }
+scripts/build-sqlite.sh >/dev/null # and SQLite (src/sqlite)
+clang -c -O2 -Wall -fobjc-arc -mmacosx-version-min=14.0 src/coremain/core_macos.m -o "$H/dh_coremain.o"
+[ -f build/dh_coremain.a ] || ar rcs build/dh_coremain.a "$H/dh_coremain.o"
+odin build src/coremain -out:"$H/nohooks" -define:DECKHAND_TEST_HOOKS=false -minimum-os-version:14.0 >"$H/build.log" 2>&1 || { cat "$H/build.log"; bad "src/coremain did not build without hooks"; }
 scripts/check-release-build.sh "$H/nohooks" >"$H/out.txt" 2>&1 && ok "a build without hooks passes the check" || bad "a build without hooks: $(cat "$H/out.txt")"
-if LC_ALL=C grep -aq 'scene_views' "$H/nohooks"; then bad "scene_views present without hooks"; else ok "scene_views compiled out"; fi
 for s in DECKHAND_SCRIPT DECKHAND_DATA_DIR DECKHAND_RUNTIME_DIR DECKHAND_UPDATE_URL --print-token; do
   cp /usr/bin/true "$H/planted"
   printf 'x%sx' "$s" >> "$H/planted"
   scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "a binary holding $s passed" || ok "a binary holding $s refused"
+done
+# the Rust window: its hooks are a cargo feature, marked by the scene driver's log lines and the CEF
+# shim's knobs (as C strings); the names it only lists pass
+cp /usr/bin/true "$H/planted"
+printf 'DECKHAND_SCRIPTDECKHAND_CEF_SPAREDECKHAND_CEF_NETLOG--print-token\001' >> "$H/planted"
+scripts/check-release-build.sh --window "$H/planted" >"$H/out.txt" 2>&1 && ok "a release window passes" || bad "a release window refused: $(cat "$H/out.txt")"
+for s in 'ASSERT FAILED step' '\000DECKHAND_CEF_SPARE\000' '\000DECKHAND_CEF_NETLOG\000'; do
+  cp /usr/bin/true "$H/planted"
+  printf "$s" >> "$H/planted"
+  scripts/check-release-build.sh --window "$H/planted" >"$H/out.txt" 2>&1 && bad "a window holding $s passed" || ok "a window holding $s refused"
 done
 # the catch-all: any other DECKHAND_ name fails too (a knob outside HOOK_ENV); the allowed ones pass
 # (the old PI_DESK_ names too: an old hook name, a knob under the old prefix)
@@ -384,10 +396,15 @@ lint "a non-literal without the marker" fail 'v := os.get_env(name)'
 lint "a non-literal with the marker" pass 'v := os.get_env(name) // env-read-ok: test'
 lint "the marker in a string is no marker" fail 'v := os.get_env(name); s := "// env-read-ok: no"'
 python3 -I scripts/check-env-reads.py >"$H/out.txt" 2>&1 && ok "env lint: the tree passes" || bad "env lint: $(cat "$H/out.txt")"
-grep -q -- '-DDH_RELEASE=1' build.sh && grep -q '#ifndef DH_RELEASE' src/native/cef_macos.m && ok "the CEF shim's knobs are out of release builds" || bad "build.sh or cef_macos.m lost DH_RELEASE"
+# (build.sh's release leaves out the window's test-hooks feature; without it the shim's build.rs sets DH_RELEASE)
+grep -qF -- '--no-default-features --features cef --locked' build.sh &&
+  grep -A1 -F 'if !set("CARGO_FEATURE_TEST_HOOKS") {' window/crates/deckhand-browser/build.rs | grep -qF 'shim.define("DH_RELEASE", "1");' &&
+  grep -q '#ifndef DH_RELEASE' src/native/cef_macos.m && ok "the CEF shim's knobs are out of release builds" || bad "build.sh, deckhand-browser/build.rs or cef_macos.m lost DH_RELEASE"
 grep -q '^DECKHAND_RELEASE=1 ./build.sh$' scripts/release.sh && ok "release.sh builds without hooks" || bad "release.sh does not build with DECKHAND_RELEASE=1"
-grep -q 'scripts/check-release-build.sh "$EXE"' scripts/release.sh && ok "release.sh checks its binaries" || bad "release.sh does not run check-release-build.sh"
-grep 'scripts/check-release-build.sh "$EXE"' scripts/release.sh | grep -qF '$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" "$BUILT/$CORE_REL/Contents/MacOS/deckhand"' && ok "release.sh checks Deckhand Core.app's binaries" || bad "release.sh does not check Deckhand Core.app's binaries"
+HOOKS_CHECK=$(grep -F 'scripts/check-release-build.sh --window "$EXE" ' scripts/release.sh || true)
+[ -n "$HOOKS_CHECK" ] && ok "release.sh checks its binaries, the window as one" || bad "release.sh does not run check-release-build.sh --window"
+grep -qF 'SERVE="$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve"' scripts/release.sh &&
+  printf '%s\n' "$HOOKS_CHECK" | grep -qF '"$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$SERVE" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-mod-host"' && ok "release.sh checks Deckhand Core.app's binaries" || bad "release.sh does not check Deckhand Core.app's binaries"
 DECKHAND_RELEASE=1 ./build.sh test >"$H/out.txt" 2>&1 && bad "build.sh test ran without hooks" || ok "build.sh refuses DECKHAND_RELEASE=1 for tests"
 DECKHAND_RELEASE=1 DECKHAND_NO_CEF=1 ./build.sh >"$H/out.txt" 2>&1 && bad "build.sh ran DECKHAND_NO_CEF=1 with DECKHAND_RELEASE=1" || ok "build.sh refuses DECKHAND_NO_CEF=1 with DECKHAND_RELEASE=1"
 

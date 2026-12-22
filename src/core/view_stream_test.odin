@@ -270,13 +270,13 @@ view_stream_mods_bundle_is_approved_bytes_only :: proc(t: ^testing.T) {
 	}
 	state.settings.mods_enabled = true
 	state.settings.dial_mods = .Strict
-	PANEL :: `return ui.component{id="vsmod.panel",render=function() return ui.text{"approved"} end}`
-	EVIL :: `deck.act('send_text', {text = 'vst-unapproved'})`
+	PANEL :: "export default 'approved';\n"
+	EVIL :: `deck.act('send_text', {text: 'vst-unapproved'})`
 	dir := fmt.tprintf("%s/mods/vsmod", data)
 	os.make_directory_all(fmt.tprintf("%s/ui", dir))
 	testing.expect(t, tk_write(fmt.tprintf("%s/%s", dir, MOD_MANIFEST_FILE), "id = \"vsmod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"))
-	testing.expect(t, tk_write(fmt.tprintf("%s/%s", dir, MOD_ENTRY_FILE), "deck.log('hi')\n"))
-	panel_path := fmt.tprintf("%s/ui/panel.lua", dir)
+	testing.expect(t, tk_write(fmt.tprintf("%s/%s", dir, MOD_WORKER_FILE), "deck.log('hi')\n"))
+	panel_path := fmt.tprintf("%s/ui/panel.js", dir)
 	testing.expect(t, tk_write(panel_path, PANEL))
 	mod_host_on_startup()
 	r := mod_host.mods["vsmod"]
@@ -304,7 +304,7 @@ view_stream_mods_bundle_is_approved_bytes_only :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_path(b, "mods.0.id"), "vsmod")
 	testing.expect_value(t, json_path(b, "mods.0.hash"), r.approved.hash)
 	testing.expect_value(t, json_path(b, "mods.0.caps.0"), "display")
-	testing.expect_value(t, json_path(b, "mods.0.files.0.path"), "panel.lua")
+	testing.expect_value(t, json_path(b, "mods.0.files.0.path"), "panel.js")
 	testing.expect_value(t, json_path(b, "mods.0.files.0.source"), PANEL)
 	sum := mod_snapshot_hash("", "") // any sha256 hex: the length and alphabet
 	testing.expect_value(t, len(json_path(b, "mods.0.files.0.sha256")), len(sum))
@@ -402,14 +402,14 @@ view_stream_mods_bundle_follows_checks_and_reloads :: proc(t: ^testing.T) {
 	}
 	state.settings.mods_enabled = true
 	state.settings.dial_mods = .Strict
-	PANEL :: `return ui.component{id="vsmod.panel",render=function() return ui.text{"approved"} end}`
+	PANEL :: "export default 'approved';\n"
 	dir := fmt.tprintf("%s/mods/vsmod", data)
 	os.make_directory_all(fmt.tprintf("%s/ui", dir))
 	manifest := fmt.tprintf("%s/%s", dir, MOD_MANIFEST_FILE)
 	testing.expect(t, tk_write(manifest, "id = \"vsmod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"))
-	entry := fmt.tprintf("%s/%s", dir, MOD_ENTRY_FILE)
+	entry := fmt.tprintf("%s/%s", dir, MOD_WORKER_FILE)
 	testing.expect(t, tk_write(entry, "deck.log('hi')\n"))
-	panel_path := fmt.tprintf("%s/ui/panel.lua", dir)
+	panel_path := fmt.tprintf("%s/ui/panel.js", dir)
 	testing.expect(t, tk_write(panel_path, PANEL))
 	mod_host_on_startup()
 	testing.expect(t, run_command(Mod_Approve{id = "vsmod"}, {kind = .UI}).ok)
@@ -428,7 +428,7 @@ view_stream_mods_bundle_follows_checks_and_reloads :: proc(t: ^testing.T) {
 		testing.expectf(t, held^ == mods_ui_bundle_json(), "%s: the window holds %s, the mods give %s", what, held^, mods_ui_bundle_json(), loc = loc)
 	}
 	// edited before the subscribe: the first bundle leaves it out
-	testing.expect(t, tk_write(panel_path, `return nil`))
+	testing.expect(t, tk_write(panel_path, "1\n"))
 	vst_send(`{"type":"view.subscribe"}`)
 	for f in vst_frames do if json_path(f, "type") == "mods.ui_bundle" do held, bundles = strings.clone(f, context.temp_allocator), 1
 	testing.expectf(t, bundles == 1 && json_path(held, "mods.#") == "0", "edited on disk: left out (%s)", held)

@@ -1,7 +1,7 @@
 #!/bin/sh
 # The Mods page end to end in test mode (docs/GUIDE.md "The Mods page"): three mods in a temp data
 # dir's mods folder (one that opens a page on this Mac, one whose card opens its details, one whose
-# new version asks to run commands), Lua mods turned on, the Bridge's Mods with its count and dot,
+# new version asks to run commands), mods turned on, the Bridge's Mods with its count and dot,
 # the cards and their status words, the details beside the cards, the switch, a card's click
 # opening a browser tab labelled with the mod's name (the label survives a navigation), and
 # Settings › Safety › Mods keeping only the switches and the link to the page.
@@ -17,7 +17,7 @@ rm -rf "$W" build/shots/mods-page
 FAKE_HOME="$W/home"
 PROJ="$FAKE_HOME/proj"
 MODS="$W/data/mods"
-mkdir -p "$PROJ" "$FAKE_HOME/.pi/agent/sessions/--proj--" "$MODS/pr-dash" "$MODS/notes" "$MODS/runner"
+mkdir -p "$PROJ" "$FAKE_HOME/.pi/agent/sessions/--proj--" "$MODS/pr-dash/worker" "$MODS/notes/worker" "$MODS/runner/worker"
 printf '{"type":"session","version":3,"id":"mmmm-1","cwd":"%s"}\n' "$PROJ" \
   > "$FAKE_HOME/.pi/agent/sessions/--proj--/2026-10-30T10-00-00-000Z_mmmm-1.jsonl"
 cat > "$MODS/pr-dash/mod.toml" <<'T'
@@ -30,7 +30,7 @@ capabilities = ["display"]
 icon = "clock"
 open = "url:http://127.0.0.1:8787/prs"
 T
-printf "deck.log('pr-dash')\n" > "$MODS/pr-dash/init.lua"
+printf "deck.log('pr-dash')\n" > "$MODS/pr-dash/worker/main.js"
 cat > "$MODS/notes/mod.toml" <<'T'
 id = "notes"
 name = "Sticky notes"
@@ -40,7 +40,7 @@ description = "A panel of notes beside your sessions."
 capabilities = ["display"]
 icon = "file_doc"
 T
-printf "deck.log('notes')\n" > "$MODS/notes/init.lua"
+printf "deck.log('notes')\n" > "$MODS/notes/worker/main.js"
 cat > "$MODS/runner/mod.toml" <<'T'
 id = "runner"
 name = "Test runner"
@@ -50,7 +50,7 @@ description = "Runs the project's tests when you save."
 capabilities = ["display", "exec"]
 icon = "file_shell"
 T
-printf "deck.log('runner')\n" > "$MODS/runner/init.lua"
+printf "deck.log('runner')\n" > "$MODS/runner/worker/main.js"
 HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/mods-page.txt DECKHAND_DATA_DIR="$W/data" \
   DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' build/deckhand "$PROJ" > "$W/run.log" 2>&1 || true
 grep -E "ASSERT FAILED|done:|TIMEOUT" "$W/run.log" || true

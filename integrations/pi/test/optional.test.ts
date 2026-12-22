@@ -77,8 +77,8 @@ function setupBgRegistry(s: Scope, registry: unknown) {
 const lastShellRows = (f: ReturnType<typeof createFakePi>) => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)?.[1] ?? [];
 const exitedAll = (f: ReturnType<typeof createFakePi>, label: string, remain = 0) =>
 	waitUntil(() => lastShellRows(f).length === remain, { timeoutMs: 5000, label });
-const waitOpen = (f: ReturnType<typeof createFakePi>, id: string) => f.fire("tool_execution_start", { toolName: "bg_wait", toolCallId: id });
-const waitClose = (f: ReturnType<typeof createFakePi>, id: string) => f.fire("tool_execution_end", { toolName: "bg_wait", toolCallId: id });
+const waitOpen = (f: ReturnType<typeof createFakePi>, id: string, toolName = "subagent_wait") => f.fire("tool_execution_start", { toolName, toolCallId: id });
+const waitClose = (f: ReturnType<typeof createFakePi>, id: string, toolName = "subagent_wait") => f.fire("tool_execution_end", { toolName, toolCallId: id });
 const injected = (f: ReturnType<typeof createFakePi>, i: number) =>
 	f.fire("message_end", { message: { role: "custom", customType: "deckhand-shell", content: f.sent[i].content } });
 const listFor = (provider: any, ...sessionIds: string[]) => provider.listActiveWork({ sessionId: sessionIds[0], sessionIds, nowMs: Date.now() });
@@ -251,16 +251,16 @@ test("shell: panel rows, widget step-aside, shellRows tagging, read-only skip, n
 			/quick/i,
 			/normal shell tool/i,
 			/no reply/i,
-			/bg_wait\(\{stopOnAttention: false\}\) blocks until the first running task ends \(call it again for the next\)/,
+			/subagent_wait\(\{stopOnAttention: false\}\) blocks until the first running task ends \(call it again for the next\)/,
 			/Use all: true only when every running task is work that will end; shell_stop servers and watchers you no longer need/,
-			/In a subagent: start long builds and test runs here, keep working, then collect them with bg_wait before you report\./,
+			/In a subagent: start long builds and test runs here, keep working, then collect them with subagent_wait before you report\./,
 			/Your tasks still die when your turn ends, so never end or report with tasks running: wait for them or shell_stop them\./,
 		]) assert.match(bgTool.description, re);
 		assert.doesNotMatch(bgTool.description, /\bbash\b/i, "must not name bash");
 		assert.doesNotMatch(bgTool.description, /run work whose result you need synchronously/);
 		assert.match(bgTool.promptSnippet, /quick/i);
 		assert.ok(Array.isArray(bgTool.promptGuidelines) && bgTool.promptGuidelines.some((g: string) => /quick/i.test(g)) && bgTool.promptGuidelines.some((g: string) => /no reply/i.test(g)));
-		assert.match(f.tools.get("shell_list")!.tool.description, /After bg_wait returns/);
+		assert.match(f.tools.get("shell_list")!.tool.description, /After subagent_wait returns/);
 
 		// Running shell -> panel + blockers + widget step-aside + foreign empty rows ignored.
 		await bgTool.execute("1", { command: "sleep 5" }, undefined, undefined, f.ctx);
@@ -973,6 +973,11 @@ test("shell bg_wait provider: pi-subagents' own registry, bg_wait and agent_end 
 		});
 		assert.deepEqual(bgWork.snapshotBackgroundWork(["/sessions/b.jsonl", "sess-B"]).items, []);
 		await waitClose(f, "w0");
+		// Legacy bg_wait tool name also opens/closes the provider for older pi-subagents.
+		await waitOpen(f, "w0-legacy", "bg_wait");
+		assert.equal(bgWork.snapshotBackgroundWork(["/sessions/a.jsonl", "sess-A"]).items.length, 1);
+		await waitClose(f, "w0-legacy", "bg_wait");
+		assert.equal(bgWork.snapshotBackgroundWork(["/sessions/a.jsonl", "sess-A"]).items.length, 0);
 
 		const deps = { state: { currentSessionId: "/sessions/a.jsonl", supervisorOwnerSessionId: "sess-A" }, events: f.events, asyncDirRoot: path.join(runs, "async"), resultsDir: path.join(runs, "results"), pollIntervalMs: 60_000, stopOnAttention: false };
 		await bg("2", { command: "sleep 0.25; echo built-ok" }, undefined, undefined, f.ctx);

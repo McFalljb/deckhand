@@ -44,6 +44,7 @@ import path from "node:path";
 import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger, type SectionHashes } from "./agy-ledger.ts";
+import { supportsAutoCompactOverride } from "./agy-accounts.ts";
 import { type ApprovalContext, type Decision, decide, noDelegationSession, readonlySession } from "./agy-approvals.ts";
 import { isSubagentChild } from "./subagent-child.ts";
 import { AcpError, answerAgentRequest, type CloseTimes, RESOURCE_NOT_FOUND, scrubbedEnv, SignInRequired } from "./acp.ts";
@@ -636,7 +637,7 @@ export interface AntigravityOptions {
 	 */
 	launch?: (
 		apiKey: string | undefined,
-		opts?: { denyListPath?: string; noTools?: boolean },
+		opts?: { denyListPath?: string; noTools?: boolean; autoCompactThreshold?: number },
 	) => { args?: string[]; env?: NodeJS.ProcessEnv; authMethod?: string; signInHint?: string; makeRunDir?: () => string; deckhandFirstHook?: boolean };
 	/** agy's error made actionable (SUBSCRIPTION_REQUIRED and the like). */
 	explain?: (message: string) => string;
@@ -736,6 +737,12 @@ interface SessionState {
 	waitingForQuestion?: boolean;
 	/** Occupancy high-water mark after a compaction that didn't verify a reduction. */
 	compactHighWater?: number;
+	/** Last observed context occupancy from `usage_update`, used to detect native `agy` auto-compaction drops. */
+	observedContextUsed?: number;
+	/** `AGY_CLI_AUTO_COMPACT_OVERRIDE` value the live `st.agy` process was spawned with. */
+	autoCompactThreshold?: number;
+	/** Last desired native auto-compact threshold we attempted to sync for (guards against recycle loops). */
+	autoCompactSyncedFor?: number | null;
 	/** One-shot auto-compaction result awaiting pi's immediate post-turn threshold hook. */
 	pendingAutoCompaction?: { responseId: string; timestamp: number; beforeUsed?: number };
 	/** The blocks of the last turn that reached agy (session/prompt went out) and failed. */
@@ -771,7 +778,7 @@ interface SessionState {
 }
 
 type CompactResult = {
-	status: "compacted" | "unverified" | "noop" | "cancelled" | "timeout" | "error";
+	status: "compacted" | "unverified" | "noop" | "unsupported" | "cancelled" | "timeout" | "error";
 	beforeUsed?: number;
 	afterUsed?: number;
 	summary: string;
@@ -791,6 +798,7 @@ export function compactionNotice(r: CompactResult | { status: "no-session" | "bu
 		}
 		case "unverified": return "Antigravity returned from /compact without reporting the new context usage";
 		case "noop": return "Antigravity compaction did not reduce context usage";
+		case "unsupported": return "Antigravity /compact is unavailable in this agent mode; use /compact to compact via pi";
 		case "cancelled": return "Antigravity compaction cancelled";
 		case "timeout": return "Antigravity compaction timed out";
 		case "error": return "Antigravity could not compact context";
@@ -927,6 +935,8 @@ export function createAntigravity(o: AntigravityOptions) {
 		const a = st.agy;
 		st.agy = undefined;
 		st.bridgeMounted = false;
+		st.autoCompactThreshold = undefined;
+		st.autoCompactSyncedFor = undefined;
 		st.staleToolsWarned = false;
 		st.pendingAutoCompaction = undefined;
 		st.bridge?.disconnectClients();
@@ -975,6 +985,40 @@ export function createAntigravity(o: AntigravityOptions) {
 		return modelWindow ?? reported ?? CONTEXT_WINDOW;
 	};
 
+	const parsePositiveInt = (v: unknown): number | undefined => {
+		const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : NaN;
+		return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+	};
+
+	const desiredAutoCompactThreshold = (modelId: string, agySize: number | undefined, modelWindow: number | undefined): number | undefined =>
+		parsePositiveInt(o.compactionThreshold?.(modelId, effectiveContextWindow(modelId, agySize, modelWindow)));
+
+	const hasMatchingNativeAutoCompact = (st: SessionState, agy: AgySession, threshold: number | undefined): boolean =>
+		threshold !== undefined && st.autoCompactThreshold === threshold && supportsAutoCompactOverride(agy.agentVersion);
+
+	const canAutoCompactViaSlash = (st: SessionState, agy: AgySession, threshold: number | undefined): boolean =>
+		agy.supportsCompactCommand && !hasMatchingNativeAutoCompact(st, agy, threshold);
+
+	const isNativeCompactDrop = (
+		prev: number | undefined,
+		used: number,
+		threshold: number | undefined,
+		window: number,
+		nativeOverrideActive: boolean,
+	): boolean => {
+		if (prev === undefined || prev <= 0 || used <= 0 || used >= prev) return false;
+		const defaultCeiling = Math.max(50_000, Math.floor(window * 0.45));
+		const minPrev =
+			threshold !== undefined && nativeOverrideActive
+				? Math.max(10_000, Math.floor(threshold * 0.85))
+				: threshold !== undefined
+					? Math.min(defaultCeiling, Math.max(10_000, Math.floor(threshold * 0.85)))
+					: defaultCeiling;
+		if (prev < minPrev) return false;
+		const minDrop = Math.min(20_000, Math.floor(minPrev * 0.4));
+		return prev - used >= minDrop && used <= prev * 0.7;
+	};
+
 	/** Only the exact CLI command: any added text would turn it into an agent prompt. */
 	async function runAgyCompact(
 		st: SessionState,
@@ -984,6 +1028,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		const beforeUsed = agy.contextUsed && agy.contextUsed > 0 ? agy.contextUsed : beforeUsedHint ?? agy.contextUsed;
 		let summary = "", prompted = false, sawUsageUpdate = false, sawToolCall = false, unexpected = false;
 		if (st.closed || signal?.aborted) return { status: "cancelled", beforeUsed, summary };
+		if (!agy.supportsCompactCommand) return { status: "unsupported", beforeUsed, summary };
 		let interrupted: "cancelled" | "timeout" | "error" | undefined;
 		let wake!: () => void;
 		const interruption = new Promise<void>((resolve) => (wake = resolve));
@@ -1100,6 +1145,7 @@ export function createAntigravity(o: AntigravityOptions) {
 
 		if (status === "compacted" || status === "unverified") {
 			resetSectionHashesOnCompact(st, agy.sessionId);
+			st.observedContextUsed = status === "compacted" ? afterUsed : undefined;
 		}
 		if (status === "compacted" && afterUsed !== undefined) {
 			const threshold = o.compactionThreshold?.(modelId, effectiveContextWindow(modelId, agy.contextSize, contextWindow));
@@ -1151,12 +1197,16 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (resumed) {
 				try {
 					o.status?.("Antigravity: resuming to compact…");
-					const got = await ensureSession(st!, { mode: "resume", resumeId: lastAnswer.responseId, blocks: [] }, opts?.apiKey);
+					const desiredCompact = desiredAutoCompactThreshold(modelId, undefined, opts?.contextWindow);
+					const got = await ensureSession(st!, { mode: "resume", resumeId: lastAnswer.responseId, blocks: [] }, opts?.apiKey, undefined, desiredCompact);
 					if (got.lost || got.agy.sessionId !== lastAnswer.responseId) {
 						drop(st!);
 						return { status: "no-session" } as const;
 					}
 					agy = got.agy;
+					if (agy.availableCommands === undefined) {
+						await agy.waitForAvailableCommands(Math.min(1000, o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS), signal);
+					}
 				} catch (e) {
 					drop(st!);
 					if (e instanceof SessionClosedError || st!.closed) return { status: "cancelled", summary: "" } as const;
@@ -1197,17 +1247,31 @@ export function createAntigravity(o: AntigravityOptions) {
 		plan: Exclude<TurnPlan, { error: string }>,
 		apiKey: string | undefined,
 		buildSystemPrompt?: (deckhandFirstHook: boolean) => string | undefined,
+		autoCompactThreshold?: number,
 	): Promise<{ agy: AgySession; lost: boolean; systemPrompt?: string }> {
 		if (disposed || st.closed) throw new SessionClosedError();
 		ensureNoDelegateDenyFile(st);
-		if (plan.mode === "continue" && st.agy?.conn.alive && (!st.bridge || st.bridgeMounted)) return { agy: st.agy, lost: false };
+		const targetCompact = parsePositiveInt(autoCompactThreshold);
+		const desiredSyncKey = targetCompact ?? null;
+		const canRecycleForCompact =
+			plan.mode === "continue" &&
+			!!st.agy?.conn.alive &&
+			!!o.launch &&
+			supportsAutoCompactOverride(st.agy.agentVersion) &&
+			st.autoCompactThreshold !== targetCompact &&
+			st.autoCompactSyncedFor !== desiredSyncKey &&
+			!!st.acpSessionId &&
+			st.agy.initialize?.agentCapabilities?.sessionCapabilities?.resume != null &&
+			(!ledger || ledger.free(st.acpSessionId, st));
+		if (plan.mode === "continue" && st.agy?.conn.alive && (!st.bridge || st.bridgeMounted) && !canRecycleForCompact) return { agy: st.agy, lost: false };
 		drop(st);
 		if (st.closingAgy) await st.closingAgy;
 		if (disposed || st.closed) throw new SessionClosedError();
 		let resumeId = plan.mode === "resume" ? plan.resumeId : plan.mode === "continue" ? st.acpSessionId : undefined;
 		let forkId = plan.mode === "fork" ? plan.forkId : undefined;
 		const denyListPath = st.bridge?.denyListPath ?? st.denyFile?.path;
-		const how = o.launch?.(apiKey, denyListPath ? { denyListPath } : undefined) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
+		const launchOpts = denyListPath || targetCompact !== undefined ? { ...(denyListPath ? { denyListPath } : {}), ...(targetCompact !== undefined ? { autoCompactThreshold: targetCompact } : {}) } : undefined;
+		const how = o.launch?.(apiKey, launchOpts) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
 		const systemPrompt = buildSystemPrompt?.(how.deckhandFirstHook === true);
 		if (buildSystemPrompt) st.bridge?.setInstructions(systemPrompt);
 		const wantedResume = resumeId;
@@ -1259,6 +1323,8 @@ export function createAntigravity(o: AntigravityOptions) {
 					clearIdleClose(st);
 					st.agy = undefined;
 					st.bridgeMounted = false;
+					st.autoCompactThreshold = undefined;
+					st.autoCompactSyncedFor = undefined;
 				}
 			},
 		});
@@ -1304,6 +1370,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (agy.sessionId !== resumeId) unclaim(); // agy started a new session instead
 		if (agy.sessionId !== st.acpSessionId || plan.mode === "new") {
 			st.compactHighWater = undefined;
+			st.observedContextUsed = undefined;
 			st.waitingForQuestion = false;
 			st.failedSent = undefined;
 			st.baseSectionHashes = undefined;
@@ -1329,6 +1396,8 @@ export function createAntigravity(o: AntigravityOptions) {
 		} else if (plan.mode === "new") st.produced = [];
 		st.agy = agy;
 		st.bridgeMounted = !!st.bridge;
+		st.autoCompactThreshold = parsePositiveInt(env?.AGY_CLI_AUTO_COMPACT_OVERRIDE);
+		st.autoCompactSyncedFor = st.autoCompactThreshold === targetCompact || canRecycleForCompact ? desiredSyncKey : undefined;
 		st.acpSessionId = agy.sessionId;
 		if (agy.agentVersion) o.onVersion?.(agy.agentVersion);
 		const resumedSession = (!!resumeId && agy.sessionId === resumeId) || agy.forked;
@@ -1441,6 +1510,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					if (disposed || done) return;
 					const u = p?.update;
 					if (p?.sessionId !== agy?.sessionId) return;
+					if (u?.sessionUpdate === "available_commands_update") return;
 					if (!done) arm();
 					if (u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") summary += String(u.content.text ?? "");
 					else if (u?.sessionUpdate === "tool_call") usedTool(isAskQuestion(u) ? "ask a question" : u.title || u.kind || "a tool");
@@ -1837,7 +1907,9 @@ export function createAntigravity(o: AntigravityOptions) {
 			let gotLost = false;
 			let sessionSystemPrompt: string | undefined;
 			try {
-				const got = await ensureSession(st, plan, typeof options.apiKey === "string" ? options.apiKey : undefined, buildSystemPrompt);
+				const sameModel = st.agy?.currentModel === model.id;
+				const desiredCompact = desiredAutoCompactThreshold(model.id, sameModel ? st.agy?.contextSize : undefined, model.contextWindow);
+				const got = await ensureSession(st, plan, typeof options.apiKey === "string" ? options.apiKey : undefined, buildSystemPrompt, desiredCompact);
 				agy = got.agy;
 				gotLost = got.lost;
 				sessionSystemPrompt = got.systemPrompt;
@@ -1970,6 +2042,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				if (used === undefined) return false;
 				const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
 				if (threshold === undefined || used <= threshold) return false;
+				if (!canAutoCompactViaSlash(st!, agy, threshold)) return false;
 				if (st!.compactHighWater !== undefined && used < st!.compactHighWater + COMPACT_RETRY_GROWTH) return false;
 				return true;
 			};
@@ -2013,9 +2086,24 @@ export function createAntigravity(o: AntigravityOptions) {
 							sawTurnUsage ||= hasUsage;
 							if (agy.contextSize) noteContextWindow(model.id, agy.contextSize);
 							if (hasUsage && agy.contextUsed !== undefined) {
-								const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
-								if (threshold !== undefined && agy.contextUsed <= threshold) st!.compactHighWater = undefined;
-								else if (shouldMidTurnCompact()) scheduleMidTurnCompact();
+								const prevUsed = st!.observedContextUsed;
+								st!.observedContextUsed = agy.contextUsed;
+								const win = effectiveContextWindow(model.id, agy.contextSize, model.contextWindow);
+								const threshold = o.compactionThreshold?.(model.id, win);
+								const nativeActive = hasMatchingNativeAutoCompact(st!, agy, threshold);
+								if (isNativeCompactDrop(prevUsed, agy.contextUsed, threshold, win, nativeActive)) {
+									shouldRecordSections = false;
+									st!.compactHighWater = undefined;
+									resetSectionHashesOnCompact(st!, agy.sessionId);
+									ans?.note(`↻ Antigravity auto-compacted context (${prevUsed!.toLocaleString("en-US")} → ${agy.contextUsed.toLocaleString("en-US")} tokens)`);
+									try {
+										o.onCompacted?.({ sessionId: key, piWillEmitCompact: true });
+									} catch {}
+								} else if (threshold !== undefined && agy.contextUsed <= threshold) {
+									st!.compactHighWater = undefined;
+								} else if (shouldMidTurnCompact()) {
+									scheduleMidTurnCompact();
+								}
 							}
 							break;
 						}
@@ -2296,7 +2384,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					if (endedTurn && !waiting && !st.closed && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && sawTurnUsage && used !== undefined) {
 						const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
 						if (threshold !== undefined && used <= threshold) st.compactHighWater = undefined;
-						if (threshold !== undefined && used > threshold && (st.compactHighWater === undefined || used >= st.compactHighWater + COMPACT_RETRY_GROWTH)) {
+						if (threshold !== undefined && used > threshold && canAutoCompactViaSlash(st, agy, threshold) && (st.compactHighWater === undefined || used >= st.compactHighWater + COMPACT_RETRY_GROWTH)) {
 							activeTurn.compacting = true;
 							const r = await runAgyCompact(st, agy, { signal: turnSignal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId: model.id, contextWindow: model.contextWindow });
 							addTokens(extra, r.usage);
@@ -2382,6 +2470,26 @@ export function createAntigravity(o: AntigravityOptions) {
 		},
 		sessions,
 		compact,
+		/** Detaches a pi session from its current agy session (used after pi-side manual /compact when agy does not advertise /compact). */
+		detachSession(sessionId: string, agySessionId?: string) {
+			const st = sessions.get(sessionId);
+			const targetId = agySessionId ?? st?.acpSessionId;
+			if (st) {
+				drop(st);
+				st.acpSessionId = undefined;
+				st.produced = [];
+				st.compactHighWater = undefined;
+				st.observedContextUsed = undefined;
+				st.pendingAutoCompaction = undefined;
+				st.waitingForQuestion = false;
+				st.failedSent = undefined;
+				st.baseSectionHashes = undefined;
+				st.lastSectionHashes = undefined;
+				if (targetId) ledger?.remove(targetId, st);
+			} else if (targetId) {
+				ledger?.remove(targetId, {});
+			}
+		},
 		consumeAutoCompaction,
 		/** Whether a turn of this pi session is still running in agy (a step, a tool call, a parked bridged call). */
 		busy(sessionId: string) {

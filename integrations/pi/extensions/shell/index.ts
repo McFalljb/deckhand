@@ -14,10 +14,10 @@
  * - Publishes its rows on SHELL_ROWS_EVENT (`kit:shell:rows`): the bundled
  *   `panels` makes them the Shells panel and the bridge reports them as blockers (Deckhand's reload
  *   and restart wait for them: a reload kills every task).
- * - A background-work provider for pi-subagents' `bg_wait` (its docs/extension-api.md, "Background-work
- *   provider API"): a session's running bash_bg tasks (not those under a monitor) are waitable work
- *   while a `bg_wait` call is open in it, so `bg_wait` blocks until one ends. Notices held meanwhile go
- *   into the run as one steer when the last open `bg_wait` returns, instead of waiting for agent_end.
+ * - A background-work provider for pi-subagents' `subagent_wait` (and legacy `bg_wait`; docs/extension-api.md,
+ *   "Background-work provider API"): a session's running bash_bg tasks (not those under a monitor) are waitable
+ *   work while a wait call is open in it, so `subagent_wait` blocks until one ends. Notices held meanwhile go
+ *   into the run as one steer when the last open wait call returns, instead of waiting for agent_end.
  *   Without pi-subagents (or with another registry version) nothing changes.
  *
  * Every command goes through lib/guardrails.ts's checkCommand (the user's opt-in command rules),
@@ -100,8 +100,10 @@ const BG_WORK_MAX_PROVIDERS = 100; // pi-subagents' cap; a full registry is left
 /** Every shell instance in this process (one per pi session) behind one provider; see joinBackgroundWork. */
 const BG_WORK_SHARED = Symbol.for("deckhand.shell.background-work.v1");
 export const BG_PROVIDER = KEY;
-/** Emitted when a task exits: pi-subagents' bg_wait listens on it to re-check at once instead of on its next poll. */
+/** Emitted when a task exits: pi-subagents' subagent_wait listens on it to re-check at once instead of on its next poll. */
 export const BG_WAKE = `${KEY}:task-ended`;
+
+const isSubagentWaitTool = (name?: string): boolean => name === "subagent_wait" || name === "bg_wait";
 
 export interface BgWorkItem {
 	id: string;
@@ -796,7 +798,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			name: "bash_bg",
 			label: "Background shell",
 			description:
-				"Run a command expected to take more than a few seconds in the background (dev servers, watchers, long builds, test suites). Use the normal shell tool for quick commands (searches, listings). Returns inline if it finishes right away; else a notice with its exit code, last lines and output path arrives on exit (do not sleep or poll; no reply needed if nothing to act on). Stop with shell_stop. If you have bg_wait: bg_wait({stopOnAttention: false}) blocks until the first running task ends (call it again for the next); its notice follows the result, and shell_list shows each task's exit status and output path. Use all: true only when every running task is work that will end; shell_stop servers and watchers you no longer need (a task under a monitor is never waited on). In a subagent: start long builds and test runs here, keep working, then collect them with bg_wait before you report. Your tasks still die when your turn ends, so never end or report with tasks running: wait for them or shell_stop them.",
+				"Run a command expected to take more than a few seconds in the background (dev servers, watchers, long builds, test suites). Use the normal shell tool for quick commands (searches, listings). Returns inline if it finishes right away; else a notice with its exit code, last lines and output path arrives on exit (do not sleep or poll; no reply needed if nothing to act on). Stop with shell_stop. If you have subagent_wait: subagent_wait({stopOnAttention: false}) blocks until the first running task ends (call it again for the next); its notice follows the result, and shell_list shows each task's exit status and output path. Use all: true only when every running task is work that will end; shell_stop servers and watchers you no longer need (a task under a monitor is never waited on). In a subagent: start long builds and test runs here, keep working, then collect them with subagent_wait before you report. Your tasks still die when your turn ends, so never end or report with tasks running: wait for them or shell_stop them.",
 			promptSnippet: "Run a long command (>a few seconds) in the background; use bash for quick commands",
 			promptGuidelines: [
 				"Use bash_bg only for commands expected to run longer than a few seconds (servers, watchers, long builds, test suites); run quick commands (searches, file listings) with bash.",
@@ -910,7 +912,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			name: "shell_list",
 			label: "List shells",
 			description:
-				"List this session's background tasks (running and recently finished) with state (exit code once finished), watch and output path, and pending wake_later timers. After bg_wait returns, this shows which task ended and how; read its output path for the full log.",
+				"List this session's background tasks (running and recently finished) with state (exit code once finished), watch and output path, and pending wake_later timers. After subagent_wait returns, this shows which task ended and how; read its output path for the full log.",
 			promptSnippet: "List background tasks and pending wake_later timers",
 			parameters: Type.Object({}),
 			async execute() {
@@ -1015,17 +1017,17 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	// pi awaits these before the tool runs and before its result is used.
 	pi.on("tool_execution_start", (e) => {
 		const ev = e as { toolName?: string; toolCallId?: string };
-		if (ev.toolName === "bg_wait") bgWaits.add(ev.toolCallId || "bg_wait");
+		if (isSubagentWaitTool(ev.toolName)) bgWaits.add(ev.toolCallId || ev.toolName!);
 	});
-	// The last open bg_wait returned: everything held this run (tasks that ended before or during the
-	// wait) goes in as ONE steer, which pi injects at the next turn start, right after bg_wait's result.
+	// The last open subagent_wait/bg_wait returned: everything held this run (tasks that ended before or during the
+	// wait) goes in as ONE steer, which pi injects at the next turn start, right after the wait result.
 	// pi steers one queued message per turn, so a second steer would only arrive after the model's next
 	// reply (maybe its report): while one is not injected yet, notices stay held for agent_end as before.
-	// Not when the run is aborting (Esc clears pi's queues, then aborts, which ends bg_wait): a steer then
+	// Not when the run is aborting (Esc clears pi's queues, then aborts, which ends the wait): a steer then
 	// would sit in pi's queue until the next prompt, besides the aborted agent_end's append of `held`.
 	pi.on("tool_execution_end", (e, ctx) => {
 		const ev = e as { toolName?: string; toolCallId?: string };
-		if (ev.toolName !== "bg_wait" || !bgWaits.delete(ev.toolCallId || "bg_wait")) return;
+		if (!isSubagentWaitTool(ev.toolName) || !bgWaits.delete(ev.toolCallId || ev.toolName!)) return;
 		let aborting = false;
 		try {
 			aborting = ctx?.signal?.aborted === true;

@@ -2278,7 +2278,7 @@ tool_call_observation :: proc(tr: ^Tool_Call_Tracker, name: string, inp: json.Va
 			f.mechanism = .Batch_Write_Read
 		}
 	case "write", "Write", "edit", "Edit": f.phase = .Edit_Write
-	case "monitor", "bg_wait":
+	case "monitor", "bg_wait", "subagent_wait":
 		f.phase = .Wait_Watch
 		f.mechanism = .Explicit_Watch_Wait
 	case "shell_list":

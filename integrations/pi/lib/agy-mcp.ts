@@ -46,18 +46,24 @@ export const BRIDGE_PRIORITY_TOOLS: readonly string[] = [
 	"action_item",
 	"bash_bg",
 	"monitor",
-	"bg_wait",
+	"subagent_wait",
 	"shell_list",
 	"shell_stop",
 	"wake_later",
 	"desk_show",
-	"subagent_supervisor",
+	"subagent_reply",
 	"contact_supervisor",
 	"peer",
 	"pi_tab_open",
 	"pi_tab_status",
 	"pi_tab_send",
 	"pi_tab_close",
+	"subagent_status",
+	"subagent_resume",
+	"subagent_steer",
+	"subagent_stop",
+	"subagent_workflow",
+	"subagent_agents",
 	"mcp",
 	"memory_search",
 	"web_search",
@@ -65,6 +71,8 @@ export const BRIDGE_PRIORITY_TOOLS: readonly string[] = [
 	"intercom",
 	"memory_note",
 	"remember",
+	"bg_wait",
+	"subagent_supervisor",
 ];
 
 /** Maximum UTF-8 bytes for the comma-separated tool-name list in `deckhand_tool`'s description. */
@@ -814,9 +822,13 @@ export function extractPiSystemPrompt(
 				"For long commands (>a few seconds: servers, watchers, builds, test suites) or timers, prefer bash_bg / monitor / wake_later over built-in background run_command or schedule (run quick searches/listings synchronously): built-in background tasks block the pi turn, while bash_bg releases it and shows in Shells.",
 			);
 		}
-		if (!isSubagentChild && (toolSet.has("subagents_enable") || toolSet.has("subagent"))) {
+		if (!isSubagentChild && (toolSet.has("subagent") || toolSet.has("subagents_enable"))) {
+			const enableHint =
+				!toolSet.has("subagent") && toolSet.has("subagents_enable")
+					? "; call subagents_enable({}) first only if subagent is not yet listed"
+					: "";
 			hints.push(
-				"For delegation, external web research, cross-provider adversarial reviews, and simplification, prefer pi's subagent tool (deckhand.worker, deckhand.reviewer, deckhand.researcher, deckhand.simplifier; call subagents_enable({}) first only if subagent is not yet listed) over built-in invoke_subagent.",
+				`For delegation, external web research, cross-provider adversarial reviews, and simplification, prefer pi's subagent tool (deckhand.worker, deckhand.reviewer, deckhand.researcher, deckhand.simplifier${enableHint}) over built-in invoke_subagent.`,
 			);
 		}
 		if (!isSubagentChild && toolSet.has("pi_tab_open")) {

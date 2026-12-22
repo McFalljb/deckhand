@@ -694,9 +694,19 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   `totalTokens` (which pi's `calculateContextTokens()` reads for the context meter) tracks ACP
   `usage_update.used` (and updates the model's `contextWindow` from `usage_update.size`), falling
   back to a per-round average when `usage_update` is absent on multi-round turns so summed tool-step
-  totals cannot blow past 100%. After a
-  completed turn, the provider uses pi's `compaction.enabled`, `reserveTokens` and per-model
-  `modelOverrides` to decide whether to send agy a bare `/compact`. Inside a turn it compacts at a
+  totals cannot blow past 100%. `AgySession` also tracks ACP `available_commands_update`
+  (`supportsCompactCommand`), because `agy --agent deckhand-pi` omits `/compact` from its
+  advertised slash commands and forwards literal `"/compact"` to the model as chat text. On
+  `agy 1.5.32+`, Deckhand scrubs inherited `AGY_CLI_AUTO_COMPACT_OVERRIDE` (`REMOVED_ENV`) and
+  passes pi's computed compaction threshold (`compaction.enabled`, `reserveTokens`, and per-model
+  `modelOverrides`) via `AGY_CLI_AUTO_COMPACT_OVERRIDE` (transparently recycling via
+  `session/resume` when the threshold changes across model switches or after first-turn version
+  discovery), so `agy` compacts natively at the exact limit without mid-turn cancellations; large
+  native `usage_update` drops reset section hashes, emit a thinking note, and fire `onCompacted`
+  (`deferred: true`) so pi cuts its transcript in sync. Deckhand's `/compact` auto-trigger (at a
+  safe post-tool boundary mid-turn or after a completed turn) only runs when `agy` advertises
+  `compact` and does not already have a matching native `AGY_CLI_AUTO_COMPACT_OVERRIDE`. Inside a
+  turn it compacts at a
   tool boundary: once agy's usage is over the threshold, a tool has finished and no announced tool
   call, approval or bridged MCP call is outstanding, it waits for about 0.75 s of quiet from agy,
   then sends `session/cancel`, `/compact` and a continuation prompt (at most 6 times a turn). agy
@@ -725,7 +735,12 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   any trailing user/restatement blocks. (On separate `claude-bridge*` forks, `deckhand-todos` rides
   as ordinary persisted transcript content like shell notices; not verified against that fork.)
   Pi's explicit `/compact` runs agy's `/compact` first and leaves the transcript unchanged if agy
-  fails or does not compact; when pi's preparation would cut the anchor (the last assistant entry,
+  fails or does not compact; when agy does not advertise `/compact` (`status: "unsupported"`, e.g.
+  `deckhand-pi` agent sessions), pi's manual `/compact` summarizes and cuts pi's transcript and
+  detaches the old agy session (clearing both in-memory state and its ledger record on
+  `session_compact`) so the next turn starts a fresh agy session from pi's summary, while
+  `/antigravity compact` warns that `/compact` is unavailable in agent mode. When pi's preparation
+  would cut the anchor (the last assistant entry,
   which links pi's transcript to agy's session), agy's `/compact` is skipped and pi's cut goes
   ahead. Whenever agy compacts, pi's transcript is cut too: the threshold hook lets pi's own
   compaction run once after a verified end-of-turn compaction, and `agent_settled` calls

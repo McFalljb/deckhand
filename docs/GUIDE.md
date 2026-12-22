@@ -387,10 +387,13 @@ Deckhand also finds the agy profiles you already have and lists them in Settings
 - **`/antigravity compact`** compacts the live Antigravity context on the current branch, even if
   the visible conversation is short; pi's transcript follows at the end of your next turn.
   Antigravity also compacts automatically when its context crosses pi's `compaction`
-  threshold—both at safe post-tool boundaries mid-turn during long tool loops and after a
-  completed turn: the model's context window minus `reserveTokens` (or its `<provider>/<modelId>`
-  override in `modelOverrides`). Set `compaction.enabled` to `false` to turn automatic compaction
-  off.
+  threshold: the model's context window minus `reserveTokens` (or its `<provider>/<modelId>`
+  override in `modelOverrides`). On `agy 1.5.32+`, Deckhand passes that threshold to `agy acp` via
+  `AGY_CLI_AUTO_COMPACT_OVERRIDE` (re-syncing cleanly via `session/resume` if you switch to a model
+  with a different threshold) so `agy` compacts natively at the exact limit without interrupting
+  turns; on older `agy` versions that advertise `/compact`, Deckhand sends `/compact` at safe
+  post-tool boundaries mid-turn and after completed turns. Set `compaction.enabled` to `false` to
+  turn automatic compaction off.
   Whenever agy compacts, pi compacts its own transcript too, with a real summary that agy writes
   in a separate session with no tools (one attempt, so at most one extra model call, per agy
   compaction; a failed one is not retried). Older messages then
@@ -405,9 +408,10 @@ Deckhand also finds the agy profiles you already have and lists them in Settings
   its most recent part, and the summary then starts with a line saying its earliest part is not in
   it. Pi's
   plain `/compact` first runs agy's `/compact` on the live session (it is cancelled if agy fails
-  or reports no reduction), then summarizes pi's transcript; when pi's cut would drop the answer
-  that links pi's transcript to agy's session, agy's `/compact` is skipped and the next turn starts
-  a new agy session from pi's summary.
+  or reports no reduction), then summarizes pi's transcript; when `agy` does not advertise
+  `/compact` (such as `deckhand-pi` agent sessions) or when pi's cut would drop the answer
+  that links pi's transcript to agy's session, agy's `/compact` is skipped, pi summarizes and cuts
+  its transcript, and the next turn starts a new agy session from pi's summary.
 - **`/antigravity path /full/path/to/agy`** runs that agy instead of the one on your `PATH` (it must
   be an executable file); **`/antigravity path`** alone goes back to your `PATH`. It works before
   Deckhand has found any agy, and the accounts and models appear without restarting the tab.

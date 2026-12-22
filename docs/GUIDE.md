@@ -2664,21 +2664,29 @@ why switching is disabled; the browser doesn’t list the other checkouts.
 What a session changed in its git checkout, and what to do about it.
 
 In the Mac window, the IDE's **Changes** lists the changed files under **Staged**, **Unstaged** and
-**Untracked**. Click one, or go through them with **↑** / **↓**, and its diff is shown in the big area
-to the right, always in the same Changes tab; **Enter** shows the chosen one again. The keyboard stays
+**Untracked**. Click one, or go through them with **J** / **K**, **↓** / **↑** or the arrows over the list,
+and its diff is shown in the big area to the right, always in the same Changes tab; **Enter** shows the
+chosen one again, and **Space** stages it, or unstages it, and goes on to the next. The keyboard stays
 in the list. A partly staged file is listed twice, once for each half. A binary or credentials file
-says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row, and
-the commit message is under the list. In a folder that has no session yet, choosing a file starts the
+says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row; **+** and
+**−** beside a group's title are for all of it, one file at a time, and the same button stops it.
+Conflicts and files that may hold credentials are left out of that and named: stage those one by one.
+**Committed**, folded at first, has the files that the branch's own commits changed since the default
+branch. The commit message is under the list. In a folder that has no session yet, choosing a file starts the
 one its tabs are in.
 
 Under each change in the diff are **Stage** and **Discard**, or **Unstage** when the staged half is
-shown. **F7** / **⇧F7** go from change to change; Stage change and Revert change in the Edit menu or the
+shown. **F7** / **⇧F7** go from change to change; Stage or unstage change and Revert change in the menus or the
 palette act on the one gone to. Several can be pressed one after the other: they are done in turn, and
 one that no longer is as it was shown is left alone, with a message. Discard asks once more (**Discard
 for good** / **Keep**), takes the lines out of the file and cannot be undone; it does not touch a file
 that is open with unsaved text. A new file is staged whole, in the list.
 
-**Commit** becomes available when files are staged and the message isn't blank. The rest of this
+**Open** over the diff, or **O** in it, opens the file at the change last gone to, or at the lines in
+view. **Wrap** breaks long lines.
+
+**Commit**, or **⌘↩** in the message or the list, becomes available when files are staged and the
+message isn't blank. The rest of this
 section is about the Changes tab in a browser.
 
 - **To open it**, click **Changes** on the IDE's checkout line ([The Files tab](#the-files-tab)),

@@ -943,9 +943,9 @@ describe("the changes", () => {
   };
   const groups = () => named("Section").map((one) => [one.args[0], last(one, "count")]);
 
-  test("are in groups with counts; a partly staged file is in two, a committed one in none", async () => {
+  test("are in groups with counts; a partly staged file is in two, one of the branch's commits in a folded one", async () => {
     await open();
-    expect(groups()).toEqual([["Staged", 1], ["Unstaged", 2], ["Untracked", 1]]);
+    expect(groups()).toEqual([["Staged", 1], ["Unstaged", 2], ["Untracked", 1], ["Committed", 1]]);
     expect(named("Badge").map((one) => one.args[0])).toEqual(["M", "M", "D", "?"]);
     expect(named("Text", "+3")).toHaveLength(2);
     expect(named("Text", "-8")).toHaveLength(1);
@@ -1010,6 +1010,66 @@ describe("the changes", () => {
     key("enter");
     await settle();
     expect(sent).toEqual([]);
+  });
+
+  test("what the branch committed unfolds, and is looked at like the rest but not staged", async () => {
+    await open();
+    expect(row("old.rs")).toBeUndefined();
+    press("commits-fold");
+    last(row("old.rs"), "on_click")({}, cx);
+    await settle();
+    expect(sent).toEqual([{ type: "changes_select", tab_id: 30, path: "old.rs", scope: "committed", status: "A", staged: false }]);
+    expect(["stage", "revert", "unstage"].map((id) => button(`${id}:committed:A:old.rs`))).toEqual([undefined, undefined, undefined]);
+    // a file that was committed and changed again is two
+    const both = [{ ...CHANGED[1], path: "old.rs", status: "M" }, { ...CHANGED[3], selected: true }];
+    show({ files: { ...FILES, changes: { ...FILES.changes, files: both } } });
+    expect(marked()).toEqual(["committed:A:old.rs"]);
+    key("space");
+    key("k");
+    await settle();
+    expect(sent.slice(1).map((one) => [one.type, one.scope])).toEqual([["changes_select", "uncommitted"]]);
+  });
+
+  test("J, K and the buttons go through the files; Space stages one and goes on to the next", async () => {
+    await open();
+    view.keys.focus();
+    for (const go of [() => key("j"), () => key("j"), () => key("k"), () => press("change-next")]) {
+      go();
+      await settle();
+    }
+    expect(sent.map((one) => [one.path, one.staged])).toEqual([["src/a.rs", true], ["src/a.rs", false], ["src/a.rs", true], ["src/a.rs", false]]);
+    sent.length = 0;
+    key("space");
+    await settle();
+    expect(sent.map((one) => [one.type, one.path])).toEqual([["changes_stage", "src/a.rs"], ["changes_select", "src/gone.rs"]]);
+    // one that is refused stays the one that is chosen
+    answers.changes_stage = () => ({ ok: false, error: "no" });
+    sent.length = 0;
+    key("space");
+    await settle();
+    expect(sent.map((one) => one.type)).toEqual(["changes_stage"]);
+  });
+
+  test("a whole group is staged a file at a time, without conflicts and secrets, and can be stopped", async () => {
+    const more = ["b.rs", "c.rs", "d.rs"].map((path) => ({ ...CHANGED[1], path, status: "M" }));
+    const odd = [{ ...CHANGED[1], path: "both.rs", status: "U" }, { ...CHANGED[1], path: ".env", status: "M", credential: true }];
+    await open({ ...FILES, changes: { ...FILES.changes, files: [CHANGED[0], ...more, ...odd] } });
+    const held: any[] = [];
+    answers.changes_stage = () => new Promise((done) => held.push(done));
+    press("all:unstaged");
+    await settle();
+    expect(of("changes_stage").map((one) => one.path)).toEqual(["src/a.rs"]); // the core does one at a time
+    expect(last(button("stage:unstaged:M:b.rs"), "disabled")).toBe(true);
+    held[0]({ ok: true });
+    await settle();
+    press("all:unstaged"); // enough
+    held[1]({ ok: false, error: "the index is locked" });
+    await settle();
+    expect(of("changes_stage").map((one) => [one.path, one.status])).toEqual([["src/a.rs", "M"], ["b.rs", "M"]]);
+    expect(toasts.map(([text]) => text)).toEqual(["b.rs: the index is locked", "Left out, stage by itself: both.rs, .env"]);
+    press("all:staged");
+    await settle();
+    expect(of("changes_unstage")).toEqual([{ type: "changes_unstage", tab_id: 30, path: "src/a.rs", status: "M" }]);
   });
 
   test("of several chosen before the tab is there, only the last is shown", async () => {
@@ -1129,13 +1189,17 @@ describe("the changes", () => {
     await settle();
     expect([view.message.value(), toasts]).toEqual(["Fix it ", [["the hook said no", "danger"]]]);
     answers = {};
-    press("commit");
+    // ⌘Return commits from the message and from the list
+    key("cmd-enter");
     await settle();
     expect(of("changes_commit").at(-1)).toEqual({ type: "changes_commit", tab_id: 30, message: "Fix it" });
     expect(view.message.value()).toBe("");
     view.message.set_value("More");
     show({ files: { ...FILES, changes: { ...FILES.changes, files: CHANGED.slice(1) } } });
     expect(disabled()).toBe(true);
+    key("cmd-enter");
+    await settle();
+    expect(of("changes_commit")).toHaveLength(2);
   });
 
   test("none, still reading, and no repository", async () => {

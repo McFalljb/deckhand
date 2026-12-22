@@ -75,6 +75,7 @@ TS_KNOWN = {
     "PI_SUBAGENTS_TEMP_ROOT",
     "PI_SUBAGENT_EXTRA_AGENT_DIRS",  # pi-subagents' own: more agent folders, read to know the agent names it already has (agents.ts)
     "PI_KIT_SHELL_LOG_CAP", "PI_KIT_SHELL_CHECKIN_MS",
+    "SSH_AUTH_SOCK",  # the user's ssh agent: its socket stays in reach of a confined command (confine.ts)
 }
 
 # the name is the first argument, or the second (env_lookup's list, the _buf variants' buffer first)

@@ -4,7 +4,8 @@
 // Nothing of the user's is in reach: HOME, PI_CODING_AGENT_DIR and TMPDIR are a folder of the test
 // process's own, and no DECKHAND_*, PI_* or GIT_* variable comes in from outside (the desk's socket
 // and tokens, the notes folder; a git hook's GIT_DIR or GIT_INDEX_FILE would aim a fixture's git at
-// the user's repository). PI_SUBAGENTS_DIR stays: it asks for a test (optional.test.ts).
+// the user's repository), nor their ssh agent. PI_SUBAGENTS_DIR and PI_PACKAGE_DIR stay: they ask for
+// tests (optional.test.ts; antigravity.test.ts, of the pi version there).
 //
 // The folder is in the session's scratch folder when there is one: a read-only session can write
 // nowhere else. Extensions make and prune session scratch folders in /tmp/deckhand-scratch-<uid>, the
@@ -24,7 +25,7 @@ import path from "node:path";
 const scratch = process.env.DECKHAND_SCRATCH;
 const dir = mkdtempSync(path.join(scratch && existsSync(scratch) ? scratch : "/tmp", "dh"));
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
-for (const k of Object.keys(process.env)) if (/^(?:DECKHAND|PI|GIT)_/.test(k) && k !== "PI_SUBAGENTS_DIR") delete process.env[k];
+for (const k of Object.keys(process.env)) if (/^(?:(?:DECKHAND|PI|GIT)_|SSH_AUTH_SOCK$)/.test(k) && k !== "PI_SUBAGENTS_DIR" && k !== "PI_PACKAGE_DIR") delete process.env[k];
 process.env.TMPDIR = dir;
 process.env.HOME = path.join(dir, "home");
 process.env.PI_CODING_AGENT_DIR = path.join(dir, "home/.pi/agent");

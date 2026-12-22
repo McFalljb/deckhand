@@ -20,7 +20,11 @@ function projectMatches(p: any, f: Filter): boolean {
 	return [p?.name, p?.label, p?.cwd].some((s) => typeof s === "string" && s.toLowerCase().includes(q));
 }
 
-/** The snapshot narrowed to the filter's projects and open sessions, with only their history and jobs (same shape). */
+/**
+ * The snapshot narrowed to the filter's projects and open sessions, with only their history and jobs
+ * (same shape). A session's job is the one that opened it (`origin`), whoever owns that; its project's
+ * others are only counted, in `jobs_left_out`, which says how to list them.
+ */
 export function filterState(state: any, f: Filter): any {
 	if (!state || typeof state !== "object") return state;
 	const bySession = f.session !== undefined;
@@ -33,9 +37,15 @@ export function filterState(state: any, f: Filter): any {
 	// a session's own conversations: its pi's, and its Claude, Codex... tabs'
 	const own = new Set(open.flatMap((s) => [s.pi_session_id, s.claude_session_id, ...arr(s.tabs).map((t) => t?.claude_session_id)]).filter(Boolean));
 	const cwds = new Set(projects.filter((p) => !p.machine).map((p) => p.cwd));
-	// this Mac's jobs name their project's folder; another machine's only its name as shown there (none: an older core's)
+	// this Mac's jobs name their project's folder; another machine's only its name as shown there: its own, else
+	// its label or folder's (project_display_cached, src/core/sidebar.odin; none: an older core's)
 	const ownJob = (j: any) => (j.owner === "chats" ? projects.some((p) => p.group === "chats" && !p.machine) : cwds.has(j.owner_path));
-	const ownMachineJob = (j: any) => projects.some((p) => p.machine === j.machine && (!j.owner || (j.owner === "project" && [p.name, p.label, one(p.cwd).split("/").pop()].includes(j.owner_name))));
+	const ownMachineJob = (j: any) => projects.some((p) => p.machine === j.machine && (!j.owner || (j.owner === "project" && (p.name ? [p.name] : [p.label, one(p.cwd).split("/").pop()]).includes(j.owner_name))));
+	const opener = open[0]?.origin?.job; // with a session filter: `open` is that session
+	const jobs = arr(state.jobs).filter(ownJob);
+	const machineJobs = arr(state.machine_jobs).filter(ownMachineJob);
+	const left = bySession ? [...jobs, ...machineJobs].filter((j) => j.id !== opener).length : 0;
+	const listed = machineJobs.length ? `desk_state with project: ${projects[0]?.id}` : 'desk_run {"type": "job_list"}';
 	return {
 		...state,
 		projects,
@@ -44,8 +54,9 @@ export function filterState(state: any, f: Filter): any {
 		// saved chats are the Chats project's conversations, listed whichever project is selected
 		...(state.chats && { chats: arr(state.chats).filter((c) => (bySession ? own.has(c.id) : projects.some((p) => p.group === "chats" && !p.machine))) }),
 		...(state.claude_sessions && { claude_sessions: arr(state.claude_sessions).filter((c) => (bySession ? own.has(c.id) : cwds.has(c.project))) }),
-		...(state.machine_jobs && { machine_jobs: arr(state.machine_jobs).filter(ownMachineJob) }),
-		...(state.jobs && { jobs: arr(state.jobs).filter(ownJob) }),
+		...(state.machine_jobs && { machine_jobs: bySession ? arr(state.machine_jobs).filter((j) => j.id === opener) : machineJobs }),
+		...(state.jobs && { jobs: bySession ? arr(state.jobs).filter((j) => j.id === opener) : jobs }),
+		...(left && { jobs_left_out: `${left} of the project's jobs left out: a session shows only the job that opened it; ${listed} lists them` }),
 	};
 }
 
@@ -232,6 +243,7 @@ export function summarize(state: any, f: Filter = {}): string {
 			...(sessions.length > 5 ? [`- … ${sessions.length - 5} more (full: true lists them)`] : []),
 		]));
 	}
+	if (state.jobs_left_out) out.push(...fit([`(${state.jobs_left_out})`]));
 	if (cut) out.push(`… ${cut} more lines left out (limit ${SUMMARY_MAX} characters)${narrower(f)}.`);
 	return [...out, ...waiting].join("\n");
 }

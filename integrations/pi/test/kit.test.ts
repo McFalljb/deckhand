@@ -767,7 +767,7 @@ test("a test file run on its own reaches nothing of the user's: not their scratc
 
 		// As a process a git hook in a desk's tab starts, with macOS's long TMPDIR; and in a session with a scratch folder.
 		const real = s.tempDir("u-");
-		const outer = { PATH: process.env.PATH, HOME: real, TMPDIR: `/var/folders/${"x".repeat(40)}/T`, GIT_DIR: real, GIT_WORK_TREE: real, GIT_INDEX_FILE: `${real}/index`, DECKHAND_SOCKET: `${real}/sock`, DECKHAND_TOKEN: "t", PI_KIT_NOTES_DIR: real, PI_CODING_AGENT_DIR: real };
+		const outer = { PATH: process.env.PATH, HOME: real, TMPDIR: `/var/folders/${"x".repeat(40)}/T`, GIT_DIR: real, GIT_WORK_TREE: real, GIT_INDEX_FILE: `${real}/index`, DECKHAND_SOCKET: `${real}/sock`, DECKHAND_TOKEN: "t", PI_KIT_NOTES_DIR: real, PI_CODING_AGENT_DIR: real, SSH_AUTH_SOCK: `${real}/agent`, PI_SUBAGENTS_DIR: "/subagents", PI_PACKAGE_DIR: "/pi" };
 		const show = `await import(${JSON.stringify(path.join(import.meta.dirname, "subagent-env.ts"))});
 			const { makeScratch } = await import(${JSON.stringify(path.join(import.meta.dirname, "../lib/guardrails.ts"))});
 			const env = Object.entries(process.env).filter(([k, v]) => /^(?:DECKHAND|PI|GIT)_/.test(k) || v.includes(${JSON.stringify(real)}));
@@ -780,7 +780,7 @@ test("a test file run on its own reaches nothing of the user's: not their scratc
 			const own = DECKHAND_SCRATCH && fs.existsSync(DECKHAND_SCRATCH) ? DECKHAND_SCRATCH : "/tmp";
 			assert.equal(path.dirname(got.tmp), own);
 			assert.deepEqual([got.made, got.home, got.agent], [`${got.tmp}/deckhand-scratch/id`, `${got.tmp}/home`, `${got.tmp}/home/.pi/agent`]);
-			assert.deepEqual(got.env.filter((k: string) => own === "/tmp" || !["HOME", "TMPDIR"].includes(k)), ["PI_CODING_AGENT_DIR", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID"]);
+			assert.deepEqual(got.env.filter((k: string) => own === "/tmp" || !["HOME", "TMPDIR"].includes(k)), ["PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "PI_SUBAGENTS_DIR", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID"]);
 			assert.equal(fs.existsSync(got.tmp), false, "removed at exit");
 		}
 		assert.deepEqual(fs.readdirSync(real), []);

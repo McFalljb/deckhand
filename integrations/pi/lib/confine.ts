@@ -6,7 +6,8 @@
  *
  * - macOS: /usr/bin/sandbox-exec with PROFILE.
  * - Linux: bubblewrap (`bwrap`), where it is installed and may make its namespaces. Its processes see
- *   only each other, and all end with the command. A setuid bwrap is not used.
+ *   only each other, and all end with the command. A setuid bwrap is not used. /run/user is empty but
+ *   for the user's ssh agent (agentSocket).
  * - Elsewhere, or when the check in confinement() fails (pi itself in a sandbox, say): none, and
  *   the text guard (lib/shell-scanner.ts) refuses commands as before.
  *
@@ -64,6 +65,17 @@ export function plainBwrap(p: string): boolean {
 	}
 }
 
+/** The socket of the user's ssh agent (SSH_AUTH_SOCK, links followed) when it is in their /run/user folder; never D-Bus's or systemd's, which would run a command unconfined. */
+function agentSocket(): string | undefined {
+	try {
+		const real = realpathSync(process.env.SSH_AUTH_SOCK ?? "");
+		const name = path.relative(`/run/user/${process.getuid?.()}`, real);
+		return /^\.\.(?:\/|$)|^systemd\/|(?:^|\/)bus$/.test(name) || !statSync(real).isSocket() ? undefined : real;
+	} catch {
+		return undefined;
+	}
+}
+
 function candidate(): Confine | undefined {
 	// `exec`: the shell pi started becomes the confined one, so its process group and exit code hold.
 	const run = (argv: string[], command: string) => `exec ${argv.map(shellQuote).join(" ")} "\${BASH:-bash}" -c -- ${shellQuote(command)}`;
@@ -72,9 +84,13 @@ function candidate(): Confine | undefined {
 	if (!bwrap) return undefined;
 	// /run/user: the user's own services (systemd, D-Bus) listen there and would run a command unconfined.
 	const hidden = existsSync("/run/user") ? ["--tmpfs", "/run/user"] : [];
-	return (command, scratch) =>
-		run([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--unshare-ipc", ...hidden, "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
+	return (command, scratch) => {
+		// Looked up for each command, and -try: the agent may have ended or restarted. By its real path: a link to it in /run/user is hidden.
+		const agent = agentSocket();
+		const shown = agent ? ["--ro-bind-try", agent, agent, "--setenv", "SSH_AUTH_SOCK", agent] : [];
+		return run([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--unshare-ipc", ...hidden, ...shown, "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
 			"--bind", scratch, scratch, "--cap-drop", "ALL", "--die-with-parent", "--"], command);
+	};
 }
 
 /**

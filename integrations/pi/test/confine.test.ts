@@ -6,8 +6,10 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { type TestContext, test } from "node:test";
+import { CAPS_CLAIM, GUARDRAILS_CAP } from "../lib/claims.ts";
 import { confinement, plainBwrap, READ_ONLY_HINT, realScratch, shellQuote } from "../lib/confine.ts";
 import { guardrails, makeScratch } from "../lib/guardrails.ts";
 import { waitUntil, withScope } from "./pi-suite-helpers.ts";
@@ -247,8 +249,43 @@ test("Linux: confined commands reach no process, IPC object or user service outs
 		for (const ns of ["pid", "ipc"]) assert.notEqual(run(`readlink /proc/self/ns/${ns}`).out.trim(), fs.readlinkSync(`/proc/self/ns/${ns}`), ns);
 		assert.equal(run('ls -A /run/user 2>/dev/null; echo "[$DBUS_SESSION_BUS_ADDRESS]"').out, "[]\n");
 
-		// The user's systemd would run a command for anyone who can reach it (CI starts one).
+		// The rest acts in the user's own /run/user folder: only in CI, which starts their systemd.
 		if (!process.env.CI) return;
+		// The ssh agent's socket is there, alone: a throwaway one, named directly, through a link there and one elsewhere.
+		const own = `/run/user/${process.getuid!()}`;
+		const dir = s.tempDir("dh-", own);
+		const sock = path.join(dir, "agent.sock");
+		const links = [path.join(dir, "link"), path.join(w.tmp, "agent-link")];
+		for (const l of links) fs.symlinkSync(sock, l);
+		const sshRun = (at: string, c: string) => {
+			process.env.SSH_AUTH_SOCK = at;
+			try {
+				return run(c);
+			} finally {
+				delete process.env.SSH_AUTH_SOCK;
+			}
+		};
+		const seen = "find /run/user -mindepth 1 | sort";
+		const connect = (to: string) => `python3 -c 'import os, socket; socket.socket(socket.AF_UNIX).connect(${to}); print("reached")'`;
+		const agent = connect('os.environ["SSH_AUTH_SOCK"]');
+		for (const round of ["started", "restarted"]) {
+			assert.deepEqual(sshRun(sock, `${seen}; echo ok`), { status: 0, out: "ok\n" }, `not ${round} yet: nothing there, commands run`);
+			const server = net.createServer().listen(sock);
+			await new Promise((r) => server.once("listening", r));
+			for (const at of [sock, ...links]) {
+				assert.deepEqual(sshRun(at, agent), { status: 0, out: "reached\n" }, `${round}: ${at}`);
+				assert.equal(sshRun(at, seen).out, `${own}\n${dir}\n${sock}\n`, at);
+			}
+			assert.match(sshRun(sock, connect(`"${own}/bus"`)).out, /FileNotFoundError/, "D-Bus stays hidden");
+			await new Promise((r) => server.close(r)); // which removes the socket
+		}
+		// Never these, whatever SSH_AUTH_SOCK says; nor a file that is no socket.
+		fs.writeFileSync(path.join(dir, "file"), "");
+		for (const p of [`${own}/bus`, `${own}/systemd/private`]) assert.ok(fs.statSync(p).isSocket(), p);
+		fs.symlinkSync(`${own}/bus`, path.join(dir, "to-bus"));
+		for (const at of [`${own}/bus`, path.join(dir, "to-bus"), `${own}/systemd/private`, path.join(dir, "file"), own]) assert.equal(sshRun(at, seen).out, "", at);
+
+		// The user's systemd would run a command for anyone who can reach it.
 		const ask = (f: string) => `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --wait --quiet -- /bin/sh -c 'echo x > ${w.victim}/${f}'`;
 		assert.notEqual(run(ask("confined")).status, 0);
 		assert.equal(w.outside(), before);
@@ -275,17 +312,18 @@ test("a setuid bwrap is not used", async (t) => {
 	});
 });
 
-/** A read-only session's hooks (extensions/guardrails), with pi's own bash or another's. */
-async function session(w: ReturnType<typeof world>, bash = "builtin") {
+/** A read-only session's hooks (extensions/guardrails), with pi's own bash or another's; `asked`: a session that is not a subagent's, whose user allows what it asks after this ran. */
+async function session(w: ReturnType<typeof world>, bash = "builtin", asked?: (emit: (ev: string, event: any) => Promise<any>) => unknown) {
 	const handlers = new Map<string, any[]>();
 	const notes: string[] = [];
+	const on = (ev: string, fn: any) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
 	const pi = {
-		on: (ev: string, fn: any) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]),
-		registerCommand() {}, getCommands: () => [], events: { on() {}, emit() {} },
+		on,
+		registerCommand() {}, getCommands: () => [], events: { on, emit() {} },
 		getAllTools: () => [{ name: "bash", sourceInfo: { source: bash } }],
 	};
-	guardrails(true, { forceReadOnly: true })(pi as any);
-	const ctx = { cwd: w.repo, hasUI: true, ui: { notify: (m: string) => notes.push(m), confirm: async () => false }, sessionManager: { getSessionId: () => "sess" } };
+	guardrails(true, { forceReadOnly: !asked })(pi as any);
+	const ctx = { cwd: w.repo, hasUI: true, ui: { notify: (m: string) => notes.push(m), confirm: async () => { await asked?.(emit); return !!asked; } }, sessionManager: { getSessionId: () => "sess" } };
 	const emit = async (ev: string, event: any) => {
 		for (const fn of handlers.get(ev) ?? []) { const r = await fn(event, ctx); if (r) return r; }
 	};
@@ -340,5 +378,29 @@ test("read-only session: bash runs confined, says why a write failed, and still 
 		assert.doesNotMatch(plain.ran, /sandbox-exec|bwrap/);
 		assert.equal(other.notes.length, 1);
 		assert.match(other.notes[0], /can't be confined by the operating system here/);
+	});
+});
+
+test("read-only session: a command checked as a confined one runs confined, whatever happens while the user is asked", async (t) => {
+	await withScope(async (s) => {
+		const w = world(s);
+		s.env({ TMPDIR: w.tmp });
+		if (!confineFor(t, w.scratch)) return;
+		fs.mkdirSync(path.join(w.repo, ".pi"));
+		fs.writeFileSync(path.join(w.repo, ".pi/guardrails.json"), '{"rules": [{"pattern": "a.txt", "action": "ask"}]}');
+		const before = w.outside();
+		let asked = 0;
+		for (const meanwhile of [
+			(emit: any) => emit(CAPS_CLAIM, { capability: GUARDRAILS_CAP, owner: "other" }), // these guardrails step back
+			(emit: any) => { process.env.TMPDIR = path.join(w.tmp, "none"); return emit("session_start", {}); }, // no scratch folder
+		]) {
+			const { bash } = await session(w, "builtin", (emit) => { asked++; return meanwhile(emit); });
+			const r = await bash("echo x > src/a.txt");
+			process.env.TMPDIR = w.tmp;
+			assert.equal(r.refused, undefined);
+			assert.match(r.text, /not permitted|Read-only file system/);
+			assert.equal(w.outside(), before);
+		}
+		assert.equal(asked, 2);
 	});
 });

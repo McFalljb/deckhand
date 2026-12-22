@@ -3100,7 +3100,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   works. On macOS a command also can't `open` an app, file or link, send Apple Events
   (`osascript` telling an app what to do) or change preferences (`defaults write`). On Linux it
   sees only its own processes, what it leaves in the background ends with it, and `/run/user` is
-  empty, so an `ssh` agent whose socket is there can't be used.
+  empty but for the socket of your `ssh` agent, when `SSH_AUTH_SOCK` names one there.
   This stops an agent's mistakes and careless commands. It is not a sandbox for hostile code. Not
   covered:
   - what a program that already runs does when asked: a tmux or Docker server, Deckhand itself,

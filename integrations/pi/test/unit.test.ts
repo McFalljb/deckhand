@@ -730,7 +730,7 @@ test("desk_state size: a summary with a budget, filters that narrow the raw snap
 
 	// full with a filter: only that project or session, in every list.
 	const one = raw(stateText(filterState(big, { session: 42 }), true));
-	assert.deepEqual([ids(one.projects), ids(one.open_sessions), ids(one.claude_sessions), one.sessions, one.machine_jobs, ids(one.jobs)], [[840], [42], ["c-42"], [], [], ["mine"]]);
+	assert.deepEqual([ids(one.projects), ids(one.open_sessions), ids(one.claude_sessions), one.sessions, one.machine_jobs, one.jobs], [[840], [42], ["c-42"], [], [], []]);
 	const text = stateText(filterState(big, { project: 200 }), true);
 	assert.deepEqual([ids(raw(text).projects), ids(raw(text).open_sessions), ids(raw(text).claude_sessions)], [[200], [10], ["c-10", "c-past"]]);
 	assert.deepEqual([one.chats, raw(text).chats], [[], []], "no other project's chats");
@@ -740,6 +740,27 @@ test("desk_state size: a summary with a budget, filters that narrow the raw snap
 	assert.deepEqual([ids(filterState(chats, { project: 2000 }).jobs), raw(text).jobs], [["chat"], []]);
 	const remote = { projects: [{ id: 1, name: "", label: "~/w/srv", cwd: "/w/srv", machine: "nuc" }, { id: 2, name: "srv", cwd: "/w/x", machine: "mini" }], machine_jobs: [["a", "nuc", "project", "srv"], ["b", "nuc", "project", "other"], ["c", "nuc", "atlas", "srv"], ["d", "mini", "project", "srv"], ["e", "nuc", "", ""]].map(([id, machine, owner, owner_name]) => ({ id, machine, owner, owner_name })) };
 	assert.deepEqual(ids(filterState(remote, { project: 1 }).machine_jobs), ["a", "e"], "another machine's: by the name it shows, all of an older core's");
+	const renamed = { projects: [{ id: 1, name: "frontend", label: "~/dev/app", cwd: "/dev/app", machine: "nuc" }, { id: 2, name: "", label: "~/ops/app", cwd: "/ops/app", machine: "nuc" }], machine_jobs: [["a", "frontend"], ["b", "app"], ["c", "~/ops/app"], ["d", "~/dev/app"]].map(([id, owner_name]) => ({ id, machine: "nuc", owner: "project", owner_name })) };
+	assert.deepEqual([1, 2].map((project) => ids(filterState(renamed, { project }).machine_jobs)), [["a"], ["b", "c"]], "a renamed project's: by its new name only");
+
+	// A session's job is the one that opened it, whoever owns it; its project's others are left out, and the text says so.
+	const jobsOf = (n: number, more: any) => Array.from({ length: n }, (_, i) => ({ id: `p${i}`, last_headline: "h".repeat(400), ...more }));
+	const [atlas, elsewhere] = [{ id: "atlas", owner: "atlas", owner_path: "" }, { id: "other", owner: "project", owner_path: "/w/app-7" }];
+	for (const [job, kept, left] of [["atlas", ["atlas"], 80], ["other", ["other"], 80], ["p3", ["p3"], 79], ["deleted", [], 80], [undefined, [], 80]] as const) {
+		const st = { ...big, open_sessions: big.open_sessions.map((o) => (o.id === 42 && job ? { ...o, origin: { job, run: "r" } } : o)), jobs: [atlas, elsewhere, ...jobsOf(80, { owner: "project", owner_path: "/w/app-840" })] };
+		const got = filterState(st, { session: 42 });
+		const full = stateText(got, true, false, { session: 42 });
+		assert.deepEqual(ids(raw(full).jobs), kept, `opened by ${job}`);
+		for (const t of [full, stateText(got, false)]) assert.ok(t.length < 6000 && t.includes(`${left} of the project's jobs left out`) && /job_list.* lists them/.test(t), t.slice(0, 300));
+		assert.equal(filterState(st, { project: 840 }).jobs.length, 80, "a project's: all of them");
+		assert.equal(filterState(st, { project: 840 }).jobs_left_out, undefined);
+	}
+	assert.equal(filterState(big, { session: 10 }).jobs_left_out, undefined, "its project has none");
+	const far = { ...big, projects: [{ id: 1, name: "srv", cwd: "/w/srv", machine: "nuc" }], open_sessions: [{ id: 5, machine: "nuc", project_id: 1, tabs: [] }], machine_jobs: jobsOf(80, { machine: "nuc", name: "Daily", owner: "project", owner_name: "srv" }) };
+	const farText = stateText(filterState(far, { session: 5 }), true, false, { session: 5 });
+	assert.deepEqual([raw(farText).machine_jobs, raw(farText).jobs], [[], []]);
+	assert.match(farText, /80 of the project's jobs left out.*desk_state with project: 1 lists them/);
+	assert.match(stateText(filterState(far, { project: 1 }), false, false, { project: 1 }), /job p0 "Daily"/, "as it says");
 	assert.match(text, /30 past conversations found on disk left out.*history: true/);
 	assert.equal(raw(stateText(filterState(big, { project: 200 }), true, true)).claude_sessions.length, 32);
 	assert.deepEqual(filterState(big, { session: 99 }).projects, []);

@@ -525,8 +525,8 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 	let confineAsked = false;
 	const confinedCalls = new Set<string>(); // running ones, by tool call id
 
-	/** The real scratch folder when this command can run confined to it. Finds out how at the first one, and says once when it can't. */
-	const confinedTo = (ctx: ExtensionContext): string | undefined => {
+	/** Rewrites a command to run confined to the scratch folder, when it can. Finds out how at the first one, and says once when it can't. */
+	const confinedTo = (ctx: ExtensionContext): ((command: string) => string) | undefined => {
 		if (!readonly) return undefined;
 		const real = scratch && realScratch(scratch);
 		if (!confineAsked) {
@@ -543,7 +543,8 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 				else console.error(note);
 			}
 		}
-		return confine && real;
+		const how = confine;
+		return how && real ? (command) => how(command, real) : undefined;
 	};
 	pi.events.on(CAPS_CLAIM, (c) => {
 		const claim = parseClaim(c);
@@ -584,20 +585,25 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (scratch && event.toolName === "bash") scratch = keepScratch(scratch);
-		const confined = event.toolName === "bash" && (standing() || forceReadOnly) ? confinedTo(ctx) : undefined;
-		const blocked = await gate(event, ctx, confined);
+		// Decided once, before the gate may wait for the user: a command checked as a confined one runs
+		// confined, whatever is claimed or restarted meanwhile.
+		const stands = standing();
 		// Not next to another guardrails extension, whose rules would then judge our prefix too.
-		if (!blocked && scratch && event.toolName === "bash" && (standing() || forceReadOnly)) {
+		const ours = event.toolName === "bash" && (stands || forceReadOnly);
+		const dir = ours ? scratch : undefined;
+		const confined = ours ? confinedTo(ctx) : undefined; // only with a dir
+		const blocked = await gate(event, ctx, stands, confined !== undefined);
+		if (!blocked && dir) {
 			const input = event.input as { command?: unknown };
 			const command = String(input.command ?? "");
 			if (confined) confinedCalls.add(event.toolCallId);
 			// npm (npx) can't run without a cache it may write
-			input.command = scratchPrefix(scratch) + (confined && confine ? `export npm_config_cache="$DECKHAND_SCRATCH/.npm"; ${confine(command, confined)}` : command); // pi runs this copy; the transcript keeps the agent's
+			input.command = scratchPrefix(dir) + (confined ? `export npm_config_cache="$DECKHAND_SCRATCH/.npm"; ${confined(command)}` : command); // pi runs this copy; the transcript keeps the agent's
 		}
 		return blocked;
 	});
 
-	async function gate(event: ToolCallEvent, ctx: ExtensionContext, confined?: string): Promise<{ block: true; reason: string } | undefined> {
+	async function gate(event: ToolCallEvent, ctx: ExtensionContext, stands: boolean, confined: boolean): Promise<{ block: true; reason: string } | undefined> {
 		// Forced read-only entry points (extensions/guardrails/readonly.ts for read-only subagents)
 		// never yield read-only blocking to an ambient non-readonly guardrails extension.
 		if (forceReadOnly && readonly) {
@@ -608,9 +614,9 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 				return { block: true, reason: "This is a read-only session; background shell tools are not allowed." };
 			}
 		}
-		if (!standing()) {
+		if (!stands) {
 			if (forceReadOnly && readonly && event.toolName === "bash") {
-				const v = commandVerdict(String((event.input as { command?: unknown }).command ?? ""), true, [], scratch, confined !== undefined);
+				const v = commandVerdict(String((event.input as { command?: unknown }).command ?? ""), true, [], scratch, confined);
 				if (v.block) return { block: true, reason: v.block };
 			}
 			return undefined;
@@ -625,7 +631,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 		}
 
 		if (event.toolName !== "bash") return undefined;
-		const reason = await checkCommand(String((event.input as { command?: unknown }).command ?? ""), readonly, ctx, scratch, confined !== undefined);
+		const reason = await checkCommand(String((event.input as { command?: unknown }).command ?? ""), readonly, ctx, scratch, confined);
 		return reason ? { block: true, reason } : undefined;
 	}
 

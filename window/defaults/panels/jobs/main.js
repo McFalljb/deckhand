@@ -1,0 +1,502 @@
+// Jobs: every job of this Mac and of the machines it is linked to, what each run did, and the form
+// that writes a job. It covers the window while `ui.jobs_open` is set, the core's focus is on Jobs, or
+// its left column is Jobs' (the sidebar and the menus open it that way).
+
+import { View, div } from "gpui-kit";
+import {
+  Badge, Button, Card, DataTable, Divider, EmptyState, FormModal, Icon, IconButton, InputState, KeyValueRow, ListDetailShell, OverlayState, Row, ScrollArea, SegmentedControl, Select, SelectState,
+  Stack, StatusPill, Switch, TableState, Tabs, Text, WorkspacePage,
+} from "deckhand-ui";
+import { setUi, store, watch } from "deckhand";
+import { ask, unlisted } from "./ask.js";
+import { JobForm } from "./form.js";
+import { ACTIVITIES, SCOPES, count, duration, keyOf, machines, moment, needsYou, owner, plural, result, schedule, sentence, status } from "./words.js";
+
+const TABS = ["Overview", "Runs"];
+const RUNS_SHOWN = 50;
+const PAUSING = "No new run starts, and no later step of a run that goes on.";
+const EMPTY = /** @type {Record<string, any>} */ (Object.freeze({}));
+
+const LEFT = ["jobs", "all_jobs"];
+
+export const isOpen = (s) => s.ui.jobs_open === true || s.navigation.focus_widget === "jobs" || LEFT.includes(s.navigation.left_tab);
+
+/** What is under the page hears nothing of the mouse. */
+const page = (content) => {
+  const keep = (_, cx) => cx.stop_propagation();
+  return div().size_full().on_mouse_down("left", keep).on_mouse_down("right", keep).on_scroll_wheel(keep).child(content);
+};
+
+/** The sessions a run opened or handed its items to, each once. */
+export function sessionsOf(run) {
+  const found = [...(run.meta?.opened ?? []).filter((one) => one.kind === "session"), ...(run.meta?.handoff ?? []).map((one) => ({ ...one, id: one.session, cwd: one.folder, title: one.key }))];
+  return found.filter((one, i) => (one.id || one.pi_session_id) && found.findIndex((other) => (one.id ? other.id === one.id : other.pi_session_id === one.pi_session_id)) === i);
+}
+
+export default class Jobs extends View {
+  init(_, cx) {
+    this.cx = cx;
+    this.shown = watch(isOpen);
+    this.jobs = watch((s) => s.jobs);
+    this.workspaces = watch((s) => s.workspaces);
+    this.sessions = watch((s) => s.sessions.open);
+
+    this.search = InputState.new("Search jobs, owners, folders");
+    this.search.on("change", (_, cx) => (this.follow(cx), cx.notify()));
+    this.scope = SelectState.new(SCOPES.map(([id]) => id), SCOPES.map(([, label]) => label), "all");
+    this.activity = 0;
+    this.folded = new Set();
+    this.chosen = "";
+    this.tab = 0;
+
+    this.table = TableState.new(["When", "Result", "Duration", "Turns", "Tokens", "Cost", "Exit", "Summary"], [112, 104, 84, 60, 72, 68, 52, 300], ["Duration", "Turns", "Tokens", "Cost", "Exit"]);
+    this.table.set_empty("No runs yet");
+    this.runs = []; // of `runsOf`, newest first
+    this.runsOf = "";
+    this.run = "";
+    this.report = null;
+
+    this.form = new JobForm((id, cx) => this.choose(cx, `0:${id}`));
+    this.reassign = OverlayState.new("modal");
+    this.newOwner = SelectState.new(["none"], ["Standalone"], "none");
+    this.reassigned = null;
+
+    this.asked = false;
+    store.subscribe(() => this.follow(this.cx));
+    this.follow(cx);
+  }
+
+  set(cx, fields) {
+    Object.assign(this, fields);
+    cx.notify();
+  }
+
+  // ---- what is shown ----
+
+  wanted() {
+    return { query: this.search.value(), scope: this.scope.value() ?? "all", activity: ACTIVITIES[this.activity], project: store.getState().status.session_project };
+  }
+
+  listed() {
+    return machines(store.getState().jobs, store.getState().workspaces, this.wanted());
+  }
+
+  /** The chosen job while the filters leave it, else the first of the list. */
+  current() {
+    const jobs = this.listed().flatMap((one) => one.jobs);
+    return jobs.find((job) => keyOf(job) === this.chosen) ?? jobs[0];
+  }
+
+  /** This Mac's projects, as the forms offer them: folder, name, id. */
+  projects() {
+    const local = (store.getState().workspaces.items ?? []).filter((one) => !one.machine && one.group !== "chats" && one.listed !== false && one.cwd);
+    return local.map((one) => [one.cwd, one.display || one.label || one.name || one.cwd, one.id]);
+  }
+
+  /** What has to be asked for once the state moves: a new job the core wants, and the runs of the job on screen. */
+  follow(cx) {
+    const state = store.getState();
+    const { focus_widget: widget, focus_target: target } = state.navigation;
+    const asked = widget === "jobs" && target === "new";
+    if (asked && !this.asked) this.create();
+    this.asked = asked;
+    if (!isOpen(state)) return void (this.runsOf = "");
+    const job = this.current();
+    const wanted = job && !job.machine ? `${job.id} ${job.last_run ?? ""} ${job.last_at ?? ""}` : "";
+    if (wanted === this.runsOf) return;
+    if (wanted.split(" ")[0] !== this.runsOf.split(" ")[0]) {
+      this.showRuns([]);
+      Object.assign(this, { run: "", report: null });
+    }
+    this.runsOf = wanted;
+    if (wanted) ask(cx, { type: "job_runs", job: job.id, limit: RUNS_SHOWN }, ({ runs = [] }) => this.runsOf === wanted && this.showRuns(runs), () => {});
+  }
+
+  showRuns(runs) {
+    this.runs = runs;
+    this.table.set_rows(
+      runs.map(({ run, meta = EMPTY }) => {
+        const took = Math.max(0, (meta.ended ?? 0) - (meta.started ?? 0));
+        const at = meta.started || meta.scheduled_at || 0;
+        const number = (value, text) => ({ text: value ? text(value) : "–", sort: value ?? 0 });
+        return {
+          id: run,
+          cells: [
+            { text: at ? moment(at) : run, sort: at },
+            result(meta.status, meta.headline)[1],
+            { text: duration(took), sort: took },
+            number(meta.turns, String),
+            number(meta.tokens, count),
+            number(meta.cost, (cost) => `$${cost.toFixed(2)}`),
+            { text: String(meta.exit ?? "–"), sort: meta.exit ?? -1 },
+            meta.headline ?? "",
+          ],
+        };
+      }),
+    );
+  }
+
+  // ---- what it does ----
+
+  close() {
+    const { navigation } = store.getState();
+    setUi({ jobs_open: false });
+    if (navigation.focus_widget === "jobs") ask(this.cx, { type: "set_focus", widget: "" });
+    if (LEFT.includes(navigation.left_tab)) ask(this.cx, { type: "set_left_tab", tab: "sessions", keep_layout: true });
+  }
+
+  create() {
+    const { workspaces, status: desk } = store.getState();
+    const here = (workspaces.items ?? []).find((one) => one.id === desk.session_project);
+    this.form.create(this.projects(), here?.cwd);
+  }
+
+  choose(cx, key) {
+    Object.assign(this, { chosen: key, tab: 0 });
+    this.follow(cx);
+    cx.notify();
+  }
+
+  /** Reads what a run said, and marks it read. */
+  open(cx, job, run) {
+    Object.assign(this, { run, report: null, tab: 1 });
+    const mine = (report) => this.run === run && (this.report = report);
+    ask(cx, unlisted({ type: "job_run_report", job: job.id, run }), mine, (error) => mine({ error }));
+    ask(cx, { type: "job_mark_read", job: job.id, run });
+    cx.notify();
+  }
+
+  followUp(cx, job, run) {
+    ask(cx, unlisted({ type: "job_follow_up", job: job.id, ...(run ? { run } : {}) }), (_, cx) => {
+      this.close();
+      ask(cx, { type: "set_focus", widget: "atlas:chat" }); // the core wrote it into Atlas's chat, not on its page
+    });
+  }
+
+  /**
+   * Where a run's session is now: open, in the history of a project, or nowhere.
+   * @returns {import("deckhand").Command | null}
+   */
+  way({ id, pi_session_id, cwd }) {
+    const open = (this.sessions.value ?? []).find((one) => (id && one.id === id) || (pi_session_id && one.pi_session_id === pi_session_id));
+    if (open) return { type: "focus_session", session: open.id };
+    const project = this.projects().find(([folder]) => folder === cwd);
+    return pi_session_id && project ? { type: "open_session", project_id: project[2], pi_session_id } : null;
+  }
+
+  askOwner(cx, job) {
+    const owners = [["none", "Standalone"], ["atlas", "Atlas"], ["chats", "Chats"], ...this.projects().map(([, name, id]) => [String(id), name])];
+    this.newOwner.set_options(owners.map(([value, label]) => ({ value, label })));
+    this.newOwner.set_value(job.owner_kind === "project" ? String(job.owner_project) : ["atlas", "chats"].includes(job.owner_kind) ? job.owner_kind : "none");
+    this.reassigned = job;
+    this.reassign.open();
+    cx.notify();
+  }
+
+  // ---- drawing ----
+
+  render() {
+    // a form that is open holds a draft, and the window under it takes no input: it is finished first
+    if (!this.shown.value && !this.form.overlay.is_open() && !this.reassign.is_open()) return div();
+    const jobs = this.jobs.value;
+    const all = [...(jobs.items ?? []), ...(jobs.remote ?? [])];
+    return page(
+      Stack.new()
+        .size_full()
+        .spacing("none")
+        .child(
+          WorkspacePage.new("jobs-page", ["Jobs"])
+            .status(this.summary(jobs))
+            .when(jobs.items?.some((job) => job.running), (el) => el.action(Button.new("jobs-stop").label("Stop all runs").icon("square").variant("ghost").on_click((_, cx) => ask(cx, { type: "job_stop" }))))
+            .action(
+              jobs.paused
+                ? Button.new("jobs-resume").label("Resume all").icon("play").on_click((_, cx) => ask(cx, { type: "jobs_resume" }))
+                : Button.new("jobs-pause").label("Pause all").icon("pause").tooltip(PAUSING).variant("ghost").on_click((_, cx) => ask(cx, { type: "jobs_pause" })),
+            )
+            .action(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => (this.create(), cx.notify())))
+            .action(IconButton.new("jobs-close", "close", "Close Jobs").on_click(() => this.close()))
+            .child(all.length === 0 ? this.first() : this.list()),
+        )
+        .child(this.form.render())
+        .child(this.ownerForm()),
+    );
+  }
+
+  summary(jobs) {
+    return Row.new()
+      .align("center")
+      .spacing("sm")
+      .when(jobs.unread, (el) => el.child(Badge.new(`${jobs.unread} unread`).tone("accent")))
+      .child(jobs.paused ? StatusPill.new("warning", "All jobs paused") : StatusPill.new("success", "Schedules on"))
+      .when(jobs.limit_reached, (el) => el.child(StatusPill.new("danger", "Spending limit reached")))
+      .when(jobs.other_machines, (el) => el.child(Text.new(`${jobs.other_machines} on other machines`).size("sm").ink("muted")));
+  }
+
+  first() {
+    const how = (icon, title, text) => Card.new().flex_1().min_w_0().spacing("xs").child(Row.new().spacing("sm").child(Icon.new(icon).ink("muted")).child(Text.new(title).weight("medium"))).child(Text.new(text).size("sm").ink("muted").wrap());
+    return Stack.new()
+      .size_full()
+      .align("center")
+      .justify("center")
+      .spacing("lg")
+      .inset("xl")
+      .child(
+        div()
+          .h(200)
+          .child(
+            EmptyState.new("No jobs yet")
+              .icon("calendar")
+              .description("A job runs pi on a prompt, on a schedule or when you run it, in its owner’s folder on this Mac.")
+              .action(Button.new("jobs-first").label("New job").variant("primary").on_click((_, cx) => (this.create(), cx.notify()))),
+          ),
+      )
+      .child(
+        Row.new()
+          .align("stretch")
+          .spacing("md")
+          .w_full()
+          .max_w(760)
+          .child(how("calendar", "On schedule", "It starts at its time while Deckhand runs, or at once with Run now."))
+          .child(how("folder", "In its folder", "pi works in its owner’s folder, with the job’s model and limits."))
+          .child(how("bell", "Reports back", "Each run leaves a report. “Needs you” marks the ones to read.")),
+      );
+  }
+
+  list() {
+    const listed = this.listed();
+    const shown = listed.flatMap((one) => one.jobs);
+    const current = this.current();
+    const filtered = this.search.value() !== "" || this.scope.value() !== "all" || this.activity > 0;
+    const several = listed.length > 1;
+    const rows = listed.flatMap((machine) => {
+      const folded = several && this.folded.has(machine.no);
+      const head = Row.new()
+        .spacing("xs")
+        .inset("sm", "xs")
+        .label(`${folded ? "Show" : "Hide"} the jobs on ${machine.name}`)
+        .on_click((_, cx) => (this.folded.has(machine.no) ? this.folded.delete(machine.no) : this.folded.add(machine.no), cx.notify()))
+        .child(Icon.new(folded ? "chevron-right" : "chevron-down").size("sm").ink("muted"))
+        .child(Text.new(machine.name).size("sm").weight("medium").ink("secondary").flex_1())
+        .child(Text.new(String(machine.jobs.length)).size("sm").ink("muted"));
+      return [...(several ? [head] : []), ...(folded ? [] : machine.jobs.map((job) => this.row(job, keyOf(job) === keyOf(current))))];
+    });
+    return rows.reduce(
+      (shell, row) => shell.row(row),
+      ListDetailShell.new("jobs-list", "All jobs", this.search)
+        .count(shown.length)
+        .list_width(340, 280, 520)
+        .filter(SegmentedControl.new("jobs-activity", ACTIVITIES).index(this.activity).on_select((activity, cx) => (this.set(cx, { activity }), this.follow(cx))))
+        .filter(Select.new(this.scope).label("Owner").size("sm").on_change((_, cx) => (this.follow(cx), cx.notify())))
+        .when(filtered, (el) => el.filter(Button.new("jobs-clear").label("Clear filters").size("sm").variant("ghost").on_click((_, cx) => this.clear(cx))))
+        .empty_list("No jobs match", "Clear the filters to see every job.")
+        .empty_detail("No job selected", "Choose one to see its runs.")
+        .when(current, (el) => el.detail(current.machine ? this.remote(current, listed) : this.detail(current))),
+    );
+  }
+
+  clear(cx) {
+    this.search.set_value("");
+    this.scope.set_value("all");
+    this.activity = 0;
+    this.follow(cx);
+    cx.notify();
+  }
+
+  row(job, selected) {
+    const [tone, word] = status(job);
+    return Row.new()
+      .align("start")
+      .spacing("sm")
+      .inset("sm")
+      .label(`${job.name}, ${word}`)
+      .selected(selected)
+      .on_click((_, cx) => this.choose(cx, keyOf(job)))
+      .child(Icon.new(job.harness || "pi").ink("secondary"))
+      .child(
+        Stack.new()
+          .spacing("xxs")
+          .flex_1()
+          .min_w_0()
+          .child(Row.new().spacing("sm").child(Text.new(job.name).weight("medium").flex_1().min_w_0()).when(job.unread, (el) => el.child(Badge.new(String(job.unread)).tone("accent"))))
+          .child(Text.new([job.schedule_text || job.schedule, owner(job)].filter(Boolean).join(" · ")).size("sm").ink("muted"))
+          .child(Row.new().spacing("sm").child(StatusPill.new(tone, word)).child(StatusPill.new(...schedule(job)))),
+      );
+  }
+
+  /** The user's part of a job's last run. */
+  needs(job, ...actions) {
+    const lines = (job.needs_you ?? []).length > 0 ? job.needs_you : [job.last_headline].filter(Boolean);
+    return Card.new()
+      .child(Row.new().child(StatusPill.new("warning", "Needs you")))
+      .children(lines.map((line) => Text.new(`• ${line}`).wrap()))
+      .when(actions.length > 0, (el) => el.child(Row.new().spacing("sm").children(actions)));
+  }
+
+  heading(job, ...actions) {
+    return Row.new()
+      .align("start")
+      .justify("between")
+      .spacing("md")
+      .flex_wrap()
+      .child(
+        Stack.new()
+          .spacing("xs")
+          .min_w_0()
+          .child(Text.new(job.name).size("lg").weight("semibold"))
+          .child(Row.new().spacing("sm").child(StatusPill.new(...status(job))).child(StatusPill.new(...schedule(job))).child(Text.new(job.schedule_text || job.schedule || "").size("sm").ink("muted"))),
+      )
+      .child(Row.new().spacing("xs").flex_wrap().children(actions));
+  }
+
+  /** A job of another machine: its id says nothing here, so there is nothing to press. */
+  remote(job, listed) {
+    return ScrollArea.new("jobs-remote").child(
+      Stack.new()
+        .spacing("lg")
+        .inset("lg")
+        .child(this.heading(job))
+        .child(Text.new(`On ${listed.find((one) => one.no === job.machine).name}. Change it there: this Mac only shows it.`).ink("muted").wrap())
+        .when(needsYou(job), (el) => el.child(this.needs(job)))
+        .child(Card.new().child(KeyValueRow.new("Belongs to", owner(job))).child(KeyValueRow.new("Schedule", job.schedule || "Not set").mono()).child(KeyValueRow.new("Last run", job.last_headline || sentence(job.last_status) || "Not run yet"))),
+    );
+  }
+
+  detail(job) {
+    const press = (id, label, icon, request) => Button.new(id).label(label).when(icon, (el) => el.icon(icon)).on_click((_, cx) => ask(cx, request));
+    const paused = this.jobs.value.paused === true;
+    const bar = [
+      job.running
+        ? press("job-stop", "Stop run", "square", { type: "job_stop", job: job.id }).variant("danger")
+        : press("job-run", "Run now", "play", { type: "job_run_now", job: job.id }).variant("primary").disabled(paused || !!job.broken).tooltip(paused ? "All jobs are paused. Resume them first." : "Run it at once"),
+      job.paused ? press("job-resume", "Resume", "play", { type: "jobs_resume", job: job.id }) : press("job-pause", "Pause", "pause", { type: "jobs_pause", job: job.id }).tooltip(PAUSING),
+      Button.new("job-edit").label("Edit").icon("pencil").on_click((_, cx) => this.form.edit(cx, job, this.projects())),
+      // the core asks first, and the window shows its question
+      press("job-delete", "Delete", "", { type: "job_delete", job: job.id }).variant("ghost").disabled(!!job.running).tooltip(job.running ? "Stop the run before deleting this job." : "Move its note to the Trash"),
+    ];
+    return ScrollArea.new(`jobs-detail-${job.id}`).child(
+      Stack.new()
+        .spacing("lg")
+        .inset("lg")
+        .child(this.heading(job, ...bar))
+        .when(needsYou(job), (el) =>
+          el.child(
+            this.needs(
+              job,
+              Button.new("job-ask").label("Ask Atlas").variant("primary").on_click((_, cx) => this.followUp(cx, job)),
+              ...(job.last_run ? [Button.new("job-output").label("View output").on_click((_, cx) => this.open(cx, job, job.last_run))] : []),
+              Button.new("job-handled").label("Mark handled").variant("ghost").on_click((_, cx) => ask(cx, unlisted({ type: "job_mark_read", job: job.id, dismiss: true }))),
+            ),
+          ),
+        )
+        .when(job.progress, (el) => el.child(Text.new(job.progress).ink("accent").wrap()))
+        .when(job.error, (el) => el.child(Text.new(job.error).ink("danger").wrap()))
+        .when(job.paused_why, (el) => el.child(Text.new(job.paused_why).ink("warning").wrap()))
+        .children((job.warnings ?? []).map((line) => Text.new(line).ink("warning").wrap()))
+        .child(Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => this.set(cx, { tab })))
+        .child(this.tab === 0 ? this.overview(job) : this.history(job)),
+    );
+  }
+
+  overview(job) {
+    const facts = [
+      ["Schedule", job.schedule || "Not set"],
+      ["Next run", job.paused || !job.enabled || this.jobs.value.paused ? "" : job.next_text],
+      ["Belongs to", owner(job)],
+      ["Runs in", job.folder],
+      ["Harness", job.harness || "pi"],
+      ["Model", job.steps ? job.model || "pi default" : ""],
+      ["Access", { read: "Read only", full: "Full" }[job.access] ?? job.access],
+      ["Notify", { attention: "When it needs attention", always: "Always", never: "Never" }[job.notify] ?? job.notify],
+      ["Max turns", String(job.max_turns || this.jobs.value.limits?.max_turns || "No limit")],
+      ["Timeout", job.timeout || this.jobs.value.limits?.timeout ? duration(job.timeout || this.jobs.value.limits.timeout) : "No limit"],
+      ["Steps", job.steps > 1 ? String(job.steps) : ""],
+      ["Last run", job.last_at ? [moment(job.last_at), job.last_headline].filter(Boolean).join(" · ") : "Not run yet"],
+    ];
+    return Stack.new()
+      .spacing("lg")
+      .child(
+        Card.new()
+          .child(Switch.new("job-enabled").label(job.enabled ? "Runs on its schedule" : "Runs only when you run it").checked(!!job.enabled).on_change((on, cx) => ask(cx, { type: "job_set_enabled", job: job.id, on })))
+          .child(Divider.new())
+          .children(facts.filter(([, value]) => value).map(([name, value]) => KeyValueRow.new(name, value).mono(name === "Runs in" || name === "Schedule"))),
+      )
+      .when(job.prompt, (el) => el.child(Card.new().child(Text.new("Prompt").weight("medium")).child(Text.new(job.prompt).ink("secondary").wrap())))
+      .child(
+        Row.new()
+          .spacing("sm")
+          .child(Button.new("job-note").label("Edit as note").icon("file-text").variant("ghost").on_click((_, cx) => ask(cx, { type: "job_open", job: job.id, what: "note" }, () => this.close())))
+          .child(Button.new("job-owner").label("Change owner").variant("ghost").on_click((_, cx) => this.askOwner(cx, job)))
+          .when(job.last_run, (el) => el.child(Button.new("job-last").label("View last output").variant("ghost").on_click((_, cx) => this.open(cx, job, job.last_run)))),
+      );
+  }
+
+  history(job) {
+    const going = job.running && (this.jobs.value.runs ?? []).find((run) => run.job_id === job.id);
+    return Stack.new()
+      .spacing("lg")
+      .when(going, (el) =>
+        el.child(
+          Card.new()
+            .child(Row.new().spacing("sm").child(StatusPill.new("accent", "Running now")).child(Text.new(`${duration(going.duration)} · ${plural(going.turns ?? 0, "turn")}`).size("sm").ink("muted")))
+            .child(Text.new(going.log_tail || "No output yet").size("sm").ink("secondary").mono().wrap()),
+        ),
+      )
+      .child(div().h(Math.min(360, 48 + Math.max(1, this.runs.length) * 28)).child(DataTable.new(this.table, `Runs of ${job.name}`).density("compact").on_select((run, cx) => this.open(cx, job, run))))
+      .when(this.run, (el) => el.child(this.output(job)));
+  }
+
+  /** What the chosen run said, and the ways on from it. */
+  output(job) {
+    const report = this.report;
+    const run = this.runs.find((one) => one.run === this.run) ?? { run: this.run };
+    const sessions = sessionsOf(run);
+    const files = (what) => (_, cx) => ask(cx, { type: "job_open", job: job.id, what }, () => what === "report" && this.close());
+    return Card.new()
+      .child(
+        Row.new()
+          .justify("between")
+          .spacing("sm")
+          .child(
+            Row.new()
+              .spacing("sm")
+              .child(Text.new(run.run).size("sm").mono())
+              .when(report?.status, (el) => el.child(StatusPill.new(...result(report.status, report.headline))))
+              .when(report?.turns, (el) => el.child(Text.new(`${plural(report.turns, "turn")} · $${(report.cost ?? 0).toFixed(2)}`).size("sm").ink("muted"))),
+          )
+          .child(IconButton.new("run-close", "close", "Hide output").on_click((_, cx) => this.set(cx, { run: "", report: null }))),
+      )
+      .child(
+        Row.new()
+          .spacing("sm")
+          .flex_wrap()
+          .children(
+            sessions.map((one, i) => {
+              const way = this.way(one);
+              const button = Button.new(`run-session-${i}`).label(sessions.length > 1 ? `Go to session ${one.title || i + 1}` : "Go to its session").icon("arrow-right");
+              return way ? button.on_click((_, cx) => ask(cx, way, () => this.close())) : button.disabled(true).tooltip("That session is not in Deckhand any more.");
+            }),
+          )
+          .child(Button.new("run-ask").label("Ask Atlas").on_click((_, cx) => this.followUp(cx, job, run.run)))
+          // the core opens the files of the last run only
+          .when(run.run === job.last_run, (el) =>
+            el.child(Button.new("run-report").label("Open report").variant("ghost").on_click(files("report"))).child(Button.new("run-folder").label("Show in Finder").variant("ghost").on_click(files("run_folder"))),
+          ),
+      )
+      .child(Divider.new())
+      .child(report ? Text.new(report.error || report.summary || "This run left no output.").ink(report.error ? "danger" : "primary").wrap() : Text.new("Loading its output…").ink("muted"))
+      .when(report?.truncated, (el) => el.child(Text.new("This is the start of a longer report.").size("sm").ink("muted")));
+  }
+
+  ownerForm() {
+    const job = this.reassigned;
+    return FormModal.new(this.reassign, "Change owner")
+      .description(job ? `Who “${job.name}” belongs to. Its folder and its runs stay where they are.` : "")
+      .submit_label("Change owner")
+      .on_submit((cx) => {
+        const to = this.newOwner.value() ?? "none";
+        ask(cx, { type: "job_owner_reassign", job: job.id, ...(/^\d+$/.test(to) ? { project_id: Number(to) } : { owner: to }) }, () => this.reassign.commit());
+      })
+      .on_close((_, cx) => cx.notify())
+      .child(Select.new(this.newOwner).label("Owner"));
+  }
+}

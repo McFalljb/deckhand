@@ -93,8 +93,8 @@ uv_view_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, path
 	strings.write_byte(b, '}')
 }
 
-// A job's schedule in plain words, read only from what its note says (the Jobs page's rules,
-// ui/deckhand/components/jobs.lua schedule_words, so a client shows it without a parser):
+// A job's schedule in plain words, read only from what its note says (so a
+// client shows it without a parser):
 // manual, every N[mhd], at YYYY-MM-DD HH:MM and the cron forms whose fire times the words
 // describe exactly (jobs_cron.odin: a step starts at 0 and stops at the field's limit, so */N is
 // only "every N" when N divides the hour or the day). Anything else stays as written (trimmed): a
@@ -206,7 +206,7 @@ uv_local_moment :: proc(unix: i64) -> string {
 
 @(private)
 uv_view_services :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, paths: bool) {
-	// The Services page (ui/deckhand/components/services.lua; docs/plans/mods-and-services.md
+	// The Services page (docs/plans/mods-and-services.md
 	// §4.9): this Mac's services as State.services holds them (services_run.odin), what the
 	// caller may do with them (the command table's who and caller_may: save and delete at this
 	// Mac only), and whether they can run (Keep sessions running). Never another machine's

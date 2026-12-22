@@ -78,7 +78,7 @@ exec_test_teardown :: proc(old_hook: proc(ev: Event)) {
 @(private = "file")
 exec_test_mod :: proc(t: ^testing.T, id: string, caps := `["display", "exec"]`) -> Caller {
 	toml := fmt.tprintf("id = \"%s\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = %s\n", id, caps)
-	r := run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "deck.log('hi')\n"}, {kind = .UI})
+	r := run_command(Mod_Propose{id = id, manifest_toml = toml, worker_js = "deck.log('hi')\n"}, {kind = .UI})
 	testing.expectf(t, r.ok && strings.contains(r.data, `"status":"loaded"`), "local user exec mod loads: %v %s", r.ok, r.data)
 	return exec_test_caller(t, id)
 }
@@ -139,11 +139,11 @@ mod_exec_cap_map_and_policy :: proc(t: ^testing.T) {
 	testing.expect_value(t, mod_cap_warning([]string{"display"}, []string{"display", "exec"}), "Can run any command on this Mac")
 	testing.expect_value(t, mod_cap_warning([]string{"display", "run_process"}), "")
 
-	lua := "deck.log('hi')\n"
+	worker := "deck.log('hi')\n"
 	exec_toml := "id = \"agent_exec\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"exec\"]\n"
 	// Free dial: an agent's exec mod still waits for approval
 	state.settings.dial_mods = .Free
-	r1 := run_command(Mod_Propose{id = "agent_exec", manifest_toml = exec_toml, init_lua = lua}, {kind = .Control})
+	r1 := run_command(Mod_Propose{id = "agent_exec", manifest_toml = exec_toml, worker_js = worker}, {kind = .Control})
 	testing.expectf(t, r1.ok, "propose: %s", r1.error)
 	testing.expect(t, strings.contains(r1.data, `"status":"pending_approval"`), "Free still parks an exec mod")
 	// approved by the user: loads, isolated
@@ -152,7 +152,7 @@ mod_exec_cap_map_and_policy :: proc(t: ^testing.T) {
 	approved_hash := mod_host.mods["agent_exec"].approved.hash
 	// an update that keeps exec (new code, same caps): parked even under Free; the approved
 	// version keeps running
-	r3 := run_command(Mod_Propose{id = "agent_exec", manifest_toml = exec_toml, init_lua = "deck.log('changed')\n"}, {kind = .Control})
+	r3 := run_command(Mod_Propose{id = "agent_exec", manifest_toml = exec_toml, worker_js = "deck.log('changed')\n"}, {kind = .Control})
 	testing.expectf(t, r3.ok && strings.contains(r3.data, `"status":"pending_approval"`), "an update keeping exec parks under Free: %s", r3.data)
 	ae := mod_host.mods["agent_exec"]
 	testing.expect(t, ae != nil && ae.has_candidate && ae.has_approved && ae.approved.hash == approved_hash, "the approved version stays")
@@ -166,10 +166,10 @@ mod_exec_cap_map_and_policy :: proc(t: ^testing.T) {
 
 	// a loaded mod that gains exec on an update: parked, the approved version keeps running
 	plain_toml := "id = \"gains_exec\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"run_process\"]\n"
-	r4 := run_command(Mod_Propose{id = "gains_exec", manifest_toml = plain_toml, init_lua = lua}, {kind = .Control})
+	r4 := run_command(Mod_Propose{id = "gains_exec", manifest_toml = plain_toml, worker_js = worker}, {kind = .Control})
 	testing.expect(t, r4.ok && strings.contains(r4.data, `"status":"loaded"`), "Free loads a run_process mod")
 	gain_toml := "id = \"gains_exec\"\nversion = \"2.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"run_process\", \"exec\"]\n"
-	r5 := run_command(Mod_Propose{id = "gains_exec", manifest_toml = gain_toml, init_lua = lua}, {kind = .Control})
+	r5 := run_command(Mod_Propose{id = "gains_exec", manifest_toml = gain_toml, worker_js = worker}, {kind = .Control})
 	testing.expect(t, r5.ok && strings.contains(r5.data, `"status":"pending_approval"`), "gaining exec waits for approval even on Free")
 	rec := mod_host.mods["gains_exec"]
 	testing.expect(t, rec != nil && rec.has_approved && .Exec not_in rec.approved.manifest.capabilities, "the approved version (without exec) stays")
@@ -184,11 +184,11 @@ mod_exec_cap_map_and_policy :: proc(t: ^testing.T) {
 @(test)
 mod_exec_parked_update_waits_after_a_restart :: proc(t: ^testing.T) {
 	dir, _ := exec_test_setup(t, "restart")
-	lua := "deck.log('v1')\n"
+	worker := "deck.log('v1')\n"
 	toml := "id = \"agent_exec\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"exec\"]\n"
-	testing.expect(t, run_command(Mod_Propose{id = "agent_exec", manifest_toml = toml, init_lua = lua}, {kind = .Control}).ok)
+	testing.expect(t, run_command(Mod_Propose{id = "agent_exec", manifest_toml = toml, worker_js = worker}, {kind = .Control}).ok)
 	testing.expect(t, run_command(Mod_Approve{id = "agent_exec"}, {kind = .UI}).ok, "approved")
-	r := run_command(Mod_Propose{id = "agent_exec", manifest_toml = toml, init_lua = "deck.log('v2 unapproved')\n"}, {kind = .Control})
+	r := run_command(Mod_Propose{id = "agent_exec", manifest_toml = toml, worker_js = "deck.log('v2 unapproved')\n"}, {kind = .Control})
 	testing.expect(t, r.ok && strings.contains(r.data, `"status":"pending_approval"`), "the update parks")
 	cand := strings.clone(mod_host.mods["agent_exec"].candidate.hash, context.temp_allocator)
 	_, running := socket_mod_token_id_for_test("agent_exec")

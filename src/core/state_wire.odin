@@ -16,7 +16,7 @@ package core
 //
 // (`update` in §5.8 is not State: Deckhand's updates live in update.odin. Its name is kept.)
 // `machines` (machines.odin) is the other machines over SSH and their links' status.
-// `control_plane` is not State: a window's link only, the core's control plane (ui_supervisor.odin).
+// `control_plane` is not State: a window's link only, the core's control plane (ui_control_plane.odin).
 //
 // The encoding follows the types, so a field added to State is on the wire at once, and the
 // completeness test (state_wire_test.odin) fails on a field that is neither carried nor listed
@@ -86,7 +86,7 @@ STATE_WIRE_SKIPS := [?]Wire_Skip {
 	{"Open_Session", "session_tree", .Section, "panes:<session id>"},
 	{"Tab", "panels", .Section, "panels:<tab id>"},
 	{"Tab", "action_items", .Section, "action_items:<tab id>"},
-	// the control_plane section (a window's link only: ui_supervisor.odin): the core's gather, without
+	// the control_plane section (a window's link only: ui_control_plane.odin): the core's gather, without
 	// what the window adds itself for each frame
 	{"Ui_Control_Plane", "worktrees", .Window_Only, "the window's own git caches"},
 	{"Ui_Control_Plane", "changes", .Window_Only, "the window's own git caches"},
@@ -302,7 +302,7 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 			append(&out, [2]string{section_name(SECTION_ACTION_ITEMS, t.id), strings.to_string(ab)})
 		}
 	}
-	// the window's control plane, as the core gathered it from its snapshot (ui_supervisor.odin): only
+	// the window's control plane, as the core gathered it from its snapshot (ui_control_plane.odin): only
 	// a window's link gets it (one in another process), never a hub's or a browser's
 	if source == &state && window_link_window_apart() do append(&out, [2]string{SECTION_CONTROL_PLANE, ui_cp_section()})
 	// a browser's views, computed from State (web_view.odin): only a web link gets them

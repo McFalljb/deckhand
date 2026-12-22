@@ -230,7 +230,7 @@ panel_bounds :: proc(t: ^testing.T) {
 }
 
 // Panel text, titles and ids are one line each: no control characters
-// (Clay breaks lines at \n even without wrapping) and no bidi overrides.
+// (views break lines at \n even without wrapping) and no bidi overrides.
 @(test)
 panel_text_is_one_clean_line :: proc(t: ^testing.T) {
 	tk_window(t)
@@ -606,7 +606,7 @@ theme_and_motion :: proc(t: ^testing.T) {
 	testing.expect_value(t, bg_of(term), gh.Color_Rgb{0x28, 0x2c, 0x34}) // Ghostty's default background
 	pal: [256]gh.Color_Rgb
 	gh.terminal_get(term.gt, .Color_Palette_Default, &pal)
-	testing.expect_value(t, pal[1], gh.Color_Rgb{0xe6, 0x95, 0x95}) // ui/deckhand/themes/ghostty.lua's red (Lua palettes are canonical)
+	testing.expect_value(t, pal[1], gh.Color_Rgb{0xe6, 0x95, 0x95}) // window/defaults/themes/ghostty.json's red (the JSON themes are canonical)
 	testing.expect_value(t, pal[16 + 36 * 5 + 6 * 5 + 5], gh.Color_Rgb{255, 255, 255}) // cube
 	testing.expect_value(t, pal[232], gh.Color_Rgb{8, 8, 8}) // grey ramp
 	run_command(Set_Theme{name = .Ghostty}, script) // unchanged

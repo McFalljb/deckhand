@@ -206,7 +206,7 @@ core_loop_idle_from_frame_end :: proc(t: ^testing.T) {
 	testing.expect_value(t, probe.runs, 1)
 }
 
-// A quit that frames would carry out (sokol closes the window from a frame) while no frame runs
+// A quit that frames would carry out (the window closes from a frame) while no frame runs
 // (minimised, App Nap): after QUIT_STALL_AFTER the timer says to close the window itself.
 @(test)
 core_loop_quit_stalled :: proc(t: ^testing.T) {

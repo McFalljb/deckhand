@@ -1,13 +1,13 @@
 #!/bin/sh
-# The window's control plane comes from its core (docs/plans/state-model.md PR 3, #635): with a
-# separate core the window renders the core's gather (the state stream's control_plane section),
-# never one of its own over its own copies of the stores. A fake HOME, a fake pi, a mod in the data
+# The window's control plane comes from its core (docs/plans/state-model.md PR 3, #635): the
+# window renders the core's gather (the state stream's control_plane section), never one of its own
+# over its own copies of the stores. A fake HOME, a fake pi, a mod in the data
 # dir; the window's views are dumped as it renders them (view_file) and checked here:
 # - the Ship's Log shows a change the core recorded after the window started (B1: the window's own
 #   ledger was read once and never again);
 # - the Tools page's runtime column knows the running pi tab (B3: what a tab loaded is the core's);
 # - the catalog lists the mod's tool (B4: the mods run in the core);
-# - a change the core made for a command that did not come from the window's UI tree shows, with its
+# - a change the core made for a command that did not come from the window shows, with its
 #   undo (B5: the window mirrored only its own clicks);
 # - the Mods page counts a mod's use (a use the core counts moves what the window shows).
 # Usage: tests/scripts/cp-window.sh
@@ -29,7 +29,7 @@ trap cleanup EXIT
 FAKE_HOME="$W/home"
 PROJ="$W/proj"
 MODS="$W/data/mods"
-mkdir -p "$PROJ" "$FAKE_HOME" "$MODS/notes"
+mkdir -p "$PROJ" "$FAKE_HOME" "$MODS/notes/worker"
 cat > "$MODS/notes/mod.toml" <<'T'
 id = "notes"
 name = "Sticky notes"
@@ -38,8 +38,8 @@ api = 1
 description = "A panel of notes beside your sessions."
 capabilities = ["display"]
 T
-printf "deck.log('notes')\n" > "$MODS/notes/init.lua"
-env HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SEPARATE_CORE=1 DECKHAND_SCRIPT=tests/scripts/cp-window.txt \
+printf "deck.log('notes')\n" > "$MODS/notes/worker/main.js"
+env HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/cp-window.txt \
   DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
   DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' build/deckhand "$PROJ" > "$W/run.log" 2>&1 || true
 if grep -qE "ASSERT FAILED|TIMEOUT|unknown command" "$W/run.log" || ! grep -q "done:" "$W/run.log"; then
@@ -64,7 +64,7 @@ if not any(c.get("entry") == "setup:project-harnesses" for c in atlas.get("log",
 # a mod's use the core counts shows (its use count moves the Atlas part: mod_host.odin)
 if [m.get("use_count") for m in atlas.get("mods", {}).get("items", []) if m.get("id") == "notes"] != [1]:
     fail.append(f"the Mods page does not show the mod's use ({atlas.get('mods')})")
-# B5: the change the core made outside the window's UI tree shows, with its undo
+# B5: the change the core made outside the window shows, with its undo
 undo = settings.get("undo", {})
 if undo.get("area") != "harnesses" or not undo.get("change_id"):
     fail.append(f"B5: the window does not show the core's change and its undo ({undo})")

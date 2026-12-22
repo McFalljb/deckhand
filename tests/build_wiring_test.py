@@ -40,15 +40,21 @@ class BuildWiring(unittest.TestCase):
             out = re.search(r"^OUT=(\S+)|^cached_archive (build/\S+)", script, re.M)
             self.assertIn(out.group(1) or out.group(2), normalized, lib)
 
-    def test_the_sandboxes_are_tested_and_type_checked(self):
-        build, ci = read("build.sh"), read(".github/workflows/ci.yml")
+    def test_the_sandbox_is_tested_and_type_checked(self):
+        build, ci, unit = read("build.sh"), read(".github/workflows/ci.yml"), read("tests/unit.py")
         linux = re.search(r"for p in ([^;]+); do odin check src/\$p [^;]*-target:linux_amd64", build).group(1).split()
-        for name in ("js_sandbox", "lua_sandbox"):
-            binary = f"build/{name.replace('_', '-')}-tests"
-            self.assertTrue(f"odin test src/{name} -out:{binary}" in build, f"build.sh test: {name}")
-            self.assertIn(name, linux)
-            self.assertTrue(f"odin build src/{name} -build-mode:test -out:{binary}" in ci, f"ci.yml builds {name}'s tests")
-            self.assertTrue(re.search(rf"(?m)^ +{binary}$", ci), f"ci.yml runs {name}'s tests")
+        self.assertIn("js_sandbox", linux)
+        self.assertRegex(unit, r'(?m)^ +\("src/js_sandbox", ', "tests/unit.py runs its tests")
+        self.assertRegex(build, r"for _pkg in [^;]*\bsrc/js_sandbox\b", "build.sh test checks runs them in CI")
+        binary = "build/js-sandbox-tests"
+        self.assertTrue(f"odin build src/js_sandbox -build-mode:test -out:{binary}" in ci, "ci.yml builds its tests")
+        self.assertTrue(re.search(rf"(?m)^ +{binary}$", ci), "ci.yml runs its tests")
+
+    def test_every_src_package_is_tested(self):
+        wired = read("build.sh") + read("tests/unit.py")
+        tested = {os.path.dirname(os.path.relpath(p, ROOT)) for p in glob.glob(os.path.join(ROOT, "src/*/*_test.odin"))}
+        missing = [p for p in sorted(tested) if f"odin test {p} " not in wired and f'("{p}", ' not in wired]
+        self.assertEqual(missing, [])
 
     def test_the_linux_release_is_built_for_the_js_sandbox(self):
         paths = re.findall(r'^ +- "(\S+)/\*\*"$', read(".github/workflows/release-linux.yml"), re.M)

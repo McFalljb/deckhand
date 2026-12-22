@@ -253,16 +253,16 @@ w08_catalog_fail_closed_refusals_and_undo :: proc(t: ^testing.T) {
 	before := w8_read(path)
 	// ... and its ledger change reaches the Ship's Log now: the supervisor's Atlas lists, just read,
 	// are stale (no timer)
-	saved_sup := ui_sup
-	defer ui_sup = saved_sup
-	ui_sup = {}
+	saved_sup := ui_cp_live
+	defer ui_cp_live = saved_sup
+	ui_cp_live = {}
 	keys := ui_cp_keys(42, "pi", false)
-	ui_sup.cp_cache.atlas_ledger.valid, ui_sup.cp_cache.atlas_ledger.key, ui_sup.cp_cache.atlas_ledger.gen = true, keys.atlas_ledger, 1
-	stale := ui_supervisor_cp_stale(keys)
+	ui_cp_live.cp_cache.atlas_ledger.valid, ui_cp_live.cp_cache.atlas_ledger.key, ui_cp_live.cp_cache.atlas_ledger.gen = true, keys.atlas_ledger, 1
+	stale := ui_cp_stale(keys)
 	testing.expect(t, .Atlas_Ledger not_in stale, "just read: Atlas's Ship's Log is fresh")
 	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:a", mode = "on"}, ui)
 	keys.atlas_ledger.ledger = ledger_generation() // the ledger alone, the rest as they were
-	stale = ui_supervisor_cp_stale(keys)
+	stale = ui_cp_stale(keys)
 	testing.expect(t, .Atlas_Ledger in stale, "a tool activation's ledger change: the Ship's Log is read again now")
 	o := w8_obj(t, r)
 	cid := u64(w8_num(o, "change_id"))

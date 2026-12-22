@@ -1,18 +1,13 @@
 #!/bin/sh
-# The core loop runs when frames don't (src/core/core_loop.odin; docs/plans/background-core.md
-# §10.2, M2-C): tests/scripts/hidden-window.txt hides the app while a fake pi
-# (tests/scripts/fake-pi-flood.py) prints 20 MiB and asks a question and a shell exits, all in the
-# session holder. While hidden, the state shows the exit and the question and the bell fires; frames
-# stopped and the core loop's timer ticked instead; once shown, every terminal's screen hash is the
-# one it had while hidden. A fake HOME, a temp data dir and a short runtime dir under $TMPDIR (never
-# the user's); the holder and its children are gone when it ends, however it ends. Run 2
-# (hidden-window-2.txt): a quit while hidden ends the app within 10 s; run 3 (hidden-window-3.txt):
-# so does one while no frames run.
+# The core goes on while the window is hidden: tests/scripts/hidden-window.txt hides the app while a
+# fake pi (tests/scripts/fake-pi-flood.py) prints 20 MiB and asks a question and a shell exits, all in
+# the session holder. While hidden, the state shows the exit and the question and the bell fires; once
+# shown, every terminal's screen hash is the one it had while hidden. A fake HOME, a temp data dir and
+# a short runtime dir under $TMPDIR (never the user's); the holder and its children are gone when it
+# ends, however it ends. Run 2 (hidden-window-2.txt): a quit while hidden ends the app within 10 s;
+# run 3 (hidden-window-3.txt): so does one while no frames run.
 # Usage: tests/scripts/hidden-window.sh
 set -eu
-# the core loop in the window's own process is what it tests: in process unless a run asks
-# otherwise (scenes.py --separate-core leaves it out: tagged inproc)
-export DECKHAND_SEPARATE_CORE="${DECKHAND_SEPARATE_CORE:-0}"
 unset CLAUDE_CONFIG_DIR
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
@@ -41,7 +36,7 @@ HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/hidden-window.txt 
 APP=$!
 wait "$APP" || true
 APP=
-grep -E "ASSERT FAILED|TIMEOUT|no element|unknown command|core_loop|screen_hash|notify:" "$W/run.log" || true
+grep -E "ASSERT FAILED|TIMEOUT|no element|unknown command|screen_hash|notify:" "$W/run.log" || true
 if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run.log" || ! grep -q "workspace save checks" "$W/run.log"; then
   echo "hidden-window scene failed (log: $W/run.log)"; exit 1
 fi
@@ -51,16 +46,6 @@ log = open(sys.argv[1]).read()
 fail = []
 tabs = json.load(open(sys.argv[2]))["open_sessions"][0]["tabs"]
 if len(tabs) != 2 or not all(t.get("held") for t in tabs): fail.append(f"want 2 tabs in the session holder: {[(t.get('title'), t.get('held')) for t in tabs]}")
-# core_loop lines: behind, hidden 1 s, the end of the hidden part, shown again
-loops = [tuple(map(int, m)) for m in re.findall(r"core_loop timer_ticks (\d+) skipped (\d+) frames_called (\d+) frames_drawn (\d+)", log)]
-if len(loops) != 4: fail.append(f"{len(loops)} core_loop lines, want 4")
-else:
-    (t0, _, f0, _), (t1, _, f1, _), (t2, _, f2, _), (t3, _, f3, _) = loops
-    # about 20 a second while frames are off (the 1 s wait, then the flood): at least 10
-    if t2 - t0 < 10: fail.append(f"the timer ticked {t2 - t0} times while frames were off, want 10 or more")
-    if f2 != f0: fail.append(f"{f2 - f0} frames while frames were off")
-    if f3 - f2 < 5: fail.append(f"{f3 - f2} frames after unhide: the window did not come back")
-    print(f"hidden: {t2 - t0} timer ticks ({t2 - t1} after the flood began), {f2 - f0} frames; shown: {f3 - f2} frames, {t3 - t2} timer ticks")
 hashes = re.findall(r"\[autotest\] screen_hash (\d+) (\d+) (\w+)", log)
 if len(hashes) != 4: fail.append(f"{len(hashes)} screen_hash lines, want 2 terminals twice")
 else:

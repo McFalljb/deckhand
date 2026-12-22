@@ -9,8 +9,8 @@ for the tab; you don't need to install it separately.
 **Design reference.** The sections below describe the [Claude Code](https://code.claude.com)
 integration, including its original UI and implementation decisions. Menu names and locations
 can differ from today's desktop. For the wire format see [PROTOCOL.md](PROTOCOL.md)
-(§2 tokens, §3 "Claude Code tabs"). Code: `src/core/claude.odin`, `src/ui_claude.odin`, `src/core/claude_panels.odin`, `src/core/claude_status.odin`, `src/core/dead_tab.odin`,
-`src/core/claude_reload.odin`, `src/ui_claude_reload.odin`, `src/core/claude_accounts.odin`, `src/core/claude_disk.odin`,
+(§2 tokens, §3 "Claude Code tabs"). Code: `src/core/claude.odin`, `window/defaults/panels/work/`, `src/core/claude_panels.odin`, `src/core/claude_status.odin`, `src/core/dead_tab.odin`,
+`src/core/claude_reload.odin`, `window/defaults/panels/work/`, `src/core/claude_accounts.odin`, `src/core/claude_disk.odin`,
 `integrations/claude-code/`, `tools/deckhand-cli/`. Codex tabs reuse this machinery (a Claude tab
 record with harness `.Codex`); what differs is in [CODEX.md](CODEX.md). Antigravity tabs (Google's
 `agy`, harness `.Agy`) do too, with far less: §9.
@@ -358,7 +358,7 @@ is valid; it learns nothing it can use from outside the tab.
 
 ## 4a. Hot reload and Claude Code updates
 
-`src/core/claude_reload.odin` (the bars: `src/ui_claude_reload.odin`), parity with pi's hot reload
+`src/core/claude_reload.odin` (the bars: `window/defaults/panels/work/`), parity with pi's hot reload
 (PROTOCOL.md "Hot reload"):
 
 - **Deckhand updates and kept tabs.** A Claude tab keeps the plugin, hooks and CLI it started
@@ -578,7 +578,7 @@ terminal tab. Until then (an older Claude Code, §5a) they come from the hooks' 
 
 ## 5a. Any setup: older Claude Code, hooks that do not run
 
-`src/core/claude_status.odin` (bars: `src/ui_claude.odin`).
+`src/core/claude_status.odin` (bars: `window/defaults/panels/work/`).
 
 - **Dots from the hooks.** OSC 7501 needs Claude Code 2.1.295 or later. Until a tab's process has
   reported it (`tab.prog`), its dot comes from the hooks' turn (`claude_status_dot`): working →
@@ -822,15 +822,15 @@ their main windows.
 
 ## 7. Tests
 
-- **Unit:** `src/claude_test.odin` (flags, ids, who may send what, held prompts, comments, save
-  and restore), `src/claude_extras_test.odin` (the dead tab, 127, flags only for the user, the
-  panels, Send now), `src/claude_sessions_test.odin` (Claude-only sessions and rows),
+- **Unit:** `src/core/claude_test.odin` (flags, ids, who may send what, held prompts, comments, save
+  and restore), `src/core/claude_extras_test.odin` (the dead tab, 127, flags only for the user, the
+  panels, Send now), `src/core/claude_sessions_test.odin` (Claude-only sessions and rows),
   `src/core/claude_review_test.odin` (ids a tab may not claim, agents and restored tabs),
-  `src/claude_chats_test.odin` (§1a: chats start as full agents; an older read-only file loads),
-  `src/claude_rows_test.odin` (§4b), `src/claude_feeds_test.odin` (§5a, §6a, §6b),
-  `src/reload_test.odin` `claude_*` (§4a), `src/settings_files_test.odin`
-  `settings_files_claude_*`, `src/dead_tab_test.odin` `claude_restart_with_model`,
-  `src/socket_test.odin` `socket_claude_token_scope` (the process check, scope, revocation), and
+  `src/core/claude_chats_test.odin` (§1a: chats start as full agents; an older read-only file loads),
+  `src/core/claude_rows_test.odin` (§4b), `src/core/claude_feeds_test.odin` (§5a, §6a, §6b),
+  `src/core/reload_test.odin` `claude_*` (§4a), `src/core/settings_files_test.odin`
+  `settings_files_claude_*`, `src/core/dead_tab_test.odin` `claude_restart_with_model`,
+  `src/core/socket_test.odin` `socket_claude_token_scope` (the process check, scope, revocation), and
   `tools/deckhand-cli/cli_test.odin` (the CLI and its hooks, `statusline_*`),
   `src/core/usage_claude_test.odin` (§6c).
 - **Scenes** (with the fake claude, `tests/scripts/fake-claude.py`, and a stand-in `claude` in the

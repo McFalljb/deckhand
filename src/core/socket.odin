@@ -1856,9 +1856,8 @@ core_installed :: proc() -> bool {
 // a new pi session (pi_handoff_part, pi_handoff.odin; an older core has no such command).
 // agy_tabs: a hub may start Antigravity tabs here (an older core refuses the harness), and this
 // core's state stream carries them as agy_tab (state_wire.odin: an older reader never takes one
-// for a Claude tab). ui_tree_v1: a browser may subscribe to the Lua UI tree (ui.subscribe; the
-// headless UI host composes it: ui_supervisor.odin).
-CORE_FEATURES := [?]string{"challenge_hello", FEATURE_CODEX_TABS, FEATURE_HUB_ADD_PROJECT, FEATURE_PI_HANDOFF, FEATURE_AGY_TABS, FEATURE_UI_TREE, FEATURE_INSPECT_COMMENT, FEATURE_CONTROL_PLANE}
+// for a Claude tab).
+CORE_FEATURES := [?]string{"challenge_hello", FEATURE_CODEX_TABS, FEATURE_HUB_ADD_PROJECT, FEATURE_PI_HANDOFF, FEATURE_AGY_TABS, FEATURE_INSPECT_COMMENT, FEATURE_CONTROL_PLANE}
 FEATURE_INSPECT_COMMENT :: "inspect_comment" // a hub may queue UI picks here
 FEATURE_AGY_TABS :: "agy_tabs"
 FEATURE_CODEX_TABS :: "codex_tabs"

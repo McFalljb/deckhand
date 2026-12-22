@@ -27,7 +27,7 @@ Normalize to these **product defaults** (logical points on Mac, CSS px on web). 
 
 ## Semantic palette and elevation
 
-Use the names below, not hex in components. The eight palettes live together in [the four themes](../../ui/deckhand/themes/); `dark` and `light` have identical roles, including overlays. Existing semantic names are reused. Short Study aliases are for migration, not a second palette.
+Use the names below, not hex in components. The eight palettes live together in [the four themes](../../window/defaults/themes/); `dark` and `light` have identical roles, including overlays. Existing semantic names are reused. Short Study aliases are for migration, not a second palette.
 
 | Role | Token | Use |
 |---|---|---|

@@ -1907,7 +1907,7 @@ cmd_harness_files_masks_and_state :: proc(t: ^testing.T) {
 	tr_expect_all(t, out, {"@ workspace.json", "  | <n> and <n>\n", "  (no file)\n", "[ui] {\"ok\":true}\n  = sidebar.", "view\":$last(sidebar.view)}\n  $last(sidebar.view) = \"projects\"\n  [ui] {\"ok\":true}\n"})
 	hits.rm += 1; hits.mask_reply += 1
 
-	PROPOSE :: `> {"type":"mod_propose","id":"m1","manifest_toml":"id = \"m1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n","init_lua":"return 1"}`
+	PROPOSE :: `> {"type":"mod_propose","id":"m1","manifest_toml":"id = \"m1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n","worker_js":"1"}`
 	tr_run(tr, {"fixture notes", "fixture mods", "fixture project id=3 label=p cwd=$HOME/p", "fixture project id=7 label=q cwd=$HOME/q", "as control", PROPOSE, "set mod:m1.use_count 7", "set project:7.missing true"})
 	testing.expect(t, tr.failures == 0 && mod_host.mods["m1"] != nil && mod_host.mods["m1"].use_count == 7 && find_project(7).missing && !find_project(3).missing, "mod:/project: paths")
 

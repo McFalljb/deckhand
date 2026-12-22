@@ -1,10 +1,11 @@
 # Deckhand: notes for coding agents
 
 Deckhand is a native macOS desk for coding agents: it runs pi, Claude Code and Codex in tabs
-beside shells, an editor, browser tabs and files. The app is Odin (`src/`, core in `src/core/`,
-CLI in `tools/deckhand-cli/`); the programmable UI is Lua (`ui/`, runtime in `src/uilua/` and
-`src/lua_sandbox/`); the browser client is TypeScript (`web/`); agent integrations are in
-`integrations/`.
+beside shells, an editor, browser tabs and files. The core is Odin (`src/core/`, the session holder
+in `src/holder/`, the CLI in `tools/deckhand-cli/`); the window is Rust on GPUI (`window/`), with its
+panels in JavaScript (`window/defaults/`); mods and `deckhand do` run in a QuickJS-NG sandbox
+(`src/js_sandbox/`, `tools/deckhand-mod-host/`); the browser client is TypeScript (`web/`); agent
+integrations are in `integrations/`.
 
 ## Where things are
 
@@ -12,7 +13,8 @@ CLI in `tools/deckhand-cli/`); the programmable UI is Lua (`ui/`, runtime in `sr
 - [docs/DEVELOPING.md](docs/DEVELOPING.md): requirements, building, source map, architecture,
   releases. [docs/TESTING.md](docs/TESTING.md): test layers, scenes, CI.
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): wire commands and events. [docs/UI-API.md](docs/UI-API.md):
-  Lua UI contract (`ui/api.lua`).
+  the window's files, panels and views. [window/defaults/AGENTS.md](window/defaults/AGENTS.md): how
+  to change them.
 - [CONTRIBUTING.md](CONTRIBUTING.md): pull request rules. [SECURITY.md](SECURITY.md): reporting.
 - `docs/CLAUDE-TABS.md` is the design doc for Claude Code tabs, not instructions for agents.
 
@@ -23,13 +25,19 @@ CLI in `tools/deckhand-cli/`); the programmable UI is Lua (`ui/`, runtime in `sr
   `clang` from the Xcode command line tools ([Requirements](docs/DEVELOPING.md#requirements)). That
   `PATH` makes `python3` Apple's 3.9; scenes whose fakes need `tomllib` want a Homebrew `python3`
   (3.11+) first.
-- **Lua UI iteration:** hot-reload the watched development copy and inspect the result. Don't
-  rebuild, regenerate fixtures or run suites for each visual edit. If the preview stays unchanged,
-  check **Edit UI → Problems**: a rejected edit leaves the previous UI visible.
+- **The window:** `window/rust-toolchain.toml` pins Rust; `build.sh` uses your `cargo` if it is that
+  version, else devbox's. By hand, from the repository's root:
+  `devbox run -- cargo test --manifest-path window/Cargo.toml -p CRATE`.
+- **Panels, themes, keys, layout:** a development build reads `window/defaults/` and reloads on
+  save. Look at the result (`build/deckhand shot --panel NAME out.png`, dark and light); don't rebuild
+  or run suites for each visual edit. If the view stays unchanged, look for `<name>.error` beside
+  the file or run `deckhand check`: a bad file leaves the last good one showing.
 - **Targeted checks while iterating (prefer these over full suites during edits and fix rounds):**
-  - Core / window Odin tests: `python3 tests/unit.py --only name1,name2` (add `--no-build` to
-    rerun without rebuilding; `--build-only --package src/core` to compile only core tests)
-  - Lua UI / sandbox: `odin test src/uilua -out:build/uilua-tests` · `odin test src/lua_sandbox -out:build/lua-sandbox-tests`
+  - Core Odin tests: `python3 tests/unit.py --only name1,name2` (add `--no-build` to
+    rerun without rebuilding; `--build-only --package src/core` to compile only)
+  - Window: `cargo test` for the crate you touched (above); `cd window/defaults && bun test && bun run
+    typecheck`; `node scripts/check-ui-kit.mjs`
+  - JavaScript sandbox: `odin test src/js_sandbox -out:build/js-sandbox-tests`
   - CLI: `odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false`
   - Pi integration: `scripts/test-js.sh pi` (clears outer `DECKHAND_*`/`PI_*` env and uses a short
     `/tmp` `TMPDIR` for macOS Unix sockets)
@@ -47,7 +55,7 @@ CLI in `tools/deckhand-cli/`); the programmable UI is Lua (`ui/`, runtime in `sr
 - Keep invariants in production code first (O(1) write-site assertions + `*_check()` beside the
   owning state, run automatically in tests and simulations).
 - Test observable contracts (wire JSON, commands, files, UI) rather than mocks of internals: extend
-  `tests/cmd/`, `tests/ui/`, `tests/authority/`, `tests/command-codec/` or `tests/formal/` before
+  `tests/cmd/`, `tests/authority/`, `tests/command-codec/` or `tests/formal/` before
   adding a new runner, prove a bug fix fails before the fix, and prune subsumed examples in the
   same commit. See [Testing practices](docs/TESTING.md#testing-practices) for the full 6-layer
   playbook (exhaustive small-scope DFS/BFS, `always`/`sometimes` counters, SMT/Quint, `fast-check`).
@@ -56,7 +64,7 @@ CLI in `tools/deckhand-cli/`); the programmable UI is Lua (`ui/`, runtime in `sr
 
 - **One change per PR.** User-visible changes update `docs/GUIDE.md` (and wire commands update
   `docs/GUIDE.md` or `docs/PROTOCOL.md`) in the same branch; verify with
-  `python3 tests/unit.py --only docs_cover_actions_and_commands`
+  `python3 scripts/check-docs-coverage.py`
   ([Contributing](docs/DEVELOPING.md#contributing)).
 - **Caller authority:** branch on the caller for authority; never rewrite a result's content
   because a browser is attached, except to withhold secrets and tokens the caller can't answer.
@@ -64,8 +72,9 @@ CLI in `tools/deckhand-cli/`); the programmable UI is Lua (`ui/`, runtime in `sr
   - Map every new source file in `tests/scenes.txt` (`python3 -B tests/scenes.py --check-map`).
   - `src/core` must not import window code (`scripts/check-core-boundary.sh`).
   - Every env read must name a known variable; test knobs go through `hook_env` (`scripts/check-env-reads.py`).
-  - Window UI & themes: `scripts/check-ui-do.sh` (no fire-and-forget `ui_do()` for mutating
-    commands), `scripts/check-ui-text.sh`, `scripts/check-ui-parity.py`, `tools/theme-sync.py --check`.
+  - Window UI & themes: `scripts/check-ui-kit.mjs` (panels are built from the design system),
+    `scripts/check-ui-parity.py`, `scripts/check-docs-coverage.py`, `tools/theme-sync.py --check`
+    (after a theme change, run it without `--check`).
   - Tests must only stop processes they started — no bare `pkill`/`killall` (`scripts/check-scoped-kills.py`).
 - **Holder & wire schema:** any change to `src/holder`, `src/holderwire` or `src/trust` needs a
   `HOLDER_REV` bump (`scripts/check-holder-rev.sh`). Before 1.0, the window/core command and state

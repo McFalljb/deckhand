@@ -2196,7 +2196,7 @@ job_run_name_valid :: proc(run: string) -> bool {
 	return true
 }
 
-JOB_REPORT_MAX_BYTES :: 14 * 1024 // safely under uiir.MAX_TEXT (16 KiB)
+JOB_REPORT_MAX_BYTES :: 14 * 1024 // small enough to show whole
 
 @(private = "file")
 job_run_report_json :: proc(j: ^Job, run: string) -> (string, string) {

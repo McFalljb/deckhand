@@ -5,10 +5,18 @@
 # key, or any other `DECKHAND_…` or `PI_DESK_…` (the old names, 0.2.0's rename) name not in ALLOWED
 # below (a knob added outside HOOK_ENV, such as a getenv in the CEF shim, is caught too). scripts/release.sh runs it on the app's executables;
 # tests/scripts/release-checks.sh tests it.
-# Usage: scripts/check-release-build.sh BINARY...   (run from anywhere; reads src/ next to it)
+# The Rust window (--window) is checked another way: it always holds the hooks' names, as the ones it
+# never takes from a login shell or passes to a tab (window/crates/deckhand-core-client/src/env.rs),
+# and Rust runs its strings together. Its hooks are cargo's test-hooks feature, all or none: it must
+# hold nothing of the scene driver only that feature compiles in, nor a knob its CEF shim reads then.
+# Usage: scripts/check-release-build.sh [--window BINARY] BINARY...   (run from anywhere; reads src/
+# and window/ next to it)
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-[ $# -gt 0 ] || { echo "usage: scripts/check-release-build.sh BINARY..." >&2; exit 2; }
+usage() { echo "usage: scripts/check-release-build.sh [--window BINARY] BINARY..." >&2; exit 2; }
+WINDOW=
+if [ "${1:-}" = --window ]; then [ $# -ge 2 ] || usage; WINDOW=$2; shift 2; fi
+[ $# -gt 0 ] || [ -n "$WINDOW" ] || usage
 NAMES=$(sed -n 's/^[[:space:]]*\.[A-Za-z_]*[[:space:]]*= "\(DECKHAND_[A-Z_]*\)",*$/\1/p' "$ROOT/src/core/test_hooks.odin")
 # the list itself must be there: an empty one would pass anything
 n=$(printf '%s\n' "$NAMES" | grep -c DECKHAND_ || true)
@@ -149,6 +157,27 @@ trap 'rm -rf "$T"' EXIT
 printf '%s\n' "$NAMES" > "$T/hooks"
 printf '%s\n' "$ALLOWED" > "$T/allowed"
 fail=0
+if [ -n "$WINDOW" ]; then
+  DRIVER='ASSERT FAILED'
+  LC_ALL=C grep -qF -- "$DRIVER" "$ROOT/window/src/autotest.rs" && grep -q '^#\[cfg(feature = "test-hooks")\]$' "$ROOT/window/src/main.rs" ||
+    { echo "check-release-build: window/src/autotest.rs no longer prints $DRIVER, or is no longer behind test-hooks: what marks a test build of the window?" >&2; exit 1; }
+  if [ ! -f "$WINDOW" ]; then
+    echo "check-release-build: no file $WINDOW" >&2; fail=1
+  else
+    # a C string (the shim's getenv) is a whole line of `strings`; a Rust one runs on into the next
+    strings -a "$WINDOW" > "$T/strings"
+    for s in "$DRIVER" ${TEST_PUB:+"$TEST_PUB"}; do
+      LC_ALL=C grep -qF -- "$s" "$T/strings" || continue
+      echo "check-release-build: $WINDOW holds \"$s\": the window was built with its test-hooks feature (build it with DECKHAND_RELEASE=1 ./build.sh)" >&2
+      fail=1
+    done
+    for s in DECKHAND_CEF_SPARE DECKHAND_CEF_NETLOG; do
+      LC_ALL=C grep -qxF -- "$s" "$T/strings" || continue
+      echo "check-release-build: $WINDOW reads $s: its CEF shim was built without DH_RELEASE" >&2
+      fail=1
+    done
+  fi
+fi
 for bin in "$@"; do
   [ -f "$bin" ] || { echo "check-release-build: no file $bin" >&2; fail=1; continue; }
   # (lower case too: no knob slips past as DECKHAND_x; never pipe grep into sort under sh -e:
@@ -178,4 +207,5 @@ for bin in "$@"; do
   done
 done
 [ $fail = 0 ] || exit 1
-echo "check-release-build: no test hooks in $# binar$( [ $# = 1 ] && echo y || echo ies)"
+n=$(($# + ${WINDOW:+1}+0))
+echo "check-release-build: no test hooks in $n binar$( [ $n = 1 ] && echo y || echo ies)"

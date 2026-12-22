@@ -1524,23 +1524,18 @@ mod_proposal_files :: proc(t: ^testing.T) {
 	dir, made := test_dir(t)
 	if !made do return
 	manifest := fmt.aprintf("%s/mod.toml", dir)
-	lua := fmt.aprintf("%s/init.lua", dir)
 	_ = os.write_entire_file(manifest, transmute([]u8)string(`name = "a"`))
-	_ = os.write_entire_file(lua, transmute([]u8)string("return {}\n"))
 	worker := fmt.aprintf("%s/main.js", dir)
 	empty := fmt.aprintf("%s/empty.js", dir)
 	_ = os.write_entire_file(worker, transmute([]u8)string("deck.log(1)\n"))
 	_ = os.write_entire_file(empty, nil)
-	refused(t, {"mod", "propose", "a", "--lua", lua})
 	refused(t, {"mod", "propose", "a", "--worker", worker})
 	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--worker"})
 	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--worker", empty})
-	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--worker", worker, "--lua", lua})
+	refused(t, {"mod", "propose", "a", "--manifest", manifest, "--lua", worker})
 	wire_call(t, {"mod", "propose", "a", "--manifest", manifest}, `{"type":"mod_propose","id":"a","manifest_toml":"name = \"a\""}`)
 	wire_call(t, {"mod", "propose", "a", "--worker", worker, "--manifest", manifest, "--why", "é"},
 		`{"type":"mod_propose","id":"a","manifest_toml":"name = \"a\"","worker_js":"deck.log(1)\n","why":"é"}`)
-	wire_call(t, {"mod", "propose", "a", "--lua", lua, "--manifest", manifest, "--why", "é"},
-		`{"type":"mod_propose","id":"a","manifest_toml":"name = \"a\"","init_lua":"return {}\n","why":"é"}`)
 }
 
 @(test)

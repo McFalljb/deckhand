@@ -322,23 +322,27 @@ BUILT_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$BUILT/Conten
   { echo "release: $BUILT has bundle id \"$BUILT_ID\", not dev.deckhand.app" >&2; exit 1; }
 # the app must trust the release key, and never the test key (a test build would trust the
 # public test key: -define:DECKHAND_UPDATE_TEST)
-LC_ALL=C grep -aqF "$APP_PUB" "$EXE" ||
-  { echo "release: $BUILT does not contain UPDATE_PUBLIC_KEY" >&2; exit 1; }
+CORE_REL="Contents/Helpers/Deckhand Core.app"
+SERVE="$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" # the core checks and installs the updates
+LC_ALL=C grep -aqF "$APP_PUB" "$SERVE" ||
+  { echo "release: $SERVE does not contain UPDATE_PUBLIC_KEY" >&2; exit 1; }
 TEST_PUB=$(sed -n 's/^.*UPDATE_TEST_PUBLIC_KEY :: "\(.*\)"$/\1/p' src/core/update_key.odin)
-if [ -n "$TEST_PUB" ] && LC_ALL=C grep -aqF "$TEST_PUB" "$EXE"; then
+if [ -n "$TEST_PUB" ] && LC_ALL=C grep -aqF "$TEST_PUB" "$SERVE"; then
   echo "release: $BUILT has the update TEST key in it (a test build?)" >&2
   exit 1
 fi
 # no test hook in anything Deckhand runs: the env overrides, test mode, --print-token; Deckhand
-# Core.app's binaries too (the holder, the CLI: scripts/bundle-app.sh)
-CORE_REL="Contents/Helpers/Deckhand Core.app"
-[ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" ] && [ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand" ] && [ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" ] ||
-  { echo "release: $BUILT has no $CORE_REL with deckhand-core, deckhand-core-serve and deckhand" >&2; exit 1; }
+# Core.app's binaries too (the holder, the CLI, the mod host: scripts/bundle-app.sh)
+[ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" ] && [ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand" ] && [ -x "$SERVE" ] && [ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand-mod-host" ] ||
+  { echo "release: $BUILT has no $CORE_REL with deckhand-core, deckhand-core-serve, deckhand and deckhand-mod-host" >&2; exit 1; }
+# without them the window reads the source tree it was built in (window/src/host.rs, defaults_dir)
+[ -s "$BUILT/Contents/Resources/window/defaults/layouts/main.json" ] ||
+  { echo "release: $BUILT has no Contents/Resources/window/defaults" >&2; exit 1; }
 [ ! -e "$BUILT/Contents/Helpers/deckhand-core" ] ||
   { echo "release: $BUILT still has the bare Contents/Helpers/deckhand-core (an old build/ tree? remove build/Deckhand.app and build again)" >&2; exit 1; }
 # (meanwhile: joined by hooks_join before the app goes to Apple or the .sig is made, or before
 # --prepare ends)
-bg_run "$TMP/hooks.log" scripts/check-release-build.sh "$EXE" "$BUILT/Contents/MacOS/deckhand-cli" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" "$BUILT/$CORE_REL/Contents/MacOS/deckhand"
+bg_run "$TMP/hooks.log" scripts/check-release-build.sh --window "$EXE" "$BUILT/Contents/MacOS/deckhand-cli" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$SERVE" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-mod-host"
 HOOKS_PID=$BG_PID
 hooks_join() {
   [ -n "$HOOKS_PID" ] || return 0
@@ -435,7 +439,7 @@ if [ -n "${MACOS_CERT_P12:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ] || case "${
     esac
   done
   sign "$APP/Contents/MacOS/deckhand-cli" # Claude tabs' CLI (src/core/claude.odin)
-  # Deckhand Core.app (the session holder, core-serve, mod-host, ui-host, CLI; identifier dev.deckhand.core)
+  # Deckhand Core.app (the session holder, core-serve, mod-host, CLI; identifier dev.deckhand.core)
   sign_core_app "$CORE" sign
   sign --entitlements scripts/entitlements/app.plist "$APP"
   SIGNED=developer-id
@@ -466,7 +470,7 @@ APP_SIGNER=$(sign_signer "$APP")
 [ -n "$APP_SIGNER" ] || { echo "release: $APP has no signer" >&2; exit 1; }
 for _b in "$APP" "$APP/Contents/MacOS/deckhand-cli" "$FW" "$APP"/Contents/Frameworks/*Helper*.app "$CORE" \
           "$CORE/Contents/MacOS/deckhand-core" "$CORE/Contents/MacOS/deckhand-core-serve" \
-          "$CORE/Contents/MacOS/deckhand" "$CORE/Contents/MacOS/deckhand-mod-host" "$CORE/Contents/MacOS/deckhand-ui-host"; do
+          "$CORE/Contents/MacOS/deckhand" "$CORE/Contents/MacOS/deckhand-mod-host"; do
   [ -e "$_b" ] || continue
   _s=$(sign_signer "$_b")
   [ "$_s" = "$APP_SIGNER" ] || { echo "release: $_b signer ($_s) does not match $APP ($APP_SIGNER)" >&2; exit 1; }

@@ -25,9 +25,9 @@ push to `main` and the rest nightly, so don't run the whole suite locally to sta
 
 | When | Command | Time (dev Mac) |
 |---|---|---|
-| Iterating on Lua presentation (copy, spacing, styling, placement) | Hot-reload and inspect the changed view in the development window. No rebuild, fixture refresh or suite per edit. | interactive |
-| Changing behavior, the Lua–Odin API or hot reload | Run the focused checks in [The programmable UI](#the-programmable-ui). | varies |
-| Before integration | `./build.sh test`, and `./build.sh scenes --changed` if the batch touches the app or a scene. `ui/` is an app input, so the scene runner may rebuild. | test ~1–1.5 min; scenes ~0.5–2 min |
+| Iterating on a panel, theme, layout or shortcut (`window/defaults/`) | Save, and look at the reloaded window or `deckhand shot`. No rebuild or suite per edit. | interactive |
+| Changing a panel's behavior, its runtime or the window's Rust | The focused checks in [The programmable UI](#the-programmable-ui). | varies |
+| Before integration | `./build.sh test`, and `./build.sh scenes --changed` if the batch touches the app or a scene. `window/` is an app input, so the scene runner may rebuild. | test: minutes, most of it the window's first Rust build; scenes ~0.5–2 min |
 | Before integrating a change in `web/` (the browser client) | `cd web && npm run check`; `tests/web-smoke.py` after `./build.sh` if it touches the core's web side | seconds |
 | A change in `tests/formal/` or modeled core/holder rules | `cd tests/formal && npm ci && npm test` (lockfile-pinned Z3 SMT proofs + Quint simulation + ITF trace replay + negative-control mutants) | ~4–10 s |
 | A scene failed | that scene by name: `./build.sh scenes NAME` (the log says the script line it stopped at) | its own time |
@@ -37,8 +37,8 @@ push to `main` and the rest nightly, so don't run the whole suite locally to sta
 
 **What `--changed` selects** (`--list` prints it with a reason per scene): the scenes whose areas
 hold a changed file, plus the smoke set. A change to an `@core` file (the main loop, commands,
-state, the terminal and its stream, the socket, persistence — area-specific files like `theme.odin`,
-`font.odin`, `icons.odin`, `login_env.odin`, `harness.odin`, and `pi_integration.odin` map directly
+state, the terminal and its stream, the socket, persistence — area-specific files like
+`login_env.odin`, `harness.odin`, and `pi_integration.odin` map directly
 to their own scenes) adds the required scenes and every scene whose non-generic area identifier its
 changed lines (comments stripped, whole/underscore-bounded identifier tokens, and the enclosing
 `case` and proc) mention: an edit in `commands.odin`'s `case Worktree_Remove:` runs `worktrees`. A
@@ -54,36 +54,34 @@ names, `--area src/native` (scenes covering a path), `--required`, `--changed`, 
 refuses a stale `build/deckhand` (`tests/scripts/fresh-build.sh`), as do standalone
 `tests/scripts/<scene>.sh` invocations.
 
-**Core mode.** Scenes run with the app's default, a separate core (`deckhand-core-serve`).
-`--in-process` runs them with the core in the window's process (`DECKHAND_SEPARATE_CORE=0`, the
-setting's opt-out). `--separate-core` forces a separate core and leaves out scenes tagged `inproc`
-(those that test the window process's own core loop, such as `hidden-window`).
+Scenes run the app as it ships, the window and a separate core (`deckhand-core-serve`).
 
 **CI.** `ci.yml` runs path-aware lanes on pull requests (pure `web/`, `integrations/pi/`, and non-embedded docs changes skip unrelated macOS/Linux builds) and the full set on pushes to `main` and manual runs:
-- `paths`: classifies changed files (`native`, `web`, `pi`, `cef`, `formal`) on pull requests (`.github/scripts/ci-lanes.sh`, diffing `HEAD^1` on the synthetic merge commit so moving `main` cannot break path filtering) for the short Ubuntu jobs. The long macOS and Linux jobs (`unit`, `unit checks`, `scenes build`, `linux`, `linux (core unit tests)`) run the same script as their first step instead of waiting for `paths` (about 15 s of runner start-up), and skip their other steps when `native` is false; the scene jobs take `native` and `cef` from `scenes build`. `paths` also records which scenes `tests/scenes.py --changed` would select for the pull request (job summary and the `scene-selection` artifact, kept 90 days; nothing gates on it), so a later change to what pull requests run can first be checked against the failures `main` and the nightly run actually saw;
+- `paths`: classifies changed files (`native`, `window`, `web`, `pi`, `cef`, `formal`) on pull requests (`.github/scripts/ci-lanes.sh`, diffing `HEAD^1` on the synthetic merge commit so moving `main` cannot break path filtering) for the short Ubuntu jobs. The long macOS and Linux jobs (`unit`, `unit checks`, `scenes build`, `linux`, `linux (core unit tests)`) run the same script as their first step instead of waiting for `paths` (about 15 s of runner start-up), and skip their other steps when `native` is false; the scene jobs take `native` and `cef` from `scenes build`. `paths` also records which scenes `tests/scenes.py --changed` would select for the pull request (job summary and the `scene-selection` artifact, kept 90 days; nothing gates on it), so a later change to what pull requests run can first be checked against the failures `main` and the nightly run actually saw;
 - `holder-rev`: the holder's code changed only with a `HOLDER_REV` bump;
 - `core-boundary`: the core and holder link no window code, plus the scoped-kills guard;
+- `window-defaults`: the window's shipped panels (`bun test`, `tsc`), `scripts/check-ui-kit.mjs`, and the text checks over the window's sources: every action, menu item, key and command documented (`check-docs-coverage.py`), none lost (`check-ui-parity.py`), the core's terminal colours the themes' (`theme-sync.py --check`), environment reads;
+- `window`: `cargo build` and `cargo test` of `window/`'s crates on macOS, Ubuntu and Windows, without CEF (`scenes build` compiles the browser);
 - `web`: the browser client's `npm run check` in `web/` (typecheck, unit tests, build; Node 22.18);
 - `pi`: `scripts/test-js.sh` on Ubuntu for every native PR and `main` push (browser fake-DOM + bundled `integrations/pi` tests), or `scripts/test-js.sh pi` for `integrations/pi/`-only pull requests;
 - `formal`: lockfile-pinned Z3 SMT proofs and Quint protocol specs (`cd tests/formal && npm ci && npm test` on Ubuntu, Node 22.18) when `tests/formal/**` or modeled core/holder subsystems change;
-- `unit (src/core 1/1)`, `unit (src 1/1)` (on a pull request `unit (src 1/2)` and `unit (src 2/2)`), `unit checks`: what `./build.sh test` runs, split over macOS jobs that all start at once. Each `unit` job compiles one package's test binary itself (`./build.sh test build PKG`: the core's with the mod host, the UI host and the signed hooks holder; the window's with the UI host; cached vendor archives and `web/dist`) and runs that package's share of the tests (`tests/unit.py --no-build --package PKG --shard I/N`, `UNIT_JOBS=5`: the tests mostly wait; the package's timing tests alone and last on its shard 1). There is no hand-off of binaries between jobs, so the unit tests never wait for a runner behind the scene jobs. Shards are balanced by `tests/unit-weights.json` (below); another shard for a package is one more matrix row. Each job uploads its chunks' seconds (`unit-times-*`). `unit checks` runs `./build.sh test checks` with `DECKHAND_CI_MAC_UNIT=1`: every other test job (bindings, wires and holder with `src/uiir`, targets, the link check, the CLI, `src/uilua` with the UI host, guards, the runner tests), without the checks already covered by `core-boundary`, `linux`, `pi` and `scenes`. A local `./build.sh test` still runs everything;
-- `linux (core unit tests)`: the core's unit test binary (`-internal-module-per-file`), with the mod and UI hosts its tests run, built on Ubuntu, then the parallelized `src/core` unit tests;
-- `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`, all at once with the test binaries), the no-test-hooks core check, `odin check` of `tools/deckhand-ui-host`, `src/uilua` and `src/uiir` for `linux_amd64`, their wire, UI IR (`src/uiir`), trust, `lua_sandbox` and holder tests, then `tests/linux-core-smoke.py` (also `--default-dirs`), `tests/linux-holder-smoke.py`
+- `unit (src/core 1/1)`, `unit checks`: what `./build.sh test` runs beside the window's jobs, split over macOS jobs that start at once. `unit` compiles the core's test binary itself (`./build.sh test build src/core`: with the mod host and the signed hooks holder; cached vendor archives and `web/dist`) and runs its tests (`tests/unit.py --no-build --package src/core --shard I/N`, `UNIT_JOBS=5`: the tests mostly wait; the timing tests alone and last on shard 1). There is no hand-off of binaries between jobs, so the unit tests never wait for a runner behind the scene jobs. Shards are balanced by `tests/unit-weights.json` (below); another shard is one more matrix row. The job uploads its chunks' seconds (`unit-times-*`). `unit checks` runs `./build.sh test checks` with `DECKHAND_CI_MAC_UNIT=1`: every other test job (bindings, wires and holder, targets, the link check, the CLI and `src/js_sandbox`, guards, the runner tests), without the checks already covered by `core-boundary`, `window-defaults`, `linux`, `pi` and `scenes`. A local `./build.sh test` runs everything, the window included;
+- `linux (core unit tests)`: the core's unit test binary (`-internal-module-per-file`), with the mod host its tests run, built on Ubuntu, then the parallelized `src/core` unit tests;
+- `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`, all at once with the test binaries), the no-test-hooks core check, the wire, trust, `src/js_sandbox` and holder tests, then `tests/linux-core-smoke.py` (also `--default-dirs`), `tests/linux-holder-smoke.py`
   (also `--systemd`) and `tests/linux-systemd-check.sh --real`
   ([the Linux core](DEVELOPING.md#building-the-linux-core));
 - `ci-ok`: needs every other job and runs always; fails if any of them failed or was cancelled. A job skipped by the paths filter counts as passing. A job skipped because a job it needs failed also shows as skipped, but `ci-ok` still fails, because that failed job is in its `needs` too. The one check to require in branch protection;
-- `scenes build`, `scenes` (PRs): one fast separate-core `--pr-smoke` job (`menu`, `restore`, `term-links`, `panes`, `no-window`) on the build of `scenes build`, which builds without CEF unless browser/packaging files changed (when `cef` is true, it builds with CEF and the smoke job also runs `tests/scripts/browser.sh browser`);
-- `scenes build`, `scenes (required, …)` (`main` and manual runs): `scenes build` builds the app once with `./build.sh debug` (with CEF; `DECKHAND_SKIP_LINK_MINOS=1`: `unit checks` runs the link check of `src`, which links no CEF, so the build checks only the CEF shim `build/dh_cef.a` itself; `check-minos.sh` still checks the bundle) and the fake app. It passes them, signed and tagged with their commit, to four jobs: `--required --shard I/2` with the separate core and with `--in-process`. Each job checks the commit and the signature (`.github/scripts/unpack-scenes-build.sh`) before running scenes, and uploads its scenes' seconds (`scene-times-*`).
+- `scenes build`, `scenes` (PRs): one fast `--pr-smoke` job (`menu`, `restore`, `term-links`, `panes`, `no-window`) on the build of `scenes build`, which builds without CEF unless browser/packaging files changed (when `cef` is true, it builds with CEF and the smoke job also runs `tests/scripts/browser.sh browser`);
+- `scenes build`, `scenes (required, …)` (`main` and manual runs): `scenes build` builds the app once with `./build.sh debug` (with CEF; `check-minos.sh` checks the bundle) and the fake app. It passes them, signed and tagged with their commit, to two jobs, `--required --shard I/2`. Each job checks the commit and the signature (`.github/scripts/unpack-scenes-build.sh`) before running scenes, and uploads its scenes' seconds (`scene-times-*`).
 
-macOS jobs check out without submodules. The setup action fetches only `vendor/sokol-odin` and `vendor/clay`, at depth 1; `vendor/ghostty` is only for `scripts/build-ghostty.sh`. A pull request starts 5 macOS jobs (the three `unit` jobs, `unit checks`, `scenes build`), then `scenes` on the runner `scenes build` frees. A push starts 4 (one `unit (src 1/1)`), then the 4 scene shards, two of them as soon as `scenes build` is done. GitHub queues whatever is past the account's 5 macOS runners (shared by every workflow run at once). On a runner where the vendor archive cache cannot prove a hermetic compile (`scripts/cache-archive.sh`), the setup action creates the empty `/usr/local/include` that `xcrun`'s default `CPATH` names, so zstd, SQLite, Lua and Tree-sitter are restored rather than compiled.
+Jobs check out without submodules: `vendor/ghostty` is only for `scripts/build-ghostty.sh`. GitHub queues whatever is past the account's 5 macOS runners (shared by every workflow run at once). On a runner where the vendor archive cache cannot prove a hermetic compile (`scripts/cache-archive.sh`), the setup action creates the empty `/usr/local/include` that `xcrun`'s default `CPATH` names, so zstd, SQLite, QuickJS-NG and Tree-sitter are restored rather than compiled.
 
 `release-linux.yml` builds the Linux release tarball (`-o:speed`, reusing the cached `web/dist` bundle on pull requests while tag and manual releases build `web/dist` fresh from source) and installs it once
 (`tests/linux-release-check.sh`) on `v*` tags, manual runs, and pull requests touching Linux-shipped paths (excluding `*_test.odin`).
 
 `scenes-full.yml` (nightly and on demand, **Actions › Scenes (full) › Run workflow**): required +
 full in four shards with `./build.sh` (`-o:speed`), where a scene that fails again on its retry fails the run, full tier included
-(one that passes on the retry is reported FLAKY); the required scenes
-`--in-process` in one job with `./build.sh debug` (`ci.yml` runs them on every push to `main`); and the strict time budgets as a report.
+(one that passes on the retry is reported FLAKY); and the strict time budgets as a report.
 Neither runs paid scenes, manual tools, or scenes tagged `noci`. A scene moves to the required
 tier once it has passed in the nightly run a few times.
 
@@ -97,14 +95,16 @@ All of these run in `./build.sh test`.
 | `tests/cef_popup_slots_test.c`, `tests/cef_polish_pure_test.c` | the CEF shim's popup slot matcher and the tab polish helpers | <1 s |
 | `tests/browser_act_js_test.mjs`, `tests/browser_read_js_test.mjs` (node) | the page scripts on a fake DOM: the sensitive-field rule, frames, shadow slots | <1 s |
 | `integrations/pi` tests (`node --test`) | the bundled pi integration, without running pi | ~1 s |
-| `src/holderwire`, `src/corewire`, `src/uiir`, `src/trust` | the holder wire and the window/core wire (golden vectors, fuzz, transports); the shared UI IR (`uiir_check` refusals, `ui.full`/`ui.patch` golden vectors in `tests/ui-wire/v1/`, diff/apply over generated trees); who may talk to whom | seconds |
-| `src/uilua` (with `build/deckhand-ui-host`; [the programmable UI](#the-programmable-ui)) | the Lua UI runtime: select/render refuse side effects, selector invalidation, rollback with file and line, late-failure quarantine, crash loop to safe mode, 100 mixed reloads without a leaked VM, window and headless byte parity for both profiles, contrast on every bundled palette | <1 s |
+| `src/holderwire`, `src/corewire`, `src/trust` | the holder wire and the window/core wire (golden vectors, fuzz, transports); who may talk to whom | seconds |
+| `src/js_sandbox` | the QuickJS-NG sandbox of `deckhand do` and mods' workers: no files, network, `eval` or `import`; memory and time limits | seconds |
+| `window/` (`cargo test -p 'deckhand*'`; [the programmable UI](#the-programmable-ui)) | the window: the framed wire against the core's golden vectors, trust, launching and reconnecting to a core, terminals, the editor, app and browser tabs, the menus, the protected layer, the panels' runtime and its trust rules | minutes, with a first build |
+| `window/defaults` (`bun test`, `bun run typecheck`) | the shipped panels' models, the store, the types | seconds |
 | `src/holder` | the holder in process with a fake core, and the upgrade with real processes (`build/deckhand-core-hooks`: re-execs under load, refusals, the keeper adopting) | seconds |
 | `scripts/check-core-boundary.sh` and its test | the core and holder link no window code | <1 s |
 | `odin check … -target:linux_amd64`, `odin check … -define:DECKHAND_TEST_HOOKS=false` | the Linux core and holder type-check; the release builds (Mac app and core, Linux core) compile without test hooks | ~1 s each |
 | `tests/scripts/install-test.sh` | `scripts/install.sh`'s checks before any download (fake `uname`, `sysctl`, `pgrep`; no network) | ~1 s |
-| `src/*_test.odin`, `src/core/*_test.odin` (`tests/unit.py`) | the command layer: every command, callers, confirmations, persistence (`persist_golden_test`: saved workspaces from released versions read back, `tests/persist/`), the socket, the replica, quit routes, the window's reconnect retries and `run/window.log` (`quit_route_test`, `window_log_test`), the file watcher under a 256-descriptor limit (`watch_fd_test`), idle exit, Claude and pi launches, jobs, the editor, the layout audit, the docs listing every action and command; other machines (`machines*_test`, `machine_install_test`, `machine_page_test`, `machine_route_test`, `machine_mirror_test`, `remote_view_test`, `machine_rows_test`, `machine_header_test`); the command and UI transcripts (`tests/cmd/`, `tests/ui/`: [Transcripts](#transcripts)); what needs you and the views over it (`needing_you_test`, `tests/ui/attention.ui`, `attention_view_test`, `fleet_test`, `deck_view_test`, `deck_modal_test`, `peek_test`, `status_marks_test`, `flash_test`); `keyboard_pack_test`, `pane_motion_test`, `border_draw_test`, `handoff_test`; Codex tabs (`codex_test`), Continue on another machine (`pi_handoff_test`), the Settings page and registry (`settings_page_test`, `settings_registry_test`, `settings_user_here_test`), the Linux unit (`systemd_unit_test`) | ~40 s on 8 processes |
-| `tests/scenes_test.py`, `tests/memory_bench_test.py`, `tests/unit_test.py`, `scripts/check-env-reads.py` and its test | the `--changed` selection; the memory retrieval benchmark & `--metrics-report` telemetry summary; `tests/unit.py`'s per-process timeout and process-group kill; every environment read names a known variable (a literal or a same-file constant; an alias of `process.env` or NSProcessInfo's environment by anything but a literal key refused) | <10 s |
+| `src/core/*_test.odin` (`tests/unit.py`) | the command layer: every command, callers, confirmations, persistence (`persist_golden_test`: saved workspaces from released versions read back, `tests/persist/`), the socket, the state and view streams, what a browser's device may do (`viewport_web_test`), idle exit, Claude and pi launches, jobs, documents; other machines (`machines*_test`, `machine_install_test`, `machine_page_test`, `machine_route_test`, `machine_mirror_test`); the command transcripts (`tests/cmd/`: [Transcripts](#transcripts)); what needs you (`needing_you_test`); `handoff_test`; Codex tabs (`codex_test`), Continue on another machine (`pi_handoff_test`), the Settings registry (`settings_registry_test`, `settings_user_here_test`), the Linux unit (`systemd_unit_test`) | ~40 s on 8 processes |
+| `tests/scenes_test.py`, `tests/memory_bench_test.py`, `tests/unit_test.py`, `scripts/check-env-reads.py` and its test | the `--changed` selection; the memory retrieval benchmark & `--metrics-report` telemetry summary; `tests/unit.py`'s per-process timeout and process-group kill; every environment read of the core, the CLI and the window names a known variable (a literal or a same-file constant; an alias of `process.env` or NSProcessInfo's environment by anything but a literal key refused) | <10 s |
 | `tests/scenes.py --check-map` | `tests/scenes.txt`'s map: every source file is in a scene's areas, `@all`, `@core` or `@unit` (unit tests only), every area glob matches a file, and every `tests/scripts/*.sh` is a scene's (or a listed helper); `./build.sh test`'s guards, so CI's `unit checks` too: a new file goes in the map in its own change | <1 s |
 | `scripts/check-scoped-kills.py` and its test | a test or scene stops only the processes it started: every `pkill` names its own runtime or work dir, a test-only program or a parent pid it holds, and no `killall` (a bare pattern would also stop the Deckhand you are using, its core and machine connections) | <1 s |
 | `tools/deckhand-cli` tests | the `deckhand` CLI: arguments, hooks, the MCP server | <1 s |
@@ -127,11 +127,11 @@ Formal verification (`tests/formal/`, lockfile-pinned `z3-solver` + `@informalsy
 | `tests/formal/smt/bit_packing_and_facts.mjs` + `smt/odin_bind.mjs` | Z3 bitvector proofs for `id_pack`/`id_machine`/`id_local` round trips, disjoint local and remote IDs, and the TypeScript safe ceiling, with mask and shift mutants | Persistence |
 | `tests/formal/quint/holder_handover.qnt` + `traces/holder_handover.itf.json` + `src/holder/formal_itf_replay_test.odin` | `trust.peer_allowed` accept-time rejection before HELLO, single active core ownership per terminal, single-use successor secret exclusivity (`inv_only_secret_holder_takes_over`: even a legitimate trusted core cannot steal another core's reserved slot), and crash/handover terminal identity preservation without double-claim — verified by Quint simulation, JS ITF oracle, injected mutants, and step-by-step replay against real compiled `src/holder/` in CI | Real cross-user Unix socket peer credentials, `fork`/`setsid`/`execv`, or PTY I/O rendering (covered by `src/holder` tests and `keep-sessions`/`handover` scenes) |
 | `tests/formal/quint/window_core_reconnect.qnt` + `traces/window_core_reconnect.itf.json` + `src/core/formal_itf_replay_test.odin` | Monotonic window serials and request correlation prevent stale replies across reconnects; UI previews disarm on disconnect or version change | Socket framing, UI click wiring, reconnect timing |
-| `tests/formal/quint/recoverable_undo.qnt` + `traces/recoverable_undo.itf.json` + `src/core/formal_itf_replay_test.odin` | Serial `Available -> Restoring -> restore_disk_bytes -> Held -> Released` progression (including the non-atomic crash window after disk restore and before durable `Held` receipt), no double-undo, untouched later groups after first late failure, crash-restart resume without re-installing `Held` groups, and real `Applied -> Spent` approval-pin non-revival after restoring original bytes — verified by Quint simulation, JS ITF oracle, injected mutants, and step-by-step replay against real compiled `src/core/ledger.odin` and `src/core/pending_proposals.odin` in CI | POSIX symlink TOCTOU checks on real filesystems (covered by `ledger_test.odin` and `atlas_case_sources_test.odin`) |
+| `tests/formal/quint/recoverable_undo.qnt` + `traces/recoverable_undo.itf.json` + `src/core/formal_itf_replay_test.odin` | Serial `Available -> Restoring -> restore_disk_bytes -> Held -> Released` progression (including the non-atomic crash window after disk restore and before durable `Held` receipt), no double-undo, untouched later groups after first late failure, crash-restart resume without re-installing `Held` groups, and real `Applied -> Spent` approval-pin non-revival after restoring original bytes — verified by Quint simulation, JS ITF oracle, injected mutants, and step-by-step replay against real compiled `src/core/ledger.odin` and `src/core/pending_proposals.odin` in CI | POSIX symlink TOCTOU checks on real filesystems (covered by `ledger_test.odin`) |
 
 **How `./build.sh test` runs.** It is one sliding pool of jobs (`TEST_JOBS`, default 6 on 8+
 cores), each logging to `build/test/NAME.log`. The unit tests start first, as one job: the mod host
-and both test binaries build at once (with `-internal-module-per-file`, ~10–20 s), then
+and the test binary build at once (with `-internal-module-per-file`, ~10–20 s), then
 `tests/unit.py` runs while the checks (JavaScript, guards, the runner tests, targets, wires, …)
 finish beside it. The timing group waits for those (`--timing-after build/test/.checks-done`) so it
 still runs alone. The last line prints each job's seconds (`build.sh: jobs (N s in all): unit …`).
@@ -153,7 +153,7 @@ Mac: it drops processes that no longer exist). It fails when a test fails, and w
 from the number of `@(test)` procs, so a test can't silently drop out. Logs: `build/unit/`. Every
 test process makes and removes its own temp folder (`src/core/tmpdir_test.odin`). Odin's test
 runner polls for its test thread with 1 µs sleeps on the main thread, about a core of system time
-per process; in the two unit test binaries `src/core/test_runner_poll_test.odin` makes those polls
+per process; in the core's test binary `src/core/test_runner_poll_test.odin` makes those polls
 1 ms (the tests themselves sleep as written). The summary's `unit: CPU` line shows the test
 processes' user and system seconds: system time well above user time means a busy poll is back.
 Each process (including the timing-tests phase) has a wall-clock limit of **600 s** (10 minutes;
@@ -167,8 +167,7 @@ test stalled; narrow it down by rerunning individual tests from the printed list
 If the runner itself receives `SIGINT`, `SIGTERM`, or `SIGHUP` (or exits on an error), it sends
 `SIGTERM` then `SIGKILL` to every live child process group before exiting `128+signo`; `SIGKILL` of
 the runner itself cannot be caught, so child test groups may outlive a hard-killed runner.
-`--only NAME,…` runs named tests (`python3 tests/unit.py --only docs_cover_actions_and_commands`:
-the docs check, after one `./build.sh`); `--no-build` skips the test build.
+`--only NAME,…` runs named tests, `--file STEM,…` a file's; `--no-build` skips the test build.
 
 Atlas's deterministic 20-session offline replay regression suite (`src/core/atlas_replay_eval_test.odin`) runs in `tests/unit.py` over isolated synthetic pi, Claude Code, and Codex (`.jsonl`/`.jsonl.zst`) fixtures with no network or real agent processes.
 It guards noise filtering, worktree canonicalization, prose-to-guardrail escalation, Codex skill usage, review inventory/dedup, holdout attribution, z-tested quarantine undo, native importer safety, and skill command grounding.
@@ -178,35 +177,33 @@ For local-only search telemetry inspection, `python3 tests/memory_bench.py --met
 
 ### The programmable UI
 
-The Lua UI ([DEVELOPING.md](DEVELOPING.md#the-programmable-ui)) is tested at each of its layers.
-`./build.sh test` runs all of them but the web client's; each runs alone as below.
+The window and its panels ([DEVELOPING.md](DEVELOPING.md#the-programmable-ui)) are tested at each of
+their layers. `./build.sh test` runs all of them but the web client's; each runs alone as below.
 
-**Live edits.** Check which `ui/` directory the development window actually watches. A packaged
-preview reads its bundled resources, not necessarily the checkout you're editing. Verify the
-changed view itself, not just a reload notification. If the old view stays up, inspect
-**Edit UI → Problems**, fix the reported error and save again. Don't restart to hide a failed reload.
+**Live edits.** A development build reads the checkout's `window/defaults/`; a packaged one its own
+`Contents/Resources/window/defaults`. Verify the changed view itself, not just that it reloaded. If
+the old view stays up, look for `<name>.error` beside the file, or run `deckhand check`, fix what it
+says and save again. Don't restart to hide a failed reload.
 
-**What to keep automated.** Protect the file watcher, rejection of an invalid candidate without
-losing the last working UI, recovery on the next valid save, state and draft retention, safe mode,
-theme validation and the Lua–Odin contract. Test the outcome of a control (including who can use
-it), not a list of labels, colors or parent nodes. Layout matters when it affects access: clipping,
+**What to keep automated.** Protect the file watcher, rejection of a bad file without losing the last
+good one, recovery on the next valid save, the emergency reset, the trust rules (what a mod's script
+cannot reach) and the protected layer. Test the outcome of a control (including who can use it), not
+a list of labels, colors or parent nodes. Layout matters when it affects access: clipping,
 scrolling, keyboard focus, readable contrast and reachable actions are behavior.
+
+`cargo` is run from the repository's root, inside `devbox run --` when your own toolchain is not
+`window/rust-toolchain.toml`'s.
 
 | Part | Command | What it protects |
 |---|---|---|
-| `src/uiir` | `odin test src/uiir -out:build/uiir-tests` (`build.sh`'s wires job) | `uiir_check`'s refusals, the `ui.full`/`ui.patch` codec against the golden vectors in `tests/ui-wire/v1/` (`UI_WIRE_REGOLD=1` rewrites missing ones), `apply(old, diff(old, new)) == new` over generated trees |
-| `src/uilua` with `tools/deckhand-ui-host` | `odin build tools/deckhand-ui-host -out:build/deckhand-ui-host && odin test src/uilua -out:build/uilua-tests` (`build.sh`'s ui-host and uilua jobs) | the runtime (pure select/render, selector invalidation, rollback with file and line, safe mode, 100 mixed reloads without a leaked VM), window and headless byte parity over the built host, the API contract (`api_contract_test`), the bundled components (`w09_desk_test`, `w10_control_plane_test`, `w11_automation_test`, `dry_dock_test`) and the Mod SDK (`w13_mod_sdk_test`) |
-| the Linux side | `odin check tools/deckhand-ui-host -target:linux_amd64`, `odin check src/uilua -no-entry-point -target:linux_amd64`, `odin check src/uiir -no-entry-point -target:linux_amd64` (`build.sh`'s targets job; CI's `linux` job also runs `src/uiir`'s tests there) | the headless host and the runtime build for a Linux core |
-| the core's side | `tests/unit.py --only NAME` with `src/core/ui_view_test.odin`'s and `ui_supervisor_test.odin`'s tests (they start `build/deckhand-ui-host`) | the `deck.view` projections and their redaction; the supervisor: subscribers, a dead or replaced host, the look, the user's and mods' files and pins sent to the host |
-| the window's side | `tests/unit.py` over `src/ui_tree_test.odin`, `src/surface_registry_test.odin`, `src/ui_proof_test.odin` | the native walker (layers, hits, focus, protected natives), the registry's invariants, the W05/W06 proofs, the W06 perf budget (`w06_perf_budget_measurement`: a desk frame's p95 under 4 ms, an update's under 8 ms) and `w14_no_legacy_screens` (no Odin screen builder comes back) |
-| `web/src/uitree/` | `cd web && npm run check`, or one file: `cd web && node --test tests/uitree.test.ts` (also `w06_desk_proof`, `phone_inspector`, `web_editor`, `w14_cutover`) | the renderer against the same golden trees, the phone Inspector and its handoff guard, the core-owned editor, and `w14_cutover.test.ts`: no legacy Preact screen is reachable from the page |
-
-The W06 desktop and phone samples in `tests/ui-wire/w06/` let the web client replay real
-host messages. The native proof compares the current binary with the in-process host on every
-run without rewriting these files. When deliberately refreshing the interop samples, run
-`UI_WIRE_REGOLD=1 python3 -I tests/unit.py --only w06_proof_b_integrated_desk_and_outside_mod`
-after preparing the build, review the diff, then run `cd web && npm run check`. This is separate
-from the frozen `v1` codec vectors; presentation edits need neither.
+| the panels' runtime | `cargo test --manifest-path window/Cargo.toml -p deckhand-shell` | files read, watched and rejected, layouts, keys, each provider's limits, what a mod's script may call, the generated types |
+| the design system | `cargo test --manifest-path window/Cargo.toml -p deckhand-kit` | themes and their contrast, controls, dialogs and what Escape does, the palette, the actions |
+| the window | `cargo test --manifest-path window/Cargo.toml -p deckhand` | the menus, the protected layer, what an action sends, reconnecting, the scene driver |
+| one native view | `cargo test --manifest-path window/Cargo.toml -p deckhand-terminal` (or `-editor`, `-browser`, `-surfaces`, `-app-tab`; the last needs `./build.sh fake-app` once) | that view |
+| the shipped panels | `cd window/defaults && bun test && bun run typecheck`, and `node scripts/check-ui-kit.mjs` | their models and types; built from the design system |
+| their look | `build/deckhand shot --panel NAME --mode dark out.png` (and `light`) | for a person to look at |
+| the core's side | `python3 tests/unit.py --package src/core --file ui_view_test,view_stream_test,viewport_web_test` | the views and their redaction, the stream's deltas, what a browser may read and do |
+| the web client | `cd web && npm run check` | the store against the view stream, the client's helpers, the types |
 
 ## Testing practices
 
@@ -226,21 +223,21 @@ write checks, not six new CI jobs or dependencies.
 | 5. CI-bound formal specification | Concurrent handoff, crash and retry | Replay allowed event sequences against the implementation or check real traces against one protocol rule. |
 | 6. Seeded deterministic simulation and thin end-to-end smoke | Long sequences, faults, OS and process wiring | Control the clock, random seed and fault schedule. Keep a short replay in PR CI and a small real-boundary smoke check; deeper runs supplement them. |
 
-**Odin core and window (`src/core/`, `src/`).** For a core command use a [transcript](#transcripts):
-send wire JSON and check the reply, stream or file written. For the window, click or type and
-check what is drawn. Pin exact wording only if promised. Read internals only for setup or a
+**The Odin core (`src/core/`) and the window (`window/`).** For a core command use a
+[transcript](#transcripts): send wire JSON and check the reply, stream or file written. For the
+window, click or type and check what is drawn or sent. Pin exact wording only if promised. Read internals only for setup or a
 named property the surface cannot show, such as buffer ownership. A refactor preserving behaviour
 must not break the test.
 
-- Extend the command and UI scripts (`tests/cmd/`, `tests/ui/`), areas in
+- Extend the command scripts (`tests/cmd/`), areas in
   `src/core/transcript_test.odin`, authority and codec matrices (`tests/authority/`,
   `tests/command-codec/`) or wire vectors before adding a runner. Check that a refusal reached
   the intended gate, not just the parser, and left the protected state unchanged.
 - Pair O(1) assertions at writes with a `*_check()` beside the owning state. Run it automatically
   in tests and simulations. `session_check` (`src/core/panes.odin`) checks that the focused pane
   shows the active tab. Restore calls it too. At command boundaries, use `workspace_panes_check`
-  to check each session and tab id uniqueness across sessions. Share that rule between the
-  transcript's `check panes` and the `after_command_check` hook in `src/panes_test.odin`.
+  to check each session and tab id uniqueness across sessions. The transcripts' `check panes`
+  asks the same.
 - Before mocking `ledger.odin`, `harness_overlay.odin`, `panes.odin` or
   `window_link.odin` in `src/core/`, run a depth- or breadth-first search (DFS/BFS) in compiled
   Odin. Start each sequence fresh with `tk_state` (`src/core/testkit_test.odin`). Enumerate all
@@ -290,7 +287,7 @@ internals, elapsed time on comparable runs and faults caught as trends, not quot
 ## Transcripts
 
 A transcript test is a script and the text it is expected to produce. A behaviour change shows as
-a diff of that text. Both kinds run in `tests/unit.py` with the other unit tests, in process, with
+a diff of that text. They run in `tests/unit.py` with the other unit tests, in process, with
 no processes, sockets or sleeps.
 
 - **Command transcripts:** `tests/cmd/NAME.cmd`, run by `cmdlog` (`src/core/transcript_test.odin`)
@@ -323,23 +320,6 @@ no processes, sockets or sleeps.
   is a control caller bound to a tab (Atlas's control token), for the guards on a caller's own
   tab or session. `$HOME` in any line is the fixture home. The script language is at the top of
   `transcript_test.odin`.
-- **UI transcripts:** `tests/ui/NAME.ui`, run by `uisnap` (`src/ui_transcript_test.odin`) in the
-  window's test binary against `ui_layout`. They take every command-transcript line, plus the
-  scenes' verbs `click`, `rclick`, `hover`, `key` and `type`, and these:
-  - `snap ELEMENT`: the texts and status marks drawn inside the element;
-  - `rows`: the Open rows drawn;
-  - `menu`: the open context menu's rows;
-  - `audit`: the layout audit, at every width.
-
-  A layout runs only for a line that reads one. What `snap`, `rows`, `audit` and the inputs write
-  goes through `never` too; each problem the audit finds is a `FAILED` line.
-
-  A UI script starts from `tk_window_reset` and `ui_tr_reset` and ends with `ui_tr_reset`. Clay
-  keeps a scroll offset from one layout (and one test) to the next, so `ui_tr_reset` puts the
-  scrolls a script can move back (`nav` today) along with the window's globals (the menu, the
-  filter, the hover, the Attention view's keyboard row). A script that moves another scroll or
-  window global adds it there.
-
 **What a line writes.**
 - **Clocks.** An integer that reads as a time within 400 days of the script's start, in
   nanoseconds (`time.Time` on the wire, stamps such as `shown_at` and `status_since`),
@@ -388,7 +368,7 @@ no processes, sockets or sleeps.
   something after a `>` line's JSON, a number, bool or age that does not parse, a missing argument
   such as `tabs=`, a `$rep` whose text holds a `)`, a `raw` that matches nothing), a `never` or a
   `check`, the replica refusing a delta or writing a section back differently, an audit's problem.
-  The lines after it still run. `cmd_harness_reports` and `ui_harness_reports` prove each kind
+  The lines after it still run. `cmd_harness_reports` proves each kind
   fails; `cmd_harness_clocks_and_diff` and `cmd_harness_files_masks_and_state` prove the clocks,
   diffs and `set`.
 
@@ -418,13 +398,11 @@ session, a job run's) stay in that command's tests. `DECKHAND_GOLDEN_UPDATE=1` w
 - A hand-written test only for what a transcript cannot reach or state:
   - races and locks, real processes, the holder, crash safety;
   - code the wire cannot reach (the parser refuses first: `action_items_over_the_limit`);
-  - a geometric relation over many frames (`attention_keyboard_row_scrolls_into_view`).
   Keep it short, beside the module's script.
 
-**Adding a script.** Write `tests/cmd/NAME.cmd` (or `tests/ui/NAME.ui`) and add its one-line test
+**Adding a script.** Write `tests/cmd/NAME.cmd` and add its one-line test
 beside the others at the end of the harness's file, or of its area's file (below): `cmd_NAME`
-(`cmdlog(t, "NAME")`) or `ui_NAME` (`uisnap(t, "NAME")`). `cmd_scripts_have_tests` and
-`ui_scripts_have_tests` fail on a script that has no test. Each script is its own test, so
+(`cmdlog(t, "NAME")`). `cmd_scripts_have_tests` fails on a script that has no test. Each script is its own test, so
 `python3 -I tests/unit.py --only cmd_NAME` runs one,
 and `tests/unit.py` runs each in its own process (`PER_TEST`, however many scripts there are), so
 one that panics does not hide the others.
@@ -456,12 +434,10 @@ has its own `cmd_harness_AREA` test proving its verbs refuse what they cannot re
   hooks it may change and `stop` puts them back as they were; a stub or clock goes in with the
   fixture that asks for it (`fixture window`, `fixture bell_clock`).
 - A fixture, `set`, `show` or `check` name is defined once across the core's tables, every
-  area's and the window's (`UI_SHOWS`, `UI_SETS`): a line runs the first one found, so a second
-  would be hidden. `tr_begin` (and `ui_run`) fail every script while one is defined twice
+  area's: a line runs the first one found, so a second would be hidden. `tr_begin` fails every script while one is defined twice
   (`tr_verbs_twice`).
 
-**Updating and reviewing a golden.** A run writes its text to `build/cmd/NAME.out` (or
-`build/ui/`). A failure prints the first differing lines. When the change is meant, run the test
+**Updating and reviewing a golden.** A run writes its text to `build/cmd/NAME.out`. A failure prints the first differing lines. When the change is meant, run the test
 with `DECKHAND_GOLDEN_UPDATE=1` (for example
 `DECKHAND_GOLDEN_UPDATE=1 python3 -I tests/unit.py --only cmd_NAME`), which writes the golden.
 Then read its `git diff` as you would code. A pull request lists every golden it changes, and why.
@@ -483,7 +459,7 @@ Typical times and tags are in `tests/scenes.txt`; each script's header says what
 | `setup` | the first-run sheet: vault detection, folders made, `PI_KIT_NOTES_DIR`, the Claude accounts step |
 | `markdown` | the Markdown tab: preview and source, find, live reload, links (external never opened), the built-in guide |
 | `settings` | Settings as files: the allowlist, credential files never shown, a dummy secret never drawn or logged |
-| `mods-page` | the Mods page with three mods in a temp data dir: the Bridge's count and dot, status words, needs-you first, details beside the cards, the switch off and on, Review… for a version that asks (never approved), a card's click opening a browser tab labelled **Opened by mod**, Settings › Safety › Mods without per-mod buttons. Their unit tests: `mod_open_test` (open and icon accepted iff a reference predicate says so, ~6000 values; the approval hash unchanged without them), `mod_open_reads_the_approved_version`, `mod_open_url_tab_keeps_its_label`, `mods_page_test` (status words swept against a table, the dot equals Needs you, filters partition, order ignores input order, every button's command and its web rule) |
+| `mods-page` | the Mods page with three mods in a temp data dir: the Bridge's count and dot, status words, needs-you first, details beside the cards, the switch off and on, Review… for a version that asks (never approved), a card's click opening a browser tab labelled **Opened by mod**, Settings › Safety › Mods without per-mod buttons. Their unit tests: `mod_open_test` (open and icon accepted iff a reference predicate says so, ~6000 values; the approval hash unchanged without them), `mod_open_reads_the_approved_version`, `mod_open_url_tab_keeps_its_label` |
 | `projects` | the Projects tree: repos, `_scratch` groups, nesting, hidden temp and missing folders, restore |
 | `restore` (smoke) | workspace save and restore through quit, lazy session start, a 20-session launch |
 | `term-links` (smoke) | terminal links: ⌘-hover and click, OSC 8, wrapped URLs, `javascript:` refused |
@@ -502,15 +478,15 @@ Typical times and tags are in `tests/scenes.txt`; each script's header says what
 | `window-attach` | the window killed during a pi turn (the turn runs on); the core killed (the window relaunches one, which adopts from the holder) |
 | `holder-stall` | the core stopped (SIGSTOP) past the holder's 30 s pong timeout, as a sleep or a long stall would (#108): once continued it attaches to the same holder again; its pi tab still runs, same process, input and output through it, nothing started twice |
 | `services-basic` | a service (a stand-in HTTP server, `tests/scripts/svc-server.py`) seeded in a test-mode core's data dir starts with the core under the session holder through `svc-run` (exec'd, its own group, a kept PTY slave fd and the inherited run lock; a second `svc-run` for it says "already running" and exits), answers, logs its start line; a control caller is refused its log ("available on your Mac") and no log text is in `get_state` or `service_list`; Stop keeps it stopped, Start and Restart start it, SIGKILL restarts it after a backoff (counted); Quit and Stop All leaves nothing (`tests/scripts/services-scene.py`, as every services-* scene; each checks core.log has no `BUG: services_check`) |
-| `services-page` | the Services page in a window with its background core: the Bridge's Services, the empty page, **New service…** with a stand-in server's `service.toml` pasted and saved, **Start**, running (the Bridge's count), **Logs** following the log (the start line, then the exit line after **Stop**) and **Copy**, the Stop All confirmation naming the service, **Delete** asked first. Their unit tests: `services_page_test` (status words and colours swept against a table over every status, health and flag; what each card offers by status, Keep sessions running and authority; one card per service in an order that ignores the list's; every button's command; the editor and the log drawer's appending and reset), `services_page_layout` (four widths, with and without the drawer), `services_log_poll_keeps_results` (the drawer's reads never replace another command's answer: a refused save's error stays), `services_log_rotation_resets` (each read passes the last answer's `next` and `log` back: a log that turned over starts the drawer again, never spliced), `ui_view_services_by_caller`, `quit_names_the_services_it_stops` |
+| `services-page` | the Services page in a window with its background core: the Bridge's Services, the empty page, **New service…** with a stand-in server's `service.toml` pasted and saved, **Start**, running (the Bridge's count), **Logs** following the log (the start line, then the exit line after **Stop**) and **Copy**, the Stop All confirmation naming the service, **Delete** asked first. Its unit test: `ui_view_services_by_caller` |
 | `services-handover` | the core quits with Keep sessions running on, then crashes: each next core claims the same process; nothing starts twice |
-| `services-stopall` | Stop All at both stop sites: the background core's Quit and Stop All (one service ignores SIGTERM: SIGKILL after 10 s, all within 12 s), and the in-process core's quit with Keep sessions running off |
+| `services-stopall` | the background core's Quit and Stop All (one service ignores SIGTERM: SIGKILL after 10 s, all within 12 s) |
 | `services-orphan` | the holder is killed: a plain server ends with it, one that ignores SIGHUP is an orphan the core kills (identity-checked) before both start again under a new holder |
 | `services-holder-away` | the holder stopped (SIGSTOP) across a core restart: the service is away and never started twice, also past the 30 s pong timeout; Start is refused; once the holder answers the next core claims the same process |
 | `services-group` | Stop ends a service's whole process group; a program that exits at once leaving its port to a child (it daemonized) fails, and the child is killed |
 | `handover` | a core handed over to another: same holder and session pids, terminals exact from the snapshot, a job run finished, no secret in any log; the supervisor relaunches a killed core |
 | `keep-sessions` | the holder through a quit, a kill -9 of the app and of the holder; Stop All; *Restart session holder* in place |
-| `hidden-window` (`inproc`) | the core loop while the window is hidden: output, the bell and exits still land; a quit while hidden |
+| `hidden-window` | the core loop while the window is hidden: output, the bell and exits still land; a quit while hidden |
 | `reload-separate` | pi hot reload with a separate core: the window's watcher feeds the core |
 | `sign-dr` | the DR checks with real signatures (skipped without the identity) |
 | `browser-a` … `browser-g` | browser tabs (rendering, input, focus, popups, comment mode, agents reading and acting, navigation, restore, split panes); every socket loopback only |
@@ -519,7 +495,7 @@ Typical times and tags are in `tests/scenes.txt`; each script's header says what
 | `app-tab`, `app-calls`, `app-open` | app tabs: frames, input, resize, crash, restart; `app_call` under load; an agent opens only its project's declared app |
 | `comments` | pending comments from a page and the fake app reaching the agent |
 | `claude`, `claude-accounts`, `claude-feeds`, `claude-runtime`, `claude-sessions`, `claude-wait` | Claude Code tabs with a fake claude running the plugin's hooks and CLI ([CLAUDE-TABS.md](CLAUDE-TABS.md)) |
-| `usage-codex`, `usage-section` | the USAGE section: a fake Codex app-server per home (`fake-codex.py app-server`; each home's `auth.json` a FIFO that no reader may hold): reads one at a time, the twin of an account merged, API key and signed out, the hover, a narrow column, Refresh usage, folded, a restart (saved reads, no read while folded); rows from a saved workspace (faded, a reset passed), no read while folded, hidden or on the Files tab, only the accounts due. Their unit tests: `usage_test` (Codex's app-server answers, the rows, staleness, merging, the salt, saving, when reads may run), `layout_usage_sidebar_visibility_and_page_audit` (the layout audit), `core_loop_timer_sends_window_facts` |
+| `usage-codex`, `usage-section` | the USAGE section: a fake Codex app-server per home (`fake-codex.py app-server`; each home's `auth.json` a FIFO that no reader may hold): reads one at a time, the twin of an account merged, API key and signed out, the hover, a narrow column, Refresh usage, folded, a restart (saved reads, no read while folded); rows from a saved workspace (faded, a reset passed), no read while folded, hidden or on the Files tab, only the accounts due. Their unit tests: `usage_test` (Codex's app-server answers, the rows, staleness, merging, the salt, saving, when reads may run), `core_loop_timer_sends_window_facts` |
 | `codex` | Codex tabs with a fake codex that checks Deckhand's command line (`--no-daemon`, the hooks' TOML and trust hashes) and runs its hooks at the first prompt; signed out, too old ([CODEX.md](CODEX.md)) |
 | `agent`, `run-home`, `agent-show`, `agent-status`, `panels`, `bell` | Atlas's drawer, show a file, OSC 7501 status, right-column panels, the bell |
 | `pi-chat-start` (smoke) | every start of a chat's pi is full pi with the bundled integration and `DECKHAND_*` |
@@ -601,7 +577,7 @@ a killed scene's row says where it was.
 
 ## Waits
 
-A scene script waits in three ways (commands: the top of `src/autotest.odin`):
+A scene script waits in three ways (commands: `window/src/autotest.rs`):
 
 - **Until something happens:** `waitfor TEXT`, `waitstate MS PATH VALUE`, `waitresult MS PATH
   VALUE` (runs the read-only `command` before it again until it matches), and `eventually [MS]`
@@ -617,10 +593,6 @@ then `tests/wait_audit.py --apply build/<scene>/*.log` and review the diff. It c
 when every check after it failed before the wait and passed after it in every run seen; it never
 converts a script's first wait, a wait before an action, or one before a negative check.
 
-A window unit test that lays out until the frame stops changing calls `ui_settle(w, h, max)`
-(`src/testkit_test.odin`): at least two layouts, at most `max`, ending at the first one equal to the one
-before and asking for no other frame; `DECKHAND_SETTLE_VERIFY=1` runs the rest and fails at the caller, naming the pass, if one draws another frame or asks for one.
-
 ## Timing tests
 
 Time budgets report; they rarely gate. They are there to catch an accidentally quadratic change,
@@ -629,30 +601,24 @@ not a few percent: under load single runs are 2–3× slower, CPU time too.
 Every budget goes through `perf_expect` (`src/core/cpu_clock_test.odin`). It prints
 `PERF label: took X (budget Y)`; over the budget it prints `PERF OVER BUDGET …`, which
 `tests/unit.py` lists as a warning. The test fails only past **10×** the budget, or **3×**
-(`PERF_GATE_USER`) for what a user waits on: a key typed and a 50k-line file opened
-(`editor_perf_50k`), a 1 MB Markdown file parsed. `tests/unit.py --perf-strict`
+(`PERF_GATE_USER`) for what a user waits on. `tests/unit.py --perf-strict`
 (`DECKHAND_PERF_STRICT=1`) fails at the budget itself, for a quiet machine. The nightly `perf` job
 and `release.sh --run-tests` run `--timing-only --perf-strict` as a report.
 
 | Test | Measures | Budget |
 |---|---|---|
-| `markdown_parse_1mb` | CPU time, best of 5 | 50 ms (150 on CI); gate 3× |
-| `markdown_layout_pathological` | CPU time | 50 ms per 16 KB case, 1 s per 200 KB |
-| `markdown_html_pathological`, `markdown_pathological` | CPU time | 1 s; 2 s per case |
 | `memory_snapshot_warm_perf_5000_entries_and_virtualization` | CPU time, best of 5 | 10 ms (100/5000 warm `memory_list`) |
 | `tool_calls_perf_and_row_size_10000` | CPU time | 4.5 s (10k calls across 500 subagents + 50 shadows) |
 | `reload_burst` | CPU time, best of 5 | 25 ms (20k events; 40 on CI), 5 ms (the report) |
-| `editor_perf_50k` | CPU time | 2 s open, 50 ms a key; gate 3× |
-| `syntax_large_parse` | CPU time | 50 ms reparse |
 | `buffer_large_file` | CPU time | 200 ms index, 500 ms edits |
 
 Waits on fake processes are deadlines, not budgets: generous (20 s), and no slower when they pass.
 
 ### The frame never waits on the disk
 
-The window's frame and the core's tick must not wait for a slow `open(2)` (#635). In test-hook
-builds `src/core/frame_io.odin` checks it: `frame_io_scope` marks the frame path
-(`ui_window_view`, `ui_supervisor_cp`), and every filesystem call the control plane's gathers
+The core's tick must not wait for a slow `open(2)` (#635): every client's views come from it. In test-hook
+builds `src/core/frame_io.odin` checks it: `frame_io_scope` marks the path of a
+view (`ui_window_view`, `ui_cp_now`, the view stream), and every filesystem call the control plane's gathers
 can reach passes its path through `fio` (`fio_c` for a C string). Inside a scope the call is
 counted by its site and part (`frame_io_take`), and a dev build logs each new site once. Inside a
 gather's `fsnap_scope` (below) such a call is a failure: a unit test logs an error, a scene fails at
@@ -668,7 +634,7 @@ holds the frame for every read. `FRAME_IO_REPORT=1` prints what the frame read f
 and the Tools page.
 
 The gathers read the control plane's file snapshot (`src/core/fsnap.odin`): a thread keeps the
-files they asked for fresh, and inside `fsnap_scope` (the window's frame, the core's views) the
+files they asked for fresh, and inside `fsnap_scope` (the core's views) the
 file helpers answer from it. A gather is read again when the snapshot moves (a file changed, or
 a command's poke was answered), never on a timer. It is off in unit tests (the gather reads the
 disk) but in `src/core/fsnap_test.odin`, which turns it on: the twin for every part (the
@@ -689,8 +655,6 @@ The causes seen so far, and the rule each one taught:
 - **The developer's umask.** With 077 every fixture file is 0600, and Deckhand takes a private
   file in pi's agent folder for a sign-in (not listed, watched or opened): `settings` and `reload`
   saw none of theirs. The runner and `fresh-build.sh` set 022.
-- **A row id by number** (`pop N`). Ids come from an enum's order: retire a row in place, never
-  remove it (`pop_item_ids_stay_put`).
 - **Order that depends on the clock** (commits in the same second). Give fixtures fixed dates.
 - **Rows found by position.** Use `clickid`/`rclickid NAME @PATH`, so a new row above can't move it.
 - **A fake's writes in the wrong order** (argv before env). Write what the test reads last.
@@ -714,6 +678,7 @@ times) is left to the runner's **FLAKY** report. Still open under heavy load: `m
 1. The screenshot tools `shots`, `font` and `looks` overlap; one before/after tool would do.
 2. `bridge-e2e`: fix or rewrite. Its shells-panel check needs pi-kit's shell extension, which is
    not bundled.
-3. `app-calls`' default-scale check repeats `test_scale_test.odin` (harmless, a few seconds).
+3. `tests/markdown/` (the CommonMark and GFM examples) has no reader since the window's Odin Markdown
+   parser went: run it against `window/crates/deckhand-editor`, or drop it.
 4. Stale pi-kit wording in scene comments (`fake-bridge.sh`, `fake-claude.py`, `fake-atlas.py`,
    `pi-chat-start.sh`, `bridge-e2e`).

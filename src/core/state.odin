@@ -313,7 +313,7 @@ Left_Tab :: enum {
 	Inventory, // tools across workspaces
 	All_Jobs, // jobs across workspaces
 	Project_Settings, // project-specific settings, not the global Settings sheet
-	Mods, // the Mods page: every Lua mod as a card (ui/deckhand/components/mods.lua)
+	Mods, // the Mods page: every mod as a card
 	Services, // the Services page: this Mac's services (services_run.odin; the page: the UI's)
 }
 
@@ -457,8 +457,8 @@ Settings :: struct {
 	dial_atlas_memory: Safety_Dial, // default .Balanced
 	dial_atlas_skills: Safety_Dial, // default .Balanced
 	atlas_learns:          bool, // Agent memory (opt-in)
-	mods_enabled:          bool, // master switch for Lua mods (default false)
-	mods_paused:           bool, // emergency pause for Lua mods (default false)
+	mods_enabled:          bool, // master switch for mods (default false)
+	mods_paused:           bool, // emergency pause for mods (default false)
 	mods_resumed_ts:       i64,  // Unix ts when user last resumed mods (watermark for mod undo circuit breaker)
 	// Atlas A4 prompt-time no-model recall switch (skills.odin; #192 A4)
 	prompt_recall_enabled:     bool, // prompt-time no-model recall switch (default false)
@@ -666,18 +666,6 @@ cur_view :: proc() -> ^Open_Session {
 // The focused tab: the current session's focused pane's active tab (panes.odin), or nil.
 active_tab :: proc() -> ^Tab {
 	return session_focused_tab(cur())
-}
-
-// The focused tab of the session on screen, whichever machine's (cur_view): for the window's
-// terminal copies, whose input goes to their stream (another machine's, relayed: machine_route.odin),
-// and for the user's commands that name it (another machine's run there).
-active_tab_view :: proc() -> ^Tab {
-	return session_focused_tab(cur_view())
-}
-
-// key_tab, whichever machine's (as active_tab_view).
-key_tab_view :: proc() -> ^Tab {
-	return active_tab_view()
 }
 
 term_of :: proc(tab_id: u64) -> ^Term {

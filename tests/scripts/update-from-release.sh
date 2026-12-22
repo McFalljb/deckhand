@@ -67,6 +67,8 @@ PREV_COMMIT=$(git rev-parse -q --verify "refs/tags/$PREV^{commit}") || { echo "u
 PREV_V=${PREV#v}
 [ "$PREV_V" != "$VERSION" ] || { echo "update-from-release: $VERSION is already the current release" >&2; exit 1; }
 git cat-file -e "$PREV_COMMIT:src/coremain" 2>/dev/null || { echo "update-from-release: $PREV has no separate core (0.1.6 and older): not supported" >&2; exit 1; }
+# what it knows to build is the Odin window (its src/main.odin)
+git cat-file -e "$PREV_COMMIT:src/main.odin" 2>/dev/null || { echo "update-from-release: $PREV has the Rust window: prev_build_in does not build window/ yet" >&2; exit 1; }
 
 # --- the cache key: the toolchain and this script (its build recipes) -------------------------
 ODIN_V=$(odin version)
@@ -268,7 +270,7 @@ codesign --verify --deep --strict "$I" || { echo "update-from-release: the insta
 [ -d "$I/Contents/Frameworks/Chromium Embedded Framework.framework" ] || { echo "update-from-release: no CEF in the installed bundle"; fail=1; }
 CORE="$I/Contents/Helpers/Deckhand Core.app"
 [ -x "$CORE/Contents/MacOS/deckhand-core" ] || { echo "update-from-release: no session holder (Deckhand Core.app) in the installed bundle"; fail=1; }
-scripts/check-release-build.sh "$I/Contents/MacOS/Deckhand" "$CORE/Contents/MacOS/deckhand-core" "$CORE/Contents/MacOS/deckhand" || fail=1
+scripts/check-release-build.sh --window "$I/Contents/MacOS/Deckhand" "$CORE/Contents/MacOS/deckhand-core" "$CORE/Contents/MacOS/deckhand" || fail=1
 # the flip (5. above)
 id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$I/Contents/Info.plist" 2>/dev/null || true)
 [ "$id" = dev.deckhand.app ] || { echo "update-from-release: the installed bundle id is '$id', not dev.deckhand.app"; fail=1; }
@@ -282,7 +284,6 @@ fi
 scripts/build-web.sh >/dev/null
 scripts/build-zstd.sh >/dev/null
 scripts/build-sqlite.sh >/dev/null
-scripts/build-lua.sh >/dev/null
 scripts/build-quickjs.sh >/dev/null
 scripts/build-tree-sitter.sh >/dev/null
 if [ ! -f "$ROOT/build/dh_coremain.a" ] || [ "$ROOT/src/coremain/core_macos.m" -nt "$ROOT/build/dh_coremain.a" ]; then

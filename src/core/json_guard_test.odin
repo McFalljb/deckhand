@@ -602,26 +602,11 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 	// file, top-level proc, call, limit ("" = jg's default, jg.MAX_DEPTH), spec ("" = strict JSON)
 	WANT := [?]Parse_Site {
 		{"src/core/agent.odin", "json_field", "jg.parse_string", "transcript", ""}, // pi session lines
-		{"src/app_tab.odin", "app_input_event_check", "jg.parse_string", "", ""},
-		{"src/app_tab.odin", "app_mint_tick", "jg.parse_string", "", ""}, // a separate core's app token (App_Socket's answer)
 		{"src/core/app_tab_core.odin", "app_entries", "jg.parse", "", ""},
 		{"src/core/app_wire.odin", "json_string_of", "jg.parse_string", "", ""},
 		{"src/core/app_wire.odin", "app_event_in", "json.make_parser", "json_valid", ""},
 		{"src/core/app_wire.odin", "app_event_in", "json.parse_value", "parser", ""},
 		{"src/core/app_wire.odin", "app_boxes_parse", "jg.parse_string", "", ""},
-		{"src/browser.odin", "rlz_off", "jg.parse", "", ""},
-		{"src/browser_act.odin", "act_step", "jg.parse_string", "", ""},
-		{"src/browser_act.odin", "act_step", "jg.parse_string", "", ""},
-		{"src/browser_act.odin", "act_result", "jg.parse_string", "", ""},
-		{"src/browser_act.odin", "act_result", "jg.parse_string", "", ""},
-		{"src/browser_act.odin", "act_result", "jg.parse_string", "", ""},
-		{"src/browser_agent.odin", "browser_agent_devtools", "jg.parse", "", ""},
-		{"src/browser_agent.odin", "browser_agent_devtools", "jg.parse", "", ""},
-		{"src/browser_agent.odin", "op_step", "jg.parse_string", "", ""},
-		{"src/browser_agent.odin", "op_step", "jg.parse_string", "", ""},
-		{"src/browser_annotate.odin", "on_cef_devtools", "jg.parse", "", ""},
-		{"src/browser_annotate.odin", "on_cef_devtools", "jg.parse", "", ""},
-		{"src/browser_annotate.odin", "on_cef_devtools", "jg.parse_string", "", ""}, // a page's binding payload
 		{"src/core/claude_disk.odin", "claude_bridge_mirror", "jg.parse", "", ""}, // Claude transcript lines, same limit as found_read
 		{"src/core/claude_disk.odin", "found_read", "jg.parse", "", ""}, // Claude transcripts (seen 16 deep)
 		{"src/core/claude_disk.odin", "transcript_cwd", "jg.parse", "", ""},
@@ -672,8 +657,6 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/window_link.odin", "json_diff_path", "jg.parse_string", "", ""}, // test mode: the core's own section texts
 		{"src/core/window_link.odin", "json_diff_path", "jg.parse_string", "", ""}, // test mode: the core's own section texts
 		{"src/core/tabhost_route.odin", "tab_host_call_parse", "jg.parse_string", "", ""}, // the window reads the core's tab_host.call
-		{"src/term_view_stream.odin", "term_view_json", "jg.parse_string", "", ""}, // the window reads the core's term.* messages
-		{"src/term_view_stream.odin", "view_resize", "jg.unmarshal", "", ""}, // a terminal stream's RESIZE
 		{"src/core/persist.odin", "workspace_restore", "jg.parse_string", "", ""},
 		{"src/core/persist.odin", "restore_offline_files", "jg.parse_string", "", ""}, // a standalone folder's tabs, re-marshalled from workspace.json parsed above
 		{"src/core/pi_integration.odin", "manifest_load", "jg.unmarshal", "", ""},
@@ -735,33 +718,9 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},
 		{"src/holderwire/wire.odin", "decode", "json.parse", "json_shape_ok", ""},
 		{"src/holderwire/wire.odin", "decode", "json.unmarshal", "json_shape_ok", ""},
-		{"src/uiir/codec.odin", "canonical_json_in", "jg.parse_string", "", ""}, // action args (one Str, MAX_TEXT)
-		{"src/uiir/codec.odin", "parse_message", "jg.parse_string", "", ""}, // ui.full / ui.patch (corewire MAX_PAYLOAD; patches 256 KiB)
-		{"src/lua_sandbox/sandbox.odin", "deck_call_cb", "jg.parse_string", "", ""},
-		{"src/lua_sandbox/mod_vm.odin", "deck_ui_prompt_call", "jg.parse_string", "", ""},
-		{"src/lua_sandbox/mod_vm.odin", "mod_vm_dispatch", "jg.parse_string", "", ""},
 		{"tools/deckhand-mod-host/main.odin", "parse_json_obj", "jg.parse_string", "", ""},
-		{"src/lua_sandbox/ui_vm.odin", "ui_push_json", "jg.parse_string", "", ""}, // deck.view selector JSON (the core's own projections) into the UI VM
-		{"src/uilua/package_load.odin", "package_from_json", "jg.parse_string", "", ""}, // the UI package over the config fd (UI_HOST_PACKAGE_MAX)
-		{"src/uilua/reload.odin", "host_terminal_tab", "jg.parse_string", "", ""}, // the tabs projection (the core's own)
-		{"src/uilua/host.odin", "host_state_load", "jg.parse_string", "", ""}, // saved ui.state (Deckhand's own file)
-		{"src/uilua/host.odin", "host_query_fn", "jg.parse_string", "", ""}, // deck.ui.choose's {component, provider} (the UI VM's own JSON)
-		{"src/uilua/inspect.odin", "host_winners_load", "jg.parse_string", "", ""}, // the pins (<data_dir>/ui/winners.json, UI_HOST_FILE_MAX)
-		{"src/core/ui_supervisor.odin", "ui_supervisor_effect", "jg.parse_string", "", ""}, // the host's event batch (UI_HOST_LINE_MAX)
-		{"src/core/ui_supervisor.odin", "ui_host_winners_json", "jg.parse_string", "", ""}, // the pins file (UI_HOST_FILE_MAX) for the host's config
-		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // a ui.event's args (in a headless line, UI_HOST_LINE_MAX)
-		{"src/uilua/host.odin", "host_event", "jg.parse_string", "", ""}, // change, submit or drop preset (one Str, MAX_TEXT), reused by merge_args
-		{"src/uilua/host.odin", "host_event", "jg.parse_string", "custom", ""}, // browser drop: source ID, zone and alt only (64 bytes, depth 1, 3 keys)
-		{"src/uilua/host.odin", "drag_preset", "jg.parse_string", "", ""}, // bundled source, selected row or target preset (one Str, MAX_TEXT)
-		{"src/uilua/host.odin", "host_set_view", "jg.parse_string", "", ""}, // a window/web_result view already canonicalised by uiir.canonical_json (the host's own selector)
-		{"src/uilua/host.odin", "host_event", "jg.parse_string", "", ""}, // the job sheet's bundled save preset (one Str, MAX_TEXT)
-		{"src/ui_host_bridge.odin", "ui_bridge_command", "jg.parse_string", "", ""}, // a bundled action's preset args (one Str, MAX_TEXT)
-		{"src/ui_host_bridge.odin", "ui_bridge_drop_files", "jg.parse_string", "", ""}, // bundled drop target's preset args (one Str, MAX_TEXT), never a Finder payload
-		{"src/ui_host_bridge.odin", "ui_bridge_effects", "jg.parse_string", "", ""}, // a ui.event's effect args (the UI VM's own JSON)
-		{"src/uilua/headless.odin", "headless_handle", "jg.parse_string", "", ""}, // the core's view.* and relayed ui.* lines (UI_HOST_LINE_MAX)
 		{"src/js_sandbox/sandbox.odin", "command_check", "json.make_parser", "jg.check", ""}, // a script's host.call (256 KiB)
 		{"src/js_sandbox/sandbox.odin", "command_check", "json.parse_value", "parser", ""},
-		{"tools/deckhand-ui-host/main.odin", "main", "jg.parse_string", "", ""}, // the config fd (CONFIG_MAX_BYTES)
 		{"tools/deckhand-cli/json_util.odin", "parse_obj", "jg.parse_string", "", ""}, // Claude Code's hook input (the read-only guard), Deckhand's replies
 		{"tools/deckhand-cli/args.odin", "parse_cli", "jg.parse_string", "", ""}, // app input's EVENTS_JSON
 		{"tools/deckhand-cli/api.odin", "parse_kv_value", "jg.parse_string", "", ""}, // deckhand api call key=value JSON values

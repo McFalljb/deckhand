@@ -1,6 +1,6 @@
 package core
 
-// Mod exec: an approved Lua mod with the `exec` capability runs a command through Deckhand
+// Mod exec: an approved mod with the `exec` capability runs a command through Deckhand
 // (docs/PROTOCOL.md mod_exec, docs/GUIDE.md Mods). Approved = trusted: no allowlists, no shell
 // restrictions. The limits here exist only so a hung command cannot wedge Deckhand:
 //

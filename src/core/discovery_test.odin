@@ -5,7 +5,7 @@ package core
 // - discovery_check() invariants, immutable snapshot publication, and clean shutdown with
 //   0 leaks under mem.Tracking_Allocator.
 // - Zero native discovery disk I/O and 0 scans on .Sessions, .Files, .Jobs, and Atlas
-//   (including with a browser client attached via ui_supervisor_running()).
+//   (including with a browser client attached).
 // - tabs.applied and tabs.project_tools immediately reflect managed library items from
 //   library_store, plus cached native items once scanned (never triggering on .Sessions).
 // - Triggering on .Tools / .Inventory / .Project_Settings / settings_focus / setup /
@@ -61,7 +61,7 @@ when ODIN_TEST {
 		w08_reset(f.data_root)
 		customization_home_override = f.home_dir
 		catalog_skill_source, catalog_native_sources = true, true
-		ui_window_view_free()
+		ui_cp_free()
 		discovery_reset()
 		testing.cleanup(t, proc(_: rawptr) {
 			for start := time.tick_now(); scan_thread != nil && time.tick_since(start) < 5 * time.Second; {
@@ -69,7 +69,7 @@ when ODIN_TEST {
 				if scan_thread != nil do time.sleep(time.Millisecond)
 			}
 			discovery_test_step_hook = nil
-			ui_window_view_free()
+			ui_cp_free()
 			discovery_reset()
 			customization_home_override = ""
 			catalog_skill_source, catalog_native_sources = true, true
@@ -121,7 +121,7 @@ when ODIN_TEST {
 	}
 
 	// Zero native discovery disk I/O on .Sessions, .Files, .Jobs, and Atlas — including when a
-	// browser client is attached (ui_supervisor_running() == true). tabs.applied and
+	// browser client is attached (its view stream). tabs.applied and
 	// tabs.project_tools immediately reflect managed library items from library_store, and
 	// include cached native items only after discovery has run on a discovery view.
 	@(test)
@@ -129,12 +129,10 @@ when ODIN_TEST {
 		context.allocator = tk_atlas_lock(t)
 		f := disc_fix(t, "disc-zero-sess")
 
-		// Attach a simulated browser UI host process id to prove browser on .Sessions does NOT
-		// trigger settings or native discovery via ui_supervisor_wants_settings().
-		saved_pid := ui_sup.pid
-		ui_sup.pid = 99999
-		defer ui_sup.pid = saved_pid
-		testing.expect(t, ui_supervisor_running(), "browser UI host attached")
+		// A browser's stream on .Sessions triggers neither settings nor native discovery.
+		saved_stream := view_stream
+		defer view_stream = saved_stream
+		view_stream.serial, view_stream.web, view_stream.profile = 1, true, "desktop"
 
 		// Non-discovery views: .Sessions, .Files, .Jobs, Atlas (selected_project = 0), shortcuts.
 		for v in ([]struct {tab: Left_Tab, focus: string, proj: u64}{
@@ -148,9 +146,9 @@ when ODIN_TEST {
 			state.layout.left_tab = v.tab
 			state.focus_widget = v.focus
 			state.selected_project = v.proj
-			testing.expect(t, !ui_supervisor_wants_discovery(), "non-discovery view must not want discovery")
+			testing.expect(t, !ui_cp_wants_discovery(), "non-discovery view must not want discovery")
 			if v.focus != "shortcuts" {
-				testing.expect(t, !ui_supervisor_wants_settings(), "browser on non-settings view must not force settings")
+				testing.expect(t, !ui_cp_wants_settings(), "browser on non-settings view must not force settings")
 			}
 			_ = ui_window_view()
 		}
@@ -227,7 +225,7 @@ when ODIN_TEST {
 			{.Sessions, "setup", true},
 		}) {
 			state.layout.left_tab, state.focus_widget = tc.tab, tc.focus
-			testing.expectf(t, ui_supervisor_wants_discovery() == tc.want, "tab=%v focus=%q", tc.tab, tc.focus)
+			testing.expectf(t, ui_cp_wants_discovery() == tc.want, "tab=%v focus=%q", tc.tab, tc.focus)
 		}
 
 		// 1. Open .Tools on project 42 -> worker populates all 5 families and bumps inputs!
@@ -523,7 +521,7 @@ when ODIN_TEST {
 
 		fsnap_on = true
 		defer {
-			ui_window_view_free()
+			ui_cp_free()
 			discovery_reset()
 			fsnap_reset()
 			fsnap_on = false
@@ -537,7 +535,7 @@ when ODIN_TEST {
 		settled := false
 		for start := time.tick_now(); time.tick_since(start) < 10 * time.Second; {
 			_ = ui_window_view()
-			if !ui_sup.cp_waiting && !discovery_busy() && !ui_cp_snapshot_due() && discovery_stats().published > 0 {
+			if !ui_cp_live.cp_waiting && !discovery_busy() && !ui_cp_snapshot_due() && discovery_stats().published > 0 {
 				settled = true
 				break
 			}
@@ -547,7 +545,7 @@ when ODIN_TEST {
 
 		// Verify cached native skills were deduplicated with linked_paths and accurate can_remove.
 		found_global, found_proj := false, false
-		for ns in ui_sup.cp.skills.native_skills {
+		for ns in ui_cp_live.cp.skills.native_skills {
 			if ns.name == "native-global-sk" {
 				found_global = true
 				testing.expect(t, len(ns.linked_paths) == 1 && ns.linked_paths[0] == alias_sk, "dedup merged symlink alias via pre-resolved real_path")

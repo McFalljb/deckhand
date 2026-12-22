@@ -621,7 +621,6 @@ Mod_Panel_Set.session_id
 Mod_Panel_Set.title
 Mod_Propose.base_hash
 Mod_Propose.id
-Mod_Propose.init_lua
 Mod_Propose.manifest_toml
 Mod_Propose.why
 Mod_Propose.worker_js

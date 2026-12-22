@@ -14,6 +14,10 @@ require of process or node:process; Objective-C's NSProcessInfo environment by a
 literal key (the word anywhere in code); C's environ, _NSGetEnviron and secure_getenv; Odin's
 os.environ() (under any import name) and replace_environment_placeholders(). posix.environ and the holder's _NSGetEnviron() hand the environment on to execve
 and posix_spawn as it is; they are not looked at.
+The window's Rust (window/src, window/crates; not its tests, build scripts or vendored crates) is held
+to the same list: std::env::var, var_os, vars and option_env!, and Env::get, which wraps them. Its
+reads that aren't by a literal are listed here (RUST_OK), not marked. The bundled panels
+(window/defaults) read no environment at all.
 scripts/check-release-build.sh runs this (so release.sh does); ./build.sh test too, with its own
 test (tests/check-env-reads-test.sh).
 
@@ -41,6 +45,7 @@ KNOWN = {
     "CFFIXED_USER_HOME",  # browser.odin: only a test-mode check that the scene set it
     "DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_MOD_TOKEN", "DECKHAND_CLAUDE_TOKEN", "DECKHAND_SHOTS_DIR", "DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST", "DECKHAND_COPILOT_SESSION",  # the CLIs' transport & harness hook guards
     "DECKHAND_GUI_LAUNCH", "DECKHAND_CEF_SHARED_TEXTURE",  # the user's workarounds
+    "DECKHAND_NO_CEF",  # =1: the window opens no browser tabs (window/src/surfaces.rs); build.sh's own switch too
     "_DECKHAND_RESPONSIBLE",  # the holder's own TCC re-exec marker (src/holder/sys_darwin.odin; check-release-build.sh)
     "DECKHAND_STATUSLINE_DEPTH",  # deckhand statusline's own guard against running itself again (statusline.odin)
     "DECKHAND_STATUSLINE_USER",  # a Claude tab's own status line command from its start, run when Deckhand does not answer (usage_claude.odin)
@@ -54,6 +59,20 @@ HOOK_ONLY = {
     "DECKHAND_CEF_SPARE": "src/native/cef_macos.m",  # #ifndef DH_RELEASE
     "DECKHAND_CEF_NETLOG": "src/native/cef_macos.m",  # #ifndef DH_RELEASE
     "DECKHAND_HOLDER_HOOKS": "src/holder/keeper.odin",  # when TEST_HOOKS (holder)
+    "DECKHAND_SCRIPT_FAIL_FAST": "window/src/autotest.rs",  # mod autotest: feature test-hooks
+    "DECKHAND_SCRIPT_STEP": "window/src/autotest.rs",  # mod autotest: feature test-hooks
+}
+# The window's reads that name no literal, each reviewed: (file, what is read) -> why. One that is no
+# longer there fails too.
+RUST_OK = {
+    ("window/crates/deckhand-core-client/src/env.rs", "key"): "Env::get itself: its callers are checked here",
+    ("window/crates/deckhand-core-client/src/env.rs", "vars"): "Env::all: handed on to a child whole",
+    ("window/crates/deckhand-core-client/src/login.rs", "vars"): "launchctl's own environment",
+    ("window/crates/deckhand-core-client/src/login_env.rs", "vars"): "apply: compared with the one to set",
+    ("window/crates/deckhand-core-client/src/ctl.rs", "k"): "ctl_target: the socket and token, by literals",
+    ("window/crates/deckhand-editor/src/local_images.rs", "name"): "HOME and the agents' folders, by literals below it",
+    ("window/src/app.rs", "k"): "ctl_target: the socket and token, by literals",
+    ("window/src/surfaces.rs", "name"): "hook: only with TEST_HOOKS",
 }
 # A read whose argument is not a literal is allowed only with a marker comment on its line,
 # `// env-read-ok: <why>` (each reviewed: hook_env itself, a loop over a literal list, a wrapper
@@ -99,6 +118,12 @@ C_WHOLE = re.compile(r"\b(?:environ|_?NSGetEnviron|secure_getenv)\b")
 # Odin: the environment as a whole
 # (os under any import name: os2.environ(; and the placeholders it expands from the environment)
 ODIN_WHOLE = re.compile(r"\b\w+\.environ\s*\(|\breplace_environment_placeholders\s*\(")
+# Rust: a read by name, the environment as a whole (vars), or either as a value (no parenthesis);
+# Env::get (deckhand-core-client/src/env.rs) by the name every caller gives it
+RUST_READ = re.compile(r"\benv::(vars?(?:_os)?)\b(?:\s*\(\s*([^)]*)\))?|\b(option_env!)\s*\(\s*([^)]*)\)|\b(env\.get)\(\s*([^)]*)\)")
+RUST_OTHER = re.compile(r"\buse\s+std::env::(?:vars?\b|var_os\b|vars_os\b|\{[^}]*\bvars?(?:_os)?\b)|\b(?:secure_)?getenv\b|\benviron\b|\b_?NSGetEnviron\b")
+# the panels: any way to an environment a JavaScript runtime has
+PANEL_ENV = re.compile(r"\b(?:process\s*(?:\?\.|\.|\[)|(?:Bun|Deno)\s*\??\.\s*env\b|import\.meta\.env\b)")
 LIT = re.compile(r'^"([A-Za-z_][A-Za-z0-9_]*)"$')
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # a constant's name (FOO, pkg.FOO): on a marked line, refused unless resolved or named by the marker
@@ -133,6 +158,26 @@ def sources():
                 if p.name.endswith("_test.odin") or "/tests/" in str(p):
                     continue
                 yield p
+
+
+def rust_sources():
+    for base in ("window/src", "window/crates"):
+        for p in sorted((ROOT / base).rglob("*.rs")):
+            parts = p.relative_to(ROOT / base).parts
+            if "vendor" not in parts and "tests" not in parts and p.name != "build.rs":
+                yield p
+
+
+def without_tests(lines):
+    """The lines with each `#[cfg(test)] mod NAME { ... }` at the top level blanked."""
+    out, inside = [], False
+    for i, line in enumerate(lines):
+        if line.startswith("#[cfg(test)]") and i + 1 < len(lines) and re.match(r"mod \w+ \{", lines[i + 1]):
+            inside = True
+        out.append("" if inside else line)
+        if inside and line == "}":
+            inside = False
+    return out
 
 
 def split_comment(line, quotes):
@@ -311,6 +356,36 @@ def main():
                     name = lit.group(1)
                 if name not in TS_KNOWN:
                     bad.append(f"{rel}:{n}: env read {name}: not a known variable (a test knob in shipped code?)")
+    rust_ok = set()
+    for p in rust_sources():
+        rel = str(p.relative_to(ROOT))
+        for n, line in enumerate(without_tests(strip_blocks(p.read_text().splitlines(), '"')), 1):
+            code, _ = split_comment(line, '"')
+            bc = blank_strings(code, '"')
+            if RUST_OTHER.search(bc):
+                bad.append(f"{rel}:{n}: {RUST_OTHER.search(bc).group(0)}: read it as std::env::var(\"NAME\"), which this check follows")
+            for m in RUST_READ.finditer(code):
+                if bc[m.start()] != code[m.start()] or bc[m.start():m.start() + 3] != code[m.start():m.start() + 3]:
+                    continue  # inside a string
+                fn = m.group(1) or m.group(3) or m.group(5)
+                arg = (m.group(2) or m.group(4) or m.group(6) or "").strip()
+                lit = LIT.match(arg)
+                if lit:
+                    if lit.group(1) not in KNOWN and HOOK_ONLY.get(lit.group(1)) != rel:
+                        bad.append(f"{rel}:{n}: {fn}(\"{lit.group(1)}\"): not a known variable (a test knob? read it with Env::hook)")
+                elif (rel, arg or fn) in RUST_OK:
+                    rust_ok.add((rel, arg or fn))
+                else:
+                    bad.append(f"{rel}:{n}: {fn}({arg}): the name is not a string literal (or list it in RUST_OK, with why)")
+    for rel, what in RUST_OK:
+        if (rel, what) not in rust_ok and (ROOT / rel).exists():
+            bad.append(f"scripts/check-env-reads.py: RUST_OK lists {what} in {rel}, which no longer reads it")
+    for p in sorted((ROOT / "window/defaults").rglob("*.[jt]s")):
+        if p.name.endswith(".test.ts") or "node_modules" in p.parts:
+            continue
+        for n, line in enumerate(strip_blocks(p.read_text().splitlines(), "\"'`"), 1):
+            if PANEL_ENV.search(blank_strings(split_comment(line, "\"'`")[0], "\"'`")):
+                bad.append(f"{p.relative_to(ROOT)}:{n}: a panel reads no environment")
     for b in bad:
         print("check-env-reads:", b, file=sys.stderr)
     if bad:

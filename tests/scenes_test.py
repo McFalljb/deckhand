@@ -78,7 +78,7 @@ second_proc :: proc() {
 
     def test_pr_smoke_and_file_classification_maps(self):
         args = SimpleNamespace(names=[], changed=None, area=None, required=False, pr_smoke=True,
-                               ci=True, separate_core=False, shard=None)
+                               ci=True, shard=None)
         picked = scenes.select(args, self.all, self.special)
         self.assertEqual({s.name for s in picked}, {"menu", "restore", "panes", "no-window", "fail-fast-test"})
         self.assertTrue(all(s.tier == "required" and "cef" not in s.tags for s in picked))
@@ -87,7 +87,7 @@ second_proc :: proc() {
 
         in_group = lambda path, grp: any(scenes.fnmatch.fnmatchcase(path, g) for g in self.special[grp])
         for f in ("src/core/term.odin", "src/core/pty_posix.odin", "src/core/socket.odin", "src/core/persist.odin",
-                  "src/main.odin", "src/core/commands.odin", "src/core/state.odin", "src/ui.odin",
+                  "window/src/main.rs", "src/core/commands.odin", "src/core/state.odin", "window/src/app.rs",
                   "src/core/inbox.odin", "src/core/events.odin"):
             self.assertTrue(in_group(f, "@core"), f)
             self.assertFalse(in_group(f, "@all"), f)
@@ -96,9 +96,10 @@ second_proc :: proc() {
             "src/core/login_env.odin": {"fish-shell", "login-path", "pi-login-lookup"},
             "src/core/harness.odin": {"codex", "copilot", "claude-wait", "claude-accounts", "fish-shell", "login-path", "pi-login-lookup", "menus"},
             "src/core/pi_integration.odin": {"pi-chat-start", "reload", "reload-separate", "agent"},
-            "src/theme.odin": {"polish", "panels", "restore"},
-            "src/font.odin": {"polish", "editor", "markdown"},
-            "src/icons.odin": {"buttons", "sidebar", "polish"},
+            "window/defaults/themes/standard.json": {"polish", "panels", "restore"},
+            "window/crates/deckhand-editor/src/lib.rs": {"editor", "markdown", "changes"},
+            "window/defaults/assets/icons/pi.svg": {"buttons", "sidebar", "polish"},
+            "window/defaults/panels/jobs/main.js": {"jobs", "remote-atlas"},
         }
         for path, must_cover in expected.items():
             self.assertFalse(in_group(path, "@core"), path)
@@ -391,7 +392,7 @@ class RunnerLimits(unittest.TestCase):
         self._with_env("DECKHAND_RUNTIME_DIR", None)
         cmd = (f"python3 -c 'import os,sys; d=os.environ[\"DECKHAND_RUNTIME_DIR\"]; "
                f"open(sys.argv[1],\"w\").write(f\"{{d}}\\n{{os.stat(d).st_mode & 0o777:o}}\\n\")' {shlex.quote(out)}")
-        r = scenes.Runner([self.scene("rt", cmd)], 1, 1, 0, 10, core_env="0")
+        r = scenes.Runner([self.scene("rt", cmd)], 1, 1, 0, 10)
         with contextlib.redirect_stdout(io.StringIO()):
             r.run()
         self.assertEqual(r.results["rt"]["result"], "pass")
@@ -406,7 +407,7 @@ class RunnerLimits(unittest.TestCase):
         os.makedirs(explicit, mode=0o700)
         out_exp = os.path.join(self.tmp, "rt-explicit.txt")
         self._with_env("DECKHAND_RUNTIME_DIR", explicit)
-        r = scenes.Runner([self.scene("rt-exp", f"printf '%s' \"$DECKHAND_RUNTIME_DIR\" > {shlex.quote(out_exp)}")], 1, 1, 0, 10, core_env="0")
+        r = scenes.Runner([self.scene("rt-exp", f"printf '%s' \"$DECKHAND_RUNTIME_DIR\" > {shlex.quote(out_exp)}")], 1, 1, 0, 10)
         with contextlib.redirect_stdout(io.StringIO()):
             r.run()
         self.assertEqual(r.results["rt-exp"]["result"], "pass")
@@ -424,7 +425,7 @@ class RunnerLimits(unittest.TestCase):
             tag = f"{inherited or 'unset'}-{enabled}"
             out_fc = os.path.join(self.tmp, f"fresh-{tag}.txt")
             r = scenes.Runner([self.scene(f"fc-{tag}", f"printf '%s' \"${{DECKHAND_FRESH_CHECKED:-}}\" > {shlex.quote(out_fc)}")],
-                              1, 1, 0, 10, core_env="0", fresh_checked=enabled)
+                              1, 1, 0, 10, fresh_checked=enabled)
             with contextlib.redirect_stdout(io.StringIO()):
                 r.run()
             self.assertEqual(r.results[f"fc-{tag}"]["result"], "pass")

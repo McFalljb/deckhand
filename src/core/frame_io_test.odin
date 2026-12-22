@@ -75,10 +75,10 @@ when TEST_HOOKS {
 	@(test)
 	frame_io_baseline_project_switch :: proc(t: ^testing.T) {
 		context.allocator = tk_detached(t)
-		ui_window_view_free()
+		ui_cp_free()
 		discovery_reset()
 		defer {
-			ui_window_view_free()
+			ui_cp_free()
 			discovery_reset()
 		}
 		home := tk_dir(t, "frame-io-switch")
@@ -103,7 +103,7 @@ when TEST_HOOKS {
 		ui_window_view()
 		f := frame_io_take()
 		testing.expect(t, f.calls > 0, "today the frame reads the stores")
-		// counted on the window's own path too, not only in the gather's scope (ui_supervisor_cp)
+		// counted on the window's own path too, not only in the gather's scope (ui_cp_now)
 		window_side := 0
 		for x in f.sites[:f.n] do if x.part == "worktrees, changes" do window_side += x.calls
 		testing.expect(t, window_side > 0, "the window's frame has a scope of its own")

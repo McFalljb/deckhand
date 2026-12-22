@@ -15,8 +15,11 @@ the CEF distribution and are copied into the app bundle (see "In the app bundle"
 | [Wuffs](https://github.com/google/wuffs) | decoders inside libghostty-vt | compiled into `libghostty-vt.a` | Apache-2.0 OR MIT (used under MIT) |
 | [uucode](https://github.com/jacobsandlund/uucode) | Unicode tables inside libghostty-vt | compiled into `libghostty-vt.a` | MIT (with parts under the Unicode License v3 and Bjoern Hoehrmann's MIT licence) |
 | Zig `compiler_rt` | runtime helpers inside libghostty-vt | compiled into `libghostty-vt.a` | MIT |
-| [sokol](https://github.com/floooh/sokol) / [sokol-odin](https://github.com/floooh/sokol-odin) | window, input, Metal rendering | `vendor/sokol-odin` submodule, compiled by `build.sh` | zlib |
-| [Clay](https://github.com/nicbarker/clay) | UI layout | `vendor/clay` submodule (`clay.h` compiled by `build.sh`, and its Odin bindings) | zlib |
+| [gpui-kit, gpui-component, gpui-shell](https://github.com/longbridge/gpui-kit) 1.1.0 | the window: controls, icons and the panels' JavaScript host | Rust crates pinned in `window/Cargo.lock`, linked into the window; gpui-shell from `window/crates/deckhand-shell/vendor/` with our changes | Apache-2.0 |
+| [Lucide](https://lucide.dev) icons | the window: icons | in `gpui-kit-assets`, linked into the window | ISC, some MIT |
+| [gpui-fast](https://github.com/longbridge/gpui-fast) 0.1.24, from [GPUI](https://github.com/zed-industries/gpui) | the window: input, layout, text and GPU drawing | Rust crates pinned in `window/Cargo.lock`, linked into the window; gpui-fast, gpui-fast-apple, gpui-fast-macos and gpui-pre-macros from `window/vendor/` with our changes (each marked `// DECKHAND:`) | Apache-2.0 |
+| [QuickJS-JIT](https://github.com/longbridge/quickjs-jit) 0.15.0, from rquickjs and QuickJS-NG | runs the window's panels and mods' panes | Rust crates pinned in `window/Cargo.lock`, linked into the window | MIT (`quickjs-jit-stdlib`: Apache-2.0) |
+| Other Rust crates | the window | pinned in `window/Cargo.lock`, linked into the window | each its own: [listed below](#rust-crates-in-the-window) |
 | [tree-sitter](https://github.com/tree-sitter/tree-sitter) | editor syntax highlighting | sources in `vendor/tree-sitter/lib/` | MIT |
 | tree-sitter's Unicode tables (from ICU) | inside tree-sitter | `vendor/tree-sitter/lib/src/unicode/` | Unicode License (ICU 58 and later) |
 | tree-sitter's wasm stdlib (from musl) | vendored with tree-sitter, not used by Deckhand's build | `vendor/tree-sitter/lib/src/wasm-stdlib/` | MIT |
@@ -24,17 +27,17 @@ the CEF distribution and are copied into the app bundle (see "In the app bundle"
 | tree-sitter grammars: markdown, odin, toml, yaml | editor syntax highlighting | `vendor/tree-sitter/grammars/` (markdown's `highlights.scm` is the file from the grammar's repository, whose first line says it came from [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter), Apache-2.0; its text is below) | MIT |
 | tree-sitter grammars: cpp, css, html, lua, make, objc, zig, and [tree-sitter-dockerfile](https://github.com/camdencheek/tree-sitter-dockerfile) | editor syntax highlighting | `vendor/tree-sitter/grammars/` (versions in `vendor/tree-sitter/VERSIONS`) | MIT |
 | [tree-sitter-ini](https://github.com/justinmk/tree-sitter-ini) | editor syntax highlighting of INI files | `vendor/tree-sitter/grammars/ini/` (version in `vendor/tree-sitter/VERSIONS`) | Apache-2.0 (no NOTICE file) |
-| nvim-treesitter (the markdown highlight query) | editor syntax highlighting of Markdown | `vendor/tree-sitter/grammars/markdown/queries/highlights.scm`, built into the binary (`src/editor_syntax.odin`) | Apache-2.0 |
+| nvim-treesitter (the markdown highlight query) | editor syntax highlighting of Markdown | `vendor/tree-sitter/grammars/markdown/queries/highlights.scm`, built into the core (`src/syntax`) | Apache-2.0 |
 | [Odin](https://github.com/odin-lang/Odin) core and runtime libraries | the language's runtime, `core:` packages | linked in by the Odin compiler | zlib |
-| [stb_truetype, stb_image](https://github.com/nothings/stb) (via Odin's `vendor:stb`) | text on non-macOS backends; images | compiled from the Odin distribution by `build.sh` / linked from it | MIT OR Public Domain (Unlicense) |
 | [Zstandard (zstd)](https://github.com/facebook/zstd) 1.5.7, its decoder only | reading Codex's compressed conversation files (`src/core/codex_disk.odin`) | `vendor/zstd/zstddeclib.c`, zstd's single-file decoder generated unchanged by its `build/single_file_libs/create_single_file_decoder.sh` from the release tarball (version and sha256 in `vendor/zstd/VERSION`), compiled by `scripts/build-zstd.sh` into the core | BSD-3-Clause (zstd is BSD-3-Clause OR GPL-2.0; used under BSD-3-Clause) |
 | [SQLite](https://www.sqlite.org/) 3.54.1 | reading Antigravity's conversation list, read only (`src/sqlite`) | `vendor/sqlite/sqlite3.c` and `sqlite3.h`, the release's amalgamation unchanged (version, URL, SHA3-256 and SHA-256 in `vendor/sqlite/VERSION`), compiled by `scripts/build-sqlite.sh` into the core | public domain (no licence needed; see below) |
-| [Lua](https://www.lua.org/) 5.4.7 | sandboxed Lua scripting for `deckhand do` (`src/lua_sandbox`) | `vendor/lua/*.c` and `*.h` from the official release tarball (version, URL and SHA-256 in `vendor/lua/VERSION`; `lua.c` and `luac.c` omitted), compiled statically by `scripts/build-lua.sh` without readline or dlopen | MIT (`vendor/lua/LICENSE`) |
 | [QuickJS-NG](https://github.com/quickjs-ng/quickjs) 0.18.0 | sandboxed JavaScript for `deckhand do` and mods (`src/js_sandbox`) | `vendor/quickjs-ng/*.c` and `*.h` from the official release tarball (version, URL and SHA-256 in `vendor/quickjs-ng/VERSION`; without `quickjs-libc.c`), with our changes in `vendor/quickjs-ng/deckhand.patch`, compiled statically by `scripts/build-quickjs.sh` | MIT (`vendor/quickjs-ng/LICENSE`) |
-| pi logo, Clawd (Claude Code's mascot) | which agent a session runs (rows, tabs, picker) | the marks' pixel grids and colours in `src/logos.odin`; reference copies and sources in `assets/harness/` (Clawd: from Claude Code 2.1.318's own terminal art) | pi: MIT (pi's licence); Clawd: © Anthropic, PBC, its marks under Anthropic's trademark guidelines, see `assets/harness/README.md` |
-| [Tomorrow theme](https://github.com/chriskempson/tomorrow-theme) colours | the `ghostty` look's light variant (`src/theme.odin`) | colour values only | MIT |
+| pi logo, Clawd (Claude Code's mascot) | which agent a session runs (rows, tabs, picker) | the marks in `window/defaults/assets/icons/` and `web/src/app/icons.tsx`; reference copies and sources in `assets/harness/` (Clawd: from Claude Code 2.1.318's own terminal art) | pi: MIT (pi's licence); Clawd: © Anthropic, PBC, its marks under Anthropic's trademark guidelines, see `assets/harness/README.md` |
+| [Tomorrow theme](https://github.com/chriskempson/tomorrow-theme) colours | the `ghostty` look's light variant (`window/defaults/themes/ghostty.json`) | colour values only | MIT |
 | [xterm.js](https://github.com/xtermjs/xterm.js) (`@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0) | the browser client's terminals (`web/`) | npm packages pinned in `web/package-lock.json`, bundled into `web/dist/app.js` by `web/build.mjs` and served by the core | MIT |
-| [Preact](https://github.com/preactjs/preact) (`preact` 10.27.2) | the browser client's components (`web/src/app/`) | npm package pinned in `web/package-lock.json`, bundled into `web/dist/app.js` by `web/build.mjs` and served by the core | MIT |
+| [Preact](https://github.com/preactjs/preact) (`preact` 10.27.3) | the browser client's components (`web/src/`) | npm package pinned in `web/package-lock.json`, bundled into `web/dist/` by `web/build.mjs` and served by the core | MIT |
+| [Zustand](https://github.com/pmndrs/zustand) (`zustand` 5.1.0) | the browser client's store; the window's panels use a small store of ours in its shape (`window/defaults/lib/zustand.js`) | npm package pinned in `web/package-lock.json`, bundled into `web/dist/` | MIT |
+| [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) v4 (`tailwindcss` 4.3.5) | the browser client's styles | npm package pinned in `web/package-lock.json`; the CSS it generates is in `web/dist/` | MIT |
 
 Fonts: Deckhand bundles no fonts; it uses the system's fonts through CoreText.
 
@@ -85,62 +88,95 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### sokol-odin
-
-From `vendor/sokol-odin/LICENSE`.
+### GPUI, gpui-fast, gpui-kit, gpui-component and gpui-shell
 
 ```text
-zlib/libpng license
-
-Copyright (c) 2022 Andre Weissflog
-
-This software is provided 'as-is', without any express or implied warranty.
-In no event will the authors be held liable for any damages arising from the
-use of this software.
-
-Permission is granted to anyone to use this software for any purpose,
-including commercial applications, and to alter it and redistribute it
-freely, subject to the following restrictions:
-
-    1. The origin of this software must not be misrepresented; you must not
-    claim that you wrote the original software. If you use this software in a
-    product, an acknowledgment in the product documentation would be
-    appreciated but is not required.
-
-    2. Altered source versions must be plainly marked as such, and must not
-    be misrepresented as being the original software.
-
-    3. This notice may not be removed or altered from any source
-    distribution.
+Copyright 2022 - 2025 Zed Industries, Inc.
+Copyright 2024 - 2026 Longbridge <https://longbridge.com>
 ```
 
-### Clay
+Licensed under the Apache License, Version 2.0; none has a NOTICE file. Deckhand's changes are in
+`window/vendor/` and `window/crates/deckhand-shell/vendor/`. The licence text is printed in full under
+[nvim-treesitter](#nvim-treesitter-markdown-highlightsscm).
 
-From `vendor/clay/LICENSE.md`.
+### Lucide icons
+
+The icons in `gpui-kit-assets` 1.1.0, from its `LICENSE-LUCIDE`.
 
 ```text
-zlib/libpng license
+ISC License
 
-Copyright (c) 2024 Nic Barker
+Copyright (c) 2026 Lucide Icons and Contributors
 
-This software is provided 'as-is', without any express or implied warranty.
-In no event will the authors be held liable for any damages arising from the
-use of this software.
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
 
-Permission is granted to anyone to use this software for any purpose,
-including commercial applications, and to alter it and redistribute it
-freely, subject to the following restrictions:
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-    1. The origin of this software must not be misrepresented; you must not
-    claim that you wrote the original software. If you use this software in a
-    product, an acknowledgment in the product documentation would be
-    appreciated but is not required.
+---
 
-    2. Altered source versions must be plainly marked as such, and must not
-    be misrepresented as being the original software.
+The following Lucide icons are derived from the Feather project:
 
-    3. This notice may not be removed or altered from any source
-    distribution.
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### QuickJS-JIT
+
+From `quickjs-jit` 0.15.0, `LICENSE`. The QuickJS-NG in it (`quickjs-jit-sys`) has
+[QuickJS-NG's licence](#quickjs-ng-0180).
+
+```text
+MIT License
+
+Copyright (c) 2020 Mees Delzenne
+Copyright (c) 2025 Rquickjs Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### tree-sitter
@@ -2001,6 +2037,58 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### Zustand
+
+```text
+MIT License
+
+Copyright (c) 2019 Paul Henschel
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Tailwind CSS
+
+```text
+MIT License
+
+Copyright (c) Tailwind Labs, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### SQLite
 
 SQLite is in the public domain; no licence text is required. From
@@ -2166,78 +2254,6 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### stb (stb_truetype, stb_image)
-
-From the end of `stb_truetype.h` in the Odin distribution (`vendor/stb/src/`; stb_image carries the same text).
-
-```text
-This software is available under 2 licenses -- choose whichever you prefer.
-------------------------------------------------------------------------------
-ALTERNATIVE A - MIT License
-Copyright (c) 2017 Sean Barrett
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-of the Software, and to permit persons to whom the Software is furnished to do
-so, subject to the following conditions:
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-------------------------------------------------------------------------------
-ALTERNATIVE B - Public Domain (www.unlicense.org)
-This is free and unencumbered software released into the public domain.
-Anyone is free to copy, modify, publish, use, compile, sell, or distribute this
-software, either in source code form or as a compiled binary, for any purpose,
-commercial or non-commercial, and by any means.
-In jurisdictions that recognize copyright laws, the author or authors of this
-software dedicate any and all copyright interest in the software to the public
-domain. We make this dedication for the benefit of the public at large and to
-the detriment of our heirs and successors. We intend this dedication to be an
-overt act of relinquishment in perpetuity of all present and future rights to
-this software under copyright law.
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
-ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
-WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-------------------------------------------------------------------------------
-```
-
-### Lua 5.4.7
-
-From `vendor/lua/LICENSE`.
-
-```text
-Copyright (C) 1994-2024 Lua.org, PUC-Rio.
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
-
 ### QuickJS-NG 0.18.0
 
 From `vendor/quickjs-ng/LICENSE`.
@@ -2268,3 +2284,39 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+### Rust crates in the window
+
+The crates linked into the macOS window, by the licence each declares (`window/Cargo.lock` pins them;
+`cargo tree -p deckhand -e normal --no-default-features --features cef` lists them; procedural macros,
+which run in the compiler only, are left out). Where there is a choice, Deckhand uses the crate under
+MIT if offered, else Apache-2.0. Each crate's licence text and source are in its package on
+[crates.io](https://crates.io), at the version named; `option-ext` (MPL-2.0) is used unchanged.
+
+- **Apache-2.0 OR MIT:** accesskit 0.25.2, accesskit_consumer 0.39.3, accesskit_macos 0.27.3, addr2line 0.27.1, aead 0.6.1, aes 0.9.4, aes-gcm 0.11.1, aes-kw 0.3.1, allocator-api2 0.2.22, annotate-snippets 0.12.18, anstream 1.0.1, anstyle 1.0.15, anstyle-parse 1.0.1, anstyle-query 1.1.6, anyhow 1.0.105, arbitrary 1.5.0, arc-swap 1.9.5, arraydeque 0.5.1, arrayvec 0.7.9, async-channel 2.5.0, async-executor 1.14.1, async-fs 2.3.0, async-io 2.7.0, async-lock 3.5.0, async-net 2.0.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic 0.5.3, atomic-waker 1.1.2, backtrace 0.3.77, base16ct 1.0.0, base64 0.22.1, base64 0.23.1, base64ct 1.8.3, bit-set 0.11.1, bit-vec 0.10.2, bit_field 0.10.4, bitflags 1.3.2, bitflags 2.13.2, block-buffer 0.10.4, block-buffer 0.12.3, block-padding 0.4.2, blocking 1.7.0, bstr 1.14.0, bumpalo 3.20.4, cbc 0.2.1, cfg-if 1.0.5, chacha20 0.10.2, chacha20poly1305 0.11.0, cipher 0.5.3, cmov 0.5.4, cobs 0.3.0, colorchoice 1.0.6, concurrent-queue 2.5.0, const-oid 0.10.3, core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics 0.24.0, core-graphics-types 0.2.0, core-text 21.0.0, core_detect 1.0.0, cpubits 0.1.1, cpufeatures 0.2.17, cpufeatures 0.3.2, crc32c 0.6.9, crc32fast 1.5.6, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, crypto-bigint 0.7.12, crypto-common 0.1.7, crypto-common 0.2.2, crypto-primes 0.7.2, cshake 0.2.1, ctor 1.0.15, ctr 0.10.1, ctutils 0.4.9, data-url 0.3.2, der 0.8.3, digest 0.10.7, digest 0.11.3, dirs 5.0.1, dirs 6.0.0, dirs-sys 0.4.1, dirs-sys 0.5.0, dyn-clone 1.0.20, ecdsa 0.17.1, ed25519 3.0.0, either 1.19.0, elliptic-curve 0.14.3, encoding_rs_io 0.1.8, env_filter 2.1.0, env_logger 0.11.13, equivalent 1.0.3, errno 0.3.15, etagere 0.3.1, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fdeflate 0.3.7, ff 0.14.0, filetime 0.2.30, fixedbitset 0.5.9, flate2 1.1.11, float-ord 0.3.2, flume 0.12.0, fnv 1.0.7, font-types 0.12.7, foreign-types 0.5.0, foreign-types-shared 0.3.1, form_urlencoded 1.2.3, fs2 0.4.3, futf 0.1.5, futures 0.3.34, futures-channel 0.3.34, futures-concurrency 7.7.1, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-lite 2.7.0, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34, getrandom 0.2.17, getrandom 0.3.4, getrandom 0.4.4, ghash 0.6.0, gif 0.14.2, gimli 0.31.1, gimli 0.34.1, glob 0.3.4, granit-parser 1.3.0, group 0.14.0, half 2.7.1, halfbrown 0.4.0, hash32 0.3.1, hashbrown 0.14.5, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2, hdrhistogram 7.6.0, heapless 0.9.4, heck 0.5.0, hkdf 0.13.0, hmac 0.13.0, html5ever 0.27.0, http 1.6.0, httparse 1.10.1, hybrid-array 0.4.16, idna 1.1.0, idna_adapter 1.2.2, image 0.25.10, image-webp 0.2.5, indexmap 2.15.0, inout 0.2.6, inventory 0.3.27, ipnet 2.12.3, is_terminal_polyfill 1.70.2, itertools 0.11.0, itertools 0.14.0, itoa 1.0.19, keccak 0.2.4, kurbo 0.13.2, lazy_static 1.5.1, libc 0.2.192, link-section 0.19.5, lock_api 0.4.14, log 0.4.35, lyon_geom 1.0.20, lyon_path 1.0.19, mac 0.1.1, markup5ever 0.12.1, markup5ever_rcdom 0.3.0, maybe-owned 0.3.4, md-5 0.11.0, memmap2 0.9.12, mime 0.3.18, nohash-hasher 0.2.0, normpath 1.5.2, notify-types 2.3.1, num-traits 0.2.19, num_cpus 1.17.0, object 0.36.7, object 0.40.0, once_cell 1.21.4, p256 0.14.0, p384 0.14.0, p521 0.14.1, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, pathfinder_geometry 0.5.1, pathfinder_simd 0.5.7, pbkdf2 0.13.0, pem-rfc7468 1.0.0, percent-encoding 2.3.2, pin-project 1.2.0, pin-project-lite 0.2.19, piper 0.2.5, pkcs1 0.8.0, pkcs8 0.11.0, png 0.18.1, polling 3.12.0, pollster 0.2.5, pollster 1.0.3, poly1305 0.9.1, polycool 0.4.0, polyval 0.7.3, postcard 1.2.0, ppv-lite86 0.2.21, primefield 0.14.0, primeorder 0.14.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, profiling 1.0.18, proptest 1.12.0, qoi 0.4.1, quick-error 1.2.3, quick-error 2.0.1, quote 1.0.47, rand 0.10.5, rand 0.9.5, rand_chacha 0.9.0, rand_core 0.10.1, rand_core 0.9.5, rand_xorshift 0.5.0, rayon 1.12.0, rayon-core 1.13.0, read-fonts 0.41.0, ref-cast 1.0.27, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, relative-path 2.1.0, reqwest 0.12.28, resvg 0.49.0, rfc6979 0.6.0, ropey 2.0.0-beta.1, roxmltree 0.21.3, rsa 0.10.0-rc.19, rustc-demangle 0.1.28, rustc-hash 2.1.5, rustls-pki-types 1.16.0, rusty-fork 0.3.1, scopeguard 1.2.0, sec1 0.8.1, security-framework 3.7.0, security-framework-sys 2.17.0, semver 1.0.28, serde 1.0.230, serde-saphyr 1.3.0, serde_core 1.0.230, serde_derive_internals 0.30.0, serde_json 1.0.157, serde_spanned 0.6.9, serde_urlencoded 0.7.1, serde_yaml 0.9.34+deprecated, sha1 0.10.7, sha1 0.11.0, sha2 0.10.9, sha2 0.11.3, sha3 0.12.0, shake 0.1.0, shellexpand 3.1.2, signal-hook-registry 1.4.9, signature 3.0.0, simd-json 0.18.1, simdutf8 0.1.5, simplecss 0.2.2, siphasher 1.0.5, skrifa 0.44.0, smallvec 1.16.7, smol 2.0.2, smol_str 0.3.7, socket2 0.6.7, spki 0.8.1, sponge-cursor 0.1.0, stable_deref_trait 1.2.1, static_assertions 1.1.0, str_indices 0.4.4, streaming-iterator 0.1.9, string_cache 0.8.9, svgtypes 0.16.2, syn 2.0.119, syn 3.0.10, sys-locale 0.3.2, system-configuration 0.8.0, system-configuration-sys 0.6.0, tar 0.4.47, tempfile 3.27.0, tendril 0.4.3, thiserror 1.0.69, thiserror 2.0.21, tokio-rustls 0.26.6, toml 0.8.23, toml_datetime 0.6.11, toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.22.27, toml_edit 0.25.22+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_write 0.1.2, triomphe 0.1.17, ttf-parser 0.25.1, tungstenite 0.29.0, typenum 1.20.1, unarray 0.1.4, unicase 2.10.0, unicode-bidi 0.3.18, unicode-id 0.3.7, unicode-script 0.5.9, unicode-segmentation 1.14.0, unicode-vo 0.1.0, unicode-width 0.2.3, universal-hash 0.6.1, url 2.5.9, usvg 0.49.0, utf-8 0.7.6, utf8_iter 1.1.0, utf8parse 0.2.2, utf_types 1.0.0, uuid 1.29.3, value-trait 0.12.3, wait-timeout 0.2.1, waker-fn 1.2.0, web-time 1.1.0, weezl 0.1.12, wnaf 0.14.1, xml5ever 0.18.1, zed-font-kit 0.14.1-zed, zeroize 1.9.2.
+- **MIT:** base62 2.3.0, base64-simd 0.8.0, block2 0.6.2, bytes 1.12.2, color_quant 1.1.0, convert_case 0.10.0, convert_case 0.11.0, convert_case 0.12.0, data-encoding 2.11.1, derive_more 2.1.1, fax 0.2.7, float-cmp 0.10.0, float-cmp 0.9.0, fluent-uri 0.1.4, fontdb 0.24.0, generic-array 0.14.7, globwalk 0.8.1, h2 0.4.21, harfrust 0.12.0, hex-simd 0.8.0, http-body 1.1.0, http-body-util 0.1.5, hyper 1.13.1, hyper-util 0.1.22, imagesize 0.15.0, libm 0.2.16, lsp-types 0.97.0, markdown 1.0.0, mime_guess 2.0.5, mio 1.2.6, new_debug_unreachable 1.0.6, objc-sys 0.3.5, objc2 0.5.3, objc2 0.6.5, objc2-app-kit 0.2.2, objc2-encode 4.1.0, objc2-foundation 0.2.2, objc2-foundation 0.3.2, outref 0.5.2, phf 0.11.3, phf 0.14.0, phf_generator 0.14.0, phf_shared 0.11.3, phf_shared 0.14.0, pico-args 0.5.0, postage 0.5.0, precomputed-hash 0.1.1, quickjs-jit 0.15.0, quickjs-jit-core 0.15.0, quickjs-jit-runtime 0.15.0, quickjs-jit-sys 0.15.0, rgb 0.8.53, rust-embed 8.14.0, rust-embed-utils 8.14.0, rust-i18n 4.2.4, rust-i18n-support 4.2.4, schemars 1.2.3, seahash 4.1.0, simd-adler32 0.3.10, slab 0.4.12, spin 0.10.1, spin 0.9.9, strict-num 0.1.1, strum 0.28.0, synstructure 0.14.0, sysinfo 0.37.2, taffy 0.16.1, tiff 0.11.3, tokio 1.55.0, tokio-util 0.7.20, tower 0.5.3, tower-http 0.6.11, tower-layer 0.3.3, tower-service 0.3.3, tracing 0.1.45, tracing-core 0.1.37, tree-sitter 0.27.3, tree-sitter-bash 0.23.3, tree-sitter-c 0.24.2, tree-sitter-cpp 0.23.4, tree-sitter-css 0.23.2, tree-sitter-go 0.23.4, tree-sitter-html 0.23.2, tree-sitter-javascript 0.23.1, tree-sitter-json 0.24.8, tree-sitter-language 0.1.9, tree-sitter-lua 0.4.1, tree-sitter-make 1.1.1, tree-sitter-md 0.5.4, tree-sitter-python 0.23.6, tree-sitter-rust 0.24.2, tree-sitter-toml-ng 0.7.0, tree-sitter-typescript 0.23.2, tree-sitter-yaml 0.7.2, tree-sitter-zig 1.1.2, try-lock 0.2.5, unsafe-libyaml 0.2.11, vsimd 0.8.0, want 0.3.2, winnow 0.7.15, winnow 1.0.5, xmlwriter 0.1.0, zmij 1.0.23.
+- **Apache-2.0 OR MIT OR Zlib:** bytemuck 1.25.2, dispatch2 0.3.1, miniz_oxide 0.8.9, miniz_oxide 0.9.1, objc2-app-kit 0.3.2, objc2-cloud-kit 0.3.2, objc2-core-data 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.3.2, objc2-core-services 0.3.2, objc2-core-text 0.3.2, objc2-core-video 0.3.2, objc2-io-kit 0.3.2, objc2-io-surface 0.3.2, objc2-metal 0.3.2, objc2-quartz-core 0.3.2, objc2-security 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-user-notifications 0.3.2, raw-window-handle 0.6.2, tinyvec 1.13.3, zune-core 0.5.5, zune-inflate 0.2.55, zune-jpeg 0.5.17.
+- **Apache-2.0:** gpui-base 1.1.0, gpui-component 1.1.0, gpui-fast 0.1.24, gpui-fast-apple 0.1.24, gpui-fast-macos 0.1.24, gpui-fast-platform 0.1.24, gpui-fast-scheduler 0.1.24, gpui-fps 1.1.0, gpui-kit 1.1.0, gpui-kit-assets 1.1.0, gpui-shell 1.1.0, gpui_http_client 0.3.0, gpui_refineable 0.3.0, gpui_shared_string 0.3.0, gpui_sum_tree 0.3.0, gpui_util 0.3.0, quickjs-jit-stdlib 0.15.0, similar 2.7.0, sync_wrapper 1.0.3, unicode-linebreak 0.1.5.
+- **Unicode-3.0:** icu_collections 2.4.0, icu_locale_core 2.4.0, icu_locale_fallback 2.4.0, icu_locale_fallback_data 2.4.0, icu_normalizer 2.4.0, icu_normalizer_data 2.4.0, icu_properties 2.4.0, icu_properties_data 2.4.0, icu_provider 2.4.0, icu_segmenter 2.4.0, icu_segmenter_data 2.4.0, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.5, writeable 0.6.4, yoke 0.8.4, zerofrom 0.1.8, zerotrie 0.2.5, zerovec 0.11.9.
+- **Apache-2.0 WITH LLVM-exception:** cranelift-bforest 0.116.1, cranelift-bitset 0.116.1, cranelift-codegen 0.116.1, cranelift-codegen-shared 0.116.1, cranelift-control 0.116.1, cranelift-entity 0.116.1, cranelift-frontend 0.116.1, cranelift-module 0.116.1, cranelift-native 0.116.1, cranelift-object 0.116.1, regalloc2 0.11.2, target-lexicon 0.13.6.
+- **BSD-3-Clause:** alloc-no-stdlib 3.0.0, alloc-stdlib 0.3.0, curve25519-dalek 5.1.0, ed25519-dalek 3.0.0, exr 1.74.3, lebe 0.5.3, sha1_smol 1.0.1, subtle 2.6.1, tiny-skia 0.12.0, tiny-skia-path 0.12.0, x25519-dalek 3.0.0.
+- **MIT OR Unlicense:** aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, globset 0.4.22, ignore 0.4.35, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.4, same-file 1.0.6, walkdir 2.5.1.
+- **Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT:** ambient-authority 0.0.2, cap-primitives 4.0.3, cap-std 4.0.3, fs-set-times 0.20.4, io-extras 0.19.1, io-lifetimes 2.0.4, io-lifetimes 3.0.2, rustix 1.1.6.
+- **Apache-2.0 OR ISC OR MIT:** hyper-rustls 0.27.11, rustls 0.23.49, rustls-native-certs 0.8.5.
+- **Zlib:** foldhash 0.1.5, foldhash 0.2.0, slotmap 1.1.1.
+- **Apache-2.0 OR BSD-2-Clause OR MIT:** mach2 0.8.1, zerocopy 0.8.66.
+- **Apache-2.0 OR BSD-3-Clause:** moxcms 0.8.2, pxfm 0.2.2.
+- **CDLA-Permissive-2.0:** webpki-roots 0.26.11, webpki-roots 1.0.12.
+- **ISC:** rustls-webpki 0.103.17, untrusted 0.9.0.
+- **(Apache-2.0 OR MIT) AND BSD-3-Clause:** encoding_rs 0.8.44.
+- **(MIT OR Apache-2.0) AND Unicode-3.0:** unicode-ident 1.0.27.
+- **0BSD:** enum-iterator 2.3.0.
+- **0BSD OR Apache-2.0 OR MIT:** adler2 2.0.1.
+- **Apache-2.0 AND ISC:** ring 0.17.14.
+- **Apache-2.0 OR BSL-1.0:** ryu 1.0.23.
+- **BSD-2-Clause:** arrayref 0.3.9.
+- **BSD-3-Clause AND MIT:** brotli 9.1.6.
+- **BSD-3-Clause OR MIT:** brotli-decompressor 6.4.2.
+- **BSL-1.0:** xxhash-rust 0.8.21.
+- **CC0-1.0:** notify 9.0.1.
+- **MPL-2.0:** option-ext 0.2.0.

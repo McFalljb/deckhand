@@ -1,7 +1,7 @@
 package core
 
 // Panes (panes.odin; docs/plans/split-panes.md): small-scope exhaustive DFS + reference twin,
-// geometry/limit/Clay-ID properties, focused vs on-screen accessor & action matrices, agent-open
+// geometry/limit/pane-ID properties, focused vs on-screen accessor & action matrices, agent-open
 // placement, pointer/drag/leave routing, and narrow-pane layout/bar containment invariants.
 // Every command any unit test runs is followed by workspace_panes_check (after_command_check).
 
@@ -346,7 +346,7 @@ panes_tree_dfs_reference_model :: proc(t: ^testing.T) {
 	for w in Witness do testing.expectf(t, w in hits, "witness %v never reached", w)
 }
 
-// ---- 2. Geometry, limits, bare-session materialization, strip order, and Clay ID bijectivity ----
+// ---- 2. Geometry, limits, bare-session materialization, strip order, and pane ID bijectivity ----
 
 @(test)
 panes_geometry_and_limits_properties :: proc(t: ^testing.T) {

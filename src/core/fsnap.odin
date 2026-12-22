@@ -196,7 +196,7 @@ fsnap_part_scope_end :: proc(prev: Ui_Cp_Parts) {
 	fsnap_cur_part = prev
 }
 
-// The frame's scope (ui_window_view, ui_supervisor_views): every file helper on this thread
+// The frame's scope (ui_window_view, ui_cp_now): every file helper on this thread
 // answers from the published snapshot until the caller's scope ends. Scopes nest.
 @(deferred_none = fsnap_scope_end)
 fsnap_scope :: proc() {

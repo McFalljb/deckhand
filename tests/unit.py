@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The command-layer tests (src/core/*_test.odin, package core) and the window's (src/*_test.odin,
-package main) in parallel processes.
+"""The core's tests (src/core/*_test.odin), the JavaScript sandbox's (src/js_sandbox) and the deckhand
+CLI's (tools/deckhand-cli) in parallel processes; the mod host (tools/deckhand-mod-host), which the
+core's tests run, is built with them. The window's tests are Rust's (cargo test, window/).
 
 The tests share the global State, so each process runs one thread; the speed comes from running
 several processes at once, each with its own TMPDIR (temp folders, the control socket's runtime
-dir). One test binary is built per package (the core's links no sokol, Clay or CEF), then every
+dir). One test binary is built per package, then every
 file's tests run as one chunk (an ALONE test in its own, a SPLIT file's over several, a PER_TEST
 file's each in its own); chunks go to
 -j workers, the slowest first (build/unit-times.json, from the last run; --shard I/N balances by
@@ -17,7 +18,7 @@ it is 10x over (an accidentally quadratic change); over the budget it is a warni
 (DECKHAND_PERF_STRICT=1, for a quiet machine) fails at the budget itself.
 
 Fails if a test fails, or if the number of tests that ran is not the number of @(test) procs
-found in src/*.odin and src/core/*.odin (a test that silently stopped running is a failure too).
+found in the packages' files (a test that silently stopped running is a failure too).
 
 Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--package PKG] [--shard I/N] [--only NAME,...] [--file STEM,...] [--timing-only] [--timing-after FILE [--timing-after-pid PID]] [--perf-strict]
        tests/unit.py --merge-weights OUT TIMES...   (chunk seconds from CI's unit-times-* artifacts)
@@ -85,25 +86,16 @@ def _handle_signal(signo, _frame):
 # Tests with time budgets (perf_expect: reported, gating only at 10x): run last, alone, so their
 # numbers mean something (see docs/TESTING.md, "Timing tests")
 TIMING = [
-    "markdown_parse_1mb",
-    "markdown_pathological",
-    "markdown_layout_pathological",
-    "markdown_html_pathological",
     "memory_snapshot_warm_perf_5000_entries_and_virtualization",
     "tool_calls_perf_and_row_size_10000",
     "reload_burst",
-    "editor_perf_50k",
-    "syntax_large_parse",
     "buffer_large_file",
-    "w06_perf_budget_measurement",
     "viewport_projection",
 ]
 # Slow tests that get a process of their own (their file's other tests run in another): the slowest
 # chunk bounds the parallel phase
 ALONE = [
-    "markdown_preview_audit", "state_wire_decode_is_bounded",
-    "job_form_in_place_sequences_clean_1", "job_form_in_place_sequences_clean_2", "job_form_in_place_sequences_clean_3", "job_form_in_place_sequences_clean_4", "job_form_in_place_sequences_clean_5", "job_form_in_place_sequences_clean_6", "job_form_in_place_sequences_clean_7", "job_form_in_place_sequences_clean_8",
-    "job_form_in_place_sequences_dirty_1", "job_form_in_place_sequences_dirty_2", "job_form_in_place_sequences_dirty_3", "job_form_in_place_sequences_dirty_4", "job_form_in_place_sequences_dirty_5", "job_form_in_place_sequences_dirty_6", "job_form_in_place_sequences_dirty_7", "job_form_in_place_sequences_dirty_8",
+    "state_wire_decode_is_bounded",
 ]
 # Slow files whose tests run in N processes instead of one (chunks "<stem>.1" to "<stem>.N"), for the
 # same reason. Their tests must not depend on one another's order or leftovers: each passes run alone
@@ -112,7 +104,6 @@ ALONE = [
 SPLIT = {
     "core/changes_test": 2,
     "core/holder_client_test": 2,
-    "term_view_stream_test": 2,
 }
 # Files whose every test runs in a process of its own, however many there are: the transcript
 # scripts (docs/TESTING.md, "Transcripts"), so one that panics does not hide the others; an area's
@@ -125,11 +116,10 @@ TEST_COSTS = {
     "changes_stage_unstage_discard": 1.7, "changes_commit_timeout_stops_the_group": 1.3,
     "changes_commit_runs_hooks": 1.2,
     "holder_socket_liveness_and_backlog": 1.6, "holder_shell_busy_check": 1.1,
-    "stream_history_after_ready": 2.2, "stream_scrollback_limit": 1.3,
 }
 TEST_COST_DEFAULT = 0.3
 # Measured seconds per chunk (a process: a file, an ALONE test, a SPLIT part "<stem>.N", a PER_TEST
-# test; "timing", "core/timing": each package's timing group) on CI's macOS unit jobs (UNIT_JOBS of
+# test; "core/timing": the package's timing group) on CI's macOS unit jobs (UNIT_JOBS of
 # them at once). --shard balances by them (LPT: every shard computes the same bins from the same
 # checked-in file and fixed SHARD_TIMING_JOBS, never local -j), and each run starts the slowest
 # first. Refresh WEIGHTS_FILE from CI's unit-times-* artifacts with --merge-weights when tests got
@@ -141,9 +131,14 @@ UNMEASURED_PROCESS, UNMEASURED_TEST = 0.15, 0.025
 TIMING_SECS = 5.0
 SHARD_TIMING_JOBS = 5
 WEIGHTS = {}  # chunk name -> seconds (load_weights)
-# The test packages: (source folder, test binary, chunk name prefix). src/core is the core
-# (docs/plans/background-core.md §10.2, M2-B); before the move everything is in src.
-PACKAGES = [("src", "build/deckhand-core-tests", ""), ("src/core", "build/deckhand-core-unit-tests", "core/")]
+# The test packages: (source folder, test binary, chunk name prefix).
+PACKAGES = [
+    ("src/core", "build/deckhand-core-unit-tests", "core/"),
+    ("src/js_sandbox", "build/js-sandbox-tests", "js_sandbox/"),
+    ("tools/deckhand-cli", "build/deckhand-cli-tests", "cli/"),
+]
+# the CLI's tests keep what they allocate (a fake process: it would exit)
+PACKAGE_DEFINES = {"tools/deckhand-cli": ["-define:ODIN_TEST_TRACK_MEMORY=false"]}
 DEFINES = ["-define:ODIN_TEST_THREADS=1", "-define:DECKHAND_UPDATE_TEST=true"]
 # Odin's undocumented -internal-module-per-file: one LLVM module per source file instead of one per
 # package, so LLVM runs on every core inside the big packages (a test binary in ~7-10 s, not 23-42 s).
@@ -152,19 +147,15 @@ DEFINES = ["-define:ODIN_TEST_THREADS=1", "-define:DECKHAND_UPDATE_TEST=true"]
 ODIN_MODULE_PER_FILE = ["-internal-module-per-file"]
 
 
-def packages():
-    return [p for p in PACKAGES if os.path.isdir(os.path.join(ROOT, p[0]))]
-
-
 def build_cmd(pkg, binary):
-    return ["odin", "build", pkg, "-build-mode:test", "-out:" + binary] + DEFINES + ODIN_MODULE_PER_FILE
+    return ["odin", "build", pkg, "-build-mode:test", "-out:" + binary] + DEFINES + PACKAGE_DEFINES.get(pkg, []) + ODIN_MODULE_PER_FILE
 
 
 def find_tests():
     """(chunk stem, test name, binary) for every @(test) proc in the packages' files, in file
-    order. A chunk stem is the file's stem, "core/" before it for the core's."""
+    order. A chunk stem is its package's prefix and the file's stem ("core/jobs_test")."""
     out = []
-    for pkg, binary, prefix in packages():
+    for pkg, binary, prefix in PACKAGES:
         out += find_tests_in(pkg, binary, prefix)
     return out
 
@@ -273,8 +264,8 @@ def chunk_weight(name, test_names):
 
 
 def timing_chunk_name(binary):
-    """Per-package timing chunk name ("timing" for src, "core/timing" for src/core), so
-    per-package CI runs never collide in unit-times.json."""
+    """Per-package timing chunk name ("core/timing"), so per-package CI runs never collide in
+    unit-times.json."""
     for _, b, prefix in PACKAGES:
         if b == binary:
             return f"{prefix}timing"
@@ -316,7 +307,7 @@ def merge_weights(out, inputs, known=None):
 
 _split_share = {}  # SPLIT part -> its share of its file's TEST_COSTS (make_chunks)
 # chunk -> its package's test binary (make_chunks): by file, not by test name, which two packages
-# may share (enum_wire_names_pinned is in src and src/core)
+# may share
 _chunk_bin = {}
 
 
@@ -752,7 +743,7 @@ def main():
     build.add_argument("--no-build", action="store_true", help="use the existing test binaries")
     build.add_argument("--build-only", action="store_true", help="compile only (vendor archives already prepared by build.sh)")
     ap.add_argument("--package", metavar="PKG",
-                    help="only this package's tests (src or src/core; CI's unit jobs, one or more per package): "
+                    help="only this package's tests (src/core, src/js_sandbox, tools/deckhand-cli): "
                          "its test binary, and with --shard its share")
     ap.add_argument("--shard", default="1/1", help="run shard I of N of the test chunks (timing tests on shard 1)")
     ap.add_argument("--only", help="comma-separated test names (still one process per file, per SPLIT part or per PER_TEST test)")
@@ -807,11 +798,11 @@ def main():
         bin_of = {n: b for _, n, b in tests}
         for n in TIMING + ALONE:
             if n not in names:
-                sys.exit(f"unit.py: {n} is listed in TIMING or ALONE but is not a test in src/ (renamed? update the list)")
+                sys.exit(f"unit.py: {n} is listed in TIMING or ALONE but is not a test (renamed? update the list)")
         stems = {s for s, _, _ in tests}
         for s in list(SPLIT) + PER_TEST:
             if s not in stems:
-                sys.exit(f"unit.py: {s} is listed in SPLIT or PER_TEST but is not a test file in src/ (renamed? update the list)")
+                sys.exit(f"unit.py: {s} is listed in SPLIT or PER_TEST but is not a test file (renamed? update the list)")
         split_tests = {n for s, n, _ in tests if s in SPLIT}
         for n in TEST_COSTS:
             if n not in split_tests:
@@ -846,25 +837,23 @@ def main():
         b0 = time.monotonic()
         built = []
         if not a.build_only:  # build.sh has already built these in --build-only mode
-            for lib in ("zstd", "sqlite", "lua", "quickjs", "tree-sitter"):
+            for lib in ("zstd", "sqlite", "quickjs", "tree-sitter"):
                 script = f"scripts/build-{lib}.sh"
                 if subprocess.run([os.path.join(ROOT, script)]).returncode != 0:
                     sys.exit(f"unit.py: {script} failed")
-            # the mod host and the headless UI host, which the core's tests run
-            for host in ("deckhand-mod-host", "deckhand-ui-host"):
-                host_tmp = f"build/.{host}.new"
-                host_cmd = ["odin", "build", f"tools/{host}", "-out:" + host_tmp, "-o:speed"]
-                if sys.platform == "darwin":
-                    host_cmd.append("-minimum-os-version:14.0")
-                if subprocess.run(host_cmd).returncode != 0:
-                    sys.exit(f"unit.py: the test build failed: build/{host}")
-                os.replace(host_tmp, f"build/{host}")
-                built.append(f"build/{host}")
+            # the mod host, which the core's tests run
+            host_cmd = ["odin", "build", "tools/deckhand-mod-host", "-out:build/.deckhand-mod-host.new", "-o:speed"]
+            if sys.platform == "darwin":
+                host_cmd.append("-minimum-os-version:14.0")
+            if subprocess.run(host_cmd).returncode != 0:
+                sys.exit("unit.py: the test build failed: build/deckhand-mod-host")
+            os.replace("build/.deckhand-mod-host.new", "build/deckhand-mod-host")
+            built.append("build/deckhand-mod-host")
         # every package at once: with ODIN_MODULE_PER_FILE each keeps several cores busy only part of the time
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
         procs = []
         try:
-            for pkg, binary, _ in packages():
+            for pkg, binary, _ in PACKAGES:
                 if a.package and pkg != a.package:
                     continue
                 if only_bins is not None and binary not in only_bins:

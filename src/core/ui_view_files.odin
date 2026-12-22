@@ -549,9 +549,8 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, scope: Ui_View_Scope, cp: ^Ui_Con
 			// the viewer's own diff: a browser's, or the window's view stream's
 			if view == &viewer.changes && !view.diff_loading && view.diff_gen != 0 && !f.binary {
 				uv_u(b, `,"diff_gen":`, view.diff_gen)
-				diff := cut_utf8(view.diff, scope.diff_max > 0 ? scope.diff_max : UI_LUA_DIFF_MAX)
-				uv_s(b, `,"diff":`, diff)
-				uv_s(b, `,"diff_notice":`, len(diff) < len(view.diff) ? DIFF_TRUNCATED : view.notice)
+				uv_s(b, `,"diff":`, view.diff) // at most VIEW_DIFF_MAX (web_diff_done)
+				uv_s(b, `,"diff_notice":`, view.notice)
 			}
 		}
 		fmt.sbprintf(b, `,"additions":%d,"deletions":%d}}`, f.added, f.removed)

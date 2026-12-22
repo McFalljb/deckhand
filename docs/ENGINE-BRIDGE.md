@@ -48,7 +48,7 @@ tabs end when the window closes** (or updates): the window stops their programs 
 See [How Deckhand runs](GUIDE.md#how-deckhand-runs).
 
 **Tab kind.** `App_Tab {argv, cwd, app_status, exit_code}` in a session, like a shell tab
-(`src/app_tab.odin`, the window's part; `src/core/app_tab_core.odin`, the core's). App tabs are
+(`window/crates/deckhand-app-tab`, the window's part; `src/core/app_tab_core.odin`, the core's). App tabs are
 not saved in the workspace.
 
 **Starting one.**
@@ -207,8 +207,8 @@ and frees the rest. Restart makes a fresh ring.
 
 ### 2.4 Shared code with the CEF texture path
 
-`src/frames.odin` and `src/native/frames_macos.m` hold one `Frame_Ring` (slots of wrapped
-`sg_image`s, `latest`/`shown`, retirement through the completion buffer, drawing and capture),
+`window/crates/deckhand-surfaces` and `src/native/frames_macos.m` hold one `FrameRing` (slots of wrapped
+`CVPixelBuffer`s, `latest`/`shown`, retirement through the completion buffer, drawing and capture),
 with two producers:
 - **remote:** the Mach channel above;
 - **local:** CEF's paint blits into a free slot (a *local channel*, no Mach peer). It differs in

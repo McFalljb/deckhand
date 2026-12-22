@@ -35,19 +35,11 @@ Theme_Id :: enum {
 	Graphite,
 	Warm,
 	Ghostty,
-	Study06, // the Lua window's default look (ui/deckhand/themes/study06.lua)
+	Study06, // the default look (window/defaults/themes/study06.json)
 	// Deckhand 2.0's looks (docs/plans/gpui-frontend-rewrite.md, W2-A): until their own palettes
 	// land, each mirrors an existing one (theme_placeholders_fill). Last: grow-only wire names.
 	Standard,
 	Deckhand,
-}
-
-// A per-look table's placeholder looks, filled from the looks they copy until they have palettes
-// of their own (term_palette.odin, the window's theme.odin, ui/deckhand/themes/*.lua): Standard is
-// Graphite's, Deckhand Study 06's. Called at init on each table that leaves them out (#partial).
-theme_placeholders_fill :: proc "contextless" (table: ^[Theme_Id]$T) {
-	table[.Standard] = table[.Graphite]
-	table[.Deckhand] = table[.Study06]
 }
 
 // Light or dark, independent of the look: `system` follows the OS

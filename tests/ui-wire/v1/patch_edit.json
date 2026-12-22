@@ -1,1 +1,0 @@
-{"v":1,"type":"ui.patch","base":812,"gen":813,"view_rev":4472,"ops":[["act",3,{"id":"session.new"}],["put","0x92b882be8da80675",{"k":"button","key":"new","p":"0x345c555856486d36","t":"New","i":"plus","e":{"press":3}}],["kids","0x345c555856486d36",["0x5d7681a40affd61f","0x5569a6aea7a661f0","0x92b882be8da80675"]],["text","0x5569a6aea7a661f0","4 waiting"]]}

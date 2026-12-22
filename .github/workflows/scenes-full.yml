@@ -1,8 +1,7 @@
 # Every test-mode scene, nightly and on demand: tiers required and full in tests/scenes.txt (CEF
 # and app-tab scenes on the runner's virtual GPU, large-folder and many-file timings). A scene that
 # fails twice (the runner retries once; a pass on retry is reported FLAKY) fails the run, full tier
-# included: nine full-tier scenes once broke unnoticed for two weeks while they were only warnings. Also the required scenes with the core in the window's process (--in-process), nightly
-# (every push to main runs them in ci.yml; pull requests run only the separate-core smoke subset).
+# included: nine full-tier scenes once broke unnoticed for two weeks while they were only warnings.
 # What runs where and why: docs/TESTING.md.
 #
 # NEVER here: bridge-e2e.sh, home-e2e.sh, text-pi.sh and LOOKS_PI=real looks.sh (real pi, paid
@@ -40,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { cef: "false", submodules: "true" }
+        with: { cef: "false" }
       - name: Time budgets, strict (a report)
         run: python3 tests/unit.py --timing-only --perf-strict || echo "::warning::time budgets over their limits (see the log)"
 
@@ -62,7 +61,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { web: "true", submodules: "true" }
+        with: { web: "true", rust: "true" }
       - name: Build (with CEF) and the fake app
         run: ./build.sh && ./build.sh fake-app
       - name: Which scenes
@@ -75,40 +74,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: scene-output-${{ matrix.shard }}
-          path: |
-            build/scenes
-            build/shots
-            build/**/*.log
-          if-no-files-found: ignore
-
-  # The required scenes with the core in the window's process (DECKHAND_SEPARATE_CORE=0, still a
-  # setting): after the merge, so pull requests wait only for the default's run (ci.yml, which
-  # also runs them on every push to main). ./build.sh debug, as there (nightly `scenes` above
-  # verifies the full -o:speed build).
-  scenes-in-process:
-    runs-on: macos-15
-    timeout-minutes: 25
-    name: scenes in-process
-    env:
-      SCENE_JOBS: "2"
-      SCENE_TIMEOUT_X: "5"
-      SCENE_MAX_MINUTES: "16"
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/setup
-        with: { web: "true", submodules: "true" }
-      - name: Build (debug with CEF) and the fake app
-        run: ./build.sh debug && ./build.sh fake-app
-      - name: Which scenes
-        run: python3 tests/scenes.py --required --ci --in-process --list
-      - name: Scenes
-        run: python3 tests/scenes.py --required --ci --in-process --no-build
-      - name: Upload screenshots and logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: scene-output-in-process
           path: |
             build/scenes
             build/shots

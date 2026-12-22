@@ -223,7 +223,7 @@ harness_overlay_capabilities_dial_gating_and_mod_deactivation :: proc(t: ^testin
 
 	// Propose and approve ov_mod so we can test disabling/blaming it later.
 	toml := "id = \"ov_mod\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"harness_overlay\"]\n"
-	testing.expect(t, run_command(Mod_Propose{id = "ov_mod", manifest_toml = toml, init_lua = "return 1"}, {kind = .Control}).ok)
+	testing.expect(t, run_command(Mod_Propose{id = "ov_mod", manifest_toml = toml, worker_js = "1"}, {kind = .Control}).ok)
 	testing.expect(t, run_command(Mod_Approve{id = "ov_mod"}, {kind = .UI}).ok)
 
 	// 2. Under Balanced dial, mod's harness_overlay_set parks as PENDING (not active yet!).
@@ -331,7 +331,7 @@ harness_overlay_deactivation_loads_unloaded_store :: proc(t: ^testing.T) {
 	defer ho_teardown()
 
 	toml := "id = \"ov_lazy\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"harness_overlay\"]\n"
-	testing.expect(t, run_command(Mod_Propose{id = "ov_lazy", manifest_toml = toml, init_lua = "return 1"}, {kind = .Control}).ok)
+	testing.expect(t, run_command(Mod_Propose{id = "ov_lazy", manifest_toml = toml, worker_js = "1"}, {kind = .Control}).ok)
 	testing.expect(t, run_command(Mod_Approve{id = "ov_lazy"}, {kind = .UI}).ok)
 
 	state.settings.dial_mods = .Free
@@ -390,7 +390,7 @@ harness_overlay_owner_kind_mod_named_user :: proc(t: ^testing.T) {
 
 	// 2. A mod whose mod_id is literally "user" (with .Harness_Overlay).
 	toml := "id = \"user\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"harness_overlay\"]\n"
-	testing.expect(t, run_command(Mod_Propose{id = "user", manifest_toml = toml, init_lua = "return 1"}, {kind = .Control}).ok)
+	testing.expect(t, run_command(Mod_Propose{id = "user", manifest_toml = toml, worker_js = "1"}, {kind = .Control}).ok)
 	testing.expect(t, run_command(Mod_Approve{id = "user"}, {kind = .UI}).ok)
 
 	state.settings.dial_mods = .Free
@@ -524,7 +524,7 @@ harness_overlay_gated_by_mods_active :: proc(t: ^testing.T) {
 	defer ho_teardown()
 
 	toml := "id = \"gate_mod\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"harness_overlay\"]\n"
-	testing.expect(t, run_command(Mod_Propose{id = "gate_mod", manifest_toml = toml, init_lua = "return 1"}, {kind = .Control}).ok)
+	testing.expect(t, run_command(Mod_Propose{id = "gate_mod", manifest_toml = toml, worker_js = "1"}, {kind = .Control}).ok)
 	testing.expect(t, run_command(Mod_Approve{id = "gate_mod"}, {kind = .UI}).ok)
 
 	state.settings.dial_mods = .Free

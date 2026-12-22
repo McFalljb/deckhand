@@ -63,7 +63,7 @@ and a third needs a decision. Here’s how to work through that without losing y
 | Reuse a setup | [Tools](docs/GUIDE.md#assign-tools) for shared definitions and workspace choices. Share [instructions](docs/GUIDE.md#instructions) across agents, then override them for a project or harness. |
 | Work across repositories | A [Dry Dock](docs/GUIDE.md#dry-docks) brings selected directories together using clones, worktrees, copies or symlinks. |
 | Check a running app | [Browser tabs](docs/BROWSER.md) for local previews, comments and supported agent controls. Take over the page whenever you need to. |
-| Change Deckhand itself | **Inspect** (⌥⌘U) to [send a UI comment](docs/GUIDE.md#inspect-ui) to a chosen session. **Edit UI…** to [change a Lua component](docs/UI-API.md) and see it reload. A comment alone doesn’t edit code. |
+| Change Deckhand itself | **Inspect** (⌥⌘U) to [send a UI comment](docs/GUIDE.md#inspect-ui) to a chosen session. Save a theme, shortcut, layout or JavaScript panel in your [`ui` folder](docs/UI-API.md) and see it reload. A comment alone doesn’t edit code. |
 
 ## Atlas
 
@@ -78,10 +78,11 @@ which project owns it and where it runs, then schedule it once or on a recurring
 
 ## How it works
 
-The native window draws the interface with Odin and Metal. Lua components define the layout;
-the host handles input, permissions and recovery. Terminals use `libghostty-vt`. A background
-core manages sessions and jobs, and a separate process holds the terminals so they can stay
-connected through a core update. [What survives a restart](docs/GUIDE.md#how-deckhand-runs).
+The native window is Rust on [GPUI](https://github.com/longbridge/gpui-kit), drawn by the GPU with no
+Electron or web view. Its panels are JavaScript you can change (QuickJS-JIT); approvals, input and
+recovery stay in compiled code. Mods run apart from it, sandboxed in QuickJS-NG. Terminals use
+`libghostty-vt`. A background core, written in Odin, manages sessions and jobs, and a separate process
+holds the terminals so they can stay connected through a core update. [What survives a restart](docs/GUIDE.md#how-deckhand-runs).
 
 ### Status and limits
 
@@ -101,13 +102,13 @@ connected through a core update. [What survives a restart](docs/GUIDE.md#how-dec
 | [Harnesses](docs/HARNESSES.md) | Accounts and agent capabilities, [Claude Code](docs/CLAUDE-TABS.md), [Codex](docs/CODEX.md), bundled [pi](integrations/pi/README.md) and [Claude](integrations/claude-code/README.md) integrations. |
 | [Atlas](docs/ATLAS.md) · [Persistence](docs/PERSISTENCE.md) | Jobs, memory, skills, approvals and what Deckhand stores locally. |
 | [Browser](docs/BROWSER.md) · [App tabs](docs/TAB-PROTOCOL.md) · [Engine bridge](docs/ENGINE-BRIDGE.md) | Web previews and the draft interfaces for embedding native applications. |
-| [Lua UI API](docs/UI-API.md) · [Example mods](examples/mods/) · [Control protocol](docs/PROTOCOL.md) | Customize the interface or communicate with Deckhand from another program. |
+| [UI API](docs/UI-API.md) · [Example mods](examples/mods/) · [Control protocol](docs/PROTOCOL.md) | Customize the interface or communicate with Deckhand from another program. |
 | [Development](docs/DEVELOPING.md) · [Testing](docs/TESTING.md) | Build instructions, architecture, scenes, CI and releases. [Roadmap](docs/ROADMAP.md) · [Design records](docs/plans/) |
 
 ## Building and contributing
 
 Check the [build requirements](docs/DEVELOPING.md#requirements) first, including the pinned
-Odin toolchain and Xcode Command Line Tools.
+Odin and Rust toolchains and Xcode Command Line Tools.
 
 ```sh
 git clone --recursive https://github.com/McFalljb/deckhand.git

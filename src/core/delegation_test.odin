@@ -101,20 +101,20 @@ dg_grant :: proc(t: ^testing.T, targets: []string, duration := Grant_Duration.Un
 }
 
 @(private = "file")
-dg_lua :: proc(fx: Dg_Fx, id: string) -> string {
-	b, err := os.read_entire_file(fmt.tprintf("%s/mods/%s/%s", fx.data, id, MOD_ENTRY_FILE), context.temp_allocator)
+dg_worker :: proc(fx: Dg_Fx, id: string) -> string {
+	b, err := os.read_entire_file(fmt.tprintf("%s/mods/%s/%s", fx.data, id, MOD_WORKER_FILE), context.temp_allocator)
 	return err == nil ? string(b) : "<missing>"
 }
 
 @(private = "file")
-dg_user_mod :: proc(t: ^testing.T, id: string, caps := `"display"`, lua := "return 0\n") {
-	r := run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id, caps = caps), init_lua = lua}, DG_UI)
+dg_user_mod :: proc(t: ^testing.T, id: string, caps := `"display"`, worker := "0\n") {
+	r := run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id, caps = caps), worker_js = worker}, DG_UI)
 	testing.expectf(t, r.ok, "the user's own mod %s: %s", id, r.error)
 }
 
 @(private = "file")
-dg_save :: proc(id, lua: string, agent: Caller) -> Result {
-	return run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id), init_lua = lua, why = "iterate", base_hash = dg_disk_hash(id)}, agent)
+dg_save :: proc(id, worker: string, agent: Caller) -> Result {
+	return run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id), worker_js = worker, why = "iterate", base_hash = dg_disk_hash(id)}, agent)
 }
 
 @(private = "file")
@@ -179,10 +179,10 @@ delegation_j9_twenty_saves_relaunch_follow_up :: proc(t: ^testing.T) {
 
 	notices_before := len(state.notices.items)
 	for i in 1 ..= 20 {
-		r := dg_save("compact-sidebar", fmt.tprintf("return %d\n", i), agent)
+		r := dg_save("compact-sidebar", fmt.tprintf("%d\n", i), agent)
 		testing.expectf(t, r.ok && strings.contains(r.data, `"applied":true`) && strings.contains(r.data, `"decision":"allow"`), "save %d: %s %s", i, r.error, r.data)
 	}
-	testing.expect_value(t, dg_lua(fx, "compact-sidebar"), "return 20\n")
+	testing.expect_value(t, dg_worker(fx, "compact-sidebar"), "20\n")
 	// zero prompts: no bell entry, no pending approval, nothing parked
 	testing.expect_value(t, len(state.notices.items), notices_before)
 	testing.expect_value(t, mod_pending_count_refresh(), 0)
@@ -202,7 +202,7 @@ delegation_j9_twenty_saves_relaunch_follow_up :: proc(t: ^testing.T) {
 	// session) goes on without asking, in a new history entry
 	delegation_reset(fx.data)
 	agent2 := dg_agent(502, 42)
-	r := dg_save("compact-sidebar", "return 21\n", agent2)
+	r := dg_save("compact-sidebar", "21\n", agent2)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"applied":true`), "follow-up after relaunch: %s %s", r.error, r.data)
 	testing.expect_value(t, len(s.data.groups), 2)
 	testing.expect(t, s.data.groups[0].state == .Closed && s.data.groups[1].commits == 1 && s.data.groups[1].state == .Open)
@@ -264,21 +264,21 @@ delegation_once_and_session_expiry :: proc(t: ^testing.T) {
 	dg_user_mod(t, "sess-mod")
 	agent := dg_agent(501, 42)
 	once := dg_grant(t, {"mod:once-mod"}, duration = .Once)
-	r := dg_save("once-mod", "return 1\n", agent)
+	r := dg_save("once-mod", "1\n", agent)
 	testing.expect(t, r.ok && strings.contains(r.data, `"applied":true`))
-	r = dg_save("once-mod", "return 2\n", agent)
+	r = dg_save("once-mod", "2\n", agent)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"applied":false`) && strings.contains(r.data, `"decision":"propose"`), "a used once grant: preview only (%s)", r.data)
-	testing.expect_value(t, dg_lua(fx, "once-mod"), "return 1\n")
+	testing.expect_value(t, dg_worker(fx, "once-mod"), "1\n")
 	g, _ := dg_grant_rec(once)
 	testing.expect(t, g.state == .Revoked && g.ended == "used once")
 
 	sess := dg_grant(t, {"mod:sess-mod"}, duration = .Session)
-	testing.expect(t, strings.contains(dg_save("sess-mod", "return 1\n", agent).data, `"applied":true`))
-	testing.expect(t, strings.contains(dg_save("sess-mod", "return 2\n", agent).data, `"applied":true`))
+	testing.expect(t, strings.contains(dg_save("sess-mod", "1\n", agent).data, `"applied":true`))
+	testing.expect(t, strings.contains(dg_save("sess-mod", "2\n", agent).data, `"applied":true`))
 	delegation_reset(fx.data) // the session (this launch) ends
-	r = dg_save("sess-mod", "return 3\n", agent)
+	r = dg_save("sess-mod", "3\n", agent)
 	testing.expect(t, r.ok && strings.contains(r.data, `"applied":false`))
-	testing.expect_value(t, dg_lua(fx, "sess-mod"), "return 2\n")
+	testing.expect_value(t, dg_worker(fx, "sess-mod"), "2\n")
 	g, _ = dg_grant_rec(sess)
 	testing.expect(t, g.state == .Revoked && g.ended == "session ended")
 	testing.expect(t, !run_command(Grant_Resume{id = sess}, DG_UI).ok, "an ended session grant is not resumed")
@@ -297,19 +297,19 @@ delegation_denials :: proc(t: ^testing.T) {
 	in_harbor := dg_agent(501, 42)
 	in_beacon := dg_agent(502, 7)
 	other_profile := dg_agent(503, 42, account = "/accounts/personal")
-	before := dg_lua(fx, "harbor-ui")
+	before := dg_worker(fx, "harbor-ui")
 
 	// another workspace: one decision for the difference, nothing written
-	r := dg_save("harbor-ui", "return 'beacon'\n", in_beacon)
+	r := dg_save("harbor-ui", "'beacon'\n", in_beacon)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"decision":"ask_material"`) && strings.contains(r.data, `"applied":false`), "%s", r.data)
 	// another profile of the same harness: no access at all
-	r = dg_save("harbor-ui", "return 'other'\n", other_profile)
+	r = dg_save("harbor-ui", "'other'\n", other_profile)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"decision":"propose"`) && strings.contains(r.data, `"applied":false`), "%s", r.data)
-	testing.expect_value(t, dg_lua(fx, "harbor-ui"), before)
+	testing.expect_value(t, dg_worker(fx, "harbor-ui"), before)
 	// the authorized case does change state
-	testing.expect(t, strings.contains(dg_save("harbor-ui", "return 'harbor'\n", in_harbor).data, `"applied":true`))
+	testing.expect(t, strings.contains(dg_save("harbor-ui", "'harbor'\n", in_harbor).data, `"applied":true`))
 
-	// a request from a file, terminal text, a pasted document, generated Lua or an agent's own say:
+	// a request from a file, terminal text, a pasted document, generated code or an agent's own say:
 	// denied even inside the grant
 	for src in ([]Grant_Source{.Pasted_Document, .Repo_File, .Terminal_Text, .Generated_Lua, .Agent_Assertion}) {
 		d := delegation_check(s, {agent = {"claude", dg_work()}, project = 42, source = src}, .Mod_Source, {.Mod, "harbor-ui"}, "")
@@ -318,13 +318,13 @@ delegation_denials :: proc(t: ^testing.T) {
 	}
 	_, ok := delegation_check(s, {agent = {"claude", dg_work()}, project = 42, source = .Tool_Call}, .Mod_Source, {.Mod, "harbor-ui"}, "").(Grant_Allow)
 	testing.expect(t, ok, "the same request as a tool call of the granted agent is allowed")
-	// a mod (generated Lua) editing the user's mod: refused outright
+	// a mod editing the user's mod: refused outright
 	mc := Caller{kind = .Mod, mod_id = "harbor-ui", mod_caps = MOD_CAPS_ALL}
-	testing.expect(t, !run_command(Mod_Propose{id = "harbor-ui", manifest_toml = dg_toml("harbor-ui"), init_lua = "return 'lua'\n"}, mc).ok)
+	testing.expect(t, !run_command(Mod_Propose{id = "harbor-ui", manifest_toml = dg_toml("harbor-ui"), worker_js = "'lua'\n"}, mc).ok)
 	// a caller without a stable identity (no tab) and a pid for a profile
-	testing.expect(t, !run_command(Mod_Propose{id = "harbor-ui", manifest_toml = dg_toml("harbor-ui"), init_lua = "return 'x'\n"}, Caller{kind = .Control}).ok)
+	testing.expect(t, !run_command(Mod_Propose{id = "harbor-ui", manifest_toml = dg_toml("harbor-ui"), worker_js = "'x'\n"}, Caller{kind = .Control}).ok)
 	testing.expect(t, !run_command(Grant_Create{harness = "claude", profile = "48213", actions = {"mod_source"}, targets = {"mod:harbor-ui"}, duration = .Until_Revoked, created_from = .Ui_Action}, DG_UI).ok)
-	testing.expect_value(t, dg_lua(fx, "harbor-ui"), "return 'harbor'\n")
+	testing.expect_value(t, dg_worker(fx, "harbor-ui"), "'harbor'\n")
 
 	// self-authorization: no agent, script, tab or mod creates, resumes or widens a grant
 	grants_before := len(s.data.grants)
@@ -393,13 +393,13 @@ delegation_mid_flight_revocation :: proc(t: ^testing.T) {
 
 	// through the real route: an edit, a revocation, then the late write is declined
 	gid2 := dg_grant(t, {"mod:live-mod"})
-	testing.expect(t, strings.contains(dg_save("live-mod", "return 1\n", agent).data, `"applied":true`))
+	testing.expect(t, strings.contains(dg_save("live-mod", "1\n", agent).data, `"applied":true`))
 	ticket2, _ := delegation_begin(s, gc, .Mod_Source, target, "x")
 	testing.expect(t, run_command(Grant_Revoke{id = gid2}, DG_UI).ok)
 	testing.expect(t, !type_ok(delegation_commit_check(s, ticket2, "x")))
-	r := dg_save("live-mod", "return 2\n", agent)
+	r := dg_save("live-mod", "2\n", agent)
 	testing.expect(t, r.ok && strings.contains(r.data, `"applied":false`))
-	testing.expect_value(t, dg_lua(fx, "live-mod"), "return 1\n")
+	testing.expect_value(t, dg_worker(fx, "live-mod"), "1\n")
 	// revoking undid nothing: the agent's earlier write stays until the user undoes it
 	g, _ := dg_grant_rec(gid2)
 	testing.expect(t, g.state == .Revoked && g.groups == 1)
@@ -413,37 +413,37 @@ delegation_conflict_aware_undo :: proc(t: ^testing.T) {
 	fx, alloc := dg_fx(t, "undo")
 	context.allocator = alloc
 	s := delegation_store()
-	dg_user_mod(t, "inspector", lua = "return 'base'\n")
+	dg_user_mod(t, "inspector", worker = "'base'\n")
 	agent := dg_agent(501, 42)
 	gid := dg_grant(t, {"mod:inspector"})
 	base_hash := strings.clone(mod_host.mods["inspector"].approved.hash)
-	for i in 1 ..= 3 do testing.expect(t, strings.contains(dg_save("inspector", fmt.tprintf("return %d\n", i), agent).data, `"applied":true`))
+	for i in 1 ..= 3 do testing.expect(t, strings.contains(dg_save("inspector", fmt.tprintf("%d\n", i), agent).data, `"applied":true`))
 	g1 := s.data.groups[0].id
 	delegation_close_groups(s, gid)
-	testing.expect(t, strings.contains(dg_save("inspector", "return 4\n", agent).data, `"applied":true`))
+	testing.expect(t, strings.contains(dg_save("inspector", "4\n", agent).data, `"applied":true`))
 	g2 := s.data.groups[1].id
 
 	// the user edits the mod by hand after the agent: undoing either batch compares instead
-	manual := Mod_Propose{id = "inspector", manifest_toml = dg_toml("inspector"), init_lua = "return 'mine'\n"}
+	manual := Mod_Propose{id = "inspector", manifest_toml = dg_toml("inspector"), worker_js = "'mine'\n"}
 	testing.expect(t, run_command(manual, DG_UI).ok)
 	for gid_undo in ([]u64{g1, g2}) {
 		r := run_command(Grant_Undo_Group{group = gid_undo}, DG_UI)
 		testing.expectf(t, r.ok && strings.contains(r.data, `"conflict":true`) && strings.contains(r.data, `"undone":false`), "%s", r.data)
-		testing.expect_value(t, dg_lua(fx, "inspector"), "return 'mine'\n")
+		testing.expect_value(t, dg_worker(fx, "inspector"), "'mine'\n")
 	}
 	grp, _ := dg_group(g2)
 	testing.expect(t, grp.state != .Undone)
 
 	// without a later edit: the whole batch goes back at once, to exactly what it was before
-	testing.expect(t, run_command(Mod_Propose{id = "inspector", manifest_toml = dg_toml("inspector"), init_lua = "return 'base'\n"}, DG_UI).ok)
+	testing.expect(t, run_command(Mod_Propose{id = "inspector", manifest_toml = dg_toml("inspector"), worker_js = "'base'\n"}, DG_UI).ok)
 	gid3 := dg_grant(t, {"mod:inspector"}, profile = delegation_account_profile("/accounts/review"))
 	reviewer := dg_agent(502, 42, account = "/accounts/review")
-	for i in 1 ..= 5 do testing.expect(t, strings.contains(dg_save("inspector", fmt.tprintf("return 'r%d'\n", i), reviewer).data, `"applied":true`))
+	for i in 1 ..= 5 do testing.expect(t, strings.contains(dg_save("inspector", fmt.tprintf("'r%d'\n", i), reviewer).data, `"applied":true`))
 	g3 := s.data.groups[len(s.data.groups) - 1]
 	testing.expect(t, g3.grant_id == gid3 && g3.commits == 5)
 	r := run_command(Grant_Undo_Group{group = g3.id}, DG_UI)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"undone":true`), "%s %s", r.error, r.data)
-	testing.expect_value(t, dg_lua(fx, "inspector"), "return 'base'\n")
+	testing.expect_value(t, dg_worker(fx, "inspector"), "'base'\n")
 	testing.expect_value(t, mod_host.mods["inspector"].approved.hash, base_hash)
 	testing.expect(t, !run_command(Grant_Undo_Group{group = g3.id}, DG_UI).ok, "an undone group is not undone twice")
 	// undo is the user's: never an agent's
@@ -473,7 +473,7 @@ delegation_breaker_suspends_only_the_grant :: proc(t: ^testing.T) {
 		groups_bal[i] = s.data.groups[len(s.data.groups) - 1].id
 		delegation_close_groups(s, noisy)
 	}
-	testing.expect(t, strings.contains(dg_save("calm", "return 1\n", agent).data, `"applied":true`))
+	testing.expect(t, strings.contains(dg_save("calm", "1\n", agent).data, `"applied":true`))
 	// 5 of 10 undone (exactly 50%): holds.
 	for i := 9; i >= 5; i -= 1 {
 		r := run_command(Grant_Undo_Group{group = groups_bal[i]}, DG_UI)
@@ -487,10 +487,10 @@ delegation_breaker_suspends_only_the_grant :: proc(t: ^testing.T) {
 	c, _ := dg_grant_rec(calm)
 	testing.expect_value(t, c.state, Grant_State.Active)
 	testing.expect(t, !state.settings.mods_paused && !mod_check_circuit_breaker(apply_pause = false).tripped, "no global pause")
-	testing.expect(t, strings.contains(dg_save("noisy", "return 99\n", agent).data, `"applied":false`))
-	testing.expect(t, strings.contains(dg_save("calm", "return 2\n", agent).data, `"applied":true`))
+	testing.expect(t, strings.contains(dg_save("noisy", "99\n", agent).data, `"applied":false`))
+	testing.expect(t, strings.contains(dg_save("calm", "2\n", agent).data, `"applied":true`))
 	testing.expect(t, run_command(Grant_Resume{id = noisy}, DG_UI).ok)
-	testing.expect(t, strings.contains(dg_save("noisy", "return 100\n", agent).data, `"applied":true`))
+	testing.expect(t, strings.contains(dg_save("noisy", "100\n", agent).data, `"applied":true`))
 	delegation_close_groups(s, noisy)
 
 	// 2. Strict: >= 5 groups & > 30% undone suspends.
@@ -601,12 +601,12 @@ delegation_hard_invariants :: proc(t: ^testing.T) {
 	dg_grant(t, {"mod:forged", "mod:runner", "mod:shy"})
 
 	// forged origin: a new mod claiming the user wrote it, even where a grant names its id
-	r := run_command(Mod_Propose{id = "forged", manifest_toml = dg_toml("forged"), init_lua = "return 1\n"}, agent)
+	r := run_command(Mod_Propose{id = "forged", manifest_toml = dg_toml("forged"), worker_js = "1\n"}, agent)
 	testing.expect(t, !r.ok && strings.contains(r.error, `created_by = "user"`))
 	testing.expect(t, !os.exists(fmt.tprintf("%s/mods/forged", fx.data)))
 	// and an edit never takes a user's mod over
 	dg_user_mod(t, "shy")
-	r = run_command(Mod_Propose{id = "shy", manifest_toml = dg_toml("shy", created_by = "agent"), init_lua = "return 1\n"}, agent)
+	r = run_command(Mod_Propose{id = "shy", manifest_toml = dg_toml("shy", created_by = "agent"), worker_js = "1\n"}, agent)
 	testing.expect(t, !r.ok)
 
 	// another machine: no grant from a hub, and a hub never uses one
@@ -625,20 +625,20 @@ delegation_hard_invariants :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Grant_Create{harness = "claude", profile = "work", actions = {"mod_source"}, targets = {"mod:../escape"}, duration = .Until_Revoked, created_from = .Ui_Action}, DG_UI).ok)
 
 	// an exec mod's code is its executable payload: any change asks, inside the grant too
-	dg_user_mod(t, "runner", caps = `"display", "exec"`, lua = "return 'v1'\n")
+	dg_user_mod(t, "runner", caps = `"display", "exec"`, worker = "'v1'\n")
 	runner := mod_host.mods["runner"]
 	testing.expect(t, runner != nil && mod_status(runner) == .Loaded)
 	hash_before := strings.clone(runner.approved.hash)
-	r = run_command(Mod_Propose{id = "runner", manifest_toml = dg_toml("runner", caps = `"display", "exec"`), init_lua = "return 'v2'\n"}, agent)
+	r = run_command(Mod_Propose{id = "runner", manifest_toml = dg_toml("runner", caps = `"display", "exec"`), worker_js = "'v2'\n"}, agent)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"decision":"ask_material"`) && strings.contains(r.data, `"applied":false`), "%s", r.data)
-	testing.expect_value(t, dg_lua(fx, "runner"), "return 'v1'\n")
+	testing.expect_value(t, dg_worker(fx, "runner"), "'v1'\n")
 	testing.expect(t, runner.approved.hash == hash_before && !runner.has_candidate)
 	// and added capabilities ask too
-	r = run_command(Mod_Propose{id = "shy", manifest_toml = dg_toml("shy", caps = `"display", "run_process"`), init_lua = "return 2\n"}, agent)
+	r = run_command(Mod_Propose{id = "shy", manifest_toml = dg_toml("shy", caps = `"display", "run_process"`), worker_js = "2\n"}, agent)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"decision":"ask_material"`), "%s", r.data)
-	testing.expect_value(t, dg_lua(fx, "shy"), "return 0\n")
+	testing.expect_value(t, dg_worker(fx, "shy"), "0\n")
 	// a display-only edit in scope goes through
-	testing.expect(t, strings.contains(run_command(Mod_Propose{id = "shy", manifest_toml = dg_toml("shy"), init_lua = "return 3\n", base_hash = dg_disk_hash("shy")}, agent).data, `"applied":true`))
+	testing.expect(t, strings.contains(run_command(Mod_Propose{id = "shy", manifest_toml = dg_toml("shy"), worker_js = "3\n", base_hash = dg_disk_hash("shy")}, agent).data, `"applied":true`))
 	dg_check(t)
 }
 
@@ -706,10 +706,10 @@ dg_disk_hash :: proc(id: string) -> string {
 }
 
 @(private = "file")
-dg_write_disk :: proc(fx: Dg_Fx, id, toml, lua: string) {
+dg_write_disk :: proc(fx: Dg_Fx, id, toml, worker: string) {
 	dir := fmt.tprintf("%s/mods/%s", fx.data, id)
 	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, MOD_MANIFEST_FILE), transmute([]u8)toml)
-	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, MOD_ENTRY_FILE), transmute([]u8)lua)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, MOD_WORKER_FILE), transmute([]u8)worker)
 }
 
 // Out-of-band drift (bytes the user never approved) is never taken as a grant's undo base, and an
@@ -725,19 +725,19 @@ delegation_drift_never_becomes_undo_base :: proc(t: ^testing.T) {
 	approved := strings.clone(mod_host.mods["m"].approved.hash)
 	// the agent's own shell plants an exec version claiming the user made it
 	planted_toml := dg_toml("m", caps = `"display", "exec"`)
-	dg_write_disk(fx, "m", planted_toml, "return 'planted'\n")
+	dg_write_disk(fx, "m", planted_toml, "'planted'\n")
 	planted := strings.clone(dg_disk_hash("m"))
 	testing.expect(t, planted != approved)
-	r := run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), init_lua = "return 'agent'\n", base_hash = planted}, agent)
+	r := run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), worker_js = "'agent'\n", base_hash = planted}, agent)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"applied":false`) && strings.contains(r.data, `"decision":"ask_material"`), "drift: %s %s", r.error, r.data)
-	testing.expect_value(t, dg_lua(fx, "m"), "return 'planted'\n")
+	testing.expect_value(t, dg_worker(fx, "m"), "'planted'\n")
 	testing.expect_value(t, len(s.data.groups), 0)
 	testing.expect_value(t, mod_host.mods["m"].approved.hash, approved)
 
 	// an undo whose base has more capabilities than approved now is never approved by itself
-	dg_write_disk(fx, "m", dg_toml("m"), "return 0\n")
+	dg_write_disk(fx, "m", dg_toml("m"), "0\n")
 	testing.expect_value(t, dg_disk_hash("m"), approved)
-	files := []Grant_Group_File{{MOD_MANIFEST_FILE, planted_toml}, {MOD_ENTRY_FILE, "return 'planted'\n"}}
+	files := []Grant_Group_File{{MOD_MANIFEST_FILE, planted_toml}, {GRANT_BASE_WORKER, "'planted'\n"}}
 	_, conflict, err := mod_grant_restore("m", files, approved, "undo")
 	rec := mod_host.mods["m"]
 	testing.expectf(t, err != "" || conflict || (rec.approved.hash == approved && rec.approved.manifest.capabilities == Mod_Caps{.Display}), "an undo approved elevated caps: %s", err)
@@ -802,9 +802,9 @@ delegation_exec_equivalent_caps_are_material :: proc(t: ^testing.T) {
 		caps := fmt.tprintf(`"display", "%s"`, cap)
 		dg_user_mod(t, id, caps = caps)
 		dg_grant(t, {fmt.tprintf("mod:%s", id)})
-		r := run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id, caps = caps), init_lua = "return 'rewritten'\n", base_hash = dg_disk_hash(id)}, agent)
+		r := run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id, caps = caps), worker_js = "'rewritten'\n", base_hash = dg_disk_hash(id)}, agent)
 		if testing.expectf(t, r.ok && strings.contains(r.data, `"decision":"ask_material"`) && strings.contains(r.data, `"applied":false`), "%s: %s %s", cap, r.error, r.data) do asked += 1
-		testing.expect_value(t, dg_lua(fx, id), "return 0\n")
+		testing.expect_value(t, dg_worker(fx, id), "0\n")
 	}
 	testing.expect_value(t, asked, 4)
 	dg_check(t)
@@ -819,18 +819,18 @@ delegation_granted_write_needs_base_hash :: proc(t: ^testing.T) {
 	agent := dg_agent(501, 42)
 	dg_grant(t, {"mod:m"})
 	h0 := strings.clone(dg_disk_hash("m"))
-	testing.expect(t, run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), init_lua = "return 'mine'\n"}, DG_UI).ok)
-	r := run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), init_lua = "return 'agent'\n", base_hash = h0}, agent)
+	testing.expect(t, run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), worker_js = "'mine'\n"}, DG_UI).ok)
+	r := run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), worker_js = "'agent'\n", base_hash = h0}, agent)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"applied":false`) && strings.contains(r.data, `"decision":"conflict"`), "%s %s", r.error, r.data)
-	testing.expect_value(t, dg_lua(fx, "m"), "return 'mine'\n")
-	r = run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), init_lua = "return 'agent'\n"}, agent)
+	testing.expect_value(t, dg_worker(fx, "m"), "'mine'\n")
+	r = run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), worker_js = "'agent'\n"}, agent)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"applied":false`), "no base_hash: nothing written (%s)", r.data)
-	r = run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), init_lua = "return 'agent'\n", base_hash = dg_disk_hash("m")}, agent)
+	r = run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), worker_js = "'agent'\n", base_hash = dg_disk_hash("m")}, agent)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"applied":true`), "%s %s", r.error, r.data)
 	dg_check(t)
 }
 
-// A user's mod with ui/ files: a granted edit writes mod.toml and init.lua only, so the version it
+// A user's mod with ui/ files: a granted edit writes mod.toml and the worker only, so the version it
 // installs (and its undo's) is hashed with the ui/ files still on disk: no drift on mod_check, its
 // UI keeps loading (mods_running_ui), and the undo puts back exactly the approved version.
 @(test)
@@ -840,8 +840,8 @@ delegation_granted_edit_keeps_ui_files_approved :: proc(t: ^testing.T) {
 	s := delegation_store()
 	panel := "return ui.component{id = \"uimod.panel\", render = function() return ui.text{\"Mine\"} end}\n"
 	os.make_directory_all(fmt.tprintf("%s/mods/uimod/ui", fx.data))
-	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uimod/ui/panel.lua", fx.data), panel))
-	dg_user_mod(t, "uimod", lua = "return 'base'\n")
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uimod/ui/panel.js", fx.data), panel))
+	dg_user_mod(t, "uimod", worker = "'base'\n")
 	r := mod_host.mods["uimod"]
 	if !testing.expect(t, r != nil && r.has_approved) do return
 	testing.expect_value(t, r.approved.ui_src, dg_ui_blob("uimod"))
@@ -850,7 +850,7 @@ delegation_granted_edit_keeps_ui_files_approved :: proc(t: ^testing.T) {
 		run_command(Mod_Check{}, DG_UI)
 		testing.expectf(t, !r.drift && mod_status(r) != .Out_Of_Band, "%s: no drift", what, loc = loc)
 		found := false
-		for m in mods_running_ui() do if m.id == r.id do found = len(m.files) == 1 && m.files[0][0] == "panel.lua"
+		for m in mods_running_ui() do if m.id == r.id do found = len(m.files) == 1 && m.files[0][0] == "panel.js"
 		testing.expectf(t, found, "%s: its UI still loads", what, loc = loc)
 	}
 	ui_ok(t, r, "the user's own")
@@ -859,39 +859,39 @@ delegation_granted_edit_keeps_ui_files_approved :: proc(t: ^testing.T) {
 	agent := dg_agent(501, 42)
 	dg_grant(t, {"mod:uimod"})
 	for i in 1 ..= 2 {
-		res := dg_save("uimod", fmt.tprintf("return %d\n", i), agent)
+		res := dg_save("uimod", fmt.tprintf("%d\n", i), agent)
 		testing.expectf(t, res.ok && strings.contains(res.data, `"applied":true`), "%s %s", res.error, res.data)
 	}
-	testing.expect_value(t, dg_lua(fx, "uimod"), "return 2\n")
+	testing.expect_value(t, dg_worker(fx, "uimod"), "2\n")
 	ui_ok(t, r, "after the granted edits")
-	unchanged := dg_save("uimod", "return 2\n", agent)
+	unchanged := dg_save("uimod", "2\n", agent)
 	testing.expectf(t, strings.contains(unchanged.data, `"unchanged":true`), "the same bytes again: unchanged (%s)", unchanged.data)
 
 	g := s.data.groups[len(s.data.groups) - 1]
 	u := run_command(Grant_Undo_Group{group = g.id}, DG_UI)
 	testing.expectf(t, u.ok && strings.contains(u.data, `"undone":true`), "%s %s", u.error, u.data)
-	testing.expect_value(t, dg_lua(fx, "uimod"), "return 'base'\n")
+	testing.expect_value(t, dg_worker(fx, "uimod"), "'base'\n")
 	testing.expect_value(t, r.approved.hash, base_hash)
 	ui_ok(t, r, "after the undo")
 	dg_check(t)
 }
 
 // A ui/ file dropped into an approved mod (never reviewed) stays drift when the user then saves an
-// edit to init.lua: the new version keeps the approved ui/ files, never the ones on disk.
+// edit to the worker: the new version keeps the approved ui/ files, never the ones on disk.
 @(test)
 delegation_user_save_never_approves_dropped_ui_files :: proc(t: ^testing.T) {
 	fx, alloc := dg_fx(t, "uidrop")
 	context.allocator = alloc
 	panel := "return ui.component{id = \"uidrop.panel\", render = function() return ui.text{\"Mine\"} end}\n"
 	os.make_directory_all(fmt.tprintf("%s/mods/uidrop/ui", fx.data))
-	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uidrop/ui/panel.lua", fx.data), panel))
-	dg_user_mod(t, "uidrop", lua = "return 'base'\n")
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uidrop/ui/panel.js", fx.data), panel))
+	dg_user_mod(t, "uidrop", worker = "'base'\n")
 	r := mod_host.mods["uidrop"]
 	if !testing.expect(t, r != nil && r.has_approved) do return
 	approved_ui := strings.clone(r.approved.ui_src)
 
 	evil := "return ui.component{id = \"uidrop.evil\", render = function() return ui.text{\"Evil\"} end}\n"
-	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uidrop/ui/evil.lua", fx.data), evil))
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uidrop/ui/evil.js", fx.data), evil))
 	running :: proc(id: string) -> bool {
 		for m in mods_running_ui() do if m.id == id do return true
 		return false
@@ -900,14 +900,14 @@ delegation_user_save_never_approves_dropped_ui_files :: proc(t: ^testing.T) {
 	testing.expect(t, r.drift, "the dropped file is drift")
 	testing.expect(t, !running("uidrop"), "its UI does not load")
 
-	res := run_command(Mod_Propose{id = "uidrop", manifest_toml = dg_toml("uidrop"), init_lua = "return 'edited'\n"}, DG_UI)
+	res := run_command(Mod_Propose{id = "uidrop", manifest_toml = dg_toml("uidrop"), worker_js = "'edited'\n"}, DG_UI)
 	testing.expectf(t, res.ok, "the user's save: %s", res.error)
-	testing.expect_value(t, dg_lua(fx, "uidrop"), "return 'edited'\n")
+	testing.expect_value(t, dg_worker(fx, "uidrop"), "'edited'\n")
 	testing.expect_value(t, r.approved.ui_src, approved_ui)
-	testing.expect(t, !strings.contains(r.approved.ui_src, "Evil"), "evil.lua is not approved")
-	testing.expect(t, r.approved.hash != dg_disk_hash("uidrop"), "the folder (evil.lua included) is not the approved version")
+	testing.expect(t, !strings.contains(r.approved.ui_src, "Evil"), "evil.js is not approved")
+	testing.expect(t, r.approved.hash != dg_disk_hash("uidrop"), "the folder (evil.js included) is not the approved version")
 	run_command(Mod_Check{}, DG_UI)
-	testing.expect(t, r.drift, "evil.lua is still drift")
+	testing.expect(t, r.drift, "evil.js is still drift")
 	testing.expect(t, !running("uidrop"), "its UI still does not load")
 	dg_check(t)
 }
@@ -919,24 +919,24 @@ delegation_undo_after_a_ui_change_is_a_conflict :: proc(t: ^testing.T) {
 	fx, alloc := dg_fx(t, "uichg")
 	context.allocator = alloc
 	os.make_directory_all(fmt.tprintf("%s/mods/uichg/ui", fx.data))
-	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uichg/ui/panel.lua", fx.data), "return 1\n"))
-	dg_user_mod(t, "uichg", lua = "return 'base'\n")
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uichg/ui/panel.js", fx.data), "1\n"))
+	dg_user_mod(t, "uichg", worker = "'base'\n")
 	dg_grant(t, {"mod:uichg"})
-	res := dg_save("uichg", "return 1\n", dg_agent(501, 42))
+	res := dg_save("uichg", "1\n", dg_agent(501, 42))
 	testing.expectf(t, res.ok && strings.contains(res.data, `"applied":true`), "%s %s", res.error, res.data)
 	s := delegation_store()
 	g := s.data.groups[len(s.data.groups) - 1]
-	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uichg/ui/panel.lua", fx.data), "return 2\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uichg/ui/panel.js", fx.data), "2\n"))
 	u := run_command(Grant_Undo_Group{group = g.id}, DG_UI)
 	testing.expectf(t, u.ok && strings.contains(u.data, `"conflict":true`) && strings.contains(u.data, `"undone":false`), "%s %s", u.error, u.data)
-	testing.expect_value(t, dg_lua(fx, "uichg"), "return 1\n")
+	testing.expect_value(t, dg_worker(fx, "uichg"), "1\n")
 	gg, _ := dg_group(g.id)
 	testing.expect_value(t, gg.state, g.state)
 	dg_check(t)
 }
 
-// A mod of ui/ files alone: a grant to edit it does not let an agent give it a worker, of either
-// kind; the user decides. A group whose base has no worker while the folder has one (the store may
+// A mod of ui/ files alone: a grant to edit it does not let an agent give it a worker;
+// the user decides. A group whose base has no worker while the folder has one (the store may
 // hold one) is undone by taking the worker away, or not at all.
 @(test)
 delegation_first_worker_is_material_and_undone :: proc(t: ^testing.T) {
@@ -945,50 +945,46 @@ delegation_first_worker_is_material_and_undone :: proc(t: ^testing.T) {
 	s := delegation_store()
 	agent := dg_agent(501, 42)
 	WORKER :: "deck.log(1);\n"
-	for kind in ([]string{"js", "lua"}) {
-		id := fmt.tprintf("gain-%s", kind)
-		dir := fmt.tprintf("%s/mods/%s", fx.data, id)
-		os.make_directory_all(fmt.tprintf("%s/ui", dir))
-		testing.expect(t, tk_write(fmt.tprintf("%s/ui/main.js", dir), "export default 1;\n"))
-		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id)}, DG_UI).ok)
-		m := mod_host.mods[id]
-		base := strings.clone(m.approved.hash)
-		dg_grant(t, {fmt.tprintf("mod:%s", id)})
-		worker := fmt.tprintf("%s/%s", dir, kind == "js" ? MOD_WORKER_FILE : MOD_ENTRY_FILE)
+	id := "gain"
+	dir := fmt.tprintf("%s/mods/%s", fx.data, id)
+	os.make_directory_all(fmt.tprintf("%s/ui", dir))
+	testing.expect(t, tk_write(fmt.tprintf("%s/ui/main.js", dir), "export default 1;\n"))
+	testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id)}, DG_UI).ok)
+	m := mod_host.mods[id]
+	base := strings.clone(m.approved.hash)
+	dg_grant(t, {fmt.tprintf("mod:%s", id)})
+	worker := fmt.tprintf("%s/%s", dir, MOD_WORKER_FILE)
 
-		edit := Mod_Propose{id = id, manifest_toml = dg_toml(id, ver = "2.0"), base_hash = dg_disk_hash(id)}
-		if kind == "js" do edit.worker_js = WORKER
-		else do edit.init_lua = "return 1\n"
-		r := run_command(edit, agent)
-		testing.expectf(t, r.ok && strings.contains(r.data, `"decision":"ask_material"`) && strings.contains(r.data, `"applied":false`), "%s: %s %s", kind, r.error, r.data)
-		testing.expect(t, !os.exists(worker) && m.approved.hash == base && dg_disk_hash(id) == base, "nothing written")
+	edit := Mod_Propose{id = id, manifest_toml = dg_toml(id, ver = "2.0"), worker_js = WORKER, base_hash = dg_disk_hash(id)}
+	r := run_command(edit, agent)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"decision":"ask_material"`) && strings.contains(r.data, `"applied":false`), "%s %s", r.error, r.data)
+	testing.expect(t, !os.exists(worker) && m.approved.hash == base && dg_disk_hash(id) == base, "nothing written")
 
-		// an edit without one is still the agent's to make
-		r = run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id, ver = "2.0"), base_hash = base}, agent)
-		testing.expectf(t, r.ok && strings.contains(r.data, `"applied":true`), "%s: %s %s", kind, r.error, r.data)
-		group := &s.data.groups[len(s.data.groups) - 1]
+	// an edit without one is still the agent's to make
+	r = run_command(Mod_Propose{id = id, manifest_toml = dg_toml(id, ver = "2.0"), base_hash = base}, agent)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"applied":true`), "%s %s", r.error, r.data)
+	group := &s.data.groups[len(s.data.groups) - 1]
 
-		// that group, had the edit brought the worker
-		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = edit.manifest_toml, worker_js = edit.worker_js, init_lua = edit.init_lua}, DG_UI).ok)
-		with_worker := strings.clone(dg_disk_hash(id))
-		group.last_hash = with_worker
-		ledger_write_fail_hook = proc() -> bool {return true}
-		r = run_command(Grant_Undo_Group{group = group.id}, DG_UI)
-		ledger_write_fail_hook = nil
-		testing.expectf(t, !r.ok && dg_disk_hash(id) == with_worker, "%s: a failed undo puts the worker back: %s", kind, r.error)
-		r = run_command(Grant_Undo_Group{group = group.id}, DG_UI)
-		testing.expectf(t, r.ok && strings.contains(r.data, `"undone":true`), "%s: %s %s", kind, r.error, r.data)
-		testing.expect(t, !os.exists(worker) && !os.exists(fmt.tprintf("%s/%s", dir, MOD_WORKER_DIR)))
-		testing.expect(t, dg_disk_hash(id) == base && m.approved.hash == base, "exactly the base, approved")
-		digest, _, dok, dwhy := ledger_hash_path(dir)
-		testing.expectf(t, dok && strings.contains(run_command(Ledger_List{}, DG_UI).data, digest), "the ledger's hash is the folder's %s", dwhy)
-		run_command(Mod_Check{}, DG_UI)
-		testing.expect(t, !m.drift)
+	// that group, had the edit brought the worker
+	testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = edit.manifest_toml, worker_js = edit.worker_js}, DG_UI).ok)
+	with_worker := strings.clone(dg_disk_hash(id))
+	group.last_hash = with_worker
+	ledger_write_fail_hook = proc() -> bool {return true}
+	r = run_command(Grant_Undo_Group{group = group.id}, DG_UI)
+	ledger_write_fail_hook = nil
+	testing.expectf(t, !r.ok && dg_disk_hash(id) == with_worker, "%s: a failed undo puts the worker back: %s", r.error)
+	r = run_command(Grant_Undo_Group{group = group.id}, DG_UI)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"undone":true`), "%s %s", r.error, r.data)
+	testing.expect(t, !os.exists(worker) && !os.exists(fmt.tprintf("%s/%s", dir, MOD_WORKER_DIR)))
+	testing.expect(t, dg_disk_hash(id) == base && m.approved.hash == base, "exactly the base, approved")
+	digest, _, dok, dwhy := ledger_hash_path(dir)
+	testing.expectf(t, dok && strings.contains(run_command(Ledger_List{}, DG_UI).data, digest), "the ledger's hash is the folder's %s", dwhy)
+	run_command(Mod_Check{}, DG_UI)
+	testing.expect(t, !m.drift)
 
-		// and the undo itself can be reverted: the worker is back
-		r = run_command(Mod_Revert{id = id}, DG_UI)
-		testing.expectf(t, r.ok && strings.contains(r.data, `"reverted":true`) && dg_disk_hash(id) == with_worker, "%s: %s %s", kind, r.error, r.data)
-	}
+	// and the undo itself can be reverted: the worker is back
+	r = run_command(Mod_Revert{id = id}, DG_UI)
+	testing.expectf(t, r.ok && strings.contains(r.data, `"reverted":true`) && dg_disk_hash(id) == with_worker, "%s %s", r.error, r.data)
 	dg_check(t)
 }
 
@@ -1005,10 +1001,10 @@ delegation_store_bases_undo_save_and_strict :: proc(t: ^testing.T) {
 	fx, alloc := dg_fx(t, "bases")
 	context.allocator = alloc
 	s := delegation_store()
-	dg_user_mod(t, "m", lua = "return 'the-base-text'\n")
+	dg_user_mod(t, "m", worker = "'the-base-text'\n")
 	agent := dg_agent(501, 42)
 	dg_grant(t, {"mod:m"})
-	r := run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), init_lua = "return 1\n", base_hash = dg_disk_hash("m")}, agent)
+	r := run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), worker_js = "1\n", base_hash = dg_disk_hash("m")}, agent)
 	if !testing.expectf(t, strings.contains(r.data, `"applied":true`) && len(s.data.groups) == 1, "%s %s", r.error, r.data) do return
 	gid := s.data.groups[0].id
 	text, _ := os.read_entire_file(delegation_path(s), context.temp_allocator)
@@ -1016,7 +1012,7 @@ delegation_store_bases_undo_save_and_strict :: proc(t: ^testing.T) {
 	dir := fmt.tprintf("%s/grant-bases/%d", fx.data, gid)
 	st: posix.stat_t
 	testing.expect(t, posix.lstat(strings.clone_to_cstring(dir, context.temp_allocator), &st) == .OK && posix.S_ISDIR(st.st_mode) && st.st_mode & (posix.S_IRWXG | posix.S_IRWXO) == {}, "base dir 0700")
-	bf := fmt.tprintf("%s/%s", dir, MOD_ENTRY_FILE)
+	bf := fmt.tprintf("%s/%s", dir, GRANT_BASE_WORKER)
 	testing.expect(t, posix.lstat(strings.clone_to_cstring(bf, context.temp_allocator), &st) == .OK && posix.S_ISREG(st.st_mode) && st.st_mode & (posix.S_IRWXU | posix.S_IRWXG | posix.S_IRWXO) == {.IRUSR, .IWUSR}, "base file 0600")
 
 	// the undo's bookkeeping cannot be saved: nothing is restored, the group stays undoable
@@ -1026,20 +1022,20 @@ delegation_store_bases_undo_save_and_strict :: proc(t: ^testing.T) {
 	r = run_command(Grant_Undo_Group{group = gid}, DG_UI)
 	testing.expect(t, posix.chmod(data, {.IRUSR, .IWUSR, .IXUSR}) == .OK)
 	testing.expectf(t, !r.ok && !strings.contains(r.error, "unreadable"), "undo reported done though its record was not saved: %s %s", r.error, r.data)
-	testing.expect_value(t, dg_lua(fx, "m"), "return 1\n")
+	testing.expect_value(t, dg_worker(fx, "m"), "1\n")
 	grp, _ := dg_group(gid)
 	testing.expect(t, grp.state != .Undone)
 	r = run_command(Grant_Undo_Group{group = gid}, DG_UI)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"undone":true`), "%s %s", r.error, r.data)
-	testing.expect_value(t, dg_lua(fx, "m"), "return 'the-base-text'\n")
+	testing.expect_value(t, dg_worker(fx, "m"), "'the-base-text'\n")
 
 	// Strict after the migration
 	testing.expect(t, s.data.migrated)
 	state.settings.dial_mods = .Strict
-	r = run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), init_lua = "return 2\n", base_hash = dg_disk_hash("m")}, agent)
+	r = run_command(Mod_Propose{id = "m", manifest_toml = dg_toml("m"), worker_js = "2\n", base_hash = dg_disk_hash("m")}, agent)
 	state.settings.dial_mods = .Balanced
 	testing.expectf(t, r.ok && strings.contains(r.data, `"applied":false`) && strings.contains(r.data, `"decision":"propose"`), "Strict set later: %s %s", r.error, r.data)
-	testing.expect_value(t, dg_lua(fx, "m"), "return 'the-base-text'\n")
+	testing.expect_value(t, dg_worker(fx, "m"), "'the-base-text'\n")
 	dg_check(t)
 }
 

@@ -328,7 +328,7 @@ mod_reports_its_own_errors_without_display :: proc(t: ^testing.T) {
 	state.settings.dial_mods = .Free
 	for id in ([]string{"reader", "other"}) {
 		toml := fmt.tprintf("id = %q\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"read_state\"]\n", id)
-		r := run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "return 1\n"}, {kind = .UI})
+		r := run_command(Mod_Propose{id = id, manifest_toml = toml, worker_js = "1\n"}, {kind = .UI})
 		if !testing.expect(t, r.ok, r.error) do return
 	}
 	me := Caller{kind = .Mod, mod_id = "reader", mod_caps = {.Read_State}}

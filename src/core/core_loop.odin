@@ -77,9 +77,9 @@ core_tick_body :: proc() {
 	wt_window_tick() // a separate window's worktree switcher: its repository read here too (worktrees.odin)
 	app_boxes_tick() // an inspected app tab's boxes (app_tab_core.odin)
 	tab_host_tick() // the window's calls and requests past their deadline (tabhost_route.odin)
-	mod_host_tick() // supervised Lua mod hosts: reap crashes, expire mod_ui_prompt timeouts (mod_host.odin)
+	mod_host_tick() // supervised mod hosts: reap crashes, expire mod_ui_prompt timeouts (mod_host.odin)
 	services_tick() // services: exits, the holder's news, health, timers, logs (services_run.odin)
-	ui_supervisor_tick() // the headless UI host: deck.view deltas in, a browser's UI tree out; stopped when idle (ui_supervisor.odin)
+	view_stream_tick() // a view.subscribe client's deltas (view_stream.odin)
 	if doc_service_tick() { 	// documents: disk checks, recovery journal flushes (doc_service.odin)
 		state.version += 1
 		window_state_changed()
@@ -170,7 +170,7 @@ core_loop_wake :: proc() {
 	if core_loop.period != 0 do core_timer_set(CORE_TIMER_EVERY)
 }
 
-// A quit sokol would carry out from its next frame (it closes the window), while no frame has run
+// A quit that would be carried out from the next frame, while no frame has run
 // for QUIT_STALL_AFTER (minimised, App Nap): the window side closes the window itself. Never
 // inside a frame or a tick, nor once the quit went through (core_loop_stop).
 core_quit_stalled :: proc(now: time.Tick) -> bool {
@@ -221,7 +221,7 @@ Idle_Facts :: struct {
 }
 
 // What keeps the core now.
-// Live Lua mod hosts (mod_host.odin) are intentionally NOT counted here: they monitor the
+// Live mod hosts (mod_host.odin) are intentionally NOT counted here: they monitor the
 // keepalive pipe and exit cleanly when the core idles out after CORE_IDLE_EXIT (10 minutes).
 core_idle_facts :: proc() -> (f: Idle_Facts) {
 	f.window = window_attached()

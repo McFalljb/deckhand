@@ -3,13 +3,12 @@
 # compiler enforces the boundary"). Odin already refuses a core file that uses a window name (no
 # import cycles, `package main` can't be imported); this catches what it can't. Fails if a file
 # in src/core/ or src/holder/, or in the pure packages they import (src/fsio, src/ghostty, src/zstd,
-# src/sqlite, src/syntax, src/jsonguard, src/parsers, src/transcript, src/trust, src/corewire, src/updatesig, src/holderwire,
-# src/uiir), tests too, and src/uilua (the Lua UI runtime, which the core never imports):
+# src/sqlite, src/syntax, src/jsonguard, src/parsers, src/transcript, src/trust, src/corewire, src/updatesig, src/holderwire),
+# tests too:
 #   - imports anything but base:*, core:* (not core:sys/darwin/Foundation, the Obj-C bindings),
 #     and the pure packages beside it: the core ../fsio, ../ghostty, ../syntax, ../zstd, ../sqlite, ../holderwire, ../updatesig,
-#     ../jsonguard, ../parsers, ../transcript, ../trust, ../corewire, ../uiir; the holder ../holderwire, ../trust and
-#     ../jsonguard; holderwire and uiir ../jsonguard; uilua ../uiir, ../jsonguard and ../lua_sandbox;
-#     transcript ../fsio, ../zstd and ../jsonguard; the others none;
+#     ../jsonguard, ../parsers, ../transcript, ../trust, ../corewire; the holder ../holderwire, ../trust and
+#     ../jsonguard; holderwire ../jsonguard; transcript ../fsio, ../zstd and ../jsonguard; the others none;
 #   - has a foreign import other than system: libraries (so no build/dh_*.a, the Obj-C shims;
 #     ghostty may link its vendored vendor/libghostty-vt, zstd the decoder scripts/build-zstd.sh
 #     builds from vendor/zstd, build/zstd/libzstddec.a, sqlite SQLite scripts/build-sqlite.sh builds
@@ -89,7 +88,7 @@ out=$(
   check_dir src/syntax "" "../../build/ts.a"
   check_dir src/fsio ""
   check_dir src/transcript "../fsio ../zstd ../jsonguard"
-  check_dir src/core "../fsio ../syntax ../ghostty ../zstd ../sqlite ../holderwire ../updatesig ../jsonguard ../parsers ../transcript ../trust ../corewire ../uiir"
+  check_dir src/core "../fsio ../syntax ../ghostty ../zstd ../sqlite ../holderwire ../updatesig ../jsonguard ../parsers ../transcript ../trust ../corewire"
   check_dir src/holder "../holderwire ../trust ../jsonguard"
   check_dir src/ghostty "" "../../vendor/libghostty-vt/*"
   check_dir src/zstd "" "../../build/zstd/libzstddec.a"
@@ -100,10 +99,6 @@ out=$(
   check_dir src/corewire ""
   check_dir src/updatesig ""
   check_dir src/holderwire "../jsonguard"
-  check_dir src/uiir "../jsonguard"
-  # the Lua UI runtime (the window's local VM and deckhand-ui-host): never the core, never window
-  # code; the core reaches it only over deckhand-ui-host's pipes (src/core/ui_supervisor.odin)
-  check_dir src/uilua "../uiir ../jsonguard ../lua_sandbox"
   # deckhand-core-serve's headless main: the core and the holder only (its Obj-C shim is allowed)
   check_dir src/coremain "../core ../holder"
 )

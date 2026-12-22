@@ -4,8 +4,7 @@ package core
 // and UI prompt bridge (#191 items 5, 7, 8).
 //
 // A mod is <data_dir>/mods/<mod_id>/: mod.toml, an optional headless worker (worker/main.js, run by
-// deckhand-mod-host in src/js_sandbox) and optional window UI (ui/**/*.js). Until Lua goes, a mod may
-// have init.lua instead of a worker, and ui/**/*.lua; never both workers.
+// deckhand-mod-host in src/js_sandbox) and optional window UI (ui/**/*.js).
 //
 // Security boundaries:
 // - Directory opens use
@@ -53,7 +52,6 @@ import "../parsers"
 MOD_MANIFEST_FILE :: "mod.toml"
 MOD_WORKER_DIR :: "worker"
 MOD_WORKER_FILE :: "worker/main.js"
-MOD_ENTRY_FILE :: "init.lua" // LEGACY-LUA (W5-B: delete)
 MOD_STATE_FILE :: "mod-state.json"
 MOD_STATE_MAX :: 1024 * 1024
 MOD_MANIFEST_MAX :: 64 * 1024
@@ -190,7 +188,6 @@ Mod_Reload :: struct {
 Mod_Propose :: struct {
 	id:            string,
 	manifest_toml: string `cmd:"red=bytes"`,
-	init_lua:      string `cmd:"omit,red=bytes"`, // LEGACY-LUA (W5-B: delete)
 	worker_js:     string `cmd:"omit,red=bytes"`, // worker/main.js; neither: the mod has only a manifest and ui/
 	why:           string `cmd:"omit,red=bytes"`,
 	base_hash:     string `cmd:"omit"`, // the revision (mod_list's hash) the edit was made from: a granted write needs it to still be on disk
@@ -244,10 +241,9 @@ Restart_Without_Mods :: struct {}
 Mod_Snapshot :: struct {
 	manifest: Mod_Manifest,
 	toml_src: string,
-	lua_src:  string, // LEGACY-LUA (W5-B: delete): init.lua
 	js_src:   string, // worker/main.js; "" when it has none
 	ui_src:   string, // the mod's ui/ files (mod_ui_read's blob; "" none): the approval covers them too
-	hash:     string, // 64-hex SHA-256 of "deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua (|| "\x00worker\x00" || len(js) || ":" || js) (|| "\x00ui\x00" || ui_src), each only when it has any
+	hash:     string, // 64-hex SHA-256 of "deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x000:" (|| "\x00worker\x00" || len(js) || ":" || js) (|| "\x00ui\x00" || ui_src), each only when it has any
 }
 
 Mod_Hold :: enum u8 {
@@ -278,7 +274,6 @@ Mod_Record :: struct {
 	history:            [dynamic]string, // bounded ring up to MOD_HISTORY_CAP
 	has_prev_backup:    bool,
 	prev_manifest_toml: string,
-	prev_init_lua:      string,
 	prev_worker_js:     string,
 	host_pid:           i32,
 	host_mode:          Mod_Host_Mode,
@@ -383,7 +378,7 @@ mod_should_run :: proc(r: ^Mod_Record) -> bool {
 	return r.hold == .None && r.has_approved && r.approved.manifest.enabled && mods_active()
 }
 
-// An approved mod's UI files as the window's UI bridge loads them (ui_host_bridge.odin).
+// An approved mod's UI files as the window loads them.
 Mod_UI :: struct {
 	id:    string,
 	caps:  Mod_Caps, // its approved capabilities: what its UI's dispatches may ask for
@@ -391,12 +386,11 @@ Mod_UI :: struct {
 	hash:  string, // the approved snapshot's hash (mod_snapshot_hash) the folder on disk matched
 }
 
-// The running mods' UI files (temp; all: the .js ones too, for the window's bundle; else only what the
-// Lua UI hosts load), read again on every call: a mod is in it only while it
+// The running mods' UI files (temp), read again on every call: a mod is in it only while it
 // runs (approved, enabled, not held, mods on), has not drifted, and its folder on disk now (ui/
 // included) hashes to exactly what the user approved; its files are then the approved bytes. A
 // ui/ file dropped or edited after the approval leaves the mod out until a new version is approved.
-mods_running_ui :: proc(all := false) -> []Mod_UI {
+mods_running_ui :: proc() -> []Mod_UI {
 	out := make([dynamic]Mod_UI, context.temp_allocator)
 	if !mod_host.init do return out[:]
 	root := mod_mods_dir(context.temp_allocator)
@@ -410,11 +404,6 @@ mods_running_ui :: proc(all := false) -> []Mod_UI {
 		if !ok || disk.hash != r.approved.hash do continue
 		files, fok := mod_ui_files(r.approved.ui_src)
 		if !fok do continue
-		if !all { // LEGACY-LUA (W5-B: delete)
-			lua := make([dynamic][2]string, context.temp_allocator)
-			for f in files do if strings.has_suffix(f[0], ".lua") do append(&lua, f)
-			files = lua[:]
-		}
 		append(&out, Mod_UI{id = id, caps = r.approved.manifest.capabilities, files = files, hash = r.approved.hash})
 	}
 	return out[:]
@@ -461,7 +450,7 @@ mods_ui_bundle_stamp :: proc() -> u64 {
 mods_ui_bundle_json :: proc() -> string {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"type":"mods.ui_bundle","mods":[`, PROTOCOL_VERSION)
-	for m, i in mods_running_ui(all = true) {
+	for m, i in mods_running_ui() {
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"id":`)
 		json_quote(&b, m.id)
@@ -687,13 +676,13 @@ mod_host_state_check :: proc() -> string {
 				if err := mod_manifest_check(r.approved.manifest); err != "" do return err
 				if r.approved.manifest.id != r.id do return "approved manifest id mismatch"
 				if !mod_hex64_ok(r.approved.hash) do return "approved hash not 64-hex"
-				if r.approved.hash != mod_snapshot_hash(r.approved.toml_src, r.approved.lua_src, context.temp_allocator, r.approved.ui_src, r.approved.js_src) do return "approved hash digest mismatch"
+				if r.approved.hash != mod_snapshot_hash(r.approved.toml_src, r.approved.js_src, r.approved.ui_src) do return "approved hash digest mismatch"
 			}
 			if r.has_candidate {
 				if err := mod_manifest_check(r.candidate.manifest); err != "" do return err
 				if r.candidate.manifest.id != r.id do return "candidate manifest id mismatch"
 				if !mod_hex64_ok(r.candidate.hash) do return "candidate hash not 64-hex"
-				if r.candidate.hash != mod_snapshot_hash(r.candidate.toml_src, r.candidate.lua_src, context.temp_allocator, r.candidate.ui_src, r.candidate.js_src) do return "candidate hash digest mismatch"
+				if r.candidate.hash != mod_snapshot_hash(r.candidate.toml_src, r.candidate.js_src, r.candidate.ui_src) do return "candidate hash digest mismatch"
 				if r.has_approved && r.candidate.hash == r.approved.hash do return "candidate duplicates approved snapshot"
 			}
 			st := mod_status(r)
@@ -870,7 +859,6 @@ mod_snapshot_free :: proc(s: ^Mod_Snapshot) {
 	a := runtime.heap_allocator()
 	mod_manifest_free(&s.manifest)
 	delete(s.toml_src, a)
-	delete(s.lua_src, a)
 	delete(s.js_src, a)
 	delete(s.ui_src, a)
 	delete(s.hash, a)
@@ -903,7 +891,6 @@ mod_record_free :: proc(r: ^Mod_Record) {
 	for h in r.history do delete(h, a)
 	delete(r.history)
 	delete(r.prev_manifest_toml, a)
-	delete(r.prev_init_lua, a)
 	delete(r.prev_worker_js, a)
 	free(r, a)
 }
@@ -1370,11 +1357,11 @@ MOD_UI_FILES_MAX :: 256
 MOD_UI_TOTAL_MAX :: 4 * 1024 * 1024
 MOD_UI_DEPTH_MAX :: 6
 
-// A mod's UI files (its ui/ folder: the window's UI bridge loads them, ui_host_bridge.odin) as
-// the one blob its approval hash covers: every .js and .lua file under ui/ (folders to MOD_UI_DEPTH_MAX,
+// A mod's UI files (its ui/ folder: the window loads them) as
+// the one blob its approval hash covers: every .js file under ui/ (folders to MOD_UI_DEPTH_MAX,
 // dot names skipped), sorted by path, each "<len(path)>:<path><len(body)>:<body>". No ui/ folder:
 // "" (the hash a mod without UI files always had). Every open is O_NOFOLLOW from the mod's own
-// folder fd down: a link anywhere under ui/ is refused, as package_load.odin refuses it.
+// folder fd down: a link anywhere under ui/ is refused.
 @(private = "file")
 mod_ui_read :: proc(dir_fd: posix.FD, allocator := context.temp_allocator) -> (blob: string, ok: bool, err: string) {
 	fd := posix.openat(dir_fd, MOD_UI_DIR, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
@@ -1396,7 +1383,7 @@ mod_ui_read :: proc(dir_fd: posix.FD, allocator := context.temp_allocator) -> (b
 	return strings.to_string(b), true, ""
 }
 
-// The .js and .lua files under the folder fd (taken: closed here), named rel/<name>, into files (temp).
+// The .js files under the folder fd (taken: closed here), named rel/<name>, into files (temp).
 @(private = "file")
 mod_ui_walk :: proc(fd: posix.FD, rel: string, depth: int, files: ^[dynamic][2]string, total: ^int) -> string {
 	d := posix.fdopendir(fd)
@@ -1427,7 +1414,7 @@ mod_ui_walk :: proc(fd: posix.FD, rel: string, depth: int, files: ^[dynamic][2]s
 			sub := posix.openat(fd, cn, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 			if sub < 0 do return fmt.tprintf("cannot open %s", child)
 			if err := mod_ui_walk(sub, child, depth + 1, files, total); err != "" do return err
-		case posix.S_ISREG(st.st_mode) && (strings.has_suffix(n, ".js") || strings.has_suffix(n, ".lua")):
+		case posix.S_ISREG(st.st_mode) && strings.has_suffix(n, ".js"):
 			body, ok, err := mod_read_file_in_dir(fd, n, MOD_SCRIPT_MAX)
 			if !ok do return fmt.tprintf("%s: %s", child, err)
 			if strings.index_byte(body, 0) >= 0 || !utf8.valid_string(body) do return fmt.tprintf("%s: not UTF-8 text", child)
@@ -1528,19 +1515,12 @@ mod_validate_source :: proc(name, src: string) -> string {
 	return ""
 }
 
-mod_validate_lua_source :: proc(src: string) -> string {
-	if why := mod_validate_source(MOD_ENTRY_FILE, src); why != "" do return why
-	if len(src) >= 4 && src[0] == 0x1b && src[1] == 'L' && src[2] == 'u' && src[3] == 'a' {
-		return "binary Lua bytecode is refused"
-	}
-	return ""
-}
-
 // Computes the 64-hex SHA-256 content hash of a mod snapshot:
-// SHA-256("deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua
+// SHA-256("deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x000:"
 //         [|| "\x00worker\x00" || len(js) || ":" || js, only when it has worker/main.js]
 //         [|| "\x00ui\x00" || ui, only when the mod has ui/ files: a mod without any hashes as before])
-mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_allocator, ui_src := "", js_src := "") -> string {
+// "\x000:" is v1's slot for a source no mod has now, kept empty: the hashes users approved still hold.
+mod_snapshot_hash :: proc(toml_src, js_src: string, ui_src := "", allocator := context.temp_allocator) -> string {
 	ctx: hash.Context
 	hash.init(&ctx, .SHA256)
 	hdr := "deckhand-mod-v1\x00"
@@ -1548,11 +1528,8 @@ mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_a
 	tlen := fmt.tprintf("%d:", len(toml_src))
 	hash.update(&ctx, transmute([]u8)tlen)
 	hash.update(&ctx, transmute([]u8)toml_src)
-	nul := [1]u8{0}
-	hash.update(&ctx, nul[:])
-	llen := fmt.tprintf("%d:", len(lua_src))
-	hash.update(&ctx, transmute([]u8)llen)
-	hash.update(&ctx, transmute([]u8)lua_src)
+	empty := "\x000:"
+	hash.update(&ctx, transmute([]u8)empty)
 	if js_src != "" {
 		worker_tag := fmt.tprintf("\x00worker\x00%d:", len(js_src))
 		hash.update(&ctx, transmute([]u8)worker_tag)
@@ -1571,18 +1548,14 @@ mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_a
 // Validates and constructs an immutable Mod_Snapshot from raw bytes.
 // ui_src: the mod's ui/ files (mod_ui_read's blob; a proposal's bytes carry none: its caller
 // passes the approved ones, or for a mod with no approved version the ones on disk).
-mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: bool, a: runtime.Allocator, ui_src := "", js_src := "") -> (snap: Mod_Snapshot, ok: bool, err: string) {
+mod_snapshot_from_bytes :: proc(id, toml_src, js_src: string, check_syntax: bool, a: runtime.Allocator, ui_src := "") -> (snap: Mod_Snapshot, ok: bool, err: string) {
 	if !mod_id_ok(id) do return {}, false, "invalid mod_id"
-	if js_src != "" && lua_src != "" do return {}, false, "a mod has worker/main.js or init.lua, not both"
 	if js_src != "" {
 		if why := mod_validate_source(MOD_WORKER_FILE, js_src); why != "" do return {}, false, why
 	}
-	if lua_src != "" {
-		if lerr := mod_validate_lua_source(lua_src); lerr != "" do return {}, false, lerr
-	}
 	m, mok, merr := mod_manifest_parse(toml_src, expected_id = id, allocator = context.temp_allocator)
 	if !mok do return {}, false, merr
-	if js_src == "" && lua_src == "" && ui_src == "" && len(m.panes) == 0 {
+	if js_src == "" && ui_src == "" && len(m.panes) == 0 {
 		return {}, false, "this mod does nothing: it has no worker/main.js, no ui/ files and no [[panes]]"
 	}
 	ui_files, _ := mod_ui_files(ui_src)
@@ -1591,18 +1564,15 @@ mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: boo
 		for f in ui_files do if f[0] == p.entry[len("ui/"):] do found = true
 		if !found do return {}, false, fmt.tprintf("[[panes]] %s: %s is not in the mod's folder", p.id, p.entry)
 	}
-	if check_syntax && (js_src != "" || lua_src != "") {
-		if sok, serr := mod_check_syntax_bytes(js_src != "" ? js_src : lua_src, js_src != ""); !sok {
-			return {}, false, serr
-		}
+	if check_syntax && js_src != "" {
+		if sok, serr := mod_check_syntax_bytes(js_src); !sok do return {}, false, serr
 	}
 	snap = Mod_Snapshot{
 		manifest = mod_manifest_clone(m, a),
 		toml_src = strings.clone(toml_src, a),
-		lua_src  = strings.clone(lua_src, a),
 		js_src   = strings.clone(js_src, a),
 		ui_src   = strings.clone(ui_src, a),
-		hash     = mod_snapshot_hash(toml_src, lua_src, a, ui_src, js_src),
+		hash     = mod_snapshot_hash(toml_src, js_src, ui_src, a),
 	}
 	return snap, true, ""
 }
@@ -1625,7 +1595,7 @@ mod_ui_on_disk :: proc(id: string) -> (blob: string, err: string) {
 // have; an empty worker file is an error, not a mod without one.
 @(private = "file")
 Mod_Disk :: struct {
-	toml, lua, js, ui: string,
+	toml, js, ui: string,
 }
 
 @(private = "file")
@@ -1636,10 +1606,6 @@ mod_disk_read :: proc(dir_fd: posix.FD) -> (d: Mod_Disk, err: string) {
 	}
 	ok: bool
 	if d.toml, ok, err = mod_read_file_in_dir(dir_fd, MOD_MANIFEST_FILE, MOD_MANIFEST_MAX); !ok do return
-	if exists(dir_fd, MOD_ENTRY_FILE) {
-		if d.lua, ok, err = mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX); !ok do return
-		if d.lua == "" do return d, "init.lua is empty"
-	}
 	if exists(dir_fd, MOD_WORKER_DIR) {
 		wfd := posix.openat(dir_fd, MOD_WORKER_DIR, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 		if wfd < 0 do return d, "worker is not a folder"
@@ -1660,7 +1626,7 @@ mod_snapshot_read :: proc(root, id: string, check_syntax: bool, a: runtime.Alloc
 	defer posix.close(dir_fd)
 	d, rerr := mod_disk_read(dir_fd)
 	if rerr != "" do return {}, "", false, rerr
-	s, sok, serr := mod_snapshot_from_bytes(id, d.toml, d.lua, check_syntax, a, d.ui, d.js)
+	s, sok, serr := mod_snapshot_from_bytes(id, d.toml, d.js, check_syntax, a, d.ui)
 	if !sok do return {}, "", false, serr
 
 	return s, strings.clone(cdir, a), true, ""
@@ -1691,11 +1657,11 @@ mod_host_bin_find :: proc(allocator := context.temp_allocator) -> string {
 	return ""
 }
 
-// Validates a worker's syntax using `deckhand-mod-host --check -` (init.lua's: with --lua) reading from an unlinked 0600 fd
+// Validates a worker's syntax using `deckhand-mod-host --check -` reading from an unlinked 0600 fd
 // on stdin without executing handlers. Returns (true, "") when valid or when host binary is
 // unavailable in policy-only unit tests.
 @(private = "file")
-mod_check_syntax_bytes :: proc(src: string, js: bool) -> (ok: bool, err: string) {
+mod_check_syntax_bytes :: proc(src: string) -> (ok: bool, err: string) {
 	if mod_host.no_spawn && mod_host.bin_override == "" do return true, ""
 	bin := mod_host_bin_find(context.temp_allocator)
 	if bin == "" do return true, ""
@@ -1714,7 +1680,7 @@ mod_check_syntax_bytes :: proc(src: string, js: bool) -> (ok: bool, err: string)
 
 	// Pre-allocate ALL argv strings BEFORE fork() for async-signal safety.
 	cbin := strings.clone_to_cstring(bin, context.temp_allocator)
-	argv := [5]cstring{cbin, "--check", "-", js ? nil : "--lua", nil}
+	argv := [4]cstring{cbin, "--check", "-", nil}
 
 	pid := posix.fork()
 	if pid < 0 {
@@ -1762,7 +1728,7 @@ mod_check_syntax_bytes :: proc(src: string, js: bool) -> (ok: bool, err: string)
 		return true, ""
 	}
 	msg := strings.trim_space(string(buf[:got]))
-	if msg == "" do msg = js ? "syntax error in worker/main.js" : "Lua syntax error in init.lua"
+	if msg == "" do msg = "syntax error in worker/main.js"
 	return false, mod_sanitize_label(msg, 240, context.temp_allocator)
 }
 
@@ -1782,19 +1748,16 @@ mod_host_build_config_json :: proc(sock_path: string, keepalive_fd: posix.FD, mo
 		strings.write_string(&b, `{"id":`)
 		json_quote(&b, r.id)
 		strings.write_string(&b, `,"source":`)
-		json_quote(&b, r.approved.js_src != "" ? r.approved.js_src : r.approved.lua_src)
+		json_quote(&b, r.approved.js_src)
 		strings.write_string(&b, `,"token":`)
 		json_quote(&b, tok)
 		strings.write_string(&b, `,"caps":`)
 		strings.write_string(&b, mod_caps_json(caps, context.temp_allocator))
-		if r.approved.js_src != "" {
-			strings.write_string(&b, `,"lang":"js"`)
-			for e, k in r.approved.manifest.events {
-				strings.write_string(&b, k == 0 ? `,"events":[` : ",")
-				json_quote(&b, e)
-			}
-			if len(r.approved.manifest.events) > 0 do strings.write_byte(&b, ']')
+		for e, k in r.approved.manifest.events {
+			strings.write_string(&b, k == 0 ? `,"events":[` : ",")
+			json_quote(&b, e)
 		}
+		if len(r.approved.manifest.events) > 0 do strings.write_byte(&b, ']')
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}")
@@ -1895,7 +1858,7 @@ mod_host_reconcile :: proc() {
 	shared_mods := make([dynamic]^Mod_Record, 0, 4, context.temp_allocator)
 	isolated_mods := make([dynamic]^Mod_Record, 0, 4, context.temp_allocator)
 	for _, r in mod_host.mods {
-		if !mod_should_run(r) || (r.approved.js_src == "" && r.approved.lua_src == "") do continue
+		if !mod_should_run(r) || r.approved.js_src == "" do continue
 		r.host_mode = mod_host_mode_for_caps(r.approved.manifest.capabilities)
 		if r.host_mode == .Shared_Display {
 			append(&shared_mods, r)
@@ -3088,7 +3051,7 @@ apply_mod_check :: proc(c: Mod_Check) -> (Result, bool) {
 			r.drift = true
 			continue
 		}
-		disk_hash := mod_snapshot_hash(d.toml, d.lua, context.temp_allocator, d.ui, d.js)
+		disk_hash := mod_snapshot_hash(d.toml, d.js, d.ui)
 		r.drift = disk_hash != r.approved.hash
 	}
 	return res, ch
@@ -3164,14 +3127,7 @@ apply_mod_reload :: proc(c: Mod_Reload) -> (Result, bool) {
 // The files a proposal, a granted edit or a revert writes: mod.toml, and the worker it has, if any.
 @(private = "file")
 Mod_Files :: struct {
-	toml, lua, js: string,
-}
-
-@(private = "file")
-mod_files_worker :: proc(f: Mod_Files) -> (name, body: string) {
-	if f.js != "" do return MOD_WORKER_FILE, f.js
-	if f.lua != "" do return MOD_ENTRY_FILE, f.lua
-	return "", ""
+	toml, js: string,
 }
 
 // Project exactly the installed files into the ordinary directory
@@ -3180,12 +3136,12 @@ mod_files_worker :: proc(f: Mod_Files) -> (name, body: string) {
 mod_plan_install :: proc(d: ^Ledger_Data, item: Ledger_Record_Item, new: Mod_Files) -> (Ledger_Record_Plan, string) {
 	files := make(map[string]string, 2, context.temp_allocator)
 	files[MOD_MANIFEST_FILE] = new.toml
-	if name, body := mod_files_worker(new); name != "" do files[name] = body
+	if new.js != "" do files[MOD_WORKER_FILE] = new.js
 	return ledger_plan_records(d, []Ledger_Record_Item{item}, nil, nil, files)
 }
 
 // Writes new over the mod's folder and publishes plan, or puts everything back. It never removes a
-// file, so a mod keeps the kind of worker it has: another kind is the user's to change on disk.
+// file, so a mod keeps the worker it has: taking it away is the user's to do on disk.
 @(private = "file")
 mod_install_files :: proc(plan: Ledger_Record_Plan, id: string, new: Mod_Files, local: bool, expect_hash := "") -> (old: Mod_Files, had_prev: bool, err: string) {
 	root := mod_mods_dir()
@@ -3196,18 +3152,15 @@ mod_install_files :: proc(plan: Ledger_Record_Plan, id: string, new: Mod_Files, 
 	if !ok do return {}, false, why
 	defer posix.close(fd)
 	if canon != plan.entries[0].path do return {}, false, "mod directory changed"
-	worker, worker_body := mod_files_worker(new)
-	for name in ([]string{MOD_WORKER_FILE, MOD_ENTRY_FILE}) {
-		if name != worker && os.exists(fmt.tprintf("%s/%s", canon, name)) do return {}, false, fmt.tprintf("this mod has %s: a proposal cannot replace it with %s; remove it from the mod's folder first, or propose another mod id", name, worker == "" ? "no worker" : worker)
-	}
+	if new.js == "" && os.exists(fmt.tprintf("%s/%s", canon, MOD_WORKER_FILE)) do return {}, false, fmt.tprintf("this mod has %s: a proposal cannot replace it with no worker; remove it from the mod's folder first, or propose another mod id", MOD_WORKER_FILE)
 	made_worker_dir := false
-	if worker == MOD_WORKER_FILE {
+	if new.js != "" {
 		made_worker_dir = posix.mkdirat(fd, MOD_WORKER_DIR, {.IRUSR, .IWUSR, .IXUSR}) == .OK
 		if !made_worker_dir && posix.errno() != .EEXIST do return {}, false, "cannot create the worker folder"
 	}
 	defer if err != "" && made_worker_dir do posix.unlinkat(fd, MOD_WORKER_DIR, {.REMOVEDIR}) // empty again: rolled back
-	names := [2]string{MOD_MANIFEST_FILE, worker}
-	count := worker == "" ? 1 : 2
+	names := [2]string{MOD_MANIFEST_FILE, MOD_WORKER_FILE}
+	count := new.js == "" ? 1 : 2
 	original, installed: [2]Ledger_Target
 	previous: [2]string
 	for name, i in names[:count] {
@@ -3219,19 +3172,19 @@ mod_install_files :: proc(plan: Ledger_Record_Plan, id: string, new: Mod_Files, 
 		previous[i] = r.text
 		if ledger_payload_hash(LEDGER_FILE_DOMAIN, previous[i], context.temp_allocator) != original[i].digest do return {}, false, "mod changed on disk"
 	}
-	old = {toml = previous[0], js = worker == MOD_WORKER_FILE ? previous[1] : "", lua = worker == MOD_ENTRY_FILE ? previous[1] : ""}
+	old = {toml = previous[0], js = previous[1]}
 	// expect_hash: the revision checked before (a granted write, an undo): still the one replaced
 	if expect_hash != "" {
 		ui_body, uok, uerr := mod_ui_read(fd)
 		if !uok do return {}, false, uerr
-		if mod_snapshot_hash(old.toml, old.lua, ui_src = ui_body, js_src = old.js) != expect_hash do return {}, false, "mod changed on disk"
+		if mod_snapshot_hash(old.toml, old.js, ui_body) != expect_hash do return {}, false, "mod changed on disk"
 	}
 	if !local && original[0].digest != "missing" {
 		if m, valid, _ := mod_manifest_parse(previous[0], expected_id = id, allocator = context.temp_allocator); valid && m.created_by == "user" {
 			return {}, false, "cannot overwrite user-owned mod; propose a separate mod id instead"
 		}
 	}
-	bodies := [2]string{new.toml, worker_body}
+	bodies := [2]string{new.toml, new.js}
 	for body, i in bodies[:count] {
 		installed[i], why = ledger_install(original[i], body)
 		if why != "" do break
@@ -3266,7 +3219,7 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 		ui_src, uerr = mod_ui_on_disk(c.id)
 		if uerr != "" do return fail(uerr), false
 	}
-	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.init_lua, check_syntax = true, a = a, ui_src = ui_src, js_src = c.worker_js)
+	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.worker_js, check_syntax = true, a = a, ui_src = ui_src)
 	// Agents / non-local callers never take over a user-owned mod: an edit keeps created_by =
 	// "user" and goes through the user's agent access (delegation.odin), else it is a preview.
 	user_owned := has_existing && !is_local_user && mod_user_owned(existing)
@@ -3333,7 +3286,7 @@ mod_user_owned :: proc(r: ^Mod_Record) -> bool {
 // drop_worker: snap has no worker and the folder's goes too (an undo to before there was one).
 @(private = "file")
 mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, active, local: bool, expect_hash := "", drop_worker := false) -> (r: ^Mod_Record, err: string) {
-	assert(!drop_worker || snap.js_src == "" && snap.lua_src == "" && expect_hash != "")
+	assert(!drop_worker || snap.js_src == "" && expect_hash != "")
 	snap := snap
 	root := mod_mods_dir(context.temp_allocator)
 	if root == "" {
@@ -3341,7 +3294,7 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 		return nil, "no mods directory"
 	}
 	a := runtime.heap_allocator()
-	new := Mod_Files{toml = snap.toml_src, lua = snap.lua_src, js = snap.js_src}
+	new := Mod_Files{toml = snap.toml_src, js = snap.js_src}
 	prev: Mod_Files
 	canon_dir: string
 	had_prev := false
@@ -3353,7 +3306,7 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 			return nil, aerr
 		}
 		expect := expect_hash
-		dropped: Mod_Files
+		dropped: string
 		if drop_worker {
 			dropped, expect, aerr = mod_worker_drop(root, id, expect_hash)
 			if aerr != "" {
@@ -3379,7 +3332,7 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 			mod_snapshot_free(&snap)
 			return nil, ierr
 		}
-		if drop_worker do prev.js, prev.lua = dropped.js, dropped.lua
+		if drop_worker do prev.js = dropped
 	}
 
 	r = mod_record_get_or_create(id)
@@ -3388,7 +3341,7 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 	delete(r.disk_error, a)
 	r.disk_error = ""
 	// kept only while a revert can write it back: a mod that just got its first worker has none
-	if had_prev || r.has_prev_backup && ((r.prev_worker_js != "") != (new.js != "") || (r.prev_init_lua != "") != (new.lua != "")) do mod_backup_set(r, prev, had_prev)
+	if had_prev || r.has_prev_backup && (r.prev_worker_js != "") != (new.js != "") do mod_backup_set(r, prev, had_prev)
 	if ook, oerr := mod_offer(r, snap, origin, who, why, record_ledger = false); !ook do return nil, oerr
 	if mod_should_run(r) do mod_host_reconcile()
 	return r, ""
@@ -3397,36 +3350,34 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 // Removes the worker of the mod whose folder is still expect_hash, and its worker/ folder when that
 // is then empty. dropped: what it was; rest: the folder's hash without it.
 @(private = "file")
-mod_worker_drop :: proc(root, id, expect_hash: string) -> (dropped: Mod_Files, rest, err: string) {
+mod_worker_drop :: proc(root, id, expect_hash: string) -> (dropped, rest, err: string) {
 	disk, dir, ok, derr := mod_snapshot_read(root, id, false, context.temp_allocator)
-	if !ok do return {}, "", derr
-	if disk.hash != expect_hash do return {}, "", "mod changed on disk"
-	dropped = {js = disk.js_src, lua = disk.lua_src}
-	name, body := mod_files_worker(dropped)
-	if name == "" do return {}, "", "this mod has no worker"
-	path := fmt.tprintf("%s/%s", dir, name)
+	if !ok do return "", "", derr
+	if disk.hash != expect_hash do return "", "", "mod changed on disk"
+	dropped = disk.js_src
+	if dropped == "" do return "", "", "this mod has no worker"
+	path := fmt.tprintf("%s/%s", dir, MOD_WORKER_FILE)
 	t: Ledger_Target
-	if t, err = ledger_capture_target(path); err != "" do return {}, "", err
-	if t.digest != ledger_payload_hash(LEDGER_FILE_DOMAIN, body, context.temp_allocator) do return {}, "", "mod changed on disk"
+	if t, err = ledger_capture_target(path); err != "" do return "", "", err
+	if t.digest != ledger_payload_hash(LEDGER_FILE_DOMAIN, dropped, context.temp_allocator) do return "", "", "mod changed on disk"
 	if err = ledger_rollback(t, {path = t.path, parent = t.parent, digest = "missing"}, ""); err != "" {
 		_ = mod_worker_put_back(root, id, dropped) // removed, but not confirmed; else it is still there
-		return {}, "", err
+		return "", "", err
 	}
-	if name == MOD_WORKER_FILE do posix.rmdir(strings.clone_to_cstring(fmt.tprintf("%s/%s", dir, MOD_WORKER_DIR), context.temp_allocator)) // kept when it holds more
-	return dropped, mod_snapshot_hash(disk.toml_src, "", ui_src = disk.ui_src), ""
+	posix.rmdir(strings.clone_to_cstring(fmt.tprintf("%s/%s", dir, MOD_WORKER_DIR), context.temp_allocator)) // kept when it holds more
+	return dropped, mod_snapshot_hash(disk.toml_src, "", disk.ui_src), ""
 }
 
 @(private = "file")
-mod_worker_put_back :: proc(root, id: string, dropped: Mod_Files) -> string {
+mod_worker_put_back :: proc(root, id, dropped: string) -> string {
 	fd, dir, ok, why := mod_open_dir_checked(root, id)
 	if !ok do return why
 	defer posix.close(fd)
-	name, body := mod_files_worker(dropped)
-	if name == MOD_WORKER_FILE do posix.mkdirat(fd, MOD_WORKER_DIR, {.IRUSR, .IWUSR, .IXUSR}) // there: fine
+	posix.mkdirat(fd, MOD_WORKER_DIR, {.IRUSR, .IWUSR, .IXUSR}) // there: fine
 	t: Ledger_Target
-	if t, why = ledger_capture_target(fmt.tprintf("%s/%s", dir, name)); why != "" do return why
+	if t, why = ledger_capture_target(fmt.tprintf("%s/%s", dir, MOD_WORKER_FILE)); why != "" do return why
 	if t.digest != "missing" do return "another one is there"
-	_, why = ledger_install(t, body)
+	_, why = ledger_install(t, dropped)
 	return why
 }
 
@@ -3435,12 +3386,10 @@ mod_worker_put_back :: proc(root, id: string, dropped: Mod_Files) -> string {
 mod_backup_set :: proc(r: ^Mod_Record, f: Mod_Files, has: bool) {
 	a := runtime.heap_allocator()
 	delete(r.prev_manifest_toml, a)
-	delete(r.prev_init_lua, a)
 	delete(r.prev_worker_js, a)
-	r.prev_manifest_toml, r.prev_init_lua, r.prev_worker_js = "", "", ""
+	r.prev_manifest_toml, r.prev_worker_js = "", ""
 	if has {
 		r.prev_manifest_toml = strings.clone(f.toml, a)
-		r.prev_init_lua = strings.clone(f.lua, a)
 		r.prev_worker_js = strings.clone(f.js, a)
 	}
 	r.has_prev_backup = has
@@ -3461,7 +3410,7 @@ mod_grant_material :: proc(r: ^Mod_Record, disk: Mod_Snapshot, cand: ^Mod_Snapsh
 	if (cand.manifest.capabilities | base) & MOD_CAPS_RUN_CODE != {} && cand.hash != disk.hash {
 		return "this mod can run commands, type into tabs, write files or use the network: a new version of it needs your approval"
 	}
-	if disk.js_src == "" && disk.lua_src == "" && (cand.js_src != "" || cand.lua_src != "") {
+	if disk.js_src == "" && cand.js_src != "" {
 		return "this change gives the mod its first worker, code that runs without a window: it needs your approval"
 	}
 	if added := cand.manifest.capabilities - base; added != {} {
@@ -3485,7 +3434,7 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 		delete(snap.ui_src, ha)
 		delete(snap.hash, ha)
 		snap.ui_src = strings.clone(disk.ui_src, ha)
-		snap.hash = mod_snapshot_hash(snap.toml_src, snap.lua_src, ha, snap.ui_src, snap.js_src)
+		snap.hash = mod_snapshot_hash(snap.toml_src, snap.js_src, snap.ui_src, ha)
 	}
 	s := delegation_store()
 	target := Grant_Target{.Mod, c.id}
@@ -3510,7 +3459,7 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 		fmt.sbprintf(&b, `{{"id":"%s","status":"%s","applied":false,"decision":"%s","why":`, r.id, enum_wire_name(mod_status(r)), name)
 		json_quote(&b, why)
 		fmt.sbprintf(&b, `,"preview":{{"hash":"%s","current_hash":"%s","manifest_changed":%v,"script_changed":%v}}}}`,
-			snap.hash, disk.hash, snap.toml_src != disk.toml_src, snap.lua_src != disk.lua_src || snap.js_src != disk.js_src)
+			snap.hash, disk.hash, snap.toml_src != disk.toml_src, snap.js_src != disk.js_src)
 		return {ok = true, data = strings.to_string(b)}, false
 	}
 	if snap.hash == disk.hash do return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s","applied":true,"decision":"allow","unchanged":true}}`, r.id, enum_wire_name(mod_status(r)))}, false
@@ -3521,8 +3470,8 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 	if now_disk.hash != c.base_hash do return fail("the mod changed since that revision: read it again"), false
 	recheck := delegation_commit_check(s, ticket, now_disk.hash)
 	if deny, denied := recheck.(Grant_Deny); denied do return fail(deny.why), false
-	base := [2]Grant_Group_File{{MOD_MANIFEST_FILE, disk.toml_src}, disk.js_src != "" ? {GRANT_BASE_WORKER, disk.js_src} : {MOD_ENTRY_FILE, disk.lua_src}}
-	bases := disk.js_src == "" && disk.lua_src == "" ? base[:1] : base[:]
+	base := [2]Grant_Group_File{{MOD_MANIFEST_FILE, disk.toml_src}, {GRANT_BASE_WORKER, disk.js_src}}
+	bases := disk.js_src == "" ? base[:1] : base[:]
 	group, undo_text, rerr := delegation_record(s, ticket, disk.hash, snap.hash, bases, delegation_now())
 	if rerr != "" do return fail(rerr), false
 	who := fmt.tprintf("grant:%d", ticket.grant_id)
@@ -3538,10 +3487,9 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 }
 
 // A history group's saved base files as a mod's sources.
-mod_grant_base_sources :: proc(files: []Grant_Group_File) -> (toml, lua, js: string) {
+mod_grant_base_sources :: proc(files: []Grant_Group_File) -> (toml, js: string) {
 	for f in files do switch f.name {
 	case MOD_MANIFEST_FILE: toml = f.base
-	case MOD_ENTRY_FILE:    lua = f.base
 	case GRANT_BASE_WORKER: js = f.base
 	}
 	return
@@ -3561,8 +3509,8 @@ mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, wh
 	disk, _, ok, derr := mod_snapshot_read(root, id, false, context.temp_allocator)
 	if !ok do return "", false, derr
 	if disk.hash != expect_hash do return disk.hash, true, ""
-	toml, lua, js := mod_grant_base_sources(files)
-	snap, sok, serr := mod_snapshot_from_bytes(id, toml, lua, check_syntax = true, a = runtime.heap_allocator(), ui_src = disk.ui_src, js_src = js) // ui/ stays on disk
+	toml, js := mod_grant_base_sources(files)
+	snap, sok, serr := mod_snapshot_from_bytes(id, toml, js, check_syntax = true, a = runtime.heap_allocator(), ui_src = disk.ui_src) // ui/ stays on disk
 	if !sok do return "", false, serr
 	if snap.manifest.created_by != "user" {
 		mod_snapshot_free(&snap)
@@ -3570,7 +3518,7 @@ mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, wh
 	}
 	r := mod_host.mods[id]
 	accepted := mod_policy_accepts(&snap, r != nil && r.has_approved ? &r.approved : nil, .Granted)
-	drop := js == "" && lua == "" && (disk.js_src != "" || disk.lua_src != "")
+	drop := js == "" && disk.js_src != ""
 	if _, ierr := mod_install_snapshot(id, snap, .Granted, "user", why, accepted, true, expect_hash = expect_hash, drop_worker = drop); ierr != "" do return "", false, ierr
 	return disk.hash, false, ""
 }
@@ -3725,7 +3673,7 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 		item := Ledger_Record_Item{id = fmt.tprintf("mod:%s", c.id), kind = .Mod, path = r.dir, who = "user", why = "reverted mod",
 		                           status = .Reverted, action = .Reverted, diff_summary = reverted ? "restored previous version" : "disabled mod (no previous backup)"}
 		plan: Ledger_Record_Plan
-		prev := Mod_Files{toml = r.prev_manifest_toml, lua = r.prev_init_lua, js = r.prev_worker_js}
+		prev := Mod_Files{toml = r.prev_manifest_toml, js = r.prev_worker_js}
 		if reverted do plan, err = mod_plan_install(&d, item, prev)
 		else do plan, err = ledger_plan_batch(&d, []Ledger_Record_Item{item}, nil)
 		if err != "" do return fail(err), false
@@ -3904,6 +3852,6 @@ apply_restart_without_mods :: proc() -> (Result, bool) {
 	ui_control_plane_input_moved({.Atlas_Mods}) // Atlas's mod list
 	mod_host_pause_all()
 	harness_overlays_deactivate_all_mod_owned()
-	notify_failed("Mods paused", "Restarted without mods — all Lua mods are paused. Re-enable in Atlas → Safety when ready.")
+	notify_failed("Mods paused", "Restarted without mods — all mods are paused. Re-enable in Atlas → Safety when ready.")
 	return {ok = true, data = `{"mods_paused":true}`}, true
 }

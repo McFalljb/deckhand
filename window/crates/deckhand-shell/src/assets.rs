@@ -59,6 +59,10 @@ mod tests {
         // one its components do not use themselves
         assert!(matches!(gpui_kit::assets::Assets.load("icons/anchor.svg"), Err(_) | Ok(None)) && DeckhandAssets::has_icon("anchor"));
         assert!(!DeckhandAssets::has_icon("no-such-icon"));
+        // what the panels' tests, which have no library, take for it
+        let mut library: Vec<String> = gpui_kit::assets::AllAssets.list("icons/").unwrap().iter().filter_map(|name| Some(name.strip_prefix("icons/")?.strip_suffix(".svg")?.to_string())).collect();
+        library.sort();
+        assert_eq!(include_str!("../../../defaults/tests/library-icons.txt").lines().collect::<Vec<_>>(), library, "write the library's names to window/defaults/tests/library-icons.txt");
         let listed = DeckhandAssets.list("icons/").unwrap();
         assert_eq!(listed.iter().filter(|name| *name == "icons/terminal.svg").count(), 1);
     }

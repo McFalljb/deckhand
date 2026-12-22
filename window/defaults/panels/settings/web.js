@@ -1,8 +1,10 @@
-// Web & Machines: Deckhand in a browser elsewhere, and other machines here.
+// Web & Machines: Deckhand in a browser elsewhere, and whether other machines are here. Those have a window of
+// their own (`modals/machines.js`).
 
 import { InlineEditRow, Text } from "deckhand-ui";
-import { MACHINE_TONE, TABS, facts, plural, titled, when } from "./model.js";
-import { beside, button, group, hero, line, note, parts, pill, row, said, spot, whole, wide } from "./parts.js";
+import { setUi } from "deckhand";
+import { TABS, facts, plural, when } from "./model.js";
+import { beside, button, group, hero, line, note, parts, pill, row, said, spot, wide } from "./parts.js";
 import { control, setting } from "./switches.js";
 
 // ---- a browser ----
@@ -68,83 +70,12 @@ function browser(v) {
 
 // ---- machines ----
 
-const askMachine = (v, cx) =>
-  v.ask(cx, {
-    title: "Add a machine",
-    description: "Deckhand connects with your own ssh, and offers to install itself there.",
-    submit: "Add machine",
-    fields: [
-      { key: "target", label: "Address", hint: "user@host, or a name from ~/.ssh/config." },
-      { key: "name", label: "Name", hint: "Leave it empty to take the address's.", optional: true },
-    ],
-    run: ({ target, name }) => ({ type: "machine_add", target, ...(name && { name }) }),
-  });
-
-const askRename = (v, cx, { no, name }) =>
-  v.ask(cx, { title: `Rename ${name}`, submit: "Rename", fields: [{ key: "name", label: "Name", value: name }], run: ({ name }) => ({ type: "machine_rename", no, name }) });
-
-const askPort = (v, cx, { no, name }) =>
-  v.ask(cx, {
-    title: `Open a page of ${name}`,
-    description: "A web server on that machine, in a browser tab here.",
-    submit: "Open page",
-    fields: [
-      { key: "port", label: "Port" },
-      { key: "path", label: "Path", hint: "Such as /docs.", optional: true },
-    ],
-    check: ({ port }) => (/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 ? "" : "A port is a number from 1 to 65535."),
-    run: ({ port, path }) => ({ type: "machine_open_page", no, port: Number(port), ...(path && { path }) }),
-    then: () => v.leave(),
-  });
-
-/**
- * The command of what the core offers to do with a machine: its own words for it, or none.
- * @returns {import("deckhand").Command | undefined}
- */
-export function machineCommand({ no, action, status }) {
-  if (action === "Cancel") return { type: "machine_install", no, cancel: true };
-  if (["Install…", "Update", "Retry"].includes(action)) return { type: "machine_install", no };
-  if (action === "Log in…") return { type: "machine_login", no };
-  if (action === "Keep running…") return { type: "machine_linger", no };
-  if (action || status === "online") return { type: "machine_connect", no };
-}
-
-function machineRow(v, machine) {
-  const id = `machine-${machine.no}`;
-  const { no, name, status, action } = machine;
-  const next = machineCommand(machine);
-  const reconnects = next && next.type !== "machine_connect" && status !== "connecting";
-  const quiet = /** @type {const} */ ({ variant: "ghost" });
-  return [
-    hero(id, { icon: "network", title: name, about: facts(machine.target, machine.version && `Deckhand ${machine.version}`, machine.os, machine.arch), state: [MACHINE_TONE[status] ?? "neutral", machine.label || titled(status)] }),
-    wide(
-      machine.why && note(machine.why),
-      line(
-        next && button(`${id}-next`, action || "Reconnect", (cx) => v.do(cx, next, () => next.type === "machine_login" && v.leave())),
-        reconnects && button(`${id}-connect`, status === "online" ? "Reconnect" : "Connect", (cx) => v.do(cx, { type: "machine_connect", no }), quiet),
-        button(`${id}-page`, "Open page…", (cx) => askPort(v, cx, machine), { ...quiet, disabled: status !== "online" }),
-        button(`${id}-rename`, "Rename…", (cx) => askRename(v, cx, machine), quiet),
-        button(`${id}-remove`, "Remove…", (cx) => v.do(cx, { type: "machine_remove", no }), quiet),
-      ),
-      machine.raw && note(machine.raw),
-    ),
-  ];
-}
-
 function machines(v) {
   const { enabled, items = [] } = v.s.machines ?? {};
-  const off = enabled === false;
+  const some = items.length > 0 ? `${plural(items.length, "machine")}.` : "None yet.";
+  const show = button("machines-show", "Open Machines", () => (v.leave(), setUi({ machines_open: true })), { icon: "server" });
   return [
-    group(
-      "Machines",
-      "Work on another computer, from here.",
-      setting(v, "remote_machines"),
-      off && spot("machines", said(`Machines are off, so Deckhand connects to none of them.${items.length > 0 ? ` ${plural(items.length, "machine")} stay${items.length === 1 ? "s" : ""} on the list, and ${items.length === 1 ? "comes" : "come"} back when you turn machines on above.` : " Turn them on above to add one."}`)),
-      off && items.map(({ no, name, target }) => row(`machine-${no}`, name, target, pill(["neutral", "Off"]))),
-      !off && items.length === 0 && spot("machines", said("No machines yet.")),
-      row("machine_add", items.length > 0 ? "Another machine" : "Your first machine", off ? "Turn machines on first." : "Deckhand connects with your own ssh.", button("machine-add", "Add machine…", (cx) => askMachine(v, cx), { disabled: off, variant: "primary", icon: "plus" })),
-    ),
-    !off && items.map((machine, i) => (i === 0 ? whole(spot("machines", group("", "", machineRow(v, machine)))) : group("", "", machineRow(v, machine)))),
+    group("Machines", "Work on another computer, from here.", setting(v, "remote_machines"), spot("machine_add", row("machines", "Your machines", enabled === false && items.length > 0 ? `${some} Off, so Deckhand connects to none of them.` : some, show))),
     group("The other way", "", setting(v, "machines_reachable")),
   ];
 }

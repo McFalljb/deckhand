@@ -106,5 +106,5 @@ export const row = ({ icon, name, about = "", label = name, strong = false, quie
 /** More of a long list, once it is asked for. */
 export const more = (id, left, show) => left > 0 && Button.new(id).label(`Show more (${left})`).size("sm").variant("ghost").on_click((_, cx) => (show(), cx.notify()));
 
-/** What there is instead of a list with nothing in it. */
-export const empty = (icon, title, text) => Stack.new().h(320).flex_none().child(EmptyState.new(title).icon(icon).description(text));
+/** What there is instead of a list with nothing in it. @param {any} [action] the button that gets the user on */
+export const empty = (icon, title, text, action) => Stack.new().h(320).flex_none().child(EmptyState.new(title).icon(icon).description(text).when(!!action, (it) => it.action(action)));

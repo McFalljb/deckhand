@@ -8,10 +8,10 @@ import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
 import { Info, Prompt } from "./dialogs.js";
-import { addFolder, folderMenu, kindFilter, machineMenu, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
+import { folderMenu, kindFilter, machineMenu, newFolder, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
 import {
-  FILTERS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, harness, isAsking, isNarrowed, isWaiting, kindsOf, machineCommand, machineTone, markOf, needsUser, placesOf, projectCount,
-  projectRows, ranked, savedId, savedSessions, sessionTree, shownSessions, statusOf, titleOf,
+  FILTERS, KINDS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, groupsOf, harness, isAsking, isNarrowed, isWaiting, machineCommand, machineIcon, machineTone, machineTree, markOf, needsUser,
+  placesOf, projectCount, projectRows, ranked, savedId, savedSessions, shownSessions, statusOf, titleOf,
 } from "./model.js";
 
 /** The core's tabs that are about a project: the projects are what goes with them. */
@@ -43,11 +43,21 @@ function numbersOf({ attention, notifications, jobs, tabs, atlas, services }) {
   };
 }
 
+/** The filter of the chats or the Dry Docks of a machine, until it is set. */
+const KIND_FILTER = Object.freeze({ ...NO_FILTER, sort: "recent" });
+
 /** What the search modal scopes results to. */
 const SEARCH_SCOPES = ["All", "Open", "Projects", "Saved", "Chats"];
 
 const quiet = (text) => Text.new(text).size("xs").ink("muted");
 const needYou = (n) => (n === 1 ? "1 needs you" : `${n} need you`);
+/** What is under a heading of the tree, along a line that starts at its chevron. */
+const nest = (...children) =>
+  Row.new()
+    .align("stretch")
+    .child(Stack.new().w(14).flex_none())
+    .child(Divider.new().vertical())
+    .child(Stack.new().flex_1().min_w_0().spacing("xxs").children(children));
 const toggled = (set, key) => (set.delete(key) ? set : set.add(key));
 
 export default class Sidebar extends View {
@@ -82,13 +92,14 @@ export default class Sidebar extends View {
     this.prompt = new Prompt();
     this.info = new Info();
 
-    this.folded = new Set(); // sections, by key
-    /** The filters of the sections that the core has none for. */
-    this.filters = { chats: { ...NO_FILTER, sort: "recent" }, docks: { ...NO_FILTER, sort: "recent" } };
+    this.folded = new Set(); // machines, sections and groups, by key
+    /** The filters of the sections that the core has none for, once they are set. @type {Record<string, typeof KIND_FILTER>} */
+    this.filters = {};
     this.expanded = new Set(); // projects, by id
     this.git = new Map(); // the checkouts of a project that was looked at, by its id
     this.limit = PAGE;
-    this.grouped = false;
+    /** By project: with other machines they are until it is said, and without they are not. @type {boolean | null} */
+    this.grouped = null;
     this.dense = false;
     /** What Enter in the search does. @type {((cx?: any) => void) | null} */
     this.first = null;
@@ -176,6 +187,8 @@ export default class Sidebar extends View {
       query: this.search.value().trim(),
       enabled: machines_enabled,
       machines: linked,
+      alone: linked.size === 0,
+      grouped: this.grouped ?? linked.size > 0,
       host: host || "this Mac",
       branches: new Map(known.map((one) => [one.path, branchOf(one)])),
       may: (type) => allowed[type] !== false,
@@ -332,7 +345,7 @@ export default class Sidebar extends View {
     const [word, mark] = [statusOf(s, online)[1], markOf(s, online)];
     const branch = branches.get(s.cwd) ?? (s.cwd && s.cwd !== place?.project.cwd ? s.cwd.split("/").findLast(Boolean) : "");
     // a state that is no pill is here, but for that nothing goes on
-    const state = !mark && !["Idle", "Done"].includes(word) && word;
+    const state = !mark && !["Idle", "Done"].includes(word) && !(!online && under.includes(host?.name)) && word;
     const about = [host?.name, place?.name ?? "Chats", branch].filter((one) => one && !under.includes(one));
     const file = { project_id: s.project, pi_session_id: s.pi_session_id };
     const menu = () => sessionMenu(this, at, s);
@@ -413,90 +426,105 @@ export default class Sidebar extends View {
       : IconButton.new(`filter-${key}`, "list-filter", tip).size("sm").on_click(open);
   }
 
-  /** The open chats, or the sessions in Dry Docks: a section of its own with a filter of its own, while there are any. */
-  kind(at, key, title, open) {
-    const filter = this.filters[key];
-    if (!open.some((s) => !s.home && (filter.hidden || !s.hidden || isWaiting(s) || s.error))) return [];
-    const rows = ranked(shownSessions({ ...at, ...filter, open }), filter.sort).filter((s) => !filter.attention || needsUser(s));
-    const change = (cx, more) => this.set(cx, { filters: { ...this.filters, [key]: { ...filter, ...more } } });
-    const button = this.filterButton(key, title, filterLabel(filter), () => kindFilter(title, this.filters[key], change));
-    const folded = this.folded.has(key);
-    const pinned = [...rows.filter((s) => s.pinned), ...rows.filter((s) => !s.pinned)];
-    return [
-      Stack.new()
-        .spacing("xxs")
-        .child(this.heading(key, title, rows.length, button))
-        .children(pinned.filter((s) => !folded || isWaiting(s)).map((s) => this.sessionRow(at, s, [title])))
-        .when(rows.length === 0, (el) => el.child(Row.new().inset("sm", "xs").child(quiet(`No ${title.toLowerCase()} fit this filter`)))),
-    ];
+  /**
+   * A section of a machine, while it has any: its heading, with a filter of its own, and what that leaves. The
+   * filter of the sessions is the core's, and so the same on every machine.
+   * @returns {{ kind: string, rows: any[], waiting: any[], draw: (under?: string[]) => any }[]}
+   */
+  kind(at, prefix, kind, title, open) {
+    const key = prefix + kind;
+    const core = kind === "sessions";
+    const filter = core ? at : (this.filters[key] ?? KIND_FILTER);
+    if (!open.some((s) => core || filter.hidden || !s.hidden || isWaiting(s) || s.error)) return [];
+    const fit = shownSessions({ ...at, ...filter, open });
+    const rows = core ? fit : ranked(fit, filter.sort).filter((s) => !filter.attention || needsUser(s));
+    const waiting = rows.filter(isWaiting);
+    const change = (cx, more) => this.set(cx, { filters: { ...this.filters, [key]: { ...(this.filters[key] ?? KIND_FILTER), ...more } } });
+    const entries = () => (core ? sessionsFilter(this, this.read()) : kindFilter(title, this.filters[key] ?? KIND_FILTER, change));
+    const draw = (under = []) => {
+      const list = Stack.new().spacing("xxs").child(this.heading(key, title, rows.length, this.filterButton(key, title, filterLabel(filter), entries)));
+      const inside = this.folded.has(key)
+        ? waiting.map((s) => this.sessionRow(at, s, under))
+        : rows.length === 0
+          ? [core && at.alone ? this.noSessions(at, true) : Row.new().inset("sm", "xs").child(quiet(isNarrowed(filter) ? `No ${title.toLowerCase()} fit this filter` : "All of them are hidden"))]
+          : core
+            ? this.groups(at, groupsOf(rows, { ...at, sort: at.sessions.sort ?? "recent", prefix }), under)
+            : [...rows.filter((s) => s.pinned), ...rows.filter((s) => !s.pinned)].map((s) => this.sessionRow(at, s, [...under, title]));
+      return !at.alone && inside.length > 0 ? list.child(nest(...inside)) : list.children(inside);
+    };
+    return [{ kind, rows, waiting, draw }];
   }
 
+  /** With no other group beside it, "Sessions" says what "Active" would. */
+  groups(at, groups, under) {
+    const [only] = groups;
+    return groups.length === 1 && only.key.endsWith("active") ? only.rows.map((s) => this.sessionRow(at, s, under)) : groups.map((group) => this.section(at, group, under));
+  }
+
+  /** Machine, kind, session. With this Mac alone there is nothing to tell apart: its kinds are the top level. */
   sessionList(at) {
-    const { sessions, attention, hidden } = at;
-    const kinds = kindsOf(at.open, at.places);
-    const others = [...this.kind(at, "chats", "Chats", kinds.chats), ...this.kind(at, "docks", "Dry Docks", kinds.docks)];
-    const shown = shownSessions({ ...at, open: kinds.sessions });
-    const narrowed = isNarrowed(at);
-    const { groups, hosts } = sessionTree(shown, { ...at, sort: sessions.sort ?? "recent", grouped: this.grouped, current: sessions.current, narrowed });
-    const list = Stack.new().spacing("xs").inset("xs");
-    const some = kinds.sessions.some((s) => !s.home);
-    // (its filter is there for as long as it could be why there is nothing)
-    if (some) list.child(this.heading("sessions", "Sessions", shown.length, this.filterButton("sessions", "Sessions", filterLabel({ ...at, hidden }), () => sessionsFilter(this, this.read()))));
-    if (shown.length === 0 && hosts.length === 0 && (some || others.length === 0)) list.child(this.noSessions({ narrowed, online: sessions.open !== undefined, some, hidden }));
-    if (this.folded.has("sessions")) list.children(shown.filter(isWaiting).map((s) => this.sessionRow(at, s)));
-    // with no other group beside it, "Sessions" says what "Active" would
-    else if (groups.length === 1 && groups[0].key === "active") list.children(groups[0].rows.map((s) => this.sessionRow(at, s)));
-    else list.children(groups.map((group) => this.section(at, group))).children(hosts.map((one) => this.machine(at, one)));
-    list.children(others);
-    if (at.enabled && !narrowed && !attention) {
-      list.child(
-        Button.new("machine-add").label("Add a machine…").icon("plus").size("sm").variant("ghost").disabled(!at.may("machine_add")).on_click(() => run("machine_add")),
-      );
-    }
-    return ScrollArea.new("sessions").child(list);
+    const tree = machineTree(at).map((one) => ({ ...one, parts: KINDS.flatMap(([kind, title]) => this.kind(at, one.prefix, kind, title, one.kinds[kind])) }));
+    // of a filter only what it leaves: a machine without any says nothing of it
+    const shown = isNarrowed(at) ? tree.filter(({ parts }) => parts.some(({ rows }) => rows.length > 0)) : tree;
+    const rows = at.alone ? tree[0].parts.map(({ draw }) => draw()) : shown.map((one) => this.machine(at, one));
+    return ScrollArea.new("sessions").child(Stack.new().spacing("xs").inset("xs").children(rows.length > 0 ? rows : [this.noSessions(at, tree.some(({ kinds }) => kinds.sessions.length > 0))]));
   }
 
-  noSessions({ narrowed, online, some, hidden }) {
+  /** Why there is nothing, and what gets the user on. `some`: there are sessions that are not shown. */
+  noSessions(at, some) {
     const start = Button.new("empty-new").label("New session").icon("plus").variant("primary").on_click(() => setUi({ new_menu_open: true }));
     const clear = Button.new("empty-clear").label("Clear filters").on_click(() => this.showAll());
     const show = Button.new("empty-hidden").label("Show hidden").on_click(() => void send({ type: "set_filter", show_hidden: true }));
-    if (!online) return this.empty("Waiting for Deckhand", "circle-alert", this.core.value || "The sessions come with its background core.", null);
-    if (narrowed) return this.empty("No matching sessions", "search", "No open session fits this filter.", clear);
-    if (some && !hidden) return this.empty("Every session is hidden", "eye-off", "They run on. Show them to get back to them.", show);
+    if (at.sessions.open === undefined) return this.empty("Waiting for Deckhand", "circle-alert", this.core.value || "The sessions come with its background core.", null);
+    if (isNarrowed(at)) return this.empty("No matching sessions", "search", "No open session fits this filter.", clear);
+    if (some && !at.hidden) return this.empty("Every session is hidden", "eye-off", "They run on. Show them to get back to them.", show);
     return this.empty("No open sessions", "terminal", "Start an agent in one of your projects.", start);
   }
 
   // ---- machines ----
 
-  /** A machine, with what gets it on, and the sessions there. */
-  machine(at, { machine, rows, groups }) {
+  /** A machine: how it is, what gets it on, and what is open there. Folded, what waits for the user stays. */
+  machine(at, { machine, parts }) {
     const { no, name, status } = machine;
     const key = `machine-${no}`;
-    const [folded, online, request] = [this.folded.has(key), status === "online", machineCommand(machine)];
-    const why = online ? "" : (this.linked.value ?? []).find((one) => one.no === no)?.why;
-    const none = online && machine.hub_add_project && ![...at.places.values()].some(({ project, chats }) => !chats && project.machine === no);
+    const [folded, online, request, label] = [this.folded.has(key), status === "online", machineCommand(machine), machine.label || status];
+    const n = parts.reduce((sum, { rows }) => sum + rows.length, 0);
+    const why = (this.linked.value ?? []).find((one) => one.no === no)?.why;
+    const tone = machineTone(machine);
+    const ink = online || tone === "neutral" ? "muted" : tone;
+    // in a narrow column the name has the room: the icon and the line below still say how it is
+    const state = Row.new().flex_1().min_w_0().justify("end").child(quiet(label).ink(ink).min_w_0());
     const line = Row.new()
       .spacing("xs")
       .inset("sm", "xs")
-      .label(`${name}, ${machine.label || status}, ${rows.length}`)
+      .label(`${name}, ${label}, ${n}`)
       .on_click((_, cx) => this.fold(cx, key))
       .child(Icon.new(folded ? "chevron-right" : "chevron-down").size("sm").ink("muted"))
-      .child(Text.new(name).size("sm").weight("medium").flex_1())
-      .child(StatusPill.new(machineTone(machine), machine.label || status))
-      .when(folded && rows.length > 0, (row) => row.child(Badge.new(String(rows.length))))
-      .when(!!request, (row) => row.child(Button.new(`act-${key}`).label(machine.action).size("sm").disabled(!at.may(request.type)).on_click(inner(() => void send(request)))))
-      .child(this.more(key, name, () => machineMenu(this, at, machine)));
-    const under = folded
-      ? rows.filter(isWaiting).map((s) => this.sessionRow(at, s, [name]))
-      : groups.map((group) => this.section(at, group, [name]));
-    return Stack.new()
-      .spacing("xxs")
-      .child(line)
-      .when(!!why, (part) => part.child(Row.new().inset("lg", "none").child(Text.new(why).size("xs").ink("warning").wrap())))
-      .child(Stack.new().pl(8).spacing("xxs").children(under))
-      .when(!!none && !folded, (part) =>
-        part.child(Button.new(`folder-${key}`).label(`Add folder on ${name}…`).icon("plus").size("sm").variant("ghost").disabled(!at.may("add_project")).on_click((_, cx) => addFolder(this, cx, machine))),
-      );
+      .child(Icon.new(no > 0 ? "server" : "laptop").size("sm").ink(online ? "success" : ink))
+      .child(Text.new(name).size("sm").weight("semibold").min_w_0())
+      .when(n > 0, (row) => row.child(quiet(String(n)).flex_none()))
+      .child(no > 0 && !online ? Tooltip.new([label, why].filter(Boolean).join(": ")).child(state).flex_1().min_w_0() : state)
+      .when(!!request, (row) => row.child(IconButton.new(`act-${key}`, machineIcon(machine), `${name}: ${machine.action}`).size("sm").disabled(!at.may(request.type)).on_click(inner(() => void send(request)))))
+      .when(no > 0, (row) => row.child(this.more(key, name, () => machineMenu(this, at, machine))));
+    const inside = folded ? parts.flatMap(({ waiting }) => waiting.map((s) => this.sessionRow(at, s, [name]))) : [...this.machineNote(at, machine, why, parts.length > 0), ...parts.map(({ draw }) => draw([name]))];
+    return Stack.new().spacing("xxs").child(line).when(inside.length > 0, (part) => part.child(nest(...inside)));
+  }
+
+  /** What is wrong with a machine, or that nothing is open there: one line, or none. */
+  machineNote(at, machine, why, some) {
+    const { no, name, status } = machine;
+    const bad = ["warning", "danger"].includes(machineTone(machine));
+    if (why) return [Row.new().inset("sm", "xs").child(Text.new(why).size("xs").ink(bad ? "warning" : "muted").wrap().flex_1().min_w_0())];
+    if (some) return [];
+    // one without a project has nothing to start a session in
+    const bare = status === "online" && machine.hub_add_project && ![...at.places.values()].some(({ project, chats }) => !chats && project.machine === no);
+    return [
+      Row.new()
+        .spacing("xs")
+        .inset("sm", "xs")
+        .child(quiet(status === "online" ? "Nothing open" : "Not connected yet").flex_1())
+        .when(!!bare, (row) => row.child(IconButton.new(`folder-machine-${no}`, "plus", `Add folder on ${name}…`).size("sm").disabled(!at.may("add_project")).on_click((_, cx) => this.ask(cx, newFolder(machine))))),
+    ];
   }
 
   // ---- projects ----
@@ -748,16 +776,16 @@ export default class Sidebar extends View {
       .when(s.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
   }
 
-  searchProjectRow(at, { project, sessions }, goAndClose) {
+  searchProjectRow(at, { project, name, sessions }, goAndClose) {
     const host = at.machines.get(project.machine);
     const about = [host?.name, project.cwd, sessions.length > 0 && `${sessions.length} open`].filter(Boolean).join(" · ");
     return Row.new()
       .spacing("sm")
       .inset("sm", "xs")
-      .label(project.name || project.cwd)
+      .label(name)
       .on_click(goAndClose(() => void send({ type: "select_project", project_id: project.id })))
       .child(Icon.new(project.missing ? "circle-alert" : "folder").size("sm").ink(project.missing ? "warning" : "accent"))
-      .child(Stack.new().flex_1().min_w_0().child(Text.new(project.name || project.cwd).size("sm").weight("medium")).when(about !== "", (el) => el.child(quiet(about))))
+      .child(Stack.new().flex_1().min_w_0().child(Text.new(name).size("sm").weight("medium")).when(about !== "", (el) => el.child(quiet(about))))
       .when(project.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
   }
 
@@ -817,6 +845,7 @@ export default class Sidebar extends View {
     };
     const docks = (this.workspaces.value.docks ?? []).length;
     const projects = projectCount(at.places, at.hidden);
+    const machines = at.machines.size;
     const chats = at.chats.length + at.open.filter((s) => !s.home && !s.machine && at.places.get(s.project)?.chats).length;
     /** @typedef {Parameters<ReturnType<typeof Icon.new>["ink"]>[0]} Ink */
     /** @type {(icon: string, ink: Ink, label: string, n: number, go: (cx: any) => void, more?: { on?: boolean, mark?: false | [Ink, string], fresh?: boolean, end?: any[] }) => any} */
@@ -839,6 +868,7 @@ export default class Sidebar extends View {
       .child(item("dry-dock", "info", "Dry Docks", docks, () => setUi({ dry_dock_open: true })))
       .child(item("folder", "accent", "Projects", projects, () => setUi({ projects_open: true })))
       .child(item("inbox", "link", "Chats", chats, () => setUi({ chats_open: true })))
+      .child(item("server", "secondary", "Machines", machines, () => setUi({ machines_open: true })))
       .child(item("folder-open", "secondary", "Open in IDE", 0, (cx) => this.openFolder(cx)))
       .child(item("calendar", "warning", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
       .child(item("palette", "info", "Mods", mods, page("mods"), { on: left === "mods", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))

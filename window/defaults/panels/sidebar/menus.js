@@ -1,7 +1,7 @@
 // What the sidebar's menus offer: of a session, a project, a folder, a machine, and of the Bridge itself.
 // Each is a list for `Sidebar.openMenu`. An action the core does not allow here is shown, and is off.
 
-import { run, setUi, store, toast } from "deckhand";
+import { setUi, store, toast } from "deckhand";
 import { HARNESSES, defaultHarness, isTab, launch } from "../overlays/model.js";
 import { browse, send, startIn } from "./act.js";
 import { FILTERS, NO_FILTER, SORTS, harness, machineCommand, pageOf, reasonOf, savedId, titleOf } from "./model.js";
@@ -96,7 +96,7 @@ const ticked = (is) => (is ? { detail: "✓" } : {});
 const sorts = (by, choose) => under("Sort by", SORTS[0].map((value, i) => [`sort-${value}`, SORTS[1][i], (cx) => choose(value, cx), ticked(value === by)]));
 
 /** The filter of "Sessions": the core's own, which it keeps. */
-export function sessionsFilter(view, { sessions, hidden, machines }) {
+export function sessionsFilter(view, { sessions, hidden, grouped }) {
   const attention = sessions.view === "attention";
   const only = (id, label, is) => [id, label, () => void send({ type: "set_filter", [id]: !is }), ticked(is)];
   return [
@@ -110,8 +110,7 @@ export function sessionsFilter(view, { sessions, hidden, machines }) {
     ]),
     ...sorts(sessions.sort ?? "recent", (by) => void send({ type: "set_sort", section: "sessions", by })),
     ...under("List", [
-      // with other machines each of them has its projects
-      machines.size === 0 && ["grouped", "Group by project", (cx) => view.set(cx, { grouped: !view.grouped }), ticked(view.grouped)],
+      ["grouped", "Group by project", (cx) => view.set(cx, { grouped: !grouped }), ticked(grouped)],
       ["dense", "Compact rows", (cx) => view.set(cx, { dense: !view.dense }), ticked(view.dense)],
     ]),
   ];
@@ -153,22 +152,23 @@ export function sessionMenu(view, { places, may, online }, s) {
     ...under(title, [
       ["why", reasonOf(s, online(s)), () => {}, { off: true }],
       ["info", "Session info…", (cx) => view.showInfo(cx, file), { off: !known || !may("session_info") }],
-      ["focus", "Focus", () => view.focusSession(s)],
+      rename && ["rename", "Rename…", (cx) => view.ask(cx, rename)],
       ["pin", s.pinned ? "Unpin" : "Pin", () => pin({ pi_session_id: sid }, !s.pinned), { off: !sid, detail: sid ? "" : "Not saved yet" }],
       ...moves.filter(([, , to]) => to >= 0 && to < (s.pin_count ?? Infinity)).map(([id, label, to]) => [id, label, () => pin({ pi_session_id: sid }, true, to)]),
-      rename && ["rename", "Rename…", (cx) => view.ask(cx, rename)],
+      s.active_tab > 0 && (s.unseen ? ["read", "Mark as read", () => markUnread(s, false)] : ["unread", "Mark as unread", () => markUnread(s, true)]),
+      // above the places it can go on: with other machines there are many, and what is under them is out of sight
+      ["restart", "Restart session", () => void send({ type: "restart_session", session: s.id })],
+      ["close", "Close session", () => void send({ type: "close_session", session: s.id }), { detail: places.get(s.project)?.name ?? "" }],
+    ]),
+    ...under("More", [
+      ["focus", "Focus", () => view.focusSession(s)],
       onDisk && ["reveal", "Reveal in Finder", () => void send({ type: "reveal", ...file }), { off: !may("reveal") }],
       onDisk && ["path", "Copy path", () => void copied({ type: "copy_path", ...file }), { off: !may("copy_path") }],
       sid && hide({ pi_session_id: sid }, s.hidden),
-      s.active_tab > 0 && (s.unseen ? ["read", "Mark as read", () => markUnread(s, false)] : ["unread", "Mark as unread", () => markUnread(s, true)]),
     ]),
     ...under("Go on elsewhere", [
       s.id === view.sessions.value.current && ["handoff", "Hand off…", () => setUi({ handoff_open: true }), { detail: "To another agent, with a note" }],
       ...handoffs((s.handoff ?? []).filter((to) => to.to_project_id > 0).map((to) => ({ ...to, id: to.to_project_id })), file, may),
-    ]),
-    ...under("End", [
-      ["restart", "Restart session", () => void send({ type: "restart_session", session: s.id })],
-      ["close", "Close session", () => void send({ type: "close_session", session: s.id }), { detail: places.get(s.project)?.name ?? "" }],
     ]),
   ];
 }
@@ -240,27 +240,31 @@ export const folderMenu = (_, { may }, { label, path, missing }) =>
 
 // ---- machines ----
 
-export const addFolder = (view, cx, { no, name }) =>
-  view.ask(cx, { title: `Add folder on ${name}`, label: "Folder", submit: "Add folder", help: "Its full path, or ~/folder.", make: (cwd) => ({ type: "add_project", cwd, machine: no }) });
+/** What asks for a folder of a machine's. */
+export const newFolder = ({ no, name }) => ({ title: `Add folder on ${name}`, label: "Folder", submit: "Add folder", help: "Its full path, or ~/folder.", make: (cwd) => ({ type: "add_project", cwd, machine: no }) });
+
+/** What asks for another name of a machine. */
+export const renameMachine = ({ no, name }) => ({ title: `Rename ${name}`, label: "Machine name", submit: "Rename", value: name, make: (text) => ({ type: "machine_rename", no, name: text }) });
+
+/** What asks for a page a machine serves. `then`: what is done once it is open. */
+export const machinePage = ({ no, name }, then = () => {}) => ({
+  title: `Open web page on ${name}`, label: "Port", submit: "Open page", help: "A port or a port and a path, as 3000/docs.", then,
+  make: (text) => {
+    const page = pageOf(text);
+    return page ? { type: "machine_open_page", no, ...page } : "Enter a port from 1 to 65535, and a path after it if you want one.";
+  },
+});
 
 export function machineMenu(view, { may }, machine) {
   const { no, name, status } = machine;
   const online = status === "online";
-  const settings = ["settings", "Machines settings…", () => run("machines_settings")];
-  if (no === 0) return under(name, [["add", "Add a machine…", () => run("machine_add"), { off: !may("machine_add") }], settings]);
   const act = machineCommand(machine);
   return under(name, [
     act && ["act", machine.action, () => void send(act), { off: !may(act.type) }],
-    online && machine.hub_add_project && ["folder", `Add folder on ${name}…`, (cx) => addFolder(view, cx, machine), { off: !may("add_project") }],
-    ["page", "Open web page…", (cx) => view.ask(cx, {
-      title: `Open web page on ${name}`, label: "Port", submit: "Open page", help: "A port or a port and a path, as 3000/docs.",
-      make: (text) => {
-        const page = pageOf(text);
-        return page ? { type: "machine_open_page", no, ...page } : "Enter a port from 1 to 65535, and a path after it if you want one.";
-      },
-    }), { off: !online || !may("machine_open_page") }],
-    ["rename", "Rename…", (cx) => view.ask(cx, { title: `Rename ${name}`, label: "Machine name", submit: "Rename", value: name, make: (text) => ({ type: "machine_rename", no, name: text }) }), { off: !may("machine_rename") }],
+    online && machine.hub_add_project && ["folder", `Add folder on ${name}…`, (cx) => view.ask(cx, newFolder(machine)), { off: !may("add_project") }],
+    ["page", "Open web page…", (cx) => view.ask(cx, machinePage(machine)), { off: !online || !may("machine_open_page") }],
+    ["rename", "Rename…", (cx) => view.ask(cx, renameMachine(machine)), { off: !may("machine_rename") }],
     ["remove", "Remove…", () => void send({ type: "machine_remove", no }), { off: !may("machine_remove") }],
-    settings,
+    ["machines", "All machines…", () => setUi({ machines_open: true })],
   ]);
 }

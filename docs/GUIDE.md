@@ -74,8 +74,8 @@ Drag a column divider to resize it; double-click to reset its width.
   The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
-Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**, **Open in IDE**,
-**All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
+Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**,
+[**Machines**](#work-on-another-machine), **Open in IDE**, **All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
 for their names. **Mods** shows how many mods are installed, and a dot while any needs you.
 **Services** shows how many services are running, and a red dot while any has failed.
 
@@ -803,7 +803,7 @@ or New session is shortened to fit the dialog.
   match either state. **Pinned** narrows those results. With two filters on, the control says
   so (**Working +1**). On a phone, open **Sessions**.
 - Beside **Sessions**, use **Sort** for **Recent**, **Name**, **Created** or **Needs you first**.
-  Choose **Compact rows** to fit more sessions. **Group by project** is available when no
+  Choose **Compact rows** to fit more sessions. **Group by project** is on by itself once
   other machines are listed. The eye toggles **Show hidden**; **…** acts on the current session.
 - Right-click a card or use its **…** menu for [session actions](#everyday-tasks).
   To rename a project, right-click its heading and choose **Rename…**, then **Save**.
@@ -812,50 +812,50 @@ or New session is shortened to fit the dialog.
 
 ### Work on another machine
 
-**Other machines** (with **Machines over SSH** on, as it is by default). **+ Add a machine…** at
-the end of the sidebar (or **Add a machine…** in the palette) opens the add field in Settings ›
-Machines. Type how you reach it with ssh, `user@host` or a name from `~/.ssh/config`, then Enter
-(for another port, add a `Host` entry with its `Port` to `~/.ssh/config` and type that name).
-Deckhand calls it by its host's name (`nuc` for `me@nuc.local`; **Rename…** changes it). Once it
-is added, Settings closes and you are back at your session, with the machine in the sidebar (an
-add started on the Settings page stays there). If the add fails, Settings keeps the address and
-name and shows the error below them so you can correct it and try again.
+**Machines**, below the session list, opens a window with the other computers you work on, and the
+number beside it says how many there are. **Add machine** (or **Add a machine…** in the palette)
+asks for the address you use with ssh, `user@host` or a name from `~/.ssh/config`, and a name if you
+want another one than the address's (for another port, add a `Host` entry with its `Port` to
+`~/.ssh/config` and type that name). Deckhand calls a machine by its host's name (`nuc` for
+`me@nuc.local`). If it can't be added, the form keeps what you typed and says why.
 
-Even with no machines added yet, **+ Add a machine…** is at the end of the Sessions list.
-With **Machines over SSH** off, the headings disappear. Add opens **Machines settings…**
-with **Machines over SSH is off** and the switch; your list is kept. On a phone, tap
-**Machines** below the session tabs for the same tree. In a paired browser, controls marked
-*at your Mac · host* are visible but disabled: add, rename, remove, log in, install or update,
-keep running, open a forwarded web page and continue a pi conversation at the named Mac.
-You can connect, select a project, start a fresh session and add a folder from the browser.
+**In that window** each machine has its state, address, Deckhand version, system and how many
+sessions are open there, and what is wrong with it in plain words and in ssh's own. Its button is
+there when there is something to do: **Log in…** (ssh wants a password, a host key or a code: a
+shell tab here runs `ssh` to it so you can answer, in a new chat if no session is open, and the
+link connects once you are in), **Connect**, **Take back**, **Try again**, **Install…**, **Retry**
+(a failed install), **Update** or **Keep running…** (see
+[Installing and updating other machines](#installing-and-updating-other-machines)), and **Cancel**
+while an install runs. The icons beside it connect again, open a web page of the machine, rename it
+and remove it.
 
-**Its header.** This Mac's open sessions have their own header:
-a green dot, this Mac's name and *this Mac*. Each machine follows under its name, with a dot
-(green online, amber when it needs you, red when its install failed, grey offline) and its status
-in a word or two (*Online*, *Offline*, *Connecting…*, *Needs you to log in*: the Jobs tab and
-Settings use the same words), or a note of up to two lines that says what is wrong. Point at its
-name for why, and ssh's own words. Its button, when there is something to do: **Log in…** (ssh
-wants a password, a host key or a code: a shell tab here runs `ssh` to it so you can answer, in a
-new chat if no session is open, and the link connects once you are in), **Connect**, **Take
-back**, **Try again**, **Install…**, **Retry** (a failed install), **Update** or **Keep
-running…** (see [Installing and updating other machines](#installing-and-updating-other-machines)),
-and **Cancel** while an install runs. Its **…** (shown while you point at the heading) or a right click has **Connect**, **Log in…** or
-**Take back**, **Add folder on nuc…**, **Open web page…**, **Rename…**, **Remove…** and
-**Machines settings…**; this Mac's **…** has **Add a machine…** and **Machines settings…**. Click
-a header (this Mac's too) to fold it: a folded machine shows only its sessions that wait for you,
-and its header counts its open sessions. With more than one machine, the session's second
-line names it in **Pinned**, **Recent**, **Needs you** and search results too.
-This Mac's fold is saved; other machines' last until
-Deckhand quits. A machine that refuses this Mac says to turn on **Allow other machines to
-connect** on it, and one that is not a Mac or Linux says so; fix it there, then click **Try
-again**. Deckhand retries an offline machine on its own, less and less often, but never one that
-needs you (to log in, or to allow this Mac) until you click.
+Machines are on by default. Turned off, your list is kept, no machine is connected to, and the
+sidebar has only this Mac: the window says **Machines are off**, with **Turn on machines**. On a
+phone, tap **Machines** below the session tabs. In a paired browser, controls marked *at your
+Mac · host* are visible but disabled: add, rename, remove, log in, install or update, keep running,
+open a forwarded web page and continue a pi conversation at the named Mac. You can connect, select
+a project, start a fresh session and add a folder from the browser.
+
+**In the sidebar** the open sessions are a tree: this Mac first, then each other machine, and in
+each its **Sessions**, **Chats** and **Dry Docks**. Only what has something open is there. Without
+another machine there is no line for this Mac: the three sections are the top of the list. A
+machine's line has its state (*Online*, *Offline*, *Connecting…*, *Needs you to log in*), how many
+sessions are open, and its button as an icon: point at it for its name. What is wrong is on the line
+below. Its **…** has the same button, **Add folder on nuc…**, **Open web page…**, **Rename…**,
+**Remove…** and **All machines…**. Click a line or a heading to fold it: what waits for you stays in
+sight. Folds last until Deckhand quits. The filter of **Sessions** is the same on every machine;
+**Chats** and **Dry Docks** have one on each.
+
+A machine that refuses this Mac says to turn on **Allow other machines to connect** on it, and one
+that is not a Mac or Linux says so; fix it there, then click **Try again**. Deckhand retries an
+offline machine on its own, less and less often, but never one that needs you (to log in, or to
+allow this Mac) until you click.
 
 **Its sessions and projects.** The desktop Bridge shows open sessions under the machine
 header. It doesn't repeat the project library. Open **Projects** and choose **Remote** to
 browse the machine's projects and saved sessions. Its projects are the folders where pi or Claude Code have
-sessions there, and the folders you add with **Add folder on nuc…** (its **…** menu, and under a
-machine with no projects yet): type the folder's path on that machine in the field
+sessions there, and the folders you add with **Add folder on nuc…** (its **…** menu, and the **+** under
+a machine with no projects yet): type the folder's path on that machine in the field
 (`~/code/app` or `/srv/app`; there is no file browser of another machine). That machine's
 Deckhand checks it is a folder there and keeps the project as if you had added it at its own
 window; it is offered only while both Deckhands are new enough. The palette names the machine of
@@ -3399,15 +3399,11 @@ harness’s profile (`cross_harness_collision`).
 ### Machines
 
 **Machines over SSH** (on by default) shows other machines' sessions over `ssh`. Turn it off and
-Deckhand keeps no link to any machine, and the section says *Machines over SSH is off* with
-**Turn on**: your machines are kept. Until you add a machine nothing happens: no `ssh`, no process. **Your machines** lists each one you added
-with what is wrong and what to do in plain words, or its status (*Online* and its Deckhand
-version); point at it for its ssh address and ssh's own words. Its button is the sidebar's:
-**Connect** tries now, **Log in…**, **Take back** takes it from whoever showed it last, and so on.
-**Rename…** opens the page's name field. The **×** removes it after you confirm: nothing on it is
-deleted, and its sessions keep running there. **Add a machine…**: type `user@host` or a name from
-`~/.ssh/config` in the page's field, then Enter (a pasted `ssh me@nuc.local` or
-`ssh://me@nuc.local` works too). Deckhand runs your own `ssh` with your `~/.ssh/config` (never
+Deckhand keeps no link to any machine; your machines are kept. Until you add a machine nothing
+happens: no `ssh`, no process. **Open Machines** leads to the window where you see, add, rename and
+remove them ([Work on another machine](#work-on-another-machine)). To remove one asks first: nothing
+on it is deleted, and its sessions keep running there. An address can be pasted as
+`ssh me@nuc.local` or `ssh://me@nuc.local` too. Deckhand runs your own `ssh` with your `~/.ssh/config` (never
 edited), without prompts (`BatchMode`), and starts that machine's Deckhand there. The newest
 connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed from
 <this Mac>** with **Take Back**; its sessions keep running either way. A remote machine can never
@@ -3428,12 +3424,6 @@ here (a page's question in a browser tab's bar, a download, a popup, a mod's pro
 holder to keep), or switch this Mac to its previous core: its machine **Update** still hands this
 Mac's sessions over to the new core. A browser you paired can't do any of these either. Allow only
 machines you trust as yourself.
-
-**In the Settings dialog** (**Machines & SSH**) each machine has **Connect** (**Reconnect** once
-it is online), **Log in** when it needs you to log in, **Open page…** (a port on that machine,
-digits only, then **Open**; off while the machine is offline) and **Remove** (it asks first).
-When **Update** is offered, its tooltip explains that it installs this Mac’s version there while
-the remote sessions keep running. These controls are this Mac's alone: in a browser they show disabled.
 
 #### Web access
 
@@ -4706,7 +4696,7 @@ On the Mac, type a machine name to connect, log in or remove it. For an online m
 web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
 on that machine when supported. The **Default flags…** actions include the harness name in the
 palette (for example, **Default Codex flags…**) and open **Launch options** on that page.
-**Add a machine** and **Machines settings** jump to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
+**Open Machines**, **Add a machine…** and **Machines settings…** open the [Machines window](#work-on-another-machine). ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
 
 On desktop web outside macOS, use **Ctrl+K**.
@@ -5406,7 +5396,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | New browser tab |  | a blank page, its address field ready |
 | New Workspace… |  | adds a project (the palette: **Add project…**) |
 | New Dry Dock… |  | **Create Dry Dock**: one session with folders from several places ([Dry Docks](#dry-docks)) |
-| Add a machine… |  | the add field in Settings › Machines; with Machines over SSH off, its row there, to turn it on |
+| Add a machine… |  | the form in the [Machines window](#work-on-another-machine); with machines off, the button there that turns them on |
 | Open file… | ⌘P | the current project's files |
 | Close tab | ⌘W | the pi tab: close the session, asks first; in Atlas: closes the active dynamic tab (pinned tabs stay open) |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
@@ -5585,8 +5575,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Browser: open the blocked popup |  | the popup the page tried to open, in a new tab of the same session |
 | Browser: show downloads folder |  | the folder downloads go to, in Finder |
 | Browser: take over from the agent, Browser: hand back to the agent, Browser: stop the agent |  | the agent's strip on the browser tab on screen ([Browser tabs](#browser-tabs)) |
-| Add a machine… |  | the add field in Settings › Machines (Machines over SSH off: its row there, to turn it on) |
-| Machines settings… |  | the Settings page, at Machines |
+| Add a machine… |  | the form in the [Machines window](#work-on-another-machine) (machines off: the button there that turns them on) |
+| Machines settings… |  | the [Machines window](#work-on-another-machine) |
 | Connect to, Take back, Log in to, Remove machine |  | manage a machine by name; removal asks first |
 | Open web page on, Add folder on |  | open a port or add a folder on the named online machine |
 | Inspect app boxes |  | the app tab's **Inspect**: its boxes and their labels over it |

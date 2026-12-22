@@ -152,7 +152,7 @@ export default class Overlays extends View {
         // a palette closes by the user alone, and a draft asks them first: until then it is still open
         const asks = !("close" in state) || (name === "new_menu_open" && this.isDraft());
         if (asks) setUi({ [name]: true });
-        if ("close" in state) state.close();
+        if ("close" in state) asks ? state.close() : state.dismiss();
       }
     }
   }

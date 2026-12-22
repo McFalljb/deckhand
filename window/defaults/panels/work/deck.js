@@ -3,7 +3,7 @@
 import { Badge, Button, Card, EmptyState, Icon, IconButton, Row, ScrollArea, Section, Stack, StatusPill, Text } from "deckhand-ui";
 import { run, setUi } from "deckhand";
 import { harnessOf, iconOf, sessionOf, statusOf } from "./model.js";
-import { send } from "./send.js";
+import { reopen, send } from "./send.js";
 
 const GROUPS = [["needs", "Needs you"], ["working", "Working"], ["other", "Other sessions"]];
 const NONE = Object.freeze([]);
@@ -58,7 +58,7 @@ export function deck(sessions, close) {
 }
 
 function card({ id, title, icon, place, tone, status, unread, pinned, chat }, close) {
-  const focus = () => void send({ type: "focus_session", session: id });
+  const focus = () => reopen(id);
   return Card.new()
     .inset("none")
     .spacing("none")

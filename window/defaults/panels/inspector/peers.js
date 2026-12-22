@@ -26,7 +26,7 @@ export function peersTab(view) {
     .children(inbox.length > 0 ? [view.group("inbox", "Atlas's proposals", inbox.length, inbox.map((one) => proposal(view, one)))] : []);
 }
 
-const jump = (view, tab, id) => IconButton.new(id, "arrow-right", "Show the tab").size("sm").on_click(() => view.send({ type: "focus_tab", tab_id: tab }));
+const jump = (view, tab, id) => IconButton.new(id, "arrow-right", "Show the tab").size("sm").on_click(() => void view.send({ type: "focus_tab", tab_id: tab }));
 
 /** The command that says something to an agent's tab as the user. */
 const prompt = (tab) => (text) => /** @type {const} */ ({ type: tab.kind === "pi" ? "pi_prompt" : "claude_prompt", tab_id: tab.id, text });
@@ -37,7 +37,7 @@ const nameOf = (view, tab) => tab.title || view.titles.value?.[tab.session] || h
 function message(view, peers, { notice, to }) {
   const { mail_id, ask_id, from_tab, from_harness, from_title, awaiting, bytes } = notice;
   const from = peers.find((tab) => tab.id === from_tab);
-  const peerCommand = (type) => view.send(/** @type {any} */ ({ type, mail_id }));
+  const peerCommand = (type) => void view.send(/** @type {any} */ ({ type, mail_id }));
   return Card.new()
     .child(
       Row.new()
@@ -79,6 +79,6 @@ function proposal(view, { id, summary, why, target }) {
       Row.new()
         .spacing("xs")
         .child(Button.new(`proposal-review-${id}`).label("Review in Atlas").size("sm").on_click(() => run("atlas_tab_inbox")))
-        .child(Button.new(`proposal-dismiss-${id}`).label("Dismiss").size("sm").variant("ghost").on_click(() => view.send({ type: "proposal_dismiss", id }))),
+        .child(Button.new(`proposal-dismiss-${id}`).label("Dismiss").size("sm").variant("ghost").on_click(() => void view.send({ type: "proposal_dismiss", id }))),
     );
 }

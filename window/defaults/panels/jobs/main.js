@@ -1,5 +1,5 @@
 // Jobs: every job of this Mac and of the machines it is linked to, what each run did, and the form
-// that writes a job. It covers the window while `ui.jobs_open` is set, the core's focus is on Jobs, or
+// that writes a job. It is over the work area while `ui.jobs_open` is set, the core's focus is on Jobs, or
 // its left column is Jobs' (the sidebar and the menus open it that way).
 
 import { View, div } from "gpui-kit";
@@ -13,13 +13,14 @@ import { JobForm } from "./form.js";
 import { ACTIVITIES, SCOPES, alone, count, duration, keyOf, machines, moment, needsYou, owner, plural, result, schedule, sentence, status, unnamed } from "./words.js";
 
 const TABS = ["Overview", "Runs"];
-const RUNS_SHOWN = 50;
+/** How many of the last runs are asked for, and how many once more of them are wanted. */
+const [RUNS_FIRST, RUNS_MOST] = [20, 50];
 const PAUSING = "No new run starts, and no later step of a run that goes on.";
 const EMPTY = /** @type {Record<string, any>} */ (Object.freeze({}));
 
 const LEFT = ["jobs", "all_jobs"];
 /** The core's focuses that Atlas answers, its chat too. */
-const ATLAS = ["atlas", "fleet", "services", "usage"];
+const ATLAS = ["atlas", "services"];
 
 export const isOpen = (s) => s.ui.jobs_open === true || s.navigation.focus_widget === "jobs" || LEFT.includes(s.navigation.left_tab);
 
@@ -38,13 +39,15 @@ export function sessionsOf(run) {
 export default class Jobs extends View {
   init(_, cx) {
     this.cx = cx;
+    // it is always there: closed, nothing of the store draws it
+    const shown = (read) => (s) => (isOpen(s) ? read(s) : null);
     this.shown = watch(isOpen);
-    this.jobs = watch((s) => s.jobs);
-    this.workspaces = watch((s) => s.workspaces);
-    this.sessions = watch((s) => s.sessions.open);
+    this.jobs = watch(shown((s) => s.jobs));
+    this.workspaces = watch(shown((s) => s.workspaces));
+    this.sessions = watch(shown((s) => s.sessions.open));
 
     this.search = InputState.new("Search jobs, owners, folders");
-    this.search.on("change", (_, cx) => (this.follow(cx), cx.notify()));
+    this.search.on("change", (_, cx) => cx.notify());
     this.scope = SelectState.new(SCOPES.map(([id]) => id), SCOPES.map(([, label]) => label), "all");
     this.activity = 0;
     this.folded = new Set();
@@ -53,9 +56,12 @@ export default class Jobs extends View {
 
     this.table = TableState.new(["When", "Result", "Duration", "Turns", "Tokens", "Cost", "Exit", "Summary"], [112, 104, 84, 60, 72, 68, 52, 300], ["Duration", "Turns", "Tokens", "Cost", "Exit"]);
     this.table.set_empty("No runs yet");
-    this.runs = []; // of `runsOf`, newest first
-    this.runsOf = "";
-    this.run = "";
+    this.runs = []; // of the job `runsFor`, newest first
+    this.runsFor = "";
+    this.runsAsked = ""; // what was asked for last: an answer to anything before it is old
+    this.more = ""; // the job that all of its runs are wanted of
+    this.run = ""; // the one that is read, of the job `runJob`
+    this.runJob = "";
     this.report = null;
     this.reading = 0; // of the runs that were opened, the last one
 
@@ -72,9 +78,13 @@ export default class Jobs extends View {
     this.reassigned = null;
 
     this.asked = false;
+    this.wantsNew = false;
     this.was = null; // what `follow` read last
-    store.subscribe(() => this.follow(this.cx));
-    this.follow(cx);
+    watch(
+      ({ navigation: at, atlas, ui }) => [at.focus_widget, at.focus_target, at.left_tab, atlas.open, ui.atlas_open, ui.jobs_open].join(" "),
+      (was, now) => was === now || (this.follow(), false),
+    );
+    this.follow();
   }
 
   set(cx, fields) {
@@ -93,8 +103,8 @@ export default class Jobs extends View {
   }
 
   /** The chosen job while the filters leave it, else the first of the list. */
-  current() {
-    const jobs = this.listed().flatMap((one) => one.jobs);
+  current(listed = this.listed()) {
+    const jobs = listed.flatMap((one) => one.jobs);
     return jobs.find((job) => keyOf(job) === this.chosen) ?? jobs[0];
   }
 
@@ -104,8 +114,8 @@ export default class Jobs extends View {
     return local.map((one) => [one.cwd, one.display || one.label || one.name || one.cwd, one.id]);
   }
 
-  /** What has to be asked for once the state moves: a new job the core wants, and the runs of the job on screen. */
-  follow(cx) {
+  /** Where the window went, and whether the core wants a new job. It hears of that in the middle of a change of the store: what it wants done waits for its end. */
+  follow() {
     const state = store.getState();
     const { focus_widget: widget, focus_target: target, left_tab: left } = state.navigation;
     const { was } = this;
@@ -113,27 +123,54 @@ export default class Jobs extends View {
     this.was = now;
     // Atlas or its chat was asked for after this page was: this one is not to come back over it
     const atlas = was && ((now.focus !== was.focus && ATLAS.includes(widget)) || (left !== was.left && left === "services") || (now.home && !was.home) || (now.atlas && !was.atlas));
-    if (atlas && state.ui.jobs_open === true) return setUi({ jobs_open: false }); // which calls this again
+    if (atlas && state.ui.jobs_open === true) Promise.resolve().then(() => setUi({ jobs_open: false }));
     const asked = widget === "jobs" && target === "new";
-    if (asked && !this.asked) this.create();
+    this.wantsNew = asked && (this.wantsNew || !this.asked);
     this.asked = asked;
-    if (!isOpen(state)) {
-      this.form.drop();
-      return void (this.runsOf = "");
-    }
-    const job = this.current();
-    const wanted = job && !job.machine && !unnamed(job) ? `${job.id} ${job.last_run ?? ""} ${job.last_at ?? ""}` : "";
-    if (wanted === this.runsOf) return;
-    if (wanted.split(" ")[0] !== this.runsOf.split(" ")[0]) {
-      this.showRuns([]);
-      this.read("");
-    }
-    this.runsOf = wanted;
-    if (wanted) ask(cx, { type: "job_runs", job: job.id, limit: RUNS_SHOWN }, ({ runs = [] }) => this.runsOf === wanted && this.showRuns(runs), () => {});
+    if (isOpen(state)) return;
+    this.form.drop();
+    this.runsAsked = ""; // they are read again when it opens
   }
 
-  showRuns(runs) {
+  /**
+   * What a draw found it needs. It may neither send nor open a form, so a timer does, which is this
+   * view's own: an answer to what it asks draws this view.
+   */
+  arrive() {
+    if (!this.wantsNew) return;
+    this.wantsNew = false;
+    this.cx.timer.after(0, (cx) => {
+      if (!isOpen(store.getState())) return;
+      this.create();
+      cx.notify();
+    });
+  }
+
+  /** The runs of `job`, while they are what is drawn. */
+  wantRuns(job) {
+    const limit = this.more === job.id ? RUNS_MOST : RUNS_FIRST;
+    const wanted = `${job.id} ${job.last_run ?? ""} ${job.last_at ?? ""} ${limit}`;
+    if (wanted === this.runsAsked) return;
+    this.runsAsked = wanted;
+    const mine = () => this.runsAsked === wanted;
+    this.cx.timer.after(0, (cx) => {
+      if (!mine()) return;
+      ask(
+        cx,
+        { type: "job_runs", job: job.id, limit },
+        ({ runs = [] }) => mine() && this.showRuns(job.id, runs),
+        (why) => {
+          if (!mine()) return;
+          if (this.runsFor !== job.id) this.showRuns(job.id, []);
+          toast(`The runs could not be read: ${why}`, "danger");
+        },
+      );
+    });
+  }
+
+  showRuns(id, runs) {
     this.runs = runs;
+    this.runsFor = id;
     this.table.set_rows(
       runs.map(({ run, meta = EMPTY }) => {
         const took = Math.max(0, (meta.ended ?? 0) - (meta.started ?? 0));
@@ -173,19 +210,19 @@ export default class Jobs extends View {
 
   choose(cx, key) {
     Object.assign(this, { chosen: key, tab: 0 });
-    this.follow(cx);
+    this.read("");
     cx.notify();
   }
 
-  /** Shows `run`, "" for none of them. Another job can have a run of the same name: what this gives back is which reading it is. */
-  read(run) {
-    Object.assign(this, { run, report: null });
+  /** Shows `run` of the job `id`, "" for none of them. Another job can have a run of the same name: what this gives back is which reading it is. */
+  read(run, id = "") {
+    Object.assign(this, { run, runJob: id, report: null });
     return ++this.reading;
   }
 
   /** Reads what a run said, and marks it read. */
   open(cx, job, run) {
-    const turn = this.read(run);
+    const turn = this.read(run, job.id);
     this.tab = 1;
     const mine = (report) => turn === this.reading && (this.report = report);
     ask(cx, unlisted({ type: "job_run_report", job: job.id, run }), mine, (error) => mine({ error }));
@@ -233,8 +270,12 @@ export default class Jobs extends View {
   // ---- drawing ----
 
   render() {
-    // a form that is open holds a draft, and the window under it takes no input: it is finished first
-    if (!this.shown.value && !this.form.overlay.is_open() && !this.reassign.is_open()) return div();
+    if (!this.shown.value) {
+      // a form that is open holds a draft: it is finished first, over whatever came in the page's place
+      const drafts = this.form.overlay.is_open() || this.reassign.is_open();
+      return drafts ? div().child(this.form.render()).child(this.ownerForm()) : div().hidden();
+    }
+    this.arrive();
     const jobs = this.jobs.value;
     const all = [...(jobs.items ?? []), ...(jobs.remote ?? [])];
     return page(
@@ -302,7 +343,7 @@ export default class Jobs extends View {
   list() {
     const listed = this.listed();
     const shown = listed.flatMap((one) => one.jobs);
-    const current = this.current();
+    const current = this.current(listed);
     const filtered = this.search.value() !== "" || this.scope.value() !== "all" || this.activity > 0;
     const several = listed.length > 1;
     const rows = listed.flatMap((machine) => {
@@ -322,8 +363,8 @@ export default class Jobs extends View {
       ListDetailShell.new("jobs-list", "All jobs", this.search)
         .count(shown.length)
         .list_width(340, 280, 520)
-        .filter(SegmentedControl.new("jobs-activity", ACTIVITIES).index(this.activity).on_select((activity, cx) => (this.set(cx, { activity }), this.follow(cx))))
-        .filter(Select.new(this.scope).label("Owner").size("sm").on_change((_, cx) => (this.follow(cx), cx.notify())))
+        .filter(SegmentedControl.new("jobs-activity", ACTIVITIES).index(this.activity).on_select((activity, cx) => this.set(cx, { activity })))
+        .filter(Select.new(this.scope).label("Owner").size("sm").on_change((_, cx) => cx.notify()))
         .when(filtered, (el) => el.filter(Button.new("jobs-clear").label("Clear filters").size("sm").variant("ghost").on_click((_, cx) => this.clear(cx))))
         .empty_list("No jobs match", "Clear the filters to see every job.")
         .empty_detail("No job selected", "Choose one to see its runs.")
@@ -335,7 +376,6 @@ export default class Jobs extends View {
     this.search.set_value("");
     this.scope.set_value("all");
     this.activity = 0;
-    this.follow(cx);
     cx.notify();
   }
 
@@ -488,6 +528,8 @@ export default class Jobs extends View {
   }
 
   history(job) {
+    this.wantRuns(job);
+    const read = this.runsFor === job.id;
     const going = job.running && (this.jobs.value.runs ?? []).find((run) => run.job_id === job.id);
     return Stack.new()
       .spacing("lg")
@@ -498,14 +540,21 @@ export default class Jobs extends View {
             .child(Text.new(going.log_tail || "No output yet").size("sm").ink("secondary").mono().wrap()),
         ),
       )
-      .child(div().h(Math.min(360, 48 + Math.max(1, this.runs.length) * 28)).child(DataTable.new(this.table, `Runs of ${job.name}`).density("compact").on_select((run, cx) => this.open(cx, job, run))))
-      .when(this.run, (el) => el.child(this.output(job)));
+      .child(
+        read
+          ? div().h(Math.min(360, 48 + Math.max(1, this.runs.length) * 28)).child(DataTable.new(this.table, `Runs of ${job.name}`).density("compact").on_select((run, cx) => this.open(cx, job, run)))
+          : Text.new("Reading its runs…").ink("muted"),
+      )
+      .when(read && this.more !== job.id && this.runs.length >= RUNS_FIRST, (el) =>
+        el.child(Row.new().child(Button.new("runs-more").label("Load more").size("sm").variant("ghost").on_click((_, cx) => this.set(cx, { more: job.id })))),
+      )
+      .when(this.run && this.runJob === job.id, (el) => el.child(this.output(job)));
   }
 
   /** What the chosen run said, and the ways on from it. */
   output(job) {
     const report = this.report;
-    const run = this.runs.find((one) => one.run === this.run) ?? { run: this.run };
+    const run = (this.runsFor === job.id ? this.runs : []).find((one) => one.run === this.run) ?? { run: this.run };
     const sessions = sessionsOf(run);
     const files = (what) => (_, cx) => ask(cx, { type: "job_open", job: job.id, what }, () => what === "report" && this.close());
     return Card.new()

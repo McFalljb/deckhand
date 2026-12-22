@@ -14,6 +14,12 @@ export async function send(request, wanted = () => true) {
   return result;
 }
 
+/** Shows a session the user chose: one whose agent has exited starts again. */
+export function reopen(session) {
+  // `reopen` is the window's own, and so not in the table that the types are made of (Focus_Session, commands.odin)
+  void send(/** @type {any} */ ({ type: "focus_session", session, reopen: true }));
+}
+
 /**
  * Runs `effect` with what `selector` says whenever that changes. In the view's `init`: it ends with the
  * view, as a listener on the store would not. An effect may come twice for one change. `same` is

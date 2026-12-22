@@ -106,6 +106,8 @@ const elements = (refused: string[] = []) => (component: string, args: any[]): a
   return self;
 };
 
+/** What was opened, in that order. */
+let layers: State[] = [];
 class State {
   text: string;
   shown = false;
@@ -123,9 +125,11 @@ class State {
     for (const hear of this.heard) hear({}, cx);
   };
   on = (_: string, hear: any) => this.heard.push(hear) > 0;
-  open = () => void (this.shown = true);
+  open = () => void ((this.shown = true), layers.push(this));
   is_open = () => this.shown;
-  close = () => void (this.shown = false);
+  dismiss = () => void (this.shown = false);
+  /** With all that is over it. */
+  close = () => layers.splice(layers.indexOf(this)).forEach((one) => one.dismiss());
 }
 
 let views: any;
@@ -259,7 +263,7 @@ const open = async (slices: any = {}) => {
 };
 
 beforeEach(() => {
-  [sent, toasts, copied, watchers, shown, focused] = [[], [], [], [], [], undefined];
+  [sent, toasts, copied, watchers, shown, layers, focused] = [[], [], [], [], [], [], undefined];
   answers = { mod_list: () => ({ ok: true, data: { mods: LIST } }), atlas_overview: () => ({ ok: true, data: { paths: { mods_dir: FOLDER } } }), new_shell_tab: () => ({ ok: true, created_id: 41 }) };
   views = Object.fromEntries(["workspaces", "sessions", "navigation", "atlas", "ui"].map((name) => [name, {}]));
   change({ mods: { items: LIVE }, atlas: { mods: { enabled: true, paused: false, error: "", items: ITEMS } }, sessions: { current: 7 }, navigation: { left_tab: "sessions" } });
@@ -272,9 +276,9 @@ describe("the files", () => {
     expect(COMMANDS.size).toBe([...read(`${REPO}src/core/command_table.odin`).matchAll(/^\t\{type = "/gm)].length);
   });
 
-  test("the page is a layer between the drawer's sheets and Jobs", () => {
-    expect(JSON.parse(read(`${ROOT}panels/mods/panel.json`))).toEqual({ slot: "overlays", order: 45 });
-    expect(read(`${ROOT}layouts/main.json`)).toContain('"slot": "overlays"');
+  test("the page is over the work area, between Jobs and Atlas, and leaves the sidebar beside it", () => {
+    expect(JSON.parse(read(`${ROOT}panels/mods/panel.json`))).toEqual({ slot: "work", order: 45 });
+    expect(read(`${ROOT}layouts/main.json`)).toContain('"slot": "work"');
   });
 
   for (const file of readdirSync(`${ROOT}panels/mods`).filter((one) => one.endsWith(".js"))) {
@@ -297,7 +301,7 @@ describe("closed", () => {
     start(Mods);
     const drawn = draw();
     expect(drawn.map((one) => one.component)).toEqual(["div"]);
-    expect(drawn[0].calls.map((call) => call.name)).toEqual(["absolute", "size_0"]);
+    expect(drawn[0].calls.map((call) => call.name)).toEqual(["hidden"]); // so the work area under it has the mouse
     const before = watchers.map((one) => one.value);
 
     const moved = change({
@@ -337,8 +341,10 @@ describe("opening and closing", () => {
     choose("Git Tools");
     press("mod-disable");
     expect(view.question.is_open()).toBe(true);
+    const over = new State("OverlayState", []); // another panel's
+    over.open();
     change({ ui: { mods_open: false } });
-    expect(view.question.is_open()).toBe(false);
+    expect([view.question.is_open(), over.is_open()]).toEqual([false, true]);
     expect(draw()).toHaveLength(1);
   });
 });
@@ -697,8 +703,10 @@ describe("the window goes on to something else", () => {
       await open();
       choose("Git Tools");
       press("mod-disable");
+      const over = new State("OverlayState", []); // what was opened there
+      over.open();
       change(slices);
-      expect(view.question.is_open()).toBe(false);
+      expect([view.question.is_open(), over.is_open()]).toEqual([false, true]);
       await settle();
       expect(views.ui.mods_open).toBe(false);
       expect(shown).toHaveLength(1);

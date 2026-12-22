@@ -155,7 +155,7 @@ export const lineTab = ({ desk, tabs }) => (tabs?.items ?? []).find((tab) => tab
 /** What the core's focus, moved by a shortcut or a menu, opens here. */
 export function opensFor(widget, target = "") {
   if (widget === "palette") return { "": "palette_open", open_file: "quick_open" }[target] ?? "";
-  if (widget === "picker" && ["", "new", "choose", "new_session", "new_chat", "projects", "open_folder", "add_project"].includes(target)) return "new_menu_open";
+  if (widget === "picker" && ["", "new", "choose", "new_session", "new_chat", "open_folder", "add_project"].includes(target)) return "new_menu_open";
   return "";
 }
 

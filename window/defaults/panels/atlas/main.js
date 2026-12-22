@@ -1,26 +1,22 @@
-// Atlas: the home agent's inbox, memory and log, and the pages about all of the desk: Fleet,
-// Services and Usage. It covers the window while something asks for one of its pages. Atlas's chat is
-// not one of them: Home's terminal is in the work area, and this page steps aside for it.
+// Atlas: the home agent's inbox, memory and log, and the services of the desk. It is over the work area
+// while something asks for one of its pages. Atlas's chat is not one of them: Home's terminal is in the
+// work area, and this page steps aside for it. Fleet and Usage are windows of their own.
 
 import { View, div } from "gpui-kit";
 import { Button, IconButton, Row, Stack, StatusPill, Tabs, WorkspacePage } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
 import { ask } from "./ask.js";
-import { Fleet } from "./fleet.js";
 import { Inbox } from "./inbox.js";
 import { Log } from "./log.js";
 import { Memory } from "./memory.js";
 import { Services } from "./services.js";
-import { Usage } from "./usage.js";
 import { line } from "./words.js";
 
 /** Each tab: its id in `ui.atlas_tab`, its name, and the focus that makes the core gather what it shows. */
 export const TABS = [
   ["overview", "Overview", "atlas:inbox"],
   ["memory", "Memory", "atlas:memory"],
-  ["fleet", "Fleet", "fleet"],
   ["services", "Services", ""],
-  ["usage", "Usage", "usage"],
   ["log", "Audit Log", "atlas:log"],
 ];
 const IDS = TABS.map(([id]) => id);
@@ -51,13 +47,16 @@ export default class Atlas extends View {
     this.was = {}; // what `follow` read last
     this.claimed = []; // the focuses this page asked for itself, until the core tells of them
 
-    // what decides whether it shows, for a new draw; `follow` has read it by then
-    this.moved = watch((s) => JSON.stringify([s.ui.atlas_open, s.ui.atlas_tab, s.atlas.open, focusOf(s), s.navigation.left_tab]));
+    // What decides whether it shows, for a new draw. `follow` changes the store itself, so it waits for
+    // the end of the change it hears of: that is still before the draw.
+    watch(
+      (s) => JSON.stringify([s.ui.atlas_open, s.ui.atlas_tab, s.atlas.open, focusOf(s), s.navigation.left_tab]),
+      (was, now) => was === now || (void Promise.resolve().then(() => this.follow()), false),
+    );
     this.state = watch((s) => s.atlas);
     this.settings = watch((s) => s.settings);
 
-    this.pages = { overview: new Inbox(this, cx), memory: new Memory(this, cx), fleet: new Fleet(this), services: new Services(this, cx), usage: new Usage(this, cx), log: new Log(this) };
-    store.subscribe(() => this.follow());
+    this.pages = { overview: new Inbox(this, cx), memory: new Memory(this, cx), services: new Services(this, cx), log: new Log(this) };
     this.follow();
   }
 
@@ -85,7 +84,6 @@ export default class Atlas extends View {
     if (mine >= 0) this.claimed.splice(0, mine + 1);
     else if (now.wants && now.wants !== was.wants) this.tab = now.wants;
     if (IDS.includes(now.tab) && (now.tab !== was.tab || (now.asked && !was.asked))) this.tab = now.tab;
-    this.pages.usage.changed(state);
 
     // the core went on to Jobs, which is under this page
     if (was.focus !== undefined && now.left !== was.left && JOBS.includes(now.left)) return this.away();
@@ -162,11 +160,6 @@ export default class Atlas extends View {
     ask(this.cx, request);
   }
 
-  jobs() {
-    this.close();
-    setUi({ jobs_open: true });
-  }
-
   /** Atlas's chat: Home's session, in the work area. */
   chat() {
     this.close(false);
@@ -187,7 +180,7 @@ export default class Atlas extends View {
   // ---- drawing ----
 
   render() {
-    if (!this.on) return div();
+    if (!this.on) return div().hidden();
     const { name, notes_warning: warning, tab: running } = this.state.value;
     const page = this.pages[this.on];
     const waits = this.pages.overview.waiting().count;

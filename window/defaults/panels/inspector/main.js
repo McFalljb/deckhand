@@ -5,7 +5,7 @@
 
 import { View } from "gpui-kit";
 import { Button, Divider, Icon, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, StatusPill, Tabs, Text } from "deckhand-ui";
-import { command, run, setUi, store, toast, watch } from "deckhand";
+import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { Answer } from "./answer.js";
 import { detail } from "./detail.js";
@@ -66,20 +66,6 @@ export default class Inspector extends View {
     this.details = OverlayState.new("modal");
     /** The worker or the shell whose details are open, by its key. */
     this.inspected = "";
-
-    store.subscribeWithSelector((s) => s.navigation.focus_widget, (widget) => this.asked(widget));
-    this.asked(store.getState().navigation.focus_widget);
-  }
-
-  /**
-   * View > Notifications, its shortcut and the palette put the core's focus on `notifications`. That is
-   * asked once: the focus is given back, so that the next time is a change again.
-   */
-  asked(widget) {
-    if (widget !== "notifications") return;
-    setUi({ inspector_tab: "notifications" });
-    if (store.getState().desk.right_open !== true) this.send({ type: "set_layout", right_open: true });
-    this.send({ type: "set_focus", widget: "" });
   }
 
   // ---- what the tabs share ----

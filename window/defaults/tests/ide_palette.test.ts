@@ -84,6 +84,9 @@ function element(component: string, args: any[]): any {
   return self;
 }
 
+/** What was opened, in that order. */
+let layers: any[] = [];
+
 /** A state. One of a layer closes as the real one: its panel is drawn again, and hears of it after. */
 function state(kind: string, args: any[]) {
   const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
@@ -100,30 +103,39 @@ function state(kind: string, args: any[]) {
     on: (event: string, given: (event: any, cx: any) => void) => (heard[event] ??= []).push(handler(event, given)) > 0,
     set_items: (items: any[]) => void (self.items = items),
     set_options: (options: any[]) => void (self.options = options),
-    open: () => void (self.shown = true),
+    open: () => void ((self.shown = true), (layers = [...layers.filter((one) => one !== self), self])),
     is_open: () => self.shown,
     set_dirty: (dirty: boolean) => void (self.dirty = dirty),
     leave(committed = false) {
       self.shown = self.dirty = false;
       last(named("FormModal", self)[0], "on_close")?.(committed, cx);
     },
-    close: () => void (self.dirty || queueMicrotask(() => self.shown && self.leave())),
+    // with all that is over it, and not while one of those holds a draft: the user is asked about that
+    close() {
+      const over = layers.slice(layers.indexOf(self)).filter((one) => one.shown);
+      if (over.every((one) => !one.dirty)) for (const one of over.reverse()) one.dismiss();
+    },
+    dismiss: () => queueMicrotask(() => self.shown && self.leave()),
     commit: () => (self.leave(true), true),
   };
   // the palette has no way to be closed from a script
-  if (kind === "PaletteState") delete self.close;
+  if (kind === "PaletteState") for (const name of ["close", "dismiss"]) delete self[name];
   return self;
 }
 
 const timers = new Set<() => void>();
+/** What the view does again and again. */
+let ticks: (() => void)[] = [];
+/** How often it asked to be drawn. */
+let notified = 0;
 let copied = "";
 const cx = {
-  notify() {},
+  notify: () => void notified++,
   write_to_clipboard: (text: string) => void (copied = text),
   stop_propagation() {},
   spawn: (body: any) => body(cx),
   timer: {
-    every: () => ({ cancel() {} }),
+    every: (_: number, run: any) => (ticks.push(() => void run(cx)), { cancel() {} }),
     after(_: number, handler: any) {
       const run = () => handler(cx);
       timers.add(run);
@@ -141,12 +153,20 @@ const setUi = (partial: any) => store.setState((s: any) => ({ ui: Object.fromEnt
 /** Every `watch()` of the view on test. As the window's, each keeps its value and hears of every change, on screen or not. */
 let watching: { select: (state: any) => any; equality: (a: any, b: any) => boolean; value: any }[] = [];
 let redraws = 0;
+let telling = false;
 store.subscribe((state) => {
-  for (const one of watching) {
-    const next = one.select(state);
-    if (one.equality(one.value, next)) continue;
-    one.value = next;
-    redraws++;
+  // the watches after it would hear of the changes in the wrong order
+  if (telling) throw new Error("the store is changed from within a watch");
+  telling = true;
+  try {
+    for (const one of watching) {
+      const next = one.select(state);
+      if (one.equality(one.value, next)) continue;
+      one.value = next;
+      redraws++;
+    }
+  } finally {
+    telling = false;
   }
 });
 function watch(select: any, equality = Object.is) {
@@ -255,7 +275,7 @@ const NOTHING = { workspaces: { items: [], recent_folders: [] }, files: { worktr
 let rev = 1;
 const show = (views: any) => applyViewDelta({ type: "view.delta", rev: ++rev, views } as any);
 const start = (View: any, ui: any = {}, views: any = VIEWS) => {
-  watching = [];
+  [watching, layers, ticks] = [[], [], []];
   store.setState({ rev: null, ui: {} } as any);
   if (views) applyViewFull({ type: "view.full", rev: ++rev, views } as any);
   setUi(ui);
@@ -450,6 +470,121 @@ describe("the explorer beside a session", () => {
     expect(listed()).toHaveLength(3);
   });
 
+  test("while the core reads the files they are asked for again by one timer, and not beside it", async () => {
+    await open();
+    timers.clear();
+    const waiting: ((said: any) => void)[] = [];
+    answers.find_files = () => new Promise((done) => waiting.push(done));
+    const reading = async (at: number) => (waiting[at]({ ok: true, data: { loading: true } }), settle());
+    const tick = async () => (ticks.forEach((run) => run()), settle());
+    view.filter.set_value("a");
+    await typed();
+    await reading(0);
+    expect(timers.size).toBe(1);
+    for (const _ of ["4s", "8s"]) await tick();
+    expect([of("find_files").length, timers.size]).toEqual([1, 1]);
+    // two that were sent before either was answered leave one timer
+    await typed();
+    await tick();
+    expect(of("find_files")).toHaveLength(3);
+    await reading(1);
+    await reading(2);
+    expect(timers.size).toBe(1);
+    // other words, and another checkout, end the wait for the ones before
+    const [old] = timers;
+    view.filter.set_value("b");
+    for (const run of [...timers]) if (run !== old) timers.delete(run) && run();
+    await settle();
+    expect([timers.has(old), of("find_files").at(-1).query]).toEqual([false, "b"]);
+    await reading(3);
+    expect(timers.size).toBe(1);
+    show({ files: { ...BESIDE.files, worktrees: [{ path: "/work/site", branch: "gh-pages", current: true }] } });
+    await settle();
+    expect([timers.size, of("find_files").at(-1).root]).toEqual([0, "/work/site"]);
+  });
+
+  test("what is found or listed again as it was draws nothing", async () => {
+    const again = async () => {
+      await settle();
+      notified = 0;
+      sent.length = 0;
+      ticks.forEach((run) => run());
+      await settle();
+      return [sent.map((one) => one.type).filter((type) => type !== "changes_list"), notified];
+    };
+    await open();
+    expect(await again()).toEqual([["list_dir"], 0]);
+    answers.list_dir = ({ path }) => ({ ok: true, data: { path, hash: "", entries: DIRS[REPO] } }); // a folder of a core that has no `same`
+    await again();
+    expect(await again()).toEqual([["list_dir"], 0]);
+    answers.list_dir = () => ({ ok: true, data: { hash: "", entries: [] } });
+    expect(await again()).toEqual([["list_dir"], 1]);
+    let paths = ["src/a.rs"];
+    answers.find_files = () => ({ ok: true, data: { paths: [...paths] } });
+    view.filter.set_value("a");
+    await typed();
+    expect(await again()).toEqual([["find_files"], 0]);
+    paths = ["src/a.rs", "src/b.rs"];
+    expect(await again()).toEqual([["find_files"], 1]);
+  });
+
+  test("git's word that is still being read is asked for again by one timer, without the files", async () => {
+    await open({ ...BESIDE, files: { ...BESIDE.files, changes: { repos: [] } } }); // no Changes tab says it
+    timers.clear();
+    answers.changes_list = () => ({ ok: true, data: { files: [], loading: true } });
+    sent.length = 0;
+    for (const _ of ["4s", "8s"]) {
+      ticks.forEach((run) => run());
+      await settle();
+      expect(timers.size).toBe(1);
+    }
+    sent.length = 0;
+    await typed();
+    expect([sent.map((one) => one.type), timers.size]).toEqual([["changes_list"], 1]);
+  });
+
+  test("Atlas, and a session of another machine, have no files here: none of an unrelated project are shown", async () => {
+    const REMOTE = { ...SESSIONS[0], machine: 2, cwd: "/work/deckhand" };
+    for (const [name, views] of Object.entries<any>({
+      Home: { desk: { ...DESK, home_open: true, session_project: 0 }, sessions: { ...VIEWS.sessions, home: 2 } },
+      "Home, before its session is there": { desk: { ...DESK, home_open: true, session_project: 0 }, sessions: { open: SESSIONS.slice(0, 2) } },
+      "Atlas's session": { desk: { ...DESK, current_session: 2, session_project: 0 } },
+      Atlas: { desk: { ...DESK, session_project: 0 }, atlas: { open: true } },
+      "another machine": { desk: { ...DESK, session_project: 9 }, sessions: { open: [REMOTE] } },
+    })) {
+      await open({ ...BESIDE, ...views });
+      expect([name, titles(), sent]).toEqual([name, ["No project is open"], []]);
+    }
+  });
+
+  test("a folder that was asked for by its path is shown, until the drawer closes or another session comes", async () => {
+    const root = () => store.getState().ui.ide_root;
+    await open();
+    setUi({ ide_root: "/work/site" });
+    await settle();
+    expect([listed(), named("Text", "site").length, root()]).toEqual([["index.html"], 1, "/work/site"]);
+    // what else moves leaves it
+    show({ sessions: { ...VIEWS.sessions, open: [...SESSIONS].reverse() }, workspaces: { ...VIEWS.workspaces, selected: 5 } });
+    setUi({ ide_tab: "changes" });
+    await settle();
+    expect(root()).toBe("/work/site");
+    setUi({ ide_open: false });
+    await settle();
+    expect(root()).toBeUndefined();
+    setUi({ ide_open: true, ide_tab: "tree", ide_root: "/work/site" });
+    await settle();
+    expect(listed()).toEqual(["index.html"]);
+    show({ desk: { ...DESK, current_session: 8 } });
+    await settle();
+    expect([root(), listed()]).toEqual([undefined, ["src, folder", "README.md", "out.log"]]);
+    // over Atlas too, which has no files of its own
+    show({ desk: { ...DESK, home_open: true }, sessions: { ...VIEWS.sessions, home: 2 } });
+    await settle();
+    setUi({ ide_root: "/work/site" });
+    await settle();
+    expect(listed()).toEqual(["index.html"]);
+  });
+
   test("another checkout is another tree; what cannot be read says why", async () => {
     await open();
     await click("src, folder");
@@ -534,6 +669,66 @@ describe("the checkouts", () => {
     expect(ids().filter((id: string) => id.startsWith("more:"))).toEqual(["more:/work/fix"]);
     expect(await choose("more:/work/fix")).toEqual([]);
     expect(await choose("terminal", "more")).toEqual([{ type: "new_shell_tab", session: 7, cwd: "/work/fix" }]);
+  });
+
+  test("a list that comes once the drawer closed, or shows another checkout, opens no menu", async () => {
+    const trees = TREES.map(({ current, ...tree }) => tree);
+    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    for (const [name, leave] of Object.entries<() => void>({
+      closed: () => setUi({ ide_open: false }),
+      "closed and opened": () => (setUi({ ide_open: false }), setUi({ ide_open: true })),
+      moved: () => show({ files: { ...FILES, worktrees: [], root: "/work/site" } }),
+      "asked for by its path": () => setUi({ ide_root: "/work/site" }),
+    })) {
+      let answer: any;
+      answers.list_worktrees = () => new Promise((done) => (answer = done));
+      await ask({ worktrees: [], branch: "main" });
+      leave();
+      await settle();
+      answer({ ok: true, data: { worktrees: trees } });
+      await settle();
+      expect([name, menu().shown]).toEqual([name, false]);
+    }
+    // of two that were asked for, the last one's
+    const waiting: any[] = [];
+    answers.list_worktrees = () => new Promise((done) => waiting.push(done));
+    await ask({ worktrees: [], branch: "main" });
+    press("ide-checkout");
+    waiting[0]({ ok: true, data: { worktrees: [] } });
+    await settle();
+    expect(menu().shown).toBe(false);
+    waiting[1]({ ok: true, data: { worktrees: trees } });
+    await settle();
+    expect([menu().shown, ids().includes("switch:/work/fix")]).toEqual([true, true]);
+  });
+
+  test("of a folder that was asked for by its path, they are its own, and so is what is done in one", async () => {
+    answers.changes_list = () => ({ ok: true, data: { files: [] } });
+    const SITE = { ...PROJECT, id: 5, display: "site", cwd: "/work/site", branch: "trunk" };
+    answers.list_worktrees = () => ({ ok: true, data: { worktrees: [{ path: "/work/site", branch: "trunk", main: true }, { path: "/work/draft", branch: "draft" }] } });
+    const on = async () => {
+      start(Ide, { ide_open: true, ide_tab: "changes", ide_root: "/work/site" }, { ...VIEWS, workspaces: { ...VIEWS.workspaces, items: [PROJECT, SITE] }, desk: { ...VIEWS.desk, current_session: 7 }, files: { ...FILES, worktrees: TREES } });
+      await settle();
+      sent.length = 0;
+      press("ide-checkout");
+      await settle();
+    };
+    await on();
+    expect([sent.splice(0), ids().filter((id: string) => id.startsWith("switch:"))]).toEqual([[{ type: "list_worktrees", path: "/work/site" }], ["switch:/work/draft"]]);
+    expect(await choose("session:pi")).toEqual([{ type: "worktree_session", project_id: 5, path: "/work/site" }]);
+    // to another of it: the core's checkout stays the session's own
+    await on();
+    sent.length = 0;
+    expect((await choose("switch:/work/draft")).filter((one) => one.type === "files_set_root")).toEqual([]);
+    expect([store.getState().ui.ide_root, last(button("ide-checkout"), "label")]).toEqual(["/work/draft", undefined]);
+    // back to one of the session's: the core has it from there on
+    setUi({ ide_root: "/work/fix" });
+    await settle();
+    press("ide-checkout");
+    await settle();
+    sent.length = 0;
+    expect((await choose(`switch:${REPO}`))[0]).toEqual({ type: "files_set_root", path: REPO });
+    expect(store.getState().ui.ide_root).toBeUndefined();
   });
 
   test("the core is asked for them where its view has none", async () => {
@@ -1140,6 +1335,22 @@ describe("the overlays", () => {
     expect(ran).toEqual(["split_right"]);
     await choose("palette_open", "session:8");
     expect(sent.at(-1)).toEqual({ type: "focus_session", session: 8 });
+  });
+
+  test("one that goes leaves what is over it, and what is typed there", async () => {
+    await open({ find_open: true });
+    setUi({ new_menu_open: true });
+    await settle();
+    view.title.set_value("Audit");
+    setUi({ find_open: false });
+    await settle();
+    expect([opened(), view.title.value(), ui().new_menu_open]).toEqual([["new_menu_open"], "Audit", true]);
+  });
+
+  test("the core's picker of projects is not the new session's form", async () => {
+    await open({}, { ...VIEWS, navigation: { focus_widget: "picker", focus_target: "projects" } });
+    expect([opened(), sent, model.opensFor("picker", "projects")]).toEqual([[], [], ""]);
+    for (const target of ["", "new", "choose", "new_session", "new_chat", "open_folder", "add_project"]) expect([target, model.opensFor("picker", target)]).toEqual([target, "new_menu_open"]);
   });
 
   test("a shortcut's focus opens its layer, and is given back before what was chosen runs", async () => {

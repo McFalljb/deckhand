@@ -10,7 +10,7 @@ import {
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { Checkouts } from "./checkouts.js";
-import { TABS, baseName, changeGroups, checkout, excerpt, fileIcon, folderOf, hitsByFile, pathProblem, repoRoot, searchPlan, statusBadge, statusByPath, uncommitted } from "./model.js";
+import { TABS, baseName, changeGroups, checkout, excerpt, fileIcon, folderOf, hitsByFile, pathProblem, repoRoot, searchPlan, sessionOn, statusBadge, statusByPath, uncommitted } from "./model.js";
 import { Tree } from "./tree.js";
 
 /** How often git's word is asked for while no Changes tab has the core say it by itself. */
@@ -49,14 +49,20 @@ export default class Ide extends View {
     this.at = watch(checkout, shallow);
     this.tab = watch((s) => Math.max(0, TABS.indexOf(String(s.ui.ide_tab))));
     this.files = watch((s) => s.files);
-    /** Whether the core streams its file tree: it does for its own Files tab only. */
-    this.streams = watch((s) => s.desk.left_tab === "files");
+    /** Whether the core streams the file tree of `at`: it does for its own Files tab only, of the project on screen. */
+    this.streams = watch((s) => s.desk.left_tab === "files" && (!s.ui.ide_root || s.ui.ide_root === s.files?.root));
     this.tree = new Tree(cx);
     this.checkouts = new Checkouts(send);
     // Moves when the drawer opens and when its search is asked for again. The openings are counted here:
     // while it is closed nothing of it is drawn, so no draw sees that it was.
-    let [open, times] = [false, 0];
+    let [open, times, shown, session] = [false, 0, "", sessionOn(store.getState())];
     this.called = watch((s) => {
+      const { ide_open, ide_root } = s.ui;
+      const now = `${ide_open === true} ${checkout(s).root}`;
+      if (now !== shown) this.checkouts.leave();
+      const moved = sessionOn(s) !== session;
+      [shown, session] = [now, sessionOn(s)];
+      if (ide_root && (ide_open !== true || moved)) this.letGo(ide_root, moved);
       // a name is asked for in one checkout, while its drawer is open
       if (this.naming && (s.ui.ide_open !== true || this.naming.root !== checkout(s).root)) this.naming = null;
       if (s.ui.ide_open === true && !open) times++;
@@ -96,6 +102,17 @@ export default class Ide extends View {
     cx.timer.every(ASK_EVERY, () => this.ask());
   }
 
+  /**
+   * The folder that was asked for by its path is shown until the drawer closes or another session comes
+   * on screen. Not from within a selector: the watches after it would hear of the changes in the wrong order.
+   */
+  letGo(root, moved) {
+    Promise.resolve().then(() => {
+      const { ide_open, ide_root } = store.getState().ui;
+      if (ide_root === root && (moved || ide_open !== true)) setUi({ ide_root: null });
+    });
+  }
+
   /** Runs `after` once the typing stops. */
   typed(cx, what, after) {
     this.waiting[what]?.cancel();
@@ -105,23 +122,24 @@ export default class Ide extends View {
 
   // ---- git ----
 
-  /** Has git's word on the checkout read, while this shows it and no Changes tab streams it. */
-  async ask() {
+  /** Has git's word on the checkout read, while this shows it and no Changes tab streams it. `files`: its files too. */
+  async ask(files = true) {
     const { root } = this.at.value;
     const { ide_open, ide_tab } = store.getState().ui;
-    if (ide_open && !this.streams.value && !["changes", "search"].includes(String(ide_tab))) this.reread();
+    if (files && ide_open && !this.streams.value && !["changes", "search"].includes(String(ide_tab))) this.reread();
     if (this.asking || !ide_open || !root || ide_tab === "search" || this.streamed()) return;
     this.asking = true;
     // (a folder that is no repository is refused: that is not worth a message every time)
     const { ok, data, error = "" } = await command({ type: "changes_list", path: root });
     this.asking = false;
-    const files = ok ? data.files ?? [] : [];
-    const listed = { root, files: ok && data.loading && files.length === 0 ? this.of(root) : files, error: ok ? data.error ?? "" : error, loading: ok && data.loading === true };
+    const changed = ok ? data.files ?? [] : [];
+    const listed = { root, files: ok && data.loading && changed.length === 0 ? this.of(root) : changed, error: ok ? data.error ?? "" : error, loading: ok && data.loading === true };
     if (JSON.stringify(listed) !== JSON.stringify(this.listed)) {
       this.listed = listed;
       this.cx.notify();
     }
-    if (listed.loading) this.cx.timer.after(400, () => this.ask());
+    this.again?.cancel();
+    this.again = listed.loading ? this.cx.timer.after(400, () => void this.ask(false)) : undefined;
   }
 
   of(root) {

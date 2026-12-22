@@ -46,7 +46,7 @@ function heading(view, session) {
   // a session is read once each of its unread tabs is, and unread by the tab on screen
   const unseen = view.unseen.value ?? [];
   const read = unseen.length > 0;
-  const mark = () => (read ? unseen : [session.tab]).forEach((tab_id) => view.send({ type: "set_unread", tab_id, unread: !read }));
+  const mark = () => (read ? unseen : [session.tab]).forEach((tab_id) => void view.send({ type: "set_unread", tab_id, unread: !read }));
   const act = (id, icon, label, on_click) => IconButton.new(id, icon, label).size("sm").variant("ghost").on_click(on_click);
   // ("tree" is the Explorer over the session's own panes: panels/ide/model.js)
   const files = () => setUi(view.ide.value ? { ide_open: false } : { ide_open: true, ide_tab: "tree" });
@@ -61,7 +61,7 @@ function heading(view, session) {
           cx.write_to_clipboard(session.cwd);
           toast("Path copied", "success");
         }).disabled(session.cwd === ""))
-        .child(act("session-reveal", "folder-open", "Show the folder in Finder", () => view.send({ type: "reveal_in_finder", path: session.cwd })).disabled(!local))
+        .child(act("session-reveal", "folder-open", "Show the folder in Finder", () => void view.send({ type: "reveal_in_finder", path: session.cwd })).disabled(!local))
         .child(act("session-read", read ? "check" : "bell", read ? "Mark read" : "Mark unread", mark).disabled(!read && !session.marks)),
     )
     .when(session.offline, (el) => el.child(Text.new(`${session.machine} is offline. Connect it again to see what runs now.`).size("sm").ink("muted").wrap()));
@@ -97,7 +97,7 @@ function outline(view) {
             .spacing("sm")
             .inset("xs", "xxs")
             .label(`${name}, line ${line}`)
-            .on_click(() => view.send({ type: "goto", tab_id: view.doc.value?.id ?? tab, line }))
+            .on_click(() => void view.send({ type: "goto", tab_id: view.doc.value?.id ?? tab, line }))
             .child(Text.new(name).size("sm").ink(depth > 0 ? "secondary" : "primary").flex_1().min_w_0().pl(12 * Math.min(depth ?? 0, 4)))
             .child(Text.new(String(line)).size("xs").ink("muted").mono()),
         ),
@@ -143,7 +143,7 @@ function details(view, session) {
 }
 
 /** Whether other agents may write to a tab. */
-export const muteSwitch = (view, tab, muted) => Switch.new(`mute-${tab}`).label("Mute peer messages").checked(muted).on_change((on) => view.send(/** @type {any} */ ({ type: "peer_set_mute", tab_id: tab, muted: on }))); // (see peers.js)
+export const muteSwitch = (view, tab, muted) => Switch.new(`mute-${tab}`).label("Mute peer messages").checked(muted).on_change((on) => void view.send(/** @type {any} */ ({ type: "peer_set_mute", tab_id: tab, muted: on }))); // (see peers.js)
 
 // ---- action items ----
 
@@ -221,7 +221,7 @@ function question(view, agent, item) {
     );
 }
 
-const jump = (view, tab, id) => IconButton.new(id, "arrow-right", "Show the tab").size("sm").on_click(() => view.send({ type: "focus_tab", tab_id: tab }));
+const jump = (view, tab, id) => IconButton.new(id, "arrow-right", "Show the tab").size("sm").on_click(() => void view.send({ type: "focus_tab", tab_id: tab }));
 
 // ---- todos, crew, shells and other panels ----
 
@@ -386,7 +386,7 @@ function opened(view, agent, panel, key, row, notes, facts, actions) {
                     .size("sm")
                     .variant(ENDS.has(action.id) ? "danger" : "secondary")
                     .disabled(!view.mayAct.value)
-                    .on_click(() => view.send(act(action))),
+                    .on_click(() => void view.send(act(action))),
             ),
           ),
       ),
@@ -422,7 +422,7 @@ function handoff(view, targets) {
           .icon("external-link")
           .size("sm")
           .disabled(!to_project_id)
-          .on_click(() => view.send({ type: "pi_handoff", project_id, pi_session_id, to_project_id, run, folder })),
+          .on_click(() => void view.send({ type: "pi_handoff", project_id, pi_session_id, to_project_id, run, folder })),
       ),
     ),
   );

@@ -1377,6 +1377,10 @@ describe("what is changed", () => {
     expect(toasts.at(-1)).toEqual(["Loop stop: Enter a whole number of 2 or more.", "danger"]);
     await does("atlas/Jobs", () => save("day", "abc"));
     expect([view.edits.loop_calls.value(), view.edits.day.value()]).toEqual(["5", "5"]); // not what was typed
+    // none of these is in the core's history: Undo is of one that is, when that was the last
+    replies.catalog_set_policy = { change_id: 41 };
+    view.do(cx, { type: "catalog_set_policy", managed_only: "on" });
+    await settle();
     await does("safety/Undo history", () => press("undo-last-go"), { type: "ledger_undo", change_id: 41 });
   });
 
@@ -1891,8 +1895,11 @@ describe("who has what", () => {
       await answer(here(i === 0 ? off("skill:review", "skills", "restricted") : tool("skill:review", "skills")));
     }
     expect([words().includes("On in 3 of 4"), bulk()]).toEqual([true, [false, true]]);
-    const stale = hold("catalog_list");
+    const [look, ...looks] = Array.from({ length: 5 }, () => hold("catalog_list"));
     await press("everywhere-off");
+    await look(replies.catalog_list);
+    const stale = hold("catalog_list");
+    for (const [i, answer] of looks.entries()) await answer(here(i === 0 ? off("skill:review", "skills", "restricted") : tool("skill:review", "skills")));
     expect(bulk()).toEqual([false, false]); // what it was before is not what it is
     await stale(replies.catalog_list);
     expect(sentTo()).toEqual([["1/skill:review=off", "3/skill:review=off", "2/skill:review=off"]]);
@@ -1906,6 +1913,143 @@ describe("who has what", () => {
     await settle();
     expect(sent.at(0)).toEqual({ type: "catalog_list", project_id: CHATS, kind: "skills" });
     expect([sent.some(({ project_id }) => project_id === 5), words().includes("Reading…")]).toEqual([true, false]);
+  });
+
+  // ---- all places at once: those that are named, and no other ----
+
+  const bulk = (id: string) => named("Button", id)[0];
+  const ready = () => ["everywhere-on", "everywhere-off"].map((id) => !last(bulk(id), "disabled"));
+  /** The comparison of the core's, with a project that a template has the review on in. */
+  const pinned = (name: string) => ({ ...REPLIES.catalog_list, tools: [tool("skill:review", "skills")], compare: { workspaces: ["", `/code/${name}`], tools: [{ id: "skill:review", in: [{ on: true, source: "template" }] }] } });
+  const withProjects = (...more: any[]) => update({ workspaces: { ...CORE.workspaces, items: [...CORE.workspaces.items, ...more] } });
+
+  test("opened again, nothing is done to all places before they were compared again", async () => {
+    replies.catalog_list = pinned("two");
+    await open("library");
+    await escape();
+    const reads = [hold("catalog_list"), hold("catalog_list")];
+    await open("library");
+    // the tools are still known from before, and where they are on is not
+    expect([ready(), last(bulk("everywhere-off"), "tooltip"), on("place-2-on"), words().includes("Reading where it is on…")]).toEqual([[false, false], "Reading where it is on…", false, true]);
+    for (const answer of reads) await answer(replies.catalog_list);
+    expect(last(bulk("everywhere-off"), "tooltip")).toBeUndefined();
+    await press("everywhere-off");
+    expect(sentTo()).toEqual([["0/skill:review=off", "2/skill:review=off"]]);
+  });
+
+  test("a hidden project that comes while the others are read is read too, before anything is done to all", async () => {
+    replies.catalog_list = { ...REPLIES.catalog_list, tools: [off("skill:review", "skills", "restricted")], compare: { workspaces: [""], tools: [] } };
+    const reads = Array.from({ length: 4 }, () => hold("catalog_list"));
+    await open("library");
+    const there = { tools: [tool("skill:review", "skills")] };
+    await reads[0](replies.catalog_list);
+    await reads[1](there);
+    withProjects({ id: 5, label: "Five", group: "projects", cwd: "/code/five", hidden: true });
+    const fifth = Array.from({ length: 4 }, () => hold("catalog_list"));
+    await reads[2](there);
+    await reads[3](there);
+    expect(ready()).toEqual([false, false]); // of the fifth nothing is known
+    for (const answer of fifth) await answer(there);
+    expect([ready(), sent.some(({ project_id }) => project_id === 5)]).toEqual([[false, true], true]);
+    const again = Array.from({ length: 5 }, () => hold("catalog_list"));
+    await press("everywhere-off");
+    expect([sentTo(), ready()]).toEqual([[], [false, false]]); // they are looked at once more first
+    await again[0](replies.catalog_list);
+    for (const answer of again.slice(1)) await answer(there);
+    expect(sentTo()).toEqual([[`${CHATS}/skill:review=off`, "5/skill:review=off", "1/skill:review=off", "2/skill:review=off"]]);
+  });
+
+  test("all places are looked at again right before: nothing is sent when they are not what was shown", async () => {
+    replies.catalog_list = pinned("one");
+    await open("library");
+    replies.catalog_list = pinned("two"); // done elsewhere, and nobody told
+    await press("everywhere-off");
+    expect([sentTo(), toasts.map(([, tone]) => tone), words().includes("From its setup")]).toEqual([[], ["warning"], true]);
+    await press("everywhere-off");
+    expect(sentTo()).toEqual([["0/skill:review=off", "2/skill:review=off"]]);
+    // none can be pressed while a switch is still being answered
+    const answered = hold("catalog_set_activations");
+    await flip("place-2-on", false);
+    expect(ready()).toEqual([false, false]);
+    await answered();
+    // nor is anything sent when a switch is pressed after it, or it is closed before that
+    const [flipped, look] = [hold("catalog_set_activations"), hold("catalog_list")];
+    toasts = [];
+    await press("everywhere-off");
+    await flip("place-1-on", false);
+    await look(pinned("two"));
+    expect([sentTo().slice(2), toasts.length]).toEqual([[["1/skill:review=off"]], 1]);
+    await flipped();
+    const late = hold("catalog_list");
+    await press("everywhere-off");
+    await escape();
+    await late(pinned("two"));
+    expect([sentTo().length, toasts.length]).toEqual([3, 2]);
+  });
+
+  // ---- Undo: of the last thing that was done, or of nothing ----
+
+  const undoes = () => [...named("Button", "undo"), ...named("IconButton", "undo")].filter((one) => !last(one, "disabled")).length;
+  /** The core made a change that it can take back. */
+  const kept = (change_id: number) => ((replies.catalog_set_activations = { change_id }), update({ settings: { ...now.settings, undo: { change_id, area: "tools" } } }));
+
+  test("Undo never takes back what is older than the last thing that was done", async () => {
+    await open("library");
+    await go("skill:review, on in 2 of 3");
+    expect(undoes()).toBe(0); // the core has one of before: what was done after that, nobody knows here
+    kept(42);
+    await flip("place-2-on", false);
+    expect(undoes()).toBe(1);
+    // the default of one of Deckhand's extensions is in no history
+    await go("Extensions");
+    await go("GPT model rules, on in 3 of 3");
+    const answer = hold("set_pi_extension");
+    await flip("default-on", false);
+    expect(undoes()).toBe(0); // nor while it is being done
+    await answer({});
+    expect([sentTo(), undoes()]).toEqual([[["2/skill:review=off"], ["set_pi_extension", "model-rules", false]], 0]);
+    for (const page of ["appearance", "project"]) {
+      view.show(page, cx);
+      await settle();
+      expect([page, undoes()]).toEqual([page, 0]);
+    }
+    view.set(cx, { page: "safety", tab: 3 });
+    expect(last(named("Button", "undo-last-go")[0], "disabled")).toBe(true);
+    await escape();
+    await open("library");
+    expect(undoes()).toBe(0);
+    // what is done after it can be taken back, and is what is
+    kept(43);
+    await flip("place-2-on", false);
+    await press("undo");
+    expect([changes().at(-1), undoes()]).toEqual([{ type: "ledger_undo", change_id: 43 }, 0]);
+  });
+
+  test("Undo stays when nothing was done: only looked at, or refused", async () => {
+    await open("library");
+    kept(42);
+    await flip("place-2-on", false);
+    replies.set_pi_extension = { ok: false, error: "unknown" };
+    view.do(cx, { type: "set_pi_extension", name: "shell", on: false });
+    await settle();
+    view.load(cx, { type: "skill_list", edit_path: "/s" }, () => {});
+    view.do(cx, { type: "skill_verify", name: "review" });
+    await settle();
+    expect(undoes()).toBe(1);
+  });
+
+  test("the default of an extension is never changed together with choices that Undo is for", async () => {
+    const listed = (own: boolean) => ({ ...REPLIES.catalog_list, tools: [tool("extension:model-rules", "extensions")], compare: { workspaces: ["", "/code/one"], tools: [{ id: "extension:model-rules", in: [own ? { on: true, source: "workspace" } : { on: true, source: "global" }] }] } });
+    replies.catalog_list = listed(true);
+    await open("library");
+    await go("Extensions");
+    expect([last(bulk("everywhere-off"), "disabled"), last(bulk("everywhere-off"), "tooltip")]).toEqual([true, "Switch its default off first: Undo is only for what is set for each place."]);
+    // with nothing set for a place, the default is all there is to it
+    replies.catalog_list = listed(false);
+    view.refresh();
+    await settle();
+    await press("everywhere-off");
+    expect(sentTo()).toEqual([["set_pi_extension", "model-rules", false]]);
   });
 
   test("a prompt of Deckhand's is not said to be on where a project may have its own of that name", async () => {

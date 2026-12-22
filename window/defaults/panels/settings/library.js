@@ -57,9 +57,10 @@ const limited = ({ source }) => source === "restricted" || source === "missing";
 /** Whether what a tool is differs by the place, whatever is chosen: that, and a prompt that came with an agent (`prompt:pi:go`), which gives way to a project's own (`prompt:go`). */
 const varies = (v, { id, kind, source }) => limited({ source }) || (kind === "prompts" && v.tool(`prompt:${id.split(":")[2]}`)?.resolution.source === "missing");
 
-/** What a tool is in a place: `{ on, source }`; `on` is `undefined` while that is not known. */
+/** What a tool is in a place: `{ on, source }`; `on` is `undefined` while that is not known, as before anything was compared. */
 function cell(v, resolution, { id, cwd }) {
-  const column = v.compared?.at.get(cwd);
+  if (!v.compared) return { on: undefined, source: "reading" };
+  const column = v.compared.at.get(cwd);
   const own = column === undefined ? undefined : v.compared.rows.get(resolution.id)?.[column];
   if (own || !varies(v, resolution)) return own ?? { on: resolution.on, source: resolution.source };
   return (v.apart?.tool === resolution.id && v.apart.in.get(id)) || { on: undefined, source: "reading" };
@@ -74,15 +75,21 @@ const cells = (v, resolution, all) =>
     .map((place) => ({ place, now: cell(v, resolution, place) }))
     .filter(({ place, now }) => !place.aside || now.source === "unread" || !(now.source in FIXED));
 
-/** Whether each place of a tool was read since the last change: what is done to all of them waits for that. */
-const settled = (v, resolution) => !varies(v, resolution) || (v.apart?.tool === resolution.id && v.apart.left === 0);
+const READING = "Reading where it is on…";
+/** Why it is not known what a tool is in each of its places, those that are not listed too, since the last change; "" when it is. */
+function unsettled(v, resolution) {
+  const sources = placesOf(resolution, v.allPlaces()).map((place) => cell(v, resolution, place).source);
+  const read = !varies(v, resolution) || (v.apart?.tool === resolution.id && v.apart.left === 0);
+  if (!v.fresh || !read || sources.includes("reading")) return READING;
+  return sources.includes("unread") ? "It could not be read in every place." : "";
+}
 
-/** Has the chosen tool read in each place that the comparison does not have, when the library's answer is not theirs. `again` false: only if a place has come since. */
+/** Has the chosen tool read in each place that the comparison does not have, when the library's answer is not theirs. `again` false: only if a place has come since. What it gives back ends when they are read. */
 export function locate(v, again = true) {
   const { resolution } = (v.by === "tool" && shown(v).tool) || /** @type {any} */ ({});
   if (resolution && varies(v, resolution)) {
     const places = placesOf(resolution, v.allPlaces()).filter(({ cwd }) => !v.compared?.at.has(cwd));
-    if (again || places.some(({ id }) => !v.apart?.in.has(id))) void v.readApart(resolution.id, resolution.kind, places);
+    if (again || places.some(({ id }) => !v.apart?.in.has(id))) return v.readApart(resolution.id, resolution.kind, places);
   } else Object.assign(v, { apart: null, apartGen: v.apartGen + 1 }); // what is still read for another one is not wanted
 }
 
@@ -92,16 +99,35 @@ const EXTENSION = "extension:";
 /** The setting of one of Deckhand's own extensions for pi: what it is by default is that setting, not the catalog's. */
 const settingOf = (id) => (id.startsWith(EXTENSION) ? EXTENSIONS.find((name) => name.replaceAll("_", "-") === id.slice(EXTENSION.length)) : undefined);
 
-/** The commands that switch a tool in some places: `[[place, mode]]`, place 0 for the default. */
-function changes(tool, choices) {
+/** The command that switches a tool in some places: `[[place, mode]]`, place 0 for the default. That of an extension of Deckhand's is always alone. */
+function changing(tool, choices) {
   const own = settingOf(tool);
-  const [first, others] = own ? [choices.filter(([place]) => place === 0), choices.filter(([place]) => place !== 0)] : [[], choices];
-  return [
-    ...first.map(([, mode]) => ({ type: /** @type {const} */ ("set_pi_extension"), name: own.replaceAll("_", "-"), on: mode === "on" })),
-    ...(others.length > 0 ? [{ type: /** @type {const} */ ("catalog_set_activations"), changes: others.map(([place, mode]) => `${place}/${tool}=${mode}`) }] : []),
-  ];
+  const [[place, mode]] = choices;
+  if (own && place === 0) return { type: /** @type {const} */ ("set_pi_extension"), name: own.replaceAll("_", "-"), on: mode === "on" };
+  return { type: /** @type {const} */ ("catalog_set_activations"), changes: choices.map(([place, mode]) => `${place}/${tool}=${mode}`) };
 }
-const change = (v, cx, tool, ...choices) => v.do(cx, changes(tool, choices));
+const change = (v, cx, tool, choice) => v.do(cx, changing(tool, [choice]));
+
+/**
+ * What has a tool `on` or `off` everywhere, or by the default wherever it was set (`inherit`), as it is known now:
+ * the command, if there is anything to change, or why it cannot be done yet.
+ */
+function everywhere(v, id, mode) {
+  const resolution = v.tool(id)?.resolution;
+  const why = resolution ? unsettled(v, resolution) : READING;
+  if (why) return { why };
+  const free = cells(v, resolution, v.allPlaces()).filter(({ now }) => !(now.source in FIXED));
+  const fixed = resolution.source in FIXED;
+  const on = mode === "on";
+  const byDefault = mode !== "inherit" && !fixed && resolution.on !== on;
+  const others = free
+    .filter(({ now }) => (mode === "inherit" ? now.source === "workspace" : (fixed || OWN.includes(now.source)) && now.on !== on))
+    .map(({ place }) => [place.id, mode]);
+  // the core has a history of the choices, and none of that default
+  if (byDefault && others.length > 0 && settingOf(id)) return { why: `Switch its default ${mode} first: Undo is only for what is set for each place.` };
+  const choices = [...(byDefault ? [[0, mode]] : []), ...others];
+  return choices.length > 0 ? { command: changing(id, choices) } : {};
+}
 
 // ---- what is listed ----
 
@@ -226,7 +252,7 @@ export function libraryRail(v) {
 const bar = (v, what, ...actions) =>
   header(
     { id: "settings", ...what, close: () => v.shell.close() },
-    v.s.undo?.change_id > 0 && IconButton.new("undo", "undo-2", "Undo last change").on_click((_, cx) => void v.undo(cx)),
+    v.undoable && IconButton.new("undo", "undo-2", "Undo last change").disabled(v.sending > 0).on_click((_, cx) => void v.undo(cx)),
     actions,
   );
 
@@ -319,25 +345,29 @@ function toolPage(v, kind, entry) {
   // one in a project's own folder is in no other; and where it cannot be switched comes last
   const last = ({ now }) => Number(now.on !== undefined && now.source in FIXED);
   const places = all.filter(({ now }) => now.source !== "missing").toSorted((a, b) => last(a) - last(b));
-  const free = places.filter(({ now }) => !(now.source in FIXED));
   const own = places.filter(({ now }) => now.source === "workspace");
   const on = places.filter(({ now }) => now.on).length;
   const unread = places.filter(({ now }) => now.source === "unread").length;
   const reading = places.some(({ now }) => now.source === "reading");
-  const known = settled(v, resolution) && !reading && unread === 0;
   const fixed = resolution.source in FIXED;
-  /** On or off everywhere: by default, and where it is otherwise. */
-  const everywhere = (mode) => (cx) => change(v, cx, resolution.id, ...(!fixed && resolution.on !== (mode === "on") ? [[0, mode]] : []), ...free.filter(({ now }) => (fixed || OWN.includes(now.source)) && now.on !== (mode === "on")).map(({ place }) => [place.id, mode]));
-  const done = (wanted) => (fixed || resolution.on === wanted) && free.every(({ now }) => now.on === wanted);
-  const bulk = (id, label, act, disabled) => Button.new(id).label(label).size("sm").variant("ghost").disabled(!v.manages || !known || disabled).on_click((_, cx) => void act(cx));
+  const bulk = (mode, label) => {
+    const { why = "", command } = everywhere(v, resolution.id, mode);
+    return Button.new(`everywhere-${mode}`)
+      .label(label)
+      .size("sm")
+      .variant("ghost")
+      .disabled(!v.manages || !command)
+      .when(why !== "", (it) => it.tooltip(why))
+      .on_click((_, cx) => void v.sweep(cx, () => everywhere(v, resolution.id, mode).command));
+  };
   const open = v.unfolded === "about";
   return detail(
     bar(v, { icon: KINDS[kind][2], title: entry.name, about: entry.about }, IconButton.new("tool-more", "ellipsis", "Edit, and why it is on or off").selected(open).on_click((_, cx) => void v.unfold("about", cx))),
     toolbar(
-      Text.new(reading ? "Reading where it is on…" : facts(`On in ${on} of ${places.length}`, unread > 0 && `${unread} could not be read`)).weight("medium").flex_1(),
-      own.length > 0 && bulk("everywhere-inherit", `Back to default (${own.length})`, (cx) => change(v, cx, resolution.id, ...own.map(({ place }) => [place.id, "inherit"])), false),
-      bulk("everywhere-on", "On everywhere", everywhere("on"), done(true)),
-      bulk("everywhere-off", "Off everywhere", everywhere("off"), done(false)),
+      Text.new(reading ? READING : facts(`On in ${on} of ${places.length}`, unread > 0 && `${unread} could not be read`)).weight("medium").flex_1(),
+      own.length > 0 && bulk("inherit", `Back to default (${own.length})`),
+      bulk("on", "On everywhere"),
+      bulk("off", "Off everywhere"),
     ),
     body(
       `library-${v.visits}`,
@@ -345,7 +375,7 @@ function toolPage(v, kind, entry) {
         open && details(v, entry),
         !v.manages && note("Tools can be changed only at the Mac that Deckhand runs on."),
         resolution.source !== "missing" &&
-          group("", "", entryRow({ icon: DEFAULTS.icon, name: "Default", about: limit ? "It is only for some projects." : "For new projects, Atlas, and wherever nothing else is set." }, fixed && !limit && dimmed(titled(resolution.reason) || FIXED[resolution.source]), limit ? button("tool-limit", "Who gets it…", limit, { disabled: !v.manages }) : defaultSwitch(v, "default-on", tool))),
+          group("", "", entryRow({ icon: DEFAULTS.icon, name: "Default", about: limit ? "It is only for some projects." : `For new projects, Atlas, and wherever nothing else is set.${settingOf(resolution.id) ? " Undo does not take this back." : ""}` }, fixed && !limit && dimmed(titled(resolution.reason) || FIXED[resolution.source]), limit ? button("tool-limit", "Who gets it…", limit, { disabled: !v.manages }) : defaultSwitch(v, "default-on", tool))),
         group("Chats and projects", "", places.length === 0 && said("No projects yet."), paged(v, "places", places, (one) => placeOfTool(v, tool, one, Boolean(limit)), PLACES_PAGE)),
       ],
       "md",

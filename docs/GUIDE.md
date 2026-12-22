@@ -2824,7 +2824,9 @@ beside **Set here** takes it back to the default.
   palette). **By tool** lists every skill, subagent, prompt, extension, MCP server and plugin, with
   how many places it is on in. Choose one to see a switch for the default, for Chats and for every
   project. **On everywhere** and **Off everywhere** change the default and all of them;
-  **Back to default** drops what was set for each. **By project** is the other way round: choose
+  **Back to default** drops what was set for each. These three look at every place once more before
+  they change anything; if one is not as it was shown, or could not be read, nothing is changed and
+  Deckhand says so. **By project** is the other way round: choose
   **Defaults**, **Chats** or a project, and switch its tools.
 - **In one project:** choose the wrench above the work, or **Tools…** in **Project settings**. It shows
   that project’s tools and no other’s. What is off is under **From the library**: choose **Add**.
@@ -2836,6 +2838,9 @@ To make, edit, copy in or remove a tool, choose **Add and edit tools** at the to
 **⋯** at the top of a tool’s own page.
 
 A batch is one change (`catalog_set_activations`); **Undo** reverses it (`ledger_undo`).
+**Undo** in Settings is only for the last thing you did there, and is not offered when that has no
+undo. The default of one of Deckhand’s own pi extensions has none, so where projects have it
+otherwise, switch its default first and then use **On everywhere** or **Off everywhere** for them.
 **Existing Off choices now take effect** when you start a new agent, including choices
 from setup templates and Dry Docks. pi, Claude Code, Codex and Copilot use project choices.
 Jobs follow the same project choices: a job that runs in a project's folder gets only the

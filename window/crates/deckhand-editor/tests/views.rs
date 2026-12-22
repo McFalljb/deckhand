@@ -718,6 +718,11 @@ fn hunks_are_gone_to_in_turn_and_acted_on() {
     assert_eq!(seen[0], "@@ -1,4 +1,4 @@ fn top()");
     assert_eq!(seen[0], seen[4], "round past the end");
     assert_eq!(seen.iter().collect::<std::collections::HashSet<_>>().len(), 4);
+    // where it was is kept as lines are broken and unbroken
+    for _ in 0..2 {
+        desk.on(window, |w, cx| w.click("wrap", cx));
+    }
+    assert_eq!(at(&mut desk), seen.last().cloned());
     desk.on(window, |w, cx| w.click("previous-hunk", cx));
     assert_eq!(at(&mut desk).as_deref(), Some("@@ -1 +0,0 @@"));
     desk.on(window, |w, cx| {

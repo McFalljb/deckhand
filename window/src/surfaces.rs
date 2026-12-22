@@ -19,7 +19,7 @@ use deckhand_app_tab::{AppLink, AppTabEvent, AppTabView, AppTabs, AppTabsOptions
 use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, BrowserView, CommentRecord, SessionRecord, TabRecord};
 use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::{CodeEditorEvent, CodeEditorView};
-use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction};
+use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction, OpenFile};
 use deckhand_editor::doc_store::{DocStore, Document, StoreEvent};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
 use deckhand_editor::git_marks::GitBase;
@@ -2154,8 +2154,11 @@ impl Surfaces {
         let view = cx.new(|cx| {
             let mut view = DiffView::new("", cx);
             view.set_message(path, COMPARING, cx);
+            view.set_opens(true, cx);
             view
         });
+        let file = path.to_owned();
+        cx.subscribe(&view, move |this, _, OpenFile { line, .. }, _| drop(this.command(json!({ "type": "open_file", "path": file, "line": line })))).detach();
         self.insert_file(path, tab_id, FileView::Compare(view.clone(), against.into()), Some(doc), cx);
         self.compare(tab_id, cx);
         view
@@ -2194,6 +2197,12 @@ impl Surfaces {
             return view.clone();
         }
         let view = cx.new(|cx| DiffView::new("", cx));
+        cx.subscribe(&view, move |this, _, OpenFile { path, line }, _| {
+            if let Some(root) = this.changes.get(&tab_id).map(|c| PathBuf::from(&c.root)) {
+                this.command(json!({ "type": "open_file", "path": root.join(path), "line": line }));
+            }
+        })
+        .detach();
         self.diffs.insert(tab_id, view.clone());
         self.fill_diff(tab_id, cx);
         view
@@ -2211,6 +2220,7 @@ impl Surfaces {
             Some(c) if c.text.is_empty() => v.set_message(&c.of.0, &c.note, cx),
             Some(c) => {
                 v.set_patch_for_path(&c.of.0, &c.text, cx);
+                v.set_opens(c.of.1 != "D", cx);
                 v.set_hunk_actions(c.verbs.iter().map(|verb| hunk_action(&this, tab_id, *verb)).collect(), cx);
             }
             None => v.set_message("", NO_CHANGE_CHOSEN, cx),
@@ -3940,6 +3950,16 @@ pub mod tests {
             });
             desk.with(|_, _, _| ());
         };
+        // the file opens at the change last gone to
+        desk.commands();
+        desk.with(|_, _, cx| {
+            view.update(cx, |v, cx| {
+                v.go_to_hunk(1, cx);
+                v.open_here(cx);
+            })
+        });
+        let opened = desk.commands().into_iter().find(|c| c["command"]["type"] == "open_file").unwrap();
+        assert_eq!(opened["command"], json!({"type": "open_file", "path": repo.path("a.rs"), "line": 23}));
         // both at once: the second waits for the first, and goes by the header it has after it
         press(&mut desk, 0, 0);
         press(&mut desk, 1, 0);

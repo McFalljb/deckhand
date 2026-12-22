@@ -9,9 +9,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffMode, DiffParseOptions, DiffSide, DiffState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, SharedString, Subscription, Window, actions, div};
+use gpui_kit::{App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, SharedString, Subscription, Window, actions, div};
 
-actions!(deckhand_diff, [NextHunk, PreviousHunk, KeepHunk]);
+actions!(deckhand_diff, [NextHunk, PreviousHunk, KeepHunk, OpenHere]);
 
 const CONTEXT: &str = "DeckhandDiff";
 /// Unchanged lines kept around a change; the rest folds.
@@ -23,7 +23,7 @@ pub(crate) fn init(cx: &mut App) {
     let on = Some(CONTEXT);
     cx.bind_keys(["f7", "alt-f5"].map(|keys| KeyBinding::new(keys, NextHunk, on)));
     cx.bind_keys(["shift-f7", "alt-shift-f5"].map(|keys| KeyBinding::new(keys, PreviousHunk, on)));
-    cx.bind_keys([KeyBinding::new("escape", KeepHunk, Some("DeckhandDiffAsks"))]);
+    cx.bind_keys([KeyBinding::new("escape", KeepHunk, Some("DeckhandDiffAsks")), KeyBinding::new("o", OpenHere, on)]);
 }
 
 /// One hunk of the patch.
@@ -156,7 +156,18 @@ impl HunkAction {
     }
 }
 
+/// The user wants the file at `path`, as the patch names it, at `line`.
+pub struct OpenFile {
+    pub path: String,
+    pub line: usize,
+}
+
+impl EventEmitter<OpenFile> for DiffView {}
+
 pub struct DiffView {
+    opens: bool,
+    /// Long lines are broken.
+    wrap: bool,
     state: Entity<DiffState>,
     hunks: Rc<Vec<DiffHunk>>,
     actions: Rc<Vec<HunkAction>>,
@@ -184,6 +195,8 @@ impl DiffView {
             }
         });
         let mut this = Self {
+            opens: false,
+            wrap: false,
             state,
             hunks: Rc::default(),
             actions: Rc::default(),
@@ -352,6 +365,25 @@ impl DiffView {
         cx.notify();
     }
 
+    /// Whether the file can be opened from here ([`OpenFile`]).
+    pub fn set_opens(&mut self, opens: bool, cx: &mut Context<Self>) {
+        self.opens = opens;
+        cx.notify();
+    }
+
+    /// Asks for the file at the change last gone to, or else at what is seen.
+    pub fn open_here(&mut self, cx: &mut Context<Self>) {
+        let Some(hunk) = self.current_hunk().or(self.hunks.first()).filter(|_| self.opens) else { return };
+        let of = |h: &DiffHunk| match h.first.side() {
+            DiffSide::Modified => h.first.line(),
+            // (the lines before it are the same in both)
+            DiffSide::Original => h.new_start + h.first.line().saturating_sub(h.old_start),
+        };
+        let seen = if self.current.is_none() { self.scrolled_to(cx) } else { None };
+        let (path, line) = seen.map_or_else(|| (hunk.path.to_string(), of(hunk)), |at| (at.path().to_string(), at.line()));
+        cx.emit(OpenFile { path, line: line.max(1) });
+    }
+
     pub fn mode(&self, cx: &App) -> DiffMode {
         self.state.read(cx).mode()
     }
@@ -427,12 +459,17 @@ impl DiffView {
             .border_color(cx.theme().border)
             .child(mode_button("unified", "Unified", DiffMode::Unified, cx))
             .child(mode_button("split", "Split", DiffMode::Split, cx))
+            .child(Button::new("wrap").xsmall().ghost().label("Wrap").selected(self.wrap).on_click(cx.listener(|this, _, _, cx| {
+                this.wrap = !this.wrap;
+                cx.notify();
+            })))
             .child(div().flex_1())
             .child(div().pl_2().text_color(cx.theme().muted_foreground).child(place))
             .child(Button::new("previous-hunk").xsmall().ghost().label("‹").tooltip("Previous change").on_click(cx.listener(|this, _, _, cx| this.previous_hunk(cx))))
             .child(Button::new("next-hunk").xsmall().ghost().label("›").tooltip("Next change").on_click(cx.listener(|this, _, _, cx| this.next_hunk(cx))))
             .child(Button::new("expand").xsmall().ghost().label("Expand").on_click(cx.listener(|this, _, _, cx| this.set_expanded(true, cx))))
             .child(Button::new("collapse").xsmall().ghost().label("Collapse").on_click(cx.listener(|this, _, _, cx| this.set_expanded(false, cx))))
+            .when(self.opens, |bar| bar.child(Button::new("open-here").xsmall().ghost().label("Open").tooltip("Open the file here (O)").on_click(cx.listener(|this, _, _, cx| this.open_here(cx)))))
     }
 }
 
@@ -448,6 +485,7 @@ impl Render for DiffView {
             .size_full()
             .bg(cx.theme().background)
             .key_context(if self.asked.is_some() { "DeckhandDiff DeckhandDiffAsks" } else { CONTEXT })
+            .on_action(cx.listener(|this, _: &OpenHere, _, cx| this.open_here(cx)))
             .on_action(cx.listener(|this, _: &KeepHunk, _, cx| this.keep(cx)))
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextHunk, _, cx| this.next_hunk(cx)))
@@ -458,7 +496,7 @@ impl Render for DiffView {
             let ink = cx.theme().foreground;
             return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).children(path.map(|path| div().text_color(ink).child(path))).child(text);
         }
-        let mut diff = Diff::new(&self.state).border_0();
+        let mut diff = Diff::new(&self.state).border_0().soft_wrap(self.wrap);
         if !self.actions.is_empty() {
             // under each hunk's last change, which never folds; the annotation's id is its number
             let (hunks, view) = (self.hunks.clone(), cx.entity());

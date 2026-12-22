@@ -424,11 +424,12 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
 #[test]
 fn a_job_is_edited_in_the_place_of_its_details() {
     let _gpu = GPU.lock().unwrap_or_else(|error| error.into_inner());
-    let shipped = ["jobs/panel.json", "jobs/main.js", "jobs/form.js", "jobs/note.js", "jobs/words.js", "jobs/ask.js", "modals/folder.js"].map(|name| {
-        let path = format!("panels/{name}");
-        let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
-        (path, text)
-    });
+    let shipped =
+        ["jobs/panel.json", "jobs/main.js", "jobs/form.js", "jobs/editor.js", "jobs/steps.js", "jobs/note.js", "jobs/words.js", "jobs/ask.js", "modals/folder.js", "modals/chrome.js"].map(|name| {
+            let path = format!("panels/{name}");
+            let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
+            (path, text)
+        });
     let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
     let mut rig = Rig::on(cx, &shipped, &[], Watch::Nothing);
     let job = |id: &str, name: &str| json!({ "id": id, "name": name, "schedule": "manual", "enabled": true, "harness": "pi", "owner_kind": "none", "owner": "", "steps": 1, "prompt": "One", "last_status": "" });
@@ -441,7 +442,7 @@ fn a_job_is_edited_in_the_place_of_its_details() {
     rig.picture("jobs");
     let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len());
     let note = "---\nid: a1\nschedule: manual\n---\n# Morning review\n\n## Prompt\nRead the list, and say what is new.\n\n- one\n- two\n";
-    rig.press(1092., 74.); // Edit
+    rig.press(1030., 84.); // Edit
     let answers = [
         ("job_list", json!({ "jobs": [{ "id": "a1", "path": "/n/a1.md" }] })),
         ("doc_open", json!({ "doc_id": 1, "text": note })),
@@ -458,24 +459,30 @@ fn a_job_is_edited_in_the_place_of_its_details() {
     assert_eq!((rig.problems(), layers(&mut rig)), (json!({}), 0), "it is no dialog");
 
     // typed in the prompt: Cancel asks, and Escape on the question keeps the draft
-    rig.press(540., 466.);
+    rig.press(700., 400.);
     rig.key("cmd-up");
     rig.key("x");
     rig.key("cmd-f");
     rig.picture("jobs-find");
     rig.key("escape");
-    rig.press(1078., 80.);
+    rig.press(1097., 66.);
     assert_eq!(layers(&mut rig), 1);
     rig.picture("jobs-discard");
     rig.key("escape");
     assert_eq!(layers(&mut rig), 0);
-    rig.press(1148., 80.); // Save job
+    // the keys are the form's with the keyboard in the code: to the settings and back, and save
+    rig.key("ctrl-alt-up");
+    assert!(rig.tree("jobs").contains("SettingRow") && !rig.tree("jobs").contains("CodeEditor"));
+    rig.picture("jobs-settings");
+    rig.key("ctrl-alt-down");
+    assert!(rig.tree("jobs").contains("CodeEditor"));
+    rig.key("cmd-enter");
     let sent = rig.sent();
     assert_eq!((sent.len(), &sent[4]["type"], &sent[4]["path"]), (5, &json!("job_save"), &json!("/n/a1.md")));
     assert_eq!(sent[4]["text"], json!(note.replace("Read the", "xRead the")));
 
     // Cancel while it is saved asks; the save that goes through ends the edit, and the question with it
-    rig.press(1078., 80.);
+    rig.press(1097., 66.);
     assert_eq!(layers(&mut rig), 1);
     let save = rig.host.sent.borrow().last().unwrap().0;
     rig.update(|shell, _, _| shell.reply(save, &json!({ "ok": true, "data": { "path": "/n/a1.md" } }).to_string()));

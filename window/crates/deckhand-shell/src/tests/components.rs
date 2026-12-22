@@ -149,6 +149,38 @@ fn a_press_reaches_the_script_and_a_dialog_takes_its_keys() {
 }
 
 #[test]
+fn a_frameless_modal_has_no_buttons_and_closes_as_any_other() {
+    let page = |frameless: &str| {
+        panel(
+            "this.modal = ui.OverlayState.new('modal'); this.a = ui.InputState.new('A'); this.b = ui.InputState.new('B'); this.left = 0; for (const field of [this.a, this.b]) field.on('change', (_, cx) => cx.notify());",
+            &format!(
+                "ui.Stack.new().size_full().child(ui.Button.new('open').label('Open').w_full().on_click((_, cx) => {{ this.modal.open(); this.a.focus(); cx.notify(); }})).child(text(`a ${{this.a.value()}}, b ${{this.b.value()}}, left ${{this.left}}`))
+                .child(ui.FormModal.new(this.modal, 'Settings'){frameless}.width(900).height(600).on_submit(() => {{}}).on_close((_, cx) => {{ this.left += 1; cx.notify(); }}).child(ui.Stack.new().size_full().child(ui.Input.new(this.a)).child(ui.Input.new(this.b))))"
+            ),
+        )
+    };
+    // `frameless()` is on, as any switch; without its frame the fields are all there is to step through
+    for (frameless, said) in [(".frameless()", "a xz, b y, left 0"), (".frameless(true)", "a xz, b y, left 0"), (".frameless(false)", "a x, b y, left 0"), ("", "a x, b y, left 0")] {
+        let (mut rig, _gpu) = drawn(&page(frameless));
+        assert_eq!(rig.problems(), json!({}));
+        rig.press(600., 12.);
+        for key in ["x", "tab", "y", "tab", "z"] {
+            rig.key(key);
+        }
+        rig.picture(&format!("dialog{}", frameless.replace(['.', '(', ')'], "-")));
+        assert!(rig.tree("page").contains(said), "{frameless}: {}", rig.tree("page"));
+        rig.key("escape");
+        assert!(rig.tree("page").contains("left 1"), "{frameless} Escape: {}", rig.tree("page"));
+        rig.press(600., 12.);
+        rig.press(600., 600.);
+        assert!(rig.tree("page").contains("left 1"), "{frameless} a click in it: {}", rig.tree("page"));
+        rig.press(20., 780.);
+        assert!(rig.tree("page").contains("left 2"), "{frameless} a click outside: {}", rig.tree("page"));
+        assert_eq!(rig.problems(), json!({}));
+    }
+}
+
+#[test]
 fn a_dialog_draws_what_escape_does_to_it() {
     // nothing here calls `cx.notify()` when the dialog changes, and no `on_close` does it
     let page = |dirty: bool| {

@@ -240,7 +240,10 @@ impl Render for Gallery {
                     SettingsGroup::new("Look")
                         .description("Colours and type.")
                         .child(SettingRow::new("theme", "Theme", Select::new(&self.select).accessibility_label("Theme")).description("Changes at once.").on_revert(|_, _, _| {}))
-                        .child(SettingRow::new("size", "Text size", Input::new(&self.input).accessibility_label("Text size").invalid(true)).error(Some("Use a number from 10 to 24."))),
+                        .child(
+                            SettingRow::new("size", "Text size", div().w(px(120.)).child(Input::new(&self.input).accessibility_label("Text size").invalid(true)))
+                                .error(Some("Use a number from 10 to 24.")),
+                        ),
                 )
                 .into_any_element(),
             Page::Table => DataTable::new(&self.table, "Jobs").density(Density::Compact).into_any_element(),
@@ -446,6 +449,128 @@ fn a_dirty_form_asks_before_escape_closes_it() {
     // The question is a dialog of its own: Tab to "Discard", Enter.
     h.keys("escape tab tab enter");
     assert_eq!(asked(&mut h), (false, false));
+}
+
+/// Marks where its parent, which must be `relative`, is drawn.
+fn place(seen: &Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement + use<> {
+    let seen = seen.clone();
+    gpui_kit::canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().inset_0().size_full()
+}
+
+/// A modal with two fields, over a page with one.
+struct FramelessPage {
+    overlays: Entity<Overlays>,
+    modal: Option<OverlayId>,
+    frameless: bool,
+    height: Option<Pixels>,
+    fields: [Entity<InputState>; 3],
+    body: Rc<Cell<Bounds<Pixels>>>,
+    submitted: Rc<Cell<usize>>,
+}
+
+impl FramelessPage {
+    fn harness() -> Harness<Self> {
+        Harness::open(|window, cx| Self {
+            overlays: cx.new(Overlays::new),
+            modal: None,
+            frameless: true,
+            height: None,
+            fields: std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx))),
+            body: Rc::default(),
+            submitted: Rc::default(),
+        })
+    }
+
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = Some(self.overlays.update(cx, |o, cx| o.open(OverlayKind::Modal, window, cx)));
+        self.fields[1].update(cx, |field, cx| field.focus(window, cx));
+        cx.notify();
+    }
+
+    fn texts(&self, cx: &App) -> [String; 3] {
+        self.fields.each_ref().map(|field| field.read(cx).value().to_string())
+    }
+
+    /// Whether the modal is open, and whether "Discard changes?" is asked.
+    fn state(&self, cx: &App) -> (bool, bool) {
+        let stack = self.overlays.read(cx).stack();
+        (stack.is_open(self.modal.unwrap()), stack.discard_prompt().is_some())
+    }
+}
+
+impl Render for FramelessPage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let submitted = self.submitted.clone();
+        let [page, first, second] = self.fields.each_ref().map(Input::new);
+        div().relative().size_full().child(page).children(self.modal.map(|id| {
+            let mut modal = FormModal::new(&self.overlays, id, "Settings").description("Not drawn").width(px(900.)).frameless(self.frameless);
+            if let Some(height) = self.height {
+                modal = modal.height(height);
+            }
+            modal.on_submit(move |_, _| submitted.set(submitted.get() + 1)).child(div().relative().size_full().child(place(&self.body)).child(first).child(second))
+        }))
+    }
+}
+
+#[test]
+fn a_frameless_modal_is_only_its_children_from_edge_to_edge() {
+    let mut h = FramelessPage::harness();
+    h.update(FramelessPage::open);
+    h.shot("frameless");
+    // The window is 1100 by 720; the hairline around the card takes one pixel on each side.
+    let inside = |width: f32, height: f32| Bounds::centered_at(point(px(550.), px(360.)), size(px(width - 2.), px(height - 2.)));
+    let body = |h: &mut Harness<FramelessPage>, height: Option<Pixels>| {
+        h.update(|p, _, cx| {
+            p.height = height;
+            cx.notify();
+        });
+        h.update(|p, _, _| p.body.get())
+    };
+    assert_eq!(body(&mut h, None), inside(900., 624.), "the window less 96");
+    assert_eq!(body(&mut h, Some(px(500.))), inside(900., 500.));
+    let margin = h.cx.update(|cx| cx.kit().spacing().xl);
+    assert_eq!(body(&mut h, Some(px(5000.))), inside(900., 720. - 2. * margin), "never past the window");
+
+    // No primary button; the same form with its frame has one.
+    let accent = h.cx.update(|cx| cx.kit().palette().accent.primary);
+    let buttons = |h: &mut Harness<FramelessPage>| h.find(accent).map_or(0, |(_, pixels)| pixels);
+    h.update(|_, window, cx| window.blur(cx));
+    assert!(buttons(&mut h) < 100, "{}", buttons(&mut h));
+    h.update(|p, _, cx| {
+        p.frameless = false;
+        cx.notify();
+    });
+    assert!(buttons(&mut h) > 1000, "{}", buttons(&mut h));
+}
+
+#[test]
+fn a_frameless_modal_keeps_the_keyboard_and_every_way_out() {
+    let mut h = FramelessPage::harness();
+    h.update(FramelessPage::open);
+    // Its fields are all there is to step through: no ×, Cancel or submit, and nothing of the page.
+    h.keys("a tab b tab c");
+    assert_eq!(h.update(|p, _, cx| p.texts(cx)), ["", "ac", "b"]);
+    h.keys("enter");
+    assert_eq!(h.update(|p, _, _| p.submitted.get()), 1);
+
+    let (inside, outside) = (point(px(550.), px(500.)), point(px(20.), px(700.)));
+    h.mouse(inside, inside, |_, _, _| {});
+    assert_eq!(h.update(|p, _, cx| p.state(cx)), (true, false), "a click in it");
+    h.mouse(outside, outside, |_, _, _| {});
+    assert_eq!(h.update(|p, _, cx| p.state(cx)), (false, false), "a click outside");
+    h.update(FramelessPage::open);
+    h.keys("escape");
+    assert_eq!(h.update(|p, _, cx| p.state(cx)), (false, false), "Escape");
+
+    // With a draft, both ask.
+    h.update(FramelessPage::open);
+    h.update(|p, _, cx| p.overlays.update(cx, |o, cx| o.set_dirty(p.modal.unwrap(), true, cx)));
+    h.mouse(outside, outside, |_, _, _| {});
+    assert_eq!(h.update(|p, _, cx| p.state(cx)), (true, true));
+    h.keys("escape");
+    assert_eq!(h.update(|p, _, cx| p.state(cx)), (true, false));
+    h.keys("escape");
+    assert_eq!(h.update(|p, _, cx| p.state(cx)), (true, true));
 }
 
 /// An owner takes out its own layer, from under others that stay as they are.
@@ -850,7 +975,7 @@ impl Render for SizePage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let seen = |name: String, one: gpui_kit::AnyElement| {
             let seen = self.seen.clone();
-            let mark = gpui_kit::canvas(move |b, _, _| drop(seen.borrow_mut().insert(name, b.size)), |_, _, _, _| {});
+            let mark = gpui_kit::canvas(move |b, _, _| _ = seen.borrow_mut().insert(name, b.size), |_, _, _, _| {});
             div().relative().flex_none().child(one).child(mark.absolute().inset_0().size_full())
         };
         let sizes = [("sm", ControlSize::Sm), ("md", ControlSize::Md), ("lg", ControlSize::Lg)].into_iter().flat_map(|(name, size)| {
@@ -877,4 +1002,99 @@ fn controls_are_24_28_and_34_high_and_a_stacked_fact_two_lines() {
         assert_eq!(seen[&format!("icon {name}")].width, px(height), "square");
     }
     assert!(seen["stacked"].height > seen["beside"].height + px(10.), "{seen:?}");
+}
+
+/// What fills the modal has square corners of its own: they must not stand out of the round ones.
+#[test]
+fn what_fills_a_frameless_modal_stays_in_its_round_corners() {
+    struct Page {
+        overlays: Entity<Overlays>,
+        modal: OverlayId,
+        filled: bool,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let list = self.filled.then(|| ListDetailShell::new("list", "").row(div().h(px(20.))));
+            div().size_full().child(FormModal::new(&self.overlays, self.modal, "Settings").width(px(900.)).height(px(500.)).frameless(true).children(list))
+        }
+    }
+
+    let mut h = Harness::open(|window, cx| {
+        let overlays = cx.new(Overlays::new);
+        Page { modal: overlays.update(cx, |o, cx| o.open(OverlayKind::Modal, window, cx)), overlays, filled: false }
+    });
+    for appearance in ThemeAppearance::ALL {
+        h.cx.update(|cx| apply_theme(DEFAULT_THEME, appearance, cx));
+        // The outermost corner pixels of the card, from 100 to 1000 and 110 to 610.
+        let mut corners = |filled: bool| {
+            h.update(|p, _, cx| {
+                p.filled = filled;
+                cx.notify();
+            });
+            h.shot(&format!("frameless-list-{}-{filled}", appearance.name()));
+            let image = h.cx.capture_screenshot(h.window).expect("capture_screenshot");
+            [(101, 111), (998, 111), (101, 608), (998, 608)].map(|(x, y)| image.get_pixel(x, y).0)
+        };
+        assert_eq!(corners(true), corners(false), "{appearance:?}");
+    }
+}
+
+// --- chrome -------------------------------------------------------------------------------------
+
+/// A list and a card, with their titles or without.
+struct ChromePage {
+    titled: bool,
+    search: Entity<InputState>,
+    row: Rc<Cell<Bounds<Pixels>>>,
+    card: Rc<Cell<Bounds<Pixels>>>,
+    control: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Render for ChromePage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let title = if self.titled { "Title" } else { "" };
+        let control = div().relative().child(place(&self.control)).child(Switch::new("switch"));
+        let group = SettingsGroup::new(title).child(SettingRow::new("row", "Wrap lines", control));
+        ListDetailShell::new("list", title)
+            .search(&self.search)
+            .row(div().relative().h(px(20.)).child(place(&self.row)))
+            .detail(Some(div().p(px(20.)).child(div().relative().w(px(400.)).child(place(&self.card)).child(group))))
+    }
+}
+
+#[test]
+fn a_shell_without_a_title_keeps_no_room_for_it() {
+    let mut h = Harness::open(|window, cx| ChromePage { titled: true, search: cx.new(|cx| InputState::new(window, cx)), row: Rc::default(), card: Rc::default(), control: Rc::default() });
+    let seen = |h: &mut Harness<ChromePage>, titled: bool| {
+        h.update(|p, _, cx| {
+            p.titled = titled;
+            cx.notify();
+        });
+        h.update(|p, _, _| (p.row.get(), p.card.get(), p.control.get()))
+    };
+    let (titled, bare) = (seen(&mut h, true), seen(&mut h, false));
+    h.shot("untitled");
+    let gap = h.cx.update(|cx| cx.kit().spacing().sm);
+    assert_eq!(titled.0.top() - bare.0.top(), px(28. + gap), "the list's title and the gap under it");
+    assert_eq!(bare.1.size.height, px(48.), "one row in its border");
+    assert!(titled.1.size.height > px(48. + gap));
+    // A switch takes its own width, at the row's end.
+    assert_eq!(bare.1.right() - bare.2.right(), px(17.));
+    assert!(bare.2.size.width < px(60.), "{:?}", bare.2);
+}
+
+/// One line between the list and what is beside it, as fine as the hairlines in both.
+#[test]
+fn a_hairline_parts_the_list_from_the_detail() {
+    let mut h = Harness::open(|window, cx| ChromePage { titled: false, search: cx.new(|cx| InputState::new(window, cx)), row: Rc::default(), card: Rc::default(), control: Rc::default() });
+    for appearance in ThemeAppearance::ALL {
+        h.cx.update(|cx| apply_theme(DEFAULT_THEME, appearance, cx));
+        h.settle();
+        let (panel, line, base) = h.cx.update(|cx| (cx.kit().palette().bg.panel, cx.kit().palette().border.subtle, cx.kit().palette().bg.base));
+        let image = h.cx.capture_screenshot(h.window).expect("capture_screenshot");
+        // The list is 300 wide. Low down there is nothing else in either.
+        let across: Vec<[u8; 4]> = (298..302).map(|x| image.get_pixel(x, 600).0).collect();
+        assert_eq!(across, [panel.0, line.over(panel).0, base.0, base.0], "{appearance:?}");
+    }
 }

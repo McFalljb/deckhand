@@ -107,7 +107,7 @@ pub(crate) fn card(cx: &App) -> Div {
         .text_color(p.text.primary.hsla())
         .text_size(px(cx.kit().typography().md))
         .border_1()
-        .border_color(p.border.default.hsla())
+        .border_color(p.border.subtle.hsla())
         .shadow(vec![p.elevation.high.to_box_shadow()])
         .overflow_hidden()
 }
@@ -157,6 +157,8 @@ pub type FormSheet = FormLayer<Docked>;
 /// `overlays.set_dirty`, and end a successful submit with `overlays.commit`. Every other way out
 /// (Escape, ×, Cancel, a click outside) asks before it drops a draft. While a row inside it is being
 /// edited and holds a draft, the form cannot be submitted: what it saved would be without it.
+///
+/// [`Self::frameless`] leaves the title, the padding and the footer out, for what has nothing to submit.
 #[derive(IntoElement)]
 pub struct FormLayer<P: FormPlacement> {
     overlays: Entity<Overlays>,
@@ -170,6 +172,8 @@ pub struct FormLayer<P: FormPlacement> {
     submitting: bool,
     on_submit: Option<SubmitHandler>,
     width: Pixels,
+    height: Option<Pixels>,
+    frameless: bool,
     placement: PhantomData<P>,
 }
 
@@ -187,6 +191,8 @@ impl<P: FormPlacement> FormLayer<P> {
             submitting: false,
             on_submit: None,
             width: px(P::WIDTH),
+            height: None,
+            frameless: false,
             placement: PhantomData,
         }
     }
@@ -229,6 +235,21 @@ impl<P: FormPlacement> FormLayer<P> {
         self.width = width;
         self
     }
+
+    /// A modal's height, up to the window's. Without one a form is as tall as its body, and a frameless
+    /// modal follows the window. A sheet is always as tall as the window.
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// The children alone, from edge to edge: no header, padding or footer, and no scrolling but their
+    /// own. The title still names it to a screen reader. Escape, a click outside, "Discard changes?" and
+    /// Enter work as in any form.
+    pub fn frameless(mut self, frameless: bool) -> Self {
+        self.frameless = frameless;
+        self
+    }
 }
 
 impl<P: FormPlacement> ParentElement for FormLayer<P> {
@@ -258,60 +279,69 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 }
             })
         });
-        let status = match (blocked, dirty) {
-            (true, _) => "Save or cancel the open edit first",
-            (false, true) => "Unsaved changes",
-            (false, false) => "",
-        };
-
-        let header = h_flex()
-            .flex_none()
-            .items_start()
-            .gap(px(s.sm))
-            .px(px(s.lg))
-            .py(px(s.md))
-            .border_b_1()
-            .border_color(p.border.subtle.hsla())
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(s.xxs))
-                    .child(div().text_size(px(t.lg)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
-                    .when_some(self.description, |this, text| this.child(div().text_size(px(t.sm)).text_color(p.text.muted.hsla()).child(text))),
-            )
-            .child(IconButton::new("form-close", IconName::Close, "Close").on_click(leave()));
-        let body = v_flex().w_full().gap(px(s.lg)).p(px(s.lg)).children(self.body);
-        let footer = h_flex()
-            .flex_none()
-            .gap(px(s.sm))
-            .px(px(s.lg))
-            .py(px(s.md))
-            .border_t_1()
-            .border_color(p.border.subtle.hsla())
-            .children(self.footer)
-            .child(div().flex_1().text_size(px(t.sm)).text_color(p.status.warning.hsla()).child(status))
-            .child(Button::new("form-cancel").label("Cancel").size(ControlSize::Lg).on_click(leave()))
-            .child(
-                Button::new("form-submit")
-                    .label(self.submit_label)
-                    .primary()
-                    .size(ControlSize::Lg)
-                    .disabled(self.submit_disabled || blocked)
-                    .loading(self.submitting)
-                    .when_some(submit.clone(), |b, submit| b.on_click(move |_, window, cx| submit(window, cx))),
-            );
-
+        let viewport = window.viewport_size().height;
+        let height = self.height.or_else(|| self.frameless.then(|| (viewport - px(96.)).clamp(px(420.), px(780.))));
         let card = card(cx)
             .w(self.width)
             .max_w_full()
-            .map(|this| if P::RIGHT { this.h_full().rounded_l(cx.kit().radius_lg()) } else { this.max_h_full().rounded(cx.kit().radius_lg()) })
+            .map(|this| if P::RIGHT { this.h_full().rounded_l(cx.kit().radius_lg()) } else { this.when_some(height, |this, height| this.h(height)).max_h_full().rounded(cx.kit().radius_lg()) })
             // A single-line field leaves Enter to the form. An inline edit inside it takes its own.
-            .when_some(submit, |this, submit| this.on_action(move |_: &Enter, window, cx| submit(window, cx)))
-            .child(header)
-            // A sheet's body fills it; a modal is as tall as its body until the window runs out.
-            .child(if P::RIGHT { ScrollArea::new("form-body").child(body).into_any_element() } else { div().id("form-body").min_h_0().overflow_y_scroll().child(body).into_any_element() })
-            .child(footer);
+            .when_some(submit.clone(), |this, submit| this.on_action(move |_: &Enter, window, cx| submit(window, cx)));
+        let card = if self.frameless {
+            card.child(div().size_full().flex().flex_col().min_h_0().children(self.body))
+        } else {
+            let status = match (blocked, dirty) {
+                (true, _) => "Save or cancel the open edit first",
+                (false, true) => "Unsaved changes",
+                (false, false) => "",
+            };
+
+            let header = h_flex()
+                .flex_none()
+                .items_start()
+                .gap(px(s.sm))
+                .px(px(s.lg))
+                .py(px(s.md))
+                .border_b_1()
+                .border_color(p.border.subtle.hsla())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(s.xxs))
+                        .child(div().text_size(px(t.lg)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
+                        .when_some(self.description, |this, text| this.child(div().text_size(px(t.sm)).text_color(p.text.muted.hsla()).child(text))),
+                )
+                .child(IconButton::new("form-close", IconName::Close, "Close").on_click(leave()));
+            let body = v_flex().w_full().gap(px(s.lg)).p(px(s.lg)).children(self.body);
+            let footer = h_flex()
+                .flex_none()
+                .gap(px(s.sm))
+                .px(px(s.lg))
+                .py(px(s.md))
+                .border_t_1()
+                .border_color(p.border.subtle.hsla())
+                .children(self.footer)
+                .child(div().flex_1().text_size(px(t.sm)).text_color(p.status.warning.hsla()).child(status))
+                .child(Button::new("form-cancel").label("Cancel").size(ControlSize::Lg).on_click(leave()))
+                .child(
+                    Button::new("form-submit")
+                        .label(self.submit_label)
+                        .primary()
+                        .size(ControlSize::Lg)
+                        .disabled(self.submit_disabled || blocked)
+                        .loading(self.submitting)
+                        .when_some(submit, |b, submit| b.on_click(move |_, window, cx| submit(window, cx))),
+                );
+            card.child(header)
+                // A sheet's body fills it; a modal is as tall as its body until the window runs out.
+                .child(if P::RIGHT {
+                    ScrollArea::new("form-body").child(body).into_any_element()
+                } else {
+                    div().id("form-body").when(self.height.is_some(), |this| this.flex_1()).min_h_0().overflow_y_scroll().child(body).into_any_element()
+                })
+                .child(footer)
+        };
         div().absolute().children(overlay_layer(&self.overlays, id, if P::RIGHT { Dock::Right } else { Dock::Center }, self.title, card, window, cx))
     }
 }

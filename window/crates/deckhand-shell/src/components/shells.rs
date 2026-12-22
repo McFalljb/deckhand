@@ -28,6 +28,8 @@ fn form_methods() -> Vec<MethodDescriptor> {
         switch("submit_disabled", "The form cannot be sent as it is. Say why in it."),
         switch("submitting", "It has been sent and not answered."),
         method("width", "Its width in pixels.", vec![number("pixels")]),
+        method("height", "Explicit height in pixels. A sheet is always as tall as the window.", vec![number("pixels")]),
+        switch("frameless", "Edge-to-edge modal without the default header, padding or Cancel/Submit footer."),
         handler("on_submit", "(cx: Context) => void", "Runs on the primary button, on Enter in a field and on ⌘Enter in a text area. End a successful one with `state.commit()`."),
         handler("on_close", "(committed: boolean, cx: Context) => void", "Runs when it closes: `true` after `state.commit()`, `false` when the user left it."),
     ]
@@ -43,7 +45,8 @@ macro_rules! form {
             let open = *slot.open.borrow();
             let children = built.request.take_children()?;
             let Some(id) = open else { return built.finish(div().absolute()) };
-            let mut this = $form::new(&slot.overlays, id, built.arg_text(1)).submit_disabled(built.on("submit_disabled")).submitting(built.on("submitting")).children(children);
+            let mut this =
+                $form::new(&slot.overlays, id, built.arg_text(1)).submit_disabled(built.on("submit_disabled")).submitting(built.on("submitting")).frameless(built.on("frameless")).children(children);
             if let Some(text) = built.text("description") {
                 this = this.description(text);
             }
@@ -55,6 +58,9 @@ macro_rules! form {
             }
             if let Some(width) = built.number("width") {
                 this = this.width(px(width));
+            }
+            if let Some(height) = built.number("height") {
+                this = this.height(px(height));
             }
             if let Some(handler) = built.handler("on_submit")? {
                 this = this.on_submit(move |window, cx| handler.call(&[], window, cx));

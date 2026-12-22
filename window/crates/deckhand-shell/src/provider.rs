@@ -10,7 +10,7 @@ use std::{
 };
 
 use deckhand_kit::Toast;
-use gpui_kit::{AnyElement, AnyWindowHandle, App, Entity, EntityId, IntoElement as _, SharedString, WeakEntity, Window};
+use gpui_kit::{AnyElement, AnyWindowHandle, App, AppContext as _, Entity, EntityId, IntoElement as _, SharedString, WeakEntity, Window};
 use gpui_shell::{
     Capabilities, ComponentArgs, EmbedOptions, HostError, HostModule, HostResult, HostValue, ScopePhase, ScriptBudgets, ScriptError, ScriptView, ShellRuntime,
     anyhow::{self, Context as _},
@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 use crate::{
     components, inspect,
     shell::Shell,
+    stamps,
     surface::{HostApi, Marked, Marks, SurfaceKind, SurfaceMount},
     telemetry::{Telemetry, Timing},
     trust::{self, Call, Origin, Trust},
@@ -158,6 +159,17 @@ impl Link {
         Ok(async move { receiver.recv().await.unwrap_or_else(|_| Err(HostError::new("the window closed"))) })
     }
 
+    /// The files on the clipboard: a list of their paths, as JSON.
+    fn copied_files(&self) -> Result<impl Future<Output = HostResult> + Send + use<>, HostError> {
+        let (result, receiver) = async_channel::bounded(1);
+        let api = self.api.clone();
+        let heard = move |paths: Vec<String>| {
+            result.try_send(Value::from(paths).to_string()).ok();
+        };
+        later(move |cx| api.copied_files(Box::new(heard), cx))?;
+        Ok(async move { receiver.recv().await.map(HostValue::Str).map_err(|_| HostError::new("the window closed")) })
+    }
+
     fn tell(self: &Rc<Self>, tell: impl FnOnce(&mut Shell, &mut gpui_kit::Context<Shell>) + 'static) {
         gpui_shell::with_current_app(|cx| self.tell_in(cx, tell));
     }
@@ -170,6 +182,11 @@ impl Link {
             shell.update(cx, tell).ok();
         });
     }
+}
+
+/// A list of paths, as a script gives it.
+fn paths_of(text: &str) -> Result<Vec<String>, HostError> {
+    serde_json::from_str(text).map_err(|_| HostError::new("it takes a list of paths"))
 }
 
 fn not_while_drawing() -> Result<(), HostError> {
@@ -307,6 +324,10 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     });
     if let Trust::Mod(id) = trust {
         let (id, own, asks) = (id.clone(), id.clone(), id.clone());
+        let module = ["copy_files", "copied_files", "file_stamps"].into_iter().fold(module, |module, name| {
+            let id = id.clone();
+            module.function(name, move |_| Err(HostError::new(format!("the mod {id} may not see or copy files"))))
+        });
         return module
             .function("pick_folder", move |_| Err(HostError::new(format!("the mod {asks} may not ask for a folder"))))
             .function("toast", move |_| Err(HostError::new(format!("the mod {id} may not show a message as the window"))))
@@ -328,6 +349,21 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
             return Err(HostError::new("pickFolder() is the user's to ask for: only in the handler of a click, a key or a submit, and before its first `await`"));
         }
         to.pick_folder()
+    });
+    let to = link.clone();
+    let module = module.function("copy_files", move |args| {
+        let (paths, api) = (paths_of(args.string(0)?)?, to.api.clone());
+        later(move |cx| api.copy_files(paths, cx))?;
+        Ok(HostValue::Null)
+    });
+    let to = link.clone();
+    let module = module.async_function("copied_files", move |_| to.copied_files());
+    // (a folder may hold a lot: not on the window's own thread)
+    let module = module.async_function("file_stamps", move |args| {
+        let paths = paths_of(args.string(0)?)?;
+        let looked = gpui_shell::with_current_app(|cx| cx.background_spawn(async move { stamps::of(&paths).to_string() }));
+        let looked = looked.ok_or_else(|| HostError::new("only from a view's `init`, an event handler or a task"))?;
+        Ok(async move { Ok(HostValue::Str(looked.await)) })
     });
     let to = link.clone();
     let module = module.function("perf_snapshot", move |_| Ok(HostValue::Str(to.telemetry.borrow().snapshot().to_string())));

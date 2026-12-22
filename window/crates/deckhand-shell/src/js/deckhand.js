@@ -123,6 +123,21 @@ export async function pickFolder() {
   return (await host.pick_folder()) ?? null;
 }
 
+/** Puts files on the clipboard, as the Finder's Copy does. */
+export function copyFiles(paths) {
+  host.copy_files(JSON.stringify(paths));
+}
+
+/** The files on the clipboard, wherever they were copied: their whole paths. */
+export function copiedFiles() {
+  return answer(host.copied_files());
+}
+
+/** What each file is and how it stands, to tell later whether it is that one still and as it was. */
+export function fileStamps(paths) {
+  return answer(host.file_stamps(JSON.stringify(paths)));
+}
+
 /** How long the window took lately, as it is now: it tells nobody of a change. */
 export function perfSnapshot() {
   return JSON.parse(host.perf_snapshot());

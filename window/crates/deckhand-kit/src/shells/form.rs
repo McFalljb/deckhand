@@ -19,13 +19,15 @@ use crate::{
 type SubmitHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Where an overlay's card sits.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Dock {
     Center,
     /// Against the right edge, full height.
     Right,
     /// Centred, near the top: the palette.
     Top,
+    /// Its corner at this point of the window, with nothing darkened around it: a menu.
+    At(Point<Pixels>),
 }
 
 /// An open overlay's scrim, focus trap and Escape around `card`. The topmost form also carries
@@ -39,7 +41,8 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
     let discard = (topmost && stack.discard_prompt().is_some()).then(|| discard_question(overlays, state.discard_focus_handle(), cx));
 
     let (scrim, spacing) = (cx.kit().palette().bg.overlay, cx.kit().spacing().xl);
-    let (dismiss, outside) = (overlays.clone(), overlays.clone());
+    let (dismiss, outside, elsewhere) = (overlays.clone(), overlays.clone(), overlays.clone());
+    let margin = px(cx.kit().spacing().sm);
     let viewport = window.viewport_size();
     let layer = div()
         .id(ElementId::NamedInteger("overlay".into(), depth as u64))
@@ -47,12 +50,13 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
         .w(viewport.width)
         .h(viewport.height)
         .occlude()
-        .bg(scrim.hsla())
         .flex()
+        .when(!matches!(dock, Dock::At(_)), |this| this.bg(scrim.hsla()))
         .map(|this| match dock {
             Dock::Center => this.items_center().justify_center().p(px(spacing)),
             Dock::Right => this.justify_end(),
             Dock::Top => this.justify_center().items_start().pt(px(96.)),
+            Dock::At(_) => this,
         })
         .key_context(CONTEXT)
         .on_action(move |_: &DismissOverlay, window, cx| {
@@ -61,7 +65,15 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             outside.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
         })
-        .child(trapped("card", card, &handle, label))
+        .map(|this| match dock {
+            // the right button beside a menu closes it too
+            Dock::At(at) => this
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    elsewhere.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
+                })
+                .child(anchored().position(at).snap_to_window_with_margin(margin).child(trapped("card", card.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()), &handle, label))),
+            _ => this.child(trapped("card", card, &handle, label)),
+        })
         .children(discard);
     // Placed in the window, so it covers all of it from wherever its owner renders it.
     Some(deferred(anchored().position(Point::default()).child(layer)).with_priority(depth + 1).into_any_element())

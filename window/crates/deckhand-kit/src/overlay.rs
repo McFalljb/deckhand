@@ -30,6 +30,8 @@ pub enum OverlayKind {
     Sheet,
     Confirm,
     Palette,
+    /// What can be done with a thing, at the pointer.
+    Menu,
     /// A row being edited in place, on a page or inside a form.
     InlineEdit,
 }
@@ -378,7 +380,7 @@ mod tests {
 
     #[test]
     fn a_clean_form_closes_directly() {
-        for kind in [Modal, Sheet, Confirm, Palette] {
+        for kind in [Modal, Sheet, Confirm, Palette, Menu] {
             let mut stack = OverlayStack::default();
             let id = stack.open(kind);
             stack.set_dirty(id, true);

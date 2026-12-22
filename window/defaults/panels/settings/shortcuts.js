@@ -1,6 +1,19 @@
 // The shipped shortcuts (`keys.json`) and what each does, by menu. A panel cannot read files, so this is a
 // copy: settings.test.ts holds it to `keys.json`, and the labels to the window's own table of actions.
 
+/** The keys of the Explorer's list, which are fixed: they are its own while it has the keyboard. */
+export const LIST_KEYS = [
+  ["Open, or look at a file", "enter", "space"],
+  ["Open to the side", "cmd-enter"],
+  ["New file", "cmd-n"],
+  ["Rename", "f2"],
+  ["Duplicate", "cmd-d"],
+  ["Move to Trash", "cmd-backspace"],
+  ["Copy path, or relative path", "alt-cmd-c", "shift-alt-cmd-c"],
+  ["Undo, or redo", "cmd-z", "shift-cmd-z"],
+  ["The menu of a row", "shift-f10"],
+];
+
 /** @type {[string, [import("deckhand").ActionId, string, string][]][]} */
 export const SHORTCUTS = [
   [

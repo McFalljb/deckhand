@@ -2,8 +2,9 @@
 // panes, and in the panes the terminals, editors and pages, which the window draws itself.
 
 import { View, div } from "gpui-kit";
-import { Area, Badge, Button, Divider, EmptyState, FormModal, HeaderBar, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, Text, Tooltip } from "deckhand-ui";
-import { ModSlot, Surface, run, setUi, store, watch } from "deckhand";
+import { Area, Badge, Button, Divider, DropArea, EmptyState, FormModal, HeaderBar, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, Text, Tooltip } from "deckhand-ui";
+import { ModSlot, Surface, run, setUi, store, toast, watch } from "deckhand";
+import { pathsToType } from "../../lib/paths.js";
 import { shallow } from "../../lib/store.js";
 import { bar, waitsOf } from "../atlas/bar.js";
 import { deck, deckOf } from "./deck.js";
@@ -23,6 +24,8 @@ const STRIP = 36;
 const UNDERLINE = 2; // as high as the accent's own (`Divider`)
 const TITLE_MIN = 120;
 const DIVIDER = 5;
+/** Of files that are dropped on a pane together. */
+const OPENED_MAX = 20;
 
 const sameRows = (a, b) => a.length === b.length && a.every((one, i) => shallow(one, b[i]));
 
@@ -298,13 +301,42 @@ export default class Work extends View {
     if (command) void send(command);
   }
 
+  /**
+   * Files that were dropped on a pane, of the Explorer or of the Finder, by what it shows (`pane_drop_action`,
+   * src/core/files_drops.odin): a terminal gets their quoted paths, an agent has them typed in its prompt and
+   * never sent, and any other has them opened in it.
+   */
+  async droppedFiles(session, pane, paths) {
+    const tab = pane?.tabs.find((one) => one.id === pane.active);
+    if (tab && surfaceKindOf(tab) === "terminal") {
+      if (tab.status === "exited") return toast("Its program is not running", "warning");
+      const agent = isAgent(tab);
+      const text = pathsToType(paths, { agent, cwd: session.cwd });
+      if (!text) return toast("A name has a character that cannot be typed", "warning");
+      return void (await send({ type: "send_text", tab_id: tab.id, text, ...(agent && { generated: true }) }));
+    }
+    if (pane?.id && this.paneList().length > 1) await send({ type: "focus_pane", pane: pane.id });
+    for (const path of paths.slice(0, OPENED_MAX)) await send({ type: "open_file", path });
+  }
+
+  /** Another machine has none of this Mac's files. */
+  takesFiles(session, pane, split, content) {
+    if (session.machine) return content;
+    return DropArea.new(`drop-${pane?.id ?? "none"}`)
+      .on_drop((paths) => {
+        if (!droppedOf(paths)) void this.droppedFiles(session, pane, paths);
+        else if (split) this.dropped(paths, (one) => one.pane !== pane.id && { type: "move_tab", tab_id: one.id, pane: pane.id });
+      })
+      .child(content);
+  }
+
   panes(session) {
     const tree = this.tree.value;
     const panes = this.paneList();
     const zoomed = tree?.zoomed ? panes.find((pane) => pane.id === tree.zoomed) : null;
     const shown = (pane) => this.pane(session, pane, panes.length > 1);
     let content;
-    if (panes.length === 0) content = this.emptySet(session);
+    if (panes.length === 0) content = this.takesFiles(session, null, false, this.emptySet(session));
     else if (zoomed || panes.length === 1 || !tree?.layout) content = shown(zoomed ?? this.focusedPane());
     else content = this.split(tree.layout, (id) => shown(panes.find((pane) => pane.id === id)));
     return div().flex_1().min_h_0().w_full().child(content);
@@ -384,8 +416,7 @@ export default class Work extends View {
           .min_h_0()
           .w_full()
           .overflow_hidden()
-          .when(split, (box) => box.on_drop(({ paths }) => this.dropped(paths, (one) => one.pane !== pane.id && { type: "move_tab", tab_id: one.id, pane: pane.id })))
-          .child(content),
+          .child(front ? content : this.takesFiles(session, pane, split, content)),
       );
   }
 

@@ -6,7 +6,7 @@
 //! listens for [`DraggedPaths`] — receives them the same way it receives files
 //! dragged in from the desktop.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use gpui::{Context, IntoElement, ParentElement, Pixels, Point, Render, Styled, Window, div, px};
 
@@ -17,12 +17,13 @@ use gpui::{Context, IntoElement, ParentElement, Pixels, Point, Render, Styled, W
 /// them the way it treats any other script-provided path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraggedPaths {
-    paths: Vec<PathBuf>,
+    paths: Rc<[PathBuf]>, // DECKHAND: every row of a selection has the same
 }
 
 impl DraggedPaths {
-    pub(crate) fn new(paths: Vec<PathBuf>) -> Self {
-        Self { paths }
+    // DECKHAND: `pub`, for the rows of a native tree
+    pub fn new(paths: Vec<PathBuf>) -> Self {
+        Self { paths: paths.into() }
     }
 
     /// The dragged paths, in the order the script gave them.
@@ -33,13 +34,13 @@ impl DraggedPaths {
 
 /// The badge that follows the pointer during a drag: the first name, and how
 /// many more there are.
-pub(crate) struct DraggedPathsPreview {
+pub struct DraggedPathsPreview {
     pub(crate) label: String,
     pub(crate) cursor_offset: Point<Pixels>,
 }
 
 impl DraggedPathsPreview {
-    pub(crate) fn new(paths: &DraggedPaths, cursor_offset: Point<Pixels>) -> Self {
+    pub fn new(paths: &DraggedPaths, cursor_offset: Point<Pixels>) -> Self {
         let first = paths
             .paths
             .first()

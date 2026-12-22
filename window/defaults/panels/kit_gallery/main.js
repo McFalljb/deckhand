@@ -4,9 +4,9 @@
 
 import { View } from "gpui-kit";
 import {
-  Area, Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, DataTable, Divider, EmptyState, FormModal, FormSheet, HeaderBar, HeaderTabs, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
-  InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
-  SettingsGroup, SettingsShell, Stack, StatusPill, Switch, TableState, Tabs, Text, TextArea, TextAreaState, Tooltip, WorkspacePage,
+  Area, Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, ContextMenu, DataTable, Divider, DropArea, EmptyState, FormModal, FormSheet, HeaderBar, HeaderTabs, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
+  InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, MenuState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
+  SettingsGroup, SettingsShell, Stack, StatusPill, Switch, TableState, Tabs, Text, TextArea, TextAreaState, Tooltip, TreeList, TreeRow, TreeState, WorkspacePage,
 } from "deckhand-ui";
 import { setUi, toast, watch } from "deckhand";
 
@@ -69,11 +69,12 @@ export const SECTIONS = [
   },
   {
     id: "data",
-    title: "Data table and empty state",
+    title: "Data table, file tree and empty state",
     family: "Data",
     grow: 5,
     specimens: [
       ["table", "Table", "datatable rows columns sort sessions duration tokens"],
+      ["tree", "File tree", "treelist treerow contextmenu droparea explorer files folder menu right click git keyboard drag drop"],
       ["empty", "Empty state", "emptystate nothing call to action"],
     ],
   },
@@ -246,6 +247,9 @@ export default class KitGallery extends View {
 
     // shells
     this.shell = "surfaces";
+    this.files = TreeState.new();
+    this.fileMenu = MenuState.new();
+    this.fileName = InputState.new("Name", "notes.md");
     this.job = JOBS[0].id;
     this.findJob = InputState.new("Search jobs");
     this.findJob.on("change", (_, cx) => cx.notify());
@@ -524,6 +528,41 @@ export default class KitGallery extends View {
     return framed(DataTable.new(this.sessions, "Recent sessions").on_open((id) => toast(`Would open “${id}”`, "info"))).h(182).flex_none();
   }
 
+  /** Its rows in each state; the keyboard, a click and the menu do what they would, and nothing is done to a file. */
+  tree() {
+    const menu = (x, y) =>
+      this.fileMenu.open(
+        [
+          { id: "open", label: "Open", icon: "file", shortcut: "enter" },
+          { id: "paste", label: "Paste", shortcut: "cmd-v", disabled: true },
+          { id: "ignored", label: "Show ignored files", checked: true, separated: true },
+          { id: "trash", label: "Move to Trash", icon: "delete", shortcut: "cmd-backspace", danger: true, separated: true },
+        ],
+        x,
+        y,
+      );
+    const row = (id, name, icon) => TreeRow.new(`tree-${id}`, name, icon).drag(`/preview/${name}`).on_click(() => this.files.focus()).on_menu(menu);
+    const rows = [
+      row("open", "src", "folder-open").folder(true).ink("warning").dot(),
+      row("changed", "renderer.rs", "file").depth(1).ink("warning").letter("M").cursor(),
+      row("chosen", "glyphs.rs", "file").depth(1).ink("success").letter("A").selected(true),
+      row("busy", "shaders.metal", "file").depth(1).busy(),
+      row("closed", "docs", "folder").folder(false).on_drop(() => toast("Would move them into docs", "info")),
+      row("found", "README.md", "file-text").note("web/client"),
+      row("faded", "target", "folder").folder(false).faded(),
+      row("named", "New file", "file").field(Input.new(this.fileName).label("Name of the new file").size("sm")),
+    ];
+    const list = TreeList.new(this.files, "Files, a preview")
+      .rows(rows.length, 0)
+      .keys(["cmd-n"])
+      .on_key((key) => toast(`The tree has the key ${key}`, "info"))
+      .on_menu(menu)
+      .children(rows);
+    return framed(DropArea.new("tree-drop").on_drop((paths) => toast(`Would take ${paths.length} files`, "info")).child(Stack.new().inset("xs").size_full().child(list)))
+      .h(216)
+      .flex_none();
+  }
+
   empty() {
     return framed(
       EmptyState.new("No scheduled jobs")
@@ -686,6 +725,7 @@ export default class KitGallery extends View {
         .cancel_label("Keep job")
         .danger()
         .on_confirm(() => toast("Job deleted (preview only)", "danger")),
+      ContextMenu.new(this.fileMenu).on_run((id) => toast(`Would run “${id}”`, "info")),
       CommandPalette.new(this.palette).on_run((id) => toast(`Would run “${COMMANDS.find((one) => one.id === id).label}”`, "info")),
     ];
   }

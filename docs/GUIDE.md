@@ -2598,22 +2598,25 @@ project when no session is open. Use **Session** to go back.
   are disabled: open, promote or remove a recent folder at your Mac.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab).
-- **Explorer**: type a name or path in **Find a file** to filter the project tree as you type.
-  If **No file matches**, choose **Clear filters**. With nothing open the editor says **No file open**
-  and offers **Open file…**; with no files yet it prompts you to
-  **Create a file in Explorer to get started.** With no project, **Open a project to browse files.**
-  When creating or renaming a file, check **File or folder name** for errors before submitting.
-  Press Enter to open the best match across the whole checkout. While **Searching…** shows,
-  visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead. Matching lines use a monospaced font.
-  The match count sits above the results. Each match shows the file and line; Enter opens the first.
+- **Explorer**: type part of a name or path in **Filter files** to find files in the whole
+  checkout. Enter opens the best match; ↓ goes to the list. With no project, **Open a project**
+  is offered. **Find in project** (⇧⌘F) searches file contents instead. Matching lines use a monospaced font.
+  The match count sits above the results. Each match shows the file and line.
   Your open files are in the IDE tab strip above the editor, not repeated in the sidebar. The IDE
   lists only its own files: those open in Atlas, or in a session on another machine, stay in
   that session's own tab strip.
   Use ⌘P or the palette to reach files in other sessions.
-- **Project files**: folders start collapsed. Click a folder to expand or collapse it, or use
-  → to expand and ← to collapse. Deckhand remembers open folders per checkout. Click a file to preview it.
-  Double-click a file to keep it open. **Show ignored files** includes gitignored rows, dimmed.
-  Large trees have **Previous** and **Next**. The Explorer doesn't scan your home folder or `/` as a project.
+- **Project files**: folders start collapsed and come before files. Click a folder to open or
+  close it. Click a file to look at it; the next one takes its place. Double-click it to keep it
+  open. Names have Git's colours and letters, and a dot marks a folder with changes in it.
+  **⋯** above the list has **Show ignored files** (dimmed rows) and **Follow the open file**, which
+  marks the file on screen as you go from one to another. The Mac keeps the folders of each checkout
+  open until you close the window. The Explorer doesn't scan your home folder or `/` as a project.
+- **Keys in the list.** ⇧⌘E opens the Explorer and puts the keyboard in its list; Escape gives it
+  back to your tab. ↑ ↓ Home End move, → opens a folder and ← closes it, and typing jumps to
+  a name. **Space** looks at a file, **Enter** opens it to stay and **⌘Enter** opens it to the side.
+  **⌘N** makes a new file here (elsewhere it is **New…**), **F2** renames, **⌘D** duplicates and
+  **⌘⌫** moves to the Trash. **Settings › Notifications, Keys & Updates** lists them.
 - **The document**: the file opens beside the Explorer in the same editor as an editor tab, on the
   core's one copy of the file ([One file, one text](#editor-tabs)); a Markdown file shows as its
   preview, with **Source** to edit its text. **Keep open** turns a preview into a tab of its own.
@@ -2625,48 +2628,31 @@ project when no session is open. Use **Session** to go back.
   file does not open (sign-ins, too large, binary, gone) shows as a toast.
 - **On a phone** the IDE lists the session's open files and **Changes**; editing at length is for a
   larger screen.
-- Choose **File** or **Folder** in the Explorer, enter a name and choose **Create**. This uses
-  the selected folder, a selected file's folder, or the project root if nothing is selected.
-  **Refresh** reloads the project files.
-- **Right-click** a file for **Open**, **Open to the side** (split right when another tab can
-  stay behind) or, for `.md` files, **Open Markdown preview**. Right-click a file or folder
-  for **New file here**, **New folder here**, **Paste** or **Open terminal here** (only in a
-  session that runs terminals, while browsing its own checkout). **Rename** takes a new
-  project-relative path; `..` is refused.
-  **Copy path** copies the full host path. **Copy relative path** omits the checkout
-  folder. In a browser both use that device's clipboard.
-- **Collapse all folders**, **Refresh files**, **Hide ignored files** (or **Show ignored files**:
-  gitignored files, kept across restarts) and **Reveal in Finder** are in the palette.
-  Select a row and press **F2** for its actions or **Space** to preview a file. Use ⌘-click to
-  toggle a row, ⇧-click for a range or **Select all** (⌘A) for the visible page. Right-click the
-  selection for actions including **Copy paths**.
-- With Project files focused, **Cut** (⌘X) or **Copy** (⌘C), then select a destination and
-  **Paste** (⌘V) to move or copy items. **Duplicate** (⌘D) copies them in place. ⌘V in the
-  tree never pastes text into a terminal. Use ⌘Z to undo the latest Explorer operation.
-  **Move to Trash** or **Trash** (⌘⌫) can skip confirmation when every item can be restored.
-  On the Mac, **Undo** or **Undo Trash** steps back through up to 20 operations in this window
-  and checkout: create, rename, move, copy, duplicate and Trash. It checks for changes before removing a
-  copy or new item. Switching checkouts clears the history. In a browser, **Undo Trash**
-  only puts trashed items back.
-- **Drag from Project files** on the Mac or in a browser. Drop one or more rows on the IDE
-  editor or Markdown preview to open up to 20 files in that pane. Folders are skipped. A file
-  already open as another pane’s only tab stays there.
-- **Insert paths without leaving the IDE.** Focus a running local shell or agent in **Session**,
-  then go to **IDE**. Drag a row, or any row in a selection, onto the **Session** project tab.
-  A shell gets shell-quoted paths; an agent gets the paths in its prompt. Neither presses
-  Return. You can also right-click and choose **Insert path in** the named tab or **Insert
-  relative path** for names relative to the checkout. Deckhand adds `./` before a leading
-  `-` or `#` and quotes names with spaces or shell punctuation. These choices are disabled
-  without a running local shell or agent in the focused pane.
-- Drop selected rows onto a folder, a file (its folder) or below the rows (the checkout root)
-  and choose **Move here** or **Copy here**. Browser confirmations show paths from the
-  project or workspace name. Hold ⌥ (Alt) to copy only. **Cancel** leaves
-  both folders unchanged. An unreadable folder shows **Retry**.
-- **From Finder** on the Mac, drop a file on the IDE editor to open it, or drop one or more
-  items on the project tree and choose **Copy here** once for the group. Drop folders on the
-  Bridge to add projects. Drop onto a visible local terminal to paste shell-quoted paths
-  without pressing Return. The Inspector ignores Finder drops. You can still drag the window
-  by the empty header areas of the Bridge and Inspector.
+- **New file** and **New folder** are above the list and in its menu. Write the name in its
+  row and press Enter; `sub/name.txt` makes the folder too. It goes in the folder you chose, the
+  folder of the file you chose, or the top of the checkout. Escape makes nothing.
+- **Right-click** a file, a folder or the space under them, or press a row's **⋯**, for **Open**,
+  **Open to the side**, **Compare with HEAD**, **New file**, **New folder**, **Open terminal here**,
+  **Cut**, **Copy**, **Paste**, **Duplicate**, **Copy path**, **Copy relative path**, **Reveal in
+  Finder**, **Add to the prompt**, **Rename** and **Move to Trash**. In a browser, copied paths use
+  that device's clipboard.
+- **Several at once.** ⌘-click adds or removes a row, ⇧-click or ⇧↑ ⇧↓ choose a range and ⌘A
+  chooses all. The menu, the keys and dragging then act on all of them, up to 500 at a time.
+- **Collapse all folders**, **Refresh files**, **Show or hide ignored files** (kept across restarts)
+  and **Reveal active file in Files** are in the palette.
+- **Cut** (⌘X) or **Copy** (⌘C), choose a folder and **Paste** (⌘V) to move or copy. On the Mac
+  this works with Finder both ways, though what you cut is copied there. If a name is taken,
+  Deckhand asks once for all of them: keep both, replace (the old one goes to the Trash) or skip.
+- **⌘Z** in the list undoes the last thing done to files there, and **⇧⌘Z** does it again: up to 20
+  for each checkout while the window is open, of create, rename, move, copy, duplicate and Trash. A file that
+  changed since is left alone, and Deckhand says so. In a browser, **Undo Trash** only puts trashed items back.
+- **Drag rows** onto a folder to move them there, or onto the space under the rows for the top of
+  the checkout. Hold ⌥ (Alt) to copy. In a browser, choose **Move here** or **Copy here**.
+- **Drop rows or Finder files on a pane.** An editor, preview or empty pane opens them, up to 20. A
+  terminal gets their shell-quoted paths, and an agent gets the paths in its prompt; neither presses
+  Return. **Add to the prompt** in the menu does the same for the session's agent. Panes of
+  a session on another machine take no files.
+- **From Finder** onto the list copies files in. The Inspector ignores Finder drops.
 - **A folder macOS protects** (Desktop, Documents, Downloads, iCloud Drive, removable and network
   volumes) lists nothing until you allow Deckhand in **System Settings › Privacy & Security ›
   Files and Folders** (or **Full Disk Access**). Releases keep what you allow across updates

@@ -318,8 +318,9 @@ you are:
 - It has a QuickJS runtime of its own with 64 MB, and 100 ms for a `render`, 250 ms for an event and
   500 ms to load. One stopped three times is not run again until its files change.
 - `action(id)` runs one of its own actions, as the mod, and only in the handler of your click, key
-  or submit, before the first `await`. `command`, `run`, `toast`, `pickFolder`, `Surface`, `ModSlot`, dialogs, page
-  shells, the clipboard and links are not for it.
+  or submit, before the first `await`. `command`, `run`, `toast`, `pickFolder`, `copyFiles`,
+  `copiedFiles`, `fileStamps`, `Surface`, `ModSlot`, dialogs, page shells, the file tree, the menu at the
+  pointer, the clipboard and links are not for it.
 - It cannot take the keyboard, draw outside its pane or open anything over the window.
 
 The logic of a mod is its `worker/main.js`, which runs without a window in `deckhand-mod-host`

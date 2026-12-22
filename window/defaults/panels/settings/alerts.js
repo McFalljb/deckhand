@@ -4,7 +4,7 @@ import { Kbd, Row, Select, Stack, Text } from "deckhand-ui";
 import { run } from "deckhand";
 import { TABS, facts, when } from "./model.js";
 import { beside, button, columns, dim, group, hero, parts, pill, row, said, slim, spot, toggle } from "./parts.js";
-import { EDITOR_KEYS, SHORTCUTS } from "./shortcuts.js";
+import { EDITOR_KEYS, LIST_KEYS, SHORTCUTS } from "./shortcuts.js";
 import { setting } from "./switches.js";
 
 const KINDS = {
@@ -102,6 +102,7 @@ function shortcutColumns() {
     rows[side] += all.length + 2;
     sides[side].push(group(title, "", all.map(([action, label, keys]) => slim(`key-${action}`, label, null, Kbd.new(keys)))));
   }
+  sides[rows[0] <= rows[1] ? 0 : 1].push(group("In the Explorer's list", "", LIST_KEYS.map(([label, ...keys]) => slim(`list-${keys[0]}`, label, null, ...keys.map((one) => Kbd.new(one))))));
   return columns(320, sides.map((cards) => Stack.new().spacing("lg").children(cards)));
 }
 

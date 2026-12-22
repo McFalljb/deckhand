@@ -6,6 +6,7 @@
 //! - [`brand`]: Skipper, the mark in full colour.
 //! - [`shells`] and [`palette`]: tier 2, whole surfaces. A panel picks one instead of laying out its
 //!   own page, dialog or settings.
+//! - [`menu`]: what can be done with a thing, at the pointer. [`tree`]: the rows of a file tree.
 //! - [`overlay`]: what Escape does, and the unsaved-changes guard.
 //! - [`code`]: what a code editor does beyond the component's own.
 //! - [`actions`]: every user-facing action, once.
@@ -21,17 +22,20 @@ pub mod brand;
 pub mod code;
 pub mod contrast;
 pub mod fuzzy;
+pub mod menu;
 pub mod overlay;
 pub mod palette;
 pub mod primitives;
 pub mod shells;
 pub mod theme;
+pub mod tree;
 
 pub use actions::{ACTIONS, ActionCategory, ActionSpec, RunAction, action};
 pub use area::{AreaScope, header_bar};
 pub use brand::{BrandMark, BrandMarkSize};
 pub use code::{CodeCommand, CodeTools, RunCode};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
+pub use menu::{ContextMenu, MenuEvent, MenuItem};
 pub use overlay::{CommitOutcome, DismissOverlay, EscapeOutcome, OverlayEvent, OverlayId, OverlayKind, OverlayStack, Overlays};
 pub use palette::{CommandPalette, PaletteEvent, PaletteItem};
 pub use primitives::*;
@@ -40,11 +44,13 @@ pub use theme::{
     ActiveTheme, Area, AreaColors, Color, DEFAULT_THEME, DeckhandTheme, KitThemeExt, Palette, Preferences, TextSize, ThemeAppearance, ThemeRegistry, apply_theme, enter_area, installed_mono,
     set_preferences,
 };
+pub use tree::{LeaveList, TreeList, TreeRow, TreeScroll, list_has_focus};
 
 /// Registers the shipped looks and the kit's keys, and shows the default look.
 pub fn init(cx: &mut gpui_kit::App) {
     cx.set_global(ThemeRegistry::builtin());
     overlay::init(cx);
     code::init(cx);
+    tree::init(cx);
     apply_theme(DEFAULT_THEME, ThemeAppearance::default(), cx);
 }

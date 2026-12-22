@@ -1,8 +1,10 @@
 //! `deckhand-ui`: the design system (`deckhand-kit`) as a script sees it.
 //!
 //! Every component takes colours, sizes and spacing by the theme's names, never by value. Those that
-//! cover the window (dialogs, sheets, the palette) and those that take part in its Escape order are
-//! for the window's own panels: a mod's module does not have them, so importing one fails.
+//! cover the window (dialogs, sheets, the palette), those that take part in its Escape order and those
+//! that draw past their own place (a dropdown's list, a tooltip: GPUI draws them last, over everything
+//! and clipped by nothing) are for the window's own panels: a mod's module does not have them, so
+//! importing one fails.
 
 mod controls;
 mod shells;
@@ -35,7 +37,7 @@ pub(crate) fn registry(for_mods: bool) -> FrozenComponentRegistry {
 fn build(for_mods: bool) -> FrozenComponentRegistry {
     let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, MODULE).expect("the module's name is free");
     states::register(&mut registry, for_mods);
-    for component in controls::all().into_iter().chain(shells::all(for_mods)) {
+    for component in controls::all(for_mods).into_iter().chain(shells::all(for_mods)) {
         registry.register(component).expect("the components are well formed");
     }
     registry.freeze().expect("the components are well formed")

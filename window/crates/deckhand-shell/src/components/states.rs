@@ -156,9 +156,9 @@ fn focus<T: std::any::Any + Clone>(for_mods: bool, focus: impl Fn(&T, &mut Windo
 
 fn input(for_mods: bool) -> StateDescriptor {
     type S = Entity<InputState>;
-    StateDescriptor::new("InputState", "InputState", vec![optional(text("placeholder")), optional(text("value"))], |arguments, window, cx| {
+    StateDescriptor::new("InputState", "InputState", vec![optional(text("placeholder")), optional(text("value"))], move |arguments, window, cx| {
         let (placeholder, value) = (initial(arguments, 0), initial(arguments, 1));
-        Ok(Box::new(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))))
+        Ok(Box::new(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value).context_menu(!for_mods))))
     })
     .with_documentation("The text of an `Input` or a `SearchInput`.")
     .with_methods(
@@ -179,9 +179,9 @@ fn input(for_mods: bool) -> StateDescriptor {
 
 fn text_area(for_mods: bool) -> StateDescriptor {
     type S = Entity<TextareaState>;
-    StateDescriptor::new("TextAreaState", "TextAreaState", vec![optional(text("placeholder")), optional(text("value"))], |arguments, window, cx| {
+    StateDescriptor::new("TextAreaState", "TextAreaState", vec![optional(text("placeholder")), optional(text("value"))], move |arguments, window, cx| {
         let (placeholder, value) = (initial(arguments, 0), initial(arguments, 1));
-        Ok(Box::new(cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(value))))
+        Ok(Box::new(cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).default_value(value).context_menu(!for_mods))))
     })
     .with_documentation("The text of a `TextArea`.")
     .with_methods(
@@ -407,7 +407,11 @@ fn overlay() -> StateDescriptor {
 }
 
 pub(super) fn register(registry: &mut ComponentRegistry, for_mods: bool) {
-    let mut states = vec![input(for_mods), text_area(for_mods), select(), table()];
+    let mut states = vec![input(for_mods), text_area(for_mods)];
+    if !for_mods {
+        states.push(select());
+    }
+    states.push(table());
     if !for_mods {
         states.extend([inline_edit(), palette(), overlay()]);
     }

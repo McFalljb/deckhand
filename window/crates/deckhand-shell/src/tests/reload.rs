@@ -276,12 +276,58 @@ fn nothing_is_written_or_removed_through_a_link() {
     symlink(outside.path(), user.path().join("lib")).unwrap();
     assert!(install_guides(Path::new(DEFAULTS), user.path()).is_err());
     assert!(!outside.path().join("store.d.ts").exists());
-    // what is in the way beside a file is no way out either
-    let user = TempDir::new().unwrap();
-    symlink(outside.path().join("notes"), user.path().join(".AGENTS.md.tmp")).unwrap();
-    install_guides(Path::new(DEFAULTS), user.path()).unwrap();
-    assert_eq!(mine("notes"), "mine");
-    assert!(user.path().join("AGENTS.md").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_a_link_itself_is_no_place_to_write() {
+    use std::os::unix::fs::symlink;
+    let (home, outside) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let kept = [("AGENTS.md", "mine"), ("keys.error", "mine"), ("panels/work.error", "mine")];
+    write(outside.path(), &kept);
+    let link = home.path().join("ui");
+    symlink(outside.path(), &link).unwrap();
+    // a slash at the end would have the system follow it
+    for root in [link.clone(), home.path().join("ui/"), home.path().join("ui/.")] {
+        let error = install_guides(Path::new(DEFAULTS), &root).unwrap_err();
+        assert!(error.to_string().contains("not a folder of its own"), "{error}");
+        for name in ["keys", "panels/work", "themes"] {
+            crate::files::report(&root, name, Some("wrong"));
+            crate::files::report(&root, name, None);
+        }
+        for (name, text) in kept {
+            assert_eq!(fs::read_to_string(outside.path().join(name)).unwrap(), text, "{name}");
+        }
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 3);
+    }
+    // nor is the folder made where a link to nothing points
+    let gone = home.path().join("gone");
+    symlink(outside.path().join("new"), &gone).unwrap();
+    assert!(install_guides(Path::new(DEFAULTS), &gone).is_err());
+    assert!(!outside.path().join("new").exists());
+    // what the folder is in is not ours to judge
+    symlink(home.path(), outside.path().join("home")).unwrap();
+    install_guides(Path::new(DEFAULTS), &outside.path().join("home/own/ui")).unwrap();
+    assert!(home.path().join("own/ui/lib/store.d.ts").is_file());
+}
+
+#[test]
+fn nothing_beside_a_written_file_is_touched() {
+    let mut rig = Rig::new(&own_panel(), &[]);
+    let root = rig.user.path().to_path_buf();
+    let names = [".AGENTS.md.tmp", ".keys.error.tmp", ".deckhand.d.ts.tmp", "lib/.store.d.ts.tmp"];
+    write(&root, &names.map(|name| (name, "mine")));
+    install_guides(Path::new(DEFAULTS), &root).unwrap();
+    rig.edit(&[("keys.json", r#"{"palette": "y"}"#)]);
+    assert!(rig.user_file("keys.error").unwrap().contains("is typed") && rig.user_file("AGENTS.md").is_some());
+    rig.edit(&[("keys.json", "{}")]);
+    assert_eq!(rig.user_file("keys.error"), None);
+    for name in names {
+        assert_eq!(rig.user_file(name).as_deref(), Some("mine"), "{name}");
+    }
+    // and nothing of ours is left there
+    let left = |dir: &str| fs::read_dir(root.join(dir)).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count();
+    assert_eq!((left(""), left("lib")), (3, 1));
 }
 
 #[test]
@@ -422,6 +468,75 @@ fn a_selector_that_fails_is_its_own_panels_problem() {
             rig.delta(3, json!({ "jobs": { "unread": 3, "more": 3 } }));
             assert!(rig.tree("a").contains("good 3") && rig.tree("c").contains("good 3") && rig.tree("b").contains("bad 1 3"), "{}", rig.tree("b"));
         }
+    }
+}
+
+#[test]
+fn a_view_in_a_panel_fails_as_the_panel() {
+    let throws = "if (s.jobs.unread === 2) { throw new Error('on purpose'); }";
+    let loops = "if (s.jobs.unread === 2) { while (true) {} }";
+    for (what, selector, render, why) in [
+        ("its selector throws", throws, "", "on purpose"),
+        ("its selector is stopped", loops, "", "was stopped"),
+        ("it throws as it is drawn", "", "if (this.n.value === 2) throw new Error('on purpose');", "on purpose"),
+    ] {
+        let kid =
+            format!("class Kid extends View {{ init() {{ this.n = watch((s) => {{ {selector} return s.jobs.unread; }}); }} render() {{ {render} return div().child(`kid ${{this.n.value}}`); }} }}");
+        // the view that fails is in one that is in the panel
+        let nest = "class Nest extends View { init(_, cx) { this.kid = cx.new(Kid); } render() { return div().child(this.kid); } }";
+        let mine = format!("{}\n{kid}\n{nest}", panel("this.nest = cx.new(Nest);", "div().child(this.nest)"));
+        let good = panel("this.n = watch((s) => s.jobs.unread);", "text(`good ${this.n.value}`)");
+        let names = |rig: &Rig| {
+            let events = rig.events.borrow();
+            let failures = events.iter().filter_map(|event| if let ShellEvent::ScriptFailed(failure) = event { Some(failure) } else { None });
+            failures.map(|failure| (failure.origin.clone(), failure.name.clone(), failure.message.contains(why))).collect::<Vec<_>>()
+        };
+        let mut rig = Rig::new(&in_slot("own", "work", &mine), &[in_slot("mine", "work", &mine), in_slot("other", "work", &good)].concat());
+        rig.full(json!({ "jobs": { "unread": 1 } }));
+        rig.mods(json!([a_mod("tidy", "h", &[("main.js", &mine)])]));
+        assert_eq!(rig.problems(), json!({}), "{what}");
+        rig.delta(2, json!({ "jobs": { "unread": 2 } }));
+        // a pane is drawn only where a panel shows it
+        let Some(Pane::View(pane)) = rig.update(|shell, _, _| shell.pane("tidy", "main")) else { panic!("{what}") };
+        rig.cx.update_window(rig.window, |_, window, cx| gpui_shell::ShellRuntime::trial_render(&pane, window, cx).ok()).unwrap();
+        let failed = names(&rig);
+        for (origin, name) in [(Origin::Bundled, "own"), (Origin::UserOverride, "mine")] {
+            assert_eq!(failed.iter().filter(|(own, ..)| *own == origin).collect::<Vec<_>>(), [&(origin.clone(), Some(name.to_string()), true)], "{what}: {failed:?}");
+        }
+        assert!(failed.iter().filter(|(own, ..)| *own == Origin::Mod("tidy".into())).all(|(_, name, _)| name.as_deref() == Some("main")), "{what}: {failed:?}");
+        assert_eq!(failed.iter().any(|(own, ..)| *own == Origin::Mod("tidy".into())), !selector.is_empty(), "{what}: {failed:?}");
+        assert!(rig.user_file("panels/mine.error").unwrap().contains(why), "{what}");
+        assert_eq!(rig.user_file("panels/other.error"), None);
+        assert!(rig.problems()["defaults/panels/own/main.js"].as_str().unwrap().contains(why), "{what}: {}", rig.problems());
+        assert!(rig.tree("other").contains("good 2"), "{what}: {}", rig.tree("other"));
+        // it is over with the panel
+        rig.edit(&[("panels/mine/main.js", &text("mended"))]);
+        assert_eq!(rig.user_file("panels/mine.error"), None, "{what}");
+    }
+}
+
+#[test]
+fn what_a_selector_throws_is_said_short() {
+    for throws in
+        ["throw 'long '.repeat(9 << 18)", "throw new Error('long '.repeat(9 << 18))", "throw 'long ' + '\\u{1f600}'.repeat(4000)", "throw 'long \\ud83d'", "throw { toString() { while (true) {} } }"]
+    {
+        let bad = panel(&format!("this.n = watch((s) => {{ if (s.jobs.unread === 2) {{ {throws}; }} return s.jobs.unread; }});"), "text(`bad ${this.n.value}`)");
+        let good = panel("this.n = watch((s) => s.jobs.unread);", "text(`good ${this.n.value}`)");
+        let mut rig = Rig::new(&[], &[in_slot("a", "work", &good), in_slot("b", "work", &bad), in_slot("c", "work", &good)].concat());
+        rig.full(json!({ "jobs": { "unread": 1 } }));
+        for unread in [2, 3] {
+            rig.delta(unread, json!({ "jobs": { "unread": unread } }));
+            for name in ["a", "c"] {
+                assert!(rig.tree(name).contains(&format!("good {unread}")), "{throws}: {name}: {}", rig.tree(name));
+            }
+            assert!(rig.tree("b").contains("bad 1"), "{throws}: {}", rig.tree("b"));
+        }
+        let failures: Vec<_> = rig.events.borrow().iter().filter_map(|event| if let ShellEvent::ScriptFailed(failure) = event { Some(failure.clone()) } else { None }).collect();
+        let [failure] = &failures[..] else { panic!("{throws}: {}", failures.len()) };
+        assert_eq!(failure.name.as_deref(), Some("b"), "{throws}");
+        assert!(failure.message.contains(if throws.contains("while") { "was stopped" } else { "long " }), "{throws}: {}", failure.message);
+        assert!(failure.message.chars().count() <= 4096, "{throws}: {}", failure.message.len());
+        assert_eq!(rig.user_file("panels/b.error").unwrap().trim_end(), failure.message.trim_end());
     }
 }
 

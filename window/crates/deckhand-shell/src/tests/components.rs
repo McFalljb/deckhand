@@ -84,7 +84,7 @@ impl Rig {
     }
 
     /// What is painted, where there is a renderer.
-    fn pixels(&mut self) -> Vec<u8> {
+    pub(super) fn pixels(&mut self) -> Vec<u8> {
         if cfg!(target_os = "macos") { self.cx.capture_screenshot(self.window).unwrap().into_raw() } else { Vec::new() }
     }
 

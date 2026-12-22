@@ -232,9 +232,10 @@ impl ShellRuntime {
         // argument leaves the description it was being added to untouched
         // rather than half-grown.
         let mut values = Vec::with_capacity(template.slots().len());
+        let mut strings = super::host_modules::StringBudget::default(); // DECKHAND
         for slot in template.slots() {
             let argument = &arguments[slot.argument() as usize];
-            values.push(self.slot_value(ctx, &template, slot, argument)?);
+            values.push(self.slot_value(ctx, &template, slot, argument, &mut strings)?); // DECKHAND
         }
 
         let root = self.arena.borrow_mut().graft(&template);
@@ -257,9 +258,10 @@ impl ShellRuntime {
         template: &Template,
         slot: &Slot,
         argument: &Value<'js>,
+        strings: &mut super::host_modules::StringBudget, // DECKHAND
     ) -> JsResult<SlotValue> {
         match slot.site() {
-            SlotSite::Text => Ok(SlotValue::Text(text_of(ctx, argument)?)),
+            SlotSite::Text => Ok(SlotValue::Text(text_of(ctx, argument, strings)?)), // DECKHAND
             SlotSite::Argument {
                 op,
                 argument: index,
@@ -275,9 +277,10 @@ impl ShellRuntime {
                     });
                 // A style argument is read for its method, so `shadow`'s array
                 // of records fills a slot exactly as it is passed directly.
+                // DECKHAND: `strings`
                 let value = match style {
-                    Some((name, _)) => super::bridge_style(ctx, name, argument)?,
-                    None => super::bridge(ctx, argument)?,
+                    Some((name, _)) => super::bridge_style(ctx, name, argument, strings)?,
+                    None => super::bridge(ctx, argument, strings)?,
                 };
                 // The check the ordinary path runs while recording. It could
                 // not run then — the value did not exist — so it runs here,
@@ -493,9 +496,13 @@ fn unused_argument(arity: usize, slots: &[Slot]) -> Option<usize> {
 /// refused rather than stringified into `"[object Object]"`, and coerced after
 /// — because the ordinary path is `.child(String(value))` in the prelude, and a
 /// number has to read the same whichever path recorded it.
-fn text_of<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> JsResult<String> {
+fn text_of<'js>(
+    ctx: &Ctx<'js>,
+    value: &Value<'js>,
+    strings: &mut super::host_modules::StringBudget, // DECKHAND
+) -> JsResult<String> {
     if matches!(
-        super::bridge(ctx, value)?,
+        super::bridge(ctx, value, strings)?, // DECKHAND
         Bridged::Nil | Bridged::Background(_) | Bridged::Shadows(_)
     ) {
         return Err(js_error::type_error(

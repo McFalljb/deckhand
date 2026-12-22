@@ -149,6 +149,7 @@ pub(super) fn drain_runtime_jobs(
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) {
+    crate::scope::end_gesture(); // DECKHAND
     if runtime.job_queue_error().is_none() {
         if let Err(error) = runtime.flush_pending_nested_views(window, cx) {
             tracing::error!("error applying a nested view operation: {error}");
@@ -241,6 +242,7 @@ pub(crate) fn drain_jobs_transactionally(
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) -> anyhow::Result<()> {
+    crate::scope::end_gesture(); // DECKHAND
     if let Some(error) = runtime.job_queue_error() {
         return Err(error);
     }

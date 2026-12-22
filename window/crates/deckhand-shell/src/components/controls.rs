@@ -73,7 +73,12 @@ fn boxed(mut built: Built, make: impl FnOnce(&Said, &App) -> Div) -> anyhow::Res
     built.finish(this)
 }
 
-fn button(mut this: Button, built: Built) -> anyhow::Result<AnyElement> {
+fn button(this: Button, built: Built) -> anyhow::Result<AnyElement> {
+    let this = dressed(this, &built);
+    built.finish_in_box(this)
+}
+
+fn dressed(mut this: Button, built: &Built) -> Button {
     if let Some(label) = built.text("label") {
         this = this.label(label);
     }
@@ -96,12 +101,12 @@ fn button(mut this: Button, built: Built) -> anyhow::Result<AnyElement> {
     if let Some(click) = built.request.on_click() {
         this = this.on_click(move |event, window, cx| click.invoke(event, window, cx));
     }
-    built.finish_in_box(this)
+    this
 }
 
-fn button_methods(own: Vec<MethodDescriptor>) -> Vec<MethodDescriptor> {
+fn button_methods(own: Vec<MethodDescriptor>, for_mods: bool) -> Vec<MethodDescriptor> {
+    let tooltip = (!for_mods).then(|| method("tooltip", "What pointing at it shows.", vec![text("text")]));
     let shared = [
-        method("tooltip", "What pointing at it shows.", vec![text("text")]),
         method("variant", "How much it stands out: `primary` is the one action a surface is for, `danger` destroys something.", vec![one_of("variant", VARIANTS)]),
         size(),
         disabled(),
@@ -109,7 +114,7 @@ fn button_methods(own: Vec<MethodDescriptor>) -> Vec<MethodDescriptor> {
         switch("loading", "Shows that its work is running, and takes no click."),
         on_click(),
     ];
-    own.into_iter().chain(shared).collect()
+    own.into_iter().chain(tooltip).chain(shared).collect()
 }
 
 /// A line of text in the theme's sizes and inks.
@@ -181,8 +186,27 @@ fn toggle_methods() -> Vec<MethodDescriptor> {
     ]
 }
 
-pub(super) fn all() -> Vec<ComponentDescriptor> {
-    vec![
+const ICON_BUTTON: &str = "A button that is only an icon. `label` is its tooltip and what a screen reader says.";
+
+fn icon_button() -> ComponentDescriptor {
+    component("IconButton", ICON_BUTTON, vec![text("id"), text("icon"), text("label")], button_methods(vec![], false), |built| {
+        button(IconButton::new(built.arg_text(0), icon(&built.arg_text(1)), built.arg_text(2)), built)
+    })
+}
+
+/// The kit's has a tooltip whatever is said, so a mod gets a button in a box that has the name.
+fn icon_button_without_tooltip() -> ComponentDescriptor {
+    component("IconButton", ICON_BUTTON, vec![text("id"), text("icon"), text("label")], button_methods(vec![], true), |built| {
+        let (id, label) = (built.arg_text(0), built.arg_text(2));
+        let this = dressed(Button::new(id.clone()).ghost().icon(icon(&built.arg_text(1))), &built);
+        built.finish(div().id(id).role(gpui_kit::Role::Group).aria_label(label).child(this))
+    })
+}
+
+/// `for_mods`: only what stays in the place it is given. A dropdown's list and a tooltip are drawn over
+/// the window, where a [`crate::surface::Marked`] does not clip them.
+pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
+    let mut all = vec![
         component("Stack", "Children in a column, with the theme's spacing.", vec![], spacing_methods(), |built| boxed(built, |_, _| v_flex())),
         component(
             "Row",
@@ -251,16 +275,10 @@ pub(super) fn all() -> Vec<ComponentDescriptor> {
             "Button",
             "A button. Say what it does with a verb: \"Create job\".",
             vec![text("id")],
-            button_methods(vec![method("label", "Its words.", vec![text("label")]), method("icon", "An icon before the words, by its file's name in `assets/icons`.", vec![text("name")])]),
+            button_methods(vec![method("label", "Its words.", vec![text("label")]), method("icon", "An icon before the words, by its file's name in `assets/icons`.", vec![text("name")])], for_mods),
             |built| button(Button::new(built.arg_text(0)), built),
         ),
-        component(
-            "IconButton",
-            "A button that is only an icon. `label` is its tooltip and what a screen reader says.",
-            vec![text("id"), text("icon"), text("label")],
-            button_methods(vec![]),
-            |built| button(IconButton::new(built.arg_text(0), icon(&built.arg_text(1)), built.arg_text(2)), built),
-        ),
+        if for_mods { icon_button_without_tooltip() } else { icon_button() },
         component("Badge", "A count or a word, tinted.", vec![text("text")], vec![method("tone", "Its colour by meaning.", vec![one_of("tone", TONES)])], |built| {
             let this = Badge::new(built.arg_text(0)).tone(tone(&built.text("tone").unwrap_or_default()));
             built.finish_in_box(this)
@@ -383,7 +401,11 @@ pub(super) fn all() -> Vec<ComponentDescriptor> {
             let this = if built.on("mono") { this.mono() } else { this };
             built.finish_in_box(this)
         }),
-    ]
+    ];
+    if for_mods {
+        all.retain(|one| !matches!(one.name(), "Select" | "Tooltip"));
+    }
+    all
 }
 
 pub(super) fn section_header(built: &mut Built) -> anyhow::Result<SectionHeader> {

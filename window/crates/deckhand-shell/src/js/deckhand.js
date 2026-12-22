@@ -12,11 +12,24 @@ const watching = new Set();
 let running = null;
 /** The state all of them have heard of. */
 let told = null;
+/** How much of what a selector threw is said: it goes to the log, a file and every panel. */
+const SAID = 4096;
+
+/** Runs `body` as nobody's click or key, though it may be in the handler of one: what hears of a change
+ * is not what the user pressed. */
+function unasked(body) {
+  host.suspend_gesture();
+  try {
+    return body();
+  } finally {
+    host.resume_gesture();
+  }
+}
 
 /** What `selector` says of the store, kept up to date: a change of it draws this view again. */
 export function watch(selector, equality = Object.is) {
   const [view, application] = host.view();
-  const one = { view, application, selector, equality, value: selector(store.getState()) };
+  const one = { view, application, selector, equality, value: unasked(() => selector(store.getState())) };
   watching.add(one);
   return {
     get value() {
@@ -36,9 +49,15 @@ function tell() {
       next = one.selector(state);
       same = one.equality(one.value, next);
     } catch (error) {
-      running = null;
       watching.delete(one);
-      host.failed(one.view, shown(error));
+      // still its own time: showing what it threw runs its script too
+      const said = shown(error);
+      running = null;
+      try {
+        host.failed(one.application, said);
+      } catch {
+        // the others hear of the change all the same
+      }
       continue;
     }
     running = null;
@@ -52,7 +71,9 @@ function tell() {
 
 function shown(error) {
   try {
-    return error instanceof Error ? `${error}\n${error.stack}` : String(error);
+    const said = error instanceof Error ? `${error}\n${error.stack}` : String(error);
+    // what is cut in the middle of a character is no text to the host
+    return said.slice(0, SAID).toWellFormed();
   } catch {
     return "it threw what cannot be shown";
   }
@@ -62,11 +83,13 @@ function shown(error) {
 // listener of its was stopped.
 const { setState } = store;
 store.setState = (partial, replace) => {
-  try {
-    setState(partial, replace);
-  } finally {
-    tell();
-  }
+  unasked(() => {
+    try {
+      setState(partial, replace);
+    } finally {
+      tell();
+    }
+  });
 };
 
 const answer = (sent) => sent.then((text) => JSON.parse(text));
@@ -112,12 +135,12 @@ Object.defineProperty(globalThis, "__deckhand", {
       const names = new Set(JSON.parse(text));
       for (const one of watching) if (names.has(one.view) || names.has(one.application)) watching.delete(one);
     },
-    /** Takes out the one that was stopped, and says whose it was. */
+    /** Takes out the one that was stopped, and says which application's it was. */
     stopped: () => {
       const one = running;
       running = null;
       watching.delete(one);
-      return one?.view;
+      return one && String(one.application);
     },
     again: tell,
   }),

@@ -156,11 +156,14 @@ same way, but it is not trusted as you are:
 - It has a context of its own, 64 MB, and 100 ms for a `render`. One that is stopped three times is
   not run again until it is reloaded.
 - `action(id)` runs one of its own actions, and that is all it can do; and only when the user asks for
-  it, in the handler of a click, a key or a submit and before its first `await`. `command`, `run`, `toast`,
-  `Surface` and `ModSlot` are not for it, nor are dialogs, page shells, the clipboard and links.
+  it, in the handler of a click, a key or a submit and before its first `await`; not in a `watch()` that
+  hears of what the handler changed. `command`, `run`, `toast`, `Surface` and `ModSlot` are not for it,
+  nor are dialogs, page shells, the clipboard and links.
   `setUi` changes the `ui` slice of its own panes only.
 - It cannot take the keyboard: its `InputState` and `TextAreaState` have no `focus()`. Nor does it draw
-  or hear of the mouse outside its pane: no `on_mouse_down_out`, no `on_drop`.
+  or hear of the mouse outside its pane: no `on_mouse_down_out`, no `on_drop`,
+  and nothing that opens over the window: no `Select` or `SelectState` (use `SegmentedControl` or `Tabs`),
+  no `Tooltip` and no `tooltip()`. The label of its `IconButton` is for screen readers only.
 - Some of the state is left out: the library, queued answers, the text of diffs, search results.
 
 A panel shows it with `ModSlot.new(id, { mod: "tidy", pane: "main" })`. The window marks it as the

@@ -667,6 +667,7 @@ impl Shell {
 
     // ---- failures ----
 
+    /// `view`: the panel's own or the pane's, whichever view of it failed.
     pub(crate) fn script_failed(&mut self, origin: Origin, view: Option<EntityId>, message: String, cx: &mut Context<Self>) {
         let is = |own: &Entity<ScriptView>| Some(own.entity_id()) == view;
         let name = match &origin {

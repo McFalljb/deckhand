@@ -27,6 +27,8 @@ pub struct ScriptError {
     /// `None`: a module's top level, or a call outside a window.
     pub phase: Option<ScopePhase>,
     pub view: Option<gpui::EntityId>,
+    /// [`LoadedApplication::id`] of the application it is from: that of the view, or the one it is in.
+    pub application: Option<u64>,
     /// It ran out of its budget and was stopped.
     pub stopped: bool,
 }
@@ -230,7 +232,7 @@ impl ShellRuntime {
             let value: Value = hook.call((argument,))?;
             value.as_string().map(|text| text.to_string()).transpose()
         });
-        let result = result.map_err(|error| ScriptError { message: format!("{error:#}"), phase: scope::current_phase(), view: None, stopped: sandbox::take_stopped() });
+        let result = result.map_err(|error| ScriptError { message: format!("{error:#}"), phase: scope::current_phase(), view: None, application: None, stopped: sandbox::take_stopped() });
         scheduler::drain_runtime_jobs(self, window, cx);
         result
     }
@@ -238,7 +240,13 @@ impl ShellRuntime {
     pub(super) fn report_script_error(&self, message: &str) {
         let stopped = sandbox::take_stopped();
         if let Some(on_error) = &self.on_error {
-            on_error(ScriptError { message: message.to_owned(), phase: scope::current_phase(), view: scope::current_view().map(|view| view.entity_id()), stopped });
+            on_error(ScriptError {
+                message: message.to_owned(),
+                phase: scope::current_phase(),
+                view: scope::current_view().map(|view| view.entity_id()),
+                application: scope::current_application(),
+                stopped,
+            });
         }
     }
 }
@@ -280,8 +288,8 @@ const LOCK_DOWN: &str = r##"
     slider_indicator_element slider_thumb_element
     window_rem_size window_line_height window_viewport_size window_appearance window_is_active`.split(/\s+/).map((n) => "__" + n));
   // DECKHAND: not on an element either: they reach past it (the whole window's mouse, a press anywhere
-  // outside, the title bar, the paths of files, URLs).
-  const BEHAVIORS = new Set(["href", "drag_paths", "on_drop", "on_window_mouse_move", "on_window_mouse_up", "on_mouse_down_out", "window_control_area"]);
+  // outside, the title bar, the paths of files, URLs; a tooltip is drawn over the window, in no place's bounds).
+  const BEHAVIORS = new Set(["href", "drag_paths", "on_drop", "on_window_mouse_move", "on_window_mouse_up", "on_mouse_down_out", "window_control_area", "tooltip"]);
 
   const refuse = (what) => {
     throw new TypeError(`${what} is not available to a mod`);

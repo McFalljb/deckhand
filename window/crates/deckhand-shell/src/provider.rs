@@ -144,7 +144,12 @@ pub(crate) struct Provider {
     link: Rc<Link>,
     /// The views that watched the store and are gone: `deckhand.js` has yet to hear of them.
     gone: Rc<RefCell<Vec<String>>>,
+    roots: Roots,
 }
+
+/// The view each application is shown by, the panel's own or the pane's. Whatever else fails in the
+/// application (a view in that one, its `watch()`) is the root's to say.
+type Roots = Rc<RefCell<HashMap<u64, EntityId>>>;
 
 type Views = Rc<RefCell<HashMap<u64, WeakEntity<ScriptView>>>>;
 
@@ -157,6 +162,15 @@ pub(crate) fn own_sources(files: &Sources, shipped: &Sources) -> Sources {
 /// How `deckhand.js` names an application of its context, whose every view goes with it.
 fn application_name(id: u64) -> String {
     format!("application {id}")
+}
+
+/// The application [`application_name`] named.
+fn application_named(name: &str) -> Option<u64> {
+    name.strip_prefix("application ")?.parse().ok()
+}
+
+fn root_of(roots: &Roots, application: Option<u64>) -> Option<EntityId> {
+    roots.borrow().get(&application?).copied()
 }
 
 fn json_of(value: &HostValue) -> Value {
@@ -178,11 +192,19 @@ fn prop<'a>(args: &'a ComponentArgs, name: &str) -> &'a str {
 
 /// `deckhand_host`: what `deckhand.js` is written over. A mod's has no more than its own actions and
 /// its own views, so nothing it reaches there can do more.
-fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>) -> HostModule {
+fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, roots: &Roots) -> HostModule {
     let views = Views::default();
     let (mine, left) = (views.clone(), gone.clone());
-    let (to, origin) = (link.clone(), trust.origin());
+    let (to, origin, roots) = (link.clone(), trust.origin(), roots.clone());
     let module = HostModule::new(MODULE)
+        .function("suspend_gesture", |_| {
+            gpui_shell::suspend_gesture();
+            Ok(HostValue::Null)
+        })
+        .function("resume_gesture", |_| {
+            gpui_shell::resume_gesture();
+            Ok(HostValue::Null)
+        })
         .function("view", move |_| {
             let view = gpui_shell::current_view().ok_or_else(|| HostError::new("watch() belongs in a view's `init`"))?;
             let id = view.entity_id().as_u64();
@@ -200,9 +222,9 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>) 
             Ok(HostValue::Array(vec![id.to_string().into(), application]))
         })
         .function("failed", move |args| {
-            let id = args.string(0)?.parse::<u64>().map_err(|_| HostError::new("not a view"))?;
-            let (origin, message) = (origin.clone(), args.string(1)?.to_string());
-            to.tell(move |shell, cx| shell.script_failed(origin, Some(EntityId::from(id)), message, cx));
+            let application = application_named(args.string(0)?);
+            let (origin, message, roots) = (origin.clone(), args.string(1)?.to_string(), roots.clone());
+            to.tell(move |shell, cx| shell.script_failed(origin, root_of(&roots, application), message, cx));
             Ok(HostValue::Null)
         })
         .function("refresh", move |args| {
@@ -296,15 +318,15 @@ impl Provider {
         let mut shared: Sources = lib.iter().filter(|(path, _)| path.starts_with("lib/") && path.ends_with(".js")).map(|(path, source)| (path.clone(), source.clone())).collect();
         shared.insert("deckhand".into(), if is_mod { DECKHAND_JS.into() } else { [DECKHAND_JS, SURFACES_JS].concat() });
 
-        let (strikes, gone) = (Rc::new(Cell::new(0)), Rc::default());
-        let (count, to, origin) = (strikes.clone(), link.clone(), trust.origin());
+        let (strikes, gone, roots) = (Rc::new(Cell::new(0)), Rc::default(), Roots::default());
+        let (count, to, origin, own) = (strikes.clone(), link.clone(), trust.origin(), roots.clone());
         let on_error = move |error: ScriptError| {
             if error.stopped {
                 count.set(count.get() + 1);
             }
-            let origin = origin.clone();
-            // outside a view (a module's top level) the one that loads it has the error already
-            to.tell(move |shell, cx| shell.script_failed(origin, error.view, error.message, cx));
+            let (origin, own) = (origin.clone(), own.clone());
+            // of one that is not shown (its top level, its first draw) the one that loads it has the error
+            to.tell(move |shell, cx| shell.script_failed(origin, root_of(&own, error.application), error.message, cx));
         };
         let options = EmbedOptions {
             components: components::registry(is_mod),
@@ -320,8 +342,8 @@ impl Provider {
             Trust::Mod(id) => format!("deckhand.mod.{id}"),
         };
         let capabilities = Capabilities::new().clipboard_read(!is_mod).clipboard_write(!is_mod);
-        let policy = Policy::new().with_application(name).with_capabilities(capabilities).with_host_module(host_module(&trust, link, &gone))?;
-        let this = Self { trust, runtime: ShellRuntime::new_embedded(&options)?, policy: Rc::new(policy), strikes, link: link.clone(), gone };
+        let policy = Policy::new().with_application(name).with_capabilities(capabilities).with_host_module(host_module(&trust, link, &gone, &roots))?;
+        let this = Self { trust, runtime: ShellRuntime::new_embedded(&options)?, policy: Rc::new(policy), strikes, link: link.clone(), gone, roots };
         this.runtime.load_shared("deckhand", &this.policy).context("the window's own lib/ does not load")?;
         Ok(this)
     }
@@ -341,8 +363,10 @@ impl Provider {
         let application = self.load(sources, entry)?;
         let view = self.runtime.mount_application_with(&application, self.policy.clone(), &props.to_string(), window, cx);
         let drawn = view.and_then(|view| ShellRuntime::trial_render(&view, window, cx).map(|()| view).map_err(anyhow::Error::msg));
-        if drawn.is_err() {
-            self.forget(application.id(), window, cx);
+        match (&drawn, application.id()) {
+            (Ok(view), Some(id)) => drop(self.roots.borrow_mut().insert(id, view.entity_id())),
+            (Ok(_), None) => {}
+            (Err(_), id) => self.forget(id, window, cx),
         }
         drawn
     }
@@ -354,6 +378,7 @@ impl Provider {
     }
 
     fn forget(&self, application: Option<u64>, window: &mut Window, cx: &mut App) {
+        application.map(|id| self.roots.borrow_mut().remove(&id));
         self.gone.borrow_mut().extend(application.map(application_name));
         self.tell_gone(window, cx);
     }
@@ -375,14 +400,15 @@ impl Provider {
         self.tell_gone(window, cx);
         let mut failed = self.hook(function, argument, window, cx).err();
         while let Some(error) = failed {
-            let view = self.hook("stopped", "", window, cx).ok().flatten().and_then(|id| id.parse::<u64>().ok()).map(EntityId::from);
+            let taken = self.hook("stopped", "", window, cx).ok().flatten();
+            let application = taken.as_deref().and_then(application_named);
             if error.stopped {
                 self.strikes.set(self.strikes.get() + 1);
             }
-            let origin = self.trust.origin();
-            self.link.tell_in(cx, move |shell, cx| shell.script_failed(origin, view, error.message, cx));
+            let (origin, roots) = (self.trust.origin(), self.roots.clone());
+            self.link.tell_in(cx, move |shell, cx| shell.script_failed(origin, root_of(&roots, application), error.message, cx));
             // without one to take out, what failed would only fail again
-            failed = if view.is_some() && !self.is_out() { self.hook("again", "", window, cx).err() } else { None };
+            failed = if taken.is_some() && !self.is_out() { self.hook("again", "", window, cx).err() } else { None };
         }
     }
 

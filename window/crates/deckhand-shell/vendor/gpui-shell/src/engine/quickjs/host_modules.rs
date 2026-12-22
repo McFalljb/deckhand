@@ -93,29 +93,37 @@ pub(super) const MAX_BRIDGE_ARRAY_ITEMS: usize = 10_000;
 const MAX_CALL_NODES: usize = 20_000;
 const MAX_CALL_BYTES: usize = 8 << 20;
 
-/// DECKHAND: the text one call has passed so far.
+/// DECKHAND: the text one call has passed so far: how much of it, and in how many pieces.
 #[derive(Default)]
 pub(super) struct StringBudget {
     bytes: usize,
+    pieces: usize,
 }
 
 impl StringBudget {
-    /// Takes `text`'s share before Rust copies it.
-    pub(super) fn claim<'js>(&mut self, ctx: &Ctx<'js>, text: &rquickjs::String<'js>) -> JsResult<()> {
-        let length = text.clone().to_cstring()?.len();
-        self.claim_bytes(ctx, length)
-    }
-
-    fn claim_bytes(&mut self, ctx: &Ctx<'_>, bytes: usize) -> JsResult<()> {
-        self.bytes = self.bytes.saturating_add(bytes);
+    /// The only way from a script's text to Rust's: its share is taken before it is copied.
+    pub(super) fn copy(&mut self, ctx: &Ctx<'_>, text: &rquickjs::String<'_>) -> JsResult<String> {
+        self.pieces += 1;
+        if self.pieces > MAX_CALL_NODES {
+            return Err(js_error::range_error(
+                ctx,
+                &format!("the arguments are over the budget of {MAX_CALL_NODES} values"),
+            ));
+        }
+        self.bytes = self.bytes.saturating_add(utf8_len(text)?);
         if self.bytes > MAX_CALL_BYTES {
             return Err(js_error::range_error(
                 ctx,
                 &format!("the arguments are over the budget of {} MiB of text", MAX_CALL_BYTES >> 20),
             ));
         }
-        Ok(())
+        text.to_string()
     }
+}
+
+/// DECKHAND: how long `text` is in Rust. It is encoded in the script's heap, under its limit.
+pub(super) fn utf8_len(text: &rquickjs::String<'_>) -> JsResult<usize> {
+    Ok(text.clone().to_cstring()?.len())
 }
 
 /// DECKHAND: what one call has passed so far.
@@ -445,8 +453,7 @@ pub(super) fn from_js<'js>(
         return Ok(HostValue::Number(number));
     }
     if let Some(text) = value.as_string() {
-        budget.strings.claim(ctx, text)?; // DECKHAND
-        return Ok(HostValue::Str(text.to_string()?));
+        return Ok(HostValue::Str(budget.strings.copy(ctx, text)?)); // DECKHAND
     }
     // Before the object case: an array is an object too.
     if let Some(array) = value.as_array() {
@@ -472,9 +479,9 @@ pub(super) fn from_js<'js>(
     }
     if let Some(object) = value.as_object() {
         let mut fields = Vec::new();
-        for entry in object.props::<String, Value>() {
+        for entry in object.props::<rquickjs::String, Value>() {
             let (key, value) = entry?;
-            budget.strings.claim_bytes(ctx, key.len())?; // DECKHAND
+            let key = budget.strings.copy(ctx, &key)?; // DECKHAND
             fields.push((key, from_js(ctx, value, depth + 1, budget)?));
         }
         return Ok(HostValue::Object(fields));

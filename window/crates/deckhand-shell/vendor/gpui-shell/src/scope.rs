@@ -83,6 +83,8 @@ struct Frame {
     runtime: Weak<ShellRuntime>,
     /// DECKHAND: this call is a handler of something the user did. See [`user_gesture`].
     gesture: bool,
+    /// DECKHAND: what runs inside this call without being its handler. See [`suspend_gesture`].
+    suspended: u32,
 }
 
 thread_local! {
@@ -112,7 +114,36 @@ pub(crate) fn user_gesture() -> UserGesture {
 
 /// DECKHAND: whether what runs now is a handler of something the user just did.
 pub fn in_user_gesture() -> bool {
-    STACK.with(|stack| stack.borrow().last().is_some_and(|frame| frame.gesture))
+    STACK.with(|stack| stack.borrow().last().is_some_and(|frame| frame.gesture && frame.suspended == 0))
+}
+
+/// DECKHAND: the handler has returned. What it left to do (promise jobs, nested views) is nobody's
+/// gesture, though it runs in the handler's scope, and nothing a script calls brings it back.
+pub(crate) fn end_gesture() {
+    STACK.with(|stack| {
+        if let Some(frame) = stack.borrow_mut().last_mut() {
+            frame.gesture = false;
+        }
+    });
+}
+
+/// DECKHAND: what the running handler calls now is not the handler: whoever hears of a change it made.
+/// Ends with [`resume_gesture`]. The pair only takes away: outside a gesture neither gives one.
+pub fn suspend_gesture() {
+    STACK.with(|stack| {
+        if let Some(frame) = stack.borrow_mut().last_mut() {
+            frame.suspended = frame.suspended.saturating_add(1);
+        }
+    });
+}
+
+/// DECKHAND: see [`suspend_gesture`].
+pub fn resume_gesture() {
+    STACK.with(|stack| {
+        if let Some(frame) = stack.borrow_mut().last_mut() {
+            frame.suspended = frame.suspended.saturating_sub(1);
+        }
+    });
 }
 
 struct HostContextBorrow;
@@ -275,6 +306,7 @@ pub(crate) fn enter_application(
             application: Some(application),
             runtime: frame.4,
             gesture: false, // DECKHAND
+            suspended: 0, // DECKHAND
         });
     });
     Some((CallScopeGuard { _private: () }, generation))
@@ -307,6 +339,7 @@ fn enter_with_runtime_opt(
             application,
             runtime: runtime.map_or_else(Weak::new, Rc::downgrade),
             gesture: GESTURE_ARMED.with(|armed| armed.replace(false)), // DECKHAND
+            suspended: 0, // DECKHAND
         })
     });
 

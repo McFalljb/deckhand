@@ -3389,8 +3389,9 @@ impl ShellRuntime {
                 js_error::range_error(ctx, "the virtual list item-key table could not be allocated")
             })?;
             let mut unique = HashSet::new();
+            let mut strings = host_modules::StringBudget::default(); // DECKHAND
             for index in range.clone() {
-                let key: String = key_handler.call((index,))?;
+                let key = strings.copy(ctx, &key_handler.call((index,))?)?; // DECKHAND
                 if !unique.insert(key.clone()) {
                     return Err(js_error::type_error(
                         ctx,
@@ -7723,7 +7724,7 @@ impl ShellRuntime {
                             ));
                         }
                         let background =
-                            background_spec(&ctx, &kind, &values, opacity, color_space)?;
+                            background_spec(&ctx, &kind, &values, opacity, color_space, &mut host_modules::StringBudget::default())?; // DECKHAND
                         Ok(upgrade(&path_runtime, &ctx)?.push_node(Component::Path {
                             fill,
                             background,
@@ -8249,7 +8250,10 @@ impl ShellRuntime {
             .ok_or_else(|| js_error::type_error(ctx, "unknown element method"))?;
         let value = match value {
             Some(StyleArgument::Value(value)) => value,
-            Some(StyleArgument::Object(saved)) => bridge_style(ctx, name, &saved.restore(ctx)?)?,
+            // DECKHAND
+            Some(StyleArgument::Object(saved)) => {
+                bridge_style(ctx, name, &saved.restore(ctx)?, &mut host_modules::StringBudget::default())?
+            }
             // The value is not known yet, so neither is whether it is valid.
             // A placeholder is recorded, the position is noted, and the same
             // `style::apply_param` check runs at instantiation with the real
@@ -9717,15 +9721,15 @@ fn component_data_from_js<'js>(
         return Ok(ComponentDataValue::Number(v));
     }
     if let Some(v) = value.as_string() {
-        let v = v.to_string()?;
-        budget.string_bytes = budget.string_bytes.saturating_add(v.len());
+        // DECKHAND: counted before it is copied
+        budget.string_bytes = budget.string_bytes.saturating_add(host_modules::utf8_len(v)?);
         if budget.string_bytes > MAX_COMPONENT_DATA_STRING_BYTES {
             return Err(js_error::range_error(
                 ctx,
                 "component delegate strings exceed the byte limit",
             ));
         }
-        return Ok(ComponentDataValue::String(v));
+        return Ok(ComponentDataValue::String(v.to_string()?));
     }
     if value.as_function().is_some() {
         return Err(js_error::type_error(
@@ -9776,7 +9780,7 @@ fn component_data_from_js<'js>(
         let get_descriptors: Function = object_constructor.get("getOwnPropertyDescriptors")?;
         let descriptors: Object = get_descriptors.call((object.clone(),))?;
         let mut out = Vec::new();
-        for key in object.keys::<String>() {
+        for key in object.keys::<rquickjs::String>() { // DECKHAND: counted before it is copied
             budget.keys += 1;
             if budget.keys > MAX_COMPONENT_DATA_OBJECT_KEYS {
                 return Err(js_error::range_error(
@@ -9785,13 +9789,14 @@ fn component_data_from_js<'js>(
                 ));
             }
             let key = key?;
-            budget.string_bytes = budget.string_bytes.saturating_add(key.len());
+            budget.string_bytes = budget.string_bytes.saturating_add(host_modules::utf8_len(&key)?); // DECKHAND
             if budget.string_bytes > MAX_COMPONENT_DATA_STRING_BYTES {
                 return Err(js_error::range_error(
                     ctx,
                     "component delegate strings exceed the byte limit",
                 ));
             }
+            let key = key.to_string()?; // DECKHAND
             let descriptor: Object = descriptors.get(key.as_str())?;
             let getter: Value = descriptor.get("get")?;
             let setter: Value = descriptor.get("set")?;
@@ -10296,7 +10301,7 @@ impl<'js> FromJs<'js> for StyleArgument {
             }
             return Ok(Self::Object(Persistent::save(ctx, value)));
         }
-        Ok(Self::Value(bridge(ctx, &value)?))
+        Ok(Self::Value(bridge(ctx, &value, &mut host_modules::StringBudget::default())?)) // DECKHAND
     }
 }
 
@@ -10328,6 +10333,7 @@ fn background_spec(
     values: &Array<'_>,
     opacity: f64,
     color_space: String,
+    strings: &mut host_modules::StringBudget, // DECKHAND
 ) -> JsResult<crate::spec::BackgroundSpec> {
     use crate::spec::BackgroundKind;
 
@@ -10343,7 +10349,7 @@ fn background_spec(
         .try_reserve_exact(value_count)
         .map_err(|_| js_error::range_error(ctx, "background values are too large"))?;
     for index in 0..value_count {
-        value_strings.push(values.get::<String>(index)?);
+        value_strings.push(strings.copy(ctx, &values.get::<rquickjs::String>(index)?)?); // DECKHAND
     }
     let number = |index: usize, name: &str| -> JsResult<f32> {
         value_strings
@@ -10395,6 +10401,7 @@ fn background_spec(
 fn background_object(
     ctx: &Ctx<'_>,
     object: &Object<'_>,
+    strings: &mut host_modules::StringBudget, // DECKHAND
 ) -> JsResult<Option<crate::spec::BackgroundSpec>> {
     if !matches!(
         object.get::<_, Option<bool>>("__background"),
@@ -10402,11 +10409,11 @@ fn background_object(
     ) {
         return Ok(None);
     }
-    let kind: String = object.get("kind")?;
+    let kind = strings.copy(ctx, &object.get("kind")?)?; // DECKHAND
     let values: Array<'_> = object.get("values")?;
     let opacity: f64 = object.get("opacityFactor")?;
-    let color_space: String = object.get("colorSpace")?;
-    background_spec(ctx, &kind, &values, opacity, color_space).map(Some)
+    let color_space = strings.copy(ctx, &object.get("colorSpace")?)?; // DECKHAND
+    background_spec(ctx, &kind, &values, opacity, color_space, strings).map(Some) // DECKHAND
 }
 
 /// The shadow record fields `shadow([...])` reads, in the order the error
@@ -10420,7 +10427,11 @@ const SHADOW_FIELDS: [&str; 6] = ["x", "y", "blur", "spread", "color", "inset"];
 /// call site too. An unknown key is refused rather than ignored, because
 /// `offsetY` or `blurRadius` would otherwise draw a shadow with that part
 /// silently missing.
-fn shadow_list(ctx: &Ctx<'_>, array: &Array<'_>) -> JsResult<Vec<crate::spec::ShadowSpec>> {
+fn shadow_list(
+    ctx: &Ctx<'_>,
+    array: &Array<'_>,
+    strings: &mut host_modules::StringBudget, // DECKHAND
+) -> JsResult<Vec<crate::spec::ShadowSpec>> {
     let length = host_modules::bridge_array_len(ctx, array)?;
     let mut shadows = Vec::with_capacity(length);
     for index in 0..length {
@@ -10433,8 +10444,8 @@ fn shadow_list(ctx: &Ctx<'_>, array: &Array<'_>) -> JsResult<Vec<crate::spec::Sh
             .ok_or_else(|| {
                 fail("expected an object like { y: 1, blur: 2, color: \"#00000066\" }".into())
             })?;
-        for key in object.keys::<String>() {
-            let key = key?;
+        for key in object.keys::<rquickjs::String>() { // DECKHAND
+            let key = strings.copy(ctx, &key?)?; // DECKHAND
             if !SHADOW_FIELDS.contains(&key.as_str()) {
                 return Err(fail(format!(
                     "unknown field `{key}`; a shadow takes {}",
@@ -10468,7 +10479,7 @@ fn shadow_list(ctx: &Ctx<'_>, array: &Array<'_>) -> JsResult<Vec<crate::spec::Sh
         let color: Value<'_> = object.get("color")?;
         let color = color
             .as_string()
-            .map(|text| text.to_string())
+            .map(|text| strings.copy(ctx, text)) // DECKHAND
             .transpose()?
             .ok_or_else(|| {
                 fail("`color` is required and must be a #rgb, #rrggbb or #rrggbbaa string".into())
@@ -10498,10 +10509,15 @@ fn shadow_list(ctx: &Ctx<'_>, array: &Array<'_>) -> JsResult<Vec<crate::spec::Sh
 /// [`bridge`] plus the one shape only a style can take: the array `shadow`
 /// reads. Every other style refuses an array by name, rather than having it
 /// misread as a shadow list.
-fn bridge_style<'js>(ctx: &Ctx<'js>, name: &str, value: &Value<'js>) -> JsResult<Bridged> {
+fn bridge_style<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    value: &Value<'js>,
+    strings: &mut host_modules::StringBudget, // DECKHAND
+) -> JsResult<Bridged> {
     if name == "shadow" {
         if let Some(array) = value.as_array() {
-            return Ok(Bridged::Shadows(shadow_list(ctx, array)?));
+            return Ok(Bridged::Shadows(shadow_list(ctx, array, strings)?)); // DECKHAND
         }
         // Most likely a single record passed without its array.
         if value.as_object().is_some() {
@@ -10517,7 +10533,7 @@ fn bridge_style<'js>(ctx: &Ctx<'js>, name: &str, value: &Value<'js>) -> JsResult
             &format!("`{name}` does not take an array"),
         ));
     }
-    bridge(ctx, value)
+    bridge(ctx, value, strings) // DECKHAND
 }
 
 /// Converts one non-function script value.
@@ -10527,7 +10543,9 @@ fn bridge_style<'js>(ctx: &Ctx<'js>, name: &str, value: &Value<'js>) -> JsResult
 /// `Background` from the prelude's builder is recognised here, wherever it is
 /// passed; the `shadow` list is read by [`bridge_style`], which knows the
 /// method.
-fn bridge(ctx: &Ctx<'_>, value: &Value<'_>) -> JsResult<Bridged> {
+///
+/// DECKHAND: `strings` is the whole call's: one string many times over is many copies here.
+fn bridge(ctx: &Ctx<'_>, value: &Value<'_>, strings: &mut host_modules::StringBudget) -> JsResult<Bridged> {
     Ok(if value.is_null() || value.is_undefined() {
         Bridged::Nil
     } else if let Some(flag) = value.as_bool() {
@@ -10535,10 +10553,10 @@ fn bridge(ctx: &Ctx<'_>, value: &Value<'_>) -> JsResult<Bridged> {
     } else if let Some(number) = value.as_number() {
         Bridged::Number(number)
     } else if let Some(text) = value.as_string() {
-        Bridged::Str(text.to_string()?)
+        Bridged::Str(strings.copy(ctx, text)?) // DECKHAND
     } else if let Some(background) = value
         .as_object()
-        .map(|object| background_object(ctx, object))
+        .map(|object| background_object(ctx, object, strings)) // DECKHAND
         .transpose()?
         .flatten()
     {
@@ -10696,16 +10714,13 @@ fn component_argument_from_js<'js>(
         }
         if let (Ok(handle), Ok(proof)) = (
             object.get::<_, u64>("__componentStateHandle"),
-            object.get::<_, String>("__componentStateProof"),
+            object.get::<_, rquickjs::String>("__componentStateProof"),
         ) {
+            let proof = budget.strings.copy(ctx, &proof)?; // DECKHAND
             return Ok(Argument::RetainedState { handle, proof });
         }
     }
-    // DECKHAND: one string many times over is many copies here
-    if let Some(text) = value.as_string() {
-        budget.strings.claim(ctx, text)?;
-    }
-    Ok(Argument::Value(bridge(ctx, &value)?))
+    Ok(Argument::Value(bridge(ctx, &value, &mut budget.strings)?)) // DECKHAND
 }
 
 /// One callback argument as a JavaScript value.
@@ -10776,9 +10791,12 @@ fn collect_component_elements(argument: &ComponentArgument, elements: &mut Vec<S
 /// names the lifetime once and quantifies over it.
 fn instantiate_template_binding(
     runtime: Weak<ShellRuntime>,
-) -> impl for<'js> Fn(Ctx<'js>, u32, Vec<rquickjs::Value<'js>>) -> JsResult<SpecId> {
+) -> impl for<'js> Fn(Ctx<'js>, u32, Array<'js>) -> JsResult<SpecId> { // DECKHAND: an `Array`
     move |ctx, id, arguments| {
         let runtime = upgrade(&runtime, &ctx)?;
+        // DECKHAND: a sparse list of any length is nothing in the script's heap
+        let length = host_modules::bridge_array_len(&ctx, &arguments)?;
+        let arguments = (0..length).map(|index| arguments.get(index)).collect::<JsResult<_>>()?;
         runtime.instantiate_template(&ctx, id, arguments)
     }
 }

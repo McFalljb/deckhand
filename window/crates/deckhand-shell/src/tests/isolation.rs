@@ -76,6 +76,36 @@ fn a_mods_action_is_the_users_to_ask_for() {
 }
 
 #[test]
+fn a_gesture_ends_with_its_handler() {
+    let init = "this.t = (when) => { try { action(when); } catch (e) {} };
+        this.x = watch((s) => { if (s.ui.x) this.t('selector'); return s.ui.x; }, (a, b) => { if (b) this.t('equality'); return a === b; }); store.subscribe(() => this.t('listener'));";
+    let kid = "class Kid extends View { init(props) { props.t('nested'); } render() { return div(); } }";
+    let own = |ids: &[&str]| ids.iter().map(|id| json!({ "type": "mod.action", "mod_id": "tidy", "action_id": id })).collect::<Vec<_>>();
+    for (what, handler, sent) in [
+        ("the handler itself", "this.t('direct');", &["direct"][..]),
+        ("a promise", "Promise.resolve().then(() => this.t('job'));", &[]),
+        ("after an await", "(async () => { this.t('direct'); await null; this.t('job'); })();", &["direct"]),
+        ("a microtask", "queueMicrotask(() => this.t('job'));", &[]),
+        ("a job that asks for it back", "Promise.resolve().then(() => { host.resume_gesture(); this.t('job'); });", &[]),
+        ("a timer that asks for it back", "cx.timer.after(20, () => { host.resume_gesture(); this.t('timer'); });", &[]),
+        ("who hears of a change", "setUi({ x: 1 });", &[]),
+        ("the handler after it told them", "this.t('before'); setUi({ x: 1 }); this.t('after');", &["before", "after"]),
+        ("the handler after a selector threw", "const all = watch(() => 1); store.setState({ ui: { x: 1 } }); this.t('after');", &["after"]),
+        ("a new watch's first look", "watch(() => this.t('first'));", &[]),
+        ("a view it makes", "this.kid = cx.new(Kid, { t: this.t });", &[]),
+    ] {
+        let body = format!("div().id('all').size_full().on_click((_, cx) => {{ {handler} }}).child(text(`x ${{this.x.value}}`))");
+        let mut rig = with_pane(&format!("import * as host from \"deckhand_host\";\n{}\n{kid}", main(init, &body)));
+        assert_eq!(rig.problems(), json!({}), "{what}");
+        rig.press(600., 400.);
+        rig.cx.advance_clock(std::time::Duration::from_millis(100));
+        rig.settle();
+        assert_eq!(rig.sent(), own(sent), "{what}: {}", rig.pane("tidy", "main"));
+        assert_eq!(rig.problems(), json!({}), "{what}");
+    }
+}
+
+#[test]
 fn a_mods_button_and_key_ask_for_its_action_too() {
     let body = "ui.Stack.new().size_full().child(ui.Button.new('go').label('Go').w_full().h(200).on_click(() => action('button')))
         .child(ui.Input.new(this.name)).child(div().flex_1())";
@@ -116,6 +146,7 @@ fn what_a_mod_passes_the_window_is_bounded() {
     // 8^12 values out of a dozen lists
     let shared = "let all = ['x']; for (let i = 0; i < 12; i++) all = new Array(8).fill(all);";
     let long = "const long = 'x'.repeat(1 << 20);";
+    let background = "const bg = (values, colorSpace = 'srgb') => ({ __background: true, kind: 'solid', values, opacityFactor: 1, colorSpace });";
     let started = std::time::Instant::now();
     for line in [
         format!("{shared} return action('x', all)"),
@@ -124,13 +155,25 @@ fn what_a_mod_passes_the_window_is_bounded() {
         format!("{long} return action('x', Object.fromEntries(new Array(500).fill(0).map((_, i) => [i, long])))"),
         format!("{long} return host.command(...new Array(60).fill(long))"),
         format!("{long} return ui.Tabs.new('t', new Array(500).fill(long))"),
+        format!("{long} return ui.Tabs.new('t', new Array(500).fill({{ __componentStateHandle: 1, __componentStateProof: long }}))"),
+        format!("{long} {background} return ui.Tabs.new('t', [bg(new Array(500).fill(long))])"),
+        format!("{long} {background} return ui.Tabs.new('t', new Array(500).fill(bg(['#fff'], long)))"),
+        format!("{long} {background} return div().bg(bg(new Array(500).fill(long)))"),
+        format!("{long} return globalThis.__path(true, 'solid', new Array(500).fill(long), 1, 'srgb', 0)"),
+        format!("{long} return div().shadow(new Array(500).fill({{ color: long }}))"),
+        format!("{long} return globalThis.__template((a) => {{ const d = div(); for (let i = 0; i < 500; i++) d.child(a); return d; }})(long)"),
+        // nothing to copy, without end
+        format!("{shared} {background} return ui.Tabs.new('t', new Array(500).fill(bg(new Array(9000).fill(''))))"),
     ] {
         let (rig, said) = tried(&[&line]);
         let budget = if line.starts_with(shared) { "budget of 20000 values" } else { "budget of 8 MiB of text" };
         assert!(said[0].starts_with("RangeError") && said[0].contains(budget), "{line}: {said:?}");
         assert_eq!(rig.sent(), Vec::<Value>::new());
     }
-    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    // a list that is only long is refused before it is walked
+    let (_, said) = tried(&["const all = []; all.length = 2 ** 31 - 1; return globalThis.__template_instantiate(0, all)"]);
+    assert!(said[0].starts_with("RangeError") && said[0].contains("bridge limit"), "{said:?}");
 }
 
 #[test]
@@ -170,6 +213,145 @@ fn a_mod_is_drawn_and_pressed_in_its_slot_alone() {
         assert!(at(550., 150.).0, "{:?}", at(550., 150.));
         for (x, y) in [(200., 150.), (750., 150.), (550., 400.)] {
             assert!(!at(x, y).0, "({x}, {y}) {:?}", at(x, y));
+        }
+    }
+}
+
+/// Everything `deckhand-ui` has for a mod, made in a place it does not fit in.
+const FOR_MODS: &[(&str, &str)] = &[
+    ("Stack", "ui.Stack.new().child(ui.Text.new('x'))"),
+    ("Row", "ui.Row.new().label('x').on_click(() => {}).child(ui.Text.new('x'))"),
+    ("Card", "ui.Card.new().child(ui.Text.new('x'))"),
+    ("Section", "ui.Section.new('x').count(3).action(ui.Icon.new('plus'))"),
+    ("Panel", "ui.Panel.new().child(ui.Text.new('x'))"),
+    ("Text", "ui.Text.new('a long line of text that is cut')"),
+    ("HighlightedText", "ui.HighlightedText.new('deckhand', 'deck')"),
+    ("Button", "ui.Button.new('b').label('x').on_click(() => {})"),
+    ("IconButton", "ui.IconButton.new('b', 'plus', 'Add').on_click(() => {})"),
+    ("Badge", "ui.Badge.new('x')"),
+    ("StatusPill", "ui.StatusPill.new('success', 'x')"),
+    ("Input", "ui.Input.new(this.name).clearable()"),
+    ("SearchInput", "ui.SearchInput.new(this.name)"),
+    ("TextArea", "ui.TextArea.new(this.notes).height(60)"),
+    ("Switch", "ui.Switch.new('s').label('x').on_change(() => {})"),
+    ("Checkbox", "ui.Checkbox.new('c').label('x').on_change(() => {})"),
+    ("Tabs", "ui.Tabs.new('t', ['One', 'Two', 'Three', 'Four', 'Five', 'Six']).on_select(() => {})"),
+    ("SegmentedControl", "ui.SegmentedControl.new('t', ['One', 'Two']).on_select(() => {})"),
+    ("Kbd", "ui.Kbd.new('cmd-k')"),
+    ("Icon", "ui.Icon.new('plus')"),
+    ("Divider", "ui.Divider.new()"),
+    ("EmptyState", "ui.EmptyState.new('x').description('y')"),
+    ("ScrollArea", "ui.ScrollArea.new('s').child(div().h(500).child(ui.Text.new('x')))"),
+    ("KeyValueRow", "ui.KeyValueRow.new('x', 'y')"),
+    ("SettingsGroup", "ui.SettingsGroup.new('x').child(ui.Text.new('y'))"),
+    ("SettingRow", "ui.SettingRow.new('r', 'x', ui.Switch.new('s')).on_revert(() => {})"),
+    ("DataTable", "ui.DataTable.new(this.table, 'x')"),
+];
+
+/// The menu of a field is the system's own on some platforms, in no picture of the window. But the press
+/// that opens it moves the cursor first, and one that opens nothing does not.
+#[test]
+fn a_mods_text_field_opens_no_menu() {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
+    for (state, field) in [("InputState", "ui.Input.new(this.t)"), ("TextAreaState", "ui.TextArea.new(this.t).height(60)")] {
+        let init = format!("this.t = ui.{state}.new('', 'some text'); this.n = watch((s) => s.jobs.unread);");
+        let mut rig = with_pane(&main(&init, &format!("div().size_full().child({field}).child(text(`${{this.n.value}}<${{this.t.value()}}>`))")));
+        assert_eq!(rig.problems(), json!({}), "{state}");
+        // only what is before the cursor is erased
+        let erased = |rig: &mut Rig, revision: u64| {
+            rig.key("backspace");
+            rig.delta(revision, json!({ "jobs": { "unread": revision } }));
+            rig.pane("tidy", "main")
+        };
+        let press = |rig: &mut Rig, button, x| {
+            let position = point(px(x), px(12.));
+            for event in [
+                PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }),
+                PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }),
+            ] {
+                rig.cx.update_window(rig.window, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+                rig.settle();
+            }
+        };
+        press(&mut rig, MouseButton::Left, 2.);
+        press(&mut rig, MouseButton::Right, 600.);
+        let tree = erased(&mut rig, 2);
+        assert!(tree.contains("2<some text>"), "{state}: {tree}");
+        press(&mut rig, MouseButton::Left, 600.);
+        let tree = erased(&mut rig, 3);
+        assert!(tree.contains("3<some tex>"), "{state}: {tree}");
+    }
+}
+
+#[test]
+fn nothing_a_mod_draws_is_drawn_or_opened_outside_its_slot() {
+    // what is new here has to be looked at first: GPUI draws `deferred` and tooltips over everything
+    let mut names: Vec<_> = crate::components::registry(true).descriptors().map(|one| one.name()).collect();
+    let mut known: Vec<_> = FOR_MODS.iter().map(|(name, _)| *name).collect();
+    names.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(names, known);
+
+    const BOX: &str = "div().absolute().left(400).top(300).w(160).h(60).overflow_hidden()";
+    /// Whether anything outside the box changes as the mouse rests in it, and presses either button.
+    fn escapes(rig: &mut Rig) -> bool {
+        use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point};
+        // a layer that may leave the window is in no picture of it
+        rig.cx.update(|cx| gpui_kit::base::set_popups_beyond_window(false, cx));
+        rig.settle();
+        let outside = |rig: &mut Rig| {
+            if !cfg!(target_os = "macos") {
+                return Vec::new();
+            }
+            let image = rig.cx.capture_screenshot(rig.window).unwrap();
+            let (width, scale) = (image.width() as usize, image.width() as usize / 1200);
+            let mut pixels = image.into_raw();
+            for y in 300 * scale..360 * scale {
+                pixels[(y * width + 400 * scale) * 4..(y * width + 560 * scale) * 4].fill(0);
+            }
+            pixels
+        };
+        let before = outside(rig);
+        let position = point(px(420.), px(312.));
+        let mut after = |events: &[PlatformInput]| {
+            for event in events {
+                rig.cx.update_window(rig.window, |_, window, cx| window.dispatch_event(event.clone(), cx)).unwrap();
+                rig.settle();
+            }
+            rig.cx.advance_clock(std::time::Duration::from_secs(2));
+            rig.settle();
+            // what opens fades in, by the real clock
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            rig.cx.update_window(rig.window, |_, window, _| window.refresh()).unwrap();
+            rig.settle();
+            outside(rig) != before
+        };
+        let mut escaped = after(&[PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() })]);
+        for button in [MouseButton::Left, MouseButton::Right] {
+            let (down, up) = (MouseDownEvent { button, position, click_count: 1, ..Default::default() }, MouseUpEvent { button, position, click_count: 1, ..Default::default() });
+            escaped |= after(&[PlatformInput::MouseDown(down), PlatformInput::MouseUp(up)]);
+        }
+        escaped
+    }
+
+    let page = panel("", &format!("div().size_full().relative().child({BOX}.child(deckhand.ModSlot.new('a', {{ mod: 'tidy', pane: 'main' }})))"));
+    let init = "this.name = ui.InputState.new('Name', 'some txet'); this.notes = ui.TextAreaState.new('Notes', 'some txet'); this.table = ui.TableState.new(['Run', 'Took'], [200, 90]); this.table.set_rows([{ id: '1', cells: ['a', 'b'] }]);";
+    let (mut rig, gpu) = components::drawn(&page);
+    for (name, source) in FOR_MODS {
+        rig.mods(json!([a_mod("tidy", name, &[("main.js", &main(init, &format!("div().size_full().child({source})")))])]));
+        assert_eq!(rig.problems(), json!({}), "{name}");
+        assert!(rig.pane("tidy", "main").contains(name), "{name}: {}", rig.pane("tidy", "main"));
+        assert!(!escapes(&mut rig), "{name}");
+    }
+    drop((rig, gpu));
+
+    // and it would be seen: the window's own panels have these
+    if cfg!(target_os = "macos") {
+        for source in ["ui.Select.new(this.pick)", "ui.Tooltip.new('over everything').child(div().w(160).h(60))", "ui.Button.new('b').label('x').w_full().tooltip('over everything')"] {
+            let (mut rig, _gpu) =
+                components::drawn(&panel("this.pick = ui.SelectState.new(['a', 'b'], ['First', 'Second'], 'a');", &format!("div().size_full().relative().child({BOX}.child({source}))")));
+            assert_eq!(rig.problems(), json!({}));
+            assert!(escapes(&mut rig), "{source}");
         }
     }
 }
@@ -272,6 +454,12 @@ fn a_mod_has_no_way_out_of_its_pane() {
         "return new Function('return 1')()",
         "return ui.CommandPalette.new",
         "return ui.FormModal.new",
+        "return ui.Select.new",
+        "return ui.SelectState.new",
+        "return ui.Tooltip.new",
+        "return ui.Button.new('a').tooltip('over everything')",
+        "return div().id('a').tooltip('over everything')",
+        "return globalThis.__apply(div().id('a').__id, 'tooltip', ['over everything'])",
         "return deckhand.Surface.new",
         "return deckhand.ModSlot.new",
         "return localStorage.setItem('a', 'b')",

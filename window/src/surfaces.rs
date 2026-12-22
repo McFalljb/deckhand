@@ -1526,6 +1526,11 @@ impl Surfaces {
         self.state.tab(tab_id).map(TabRow::surface)
     }
 
+    /// The file of this Mac that a tab shows.
+    pub fn file_path(&self, tab_id: u64) -> Option<&str> {
+        self.state.tab(tab_id).filter(|tab| tab.machine == 0)?.kind().1.map(|fields| fields.path.as_str()).filter(|path| !path.is_empty())
+    }
+
     /// The session's comments that wait to be sent.
     pub fn comments_of(&self, session: u64) -> Vec<Comment> {
         let rows = self.state.sessions.iter().filter(|s| s.id == session).flat_map(|s| &s.comments).filter(|c| !c.resolved);
@@ -1600,17 +1605,34 @@ impl Surfaces {
     // ---- what the menus do in a tab ----
 
     /// Runs `command` in the editor of the tab's file, wherever the keyboard is. The user goes on in the
-    /// editor, so it comes up (a Markdown tab may show its preview) and takes the keyboard; not for a save
-    /// or a step from match to match.
+    /// editor, so it comes up (a Markdown tab may show its preview) and takes the keyboard; not for a save.
+    /// A preview and a diff have a find of their own.
     pub fn in_editor(&mut self, tab_id: u64, command: CodeCommand, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.mount(tab_id, window, cx);
-        let Some(view) = self.files.get(&tab_id).map(|m| m.view.clone()) else { return };
-        let Some(code) = view.code(cx) else { return };
-        if !matches!(command, CodeCommand::Save | CodeCommand::FindNext | CodeCommand::FindPrevious) {
+        let view = self.files.get(&tab_id).map(|m| m.view.clone());
+        let back = command == CodeCommand::FindPrevious;
+        if matches!(command, CodeCommand::Find | CodeCommand::FindNext | CodeCommand::FindPrevious) {
+            let diff = match &view {
+                Some(FileView::Markdown(view)) if view.read(cx).mode() == MarkdownMode::Preview => {
+                    return view.update(cx, |v, cx| if command == CodeCommand::Find { v.find(window, cx) } else { v.find_step(back, window, cx) });
+                }
+                Some(FileView::Compare(diff, _)) => Some(diff.clone()),
+                Some(_) => None,
+                None => self.diffs.get(&tab_id).cloned(),
+            };
+            if let Some(diff) = diff {
+                return diff.update(cx, |v, cx| if command == CodeCommand::Find { v.find(window, cx) } else { v.find_step(back, window, cx) });
+            }
+        }
+        let Some((view, code)) = view.and_then(|view| Some((view.clone(), view.code(cx)?))) else { return };
+        if command != CodeCommand::Save {
             if let FileView::Markdown(view) = &view {
                 view.update(cx, |v, cx| v.set_mode(MarkdownMode::Source, window, cx));
             }
-            window.focus(&code.focus_handle(cx), cx);
+            // (a step from match to match in the bar's field goes on there)
+            if !(matches!(command, CodeCommand::FindNext | CodeCommand::FindPrevious) && code.read(cx).finding().is_some()) {
+                window.focus(&code.focus_handle(cx), cx);
+            }
         }
         code.update(cx, |e, cx| e.run(command, window, cx));
     }

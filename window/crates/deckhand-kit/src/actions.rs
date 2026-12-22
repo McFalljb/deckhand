@@ -5,6 +5,8 @@
 //! the arguments of an action's command depend on what is on screen, and the core still decides
 //! who may run it.
 
+use gpui_kit::Action;
+
 /// Where an action is listed: a palette section and a menu.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ActionCategory {
@@ -59,6 +61,27 @@ pub struct ActionSpec {
     pub command_type: Option<&'static str>,
     /// The `docs/GUIDE.md` heading that covers it.
     pub docs_section: &'static str,
+}
+
+/// Runs one entry of [`ACTIONS`]: the window does it. Not registered, so no script can name or build one.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = deckhand, no_json, no_register)]
+pub struct RunAction {
+    id: &'static str,
+}
+
+impl RunAction {
+    pub fn new(id: &str) -> Option<Self> {
+        action(id).map(Self::of)
+    }
+
+    pub fn of(spec: &'static ActionSpec) -> Self {
+        Self { id: spec.id }
+    }
+
+    pub fn spec(&self) -> &'static ActionSpec {
+        action(self.id).expect("made from ACTIONS")
+    }
 }
 
 /// An action by id.
@@ -301,6 +324,9 @@ pub const ACTIONS: &[ActionSpec] = &[
     a("user_guide", "Deckhand user guide", C::View, "", "markdown_open", "The window"),
     a("save_file", "Save", C::Editor, "cmd-s", "doc_save", "Editor tabs"),
     a("find_in_file", "Find in file", C::Editor, "cmd-f", "", "Editor tabs"),
+    a("find_replace", "Find and replace…", C::Editor, "alt-cmd-f", "", "Editor tabs"),
+    a("find_next", "Find next", C::Editor, "cmd-g", "", "Editor tabs"),
+    a("find_prev", "Find previous", C::Editor, "shift-cmd-g", "", "Editor tabs"),
     a("goto_symbol", "Go to symbol…", C::Editor, "shift-cmd-o", "", "Editor tabs"),
     a("goto_line", "Go to line…", C::Editor, "cmd-l", "", "Editor tabs"),
     a("select_next_occurrence", "Select next occurrence", C::Editor, "", "", "Editor tabs"),

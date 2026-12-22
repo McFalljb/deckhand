@@ -3,13 +3,17 @@
 //! ours: the hunks as things to go to and to act on.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffMode, DiffParseOptions, DiffSide, DiffState};
+use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffMode, DiffParseOptions, DiffSide, DiffSpanHighlight, DiffState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, FocusHandle, Focusable, KeyBinding, SharedString, Subscription, Window, actions, div};
+
+use crate::find::{FindBar, FindEvent};
+use crate::languages::language_of;
 
 actions!(deckhand_diff, [NextHunk, PreviousHunk]);
 
@@ -50,9 +54,47 @@ fn hunk_header(line: &str) -> Option<(usize, usize, usize, usize)> {
     Some((a, b, c, d))
 }
 
-/// The hunks of `patch`, whose files are `files` (the same patch, parsed).
-fn hunks_of(patch: &str, files: &[DiffFile]) -> Vec<DiffHunk> {
-    let mut out = Vec::new();
+/// `file` in the language an editor has it in.
+fn coloured(file: DiffFile) -> DiffFile {
+    let language = language_of(file.path());
+    file.with_language(language)
+}
+
+/// The lines of a diff as one text, to find something in.
+#[derive(Default)]
+struct DiffText {
+    text: String,
+    /// Where each line starts in it, and where it is in the diff.
+    lines: Vec<(usize, DiffLinePosition)>,
+}
+
+impl DiffText {
+    fn push(&mut self, at: DiffLinePosition, line: &str) {
+        self.lines.push((self.text.len(), at));
+        self.text.push_str(line);
+        self.text.push('\n');
+    }
+
+    /// The parts of its lines that `range` covers.
+    fn spans(&self, range: Range<usize>) -> impl Iterator<Item = (&DiffLinePosition, Range<usize>)> {
+        let first = self.lines.partition_point(|(start, _)| *start <= range.start).saturating_sub(1);
+        self.lines[first..]
+            .iter()
+            .enumerate()
+            .take_while({
+                let end = range.end;
+                move |(_, (start, _))| *start < end
+            })
+            .map(move |(ix, (start, at))| {
+                let end = self.lines.get(first + ix + 1).map_or(self.text.len(), |(next, _)| *next) - 1;
+                (at, range.start.max(*start) - start..range.end.min(end) - start)
+            })
+    }
+}
+
+/// The hunks of `patch`, whose files are `files` (the same patch, parsed), and the lines they have.
+fn hunks_of(patch: &str, files: &[DiffFile]) -> (Vec<DiffHunk>, DiffText) {
+    let (mut out, mut whole) = (Vec::new(), DiffText::default());
     let mut lines = patch.split_inclusive('\n').peekable();
     let (mut file, mut head, mut named) = (None::<usize>, String::new(), false);
     while let Some(raw) = lines.next() {
@@ -73,29 +115,28 @@ fn hunks_of(patch: &str, files: &[DiffFile]) -> Vec<DiffHunk> {
         let mut changed: Option<(DiffLinePosition, DiffLinePosition)> = None;
         while let Some(body) = lines.next_if(|l| l.starts_with('\\') || (old < old_count || new < new_count) && !l.starts_with("diff --git ")) {
             text.push_str(body);
-            let at = match body.as_bytes()[0] {
-                b'+' => {
-                    new += 1;
-                    DiffLinePosition::new(path.clone(), DiffSide::Modified, new_start + new - 1)
-                }
-                b'-' => {
-                    old += 1;
-                    DiffLinePosition::new(path.clone(), DiffSide::Original, old_start + old - 1)
-                }
-                b'\\' => continue,
-                _ => {
-                    old += 1;
-                    new += 1;
-                    continue;
-                }
+            let sign = body.as_bytes()[0];
+            if sign == b'\\' {
+                continue;
+            }
+            old += usize::from(sign != b'+');
+            new += usize::from(sign != b'-');
+            let at = match sign {
+                b'-' => DiffLinePosition::new(path.clone(), DiffSide::Original, old_start + old - 1),
+                _ => DiffLinePosition::new(path.clone(), DiffSide::Modified, new_start + new - 1),
             };
+            let line = body.trim_end_matches(['\r', '\n']);
+            whole.push(at.clone(), line.strip_prefix([' ', '+', '-']).unwrap_or(line));
+            if !matches!(sign, b'+' | b'-') {
+                continue;
+            }
             changed = Some((changed.map_or_else(|| at.clone(), |c| c.0), at));
         }
         if let Some((first, last)) = changed {
             out.push(DiffHunk { path, file: ix, header: line.to_owned(), patch: text, first, last, new_start });
         }
     }
-    out
+    (out, whole)
 }
 
 /// `patch` with its file's header. The core's text of one file is its hunks alone, from the first
@@ -142,6 +183,8 @@ pub struct DiffView {
     error: Option<SharedString>,
     /// In the place of a diff: of which file, and why there is none.
     message: Option<(SharedString, SharedString)>,
+    text: Rc<DiffText>,
+    finding: Option<(Entity<FindBar>, Subscription)>,
     focus: FocusHandle,
     _scrolled: Subscription,
 }
@@ -154,7 +197,8 @@ impl DiffView {
                 this.current = None;
             }
         });
-        let mut this = Self { state, hunks: Rc::default(), actions: Rc::default(), current: None, error: None, message: None, focus: cx.focus_handle(), _scrolled: scrolled };
+        let mut this =
+            Self { state, hunks: Rc::default(), actions: Rc::default(), current: None, error: None, message: None, text: Rc::default(), finding: None, focus: cx.focus_handle(), _scrolled: scrolled };
         this.set_patch(patch, cx);
         this
     }
@@ -184,14 +228,70 @@ impl DiffView {
         self.message = None;
         let patch = &*with_header(path, patch);
         let (files, error) = match DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true)) {
-            Ok(files) => (files, None),
+            Ok(files) => (files.into_iter().map(coloured).collect::<Vec<_>>(), None),
             Err(why) => (Vec::new(), Some(format!("This diff cannot be shown: {why}").into())),
         };
         self.error = error;
-        self.hunks = Rc::new(hunks_of(patch, &files));
+        let (hunks, text) = hunks_of(patch, &files);
+        (self.hunks, self.text) = (Rc::new(hunks), Rc::new(text));
         self.current = None;
         self.state.update(cx, |s, cx| s.set_files(files, cx));
+        self.look(false, cx);
         cx.notify();
+    }
+
+    // ---- find ----
+
+    /// Opens find over the diff, or goes back to it.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.state.read(cx).selected_text(cx);
+        let (bar, _) = self.finding.get_or_insert_with(|| {
+            let bar = cx.new(|cx| FindBar::new(window, cx));
+            let events = cx.subscribe_in(&bar, window, Self::on_find);
+            (bar, events)
+        });
+        bar.update(cx, |bar, cx| bar.show(&selected, window, cx));
+        cx.notify();
+    }
+
+    pub fn finding(&self) -> Option<&Entity<FindBar>> {
+        self.finding.as_ref().map(|(bar, _)| bar)
+    }
+
+    pub fn find_step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.finding().cloned() {
+            Some(bar) => bar.update(cx, |bar, cx| bar.step_on(back, cx)),
+            None => self.find(window, cx),
+        }
+    }
+
+    fn look(&mut self, goes: bool, cx: &mut Context<Self>) {
+        let Some((bar, _)) = &self.finding else { return };
+        let text = self.text.text.clone();
+        bar.update(cx, |bar, cx| {
+            let near = bar.current_match().map_or(0, |m| m.start);
+            bar.look(move || text, Vec::new(), near, goes, cx);
+        });
+    }
+
+    fn on_find(&mut self, bar: &Entity<FindBar>, event: &FindEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FindEvent::Asked => self.look(true, cx),
+            FindEvent::Found { goes } => {
+                let current = bar.read(cx).current_match().filter(|_| *goes);
+                if let Some(at) = current.and_then(|m| self.text.spans(m).next().map(|(at, _)| at.clone())) {
+                    self.state.update(cx, |s, cx| s.scroll_to_line(at, cx));
+                }
+                cx.notify();
+            }
+            FindEvent::Step { back } => self.find_step(*back, window, cx),
+            FindEvent::Replace { .. } | FindEvent::Within(_) => {}
+            FindEvent::Closed => {
+                self.finding = None;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+        }
     }
 
     /// The component's state: files, folds, selected lines, scroll.
@@ -318,6 +418,11 @@ impl Render for DiffView {
             return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).children(path.map(|path| div().text_color(ink).child(path))).child(text);
         }
         let mut diff = Diff::new(&self.state).border_0();
+        if let Some((bar, _)) = &self.finding {
+            let marks = bar.read(cx).marks(cx);
+            let spans = marks.into_iter().flat_map(|(range, _, color)| self.text.spans(range).map(move |(at, span)| DiffSpanHighlight::new(at.clone(), span).with_background(color)));
+            diff = diff.span_highlights(spans.collect::<Vec<_>>());
+        }
         if !self.actions.is_empty() {
             // under each hunk's last change, which never folds; the annotation's id is its number
             let (hunks, actions) = (self.hunks.clone(), self.actions.clone());
@@ -329,6 +434,6 @@ impl Render for DiffView {
                 }))
             });
         }
-        root.child(self.toolbar(cx)).child(div().flex_1().min_h_0().w_full().child(diff))
+        root.child(self.toolbar(cx)).children(self.finding().cloned()).child(div().flex_1().min_h_0().w_full().child(diff))
     }
 }

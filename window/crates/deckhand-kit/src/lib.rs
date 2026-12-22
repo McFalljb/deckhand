@@ -25,7 +25,7 @@ pub mod primitives;
 pub mod shells;
 pub mod theme;
 
-pub use actions::{ACTIONS, ActionCategory, ActionSpec, action};
+pub use actions::{ACTIONS, ActionCategory, ActionSpec, RunAction, action};
 pub use brand::{BrandMark, BrandMarkSize};
 pub use code::{CodeCommand, CodeTools, RunCode};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};

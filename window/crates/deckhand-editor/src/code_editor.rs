@@ -6,26 +6,42 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use deckhand_kit::KitThemeExt as _;
+use deckhand_kit::code::edits::{Change, Edit};
 use deckhand_kit::code::{CODE_CONTEXT, CodeCommand, CodeTools, FILE_CONTEXT, RunCode, TEXT_CONTEXT};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::DiffFile;
 use gpui_kit::component::input::{
     Editor, EditorState, Escape, GutterDecoration, GutterDecorationCollection, GutterStyle, Input, InputEditsEvent, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection,
-    OverviewRulerLane, Position, Redo, Rope, RopeExt as _, TabSize, Undo,
+    OverviewRulerLane, Position, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Redo, Rope, RopeExt as _, TabSize, Undo,
 };
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Div, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent, SharedString, Subscription, Task, Window, div, point, px, relative};
 
 use crate::doc_store::Document;
 use crate::doc_sync::{SyncEvent, ViewId};
+use crate::find::{self, FindBar, FindEvent};
 use crate::git_marks::{GitMark, GitMarkKind, git_marks};
+use crate::languages;
 use crate::ops::{self, Op};
 
 /// The git marks are worked out again this long after the last change (EDITOR_DIFF_DELAY).
 const MARKS_DELAY: Duration = Duration::from_millis(250);
 /// A batch of more ops than this goes into the component as one.
 const APPLY_OPS_MAX: usize = 32;
+
+/// Find, while it is open.
+struct Finding {
+    bar: Entity<FindBar>,
+    marks: RangeDecorationCollection,
+    /// What was selected when it opened.
+    selected: Vec<Range<usize>>,
+    /// The only parts that are looked in; none: all of the text.
+    within: Vec<Range<usize>>,
+    /// Where the next match is looked for from, once the text has changed: behind what was replaced.
+    after: Option<usize>,
+    _events: Subscription,
+}
 
 pub struct CodeEditorView {
     doc: Entity<Document>,
@@ -38,13 +54,17 @@ pub struct CodeEditorView {
     /// The component has it, and does not say it.
     soft_wrap: bool,
     show_toolbar: bool,
-    /// The caret the toolbar shows ([`Self::cursor`]).
-    at: (usize, usize),
+    /// The caret the toolbar shows ([`Self::cursor`]), and how many there are.
+    at: ((usize, usize), usize),
+    indent: TabSize,
+    /// The core's word for why the text cannot be changed.
+    readonly_why: Option<SharedString>,
     /// The component's text as the document last knew it, but for the batches still in our outbox.
     shown: Rope,
     /// A place to go once the text is here and laid out.
     pending_goto: Option<(usize, usize)>,
     goto_bar: Option<(Entity<InputState>, Subscription)>,
+    finding: Option<Finding>,
     /// A save was asked for while an input method composed: it goes when that is over.
     save_after: bool,
     /// Why the last command failed, until the next one works.
@@ -59,11 +79,11 @@ pub struct CodeEditorView {
 
 impl CodeEditorView {
     pub fn new(doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (language, grammar) = language_of(doc.read(cx).sync().path());
+        let language = languages::language_of(doc.read(cx).sync().path());
         // prose has lines as long as its paragraphs; code is broken where its author broke it
         let soft_wrap = language == "markdown";
         let (editor, gutter, ruler) = {
-            let editor = cx.new(|cx| EditorState::new(window, cx).language(grammar).line_number(true).folding(true).indent_guides(true).soft_wrap(soft_wrap));
+            let editor = cx.new(|cx| EditorState::new(window, cx).language(language.clone()).line_number(true).folding(true).indent_guides(true).soft_wrap(soft_wrap).searchable(false));
             let (gutter, ruler) = editor.update(cx, |e, cx| (e.create_gutter_decorations_collection(vec![], cx), e.create_overview_ruler_decorations_collection(vec![], cx)));
             (editor, gutter, ruler)
         };
@@ -72,7 +92,7 @@ impl CodeEditorView {
             // a composition ended, maybe with nothing changed: batches may wait for that. After the
             // component's edits event, which comes behind this and has each caret's own edit
             cx.observe_in(&editor, window, |this, _, window, cx| {
-                let at = this.cursor(cx);
+                let at = (this.cursor(cx), this.editor.read(cx).selections().len());
                 if std::mem::replace(&mut this.at, at) != at {
                     cx.notify();
                 }
@@ -80,7 +100,10 @@ impl CodeEditorView {
             }),
             cx.subscribe_in(&doc, window, Self::on_sync),
             cx.observe(&doc, |_, _, cx| cx.notify()),
-            cx.observe_global::<Theme>(|this, cx| this.show_marks(cx)),
+            cx.observe_global::<Theme>(|this, cx| {
+                this.show_marks(cx);
+                this.show_found(cx);
+            }),
             cx.on_release(|this, cx| {
                 let (view, save) = (this.view, this.save_after);
                 this.doc.update(cx, |d, cx| {
@@ -103,10 +126,13 @@ impl CodeEditorView {
             language,
             soft_wrap,
             show_toolbar: true,
-            at: (1, 1),
+            at: ((1, 1), 1),
+            indent: indent_of(""),
+            readonly_why: None,
             shown: Rope::new(),
             pending_goto: None,
             goto_bar: None,
+            finding: None,
             save_after: false,
             note: None,
             head: None,
@@ -118,6 +144,7 @@ impl CodeEditorView {
         };
         let text = this.doc.read(cx).sync().text().clone();
         this.replace_text(text, window, cx);
+        this.ask_why(cx);
         this
     }
 
@@ -133,6 +160,28 @@ impl CodeEditorView {
     /// What it has beyond the component: line commands, brackets, …
     pub fn tools(&self) -> &Entity<CodeTools> {
         &self.tools
+    }
+
+    /// How the file indents.
+    pub fn indent(&self) -> TabSize {
+        self.indent
+    }
+
+    pub fn readonly_why(&self) -> Option<&SharedString> {
+        self.readonly_why.as_ref()
+    }
+
+    /// A Markdown file that has no preview beside it here.
+    pub(crate) fn previews(&self) -> bool {
+        self.show_toolbar && self.language == "markdown"
+    }
+
+    /// The core says that a file is read-only when it opens it, and why only when it refuses something:
+    /// an undo it always refuses there, and changes nothing.
+    fn ask_why(&mut self, cx: &mut Context<Self>) {
+        if self.doc.read(cx).sync().readonly() && self.readonly_why.is_none() {
+            self.undo(cx);
+        }
     }
 
     /// The main caret's line and column (1-based, in characters).
@@ -179,6 +228,7 @@ impl CodeEditorView {
         let ops = exact.map_or_else(|| ops::changes(&self.shown, &text), |ops| ops::narrow(&self.shown, ops));
         self.shown = text;
         self.note = None;
+        self.follow_parts(&ops);
         // a line typed or pasted ends as the file's lines do
         let eol = self.doc.read(cx).sync().eol().to_owned();
         let fixes = eol_fixes(&ops, &eol);
@@ -191,7 +241,7 @@ impl CodeEditorView {
             let text = self.doc.read(cx).sync().text().clone();
             self.apply(&ops::diff(&self.shown, &text), false, window, cx);
         }
-        self.marks_later(cx);
+        self.changed(cx);
     }
 
     /// Takes the document's batches into the component; not while an input method composes in it.
@@ -206,7 +256,7 @@ impl CodeEditorView {
             for batch in batches {
                 self.apply(&batch.ops, batch.own, window, cx);
             }
-            self.marks_later(cx);
+            self.changed(cx);
         }
         if std::mem::take(&mut self.save_after) {
             self.save(window, cx);
@@ -259,24 +309,42 @@ impl CodeEditorView {
             }
         });
         self.shown = next;
+        self.follow_parts(ops);
     }
 
     /// A text with nothing to keep of the one before: the first of a document.
     fn replace_text(&mut self, text: Rope, window: &mut Window, cx: &mut Context<Self>) {
         let whole = text.to_string();
-        let tabs = indent_of(&whole);
+        self.indent = indent_of(&whole);
         self.editor.update(cx, |e, cx| {
-            e.set_tab_size(tabs, cx);
+            e.set_tab_size(self.indent, cx);
             e.set_value(whole, window, cx);
         });
         self.shown = text;
+        self.changed(cx);
+    }
+
+    /// The text is another: what is worked out from it is again.
+    fn changed(&mut self, cx: &mut Context<Self>) {
         self.marks_later(cx);
+        if let Some(finding) = &mut self.finding {
+            let after = finding.after.take();
+            let near = after.or(finding.bar.read(cx).current_match().map(|m| m.start)).unwrap_or(0);
+            self.look(near, after.is_some(), cx);
+        }
     }
 
     fn on_sync(&mut self, _: &Entity<Document>, event: &SyncEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            SyncEvent::Remote | SyncEvent::Opened => self.take_remote(window, cx),
-            SyncEvent::Failed(why) => self.note = Some(why.clone().into()),
+            SyncEvent::Remote => self.take_remote(window, cx),
+            SyncEvent::Opened => {
+                self.take_remote(window, cx);
+                self.ask_why(cx);
+            }
+            SyncEvent::Failed(why) => match why.strip_prefix("read-only: ") {
+                Some(why) => self.readonly_why = Some(why.to_owned().into()),
+                None => self.note = Some(why.clone().into()),
+            },
             SyncEvent::Saved => self.note = None,
             SyncEvent::OpOver { .. } | SyncEvent::Conflict | SyncEvent::Compared { .. } | SyncEvent::Refused(_) | SyncEvent::Closed => {}
         }
@@ -335,9 +403,9 @@ impl CodeEditorView {
                 self.save(window, cx);
             }
             CodeCommand::GoToLine => self.open_goto_bar(window, cx),
-            CodeCommand::Find => self.find(cx),
-            CodeCommand::Replace => self.replace(cx),
-            CodeCommand::FindNext | CodeCommand::FindPrevious => self.find_step(command == CodeCommand::FindPrevious, cx),
+            CodeCommand::Find => self.find(false, window, cx),
+            CodeCommand::Replace => self.find(true, window, cx),
+            CodeCommand::FindNext | CodeCommand::FindPrevious => self.find_step(command == CodeCommand::FindPrevious, window, cx),
             CodeCommand::ToggleWrap => self.set_soft_wrap(!self.soft_wrap, window, cx),
             _ => {
                 self.with_tools(window, cx, |tools, window, cx| tools.run(command, window, cx));
@@ -376,23 +444,133 @@ impl CodeEditorView {
         self.doc.update(cx, |d, cx| d.act(cx, |s| s.redo()));
     }
 
-    pub fn find(&mut self, cx: &mut Context<Self>) {
-        self.editor.update(cx, |e, cx| e.open_search(false, cx));
-    }
+    // ---- find ----
 
-    /// Find, with the field for what takes the matches' place.
-    pub fn replace(&mut self, cx: &mut Context<Self>) {
-        self.editor.update(cx, |e, cx| e.open_search(true, cx));
-    }
-
-    pub fn find_step(&mut self, back: bool, cx: &mut Context<Self>) {
-        self.editor.update(cx, |e, cx| {
-            if !e.search_session().is_active() {
-                e.open_search(false, cx);
+    /// Opens find, or goes back to it; `replaces`: with the field for what takes the matches' place.
+    pub fn find(&mut self, replaces: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let selections = self.editor.read(cx).selections();
+        let main = selections[0].0.clone();
+        let selected = if main.len() < 1000 { self.shown.slice(main).to_string() } else { String::new() };
+        let edits = !self.doc.read(cx).sync().readonly();
+        let fresh = self.finding.is_none();
+        let finding = self.finding.get_or_insert_with(|| {
+            let bar = cx.new(|cx| FindBar::new(window, cx));
+            let _events = cx.subscribe_in(&bar, window, Self::on_find);
+            let marks = self.editor.update(cx, |e, cx| e.create_range_decorations_collection(vec![], cx));
+            Finding { bar, marks, selected: Vec::new(), within: Vec::new(), after: None, _events }
+        });
+        if fresh {
+            finding.selected = selections.into_iter().map(|(r, _)| r).filter(|r| !r.is_empty()).collect();
+        }
+        let looks_within = !finding.within.is_empty();
+        finding.bar.update(cx, |bar, cx| {
+            if fresh || replaces {
+                bar.set_replaces(edits, replaces && edits, cx);
             }
-            if back { e.previous_search_match(cx) } else { e.next_search_match(cx) }
+            bar.set_within(Some(looks_within), cx);
+            bar.show(&selected, window, cx);
         });
         cx.notify();
+    }
+
+    pub fn finding(&self) -> Option<&Entity<FindBar>> {
+        self.finding.as_ref().map(|f| &f.bar)
+    }
+
+    /// To the next match, or the one before; what was last looked for is gone when find closed, so then it opens.
+    pub fn find_step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(finding) = &self.finding else { return self.find(false, window, cx) };
+        let from = self.editor.read(cx).selections()[0].0.clone();
+        finding.bar.update(cx, |bar, cx| bar.step(back, from, cx));
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(finding) = self.finding.take() {
+            finding.marks.dispose(cx);
+            self.editor.update(cx, |e, cx| e.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    fn look(&mut self, near: usize, goes: bool, cx: &mut Context<Self>) {
+        let Some(finding) = &self.finding else { return };
+        let (text, within) = (self.shown.clone(), finding.within.clone());
+        finding.bar.update(cx, |bar, cx| bar.look(move || text.to_string(), within, near, goes, cx));
+    }
+
+    /// The parts that are looked in, and what was selected, go with the text.
+    fn follow_parts(&mut self, ops: &[Op]) {
+        if let Some(finding) = &mut self.finding {
+            for part in finding.within.iter_mut().chain(&mut finding.selected) {
+                *part = ops::map_pos(part.start, ops, false, false)..ops::map_pos(part.end, ops, false, true);
+            }
+        }
+    }
+
+    fn show_found(&mut self, cx: &mut Context<Self>) {
+        let Some(finding) = &self.finding else { return };
+        let part = cx.kit().palette().bg.subtle.hsla();
+        let fill = |range: Range<usize>, color| RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color);
+        let parts = finding.within.iter().map(|part_of| fill(part_of.clone(), part));
+        let marks = parts.chain(finding.bar.read(cx).marks(cx).into_iter().map(|(range, _, color)| fill(range, color))).collect();
+        finding.marks.set(marks, cx);
+    }
+
+    fn on_find(&mut self, bar: &Entity<FindBar>, event: &FindEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FindEvent::Asked => {
+                let near = self.editor.read(cx).selections()[0].0.start;
+                self.look(near, true, cx);
+            }
+            FindEvent::Found { goes } => {
+                self.show_found(cx);
+                if let Some(found) = bar.read(cx).current_match().filter(|_| *goes) {
+                    self.editor.update(cx, |e, cx| {
+                        let place = e.text().offset_to_position(found.start);
+                        e.unfold_at(place, cx);
+                        e.set_selected_range(found, cx);
+                        cx.notify();
+                    });
+                }
+            }
+            FindEvent::Step { back } => self.find_step(*back, window, cx),
+            FindEvent::Replace { all } => self.replace_found(*all, window, cx),
+            FindEvent::Within(on) => {
+                let found = bar.read(cx).current_match();
+                let now: Vec<_> = self.editor.read(cx).selections().into_iter().map(|(r, _)| r).filter(|r| !r.is_empty() && Some(r) != found.as_ref()).collect();
+                let Some(finding) = &mut self.finding else { return };
+                if !now.is_empty() {
+                    finding.selected = now;
+                }
+                finding.within = if *on { finding.selected.clone() } else { Vec::new() };
+                let near = finding.within.first().map_or(0, |part| part.start);
+                bar.update(cx, |bar, cx| bar.set_within(Some(!finding.within.is_empty()), cx));
+                self.look(near, true, cx);
+            }
+            FindEvent::Closed => self.close_find(window, cx),
+        }
+    }
+
+    /// Puts the replacement in the place of the current match, or of all of them, as one step.
+    fn replace_found(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.absorb(None, window, cx);
+        let Some(finding) = &self.finding else { return };
+        let (query, with, current) = finding.bar.read_with(cx, |bar, cx| (bar.query(cx), bar.replacement(cx), bar.current_match()));
+        let only = if all { None } else { Some(current) };
+        if only == Some(None) {
+            return;
+        }
+        let made = find::replacements(&self.shown.to_string(), &query, &with, &finding.within, only.flatten().as_ref());
+        let edits: Vec<Edit> = made.into_iter().map(|(range, text)| Edit::new(range, text)).collect();
+        let Some(first) = edits.first() else { return };
+        let caret = first.range.start + if all { 0 } else { first.text.len() };
+        if let Some(finding) = &mut self.finding {
+            finding.after = Some(caret);
+        }
+        self.with_tools(window, cx, |tools, window, cx| tools.change(Change { edits, selections: vec![(caret..caret, false)] }, window, cx));
+        if let Some(finding) = &mut self.finding {
+            finding.after = None; // (nothing was changed)
+        }
     }
 
     /// Puts the caret at a line and a column (1-based, in characters; past the end: the end) and
@@ -463,28 +641,6 @@ impl CodeEditorView {
             .child(div().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(folder.to_owned()))
     }
 
-    /// Wrap, Find, Go to line and Save, then the language and where the caret is.
-    pub(crate) fn bar_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (sync, muted) = (self.doc.read(cx).sync(), cx.theme().muted_foreground);
-        let saves = sync.dirty() && !sync.readonly();
-        let (line, column) = self.cursor(cx);
-        let tool = |id: &'static str, label: &'static str, tip: &'static str, command: CodeCommand| Button::new(id).xsmall().ghost().label(label).tooltip_with_action(tip, &RunCode(command), None);
-        h_flex()
-            .flex_none()
-            .gap_1()
-            .child(
-                tool("editor-wrap", "Wrap", "Wrap long lines", CodeCommand::ToggleWrap)
-                    .selected(self.soft_wrap)
-                    .on_click(cx.listener(|this, _, window, cx| this.set_soft_wrap(!this.soft_wrap, window, cx))),
-            )
-            .child(Button::new("editor-find").xsmall().ghost().label("Find").on_click(cx.listener(|this, _, _, cx| this.find(cx))))
-            .child(tool("editor-goto", "Go to line", "Go to a line, or line:column", CodeCommand::GoToLine).on_click(cx.listener(|this, _, window, cx| this.open_goto_bar(window, cx))))
-            .child(tool("editor-save", "Save", "Save the file", CodeCommand::Save).disabled(!saves).on_click(cx.listener(|this, _, window, cx| {
-                this.save(window, cx);
-            })))
-            .child(div().text_color(muted).child(format!("{} · Ln {line}, Col {column}", self.language)))
-    }
-
     fn banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let sync = self.doc.read(cx).sync();
         let name = sync.path().rsplit('/').next().unwrap_or_default().to_owned();
@@ -527,6 +683,7 @@ impl Render for CodeEditorView {
         if let Some(why) = refused {
             return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).child(why);
         }
+        let view = cx.weak_entity();
         let style = &cx.theme().highlight_theme.style;
         let mut gutter = GutterStyle::default();
         if let Some(color) = style.editor_line_number {
@@ -551,11 +708,15 @@ impl Render for CodeEditorView {
             if this.goto_bar.is_some() {
                 cx.stop_propagation();
                 this.close_goto_bar(window, cx);
+            } else if this.finding.is_some() && this.editor.read(cx).selections().len() == 1 {
+                cx.stop_propagation();
+                this.close_find(window, cx);
             }
         }))
         .on_action(cx.listener(|this, RunCode(command): &RunCode, window, cx| this.run(*command, window, cx)))
         .when(self.show_toolbar, |root| root.child(bar(cx).child(self.title(cx)).child(self.bar_tools(cx))))
         .children(self.banner(cx))
+        .children(self.finding.as_ref().map(|f| f.bar.clone()))
         .when_some(self.goto_bar.as_ref(), |root, (input, _)| root.child(bar(cx).child(div().w(px(280.)).child(Input::new(input).small()))))
         .child(
             div()
@@ -568,7 +729,10 @@ impl Render for CodeEditorView {
                         cx.stop_propagation();
                     }
                 }))
-                .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter)),
+                .child(Editor::new(&self.editor).h(relative(1.)).bordered(false).rounded_none().readonly(readonly).gutter_style(gutter).context_menu(move |menu, _, cx| match view.upgrade() {
+                    Some(view) => view.read(cx).context_menu(menu, cx),
+                    None => menu,
+                })),
         )
     }
 }
@@ -578,19 +742,9 @@ pub(crate) fn bar(cx: &App) -> Div {
     h_flex().flex_none().w_full().overflow_hidden().px_3().py_1().gap_2().text_sm().border_b_1().border_color(cx.theme().border)
 }
 
-/// The language of the file at `path`, and the grammar that colours it.
-fn language_of(path: &str) -> (SharedString, SharedString) {
-    let file = path.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
-    match file.rsplit_once('.').map(|(_, extension)| extension) {
-        // it has no grammar here: Go's knows its comments, strings, numbers and most of its keywords
-        Some("odin") => ("odin".into(), "go".into()),
-        Some("markdown") => ("markdown".into(), "markdown".into()),
-        Some("zsh" | "zshrc" | "bashrc") => ("bash".into(), "bash".into()),
-        _ => {
-            let language = DiffFile::unchanged(path.to_owned(), "").language();
-            (language.clone(), language)
-        }
-    }
+/// Whether the file at `path` can be read as a page, too.
+pub fn is_markdown(path: &str) -> bool {
+    languages::language_of(path) == "markdown"
 }
 
 fn applied(text: &Rope, ops: &[Op]) -> Rope {
@@ -662,36 +816,6 @@ mod tests {
             assert_eq!(applied(&text, &whole), *format!("{want}.{want}é"), "{typed:?}");
             assert!(eol_fixes(&whole, eol).is_empty());
         }
-    }
-
-    #[test]
-    fn a_files_name_says_its_language() {
-        let known = [
-            ("/n/AGENTS.md", "markdown"),
-            ("/n/notes.markdown", "markdown"),
-            ("/p/service.toml", "toml"),
-            ("/p/settings.json", "json"),
-            ("/p/tsconfig.jsonc", "json"),
-            ("/p/a.rs", "rust"),
-            ("/p/a.js", "javascript"),
-            ("/p/a.ts", "typescript"),
-            ("/p/run.sh", "bash"),
-            ("/h/.zshrc", "bash"),
-            ("/p/a.yml", "yaml"),
-            ("/p/a.YAML", "yaml"),
-            ("/p/a.css", "css"),
-            ("/p/a.html", "html"),
-            ("/p/a.py", "python"),
-            ("/p/a.go", "go"),
-            ("/p/a.lua", "lua"),
-        ];
-        let grammars = gpui_kit::component::highlighter::LanguageRegistry::singleton();
-        for (path, language) in known {
-            assert_eq!(language_of(path), (language.into(), language.into()), "{path}");
-            assert!(grammars.language(language).is_some(), "{language} has no grammar");
-        }
-        assert_eq!(language_of("/p/main.odin"), ("odin".into(), "go".into()));
-        assert_eq!(language_of("/p.odin/README"), ("text".into(), "text".into()));
     }
 
     #[test]

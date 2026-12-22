@@ -2446,13 +2446,22 @@ Deckhand has a small code editor with syntax highlighting.
   project's files, opened or not. For file contents on this Mac, use **Find in project** (⇧⌘F).
 - **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
   then a rename).
-- **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
-  redo ⇧⌘Z. The toolbar's **Wrap** (⌥Z) toggles
-  soft wrap: Markdown starts wrapped, code does not. The toolbar also shows the file's name, a dot while
-  it is unsaved, its language, and the line and column.
-  When the pane is narrow, **More…** lists the toolbar actions that do not fit.
-  Right-click for Cut, Copy, Paste and more.
-- **To diff a file with git HEAD**, click **Diff** in the toolbar (or right-click → Diff with
+- **Find** ⌘F, **Find and replace** ⌥⌘F, **Find next** ⌘G and **Find previous** ⇧⌘G (Enter and ⇧Enter in the
+  field too). The buttons beside the field match case, match whole words, take what you type as a
+  **regular expression**, and look **only in the selection**. `^` and `$` are the ends of a line; when
+  replacing, `$1` or `${name}` is a group of the pattern, `$$` a dollar, `\n` a new line and `\t` a tab.
+  Tab goes to **Replace with**; Enter there replaces one match, ⌘Enter all of them, as one undo step. At
+  most 10,000 matches are marked; **Replace all** replaces every one. A Markdown preview has ⌘F for the text of its
+  page, and a diff for the lines it shows.
+- **Go to line** ⌘L (or ⌃G). Undo ⌘Z, redo ⇧⌘Z.
+- **The toolbar** has icons for undo, redo, find, replace, **Wrap** (⌥Z; Markdown starts wrapped, code does
+  not), Diff with HEAD, and for a `.md` file its preview, then **Save** and **More** (…), which has the rest and
+  all that does not fit a narrow pane. Between them it shows how many cursors there are when there are several, the language,
+  the indentation, the line endings (LF or CRLF) and the caret's line and column. A file that cannot be changed
+  says **Read-only**; point at that to see why.
+- **Right-click** for Cut, Copy, Paste, Select all, comments, indentation, occurrences, Find, Go to line,
+  the file's preview and diff, and where it is: in the Explorer or in Finder.
+- **To diff a file with git HEAD**, click its icon in the toolbar (or right-click → Diff with
   HEAD, or the palette's "Diff with HEAD"). It opens a read-only diff tab.
 - **When the file changes on disk**: a file without unsaved changes reloads by itself. With
   unsaved changes, a bar says "*file* changed on disk. You have unsaved changes." with

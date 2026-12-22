@@ -84,7 +84,7 @@ pub enum Place {
 
 pub struct CommandRow {
     pub command: CodeCommand,
-    /// Its id in `ACTIONS`; the menus' own "find_replace", "find_next" and "find_prev" are not there.
+    /// Its id in `ACTIONS`, but for the two that only grow the selection.
     pub id: &'static str,
     /// The first is the one shown.
     pub keys: &'static [&'static str],
@@ -350,6 +350,16 @@ impl CodeTools {
         let Some(change) = edits::surround(&state.selections(), open, close) else { return false };
         self.make(change, window, cx);
         true
+    }
+
+    /// Changes the text as one step, if the user may.
+    pub fn change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        let may = !change.edits.is_empty() && state.is_editable() && !state.is_composing();
+        if may {
+            self.make(change, window, cx);
+        }
+        may
     }
 
     fn make(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {

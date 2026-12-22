@@ -95,7 +95,9 @@ function shortcutColumns() {
   /** @type {[any[], any[]]} */
   const sides = [[], []];
   const rows = [0, 0];
-  for (const [title, all] of [...SHORTCUTS, ["While you edit text", EDITOR_KEYS]]) {
+  /** @type {typeof SHORTCUTS} */
+  const groups = [...SHORTCUTS, ["While you edit text", EDITOR_KEYS]];
+  for (const [title, all] of groups) {
     const side = rows[0] <= rows[1] ? 0 : 1;
     rows[side] += all.length + 2;
     sides[side].push(group(title, "", all.map(([action, label, keys]) => slim(`key-${action}`, label, null, Kbd.new(keys)))));

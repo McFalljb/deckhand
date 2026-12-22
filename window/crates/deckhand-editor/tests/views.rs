@@ -238,9 +238,10 @@ fn many_carets_find_and_go_to_line() {
         w.press("cmd-a", cx);
         w.input("bar", cx);
     });
-    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
-    assert_eq!(desk.cx.update(|cx| editor.read(cx).search_session().matcher.len()), 2);
-    let at = |desk: &mut Desk| desk.cx.update(|cx| editor.read(cx).search_session().matcher.current_match_index());
+    desk.settle();
+    let bar = desk.cx.update(|cx| view.read(cx).finding().unwrap().clone());
+    assert_eq!(desk.cx.update(|cx| bar.read(cx).found().len()), 2);
+    let at = |desk: &mut Desk| desk.cx.update(|cx| bar.read(cx).current());
     let before = at(&mut desk);
     desk.on(window, |w, cx| w.press("cmd-g", cx));
     assert_ne!(at(&mut desk), before);
@@ -284,6 +285,108 @@ fn every_occurrence_is_selected_at_once() {
     desk.cx.update(|cx| view.update(cx, |v, cx| v.go_to(1, 1, cx)));
     desk.on(window, |w, cx| w.press("cmd-shift-l", cx));
     assert_eq!(selections(&mut desk, &view).len(), 2);
+}
+
+/// Find by a pattern, in a selection, and what takes the place of a match: one step each, and the parts
+/// that are looked in go with the text.
+#[test]
+fn find_has_patterns_a_selection_and_replaces_in_one_step() {
+    let mut desk = Desk::new(Core::new("a1 b2\r\na3 b4\r\na5 b6\r\n"));
+    let (window, view) = desk.editor("/p/a.txt");
+    let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    let found = |desk: &mut Desk| {
+        desk.settle();
+        desk.cx.update(|cx| {
+            let bar = view.read(cx).finding().unwrap().read(cx);
+            (bar.found().iter().map(|r| r.start).collect::<Vec<_>>(), bar.current())
+        })
+    };
+    // the first two lines are selected: too much to look for, and to look in when that is asked
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| e.set_selected_range(0..12, cx));
+        w.press("alt-cmd-f", cx);
+    });
+    desk.on(window, |w, cx| w.click("find-regex", cx));
+    desk.on(window, |w, cx| {
+        w.press("cmd-f", cx);
+        w.input("([ab])(\\d)", cx);
+    });
+    assert_eq!(found(&mut desk), (vec![0, 3, 7, 10, 14, 17], Some(0)));
+    desk.on(window, |w, cx| w.click("find-within", cx));
+    assert_eq!(found(&mut desk), (vec![0, 3, 7, 10], Some(0)));
+    // to the field below; the groups of the pattern
+    let with = |desk: &mut Desk, keys: &'static str| {
+        desk.on(window, |w, cx| w.click(keys, cx));
+        desk.settle();
+    };
+    with(&mut desk, "find-next");
+    assert_eq!(selections(&mut desk, &view)[0].0, 3..5);
+    desk.on(window, |w, cx| {
+        w.press("cmd-f", cx);
+        w.input("([ab])(\\d)", cx);
+        w.press("tab", cx);
+        w.input("$2$1!", cx);
+    });
+    desk.settle();
+    with(&mut desk, "replace-one");
+    assert_eq!(desk.core.text, "a1 2b!\r\na3 b4\r\na5 b6\r\n");
+    assert_eq!(found(&mut desk), (vec![0, 8, 11], Some(1)), "the next one, and the part is a byte longer");
+    with(&mut desk, "replace-all");
+    assert_eq!(desk.core.text, "1a! 2b!\r\n3a! 4b!\r\na5 b6\r\n");
+    assert_eq!(found(&mut desk), (vec![], None));
+    for text in ["a1 2b!\r\na3 b4\r\na5 b6\r\n", "a1 b2\r\na3 b4\r\na5 b6\r\n"] {
+        desk.on(window, |w, cx| w.click("editor-undo", cx));
+        desk.settle();
+        assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), (text, text));
+    }
+    // Escape in the text closes it, and what is typed goes there
+    desk.on(window, |w, cx| {
+        w.press("escape", cx);
+        w.input("-", cx);
+    });
+    desk.settle();
+    assert!(desk.cx.update(|cx| view.read(cx).finding().is_none()) && desk.core.text.contains('-'));
+}
+
+/// In a preview find looks in the page, not in its source, and follows it; a diff has its lines, old and new.
+#[test]
+fn a_preview_and_a_diff_have_a_find_of_their_own() {
+    let mut desk = Desk::new(Core::new("# A **big** bigger\n\n[big](x.md)\n"));
+    let doc = desk.document("/p/a.md", 1);
+    let (window, view) = desk.window(move |window, cx| MarkdownView::new(doc, window, cx));
+    desk.settle();
+    desk.on(window, |w, cx| view.update(cx, |v, cx| v.find(w, cx)));
+    desk.on(window, |w, cx| w.input("big", cx));
+    desk.settle();
+    let bar = desk.cx.update(|cx| view.read(cx).finding().unwrap().clone());
+    let state = |desk: &mut Desk| desk.cx.update(|cx| (bar.read(cx).found().len(), bar.read(cx).current()));
+    assert_eq!(state(&mut desk), (3, Some(0)));
+    desk.on(window, |w, cx| w.press("enter", cx));
+    desk.on(window, |w, cx| w.press("shift-enter", cx));
+    desk.on(window, |w, cx| w.press("shift-enter", cx));
+    assert_eq!(state(&mut desk), (3, Some(2)));
+    desk.core.edit(AGENT, 0, &[Op::new(0, 0, "big ")], 0).unwrap();
+    desk.patches();
+    desk.settle();
+    assert_eq!(state(&mut desk).0, 4, "the page is another");
+    desk.on(window, |w, cx| w.press("escape", cx));
+    assert!(desk.cx.update(|cx| view.read(cx).finding().is_none() && view.read(cx).mode() == MarkdownMode::Preview));
+
+    let mut desk = Desk::new(Core::new(""));
+    let patch = "--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n one\n-two one\n+three\n four\n@@ -90,2 +90,3 @@\n ninety\n+one more\n end\n";
+    let (window, diff) = desk.window(move |_, cx| DiffView::new(patch, cx));
+    desk.on(window, |w, cx| diff.update(cx, |v, cx| v.find(w, cx)));
+    desk.on(window, |w, cx| w.input("one", cx));
+    desk.settle();
+    let bar = desk.cx.update(|cx| diff.read(cx).finding().unwrap().clone());
+    let state = |desk: &mut Desk| desk.cx.update(|cx| (bar.read(cx).found().len(), bar.read(cx).current()));
+    assert_eq!(state(&mut desk), (3, Some(0)));
+    desk.on(window, |w, cx| w.click("find-previous", cx));
+    assert_eq!(state(&mut desk), (3, Some(2)));
+    // another patch is looked in as it comes
+    desk.cx.update(|cx| diff.update(cx, |v, cx| v.set_patch("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-one\n+two\n", cx)));
+    desk.settle();
+    assert_eq!(state(&mut desk), (1, Some(0)));
 }
 
 /// Every line command by its key, over a CRLF file, with two carets: the core has the text the window
@@ -965,7 +1068,13 @@ fn the_toolbar_wraps_finds_goes_to_a_line_and_saves() {
     assert_eq!((wraps(&mut desk), rows(&mut desk)), (false, 1));
     assert_eq!(desk.core.edits, 0, "a wrap is no edit, and the key types nothing");
 
-    desk.on(window, |w, cx| w.click("editor-goto", cx));
+    // More has what the bar has not the room for, and what it does is done here
+    desk.on(window, |w, cx| w.click("editor-more", cx));
+    desk.on(window, |w, cx| {
+        w.press("down", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    });
     desk.on(window, |w, cx| {
         w.input("2:3", cx);
         w.press("enter", cx);
@@ -982,7 +1091,33 @@ fn the_toolbar_wraps_finds_goes_to_a_line_and_saves() {
     assert!(desk.core.disk.as_deref().unwrap().ends_with("laXst\n") && desk.unsaved().is_empty());
 
     desk.on(window, |w, cx| w.click("editor-find", cx));
-    assert!(desk.cx.update(|cx| editor.read(cx).search_session().is_active()));
+    assert!(desk.cx.update(|cx| view.read(cx).finding().is_some()));
+}
+
+/// The bar's undo is the core's; what it cannot show in a narrow pane it hides whole.
+#[test]
+fn the_toolbar_steps_back_and_forth() {
+    let mut desk = Desk::new(Core::new("one\n"));
+    let (window, view) = desk.editor("/p/a.rs");
+    desk.on(window, |w, cx| w.input("X", cx));
+    desk.settle();
+    for (id, want) in [("editor-undo", "one\n"), ("editor-redo", "Xone\n")] {
+        desk.on(window, |w, cx| w.click(id, cx));
+        desk.settle();
+        assert_eq!((desk.shown(&view).as_str(), desk.core.text.as_str()), (want, want), "{id}");
+    }
+}
+
+#[test]
+fn a_read_only_file_says_why() {
+    let mut core = Core::new("one\r\n\ttwo\r\n");
+    core.readonly = true;
+    let mut desk = Desk::new(core);
+    let (_, view) = desk.editor("/p/a.rs");
+    desk.settle();
+    assert_eq!(desk.cx.update(|cx| view.read(cx).readonly_why().cloned()).as_deref(), Some("not editable"));
+    assert!(desk.cx.update(|cx| view.read(cx).indent().hard_tabs));
+    assert_eq!(desk.core.text, "one\r\n\ttwo\r\n");
 }
 
 #[test]

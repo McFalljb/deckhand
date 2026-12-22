@@ -13,12 +13,14 @@ deckhand-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "webp"] }
+regex = "1"
 # the diff between two texts, and the one behind the git marks: the one gpui-component already uses
 similar = "2.7"
+tree-sitter-language = "0.1"
 # GPUI's own SVG parser, with its file access off (the features GPUI has it with)
 usvg = { version = "0.49", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
 
-# The grammars of src/syntax/syntax.odin that gpui-component ships.
+# The grammars of src/syntax/syntax.odin that gpui-component ships; build.rs has the others.
 [dependencies.gpui-kit]
 workspace = true
 features = [
@@ -40,6 +42,9 @@ features = [
   "tree-sitter-yaml",
   "tree-sitter-zig",
 ]
+
+[build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

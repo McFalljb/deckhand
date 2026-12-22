@@ -206,6 +206,7 @@ const { default: Ide } = (await import("../panels/ide/main.js")) as any;
 const { default: Overlays } = (await import("../panels/overlays/main.js")) as any;
 const { changeGroups, globMatcher, hitsByFile, literalOf, repoRoot, searchPlan, uncommitted } = (await import("../panels/ide/model.js")) as any;
 const model = (await import("../panels/overlays/model.js")) as any;
+const { EDITOR_KEYS } = (await import("../panels/settings/shortcuts.js")) as any;
 
 /** Every element under one, itself first, wherever it was given. */
 function all(root: any): Drawn[] {
@@ -1278,12 +1279,13 @@ describe("the overlays", () => {
   test("the palette has every section, real actions and the shortcuts of keys.json", async () => {
     await open({ palette_open: true });
     const items = layer("palette_open").items;
-    expect([...new Set(items.map((item: any) => item.section))]).toEqual(["Navigation", "Sessions", "Tabs", "IDE and files", "Git and changes", "Layout", "Themes", "Settings", "Developer", "Open sessions"]);
+    expect([...new Set(items.map((item: any) => item.section))]).toEqual(["Navigation", "Sessions", "Tabs", "IDE and files", "Editor", "Git and changes", "Layout", "Themes", "Settings", "Developer", "Open sessions"]);
     expect(items.filter((item: any, i: number) => items.findIndex((one: any) => one.id === item.id) !== i)).toEqual([]);
     const actions = DECKHAND.slice(DECKHAND.indexOf("type ActionId ="), DECKHAND.indexOf("export interface Commands"));
     const own = items.filter((item: any) => !model.jump(item.id));
     expect(own.filter((item: any) => !(item.id in model.OPENS) && !actions.includes(`"${item.id}"`))).toEqual([]);
-    const keys = JSON.parse(read("keys.json"));
+    // an editor's own keys are in no keys.json
+    const keys = { ...JSON.parse(read("keys.json")), ...Object.fromEntries(EDITOR_KEYS.map(([id, , shortcut]: string[]) => [id, shortcut])) };
     expect(own.filter((item: any) => item.shortcut !== keys[item.id]).map((item: any) => [item.id, item.shortcut, keys[item.id]])).toEqual([]);
     expect(items.filter((item: any) => item.section === "Open sessions").map((item: any) => [item.label, item.detail])).toEqual([["Fix the handshake", "deckhand · Codex"]]);
   });

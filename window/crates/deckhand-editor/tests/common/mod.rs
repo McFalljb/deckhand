@@ -269,6 +269,9 @@ impl Core {
     }
 
     pub fn undo(&mut self, origin: u64, redo: bool) -> Result<u64, String> {
+        if self.readonly {
+            return Err("read-only: not editable".into());
+        }
         let stack = if redo { &self.redo } else { &self.undo };
         let ix = stack.iter().rposition(|g| g.origin == origin).ok_or(if redo { "nothing to redo" } else { "nothing to undo" })?;
         let mut plan: Vec<(Vec<Op>, usize)> = Vec::new();

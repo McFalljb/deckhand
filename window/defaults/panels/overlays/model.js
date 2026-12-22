@@ -62,6 +62,9 @@ export const COMMANDS = {
   // of the file on screen; the keys are the editor's own, with the caret in it
   Editor: [
     ["find_in_file", "Find in file", "", "cmd-f"],
+    ["find_replace", "Find and replace…", "", "alt-cmd-f"],
+    ["find_next", "Find next", "", "cmd-g"],
+    ["find_prev", "Find previous", "", "shift-cmd-g"],
     ["select_next_occurrence", "Select next occurrence", "", "cmd-d"],
     ["select_all_occurrences", "Select all occurrences", "", "shift-cmd-l"],
     ["add_cursor_above", "Add cursor above", "", "alt-cmd-up"],

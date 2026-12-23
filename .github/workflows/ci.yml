@@ -34,7 +34,7 @@ env:
   ODIN_SHA256: 3e6cbc1f247d8d14fe02c3151272d0a5b8d6d77acb7219f5b62914e4d95d97f7
   # and of odin-linux-amd64-dev-2026-09.tar.gz (the linux job)
   ODIN_SHA256_LINUX: 167c3e1d7056419dad2e04bb3bd98715b7ff286d4c125f3c5a5ee337c6254283
-  # window/defaults' tests (devbox.json's bun)
+  # window/defaults' tests, and one of deckhand-files (devbox.json's bun)
   BUN_VERSION: 1.4.2
   HOMEBREW_NO_AUTO_UPDATE: "1"
 
@@ -151,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS in two halves (Test, below), the others whole
+        # macOS in two parts (tests/window.py), the others whole
         include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"},{"os":"ubuntu-latest","part":"1/1"},{"os":"windows-latest","part":"1/1"}]' || '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"}]') }}
     name: window (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
@@ -171,29 +171,26 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { odin: "${{ runner.os == 'macOS' }}", vendor: "false", cef: "false", rust: "true" }
+        id: setup
+        with: { odin: "${{ matrix.part == '2/2' }}", vendor: "false", cef: "false", rust: "true" }
       - name: The fake app (deckhand-app-tab's tests drive it)
-        if: runner.os == 'macOS'
+        if: matrix.part == '2/2'
         run: ./build.sh fake-app
+      # which crates are whose, and why not `cargo test`: tests/window.py
+      - name: Test (macOS)
+        if: runner.os == 'macOS'
+        run: python3 tests/window.py --part "$WINDOW_PART"
+      # the test programs: a fifth of what each later run would fetch and unpack
+      - name: Leave out of the cache what every run links anew
+        if: runner.os == 'macOS' && steps.setup.outputs.cargo-cached != 'true'
+        run: find window/target/debug -maxdepth 2 -type f -perm -u+x ! -name '*.*' -delete
       - name: Build (on macOS scenes build does)
         if: runner.os != 'macOS'
         run: cd window && cargo build --locked
       - name: Test
-        shell: bash
-        # not --workspace: that takes in the vendored crates (build.sh's test_window). The first half is
-        # named, the second is every other crate, so that a new one is tested. About as long as each other.
-        run: |
-          cd window
-          first="deckhand deckhand-app-tab deckhand-shell" crates=()
-          for name in deckhand $(ls crates/*/Cargo.toml | cut -d/ -f2); do
-            case "$WINDOW_PART: $first " in
-              1/2:*" $name "*|1/1:*) crates+=(-p "$name") ;;
-              1/2:*|2/2:*" $name "*) ;;
-              *) crates+=(-p "$name") ;;
-            esac
-          done
-          echo "${crates[*]}"
-          cargo test --locked --no-fail-fast "${crates[@]}"
+        if: runner.os != 'macOS'
+        # not --workspace: that takes in the vendored crates (build.sh's test_window)
+        run: cd window && cargo test --locked --no-fail-fast -p 'deckhand*'
       # (on macOS and Linux the rust job tests them)
       - name: Test the crates it shares with the root workspace
         if: runner.os == 'Windows'
@@ -223,6 +220,9 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
         with: { odin: "false", cef: "false", crates: "true" }
+      # deckhand-files is tested against the script of Pi's extension that shares a file with it
+      - name: Bun
+        run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
       - name: Format, Clippy, tests and the CLI's own build
         run: scripts/check-rust.sh fmt clippy test cli
       # which tests passed where, for scripts/check-parity.py --ran

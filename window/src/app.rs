@@ -45,7 +45,7 @@ use crate::TEST_HOOKS;
 use crate::host::{self, Host, Now, Places, ProjectFiles, UserFiles};
 use crate::inspect::{InspectEvent, InspectUi};
 use crate::menubar::{self, MenuCommand, MenuState};
-use crate::os::{self, Machine};
+use crate::os::{self, About, Machine};
 use crate::protected::{Answer, Choice, Confirmation, CoreQuestion, ModPrompt, ModReview, Origin, OriginLabel, Prompt, PromptKey, ProtectedEvent, ProtectedHostLayer, QuitNotice};
 use crate::replace::Outcome;
 use crate::surfaces::{self, CoreLink, SurfaceKind, Surfaces, SurfacesEvent, SurfacesOptions, metal_device_registry_id};
@@ -382,6 +382,8 @@ pub struct DeckhandApp {
     /// what a mod asks the user, and the request that was answered here
     mod_prompt: Option<ModPrompt>,
     replied: u64,
+    /// the notifications that were clicked before the core said what there is
+    notices: Vec<About>,
     /// the session holder from another build that the core asks about, and the one that was answered here
     /// (their pids): each is asked about once
     other_holder: Option<CoreQuestion>,
@@ -551,6 +553,7 @@ impl DeckhandApp {
                 wanted: HashSet::new(),
                 mod_prompt: None,
                 replied: 0,
+                notices: Vec::new(),
                 other_holder: None,
                 holder_answered: 0,
                 system_light: is_light(window),
@@ -685,14 +688,74 @@ impl DeckhandApp {
     /// The user clicked a notification: to what it is about.
     fn notice_clicked(&mut self, tag: &str, cx: &mut Context<Self>) {
         cx.activate(true);
-        let command = match os::About::of_tag(tag) {
-            Some(about) if about.kind == "job" => json!({ "type": "set_left_tab", "tab": "jobs" }),
-            Some(about) if about.kind == "atlas" => json!({ "type": "set_focus", "widget": "atlas:inbox" }),
-            Some(about) if about.tab != 0 => json!({ "type": "focus_tab", "tab_id": about.tab }),
-            Some(about) if about.session != 0 => json!({ "type": "focus_session", "session": about.session }),
-            _ => return,
+        self.notices.extend(About::of_tag(tag));
+        self.follow_notices(cx);
+    }
+
+    /// Does what the notifications ask for, once the core said what there is: a click may have started
+    /// Deckhand.
+    fn follow_notices(&mut self, cx: &mut Context<Self>) {
+        let over = matches!(self.connection, ConnectionState::Disconnected(_) | ConnectionState::ViewedElsewhere(_));
+        if !over && (self.transport.is_none() || self.snapshot.fulls == 0) {
+            return;
+        }
+        for about in std::mem::take(&mut self.notices) {
+            if over { self.toast(Tone::Danger, "Deckhand is not connected to its background core", cx) } else { self.go_to_notice(&about, cx) }
+        }
+    }
+
+    /// The rows of a view, of this session.
+    fn rows_of(&self, view: &str, list: &str, session: u64, cx: &App) -> Vec<Value> {
+        let view = self.shell.read(cx).views().get(view);
+        let rows = view.as_ref().and_then(|view| view.value[list].as_array());
+        rows.into_iter().flatten().filter(|row| row["session"] == session).cloned().collect()
+    }
+
+    fn session_row(&self, session: u64, cx: &App) -> Option<Value> {
+        let view = self.shell.read(cx).views().get("sessions")?;
+        view.value["open"].as_array()?.iter().find(|row| row["id"] == session).cloned()
+    }
+
+    /// To what a notification is about: the session, though its tab closed since.
+    fn go_to_notice(&mut self, about: &About, cx: &mut Context<Self>) {
+        let session = (about.session != 0).then(|| self.session_row(about.session, cx)).flatten();
+        let commands = match session {
+            Some(row) if row["home"] == true => return,
+            Some(row) => {
+                let (session, needs) = (about.session, row["attention_tier"] == "needs_you");
+                let tabs = self.rows_of("tabs", "items", session, cx);
+                let waits = |tab: &&Value| needs && (tab["waiting"] == true || tab["question"] == true || tab["agent"] == "error");
+                let tab = tabs.iter().find(|tab| tab["id"] == about.tab).or_else(|| tabs.iter().find(waits)).map(|tab| json!({ "type": "focus_tab", "tab_id": tab["id"] }));
+                // (one whose agent exited starts again, unless it waits for the user)
+                let to = json!({ "type": "focus_session", "session": session, "reopen": !needs });
+                [Some(to), tab, Some(json!({ "type": "notifications_mark_read", "session": session }))].into_iter().flatten().collect()
+            }
+            None if about.kind == "job" => vec![json!({ "type": "set_left_tab", "tab": "jobs" })],
+            None if about.kind == "atlas" => vec![json!({ "type": "set_focus", "widget": "atlas:inbox" })],
+            None if about.session != 0 => return self.toast(Tone::Danger, "That session is closed", cx),
+            None => return,
         };
-        self.command(&command, After::Nothing, cx);
+        self.uncover(cx);
+        for command in commands {
+            self.command(&command, After::Nothing, cx);
+        }
+    }
+
+    /// Closes what is over the work: a dialog with a draft in it asks first.
+    fn uncover(&mut self, cx: &mut Context<Self>) {
+        let pages = ["settings_open", "jobs_open", "mods_open", "atlas_open"].map(|page| (page.to_owned(), false.into()));
+        self.shell.update(cx, |shell, cx| shell.set_ui(serde_json::Map::from_iter(pages), cx));
+        if self.now(cx).view("navigation")["focus_widget"].as_str().is_some_and(|widget| !widget.is_empty()) {
+            self.command(&json!({ "type": "set_focus", "widget": "" }), After::Nothing, cx);
+        }
+        let overlays = self.shell.read(cx).overlays().clone();
+        self.in_window(cx, move |_, window, cx| {
+            overlays.update(cx, |overlays, cx| {
+                if let Some(first) = overlays.stack().layers().first().map(|layer| layer.id) {
+                    overlays.request_close(first, window, cx);
+                }
+            })
+        });
     }
 
     // ---- what is on screen ----
@@ -1405,6 +1468,9 @@ impl DeckhandApp {
             self.shell.update(cx, |shell, cx| shell.set_ui(ui, cx));
         }
         self.connection = connection;
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.follow_notices(cx); // (a core that is there says first what it has)
+        }
         self.update_menus(cx);
     }
 
@@ -1645,6 +1711,9 @@ impl DeckhandApp {
             } else if !changed.is_empty() {
                 eprintln!("deckhand: view.delta rev={} changed={} left_open={}", s.rev, changed.iter().cloned().collect::<Vec<_>>().join(","), s.left_open);
             }
+        }
+        if full {
+            self.follow_notices(cx);
         }
         if full || changed.contains("atlas") {
             self.sync_prompts(cx);
@@ -3727,24 +3796,53 @@ mod link_tests {
         assert_eq!(with(json!({"theme": "warm", "appearance": "dark", "text_size": "small", "term_text_pt": 0})), (12., 11., 14., false, false));
     }
 
+    /// Session 3 has tabs 7 and 8. Session 4 waits for the user in tab 9.
+    fn two_sessions() -> String {
+        let sessions =
+            json!([{ "id": 3, "machine": 0, "attention_tier": "done" }, { "id": 4, "machine": 0, "attention_tier": "needs_you" }, { "id": 5, "machine": 0, "home": true }, { "id": 6, "machine": 2 }]);
+        let tabs =
+            json!([{ "id": 7, "session": 3, "status": "running", "agent": "idle" }, { "id": 8, "session": 3, "status": "exited" }, { "id": 9, "session": 4, "status": "running", "waiting": true }]);
+        json!({ "type": "view.full", "rev": 1, "views": { "sessions": { "open": sessions }, "tabs": { "items": tabs } } }).to_string()
+    }
+
+    // The session is what it is about: its tab may be closed by now.
     #[test]
     fn a_clicked_notification_goes_to_what_it_is_about() {
         let (mut cx, _, view) = open_app(Launch::None);
         let link = AppLink::connect(&mut cx, &view);
-        link.sent();
-        for (tag, command) in [
-            ("3|7|waiting|1", json!({"type": "focus_tab", "tab_id": 7})),
-            ("3|0|waiting|1", json!({"type": "focus_session", "session": 3})),
-            ("0|0|job|1", json!({"type": "set_left_tab", "tab": "jobs"})),
-            ("0|0|atlas|1", json!({"type": "set_focus", "widget": "atlas:inbox"})),
+        let click = |cx: &mut HeadlessAppContext, tag: &str| {
+            cx.update(|cx| view.update(cx, |v, cx| v.notice_clicked(tag, cx)));
+            cx.run_until_parked();
+        };
+        let to = |session: u64, reopen: bool| json!({ "type": "focus_session", "session": session, "reopen": reopen });
+        let read = |session: u64| json!({ "type": "notifications_mark_read", "session": session });
+        let tab = |id: u64| json!({ "type": "focus_tab", "tab_id": id });
+        // one that started Deckhand waits for the core to say what there is
+        click(&mut cx, "3|7|waiting|1");
+        assert!(commands(&link.sent()).is_empty());
+        hear(&mut cx, &view, &[&two_sessions()]);
+        assert_eq!(commands(&link.sent()), [to(3, true), tab(7), read(3)]);
+        for (tag, want) in [
+            ("3|0|waiting|1", vec![to(3, true), read(3)]),
+            ("3|70|waiting|1", vec![to(3, true), read(3)]), // that tab is closed
+            ("3|9|waiting|1", vec![to(3, true), read(3)]),  // another session's
+            ("4|0|waiting|1", vec![to(4, false), tab(9), read(4)]),
+            ("0|0|job|1", vec![json!({ "type": "set_left_tab", "tab": "jobs" })]),
+            ("0|0|atlas|1", vec![json!({ "type": "set_focus", "widget": "atlas:inbox" })]),
+            ("5|0|waiting|1", vec![]),
+            ("99|7|waiting|1", vec![]), // closed: said, below
+            ("0|0|info|1", vec![]),
+            ("another's", vec![]),
         ] {
-            cx.update(|cx| view.update(cx, |v, cx| v.notice_clicked(tag, cx)));
-            assert_eq!(commands(&link.sent()), [command], "{tag}");
+            click(&mut cx, tag);
+            assert_eq!(commands(&link.sent()), want, "{tag}");
         }
-        for tag in ["0|0|info|1", "another's"] {
-            cx.update(|cx| view.update(cx, |v, cx| v.notice_clicked(tag, cx)));
-            assert!(commands(&link.sent()).is_empty(), "{tag}");
-        }
+        assert_eq!(cx.read_entity(&view, |v, _| v.machine.did.len()), 0, "a click has the window in front of it");
+
+        // what was over the work goes
+        cx.update(|cx| view.update(cx, |v, cx| v.set_ui("settings_open", true.into(), cx)));
+        click(&mut cx, "3|7|waiting|1");
+        assert_eq!(cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"]["settings_open"].clone()), false);
     }
 
     // ⌘L, ⌘F and ⌘G are the page's, or its bars', while a browser tab is on screen.

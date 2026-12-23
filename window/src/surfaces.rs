@@ -35,7 +35,7 @@ use deckhand_wire::facts::{MdFacts, TabFacts, WindowFacts};
 use deckhand_wire::msg::{PROTOCOL_VERSION, out};
 use deckhand_wire::request::{WindowOp, WindowReply, WindowRequest};
 use deckhand_wire::result::CommandResult;
-use deckhand_wire::watcher::FsWatcher;
+use deckhand_wire::watcher::{CoreFolders, Folders, FsWatcher};
 use deckhand_wire::{CoreMsg, Frame, OwnedFrame, Transport};
 use gpui_kit::base::text::editor_host::{BlockNode, LinkMark, Paragraph, parse_markdown};
 use gpui_kit::component::input::{Rope, RopeExt as _};
@@ -201,6 +201,9 @@ struct SessionRow {
     title: String,
     /// "files": the session of a project's files alone
     agent: String,
+    /// Atlas's
+    home: bool,
+    cwd: PathBuf,
     active_tab: u64,
     comments: Vec<CommentRow>,
 }
@@ -238,6 +241,47 @@ struct SessionsSection {
 #[serde(default)]
 struct ViewSection {
     home_open: bool,
+    files: FilesRow,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FilesRow {
+    checkouts: Vec<CheckoutRow>,
+}
+
+/// The checkout whose files are shown for a project.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CheckoutRow {
+    path: PathBuf,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProjectsSection {
+    projects: Vec<ProjectRow>,
+    selected_project: u64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProjectRow {
+    id: u64,
+    machine: u64,
+    cwd: PathBuf,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LiveSection {
+    live: CoreLiveRow,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CoreLiveRow {
+    watch: BTreeSet<PathBuf>,
 }
 
 #[derive(Default, Deserialize)]
@@ -413,6 +457,11 @@ struct Replica {
     current: u64,
     home: u64,
     home_open: bool,
+    /// the selected project's folder, on this Mac
+    project: Option<PathBuf>,
+    checkouts: Vec<PathBuf>,
+    /// where agents have their settings
+    config: BTreeSet<PathBuf>,
 }
 
 impl Replica {
@@ -943,6 +992,10 @@ pub struct Surfaces {
     /// The files of which a change is being staged.
     staging: BTreeSet<String>,
     git_watch: Option<GitWatch>,
+    /// what the core is told of
+    folders: CoreFolders,
+    /// those this core asked for
+    asked_folders: BTreeSet<PathBuf>,
     hunks: HunkWishes,
     app_events: HashMap<u64, Subscription>,
     goto: HashMap<u64, Goto>,
@@ -978,6 +1031,7 @@ impl EventEmitter<SurfacesEvent> for Surfaces {}
 impl Surfaces {
     /// With no core yet: [`Self::on_link_up`] when there is one.
     pub fn new(link: Rc<CoreLink>, options: SurfacesOptions, cx: &mut Context<Self>) -> Self {
+        let folders = CoreFolders::new(options.browser.home.clone());
         let docs = cx.new(|_| DocStore::new(Way(link.clone())));
         let apps = cx.new(|cx| AppTabs::new(Way(link.clone()), options.apps, cx));
         let browsers = cx.new(|cx| BrowserTabs::new(Way(link.clone()), options.browser, cx));
@@ -1018,6 +1072,8 @@ impl Surfaces {
             bases: HashMap::new(),
             staging: BTreeSet::new(),
             git_watch: None,
+            folders,
+            asked_folders: BTreeSet::new(),
             hunks: HunkWishes::default(),
             app_events: HashMap::new(),
             goto: HashMap::new(),
@@ -1057,7 +1113,11 @@ impl Surfaces {
     pub fn on_link_up(&mut self, same_core: bool, cx: &mut Context<Self>) {
         self.on_link_lost(cx); // the old one's end may not have been heard of
         self.online = true;
+        if !same_core {
+            self.asked_folders.clear();
+        }
         self.link.send(&out::state_subscribe());
+        self.folders.connect(self.link.transport.borrow().clone());
         self.docs.update(cx, |d, cx| d.link_up(same_core, cx)); // (every document changes: its tabs' facts go out)
         self.browsers.update(cx, |b, cx| b.link_up(cx));
         self.apps.update(cx, |a, cx| a.link_up(cx));
@@ -1071,6 +1131,7 @@ impl Surfaces {
         if !std::mem::take(&mut self.online) {
             return;
         }
+        self.folders.connect(None);
         self.calls.clear(); // nobody waits for them
         self.hunks = HunkWishes::default();
         for tab_id in self.diffs.keys() {
@@ -1628,6 +1689,11 @@ impl Surfaces {
                 self.browsers.update(cx, |b, cx| b.message(msg, cx));
                 self.go_to(tab_id, Goto { line: usize::try_from(request.line).unwrap_or(0), column: 1, anchor: request.anchor.clone() }, cx);
             }
+            WindowOp::WatchFolder => {
+                self.asked_folders.insert(PathBuf::from(&request.path));
+                self.watch_folders();
+            }
+            // (`watch_sync`: `live.watch` has them, which comes with the state)
             WindowOp::ViewDrop => self.close_tab(tab_id, cx),
             WindowOp::ViewMoved => self.moved(tab_id, &request.path, cx),
             // (`changes_diff` is for a window in the core's own process: this one has the diff of the core's views)
@@ -1670,6 +1736,15 @@ impl Surfaces {
                 "view" => {
                     let Some(v) = read::<ViewSection>(name, section) else { continue };
                     self.state.home_open = v.home_open;
+                    self.state.checkouts = v.files.checkouts.into_iter().map(|c| c.path).collect();
+                }
+                "projects" => {
+                    let Some(ProjectsSection { projects, selected_project }) = read(name, section) else { continue };
+                    self.state.project = projects.into_iter().find(|p| p.id == selected_project && p.machine == 0).map(|p| p.cwd);
+                }
+                "live" => {
+                    let Some(LiveSection { live }) = read(name, section) else { continue };
+                    self.state.config = live.watch;
                 }
                 "settings" => {
                     let Some(SettingsSection { mut settings }) = read(name, section) else { continue };
@@ -1700,7 +1775,17 @@ impl Surfaces {
             self.sync_tabs(&programs, cx);
             self.note_soon(cx);
         }
+        self.watch_folders();
         cx.notify();
+    }
+
+    /// The core hears of what changes in the folders it asked for, in those of what is open (it asks only when
+    /// it first reads one, which may have been for another window) and where agents have their settings.
+    fn watch_folders(&mut self) {
+        let sessions = self.state.sessions.iter().filter(|s| s.machine == 0 && !s.home).map(|s| &s.cwd);
+        let work = sessions.chain(&self.state.project).chain(&self.state.checkouts).chain(&self.asked_folders);
+        let work = work.filter(|f| f.is_absolute()).cloned().collect();
+        self.folders.set(Folders { work, config: self.state.config.clone() });
     }
 
     /// The tabs are State's: new ones are there to be shown, gone ones close.
@@ -4530,6 +4615,55 @@ pub mod tests {
         assert_eq!(write(false), [7, 8, 9, 11]);
         assert_eq!(write(true), [0; 0], "the core knows");
         assert_eq!(write(false), [7, 8, 9, 11], "the next prompt");
+    }
+
+    // The core watches no folder itself: it hears of what changes in those it asked for, in those of what is
+    // open here and where agents have their settings, on each link, and nothing of another machine's.
+    #[test]
+    fn the_core_hears_what_changes_in_its_folders() {
+        let mut desk = Desk::new();
+        let top = desk.dir.path().canonicalize().unwrap();
+        let names = ["asked", "session", "project", "checkout", "config", "theirs", "atlas", "other"];
+        let at = names.map(|name| top.join(name));
+        at.iter().for_each(|f| std::fs::create_dir(f).unwrap());
+        let [asked, session, project, checkout, config, theirs, atlas, other] = &at;
+        let state = json!({"type": "state.full", "version": 1, "state": {
+            "sessions": {"open_sessions": [{"id": 10, "cwd": session}, {"id": 11, "machine": 2, "cwd": theirs}, {"id": 12, "home": true, "cwd": atlas}, {"id": 13}], "current_session": 10},
+            "projects": {"projects": [{"id": 1, "cwd": other}, {"id": 2, "cwd": project}], "selected_project": 2},
+            "view": {"files": {"checkouts": [{"base": project, "path": checkout}]}},
+            "live": {"live": {"watch": [config]}},
+        }});
+        // what the core is told in time, by path
+        let heard = |desk: &mut Desk, done: &dyn Fn(&BTreeSet<PathBuf>) -> bool| {
+            let (mut paths, until) = (BTreeSet::new(), std::time::Instant::now() + Duration::from_secs(20));
+            while !done(&paths) && std::time::Instant::now() < until {
+                for m in desk.sent() {
+                    paths.extend(m["command"]["fs_changed"]["paths"].as_array().into_iter().flatten().map(|p| PathBuf::from(p.as_str().unwrap())));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            paths
+        };
+        desk.hear(state.clone());
+        desk.hear(json!({"type": "window.request", "id": "", "request": {"op": "watch_folder", "path": asked}}));
+        let ours = [asked, session, project, checkout, config];
+        assert_eq!(heard(&mut desk, &|told| ours.iter().all(|f| told.contains(*f))), ours.map(PathBuf::clone).into(), "each starts");
+
+        let write = |name: &str| at.iter().for_each(|f| std::fs::write(f.join(name), "x").unwrap());
+        write("one");
+        let files = |name: &str| ours.map(|f| f.join(name));
+        let told = heard(&mut desk, &|told| files("one").iter().all(|f| told.contains(f)));
+        assert!(files("one").iter().all(|f| told.contains(f)), "{told:?}");
+        assert!([theirs, atlas, other].iter().all(|f| !told.iter().any(|p| p.starts_with(f))), "{told:?}");
+
+        // what happens without a link is said once there is one again
+        desk.lost();
+        write("two");
+        std::thread::sleep(Duration::from_millis(500));
+        desk.up(true);
+        desk.hear(state);
+        let told = heard(&mut desk, &|told| files("two").iter().all(|f| told.contains(f)));
+        assert!(files("two").iter().all(|f| told.contains(f)), "{told:?}");
     }
 
     // The first handler that a link matches has it, whatever tab it is in; else it opens as ever.

@@ -14,7 +14,7 @@ pub mod syntax;
 use gpui_kit::{
     Action, App, Context, Entity, Focusable as _, Global, KeyBinding, Keystroke, Task, Window,
     base::input::{AddCursorAbove, AddCursorBelow},
-    component::input::{EditorState, Indent, Outdent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Rope, RopeExt as _, SelectToEnd, SelectToStart},
+    component::input::{EditorState, Indent, InputEditsEvent, Outdent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Rope, RopeExt as _, SelectToEnd, SelectToStart},
     prelude::*,
 };
 use tree_sitter::Tree;
@@ -238,8 +238,8 @@ pub struct CodeTools {
     /// The brackets at the caret.
     brackets: RangeDecorationCollection,
     marked: Vec<usize>,
-    /// The text and the caret they are of.
-    seen: Option<(Rope, usize)>,
+    /// The text and the bracket at its caret that they are of.
+    seen: Option<(Rope, Option<usize>)>,
     /// The last tree made, and the text it is of; None: the language has no grammar.
     tree: Option<(Rope, Option<Tree>)>,
     parsing: Option<Task<()>>,
@@ -256,6 +256,11 @@ impl CodeTools {
     pub fn new(state: &Entity<EditorState>, cx: &mut Context<Self>) -> Self {
         let brackets = state.update(cx, |state, cx| state.create_range_decorations_collection(vec![], cx));
         cx.observe(state, |this, _, cx| this.follow_caret(cx)).detach();
+        cx.subscribe(state, |this, _, _: &InputEditsEvent, cx| {
+            this.seen = None;
+            this.follow_caret(cx);
+        })
+        .detach();
         Self { state: state.clone(), whitespace: false, brackets, marked: Vec::new(), seen: None, tree: None, parsing: None, waiting: Vec::new(), grown: Vec::new(), grown_to: None, made: None }
     }
 
@@ -387,7 +392,7 @@ impl CodeTools {
     // ---- by the syntax ----
 
     fn has_tree(&self, cx: &App) -> bool {
-        self.tree.as_ref().is_some_and(|(text, _)| text == self.state.read(cx).text())
+        self.tree.as_ref().is_some_and(|(text, _)| same_text(text, self.state.read(cx).text()))
     }
 
     /// Makes the tree of the text as it is now, beside this thread; one at a time.
@@ -459,10 +464,10 @@ impl CodeTools {
         let (text, selections) = (state.text(), state.selections());
         let caret = selections[0].0.start;
         let now = (selections.len() == 1 && selections[0].0.is_empty()).then(|| syntax::bracket_beside(text, caret)).flatten();
-        if self.seen.as_ref().is_some_and(|(seen, at)| *at == caret && seen == text) {
+        if now.is_none() && self.marked.is_empty() || self.seen.as_ref().is_some_and(|(seen, at)| *at == now && is_unedited(seen, text)) {
             return;
         }
-        self.seen = Some((text.clone(), caret));
+        self.seen = Some((text.clone(), now));
         let mut marks = Vec::new();
         if let Some(at) = now {
             if !self.has_tree(cx) {
@@ -480,6 +485,21 @@ impl CodeTools {
         self.marked = marks.iter().map(|mark| mark.range().start).collect();
         self.brackets.set(marks, cx);
     }
+}
+
+/// Whether `text` is the one `seen` is a copy of, when no edit was told of since: only a new text for the whole
+/// file is not told of, and that has another first piece. (The copy keeps its own from being used again.)
+fn is_unedited(seen: &Rope, text: &Rope) -> bool {
+    let first = |rope: &Rope| rope.chunks().next().map(str::as_ptr);
+    seen.len() == text.len() && first(seen) == first(text)
+}
+
+/// `a == b`, for a text and an earlier look at it: what the two share is not read. (The rope itself
+/// compares every byte, also with its own copy. A copy has the same pieces, and a change makes a new one
+/// of each it touches.)
+pub fn same_text(a: &Rope, b: &Rope) -> bool {
+    let mut others = b.chunks();
+    a.len() == b.len() && (a.chunks().all(|piece| others.next().is_some_and(|other| std::ptr::eq(piece, other))) || a == b)
 }
 
 /// The text's own line break, by its first line.
@@ -564,4 +584,33 @@ fn select_all_occurrences(state: &mut EditorState, cx: &mut Context<EditorState>
     let all = std::iter::once(main.start).chain(ahead).chain(around).take(OCCURRENCES_MAX);
     state.set_selections(all.map(|at| (at..at + main.len(), false)).collect(), cx);
     cx.notify();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_is_the_same_only_when_every_byte_is() {
+        let text: String = (0..5_000).map(|n| format!("line {n} é\n")).collect();
+        let rope = Rope::from_str(&text);
+        let (mut seed, mut now) = (7usize, rope.clone());
+        for _ in 0..300 {
+            seed = seed * 48271 % 2147483647;
+            let at = now.floor_char_boundary(seed % now.len());
+            let (before, mut there) = (now.clone(), now.clone());
+            there.insert(at, "x");
+            assert!(!same_text(&before, &there), "another length");
+            let mut back = there.clone();
+            back.remove(at..at + 1);
+            assert!(same_text(&before, &back) && same_text(&before, &before.clone()), "put back");
+            let end = there.ceil_char_boundary(at + 2);
+            if end == at + 2 {
+                there.remove(at + 1..end); // one letter for another
+                assert_eq!(same_text(&before, &there), before == there, "at {at}");
+            }
+            now = there;
+        }
+        assert!(!same_text(&rope, &now) && same_text(&now, &Rope::from_str(&now.to_string())), "in other pieces");
+    }
 }

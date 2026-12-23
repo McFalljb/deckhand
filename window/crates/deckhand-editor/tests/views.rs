@@ -10,14 +10,15 @@ use common::desk::Desk;
 use common::{Core, Rng};
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffView, HunkAction};
-use deckhand_editor::doc_store::{Recover, Recoverable, StoreEvent};
+use deckhand_editor::doc_store::{Comparison, Recover, Recoverable, StoreEvent};
 use deckhand_editor::doc_sync::DocCommand;
-use deckhand_editor::git_marks::{GitBase, GitMarkKind};
+use deckhand_editor::git_marks::{self, GitBase, GitMarkKind};
 use deckhand_editor::image_view::{ImagePlace, ImageView, Picture, Zoom, size_text};
 use deckhand_editor::local_images::{self, IMAGES_MAX, LocalImages, Places};
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_editor::ops::Op;
 use deckhand_editor::palette::EditorPalette;
+use deckhand_kit::CodeCommand;
 use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffSide};
 use gpui_kit::component::input::{GutterColumn, InputHitArea};
 use gpui_kit::prelude::*;
@@ -385,13 +386,49 @@ fn text_the_core_kept_waits_for_the_users_choice() {
     assert_eq!(asked.borrow().last(), Some(&Recover::Discard));
     // what it changes, in the text's place, until the user has seen it
     let doc = desk.cx.update(|cx| view.read(cx).document().clone());
-    desk.cx.update(|cx| doc.update(cx, |d, cx| d.set_comparison(Some("@@ -1 +1,2 @@\n one\n+two\n".into()), cx)));
+    desk.cx.update(|cx| doc.update(cx, |d, cx| d.set_comparison(Some(Comparison { patch: "@@ -1 +1,2 @@\n one\n+two\n".into(), whole: true }), cx)));
     desk.cx.run_until_parked();
     assert!(!has(&mut desk, "recover-compare"));
     desk.on(window, |w, cx| w.click("recover-back", cx));
     assert!(has(&mut desk, "recover-compare"));
-    // not over what the user typed since
+    // while it is there the keys are the comparison's, not those of the text behind it
+    let patch = "@@ -1,2 +1,3 @@\n one\n+two\n more\n@@ -40,2 +41,3 @@\n far\n+two\n off\n";
     let editor = desk.cx.update(|cx| view.read(cx).editor().clone());
+    let git = GitBase { head: "before\n".into(), index: None };
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(Some(git), cx)));
+    desk.wait(Duration::from_millis(1));
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| e.focus(w, cx));
+        view.update(cx, |v, cx| v.find(false, w, cx));
+        editor.update(cx, |e, cx| e.focus(w, cx));
+    });
+    desk.cx.update(|cx| doc.update(cx, |d, cx| d.set_comparison(Some(Comparison { patch: patch.into(), whole: true }), cx)));
+    desk.cx.run_until_parked();
+    let diff = desk.cx.update(|cx| view.read(cx).comparison().unwrap().clone());
+    let hunk = |desk: &mut Desk| desk.cx.update(|cx| diff.read(cx).current_hunk().map(|h| h.new_start));
+    for (keys, at) in [("f7", 1), ("f7", 41), ("shift-f7", 1), ("alt-f5", 41)] {
+        desk.on(window, |w, cx| w.press(keys, cx));
+        assert_eq!(hunk(&mut desk), Some(at), "{keys}");
+    }
+    assert!(desk.cx.update(|cx| view.read(cx).peeked().is_none()), "the change in the text behind it is not gone to");
+    desk.on(window, |w, cx| w.press("cmd-f", cx));
+    desk.on(window, |w, cx| w.input("two", cx));
+    desk.settle();
+    let found = |desk: &mut Desk| desk.cx.update(|cx| diff.read(cx).finding().map(|bar| (bar.read(cx).found().len(), bar.read(cx).current())));
+    assert_eq!(found(&mut desk), Some((2, Some(0))));
+    for (keys, at) in [("cmd-g", 1), ("cmd-g", 0), ("shift-cmd-g", 1)] {
+        desk.on(window, |w, cx| w.press(keys, cx));
+        assert_eq!(found(&mut desk), Some((2, Some(at))), "{keys}");
+    }
+    desk.on(window, |w, cx| w.press("escape", cx));
+    assert!(found(&mut desk).is_none() && desk.cx.update(|cx| view.read(cx).finding().is_some()), "Escape closes the find that is seen");
+    // what would change the text does nothing to one that is not seen, and back in it the keys are the text's
+    desk.on(window, |w, cx| view.update(cx, |v, cx| v.run(CodeCommand::DeleteLine, w, cx)));
+    assert!(desk.cx.update(|cx| !view.read(cx).document().read(cx).sync().dirty()));
+    desk.on(window, |w, cx| w.click("recover-back", cx));
+    desk.on(window, |w, cx| w.press("escape", cx));
+    assert!(desk.cx.update(|cx| view.read(cx).finding().is_none()));
+    // not over what the user typed since
     desk.on(window, |w, cx| {
         editor.update(cx, |e, cx| e.focus(w, cx));
         w.input("x", cx);
@@ -516,8 +553,31 @@ fn a_typed_pair_goes_round_the_selection_and_brackets_find_each_other() {
     // the bracket in the string is none
     select(&mut desk, 5..5);
     assert_eq!(marked(&mut desk), [4, 17]);
+    select(&mut desk, 5..9);
+    assert_eq!(marked(&mut desk), [0; 0], "a selection from there is at no bracket");
+    select(&mut desk, 5..5);
+    assert_eq!(marked(&mut desk), [4, 17]);
     select(&mut desk, 7..7);
     assert_eq!(marked(&mut desk), [0; 0]);
+    // the other half goes with the text: a letter for another, and a whole other text of the same length
+    let other = |desk: &mut Desk, text: &'static str| desk.on(window, |w, cx| editor.update(cx, |e, cx| e.set_value(text, w, cx)));
+    let was = desk.cx.update(|cx| editor.read(cx).text().to_string());
+    other(&mut desk, "(a) b c\n");
+    desk.cx.run_until_parked();
+    assert_eq!(marked(&mut desk), [0, 2]);
+    other(&mut desk, "(a b) c\n");
+    desk.cx.run_until_parked();
+    assert_eq!(marked(&mut desk), [0, 4]);
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_selected_range(4..6, cx);
+            e.replace(" )", w, cx);
+            e.set_selected_range(0..0, cx);
+        })
+    });
+    desk.cx.run_until_parked();
+    assert_eq!(marked(&mut desk), [0, 5]);
+    desk.on(window, |w, cx| editor.update(cx, |e, cx| e.set_value(was, w, cx)));
     // there and back, inside and outside; from between them, to the end
     for (from, to) in [(5, 17), (4, 18), (12, 16), (14, 16)] {
         select(&mut desk, from..from);
@@ -612,8 +672,8 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     let heard = staging.clone();
     desk.cx.update(|cx| {
         cx.subscribe(&view, move |_, event, _| {
-            if let EditorEvent::Index { was, now } = event {
-                heard.borrow_mut().push((was.clone(), now.clone()));
+            if let EditorEvent::Stage { base, text, mark } = event {
+                heard.borrow_mut().push((base.index.clone().unwrap(), git_marks::stage(base, &text.to_string(), mark).unwrap()));
             }
         })
         .detach()
@@ -676,6 +736,41 @@ fn a_change_is_shown_put_back_and_staged_from_its_mark() {
     assert_eq!(peeked(&mut desk), None);
     desk.on(window, |_, cx| view.update(cx, |v, cx| v.stage_change(cx)));
     assert!(staging.borrow().is_empty(), "nor before the marks are of the new text");
+}
+
+// HEAD moves to a much shorter text while the popover is open: the window draws before the marks of that are made.
+#[test]
+fn the_marks_and_what_git_has_are_always_of_each_other() {
+    let lines = |n: usize| (0..n).map(|n| format!("{n}\n")).collect::<String>();
+    let mut desk = Desk::new(Core::new(&lines(30).replace("28\n", "x\n")));
+    let (window, view) = desk.editor("/p/a.txt");
+    let git = |head: String| Some(GitBase { index: Some(head.clone()), head });
+    desk.cx.update(|cx| view.update(cx, |v, cx| v.set_git(git(lines(30)), cx)));
+    desk.wait(Duration::from_millis(1));
+    desk.on(window, |w, cx| w.press("f7", cx));
+    assert_eq!(desk.cx.update(|cx| view.read(cx).peeked().map(|m| m.old.clone())), Some(28..29));
+    let staging = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = staging.clone();
+    desk.cx.update(|cx| {
+        cx.subscribe(&view, move |_, event, _| {
+            if let EditorEvent::Stage { base, mark, .. } = event {
+                heard.borrow_mut().push((base.head.clone(), mark.old.clone()));
+            }
+        })
+        .detach()
+    });
+    desk.on(window, |w, cx| {
+        view.update(cx, |v, cx| v.set_git(git(lines(2)), cx));
+        w.render_frame(cx);
+        view.update(cx, |v, cx| v.stage_change(cx));
+    });
+    assert_eq!(*staging.borrow(), [(lines(30), 28..29)], "what is seen is what is pressed");
+    desk.wait(Duration::from_millis(1));
+    assert_eq!(desk.cx.update(|cx| view.read(cx).marks().iter().map(|m| (m.old.start, m.old.end)).collect::<Vec<_>>()), [(2, 2)]);
+    // no git any more: no marks at once, and none come late
+    desk.cx.update(|cx| view.update(cx, |v, cx| (v.set_git(git(lines(3)), cx), v.set_git(None, cx))));
+    desk.wait(Duration::from_millis(300));
+    assert!(desk.cx.update(|cx| view.read(cx).marks().is_empty() && !view.read(cx).has_git()));
 }
 
 #[test]

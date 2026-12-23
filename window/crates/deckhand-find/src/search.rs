@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Stop,
-    files::{list, threads},
+    files::{FILES_MAX, list, threads},
     guard::Guard,
     replace::{self, Digest, Edit, UNDO_MAX},
 };
@@ -208,6 +208,7 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
     let (include, exclude) = (globs(&query.include)?, globs(&query.exclude)?);
     let root = query.root.canonicalize().ok().filter(|root| root.is_dir() && !guard.refuses_root(root)).ok_or("This folder cannot be searched.")?;
     let mut files = list(&root, guard, query.ignored, stop);
+    let left_out = files.len() == FILES_MAX;
     files.retain(|rel| include.as_ref().is_none_or(|set| set.is_match(rel)) && !exclude.as_ref().is_some_and(|set| set.is_match(rel)));
 
     let note = note(query, &matcher);
@@ -269,7 +270,7 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
         if !ready.is_empty() && !stop() {
             tell(ready);
         }
-        Ok(Done { more, note })
+        Ok(Done { more: more || left_out, note })
     })
 }
 

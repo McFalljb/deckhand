@@ -1,7 +1,7 @@
 //! Which files are never listed or read: credentials, as the core leaves them out of its own search
-//! (`ui_search_step`, src/core/ui_search.odin; the rules are src/fsio/cred.odin's). The core also knows
-//! every account the user added by hand; here such a folder is told by the sign-in files in it, and
-//! where the two could differ this one hides more.
+//! (`ui_search_step`, src/core/ui_search.odin; the rules are src/fsio/cred.odin's, and the files that are
+//! known under any name `credential_ids`', src/core/settings_files.odin). An account's folder is told by the
+//! sign-in files in it too, and where the two could differ this one hides more.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -28,6 +28,9 @@ const SECRET_FOLDERS: [&str; 16] =
     ["credential", "credentials", "secret", "secrets", "token", "tokens", ".secret", ".secrets", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".git", ".password-store"];
 const DATA_EXTENSIONS: [&str; 10] = [".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"];
 
+/// Antigravity's sign-in, in a profile's folder.
+const ANTIGRAVITY_SIGN_IN: &str = "antigravity-acp/acp_token.json";
+
 /// Whose folder it is. In all but pi's only what the user writes there is shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Agent {
@@ -50,6 +53,17 @@ impl Agent {
             Self::Antigravity => return matches!(rel, "gemini.md" | "agents.md" | "config/skills.json") || rel.starts_with("config/skills/") || rel.starts_with("antigravity-cli/skills/"),
         };
         if rest.is_empty() { files.contains(&first) } else { folders.contains(&first) }
+    }
+
+    /// The sign-in files in its folder.
+    fn sign_ins(self) -> &'static [&'static str] {
+        match self {
+            Self::Pi => &PI_FILES,
+            Self::Claude => &[".credentials.json", ".claude.json"],
+            Self::Codex => &["auth.json"],
+            Self::Antigravity => &[ANTIGRAVITY_SIGN_IN, "oauth_creds.json", "google_accounts.json"],
+            Self::Copilot => &["config.json", "providers.json", "mcp-config.json", "permissions-config.json", "session-store.db"],
+        }
     }
 }
 
@@ -110,6 +124,16 @@ pub struct Places {
     pub config: Option<String>,
     /// Deckhand's data folder.
     pub data: PathBuf,
+    /// The folders of the accounts the user added.
+    pub claude_accounts: Vec<PathBuf>,
+    pub codex_accounts: Vec<PathBuf>,
+    pub antigravity_accounts: Vec<PathBuf>,
+}
+
+/// What is in `folder` under a name that starts so, whatever it is.
+fn entries(folder: &Path, start: &str) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(start))).map(|entry| entry.path()).collect()
 }
 
 pub struct Guard {
@@ -137,16 +161,33 @@ impl Guard {
         }
         dirs.extend(folder(&places.config).map(|dir| (dir.join(".copilot"), Agent::Copilot)));
         dirs.push((user.join(".gemini"), Agent::Antigravity));
+        for (accounts, agent) in [(&places.claude_accounts, Agent::Claude), (&places.codex_accounts, Agent::Codex), (&places.antigravity_accounts, Agent::Antigravity)] {
+            dirs.extend(accounts.iter().filter(|dir| dir.is_absolute()).map(|dir| (dir.clone(), agent)));
+        }
+        // and those the core finds by itself, which hold a sign-in
+        let config = folder(&places.config).unwrap_or_else(|| user.join(".config"));
+        let profiles = places.data.join("antigravity/profiles");
+        let found = [
+            (&user, ".claude", Agent::Claude),
+            (&config, "claude", Agent::Claude),
+            (&user, ".gemini", Agent::Antigravity),
+            (&config, "gemini", Agent::Antigravity),
+            (&profiles, "", Agent::Antigravity),
+        ];
+        for (parent, start, agent) in found {
+            dirs.extend(entries(parent, start).into_iter().filter(|dir| agent.sign_ins().iter().any(|name| dir.join(name).is_file())).map(|dir| (dir, agent)));
+        }
 
         let both =
             |path: &Path| -> Vec<String> { [Some(path.to_path_buf()), path.canonicalize().ok()].into_iter().flatten().filter_map(|path| lower(&path)).filter(|path| !path.is_empty()).collect() };
-        let mut ids = HashSet::new();
-        for (dir, _) in &dirs {
-            for name in PI_FILES.iter().chain(&SIGN_INS).chain(&["config.json", "antigravity-acp/acp_token.json"]) {
-                ids.extend(std::fs::metadata(dir.join(name)).ok().and_then(|file| id_of(&file)));
-            }
+        let mut sign_ins: Vec<PathBuf> = dirs.iter().flat_map(|(dir, agent)| agent.sign_ins().iter().map(|name| dir.join(name))).collect();
+        sign_ins.push(user.join(".claude.json"));
+        sign_ins.extend(WEB_PUSH.map(|name| places.data.join(name)));
+        for (dir, _) in dirs.iter().filter(|(_, agent)| *agent == Agent::Pi) {
+            sign_ins.extend(entries(dir, "cursor-sdk").into_iter().filter(|file| file.extension().is_some_and(|end| end == "json")));
+            sign_ins.extend(entries(&dir.join("intercom"), ""));
         }
-        ids.extend(std::fs::metadata(user.join(".claude.json")).ok().and_then(|file| id_of(&file)));
+        let ids = sign_ins.iter().filter_map(|file| std::fs::metadata(file).ok().filter(Metadata::is_file).and_then(|file| id_of(&file))).collect();
         let user = both(&user);
         // (one that is the home folder, or above it, would hide everything)
         let homes = dirs.iter().flat_map(|(dir, agent)| both(dir).into_iter().map(|dir| Home { dir, agent: *agent })).filter(|home| !is_at_or_above(&home.dir, &user)).collect();
@@ -169,6 +210,12 @@ impl Guard {
         }
         let hidden_in = |home: &Home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel));
         self.homes.iter().any(hidden_in) || self.marked_above(dir).iter().any(hidden_in)
+    }
+
+    /// Whether nothing of the file at `path` may be shown: by that name, by the one a link of it leads to, or
+    /// as another name of a sign-in file. `path` has no dots in it.
+    pub fn withholds(&self, path: &Path) -> bool {
+        self.hides(path) || path.canonicalize().is_ok_and(|real| self.hides(&real)) || path.metadata().is_ok_and(|file| self.is_sign_in(&file))
     }
 
     /// Whether an open file is one of the sign-in files under another name.
@@ -194,7 +241,7 @@ impl Guard {
                 Some(Agent::Claude)
             } else if has(&["auth.json"]) && (has(&["config.toml", "version.json"]) || dir.join("sessions").is_dir()) {
                 Some(Agent::Codex)
-            } else if has(&["antigravity-acp/acp_token.json", "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity/installation_id"]) {
+            } else if has(&[ANTIGRAVITY_SIGN_IN, "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity/installation_id"]) {
                 Some(Agent::Antigravity)
             } else {
                 None
@@ -375,5 +422,66 @@ mod tests {
             assert!(!opens(name), "{name}");
         }
         assert!(guard.open(&project, &project.join("a.txt"), 3).is_none(), "larger than was asked for");
+    }
+
+    // As `credential_ids` (src/core/settings_files.odin) has them: each under another name, which says nothing.
+    #[cfg(unix)]
+    #[test]
+    fn every_sign_in_the_core_knows_is_known_under_any_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (home, project) = (root.join("me"), root.join("p"));
+        std::fs::create_dir_all(&project).unwrap();
+        let sign_ins = [
+            "data/web_push_vapid.json",
+            "data/web_push_subscriptions.json",
+            "data/antigravity/profiles/work/antigravity-acp/acp_token.json",
+            ".pi/agent/auth.json",
+            ".pi/agent/oauth.json",
+            ".pi/agent/mcp-auth.json",
+            ".pi/agent/models-store.json",
+            ".pi/agent/cursor-sdk-2.json",
+            ".pi/agent/intercom/anything",
+            ".claude.json",
+            ".claude/.credentials.json",
+            ".claude-work/.claude.json",
+            ".config/claude-home/.credentials.json",
+            ".codex/auth.json",
+            "codex-elsewhere/auth.json",
+            "claude-by-hand/.credentials.json",
+            "codex-by-hand/auth.json",
+            "antigravity-by-hand/antigravity-acp/acp_token.json",
+            ".gemini/antigravity-acp/acp_token.json",
+            ".gemini-work/antigravity-acp/acp_token.json",
+            ".copilot/config.json",
+            ".copilot/providers.json",
+            ".copilot/mcp-config.json",
+            ".copilot/permissions-config.json",
+            ".copilot/session-store.db",
+        ];
+        let others = [".pi/agent/settings.json", ".claude/settings.json", ".codex/config.toml", ".copilot/settings.json", "data/keys.json"];
+        for (n, file) in sign_ins.iter().chain(&others).enumerate() {
+            let file = home.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "made up").unwrap();
+            std::fs::hard_link(&file, project.join(format!("{n}.txt"))).unwrap();
+        }
+        let by_hand = |agent: &str| vec![home.join(format!("{agent}-by-hand"))];
+        let guard = Guard::new(&Places {
+            home: home.to_str().map(Into::into),
+            codex: home.join("codex-elsewhere").to_str().map(Into::into),
+            data: home.join("data"),
+            claude_accounts: by_hand("claude"),
+            codex_accounts: by_hand("codex"),
+            antigravity_accounts: by_hand("antigravity"),
+            ..Default::default()
+        });
+        for (n, file) in sign_ins.iter().chain(&others).enumerate() {
+            let link = project.join(format!("{n}.txt"));
+            let known = (guard.open(&project, &link, 100).is_none(), guard.withholds(&link), guard.hides(&home.join(file)));
+            let is = n < sign_ins.len();
+            assert_eq!(known, (is, is, is), "{file}");
+        }
+        assert!(!guard.withholds(&project.join("gone.txt")) && guard.withholds(&project.join(".env")));
     }
 }

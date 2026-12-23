@@ -291,7 +291,7 @@ fn files_dropped() -> MethodDescriptor {
     handler(
         "on_drop",
         "(paths: string[], copy: boolean, cx: Context) => void",
-        "Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: ⌥ was held.",
+        "Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.",
     )
 }
 
@@ -299,19 +299,19 @@ fn files_dropped() -> MethodDescriptor {
 fn takes_files(element: Stateful<Div>, handler: Option<Handler>, tint: Hsla, shows: impl Fn(&Window) -> bool + Clone + 'static) -> Stateful<Div> {
     let Some(handler) = handler else { return element };
     let outside = handler.clone();
-    let tell = |handler: &Handler, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut App| {
+    let tell = |handler: &Handler, paths: &[std::path::PathBuf], copy: bool, window: &mut Window, cx: &mut App| {
         // (the box the rows are in would hear of it too)
         cx.stop_propagation();
         let paths = paths.iter().map(|path| ComponentCallbackArgument::String(path.to_string_lossy().into_owned())).collect();
-        handler.call(&[ComponentCallbackArgument::Array(paths), ComponentCallbackArgument::Boolean(window.modifiers().alt)], window, cx);
+        handler.call(&[ComponentCallbackArgument::Array(paths), ComponentCallbackArgument::Boolean(copy)], window, cx);
     };
     let tinted = move |style: StyleRefinement, window: &Window| if shows(window) { style.bg(tint) } else { style };
     let same = tinted.clone();
     element
         .drag_over::<DraggedPaths>(move |style, _, window, _| tinted(style, window))
         .drag_over::<ExternalPaths>(move |style, _, window, _| same(style, window))
-        .on_drop(move |dragged: &DraggedPaths, window, cx| tell(&handler, dragged.paths(), window, cx))
-        .on_drop(move |dragged: &ExternalPaths, window, cx| tell(&outside, dragged.paths(), window, cx))
+        .on_drop(move |dragged: &DraggedPaths, window, cx| tell(&handler, dragged.paths(), window.modifiers().alt, window, cx))
+        .on_drop(move |dragged: &ExternalPaths, window, cx| tell(&outside, dragged.paths(), true, window, cx))
 }
 
 fn drop_tint(cx: &App) -> Hsla {

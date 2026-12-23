@@ -36,6 +36,23 @@ pub enum Recover {
     Discard,
 }
 
+/// How the recoverable text differs from the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    pub patch: Rc<str>,
+    /// Both texts are compared to their ends: the core gives no more than [`COMPARE_MAX`] of each.
+    pub whole: bool,
+}
+
+/// `DOC_COMPARE_MAX` (src/core/doc_service.odin): of a text to compare the core gives so much.
+pub const COMPARE_MAX: usize = 4 << 20;
+
+/// Whether `text` is all there is, as the core gave it to compare. (One cut within a character is up to
+/// three bytes shorter.)
+pub fn is_whole(text: &str) -> bool {
+    text.len() + 3 < COMPARE_MAX
+}
+
 pub struct Document {
     sync: Rc<RefCell<DocSync>>,
     sink: Rc<dyn DocSink>,
@@ -45,7 +62,7 @@ pub struct Document {
     same_as: Option<(Entity<Document>, [Subscription; 2])>,
     recoverable: Option<Recoverable>,
     /// How [`Self::recoverable`] differs from the file, while the user looks at that.
-    comparison: Option<Rc<str>>,
+    comparison: Option<Comparison>,
 }
 
 impl EventEmitter<SyncEvent> for Document {}
@@ -94,13 +111,13 @@ impl Document {
         self.recoverable.as_ref()
     }
 
-    pub fn comparison(&self) -> Option<&Rc<str>> {
+    pub fn comparison(&self) -> Option<&Comparison> {
         self.comparison.as_ref()
     }
 
-    /// `patch`: what the recoverable text changes in the file; None: the user has seen it.
-    pub fn set_comparison(&mut self, patch: Option<String>, cx: &mut Context<Self>) {
-        self.comparison = patch.filter(|_| self.recoverable.is_some()).map(Into::into);
+    /// What the recoverable text changes in the file; None: the user has seen it.
+    pub fn set_comparison(&mut self, comparison: Option<Comparison>, cx: &mut Context<Self>) {
+        self.comparison = comparison.filter(|_| self.recoverable.is_some());
         cx.notify();
     }
 
@@ -300,6 +317,12 @@ impl DocStore {
     pub fn paths(&self, cx: &App) -> Vec<String> {
         let core = self.rows.iter().filter(|_| !self.rows_old).map(|r| r.path.clone());
         core.chain(self.docs.iter().map(|d| d.read(cx).sync().path().to_owned())).collect()
+    }
+
+    /// The files with unsaved changes in any window, a browser's or one nobody has open now.
+    pub fn unsaved_anywhere(&self, cx: &App) -> Vec<String> {
+        let here = |id: u64| self.docs.iter().any(|d| d.read(cx).sync().live_id() == id);
+        self.unsaved.iter().cloned().chain(self.rows.iter().filter(|r| r.dirty && !here(r.id)).map(|r| r.path.clone())).collect()
     }
 
     /// Every open document with unsaved changes.

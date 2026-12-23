@@ -20,9 +20,9 @@ use deckhand_browser::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOp
 use deckhand_core_client::env::Env;
 use deckhand_editor::code_editor::{CodeEditorView, EditorEvent};
 use deckhand_editor::diff_view::{DiffHunk, DiffView, HunkAction, OpenFile};
-use deckhand_editor::doc_store::{DocStore, Document, Recover, Recoverable, StoreEvent};
+use deckhand_editor::doc_store::{Comparison, DocStore, Document, Recover, Recoverable, StoreEvent, is_whole};
 use deckhand_editor::doc_sync::{DocCommand, DocRow, DocSink, DocSync, OpEnd, SyncEvent};
-use deckhand_editor::git_marks::GitBase;
+use deckhand_editor::git_marks::{self, GitBase, GitMark};
 use deckhand_editor::image_view::ImageView;
 use deckhand_editor::markdown_view::{MarkdownEvent, MarkdownMode, MarkdownView};
 use deckhand_find::{Symbol, symbols};
@@ -52,6 +52,7 @@ use crate::TEST_HOOKS;
 use crate::closed_tabs::{self, Closed, ClosedTabs};
 use crate::git::{self, Half, Head};
 use crate::host::AtlasFolder;
+use crate::look;
 use crate::term_find::TermFind;
 use crate::travel::{Spot, Travel};
 
@@ -253,6 +254,15 @@ struct SettingsRow {
     dim_panes_off: bool,
     home_dir: String,
     folders: FoldersRow,
+    claude_accounts: Vec<AccountRow>,
+    codex_accounts: Vec<AccountRow>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AccountRow {
+    dir: PathBuf,
+    removed: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -459,8 +469,8 @@ struct Mounted {
     outline: Outline,
     outlining: Option<Task<()>>,
     symbols: Rc<[Symbol]>,
-    /// the text they are of
-    symbols_of: Rope,
+    /// the text they are of (`DocSync::text_id`); None: none was read yet
+    symbols_of: Option<u64>,
     reading: Option<Task<()>>,
     /// the symbol the caret is in, as those who follow them were told
     symbol_at: Option<usize>,
@@ -511,7 +521,8 @@ enum Waits {
 /// the preview starts at.
 #[derive(Default)]
 struct Outline {
-    of: Rope,
+    /// `DocSync::text_id`
+    of: Option<u64>,
     links: Vec<String>,
     headings: i64,
     blocks: Vec<i64>,
@@ -527,7 +538,6 @@ impl Outline {
             this.add(block, &named);
             this.blocks.push(block.span().map_or(1, |s| text.offset_to_point(s.start).row as i64 + 1));
         }
-        this.of = text;
         this
     }
 
@@ -914,7 +924,7 @@ pub struct Surfaces {
     /// the comparisons with recoverable text that are asked for, by the command's id
     recovering: HashMap<String, WeakEntity<Document>>,
     /// the comparisons with HEAD: the text each is of, and its reading of git, whose place the next one takes
-    heads: HashMap<u64, (Rope, Task<()>)>,
+    heads: HashMap<u64, (u64, Task<()>)>,
     /// what git has of the files in the editors
     bases: HashMap<u64, Base>,
     git_watch: Option<GitWatch>,
@@ -1428,7 +1438,7 @@ impl Surfaces {
         self.outline(tab_id, cx);
         self.read_symbols(tab_id, cx);
         let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
-        if self.heads.get(&tab_id).is_some_and(|(of, _)| of != doc.read(cx).sync().text()) {
+        if self.heads.get(&tab_id).is_some_and(|(of, _)| *of != doc.read(cx).sync().text_id()) {
             self.compare_with_head(tab_id, TYPING, cx);
         }
         let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
@@ -1575,8 +1585,8 @@ impl Surfaces {
     fn outline(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(file) = self.files.get_mut(&tab_id).filter(|f| matches!(f.view, FileView::Markdown(_))) else { return };
         let Some((doc, _)) = &file.doc else { return };
-        let text = doc.read(cx).sync().text().clone();
-        if text == file.outline.of {
+        let (text, id) = (doc.read(cx).sync().text().clone(), doc.read(cx).sync().text_id());
+        if file.outline.of == Some(id) {
             file.outlining = None;
             return;
         }
@@ -1585,7 +1595,7 @@ impl Surfaces {
             let outline = read.await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(file) = this.files.get_mut(&tab_id) {
-                    file.outline = outline;
+                    file.outline = Outline { of: Some(id), ..outline };
                     this.tell(tab_id, cx);
                 }
             });
@@ -1649,6 +1659,8 @@ impl Surfaces {
                     let Some(SettingsSection { settings }) = read(name, section) else { continue };
                     self.browsers.update(cx, |b, cx| b.set_agent_name(&settings.agent_name, cx));
                     self.dim_panes = !settings.dim_panes_off;
+                    let folders = |accounts: Vec<AccountRow>| accounts.into_iter().map(|a| (a.dir, a.removed)).collect();
+                    look::know_accounts(folders(settings.claude_accounts), folders(settings.codex_accounts));
                     self.atlas_folder = AtlasFolder { own: settings.folders.atlas, main: settings.home_dir };
                 }
                 "docs" => {
@@ -1859,17 +1871,19 @@ impl Surfaces {
     }
 
     fn compare_recovered(&mut self, doc: WeakEntity<Document>, result: &CommandResult, cx: &mut Context<Self>) {
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
+        #[derive(Deserialize)]
         struct Texts {
             text: String,
             disk: String,
         }
-        let Texts { text, disk } = result.data.as_ref().and_then(|data| serde_json::from_str(data.get()).ok()).unwrap_or_default();
-        let patch = cx.background_spawn(async move { TextDiff::from_lines(&disk, &text).unified_diff().to_string() });
+        let Some(Texts { text, disk }) = result.data.as_ref().and_then(|data| serde_json::from_str(data.get()).ok()) else {
+            return cx.emit(SurfacesEvent::Toast("The kept text could not be compared with the file".into()));
+        };
+        let whole = is_whole(&text) && is_whole(&disk);
+        let patch = cx.background_spawn(async move { TextDiff::configure().timeout(DIFF_TIME).diff_lines(&disk, &text).unified_diff().to_string() });
         cx.spawn(async move |_, cx| {
-            let patch = patch.await;
-            let _ = doc.update(cx, |d, cx| d.set_comparison(Some(patch), cx));
+            let patch = patch.await.into();
+            let _ = doc.update(cx, |d, cx| d.set_comparison(Some(Comparison { patch, whole }), cx));
         })
         .detach();
     }
@@ -1900,7 +1914,9 @@ impl Surfaces {
                 view.update(cx, |v, cx| v.set_mode(MarkdownMode::Source, window, cx));
             }
             // (a step from match to match in the bar's field goes on there)
-            if !(matches!(command, CodeCommand::FindNext | CodeCommand::FindPrevious) && code.read(cx).finding().is_some()) {
+            let shown = code.read(cx);
+            let bar = shown.comparison().map_or_else(|| shown.finding(), |diff| diff.read(cx).finding());
+            if !(matches!(command, CodeCommand::FindNext | CodeCommand::FindPrevious) && bar.is_some()) {
                 window.focus(&code.focus_handle(cx), cx);
             }
         }
@@ -2145,7 +2161,7 @@ impl Surfaces {
                     this.tell_place(tab_id, cx);
                 }
                 EditorEvent::Run(action) => cx.emit(SurfacesEvent::Run(action)),
-                EditorEvent::Index { was, now } => this.set_index(tab_id, was.clone(), now.clone(), cx),
+                EditorEvent::Stage { base, text, mark } => this.stage(tab_id, base.clone(), text.clone(), mark.clone(), cx),
             })
             .detach();
             let folder = Path::new(path).parent().unwrap_or(Path::new(""));
@@ -2158,7 +2174,7 @@ impl Surfaces {
         }
         self.files.insert(
             tab_id,
-            Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, symbols: Rc::new([]), symbols_of: Rope::default(), reading: None, symbol_at: None, told: None, unsaved },
+            Mounted { path: path.into(), view, doc, source: false, outline, outlining: None, symbols: Rc::new([]), symbols_of: None, reading: None, symbol_at: None, told: None, unsaved },
         );
         self.read_symbols(tab_id, cx);
         self.apply_goto(tab_id, cx);
@@ -2298,11 +2314,14 @@ impl Surfaces {
         }
     }
 
-    /// The user staged a change in the editor, or took one out: the file's text in the index is to be `now`.
-    fn set_index(&mut self, tab_id: u64, was: String, now: String, cx: &mut Context<Self>) {
+    /// The user staged a change in the editor, or took one out: of the index as it is by then.
+    fn stage(&mut self, tab_id: u64, base: Arc<GitBase>, text: Rope, mark: GitMark, cx: &mut Context<Self>) {
         let Some(Mounted { path, .. }) = self.files.get(&tab_id) else { return };
         let file = PathBuf::from(path);
-        let done = cx.background_spawn(async move { git::set_index(&file, &was, &now) });
+        let done = cx.background_spawn(async move {
+            let made = |index: &str| git_marks::stage(&GitBase { head: base.head.clone(), index: Some(index.to_owned()) }, &text.to_string(), &mark);
+            git::stage(&file, &base.head, |index| made(index).map_err(Into::into))
+        });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             let _ = this.update(cx, |this, cx| {
@@ -2319,7 +2338,7 @@ impl Surfaces {
     fn compare_with_head(&mut self, tab_id: u64, after: Duration, cx: &mut Context<Self>) {
         let Some(Mounted { path, view: FileView::Compare(view, _), doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
         let (view, path, text) = (view.downgrade(), path.clone(), doc.read(cx).sync().text().clone());
-        let (of, file) = (text.clone(), PathBuf::from(&path));
+        let (of, file) = (doc.read(cx).sync().text_id(), PathBuf::from(&path));
         let wait = cx.background_executor().timer(after);
         let read = cx.background_spawn(async move {
             wait.await;
@@ -2360,13 +2379,27 @@ impl Surfaces {
         let this = cx.weak_entity();
         cx.defer(move |cx| drop(this.update(cx, |this, _| this.comparing.remove(&tab_id))));
         let (view, path, text) = (view.downgrade(), path.clone(), doc.read(cx).sync().text().clone());
-        let patch = cx.background_spawn(async move { changes_between(&base, &text.to_string()) });
+        let whole = is_whole(&base);
+        let patch = cx.background_spawn(async move {
+            let mut text = text.to_string();
+            if !whole {
+                // (what is behind it here would look new)
+                text.truncate(text.floor_char_boundary(base.len()));
+            }
+            changes_between(&base, &text)
+        });
         cx.spawn(async move |_, cx| {
             let patch = patch.await;
-            let _ = view.update(cx, |v, cx| v.set_patch_for_path(&path, &patch, cx));
+            let _ = view.update(cx, |v, cx| match (&*patch, whole) {
+                ("", false) => v.set_message(&path, "No difference in the first 4 MB. What comes after them was not compared.", cx),
+                (patch, _) => v.set_patch_for_path(&path, patch, cx),
+            });
         })
         .detach();
-        self.diff_notes.remove(&tab_id);
+        match whole {
+            true => self.diff_notes.remove(&tab_id),
+            false => self.diff_notes.insert(tab_id, "Only the first 4 MB are compared: there may be more changes after them".into()),
+        };
         cx.notify();
     }
 
@@ -2523,13 +2556,13 @@ impl Surfaces {
     fn next_hunk_wish(&mut self, cx: &mut Context<Self>) {
         let Some(wish) = self.hunks.waiting.front().filter(|_| !self.hunks.busy).cloned() else { return };
         self.hunks.busy = true;
-        let unsaved = self.docs.read(cx).unsaved().to_vec();
+        let unsaved = self.docs.read(cx).unsaved_anywhere(cx);
         let HunkWish { root, path, verb, hunk, .. } = wish.clone();
         let found = cx.background_spawn(async move {
             if verb == HunkVerb::Discard {
                 let file = root.join(&path).canonicalize().map_err(|why| why.to_string())?;
                 if unsaved.iter().any(|open| Path::new(open).canonicalize().is_ok_and(|open| open == file)) {
-                    return Err("This file is open with unsaved text: save it first".to_owned());
+                    return Err("This file has unsaved text: save it first".to_owned());
                 }
             }
             let (half, start) = if verb == HunkVerb::Unstage { (Half::Staged, hunk.old_start) } else { (Half::Unstaged, hunk.new_start) };
@@ -2694,6 +2727,7 @@ impl Surfaces {
         self.changes.remove(&tab_id);
         self.app_events.remove(&tab_id);
         self.goto.remove(&tab_id);
+        self.symbols_for.retain(|(tab, _)| *tab != tab_id); // (which ends what they wait for)
         self.link_menu.take_if(|(tab, ..)| *tab == tab_id);
         self.visible.remove(&tab_id);
         self.apps.update(cx, |a, cx| a.close(tab_id, cx));
@@ -2813,15 +2847,20 @@ impl Surfaces {
         let Some(file) = self.files.get_mut(&tab_id).filter(|f| f.reading.is_none() && matches!(f.view, FileView::Editor(_) | FileView::Markdown(_))) else { return };
         let Some((doc, _)) = &file.doc else { return };
         let (doc, path) = (doc.clone(), file.path.clone());
-        if !doc.read(cx).sync().is_open() || *doc.read(cx).sync().text() == file.symbols_of {
+        let sync = doc.read(cx).sync();
+        if sync.refused().is_some() && file.symbols_of.is_none() {
+            file.symbols_of = Some(sync.text_id()); // it has none to show
+            return self.tell_symbols(tab_id, cx);
+        }
+        if !sync.is_open() || file.symbols_of == Some(sync.text_id()) {
             return;
         }
         // (the first at once: the user may be looking for one)
-        let wait = cx.background_executor().timer(if file.symbols_of.len() == 0 { Duration::ZERO } else { READS });
+        let wait = cx.background_executor().timer(if file.symbols_of.is_none() { Duration::ZERO } else { READS });
         file.reading = Some(cx.spawn(async move |this, cx| {
             wait.await;
-            let text = doc.read_with(cx, |doc, _| doc.sync().text().clone());
-            let (of, read) = (text.clone(), cx.background_spawn(async move { symbols(&path, &text.to_string()) }));
+            let (text, of) = doc.read_with(cx, |doc, _| (doc.sync().text().clone(), doc.sync().text_id()));
+            let (of, read) = (Some(of), cx.background_spawn(async move { symbols(&path, &text.to_string()) }));
             let found: Rc<[Symbol]> = read.await.into();
             let _ = this.update(cx, |this, cx| {
                 let Some(file) = this.files.get_mut(&tab_id) else { return };
@@ -2877,8 +2916,18 @@ impl Surfaces {
     /// them the caret is in. 0: the tab on screen.
     pub fn follow_symbols(&mut self, tab_id: u64, to: Finds, cx: &App) {
         let tab_id = if tab_id == 0 { self.active_tab() } else { tab_id };
+        let has_text = match self.files.get(&tab_id) {
+            Some(file) => matches!(file.view, FileView::Editor(_) | FileView::Markdown(_)),
+            // (it is not on screen yet)
+            None => self.state.local().any(|(_, t)| t.id == tab_id && matches!(t.surface(), SurfaceKind::Editor | SurfaceKind::Markdown)),
+        };
+        if !has_text {
+            to.try_send(json!({ "symbols": [], "at": null }).to_string()).ok();
+            return; // and nothing more comes
+        }
         self.symbols_for.push((tab_id, to));
-        if self.files.get(&tab_id).is_some_and(|f| f.reading.is_none()) {
+        // (while a file opens, or is read again, what is known is not of the text there is)
+        if self.files.get(&tab_id).is_some_and(|f| f.reading.is_none() && f.symbols_of.is_some()) {
             self.tell_symbols(tab_id, cx);
         }
     }
@@ -2940,6 +2989,7 @@ pub mod tests {
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
+    use deckhand_editor::doc_store::COMPARE_MAX;
     use deckhand_editor::ops::Op;
     use deckhand_wire::Kind;
     use deckhand_wire::doc::DocOp;
@@ -3514,7 +3564,7 @@ pub mod tests {
         desk.hear(json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": [], "docs_recoverable": kept}}}));
         assert_eq!(desk.with(|s, _, cx| s.recoverable(cx)), [("/p/a.rs".to_string(), false), ("/p/gone.rs".to_string(), true)]);
         let doc = desk.doc("/p/a.rs");
-        let shown = |desk: &mut Desk| desk.cx.read_entity(&doc, |d, _| d.comparison().map(|patch| patch.to_string()));
+        let shown = |desk: &mut Desk| desk.cx.read_entity(&doc, |d, _| d.comparison().map(|c| c.patch.to_string()));
         let ask = |desk: &mut Desk, what: Recover, action: &str, answer: Value| {
             desk.cx.update(|cx| doc.update(cx, |_, cx| cx.emit(what)));
             desk.cx.run_until_parked();
@@ -3527,6 +3577,13 @@ pub mod tests {
         assert_eq!((shown(&mut desk), desk.toasts.borrow().len()), (None, 1));
         ask(&mut desk, Recover::Compare, "compare", json!({"ok": true, "data": {"text": "one\nnew\n", "disk": "one\n", "diverged": false, "missing": false}}));
         assert!(shown(&mut desk).unwrap().contains("\n+new"), "what the kept text adds to the file");
+        // the core gives the start of a long text: that is not said to be all of it
+        let whole = |desk: &mut Desk| desk.cx.read_entity(&doc, |d, _| d.comparison().unwrap().whole);
+        assert!(whole(&mut desk));
+        for cut in ["a".repeat(COMPARE_MAX), format!("{}\u{fffd}", "a".repeat(COMPARE_MAX - 5))] {
+            ask(&mut desk, Recover::Compare, "compare", json!({"ok": true, "data": {"text": cut, "disk": cut}}));
+            assert_eq!((shown(&mut desk).as_deref(), whole(&mut desk)), (Some(""), false));
+        }
         ask(&mut desk, Recover::Restore, "restore", json!({"ok": true}));
         desk.hear(json!({"type": "state.delta", "version": 3, "sections": {"docs": {"docs": [], "docs_recoverable": []}}}));
         assert_eq!(shown(&mut desk), None);
@@ -4163,6 +4220,13 @@ pub mod tests {
         let changed = |desk: &mut Desk| desk.cx.read_entity(&view, |v, _| v.hunks().iter().map(|h| h.patch.clone()).collect::<String>());
         assert!(changed(&mut desk).contains("-2\n+two\n"), "{}", changed(&mut desk));
 
+        // a file so long that the core gives its start alone
+        desk.hear(json!({"type": "tab_host.call", "id": "h", "tab_id": 8, "caller": {"kind": "ui"}, "command": {"diff_file": {"tab_id": 6, "against": "disk"}}}));
+        let asked = desk.commands().remove(0);
+        desk.answer(&asked, json!({"ok": true, "data": {"against": "disk", "text": "x".repeat(COMPARE_MAX)}}));
+        desk.cx.run_until_parked();
+        assert!(desk.with(|s, _, _| s.diff_note(8).map(str::to_owned)).unwrap().contains("first 4 MB"));
+
         // the bar's button, in the file's own tab
         let doc = desk.with(|s, _, cx| s.docs.read(cx).get("/p/a.rs", cx).unwrap());
         desk.cx.update(|cx| doc.update(cx, |d, cx| d.act(cx, |s| s.compare("disk"))));
@@ -4246,6 +4310,16 @@ pub mod tests {
             assert_eq!(marks(&mut desk), [(0..1, false), (3..4, staged)]);
             assert_eq!(repo.git(&["show", ":a.rs"]), index);
         }
+        // both, one right after the other: neither is lost
+        desk.with(|_, _, cx| {
+            view.update(cx, |v, cx| {
+                v.stage_change(cx);
+                v.go_to(1, 1, cx);
+                v.stage_change(cx);
+            })
+        });
+        assert_eq!(marks(&mut desk), [(0..1, true), (3..4, true)]);
+        assert_eq!(repo.git(&["show", ":a.rs"]), text);
         assert!(desk.toasts.borrow().is_empty());
 
         // a commit made elsewhere: what is on screen follows, and the rest once it is
@@ -4263,13 +4337,15 @@ pub mod tests {
         desk.with(|s, _, cx| s.set_visible(6, true, cx));
         assert_eq!(marks(&mut desk), []);
 
-        // the change went between the look and the press: nothing is staged, and the user is told
+        // the lines went from the index between the look and the press: nothing is staged, and the user is told
         repo.write("a.rs", "x\n");
         repo.git(&["add", "-A"]);
-        desk.with(|s, _, cx| s.set_index(6, text.into(), "y\n".into(), cx));
+        let base = GitBase { head: text.into(), index: Some(text.into()) };
+        let mark = git_marks::git_marks(&base, "1\ntwo\nthree\nfour\n").remove(0);
+        desk.with(|s, _, cx| s.stage(6, Arc::new(base), "1\ntwo\nthree\nfour\n".into(), mark, cx));
         desk.cx.run_until_parked();
         assert_eq!(repo.git(&["show", ":a.rs"]), "x\n");
-        assert!(desk.toasts.borrow()[0].contains("try again"));
+        assert!(desk.toasts.borrow()[0].contains("else is staged"));
         desk.with(|s, _, cx| s.close_tab(6, cx));
         assert!(desk.with(|s, _, _| s.bases.is_empty()));
     }
@@ -4483,8 +4559,7 @@ pub mod tests {
         assert!(desk.commands().iter().all(|c| c["command"]["type"] != "changes_stage_hunk"), "git is still at it");
         // (as the core does it)
         let whole = std::fs::read_to_string(repo.path("a.rs")).unwrap();
-        let index = |repo: &crate::git::tests::Repo| crate::git::index(&repo.path("a.rs")).unwrap();
-        crate::git::set_index(&repo.path("a.rs"), &index(&repo), &whole.replace("TWO", "two")).unwrap();
+        repo.stage("a.rs", &whole.replace("TWO", "two"));
         answer(&mut desk, &sent[0], "finished", json!({"ok": true}));
         let sent = hunk_commands(&mut desk, true);
         assert!(sent.len() == 1 && sent[0]["command"]["hunk"].as_str().unwrap().starts_with("@@ -20,4 +20,4 @@"), "{sent:?}");
@@ -4527,9 +4602,17 @@ pub mod tests {
         };
         assert_eq!(press(&mut desk), was, "it asks");
         assert_eq!(press(&mut desk), was.replace("ONE\nmore", "one"));
-        // one that is typed in keeps its file as it is
+        // one that is typed in keeps its file as it is: in a browser, or in a document nobody shows
         std::fs::write(&file, &was).unwrap();
         let path = file.to_str().unwrap().to_owned();
+        let docs = |dirty: bool, tabs: Value| json!({"type": "state.delta", "version": 2, "sections": {"docs": {"docs": [{"id": 70, "path": path, "tabs": tabs, "dirty": dirty}]}}});
+        for tabs in [json!([5]), json!([])] {
+            desk.hear(docs(true, tabs));
+            tell_changes(&mut desk, &repo, false, json!({"diff_notice": "again"}));
+            assert_eq!((press(&mut desk), press(&mut desk)), (was.clone(), was.clone()));
+            assert!(desk.toasts.borrow_mut().pop().unwrap().contains("unsaved text"));
+        }
+        desk.hear(docs(false, json!([])));
         desk.state(json!([{"id": 9, "kind": {"changes_tab": {"root": repo.path("")}}}, {"id": 1, "kind": {"editor_tab": {"path": path}}}]));
         desk.with(|s, window, cx| drop(s.mount_editor(&path, 1, window, cx)));
         desk.serve();
@@ -4680,6 +4763,49 @@ pub mod tests {
         desk.cx.advance_clock(READS);
         desk.serve();
         assert!(desk.with(|s, _, _| s.symbols_for.is_empty()), "nobody waits any more");
+    }
+
+    /// Who asks takes the first answer: it is the file's, however early they ask, and there is always one.
+    #[test]
+    fn the_first_word_on_a_files_symbols_is_its_own() {
+        let mut desk = Desk::new();
+        let tabs = json!([markdown(11, "/p/notes.md"), file(12, "/p/empty.txt", "file"), file(13, "/p/pic.png", "file"), file(14, "/p/gone.txt", "file")]);
+        desk.state(tabs);
+        desk.texts.insert(90, Text { path: "/p/empty.txt".into(), rev: 1, saved: 1, text: Rope::default(), disk: Rope::default(), readonly: false });
+        let ask = |desk: &mut Desk, tab: u64| {
+            let (to, told) = async_channel::unbounded();
+            desk.with(|s, _, cx| s.follow_symbols(tab, to, cx));
+            told
+        };
+        // what is told, and whether more may come
+        let said = |told: &async_channel::Receiver<String>| {
+            let all: Vec<Value> = std::iter::from_fn(|| told.try_recv().ok()).map(|text| serde_json::from_str(&text).unwrap()).collect();
+            (all.iter().map(|one| one["symbols"].as_array().unwrap().len()).collect::<Vec<_>>(), !told.is_closed())
+        };
+        for (tab, count) in [(11, 2), (12, 0)] {
+            let before = ask(&mut desk, tab); // the tab is not on screen yet
+            desk.with(|s, window, cx| drop(s.mount(tab, window, cx)));
+            let opening = ask(&mut desk, tab);
+            assert_eq!([said(&before), said(&opening)], [(vec![], true), (vec![], true)], "{tab}: its text is on its way");
+            desk.serve();
+            desk.serve();
+            assert_eq!([said(&before), said(&opening)], [(vec![count], true), (vec![count], true)], "{tab}");
+            assert_eq!(said(&ask(&mut desk, tab)), (vec![count], true), "{tab}: it is known");
+        }
+        // no text, no such tab: an answer, and the last one
+        desk.with(|s, window, cx| drop(s.mount(13, window, cx)));
+        assert_eq!([13, 99].map(|tab| said(&ask(&mut desk, tab))), [(vec![0], false), (vec![0], false)]);
+        // one the core does not open, and one that closes while it is asked about
+        let gone = ask(&mut desk, 14);
+        desk.with(|s, window, cx| drop(s.mount(14, window, cx)));
+        let open = desk.commands().into_iter().find(|asked| asked["command"]["type"] == "doc_open" || asked["type"] == "doc_open").unwrap();
+        desk.answer(&open, json!({"ok": false, "error": "is a folder"}));
+        desk.cx.run_until_parked();
+        assert_eq!(said(&gone), (vec![0], true));
+        let waits = ask(&mut desk, 11);
+        said(&waits);
+        desk.state(json!([]));
+        assert_eq!(said(&waits), (vec![], false));
     }
 
     #[test]

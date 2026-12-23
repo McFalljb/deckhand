@@ -785,7 +785,7 @@ mod tests {
                         let view = cx.new(|cx| CodeEditorView::new(doc, window, cx));
                         (AnyView::from(view.clone()), view.focus_handle(cx))
                     } else {
-                        let state = CodeEditor::state("", "a (b)", false, window, cx);
+                        let state = CodeEditor::state("", "a (b)", Some(false), window, cx);
                         (AnyView::from(cx.new(|_| Own(state.clone()))), state.focus_handle(cx))
                     };
                     cx.set_global(Caret(focus));

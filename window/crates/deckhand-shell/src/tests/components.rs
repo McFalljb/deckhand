@@ -549,7 +549,7 @@ fn a_palette_that_closes_draws_its_panel_again() {
 #[test]
 fn a_code_editor_keeps_its_text_language_and_wrap() {
     let page = panel(
-        "this.code = ui.CodeEditorState.new('toml', 'Nothing yet', 'a = 1'); this.plain = ui.CodeEditorState.new('', '', 'x', false); this.shipped = ui.CodeEditorState.new(); this.heard = 0;
+        "this.code = ui.CodeEditorState.new('toml', 'Nothing yet', 'a = 1', true); this.plain = ui.CodeEditorState.new('', '', 'x', false); this.shipped = ui.CodeEditorState.new(); this.heard = 0;
         this.code.on('change', (_, cx) => { this.heard += 1; cx.notify(); });
         watch((s) => s.ui.step, (was, now) => { if (was === now) return true;
             if (now === 1) { this.code.set_value('b = 2'); this.code.set_soft_wrap(false); this.code.set_language('markdown'); }

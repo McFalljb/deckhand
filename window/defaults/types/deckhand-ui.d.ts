@@ -55,7 +55,7 @@ declare module "deckhand-ui" {
    */
   export const TextAreaState: { (placeholder?: string, value?: string): TextAreaState; new: (placeholder?: string, value?: string) => TextAreaState };
   /**
-   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for ""; it wraps unless `wrap` is false.
+   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for "". It looks as Settings has the editors (`ui.editor`); `wrap` says whether long lines wrap whatever is set there.
    */
   export interface CodeEditorState { readonly __gpuiComponentState: unique symbol;
     value(): string;
@@ -69,7 +69,7 @@ declare module "deckhand-ui" {
     /** Releases the state and its subscriptions now rather than with the application. Returns `false` when it was already released; a method called afterwards throws. Not allowed during render. */
     release(): boolean }
   /**
-   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for ""; it wraps unless `wrap` is false.
+   * The text of a `CodeEditor`, and how it is shown: `CodeEditorState.new("toml", "Placeholder", "a = 1")`. Markdown when no language is said, plain text for "". It looks as Settings has the editors (`ui.editor`); `wrap` says whether long lines wrap whatever is set there.
    */
   export const CodeEditorState: { (language?: string, placeholder?: string, value?: string, wrap?: boolean): CodeEditorState; new: (language?: string, placeholder?: string, value?: string, wrap?: boolean) => CodeEditorState };
   /**

@@ -9,6 +9,7 @@
 
 pub mod edits;
 pub mod language;
+pub mod settings;
 pub mod syntax;
 
 use gpui_kit::{
@@ -206,6 +207,7 @@ pub(crate) fn command_at(event: &KeystrokeEvent, cx: &App) -> Option<CodeCommand
 
 pub(crate) fn init(cx: &mut App) {
     language::init(cx);
+    cx.set_global(settings::EditorSettings::default());
     let binding = |key: &str, command: CodeCommand| {
         let native = if cfg!(target_os = "macos") { key.to_owned() } else { key.replace("cmd-", "ctrl-") };
         KeyBinding::load(&native, Box::new(RunCode(command)), None, false, None, cx).expect("a fixed key")

@@ -1,7 +1,8 @@
 # A browser tab, end to end (tests/scripts/browser.sh; docs/BROWSER.md §6 step 1): Chromium loads
 # a page into a tab, the window draws it, and the user's click, typing and wheel reach it. The page
 # (tests/web/browser.html) says what reached it in its title. Points are the window's, 1440x900.
-# browser.sh reads the swatch's colour in the two pictures: red, and green after the click.
+# browser.sh reads the swatch's colour in the pictures: red in one of the first three, and green after
+# the click.
 wait 1500
 assert_state open_sessions.# 1
 pi_command {"type":"browser_open","url":"deckhand-test://web/browser.html"}
@@ -10,8 +11,13 @@ assert_finished ok true
 assert_state open_sessions.0.tabs.1.kind browser
 command {"type":"focus_tab","tab_id":$last}
 waitstate 5000 open_sessions.0.tabs.1.title ready c=0 v= y=0
+# (nothing touches the window until then: the page comes on its own, sooner or later as the Mac is)
 wait 500
-shot browser/before
+shot browser/before-1
+wait 1500
+shot browser/before-2
+wait 3000
+shot browser/before-3
 # the button: the page changes
 click 420 196
 waitstate 5000 open_sessions.0.tabs.1.title ready c=1 v= y=0

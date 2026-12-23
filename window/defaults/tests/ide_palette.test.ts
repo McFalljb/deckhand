@@ -981,7 +981,10 @@ describe("the branch, and the other side", () => {
     await refused({ kind: "in_the_way", why: "", files: ["src/a.rs", "b.md"] });
     expect(words(told())).toEqual(expect.arrayContaining(["src/a.rs", "b.md"]));
     await refused({ kind: "failed", why: "no such thing", said: "fatal: no such thing\nmore" });
-    expect(words(told())).toEqual(["no such thing", "fatal: no such thing", "more"]);
+    expect(words(told()).filter((text: string) => text.includes("no such thing"))).toEqual(["fatal: no such thing"]);
+    sent.length = 0;
+    last(told(), "on_submit")(cx);
+    expect(of("new_shell_tab")).toHaveLength(1);
   });
 
   test("the branches are in the menu of the one it is on", async () => {

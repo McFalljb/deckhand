@@ -2,6 +2,7 @@
 
 pub mod credentials;
 pub mod json_file;
+pub mod package;
 pub mod parsers;
 pub mod read;
 pub mod save;
@@ -9,4 +10,5 @@ pub mod sealed;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 pub mod transcript;
+pub mod tree;
 pub mod write;

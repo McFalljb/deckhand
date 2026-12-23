@@ -130,7 +130,11 @@ fn a_toml_text_with_a_nul_is_refused_wherever_it_is() {
     for text in ["a = \"\\u0000\"", "a = [\"\\U00000000\"]", "a = { b = \"\\u0000\" }", "[a]\nb = \"\\u0000\"", "[[a]]\nb = \"\\u0000\"", "\"\\u0000\" = 1"] {
         assert!(toml::parse(text).is_err(), "{text}");
     }
-    assert!(toml::parse("a = \"\\q\"").is_err());
+    let good = toml::parse("[mod]\nid = 'hello_mod'\nname = \"Hello \\u004D\"\napi = 1\ncapabilities = ['display',]\n").unwrap();
+    assert_eq!((good["mod"]["name"].as_str(), good["mod"]["capabilities"][0].as_str()), (Some("Hello M"), Some("display")));
+    for text in ["a = \"\\q\"", "id = \"hello\" extra\napi = 1\n"] {
+        assert!(toml::parse(text).is_err(), "{text}");
+    }
 }
 
 #[test]
@@ -199,6 +203,16 @@ fn a_loosely_read_file_gives_its_first_keys() {
     assert_eq!(read("name = \"a\"\r\nmodel = gpt-5 # c\nlist = [\n 'b',\n]\n[x]\nafter ="), wanted(&[("name", "\"a\""), ("model", "\"gpt-5\""), ("list", "[\n 'b',\n]")]));
     assert_eq!(read("tools = [\n  \"bash\"\nsandbox_mode = \"read-only\"\n"), None);
     assert_eq!(read("a = \"\\q\""), None);
+
+    // a helper agent of Codex's as v1 read it: with a mark, a NUL, all three ends of a line, a value without quotes,
+    // a text over several lines, and nonsense after the first table
+    let agent = "\u{feff}name = \"reviewer\"\r\ndescription = 'Checks diffs'\rmodel = \"gpt-5\" # inline comment\0\nsandbox_mode = read-only # bare value\ndeveloper_instructions = \"\"\"\r\nFollow \\\r\n  the rules \"strictly\" \"\"\"\"\r\n[features]\nname = \"must_not_override\"\nbroken = \"unclosed\n";
+    let values: Vec<_> = toml::root_values(agent).unwrap().into_iter().map(|(key, value)| (key, value.as_str().unwrap().to_owned())).collect();
+    let wanted = [("name", "reviewer"), ("description", "Checks diffs"), ("model", "gpt-5"), ("sandbox_mode", "read-only"), ("developer_instructions", "Follow the rules \"strictly\" \"")];
+    assert_eq!(values, wanted.map(|(key, value)| (key.to_owned(), value.to_owned())));
+    for broken in ["name = \"ok\"\ndescription = \"unclosed\n", "name = \"ok\" junk\n"] {
+        assert_eq!(read(broken), None, "{broken}");
+    }
 }
 
 fn meaning(line: &str) -> Vec<String> {

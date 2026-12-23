@@ -354,7 +354,8 @@ fn nothing_in_a_submodule_is_run() {
         assert!(patch.contains(&format!("-Subproject commit {before}+Subproject commit {after}")), "{patch}");
     }
     run_all(&place, &repository);
-    place.run(&repository, Command::Status, &[], "");
+    let long = place.run(&repository, Command::Status, &[], "");
+    assert!(long.contains("modified:   sub") && !long.contains("* sub"), "{long}");
     place.run(&repository, Command::UpdateIndex, &["--add", "--remove", "-z", "--stdin"], "sub\0");
     place.run(&repository, Command::Restore, &["--source=HEAD", "--staged", "--worktree", "--", "sub"], "");
     assert!(!place.was_caught());
@@ -365,7 +366,7 @@ fn nothing_in_a_submodule_is_run() {
 #[test]
 fn a_submodule_is_a_repository_of_its_own() {
     let place = Place::new();
-    for name in ["inner", "r"] {
+    for name in ["inner", "r", "other"] {
         place.repository(name);
     }
     let submodules = |repository: &Repository| place.git(&[]).submodules(repository, &GO).unwrap();
@@ -376,8 +377,11 @@ fn a_submodule_is_a_repository_of_its_own() {
     assert!(place.plain("r", &["clone", "-q", "../inner", "two"]) && place.plain("r", &["submodule", "add", "-q", "../inner", "two"]));
     assert!(place.plain("r", &["submodule", "add", "-q", "../inner", "three"]) && place.plain("r", &["submodule", "-q", "deinit", "-f", "three"]));
     let settings = fs::read_to_string(place.at("r/.gitmodules")).unwrap();
-    let more = "[submodule \"no\"]\n\tpath = a\n[submodule \"../../x\"]\n\tpath = lib/one\n[submodule \"out\"]\n\tpath = ../inner\n";
-    place.write("r/.gitmodules", &format!("{settings}{more}"));
+    // what a guest could write there: a way out, a name for nothing, another one's name, and a folder that is no submodule
+    assert!(place.plain("r", &["clone", "-q", "../inner", "four"]));
+    let more = |all: &[(&str, &str)]| all.iter().map(|(name, path)| format!("[submodule \"{name}\"]\n\tpath = {path}\n")).collect::<String>();
+    let (before, after) = (more(&[("../../../other/.git", "lib/one"), ("none", "lib/one")]), more(&[("three", "lib/one"), ("four", "four"), ("a", "a"), ("out", "../inner")]));
+    place.write("r/.gitmodules", &format!("{before}{settings}{after}"));
     let found = submodules(&main);
     let seen: Vec<_> = found.iter().map(|sub| (sub.path.to_str().unwrap(), sub.repository.work_tree(), sub.repository.git_dir())).collect();
     assert_eq!(seen, [("lib/one", &*place.at("r/lib/one"), &*place.at("r/.git/modules/a name")), ("two", &*place.at("r/two"), &*place.at("r/two/.git"))]);
@@ -389,7 +393,6 @@ fn a_submodule_is_a_repository_of_its_own() {
     assert!(place.run_with(&guests, &found[0].repository, Command::Status, STATUS, "").is_ok());
     assert!(matches!(place.run_with(&guests, &found[1].repository, Command::Status, STATUS, ""), Err(GitError::Guest(_))));
     // where its own file points to doesn't matter
-    place.repository("other");
     place.write("r/lib/one/.git", &format!("gitdir: {}\n", place.at("other/.git").display()));
     assert_eq!(submodules(&main), found);
     // and a folder that is a link isn't one

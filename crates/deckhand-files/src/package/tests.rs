@@ -1,5 +1,5 @@
 use super::*;
-use std::fs;
+use std::{fs, os::unix::fs::PermissionsExt};
 
 /// A package with these files, as it is on a disk that tells `UI` from `ui`.
 fn package(files: &[(&str, &str)]) -> Package {
@@ -29,6 +29,22 @@ fn a_copy_that_does_not_come_out_as_approved_is_none() {
         assert!(matches!(make_copy_with(folder.path(), "p", &package, change), Err(CopyError::Differs)));
         assert_eq!(fs::read_dir(folder.path().join("p")).unwrap().count(), 0);
     }
+}
+
+#[test]
+fn a_copy_that_the_disk_may_not_have_is_made_again() {
+    if rustix::process::geteuid().is_root() {
+        return; // it can open any folder
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let (package, parent) = (package(&[("a", "a")]), folder.path().join("p"));
+    let mode = |mode| fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).unwrap();
+    // it can't be opened any more, to wait for it
+    assert!(matches!(make_copy_with(folder.path(), "p", &package, &|_| mode(0o300)), Err(CopyError::Io(_))));
+    mode(0o700);
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    make_copy(folder.path(), "p", &package).unwrap();
+    keep_copies(folder.path(), "p", &[]).unwrap();
 }
 
 /// On a Mac's usual disk there is no copy, elsewhere it is the right one.

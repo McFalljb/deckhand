@@ -73,8 +73,10 @@ fn another_users_repository_is_used_only_if_the_users_settings_name_it() {
     settings("", &safe(&[&at("alias/r").display().to_string()]));
     assert!(git.find_as(other, &at("home/x/r"), &GO).is_ok());
 
-    // it can't vouch for itself
+    // its `.git` file can be another user's by itself
     settings("", "");
+    assert!(matches!(look_at(&at("home/x/w"), Some(other)), Err(GitError::NotOurs(path)) if path == at("home/x/w/.git")));
+    // it can't vouch for itself
     plain(&["-C", "home/x/r", "config", "safe.directory", "*"]);
     assert!(!is_used("home/x/r"));
     // settings that can't be read allow nothing

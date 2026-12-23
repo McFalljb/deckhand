@@ -344,7 +344,7 @@ impl Git<'_> {
             settings => settings.map_err(|_| GitError::Malformed(file.clone()))?.bytes,
         };
         let is_inside = |path: &Path| path.components().all(|part| matches!(part, Component::Normal(_))) && !path.as_os_str().is_empty();
-        let output = self.config(&["--file", "-", "--get-regexp", r"^submodule\..*\.path$"], &settings, stop)?;
+        let output = self.config(&repository.work_tree, &["--file", "-", "--get-regexp", r"^submodule\..*\.path$"], &settings, stop)?;
         if output.code > 1 {
             return Err(GitError::Malformed(file));
         }
@@ -392,23 +392,23 @@ impl Git<'_> {
     /// Whether `safe.directory` names a checkout, by git's own rules. Git doesn't ask it when it is told where the
     /// repository is. Only the settings of the user and the machine count: a repository can't vouch for itself.
     fn is_safe(&self, work_tree: &Path, stop: &AtomicBool) -> Result<bool, GitError> {
-        let output = self.config(&["--show-scope", "--type=path", "--get-all", "safe.directory"], b"", stop)?;
+        let output = self.config(work_tree, &["--type=path", "--get-all", "safe.directory"], b"", stop)?;
         // (none, or settings that can't be read)
         if output.code != 0 {
             return Ok(false);
         }
         let mut is_safe = false;
-        let fields: Vec<_> = output.bytes.split(|byte| *byte == 0).collect();
-        for entry in fields.chunks_exact(2).filter(|entry| matches!(entry[0], b"system" | b"global")) {
-            let path = |bytes| Path::new(OsStr::from_bytes(bytes)).canonicalize();
-            is_safe = match entry[1] {
+        let real = |path| Path::new(OsStr::from_bytes(path)).canonicalize();
+        let output = output.bytes.strip_suffix(b"\0").unwrap_or_default();
+        for named in output.split(|byte| *byte == 0) {
+            is_safe = match named {
                 b"" => false, // none of those before
                 // (the second: at the top of the checkout, which is where it runs)
                 b"*" | b"." | b"/*" => true,
                 relative if !relative.starts_with(b"/") => is_safe,
-                entry => match entry.strip_suffix(b"/*") {
-                    Some(above) => is_safe || path(above).is_ok_and(|above| work_tree != above && work_tree.starts_with(above)),
-                    None => is_safe || path(entry).is_ok_and(|named| named == work_tree),
+                named => match named.strip_suffix(b"/*") {
+                    Some(above) => is_safe || real(above).is_ok_and(|above| work_tree != above && work_tree.starts_with(above)),
+                    None => is_safe || real(named).is_ok_and(|named| named == work_tree),
                 },
             };
         }
@@ -459,10 +459,10 @@ impl Git<'_> {
         git
     }
 
-    /// Asks for settings without any repository.
-    fn config(&self, args: &[&str], input: &[u8], stop: &AtomicBool) -> Result<Output, GitError> {
+    /// Asks for settings without those of any repository, also not of the one that `within` is in.
+    fn config(&self, within: &Path, args: &[&str], input: &[u8], stop: &AtomicBool) -> Result<Output, GitError> {
         let mut git = self.bare_command();
-        git.args(["config", "-z"]).args(args).current_dir("/").env("GIT_DIR", "/dev/null").env("GIT_CONFIG_COUNT", "0");
+        git.args(["config", "-z"]).args(args).current_dir(within).env("GIT_DIR", "/dev/null").env("GIT_CONFIG_COUNT", "0");
         run::run(git, input, self.limits, stop)
     }
 

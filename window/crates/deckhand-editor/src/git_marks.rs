@@ -100,11 +100,10 @@ fn carry(at: &Range<usize>, by: &Changes) -> Range<usize> {
 }
 
 pub fn git_marks(base: &GitBase, text: &str) -> Vec<GitMark> {
-    let (head, text) = (lines_of(&base.head), lines_of(text));
-    let index = base.index.as_deref().map(lines_of);
-    let open = changes(index.as_ref().unwrap_or(&head), &text);
+    let index = lines_of(base.before(false));
+    let open = changes(&index, &lines_of(text));
     // most of the time the index is HEAD's own
-    let staged = index.filter(|_| base.index.as_ref() != Some(&base.head)).map(|index| changes(&head, &index)).unwrap_or_default();
+    let staged = if base.before(false) == base.head { Vec::new() } else { changes(&lines_of(&base.head), &index) };
     let kind = |old: &Range<usize>, new: &Range<usize>| match (old.is_empty(), new.is_empty()) {
         (true, _) => GitMarkKind::Added,
         (_, true) => GitMarkKind::Removed,
@@ -155,37 +154,16 @@ pub fn revert(base: &GitBase, text: &str, mark: &GitMark) -> Op {
     splice(text, &mark.lines, base.before(false), &mark.old)
 }
 
-/// Where the lines `at` of `seen` are in `now`, with the line above and the one below as they were. None:
-/// they are others, or are there twice and nobody can say which are meant.
-fn still(seen: &str, now: &str, at: &Range<usize>) -> Option<Range<usize>> {
-    let (seen, now): (Vec<_>, Vec<_>) = (seen.split('\n').collect(), now.split('\n').collect());
-    let above = seen.iter().zip(&now).take_while(|(a, b)| a == b).count();
-    let below = seen.iter().rev().zip(now.iter().rev()).take_while(|(a, b)| a == b).count();
-    match (at.end < above, seen.len() - at.start < below) {
-        (true, false) => Some(at.clone()),
-        (false, true) => Some(at.start + now.len() - seen.len()..at.end + now.len() - seen.len()),
-        _ => None,
-    }
-}
-
 /// The index's text once the change `mark` of `text` is staged, or is no more when it is. `now`: what the
-/// index has at the time of writing, which may be another than the user saw. Whatever else is staged stays
-/// as it is; where the lines the user saw are not there any more it is refused, and why.
+/// index has at the time of writing. Unless that is what the user saw, or already what this would make of it,
+/// it is refused, and why: which of its lines were meant could only be guessed.
 pub fn stage(base: &GitBase, text: &str, mark: &GitMark, now: &str) -> Result<String, &'static str> {
     let seen = base.index.as_deref().ok_or("Git's index does not have this file: stage it in Changes")?;
     let (from, of) = if mark.staged { (&*base.head, &mark.old) } else { (text, &mark.lines) };
-    let put = |index: &str, at: &Range<usize>| {
-        let op = splice(index, at, from, of);
-        let mut out = index.to_owned();
-        out.replace_range(op.at..op.end(), &op.ins);
-        out
-    };
-    let done = put(seen, &mark.index);
-    if now == seen || now == done {
-        return Ok(done); // (pressed twice, it is there already)
-    }
-    let at = still(seen, now, &mark.index).ok_or("What is staged here has changed since: look at the change again")?;
-    Ok(put(now, &at))
+    let op = splice(seen, &mark.index, from, of);
+    let mut done = seen.to_owned();
+    done.replace_range(op.at..op.end(), &op.ins);
+    if now == seen || now == done { Ok(done) } else { Err("What is staged of this file has changed since: look at the change again") }
 }
 
 #[cfg(test)]
@@ -316,74 +294,34 @@ mod tests {
         assert!(marks > 150_000, "{marks}");
     }
 
+    // What git's index has at the time of writing is what the user saw, or what they were shown it would be:
+    // else nothing is made of it, however alike it is.
     #[test]
-    fn an_index_that_moved_has_the_change_at_the_lines_that_were_seen_or_not_at_all() {
+    fn an_index_that_is_another_than_the_user_saw_stays() {
         let (small, mut random) = (small(), random());
         let (mut done, mut refused) = (0, 0);
-        // whatever it is now: what is replaced is what was seen, between the lines that were seen
-        let mut any_index = |seen: &str, now: &str, text: &str| {
+        let mut press = |seen: &str, now: &str, text: &str| {
             let base = GitBase { head: seen.into(), index: Some(seen.into()) };
             for m in git_marks(&base, text) {
-                let Ok(out) = stage(&base, text, &m, now) else {
-                    refused += 1;
-                    continue;
-                };
-                done += 1;
-                let (was, is, at) = (seen.split('\n').collect::<Vec<_>>(), now.split('\n').collect::<Vec<_>>(), &m.index);
-                let there = (0..=is.len()).filter(|start| start + at.len() <= is.len()).any(|start| {
-                    let end = start + at.len();
-                    let near = |lines: &[&str], at: Range<usize>| (at.start.checked_sub(1).map(|n| lines[n].to_owned()), lines[at.clone()].join("\n"), lines.get(at.end).map(|l| l.to_string()));
-                    near(&is, start..end) == near(&was, at.clone()) && lines_of(&out) == with(now, &(start..end), text, &m.lines) && keeps(now, &(start..end), &out)
-                });
-                assert!(there || out == now && Ok(out) == stage(&base, text, &m, seen), "{seen:?} is {now:?} by now: {text:?} {m:?}");
+                let shown = stage(&base, text, &m, seen).unwrap();
+                let made = stage(&base, text, &m, now);
+                assert_eq!(made.as_ref().ok(), [seen, &shown].contains(&now).then_some(&shown), "{seen:?} is {now:?} by now: {text:?} {m:?}");
+                *if made.is_ok() { &mut done } else { &mut refused } += 1;
             }
         };
         for seen in &small {
             for now in &small {
-                small.iter().for_each(|text| any_index(seen, now, text));
+                small.iter().for_each(|text| press(seen, now, text));
             }
         }
-        for _ in 0..20_000 {
-            any_index(&any(&mut random), &any(&mut random), &any(&mut random));
-        }
-        assert!(done > 5000 && refused > 5000, "{done} {refused}");
-
-        // an edit elsewhere, at a known place, often of lines that are there already: the change goes where its
-        // own lines are now
-        let (mut done, mut refused) = (0, 0);
-        for _ in 0..20_000 {
+        for _ in 0..5000 {
             let [seen, other, text] = [any(&mut random), any(&mut random), any(&mut random)];
-            let other = if random(2) == 0 { &seen } else { &other };
-            let base = GitBase { head: seen.clone(), index: Some(seen.clone()) };
-            for m in git_marks(&base, &text) {
-                let (lines, new) = (seen.split('\n').count(), other.split('\n').count());
-                // (up to the line above it, or from the one below)
-                let above = random(2) == 0;
-                let (from, to) = if above { (0, m.index.start.saturating_sub(1)) } else { (m.index.end + 1, lines) };
-                if from >= to {
-                    continue;
-                }
-                let start = from + random(to - from);
-                let gone = start..start + random(to - start + 1);
-                let first = random(new);
-                let of = first..first + random(new - first + 1);
-                let op = splice(&seen, &gone, other, &of);
-                let mut now = seen.clone();
-                now.replace_range(op.at..op.end(), &op.ins);
-                if now == seen || now == stage(&base, &text, &m, &seen).unwrap() {
-                    continue; // (nothing was edited, or it is by now what the user was shown it would be)
-                }
-                match stage(&base, &text, &m, &now) {
-                    Ok(out) => {
-                        let at = if above { m.index.start + of.len() - gone.len()..m.index.end + of.len() - gone.len() } else { m.index.clone() };
-                        assert_eq!(lines_of(&out), with(&now, &at, &text, &m.lines), "{seen:?} is {now:?} by now: {text:?} {m:?}");
-                        done += 1;
-                    }
-                    Err(_) => refused += 1,
-                }
+            // (another, with something above it or below, and with other line breaks)
+            for now in [&other, &format!("{other}{seen}"), &format!("{seen}{other}"), &format!("{seen}\n{seen}"), &seen.replace("\r\n", "\n")] {
+                press(&seen, now, &text);
             }
         }
-        assert!(done > 5000 && refused > 100, "{done} {refused}");
+        assert!(done > 5000 && refused > 100_000, "{done} {refused}");
     }
 
     // What the reviews of it lost: the marks of three texts, by the lines that were there and what they became,
@@ -414,16 +352,13 @@ mod tests {
             assert_eq!(seen, marks.iter().map(|m| (m.0, m.1.to_owned(), m.2.to_owned())).collect::<Vec<_>>(), "{head:?} {index:?} {text:?}");
             assert_eq!(stage(&base, text, &made[*press], index).as_deref(), Ok(*out), "{head:?} {index:?} {text:?}");
         }
-        // staged elsewhere between the look and the press
-        let base = GitBase { head: "a\nb\nc\n".into(), index: Some("a\nb\nc\n".into()) };
-        let text = "a\neditor\nc\n";
+        // staged elsewhere between the look and the press: at that line, below it, and the like of it above
+        let base = GitBase { head: "a\nb\nmain\n".into(), index: Some("a\nb\nmain\n".into()) };
+        let text = "A\nb\nmain\n";
         let mark = &git_marks(&base, text)[0];
-        assert!(stage(&base, text, mark, "a\nexternal\nc\n").is_err());
-        assert_eq!(stage(&base, text, mark, "a\nb\nc\nd\n").as_deref(), Ok("a\neditor\nc\nd\n"));
-        // the block is there twice: which one was seen, nobody can say
-        let base = GitBase { head: "{\na\n}\n".into(), index: Some("{\na\n}\n".into()) };
-        let text = "{\nb\n}\n";
-        assert!(stage(&base, text, &git_marks(&base, text)[0], "{\na\n}\n{\na\n}\n").is_err());
-        assert!(stage(&GitBase { index: None, ..base.clone() }, text, &git_marks(&base, text)[0], "").is_err());
+        for now in ["external\nb\nmain\n", "a\nb\nmain\nd\n", "a\nb\nbackup\na\nb\nmain\n"] {
+            assert!(stage(&base, text, mark, now).is_err(), "{now:?}");
+        }
+        assert!(stage(&GitBase { index: None, ..base.clone() }, text, mark, "").is_err());
     }
 }

@@ -77,19 +77,23 @@ pub fn head(path: &Path) -> Head {
         Ok(Some(filter)) => return Head::none(format!("The Git {filter} changes this file as it is committed: HEAD does not have its text")),
         Err(why) => return Head::none(format!("Whether a Git filter changes this file cannot be told. {why}")),
     }
-    match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => Head::Text { text, from },
-        _ => Head::none("HEAD has a binary file here: there are no lines to compare"),
+    match lines(bytes) {
+        Some(text) => Head::Text { text, from },
+        None => Head::none("HEAD has a binary file here: there are no lines to compare"),
     }
 }
 
-/// The text of the file at `path` in the index. None: it has none there, or the file is in a conflict.
-pub fn index(path: &Path) -> Option<String> {
-    let (folder, name) = place(path)?;
+/// The text of the file at `path` in the index. None: it has none there, or the file is in a conflict. An
+/// error: it is a binary file there.
+pub fn index(path: &Path) -> Result<Option<String>, &'static str> {
+    let Some((folder, name)) = place(path) else { return Ok(None) };
     let mut object = std::ffi::OsString::from(":./");
     object.push(name);
-    text(run(&folder, &["cat-file".as_ref(), "blob".as_ref(), &object], TEXT_MAX).ok()?)
+    let Ok(bytes) = run(&folder, &["cat-file".as_ref(), "blob".as_ref(), &object], TEXT_MAX) else { return Ok(None) };
+    lines(bytes).map(Some).ok_or(BINARY)
 }
+
+const BINARY: &str = "Git's index has a binary file here: there are no lines to stage";
 
 /// Where git keeps the HEAD and the index of the checkout the file at `path` is in.
 pub fn dir(path: &Path) -> Option<PathBuf> {
@@ -133,7 +137,7 @@ pub fn stage(path: &Path, head: &str, make: impl FnOnce(&str) -> Result<String, 
         _ => return Err("Git's index has something else in this file's place: use Changes for it".into()),
     };
     let now = run(&folder, &["cat-file".as_ref(), "blob".as_ref(), was.as_ref()], TEXT_MAX).map_err(said)?;
-    let now = text(now).ok_or("Git's index has a binary file here: there are no lines to stage")?;
+    let now = lines(now).ok_or(BINARY)?;
     let new = make(&now)?;
     if new == now {
         return Ok(());
@@ -250,6 +254,11 @@ fn filter(folder: &Path, name: &OsStr) -> Result<Option<String>, Failed> {
 
 fn text(bytes: Vec<u8>) -> Option<String> {
     String::from_utf8(bytes).ok()
+}
+
+/// The text of a file. None: it is a binary one.
+fn lines(bytes: Vec<u8>) -> Option<String> {
+    text(bytes).filter(|text| !text.contains('\0'))
 }
 
 /// Why git gave no answer.
@@ -388,6 +397,10 @@ pub mod tests {
         }
     }
 
+    fn index(path: &Path) -> Option<String> {
+        super::index(path).unwrap()
+    }
+
     fn has(text: &str) -> Head {
         Head::Text { text: text.into(), from: None }
     }
@@ -490,10 +503,10 @@ pub mod tests {
         assert_eq!(repo.git(&["status", "--porcelain", "folder/only"]), " D folder/only\n");
     }
 
-    // The whole way: what comes into the index is what was there with the change that was pressed, else it
-    // stays; two at once each get their turn, and all of them once what the index has is read again.
+    // The whole way: of all that are pressed at once one is staged, as it was shown, and the others are when
+    // what the index has is read again.
     #[test]
-    fn changes_pressed_at_once_all_go_into_the_index_and_nothing_goes_out() {
+    fn of_changes_pressed_at_once_one_goes_into_the_index_and_nothing_goes_out() {
         use deckhand_editor::git_marks::{GitBase, git_marks, stage as staged};
         let repo = Repo::new();
         let lines = |change: &[(usize, &str)]| (1..=40).map(|n| change.iter().find(|c| c.0 == n).map_or(format!("line {n}\n"), |c| format!("{}\n", c.1))).collect::<String>();
@@ -506,15 +519,18 @@ pub mod tests {
         let mut all: Vec<_> = (0..8).map(|n| (n * 5 + 2, ["one", "two", "same", "same", "three", "four", "same", "five"][n])).collect();
         all.push(own);
         let text = lines(&all);
-        for left in [8, 6, 4, 2] {
+        for left in (1..=8).rev() {
             let base = GitBase { head: was.clone(), index: index(&file) };
             let marks: Vec<_> = git_marks(&base, &text).into_iter().filter(|m| !m.staged).collect();
             assert_eq!(marks.len(), left);
-            std::thread::scope(|two| {
-                for mark in [&marks[0], &marks[left - 1]] {
-                    two.spawn(|| stage(&file, &was, |now| staged(&base, &text, mark, now).map_err(Into::into)).unwrap());
-                }
+            let press = |mark| stage(&file, &was, |now| staged(&base, &text, mark, now).map_err(Into::into)).is_ok();
+            let done = std::thread::scope(|all| {
+                let pressed: Vec<_> = marks.iter().map(|mark| all.spawn(move || press(mark))).collect();
+                pressed.into_iter().map(|one| one.join().unwrap()).collect::<Vec<_>>()
             });
+            let one = marks.iter().zip(&done).find(|(_, done)| **done).unwrap().0;
+            assert_eq!(done.iter().filter(|done| **done).count(), 1);
+            assert_eq!(index(&file).as_deref(), staged(&base, &text, one, base.index.as_ref().unwrap()).as_deref().ok());
         }
         assert_eq!(index(&file).unwrap(), lines(&all));
         assert_eq!(index(&repo.path("b.txt")).as_deref(), Some("B\n"));

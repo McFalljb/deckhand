@@ -933,6 +933,8 @@ pub struct Surfaces {
     heads: HashMap<u64, (u64, Task<()>)>,
     /// what git has of the files in the editors
     bases: HashMap<u64, Base>,
+    /// The files of which a change is being staged.
+    staging: BTreeSet<String>,
     git_watch: Option<GitWatch>,
     hunks: HunkWishes,
     app_events: HashMap<u64, Subscription>,
@@ -1007,6 +1009,7 @@ impl Surfaces {
             recovering: HashMap::new(),
             heads: HashMap::new(),
             bases: HashMap::new(),
+            staging: BTreeSet::new(),
             git_watch: None,
             hunks: HunkWishes::default(),
             app_events: HashMap::new(),
@@ -2221,18 +2224,22 @@ impl Surfaces {
     fn read_base(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(Mounted { path, view, .. }) = self.files.get(&tab_id) else { return };
         let Some(code) = view.code(cx) else { return };
-        let (code, file) = (code.downgrade(), PathBuf::from(path));
+        let (code, path, file) = (code.downgrade(), path.clone(), PathBuf::from(path));
         let read = cx.background_spawn(async move {
             let base = match git::head(&file) {
-                Head::Text { text, .. } => Some(GitBase { head: text, index: git::index(&file) }),
-                _ => None, // (a new file would be one long mark)
+                Head::Text { text, .. } => git::index(&file).ok().map(|index| GitBase { head: text, index }),
+                _ => None, // (nor has a new file any: it would be one long mark)
             };
             (base, git::dir(&file))
         });
         let _reading = cx.spawn(async move |this, cx| {
             let (base, dir) = read.await;
-            let _ = code.update(cx, |code, cx| code.set_git(base, cx));
-            let _ = this.update(cx, |this, cx| this.is_of(tab_id, dir, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.is_of(tab_id, dir, cx);
+                if !this.staging.contains(&path) {
+                    let _ = code.update(cx, |code, cx| code.set_git(base, cx)); // (else it is read again after)
+                }
+            });
         });
         let dir = self.bases.get(&tab_id).and_then(|of| of.dir.clone());
         self.bases.insert(tab_id, Base { dir, stale: false, _reading });
@@ -2295,10 +2302,14 @@ impl Surfaces {
         }
     }
 
-    /// The user staged a change in the editor, or took one out: `base` is what they saw it against.
+    /// The user staged a change in the editor, or took one out: `base` is what they saw it against. One at a
+    /// time of a file: the next is of the marks as they are after it.
     fn stage(&mut self, tab_id: u64, base: Arc<GitBase>, text: Rope, mark: GitMark, cx: &mut Context<Self>) {
         let Some(Mounted { path, .. }) = self.files.get(&tab_id) else { return };
-        let file = PathBuf::from(path);
+        let (path, file) = (path.clone(), PathBuf::from(path));
+        if !self.staging.insert(path.clone()) {
+            return cx.emit(SurfacesEvent::Toast("Another change of this file is being staged: try again in a moment".into()));
+        }
         let done = cx.background_spawn(async move { git::stage(&file, &base.head, |now| git_marks::stage(&base, &text.to_string(), &mark, now).map_err(Into::into)) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
@@ -2306,7 +2317,10 @@ impl Surfaces {
                 if let Err(why) = done {
                     cx.emit(SurfacesEvent::Toast(why));
                 }
-                this.read_base(tab_id, cx);
+                this.staging.remove(&path);
+                for tab_id in this.files.iter().filter(|(_, f)| f.path == path).map(|(id, _)| *id).collect::<Vec<_>>() {
+                    this.read_base(tab_id, cx);
+                }
             });
         })
         .detach();
@@ -4328,7 +4342,7 @@ pub mod tests {
             assert_eq!(marks(&mut desk), [(0..1, false), (3..4, staged)]);
             assert_eq!(repo.git(&["show", ":a.rs"]), index);
         }
-        // both, one right after the other: neither is lost
+        // both, one right after the other: the second waits for the marks as they are after the first
         desk.with(|_, _, cx| {
             view.update(cx, |v, cx| {
                 v.stage_change(cx);
@@ -4336,6 +4350,9 @@ pub mod tests {
                 v.stage_change(cx);
             })
         });
+        assert_eq!(marks(&mut desk), [(0..1, false), (3..4, true)]);
+        assert_eq!(repo.git(&["show", ":a.rs"]), "one\ntwo\nthree\n4\n");
+        desk.with(|_, _, cx| view.update(cx, |v, cx| v.stage_change(cx)));
         assert_eq!(marks(&mut desk), [(0..1, true), (3..4, true)]);
         assert_eq!(repo.git(&["show", ":a.rs"]), text);
         assert!(desk.toasts.borrow().is_empty());
@@ -4355,14 +4372,30 @@ pub mod tests {
         desk.with(|s, _, cx| s.set_visible(6, true, cx));
         assert_eq!(marks(&mut desk), []);
 
-        // something else staged that line between the look and the press: it stays, and the user is told
-        repo.stage("a.rs", "1\nexternal\nthree\n4\n");
-        let (base, editor) = (GitBase { head: text.into(), index: Some(text.into()) }, "1\neditor\nthree\n4\n");
+        // something else was staged between the look and the press, at that line or above it: it stays, and the
+        // user is told and sees it
+        let (base, editor) = (GitBase { head: text.into(), index: Some(text.into()) }, "one\ntwo\nthree\n4\n");
         let mark = git_marks::git_marks(&base, editor).remove(0);
-        desk.with(|s, _, cx| s.stage(6, Arc::new(base), editor.into(), mark, cx));
+        // (from two of the file's tabs at once: one)
+        desk.with(|s, _, cx| [6, 6].map(|tab| s.stage(tab, Arc::new(base.clone()), editor.into(), mark.clone(), cx)));
         desk.cx.run_until_parked();
-        assert_eq!(repo.git(&["show", ":a.rs"]), "1\nexternal\nthree\n4\n");
-        assert!(desk.toasts.borrow()[0].contains("has changed since"));
+        assert_eq!(repo.git(&["show", ":a.rs"]), editor);
+        assert!(desk.toasts.borrow_mut().pop().is_some_and(|said| said.contains("being staged")) && desk.toasts.borrow().is_empty());
+        for now in ["external\ntwo\nthree\n4\n".to_owned(), format!("1\ntwo\nbackup\n{text}")] {
+            repo.stage("a.rs", &now);
+            desk.with(|s, _, cx| s.stage(6, Arc::new(base.clone()), editor.into(), mark.clone(), cx));
+            desk.cx.run_until_parked();
+            assert_eq!(repo.git(&["show", ":a.rs"]), now);
+            assert!(desk.toasts.borrow_mut().pop().is_some_and(|said| said.contains("has changed since")));
+            assert!(!marks(&mut desk).is_empty());
+        }
+
+        // a text with a NUL is a binary there too: nothing of it comes into the editor
+        repo.stage("a.rs", "1\0\ntwo\nthree\n4\n");
+        desk.with(|s, _, cx| s.git_moved(&moved, cx));
+        assert_eq!(marks(&mut desk), []);
+        assert!(!desk.cx.read_entity(&view, |v, _| v.has_git()));
+        assert!(crate::git::stage(Path::new(&path), text, |_| Ok("x".into())).unwrap_err().contains("binary"));
         desk.with(|s, _, cx| s.close_tab(6, cx));
         assert!(desk.with(|s, _, _| s.bases.is_empty()));
     }

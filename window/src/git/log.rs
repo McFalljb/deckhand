@@ -439,11 +439,12 @@ mod tests {
         let pages: Vec<_> = (0..4).map(|page| subjects(&root, &asked("step", None, page * 2, 2))).collect();
         let page = |a: usize, b: usize, more: bool| (vec![format!("step {a}"), format!("step {b}")], more);
         assert_eq!(pages, [page(6, 5, true), page(4, 3, true), page(2, 1, true), (vec!["step 0".into()], false)]);
-        // what is found is all that is kept: git is not waited for further than the page
-        let started = std::cell::Cell::new(0);
-        let (found, more) = log(&root, &asked("step", None, 0, 1), &|_| false, &|| (started.set(started.get() + 1), false).1).unwrap();
-        assert_eq!((found.len(), more), (1, true));
         assert!(log(&root, &asked("step", None, 0, 1), &|_| false, &|| true).is_err(), "nobody waits");
+        // git goes no further than the page: what is before that cannot even be read here
+        let first = &every[6].hash;
+        std::fs::remove_file(repo.path(&format!(".git/objects/{}/{}", &first[..2], &first[2..]))).unwrap();
+        assert_eq!(subjects(&root, &asked("step", None, 0, 2)), page(6, 5, true));
+        assert!(log(&root, &asked("step", None, 0, 9), &|_| false, &|| false).is_err());
     }
 
     #[test]

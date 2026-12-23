@@ -5050,6 +5050,26 @@ mod link_tests {
         join_within(bridge, Duration::from_secs(5));
     }
 
+    // A field's menu is macOS's own: it would stand on the user's screen until they end it, and the scene with it.
+    #[test]
+    fn a_script_opens_no_menu_of_the_systems() {
+        let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev + 1, "views": {"navigation": {"left_tab": "sessions", "focus_widget": "palette"}}}).to_string()]);
+        desk.settle();
+        for (step, status) in [("clicknode overlay-0/input-state", 0), ("rclicknode overlay-0/input-state", 1)] {
+            let mut driver = crate::autotest::Driver::new("scene.txt", &format!("{step}\nquit_window\n"));
+            let (handle, view, queue) = (desk.handle, desk.view.downgrade(), BridgeQueue::new());
+            let over = (0..200).find_map(|_| match desk.cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view, &queue, "/data", cx)) {
+                crate::autotest::Next::Quit { status, .. } => Some(status),
+                _ => {
+                    desk.cx.advance_clock(Duration::from_millis(100));
+                    None
+                }
+            });
+            assert_eq!(over, Some(status), "{step}");
+        }
+    }
+
     // A long command's end has the core's number for it, not ours: the panel that asked hears it.
     #[test]
     fn a_pending_commands_end_finds_its_way() {

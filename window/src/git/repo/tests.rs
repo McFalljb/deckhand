@@ -702,7 +702,7 @@ fn no_password_is_ever_said() {
 fn a_password_in_what_is_cut_is_not_said() {
     let two = Two::new();
     two.mine_commits("b.txt", "1\n");
-    let hook = two.mine.program(".git/hooks/pre-push", "#!/bin/sh\ni=0\nwho=me:hunter2\nwhile [ $i -lt 6000 ]; do echo \"https://$who@example.com/$i\"; i=$((i+1)); done >&2\nexit 1\n");
+    two.mine.program(".git/hooks/pre-push", "#!/bin/sh\ni=0\nwho=me:hunter2\nwhile [ $i -lt 6000 ]; do echo \"https://$who@example.com/$i\"; i=$((i+1)); done >&2\nexit 1\n");
     let told = serde_json::to_string(&two.push().unwrap_err()).unwrap();
     assert!(!told.contains("hunter2") && told.contains("https://example.com/5999"), "{told}");
 }

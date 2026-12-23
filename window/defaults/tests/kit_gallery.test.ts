@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { load } from "./load";
+import { all, load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PANEL = `${ROOT}panels/kit_gallery`;
@@ -73,12 +73,6 @@ const [{ default: KitGallery, FAMILIES, ICONS, SECTIONS, SESSIONS, duration, tit
   "panels/kit_gallery/main.js",
 );
 
-/** Every element under one, itself first, wherever it was given: a child, a control, a row, a footer. */
-function all(root: any): Drawn[] {
-  const { drawn } = root;
-  const inside = (value: any): Drawn[] => (Array.isArray(value) ? value.flatMap(inside) : value?.drawn ? all(value) : []);
-  return [drawn, ...inside(drawn.args), ...drawn.calls.flatMap((call: Call) => inside(call.args))];
-}
 
 /** The states these elements were given, each as often as it was. */
 const mounted = (drawn: Drawn[]) => drawn.flatMap((one) => [one.args, ...one.calls.map((call) => call.args)].flat()).filter((given) => STATES.includes(given?.kind));

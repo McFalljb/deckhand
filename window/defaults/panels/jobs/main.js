@@ -90,11 +90,19 @@ export default class Jobs extends View {
 
     this.asked = false;
     this.wantsNew = false;
+    this.sheet = /** @type {any} */ (null); // what the core asked of the form, until it is done: `ui.job_sheet`
     this.cancelling = false; // dismissed while an optimistic set_left_tab("all_jobs") is still in flight
     this.was = null; // what `follow` read last
     const followOf = ({ navigation: at, atlas, ui, sessions }) => [at.focus_widget, at.focus_target, at.left_tab, atlas.open, ui.atlas_open, ui.jobs_open, ui.mods_open, sessions.current ?? 0].join(" ");
     let followKey = followOf(store.getState());
     this.follow();
+    const asked = (s) => /** @type {any} */ (s.ui.job_sheet);
+    let sheet = asked(store.getState())?.n; // (one from before a reload was answered)
+    watch((s) => {
+      const wanted = asked(s);
+      if (wanted && wanted.n !== sheet) this.sheet = wanted;
+      return (sheet = wanted?.n);
+    });
     watch((s) => {
       const next = followOf(s);
       if (next !== followKey) {
@@ -180,6 +188,18 @@ export default class Jobs extends View {
     this.cx.timer.after(0, (cx) => {
       if (!isOpen(store.getState())) return;
       this.create(cx);
+    });
+  }
+
+  /** The core's `job_sheet`: a new job of `owner`, the edit of `job`, or the end of either. The window saw that it can be. */
+  answer(cx, { open, job: id, owner }) {
+    if (!open) return this.form.overlay.is_open() ? this.form.overlay.close() : this.leave(cx, () => {});
+    const job = store.getState().jobs.items?.find((one) => one.id === id);
+    if (id && !job) return;
+    this.leave(cx, (cx) => {
+      if (!job) return this.begin(owner);
+      this.pick(cx, keyOf(job));
+      this.edit(cx, job);
     });
   }
 
@@ -291,10 +311,10 @@ export default class Jobs extends View {
     this.leave(cx, () => this.begin());
   }
 
-  begin() {
+  begin(owner = "") {
     const { workspaces, status: desk } = store.getState();
     const here = (workspaces.items ?? []).find((one) => one.id === desk.session_project);
-    this.form.create(this.projects(), here?.cwd);
+    this.form.create(this.projects(), owner || here?.cwd);
   }
 
   choose(cx, key) {
@@ -363,6 +383,11 @@ export default class Jobs extends View {
   // ---- drawing ----
 
   render() {
+    const { sheet } = this;
+    if (sheet) {
+      this.sheet = null;
+      this.cx.timer.after(0, (cx) => this.answer(cx, sheet)); // (as in `arrive`; a draft may wait with the page closed)
+    }
     if (!this.shown.value || this.cancelling) {
       // a form that is open holds a draft: it is finished first, over whatever came in the page's place
       const drafts = this.form.overlay.is_open() || this.reassign.is_open() || this.discard.is_open();

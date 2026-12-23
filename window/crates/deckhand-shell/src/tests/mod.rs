@@ -657,8 +657,8 @@ fn a_panel_copies_files_and_asks_which_they_are_and_a_mod_does_not() {
 }
 
 #[test]
-fn a_panel_asks_for_a_mods_review_and_changes_the_editor_only_as_the_user_clicks() {
-    let asked = [json!({ "type": "review_mod", "id": "tidy" }), json!({ "type": "set_editor", "autosave": "pause" })];
+fn a_panel_does_what_is_the_windows_own_only_as_the_user_clicks() {
+    let asked = [json!({ "type": "review_mod", "id": "tidy" }), json!({ "type": "set_editor", "autosave": "pause" }), json!({ "type": "save_and_rename", "from": "/a", "to": "/b" })];
     asked.into_iter().for_each(only_as_the_user_clicks);
 }
 

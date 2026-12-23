@@ -29,7 +29,11 @@ const SINCE: Record<string, string[]> = {
   new_claude_session: ["harness"],
 };
 
+/** The window's own (provider.rs), which are no commands of the core's. */
+const OWN: Record<string, string[]> = { save_and_rename: ["from", "to"] };
+
 function assertCommand({ type, ...args }: any) {
+  if (OWN[type]) return expect(Object.keys(args)).toEqual(OWN[type]);
   const known = COMMANDS.get(type);
   if (!known && !SINCE[type]) throw new Error(`the core has no command ${type}`);
   const fields = [...(known ?? []).map((one) => one.name), ...(SINCE[type] ?? [])];
@@ -424,7 +428,7 @@ describe("the panels' files", () => {
     const names = SCRIPTS.flatMap((script) => [...read(`panels/${script}`).matchAll(/\btype: "(\w+)"/g)].map(([, type]) => type));
     expect(new Set(names).size).toBeGreaterThan(25);
     const looked = ["search", "files", "symbols", "git_state", "git_branches", "git_name", "git_log", "git_commit"]; // `look`'s, which are no commands
-    expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type] && !looked.includes(type))).toEqual([]);
+    expect(names.filter((type) => !COMMANDS.has(type) && !SINCE[type] && !OWN[type] && !looked.includes(type))).toEqual([]);
     for (const [type, fields] of Object.entries(SINCE)) {
       const said = PROTOCOL.split("\n").filter((line) => line.includes(`\`${type}\``)).join("\n");
       expect([type, fields.filter((field) => !new RegExp(`[\`"]${field}[\`"]`).test(said))]).toEqual([type, []]);
@@ -1630,6 +1634,30 @@ describe("the explorer's files", () => {
       await key("f2");
       await enter("zoo.txt");
       expect([toasts, name.value(), view.explorer.naming.op]).toEqual([[["the target already exists", "danger"]], "zoo.txt", "rename"]);
+    });
+
+    // The window refuses it, as the core has the text by the old name alone.
+    test("a file with unsaved text is renamed once it is saved, or not at all", async () => {
+      await open();
+      const { rename_path } = answers;
+      const refused = { ok: false, error: "Not renamed", unsaved: [`${REPO}/README.md`] };
+      [answers.rename_path, answers.save_and_rename] = [() => refused, rename_path];
+      const rename = { type: "rename_path", from: `${REPO}/README.md`, to: `${REPO}/ABOUT.md` };
+      const answer = async (yes: boolean) => (last(named("ConfirmModal", view.explorer.saving)[0], "on_close")(yes, cx), yes && last(named("ConfirmModal", view.explorer.saving)[0], "on_confirm")(cx), settle());
+      await key("r", "f2");
+      await enter("ABOUT.md");
+      expect([view.explorer.saving.shown, changes(), last(named("ConfirmModal", view.explorer.saving)[0], "confirm_label")]).toEqual([true, [rename], "Save and rename"]);
+      await answer(false);
+      expect([changes(), view.explorer.name.value(), view.explorer.naming.sending, toasts]).toEqual([[rename], "ABOUT.md", false, []]);
+      await enter("ABOUT.md");
+      await answer(true);
+      expect([changes(), cursor(), toasts]).toEqual([[rename, rename, { ...rename, type: "save_and_rename" }], "ABOUT.md", []]);
+      // it could not be saved: that is said, and asked once
+      answers.save_and_rename = () => refused;
+      await drop([`${REPO}/ABOUT.md`], "src");
+      expect(last(named("ConfirmModal", view.explorer.saving)[0], "confirm_label")).toBe("Save and move");
+      await answer(true);
+      expect(toasts).toEqual([["Not renamed", "danger"]]);
     });
 
     test("⌘N asks for a file in the folder that is chosen, and opens it; the button by the filter too", async () => {

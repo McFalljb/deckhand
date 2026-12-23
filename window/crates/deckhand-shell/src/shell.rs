@@ -67,6 +67,8 @@ pub enum ShellEvent {
     KeysChanged,
     /// [`Shell::origin_labels`] are others now.
     OriginsChanged,
+    /// Something in the window's own state is another ([`Shell::ui`]).
+    UiChanged,
     /// A script failed. It is contained: this is for the log.
     ScriptFailed(Failure),
 }
@@ -401,7 +403,13 @@ impl Shell {
             }
         });
         cx.defer(tell);
+        cx.emit(ShellEvent::UiChanged);
         self.follow_layout(cx);
+    }
+
+    /// A field of the `ui` slice.
+    pub fn ui(&self, field: &str) -> Option<Value> {
+        self.link.ui.borrow().get(field).cloned()
     }
 
     /// A field by its path: `ui.…` is the window's own, any other a view's.
@@ -411,7 +419,7 @@ impl Shell {
             return Some(self.inspector_shown().into());
         }
         if view == "ui" {
-            return self.link.ui.borrow().get(field).cloned();
+            return self.ui(field);
         }
         self.views.get(view)?.value.get(field).cloned()
     }

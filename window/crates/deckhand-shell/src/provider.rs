@@ -39,6 +39,9 @@ pub const REVIEW_MOD: &str = "review_mod";
 /// `command({type: "set_editor", ...})`: some of the editor's settings, which the window keeps itself
 /// (`editor.json`; what they are now is `ui.editor`). Only from the user's own press.
 pub const SET_EDITOR: &str = "set_editor";
+/// `command({type: "save_and_rename", from, to})`: a `rename_path` for which the window first saves what has
+/// unsaved text there. The answer to one it refused for that.
+pub const SAVE_AND_RENAME: &str = "save_and_rename";
 /// Actions of the window's that write to the user's files by themselves.
 const BY_HAND: [&str; 1] = ["undo_replace"];
 const SURFACES_JS: &str = "\nexport { ModSlot, Surface } from \"deckhand_host\";\n";
@@ -354,9 +357,9 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let module = module.async_function("command", move |args| {
         let command: Value = serde_json::from_str(args.string(0)?).map_err(|error| HostError::new(error.to_string()))?;
         let request = trust::gate(&own, Call::Command(&command)).map_err(HostError::new)?;
-        // the window's own, not the core's: it puts a prompt over everything
-        // (the editor's settings say what is written to the user's files without a press)
-        if let Some(own) = [REVIEW_MOD, SET_EDITOR].into_iter().find(|own| command["type"] == *own) {
+        // the window's own, not the core's: one puts a prompt over everything, the others write files, or say
+        // what is written to them without a press
+        if let Some(own) = [REVIEW_MOD, SET_EDITOR, SAVE_AND_RENAME].into_iter().find(|own| command["type"] == *own) {
             by_hand(own)?;
         }
         to.send(request)

@@ -1762,6 +1762,8 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, sc: Memory_Scop
 		proj_path := rec.project != "" ? rec.project : rec.cwd
 		proj_canon := scope_canonical_project(proj_path)
 		if !memory_scope_allows_project(sc, proj_canon) do continue
+		title := memory_sanitize_title(rec.title)
+		if title == "" do continue
 
 		seen[rec.id] = true
 		date_s := ""
@@ -1769,7 +1771,6 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, sc: Memory_Scop
 			y, m, d := time.date(time.unix(rec.used, 0))
 			date_s = fmt.tprintf("%04d-%02d-%02d", y, int(m), d)
 		}
-		title := rec.title != "" ? memory_sanitize_title(rec.title) : "(untitled)"
 		append(&out, Memory_Recent_Session{
 			id      = rec.id,
 			harness = harness_word(h),
@@ -1785,9 +1786,10 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, sc: Memory_Scop
 		if osess.home || osess.agent != .Pi || osess.pi_session_id == "" || seen[osess.pi_session_id] do continue
 		proj_canon := scope_canonical_project(osess.cwd)
 		if !memory_scope_allows_project(sc, proj_canon) do continue
+		title := memory_sanitize_title(osess.title)
+		if title == "" do continue
 
 		seen[osess.pi_session_id] = true
-		title := osess.title != "" ? memory_sanitize_title(osess.title) : "(untitled)"
 		append(&out, Memory_Recent_Session{
 			id      = osess.pi_session_id,
 			harness = "pi",
@@ -1804,7 +1806,8 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, sc: Memory_Scop
 // ONLY when the DB already exists and is at schema >= v7 (create_if_missing = false;
 // never triggers RW schema migration or VACUUM from memory_loaded / claude.session hooks,
 // and stays compatible during v7 -> v8 transition).
-// Never reads or injects episode_summary.
+// Never reads or injects episode_summary. Untitled pi rows are left out in SQL, before its LIMIT; untitled
+// rows of other harnesses stay, as they only give a titled in-memory session its handle.
 @(private = "file")
 memory_enrich_recent_sessions_from_db :: proc(caller: Caller, scope: Memory_Scope, out: ^[dynamic]Memory_Recent_Session) {
 	db_path := memory_db_path()
@@ -1818,7 +1821,7 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, scope: Memory_Scop
 		       COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) AS eff_ts
 		FROM sources s
 		LEFT JOIN session_stats st ON st.source_path = s.path
-		WHERE s.kind = 'transcript' AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')
+		WHERE s.kind = 'transcript' AND s.session_id != '' AND (s.title NOT IN ('', '` + PI_TRANSCRIPT_UNTITLED + `') OR (st.source_path IS NOT NULL AND s.harness != 'pi'))
 	`)
 	if memory_query_db_schema_ver() >= 10 {
 		strings.write_string(&sb, " AND s.is_subagent = 0")
@@ -1870,7 +1873,7 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, scope: Memory_Scop
 			session_id = sid,
 			harness    = harness,
 			proj_canon = eff_proj,
-			title      = title != "" ? memory_sanitize_title(title) : "(untitled)",
+			title      = memory_sanitize_title(title),
 			date       = date_s,
 		})
 	}
@@ -1891,7 +1894,7 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, scope: Memory_Scop
 	// Fill remaining slots (up to MEMORY_RECENT_SESSIONS_MAX) with closed pi sessions from SQLite.
 	for row in db_rows {
 		if len(out^) >= MEMORY_RECENT_SESSIONS_MAX do break
-		if row.harness != "pi" || row.session_id == "" || seen_sess[row.session_id] do continue
+		if row.harness != "pi" || row.title == "" || row.session_id == "" || seen_sess[row.session_id] do continue
 		seen_sess[row.session_id] = true
 		append(out, Memory_Recent_Session{
 			id         = row.session_id,

@@ -3259,7 +3259,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `v:N` versions; Loaded-tier overflows and (in `balanced` mode) untrusted sources (`tool_output`,
   `web`, `job`, `pasted`) auto-route to Recall. Includes secret/PEM/invisible-Unicode/prompt-injection
   write scans, `FORGOTTEN.md` and `locked`-entry guards, a permission-level daily agent write cap (50/day Strict, 200/day Balanced, unlimited Free),
-  cross-harness frozen `memory_loaded` snapshots (with up to 5 scoped recent sessions, mapping
+  cross-harness frozen `memory_loaded` snapshots (with up to 5 titled, scoped recent sessions, mapping
   linked git worktrees to their parent repository while preserving monorepo subpaths, and filtering
   optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and no-model
   guaranteed-delivery & narrowed recall (`memory_recall`, strictly `<= 600` chars with verified

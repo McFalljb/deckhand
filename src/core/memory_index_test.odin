@@ -823,10 +823,10 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 	}
 	state.claude_history = make([dynamic]Agent_Record, context.temp_allocator)
 	for rec in ([]Agent_Record{
-		{id = "sess-alpha", account = acct_a, project = proj_a},
-		{id = "sess-beta", account = acct_a, project = proj_b},
-		{id = "sess-work", account = acct_b, project = proj_b},
-		{id = "sess-gamma", account = acct_a, project = proj_c},
+		{id = "sess-alpha", account = acct_a, project = proj_a, title = "Alpha chat"},
+		{id = "sess-beta", account = acct_a, project = proj_b, title = "Beta chat"},
+		{id = "sess-work", account = acct_b, project = proj_b, title = "Work chat"},
+		{id = "sess-gamma", account = acct_a, project = proj_c, title = "Gamma chat"},
 	}) {append(&state.claude_history, rec)}
 
 	// memory_caller_is_atlas & caller_is_home_main matrices.

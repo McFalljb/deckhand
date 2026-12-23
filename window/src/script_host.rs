@@ -27,7 +27,7 @@ use crate::autotest::{self, Driver, HostStep, Next, NodePoint, ScriptCaller, Scr
 
 const ID_PREFIX: &str = "autotest:";
 /// How long a step waits for the core's answer (SCRIPT_CORE_WAIT, src/autotest.odin).
-const CORE_WAIT: Duration = Duration::from_secs(20);
+pub const CORE_WAIT: Duration = Duration::from_secs(20);
 /// Between two looks at the bridge's queue.
 const LOOK: Duration = Duration::from_millis(1);
 

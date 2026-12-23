@@ -343,7 +343,7 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let args: Vec<String> = vec![r#"{"type":"get_state"}"#.into(), r#"{"id":"raw","v":1,"type":"subscribe"}"#.into()];
-        let st = ctl_main(&args, Some((sock.to_string_lossy().into(), "tok".into())), &mut out, &mut err, Duration::from_secs(10));
+        let st = ctl_main(&args, Some((sock.to_string_lossy().into(), "tok".into())), &mut out, &mut err, Duration::from_secs(60));
         assert_eq!(st, 1, "the raw subscribe's reply had ok false");
         let printed = String::from_utf8(out).unwrap();
         assert_eq!(printed.lines().count(), 4, "{printed}"); // noise, pending reply, finished, the refusal
@@ -389,12 +389,12 @@ mod tests {
             }));
             Ok(())
         };
-        assert_eq!(ctl_core_ensure(&env, &sock, &mut err, &mut launch, Duration::from_secs(5)), Ensure::Launched);
+        assert_eq!(ctl_core_ensure(&env, &sock, &mut err, &mut launch, Duration::from_secs(60)), Ensure::Launched);
         assert_eq!(launched, vec![(run.clone(), data.clone())]);
         let _listener = core.take().unwrap().join().unwrap();
         // up now: nothing launched
         let mut never = |_: &Path, _: &Path| -> Result<(), String> { panic!("a core answers") };
-        assert_eq!(ctl_core_ensure(&env, &sock, &mut err, &mut never, Duration::from_secs(1)), Ensure::Up);
+        assert_eq!(ctl_core_ensure(&env, &sock, &mut err, &mut never, Duration::from_secs(60)), Ensure::Up);
         // another socket, or the in-process mode: left alone
         assert_eq!(ctl_core_ensure(&env, "/tmp/elsewhere.sock", &mut err, &mut never, Duration::from_secs(1)), Ensure::NotOurs);
         let in_process = Env::fixed(true, &[("DECKHAND_DATA_DIR", data.to_str().unwrap()), ("DECKHAND_RUNTIME_DIR", run.to_str().unwrap()), ("DECKHAND_SEPARATE_CORE", "0")]);

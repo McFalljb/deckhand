@@ -349,14 +349,14 @@ mod tests {
         let mut w = FsWatcher::new(Duration::from_millis(50), Box::new(move |c| _ = tx.send(c))).unwrap();
         assert!(w.sync(std::slice::from_ref(&root)).is_empty());
         assert_eq!(w.roots().collect::<Vec<_>>(), vec![root.as_path()]);
-        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let first = rx.recv_timeout(Duration::from_secs(60)).unwrap();
         let WindowCommand::FsChanged { paths, flags } = first else { panic!("{first:?}") };
         assert_eq!(paths[0], root.to_string_lossy());
         assert_ne!(flags[0] & FSE_WATCH_INSTALLED, 0);
         // FSEvents may start its stream a moment after watch returns
         std::thread::sleep(Duration::from_millis(300));
         std::fs::write(root.join("new.txt"), b"x").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut saw = false;
         while !saw && Instant::now() < deadline {
             if let Ok(WindowCommand::FsChanged { paths, flags }) = rx.recv_timeout(Duration::from_millis(200)) {

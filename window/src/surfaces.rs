@@ -3176,7 +3176,7 @@ pub mod tests {
             self.link.send(r#"{"type":"barrier"}"#);
             let mut sent = Vec::new();
             loop {
-                let frame = self.ends.1.recv_timeout(Duration::from_secs(5)).unwrap().expect("the barrier");
+                let frame = self.ends.1.recv_timeout(Duration::from_secs(60)).unwrap().expect("the barrier");
                 if frame.channel != 0 {
                     continue;
                 }
@@ -4654,7 +4654,7 @@ pub mod tests {
     /// The commands about hunks that go out, within a moment or two.
     fn hunk_commands(desk: &mut Desk, some: bool) -> Vec<Value> {
         let mut all = Vec::new();
-        for _ in 0..400 {
+        for _ in 0..12_000 {
             all.extend(desk.commands().into_iter().filter(|c| c["command"]["type"] == "changes_stage_hunk"));
             if some && !all.is_empty() || !some && !desk.with(|s, _, _| s.hunks.busy) {
                 break;

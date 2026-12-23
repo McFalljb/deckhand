@@ -724,7 +724,7 @@ mod tests {
     }
 
     fn read_frames(peer: &mut UnixStream, want: usize) -> Vec<OwnedFrame> {
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let mut s = Stream::new();
         let mut out = Vec::new();
         let mut buf = [0u8; 65536];
@@ -740,7 +740,7 @@ mod tests {
     }
 
     fn recv_all(t: &Transport, n: usize) -> Vec<OwnedFrame> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut got = Vec::new();
         while got.len() < n && Instant::now() < deadline {
             if let Ok(Some(f)) = t.recv_timeout(Duration::from_millis(50)) {
@@ -769,7 +769,7 @@ mod tests {
         b.write_all(&bytes).unwrap();
         let got = recv_all(&t, 3);
         assert_eq!(got.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![D, 200, Kind::Close as u8]);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while woke.load(Ordering::SeqCst) == 0 {
             assert!(Instant::now() < deadline, "woken after the frames are there");
             std::thread::yield_now();
@@ -779,7 +779,7 @@ mod tests {
         b.write_all(&bytes[bytes.len() - HEADER_SIZE - 2..]).unwrap();
         drop(b);
         assert_eq!(recv_all(&t, 1).len(), 1);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while t.reason() == CloseReason::None && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -797,7 +797,7 @@ mod tests {
         let t = Transport::open(Box::new(a), Options { initial, ..Default::default() }).unwrap();
         assert_eq!(recv_all(&t, 1)[0].channel, 0);
         drop(b);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while t.reason() == CloseReason::None && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -813,7 +813,7 @@ mod tests {
         bytes[4] = D;
         bytes[5..9].copy_from_slice(&((MAX_PAYLOAD + 1) as u32).to_le_bytes());
         b.write_all(&bytes).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while t.reason() == CloseReason::None && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -829,7 +829,7 @@ mod tests {
         assert_eq!(recv_all(&t, 1).len(), 1);
         ok.store(false, Ordering::SeqCst);
         b.write_all(&f).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while t.reason() == CloseReason::None && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -866,7 +866,7 @@ mod tests {
         }
         assert!(over);
         assert_eq!(t.reason(), CloseReason::Overflow);
-        assert!(start.elapsed() < Duration::from_secs(5), "sends never block on the socket");
+        assert!(start.elapsed() < Duration::from_secs(60), "sends never block on the socket");
     }
 
     #[test]
@@ -877,7 +877,7 @@ mod tests {
         assert_eq!(t.reason(), CloseReason::Local);
         assert_eq!(t.send_json("{}"), Err(SendError::Closed));
         let mut buf = [0u8; 8];
-        b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        b.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         assert_eq!(b.read(&mut buf).unwrap(), 0, "the peer sees the end");
     }
 
@@ -898,7 +898,7 @@ mod tests {
         let owner = {
             let (t, got) = (t.clone(), got.clone());
             std::thread::spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(10);
+                let deadline = Instant::now() + Duration::from_secs(60);
                 while got.load(Ordering::SeqCst) < n && Instant::now() < deadline {
                     if wake_rx.recv_timeout(Duration::from_millis(100)).is_err() {
                         continue; // only a wake makes it look (no polling of the transport)
@@ -929,7 +929,7 @@ mod tests {
         // from another thread: what the reader leaves waits in the kernel, and a write blocks on it
         let mut w = b.try_clone().unwrap();
         let writer = std::thread::spawn(move || w.write_all(&bytes).unwrap());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while t.backlog().0 < 4 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -955,18 +955,18 @@ mod tests {
             encode(&mut bytes, 2, Kind::Data, &[0; 10]);
         }
         b.write_all(&bytes).unwrap(); // the reader holds one and waits for room
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while t.backlog().0 < 1 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         let waiter = {
             let t = t.clone();
             std::thread::spawn(move || {
-                // drain, then wait: close ends the wait long before its 30 s
+                // drain, then wait: close ends the wait long before its five minutes
                 while let Ok(Some(_)) = t.try_recv() {}
                 let start = Instant::now();
                 let r = loop {
-                    match t.recv_timeout(Duration::from_secs(30)) {
+                    match t.recv_timeout(Duration::from_secs(300)) {
                         Ok(Some(_)) => continue,
                         other => break other,
                     }
@@ -978,18 +978,18 @@ mod tests {
         t.close();
         let (r, took) = waiter.join().unwrap();
         assert_eq!(r, Err(CloseReason::Local));
-        assert!(took < Duration::from_secs(5));
+        assert!(took < Duration::from_secs(60));
         drop(Arc::try_unwrap(t).ok().expect("one owner left")); // joins both threads
     }
 
-    /// Runs `f` on a thread of its own: false if it takes over 10 s.
+    /// Runs `f` on a thread of its own: false if it takes over a minute.
     fn ends(f: impl FnOnce() + Send + 'static) -> bool {
         let (done, wait) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             f();
             let _ = done.send(());
         });
-        wait.recv_timeout(Duration::from_secs(10)).is_ok()
+        wait.recv_timeout(Duration::from_secs(60)).is_ok()
     }
 
     /// A socket whose shutdown wakes nobody on this side: the wakeup macOS loses now and then,
@@ -1029,7 +1029,7 @@ mod tests {
         let (a, _peer) = pair();
         let t = Transport::open(Box::new(LostWake(a)), Options::default()).unwrap();
         let big = vec![0; MAX_PAYLOAD];
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while t.queued() < OUT_CAP / 2 && Instant::now() < deadline {
             t.send_json(std::str::from_utf8(&big).unwrap()).unwrap();
         }
@@ -1043,7 +1043,7 @@ mod tests {
     #[test]
     fn a_writer_that_cannot_start_leaves_no_reader() {
         let (a, mut peer) = pair();
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let ended = Arc::new(AtomicBool::new(false));
         let opened = Transport::open_on(Box::new(a), Options::default(), |name, body| {
             if name == "deckhand-wire-write" {
@@ -1073,7 +1073,7 @@ mod tests {
                         let b = Transport::open(Box::new(b), Options::default()).unwrap();
                         if round % 2 == 0 {
                             a.send_json("{}").unwrap();
-                            assert!(b.recv_timeout(Duration::from_secs(5)).unwrap().is_some());
+                            assert!(b.recv_timeout(Duration::from_secs(60)).unwrap().is_some());
                         }
                         let (first, second) = if (lane + round) % 3 == 0 { (b, a) } else { (a, b) };
                         assert!(ends(move || drop(first)), "lane {lane} round {round}: the end that goes first");

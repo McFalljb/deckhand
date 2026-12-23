@@ -3598,6 +3598,27 @@ mod link_tests {
         assert_eq!(desk.enabled(&["edit_pi_models", "agent_prompt"]), [true, true]);
     }
 
+    #[test]
+    fn the_finder_shows_the_file_in_front_or_the_projects_folder() {
+        let mut desk = Desk::new(json!([[7, "editor_tab", {"path": FILE}]]));
+        let shown = |desk: &Desk| {
+            desk.cx.read_entity(&desk.view, |v, cx| match v.does("reveal_file", &v.now(cx), cx) {
+                Some(Does::Reveal(path)) => path,
+                _ => "nothing".into(),
+            })
+        };
+        assert_eq!(shown(&desk), FILE);
+        desk.tabs(json!([[7, "shell_tab", {}]]));
+        assert_eq!(shown(&desk), "nothing", "a session with no project");
+        let views = json!({
+            "status": {"current_session": 1, "active_tab": 7, "session_project": 2},
+            "tabs": {"main_tab": 0, "items": [{"id": 7, "session": 1, "set": "", "pane": 1, "kind": "shell"}]},
+            "workspaces": {"items": [{"id": 2, "machine": 0, "cwd": "/p"}]},
+        });
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.full", "rev": desk.rev + 1, "views": views}).to_string()]);
+        assert_eq!(shown(&desk), "/p");
+    }
+
     /// The Finder's files over a terminal are the pane's round it (`takesFiles`, panels/work/main.js): the
     /// terminal, which is drawn over that, does not swallow them.
     #[test]

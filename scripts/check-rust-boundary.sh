@@ -1,88 +1,81 @@
 #!/usr/bin/env bash
 # What each Rust program may be built from (docs/plans/rust-core-rewrite.md §3.1). It reads manifests,
 # lockfiles and sources, and compiles nothing. Fails if:
-#   tokio     the core, the holder or the CLI, or a crate they use, needs Tokio or the network edge
-#   lean      the CLI or the holder needs a JavaScript engine, SQLite, AppKit or Cocoa
+#   tokio, sqlite, appkit, host, core
+#             a crate leads to one of these that isn't on its list below, in the workspace as it is built
+#             whole: a feature that one crate turns on is on for all
 #   gpui      the root Cargo.lock has a GPUI crate
-#   engines   both QuickJS engines can meet in one program: the root lockfile has another one than ours
-#             (deckhand-plugin-host's), or the window's has deckhand-plugin-host
-#   leaf      a leaf crate depends on deckhand-core
-#   pre_exec  a file calls CommandExt::pre_exec (Clippy says so too, but not on every system the window's
-#             code is for, and only once the window is built)
-#   v1-names  a file has a name of v1's: only the importer may
-#   modules   a source file that no `mod` declares: it would never be compiled
+#   engines   a lockfile has another JavaScript engine than its own: two copies of QuickJS export the same
+#             names. The root's is deckhand-plugin-host's, compiled from vendor/; the window's is quickjs-jit
+#   pre_exec  a new call of CommandExt::pre_exec (Clippy says so too, but sees only the code of the system
+#             it runs on, and CI doesn't run it on the window)
+#   v1-names  a new use of a name of v1's, in any text file: only the importer may
+#   modules   a source file that no `mod` declares, which would never be compiled, or a #[path], which
+#             could hide one
 #   lints     a crate without the workspace's lints
-# The files that broke `pre_exec` or `v1-names` before there was this check are listed below. The lists
-# only get shorter: a file that is on one and clean fails too.
 #
 #   scripts/check-rust-boundary.sh [ROOT]   ROOT: the tree to check (default: this one; the test,
 #                                           tests/check-rust-boundary-test.sh, passes a copy)
 set -euo pipefail
 cd "${1:-$(dirname "$0")/..}"
-
-PRE_EXEC='
-window/crates/deckhand-app-tab/src/process.rs
-window/crates/deckhand-core-client/src/launch.rs
-window/crates/deckhand-core-client/src/login_env.rs
-'
-V1_NAMES='
-crates/deckhand-trust/src/lib.rs
-window/crates/deckhand-app-tab/src/wire.rs
-window/crates/deckhand-browser/src/files.rs
-window/crates/deckhand-core-client/src/client.rs
-window/crates/deckhand-core-client/src/ctl.rs
-window/crates/deckhand-core-client/src/env.rs
-window/crates/deckhand-core-client/src/launch.rs
-window/crates/deckhand-core-client/src/login_env.rs
-window/crates/deckhand-core-client/src/paths.rs
-window/src/autotest.rs
-window/src/surfaces.rs
-'
 failed=0
 fail() { echo "check-rust-boundary: $1: $2"; failed=1; }
 
-# ---- what each crate is built from, on every system and with every feature
+# ---- what the crates are built from, on every system and with every feature
 
-uses() { # RULE PATTERN CRATE...: none of these crates, nor any crate they use, has a name like PATTERN
-  local rule=$1 pattern=$2 crate tree found; shift 2
-  for crate in "$@"; do
-    tree=$(cargo tree --quiet --locked -p "$crate" --all-features -e normal,build --target all --prefix none --format '{p}')
-    found=$(cut -d' ' -f1 <<<"$tree" | grep -Ex "$pattern" | sort -u | paste -sd' ' -) || continue
-    fail "$rule" "$crate needs $found"
+locked() { # LOCKFILE PATTERN: the packages with such a name, as name@version
+  awk -F'"' '/^name = /{n=$2} /^version = /{print n "@" $2}' "$1" | grep -Ex "($2)@.*" | sort || true
+}
+only() { # RULE PATTERN CRATE...: no other crate of ours leads to a package with such a name
+  local rule=$1 pattern=$2 inverted=() package tree crate; shift 2
+  for package in $(locked Cargo.lock "$pattern"); do inverted+=(-i "$package"); done
+  [ ${#inverted[@]} -gt 0 ] || return 0
+  tree=$(cargo tree --quiet --locked --workspace --all-features -e normal,build --target all --prefix none --format '{p}' "${inverted[@]}")
+  for crate in $(sed -n "s|^\([^ ]*\) .*($(pwd -P)/crates/.*|\1|p" <<<"$tree" | sort -u); do
+    case " $* " in *" $crate "*) ;; *) fail "$rule" "$crate leads to it" ;; esac
   done
 }
-uses tokio '(tokio|mio|hyper|axum|quinn)(-.*)?' deckhand-core deckhand-holder deckhand-cli
-uses lean '.*quickjs.*|deckhand-plugin-host|v8|boa_engine|deno_core|rusqlite|(lib)?sqlite.*|cocoa.*|appkit.*|objc2-app-kit' deckhand-cli deckhand-holder
-uses leaf 'deckhand-core' deckhand-protocol deckhand-holder-wire deckhand-trust deckhand-os deckhand-files deckhand-release deckhand-syntax ghostty-sys deckhand-plugin-host
+only tokio '(tokio|mio|hyper|axum|quinn)(-.*)?' deckhand-serve
+only sqlite 'rusqlite|(lib)?sqlite.*' deckhand-files deckhand-core deckhand-serve deckhand-sim
+only appkit 'cocoa.*|appkit.*|objc2-app-kit' deckhand-serve
+only host 'deckhand-plugin-host' deckhand-plugin-host
+only core 'deckhand-core' deckhand-core deckhand-serve deckhand-sim
 
-locked() { sed -n 's/^name = "\(.*\)"$/\1/p' "$1" | grep -Ex "$2" | sort -u | paste -sd' ' -; }
-if found=$(locked Cargo.lock 'gpui.*'); then fail gpui "Cargo.lock has $found"; fi
-if found=$(locked Cargo.lock '.*quickjs.*'); then fail engines "Cargo.lock has $found, beside deckhand-plugin-host's own engine"; fi
-if found=$(locked window/Cargo.lock 'deckhand-plugin-host'); then fail engines "window/Cargo.lock has $found, beside the panels' engine"; fi
+ENGINES='.*quickjs.*|boa_engine|deno_core|mozjs.*|(rusty_)?v8'
+found=$(locked Cargo.lock 'gpui.*' | paste -sd' ' -); [ -z "$found" ] || fail gpui "Cargo.lock has $found"
+found=$(locked Cargo.lock "$ENGINES" | paste -sd' ' -); [ -z "$found" ] || fail engines "Cargo.lock has $found"
+found=$(locked window/Cargo.lock "$ENGINES|deckhand-plugin-host" | sed 's/@.*//' | paste -sd' ' -)
+[ "$found" = "quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-runtime quickjs-jit-stdlib quickjs-jit-sys" ] || fail engines "window/Cargo.lock has $found"
 
 # ---- what the sources say
 
-sources=$(find crates window \( -name target -o -name vendor -o -name node_modules \) -prune -o -name '*.rs' -print | sort)
-only_in() { # RULE PATTERN LIST EXEMPT: a line like PATTERN is only in LIST's files, and in each of them
-  local rule=$1 list=$3 found file
-  found=$(tr '\n' '\0' <<<"$sources" | xargs -0 grep -lE "$2" | grep -vE "$4" || true)
-  for file in $found; do
-    case "$list" in *"
-$file
-"*) ;; *) fail "$rule" "$file: $(grep -nE -m1 "$2" "$file" | cut -c1-160)" ;; esac
-  done
-  for file in $list; do
-    case "
-$found
-" in *"
-$file
-"*) ;; *) fail "$rule" "$file has none any more: take it off the list in scripts/check-rust-boundary.sh" ;; esac
-  done
+uses() { # RULE PATTERN LIST PATHSPEC...: how often each file has PATTERN is what LIST says. LIST only gets shorter
+  local rule=$1 pattern=$2 list=$3 found line; shift 3
+  found=$(git grep --no-index --exclude-standard -IoE "$pattern" -- "$@" ':!*/vendor/*' | cut -d: -f1 | sort | uniq -c | sed 's/^ *//' || true)
+  while read -r line; do fail "$rule" "$line"; done < <(diff <(sed '/^$/d' <<<"$list" | sort) <(sed '/^$/d' <<<"$found" | sort) |
+    sed -n 's/^< /listed in this script, but not so any more: /p; s/^> /in the sources, but not listed: /p')
 }
-only_in pre_exec '\bpre_exec *\(|::pre_exec\b' "$PRE_EXEC" '/tests/'
-only_in v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' "$V1_NAMES" '^crates/deckhand-serve/(src/import_v1/|tests/import_v1\.rs$)'
+uses pre_exec 'pre_exec *\(|::pre_exec' '
+1 window/crates/deckhand-app-tab/src/process.rs
+1 window/crates/deckhand-core-client/src/launch.rs
+1 window/crates/deckhand-core-client/src/login_env.rs
+' 'crates/*.rs' 'window/*.rs' ':!crates/*/tests/*' ':!window/crates/*/tests/*'
+uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
+3 crates/deckhand-trust/src/lib.rs
+6 window/crates/deckhand-app-tab/src/wire.rs
+1 window/crates/deckhand-browser/src/files.rs
+1 window/crates/deckhand-core-client/src/client.rs
+10 window/crates/deckhand-core-client/src/ctl.rs
+10 window/crates/deckhand-core-client/src/env.rs
+1 window/crates/deckhand-core-client/src/launch.rs
+3 window/crates/deckhand-core-client/src/login_env.rs
+2 window/crates/deckhand-core-client/src/paths.rs
+2 window/src/autotest.rs
+1 window/src/surfaces.rs
+' crates window ':!crates/deckhand-serve/src/import_v1' ':!crates/deckhand-serve/tests/import_v1.rs'
+uses modules '#!?\[[^]]*path *= *"[^"]*"' '' 'crates/*.rs'
 
-for file in $(grep '^crates/[^/]*/src/' <<<"$sources" | grep -vE '^crates/[^/]*/src/((lib|main)\.rs|bin/[^/]*\.rs)$'); do
+for file in $(find crates/*/src -name '*.rs' | grep -vE '^crates/[^/]*/src/((lib|main)\.rs|bin/[^/]*\.rs)$' | sort); do
   module=${file%.rs}; module=${module%/mod}
   name=${module##*/} folder=${module%/*}
   case "$folder" in
@@ -97,5 +90,5 @@ for manifest in crates/*/Cargo.toml; do
   grep -A1 '^\[lints\]$' "$manifest" | grep -qx 'workspace = true' || fail lints "$manifest lacks: [lints] workspace = true"
 done
 
-if [ $failed = 0 ]; then echo "check-rust-boundary: ok ($(wc -l <<<"$sources" | tr -d ' ') sources)"; fi
+[ $failed != 0 ] || echo "check-rust-boundary: ok"
 exit $failed

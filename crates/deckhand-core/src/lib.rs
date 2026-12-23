@@ -2,7 +2,7 @@
 //! it reaches the system only through the traits it is given: `clippy.toml` beside this crate's manifest
 //! bans files, sockets, programs, threads, clocks, the environment and hash maps.
 // (tests may read their fixtures; the build without them is checked all the same)
-#![cfg_attr(test, allow(clippy::disallowed_methods, clippy::disallowed_types))]
+#![cfg_attr(test, allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::disallowed_types))]
 
 #[cfg(panic = "abort")]
 compile_error!("deckhand-core catches panics, so it can't be built with panic = \"abort\" (the profile `release-cli` is the CLI's)");

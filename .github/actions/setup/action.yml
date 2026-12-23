@@ -144,6 +144,7 @@ runs:
           get 682c21b777c333e96fd532e114d3a5a894e0729ab88d94c0a9f20f8419695428 "$nextest-x86_64-unknown-linux-gnu.tar.gz" cargo-nextest
           get 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz cargo-deny
         fi
+    # (target/* and not target: only then does cache leave a folder in it out. The test results must be this run's)
     - name: Cache cargo's downloads and the root workspace's build
       if: inputs.crates == 'true'
       uses: actions/cache@v4
@@ -151,8 +152,9 @@ runs:
         path: |
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
-          target
-        key: crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+          target/*
+          !target/nextest
+        key: crates-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
 
     - name: Cache CEF
       if: inputs.cef == 'true'

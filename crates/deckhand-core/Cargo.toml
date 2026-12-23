@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 aes-gcm.workspace = true
-deckhand-files = { workspace = true, features = ["sqlite", "zstd"] }
+deckhand-files.workspace = true
 deckhand-holder-wire.workspace = true
 deckhand-protocol.workspace = true
 deckhand-release.workspace = true

@@ -77,6 +77,7 @@ trybuild = "1.0.128"
 unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
+disallowed_macros = "deny"
 disallowed_methods = "deny"
 disallowed_types = "deny"
 undocumented_unsafe_blocks = "deny"

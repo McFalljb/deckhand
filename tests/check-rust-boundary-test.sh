@@ -20,7 +20,7 @@ copy() {
 }
 says() { # WHAT, the lines the check must say, and no other
   local got; got=$("$ROOT/scripts/check-rust-boundary.sh" "$T/tree" 2>&1) && [ -n "$2" ] && wrong "$1: the check passed"
-  got=$(sed -n 's/^check-rust-boundary: //p; s/^\(error: [a-z ]*\).*/\1/p' <<<"$got" | grep -v '^ok ' | sort || true)
+  got=$(sed -n 's/^check-rust-boundary: //p; s/^\(error: [a-z ]*\).*/\1/p' <<<"$got" | grep -vx ok | sort || true)
   [ "$got" = "$(sort <<<"$2")" ] || { wrong "$1. Not as expected (<: expected, >: said):"; diff <(sort <<<"$2") <(echo "$got") || true; }
 }
 needs() { # CRATE NAME [KIND [EXTRA]]: gives CRATE a dependency called NAME, an empty crate of ours
@@ -29,65 +29,92 @@ needs() { # CRATE NAME [KIND [EXTRA]]: gives CRATE a dependency called NAME, an 
   printf '[package]\nname = "%s"\nversion = "99.0.0"\nedition = "2024"\n' "$2" > "$fake/Cargo.toml"
   printf '\n[%s.planted-%s]\npackage = "%s"\npath = "%s"\n%s\n' "$kind" "$2" "$2" "$fake" "${4:-}" >> "$T/tree/crates/$1/Cargo.toml"
 }
+ours() { printf '\n[dependencies.%s]\npath = "../%s"\n' "$2" "$2" >> "$T/tree/crates/$1/Cargo.toml"; } # CRATE needs the crate NAME
 relock() { (cd "$T/tree" && cargo update --quiet --offline --workspace); }
 
 copy
 says "this tree" ""
 
-needs deckhand-files tokio # which the core uses
-needs deckhand-core quinn-udp "target.'cfg(windows)'.dependencies"
-needs deckhand-holder mio build-dependencies
-needs deckhand-cli hyper dependencies 'optional = true'
+# every way to need a crate counts
+while IFS='|' read -r name kind extra; do
+  copy; needs deckhand-fake-app "$name" "$kind" "$extra"; relock
+  says "$name in [$kind] $extra" "tokio: deckhand-fake-app leads to it"
+done <<'ROWS'
+tokio|dependencies|
+mio|build-dependencies|
+quinn-udp|target.'cfg(windows)'.dependencies|
+hyper|dependencies|optional = true
+ROWS
+# so does a feature of a shared crate that only deckhand-serve turns on: the core is built with it too
+copy
+needs deckhand-protocol tokio dependencies 'optional = true'
+sed -i.bak 's/^deckhand-protocol\.workspace = true$/deckhand-protocol = { workspace = true, features = ["planted-tokio"] }/' "$T/tree/crates/deckhand-serve/Cargo.toml"
+relock
+says "a feature that deckhand-serve turns on" "\
+tokio: deckhand-cli leads to it
+tokio: deckhand-core leads to it
+tokio: deckhand-plugin-host leads to it
+tokio: deckhand-protocol leads to it
+tokio: deckhand-sim leads to it"
+
+copy
+ours deckhand-trust deckhand-core
+relock
+says "a leaf crate that depends on the core" "\
+core: deckhand-holder leads to it
+core: deckhand-trust leads to it
+sqlite: deckhand-holder leads to it
+sqlite: deckhand-trust leads to it"
+# (a leaf crate that the core itself uses would make a circle, which cargo refuses)
+copy
+ours deckhand-files deckhand-core
+says "a circle" "error: cyclic package dependency"
+
+copy
 needs deckhand-cli rusqlite
-needs deckhand-holder objc2-app-kit "target.'cfg(target_os = \"macos\")'.dependencies"
+needs deckhand-cli objc2-app-kit "target.'cfg(target_os = \"macos\")'.dependencies"
 needs deckhand-sim gpui-fast
 needs deckhand-serve quickjs-jit
+: > "$T/tree/crates/deckhand-plugin-host/src/lib.rs" # (only a library can be a dependency)
+ours deckhand-fake-app deckhand-plugin-host
 relock
-printf '\n[[package]]\nname = "deckhand-plugin-host"\nversion = "0.1.0"\n' >> "$T/tree/window/Cargo.lock"
+for name in deckhand-plugin-host rquickjs-sys; do printf '\n[[package]]\nname = "%s"\nversion = "0.1.0"\n' $name >> "$T/tree/window/Cargo.lock"; done
 cd "$T/tree"
-mkdir crates/deckhand-core/src/forgotten
+mkdir crates/deckhand-core/src/forgotten window/defaults
 echo '//! In a folder that nobody declares.' > crates/deckhand-core/src/forgotten/mod.rs
 echo '//! Beside modules that are declared.' > crates/deckhand-serve/src/edge/forgotten.rs
-sed -i.bak '/^pub mod jobs;$/d' crates/deckhand-core/src/lib.rs
-echo 'fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }' >> crates/deckhand-serve/src/pty/mod.rs
-echo 'fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }' >> window/src/os.rs
-echo 'const OLD: &str = "PI_DESK_HOME";' >> window/src/os.rs
-echo 'const OLD: &str = "machines.json";' >> crates/deckhand-serve/src/io/mod.rs
+sed -i.bak '/^pub mod jobs;$/d; s/^pub mod ledger;$/#[path = "other.inc"]\n&/' crates/deckhand-core/src/lib.rs
+echo 'const OLD: &str = "machines.json";' > crates/deckhand-core/src/other.inc
+FORK='fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }'
+echo "$FORK" >> crates/deckhand-serve/src/pty/mod.rs
+echo "$FORK" >> window/src/os.rs
+echo "$FORK" >> window/crates/deckhand-core-client/src/launch.rs # which has one already
+: > window/crates/deckhand-app-tab/src/process.rs                # which had one
+echo 'const OLD = "PI_DESK_HOME";' > window/defaults/old.js
+echo 'const OLD: &str = "workspace.json";' >> window/src/os.rs
 echo 'const OLD: &str = "workspace.json";' >> crates/deckhand-serve/src/import_v1/mod.rs # the importer may
-: > window/crates/deckhand-core-client/src/launch.rs # on both lists, and clean now
 sed -i.bak '/^\[lints\]$/,/^workspace/d' crates/deckhand-os/Cargo.toml
-os=$(wc -l < window/src/os.rs | tr -d ' ') pty=$(wc -l < crates/deckhand-serve/src/pty/mod.rs | tr -d ' ') io=$(wc -l < crates/deckhand-serve/src/io/mod.rs | tr -d ' ')
 cd "$ROOT"
 says "one of each" "\
-tokio: deckhand-core needs quinn-udp tokio
-tokio: deckhand-holder needs mio
-tokio: deckhand-cli needs hyper
-lean: deckhand-cli needs rusqlite
-lean: deckhand-holder needs objc2-app-kit
-gpui: Cargo.lock has gpui-fast
-engines: Cargo.lock has quickjs-jit, beside deckhand-plugin-host's own engine
-engines: window/Cargo.lock has deckhand-plugin-host, beside the panels' engine
+sqlite: deckhand-cli leads to it
+appkit: deckhand-cli leads to it
+host: deckhand-fake-app leads to it
+gpui: Cargo.lock has gpui-fast@99.0.0
+engines: Cargo.lock has quickjs-jit@99.0.0
+engines: window/Cargo.lock has deckhand-plugin-host quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-runtime quickjs-jit-stdlib quickjs-jit-sys rquickjs-sys
+pre_exec: in the sources, but not listed: 1 crates/deckhand-serve/src/pty/mod.rs
+pre_exec: in the sources, but not listed: 1 window/src/os.rs
+pre_exec: in the sources, but not listed: 2 window/crates/deckhand-core-client/src/launch.rs
+pre_exec: listed in this script, but not so any more: 1 window/crates/deckhand-core-client/src/launch.rs
+pre_exec: listed in this script, but not so any more: 1 window/crates/deckhand-app-tab/src/process.rs
+v1-names: in the sources, but not listed: 1 crates/deckhand-core/src/other.inc
+v1-names: in the sources, but not listed: 1 window/defaults/old.js
+v1-names: in the sources, but not listed: 1 window/src/os.rs
+modules: in the sources, but not listed: 1 crates/deckhand-core/src/lib.rs
 modules: crates/deckhand-core/src/forgotten/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-core/src/jobs/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-serve/src/edge/forgotten.rs is declared in none of: crates/deckhand-serve/src/edge/mod.rs crates/deckhand-serve/src/edge.rs
-pre_exec: crates/deckhand-serve/src/pty/mod.rs: $pty:fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }
-pre_exec: window/src/os.rs: $((os - 1)):fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }
-pre_exec: window/crates/deckhand-core-client/src/launch.rs has none any more: take it off the list in scripts/check-rust-boundary.sh
-v1-names: crates/deckhand-serve/src/io/mod.rs: $io:const OLD: &str = \"machines.json\";
-v1-names: window/src/os.rs: $os:const OLD: &str = \"PI_DESK_HOME\";
-v1-names: window/crates/deckhand-core-client/src/launch.rs has none any more: take it off the list in scripts/check-rust-boundary.sh
 lints: crates/deckhand-os/Cargo.toml lacks: [lints] workspace = true"
-
-copy
-printf '\n[dependencies.deckhand-core]\nworkspace = true\n' >> "$T/tree/crates/deckhand-trust/Cargo.toml"
-relock
-says "a leaf crate that depends on the core" "\
-leaf: deckhand-trust needs deckhand-core
-lean: deckhand-holder needs libsqlite3-sys rusqlite sqlite-wasm-rs"
-# (a leaf crate that the core itself uses would make a circle, which cargo refuses)
-copy
-printf '\n[dependencies.deckhand-core]\nworkspace = true\n' >> "$T/tree/crates/deckhand-files/Cargo.toml"
-says "a circle" "error: cyclic package dependency"
 
 # ---- Clippy: the core's list counts in the core only, the short one everywhere, the window included
 
@@ -108,11 +135,11 @@ lint() { # FOLDER CRATE BODY MESSAGE: Clippy says MESSAGE, or nothing when it is
   got=$(sed -n 's/^error: use of a //p' <<<"$got" | sort -u | paste -sd'|' -)
   [ "$got" = "$4" ] || wrong "clippy on $2: $3 said \"$got\", not \"$4\""
 }
-FORK='use std::os::unix::process::CommandExt as _; let mut c = std::process::Command::new("x"); /* SAFETY: planted */ unsafe { c.pre_exec(|| Ok(())); }'
+CALL='use std::os::unix::process::CommandExt as _; let mut c = std::process::Command::new("x"); /* SAFETY: planted */ unsafe { c.pre_exec(|| Ok(())); }'
 fork='disallowed method `std::os::unix::process::CommandExt::pre_exec`'
-lint . deckhand-core "$FORK" "$fork|disallowed type \`std::process::Command\`"
-lint . deckhand-serve "$FORK" "$fork"
-lint window deckhand-app-tab "$FORK" "$fork"
+lint . deckhand-core "$CALL" "$fork|disallowed type \`std::process::Command\`"
+lint . deckhand-serve "$CALL" "$fork"
+lint window deckhand-app-tab "$CALL" "$fork"
 while IFS='|' read -r body said; do
   lint . deckhand-core "$body" "$said"
   lint . deckhand-serve "$body" ""
@@ -125,6 +152,14 @@ std::thread::yield_now();|disallowed method `std::thread::yield_now`
 let _ = std::time::SystemTime::UNIX_EPOCH;|disallowed type `std::time::SystemTime`
 let _ = std::env::var_os("x");|disallowed method `std::env::var_os`
 let _ = std::collections::HashMap::<u8, u8>::new();|disallowed type `std::collections::HashMap`
+let _ = std::collections::hash_map::RandomState::new();|disallowed type `std::hash::RandomState`
+let _ = std::path::absolute("x");|disallowed method `std::path::absolute`
+let _ = std::os::unix::fs::lchown("x", None, None);|disallowed method `std::os::unix::fs::lchown`
+let _ = std::io::stdin();|disallowed method `std::io::stdin`
+let _ = std::io::stdout();|disallowed method `std::io::stdout`
+let _ = std::io::stderr();|disallowed method `std::io::stderr`
+let _ = std::io::pipe();|disallowed method `std::io::pipe`
+println!("x");|disallowed macro `std::println`
 ROWS
 
 # ---- panic = "abort" is for the CLI alone

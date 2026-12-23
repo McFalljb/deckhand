@@ -25,6 +25,9 @@ disallowed-methods = [
   { path = "std::fs::write", reason = "the core has no I/O of its own: go through its traits" },
   { path = "std::os::unix::fs::symlink", reason = "the core has no I/O of its own: go through its traits" },
   { path = "std::os::unix::fs::chown", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::os::unix::fs::chroot", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::os::unix::fs::fchown", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::os::unix::fs::lchown", reason = "the core has no I/O of its own: go through its traits" },
   { path = "std::path::Path::canonicalize", reason = "the core has no I/O of its own: go through its traits" },
   { path = "std::path::Path::exists", reason = "the core has no I/O of its own: go through its traits" },
   { path = "std::path::Path::is_dir", reason = "the core has no I/O of its own: go through its traits" },
@@ -35,6 +38,12 @@ disallowed-methods = [
   { path = "std::path::Path::read_link", reason = "the core has no I/O of its own: go through its traits" },
   { path = "std::path::Path::symlink_metadata", reason = "the core has no I/O of its own: go through its traits" },
   { path = "std::path::Path::try_exists", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::path::absolute", reason = "the core has no I/O of its own: go through its traits" },
+  # Standard input and output, and pipes
+  { path = "std::io::pipe", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::io::stderr", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::io::stdin", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::io::stdout", reason = "the core has no I/O of its own: go through its traits" },
   # The network
   { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "the core has no I/O of its own: go through its traits" },
   # Programs
@@ -72,6 +81,23 @@ disallowed-methods = [
   { path = "jiff::tz::TimeZone::system", reason = "settings are an input: deckhand-serve reads the environment" },
   { path = "jiff::tz::TimeZone::try_system", reason = "settings are an input: deckhand-serve reads the environment" },
   { path = "jiff::tz::TimeZone::try_system_with_tz_env", reason = "settings are an input: deckhand-serve reads the environment" },
+  # The machine's time zone files
+  { path = "jiff::Timestamp::in_tz", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::ZonedDateTime::in_tz", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::civil::Date::in_tz", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::civil::DateTime::in_tz", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::tz::TimeZone::get", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::tz::TimeZoneDatabase::from_concatenated_path", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::tz::TimeZoneDatabase::from_dir", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::tz::TimeZoneDatabase::from_env", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::tz::db", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+]
+disallowed-macros = [
+  { path = "std::dbg", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::eprint", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::eprintln", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::print", reason = "the core has no I/O of its own: go through its traits" },
+  { path = "std::println", reason = "the core has no I/O of its own: go through its traits" },
 ]
 disallowed-types = [
   # Files and the network
@@ -90,6 +116,8 @@ disallowed-types = [
   # Clocks
   { path = "std::time::Instant", reason = "time is an input: `Clock` says what it is" },
   { path = "std::time::SystemTime", reason = "time is an input: `Clock` says what it is" },
+  # Chance
+  { path = "std::hash::RandomState", reason = "it differs from run to run: chance comes from the core's own `rng`" },
   # Their order differs from run to run
   { path = "std::collections::HashMap", reason = "its order differs from run to run: use a BTreeMap or a BTreeSet" },
   { path = "std::collections::HashSet", reason = "its order differs from run to run: use a BTreeMap or a BTreeSet" },

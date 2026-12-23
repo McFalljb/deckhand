@@ -30,7 +30,8 @@ holders() { pgrep -f "deckhand-core hold --run $RUN" || true; }
 cleanup() {
   cp "$RUN/holder.log" "$W/holder.log" 2>/dev/null || true # the holders' stderr, for a failed run
   [ -n "$APP" ] && kill -9 "$APP" 2>/dev/null || true
-  for p in $(holders); do kill -9 "$p" 2>/dev/null || true; done
+  # (the core first: it would start another holder)
+  for p in $(pgrep -f "deckhand-core-serve serve --run $RUN" || true) $(holders); do kill -9 "$p" 2>/dev/null || true; done
   rm -rf "$RUN"
 }
 trap cleanup EXIT

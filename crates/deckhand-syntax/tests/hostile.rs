@@ -90,6 +90,16 @@ fn asked(language: Language, text: &str, stop: usize) -> usize {
     asked.into_inner()
 }
 
+/// A parse that is stopped halfway leaves a deep stack behind, which Tree-sitter frees by recursion.
+#[test]
+fn stopping_a_deep_parse_does_not_end_the_process() {
+    let text = "[a](".repeat(9_999);
+    let all = asked(language("odin"), &text, usize::MAX);
+    for stop in (1..all).step_by(1 + all / 100) {
+        asked(language("odin"), &text, stop);
+    }
+}
+
 /// Finding the colours takes time that grows with the square of these texts. When only Tree-sitter asked
 /// whether to go on, seconds passed between two questions.
 #[test]

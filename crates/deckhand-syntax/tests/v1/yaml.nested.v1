@@ -1,0 +1,17 @@
+0..1 Property a
+1..2 Punctuation :
+5..6 Property b
+6..7 Punctuation :
+8..9 Number 1
+10..13 Punctuation ---
+14..15 Punctuation -
+16..17 Property c
+17..18 Punctuation :
+19..20 Number 2
+23..24 Property d
+24..25 Punctuation :
+26..27 Number 3
+28..29 Punctuation -
+30..31 String e
+outline
+1-2 0 key a

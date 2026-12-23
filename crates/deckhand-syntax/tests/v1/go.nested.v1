@@ -1,0 +1,19 @@
+0..7 Keyword package
+11..16 Keyword const
+19..20 Operator =
+21..22 Number 1
+24..29 Keyword const
+35..36 Operator =
+37..38 Number 2
+42..43 Operator =
+44..45 Number 3
+49..52 Keyword var
+55..56 Operator =
+57..61 Keyword func
+67..72 Keyword const
+75..76 Operator =
+77..78 Number 4
+outline
+3-3 0 const A
+6-6 0 const B
+7-7 0 const C

@@ -1,0 +1,48 @@
+0..5 Keyword const
+6..7 Type A
+7..8 Punctuation :
+9..11 Type u8
+14..15 Constant 1
+15..16 Punctuation ;
+17..20 Keyword mod
+23..24 Punctuation {
+29..34 Keyword const
+35..36 Type B
+36..37 Punctuation :
+38..40 Type u8
+43..44 Constant 2
+44..45 Punctuation ;
+50..53 Keyword mod
+56..57 Punctuation {
+66..72 Keyword static
+73..74 Type C
+74..75 Punctuation :
+76..78 Type u8
+81..82 Constant 3
+82..83 Punctuation ;
+88..89 Punctuation }
+90..91 Punctuation }
+92..98 Keyword extern
+99..102 String "C"
+103..104 Punctuation {
+109..115 Keyword static
+116..117 Type D
+117..118 Punctuation :
+119..121 Type u8
+121..122 Punctuation ;
+123..124 Punctuation }
+125..129 Keyword impl
+130..131 Type X
+132..133 Punctuation {
+138..143 Keyword const
+144..145 Type E
+145..146 Punctuation :
+147..149 Type u8
+152..153 Constant 5
+153..154 Punctuation ;
+155..156 Punctuation }
+outline
+1-1 0 const A
+2-7 0 mod m
+4-6 1 mod n
+11-13 0 type impl X

@@ -132,11 +132,10 @@ pub struct Limits<'a> {
     pub embedded_out_of_time: &'a (dyn Fn() -> bool + Sync),
 }
 
-/// Tree-sitter forgets a stack of parsed nodes by recursion, one call for each node, and overflowing the
-/// stack would end the process. So each text is read on a thread of its own, with room for the worst one. The
+/// Tree-sitter forgets a stack of parsed nodes by recursion, one call for each thing that is open, and overflowing the
+/// stack would end the process. So each text is read on a thread of its own, with room for all that may be open. The
 /// system only provides what is touched.
-const STACK_BYTES: usize = 1 << 20;
-const STACK_BYTES_PER_BYTE: usize = 512;
+const STACK_BYTES: usize = 16 << 20;
 
 /// Why there is no [`Code`]. It is never half done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,9 +171,8 @@ impl Syntax {
         if text.contains('\0') {
             return Err(Refused::NotText);
         }
-        let stack = STACK_BYTES + STACK_BYTES_PER_BYTE * text.len();
         std::thread::scope(|scope| {
-            let reader = std::thread::Builder::new().name("syntax".into()).stack_size(stack).spawn_scoped(scope, || self.read_here(language, text, limits));
+            let reader = std::thread::Builder::new().name("syntax".into()).stack_size(STACK_BYTES).spawn_scoped(scope, || self.read_here(language, text, limits));
             reader.map_err(|_| Refused::NoThread)?.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
         })
     }

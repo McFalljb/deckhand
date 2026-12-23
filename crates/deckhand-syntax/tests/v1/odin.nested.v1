@@ -1,0 +1,38 @@
+0..7 Keyword package
+8..9 Constant a
+10..11 Constant A
+12..14 Punctuation ::
+15..16 Number 1
+17..21 Keyword when
+22..23 Constant B
+24..25 Punctuation {
+27..28 Constant C
+29..31 Punctuation ::
+32..33 Number 2
+35..39 Keyword when
+40..41 Constant D
+42..43 Punctuation {
+46..47 Constant E
+48..50 Punctuation ::
+51..52 Number 3
+54..55 Punctuation }
+56..57 Punctuation }
+58..65 Keyword foreign
+66..67 Constant x
+68..69 Punctuation {
+71..72 Constant H
+73..75 Punctuation ::
+76..77 Number 5
+78..79 Punctuation }
+80..81 Constant f
+82..84 Punctuation ::
+85..89 Keyword proc
+89..91 Punctuation ()
+92..93 Punctuation {
+95..96 Constant G
+97..99 Punctuation ::
+100..101 Number 4
+102..103 Punctuation }
+outline
+2-2 0 const A
+12-14 0 fn f

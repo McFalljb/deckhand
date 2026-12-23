@@ -36,11 +36,13 @@ export const nameOf = (mod) => mod.name || mod.id;
 export const isWaiting = (mod) => mod.waiting_approval === true || mod.status === "pending_approval";
 export const isHeld = (mod) => mod.hold === "disabled" || mod.hold === "blamed";
 
-/** The core's list, and what runs beside it: that one comes first, while the core still gathers its own. */
+const needsYou = (mod) => mod.needs_you === true && !mod.archived;
+
+/** The core's list, those that need the user first, and what runs beside it: that is there while the core still gathers its own. */
 export function modsOf(listed, live) {
   const known = listed ?? NONE;
   const extra = (live ?? NONE).filter((one) => !known.some((mod) => mod.id === one.id));
-  return [...known, ...extra.map(({ id, hash, caps }) => ({ id, hash, approved_hash: hash, caps, status: "loaded", hold: "none" }))].sort((a, b) => nameOf(a).localeCompare(nameOf(b)) || a.id.localeCompare(b.id));
+  return [...known, ...extra.map(({ id, hash, caps }) => ({ id, hash, approved_hash: hash, caps, status: "loaded", hold: "none" }))].sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)) || nameOf(a).localeCompare(nameOf(b)) || a.id.localeCompare(b.id));
 }
 
 /** The one filter a mod is under. A held mod with a new version is not pending: nothing asks about it. */

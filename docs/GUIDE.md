@@ -2493,14 +2493,16 @@ Deckhand has a small code editor with syntax highlighting.
   (⌘S, Save all), not on autosave. ⌘Z right after it gives the text back as it was. Markdown keeps its spaces, where two
   of them break a line, and a file that may hold a secret is never changed. When more than 1,000 places would change, the file is saved as it is, and Deckhand says so.
   When the connection to Deckhand's background core is lost in the middle of it, the file is not saved and the editor
-  says so: look at the text, and save again.
+  says so: look at the text, and save again. Autosave leaves that file alone until the connection is back and you type
+  in it again.
 - **Settings › Editor** also has whether long lines wrap (in code, in Markdown), line numbers, indent guides, and tabs
   or spaces and the tab size for files that do not show their own. They count at once in every editor, also those outside
   the IDE. A project's
   `.editorconfig` goes before them (`indent_style`, `indent_size`, `tab_width`, `trim_trailing_whitespace`,
   `insert_final_newline`), and counts as soon as it changes. The settings are kept in `editor.json` in Deckhand's data
   folder, which you can edit too, or make a link to a file elsewhere; when it is not valid JSON, Deckhand says so and
-  leaves it as it is.
+  leaves it as it is. When another program is writing it, or you have unsaved changes in it, a setting stays as it was
+  and Deckhand says why.
 - **Unsaved text after a crash**: when Deckhand's background core stops with unsaved text, it keeps it. The next time,
   a line over the panes says for how many files; **Open the files** (or **Show recovered files** in
   the File menu and the palette) opens them, and a bar in each has **Compare** (what the text changes in the file),
@@ -2679,7 +2681,7 @@ project when no session is open. Use **Session** to go back.
   Point at a result or a file to replace only that (⇧Enter in the list) or to leave it out (Space;
   Space again takes it back in). A file you leave out stays out whole, also when you change the
   words to put in. **Replace N in M files** does the rest; **Stop** ends it after the file it is
-  at. Only what is shown is replaced. A search you ask for while it runs starts at its end.
+  at, and does not wait for that one to be saved. Only what is shown is replaced. A search you ask for while it runs starts at its end.
   A file that is open changes in its tab: it is saved if it was saved, and stays unsaved if it was
   not (with autosave on, it is saved a little later). ⌘Z there undoes it too. Other files are written on disk, each in one step.
   A file is left as it is, and named with the reason, when it changed since the search, has a

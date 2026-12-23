@@ -10,10 +10,10 @@ use deckhand_kit::{Button, ControlSize, IconButton, IconName, KitThemeExt as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{GutterColumn, GutterDecoration, InputHitArea, OverviewRulerDecoration, OverviewRulerLane, RopeExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, Context, Focusable as _, Hsla, MouseButton, MouseDownEvent, SharedString, Window, anchored, deferred, div, point, px};
+use gpui_kit::{Anchor, AnyElement, Context, Focusable as _, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString, Window, anchored, deferred, div, point, px};
 
 use super::{CodeEditorView, EditorEvent};
-use crate::git_marks::{self, GitBase, GitMark, GitMarkKind, git_marks, lines_of};
+use crate::git_marks::{self, GitBase, GitMark, GitMarkKind, git_marks};
 
 /// The marks are worked out again this long after the last change (EDITOR_DIFF_DELAY).
 const MARKS_DELAY: Duration = Duration::from_millis(250);
@@ -21,10 +21,17 @@ const MARKS_DELAY: Duration = Duration::from_millis(250);
 const OLD_LINES_MAX: usize = 500;
 /// And so many at once.
 const LINES_SEEN: usize = 12;
+/// The mark of removed lines reaches so far above and below where they were (GUTTER_BOUNDARY_MARK_HEIGHT in
+/// gpui-base).
+const REMOVED_HALF: Pixels = px(4.); // kit-lint-allow: no-raw-size (where the editor draws it)
 
 impl CodeEditorView {
-    /// The file as git has it; None: no marks (it is in no repository, is new, or is no text there).
+    /// The file as git has it; None: no marks (it is in no repository, is new, or is no text there). After a
+    /// change was staged it is what git has since.
     pub fn set_git(&mut self, base: Option<GitBase>, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.staging) {
+            cx.notify();
+        }
         if self.git.as_deref() != base.as_ref() {
             self.git = base.map(Arc::new);
             self.marks_now(Duration::ZERO, cx);
@@ -64,6 +71,7 @@ impl CodeEditorView {
                     at(true).or_else(|| at(false))
                 });
                 (this.marks, this.marked, this.base) = (marks, of, Some(git));
+                this.made += 1;
                 this.show_marks(cx);
                 cx.notify();
             });
@@ -96,17 +104,23 @@ impl CodeEditorView {
         same_text(&self.marked, &self.shown)
     }
 
-    /// The change that is meant at line `row`: one with a line there before one that only removed some beside
-    /// it, and what is not staged before what is.
-    fn mark_at(&self, row: usize) -> Option<usize> {
+    /// The change that is meant at line `row`: what is not staged is on top of what is. `edge`: a press is not
+    /// on all of the line, but at the top of that one, where lines were removed, or on none's.
+    fn mark_at(&self, row: usize, edge: Option<Option<usize>>) -> Option<usize> {
+        let on = |m: &GitMark| edge.is_none_or(|edge| m.lines.contains(&row) || m.lines.is_empty() && edge == Some(m.lines.start));
         let at = self.marks.iter().enumerate().filter(|(_, m)| m.is_at(row));
-        at.min_by_key(|(_, m)| (!m.lines.contains(&row), m.staged)).map(|(ix, _)| ix)
+        at.min_by_key(|(_, m)| (!on(m), m.staged)).map(|(ix, _)| ix)
+    }
+
+    /// The marks are of what git has, and no change is being staged.
+    fn may_stage(&self) -> bool {
+        !self.staging && self.base.as_ref().zip(self.git.as_ref()).is_some_and(|(seen, now)| Arc::ptr_eq(seen, now))
     }
 
     /// The change the popover is on, else the one at the caret.
     fn change_here(&self, cx: &Context<Self>) -> Option<usize> {
         let row = self.cursor(cx).0 - 1;
-        self.marks_hold().then(|| self.peek.or_else(|| self.mark_at(row))).flatten()
+        self.marks_hold().then(|| self.peek.or_else(|| self.mark_at(row, None))).flatten()
     }
 
     /// The change whose popover is open.
@@ -170,6 +184,12 @@ impl CodeEditorView {
             self.note = Some("Git's index does not have this file: stage it in Changes".into());
             return cx.notify();
         }
+        if !self.may_stage() {
+            self.note = Some("What is staged is being read again: try again in a moment".into());
+            return cx.notify();
+        }
+        (self.staging, self.note) = (true, None);
+        cx.notify();
         cx.emit(EditorEvent::Stage { base, text: self.shown.clone(), mark: self.marks[ix].clone() });
     }
 
@@ -184,7 +204,11 @@ impl CodeEditorView {
     pub(super) fn press_mark(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(hit) = self.editor.read(cx).hit_test(event.position).filter(|_| event.button == MouseButton::Left) else { return };
         let (InputHitArea::Gutter { column: Some(GutterColumn::Decorations), .. }, Some(row)) = (hit.area, hit.row) else { return };
-        let Some(ix) = self.mark_at(row).filter(|_| self.marks_hold()) else { return };
+        let edge = self.editor.read(cx).row_bounds(row).and_then(|line| {
+            let near = |y| (event.position.y - y).abs() <= REMOVED_HALF;
+            if near(line.top()) { Some(row) } else { near(line.bottom()).then_some(row + 1) }
+        });
+        let Some(ix) = self.mark_at(row, Some(edge)).filter(|_| self.marks_hold()) else { return };
         cx.stop_propagation();
         self.peek = (self.peek != Some(ix)).then_some(ix);
         cx.notify();
@@ -197,18 +221,20 @@ impl CodeEditorView {
         let (left, above, below, width) = {
             let editor = self.editor.read(cx);
             let rows = editor.visible_row_range()?;
-            let last = mark.lines.end.max(mark.lines.start + 1) - 1;
-            let row = editor.row_bounds(last.min(rows.end.saturating_sub(1)).min(self.marked.lines_len() - 1))?;
-            if mark.lines.start >= rows.end || last < rows.start {
+            // (what was removed behind the last line is at that one)
+            let first = mark.lines.start.min(self.marked.lines_len() - 1);
+            let last = mark.lines.end.max(first + 1) - 1;
+            let row = editor.row_bounds(last.min(rows.end.saturating_sub(1)))?;
+            if first >= rows.end || last < rows.start {
                 return None; // scrolled away
             }
-            let text = self.marked.line_start_offset(mark.lines.start.min(self.marked.lines_len() - 1));
+            let text = self.marked.line_start_offset(first);
             let left = editor.range_to_bounds(&(text..text)).map_or(row.left(), |b| b.left().max(row.left()));
             let below = if mark.lines.is_empty() && mark.lines.start < self.marked.lines_len() { row.top() } else { row.bottom() };
-            let above = editor.row_bounds(mark.lines.start.max(rows.start)).map_or(below, |first| first.top());
+            let above = editor.row_bounds(first.max(rows.start)).map_or(below, |first| first.top());
             (left, above, below, row.right() - left)
         };
-        let old = &lines_of(base.before(mark.staged))[mark.old.clone()];
+        let old = base.before(mark.staged).split('\n').skip(mark.old.start).take(mark.old.len().min(OLD_LINES_MAX));
         let kit = cx.kit();
         let (p, spacing, typography, radius) = (kit.palette().clone(), kit.spacing().clone(), kit.typography().clone(), kit.radius_md());
         let what = match mark.kind {
@@ -220,8 +246,12 @@ impl CodeEditorView {
         let place_of: SharedString = if n > 1 { format!("{} of {n}", ix + 1).into() } else { SharedString::default() };
         let staged = mark.staged;
         let changed_since = staged && self.marks.iter().any(|m| !m.staged && m.index.start < mark.index.end && mark.index.start < m.index.end);
+        let made = self.made;
         let tool = |id: &'static str, icon: IconName, label: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| {
             IconButton::new(id, icon, label).size(ControlSize::Sm).on_click(cx.listener(move |this, _, window, cx| {
+                if (this.made, this.peek) != (made, Some(ix)) {
+                    return; // (others came since it was drawn)
+                }
                 window.focus(&this.focus_handle(cx), cx);
                 act(this, window, cx);
             }))
@@ -232,8 +262,11 @@ impl CodeEditorView {
             tool("peek-stage", IconName::Minus, "Unstage this change", |this, _, cx| this.stage_change(cx), cx)
         } else {
             tool("peek-stage", IconName::Plus, "Stage this change", |this, _, cx| this.stage_change(cx), cx)
-        };
+        }
+        .disabled(!self.may_stage());
+        // (a press that began on other marks finds no button of its own)
         let head = div()
+            .id(SharedString::from(format!("change-{made}-{ix}")))
             .flex()
             .flex_none()
             .items_center()
@@ -268,8 +301,10 @@ impl CodeEditorView {
                 },
                 cx,
             ));
-        let more = old.len().saturating_sub(OLD_LINES_MAX);
-        let lines = old.iter().take(OLD_LINES_MAX).map(|line| div().whitespace_nowrap().child(SharedString::from(if line.is_empty() { " ".to_owned() } else { line.replace('\t', "    ") })));
+        let more = mark.old.len().saturating_sub(OLD_LINES_MAX);
+        let lines = old
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .map(|line| div().whitespace_nowrap().child(SharedString::from(if line.is_empty() { " ".to_owned() } else { line.replace('\t', "    ") })));
         let body = div()
             .id("peek-old")
             .overflow_scroll()
@@ -306,9 +341,9 @@ impl CodeEditorView {
                 }
             }))
             .child(head)
-            .when(!old.is_empty(), |panel| panel.child(body));
+            .when(!mark.old.is_empty(), |panel| panel.child(body));
         let line = px(typography.mono * typography.line_height);
-        let height = ControlSize::Sm.height() + line * old.len().min(LINES_SEEN) as f32 + px(spacing.lg);
+        let height = ControlSize::Sm.height() + line * mark.old.len().min(LINES_SEEN) as f32 + px(spacing.lg);
         let up = below + height > window.viewport_size().height;
         let (corner, at) = if up { (Anchor::BottomLeft, above) } else { (Anchor::TopLeft, below) };
         Some(deferred(anchored().anchor(corner).position(point(left, at)).snap_to_window_with_margin(px(spacing.sm)).child(panel)).into_any_element())

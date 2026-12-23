@@ -54,7 +54,8 @@ pub enum EditorEvent {
     /// Something in its title row was clicked: the window's action it stands for.
     Run(&'static str),
     /// The user stages this change of the text, or takes it out of the index when it is staged
-    /// ([`crate::git_marks::stage`]).
+    /// ([`crate::git_marks::stage`]). No other is staged here until [`CodeEditorView::set_git`] is told what
+    /// git has then.
     Stage { base: Arc<GitBase>, text: Rope, mark: GitMark },
 }
 
@@ -99,8 +100,12 @@ pub struct CodeEditorView {
     base: Option<Arc<GitBase>>,
     marks: Vec<GitMark>,
     marked: Rope,
+    /// How often the marks were made: a press is of those it began on.
+    made: usize,
     /// The mark whose popover is open.
     peek: Option<usize>,
+    /// A change is being staged: what git has is not read again yet.
+    staging: bool,
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     marks_task: Option<Task<()>>,
@@ -181,7 +186,9 @@ impl CodeEditorView {
             base: None,
             marks: Vec::new(),
             marked: Rope::new(),
+            made: 0,
             peek: None,
+            staging: false,
             gutter,
             ruler,
             marks_task: None,

@@ -74,7 +74,10 @@ const TESTS: bool = cfg!(any(test, feature = "test-support"));
 /// Stops a test that was about to get this user's own home or data folder, where their Deckhand may be
 /// running: it is to say a folder of its own, with HOME or DECKHAND_DATA_DIR in an `Env::fixed(true, ..)`.
 fn not_this_users(path: &Path) {
-    let Some(home) = real_home().filter(|_| TESTS) else { return };
+    if !TESTS {
+        return;
+    }
+    let Some(home) = real_home() else { return };
     let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let (home, path) = (real(Path::new(&home)), real(path));
     let (new, old) = data_dir_names(&home);

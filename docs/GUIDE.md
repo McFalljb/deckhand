@@ -2499,8 +2499,9 @@ Deckhand has a small code editor with syntax highlighting.
   (⌘Z undoes that) and to stage or unstage that change alone. Putting back goes to what is staged of
   these lines, or to the last commit when nothing is; a staged change is unstaged first. A change is
   staged as you see it, also when the file is not saved yet, and whatever else is staged in the file
-  stays as it is. When something else staged these lines meanwhile, nothing is done and Deckhand says
-  so. **Esc** closes the popover. A new file has no marks.
+  stays as it is. When something else was staged in the file meanwhile, nothing is done and Deckhand
+  says so; look at the new marks and press again. **Esc** closes the popover. A new file has no marks,
+  nor has one whose text in Git is binary.
 - **To compare a file with the last commit**, click its icon in the toolbar, or run **Diff with HEAD** from the
   Edit menu, the right-click menu or the palette. A read-only diff tab opens. It is of the text you see, saved or not, and follows
   your typing. It says so when the file is new or was renamed, and says why when there is nothing to

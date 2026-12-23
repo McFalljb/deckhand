@@ -828,3 +828,65 @@ fn setup_offers_an_install_whatever_the_core_says_as_it_opens() {
     let tree = rig.tree("overlays");
     assert!(tree.contains("Button :label(registered) :size(registered) :loading("), "Install, which alone can be busy: {tree}");
 }
+
+/// What `views` drew, and then the core says something before what they left for after the draw has run.
+fn drawn_as_the_core_speaks(rig: &mut Rig) {
+    let shell = rig.shell.clone();
+    let open = |shell: &mut Shell, cx: &mut Context<Shell>| shell.set_ui(Map::from_iter([("go".to_string(), true.into())]), cx);
+    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, open)).unwrap();
+    let delta = json!({ "v": 1, "type": "view.delta", "rev": 2, "views": { "jobs": { "unread": 1 } } }).to_string();
+    rig.cx
+        .update_window(rig.window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            shell.update(cx, |shell, cx| shell.view_message(false, &delta, cx)).unwrap();
+        })
+        .unwrap();
+    rig.settle();
+}
+
+/// A panel that is drawn once more when `ui.go` is set, and does `then` after that draw.
+fn after_a_draw(then: &str) -> String {
+    panel(
+        "this.cx = cx; this.go = watch((s) => s.ui.go); this.said = 'nothing';",
+        &format!("(() => {{ if (this.go.value && !this.asked) {{ this.asked = true; Promise.resolve().then(async () => {{ {then} }}); }} return text(`${{this.said}}, drawn ${{renders}}`); }})()"),
+    )
+}
+
+#[test]
+fn a_kept_cx_draws_its_own_view_though_nobodys_turn_runs_the_promise() {
+    let then = "this.said = 'at once'; this.cx.notify(); await command({ type: 'get_state' }); this.said = 'answered'; this.cx.notify();";
+    let mut rig = Rig::new(&in_slot("own", "work", &after_a_draw(then)), &[]);
+    rig.full(json!({ "jobs": { "unread": 0 } }));
+    drawn_as_the_core_speaks(&mut rig);
+    assert!(rig.tree("own").contains("at once, drawn 3"), "{}", rig.tree("own"));
+    let (asked, _) = rig.host.sent.borrow_mut().pop().unwrap();
+    rig.update(|shell, _, _| shell.reply(asked, r#"{"ok":true}"#));
+    assert!(rig.tree("own").contains("answered, drawn 4"), "{}", rig.tree("own"));
+    assert_eq!(rig.problems(), json!({}));
+}
+
+#[test]
+fn panels_of_one_frame_each_draw_themselves() {
+    let then = "this.said = 'at once'; this.cx.notify();";
+    let files = [in_slot("own", "work", &after_a_draw(then)), in_slot("other", "sidebar", &after_a_draw(then))].concat();
+    let mut rig = Rig::new(&files, &[]);
+    rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("go".to_string(), true.into())]), cx));
+    for name in ["own", "other"] {
+        assert!(rig.tree(name).contains("at once, drawn 3"), "{name}: {}", rig.tree(name));
+    }
+}
+
+// Else a panel would draw what took its place, or whoever's turn it is.
+#[test]
+fn the_cx_of_a_panel_that_was_replaced_draws_nothing() {
+    let old = panel("globalThis.kept = cx;", "text('old')");
+    let other = panel("this.n = 0;", "div().id('all').size_full().on_click(() => globalThis.kept.notify()).child(text(`other drawn ${renders}`))");
+    let mut rig = Rig::new(&[], &[in_slot("old", "sidebar", &old), in_slot("own", "work", &other)].concat());
+    rig.edit(&[("panels/old/main.js", &panel("", "text(`new drawn ${renders}`)"))]);
+    let before = [rig.tree("old"), rig.tree("own")];
+    assert!(before[0].contains("new drawn 1") && before[1].contains("other drawn 1"), "{before:?}");
+    rig.press(600., 400.);
+    rig.settle();
+    assert_eq!([rig.tree("old"), rig.tree("own")], before);
+    assert_eq!(rig.problems(), json!({}));
+}

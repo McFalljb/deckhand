@@ -3690,6 +3690,7 @@ home_leave :: proc(caller: Caller) -> bool {
 	state.last_non_home_session = 0
 	if prev != 0 && prev != state.home && find_session(prev) != nil {
 		focus_session(prev, caller)
+		if state.home_over_ide do reveal_tab_set(cur(), true, caller)
 	} else {
 		state.current_session = 0
 		sync_home_open()
@@ -3872,6 +3873,7 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 	}
 	if state.home != 0 && id == state.home && prev != state.home {
 		state.last_non_home_session = prev
+		state.home_over_ide = state.layout.left_tab == .Files
 	}
 	if prev == state.home && id != state.home {
 		if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {

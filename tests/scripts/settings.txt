@@ -109,6 +109,8 @@ assert_no_node overlay-0/*
 # invalid JSON is not saved, and the editor says where
 eventually
 assert_focused body-*/*
+eventually
+assert_drawn defaultProvider
 type x
 key s cmd
 eventually

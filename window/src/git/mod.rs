@@ -303,11 +303,20 @@ pub mod tests {
     impl Repo {
         pub fn new() -> Self {
             let repo = Self(tempfile::tempdir().unwrap());
-            repo.git(&["init", "-q", "-b", "main"]);
-            for (name, value) in [("user.name", "A Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
-                repo.git(&["config", name, value]);
-            }
+            repo.git(&["init", "-q", "-b", "main", "--template="]);
+            Self::configure(&repo.path(".git/config"));
             repo
+        }
+
+        /// The settings of a test's repository, written as they are: git takes a process for each of them, and
+        /// after a commit one more to see whether it is time to tidy up.
+        pub fn configure(config: &Path) {
+            let mut file = std::fs::File::options().append(true).open(config).unwrap();
+            std::io::Write::write_all(
+                &mut file,
+                b"[user]\n\tname = A Test\n\temail = test@example.com\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n",
+            )
+            .unwrap();
         }
 
         pub fn path(&self, name: &str) -> PathBuf {

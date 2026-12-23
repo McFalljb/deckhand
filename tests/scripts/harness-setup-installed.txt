@@ -16,7 +16,7 @@ assert_state focus.agents.1.state built_in
 assert_state focus.agents.2.version 0.84.0
 assert_state focus.agents.6.version 2.15.0
 shot harness-setup/installed-dark
-clicknode welcome-dismiss
+key escape
 eventually
 assert_no_node overlay-0/*
 assert_state focus.kind terminal

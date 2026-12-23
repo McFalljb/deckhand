@@ -9,7 +9,7 @@ assert_drawn Installed with mise: update it with that package manager
 assert_no_node setup-copy-claude
 assert_not_drawn /install.sh
 shot harness-setup/nix-mise-dark
-clicknode welcome-dismiss
+key escape
 eventually
 assert_state focus.kind terminal
 key comma cmd

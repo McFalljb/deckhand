@@ -1,10 +1,10 @@
-# Set up Deckhand (tests/scripts/harness-setup.sh, run 2): nothing is installed. Each agent has its official
-# command, which Deckhand does not run. Installed in a terminal (harness-setup.sh does it when it sees the
-# dump), both are found by Check again and offered no more.
+# Set up Deckhand (tests/scripts/harness-setup.sh, run 2): nothing is installed. Install runs the official
+# command in a terminal below the agent (here the stand-in, fake-install.sh); Setup stays open until it ended.
 eventually 15000
 assert_state focus.id setup
-assert_node setup-copy-pi Copy install command
-assert_node setup-copy-claude Copy install command
+eventually 15000
+assert_node setup-run-pi Install
+assert_node setup-run-claude Install
 assert_drawn curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh
 assert_drawn curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash
 assert_state focus.agents.2.state needs_harness
@@ -13,15 +13,39 @@ ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot harness-setup/missing-light
 ui_command {"type":"set_appearance","mode":"dark"}
-tree_dump harness-setup/missing
+clicknode setup-run-claude
+eventually
+assert_drawn Running. Setup stays open until it ends
+# neither Escape nor Settings takes the terminal away, and no second one is started
+key escape
+key comma cmd
+eventually
+assert_not_drawn Search settings
+assert_state focus.id setup
+assert_node setup-run-close Close output
+clicknode setup-run-pi
+clicknode setup-run-close
+shot harness-setup/running-dark
 eventually 15000
-assert_file $homedir/installed yes
-clicknode setup-check
+assert_drawn Finished.
+eventually 15000
+assert_drawn Installed 2.1.300
+assert_no_node setup-run-claude
+clicknode setup-run-close
+eventually
+assert_no_node setup-run-close
+eventually
+assert_node setup-run-pi Install
+clicknode setup-run-pi
+eventually 15000
+assert_drawn Finished.
 eventually 15000
 assert_drawn Installed 1.5.0
-assert_drawn Installed 2.1.300
-assert_no_node setup-copy-pi
-assert_no_node setup-copy-claude
+assert_no_node setup-run-pi
 assert_state focus.agents.2.state missing
 shot harness-setup/missing-done-dark
+# it ended: Escape closes Setup again
+key escape
+eventually
+assert_no_node overlay-0/*
 quit

@@ -1,12 +1,12 @@
 # Set up Deckhand with one Claude Code account (tests/scripts/setup.sh, third home): the sheet,
-# then Dismiss closes it.
+# then Escape closes it.
 eventually
 assert_state focus.id setup
 assert_state claude_accounts.# 1
 eventually
-assert_node setup-copy-claude Copy install command
+assert_node setup-run-claude Install
 shot setup/one-account-dark
-clicknode welcome-dismiss
+key escape
 eventually
 assert_state focus.kind terminal
 assert_state settings.setup_seen true

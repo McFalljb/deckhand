@@ -1,9 +1,12 @@
 # Set up Deckhand (tests/scripts/harness-setup.sh, run 3): both are too old, and each is updated the way that
-# copy was installed: an installer would add a second one.
+# copy was installed: an installer would add a second one. There is no stand-in here, so test mode refuses the
+# real update (exit code 127). Updated outside Deckhand (harness-setup.sh does it when it sees the dump), both
+# are found by Check again.
 eventually 15000
 assert_state focus.id setup
-assert_node setup-copy-pi Copy update command
-assert_node setup-copy-claude Copy update command
+eventually 15000
+assert_node setup-run-pi Update
+assert_node setup-run-claude Update
 assert_drawn /.pi/agent/bin/pi update --self
 assert_drawn /.local/bin/claude update
 assert_not_drawn https://pi.dev/install.sh
@@ -11,7 +14,7 @@ assert_not_drawn https://claude.ai/install.sh
 assert_state focus.agents.1.state not_loaded
 assert_state focus.agents.2.state needs_harness
 shot harness-setup/old-dark
-clicknode welcome-dismiss
+key escape
 eventually
 assert_state focus.kind terminal
 key comma cmd
@@ -22,4 +25,22 @@ eventually
 assert_node settings-harnesses-*/"pi, Update needed" pi|Update needed
 assert_node pi-step-version-copy Copy command
 assert_drawn /.pi/agent/bin/pi update --self
+ui_command {"type":"setup_sheet","open":true}
+eventually 15000
+assert_node setup-run-claude Update
+clicknode setup-run-claude
+eventually 15000
+assert_drawn It failed with exit code 127. The output says why.
+eventually
+assert_node setup-run-claude Update
+shot harness-setup/old-refused-dark
+tree_dump harness-setup/old
+eventually 15000
+assert_file $homedir/installed yes
+clicknode setup-check
+eventually 15000
+assert_drawn Installed 1.5.0
+assert_drawn Installed 2.1.300
+assert_no_node setup-run-pi
+assert_no_node setup-run-claude
 quit

@@ -6,7 +6,9 @@
 # path, so the page then shows the version from agy-seen.json, and offers nothing.
 eventually 15000
 assert_state focus.id setup
-clicknode welcome-dismiss
+eventually
+assert_node setup-check Check again
+key escape
 eventually
 assert_state focus.kind terminal
 key comma cmd

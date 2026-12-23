@@ -1,7 +1,7 @@
 # Set up Deckhand (tests/scripts/setup.sh): no main folder, DECKHAND_FIRST_RUN=1. The sheet opens by itself:
 # the agents looked for on this Mac and the main folder, filled in with the vault that the fake
 # ~/.pi/agent/AGENTS.md names; Use folder sets it and makes its folders; jobs work; a new chat gets
-# PI_KIT_NOTES_DIR; the sheet opens again from Settings and the menu bar, and Dismiss or Esc closes it,
+# PI_KIT_NOTES_DIR; the sheet opens again from Settings and the menu bar, and Escape closes it,
 # changing nothing.
 eventually
 assert_state focus.id setup
@@ -10,7 +10,8 @@ assert_state settings.home_dir
 # the agents (looked for, never run) and the folder found, in the field
 eventually
 assert_drawn Agents on this Mac
-assert_node setup-copy-claude Copy install command
+eventually
+assert_node setup-run-claude Install
 assert_no_node setup-copy-pi
 assert_drawn Found: named in ~/.pi/agent/AGENTS.md; it has a sessions/ folder.
 assert_node setup-main-folder Use folder
@@ -49,7 +50,7 @@ command {"type":"set_home_dir","path":"$homedir"}
 assert_result error not allowed for this caller
 command {"type":"set_folder","kind":"jobs","path":"$homedir"}
 assert_result error not allowed for this caller
-# Settings opens it again, over itself, with what is set and nothing to offer; Dismiss changes nothing
+# Settings opens it again, over itself, with what is set and nothing to offer; Escape changes nothing
 key comma cmd
 eventually
 assert_focused settings/*
@@ -65,7 +66,7 @@ assert_drawn Nothing is moved when you change it.
 assert_node setup-main-folder Change
 assert_not_drawn Found: named in
 shot setup/reopened-dark
-clicknode welcome-dismiss
+key escape
 eventually
 assert_state focus.kind terminal
 assert_no_node overlay-0/*

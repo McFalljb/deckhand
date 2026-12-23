@@ -2204,6 +2204,13 @@ impl DeckhandApp {
     }
 
     fn leave(&mut self, notice: &QuitNotice, window: &mut Window, cx: &mut Context<Self>) {
+        let mut named = notice.unsaved.clone();
+        // (each once: files with no name yet are all called the same)
+        let new = self.unsaved().into_iter().any(|path| named.iter().position(|one| *one == path).map(|i| named.swap_remove(i)).is_none());
+        if new || self.job_form(cx).unsaved && !notice.job_draft {
+            self.close(window, cx); // asks again, about what there is now
+            return;
+        }
         self.leaving = true;
         if let Some(dir) = self.data_dir.as_ref().filter(|_| notice.sessions_run_on)
             && let Err(why) = std::fs::write(dir.join(QUIT_NOTICE_FILE), "shown\n")
@@ -7866,6 +7873,11 @@ mod link_tests {
         };
         assert_eq!(shortcut(&cx).as_deref(), Some("cmd-y"));
         assert!(bound(&mut cx, "cmd-y") && !bound(&mut cx, "cmd-k"));
+        // Quit's is known by what is bound now, not by what was
+        let quits = |cx: &mut HeadlessAppContext| ["cmd-q", "cmd-u"].map(|keys| cx.update(|cx| menubar::quits(&gpui_kit::Keystroke::parse(keys).unwrap(), cx)));
+        assert_eq!(quits(&mut cx), [true, false]);
+        cx.update(|cx| menubar::rebind(cx, |spec| (spec.id == "quit").then(|| "cmd-u".into())));
+        assert_eq!(quits(&mut cx), [false, true]);
         cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("edit_ui").unwrap(), None, cx)));
 
         let keystroke = gpui_kit::Keystroke::parse("ctrl-alt-shift-escape").unwrap();
@@ -8171,6 +8183,59 @@ mod link_tests {
                 cx.run_until_parked();
                 assert_eq!(cx.update_window(handle, |_, _, _| ()).is_err(), !work, "{way}, with work to lose: {work}");
                 assert_eq!(dir.path().join(QUIT_NOTICE_FILE).exists(), !work, "{way}");
+            }
+        }
+    }
+
+    /// What was not saved, or drafted, since the notice came up is asked about, however the notice is answered.
+    #[test]
+    fn a_notice_answered_late_loses_nothing_it_did_not_name() {
+        use gpui_kit::{InputEvent as _, KeyDownEvent, Keystroke};
+        type Says = fn(&mut HeadlessAppContext, AnyWindowHandle, &Entity<DeckhandApp>);
+        fn key(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, keys: &'static str) {
+            let event = KeyDownEvent { keystroke: Keystroke::parse(keys).unwrap(), is_held: false, prefer_character_input: false };
+            cx.update_window(handle, |_, window, cx| window.dispatch_event(event.to_platform_input(), cx)).unwrap();
+        }
+        let ways: [(&str, Says); 5] = [
+            ("the key", |cx, handle, _| key(cx, handle, "cmd-q")),
+            ("the menu", |cx, _, view| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("quit").unwrap(), None, cx)))),
+            ("the Dock", |cx, handle, view| cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.quit_from_outside(window, cx))).unwrap()),
+            ("a click", |cx, handle, view| answer(cx, handle, view, Choice::Approve)),
+            ("Enter", |cx, handle, _| ["shift-tab", "enter"].into_iter().for_each(|keys| key(cx, handle, keys))),
+        ];
+        // (the last: one new file with no name was named, and by now there are two)
+        for (named, now, draft) in [(vec![], vec!["/p/a.rs"], false), (vec![], vec![], true), (vec![""], vec!["", ""], false)] {
+            for (way, say) in ways.iter().filter(|(way, _)| named.is_empty() || ["a click", "Enter"].contains(way)) {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+                let _link = AppLink::connect(&mut cx, &view);
+                let unsaved = |cx: &mut HeadlessAppContext, paths: &[&str]| cx.read_entity(&view, |v, _| v.link.set_facts(|f| f.unsaved = paths.iter().map(|p| p.to_string()).collect()));
+                cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        v.data_dir = Some(dir.path().into());
+                        v.start_menus(cx);
+                    })
+                });
+                unsaved(&mut cx, &named);
+                draw(&mut cx, handle);
+                key(&mut cx, handle, "cmd-q");
+                draw(&mut cx, handle);
+                cx.advance_clock(crate::protected::ARM_DELAY);
+                draw(&mut cx, handle);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}");
+                unsaved(&mut cx, &now);
+                if draft {
+                    cx.update(|cx| view.update(cx, |v, cx| v.set_ui("job_form", "new unsaved".into(), cx)));
+                }
+                say(&mut cx, handle, &view);
+                cx.run_until_parked();
+                assert!(cx.update_window(handle, |_, _, _| ()).is_ok(), "{way} lost {now:?}, a job: {draft}");
+                assert!(!dir.path().join(QUIT_NOTICE_FILE).exists(), "{way}");
+                let layer = layer(&cx, &view);
+                cx.read_entity(&layer, |l, _| assert!(matches!(l.current(), Some(Prompt::Quit(q)) if q.job_draft == draft && q.unsaved.len() == now.len()), "{way}: it is asked about"));
+                answer(&mut cx, handle, &view, Choice::Approve);
+                cx.run_until_parked();
+                assert!(cx.update_window(handle, |_, _, _| ()).is_err(), "{way}: a yes to that closes it");
             }
         }
     }

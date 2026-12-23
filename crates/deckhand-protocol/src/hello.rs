@@ -194,6 +194,16 @@ mod tests {
     }
 
     #[test]
+    fn a_hostile_first_message_is_answered() {
+        let deep = b"[".repeat(HELLO_BYTES_MAX as usize);
+        let nested = [br#"{"type":"hello","x":"#.as_slice(), &b"[".repeat(5000), &b"]".repeat(5000), b"}"].concat();
+        let not_utf8 = b"{\"type\":\"hello\",\"x\":\"\xff\xfe\"}".to_vec();
+        for hostile in [deep, nested, not_utf8, br#"{"type":"hello","type":"hello"}"#.to_vec()] {
+            assert!(matches!(read_hello(&hostile), FirstMessage::Refuse(refused) if refused.refusal.code() == ErrorCode::HelloFirst), "{}", String::from_utf8_lossy(&hostile[..40.min(hostile.len())]));
+        }
+    }
+
+    #[test]
     fn a_refusal_never_repeats_the_token() {
         let FirstMessage::Refuse(refused) = first(hello(json!({ "speaks": 2, "accepts": 2 }), json!({ "kind": "app", "token": ["hunter2"] }))) else { panic!() };
         assert!(!serde_json::to_string(&refused).unwrap().contains("hunter2"));

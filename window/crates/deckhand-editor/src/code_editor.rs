@@ -703,7 +703,8 @@ impl CodeEditorView {
             .flat_map(|(i, one)| [next().into_any_element(), crumb(2 + i, one.name.clone().into(), "Go to a symbol of the file", "goto_symbol").min_w_0().truncate().into_any_element()]);
         let folder = (!folder.is_empty()).then(|| {
             let mut folder = crumb(0, folder, "Show the project's files", "show_files").min_w_0().truncate();
-            folder.style().flex_shrink = Some(100.);
+            // (so much more that the rest loses no part of a pixel, which would cut it)
+            folder.style().flex_shrink = Some(100_000.);
             folder
         });
         h_flex()

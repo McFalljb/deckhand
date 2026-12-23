@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
+use deckhand_kit::{ControlSize, IconButton};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffMode, DiffParseOptions, DiffSide, DiffSpanHighlight, DiffState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
@@ -544,6 +546,8 @@ impl DiffView {
         let mode_button = |id: &'static str, label: &'static str, to: DiffMode, cx: &mut Context<Self>| {
             Button::new(id).xsmall().ghost().label(label).selected(mode == to).on_click(cx.listener(move |this, _, _, cx| this.set_mode(to, cx)))
         };
+        // (the pictures of the editor's bar)
+        let icon = |id: &'static str, icon: IconName, label: &'static str| IconButton::new(id, icon, label).size(ControlSize::Sm);
         let n = self.hunks.len();
         let place: SharedString = match self.current {
             Some(ix) => format!("{} of {n}", ix + 1).into(),
@@ -560,16 +564,16 @@ impl DiffView {
             .border_color(cx.theme().border)
             .child(mode_button("unified", "Unified", DiffMode::Unified, cx))
             .child(mode_button("split", "Split", DiffMode::Split, cx))
-            .child(Button::new("wrap").xsmall().ghost().label("Wrap").selected(self.wrap).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().flex_1())
+            .child(div().pl_2().text_color(cx.theme().muted_foreground).child(place))
+            .child(icon("previous-hunk", IconName::ChevronUp, "Previous change").on_click(cx.listener(|this, _, _, cx| this.previous_hunk(cx))))
+            .child(icon("next-hunk", IconName::ChevronDown, "Next change").on_click(cx.listener(|this, _, _, cx| this.next_hunk(cx))))
+            .child(icon("expand", IconName::ChevronsUpDown, "Expand all files").on_click(cx.listener(|this, _, _, cx| this.set_expanded(true, cx))))
+            .child(icon("collapse", IconName::ChevronsDownUp, "Collapse all files").on_click(cx.listener(|this, _, _, cx| this.set_expanded(false, cx))))
+            .child(icon("wrap", IconName::TextWrap, "Wrap long lines").selected(self.wrap).on_click(cx.listener(|this, _, _, cx| {
                 this.wrap = !this.wrap;
                 cx.notify();
             })))
-            .child(div().flex_1())
-            .child(div().pl_2().text_color(cx.theme().muted_foreground).child(place))
-            .child(Button::new("previous-hunk").xsmall().ghost().label("‹").tooltip("Previous change").on_click(cx.listener(|this, _, _, cx| this.previous_hunk(cx))))
-            .child(Button::new("next-hunk").xsmall().ghost().label("›").tooltip("Next change").on_click(cx.listener(|this, _, _, cx| this.next_hunk(cx))))
-            .child(Button::new("expand").xsmall().ghost().label("Expand").on_click(cx.listener(|this, _, _, cx| this.set_expanded(true, cx))))
-            .child(Button::new("collapse").xsmall().ghost().label("Collapse").on_click(cx.listener(|this, _, _, cx| this.set_expanded(false, cx))))
             .when(self.opens, |bar| bar.child(Button::new("open-here").xsmall().ghost().label("Open").tooltip("Open the file here (O)").on_click(cx.listener(|this, _, _, cx| this.open_here(cx)))))
     }
 }

@@ -29,6 +29,9 @@ const DOES = {
   abort: ["Aborting", "It could not be aborted", "Abort anyway"],
 };
 
+/** What is said of what was done when it cannot be told what is there since. */
+const DONE = { fetch: "Fetched", pull: "Pulled", push: "Pushed" };
+
 export class Git {
   /** In the view's `init`. @param {any} cx one that is good across an `await` @param {{ send: (request: any) => Promise<any>, root: () => string, moved: () => void }} ide `moved`: the checkout is on another commit or branch */
   constructor(cx, ide) {
@@ -198,13 +201,16 @@ export class Git {
     const here = this.isHere(root);
     if (said.state && here) this.take(said.state, this.of);
     const where = here ? "" : ` in ${baseName(root)}`;
-    if (said.ok) this.did(request, before, said.state ?? before, said.to, where);
+    if (said.ok) this.did(request, before, said.state, said.to, where);
     else this.refused(request, before, said, where);
+    if (!said.state && here) void this.refresh();
   }
 
+  /** `after`: how it stands since; none, when git did not say. */
   did(request, before, after, to, where) {
-    const { upstream } = after;
     if (request.do === "pull" || request.do === "fetch") this.refusals.delete(before.root);
+    if (!after && DONE[request.do]) return toast(`${DONE[request.do]}${where}`, "success");
+    const upstream = after?.upstream;
     if (request.do === "push") toast(`Pushed to ${to}${where}`, "success");
     else if (request.do === "pull") toast(after.head === before.head ? `Nothing new on ${upstream}${where}` : `Pulled ${upstream}${where}`, after.head === before.head ? "neutral" : "success");
     else if (request.do === "delete") toast(`${request.branch.ref.replace("refs/heads/", "")} is deleted${where}`, "success");

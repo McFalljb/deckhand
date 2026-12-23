@@ -12,18 +12,21 @@ waitfor ARGS: 10000
 command {"type":"new_shell_tab","session":$session}
 command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"u1 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 command {"type":"new_shell_tab","session":$session}
+# (the reference replays every byte at the last size of the grid: the shell on screen has it first)
+command {"type":"focus_tab","tab_id":$last}
+waitfor $ 10000
+eventually
+assert_pane_cols 0
 command {"type":"send_text","tab_id":$last,"text":"awk 'BEGIN{for(i=1;;i++){print \"u2 c\" i; fflush(); system(\"sleep 0.1\")}}'\n"}
 command {"type":"focus_tab","tab_id":$last}
 waitfor u2 c5 10000
 menu check_updates
 waitstate 10000 update.available true
 assert_state update.latest 0.1.3
-eventually
-assert_node deckhand.update_bar/update/download Update
-clicknode deckhand.update_bar/update/download
+clicknode update_download
 waitstate 30000 update.phase ready
 eventually
-assert_node deckhand.update_bar/effects Sessions carry on.
+assert_drawn Sessions carry on.
 state_json update-before
 # every tab is kept: Restart to update asks nothing, and the handover names a successor
 ui_command {"type":"update_install"}

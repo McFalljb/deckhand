@@ -674,6 +674,12 @@ fn write_loop(shared: Arc<Shared>, mut conn: Box<dyn Duplex>) {
         }
         match res {
             Ok(()) => st.out.written(item.bytes.len()),
+            // the other side is gone: what it said last (that another window took the view, or that it
+            // quits) may still be unread, so the reader reads to the end, and ends the link there
+            Err(e) if matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) => {
+                st.out.clear();
+                return;
+            }
             Err(_) => {
                 drop(st);
                 shared.fail(CloseReason::IoError);
@@ -1020,6 +1026,63 @@ mod tests {
         fn wait(&self, ready: Ready, stop: &Stop) -> io::Result<bool> {
             self.0.wait(ready, stop)
         }
+    }
+
+    /// A socket that reads nothing until a while after a write of its has failed: what the other side
+    /// said last is still unread then.
+    struct ReadsLate(UnixStream, Arc<AtomicBool>);
+
+    impl Read for ReadsLate {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            while !self.1.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            self.0.read(buf)
+        }
+    }
+    impl Write for ReadsLate {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let wrote = self.0.write(buf);
+            if wrote.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock) {
+                self.1.store(true, Ordering::SeqCst);
+            }
+            wrote
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Duplex for ReadsLate {
+        fn try_clone_duplex(&self) -> io::Result<Box<dyn Duplex>> {
+            Ok(Box::new(ReadsLate(self.0.try_clone()?, self.1.clone())))
+        }
+        fn shutdown_both(&self) {
+            self.0.shutdown_both();
+        }
+        fn nonblocking(&self) -> io::Result<()> {
+            self.0.nonblocking()
+        }
+        fn wait(&self, ready: Ready, stop: &Stop) -> io::Result<bool> {
+            self.0.wait(ready, stop)
+        }
+    }
+
+    // The core says that another window took the view, and hangs up. This side was writing: what it
+    // said is still heard, or the window would dial again and take the view back.
+    #[test]
+    fn what_was_said_before_a_failed_write_is_still_heard() {
+        let (a, mut peer) = pair();
+        let mut said = Vec::new();
+        encode(&mut said, 0, Kind::Data, b"taken");
+        peer.write_all(&said).unwrap();
+        drop(peer);
+        let t = Transport::open(Box::new(ReadsLate(a, Arc::default())), Options::default()).unwrap();
+        t.send_json("{}").unwrap();
+        let first = t.recv_timeout(Duration::from_secs(60)).unwrap().expect("a frame within a minute");
+        assert_eq!(first.payload, b"taken");
+        assert_eq!(t.recv_timeout(Duration::from_secs(60)).unwrap_err(), CloseReason::PeerClosed);
+        assert_eq!(t.send_json("{}"), Err(SendError::Closed));
     }
 
     // The peer stays open and shutdown wakes nobody: the reader waits for bytes, and the writer

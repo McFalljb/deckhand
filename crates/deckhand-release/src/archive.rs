@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use flate2::bufread::GzDecoder;
 use tar::EntryType;
 
+use crate::manifest::{MAX_DEPTH, MAX_ENTRIES};
 use crate::{Digest, PublicKey, Refused, Target, Version, parse_core_name};
 
 /// A core archive as it came from somewhere, with nothing about it believed yet.
@@ -79,9 +80,13 @@ impl<'a> CoreArchive<'a> {
 
     fn check_contents(&self, target: Target, max_unpacked: u64) -> io::Result<()> {
         // to the end, for gzip's own checksum too: a file cut short before it was signed ends here
-        let unpacked = io::copy(&mut GzDecoder::new(self.bytes).take(max_unpacked.saturating_add(1)), &mut io::sink())?;
+        let mut gz = GzDecoder::new(self.bytes);
+        let unpacked = io::copy(&mut (&mut gz).take(max_unpacked.saturating_add(1)), &mut io::sink())?;
         if unpacked > max_unpacked {
             return Err(refuse(format!("the archive unpacks to more than {max_unpacked} bytes")));
+        }
+        if !gz.get_ref().is_empty() {
+            return Err(refuse("the archive goes on after its gzip data ends".to_owned()));
         }
         let seen = self.walk(|_, _| Ok(()))?;
         match seen.get(&format!("{}/{}", self.top, target.program())) {
@@ -93,7 +98,8 @@ impl<'a> CoreArchive<'a> {
     /// Calls `each` for every entry, in order, once the entry is known to be harmless. Returns them all.
     fn walk(&self, mut each: impl FnMut(Entry, &mut dyn Read) -> io::Result<()>) -> io::Result<HashMap<String, Kind>> {
         let mut seen = HashMap::new();
-        for entry in tar::Archive::new(GzDecoder::new(self.bytes)).entries()? {
+        let mut archive = tar::Archive::new(GzDecoder::new(self.bytes));
+        for entry in archive.entries()? {
             let mut entry = entry?;
             let path = entry.path_bytes().into_owned();
             let kind = kind_of(entry.header(), &String::from_utf8_lossy(&path))?;
@@ -101,7 +107,15 @@ impl<'a> CoreArchive<'a> {
             each(Entry { path: &path, kind }, &mut entry)?;
             seen.insert(path, kind);
         }
-        Ok(seen)
+        // tar fills its last record with zeros; anything else would be entries that were not looked at
+        let (mut rest, mut piece) = (archive.into_inner(), [0; 8192]);
+        loop {
+            match rest.read(&mut piece)? {
+                0 => return Ok(seen),
+                n if piece[..n].iter().all(|b| *b == 0) => {}
+                _ => return Err(refuse("the archive goes on after its last entry".to_owned())),
+            }
+        }
     }
 
     /// The entry's path, without a folder's last slash. Every folder comes before what is in it and nothing
@@ -123,6 +137,12 @@ impl<'a> CoreArchive<'a> {
         }
         if seen.contains_key(&path) {
             return Err(refuse(format!("{path:?} is in the archive twice")));
+        }
+        if seen.len() >= MAX_ENTRIES {
+            return Err(refuse(format!("{path:?} in the archive is one entry more than the {MAX_ENTRIES} allowed")));
+        }
+        if matches!(kind, Kind::Folder) && path.matches('/').count() > MAX_DEPTH {
+            return Err(refuse(format!("{path:?} in the archive is more than {MAX_DEPTH} folders deep")));
         }
         Ok(path)
     }

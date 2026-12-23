@@ -24,6 +24,9 @@ use rustix::fs::OFlags;
 
 const USAGE: &str = "usage: update-sign keygen FILE | pubkey KEYFILE | sign [--v3] KEYFILE VERSION FILE CDHASH SIG | verify PUBKEY VERSION FILE SIG | manifest VERSION FILE CDHASH";
 
+/// Far above the 45 bytes of a key.
+const KEY_FILE_MAX: u64 = 4096;
+
 fn main() -> ExitCode {
     let Ok(args) = std::env::args_os().skip(1).map(|a| a.into_string()).collect::<Result<Vec<_>, _>>() else {
         eprintln!("update-sign: the arguments must be UTF-8");
@@ -143,6 +146,9 @@ fn private_key(path: &str) -> Result<PrivateKey, String> {
         return Err(format!("{path} is readable by others: chmod 600 it first"));
     }
     let mut text = String::new();
-    file.take(4096).read_to_string(&mut text).map_err(|e| format!("cannot read the key file: {e}"))?;
+    file.take(KEY_FILE_MAX + 1).read_to_string(&mut text).map_err(|e| format!("cannot read the key file: {e}"))?;
+    if text.len() as u64 > KEY_FILE_MAX {
+        return Err(format!("the key file is not a key: it is longer than {KEY_FILE_MAX} bytes"));
+    }
     text.parse().map_err(|_| "the private key is not a base64 Ed25519 seed (32 bytes)".to_owned())
 }

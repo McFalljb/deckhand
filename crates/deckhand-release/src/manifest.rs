@@ -89,6 +89,11 @@ pub fn core_name(version: Version, target: Target) -> String {
     format!("deckhand-core-{version}-{target}.tar.gz")
 }
 
+/// How many files and folders a core archive may hold, its top folder included. A real one has about a hundred.
+pub(crate) const MAX_ENTRIES: usize = 200_000;
+/// How many folders deep it may go below its top folder.
+pub(crate) const MAX_DEPTH: usize = 64;
+
 /// The version and target that a core archive's name gives; `None` for any other name.
 pub fn parse_core_name(name: &str) -> Option<(Version, Target)> {
     let (version, target) = name.strip_prefix("deckhand-core-")?.strip_suffix(".tar.gz")?.split_once('-')?;

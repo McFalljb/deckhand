@@ -157,7 +157,12 @@ fn the_key_file_must_be_the_users_alone() {
     desk.refuses(&["pubkey", "pipe"], "not a regular file");
 
     desk.mode("key", 0o600);
-    for text in ["", "\n", "c2hvcnQ=", &"A".repeat(5000)] {
+    // a good key, then only spaces: up to the limit it is one, and one more is not cut off but refused
+    fs::write(desk.path("key"), format!("{SEED:4096}")).expect("a file");
+    good(&desk);
+    fs::write(desk.path("key"), format!("{SEED:4097}")).expect("a file");
+    desk.refuses(&["pubkey", "key"], "longer than 4096 bytes");
+    for text in ["", "\n", "c2hvcnQ=", &"A".repeat(4096)] {
         fs::write(desk.path("key"), text).expect("a file");
         desk.refuses(&["pubkey", "key"], "not a base64 Ed25519 seed");
     }

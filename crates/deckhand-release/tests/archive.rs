@@ -247,6 +247,50 @@ fn a_broken_archive_is_refused() {
     assert_eq!(install(&whole, into.path()), Ok(()));
 }
 
+/// What a reader that goes on would find there is something that this check never saw.
+#[test]
+fn nothing_follows_the_end() {
+    let into = tempfile::tempdir().expect("a folder");
+    let good = tar(&[folder(TOP), program()]);
+    let hidden = tar(&[file(&format!("{TOP}/hidden"), b"x")]);
+    for after in [gzip(&hidden), gzip(b""), b"x".to_vec(), vec![0; 512]] {
+        let why = install(&[gzip(&good), after].concat(), into.path());
+        assert_eq!(why, Err(Refused::Contents("the archive goes on after its gzip data ends".to_owned())));
+    }
+    for after in [hidden, b"x".to_vec(), [vec![0; 20_000], b"x".to_vec()].concat()] {
+        let why = install(&gzip(&[good.clone(), after].concat()), into.path());
+        assert_eq!(why, Err(Refused::Contents("the archive goes on after its last entry".to_owned())));
+    }
+    assert_eq!(files(into.path()), BTreeMap::new(), "nothing is written");
+    // tar fills its last record with zeros
+    assert_eq!(install(&gzip(&[good, vec![0; 10_240]].concat()), into.path()), Ok(()));
+}
+
+/// Both limits are v1's.
+#[test]
+fn entries_and_depth_are_bounded() {
+    let check = |items: &[Item]| {
+        let archive = gzip(&tar(items));
+        let offer = Offer { name: &core_name(version("1.2.3"), TARGET), bytes: &archive, sig: &sign(TARGET, &archive) };
+        CoreArchive::check(offer, &key().public(), TARGET, None, 1 << 30).map(drop)
+    };
+    // the one that is named shows that all before it were taken
+    let mut items = vec![folder(TOP), program()];
+    items.extend((3..=200_002).map(|n| file(&format!("{TOP}/{n}"), b"")));
+    let why = format!("\"{TOP}/200001\" in the archive is one entry more than the 200000 allowed");
+    assert_eq!(check(&items), Err(Refused::Contents(why)));
+
+    let deep = |folders: usize| {
+        let path = |n| format!("{TOP}{}", "/a".repeat(n));
+        let mut items: Vec<_> = (0..=folders).map(|n| folder(&path(n))).collect();
+        items.extend([program(), file(&format!("{}/x", path(folders)), b"x")]);
+        check(&items)
+    };
+    assert_eq!(deep(64), Ok(()));
+    let Err(Refused::Contents(why)) = deep(65) else { panic!("65 folders deep") };
+    assert!(why.contains("more than 64 folders deep"), "{why}");
+}
+
 #[test]
 fn the_unpacked_size_is_bounded() {
     let tar = tar(&[folder(TOP), program(), file(&format!("{TOP}/zeros"), &[0; 100_000])]);

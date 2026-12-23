@@ -22,6 +22,7 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, PlatformInput, WeakEntity, Window};
 use serde_json::{Value, json};
 
+mod markdown;
 mod panes;
 
 use crate::app::{BridgeQueue, DeckhandApp};

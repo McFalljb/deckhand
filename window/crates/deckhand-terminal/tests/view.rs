@@ -1190,7 +1190,8 @@ fn scrolling_output_stays_within_a_frame() {
     let mut measure = |lines, frames, limit| {
         let mut best = round(lines, frames);
         for _ in 0..4 {
-            if best.1 < limit {
+            // (once it passes, another round proves nothing)
+            if best.1 < limit * time_budget::gated(time_budget::USER) {
                 break;
             }
             let again = round(lines, frames);

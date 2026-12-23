@@ -15,6 +15,36 @@ struct Two {
     kept: String,
 }
 
+/// A folder's files, by their paths in it (None: a folder).
+type Files = Vec<(PathBuf, Option<Vec<u8>>)>;
+
+fn files(root: &Path) -> Files {
+    let (mut all, mut folders) = (Files::new(), vec![root.to_owned()]);
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+            let file = (!path.is_dir()).then(|| std::fs::read(&path).unwrap());
+            all.push((path.strip_prefix(root).unwrap().to_owned(), file));
+            folders.extend(path.is_dir().then_some(path));
+        }
+    }
+    all
+}
+
+/// A new folder with these; where a file's text has `was`, a copy has `is`.
+fn copy(files: &Files, was: &str, is: Option<&str>) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let is = is.unwrap_or(dir.path().to_str().unwrap());
+    for (path, file) in files {
+        let path = dir.path().join(path);
+        match file {
+            None => std::fs::create_dir(path),
+            Some(bytes) => std::fs::write(path, std::str::from_utf8(bytes).map_or(bytes.clone(), |text| text.replace(was, is).into())),
+        }
+        .unwrap();
+    }
+    dir
+}
+
 fn root_of(repo: &Repo) -> PathBuf {
     repo.path("").components().collect()
 }
@@ -28,10 +58,30 @@ fn all(root: &Path) -> Vec<Branch> {
 }
 
 impl Two {
+    /// A copy of the first one a test made: git takes some thirty processes to make them.
     fn new() -> Self {
+        static FIRST: std::sync::OnceLock<(String, [Files; 3], String)> = std::sync::OnceLock::new();
+        let (was, [hub, mine, theirs], kept) = FIRST.get_or_init(|| {
+            let first = Self::made();
+            let all = [first.hub.path(), first.mine.0.path(), first.theirs.0.path()].map(files);
+            (first.hub.path().to_str().unwrap().to_owned(), all, first.kept.clone())
+        });
+        let hub = copy(hub, was, None);
+        let of = |files: &Files| {
+            let repo = Repo(copy(files, was, hub.path().to_str()));
+            // (the index knows a file by its time and its number too, and a copy's are others)
+            repo.git(&["update-index", "-q", "--refresh"]);
+            repo
+        };
+        let (mine, theirs) = (of(mine), of(theirs));
+        Self { hub, mine, theirs, kept: kept.clone() }
+    }
+
+    fn made() -> Self {
         let hub = tempfile::tempdir().unwrap();
         let mine = Repo::new();
-        mine.git(&["init", "-q", "--bare", "-b", "main", hub.path().to_str().unwrap()]);
+        mine.git(&["init", "-q", "--bare", "-b", "main", "--template=", hub.path().to_str().unwrap()]);
+        Repo::configure(&hub.path().join("config"));
         mine.write("a.txt", "one\n");
         mine.commit();
         // (whatever is done after this, it is still there, and alone)

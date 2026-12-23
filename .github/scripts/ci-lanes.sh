@@ -27,7 +27,7 @@ if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       esac
       # the window's own sources, and what its build and tests read outside window/
       case "$path" in
-        window/*|schema/*|src/native/*|src/js_sandbox/*|src/core/ui_view*|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/scripts/*.txt|.github/*) window=true ;;
+        window/*|schema/*|src/native/*|src/js_sandbox/*|src/core/ui_view*|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/scripts/*.txt|tests/window.py|.github/*) window=true ;;
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in

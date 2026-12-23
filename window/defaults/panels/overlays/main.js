@@ -9,7 +9,7 @@ import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
 import { Find } from "./find.js";
-import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isFirstRun, isTab, jump, launch, opensFor, paletteItems, projectsOf } from "./model.js";
+import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, opensFor, paletteItems, projectsOf } from "./model.js";
 import { agents, mainFolder } from "./setup.js";
 
 /** A session's name, as the core takes it. */
@@ -30,8 +30,8 @@ async function send(request) {
 /** The items of a list are made anew every time: the same words are the same list. */
 const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
-/** Whether `ui`, or for the welcome the core's word too, wants a layer open. The window sets `welcome_open` for "Set up Deckhand…". */
-const wants = (state, name) => (name === "welcome" ? state.ui.welcome_open === true || isFirstRun(state) : state.ui[name] === true);
+/** Whether `ui` wants a layer open. The welcome is `welcome`: the window sets `welcome_open` for "Set up Deckhand…", and on the first run, which the core tells (`setup_due`, src/core/folders.odin). */
+const wants = (state, name) => state.ui[name === "welcome" ? "welcome_open" : name] === true;
 
 /** Whether the window opened it at once, and the core was asked and has not answered yet. */
 const isPending = (name) => store.getState().ui[`${name}_pending`] === true;
@@ -185,7 +185,7 @@ export default class Overlays extends View {
     delete this.offered[name];
     if (name === "quick_open") this.find.close();
     const pending = isPending(name);
-    setUi(name === "welcome" ? { welcome_open: null, welcome_dismissed: true } : { [name]: null, ...(pending && { [`${name}_pending`]: null }) });
+    setUi(name === "welcome" ? { welcome_open: null } : { [name]: null, ...(pending && { [`${name}_pending`]: null }) });
     // to the core the setup sheet is open until it is told
     if (name === "welcome" && store.getState().navigation.focus_widget === "setup") return send({ type: "setup_sheet", open: false });
     return this.release(name, pending);

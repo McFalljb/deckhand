@@ -2,10 +2,11 @@
 # besides ~/.claude (looked for, never run). The sheet lists the agents; the accounts are
 # Settings › Harnesses' (the user's commands, as its rows run them): one added from a folder
 # outside HOME, one typed in without Claude Code's files (added anyway), Work renamed, Personal
-# removed, Work the default; Skip closes the sheet, the accounts as set.
-wait 1500
+# removed, Work the default; Dismiss closes the sheet, the accounts as set.
+eventually
 assert_state focus.id setup
-assert_node deckhand.setup/checklist/agents/harness:claude/header/expand:claude Claude Code
+eventually
+assert_node setup-copy-claude Copy install command
 assert_state claude_accounts.# 3
 assert_state claude_accounts.0.label Claude
 assert_state claude_accounts.1.label Work
@@ -25,7 +26,7 @@ ui_command {"type":"remove_claude_account","account":"Personal"}
 assert_result ok true
 ui_command {"type":"set_claude_account_default","account":"Job"}
 assert_result ok true
-clicknode deckhand.setup/buttons/skip
+clicknode welcome-dismiss
 eventually
 assert_state focus.kind terminal
 assert_state claude_accounts.# 4
@@ -33,15 +34,17 @@ assert_state claude_accounts.1.label Job
 assert_state claude_accounts.1.chosen true
 assert_state claude_accounts.2.label Team Claude
 assert_state claude_accounts.3.label Plain-folder
-# Settings › Harnesses: the agents' summary
+# Settings › Harnesses has them, and which one new tabs use
 key comma cmd
 eventually
-clicknode rail/section:harnesses
+assert_focused settings/*
+clicknode list/"Harnesses"
+clicknode settings-harnesses-*/"Claude Code*"
 eventually
-clicknode sub:claude
-eventually
-assert_node header/breadcrumb Settings / Harnesses / Claude Code
-assert_node account:claude:Job/head/title/name Job
-assert_node badge:claude:Job Used for new tabs
+assert_drawn Account: Job
+assert_drawn Team Claude
+assert_node claude-account-0-use Use
+assert_no_node claude-account-1-use
+assert_drawn In use
 shot setup/settings-accounts-dark
 quit

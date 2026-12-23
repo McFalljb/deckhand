@@ -2,7 +2,7 @@
 # Set up Deckhand end to end in test mode (quiet), against a fake HOME, a
 # fake vault and a temp data dir (never the user's notes, ~/.pi or home):
 # ~/.pi/agent/AGENTS.md names a repo (README.md only) and a vault (sessions/
-# and README.md): the sheet's folder is pre-filled with the vault; Finish
+# and README.md): the sheet's folder is pre-filled with the vault; Use folder
 # makes jobs/, memory/, atlas/ and chats/ in it and touches nothing
 # else; chats then move to ~/Chats (Settings' Chats folder), which gets its
 # AGENTS.md; the Jobs tab writes a draft into the vault's jobs/; pi tabs get

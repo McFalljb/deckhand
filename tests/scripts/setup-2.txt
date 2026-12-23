@@ -1,7 +1,9 @@
 # setup.sh, second start: the main folder is set, so no sheet; a new chat gets
 # it as PI_KIT_NOTES_DIR, not the one in Deckhand's environment nor the login profile's.
-wait 1500
+waitstate 15000 open_sessions.0.tabs.0.status running
+wait 1000
 assert_state focus.kind terminal
+assert_no_node overlay-0/*
 assert_state settings.home_dir $homedir/notes/agents-demo
 assert_state settings.notes_env.value $homedir/notes/agents-demo
 ui_command {"type":"new_chat","project_id":$chats}

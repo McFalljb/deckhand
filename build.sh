@@ -450,6 +450,8 @@ test_runner_tests() {
   python3 -B tests/memory_bench_test.py -q
   # the unit test runner's per-process timeout and process-group kill
   python3 -B tests/unit_test.py -q
+  # what CI runs the window's tests with
+  python3 -B tests/window_test.py -q
   # every package and vendored archive is named where it is tested, cached and released
   python3 -B tests/build_wiring_test.py -q
 }

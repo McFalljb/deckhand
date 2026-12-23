@@ -287,7 +287,7 @@ function projects(v, h) {
           : button(`${id}-reset`, "Reset", (cx) => v.do(cx, { type: "set_project_harness", project_id: project.project_id, harness: h.id, field: "all" }), quiet),
       );
     }),
-    spot(`${h.id}-projects`, row(`${h.id}-projects-all`, own.length > 0 ? "Another project" : "None yet", "", first && button(`${h.id}-projects-open`, "Project settings…", (cx) => v.pickProject(first.id, cx), quiet))),
+    spot(`${h.id}-projects`, row(`${h.id}-projects-all`, own.length > 0 ? "Another project" : "None yet", "", beside(first && button(`${h.id}-projects-open`, "Project settings…", (cx) => v.pickProject(first.id, cx), quiet)))),
   );
 }
 

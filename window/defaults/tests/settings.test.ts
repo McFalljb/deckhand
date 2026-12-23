@@ -30,6 +30,7 @@ type Call = { name: string; args: any[] };
 type Drawn = { component: string; args: any[]; calls: Call[] };
 
 function element(component: string, args: any[]): any {
+  if (component === "SettingRow" && !args[2]?.drawn) throw new Error(`SettingRow ${args[0]} was given ${args[2]} for its control`); // as the real one
   const drawn: Drawn = { component, args, calls: [] };
   const self: any = new Proxy({}, {
     get: (_, name) =>
@@ -889,6 +890,16 @@ describe("the pages", () => {
     const icons = new Set(drawn.flatMap((one) => (one.component === "Icon" ? [one.args[0]] : one.component === "IconButton" ? [one.args[1]] : one.calls.filter(({ name }) => name === "icon").map(({ args }) => args[0]))));
     expect(icons.size).toBeGreaterThan(20);
     expect([...icons].filter((icon) => !ICONS.has(icon))).toEqual([]);
+  });
+
+  test("every page draws where nothing is yet: no project, no session, no agent but those looked for", async () => {
+    await start({ ...CORE, workspaces: { selected: 0, items: [], recent_folders: [] }, sessions: { ...CORE.sessions, open: [], current: 0 } });
+    await open();
+    for (const [name, show] of SCENES) {
+      show();
+      await settle();
+      expect([name, draw().length > 0]).toEqual([name, true]);
+    }
   });
 
   test("ids are said once, and a state is drawn in one place, on every page and in every form", async () => {

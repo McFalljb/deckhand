@@ -4,8 +4,10 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-const FRAMES: usize = 600;
-const WARM_UP: usize = 200;
+/// An unoptimized build says nothing about the shipped one: there, that every panel follows every change is
+/// what is tested, not how fast.
+const FRAMES: usize = if cfg!(debug_assertions) { 40 } else { 600 };
+const WARM_UP: usize = if cfg!(debug_assertions) { 10 } else { 200 };
 const BUDGET: Duration = Duration::from_micros(1500);
 
 fn sessions(tick: usize) -> Value {
@@ -72,7 +74,6 @@ fn perf_a_change_of_every_panel_stays_in_the_frame_budget() {
     let mut round = |rig: &mut Rig, count: usize| -> Vec<Frame> { ticks.by_ref().take(count).map(|tick| change(rig, tick)).collect() };
     round(&mut rig, WARM_UP);
     let drawn_before = PANELS.map(|name| drawn(&mut rig, name));
-    // an unoptimized build says nothing about the shipped one
     let rounds = if cfg!(debug_assertions) { 1 } else { ROUNDS };
     let fits = (0..rounds).any(|_| {
         let frames = round(&mut rig, FRAMES);

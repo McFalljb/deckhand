@@ -5226,11 +5226,11 @@ available":
 - **Skip this version**: it is not offered again (a newer one is).
   **Check for Updates…** offers it again.
 - **Later**: hides the bar until the next check finds a release.
-- **Update**: downloads the release and checks it. Nothing is replaced yet, and you can keep
+- **Download**: gets the release and checks it. Nothing is replaced yet, and you can keep
   working. The bar says "Downloading Deckhand 0.5.1…" meanwhile, then "Deckhand 0.5.1 is ready"
-  with **Restart to update** and **Later**. A failed download says why, with **Retry update**, **Later**
+  with **Restart to Update** and **Later**. A failed download says why, with **Retry**, **Later**
   and **Skip this version**.
-- **Restart to update**: replaces Deckhand and restarts the window. Your sessions **carry on
+- **Restart to Update**: replaces Deckhand and restarts the window. Your sessions **carry on
   through the update**: the new window installs its Deckhand Core, and the running one hands your
   sessions over to it, each screen exactly as it was (a pi turn keeps running). Browser pages
   reload. Reopen apps from **+ → App tab…** or use **Restart** on a retained tab.
@@ -5258,7 +5258,7 @@ a link pointing outside the app, or a setuid file, if its bundle id is not Deckh
 (`dev.deckhand.app`, or the older `dev.pi-desk.app`: see [the rename](#from-pi-desk-to-deckhand)), if its version is not
 the release's, if a file in it is writable by others, if `codesign --verify --deep --strict`
 fails, or if the app's code hash (CDHash) is not the one the signature names. It never installs
-an older or the same version. Right before **Restart to update** replaces Deckhand, it checks the
+an older or the same version. Right before **Restart to Update** replaces Deckhand, it checks the
 prepared copy once more; a copy changed since is refused. The old app is kept as
 `Deckhand.app.old-<version>` until Deckhand starts a second time after the update. The new
 Deckhand Core is checked again before it gets your sessions: it must be signed with the same
@@ -5286,17 +5286,17 @@ JavaScript file running as a capability-bounded `mod` caller with `await deck.ca
 `deck.args` and `deck.log`; what it returns is printed as JSON),
 which starts Deckhand Core if it isn't running.
 
-**Settings › Appearance › Updates** shows the version and where
+**Settings › Notifications, Keys & Updates › Updates** shows the version and where
 the update stands (**Up to date**, **Checking…**, **Update available**, **Downloading…**, **Ready
-to install** or **Update failed** with its reason), with **Check for updates** and, as they
-apply, **Download update**, **Later**, **Skip this version** and **Restart to update**.
+to install** or **Failed** with its reason), with **Check for Updates** and, as they
+apply, **Download**, **Later**, **Skip this version** and **Restart to Update**.
 
-**When Deckhand cannot replace itself**, **Restart to update** stays off: when it runs from a folder you cannot write to, from a disk image, or from macOS's temporary
+**When Deckhand cannot replace itself**, **Restart to Update** stays off: when it runs from a folder you cannot write to, from a disk image, or from macOS's temporary
 read-only copy (App Translocation: move `Deckhand.app` to Applications with Finder and open it
 from there). A development build (`build/Deckhand.app`) does not check for updates.
 
 **Check for Updates…** is in the Deckhand menu and the palette; it checks now, whatever the
-setting. **Check for updates automatically** (Settings › Appearance › Updates, or the palette) turns the daily check
+setting. **Check for updates automatically** (Settings › Notifications, Keys & Updates › Updates, or the palette) turns the daily check
 off. Your choices (the setting, the skipped version, the last check's time) are in
 `<data dir>/update.json`.
 

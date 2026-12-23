@@ -15,3 +15,13 @@ libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sha1_smol.workspace = true
+
+[dev-dependencies]
+rustix.workspace = true
+tempfile.workspace = true
+trybuild.workspace = true
+
+# what tests/scripts/sign-dr.sh signs and runs
+[[example]]
+name = "sign-dr-check"
+path = "../../tests/sign-dr/main.rs"

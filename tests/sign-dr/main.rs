@@ -1,0 +1,60 @@
+//! What `tests/scripts/sign-dr.sh` signs and runs: the real check of a peer's signature (`deckhand-trust`), over a
+//! socket pair, by this program's own signature as the script made it.
+//!
+//! ```text
+//! sign-dr-check mode            our own kind of signature: "SelfSigned", …
+//! sign-dr-check req ID          the requirement that a peer with identifier ID must meet
+//! sign-dr-check peer ID PEER    runs PEER, whose input is the socket: the decision on its code, and its version
+//! sign-dr-check exec ID PEER    the same, then PEER becomes /bin/sleep and the token from before is asked about again:
+//!                               that decision, and its status
+//! ```
+//! PEER is the script's `peer.c`: it writes a byte, reads one, then becomes the program in its arguments, if any.
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("sign-dr-check: only macOS signs programs");
+    std::process::exit(2);
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+
+    use deckhand_trust::secframework::{NotForked, check_peer, own_signature};
+    use deckhand_trust::{Decision, peer_read, peer_read_token, peer_requirement, peer_still};
+
+    let proof = NotForked::proof().expect("this program was started, not forked");
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (then_exec, id, peer) = match args[..] {
+        ["mode"] => {
+            let own = own_signature(&proof);
+            return if own.ok { println!("{:?}", own.mode) } else { println!("unreadable") };
+        }
+        ["req", id] => return println!("{}", peer_requirement(&own_signature(&proof), &[id]).expect("a requirement")),
+        ["peer", id, peer] => (&[][..], id, peer),
+        ["exec", id, peer] => (&["/bin/sleep", "60"][..], id, peer),
+        _ => {
+            eprintln!("usage: sign-dr-check mode | req ID | peer ID PEER | exec ID PEER");
+            std::process::exit(2);
+        }
+    };
+    let (mut ours, theirs) = UnixStream::pair().expect("a socket pair");
+    let mut child = std::process::Command::new(peer).args(then_exec).stdin(OwnedFd::from(theirs)).spawn().expect("PEER starts");
+    ours.read_exact(&mut [0]).expect("a byte from PEER");
+    let (before, token) = peer_read_token(ours.as_raw_fd());
+    let (decision, code) = check_peer(&proof, &token, &[id]);
+    println!("{} {}", decision.odin_name(), code.version);
+    if !then_exec.is_empty() {
+        ours.write_all(b"x").expect("PEER reads");
+        while peer_still(before, peer_read(ours.as_raw_fd())) == Decision::Allow {
+            std::thread::yield_now();
+        }
+        let (decision, code) = check_peer(&proof, &token, &[id]);
+        println!("{} {}", decision.odin_name(), code.status);
+    }
+    child.kill().expect("PEER is ours");
+    child.wait().expect("PEER ends");
+}

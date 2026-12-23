@@ -1,0 +1,11 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/after_fork/makes_a_proof.rs:7:19
+  |
+7 |     let made_up = NotForked(PhantomData);
+  |                   ^^^^^^^^^
+  |
+note: constructor is not visible here due to private fields
+ --> src/secframework.rs
+  |
+  | pub struct NotForked(PhantomData<*const ()>);
+  |                      ^^^^^^^^^^^^^^^^^^^^^^ private field

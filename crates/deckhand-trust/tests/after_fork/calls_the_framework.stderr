@@ -1,0 +1,60 @@
+error[E0061]: this function takes 3 arguments but 2 arguments were supplied
+ --> tests/after_fork/calls_the_framework.rs:9:5
+  |
+9 |     secframework::check_peer(&token, deckhand_trust::CORE_IDS);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^ ------ argument #1 of type `&NotForked` is missing
+  |
+note: function defined here
+ --> src/secframework.rs
+  |
+  | pub fn check_peer(_: &NotForked, tok: &AuditToken, ids: &[&str]) -> (Decision, CodeCheck) {
+  |        ^^^^^^^^^^
+help: provide the argument
+  |
+9 |     secframework::check_peer(/* &NotForked */, &token, deckhand_trust::CORE_IDS);
+  |                              +++++++++++++++++
+
+error[E0061]: this function takes 1 argument but 0 arguments were supplied
+  --> tests/after_fork/calls_the_framework.rs:10:5
+   |
+10 |     secframework::own_signature();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^-- argument #1 of type `&NotForked` is missing
+   |
+note: function defined here
+  --> src/secframework.rs
+   |
+   | pub fn own_signature(_: &NotForked) -> OwnSignature {
+   |        ^^^^^^^^^^^^^
+help: provide the argument
+   |
+10 |     secframework::own_signature(/* &NotForked */);
+   |                                 ++++++++++++++++
+
+error[E0277]: the trait bound `str: AsRef<NotForked>` is not satisfied
+  --> tests/after_fork/calls_the_framework.rs:11:42
+   |
+11 |     secframework::code_of_file("/bin/sh".as_ref());
+   |                                          ^^^^^^ the trait `AsRef<NotForked>` is not implemented for `str`
+   |
+   = help: `str` implements trait `AsRef<T>`:
+             AsRef<ByteStr>
+             AsRef<OsStr>
+             AsRef<Path>
+             AsRef<[u8]>
+             AsRef<str>
+
+error[E0061]: this function takes 2 arguments but 1 argument was supplied
+  --> tests/after_fork/calls_the_framework.rs:11:5
+   |
+11 |     secframework::code_of_file("/bin/sh".as_ref());
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^-------------------- argument #2 of type `&Path` is missing
+   |
+note: function defined here
+  --> src/secframework.rs
+   |
+   | pub fn code_of_file(_: &NotForked, path: &Path) -> Option<CodeIdentity> {
+   |        ^^^^^^^^^^^^
+help: provide the argument
+   |
+11 |     secframework::code_of_file("/bin/sh".as_ref(), /* &Path */);
+   |                                                  +++++++++++++

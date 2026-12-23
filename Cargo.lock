@@ -681,7 +681,10 @@ name = "deckhand-trust"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustix",
  "sha1_smol",
+ "tempfile",
+ "trybuild",
 ]
 
 [[package]]

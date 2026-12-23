@@ -104,6 +104,8 @@ pub fn start(env: &Env, window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, l
         let next = tick(driver, window, &app, &queue, &data_dir, cx);
         if let Next::Quit { status, .. } = next {
             queue.close();
+            #[cfg(target_os = "macos")]
+            crate::os::drop_the_clipboard();
             cx.shutdown(); // (GPUI's own quit has no exit status)
             std::process::exit(status);
         }

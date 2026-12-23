@@ -414,7 +414,7 @@ mod tests {
 
             // a replace finds what a search does
             let (plain, _) = found(&root, &guard, &Query { replace: None, ..query.clone() });
-            let places = |found: &[Found]| found.iter().flat_map(|file| file.hits.iter().map(|hit| (file.rel.clone(), hit.line, hit.column, hit.text.clone(), hit.at))).collect::<Vec<_>>();
+            let places = |found: &[Found]| found.iter().flat_map(|file| file.hits.iter().map(|hit| (file.rel.clone(), hit.line, hit.column, hit.text[hit.at[0]..hit.at[1]].to_owned()))).collect::<Vec<_>>();
             prop_assert_eq!(places(&all), places(&plain));
 
             // what a row says is what the file gets
@@ -515,8 +515,8 @@ mod tests {
         let (_dir, root, guard) = project(&[("a.txt", "foo\n")]);
         let said = |query: Query| found(&root, &guard, &query).1.note;
         assert!(said(regex("x*", "y")).contains("nothing at all"));
-        assert!(said(regex("(o)", "$1$2")).contains("no group 2"));
-        assert!(said(regex("(o)", "$1a")).contains("no group 1a"));
+        assert!(said(regex("(o)", "$1$2")).contains("no group “2”: nothing is put in for it."));
+        assert!(said(regex("(o)", "$1a")).contains("no group “1a”: nothing is put in for it. For group 1 write ${1}."));
         for fine in [regex("(?P<n>o)", "${n}$1$0$$"), query("$2", "$2"), Query { replace: None, ..regex("x*", "") }] {
             assert_eq!(said(fine), "");
         }

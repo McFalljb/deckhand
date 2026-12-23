@@ -33,6 +33,8 @@ pub(crate) const FILE_MAX: u64 = 20 << 20;
 const CHUNK: usize = 32;
 /// How much of a line is shown: before the match, and in all.
 const BEFORE: usize = 32;
+/// The same with what replaces the match beside it.
+const BEFORE_TWO: usize = 16;
 const LINE_MAX: usize = 240;
 /// What was found is told this often, and at once when it is the first.
 const TELL_EVERY: Duration = Duration::from_millis(60);
@@ -130,7 +132,11 @@ fn note(query: &Query, matcher: &RegexMatcher) -> String {
         group
     };
     groups.interpolate(named, b"", with.as_bytes(), &mut Vec::new());
-    groups.missing.get().map(|group| format!("The pattern has no group {group}: nothing is put in for it.")).unwrap_or_default()
+    let Some(group) = groups.missing.get() else { return String::new() };
+    let number = group.trim_end_matches(|c: char| !c.is_ascii_digit());
+    // (`$1_x` is the group `1_x`)
+    let meant = if number.is_empty() || number == group { String::new() } else { format!(" For group {number} write ${{{number}}}.") };
+    format!("The pattern has no group “{group}”: nothing is put in for it.{meant}")
 }
 
 /// The groups a pattern has, to hear of one it has not.
@@ -372,7 +378,7 @@ impl Sink for Lines<'_> {
         self.matcher
             .find_iter(bytes, |one| {
                 if !one.is_empty() {
-                    let (text, span) = excerpt(bytes, one.start(), one.end());
+                    let (text, span) = excerpt(bytes, one.start(), one.end(), if self.query.replace.is_some() { BEFORE_TWO } else { BEFORE });
                     let edit = self.edit(bytes, one, at);
                     let with = edit.as_ref().map(|edit| shown(&edit.new));
                     self.hits.push(Hit { line, column: String::from_utf8_lossy(&bytes[..one.start()]).chars().count() + 1, text, at: span, with, edit });
@@ -401,7 +407,7 @@ fn shown(text: &str) -> String {
 
 /// A line as a narrow list shows it: not indented, and from a little before the match, which is otherwise
 /// out of sight.
-fn excerpt(line: &[u8], start: usize, end: usize) -> (String, [usize; 2]) {
+fn excerpt(line: &[u8], start: usize, end: usize, before: usize) -> (String, [usize; 2]) {
     let indent = line.iter().take(start).take_while(|byte| byte.is_ascii_whitespace()).count();
     let is_start = |at: usize| line.get(at).is_none_or(|byte| byte & 0xc0 != 0x80);
     let near = |mut at: usize| {
@@ -410,7 +416,7 @@ fn excerpt(line: &[u8], start: usize, end: usize) -> (String, [usize; 2]) {
         }
         at
     };
-    let from = if start - indent > BEFORE { near(start - BEFORE / 2) } else { indent };
+    let from = if start - indent > before { near(start - before / 2) } else { indent };
     let to = near((from + LINE_MAX).min(line.len()));
     let mut text = if from > indent { "…".to_string() } else { String::new() };
     text.push_str(&String::from_utf8_lossy(&line[from..start.max(from)]));
@@ -500,7 +506,7 @@ mod tests {
     fn a_line_is_cut_around_its_match() {
         let cut = |line: &str, word: &str| {
             let start = line.find(word).unwrap();
-            let (text, at) = excerpt(line.as_bytes(), start, start + word.len());
+            let (text, at) = excerpt(line.as_bytes(), start, start + word.len(), BEFORE);
             assert_eq!(&text[at[0]..at[1]], word);
             text
         };
@@ -508,7 +514,7 @@ mod tests {
         assert_eq!(cut(&format!("{}needle{}", "é".repeat(100), "ü".repeat(400)), "needle").chars().next(), Some('…'));
         assert!(cut(&format!("{}needle{}", "é".repeat(100), "ü".repeat(400)), "needle").len() < LINE_MAX + 8);
         let long = "n".repeat(1000);
-        let (text, at) = excerpt(long.as_bytes(), 0, 1000);
+        let (text, at) = excerpt(long.as_bytes(), 0, 1000, BEFORE);
         assert_eq!((text.len(), at), (LINE_MAX, [0, LINE_MAX]));
     }
 

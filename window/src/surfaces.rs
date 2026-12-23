@@ -1197,6 +1197,8 @@ impl Surfaces {
                 self.on_term(kind, text, cx);
                 true
             }
+            // (its end comes later, with this id: app.rs sees to that)
+            CoreMsg::Result { id, result, .. } if result.pending && id.starts_with(ID_PREFIX) => true,
             CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } if id.starts_with(ID_PREFIX) => {
                 if let Some((line, column)) = self.columns.remove(id)
                     && result.ok
@@ -1210,8 +1212,7 @@ impl Surfaces {
                 } else if !result.ok && result.needs_confirmation.is_none() {
                     cx.emit(SurfacesEvent::Toast(result.error.clone()));
                 }
-                let pending = result.pending && matches!(msg, CoreMsg::Result { .. });
-                if self.hunks.command.as_ref() == Some(id) && !pending {
+                if self.hunks.command.as_ref() == Some(id) {
                     self.hunk_wish_over(result.ok, cx);
                 }
                 true

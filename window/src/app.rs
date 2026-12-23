@@ -1479,7 +1479,7 @@ impl DeckhandApp {
             let Ok(text) = std::str::from_utf8(&frame.payload) else {
                 continue;
             };
-            let msg = match CoreMsg::parse(text) {
+            let mut msg = match CoreMsg::parse(text) {
                 Ok(msg) => msg,
                 Err(why) => {
                     if let Some(surfaces) = &self.surfaces {
@@ -1488,8 +1488,16 @@ impl DeckhandApp {
                     continue;
                 }
             };
-            if let CoreMsg::State { full, text } = &msg {
-                self.on_state(*full, text, cx);
+            match &mut msg {
+                CoreMsg::State { full, text } => self.on_state(*full, text, cx),
+                CoreMsg::Result { id, request_id, result } if result.pending => drop(self.running.insert(*request_id, id.clone())),
+                // its end has the core's own number for the command, and not ours: whoever asked goes by ours
+                CoreMsg::Finished { id, request_id, .. } => {
+                    if let Some(asked) = self.running.remove(request_id) {
+                        *id = asked;
+                    }
+                }
+                _ => {}
             }
             if let Some(surfaces) = &self.surfaces
                 && surfaces.update(cx, |s, cx| s.handle_core_msg(&msg, cx))
@@ -1499,17 +1507,8 @@ impl DeckhandApp {
             match msg {
                 CoreMsg::ViewFull { .. } => self.on_views(true, text, cx),
                 CoreMsg::ViewDelta { .. } => self.on_views(false, text, cx),
-                CoreMsg::Result { id, request_id, result } => {
-                    if result.pending {
-                        self.running.insert(request_id, id.clone());
-                    }
-                    self.on_result(&id, &result, false, cx);
-                }
-                // (it has the core's own number for the command, and seldom ours)
-                CoreMsg::Finished { id, request_id, result } => {
-                    let id = self.running.remove(&request_id).unwrap_or(id);
-                    self.on_result(&id, &result, true, cx);
-                }
+                CoreMsg::Result { id, result, .. } => self.on_result(&id, &result, false, cx),
+                CoreMsg::Finished { id, result, .. } => self.on_result(&id, &result, true, cx),
                 CoreMsg::Toast { text, err } => self.toast(if err { Tone::Danger } else { Tone::Info }, text, cx),
                 CoreMsg::ModsUiBundle { body } => {
                     if let Some(surfaces) = &self.surfaces {
@@ -4641,9 +4640,9 @@ mod link_tests {
         };
         let slow = send(&mut cx, "mod_reload");
         assert!(timed(&cx).is_empty());
-        hear(&mut cx, &view, &[&json!({ "type": "result", "id": slow, "result": { "ok": true, "pending": true, "request_id": 5 } }).to_string()]);
+        hear(&mut cx, &view, &[&json!({ "type": "result", "id": slow, "request_id": 5, "result": { "ok": true, "pending": true } }).to_string()]);
         assert_eq!(timed(&cx), [("mod_reload".to_string(), 1)]);
-        hear(&mut cx, &view, &[&json!({ "type": "finished", "id": slow, "request_id": 5, "result": { "ok": true } }).to_string()]);
+        hear(&mut cx, &view, &[&json!({ "type": "finished", "request_id": 5, "result": { "ok": true } }).to_string()]);
         assert_eq!(timed(&cx), [("mod_reload".to_string(), 1)], "once");
 
         // a script's
@@ -4954,6 +4953,51 @@ mod link_tests {
         cx.read_entity(&view, |v, _| assert_eq!((v.asked.len(), v.running.len()), (1, 1)));
         hear(&mut cx, &view, &[r#"{"type":"finished","request_id":77,"result":{"ok":false,"error":"no"}}"#]);
         cx.read_entity(&view, |v, _| assert_eq!((v.asked.len(), v.running.len()), (0, 0)));
+    }
+
+    // The core as it is: `finished` has its number and no id of ours. One hunk is staged, and then the next.
+    #[test]
+    fn a_surfaces_pending_command_ends_too() {
+        let repo = crate::git::tests::Repo::new();
+        let lines = |a: &str, b: &str| format!("{a}\n{}{b}\n", (1..=20).map(|n| format!("{n}\n")).collect::<String>());
+        repo.write("a.rs", lines("one", "two"));
+        repo.commit();
+        repo.write("a.rs", lines("ONE", "TWO"));
+        let mut desk = Desk::new(json!([[9, "changes_tab", {"root": repo.path("")}]]));
+        let diff = repo.git(&["diff", "--", "a.rs"]);
+        let diff = &diff[diff.find("\n@@ ").unwrap() + 1..];
+        desk.rev += 1;
+        let changes = json!({"selected": 9, "root": repo.path(""), "files": [{"path": "a.rs", "scope": "uncommitted", "status": "M", "selected": true, "diff_loading": false, "diff": diff}]});
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "view.delta", "rev": desk.rev, "views": {"files": {"changes": changes}}}).to_string()]);
+        desk.settle();
+        let surfaces = desk.surfaces.clone();
+        let view = desk.cx.update(|cx| surfaces.update(cx, |s, cx| s.mount_diff(9, cx)));
+        for hunk in [0, 1] {
+            desk.cx
+                .update_window(desk.handle, |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.go_to_hunk(hunk, cx);
+                        v.act(0, window, cx);
+                    })
+                })
+                .unwrap();
+        }
+        let asked = |desk: &mut Desk| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                draw(&mut desk.cx, desk.handle);
+                if let Some(m) = desk.link.sent().into_iter().find(|m| m["command"]["type"] == "changes_stage_hunk") {
+                    return m;
+                }
+                assert!(Instant::now() < deadline, "the next hunk never goes");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let first = asked(&mut desk);
+        hear(&mut desk.cx, &desk.view, &[&json!({"type": "result", "id": first["id"], "request_id": 41, "result": {"ok": true, "pending": true}}).to_string()]);
+        repo.stage("a.rs", &lines("ONE", "two")); // (as the core does it)
+        hear(&mut desk.cx, &desk.view, &[r#"{"type":"finished","request_id":41,"result":{"ok":true}}"#]);
+        assert_ne!(asked(&mut desk)["command"]["hunk"], first["command"]["hunk"]);
     }
 
     #[test]
@@ -5428,10 +5472,10 @@ mod link_tests {
         desk.press("new 11");
         let asked = desk.messages().into_iter().find(|m| m["type"] == "command").unwrap();
         assert_eq!(asked["command"], json!({ "type": "new_claude_session", "project_id": 11, "harness": "claude" }));
-        hear(&mut desk.cx, &desk.view, &[&json!({ "type": "result", "id": asked["id"], "result": { "ok": true, "pending": true, "request_id": 9 } }).to_string()]);
+        hear(&mut desk.cx, &desk.view, &[&json!({ "type": "result", "id": asked["id"], "request_id": 9, "result": { "ok": true, "pending": true } }).to_string()]);
         draw(&mut desk.cx, desk.handle);
         assert_eq!(desk.said().1, "choose", "it starts");
-        hear(&mut desk.cx, &desk.view, &[&json!({ "type": "finished", "id": asked["id"], "request_id": 9, "result": { "ok": true, "created_id": 77 } }).to_string()]);
+        hear(&mut desk.cx, &desk.view, &[&json!({ "type": "finished", "request_id": 9, "result": { "ok": true, "created_id": 77 } }).to_string()]);
         desk.sessions(77, &[json!({ "id": 5 }), json!({ "id": 77, "title": "New" })]);
         assert_eq!(desk.said(), ("Annotate".into(), "draft", 77), "back to the draft");
         desk.key("b");

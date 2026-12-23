@@ -1045,7 +1045,7 @@ impl DeckhandApp {
                 [Some(to), tab, Some(json!({ "type": "notifications_mark_read", "session": about.session }))].into_iter().flatten().collect()
             }
             None if about.kind == "job" => vec![json!({ "type": "set_left_tab", "tab": "all_jobs" })], // (it may be another project's)
-            None if about.kind == "atlas" => vec![], // (a page of the window's, below)
+            None if about.kind == "atlas" => vec![],                                                   // (a page of the window's, below)
             None if about.session != 0 => return self.toast(Tone::Danger, "That session is closed", cx),
             None => return,
         };
@@ -8272,6 +8272,39 @@ mod link_tests {
                 }
             });
             assert_eq!(over, Some(status), "{step}");
+        }
+    }
+
+    // Nothing goes on, nothing is drawn: 0 % CPU. What draws the window on a timer is found. (All of it here:
+    // a test's GPUI draws a changed view at once, and the frames of its app do not count that one.)
+    #[test]
+    fn an_idle_window_draws_nothing() {
+        for (every, status) in [(None, 0), (Some(1500), 1)] {
+            let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
+            desk.settle();
+            if let Some(ms) = every {
+                let handle = desk.handle;
+                desk.cx.update(|cx| {
+                    cx.spawn(async move |cx| {
+                        loop {
+                            cx.background_executor().timer(Duration::from_millis(ms)).await;
+                            handle.update(cx, |_, window, _| window.refresh()).unwrap();
+                        }
+                    })
+                    .detach()
+                });
+            }
+            let mut driver = crate::autotest::Driver::new("scene.txt", "idle 2000\nquit_window\n");
+            let (handle, view, queue) = (desk.handle, desk.view.downgrade(), BridgeQueue::new());
+            let over = (0..2000).find_map(|_| match desk.cx.update(|cx| crate::script_host::tick(&mut driver, handle, &view, &queue, "/data", cx)) {
+                crate::autotest::Next::Quit { status, .. } => Some(status),
+                _ => {
+                    desk.cx.advance_clock(Duration::from_millis(16));
+                    desk.cx.run_until_parked();
+                    None
+                }
+            });
+            assert_eq!(over, Some(status), "drawn every {every:?} ms");
         }
     }
 

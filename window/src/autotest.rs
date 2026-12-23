@@ -1197,7 +1197,7 @@ mod tests {
         "assert_selection", "assert_shot_pixel", "assert_state", "assert_tip", "assert_toast", "assert_ui_diag", "assert_under", "assert_view", "assert_window", "atlas", "attach_window",
         "await_bg", "beeps", "click", "clickcell", "clickid", "clickmd", "clickmenu", "clicknode", "clicks", "clicktext", "clipboard_clear", "command", "control_command", "copy",
         "core_loop", "cpu_begin", "cpu_end", "dblclicknode", "deactivate", "detach_window", "divider", "dock_quit", "drag", "dragid", "dragnode", "dropnode", "dump", "eventually", "frames",
-        "hide", "hittest", "hover", "hovernode", "ime_commit", "ime_key", "ime_mark", "ime_press", "jobs_clock", "key", "lights", "menu", "menu_key", "menubar_dump", "minimize",
+        "hide", "hittest", "hover", "hovernode", "idle", "ime_commit", "ime_key", "ime_mark", "ime_press", "jobs_clock", "key", "lights", "menu", "menu_key", "menubar_dump", "minimize",
         "mousecell", "page_assert", "page_crash", "page_menu", "page_rclick", "panels", "paste", "pi_command", "pi_command_bg", "pick_folder", "quit", "quit_window", "rclickid",
         "rclicknode", "replace_in_file", "resize", "restore", "result_file", "revealed_clear", "scene_views", "screen_hashes", "scroll", "scrollnode", "shot", "state", "state_json",
         "sweep", "system_appearance", "thread_command", "toast_clear", "tree_dump", "type", "ui_command", "unhide", "view_file", "wait", "waitexit", "waitfor", "waitresult", "waitstate",

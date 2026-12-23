@@ -22,6 +22,7 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, Entity, Keystroke, Pixels, PlatformInput, Point, WeakEntity, Window};
 use serde_json::{Value, json};
 
+mod idle;
 mod markdown;
 mod panes;
 
@@ -58,6 +59,8 @@ pub struct Script {
     frames_off: Option<Instant>,
     /// a step that waits for something of the window's: until when, and the frames its app had shown
     waits: Option<(Instant, u64)>,
+    /// an `idle` step that waits: it alone draws the window
+    idle: Option<idle::Idle>,
     last_id: u64,
     results: HashMap<u64, Value>,
     finished: HashMap<u64, Value>,
@@ -115,7 +118,7 @@ fn draw_covered(window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, cx: &App)
             let drawn = window.update(cx, |_, window, cx| {
                 let hidden = app.upgrade().is_none_or(|app| {
                     let script = &app.read(cx).script;
-                    script.frames_off.is_some() || script.seen.is_some_and(|seen| seen.hidden)
+                    script.frames_off.is_some() || script.idle.is_some() || script.seen.is_some_and(|seen| seen.hidden)
                 });
                 if !hidden && !window.is_visible() {
                     window.draw(cx).clear(cx);
@@ -353,7 +356,9 @@ impl ScriptHost for Desk<'_> {
     }
 
     fn request_frame(&mut self) {
-        self.in_drawn(|_| ());
+        if self.app.read(self.cx).script.idle.is_none() {
+            self.in_drawn(|_| ());
+        }
     }
 
     fn state(&mut self) -> Value {
@@ -482,6 +487,7 @@ impl ScriptHost for Desk<'_> {
                 let until = self.now() + FRAMES_OFF_MAX;
                 self.app.update(self.cx, |app, _| app.script.frames_off = (*on == "off").then_some(until));
             }
+            ("idle", [ms]) if ms.parse::<u64>().is_ok() => return self.idle(Duration::from_millis(ms.parse().expect("just read"))),
             ("screen_hashes", []) => return self.screen_hashes(),
             ("app_waitframe" | "app_waitstatus" | "assert_app_pixel", _) => return self.app_step(verb, &args),
             ("menu", [id]) => return self.menu(id),

@@ -3636,8 +3636,8 @@ mod link_tests {
             assert_eq!((desk.ui("tab_switcher")["at"].clone(), desk.hold("ctrl-shift-a")), (json!(2), vec![]));
             desk.press("ctrl-shift-tab");
             assert_eq!(desk.ui("tab_switcher")["at"], 1);
-            // another key is nobody's, and Esc leaves it as it was
-            assert_eq!(desk.press("ctrl-c"), none);
+            // another key is nobody's (⌃J joins lines in the editor), and Esc leaves it as it was
+            assert_eq!(desk.press("ctrl-j"), none);
             desk.press("ctrl-escape");
             assert_eq!((desk.ui("tab_switcher"), desk.hold("")), (Value::Null, vec![]), "{id}");
         }
@@ -3671,10 +3671,10 @@ mod link_tests {
         desk.tabs(json!([two, three]));
         assert_eq!(desk.hold(""), [json!({"type": "focus_tab", "tab_id": 9})]);
         // nothing goes on behind a dialog
-        desk.run("palette");
+        desk.run("edit_ui");
         assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
         assert_eq!((desk.press("ctrl-tab"), desk.hold("")), (vec![], vec![]));
-        desk.press("escape");
+        desk.run("edit_ui");
         assert!(!desk.cx.read_entity(&desk.surfaces, |s, _| s.is_covered()));
         // a prompt comes over it: the walk is over, and the keys are the prompt's
         desk.press("ctrl-tab");

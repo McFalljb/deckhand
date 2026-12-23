@@ -246,8 +246,11 @@ mod tests {
             tabs.choose()
         };
         assert_eq!([walk(2, 2), walk(2, 3), walk(2, 4), walk(3, 4)], [Some(3), Some(4), Some(3), Some(3)]);
+        // a tab that just came and was not looked at yet is where the walk starts all the same
         let mut tabs = RecentTabs::default();
-        tabs.begin(7, &[1, 2], 1, false);
+        [1, 2].into_iter().for_each(|tab| tabs.saw(tab));
+        tabs.begin(7, &[1, 2, 3], 3, false);
+        assert_eq!(tabs.walk(), Some((7, &[3, 2, 1][..], 1)));
         tabs.keep(|_| false);
         assert!(tabs.walk().is_none());
     }

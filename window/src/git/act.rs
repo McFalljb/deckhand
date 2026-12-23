@@ -318,8 +318,7 @@ mod tests {
         repo.git(&["branch", "-f", "beside", "main"]);
         repo.git(&["update-ref", "refs/remotes/origin/main", "main"]); // as before that push
         // (git has this at the end of what it fetched)
-        let hook = repo.write(".git/hooks/reference-transaction", "#!/bin/sh\n[ \"$1\" = committed ] && grep -q refs/remotes && echo 'ref: refs/heads/beside' > .git/HEAD\nexit 0\n");
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let hook = repo.program(".git/hooks/reference-transaction", "#!/bin/sh\n[ \"$1\" = committed ] && grep -q refs/remotes && echo 'ref: refs/heads/beside' > .git/HEAD\nexit 0\n");
         let acts = Acts::default();
         let said = end(ask(&acts, json!({"do": "pull", "root": root}), &[], cx)).await;
         assert_eq!((&said["kind"], &said["state"]["branch"], &said["state"]["behind"]), (&json!("moved"), &json!("beside"), &json!(1)), "{said}");
@@ -340,8 +339,7 @@ mod tests {
         repo.commit();
         repo.git(&["init", "-q", "--bare", hub.path().to_str().unwrap()]);
         repo.git(&["remote", "add", "origin", hub.path().to_str().unwrap()]);
-        let hook = repo.write(".git/hooks/pre-push", "#!/bin/sh\necho 'Writing objects:  50% (1/2)' >&2\necho 'Writing objects:  50% (1/2)' >&2\n");
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let hook = repo.program(".git/hooks/pre-push", "#!/bin/sh\necho 'Writing objects:  50% (1/2)' >&2\necho 'Writing objects:  50% (1/2)' >&2\n");
         let acts = Acts::default();
         // (it starts once this waits for it)
         let pushing = ask(&acts, json!({"do": "push", "root": root}), &[], cx);

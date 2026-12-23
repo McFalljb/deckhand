@@ -1097,7 +1097,7 @@ impl DeckhandApp {
             return Err("this question wants one of its options chosen. Answer in Deckhand");
         }
         // (a question without a number is its first)
-        if item["rev"].as_u64().unwrap_or(0).max(1) != about.rev {
+        if item["rev"].as_u64().unwrap_or(0).max(1) != about.rev || !about.asks(item["title"].as_str().unwrap_or_default()) {
             return Err("the agent changed this question. Look at it in Deckhand and answer again");
         }
         let command = json!({ "type": "action_item_answer", "tab_id": about.tab, "item_id": about.item, "text": text, "rev": about.rev });
@@ -4941,8 +4941,13 @@ mod link_tests {
         assert_eq!(with(json!({"theme": "warm", "appearance": "dark", "text_size": "small", "term_text_pt": 0})), (12., 11., 14., false, false));
     }
 
-    /// What the user did with a notification of this tag, of the core `c`: a click on it, or a reply.
+    /// What the user did with a notification of this tag, of the core `c`: a click on it, or a reply. (Its question
+    /// has no words, as those of [`asking`] have none.)
     fn notice(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, tag: &str, reply: Option<&str>) {
+        let mut parts: Vec<&str> = tag.splitn(6, '|').collect();
+        let asked = About::words("Waiting for you: ").to_string();
+        parts.insert(parts.len().min(5), &asked);
+        let tag = parts.join("|");
         let response = SystemNotificationResponse {
             tag: gpui_kit::SystemNotification::tag_in("deckhand.general", &format!("c|{tag}")),
             action_id: reply.map(|text| SystemNotificationResponse::with_text("reply", text)),
@@ -5140,6 +5145,27 @@ mod link_tests {
         hear(&mut cx, &view, &[&talking("p", "")]);
         cx.advance_clock(STATE_WAIT * 2);
         assert_eq!(cx.read_entity(&view, |v, _| (v.notices.len(), v.notices_end.is_some())), (0, false), "State came after all");
+    }
+
+    // State over the core's limit stays as it was, and the views go on: the tab has another conversation by now, whose
+    // question has the same name. It is not the one that was answered.
+    #[test]
+    fn a_reply_is_for_the_question_that_was_shown() {
+        let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+        let (_surfaces, _dir) = with_surfaces(&mut cx, handle, &view);
+        let link = AppLink::connect(&mut cx, &view);
+        let asked = |title: &str| asking(json!({ "id": "ai-1", "rev": 1, "status": "open", "mode": "open", "title": title }));
+        hear(&mut cx, &view, &[&asked("Delete the old logs?"), &talking("p", "")]);
+        let meta = NotifyMeta { session_id: 3, tab_id: 7, kind: "waiting".into(), action_item_id: "ai-1".into(), action_item_rev: 1, ..Default::default() };
+        let shown =
+            SystemNotificationResponse { tag: About::of(&meta, "Waiting for you: Delete the old logs?", "c", "p").tag("1"), action_id: Some(SystemNotificationResponse::with_text("reply", "Yes")) };
+        for (title, sent, failed) in [("Delete the old logs?", 1, 0), ("Delete the database?", 0, 1)] {
+            hear(&mut cx, &view, &[&asked(title)]);
+            link.sent();
+            cx.update(|cx| view.update(cx, |v, cx| v.notice_answered(&shown, cx)));
+            cx.run_until_parked();
+            assert_eq!((commands(&link.sent()).len(), cx.read_entity(&view, |v, _| v.machine.did.len())), (sent, failed), "{title}");
+        }
     }
 
     // `/resume` puts another conversation into the same tab, and its questions have the same names.

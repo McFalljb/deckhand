@@ -46,12 +46,12 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
 | W0-D fixtures | merged (`b37de8448`) | two review rounds, all findings fixed. `tests/import-v1`: 184 variants, 183 judged by v1 itself, 0 wrong on macOS and Linux. `tests/readonly-corpus`: 260 commands, 0 wrong on macOS |
 | W0-F Chromium | merged to `main` (#713), and from there into this branch | done: Chromium 156.0.8078.149, with a weekly check for newer builds. The other browser scenes fail on the old Chromium too, because v1's window lacks their steps (W5-B) |
 | W0-A workspace | merged | done: 15 crates with every module declared, boundary rules, `scripts/check-rust.sh` (the root workspace's checks), CI jobs `rust` and `rust-rules`. Nine review findings fixed. All of CI passed on its branch at `8348d245f`, the window on macOS, Linux and Windows included. So did all of CI on this branch at `15c5cc606`, with the review's fixes |
-| W1-A protocol, part 1 of 3 | `rust/w1-a` | in work: ids, frames, codec, commands, views. Then part 2 (authority, policy, Z3) and 3 (agent catalogue, `Activity`) |
-| W1-B trust, holder wire, OS | `rust/w1-b` | built (`11ab1761e`). First review round: blocked, 13 findings, all accepted, none against the design; fix round in work. The reviewers only read, they ran nothing: the second round runs it |
+| W1-A protocol | `rust/w1-a` | part 1 built (`f6e141063`, 65 tests), in its first review; part 2 (authority, policy, Z3) in work on the same branch. Then part 3 (agent catalogue, `Activity`) |
+| W1-B trust, holder wire, OS | `rust/w1-b` | first round's 13 findings fixed (`a0f8adb74`), 78 of 78 on Linux, 44 of 44 of the Mac part; tests end what they start. Second and last review (two, with runs) in work |
 | W1-C files and stores | `rust/w1-c` | built (`75c2824f0`). First review round: blocked, 14 findings, all accepted; fix round in work, with git's `safe.directory` and moved submodules kept as in v1. Second round to come, with runs |
 | W1-D syntax | `rust/w1-d` | in work, U1 first |
-| W1-E release signing | `rust/w1-e` | built (`5e578ea20`), signs byte for byte as v1. First review round: three fixes, in work. Second round to come, with runs |
-| W1-F JS sandbox | `rust/w1-f` | built (`e1464efa7`). First review round: fixes in work. Astra left out trying to break out of the sandbox, so Neon does the second round whole, with runs |
+| W1-E release signing | `rust/w1-e` | both review rounds done and fixed (`05e0cf5a7`), all green on Linux. Merge as soon as GitHub's Mac job (run 51411518760) is green |
+| W1-F JS sandbox | `rust/w1-f` | second review (Neon) approves. Before the merge: compiling a regular expression ignored the time limit, as in v1; being closed in `vendor/quickjs-ng/deckhand.patch` |
 | U2 core shape | `rust/spike-u2` (local) | answered; results are in the plan |
 | U10 crashes mid-message | `rust/spike-u10` (local) | answered; results are in the plan (§3.4, §9). Second review done (Neon, at `be42d2d8b`): approve with fixes; the messages hold, the checker accepted evidence of another child or holder. The last step is in work: evidence per child, then two full runs. Until those are green its numbers are provisional. Keep the branch and its worktree until W2-B has taken over its wire tests |
 | U1 size | `rust/spike-u1` (local) | raw numbers; W1-D's first step |
@@ -86,6 +86,11 @@ Next: each lane's review (two for W1-A and W1-B), merges, then W1-A's parts 2 an
   still works without the proof of not being forked; remove it there.
 - From W1-C. For W3-A: stage with `UpdateIndex` (`--add --remove -z --stdin`); the user's own commit doesn't go through the launcher, since it must run their
   hooks; ask the user when `Found::is_redirected`. For W3-D: an agent's SQL has no `LIKE` or `GLOB`, but `instr()`. `accounts::update` never waits: try again.
+- CI for a lane: `gh workflow run ci.yml --ref rust/LANE -f rust_only=true` (one Mac job instead of six). Pushing a lane's branch starts nothing by itself.
+- A test ends what it starts, also when it fails: a guard right after the spawn, and children that end by themselves. For every lane with real processes (W2-B, W2-E, W4-G, the simulator's real runs).
+- For W2-A and W2-B: call `Links::next` until it is empty before the next read; if the answer to an `INPUT_IF_IDLE` is lost, its outcome is unknown.
+- For W2-A and W3-B, macOS: a shell whose file was replaced by an update counts as another program, so text that needs an idle shell is refused there.
+- For the lanes that read agents' files (W4-A, W4-B, W5-D): v1 reads transcripts nested 128 deep, mends bad UTF-8 in them and takes comments in Pi's settings; `deckhand-protocol` does none of that.
 - For W3-A: edits *inside* a submodule: open each submodule that `deckhand-files` lists as a repository of its own, by the same rules, so that they show as in v1.
 - From W1-E. For W4-G: `newer_than: None` when pairing; choose `max_unpacked` and a limit for the packed size (v1: 128 MB); check the code requirement after
   unpacking on a Mac; sync before switching. For W4-H: `update_signatures` and `update_sig_file_format` are covered, their rows are yours. For W6-C: the

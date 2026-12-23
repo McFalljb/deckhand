@@ -57,7 +57,7 @@ export default class Overlays extends View {
       welcome: OverlayState.new("modal"),
     };
     this.shown = {}; // those this has opened and not seen closed
-    this.seen = { focus: "", left: undefined, explorer: false, ide: false }; // at the last sync()
+    this.seen = { left: undefined, explorer: false, ide: false }; // at the last sync()
     this.asked = false; // for the core's Files tab, which is not on yet
     // This is always on screen: what only a layer needs is watched while that layer is open, and is one
     // and the same value while it is not. Else every step of every agent would draw this again.
@@ -69,7 +69,14 @@ export default class Overlays extends View {
     this.offered = {};
 
     // what the core has moved: a shortcut, a menu item, the sidebar
-    this.focus = watch((s) => opensFor(s.navigation.focus_widget, s.navigation.focus_target) || (s.navigation.focus_widget === "project_search" ? "project_search" : ""));
+    // (`asks`: it moved there since the last sync(), which may come after more than one move)
+    this.asks = "";
+    let had = "";
+    this.focus = watch((s) => {
+      const now = opensFor(s.navigation.focus_widget, s.navigation.focus_target) || (s.navigation.focus_widget === "project_search" ? "project_search" : "");
+      if (now !== had) this.asks = had = now;
+      return now;
+    });
     this.leftTab = watch((s) => s.desk.left_tab);
     this.explorer = watch((s) => s.ui.ide_open === true && (s.ui.ide_tab ?? "explorer") === "explorer");
     this.ideOpen = watch((s) => s.ui.ide_open === true);
@@ -102,13 +109,15 @@ export default class Overlays extends View {
   /** Brings the layers, and the core's side of them, to what `ui` and the core say. After each draw: a draw changes nothing. */
   sync() {
     const was = this.seen;
-    this.seen = { focus: this.focus.value, left: this.leftTab.value, explorer: this.explorer.value, ide: this.ideOpen.value };
-    const { focus, left, explorer, ide } = this.seen;
+    this.seen = { left: this.leftTab.value, explorer: this.explorer.value, ide: this.ideOpen.value };
+    const { left, explorer, ide } = this.seen;
 
-    if (focus !== was.focus && focus === "project_search") {
+    const asks = this.asks;
+    this.asks = "";
+    if (asks === "project_search") {
       this.show("search_project");
-      this.release(focus);
-    } else if (focus !== was.focus && focus) setUi({ [focus]: true });
+      this.release(asks);
+    } else if (asks) setUi({ [asks]: true });
 
     // The Explorer drawer lists files on its own so opening it never pulls Work off the session's
     // panes. When a shortcut or menu turns the core's Files tab on, show the Explorer; closing the

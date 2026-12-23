@@ -42,7 +42,7 @@ pub use gpui_shell::observe_named_elements;
 pub use inspect::{InspectRecorder, InspectedNode, PanelMeta};
 pub use keys::Keys;
 pub use layout::{Layout, Manifest, SLOTS};
-pub use provider::{Failure, REVIEW_MOD};
+pub use provider::{Failure, REVIEW_MOD, SAVE_AND_RENAME};
 pub use shell::{Shell, ShellEvent, ShellOptions, Watch};
 pub use surface::{Chosen, Copied, Finds, HostApi, SurfaceHost, SurfaceKind, SurfaceMount};
 pub use trust::{Origin, Request, Trust};

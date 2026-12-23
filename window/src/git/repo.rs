@@ -2,8 +2,8 @@
 //! them. Nothing here is ever forced, and nothing is stashed: what git refuses is told in words.
 //!
 //! A press is about what the user saw: [`Seen`] goes to the panel with the [`State`] and comes back with each
-//! request, and [`still`] is the one place that compares it, right before anything is done and again after a
-//! fetch. Refs have their full names from the list to the command.
+//! request, and [`still`] is the one place that compares it, right before anything is done, and again after a
+//! fetch and after checks that take long ([`changes`]). Refs have their full names from the list to the command.
 //!
 //! What a merge, a rebase or their end would write over is looked for first ([`lost`]): git itself keeps no
 //! ignored file, and `rebase --abort` keeps nothing at all.
@@ -11,7 +11,9 @@
 //! Every call runs git and waits for it: never on the window's thread.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -125,6 +127,9 @@ pub struct Seen {
     pub target: Option<Place>,
     /// What is fetched from.
     pub remote: Option<String>,
+    /// Stands for the addresses of all remotes ([`Settings::addresses`]).
+    #[serde(default)]
+    pub addresses: String,
 }
 
 /// How a checkout stands.
@@ -154,12 +159,13 @@ pub struct State {
     pub seen: Seen,
 }
 
-/// What of the configuration says where commits go and come from.
+/// What of the configuration says where commits go and come from. An address may have a password in it: none
+/// leaves this, and so it has no `Debug`.
 struct Settings(Vec<(String, String)>);
 
 impl Settings {
     fn read(at: &At) -> Result<Self, Failed> {
-        const KEYS: &str = r"^(push\.default|remotes\..*|remote\..*\.(push|fetch)|branch\..*\.remote)$";
+        const KEYS: &str = r"^(push\.default|remotes\..*|remote\..*\.(push|fetch|url|pushurl)|url\..*\.(insteadof|pushinsteadof)|branch\..*\.remote)$";
         let said = match at.git().run(&["config", "-z", "--get-regexp", KEYS], LIST_MAX) {
             Err(Failed::Exit(said)) if said.is_empty() => Vec::new(),
             said => said?,
@@ -169,6 +175,13 @@ impl Settings {
 
     fn all<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> {
         self.0.iter().filter(move |(one, _)| one == key).map(|(_, value)| value.as_str())
+    }
+
+    /// One word that is another once any address is, and tells nothing of them: its key is this run's alone.
+    fn addresses(&self) -> String {
+        static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        let is_address = |key: &str| [".url", ".pushurl", ".insteadof", ".pushinsteadof"].iter().any(|end| key.ends_with(end));
+        format!("{:016x}", KEY.hash_one(self.0.iter().filter(|(key, _)| is_address(key)).collect::<Vec<_>>()))
     }
 }
 
@@ -199,10 +212,12 @@ fn target(branch: &str, stands: &[String], remotes: &[String], settings: &Settin
     let remote = remote_of(Some(named.as_str()).filter(|named| !named.is_empty()), remotes)?;
     let own = format!("refs/heads/{branch}");
     let known = format!("refs/remotes/{remote}/{branch}");
+    // (who follows one remote and pushes to another goes on to)
+    let follows = settings.all(&format!("branch.{branch}.remote")).last().is_none_or(|of| of == remote);
     if settings.all(&format!("remote.{remote}.push")).next().is_some() {
         return match mapped.as_str() {
             "" => Err(format!("The push settings of {remote} leave this branch out: push it in a terminal")),
-            to if to.starts_with("refs/heads/") => Ok(Place { known: if push.is_empty() { known } else { push.clone() }, there: to.into(), remote, ..Place::default() }),
+            to if to.starts_with("refs/heads/") => Ok(Place { known: if push.is_empty() { known } else { push.clone() }, there: to.into(), remote, follows: upstream.is_empty() && follows, at: None }),
             to => Err(format!("The push settings of {remote} send this branch to {to}: push it in a terminal")),
         };
     }
@@ -212,8 +227,6 @@ fn target(branch: &str, stands: &[String], remotes: &[String], settings: &Settin
     if !push.is_empty() && push == upstream && *followed == remote {
         return Ok(Place { there: there.clone(), known: push.clone(), remote, ..Place::default() });
     }
-    // (who follows one remote and pushes to another goes on to)
-    let follows = settings.all(&format!("branch.{branch}.remote")).last().is_none_or(|of| of == remote);
     Ok(Place { there: own, known: if push.is_empty() { known } else { push.clone() }, remote, follows, at: None })
 }
 
@@ -278,7 +291,8 @@ fn stands(at: &At) -> Result<State, Failed> {
     // (one that follows a branch of this repository has no remote of its own)
     let named = branch.as_ref().and_then(|branch| settings.0.iter().rfind(|(key, _)| *key == format!("branch.{branch}.remote"))).map(|(_, value)| value.as_str()).filter(|named| *named != ".");
     let remote = remote_of(named, &state.remotes);
-    let mut seen = Seen { on, at: commit.clone(), doing: doing.map(|doing| format!("{} {}", doing.what, doing.of)), remote: remote.as_ref().ok().cloned(), ..Seen::default() };
+    let mut seen =
+        Seen { on, at: commit.clone(), doing: doing.map(|doing| format!("{} {}", doing.what, doing.of)), remote: remote.as_ref().ok().cloned(), addresses: settings.addresses(), ..Seen::default() };
     state.why = remote.err();
     if let (Some(branch), Some(commit)) = (branch, commit) {
         let said = at.git().run(&["for-each-ref", STANDS, &format!("refs/heads/{branch}")], 1 << 20)?;
@@ -328,6 +342,8 @@ pub fn still(root: &Path, seen: &Seen, fetched: bool) -> Result<State, Trouble> 
         format!("What {here} follows is another now")
     } else if (place(&is.target), &is.remote) != (place(&seen.target), &seen.remote) {
         format!("Where {here} is pushed to is another now")
+    } else if is.addresses != seen.addresses {
+        "A remote has another address now".into()
     } else {
         return Ok(now);
     };
@@ -522,6 +538,12 @@ fn here(root: &Path) -> Git<'static> {
     Git::acts(root, None).within(HERE_TIMEOUT)
 }
 
+/// The same after checks that take as long as the repository is large, if the checkout is still as it was before them.
+fn changes(now: &State) -> Result<Git<'static>, Trouble> {
+    still(&now.root, &now.seen, false)?;
+    Ok(here(&now.root))
+}
+
 fn there(root: &Path, args: &[&str], watch: &mut Watch) -> Done {
     let ssh = ssh_command(root);
     Ok(Git::acts(root, ssh.as_deref()).within(NETWORK_TIMEOUT).until(watch.stop).telling(watch.hears).does(args)?)
@@ -589,7 +611,11 @@ pub fn delete(now: &State, branch: &Named) -> Done {
     let name = branch.own(&now.root)?;
     let head = now.seen.at.as_deref().unwrap_or_default();
     match Git::looks(&now.root).run(&["merge-base", "--is-ancestor", &branch.commit, head], 1 << 16) {
-        Ok(_) => Ok(here(&now.root).does(&["branch", "-d", "--end-of-options", name])?),
+        Ok(_) => {
+            let git = changes(now)?;
+            branch.still(&now.root)?;
+            Ok(git.does(&["branch", "-d", "--end-of-options", name])?)
+        }
         Err(Failed::Exit(said)) if said.is_empty() => Err(refused(format!("Not all of its commits are in {}: it stays", now.branch.as_deref().unwrap_or("HEAD")))),
         Err(why) => Err(why.into()),
     }
@@ -642,11 +668,12 @@ pub fn join(now: &State, how: How) -> Done {
     let into = if matches!(branch, "main" | "master") { String::new() } else { format!(" into {branch}") };
     let says = format!("Merge {}branch '{}'{into}", if from.remote == "." { "" } else { "remote-tracking " }, from.name());
     let merge = ["merge", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "--no-stat", "--no-squash", "--commit"];
+    let git = changes(now)?;
     let done = match how {
-        How::Forward => here(root).with(&options, "").does(&[&merge[..], &["--ff-only", theirs]].concat()),
-        How::Merge => here(root).with(&options, "").does(&[&merge[..], &["--ff", "--strategy=ort", "-m", &says, theirs]].concat()),
+        How::Forward => git.with(&options, "").does(&[&merge[..], &["--ff-only", theirs]].concat()),
+        How::Merge => git.with(&options, "").does(&[&merge[..], &["--ff", "--strategy=ort", "-m", &says, theirs]].concat()),
         // (a file that is put elsewhere because its folder was renamed there is one nobody looked for)
-        How::Rebase => here(root).with("merge.directoryRenames", "false").does(&["rebase", "--merge", "--no-autostash", "--no-update-refs", "--no-autosquash", "--no-fork-point", "--no-stat", theirs]),
+        How::Rebase => git.with("merge.directoryRenames", "false").does(&["rebase", "--merge", "--no-autostash", "--no-update-refs", "--no-autosquash", "--no-fork-point", "--no-stat", theirs]),
     };
     done.map_err(|failed| {
         let trouble = Trouble::from(failed);
@@ -686,7 +713,7 @@ pub fn abort(now: &State) -> Done {
         return Err(refused(format!("Git put changes away for the time of this {what}, and might not get them back: finish or abort it in a terminal")));
     }
     lost(&at, what, from.as_deref().unwrap_or("HEAD"))?;
-    Ok(here(&now.root).does(&[what, "--abort"])?)
+    Ok(changes(now)?.does(&[what, "--abort"])?)
 }
 
 // ---- what would be lost ----
@@ -774,10 +801,26 @@ fn nothing_in_the_way(root: &Path, paths: Vec<String>, but: &BTreeSet<String>) -
     if found.is_empty() {
         return Ok(());
     }
-    // (git looks after its own files; and on this disk one may be known by other letters)
-    let known: HashSet<String> = at.names(&["ls-files", "-z"])?.iter().map(|name| name.to_lowercase()).collect();
-    let files: Vec<String> = found.into_iter().filter(|name| !known.contains(&name.to_lowercase())).collect();
+    // git looks after its own files, also after one that this disk has by other letters too
+    let tracked: HashSet<String> = at.names(&["ls-files", "-z"])?.into_iter().collect();
+    let mut by_letters: HashMap<String, Vec<&String>> = HashMap::new();
+    tracked.iter().for_each(|name| by_letters.entry(name.to_lowercase()).or_default().push(name));
+    let is_gits = |name: &String| tracked.contains(name) || by_letters.get(&name.to_lowercase()).is_some_and(|all| all.iter().any(|one| is_same_file(&root.join(one), &root.join(name))));
+    let files: Vec<String> = found.into_iter().filter(|name| !is_gits(name)).collect();
     if files.is_empty() { Ok(()) } else { Err(Trouble { files, ..Trouble::new("would_lose", "Git does not have these files, and would write over them") }) }
+}
+
+/// Whether two names are of one file on the disk; not when that cannot be told.
+#[cfg(unix)]
+fn is_same_file(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let place = |path: &Path| std::fs::symlink_metadata(path).ok().map(|is| (is.dev(), is.ino()));
+    place(one).is_some_and(|at| place(other) == Some(at))
+}
+
+#[cfg(not(unix))]
+fn is_same_file(_: &Path, _: &Path) -> bool {
+    false
 }
 
 /// How far git is, of what it says on its way: `Receiving objects:  45% (9/20)`.

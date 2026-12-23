@@ -675,18 +675,20 @@ fn a_panel_copies_files_and_asks_which_they_are_and_a_mod_does_not() {
 }
 
 #[test]
-fn a_panel_asks_for_a_mods_review_only_as_the_user_clicks() {
-    let init = "this.said = []; this.ask = async (when) => { try { await command({ type: 'review_mod', id: 'tidy' }); this.said.push(when); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
-    let body = "div().id('all').size_full().on_click(() => { this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
-    let mut rig = Rig::new(&in_slot("own", "work", &panel(init, body)), &[]);
-    rig.cx.advance_clock(std::time::Duration::from_millis(100));
-    rig.settle();
-    assert_eq!(rig.sent(), Vec::<Value>::new());
-    rig.press(600., 400.);
-    rig.settle();
-    assert_eq!(rig.sent(), [json!({ "type": "review_mod", "id": "tidy" })]);
-    let tree = rig.tree("own");
-    assert!(["init", "timer", "later"].iter().all(|when| tree.contains(&format!("{when} refused"))), "{tree}");
+fn a_panel_has_a_mod_reviewed_or_files_saved_for_a_rename_only_as_the_user_clicks() {
+    for command in [json!({ "type": "review_mod", "id": "tidy" }), json!({ "type": "save_and_rename", "from": "/a", "to": "/b" })] {
+        let init = "this.said = []; this.ask = async (when) => { try { await command(COMMAND); this.said.push(when); } catch (e) { this.said.push(`${when} refused`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));".replace("COMMAND", &command.to_string());
+        let body = "div().id('all').size_full().on_click(() => { this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
+        let mut rig = Rig::new(&in_slot("own", "work", &panel(&init, body)), &[]);
+        rig.cx.advance_clock(std::time::Duration::from_millis(100));
+        rig.settle();
+        assert_eq!(rig.sent(), Vec::<Value>::new());
+        rig.press(600., 400.);
+        rig.settle();
+        assert_eq!(rig.sent(), [command]);
+        let tree = rig.tree("own");
+        assert!(["init", "timer", "later"].iter().all(|when| tree.contains(&format!("{when} refused"))), "{tree}");
+    }
 }
 
 /// Each asks for the review under its own name; what was sent, in order.

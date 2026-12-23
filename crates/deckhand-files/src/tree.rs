@@ -5,7 +5,7 @@
 //! can lead out of it, not even a link that takes a folder's place meanwhile.
 
 use crate::{
-    read::{self, Links, Of, Opened, ReadError, is_name},
+    read::{self, Links, Of, Opened, ReadError, Stamp, is_name},
     write::{Moved, moved, nonce, sync_folder},
 };
 use rustix::{
@@ -14,7 +14,8 @@ use rustix::{
 };
 use std::{
     ffi::{OsStr, OsString},
-    fmt, io,
+    fmt,
+    io::{self, Read},
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::ffi::OsStrExt,
@@ -238,6 +239,47 @@ impl Drop for NewFolder {
             // (litter with a name of its own; nothing uses it)
             let _ = remove_in(self.parent.as_fd(), &self.name);
         }
+    }
+}
+
+/// What [`copy_out`] copied.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct CopiedOut {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+/// Copies a folder that a guest can write to, to the new folder `name` in `parent`: all of it or nothing. A link, a
+/// second name of a file elsewhere, another user's file or anything that isn't a file refuses the whole folder.
+/// Nothing in the copy can be run, and only the user can read it. `name` may not be taken.
+pub fn copy_out(from: &Path, parent: &Path, name: &OsStr, limits: TreeLimits) -> Result<CopiedOut, TreeError> {
+    let unwritten = |path: &str| {
+        let path = path.to_owned();
+        move |why: io::Error| error(&path, Why::Write(why))
+    };
+    if !is_name(name) {
+        return Err(unwritten("")(io::ErrorKind::InvalidInput.into()));
+    }
+    let new = NewFolder::within(parent).map_err(unwritten(""))?;
+    let mut copied = CopiedOut::default();
+    walk(from, limits, Of::Copy, |path, file| {
+        let before = file.stamp();
+        let source = file.into_file();
+        let mut target = new.file(path, 0o600).map_err(unwritten(path))?;
+        // (one byte more tells that it has grown, and it can't grow past the limits)
+        let count = io::copy(&mut (&source).take(before.size + 1), &mut target).map_err(unwritten(path))?;
+        let after = source.metadata().map_err(|why| error(path, Why::Read(why.into())))?;
+        if count != before.size || Stamp::from(&after) != before {
+            return Err(error(path, Why::Read(ReadError::Changed)));
+        }
+        crate::write::sync(&target).map_err(unwritten(path))?;
+        copied.files += 1;
+        copied.bytes += count;
+        Ok(())
+    })?;
+    match new.publish(name, 0o700).map_err(unwritten(""))? {
+        Published::Done => Ok(copied),
+        Published::Taken => Err(unwritten("")(io::ErrorKind::AlreadyExists.into())),
     }
 }
 

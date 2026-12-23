@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod credentials;
+pub mod git;
 pub mod json_file;
 pub mod lock;
 pub mod package;

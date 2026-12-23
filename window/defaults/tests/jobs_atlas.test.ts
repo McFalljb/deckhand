@@ -495,6 +495,17 @@ describe("Jobs", () => {
     }
   });
 
+  test("a project's Jobs start with its own, All jobs with everyone's, and what is chosen stays", async () => {
+    await open(Jobs);
+    const at = (left_tab: string, more = {}) => (slice("navigation", { focus_widget: "", left_tab, ...more }), panel.scope.value());
+    expect([at("jobs"), at("sessions"), at("all_jobs")]).toEqual(["project", "project", "all"]);
+    panel.scope.set_value("atlas");
+    expect([at("sessions"), at("all_jobs"), at("jobs", { focus_widget: "jobs", focus_target: "new" })]).toEqual(["atlas", "atlas", "atlas"]);
+    at("sessions");
+    slice("status", { session_project: 0 });
+    expect(at("jobs")).toBe("atlas"); // there is no project
+  });
+
   test("the header: what is unread, paused, over a limit and elsewhere", async () => {
     await jobs();
     expect(texts()).toEqual(expect.arrayContaining(["2 unread", "Schedules on", "Spending limit reached", "1 on other machines"]));

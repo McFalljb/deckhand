@@ -44,7 +44,7 @@ export default class Jobs extends View {
     this.cx = cx;
     // it is always there: closed, nothing of the store draws it
     const shown = (read) => (s) => (isOpen(s) ? read(s) : null);
-    this.shown = watch(isOpen);
+    this.shown = watch((s) => isOpen(s) && (s.navigation.left_tab || "jobs")); // (drawn again for another one: `follow` chose whose jobs)
     this.jobs = watch(shown((s) => s.jobs));
     this.workspaces = watch(shown((s) => s.workspaces));
     this.sessions = watch(shown((s) => s.sessions.open));
@@ -151,6 +151,11 @@ export default class Jobs extends View {
       session: state.sessions.current ?? 0,
     };
     this.was = now;
+    // the project's own Jobs start with its jobs, All jobs with everyone's (a new job asked for says neither)
+    if (left !== was?.left && widget !== "jobs") {
+      if (left === "jobs" && state.status.session_project) this.scope.set_value("project");
+      else if (left === "all_jobs" && this.scope.value() === "project") this.scope.set_value("all");
+    }
     // Atlas, Mods, another left tab, or a session was asked for after this page was: this one is not to come back over it
     const away =
       was &&

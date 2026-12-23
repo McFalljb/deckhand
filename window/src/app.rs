@@ -1044,7 +1044,7 @@ impl DeckhandApp {
                 let to = json!({ "type": "focus_session", "session": about.session, "reopen": !needs });
                 [Some(to), tab, Some(json!({ "type": "notifications_mark_read", "session": about.session }))].into_iter().flatten().collect()
             }
-            None if about.kind == "job" => vec![json!({ "type": "set_left_tab", "tab": "jobs" })],
+            None if about.kind == "job" => vec![json!({ "type": "set_left_tab", "tab": "all_jobs" })], // (it may be another project's)
             None if about.kind == "atlas" => vec![], // (a page of the window's, below)
             None if about.session != 0 => return self.toast(Tone::Danger, "That session is closed", cx),
             None => return,
@@ -5029,7 +5029,7 @@ mod link_tests {
             ("3|70|waiting|1|0||", vec![to(3, true), read(3)]), // that tab is closed
             ("3|9|waiting|1|0||", vec![to(3, true), read(3)]),  // another session's
             ("4|0|waiting|1|0||", vec![to(4, false), tab(9), read(4)]),
-            ("0|0|job|1|0||", vec![json!({ "type": "set_left_tab", "tab": "jobs" })]),
+            ("0|0|job|1|0||", vec![json!({ "type": "set_left_tab", "tab": "all_jobs" })]), // (whatever project is on screen)
             ("5|0|waiting|1|0||", vec![]),
             ("99|7|waiting|1|0||", vec![]), // closed: said, below
             ("0|0|info|1|0||", vec![]),

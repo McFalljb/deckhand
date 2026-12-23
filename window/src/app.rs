@@ -2888,10 +2888,12 @@ mod tests {
 /// The bridge, the window and the shot over real Unix sockets.
 #[cfg(all(test, unix))]
 mod link_tests {
+    use std::collections::BTreeSet;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
 
+    use deckhand_wire::facts::{MdFacts, PaneFact, TabFacts};
     use deckhand_wire::hello::HelloReply;
     use deckhand_wire::skew::Skew;
     use deckhand_wire::transport::Options;
@@ -3299,8 +3301,8 @@ mod link_tests {
                 for m in commands {
                     let data = match m["command"]["type"].as_str().unwrap() {
                         "doc_open" => {
-                            json!({"doc_id": 3, "rev": 1, "saved_rev": 1, "eol": "lf", "readonly": false, "dirty": false, "link_serial": "1", "mine_rev": 0, "history_rev": 0, "text": "one two one
-"})
+                            let text = if m["command"]["path"].as_str().is_some_and(|path| path.ends_with("links.md")) { "# One\n\n[a](https://a.test)\n" } else { "one two one\n" };
+                            json!({"doc_id": 3, "rev": 1, "saved_rev": 1, "eol": "lf", "readonly": false, "dirty": false, "link_serial": "1", "mine_rev": 0, "history_rev": 0, "text": text})
                         }
                         "doc_edit" => json!({"rev": 2}),
                         "doc_save" => json!({"saved_rev": 2}),
@@ -3781,6 +3783,182 @@ mod link_tests {
         desk.tabs(json!([[7, "editor_tab", {"path": FILE}]]));
         desk.run("files_reveal_active");
         assert_eq!((desk.ui("ide_open"), desk.ui("ide_tab"), desk.ui("explorer_ask")["what"].clone()), (json!(true), json!("tree"), json!("reveal")));
+    }
+
+    // ---- nothing between the core and the window is forgotten ----
+    //
+    // These lists are all that has nobody to answer, send or fill it as far as the test below can drive the
+    // window, each with why. A new request, command or fact is on none of them, so the test asks for its owner.
+    // One that got an owner is not on its list any more: the test asks for that too.
+
+    const UNANSWERED: &[(&str, &str)] = &[
+        ("none", "it asks nothing"),
+        ("copy_selection", "there is no selection here: deckhand-terminal's tests/view.rs has one"),
+        ("files_deleted", "a gap (G20): an open file says it is gone once the core looks at it again"),
+        ("path_changed", "a gap (G20): the Explorer reads the folder again when it is opened or asked to"),
+        ("changes_diff", "for a window in the core's own process: this one has the diff of the core's views"),
+        ("changes_rewind", "as `changes_diff`"),
+        ("commit_message_clear", "the panel empties its field once the commit is made"),
+        ("watch_folder", "a gap: no watcher here tells the core of changed files, it looks again when the window comes to the front"),
+        ("watch_sync", "as `watch_folder`"),
+        ("job_sheet", "a gap (G08): the Jobs panel's form opens by the user alone"),
+        ("job_sheet_saved", "the panel hears of it by its command's own answer"),
+        ("job_sheet_holds_quit", "a gap (G02): what is typed in the Jobs panel's form does not hold a quit"),
+        ("app_boxes", "no app runs here: deckhand-app-tab's tests/app_tab.rs has one"),
+    ];
+
+    const UNSENT: &[(&str, &str)] = &[
+        ("comment_add", "no page is open here: `a_picked_element_becomes_a_comment_with_a_marker` in deckhand-browser's tests"),
+        ("set_last_harness", "a gap (G13): the agent that was chosen last is not remembered"),
+        ("git_head_done", "the window reads HEAD by itself (`Surfaces::read_base`)"),
+        ("claude_status_dismiss", "a gap (G17): a warning that was closed comes back"),
+        ("harness_install", "a gap (G15): the setup shows the command to run"),
+        ("fs_changed", "as the request `watch_folder`"),
+        ("holder_restart", "a gap (G19): only a development build had it"),
+        ("doc_reload", "nothing changes on disk here: `a_reload_nobody_agreed_to_leaves_unsaved_text` in surfaces.rs"),
+    ];
+
+    const UNFILLED: &[(&str, &str)] = &[
+        ("case_reject_ns", "nobody reads it"),
+        ("panes.frame", "the core keeps it and reads it nowhere: a press was sent to its pane by it, which GPUI does now"),
+        ("job_sheet_open", "as the request `job_sheet`"),
+        ("setup", "the core reads its own setup views since the window's sheet went"),
+    ];
+
+    /// What only an app tab says, which only a Mac can have.
+    const OF_APPS: (&str, [&str; 4]) = ("app_socket", ["app", "frames_device", "frames_key", "frames_service"]);
+
+    /// What the core can see of a request, beside its answer.
+    fn traces(desk: &mut Desk) -> String {
+        let surfaces = desk.surfaces.clone();
+        desk.cx.update(|cx| {
+            let traces = surfaces.read(cx).traces();
+            let copied = cx.read_from_clipboard().and_then(|c| c.text());
+            let v = desk.view.read(cx);
+            #[cfg(target_os = "macos")]
+            let copied = (copied, v.machine.clipboard().0);
+            format!("{traces} {copied:?} {:?} {:?} {} {}", v.machine.did, v.connection, v.quit_requested, v.shell.read(cx).state()["ui"])
+        })
+    }
+
+    #[test]
+    fn nothing_between_the_core_and_the_window_is_forgotten() {
+        struct Nobody;
+        impl WindowHost for Nobody {}
+        let names = |list: &[(&'static str, &str)]| list.iter().map(|(name, why)| (!why.is_empty()).then_some(*name).unwrap()).collect::<BTreeSet<_>>();
+
+        // the requests: each changes something here, or has another answer than a window that does nothing
+        let mut quiet = BTreeSet::new();
+        for op in WindowOp::ALL {
+            let mut desk = Desk::new(json!([[7, "shell_tab", {}], [9, "editor_tab", {"path": FILE}]]));
+            desk.facts();
+            let tab = if *op == WindowOp::ViewMoved { 9 } else { 7 };
+            if *op == WindowOp::ViewMoved {
+                desk.tabs(json!([[9, "editor_tab", {"path": FILE}]]));
+            }
+            let mut request = json!({
+                "op": op.wire_name(), "tab_id": tab, "text": "https://a.test", "path": "/", "message": "m", "count": 1, "line": 3, "anchor": "", "mode": "dark", "setup": "begin",
+                "kind": {"editor_tab": {"path": FILE}},
+            });
+            if *op == WindowOp::ClipboardClearIf {
+                let count = desk.ask(json!({"op": "clipboard_secret", "text": "t"}))["count"].take();
+                request["count"] = count;
+            }
+            let before = traces(&mut desk);
+            let answer: WindowReply = serde_json::from_value(desk.ask(request.clone())).unwrap_or_default();
+            desk.cx.run_until_parked();
+            if traces(&mut desk) == before && answer == run_request(&mut Nobody, &serde_json::from_value(request).unwrap()) {
+                quiet.insert(op.wire_name());
+            }
+        }
+        let mut unanswered = names(UNANSWERED);
+        if cfg!(not(target_os = "macos")) {
+            unanswered.insert("clipboard_clear_if"); // (no count of its changes there)
+        }
+        assert_eq!(quiet, unanswered, "left: what nobody answers; right: what the list has");
+
+        // the commands and the facts, as the user goes through the window
+        let mut told = Vec::new();
+        let mut over = |mut desk: Desk| {
+            desk.settle();
+            told.append(&mut desk.told);
+        };
+        let other = |desk: &mut Desk| {
+            let other: AnyWindowHandle = desk.cx.open_window(size(px(10.0), px(10.0)), |_, cx| cx.new(|_| gpui_kit::Empty)).unwrap().into();
+            for window in [other, desk.handle] {
+                desk.cx.update_window(window, |_, window, _| window.activate_window()).unwrap();
+                desk.settle();
+            }
+        };
+        let mut desk = split_desk(); // it has two panes
+        let mut views = split_views();
+        views["tabs"]["items"][0]["unseen"] = json!(true);
+        views["notifications"] = json!({"unread": 1});
+        views["navigation"] = json!({"left_tab": "sessions", "focus_widget": "usage", "focus_target": ""});
+        desk.views(views);
+        other(&mut desk);
+        desk.cx.simulate_window_visibility_change(desk.handle, WindowVisibility::Hidden);
+        over(desk);
+
+        let mut desk = Desk::new(json!([[7, "claude_tab", {}]]));
+        desk.type_in(7, "a");
+        desk.tabs(json!([[9, "browser_tab", {"url": "https://a.test"}]]));
+        let page = desk.cx.update(|cx| desk.surfaces.read(cx).mount_browser_tab(9, cx)).unwrap();
+        desk.cx.update_window(desk.handle, |_, window, cx| page.update(cx, |page, cx| page.focus_address(window, cx))).unwrap();
+        desk.settle();
+        desk.blur();
+        desk.tabs(json!([[11, "markdown_tab", {"path": "/p/links.md"}]]));
+        desk.settle();
+        desk.tabs(json!([[12, "editor_tab", {"path": FILE}]]));
+        desk.press("x");
+        #[cfg(target_os = "macos")]
+        {
+            let _renderer = gpui_kit::platform::current_headless_renderer(); // the frames' device
+            // (it starts once the core gave a token: no program runs)
+            let app = json!({"new_app_tab": {"session": 1, "title": "A", "argv": ["/usr/bin/false"], "cwd": "/"}});
+            hear(&mut desk.cx, &desk.view, &[&json!({"type": "tab_host.call", "id": "h", "tab_id": 13, "caller": {"kind": "ui"}, "command": app}).to_string()]);
+        }
+        over(desk);
+
+        let sent: BTreeSet<&str> = told.iter().filter(|m| m["type"] == "window.command").flat_map(|m| m["command"].as_object().unwrap().keys().map(String::as_str)).collect();
+        let unsent: BTreeSet<&str> = WindowCommand::NAMES.into_iter().filter(|name| !sent.contains(name)).collect();
+        let mut listed = names(UNSENT);
+        if cfg!(not(target_os = "macos")) {
+            listed.insert(OF_APPS.0);
+        }
+        assert_eq!(unsent, listed, "left: what nobody sends; right: what the list has");
+
+        /// The fields that are other than in `nothing`, those of a record by their own names.
+        fn filled(value: &Value, nothing: &Value, at: &str, out: &mut BTreeSet<String>) {
+            for (key, value) in value.as_object().into_iter().flatten() {
+                if *value == nothing[key] {
+                    continue;
+                }
+                let at = format!("{at}{key}");
+                match (value, at.as_str()) {
+                    (Value::Array(rows), "panes") => rows.iter().for_each(|row| filled(row, &json!(PaneFact::default()), "panes.", out)),
+                    (Value::Object(_), "md") => filled(value, &json!(MdFacts::default()), "md.", out),
+                    _ => {}
+                }
+                out.insert(at);
+            }
+        }
+        let mut full = BTreeSet::new();
+        for m in &told {
+            match m["type"].as_str() {
+                Some("window.facts") => filled(&m["facts"], &json!(WindowFacts::default()), "", &mut full),
+                Some("window.tab_facts") => filled(&m["facts"], &json!(TabFacts::default()), "", &mut full),
+                _ => {}
+            }
+        }
+        let fields = |of: Value, at: &str| of.as_object().unwrap().keys().map(|key| format!("{at}{key}")).collect::<Vec<_>>();
+        let all = [fields(json!(WindowFacts::default()), ""), fields(json!(PaneFact::default()), "panes."), fields(json!(TabFacts::default()), ""), fields(json!(MdFacts::default()), "md.")];
+        let unfilled: BTreeSet<String> = all.concat().into_iter().filter(|field| !full.contains(field)).collect();
+        let mut listed: BTreeSet<String> = names(UNFILLED).into_iter().map(str::to_owned).collect();
+        if cfg!(not(target_os = "macos")) {
+            listed.extend(OF_APPS.1.map(str::to_owned));
+        }
+        assert_eq!(unfilled, listed, "left: what nobody fills; right: what the list has");
     }
 
     // Every request that wants an answer gets one, and what this window doesn't do is never ok:

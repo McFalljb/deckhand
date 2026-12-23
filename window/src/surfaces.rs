@@ -2092,6 +2092,19 @@ impl Surfaces {
         self.apps.update(cx, |a, cx| a.set_display(fps, scale, cx));
     }
 
+    /// What the core's requests change here.
+    #[cfg(test)]
+    pub fn traces(&self) -> String {
+        // (by their views: a tab that is let go of while it is on screen is made anew)
+        let terminals = self.terminals.iter().map(|(tab, view)| (tab, Some(view.entity_id())));
+        let files = self.files.iter().map(|(tab, file)| match &file.view {
+            FileView::Editor(view) => (tab, Some(view.entity_id())),
+            FileView::Markdown(view) => (tab, Some(view.entity_id())),
+            FileView::Image(_) | FileView::Compare(..) => (tab, None),
+        });
+        format!("{:?} {:?}", terminals.chain(files).collect::<BTreeMap<_, _>>(), self.goto.keys().collect::<BTreeSet<_>>())
+    }
+
     #[cfg(test)]
     pub fn app_display(&self, cx: &App) -> (u32, f32) {
         self.apps.read(cx).display()

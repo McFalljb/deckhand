@@ -559,9 +559,10 @@ jobs_first_check_waits_for_jobs_dir_then_retires_and_latches :: proc(t: ^testing
 	_ = os.write_entire_file(curator_path, transmute([]u8)seeded_note)
 	_ = os.write_entire_file(seed_marker, transmute([]u8)string("1\n"))
 
-	// a minute before 08:00 UTC, when the nap drainer that jobs_first_check seeds is due as well
-	DAY :: i64(24 * 60 * 60)
-	jobs_clock_offset += (DAY + 8 * 60 * 60 - 60 - jobs_now() % DAY) % DAY
+	// a minute before the nap drainer that jobs_first_check seeds is due as well
+	drains, cron_err := cron_parse("0 */4 * * *")
+	testing.expect_value(t, cron_err, "")
+	jobs_clock_offset += cron_next(drains, jobs_now()) - 60 - jobs_now()
 	now := jobs_now()
 	runs :: proc(id: string) -> bool {
 		run, _ := job_run_by_ref(jobs_run_ref(id))

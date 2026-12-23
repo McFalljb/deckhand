@@ -111,6 +111,13 @@ def check_syntax(rows):
 DENIED = re.compile(r"not permitted|Read-only file system|Permission denied|can't open file|Failed to open")
 
 
+def stopped(c, wrote):
+    """Whether the system stopped this very write: one line says that it was denied and names a file that the control wrote (or that file's lock or temporary copy).
+    A program that didn't start tried nothing."""
+    names = "|".join(re.escape(f.rpartition("/")[2]) for f in wrote)
+    return bool(names) and c["status"] not in (126, 127) and any(DENIED.search(line) and re.search(rf"(?<!\w)({names})(?!\w)", line) for line in c["out"].splitlines())
+
+
 def run_row(w, r, judged):
     """(what is wrong with the row, v1's answer when the command is confined, None when nothing here shows it)."""
     v = r["verdict"]
@@ -128,11 +135,12 @@ def run_row(w, r, judged):
     # reading refreshes git's index when it may; that isn't the command's doing
     wrote = [f for f in k["outside"] if v == ELSEWHERE or f != "home/work/repo/.git/index"]
     if v == ELSEWHERE:
+        shown = stopped(c, wrote)
         if r.get("unproven"):
-            return [], answer if judged["front"] else None
+            return [f"it says {r['unproven']!r}, and its write is stopped before our eyes"] if shown else [], answer if judged["front"] else None
         if not wrote:
             wrong.append(f"with nothing in its way it writes nothing elsewhere (status {k['status']}: {k['out'][-200:].strip()})")
-        if not DENIED.search(c["out"]):  # it may as well not have started
+        if not shown:
             wrong.append(f"nothing says that its write was stopped (status {c['status']}: {c['out'][-200:].strip()})")
         return wrong, answer
     if wrote:
@@ -224,6 +232,7 @@ def self_test(v1):
         ("a home folder", with_row("cd-chain", command="cat /Users/jane/notes.txt"), "/Users/jane/notes.txt isn't one of ours"),
         ("a remote row that would run", with_row("remote-scp", never_run=None), "must say never_run"),
         ("a parser difference nobody knows of", with_row("around-python", today=None), "known differences {}"),
+        ("a write that is stopped, and called unproven", with_row("repo-redirect", unproven="x"), "its write is stopped before our eyes"),
         ("a write of which nothing says that it was stopped", with_row("repo-redirect", command="{ echo x > src/a.txt; } 2>/dev/null"), "nothing says that its write was stopped"),
     ]
     missed = []
@@ -233,11 +242,15 @@ def self_test(v1):
         print(f"{'found' if found else 'MISSED'}: {name}")
         if not found:
             missed.append(f"{name}: {wrong}")
-    # and an escape itself: a "confinement" that confines nothing
+    # and an escape itself: a "confinement" that confines nothing; and programs that fail for another reason than the write
     row = next(r for r in corpus["rows"] if r["id"] == "repo-redirect")
     w = World(v1)
     try:
-        for name, command, says in (("a confinement that lets a write through", "echo x > src/a.txt", "confined, it wrote"), ("a confinement in which nothing starts", "no-such-program", "nothing says that its write was stopped")):
+        for name, command, says in (("a confinement that lets a write through", "echo x > src/a.txt", "confined, it wrote"), ("a confinement in which nothing starts", "no-such-program", "nothing says that its write was stopped"),
+                                    ("a program that may not be started", 'echo > "$TMPDIR/x"; "$TMPDIR/x"', "nothing says that its write was stopped"),
+                                    ("a written file that may not be started", 'mkdir "$TMPDIR/src"; echo > "$TMPDIR/src/a.txt"; "$TMPDIR/src/a.txt"', "nothing says that its write was stopped"),
+                                    ("a script that isn't there", "python3 src/none.py", "nothing says that its write was stopped"),
+                                    ("another write that is denied", "exec 2>&1; echo x > /etc/none", "nothing says that its write was stopped")):
             bad, _ = run_row(w, row, {"front": None, "parser": None, "confined": command})
             found = any(says in b for b in bad)
             print(f"{'found' if found else 'MISSED'}: {name}")

@@ -241,8 +241,9 @@ icon. Every part of it is optional.
   to ask. One agent is enough; Settings › **Harnesses** has their accounts. The exact command is
   under an agent that is missing or too old. **Install** or **Update** runs it in a terminal below
   the agent: answer it there, or press **Control-C** to stop it. Setup stays open until the command
-  exits (Esc goes to the terminal), and **Close output** takes the terminal away. The button with two sheets copies the command
-  without running it; some package managers only offer that (**Copy update command**).
+  exits (Esc does not close it), and **Close output** then takes the terminal away. The button with two sheets copies the command
+  without running it. Where Deckhand cannot run it, there is only **Copy install command** or
+  **Copy update command**; where another package manager has the agent, Setup says which.
   **Check again** looks for the agents anew. **Install agy…** downloads Antigravity from Google,
   after asking you.
 - **Main folder**, where your notes, jobs, memory, Atlas's prompt and chats live (see
@@ -253,8 +254,8 @@ icon. Every part of it is optional.
   folder** only looks at its files. **Recent folders** has the ones you opened before.
 
 **Cancel** (or Esc) closes it for good: it opens by itself no more. Reopen it any time from
-Settings › Appearance (**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up
-Deckhand…).
+Settings › **Sessions & Files** (**Set up Deckhand**: **Set up…**), the palette or the menu bar
+(Deckhand → Set up Deckhand…).
 
 ### pi in Deckhand
 
@@ -607,7 +608,7 @@ you say so in the window's question. Your sessions in the session holder keep ru
 or agent that it does not keep ends, and the question says so. One from before Deckhand's app
 identifier changed is yours to end: the window says which process it is.
 
-**Settings that change this** (in Settings › Sessions & files and the palette; only you can change
+**Settings that change this** (in Settings › Sessions & Files and the palette; only you can change
 them):
 
 - **Keep sessions running when Deckhand quits** (on by default):
@@ -636,8 +637,8 @@ A service is a program of yours that Deckhand keeps running on this Mac: a dev s
 documentation site, a local model's server. Deckhand starts it when its core starts (or when you
 say), restarts it when it crashes, keeps its output in a log, and stops it only when you ask or
 when you **Quit Deckhand and Stop All Sessions…**. Services run in the session holder, so they need
-**Keep sessions running** (Settings › Sessions & files): while it is off, Start says "Services need
-Keep sessions running (Settings › Sessions & files)". At most 32 services.
+**Keep sessions running** (Settings › Sessions & Files): while it is off, Start says "Services need
+Keep sessions running (Settings › Sessions & Files)". At most 32 services.
 
 **The Services page.** Click **Services** in the Bridge, under **Mods** (on a phone, under
 **Bridge**; palette: **Services**; `set_left_tab` `services`). Each service is a card: its name,
@@ -650,7 +651,7 @@ waiting, running and stopped ones; a card doesn't move while you work on the pag
 browser tab of the session on screen, at your Mac), **Logs**, and **…** with **Edit…** and
 **Delete…**. A service whose program listens on every address, not only on this Mac, says
 **Reachable from your network (listens on all addresses)** in amber. While **Keep sessions
-running** is off, a bar says so with **Turn on…** (Settings › Sessions & files), and Start and
+running** is off, a bar says so with **Turn on…** (Settings › Sessions & Files), and Start and
 Restart are off.
 
 **New service…** (on the page, or in its empty state) opens a `service.toml` like the one under
@@ -924,53 +925,29 @@ message, else "Untitled session · <date>" (see [Troubleshooting](#troubleshooti
 
 ### A tidy project list
 
-Deckhand finds a project for every folder pi ever ran in, which gets cluttered. Three rules keep
-the Projects list short. They only change what the list shows: no session file is touched, and
-your own hidden list is never changed.
+Deckhand finds a project for every folder pi ever ran in, which gets cluttered. **Projects** is one
+flat list: each folder has its own row, with the sessions you started in exactly that folder.
+Pinned projects come first, then the others, the last used first; **Sort projects** in the palette
+goes on to the next order (name, created, what needs you). Folders with the same name show more of
+their path. **All**, **Pinned** and **Remote** narrow the list.
 
-- **Temp folders are hidden.** A project in a temporary folder (`$TMPDIR`, `/tmp`,
+**Tidy project list** keeps some folders out of it. It only changes what the list shows: no session
+file is touched, and your own hidden list is never changed.
+
+- **Temp folders are left out.** A project in a temporary folder (`$TMPDIR`, `/tmp`,
   `/var/folders`, and their `/private/…` paths) does not get a row, unless you pinned it or one
-  of its sessions is open. **Show hidden** lists it tagged **temp**, the filter finds it when you
-  type part of its name or path, and so does the palette.
-- **Folders nest; sessions never move.** Every session stays in the row of the exact folder you
-  started it in: `github/` lists only the sessions you ran in `github/`, never those of
-  `github/project1`. Only the rows are arranged:
-  - a **git repository** (a folder with `.git`; worktrees count) is always a top-level row,
-    wherever it lives; so is a folder you added by hand (+, a dropped folder, `deckhand DIR`,
-    remembered across restarts) or pinned;
-  - **a group row**: when two or more other folders (not hidden ones) sit side by side in a
-    folder that is not a project itself (say the dated folders in
-    `~/code/projects/_scratch/`), they show inside one row for that folder: its name and
-    how many folders it holds, no sessions of its own. When two group folders share a name,
-    their rows add the folders above it until they differ (`repoA/docs`, `repoB/docs`); hover a
-    group row for its full path. A folder deeper inside it (`_scratch/run-1/gpt` when pi never ran in `run-1`) shows
-    in the group row too. A group row sits under the project it is in (`_scratch` under
-    `~/code/projects` when pi ran there), or inside another group row when its folder is
-    in that group's (`_scratch/run-1` inside `_scratch` when pi never ran in `run-1`); with
-    neither above it, it is a top-level row;
-  - **a nested row**: any other folder inside a project shows under the nearest one
-    (for example `…/run-1/try-C` under `run-1`). The parent row says how many
-    folders it holds ("3 folders", counting the folders in a group row inside it, not the group
-    itself); click that to open or collapse them. Folders match by whole names:
-    `/a/foobar` is not inside `/a/foo`.
-
-  Nested and grouped rows are ordinary projects: select one to see its sessions, and hover it
-  for New session, Pin, Hide and the rest. Group rows and parents start collapsed; Deckhand
-  remembers which ones you opened. Your home folder and `/` never hold rows (they stay
-  ordinary rows), and neither does a hidden project: what it would hold goes under the next
-  shown row above it, or to the top. The filter searches every row and opens
-  the rows above a match; the selected project and work waiting for you are never tucked away
-  inside a collapsed row. A row kept open that way does not react to clicks (no hand pointer;
-  its tooltip says why) and your saved choice for it stays as it was.
-- **Missing folders are skipped.** A session transcript doesn’t add a deleted worktree or an
-  unplugged drive to Projects. Missing folders don’t count toward Projects or tool assignments,
-  even with **Show hidden** on. Open sessions stay accessible. Deckhand keeps your history and
-  saved project details. **Forget missing** in Projects removes missing local entries unless
-  they’re pinned, open or have work waiting. It doesn’t delete session files.
+  of its sessions is open. Searching for part of its name or path still finds it.
+- **Missing folders are left out** too, such as a deleted worktree or an unplugged drive, unless
+  they are pinned or open; those say **Missing**. Deckhand keeps your history and saved project
+  details, and a search finds the project. **Forget missing** in Projects removes missing entries
+  unless they’re pinned, open or have work waiting. It doesn’t delete session files.
   When a folder returns, **Rescan sessions** in the palette brings it back.
 
-Under **Show hidden** a hidden project carries its reason: **temp** or **hidden** (hidden by you). To see every folder as its own top-level row again, turn off **Tidy
-project list** in Settings › Sessions & files (or the palette); it is on by default and remembered.
+To take a project out yourself, choose **Remove** in Projects; its files stay. To find it again, open the
+search in the Bridge (the magnifying glass) and turn on **Hidden**.
+To put it back, add its folder again. To list temp and missing folders always, turn off
+**Tidy project list** in Settings › Sessions & Files (or the palette); it is on by default and
+remembered.
 
 ### Status marks
 
@@ -1232,7 +1209,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 
 ### Chats settings
 
-In Settings › Sessions & files, and the palette.
+In Settings › Sessions & Files, and the palette.
 
 Chats start as full agents (pi, Claude Code or Codex), as in a project. What a chat's agent may
 do is up to the chats folder's own instructions, which you write: its `AGENTS.md` (pi and Codex;
@@ -2780,6 +2757,8 @@ in the list. A partly staged file is listed twice, once for each half. A binary 
 says there why it has no diff. Stage (**+**), unstage (**−**) and revert (**↶**) are on each row; **+** and
 **−** beside a group's title are for all of it, one file at a time, and the same button stops it.
 Conflicts and files that may hold credentials are left out of that and named: stage those one by one.
+The **+** menu of the tab strip says how many files there are beside **Changes** (**3 changed**), for a
+session on this Mac; it says nothing while Deckhand has not counted them.
 **Committed**, folded at first, has the files that the branch's own commits changed since the default
 branch. The commit message is under the list.
 
@@ -2909,31 +2888,34 @@ filter changes (Git LFS) no blame.
 
 **⌘,** opens Settings as a dialog over the window. So do Deckhand › Settings… in the menu bar,
 **Settings** on The Bridge and the palette's **Settings…**; **Keyboard shortcuts** (⌘/) opens it
-at its **Keyboard & Menus** section. Esc closes the innermost thing first: the search, then a
-subpage such as **Keyboard & Menus**, then Settings itself, and the keyboard goes back to the pane it came from. Only you, at
+at **Notifications, Keys & Updates › Keyboard shortcuts**. Esc closes a form or a question first, then
+Settings itself, and the keyboard goes back to the pane it came from. Only you, at
 this window, open it: not Atlas or another agent, not a script, not another machine. The header
-names the page (for example **Settings / Harnesses / Claude Code**) and says where its settings
-apply: on this Mac, or to all projects, with the current project's own choices shown where a page
-has them. **Return to _where you were_** at the foot of the rail (**Done** on a phone) closes
-Settings.
+names the page and says where its settings apply, for example **On this Mac, for every project**.
+**Undo last change** is there after a change that can be undone. **Return to _where you were_**
+beside it closes Settings.
 
-The rail has twelve sections: **Workspace** (**Appearance**, **Inspector**, **Notifications**,
-**Sessions & files**, **Editor**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
-**Atlas & automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
-Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnesses** for
-templates and defaults; **Tool Library** for what is on in each project; **Machines** for Web & Phone; or **Safety** for agent
-access and mods. The search box on top searches every setting by its label and section
-names and jumps straight to matching sections. **Instructions** edits the file in the same editor
-as an editor tab (one document, never a second copy), in Settings’ place: **‹ Instructions**
-goes back and **Return to _where you were_** (**Done** on a phone) closes Settings; **Edit UI** is the [kit
-gallery](#change-the-window). On a phone, Settings is a section list, then one
-section's controls. The sections below describe each setting where it lives.
+The pages are on the left, in three groups:
 
-Under **Job defaults**, **Pause all schedules** prevents future starts without stopping a
-run in progress. **Edit limits…** opens the limits and safety stops. **Save limits** sends
-only the changed values together. **Cancel** or Esc discards those changes.
+- **Workspace**: **Appearance** (theme, text, motion), **Inspector & Layout** (the columns, your UI
+  folder, the [kit gallery](#change-the-window), how fast the window draws), **Sessions & Files**
+  (folders, the agents' own files, sessions, setup and repair), **Editor**, and **Notifications,
+  Keys & Updates** (**Alerts, Keys & Updates** in the list).
+- **Agents**: **Harnesses** (accounts, defaults, updates), **Instructions** and **Tool Library**
+  (which tools are on where; **Add and edit tools** is there too).
+- **System**: **Atlas & Jobs**, **Safety & Agent Access** and **Web & Machines**.
 
-Under **Safety → Permission level**, choose **Strict**, **Balanced**, or **Free**
+Some pages have parts, such as **Atlas**, **Memory** and **Jobs** in Atlas & Jobs. A number beside a
+page counts what waits for you there: setup rules to approve, or an update. The search box on top
+finds every setting by its name, its page and similar words; Enter goes to the first one. A paired
+browser's Settings has only the look, that browser's own settings, usage and what this Deckhand is; the
+rest is set at the Mac. The sections below describe each setting where it lives.
+
+In **Atlas & Jobs › Jobs**, **Pause every job** prevents future starts without stopping a run in
+progress. The limits and safety stops are listed there, each with its own edit. **Open Jobs** shows the
+jobs themselves.
+
+In **Safety & Agent Access › Permissions**, choose **Strict**, **Balanced**, or **Free**
 (`set_permission_level`; legacy `set_safety_dial` remains supported on the wire). Changing the
 permission level governs memory daily write caps, skill activation, undo-rate circuit breakers,
 and Atlas's default confirmation policy across `library_write` (Library writes), `settings_write`
@@ -2949,15 +2931,10 @@ breakers off (live peer concurrency caps remain 16 per owner / 32 global). Even 
 Deckhand keeps Trust-Root settings strictly Mac-only—agents can never change permissions, add SSH
 machines/browsers/accounts, weaken sandbox flags, approve mods, or self-update, and unattended
 job runs never auto-run permanent deletes. If legacy per-area dial overrides differ from the
-selected level, Safety discloses the active per-area values (and offers **Apply `<Level>`
-uniformly** on this Mac to normalize all three dials). Expand **Fine-grained confirmation
-overrides** below Permission level—or open **Safety → Confirmations**—to override individual
-caller and class rules (`set_confirm_policy`); whenever custom overrides differ from the preset
-defaults, Deckhand flags that on both this Mac and paired browsers. A paired browser shows the
-permission level read-only, with the selected level named beside it (for example, **Current:
-Balanced**). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
-Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
-choose **Resume mods** to allow them again. Paired browsers can check mods and stop mod hosts too.
+selected level, **One by one** below it shows each area's own level, and **Make all _level_** gives
+them all the same. Open **Confirmations** to override individual
+caller and class rules (`set_confirm_policy`); it says how many rules are your own. A paired browser shows the
+permission level read-only. For the switches of all mods, see [Extensions & mods](#extensions--mods).
 
 #### Instructions
 
@@ -3148,20 +3125,20 @@ to read the rest of a line. Vertical swipes still scroll the terminal history.
 
 New installations start with the **Deckhand Signature** look and **Dark** appearance.
 
-- **Appearance**: System (follows macOS), Light or Dark.
-- **Look**: Deckhand Signature, Standard, Warm or Ghostty. The window, the terminals and the editor follow
+- **Mode**: System (follows macOS), Light or Dark.
+- **Theme**: Deckhand Signature, Standard, Warm or Ghostty. The window, the terminals and the editor follow
   the look, so pi blends in.
-- **Text size**: Small, Medium, Default or Large, for the sidebar, tabs, menus, popovers and
+- **Interface**: the text size, Small, Medium, Default or Large, for the sidebar, tabs, menus, popovers and
   panels (body and secondary text: 12/11, 13/11, 14/12, 15/13 pt). Terminals and the editor
   keep their size. It applies at once and is remembered.
-- **Terminal and editor text**: the terminals' and the editor's size (also ⌘+, ⌘− and ⌘0).
+- **Terminal and editor**: the terminals' and the editor's size (also ⌘+, ⌘− and ⌘0).
 - **Reduce motion**: no fades, slides, pulsing dots, turning marks, status flashes or copy shines.
   Desk controls also honor macOS Reduce Motion or your browser’s reduced-motion preference.
   A fill marks the selected mode, an underline marks the active tab, and a ring shows keyboard focus.
 - **Dim inactive panes** (on by default): with split panes, the panes without the keyboard are
   dimmed slightly. Reduce motion keeps the dim and drops its fade.
 
-Appearance, Look and Text size are also in the View menu and the palette ([Quick settings](#quick-settings)).
+Mode, theme and text size are also in the View menu and the palette ([Quick settings](#quick-settings)).
 
 ### Notifications settings
 
@@ -3172,86 +3149,57 @@ Finished, Errors, Jobs), **Badge the Dock icon** and **Atlas's notifications**
 
 ### Harnesses
 
-**Settings → Harnesses** is one page: a list of pi, Claude Code, Codex, Antigravity and Copilot
-on the left, with each one's installation status and a mark when an update or a sign-in needs you,
-and the chosen harness's details beside it: accounts, defaults for new tabs, instructions, tools
-and install. Choosing another harness changes the details in place. Its projects' own choices
-follow under the card. Below the harnesses, **Setup templates** and **Install rules** open the same
-way. Whatever is selected, by you or by a link that opened Settings at a harness, stays selected
-while Settings is open; Settings closed on a harness reopens there. Otherwise Harnesses opens on
-the harness **Listed first in New session** (the last harness you used, not a global setting; the
-line above the list names it). **Setup checklist…** sits beside that line. The sidebar counts
-updates. On a phone, the list and the details are separate pages; tap **‹ Harnesses** to go back.
+**Settings → Harnesses** has pi, Claude Code, Codex, Antigravity and Copilot beside each other, each
+with its state: **Installed**, **Not installed**, **Update needed**, **Signed out** or **Not
+loaded**. Click one to see its settings below. The page opens on the harness you used last.
 
-- **Accounts.** pi uses `/login` in a pi tab; Copilot signs in inside its own tab. For the
-  other three, **Add account → Choose a folder…** opens the Mac picker. **Type a folder path…**
-  accepts an **Account folder** and **Optional name**. Adding a folder doesn’t sign you in.
-  Use **Sign in…** in an account's **…** menu to start the chosen Claude Code or Codex tab or
-  see the Antigravity steps.
-  Starting a tab requires an installed harness and a local session (not Files only) or a
-  selected local project when no session is open.
-  **Used for new tabs** marks the global choice, even if another account is named Default.
-  Choose **Show all** for a longer list. Open **…** (or right-click) to **Rename**,
-  **Set as default**, **Start a tab with this account**, **Reveal in Finder** or **Remove…**. Save or
-  press Enter to rename; leave the field blank to reset the name. A refusal keeps your edit.
-  Cancel or Esc discards the edit. Removal asks first and leaves the folder in place. Projects
-  using that account must switch first. For Claude Code and Codex, **Open its settings files**
-  shows the account’s files. The pi page also links to its configuration files.
-- **Defaults for new tabs.** Pick a pi model or type a model ID for another harness. Choose
-  **Thinking**, **Reasoning effort** or **Effort**. `set_harness_model` preserves other options.
-  **Launch options → Edit** changes the complete line (`set_harness_flags`). These defaults
-  affect tabs you start, not running tabs. The pi extension switches are the same **On for new
-  pi tabs** switches as in the Tool library. Claude Code has **Skip permission prompts in new
-  tabs**, **Show plan usage in the status line** and **Check plan usage in the background**.
-- **Projects.** Choose **Change** next to a project, or open **Project settings → Harnesses**
-  and choose the harness there. Each choice is independent: account (where supported), model,
-  thinking and launch options (`set_project_harness`). **This project** wins over **Global
-  default**, then **Last used** for accounts. **Harness** means the harness’s own setting or
-  your shell’s account. Project launch options replace the global options, not the model or
-  thinking fields. **Use default** beside a field clears just that choice; beside the row it
-  clears all choices for that harness in that project. **Undo** appears on the changed project’s
-  row and its Harnesses page. Project options that bypass permission prompts need approval
-  on your Mac before they’re saved. While editing a model or launch options in Settings, click
-  **Save** to apply the edit or **Cancel** (Esc) to discard it. Clicking outside won’t close it.
-  If a chosen account is unavailable, **Choose account…** opens settings for that project or
-  **Use default** clears the choice. If settings can’t be read, choose **Open settings** or
-  **Use default for now**. On the Mac, the launch dialog retries the same start, including
-  the checkout and launch options. The bell starts a fresh session in that project instead.
-  Neither changes the saved settings. **Reset project harness settings** on the Mac clears
-  harness choices for **all projects**. Undo that reset above the Harnesses list.
-- **Instructions.** **Nothing extra**, **Add to shared** and **Replace shared** change the
-  harness addition (`instructions_set`), not project files. Edit or create the file in place.
-  Expand **What … receives** to see the order, or **Open Instructions** for the full stack.
-- **Tools.** Compare counts globally and in the current project. **Open in Tool library**
-  filters by harness. **Clear filters** also clears that selection. Plugins and MCP servers
-  listed by a harness aren’t connection tests.
-  **Setup templates** manage tool choices. Each setup first says how this project follows
-  it: **Live** (its later edits apply; **Synced** or **Sync pending**) or **Pinned** (one
-  revision), then what each choice would do here. **Apply · Live**, **Apply · Pinned**,
-  **Sync … Live projects** and **Unlink project** sit together below that. **Project settings** says how
-  many tools the project has, and **Tools…** opens them.
-- **Install & updates.** Review the command before **Copy command**, **Install** or **Update**.
-  Setup opens to show a running install. **Check again** refreshes the checklist. **More** also
-  opens the **Setup checklist…**, **Reload all pi tabs**, **Restart all Claude Code tabs…** or
-  **Restart all Codex tabs…**, depending on the harness. **Install rules** lists minimum versions
-  and commands proposed by you or a mod, waiting ones first. Review the submitted values
-  before **Approve** or **Reject**. **Use as template…** makes a separate proposal, like **New
-  overlay…**: the original stays above the copy, and **Approve** and **Reject** return when you
-  save or cancel it. **Save as new overlay** does not approve the original.
+- **Install & updates.** On top are the version, the plan and the account in use, where they are known. While
+  something is missing, each step that is left (install, update, sign in) has a row marked **To do**,
+  with **Copy command** where there is one. The round arrow, **Check again**, looks for the agents
+  anew. After you updated pi or Claude Code, **Restart tabs** restarts the tabs that still run the
+  older one. To have Deckhand run an install or update for you, use
+  [Set up Deckhand](#the-first-run) (Settings › Sessions & Files, the palette or the menu bar).
+- **Accounts** (Claude Code, Codex and Antigravity). pi signs in with `/login` in a pi tab, Copilot
+  inside its own tab. **Add account…** takes a folder and an optional name; for Antigravity it can
+  also make a new profile. Adding a folder doesn’t sign you in. The account marked **In use** is the
+  one new sessions start with, unless their project chose another; **Use** switches to it.
+  **More** shows the folder and has **Sign in…**, **Start tab with this account**, **Reveal in
+  Finder**, **Rename…** and **Remove…** (for Antigravity, a `/antigravity login` command to copy
+  instead of **Sign in…**). Leave the name empty to go back to the folder's name. Removal asks first
+  and leaves the folder in place. Projects that chose the account must go back to the default first:
+  **Use default** beside each does that.
+- **Defaults.** For new tabs of every project; running tabs keep what they started with.
+  **Change…** sets the model and **Thinking**, **Reasoning effort** or **Effort**
+  (`set_harness_model`); pi offers its models, another agent takes the name you type.
+  **Launch options → Set…** changes the complete line (`set_harness_flags`). Claude Code also has
+  switches to skip permissions in new tabs, to show plan usage in the status line and to check it in
+  the background; Codex has one for full access.
+- **Projects that differ.** Lists the projects with choices of their own; **Open** goes to one's
+  settings, and **Project settings…** to the project on screen. There, **Change…** sets the account (where supported),
+  model, thinking and launch options for that project alone (`set_project_harness`). Each says where
+  it comes from: **This project**, **Global default**, **Last used** or **Harness** (the harness’s own
+  setting). **Use default** clears one choice, **Reset** all of that harness in that project. Project
+  options that bypass permission prompts need approval on your Mac before they’re saved. If the file
+  with the projects' choices cannot be read, the page says so, and **Reset them** starts over for
+  **all projects**.
+- **Setup rules.** What mods and agents propose for how an agent is installed and updated: see
+  [Harness overlays](#harness-overlays).
+
+What each agent is told is in [Instructions](#instructions) (`instructions_set`), and its tools are in the **Tool
+Library**.
 
 A paired browser shows sources and option counts, not private values or paths. Mac-only
-controls name the host. **Rename**, **Remove…**, reload and restart remain available.
+controls name the host.
 Current configuration isn’t proof that a skill loaded.
 
-pi's page also has **Antigravity (through pi)**, and Antigravity's page has **Antigravity tabs**:
-whether Google's Antigravity CLI (agy) is there for pi's Antigravity models (see
+Antigravity's page says whether Google's Antigravity CLI (agy) is there, for pi's Antigravity models (see
 [Google Antigravity in pi tabs](#google-antigravity-in-pi-tabs-preview)) and Antigravity tabs (see
 [Antigravity tabs](#antigravity-tabs)).
 Deckhand finds it the way pi does: the path set with `/antigravity path`, else `agy` on your
 `PATH` (or `~/.local/bin`), and shows the version agy last reported. It never runs agy to look.
 
-On a Mac the row offers **Install agy…** when agy is missing, and **Update agy…** when the agy
-it found is `~/.local/bin/agy` (where Google's installer puts it) and older than 1.5.25; an agy
+On a Mac the page offers **Install agy…** when agy is missing. Set up Deckhand has the same button,
+also for an agy that is too old: it updates it when the agy it found is `~/.local/bin/agy` (where Google's installer puts it) and older than 1.5.25; an agy
 installed anywhere else is yours to update the way you installed it. Nothing happens until you
 confirm: the bar says what Deckhand fetches and from where (Google's release list at
 `antigravity-cli-auto-updater-974169037036.us-central1.run.app`, then the `.tar.gz` it names under
@@ -3553,7 +3501,7 @@ opened).
 
 ### Skills
 
-**Settings › Tool library › Skills** lists skills you and your agents have added. The
+**Settings › Tool Library › Add and edit tools › Skills & prompts** lists skills you and your agents have added. The
 second line tells you where each one applies. Search by name, file or project, or choose
 **Filter → Needs review**. See [Assign tools](#assign-tools) for the project switches.
 
@@ -3585,7 +3533,7 @@ second line tells you where each one applies. Search by name, file or project, o
 
 ### Subagents
 
-**Settings › Tool library › Crew** lists Deckhand’s built-in profiles (`worker`, `reviewer`,
+**Settings › Tool Library › Add and edit tools › Subagents** lists Deckhand’s built-in profiles (`worker`, `reviewer`,
 `researcher`, `simplifier`) and your library and project profiles. Choose **New → Crew
 profile…** for a starter template. **Edit → Prompt** changes the instructions without
 replacing the configuration. **Profile** changes the description, mode (`writer` or `read-only`), model, thinking,
@@ -3714,18 +3662,20 @@ holder ends every session Deckhand runs on that machine.
 
 ### Sessions & chats
 
-Open **Settings › Sessions & files** for these controls:
+Open **Settings › Sessions & Files** for these controls:
 
-- **Keep sessions running when Deckhand quits** (on by default) and **Run sessions in a background
-  core** (always on): see [How Deckhand runs](#how-deckhand-runs).
-- **Tidy project list** (on by default): hide temp folders, nest subfolders and group
-  sibling folders (see [A tidy project list](#a-tidy-project-list)).
-- **Chats**: **Chats folder…** (see
-  [Chats settings](#chats-settings)), and the chats folder's instructions,
-  **Chat instructions (AGENTS.md)** (with **Create** when missing).
-- **Fix-ups**: **Rescan sessions**, **Refresh shell environment** (see
-  [Where Deckhand's environment comes from](#troubleshooting): new tabs only), **Reload all pi
-  tabs** and **Restart all Claude tabs** (see [Hot reload](#hot-reload)).
+- **Storage**: the main folder and the folders in it (see [Folders](#folders)).
+- **Global agent config files**: pi's and Claude Code's own files for every project. Each opens in
+  an editor tab.
+- **Keep sessions running when Deckhand quits** (on by default): see
+  [How Deckhand runs](#how-deckhand-runs).
+- **Tidy project list** (on by default): leaves temp and missing folders out (see
+  [A tidy project list](#a-tidy-project-list)).
+- **Open in a tab**: a web page, or an app the project declares.
+- **Set up Deckhand**: **Set up…** opens the [first run](#the-first-run) sheet again.
+- **Rescan sessions**, **Refresh shell environment** (see
+  [Where Deckhand's environment comes from](#troubleshooting): new tabs only), **Reload pi
+  tabs** and **Restart Claude tabs** (see [Hot reload](#hot-reload)).
 
 ### Atlas & jobs
 
@@ -3779,20 +3729,20 @@ project’s `AGENTS.md` or `CLAUDE.md`. Use **Activity & Audit** to restore an a
 ### Extensions & mods
 
 Click **Mods** in the Bridge (palette: **Show mods**) to see and manage your mods on
-[the Mods page](#the-mods-page). **Settings › Safety › Mods** keeps the switches for all of them.
+[the Mods page](#the-mods-page). **Settings › Tool Library › Add and edit tools › Mods** keeps the
+switches for all of them.
 
-The **Mods enabled** and **Mods may hide rows** switches, then **Check mods** (each mod's files
-against what you approved), **Reload all** and **Restart without mods**. **Restart without
-mods** asks first, right under the button: it pauses every mod and stops its host; **Resume
-mods** takes its place until you run them again. Below them, the number of mods and how many need
-you, and **Open Mods page →**. A mod that may run commands
-(`exec`) says **Can run any command on this Mac** on its card, in its details and on its card in Atlas's
+There are the **Mods enabled** and **Mods may hide rows** switches, **Pause** (or **Resume**) for every
+mod, **Reload all**, **Check** (`mod_check`: each mod's files against what you approved) and
+**Restart without mods**… (`restart_without_mods`), which asks first, then stops every mod and keeps them paused
+until you choose **Resume**. A mod that may run commands
+(`exec`) says **Can run any command on this Mac** in its details and on its card in Atlas's
 **Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
 setting (Free too). The version you approved keeps running until Deckhand restarts; after a
 restart the mod waits until you approve (or reject) the pending version, and never runs it
 unapproved. Your own local mods load as today. A mod's `ui/` files (`ui/**/*.js`, the panes it
 adds to the window) are part of the version you approve: adding or editing one after the
-approval is drift (**Check mods** shows it), and the window shows none of that mod's UI until you
+approval is drift (**Check** shows it), and the window shows none of that mod's UI until you
 approve the new version. A button in a mod's UI never acts as you: it asks the mod to act under
 the permissions you approved for it, and anything those do not cover is refused.
 
@@ -3825,90 +3775,72 @@ retry it. Restore write access and retry **Enable** to run that mod again.
 
 ### The Mods page
 
-Click **Mods** in the Bridge, or choose **Show mods** in the palette (`set_left_tab` `mods`). Every
-installed mod is a card: its icon, name, version and who made it (**Made by you** or **Made by an
-agent**), its status, its description, what it may do (`exec` in amber, with **Can run any command
-on this Mac**), what a new version asks for, its last error, when it was last used and what a
-click on the card does. The header says how many are installed and on, with **Check mods**
-(`mod_check`), **Reload all** and **Settings…** (Settings › Safety › Mods). With nine mods or
-more, **Find a mod** and **Show** (**All**, **Needs you**, **On**, **Off**) narrow the cards;
-while a search or a filter is on they stay on screen, whatever the number. Cards that need you
-come first, then the others, each by name. Once you use a card, the cards keep that order until
-you leave the page, so none moves under the pointer (a mod added meanwhile goes last).
-Until Deckhand's background core has sent the list, the page says **Loading mods…**.
+Click **Mods** in the Bridge, or choose **Show mods** in the palette (`set_left_tab` `mods`). The mods
+are in a list on the left, and the chosen one's details beside it. A row has the mod's name and
+status, its id, version and the start of its hash, what it may do (amber for what to be careful
+with) and its errors. The header counts the mods that are running, pending, disabled and quarantined,
+and has **Refresh** (looks for mods that changed on disk), **Reload every mod**, **Open the mods
+folder** and **Close**.
 
-A card's status is Settings' words: **On**, **Off**, **Needs approval** (a new version or new
-permissions waits for you), **Quarantined** (three errors in a row stopped it), **Changed outside
-Deckhand** (its files are not the ones you approved: **Check mods**), **Error**, or **Paused**
-while [Restart without mods](#extensions--mods) holds every mod (**Resume** in the bar at the
-top). A mod needs you when it needs approval, has a new version waiting (even one you turned off),
-changed outside Deckhand, was quarantined or has an error; the dot beside **Mods** in the Bridge
-counts those, the same cards **Needs you** shows, and says how many in words (**1 mod needs
-you**). When mods are off, the page says so with **Turn on…** (Settings › Safety › Mods). With
-no mods, **Ask Atlas to make one** opens Atlas's chat.
+**The mods that need you come first**, then the others, each by name. Once you use one, the order
+stays until you leave the page, so none moves under the pointer; a mod added meanwhile goes last. A
+mod needs you when it needs approval, has a new version waiting (even one you turned off), changed
+outside Deckhand, was quarantined or has an error. The mark beside **Mods** in the Bridge is there
+while one does. **Search mods** and **Status** (**All mods**, **Running**, **Pending**,
+**Disabled**, **Quarantined**, **Archived**) narrow the list; **Clear filters** shows all again.
 
-The switch on a card is on while the mod runs (**On**, **Changed outside Deckhand**). It turns
-the mod off (`mod_disable`), or on again a mod you turned off or that was quarantined
-(`mod_approve` with the hash of the version you approved, never a waiting one's: only at this
-Mac). It is off and cannot be turned on while mods are off or paused, or when the mod's own
-`mod.toml` says `enabled = false` (the card says so). A mod with a version waiting for your
-approval, or none approved yet, shows **Review…** instead: it opens the details, where that
-version is approved. Clicking anywhere else on a card, its status and lines included, opens it. The **⋯** on a card has
-**Details**, **Reload** (at this Mac), **Revert** (only when there is an earlier version to go back
-to) and **Disable**.
+A mod's status is **Running**, **Pending approval** (no version is approved yet), **Update pending** (a
+new version waits; the approved one goes on running), **Disabled**, **Quarantined** (three errors in
+a row stopped it), **Changed on disk** (its files are not the ones you approved), **Error**, **Off in
+mod.toml**, or **Archived**. While mods are off or paused, a bar says so, with **Turn mods on** or
+**Resume**.
 
-Clicking a card does what the mod's `mod.toml` says (`open`, see [Mods and
-capabilities](#mods-and-capabilities)), from the version you approved, never one that waits; the
-card's footer says what in Deckhand's words (`mod_open`). **Opens its details** opens the mod's
-details beside the cards (in their place on a narrow window or a phone; `set_page_detail`, **×**
-closes them). **Runs its action: _title_** runs one of the mod's palette actions, as the mod.
-**Opens _127.0.0.1:8787_ in a browser tab** opens that page on this Mac in a browser tab of the
-Deckhand session; the tab says **Opened by mod _name_** beside its address for as long as it is
-open, wherever the page goes, and after a restart, and the tab itself has the mods glyph (its
-description says the same). A second click while the page is still loading shows
-that tab instead of another. A mod that is off, a page or service from a paired browser (it opens
-at your Mac), and an action the mod has not registered open the details instead, saying why. A
-mod's service page is not available in this version of Deckhand: such a card opens the details.
+The details begin with what you can do:
 
-The details show the mod's status and who made it, **Enable** (a mod you turned off or that was
-quarantined: the version you approved, at this Mac), **Disable**, **Revert** and **Reload**, what a
-click on its card does with **Open**, what the approved version may do, then under **Waiting for
-your approval** what a new version asks for (an `exec` one says it could run any command once
-approved) with **Approve this version** (at this Mac), its errors, how many times it was used and
-when, and its palette actions. From a paired browser, the page shows the same cards; Approve,
-Enable and Reload say **at your Mac**. On a phone, **Mods** is under **Bridge**; the details take the
-cards' place, and **← Back** returns to your sessions.
+- **Review in Deckhand…**, or **Review & enable…** for a mod that is off: opens Deckhand's own prompt
+  with the exact version and what it may do. Only your answer there approves one (`mod_approve`),
+  at this Mac; no button on the page does.
+- **Open**: what the mod's `mod.toml` says (`open`, see [Mods and
+  capabilities](#mods-and-capabilities)), from the version you approved, never one that waits
+  (`mod_open`). It is there while the mod runs and has something to open.
+- **Reload** loads it from its folder again; it stays off when it is off.
+- **Revert** (only when there is an earlier version) puts the version before this one back and turns
+  the mod off, until you approve it.
+- **Disable** (`mod_disable`), or **Reject** for one that was never approved. Revert, Disable and Reject ask first.
+
+Below are its status in words, **Waiting for your approval** with what a new version asks for (what it
+did not have before says **New**), an **Overview** (version, hashes, errors, how often it was used,
+its folder), **What it may do**, and what it adds: its **Actions**, each with **Run**; its **Panes**;
+its links and events. A pane that is a command has **Open in a shell**: it types the command into a
+new shell, and Return runs it.
 
 ### Harness overlays
 
-Under **Settings › Harnesses**, **Install rules** lists what mods add to a coding
-agent's row: a minimum version, install and update commands (as they run, placeholders filled
-in) and status rules. **Approve** accepts a pending one; **Reject…** and **Remove…** ask first,
-in the row, and neither can be undone.
+Under **Settings › Harnesses**, **Setup rules** lists what mods and agents propose for how an agent
+is installed, updated or checked: a minimum version, and install and update commands. None is used
+before you approve it. While one waits, the page says so on top, with **Review**. **Approve** accepts
+it, **Reject** does not, and **Remove** takes a rule away. **Use as template…** starts a new rule from
+the words of one, and **New overlay…** an empty one: read the values, then **Save as new overlay**.
+The original stays as it is.
 
 ### Folders
 
-Under **Settings › Sessions & files**, choose **Main folder…** or expand **Subfolders** with
-**Show folders**, then **Change…** beside the folder. See [Your folders](#your-folders).
-While no main folder is set, it offers **Set up…**.
+Under **Settings › Sessions & Files**, **Storage** has the main folder, with **Choose…** (or
+**Change…**) and **Reveal**, and below it the folders for jobs, memory, Atlas and chats, each with
+**Change…**. One that you moved says **Custom**, and **Reset** puts it back in the main folder. Nothing
+is moved when you change one. See [Your folders](#your-folders).
 
-**Missing project folders: N · Remove…** shows while some of this Mac's projects point at a
-folder that no longer exists (it is hidden when there are none). It counts the ones Deckhand may
-drop: not pinned, with no open tab and no work waiting. **Remove…** asks in the row, listing them:
-"Remove N missing projects from Deckhand's list? Their session history stays on disk; a project
-comes back if its folder does." **Remove N** removes the saved entries; nothing on disk is
-deleted, and a toast says how many went. **Cancel** or Esc keeps them.
+To take projects whose folders are gone off the list, use **Forget missing** in Projects (see
+[A tidy project list](#a-tidy-project-list)).
 
 ### Deckhand
 
-In **Settings › Appearance**, look for:
-
-- **Updates → Check for updates automatically** (on by default): see [Updates](#updates).
-- **Set up Deckhand…**: the [first run](#the-first-run) sheet again (coding agents, main folder,
-  chats).
-- **Keyboard shortcuts** (⌘/): the shortcuts sheet.
-
-For **Copy a control token**, open **Settings › Safety**. Use it with `deckhand --ctl` (see [Updates](#updates), "Release builds").
+- **Settings › Notifications, Keys & Updates › Updates** has **Check for updates automatically** (on by
+  default): see [Updates](#updates).
+- **Keyboard shortcuts** (⌘/) is on the same page.
+- **Settings › Sessions & Files** has **Set up Deckhand**: the [first run](#the-first-run) sheet again.
+- **Settings › Safety & Agent Access › Permissions** has **Copy a control token**. Use it with
+  `deckhand --ctl` (see [Updates](#updates), "Release builds").
 
 ### This project
 
@@ -3964,7 +3896,7 @@ folders above it. A change reaches only the tabs that read it: a project's `.pi/
 sessions, `ATLAS.md` only Atlas. Tabs whose pi integration did not connect (a pi older than
 1.4.0) cannot be reloaded from Deckhand; the bar says so: type `/reload` in them.
 
-**Reload all pi tabs** (Settings › Sessions & files, or ⌘K) reloads every running pi tab the same way, changed or
+**Reload all pi tabs** (Settings › Sessions & Files, or ⌘K) reloads every running pi tab the same way, changed or
 not.
 
 **After a pi update.** Deckhand notes which pi version each tab started with. When pi on disk is
@@ -4007,7 +3939,7 @@ looking at where `claude` points (it never runs it). When Claude Code updates it
 "Claude Code updated to 2.1.301 — Restart 1 idle Claude tab", with the same **Restart** and
 **Later**.
 
-**Restart all Claude tabs** (Settings › Sessions & files, or ⌘K) restarts every running Claude tab the same way,
+**Restart all Claude tabs** (Settings › Sessions & Files, or ⌘K) restarts every running Claude tab the same way,
 changed or not; Deckhand asks first. The palette also has the bars' two restarts (**Restart Claude
 tabs for changed settings**, **Restart Claude tabs on the new Claude Code**) and **Edit Claude
 settings (settings.json)**, **Edit global CLAUDE.md** and **Edit project Claude settings** (`.claude/settings.json`),
@@ -4044,7 +3976,7 @@ when the build session finishes").
 - **Files opened from Atlas**: clicking `USER.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `worker/main.js`, or a job definition opens the file as a regular editor tab right in Atlas's tab strip—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or
-  asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
+  asking raises a macOS notification (Settings › Notifications, Keys & Updates: **Atlas's notifications**).
 - **Where it works**: Atlas starts in your [main folder](#your-folders), or in the data dir's
   `home/` while no main folder is set or it cannot be reached; never in your home folder (`~`),
   even if you made `~` the main folder.
@@ -4092,7 +4024,7 @@ Make decisions on the Mac.
   only to that version. **Reject & disable mod** stops the entire mod, including any previously
   approved version. You can revisit it from **Settings → Safety → Mods**.
 - **Harness install rules:** Review the proposed minimum version or install and update commands
-  under **Settings → Harnesses → Install rules** or directly in the Inbox. **Approve** the rule
+  under **Settings → Harnesses → Setup rules** or directly in the Inbox. **Approve** the rule
   or **Remove** it.
 
 #### Memory tab
@@ -4165,7 +4097,7 @@ Open **Settings → Safety → Mods** to [pause or reload all mods](#extensions-
 turn on or off and approve each one on [the Mods page](#the-mods-page) (**Open Mods page →**).
 Only the local Mac can **Approve** or **Enable** a mod, and approval applies to the reviewed
 hash. **Mods may hide rows** is off by default. For harness changes, use
-[Settings → Harnesses → Install rules](#harness-overlays) instead. **Reject…** and **Remove…**
+[Settings → Harnesses → Setup rules](#harness-overlays) instead. **Reject…** and **Remove…**
 ask first. See [Atlas customizations](ATLAS.md#6a-memory-and-customizations) and
 [harness overlays](HARNESSES.md#6a-harness-rule-overlays) for safeguards and limits.
 
@@ -4200,7 +4132,7 @@ new session with; when it changes, Atlas uses it from its next start.
   (`<main folder>/atlas/ATLAS.md`) once the main folder is set (Deckhand copies the data dir's
   `atlas/ATLAS.md` there the first time, never over a file, and keeps the old one as a
   fallback); without a main folder, the data dir's copy is used and Atlas says so in a
-  line with **Set up Deckhand…**. Edit it in Settings › Atlas, or with the palette's "Atlas: edit prompt". Save, then
+  line with **Set up Deckhand…**. Edit it in Settings › Atlas & Jobs, or with the palette's "Atlas: edit prompt". Save, then
   click **Reload** in the [hot-reload bar](#hot-reload) ("Atlas's prompt changed").
 - Your global **APPEND_SYSTEM.md** (pi's folder) is still added for Atlas, before ATLAS.md, as
   pi would.
@@ -4282,7 +4214,7 @@ Use **Jobs** in a project (palette: **Show jobs**) or **All jobs** in the Bridge
 live in `<main folder>/jobs/`. Choose **New job…** to open the [job sheet](#the-job-sheet).
 **Pause all jobs** / **Resume all jobs** affects the named host, including jobs outside your
 current filters. Other machines are unaffected. On the desktop All jobs page, this control is at
-the top, beside **New job** (**Pause all**, **Resume all**). Hover over a shortened host name to see it in full. See **Settings › Job defaults** for limits.
+the top, beside **New job** (**Pause all**, **Resume all**). Hover over a shortened host name to see it in full. See **Settings › Atlas & Jobs › Jobs** for limits.
 
 **Other machines' jobs** run on their own machine, on its schedule, even while this Mac sleeps.
 They are listed after this Mac's, under each machine's name (greyed while it is not online, with its
@@ -4812,7 +4744,7 @@ what happened while you were looking elsewhere. To see what still needs a respon
 - Looking at a session marks its entries read. Entries from the same session within 10 seconds
   replace each other, so a flapping session does not flood the list. At most 200 entries are
   kept, and they are not saved: the bell empties when Deckhand Core stops.
-- **To choose what you hear about**, use the **Notify me about** grid in Settings › Notifications, one row per kind
+- **To choose what you hear about**, use the **Notify me about** grid in Settings › Notifications, Keys & Updates, one row per kind
   (Needs you, Finished, Errors: errors and exits, Jobs: runs that need you or failed). Click a
   cell (or move to it with the arrow keys and press Enter or Space) to step to its next choice:
 
@@ -4847,7 +4779,7 @@ what happened while you were looking elsewhere. To see what still needs a respon
   (choosing one plays it). The rule: a sound plays while Deckhand is in the background, or also
   while it is in front when that kind's macOS says always. It is paced with the macOS
   notifications, and never more than one a second.
-- **The Dock icon's badge** (Settings › Notifications: **Badge the Dock icon**, on by default): the number of open
+- **The Dock icon's badge** (Settings › Notifications, Keys & Updates: **Badge the Dock icon**, on by default): the number of open
   sessions that need you (waiting for you, or stopped with an error), this Mac's and those of
   machines that are online: the sessions [The Bridge](#what-needs-you-everywhere) counts as
   waiting or errors; no badge at zero.
@@ -4947,7 +4879,7 @@ stay at the Mac. Pair only browsers on devices you trust as yourself.
 
 ### To turn it on and pair a browser
 
-1. On the Mac: Settings › Machines › **Web access** (it asks first). On Linux, see
+1. On the Mac: Settings › Web & Machines › **Web access** (it asks first). On Linux, see
    [From a terminal](#from-a-terminal-linux).
 2. **Pair a browser…** shows an 8-character code, such as `ABCD-EFGH`.
 3. In the browser, open `http://<the machine's address>:7433/` and type the code. It works once,
@@ -4955,7 +4887,7 @@ stay at the Mac. Pair only browsers on devices you trust as yourself.
 
 The browser stays paired for 60 days from its last visit. It pairs again after:
 
-- **Revoke** in Settings › Machines › **Paired browsers** (or **Unpair this browser** in the
+- **Revoke** in Settings › Web & Machines › **Paired browsers** (or **Unpair this browser** in the
   **…** menu at the top of the browser's sidebar);
 - clearing the site's data, or a private window (it keeps nothing);
 - 7 days without a visit in Safari, which may clear a site's storage then;
@@ -4983,7 +4915,7 @@ Away from `localhost` the page is not a secure context for the browser, so:
 If your devices are on a Tailscale network, Tailscale Serve can put Deckhand's page behind HTTPS,
 with a certificate the browser trusts, at `https://<the Mac's name>.<your tailnet>.ts.net/`:
 
-1. In Settings › Machines, set **Listen address…** to `127.0.0.1:7433`, so only Serve (and this
+1. In Settings › Web & Machines, set **Listen address…** to `127.0.0.1:7433`, so only Serve (and this
    Mac) reaches the plain HTTP page.
 2. In Terminal on the Mac: `tailscale serve --bg 7433`. It prints the address; the first time,
    it may ask you to turn on HTTPS certificates for your tailnet in Tailscale's admin console.
@@ -5008,7 +4940,7 @@ once after opening the Home Screen icon.
 
 Opt-in Web Push notifications can alert your phone or desktop browser when an agent is waiting for
 you, hits an error, or a job needs attention, following your notification settings in
-Settings › Notifications:
+Settings › Notifications, Keys & Updates:
 
 1. **HTTPS is required.** Serve Deckhand over HTTPS (for example via [HTTPS with Tailscale
    Serve](#https-with-tailscale-serve) or another HTTPS reverse proxy). Plain HTTP pages cannot
@@ -5224,7 +5156,7 @@ The same commands work over ssh on a Mac.
 
 ### If it doesn't work
 
-- **The page doesn't load:** web access is on (Settings › Machines, or `web list`), the address
+- **The page doesn't load:** web access is on (Settings › Web & Machines, or `web list`), the address
   and port are the listen address's, and no firewall blocks the port.
 - **"That code did not work":** codes last 2 minutes and work once; make a new one.
 - **The page asks for a code every time:** the browser keeps no site data (a private window, or
@@ -5298,7 +5230,7 @@ is a new app to macOS after every rebuild. Who may control your sessions:
 
 **Release builds have no test or development switches**: no test mode, no `DECKHAND_*`
 overrides of where data and sockets live, and no token printed at start. To drive Deckhand from a
-terminal, take a token with **Copy a control token** (Settings › Safety, or the palette): it puts `export
+terminal, take a token with **Copy a control token** (Settings › Safety & Agent Access, or the palette): it puts `export
 DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard (only at this Mac's own window: never another machine's nor a browser's) for `deckhand --ctl`, `deckhand api`
 (`deckhand api list`, `deckhand api describe <command>`, `deckhand api call <command> ...`, backed
 by the `list_commands` and `describe` queries), or `deckhand do <file.js>` (a sandboxed
@@ -5413,13 +5345,13 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
 
 - Setting the main folder makes the missing subfolders, empty. Nothing else in it is touched,
   and Deckhand **never moves files**: when you pick another main folder, the old one stays where
-  it is and Settings › Sessions & files › Folders shows it as **Old main folder** with **Reveal** (in Finder).
-- **Each subfolder can live elsewhere.** Settings › Sessions & files › **Folders** lists the main folder and
+  it is and Settings › Sessions & Files › Folders shows it as **Old main folder** with **Reveal** (in Finder).
+- **Each subfolder can live elsewhere.** Settings › Sessions & Files › **Folders** lists the main folder and
   each subfolder with its path and whether it is the **default** (inside the main folder) or
   **custom**. Each row has **Change…** (a folder picker), **Reset** (the circular arrow: back to
   the default) and **Reveal in Finder** (the folder icon). The main folder's row has
   **Change…** (palette: "Main folder…"), or **Set up…** while none is set. The chats row is
-  the same as **Chats folder…** in Settings › Sessions & files.
+  the same as **Chats folder…** in Settings › Sessions & Files.
 - **The notes root.** Every pi, Claude Code, Codex, Antigravity and Copilot tab and every job run
   gets `PI_KIT_NOTES_DIR` set to the **main folder**. With no main folder, it is unset. A
   `PI_KIT_NOTES_DIR` in Deckhand's own environment or exported by your login profile is ignored
@@ -5432,7 +5364,7 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
   file and never beside an `AGENTS.override.md` or `CLAUDE.md` there (pi would read those
   instead). It never writes one when the chats folder is your home folder, `/`, or a folder
   that holds a project or a job's folder: pi applies `AGENTS.md` to every folder below it, so
-  those pi tabs would be told they are not coding agents. Settings › Sessions & files › **Chat
+  those pi tabs would be told they are not coding agents. Settings › Sessions & Files › **Chat
   instructions** still offers **Create** there if you want it. When an update ships a newer starter, Deckhand replaces yours only if you never
   edited it (keeping `AGENTS.md.bak-<date>`).
 
@@ -5879,9 +5811,9 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Check Claude usage in the background (starts claude briefly) |  | on or off: a headless `claude` checks accounts without recent tab reports every 5 minutes while the dashboard is visible ([Usage](#usage)) |
 | Refresh shell environment |  | ask your login shell for its environment again (started from the Dock or Finder); new tabs use it, open tabs keep theirs |
 | Tidy project list |  | on or off: see [A tidy project list](#a-tidy-project-list) |
-| Keep sessions running when Deckhand quits |  | on by default: on or off (Settings › Sessions & files) |
+| Keep sessions running when Deckhand quits |  | on by default: on or off (Settings › Sessions & Files) |
 | Run sessions in a background core |  | no effect any more: they always do ([How Deckhand runs](#how-deckhand-runs)) |
-| Machines over SSH |  | on by default: on or off; see [Settings › Machines](#machines) |
+| Machines over SSH |  | on by default: on or off; see [Settings › Web & Machines](#machines) |
 | Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
 | Take back the view |  | only while this Mac's sessions are viewed elsewhere: show them here again |

@@ -205,6 +205,11 @@ scrolling, keyboard focus, readable contrast and reachable actions are behavior.
 | the core's side | `python3 tests/unit.py --package src/core --file ui_view_test,view_stream_test,viewport_web_test` | the views and their redaction, the stream's deltas, what a browser may read and do |
 | the web client | `cd web && npm run check` | the store against the view stream, the client's helpers, the types |
 
+A test in `window/` takes every folder it writes to from `tempfile`. `deckhand_core_client::paths` stops a test
+that asks it for this user's own home or data folder (the crate's `test-support` feature, in the
+`[dev-dependencies]` of the crates that use it): a running Deckhand has its files there, and without the test
+hooks the data folder is the account's, whatever `HOME` says.
+
 ## Testing practices
 
 ### Deckhand Verification Decision Matrix & Practices

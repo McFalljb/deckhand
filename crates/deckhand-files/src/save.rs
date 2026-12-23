@@ -1,0 +1,300 @@
+//! Saving a file of the user's, which other programs write too.
+//!
+//! The new text goes to a temporary file beside the target. It is *swapped* in, never renamed over: what comes
+//! out is looked at, and goes back if another program saved there in the meantime. So a save replaces only the
+//! text it was told to replace ([`look`]), and what another program wrote is there afterwards.
+//!
+//! Two things no save by rename can see. On a disk that can't swap, what is written between the last look and
+//! the rename is lost. So is what a program writes through a handle it opened before the save: it has the old
+//! file open.
+
+use std::{
+    fs::{File, Metadata},
+    io::{self, Write},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+use rustix::fs::{AtFlags, CWD};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    credentials::Credentials,
+    read::{Links, Of, ReadError, Stamp, open},
+    write::{Moved, Temporary, folder_of, may_write, mode_for_group, nonce, permissions, rename_new, same_file, swap, sync, sync_folder},
+};
+
+/// What a path holds, as it was before its text was read: a change since shows.
+#[derive(Clone, Copy, Debug)]
+struct Version {
+    stamp: Stamp,
+    gid: u32,
+    /// When anything about it changed. No program can put it back.
+    changed: (i64, i64),
+    hash: [u8; 32],
+}
+
+/// What was at a path when it was read, and the only thing that a save of it replaces.
+#[derive(Debug)]
+pub struct Found {
+    path: PathBuf,
+    version: Option<Version>,
+    text: Vec<u8>,
+}
+
+impl Found {
+    /// SHA-256 of the text. `None`: there is no file.
+    pub fn hash(&self) -> Option<[u8; 32]> {
+        self.version.map(|version| version.hash)
+    }
+
+    pub fn stamp(&self) -> Option<Stamp> {
+        self.version.map(|version| version.stamp)
+    }
+
+    pub fn text(&self) -> &[u8] {
+        &self.text
+    }
+}
+
+/// Reads the file at `path`, to edit it or to save over it. `path` is where the file is, not a link to it.
+pub fn look(path: &Path, credentials: &Credentials, most: usize) -> Result<Found, ReadError> {
+    let mut found = Found { path: path.into(), version: None, text: Vec::new() };
+    let mut file = match open(path, Links::Refuse, Of::Anyone(credentials)) {
+        Err(ReadError::Missing) => return Ok(found),
+        file => file?,
+    };
+    let about = path.symlink_metadata()?;
+    if Stamp::from(&about) != file.stamp() {
+        return Err(ReadError::Changed);
+    }
+    found.text = file.read_unchanged(most)?;
+    found.version = Some(version(&about, hash_of(&found.text)));
+    Ok(found)
+}
+
+/// How a save ended.
+#[derive(Debug)]
+pub enum Saved {
+    /// The text is in the file.
+    Saved(Stamp),
+    /// It isn't, and the file is as it was, or as another program made it. Read it again before the next try,
+    /// and don't go by its size and time: another program may have put those back.
+    Untouched(Why),
+    /// It isn't, and another version of the file is at `beside` now. The user has to be told its name.
+    KeptBeside(PathBuf),
+}
+
+#[derive(Debug)]
+pub enum Why {
+    /// It isn't what was looked at any more.
+    Changed,
+    /// The user may not write to it.
+    ReadOnly,
+    Failed(io::Error),
+}
+
+impl From<io::Error> for Saved {
+    fn from(error: io::Error) -> Self {
+        Self::Untouched(Why::Failed(error))
+    }
+}
+
+/// Puts `text` in place of what was found. It survives a power cut. If nothing was there, the file is made with
+/// `mode`, which the umask narrows; else it keeps its permissions.
+pub fn save(found: Found, text: &[u8], mode: u32) -> Saved {
+    save_on(&mut RealDisk, found, text, mode)
+}
+
+/// Where a save stands when another program can act.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Step {
+    /// What is there is what was found. Nothing is written yet.
+    Looked,
+    /// Ours is written beside it, and goes to the disk.
+    Syncing,
+    Written,
+    /// Looked again, right before the swap or rename.
+    Again,
+    /// Ours is in place, and what was there is beside it.
+    Swapped,
+    /// What was there is another program's, and is about to go back.
+    Other,
+    Back,
+}
+
+/// What a save needs of a disk. The tests have one that another program works on too.
+trait Disk {
+    fn step(&mut self, _: Step) {}
+    fn swap(&self, a: &Path, b: &Path) -> bool {
+        swap(a, b)
+    }
+    fn rename_new(&self, from: &Path, to: &Path) -> Moved {
+        rename_new(from, to)
+    }
+}
+
+struct RealDisk;
+impl Disk for RealDisk {}
+
+fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved {
+    let target = &*found.path;
+    disk.step(Step::Looked);
+    if found.version.is_some() && target.exists() && !may_write(target) {
+        return Saved::Untouched(Why::ReadOnly);
+    }
+    let new_mode = if found.version.is_some() { 0o600 } else { mode };
+    let mut temporary = match Temporary::beside(target, new_mode, ".", &format!(".deckhand-{}.tmp", nonce())) {
+        Ok(temporary) => temporary,
+        Err(error) => return error.into(),
+    };
+    let ours = match write(disk, &mut temporary.file, &found, text) {
+        Ok(ours) => ours,
+        Err(error) => return error.into(),
+    };
+    match commit(disk, &temporary.path, target, found.version, ours) {
+        End::Untouched(why) => Saved::Untouched(why),
+        End::KeptBeside => {
+            temporary.keep = true;
+            Saved::KeptBeside(temporary.path.clone())
+        }
+        End::Saved => {
+            // The text is in place. Nothing is taken back if the disk can't promise that it stays, or if the
+            // old text, which came out with the swap, can't be removed
+            let _ = sync_folder(folder_of(target));
+            let _ = std::fs::remove_file(&temporary.path);
+            Saved::Saved(ours.stamp)
+        }
+    }
+}
+
+fn write(disk: &mut impl Disk, file: &mut File, found: &Found, text: &[u8]) -> io::Result<Version> {
+    file.write_all(text)?;
+    if let Some(was) = found.version {
+        let mode = mode_for_group(file, was.gid, was.stamp.mode)?;
+        rustix::fs::fchmod(&*file, permissions(mode))?;
+    }
+    // before the sync, which takes long: what somebody writes into it since shows
+    let ours = version(&file.metadata()?, hash_of(text));
+    disk.step(Step::Syncing);
+    sync(file)?;
+    Ok(ours)
+}
+
+enum End {
+    Saved,
+    Untouched(Why),
+    KeptBeside,
+}
+
+/// Puts `ours`, at `beside`, where `was` is, and never over anything else.
+fn commit(disk: &mut impl Disk, beside: &Path, target: &Path, was: Option<Version>, ours: Version) -> End {
+    const CHANGED: End = End::Untouched(Why::Changed);
+    let is_ready = || holds_file(beside, &ours) && holds(beside, &ours, false);
+    let rename = || std::fs::rename(beside, target).map_or_else(|error| End::Untouched(Why::Failed(error)), |()| End::Saved);
+    disk.step(Step::Written);
+    if !is_ready() {
+        return CHANGED;
+    }
+    let Some(was) = was else {
+        return match disk.rename_new(beside, target) {
+            Moved::Done => End::Saved,
+            Moved::Taken => CHANGED,
+            // a disk that can't: a look, then a rename
+            _ if target.symlink_metadata().is_ok() => CHANGED,
+            _ => rename(),
+        };
+    };
+    if !holds(target, &was, false) {
+        return CHANGED;
+    }
+    disk.step(Step::Again);
+    if !disk.swap(beside, target) {
+        return if holds(target, &was, false) && is_ready() { rename() } else { CHANGED };
+    }
+    disk.step(Step::Swapped);
+    if !holds_file(target, &ours) && target.symlink_metadata().is_ok() {
+        return End::KeptBeside; // another program's took its place, before the swap or after it
+    }
+    if holds(beside, &was, true) {
+        return End::Saved;
+    }
+    disk.step(Step::Other);
+    if !disk.swap(beside, target) {
+        return End::KeptBeside; // ours is gone from there already
+    }
+    disk.step(Step::Back);
+    give_back(disk, beside, target, ours)
+}
+
+/// What another program saved is back at `target`. Whether that was right: ours may have been changed while it
+/// was there, and then the newest stays in place.
+fn give_back(disk: &mut impl Disk, beside: &Path, target: &Path, ours: Version) -> End {
+    let narrowed = beside.symlink_metadata().ok().filter(|file| is_same_file(file, &ours)).map(|file| Stamp::from(&file).mode);
+    let mut mine = ours;
+    mine.stamp.mode = narrowed.unwrap_or(ours.stamp.mode);
+    if !holds(beside, &mine, true) {
+        disk.swap(beside, target);
+        return End::KeptBeside;
+    }
+    // permissions that somebody narrowed while ours was there are for the file that is back
+    if mine.stamp.mode != ours.stamp.mode
+        && let Ok(back) = target.symlink_metadata()
+        && back.is_file()
+    {
+        let mode = Stamp::from(&back).mode & mine.stamp.mode;
+        // (never through a link. If it can't be done, the file is as its own program left it)
+        let _ = narrow(target, &back, mode);
+    }
+    End::Untouched(Why::Changed)
+}
+
+/// Sets the permissions of the file `about` at `path`, and of no other.
+fn narrow(path: &Path, about: &Metadata, mode: u32) -> io::Result<()> {
+    if cfg!(target_vendor = "apple") {
+        return Ok(rustix::fs::chmodat(CWD, path, permissions(mode), AtFlags::SYMLINK_NOFOLLOW)?);
+    }
+    // Linux can't do that by name before 6.6: by the open file, which has to be the same
+    let file = File::from(rustix::fs::open(path, rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC, permissions(0))?);
+    let open = file.metadata()?;
+    if same_file(&open, about) {
+        rustix::fs::fchmod(&file, permissions(mode))?;
+    }
+    Ok(())
+}
+
+fn version(about: &Metadata, hash: [u8; 32]) -> Version {
+    Version { stamp: Stamp::from(about), gid: about.gid(), changed: (about.ctime(), about.ctime_nsec()), hash }
+}
+
+pub(crate) fn hash_of(text: &[u8]) -> [u8; 32] {
+    Sha256::digest(text).into()
+}
+
+fn is_same_file(about: &Metadata, file: &Version) -> bool {
+    (about.dev(), about.ino()) == (file.stamp.dev, file.stamp.ino)
+}
+
+/// Whether `path` names this very file. (It is held open, so its number is no other's.)
+fn holds_file(path: &Path, file: &Version) -> bool {
+    path.symlink_metadata().is_ok_and(|about| is_same_file(&about, file))
+}
+
+/// Whether `path` still holds this version: untouched, or a file with the same text and permissions. `swapped`:
+/// it may have been swapped since, which alone changes the time of its last change.
+fn holds(path: &Path, version: &Version, swapped: bool) -> bool {
+    let Ok(about) = path.symlink_metadata() else { return false };
+    let now = Stamp::from(&about);
+    if now == version.stamp && about.is_file() && (swapped || (about.ctime(), about.ctime_nsec()) == version.changed) {
+        return true;
+    }
+    if !about.is_file() || now.mode != version.stamp.mode {
+        return false;
+    }
+    // (the same text is as long)
+    let text = open(path, Links::Refuse, Of::SignIn).and_then(|mut file| file.read_unchanged(version.stamp.size as usize));
+    text.is_ok_and(|text| hash_of(&text) == version.hash)
+}
+
+#[cfg(test)]
+mod tests;

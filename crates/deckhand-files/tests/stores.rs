@@ -1,0 +1,169 @@
+//! Deckhand's own files: what is kept when one can't be read, and when one was changed.
+
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+use deckhand_files::{
+    json_file::{JsonFile, LoadError, good_entries},
+    read::ReadError,
+    sealed::{Kind, read_sealed, write_sealed},
+    write::Lasts,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+struct Machines {
+    machines: Vec<serde_json::Value>,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct Machine {
+    id: u64,
+    name: String,
+}
+
+const NOW: SystemTime = SystemTime::UNIX_EPOCH;
+
+fn open(path: &Path) -> (JsonFile<Machines>, Result<Option<Machines>, LoadError>) {
+    JsonFile::open(path, 1000, Lasts::Crash, NOW)
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn what_is_saved_is_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep/m.json");
+    let (mut file, none) = open(&path);
+    assert!(none.unwrap().is_none());
+    let value = Machines { machines: vec![], note: "ü \" \n \u{1}".into() };
+    file.save(&value, NOW).unwrap();
+    assert_eq!(open(&path).1.unwrap().unwrap(), value);
+    assert!(fs::read_to_string(&path).unwrap().ends_with("}\n"));
+    // a key of a later version is passed over
+    fs::write(&path, r#"{"machines":[],"new":{"a":1}}"#).unwrap();
+    assert_eq!(open(&path).1.unwrap().unwrap(), Machines::default());
+    assert_eq!(names(path.parent().unwrap()), ["m.json"]);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_moved_aside_before_it_is_written() {
+    let bad: [&[u8]; 6] = [b"{\"machines\":", b"", b"[]", b"{\"machines\":[]} x", b"{\"machines\":[],\"note\":\"\xff\"}", &[b' '; 2000]];
+    for text in bad {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.json");
+        fs::write(&path, text).unwrap();
+        fs::write(dir.path().join("m.json.unreadable-7"), "an earlier one").unwrap();
+        let (mut file, loaded) = open(&path);
+        assert!(loaded.is_err());
+        assert_eq!(fs::read(&path).unwrap(), text, "reading changes nothing");
+        file.save(&Machines::default(), NOW + Duration::from_secs(7)).unwrap();
+        file.save(&Machines::default(), NOW + Duration::from_secs(8)).unwrap();
+        assert_eq!(names(dir.path()), ["m.json", "m.json.unreadable-7", "m.json.unreadable-7-2"], "once, and over nothing");
+        assert_eq!(fs::read(dir.path().join("m.json.unreadable-7-2")).unwrap(), text);
+        assert!(open(&path).1.unwrap().is_some());
+    }
+}
+
+#[test]
+fn one_bad_entry_costs_neither_the_others_nor_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.json");
+    let text = r#"{"machines":[{"id":1,"name":"a"},{"id":"x"},{"id":2,"name":"b"}]}"#;
+    fs::write(&path, text).unwrap();
+    let (mut file, loaded) = open(&path);
+    let (good, bad) = good_entries::<Machine>(loaded.unwrap().unwrap().machines);
+    assert_eq!((good.len(), bad), (2, 1));
+    file.keep_a_copy();
+    file.save(&Machines::default(), NOW).unwrap();
+    assert_eq!(names(dir.path()), ["m.json", "m.json.unreadable-0"]);
+    assert_eq!(fs::read_to_string(dir.path().join("m.json.unreadable-0")).unwrap(), text);
+    assert_eq!(open(&path).1.unwrap().unwrap(), Machines::default());
+}
+
+#[test]
+fn a_file_that_is_read_but_of_no_use_is_moved_aside_and_one_that_is_gone_is_not_missed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.json");
+    fs::write(&path, r#"{"machines":[]}"#).unwrap();
+    let (mut file, _) = open(&path);
+    file.move_aside();
+    file.save(&Machines::default(), NOW).unwrap();
+    assert_eq!(names(dir.path()), ["m.json", "m.json.unreadable-0"]);
+    file.move_aside();
+    fs::remove_file(&path).unwrap();
+    file.save(&Machines::default(), NOW).unwrap();
+    assert_eq!(names(dir.path()), ["m.json", "m.json.unreadable-0"]);
+}
+
+#[test]
+fn what_a_save_left_behind_is_swept_when_the_file_is_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.json");
+    fs::write(dir.path().join("m.json.tmp-0123456789abcdef"), "half").unwrap();
+    let at = |now| drop(JsonFile::<Machines>::open(&path, 1000, Lasts::Crash, now));
+    at(SystemTime::now());
+    assert_eq!(names(dir.path()).len(), 1);
+    at(SystemTime::now() + Duration::from_secs(120));
+    assert!(names(dir.path()).is_empty());
+}
+
+#[test]
+fn a_link_is_neither_read_nor_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, other) = (dir.path().join("m.json"), dir.path().join("other"));
+    fs::write(&other, r#"{"machines":[]}"#).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    let (mut file, loaded) = open(&path);
+    assert!(matches!(loaded, Err(LoadError::Read(ReadError::Link))));
+    file.save(&Machines { note: "x".into(), ..Machines::default() }, NOW).unwrap();
+    assert_eq!(fs::read_to_string(&other).unwrap(), r#"{"machines":[]}"#);
+    assert!(dir.path().join("m.json.unreadable-0").is_symlink());
+}
+
+const HANDOVER: Kind = Kind::new("handover");
+const KEY: [u8; 32] = [7; 32];
+
+#[test]
+fn sealed_state_is_read_only_as_it_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("h");
+    let read = |kind, key: &[u8; 32], most| read_sealed(&path, kind, key, most).unwrap();
+    assert!(read(HANDOVER, &KEY, 100).is_none());
+    for text in [&b"{\"a\":1}\nand more"[..], b"", b"\n"] {
+        write_sealed(&path, HANDOVER, text, &KEY, Lasts::Crash).unwrap();
+        assert_eq!(read(HANDOVER, &KEY, 100).unwrap(), text);
+        assert!(read(Kind::new("tokens"), &KEY, 100).is_none(), "another kind");
+        assert!(read(HANDOVER, &[8; 32], 100).is_none(), "another key");
+        // any byte changed, and any cut
+        let whole = fs::read(&path).unwrap();
+        for at in 0..whole.len() {
+            let mut changed = whole.clone();
+            changed[at] ^= 1;
+            fs::write(&path, &changed).unwrap();
+            assert!(read(HANDOVER, &KEY, 100).is_none(), "byte {at}");
+            fs::write(&path, &whole[..at]).unwrap();
+            assert!(read(HANDOVER, &KEY, 100).is_none(), "cut at {at}");
+        }
+    }
+    write_sealed(&path, HANDOVER, &[b'x'; 11], &KEY, Lasts::Crash).unwrap();
+    assert!(matches!(read_sealed(&path, HANDOVER, &KEY, 10), Err(ReadError::TooLarge)));
+}
+
+/// The seal is HMAC-SHA256 and nothing of our own: the same text sealed by Python's `hmac`.
+#[test]
+fn the_seal_is_a_plain_hmac() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("h");
+    write_sealed(&path, HANDOVER, b"text", &KEY, Lasts::Crash).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "deckhand-mac 1 handover 3b45e0783d5a4e3da3751c5c303ab6cde694f8ddc2c76a296c13fc4b9be14743\ntext");
+}

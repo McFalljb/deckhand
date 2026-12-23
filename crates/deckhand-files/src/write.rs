@@ -1,0 +1,267 @@
+//! Writing a file whole: beside its place first, then into it, so a crash leaves the old text or the new.
+//!
+//! # What survives a power cut
+//! A crash of the core loses nothing that was written. A power cut loses what the disk still had in its own
+//! memory, unless the write waits for it: 4.6 ms on a Mac, against 0.2 ms for a write that doesn't
+//! ([`Lasts`]; for a database, [`crate::sqlite::Lasts`]).
+//!
+//! | Store | Survives | Why |
+//! |---|---|---|
+//! | A file the user saves | a power cut | it may be the only copy, and its journal goes once it is saved |
+//! | The journal of unsaved text | a power cut | it is there for crashes. It is written after a pause, not with each key |
+//! | The core's durable state: tabs, agents, jobs, pending messages | a power cut | **it hands out work.** A start or a message leaves after the commit, so a commit that vanished would send it twice |
+//! | Plugin approvals, permissions, paired machines, keys | a power cut | a lost *no* would be a *yes* again |
+//! | `accounts.json` | a power cut | another program edits it too, and it is rarely written |
+//! | Package copies | a power cut | the approval names their hash, and is written after them |
+//! | Notes, and `memory-notes.db` (owners, forgotten notes, a chat's project) | a power cut | nothing else has it |
+//! | `plugin-store.db` | a power cut | it is the plugin's only copy |
+//! | `memory-index.db` | a crash | a cache: damaged or empty, it is built again |
+//! | Hints, caches, window sizes and other per-run files | a crash | the same |
+
+use std::{
+    ffi::OsString,
+    fmt,
+    fs::{File, Metadata},
+    hash::{BuildHasher, RandomState},
+    io::{self, Write},
+    os::{
+        fd::AsFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use rustix::{
+    fs::{CWD, Mode, RenameFlags},
+    io::Errno,
+};
+
+/// What a finished write survives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lasts {
+    /// The end of the program. After a power cut the file may be old or empty: for what can be made again.
+    Crash,
+    /// A power cut too.
+    PowerCut,
+}
+
+#[derive(Debug)]
+pub enum WriteError {
+    /// There is a link, a folder or something else than a file in its place.
+    NotAFile,
+    /// Nothing was changed.
+    Io(io::Error),
+    /// The new text is in place, but the disk couldn't be made to keep it.
+    NotKept(io::Error),
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAFile => f.write_str("there is something else than a file in its place"),
+            Self::Io(error) => error.fmt(f),
+            Self::NotKept(error) => write!(f, "it is written, but may not survive a power cut: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {}
+
+impl From<io::Error> for WriteError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Puts `bytes` at `path`, with the permissions `mode`. Whatever goes wrong, the old file or the new one is
+/// there, and nothing beside it. The folder has to exist ([`make_folder`]).
+pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32, lasts: Lasts) -> Result<(), WriteError> {
+    write_atomic_with(path, bytes, mode, lasts, &mut |_| Ok(()))
+}
+
+/// Where a write stands when it can still fail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum At {
+    Made,
+    Written,
+    Synced,
+    Renamed,
+}
+
+fn write_atomic_with(path: &Path, bytes: &[u8], mode: u32, lasts: Lasts, at: &mut dyn FnMut(At) -> io::Result<()>) -> Result<(), WriteError> {
+    match path.symlink_metadata() {
+        Ok(there) if !there.is_file() => return Err(WriteError::NotAFile),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let mut temporary = Temporary::beside(path, 0o600, "", &format!(".tmp-{}", nonce()))?;
+    at(At::Made)?;
+    temporary.file.write_all(bytes)?;
+    // (after the text: nobody else opens a file that is half there)
+    rustix::fs::fchmod(&temporary.file, permissions(mode)).map_err(io::Error::from)?;
+    at(At::Written)?;
+    if lasts == Lasts::PowerCut {
+        sync(&temporary.file)?;
+    }
+    at(At::Synced)?;
+    std::fs::rename(&temporary.path, path)?;
+    let kept = at(At::Renamed).and_then(|()| if lasts == Lasts::PowerCut { sync_folder(folder_of(path)) } else { Ok(()) });
+    kept.map_err(WriteError::NotKept)
+}
+
+/// A new file beside another. It is removed again if it is still there, and still this one.
+pub(crate) struct Temporary {
+    pub path: PathBuf,
+    pub file: File,
+    /// Whatever has its name stays.
+    pub keep: bool,
+}
+
+impl Temporary {
+    /// Makes `<start><name><end>` beside `path`. A long name is cut, to leave room for the rest.
+    pub fn beside(path: &Path, mode: u32, start: &str, end: &str) -> io::Result<Self> {
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut whole = OsString::from(start);
+        if name.len() + start.len() + end.len() <= 255 {
+            whole.push(name);
+        } else {
+            let name = name.to_string_lossy();
+            whole.push(&name[..name.floor_char_boundary(200)]);
+        }
+        whole.push(end);
+        let path = path.with_file_name(whole);
+        let file = File::options().write(true).create_new(true).mode(mode).custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32).open(&path)?;
+        Ok(Self { path, file, keep: false })
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let is_ours = || Some(same_file(&self.path.symlink_metadata().ok()?, &self.file.metadata().ok()?));
+        if !self.keep && is_ours() == Some(true) {
+            // (nothing depends on it: a name of its own, which `sweep` finds again)
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub(crate) fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+/// Sixteen hex digits that no other temporary file here has.
+pub(crate) fn nonce() -> String {
+    format!("{:016x}", RandomState::new().hash_one(std::process::id()))
+}
+
+pub(crate) fn permissions(mode: u32) -> Mode {
+    Mode::from_bits_truncate((mode & 0o7777) as rustix::fs::RawMode)
+}
+
+pub(crate) fn folder_of(path: &Path) -> &Path {
+    path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// Waits until the disk has a file's text.
+pub(crate) fn sync(file: &File) -> io::Result<()> {
+    // `sync_all` is F_FULLFSYNC on a Mac. A network disk may not have that
+    match file.sync_all() {
+        Err(error) if is_unsupported(&error) => Ok(rustix::fs::fsync(file)?),
+        result => result,
+    }
+}
+
+/// Waits until the disk has a folder's names.
+pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
+    match sync(&File::open(folder)?) {
+        // (some disks can't sync a folder at all, and there is nothing else to do)
+        Err(error) if is_unsupported(&error) => Ok(()),
+        result => result,
+    }
+}
+
+fn is_unsupported(error: &io::Error) -> bool {
+    matches!(error.raw_os_error().map(Errno::from_raw_os_error), Some(Errno::INVAL | Errno::NOTSUP | Errno::NOTTY | Errno::NOSYS))
+}
+
+/// Makes a folder that only the user can enter, and the missing ones above it.
+pub fn make_folder(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    let above = folder_of(path);
+    if above != path {
+        make_folder(above)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => return Ok(()),
+        result => result?,
+    }
+    sync_folder(above)
+}
+
+/// How a rename that never replaces anything ended.
+#[derive(Debug)]
+pub enum Moved {
+    Done,
+    /// Something has the new name.
+    Taken,
+    /// The new name is on another disk: only a copy gets there.
+    OtherDisk,
+    /// This disk can't do it.
+    Unsupported,
+    Failed(io::Error),
+}
+
+/// Renames `from` to `to` unless something is there, in one step.
+pub fn rename_new(from: &Path, to: &Path) -> Moved {
+    moved(rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE))
+}
+
+pub(crate) fn moved(result: rustix::io::Result<()>) -> Moved {
+    match result {
+        Ok(()) => Moved::Done,
+        Err(Errno::EXIST) => Moved::Taken,
+        Err(Errno::XDEV) => Moved::OtherDisk,
+        Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => Moved::Unsupported,
+        Err(error) => Moved::Failed(error.into()),
+    }
+}
+
+/// Exchanges two files in one step. `false`: nothing happened, as on a disk that can't.
+pub(crate) fn swap(a: &Path, b: &Path) -> bool {
+    rustix::fs::renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE).is_ok()
+}
+
+/// Removes the temporary files that writes of `path` left when they were cut short. One younger than `age` may
+/// belong to another program that is writing now.
+pub fn sweep(path: &Path, now: SystemTime, age: Duration) {
+    let Some(start) = path.file_name().map(|name| format!("{}.tmp-", name.to_string_lossy())) else { return };
+    let is_old = |file: &Metadata| file.is_file() && file.modified().is_ok_and(|then| now.duration_since(then).is_ok_and(|since| since > age));
+    for entry in std::fs::read_dir(folder_of(path)).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let digits = name.to_str().and_then(|name| name.strip_prefix(&start));
+        let is_ours = digits.is_some_and(|digits| digits.len() == 16 && digits.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')));
+        if is_ours && entry.metadata().is_ok_and(|file| is_old(&file)) {
+            // (litter: the next write tries again)
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether the user may write to a file. A rename over it wouldn't ask.
+pub(crate) fn may_write(path: &Path) -> bool {
+    rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
+}
+
+/// Gives a new file the group `gid`, or takes the group's permissions out of `mode`: they were meant for others.
+pub(crate) fn mode_for_group(file: &File, gid: u32, mode: u32) -> io::Result<u32> {
+    if file.metadata()?.gid() == gid || rustix::fs::fchown(file.as_fd(), None, Some(rustix::fs::Gid::from_raw(gid))).is_ok() {
+        return Ok(mode);
+    }
+    Ok(mode & !0o070)
+}
+
+#[cfg(test)]
+mod tests;

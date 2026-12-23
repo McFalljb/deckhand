@@ -148,9 +148,20 @@ Deckhand.app/Contents/
   stable channel.
 - `vendor/cef/VERSION` pins the version and our SHA-256. `scripts/fetch-cef.sh` downloads,
   verifies and unpacks it into `~/Library/Caches/deckhand/cef/<version>/`; a wrong checksum stops
-  the build. The download is about 135 MB; the framework adds about 340 MB to the app.
+  the build. The download is about 106 MB; the framework adds about 340 MB to the app.
 - **Cadence:** bump the pin within a week of each stable release with security fixes, and at least
   monthly. A stale pin is an unpatched browser that agents point at arbitrary sites.
+- **The weekly check:** `scripts/check-cef-pin.py` compares the pin with CEF's build index
+  (`.github/workflows/cef-pin.yml`: Mondays, and by hand). It fails when the pinned build is over
+  30 days old, when a newer stable build has been out for over 7 days, or when the index doesn't
+  answer. Newer means built later, with a higher Chromium version: the index doesn't say what a
+  build fixes, so each one counts as having security fixes.
+- **Which build:** of the versions Chrome still updates (Stable and Extended Stable), the one CEF
+  built last, which need not have the highest number: Extended Stable gets security fixes after
+  Chrome has left a higher version behind.
+  The check does not see that a pinned line has ended until its build is 30 days old. Chrome's
+  [release notes](https://chromereleases.googleblog.com/) say what a version fixes, and which flaws
+  are being exploited.
 - **A bump:** edit VERSION, build, run the browser scenes (`tests/scripts/browser.sh`), check the
   release notes for C API changes (the `cef_api_hash` check at init fails loudly on a mismatch),
   and recheck the §2.3.1 feature names.

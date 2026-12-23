@@ -264,7 +264,7 @@ export function installed(harness) {
 /** An agent's icon: `agy` is Antigravity to the user. */
 export const iconOf = (id) => (id === "agy" ? "antigravity" : HARNESSES.some(([own]) => own === id) ? id : "terminal");
 
-/** How each agent is installed by hand (`src/core/harness_manifest.odin`). Google's agy the core installs itself. */
+/** How each agent is installed by hand (`src/core/harness_manifest.odin`): only where there is none, since another way in than its own makes a second copy. Google's agy the core installs itself. */
 const INSTALL = {
   pi: "curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh",
   claude: "curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash",
@@ -278,10 +278,10 @@ const SIGN_IN = { pi: "Sign in with /login in a pi tab.", claude: "Sign in with 
  * that is ready or still looked for.
  * @returns {{ text: string, command?: string, installs?: boolean } | null}
  */
-export function needOf({ id, installed: here, pending, state, signed_out }) {
+export function needOf({ id, installed: here, pending, state, signed_out, update_command: command, update_note: note }) {
   if (pending) return null;
   if (!here) return id === "agy" ? { text: "Downloaded from Google and checked. You are asked first.", installs: true } : { text: "Run this in a terminal.", command: INSTALL[id] };
-  if (state === "too_old") return id === "agy" ? { text: "This version is too old for Deckhand.", installs: true } : { text: "This version is too old for Deckhand.", command: INSTALL[id] };
+  if (state === "too_old") return id === "agy" ? { text: "This version is too old for Deckhand.", installs: true } : { text: `This version is too old for Deckhand. ${note || (command ? "Run this in a terminal" : "Update it the way you installed it")}.`, ...(command && { command }) };
   return signed_out ? { text: SIGN_IN[id] ?? "Sign in in its first tab." } : null;
 }
 

@@ -10,14 +10,9 @@ import { iconOf, installed, needOf } from "./model.js";
 /** @param {string} text */
 const small = (text) => Text.new(text).size("sm").ink("muted").wrap();
 
-/** Copies how to install or update an agent: as the core would do it for the way it was installed, when it says so. */
-async function copyCommand(view, one, command) {
-  let found = command;
-  if (one.state === "too_old") {
-    const { data } = await view.send({ type: "get_state" });
-    found = data?.focus?.agents?.find(({ id }) => id === one.id)?.command || command;
-  }
-  view.cx.write_to_clipboard(found);
+/** Copies how to install or update an agent. */
+function copyCommand(cx, command) {
+  cx.write_to_clipboard(command);
   toast("Copied: run it in a terminal, then Check again");
 }
 
@@ -38,7 +33,7 @@ function agent(view, one) {
     )
     .child(StatusPill.new(...installed(one)))
     .when(Boolean(need?.installs), (it) => it.child(Button.new(`setup-install-${one.id}`).label("Install agy…").size("sm").on_click(() => void view.send({ type: "install_agy" }))))
-    .when(Boolean(need?.command), (it) => it.child(Button.new(`setup-copy-${one.id}`).label(one.installed ? "Copy update command" : "Copy install command").size("sm").on_click(() => void copyCommand(view, one, need?.command ?? ""))));
+    .when(Boolean(need?.command), (it) => it.child(Button.new(`setup-copy-${one.id}`).label(one.installed ? "Copy update command" : "Copy install command").size("sm").on_click((_, cx) => copyCommand(cx, need?.command ?? ""))));
 }
 
 export function agents(view) {

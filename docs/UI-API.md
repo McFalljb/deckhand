@@ -225,6 +225,9 @@ browser gets no dock roots, sources or mount paths.
   `{project_id, target_project_id, linked}` to set the mutual link.
 - `settings.harnesses[].pending` is true while the login shell is still being asked where that
   harness is: `installed` is true meanwhile, and settles once `pending` is false.
+- `settings.harnesses[].update_command` and `update_note` are there while `update_available`, on the
+  Mac only: how the copy that was found is updated (`nix profile upgrade pi`), and why Deckhand cannot
+  tell or run it. Without a command there is none to offer: an installer would add a second copy.
 - `settings.harnesses[]` includes `flag_count`, `instruction_mode` and `global_tools` plus
   `project_tools` when resolved, each with `skills`, `subagents`, `extensions` and `mcp` counts.
   `tools.instructions.plans[].mode` is the same override. `tools.catalog` includes

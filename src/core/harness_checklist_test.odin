@@ -6,7 +6,9 @@ package core
 // one process, after Install agy's command refreshed the checklist from its test).
 
 import "base:runtime"
+import "core:fmt"
 import "core:mem"
+import "core:strings"
 import "core:testing"
 import cw "../corewire"
 
@@ -44,6 +46,31 @@ rows_pi_there: bool
 // checklist again each time the window opens Settings or the setup sheet, and when it asks again
 // there (Refresh settings files: set_focus settings), as the window's own bridge did in process.
 // An install that ended elsewhere (a terminal's) shows then.
+@(test)
+harness_rows_say_how_this_copy_updates :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	saved := harness_facts_probe
+	defer {
+		harness_facts_probe = saved
+		harness_checklist_refresh(bump = false)
+	}
+	harness_facts_probe = proc() -> Harness_Facts {
+		f: Harness_Facts
+		f.installed[.Pi], f.bin[.Pi], f.real[.Pi], f.version[.Pi] = true, "/u/.pi/agent/bin/pi", "/nix/store/abc-pi-1.3.2/bin/pi", "1.3.2"
+		f.installed[.Claude], f.bin[.Claude], f.real[.Claude], f.version[.Claude] = true, "/u/.local/bin/claude", "/u/.local/share/mise/installs/claude-code/2.1.100/bin/claude", "2.1.100"
+		return f
+	}
+	harness_checklist_refresh(bump = false)
+	mac, _ := ui_view_json(&state, "settings", {}, ui_cp_now())
+	of :: proc(text: string, h: Harness, field: string) -> string {return json_path(text, fmt.tprintf("harnesses.%d.%s", int(h), field))}
+	testing.expect_value(t, of(mac, .Pi, "update_command"), "nix profile upgrade pi")
+	testing.expect_value(t, of(mac, .Pi, "update_note"), "Installed with nix: update it there")
+	testing.expect(t, !strings.contains(mac, `/claude update"`) && strings.has_prefix(of(mac, .Claude, "update_note"), "Installed with mise"), of(mac, .Claude, "update_note"))
+	web, _ := ui_view_json(&state, "settings", {web = true}, ui_cp_now())
+	testing.expect_value(t, of(web, .Pi, "update_available"), "true")
+	testing.expect(t, !strings.contains(web, "update_command") && !strings.contains(web, "update_note"), "nothing of this Mac's to a browser")
+}
+
 @(test)
 harness_rows_for_a_window_apart :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)

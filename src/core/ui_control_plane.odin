@@ -109,6 +109,7 @@ Ui_Cp_Harness :: struct {
 	id, name:        string, // the Harness enum's wire name ("pi", "claude", "codex", "agy", "copilot")
 	state:           string, // its checklist row's state ("" = not checked yet)
 	version:         string,
+	update_command, update_note: string, // too old: how the copy there is updates, and why Deckhand cannot say or run it ("" = none)
 	installed:       bool,
 	pending:         bool, // the login shell is still being asked where it is: installed is not known yet
 	signed_out:      bool, // Codex: `codex login status` said signed out
@@ -1242,6 +1243,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> ([]Ui_Cp_Harness, bool) {
 			x.state = enum_wire_name(it.state)
 			x.version = strings.clone(it.version, context.temp_allocator)
 			x.installed = it.state != .Missing
+			if it.state == .Too_Old do x.update_command, x.update_note = strings.clone(it.command, context.temp_allocator), strings.clone(it.note, context.temp_allocator)
 			break
 		}
 		// The local replica does not receive the hub checklist. Use the same

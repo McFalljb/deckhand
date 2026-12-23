@@ -3732,6 +3732,17 @@ impl Window {
         self.active.get()
     }
 
+    // DECKHAND: for a scene script, whose window never takes the keyboard from the user.
+    /// From now on the window is as if the operating system had given it the keyboard, or taken it away.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_activation(&mut self, active: bool, cx: &mut App) {
+        self.active.set(active);
+        self.activation_observers
+            .clone()
+            .retain(|callback| callback(self, cx));
+        self.refresh();
+    }
+
     /// Returns whether this window is considered to be the window
     /// that currently owns the mouse cursor.
     /// On mac, this is equivalent to `is_window_active`.

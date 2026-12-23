@@ -2618,7 +2618,8 @@ project when no session is open. Use **Session** to go back.
   On web and phone, use an existing project. If you see recent folder names, the rows
   are disabled: open, promote or remove a recent folder at your Mac.
 - **The checkout** appears in the header when known. **Changes** opens the session's
-  [Changes tab](#the-changes-tab).
+  [Changes tab](#the-changes-tab). In the Mac window the branch's name opens a menu: the other
+  checkouts, what to do in this one, and [its branches](#branches-fetch-pull-and-push).
 - **Explorer**: type part of a name or path in **Filter files** to find files in the whole
   checkout. Enter opens the best match; ↓ goes to the list. With no project, **Open a project**
   is offered.
@@ -2831,9 +2832,56 @@ section is about the Changes tab in a browser.
 - **Refresh** reads the changes again. The tab also refreshes by itself when files change
   (after a short pause) and when you switch to it; "Refreshing…" shows only if it takes a moment.
 
-Deckhand's own git reads never run your repository's hooks; only Commit does. Reading the changes
+Deckhand's own git reads never run your repository's hooks; only Commit and what you do with
+[branches](#branches-fetch-pull-and-push) do. Reading the changes
 does run the repository's configured clean filters (for example git-lfs) on changed files, as
 `git status` does in a terminal.
+
+### Branches, fetch, pull and push
+
+In the Mac window's IDE, click the branch in the header, or run **Switch branch…**. Type to search.
+
+- Choose a branch to switch to it. The newest are first. One of a remote gets a branch of its own that follows it.
+  A branch that another checkout is on is under **Other checkouts**: choosing it takes the IDE there.
+- **New branch…** starts here or at another branch, and Git says at once whether it takes the name.
+  **Delete a merged branch…** lists only those whose commits are all in the branch you are on.
+- Nothing is forced or stashed. If something would write over changes that are not committed, or over files
+  that Git ignores, you see which files are in the way and nothing is done. While a file of the checkout has unsaved text, nothing that changes
+  files runs; **Save all** is offered. If an agent is working in the checkout, you are asked first.
+- What you press is about what you saw. If the branch or its commits are others by then, because an agent or a
+  terminal changed them, nothing is done and you are told what is different.
+
+Beside the branch is how far it is from the one it follows (**↑** yours, **↓** theirs) and a button for
+the next step: **Publish**, **Push**, **Pull** or fetch. **…** (**Fetch, pull or push…**) has all of them.
+
+- **Only your press reaches the network.** The numbers are as of the last fetch. A fetch, pull or push
+  shows how far it is and can be stopped.
+- **Pull** only moves the branch forward. If both sides have commits, you choose to **Merge** or to
+  **Rebase**. If that ends in a conflict, it stays as Git leaves it, for you or an agent to settle, with
+  **Abort** to go back to before. **Abort** is refused while it would take back other changes too, or while
+  Git keeps changes put away for it: finish in a terminal then.
+- **Push** never forces, and goes where Git's settings send the branch (`pushRemote`, a remote's `push`). If they
+  lead nowhere, the menu says why. If the other side has commits you don't, pull first. **Publish** makes the
+  branch there and follows it.
+- **Signing in** is Git's: its credential helper and your SSH agent. Deckhand never asks for a password.
+  When Git needs one, open a terminal from the message and sign in there once.
+- Switching, pulling and pushing run your repository's hooks, as they would in a terminal. Settings that would make
+  them do more (other branches, tags, submodules, stashes) do not count here.
+
+### History and blame
+
+**History** in the Mac window's IDE has the commits of the branch, newest first. Search by words of the message,
+an author or the start of a hash. Choose a commit for its message and files, and a file for what the commit did
+to it, in the big area. **Esc** goes back a step. The copy button copies the whole hash.
+**Show the history of this file**, in the editor's menus and the palette, has the commits of one file, also under
+the names it had before.
+
+**Blame the line at the cursor** shows who wrote it, how long ago, and the commit's first line behind it;
+**Blame every line** has the author beside the lines instead. Both are off until you ask, and off again
+after a restart. Lines you have not committed say so, saved or not. Rest the mouse on it for more, and
+click it, or run **Show the commit of this line**, to see the commit. They are in the editor's **…** menu, under
+Edit › Git and in the palette. Files that may hold credentials show no blame and no diff, and files that a Git
+filter changes (Git LFS) no blame.
 
 ## The Settings page
 
@@ -5848,6 +5896,13 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Previous change | ⌥⇧F5 or ⇧F7 there | |
 | Revert change at cursor |  | puts the lines back as they are staged, or as in the last commit |
 | Stage or unstage change at cursor |  | |
+| Switch branch… |  | the branches and checkouts, and a new branch ([Branches](#branches-fetch-pull-and-push)) |
+| Fetch, pull or push… |  | what can be done now with the other side |
+| Show history |  | the commits of the branch ([History](#history-and-blame)) |
+| Show the history of this file |  | |
+| Blame the line at the cursor |  | who wrote it, when and why; again: no more |
+| Blame every line |  | the same beside each line |
+| Show the commit of this line |  | |
 | Files | ⇧⌘E | the IDE's Explorer, with the keyboard in its list |
 | Sessions and projects |  | return to Session mode |
 | Project tools, Project settings |  | the current project’s tools, or its session defaults and files |

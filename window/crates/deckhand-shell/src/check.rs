@@ -52,6 +52,7 @@ impl HostApi for Nobody {
 
     fn look(&self, _: serde_json::Value, _: crate::Finds, _: &mut App) {}
     fn replace(&self, _: serde_json::Value, _: crate::Finds, _: &mut App) {}
+    fn git(&self, _: serde_json::Value, _: crate::Finds, _: &mut App) {}
 }
 
 impl Shell {

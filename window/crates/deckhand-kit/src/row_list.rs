@@ -53,6 +53,8 @@ pub struct ListRow {
     pub acts: bool,
     /// It is left out of what is done to the others: drawn as it is, muted. A heading is so by what is in it.
     pub off: bool,
+    /// Muted, at the row's end, and never cut: how long ago it was.
+    pub trail: Option<SharedString>,
 }
 
 /// Something that can be done to a row. It is shown on the row that is pointed at, and on the selected one.
@@ -394,6 +396,7 @@ impl RowList {
             )
             .children(row.detail.clone().map(|detail| div().flex_1().min_w_0().truncate().text_size(px(t.xs)).font_weight(FontWeight::NORMAL).text_color(muted).child(detail)))
             .children(row.count.map(Badge::count))
+            .children(row.trail.clone().map(|trail| div().flex_none().text_size(px(t.xs)).text_color(muted).child(trail)))
             .when(!buttons.is_empty(), |this| {
                 let shown = h_flex().absolute().right_0().top_0().h_full().px(px(s.xs)).rounded(cx.kit().radius_sm()).bg(ground).children(buttons);
                 this.child(shown.when(!selected, |this| this.invisible().group_hover(GROUP, |style| style.visible())))

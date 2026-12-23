@@ -1033,9 +1033,15 @@ describe("the branch, and the other side", () => {
     await settle();
     last(form(), "on_submit")(cx);
     expect([words(form()), last(form(), "submit_disabled"), asked()]).toEqual([["Git takes no branch of this name"], true, []]);
+    let late = (_: any) => {};
+    const says = gitSays.git_name;
+    gitSays.git_name = () => new Promise((resolve) => (late = resolve));
     name.set_value("a..");
-    name.set_value("good"); // before the word on the other came
+    gitSays.git_name = says;
+    name.set_value("good");
     expect(last(form(), "submit_disabled")).toBe(true);
+    await settle();
+    late({ problem: "Git takes no branch of this name" });
     await settle();
     expect(last(form(), "submit_disabled")).toBe(false);
     from.set_value("from:wip");

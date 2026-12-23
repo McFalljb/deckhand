@@ -256,6 +256,34 @@ mod tests {
         assert_eq!(end(ask(&acts, json!({"do": "force", "root": root}), &[], cx)).await["ok"], false);
     }
 
+    // A fetch takes a while: what is typed by then is not to be pulled under.
+    #[gpui_kit::test]
+    async fn text_typed_during_the_fetch_stops_the_pull(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (repo, hub) = (Repo::new(), tempfile::tempdir().unwrap());
+        let root: PathBuf = repo.path("").components().collect();
+        let file = repo.write("a", "1\n");
+        repo.commit();
+        repo.git(&["init", "-q", "--bare", hub.path().to_str().unwrap()]);
+        repo.git(&["remote", "add", "origin", hub.path().to_str().unwrap()]);
+        repo.write("a", "2\n");
+        repo.commit();
+        repo.git(&["push", "-q", "-u", "origin", "HEAD:main"]);
+        repo.git(&["reset", "-q", "--hard", "HEAD^"]);
+        let (found, finds) = async_channel::unbounded();
+        let asked = std::cell::Cell::new(0);
+        let typed = move |_: &App| {
+            asked.set(asked.get() + 1);
+            if asked.get() == 1 { vec![] } else { vec![file.to_str().unwrap().to_owned()] }
+        };
+        let acts = Acts::default();
+        cx.update(|cx| acts.start(json!({"do": "pull", "root": root}), found, typed, cx));
+        let said = end(finds).await;
+        assert_eq!((&said["kind"], &said["files"], &said["state"]["behind"]), (&json!("unsaved"), &json!(["a"]), &json!(1)), "{said}");
+        assert_eq!(std::fs::read_to_string(repo.path("a")).unwrap(), "1\n");
+        assert_eq!(end(ask(&acts, json!({"do": "pull", "root": root}), &[], cx)).await["state"]["behind"], 0);
+    }
+
     #[cfg(unix)]
     #[gpui_kit::test]
     async fn one_thing_runs_in_a_checkout_until_it_ends_or_is_stopped(cx: &mut TestAppContext) {

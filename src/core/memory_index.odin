@@ -1010,14 +1010,7 @@ memory_migrate_v12_to_v13 :: proc(db: ^sq.DB, roots: []Memory_Notes_Root) -> str
 			if rc != sq.ROW do return strings.clone_from_cstring(sq.errmsg(db), context.temp_allocator)
 			p := sq.column_text(st, 0)
 			if p == "" do continue
-			for r in roots {
-				if within(p, r.dir) {
-					if memory_archived_path(p, r.dir, r.kind) {
-						append(&paths, strings.clone(p, context.temp_allocator))
-					}
-					break
-				}
-			}
+			if memory_archived_in_roots(p, roots) do append(&paths, strings.clone(p, context.temp_allocator))
 		}
 		if len(paths) > 0 {
 			del_fts, e0 := sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
@@ -1406,7 +1399,15 @@ memory_rel_title :: proc(real, base_real: string) -> string {
 memory_archived_path :: proc(path, root, kind: string) -> bool {
 	if kind != "memory" || len(path) <= len(root) do return false
 	rel := strings.to_lower(path[len(root):], context.temp_allocator)
-	return rel == "/memory.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/")
+	return rel == "/memory.md" || rel == "/archive.md" || rel == "/forgotten.md" || rel == "/daily" || strings.has_prefix(rel, "/daily/")
+}
+
+@(private = "file")
+memory_archived_in_roots :: proc(path: string, roots: []Memory_Notes_Root) -> bool {
+	for r in roots {
+		if within(path, r.dir) do return memory_archived_path(path, r.dir, r.kind)
+	}
+	return false
 }
 
 @(private = "file")
@@ -3059,7 +3060,8 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		append(&to_index, s)
 	}
 	// Subagent rows are removed ONLY when lstat fails or the file has aged past retention,
-	// never because a walk was truncated. Non-subagent removals remain gated on !scan_truncated.
+	// never because a walk was truncated. Other removals remain gated on !scan_truncated, except
+	// notes excluded by path (memory_archived_path), which no walk ever reports.
 	to_remove := make([dynamic]string, context.temp_allocator)
 	for p, prev in existing {
 		if p in live do continue
@@ -3073,7 +3075,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 					append(&to_remove, p)
 				}
 			}
-		} else if !scan_truncated {
+		} else if !scan_truncated || memory_archived_in_roots(p, job.notes_roots[:]) {
 			append(&to_remove, p)
 		} else if contributes(prev.harness, prev.account_id, job.chosen_claude) {
 			// A truncated unrelated walk still inhibits deletion. A retained stale

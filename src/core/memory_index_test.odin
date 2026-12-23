@@ -1742,6 +1742,74 @@ memory_index_linked_tools_do_not_consume_limits :: proc(t: ^testing.T) {
 	testing.expectf(t, r.ok && json_path(r.data, "rows.#") == "1" && strings.contains(r.data, "own_only"), "%s %s", r.error, r.data)
 }
 
+// ARCHIVE.md and FORGOTTEN.md stay on disk for forget, undo and the write guard, but no read route
+// returns their text, and rows an older index holds go away with an ordinary sync (truncated walk too).
+@(test)
+memory_archive_and_forgotten_notes_are_never_read_back :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
+	context.allocator = runtime.heap_allocator()
+	h := mem_home(t, "archive-reads")
+	state.settings.atlas_learns = true
+	ui, atlas := Caller{kind = .UI}, Caller{kind = .Control}
+
+	remember :: proc(t: ^testing.T, text: string, caller: Caller) -> string {
+		r := run_command(Remember{text = text, target = "recall"}, caller)
+		if !testing.expectf(t, r.ok, "remember: %s", r.error) do return ""
+		o, _ := mem_parse_data(t, r.data)
+		id, _ := o["id"].(json.String)
+		return string(id)
+	}
+	remember(t, "Deploys use the live_note_canary runner", ui)
+	for op in ([]string{"archive", "forget"}) {
+		id := remember(t, fmt.tprintf("Deploys use the %s_op_canary runner", op), ui)
+		r := run_command(Memory_Curate{op = op, id = id, version = 1}, ui)
+		testing.expectf(t, r.ok, "%s: %s", op, r.error)
+	}
+	mem_dir := fs_real(fmt.tprintf("%s/memory", h.notes))
+	archive, _ := os.read_entire_file(fmt.tprintf("%s/ARCHIVE.md", mem_dir), context.temp_allocator)
+	forgotten, _ := os.read_entire_file(fmt.tprintf("%s/FORGOTTEN.md", mem_dir), context.temp_allocator)
+	testing.expect(t, strings.contains(string(archive), "archive_op_canary") && strings.contains(string(archive), "forget_op_canary"))
+	testing.expect(t, strings.contains(string(forgotten), "forget_op_canary"))
+
+	expect_unread :: proc(t: ^testing.T, caller: Caller) {
+		mem_hits(t, {query = "live_note_canary"}, caller, 1)
+		for canary in ([]string{"archive_op_canary", "forget_op_canary", "stale_row_canary"}) {
+			mem_hits(t, {query = canary}, caller, 0)
+			r_q := run_command(Memory_Query{sql = fmt.tprintf("SELECT title, body FROM memories WHERE instr(body, '%s') > 0", canary)}, caller)
+			testing.expectf(t, r_q.ok && json_path(r_q.data, "rows.#") == "0", "memory_query %s: %s %s", canary, r_q.error, r_q.data)
+			r_r := run_command(Memory_Recall{prompt = fmt.tprintf("deploys runner %s", canary), trigger = "post_tool_error"}, caller)
+			testing.expectf(t, r_r.ok && !strings.contains(r_r.data, canary), "memory_recall %s: %s %s", canary, r_r.error, r_r.data)
+		}
+	}
+	mem_rebuild(t, ui, full = false)
+	expect_unread(t, atlas)
+
+	dir_cap := memory_dir_max_entries
+	for truncated in ([]bool{false, true}) {
+		db, oerr := sq.open_readwrite(memory_db_path())
+		if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+		for name in ([]string{"ARCHIVE.md", "FORGOTTEN.md"}) {
+			// The file's real stamp: memory_open would serve the row as fresh.
+			sb, _ := memory_lstat(fmt.tprintf("%s/%s", mem_dir, name))
+			st := stamp_of_stat(&sb)
+			testing.expect_value(t, sq.exec(db, fmt.tprintf(`
+				INSERT OR REPLACE INTO sources(path, kind, account_id, account_label, project_path, title, chunks_complete, mtime_ns, size, inode, updated_at) VALUES
+					('%s/%s', 'memory', '', '', '', 'memory/%s', 1, %d, %d, %d, 1);
+				INSERT INTO chunks(chunk_id, source_path, kind, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES
+					('stale-%s', '%s/%s', 'memory', '', '', '', '2026-12-01', 'memory/%s', 1, 1, 'stale_row_canary');
+				INSERT INTO curated_fts(rowid, title, body) SELECT rowid, title, body FROM chunks WHERE chunk_id = 'stale-%s';
+			`, mem_dir, name, name, st.mtime, st.size, st.inode, name, mem_dir, name, name, name)), "")
+			opened := run_command(Memory_Open{id = fmt.tprintf("stale-%s", name)}, atlas)
+			testing.expectf(t, !opened.ok, "memory_open refuses %s: %s", name, opened.data)
+		}
+		sq.close(db)
+		if truncated do memory_dir_max_entries = 1
+		mem_rebuild(t, ui, full = false)
+		memory_dir_max_entries = dir_cap
+		expect_unread(t, atlas)
+	}
+}
+
 @(test)
 memory_index_archived_case_and_v11_migration :: proc(t: ^testing.T) {
 	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)

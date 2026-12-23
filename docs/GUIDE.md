@@ -3207,7 +3207,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   touch no file) except `memory_read`, which reads a note directly. Without a notes root or
   a connection, none of these tools is available. The shared files live under
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, unbounded `recall/<kind>.md`
-  Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`,
+  Recall tier, `ARCHIVE.md` and `FORGOTTEN.md` (both left out of the search index),
   `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
   with deterministic no-model linting via `skill_lint`, local-user verification via `skill_verify`
   (preview-confirmed execution: default `run_checks: false` runs zero subprocesses, validates

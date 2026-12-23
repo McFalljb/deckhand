@@ -266,9 +266,9 @@ socket_framed_hello :: proc(t: ^testing.T) {
 		n, rn = hs_plain(wtok, `,"framed":true`)
 		testing.expect_value(t, json_path(rn, "result.error"), NO_WINDOW_HERE)
 		hs_close(n)
-		window_door_hub_for_test(allowed = true, without_sshd = true)
+		when TEST_HOOKS do window_door_hub_for_test(allowed = true, without_sshd = true)
 	}
-	defer when ODIN_OS != .Darwin do window_door_hub_for_test(allowed = false, without_sshd = false)
+	defer when ODIN_OS != .Darwin && TEST_HOOKS do window_door_hub_for_test(allowed = false, without_sshd = false)
 	WHO :: "" when ODIN_OS == .Darwin else `,"peer":"hub"`
 	// a process that descends from the core (a tab's program) is no window
 	window_door_pids_for_test(i32(posix.getpid()), 0)

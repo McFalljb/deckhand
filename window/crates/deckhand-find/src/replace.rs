@@ -1055,10 +1055,18 @@ mod tests {
         let acts: Vec<Option<(Act, Step)>> = std::iter::once(None).chain(ACTS.iter().flat_map(|act| STEPS.map(|step| Some((*act, step))))).collect();
         let at = |act: &Option<(Act, Step)>| act.map(|(_, step)| STEPS.iter().position(|one| *one == step));
         let row = |first: &Option<(Act, Step)>| {
-            let (mut done, mut refused, mut kept, mut reached) = (0, 0, 0, Vec::new());
+            let (mut done, mut refused, mut kept, mut same, mut reached) = (0, 0, 0, 0, Vec::new());
             // (two at different steps are the same case whichever is named first)
-            let before = |second: &&Option<(Act, Step)>| at(first) <= at(second);
+            let before = |second: &&Option<(Act, Step)>| second.is_none() || first.is_some() && at(first) <= at(second);
+            // (what the first makes it end before the step of the second is the first by itself, which is run first)
+            let mut alone: Option<Vec<Step>> = None;
             for second in acts.iter().filter(before) {
+                if let (Some((_, step)), Some(steps)) = (second, &alone)
+                    && !steps.contains(step)
+                {
+                    same += 1;
+                    continue;
+                }
                 let case = format!("{first:?}, {second:?}");
                 let dir = tempfile::tempdir().unwrap();
                 let top = dir.path().canonicalize().unwrap();
@@ -1071,6 +1079,7 @@ mod tests {
                 let mut other = Other { own: root.join("in"), top, left: OLD.into(), beside: Vec::new(), texts: Vec::new(), early: false, rest: BTreeMap::new(), count: 0 };
                 other.rest = other.rest();
                 let staged = stage(gate(&root, &nobody, &job.path).unwrap(), &job).unwrap();
+                let from = reached.len();
                 let ended = staged.commit_by(&mut |step| {
                     reached.push(step);
                     for (act, at) in [first, second].into_iter().flatten() {
@@ -1079,6 +1088,7 @@ mod tests {
                         }
                     }
                 });
+                alone.get_or_insert_with(|| reached[from..].to_vec());
                 let (all, now, beside) = (on_disk(&other.top), state(&other.own.join("a.txt")), other.lie_beside());
                 match &ended {
                     Ok(back) => {
@@ -1103,16 +1113,16 @@ mod tests {
                     kept += 1;
                 }
             }
-            (done, refused, kept, reached)
+            (done, refused, kept, same, reached)
         };
         let rows: Vec<_> = std::thread::scope(|scope| {
             let some = acts.chunks(acts.len().div_ceil(8)).map(|some| scope.spawn(|| some.iter().map(row).collect::<Vec<_>>()));
             some.collect::<Vec<_>>().into_iter().flat_map(|some| some.join().unwrap()).collect()
         });
-        let (done, refused, kept) = rows.iter().fold((0, 0, 0), |sum, row| (sum.0 + row.0, sum.1 + row.1, sum.2 + row.2));
+        let (done, refused, kept, same) = rows.iter().fold((0, 0, 0, 0), |sum, row| (sum.0 + row.0, sum.1 + row.1, sum.2 + row.2, sum.3 + row.3));
         let (steps, all) = (STEPS.len(), ACTS.len() * STEPS.len());
-        assert_eq!(done + refused, 1 + all + all * (all + ACTS.len()) / 2, "none, one, and two at each two of {steps} steps");
-        assert!(done > 0 && refused > 0 && kept > 0 && STEPS.iter().all(|step| rows.iter().any(|row| row.3.contains(step))), "{done} {refused} {kept}");
-        println!("{done} done, {refused} left, {kept} with a text kept beside");
+        assert_eq!(done + refused + same, 1 + all + all * (all + ACTS.len()) / 2, "none, one, and two at each two of {steps} steps");
+        assert!(done > 0 && refused > 0 && kept > 0 && STEPS.iter().all(|step| rows.iter().any(|row| row.4.contains(step))), "{done} {refused} {kept}");
+        println!("{done} done, {refused} left, {same} not another case, {kept} with a text kept beside");
     }
 }

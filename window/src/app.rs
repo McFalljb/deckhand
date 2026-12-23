@@ -722,7 +722,7 @@ impl DeckhandApp {
         // (what has the keyboard would take ⌃Tab too: a page, a terminal, an app)
         deckhand_kit::hear_keys_first(move |event, window, cx| window.window_handle() == own && keys.update(cx, |app, cx| app.take_key(event, cx)).unwrap_or(false), cx);
         let closing = app.downgrade();
-        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.may_close(window, cx) && this.has_written(window, cx)).unwrap_or(true));
+        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |this, cx| this.has_written(window, cx) && this.may_close(window, cx)).unwrap_or(true));
 
         #[cfg(all(feature = "test-hooks", unix))]
         {
@@ -1776,32 +1776,36 @@ impl DeckhandApp {
         self.layer.update(cx, |layer, cx| layer.open(notice, window, cx)).is_err()
     }
 
-    /// Closes the window, or else asks the user.
+    /// Closes the window, or else asks the user. What is being written comes first: nothing can be typed between
+    /// the user's yes and the end.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.has_written(window, cx) {
+            return true;
+        }
         let may = self.may_close(window, cx);
-        if may && self.has_written(window, cx) {
+        if may {
             window.remove_window();
         }
         may
     }
 
     /// Whether nothing is being written of the editor's settings; else the window is closed once it is, which is
-    /// soon, as if that was asked for then: there may be something to lose since.
+    /// soon, as if that was asked for then.
     fn has_written(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing {
             return false;
         }
         let Some(work) = self.editor_work.take().filter(|work| !work.is_ready()) else { return true };
         self.closing = true;
-        // (what the user agreed to lose is what there was then)
-        let loses = |this: &Self, cx: &App| (this.unsaved(), this.job_form(cx).unsaved);
-        let agreed = loses(self, cx);
         cx.spawn_in(window, async move |this, cx| {
             work.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.closing = false;
-                this.leaving &= loses(this, cx) == agreed;
-                this.close(window, cx);
+                // (a yes from before was for what there was then, and the user could go on typing)
+                (this.closing, this.leaving) = (false, false);
+                if !this.close(window, cx) {
+                    cx.activate(true);
+                    window.activate_window();
+                }
             });
         })
         .detach();
@@ -4524,8 +4528,8 @@ mod link_tests {
         assert!(std::fs::read_to_string(dir.path().join(editor_file::NAME)).is_ok_and(|text| text.contains("leave")));
         assert_eq!(prompt(&desk.cx, &view), Some(PromptKey::Quit));
         answer(&mut desk.cx, desk.handle, &view, Choice::Cancel);
-        // … also when the user agreed to lose something else
-        for (agreed, then, asks) in [("edit", "edit unsaved", true), ("edit unsaved", "edit unsaved", false)] {
+        // … also when the user agreed to lose something: a draft that was unsaved then may have more in it since
+        for (agreed, then, asks) in [("edit", "edit unsaved", true), ("edit unsaved", "edit unsaved", true), ("edit unsaved", "edit", false)] {
             form(desk, agreed);
             let _asked = desk.ask_editor(json!({"autosave": "pause"}));
             let notice = QuitNotice { unsaved: vec![], job_draft: agreed != "edit", sessions_run_on: false, then: None };

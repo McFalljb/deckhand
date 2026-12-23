@@ -2088,7 +2088,7 @@ fn optimistic_open(command: &Value) -> Option<(&'static str, &'static str)> {
 #[cfg(target_os = "macos")]
 fn ask_before_quit(window: AnyWindowHandle, app: WeakEntity<DeckhandApp>, cx: &mut AsyncApp) {
     let (ask, asked) = async_channel::unbounded();
-    os::on_quit_event(move || drop(ask.try_send(())));
+    os::on_quit_event(move || _ = ask.try_send(()));
     cx.spawn(async move |cx| {
         while asked.recv().await.is_ok() {
             let heard = window.update(cx, |_, window, cx| app.update(cx, |app, cx| app.quit_from_outside(window, cx)));

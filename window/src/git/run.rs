@@ -85,9 +85,20 @@ pub(super) fn exit(said: &[u8], cut: bool) -> Failed {
     Failed::Exit(redact(String::from_utf8_lossy(&said[from..]).trim()))
 }
 
+/// Git itself. (`/usr/bin/git` of a Mac is a program that looks for it first, each time: that takes longer than
+/// git does for most of what a test asks.)
+#[cfg(test)]
+static GIT: std::sync::LazyLock<std::path::PathBuf> = std::sync::LazyLock::new(|| {
+    let out = Command::new("git").arg("--exec-path").env_remove("DEVELOPER_DIR").output().unwrap();
+    let git = Path::new(String::from_utf8_lossy(&out.stdout).trim()).join("git");
+    if git.is_file() { git } else { "git".into() }
+});
+
 pub fn command() -> Command {
-    #[allow(unused_mut)]
-    let mut git = Command::new("git");
+    #[cfg(not(test))]
+    let git = Command::new("git");
+    #[cfg(test)]
+    let mut git = Command::new(&*GIT);
     // (devbox, which runs the tests, points Apple's git at a developer folder that has none; and no test
     // reads the user's own configuration, or reaches their keys: its home is a folder that is not there)
     #[cfg(test)]

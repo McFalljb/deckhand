@@ -63,10 +63,7 @@ gpui-pre = [
 ]
 quickjs = [
     "dep:rquickjs",
-    "dep:rquickjs-jit",
     "dep:quickjs-jit-stdlib",
-    "dep:reqwest",
-    "dep:tungstenite",
 ]
 webview = [
     "components",
@@ -91,11 +88,12 @@ version = "2.5"
 [dependencies.cap-std]
 version = "4.0.3"
 
-[dependencies.flate2]
-version = "1.1"
-
 [dependencies.fs2]
 version = "0.4"
+
+[dependencies.getrandom]
+version = "0.4"
+features = ["std"]
 
 [dependencies.gpui]
 version = "=0.3.0"
@@ -163,29 +161,16 @@ default-features = false
 [dependencies.jiff]
 version = "1.0"
 
+[dependencies.md-5]
+version = "0.11"
+
 [dependencies.quickjs-jit-stdlib]
 version = "=0.15.0"
 features = [
     "buffer",
-    "crypto",
     "path",
     "url",
     "zlib",
-]
-optional = true
-default-features = false
-
-[dependencies.reqwest]
-version = "0.12.15"
-features = [
-    "charset",
-    "http2",
-    "macos-system-configuration",
-    "multipart",
-    "rustls-tls-native-roots",
-    "socks",
-    "stream",
-    "blocking",
 ]
 optional = true
 default-features = false
@@ -195,16 +180,9 @@ version = "=0.15.0"
 features = [
     "macro",
     "loader",
-    "jit-abi",
 ]
 optional = true
 package = "quickjs-jit"
-
-[dependencies.rquickjs-jit]
-version = "=0.15.0"
-features = ["compiler"]
-optional = true
-package = "quickjs-jit-runtime"
 
 [dependencies.schemars]
 version = "1"
@@ -219,8 +197,11 @@ features = ["derive"]
 [dependencies.serde_json]
 version = "1"
 
+[dependencies.sha1]
+version = "0.11"
+
 [dependencies.sha2]
-version = "0.10"
+version = "0.11"
 
 [dependencies.smallvec]
 version = "1"
@@ -228,20 +209,11 @@ version = "1"
 [dependencies.smol]
 version = "2"
 
-[dependencies.tar]
-version = "0.4"
-default-features = false
-
 [dependencies.tracing]
 version = "0.1.41"
 
-[dependencies.tungstenite]
-version = "0.29"
-features = [
-    "rustls-tls-webpki-roots",
-    "url",
-]
-optional = true
+[dependencies.url]
+version = "2"
 
 [dependencies.usvg]
 version = "0.49"
@@ -256,6 +228,10 @@ version = "1"
 [dependencies.wry]
 version = "0.57.3"
 optional = true
+
+[dependencies.uuid]
+version = "1"
+features = ["v4"]
 
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "0.62"

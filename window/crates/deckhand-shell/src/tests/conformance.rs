@@ -3,8 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use rquickjs::{CatchResultExt, Context, Ctx, Function, Module, Object, Value as Js};
-use rquickjs_jit::JitRuntime;
+use rquickjs::{CatchResultExt, Context, Ctx, Function, Module, Object, Runtime, Value as Js};
 use serde_json::{Value, json};
 
 const PRELUDE: &str = include_str!("../../../../../src/js_sandbox/prelude.js");
@@ -27,7 +26,7 @@ fn answer(command: &str) -> String {
 }
 
 /// Runs every job, and says what the engine reports as rejected without a handler.
-fn drain(runtime: &JitRuntime, rejected: &Rc<RefCell<Vec<String>>>) -> Option<String> {
+fn drain(runtime: &Runtime, rejected: &Rc<RefCell<Vec<String>>>) -> Option<String> {
     while runtime.is_job_pending() {
         runtime.execute_pending_job().ok();
     }
@@ -35,8 +34,8 @@ fn drain(runtime: &JitRuntime, rejected: &Rc<RefCell<Vec<String>>>) -> Option<St
 }
 
 #[test]
-fn conformance_fixture_passes_on_quickjs_jit() {
-    let runtime = JitRuntime::builder().build().unwrap();
+fn conformance_fixture_passes_on_the_windows_quickjs() {
+    let runtime = Runtime::new().unwrap();
     // as the sandbox's; the engine built without optimization takes several times as much for a call
     runtime.set_max_stack_size(if cfg!(debug_assertions) { 3 << 19 } else { 256 << 10 });
     let context = Context::full(&runtime).unwrap();

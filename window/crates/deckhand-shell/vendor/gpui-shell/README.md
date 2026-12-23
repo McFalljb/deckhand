@@ -16,4 +16,13 @@ is ours. Upstream has no way to do what Deckhand needs of a runtime that runs th
 - elements with an id that a scene script of Deckhand's can find (`observe_named_elements`), off in an ordinary run;
 - one report for one overrun of a time budget, and no timer shorter than a frame.
 
+And without what Deckhand never runs, which only cost build time and size:
+
+- the compiler to machine code (`quickjs-jit-runtime`, with Cranelift): scripts run in the QuickJS interpreter. With
+  the compiler a first draw took 200 to 500 ms longer, and a panel's drawing was slower even when warm;
+- the clients behind `fetch` and `WebSocket` (`reqwest`, `tungstenite`): the window grants no script the network, so
+  both only ever refused, and still do, before anything else;
+- `src/host.rs` and `src/host/`, the command line that runs, packs and downloads applications;
+- `crypto.subtle` and the rest of WebCrypto (`src/engine/quickjs/standard/crypto.rs` has what the types declare).
+
 To take a new upstream version: copy its `src`, then apply `git diff` of this folder against the last one.

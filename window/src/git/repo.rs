@@ -308,7 +308,10 @@ fn stands(at: &At) -> Result<State, Failed> {
         }
         match target(&branch, &said, &state.remotes, &settings) {
             Ok(mut to) => {
-                to.at = at.commit(&to.known)?;
+                to.at = match &seen.upstream {
+                    Some(upstream) if upstream.known == to.known => upstream.at.clone(),
+                    _ => at.commit(&to.known)?,
+                };
                 if let Some(known) = &to.at {
                     state.unpushed = at.line(&["rev-list", "--count", &format!("{known}..{commit}"), "--"])?.and_then(|count| count.parse().ok());
                 }

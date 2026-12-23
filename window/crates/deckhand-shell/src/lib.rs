@@ -1,5 +1,5 @@
 //! The programmable part of the window: panels in JavaScript over the design system, each provider's
-//! in a QuickJS-JIT runtime of its own.
+//! in a QuickJS runtime of its own.
 //!
 //! [`Shell`] is all of it: a view that draws the layout and the panels in it. The window around it
 //! implements [`HostApi`] (and [`SurfaceHost`], for terminals, editors and pages) and passes on what

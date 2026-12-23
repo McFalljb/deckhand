@@ -436,6 +436,10 @@ claude_restart_with_model :: proc(t: ^testing.T) {
 	run_command(Claude_Turn_Report{tab_id = id, state = "submitted"}, D_SCRIPT)
 	run_command(Claude_Turn_Report{tab_id = id, state = "idle"}, D_SCRIPT)
 	settle()
+	for _ in 0 ..< 500 { 	// (the fake writes it when its machine lets it)
+		if read(got) != "" {break}
+		time.sleep(10 * time.Millisecond)
+	}
 	testing.expect_value(t, strings.trim_right(read(got), "\r\n"), "\x1b[200~/model\x1b[201~")
 	testing.expect(t, !restart_picking(id), "once")
 	testing.expect_value(t, ct.turn, Claude_Turn.Working) // the picker is open: nothing else goes in

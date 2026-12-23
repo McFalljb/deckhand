@@ -1113,6 +1113,14 @@ describe("other machines", () => {
     submit();
     await settled();
     expect(lastSent()).toEqual({ type: "add_project", cwd: "~/work", machine: 8 });
+    // refused there: this Mac's core has a toast for it (`route_toast`), so there is none of the panel's
+    press("folder-machine-8");
+    answers.add_project = { ok: false, error: "no such folder" };
+    panel.prompt.field.set_value("/gone");
+    submit();
+    await settled();
+    expect([toasts, texts().includes("no such folder")]).toEqual([[], true]);
+    panel.prompt.modal.close();
     expect(button("prompt-browse")).toBeUndefined(); // the chooser is this Mac's
     change((v) => v.workspaces.items.push({ id: 20, name: "far", cwd: "/far", machine: 8 }));
     expect([texts().includes("Nothing open"), button("folder-machine-8")]).toEqual([true, undefined]);

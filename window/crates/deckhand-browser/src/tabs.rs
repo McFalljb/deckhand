@@ -120,6 +120,8 @@ pub struct BrowserTabs {
     covered: bool,
     effects: Vec<Effect>,
     asked: HashMap<String, Asked>,
+    /// the tab whose field the user types in, and what the core calls it
+    typing: Option<(u64, &'static str)>,
     next_id: u64,
     facts: HashMap<u64, TabFacts>,
     /// there is a core to ask
@@ -185,6 +187,7 @@ impl BrowserTabs {
             covered: false,
             effects: Vec::new(),
             asked: HashMap::new(),
+            typing: None,
             next_id: 0,
             facts: HashMap::new(),
             linked: true,
@@ -324,6 +327,9 @@ impl BrowserTabs {
         page.close(&mut step);
         self.watches.remove(&tab_id);
         self.shots.remove(&tab_id);
+        if let Some((_, widget)) = self.typing.filter(|(tab, _)| *tab == tab_id) {
+            self.typing(tab_id, widget, false);
+        }
         if self.facts.remove(&tab_id).is_some() {
             self.link.send(out::tab_facts(tab_id, None));
         }
@@ -397,6 +403,9 @@ impl BrowserTabs {
     pub fn link_up(&mut self, cx: &mut Context<Self>) {
         self.new_link(true);
         self.facts.clear();
+        if let Some((tab_id, widget)) = self.typing.take() {
+            self.typing(tab_id, widget, true);
+        }
         let (pages, mut step) = self.split(cx);
         pages.values().filter(|p| p.browser.is_some()).for_each(|p| p.report_all(&mut step));
         self.turn(cx);
@@ -614,6 +623,18 @@ impl BrowserTabs {
     fn id(&mut self) -> String {
         self.next_id += 1;
         format!("{ID}{}", self.next_id)
+    }
+
+    /// A field of the tab's has the keyboard, or no more: that may be said after another one has it.
+    pub(crate) fn typing(&mut self, tab_id: u64, widget: &'static str, has: bool) {
+        let field = Some((tab_id, widget));
+        let command = match (has, self.typing == field) {
+            (true, false) => WindowCommand::FocusTake { widget: widget.into() },
+            (false, true) => WindowCommand::FocusRelease { widget: widget.into() },
+            _ => return,
+        };
+        self.typing = field.filter(|_| has);
+        self.link.send(out::window_command("", &command, true));
     }
 
     /// A command of the user's, through the core, whose record it may change.

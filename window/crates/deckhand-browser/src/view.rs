@@ -49,6 +49,8 @@ struct Fields {
     prompt: Entity<InputState>,
     comment: Entity<InputState>,
     _events: [Subscription; 4],
+    /// which of them has the keyboard, for the core
+    _keys: [Subscription; 4],
 }
 
 pub struct BrowserView {
@@ -163,7 +165,16 @@ impl BrowserView {
                 }
             }),
         ];
-        self.fields = Some(Fields { address, find, prompt, comment, _events });
+        // (the names are the core's: FOCUS_WIDGETS, src/core/commands.odin)
+        let _keys = [(&address, "browser_url"), (&find, "browser_find"), (&prompt, "browser_prompt"), (&comment, "comment_new")].map(|(field, widget)| {
+            cx.subscribe(field, move |view, _, event: &InputEvent, cx| {
+                let (tab_id, has) = (view.tab_id, matches!(event, InputEvent::Focus));
+                if has || matches!(event, InputEvent::Blur) {
+                    view.tabs.update(cx, |tabs, _| tabs.typing(tab_id, widget, has));
+                }
+            })
+        });
+        self.fields = Some(Fields { address, find, prompt, comment, _events, _keys });
     }
 
     /// The fields show what the tab has, while the user is not typing in them.

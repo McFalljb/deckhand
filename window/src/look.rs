@@ -54,27 +54,27 @@ struct Wanted {
 
 /// The folders of the Claude and Codex accounts the user added, as State has them, and whether each was
 /// taken from the list again.
-static ACCOUNTS: Mutex<[Vec<(PathBuf, bool)>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+static ACCOUNTS: Mutex<Accounts> = Mutex::new([Vec::new(), Vec::new()]);
+pub type Accounts = [Vec<(PathBuf, bool)>; 2];
 
-pub fn know_accounts(claude: Vec<(PathBuf, bool)>, codex: Vec<(PathBuf, bool)>) {
-    *ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()) = [claude, codex];
+pub fn know_accounts(accounts: Accounts) {
+    *ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()) = accounts;
 }
 
-/// The Antigravity accounts' (`agy_accounts_file`, src/core/agy_accounts.odin).
-fn antigravity_accounts(data: &Path) -> Vec<PathBuf> {
+/// The Antigravity accounts', and those that were (`agy_accounts_file`, src/core/agy_accounts.odin).
+fn antigravity_accounts(data: &Path) -> Vec<(PathBuf, bool)> {
     let list: Value = std::fs::read(data.join("antigravity/accounts.json")).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
-    list["accounts"].as_array().into_iter().flatten().filter_map(|account| account["dir"].as_str()).map(Into::into).collect()
+    let rows = |name: &str| list[name].as_array().cloned().unwrap_or_default().into_iter();
+    let dir = |said: &Value, removed| said.as_str().map(|dir| (dir.into(), removed));
+    rows("accounts").filter_map(|account| dir(&account["dir"], false)).chain(rows("removedDirs").filter_map(|folder| dir(&folder, true))).collect()
 }
 
 /// What is never shown. It is made anew each time: an account may have come since.
 pub fn guard() -> Guard {
-    let env = Env::process(TEST_HOOKS);
-    let data = user_data_dir().unwrap_or_default();
-    let [claude_accounts, codex_accounts] = ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()).clone().map(|accounts| {
-        // (one that was taken out stays an account as long as a sign-in is there)
-        let signed_in = |dir: &Path| [".credentials.json", ".claude.json", "auth.json"].iter().any(|name| dir.join(name).is_file());
-        accounts.into_iter().filter(|(dir, removed)| !removed || signed_in(dir)).map(|(dir, _)| dir).collect()
-    });
+    guard_of(&Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default(), ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()).clone())
+}
+
+pub fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts]: Accounts) -> Guard {
     Guard::new(&Places {
         home: env.get("HOME"),
         pi: env.get("PI_CODING_AGENT_DIR"),

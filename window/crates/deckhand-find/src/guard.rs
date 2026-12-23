@@ -30,6 +30,8 @@ const DATA_EXTENSIONS: [&str; 10] = [".json", ".jsonl", ".txt", ".yaml", ".yml",
 
 /// Antigravity's sign-in, in a profile's folder.
 const ANTIGRAVITY_SIGN_IN: &str = "antigravity-acp/acp_token.json";
+/// Copilot's folders that hold only secrets.
+const COPILOT_SECRETS: [&str; 2] = ["mcp-oauth-config", "mcp-secrets"];
 
 /// Whose folder it is. In all but pi's only what the user writes there is shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,6 +67,28 @@ impl Agent {
             Self::Copilot => &["config.json", "providers.json", "mcp-config.json", "permissions-config.json", "session-store.db"],
         }
     }
+
+    /// Whether its files are in `dir`: an account that was taken from the list is one as long as they are
+    /// (`folder_account_dirs`, src/core/claude_accounts.odin; `agy_profile_dirs`, src/core/agy_accounts.odin).
+    fn marks(self, dir: &Path) -> bool {
+        let has = |names: &[&str]| names.iter().any(|name| dir.join(name).is_file());
+        match self {
+            Self::Codex => has(&["auth.json"]) || dir.join("sessions").is_dir(),
+            Self::Antigravity => has(&[ANTIGRAVITY_SIGN_IN, "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity/installation_id"]),
+            _ => has(self.sign_ins()),
+        }
+    }
+}
+
+/// pi's folder, as pi and the core read `PI_CODING_AGENT_DIR` (`pi_agent_dir`, src/core/settings_files.odin):
+/// `~` is the home folder, and one that is not whole is not taken.
+pub fn pi_dir(home: &Path, said: Option<&str>) -> PathBuf {
+    let said = said.map(|said| match said.strip_prefix('~') {
+        Some("") => home.into(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(said),
+    });
+    said.filter(|dir| dir.is_absolute()).unwrap_or_else(|| home.join(".pi/agent"))
 }
 
 fn pi_hides(rel: &str) -> bool {
@@ -124,10 +148,10 @@ pub struct Places {
     pub config: Option<String>,
     /// Deckhand's data folder.
     pub data: PathBuf,
-    /// The folders of the accounts the user added.
-    pub claude_accounts: Vec<PathBuf>,
-    pub codex_accounts: Vec<PathBuf>,
-    pub antigravity_accounts: Vec<PathBuf>,
+    /// The folders of the accounts the user added, and whether each was taken from the list again.
+    pub claude_accounts: Vec<(PathBuf, bool)>,
+    pub codex_accounts: Vec<(PathBuf, bool)>,
+    pub antigravity_accounts: Vec<(PathBuf, bool)>,
 }
 
 /// What is in `folder` under a name that starts so, whatever it is.
@@ -140,7 +164,8 @@ pub struct Guard {
     /// The home folder as it is said and as it is.
     user: Vec<String>,
     homes: Vec<Home>,
-    files: Vec<String>,
+    /// Hidden whole, with all that is in them if they are folders.
+    secrets: Vec<String>,
     /// The sign-in files themselves: one may have another name too (a hard link).
     ids: HashSet<(u64, u64)>,
     /// By folder: the agents' folders it is in, by the sign-in files that are in those.
@@ -154,7 +179,7 @@ impl Guard {
             let said = said.as_deref()?;
             Some(said.strip_prefix("~/").map_or_else(|| said.into(), |rest| user.join(rest))).filter(|dir: &PathBuf| dir.is_absolute())
         };
-        let mut dirs = vec![(folder(&places.pi).unwrap_or_else(|| user.join(".pi/agent")), Agent::Pi)];
+        let mut dirs = vec![(pi_dir(&user, places.pi.as_deref()), Agent::Pi)];
         for (said, usual, agent) in [(&places.claude, ".claude", Agent::Claude), (&places.codex, ".codex", Agent::Codex), (&places.copilot, ".copilot", Agent::Copilot)] {
             dirs.extend(folder(said).map(|dir| (dir, agent)));
             dirs.push((user.join(usual), agent));
@@ -162,7 +187,7 @@ impl Guard {
         dirs.extend(folder(&places.config).map(|dir| (dir.join(".copilot"), Agent::Copilot)));
         dirs.push((user.join(".gemini"), Agent::Antigravity));
         for (accounts, agent) in [(&places.claude_accounts, Agent::Claude), (&places.codex_accounts, Agent::Codex), (&places.antigravity_accounts, Agent::Antigravity)] {
-            dirs.extend(accounts.iter().filter(|dir| dir.is_absolute()).map(|dir| (dir.clone(), agent)));
+            dirs.extend(accounts.iter().filter(|(dir, removed)| dir.is_absolute() && (!removed || agent.marks(dir))).map(|(dir, _)| (dir.clone(), agent)));
         }
         // and those the core finds by itself, which hold a sign-in
         let config = folder(&places.config).unwrap_or_else(|| user.join(".config"));
@@ -189,9 +214,13 @@ impl Guard {
         }
         let ids = sign_ins.iter().filter_map(|file| std::fs::metadata(file).ok().filter(Metadata::is_file).and_then(|file| id_of(&file))).collect();
         let user = both(&user);
-        // (one that is the home folder, or above it, would hide everything)
-        let homes = dirs.iter().flat_map(|(dir, agent)| both(dir).into_iter().map(|dir| Home { dir, agent: *agent })).filter(|home| !is_at_or_above(&home.dir, &user)).collect();
-        Self { files: WEB_PUSH.iter().flat_map(|name| both(&places.data.join(name))).collect(), user, homes, ids, marked: Mutex::default() }
+        // (one that is the home folder, or above it, would hide everything, but for pi's: there only secrets are)
+        let homes = dirs.iter().flat_map(|(dir, agent)| both(dir).into_iter().map(|dir| Home { dir, agent: *agent }));
+        let homes = homes.filter(|home| home.agent == Agent::Pi || !is_at_or_above(&home.dir, &user)).collect();
+        let copilots = dirs.iter().filter(|(_, agent)| *agent == Agent::Copilot);
+        let copilots = copilots.flat_map(|(dir, agent)| agent.sign_ins().iter().chain(&COPILOT_SECRETS).map(|name| dir.join(name)));
+        let secrets = WEB_PUSH.iter().map(|name| places.data.join(name)).chain([profiles]).chain(copilots).flat_map(|path| both(&path)).collect();
+        Self { secrets, user, homes, ids, marked: Mutex::default() }
     }
 
     /// Whether a project can be there: not the whole disk, the home folder or what is above it, nor in a
@@ -205,7 +234,7 @@ impl Guard {
     pub fn hides(&self, path: &Path) -> bool {
         let (Some(whole), Some(dir)) = (lower(path), path.parent()) else { return true };
         let name = whole.rsplit('/').next().unwrap_or_default();
-        if names_secret(name) || whole.split('/').any(|part| part == ".git") || self.is_secret_place(&whole) || self.files.contains(&whole) {
+        if names_secret(name) || whole.split('/').any(|part| part == ".git") || self.is_secret_place(&whole) || self.secrets.iter().any(|secret| whole == *secret || under(&whole, secret).is_some()) {
             return true;
         }
         let hidden_in = |home: &Home| under(&whole, &home.dir).is_some_and(|rel| !home.agent.shows(rel));
@@ -237,11 +266,11 @@ impl Guard {
         if !is_at_or_above(&own, &self.user) && !matches!(dir.parent().and_then(Path::to_str), None | Some("/Users" | "/home")) {
             found.extend(dir.parent().map(|parent| self.marked_above(parent)).iter().flat_map(|above| above.iter().cloned()));
             let has = |names: &[&str]| names.iter().any(|name| dir.join(name).is_file());
-            let agent = if has(&[".credentials.json", ".claude.json"]) {
+            let agent = if Agent::Claude.marks(dir) {
                 Some(Agent::Claude)
             } else if has(&["auth.json"]) && (has(&["config.toml", "version.json"]) || dir.join("sessions").is_dir()) {
                 Some(Agent::Codex)
-            } else if has(&[ANTIGRAVITY_SIGN_IN, "antigravity-acp/installation_id", "antigravity-cli/installation_id", "antigravity/installation_id"]) {
+            } else if Agent::Antigravity.marks(dir) {
                 Some(Agent::Antigravity)
             } else {
                 None
@@ -454,7 +483,7 @@ mod tests {
             std::fs::write(&file, "made up").unwrap();
             std::fs::hard_link(&file, project.join(format!("{n}.txt"))).unwrap();
         }
-        let by_hand = |agent: &str| vec![home.join(format!("{agent}-by-hand"))];
+        let by_hand = |agent: &str| vec![(home.join(format!("{agent}-by-hand")), false)];
         let guard = Guard::new(&Places {
             home: home.to_str().map(Into::into),
             codex: home.join("codex-elsewhere").to_str().map(Into::into),

@@ -304,7 +304,7 @@ mod tests {
         const OLD: Schema = Schema { id: 7, steps: &["CREATE TABLE a (n)"] };
         const NEW: Schema = Schema { id: 7, steps: &["CREATE TABLE a (n)", "INSERT INTO a VALUES (1)"] };
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("a.db");
+        let path = folder.path().canonicalize().unwrap().join("a.db"); // (`look` takes no links, and a Mac has one there)
         let other = open(&path, &NEW, Lasts::Crash, Duration::ZERO).unwrap();
         // (it ends without a last word)
         other.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).unwrap();

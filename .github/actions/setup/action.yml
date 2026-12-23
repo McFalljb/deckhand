@@ -110,7 +110,7 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           window/target
-        key: window-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.DECKHAND_NO_CEF }}-${{ hashFiles('window/Cargo.lock', 'window/rust-toolchain.toml', 'window/vendor/**') }}
+        key: window-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.DECKHAND_NO_CEF }}${{ env.WINDOW_PART }}-${{ hashFiles('window/Cargo.lock', 'window/rust-toolchain.toml', 'window/vendor/**') }}
     # cargo goes by a file's time, and a checkout makes every file new: it compiled the vendored crates,
     # and all that uses them, again each time. The cache's key has their contents, so they may look old.
     - name: The vendored crates are as old as the cache

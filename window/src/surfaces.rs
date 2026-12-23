@@ -977,8 +977,8 @@ pub struct Surfaces {
     /// where the editors show who wrote the lines, and git's reading of that, by tab, with the number of the text: the next takes its place
     blames: Blames,
     blaming: HashMap<u64, (u64, Task<()>)>,
-    /// the search for the commit that wrote a line: the last one asked for
-    finding_commit: Option<Task<()>>,
+    /// the search for the commit that wrote a line of a tab, while that is on screen: the last one asked for
+    finding_commit: Option<(u64, Task<()>)>,
     /// what a commit did to a file, while a panel shows it over the tabs
     commit: Option<(CommitFile, Entity<DiffView>, Task<()>)>,
     hunks: HunkWishes,
@@ -1740,6 +1740,8 @@ impl Surfaces {
                 }
             }
         }
+        let shown = self.active_tab();
+        self.finding_commit.take_if(|(tab, _)| *tab != shown); // the user went on
         if tabs {
             self.sync_tabs(&programs, cx);
             self.note_soon(cx);
@@ -2431,21 +2433,22 @@ impl Surfaces {
         let Some(code) = view.code(cx) else { return };
         let (path, row) = (PathBuf::from(path), code.read(cx).cursor(cx).0 - 1);
         let read = blame_of(path.clone(), &code, cx);
-        self.finding_commit = Some(cx.spawn(async move |this, cx| {
+        let finds = cx.spawn(async move |this, cx| {
             let (blame, _) = read.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.active_tab() != tab_id {
-                    return; // the user went on
-                }
-                match blame {
-                    Ok(blame) => match blame.at(row) {
-                        Some(commit) => cx.emit(SurfacesEvent::Commit { path, commit: commit.clone() }),
-                        None => cx.emit(SurfacesEvent::Toast("This line is not committed yet".into())),
-                    },
-                    Err(why) => cx.emit(SurfacesEvent::Toast(why)),
-                }
+            let _ = this.update(cx, |_, cx| match blame {
+                Ok(blame) => match blame.at(row) {
+                    Some(commit) => cx.emit(SurfacesEvent::Commit { path, commit: commit.clone() }),
+                    None => cx.emit(SurfacesEvent::Toast("This line is not committed yet".into())),
+                },
+                Err(why) => cx.emit(SurfacesEvent::Toast(why)),
             });
-        }));
+        });
+        self.finding_commit = Some((tab_id, finds));
+    }
+
+    /// The history is asked for something else.
+    pub fn find_no_commit(&mut self) {
+        self.finding_commit = None;
     }
 
     // ---- a commit's diff ----
@@ -2920,6 +2923,7 @@ impl Surfaces {
         self.comparing.remove(&tab_id);
         self.heads.remove(&tab_id);
         self.blaming.remove(&tab_id);
+        self.finding_commit.take_if(|(tab, _)| *tab == tab_id);
         if self.bases.remove(&tab_id).is_some_and(|of| of.dir.is_some()) {
             self.watch_git(cx);
         }
@@ -4623,25 +4627,25 @@ pub mod tests {
         caret(&mut desk, 1);
         desk.with(|s, _, cx| s.show_commit(6, cx));
         assert_eq!((commits.borrow().len(), desk.toasts.borrow().clone()), (1, vec!["This line is not committed yet".to_owned()]));
-        // who is in another tab by then went on
+        // who is in another tab by then went on, or closed this one
         caret(&mut desk, 2);
-        desk.cx.update(|cx| {
-            desk.surfaces.update(cx, |s, cx| {
-                s.show_commit(6, cx);
-                s.state.home_open = true;
-            })
+        let home = |open: bool| json!({"sections": {"view": {"home_open": open}}}).to_string();
+        desk.with(|s, _, cx| {
+            s.show_commit(6, cx);
+            s.on_state(false, &home(true), cx);
         });
-        desk.cx.run_until_parked();
+        desk.with(|s, _, cx| s.on_state(false, &home(false), cx));
         assert_eq!((commits.borrow().len(), desk.toasts.borrow().len()), (1, 1));
         // a tab that closes is waited for no more
         desk.with(|s, _, cx| {
-            s.state.home_open = false;
             s.toggle_blame(Blames::Line, cx);
             s.read_blame(6, cx);
+            s.show_commit(6, cx);
             assert!(s.blaming.contains_key(&6));
             s.unmount_file(6, false, cx);
             assert!(s.blaming.is_empty());
         });
+        assert_eq!((commits.borrow().len(), desk.toasts.borrow().len()), (1, 1));
     }
 
     #[test]

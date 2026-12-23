@@ -553,8 +553,31 @@ fn a_typed_pair_goes_round_the_selection_and_brackets_find_each_other() {
     // the bracket in the string is none
     select(&mut desk, 5..5);
     assert_eq!(marked(&mut desk), [4, 17]);
+    select(&mut desk, 5..9);
+    assert_eq!(marked(&mut desk), [0; 0], "a selection from there is at no bracket");
+    select(&mut desk, 5..5);
+    assert_eq!(marked(&mut desk), [4, 17]);
     select(&mut desk, 7..7);
     assert_eq!(marked(&mut desk), [0; 0]);
+    // the other half goes with the text: a letter for another, and a whole other text of the same length
+    let other = |desk: &mut Desk, text: &'static str| desk.on(window, |w, cx| editor.update(cx, |e, cx| e.set_value(text, w, cx)));
+    let was = desk.cx.update(|cx| editor.read(cx).text().to_string());
+    other(&mut desk, "(a) b c\n");
+    desk.cx.run_until_parked();
+    assert_eq!(marked(&mut desk), [0, 2]);
+    other(&mut desk, "(a b) c\n");
+    desk.cx.run_until_parked();
+    assert_eq!(marked(&mut desk), [0, 4]);
+    desk.on(window, |w, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_selected_range(4..6, cx);
+            e.replace(" )", w, cx);
+            e.set_selected_range(0..0, cx);
+        })
+    });
+    desk.cx.run_until_parked();
+    assert_eq!(marked(&mut desk), [0, 5]);
+    desk.on(window, |w, cx| editor.update(cx, |e, cx| e.set_value(was, w, cx)));
     // there and back, inside and outside; from between them, to the end
     for (from, to) in [(5, 17), (4, 18), (12, 16), (14, 16)] {
         select(&mut desk, from..from);

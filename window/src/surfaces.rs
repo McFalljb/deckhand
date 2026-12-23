@@ -469,8 +469,8 @@ struct Mounted {
     outline: Outline,
     outlining: Option<Task<()>>,
     symbols: Rc<[Symbol]>,
-    /// the text they are of
-    symbols_of: Rope,
+    /// the text they are of (`DocSync::text_id`); None: none was read yet
+    symbols_of: Option<u64>,
     reading: Option<Task<()>>,
     /// the symbol the caret is in, as those who follow them were told
     symbol_at: Option<usize>,
@@ -521,7 +521,8 @@ enum Waits {
 /// the preview starts at.
 #[derive(Default)]
 struct Outline {
-    of: Rope,
+    /// `DocSync::text_id`
+    of: Option<u64>,
     links: Vec<String>,
     headings: i64,
     blocks: Vec<i64>,
@@ -537,7 +538,6 @@ impl Outline {
             this.add(block, &named);
             this.blocks.push(block.span().map_or(1, |s| text.offset_to_point(s.start).row as i64 + 1));
         }
-        this.of = text;
         this
     }
 
@@ -924,7 +924,7 @@ pub struct Surfaces {
     /// the comparisons with recoverable text that are asked for, by the command's id
     recovering: HashMap<String, WeakEntity<Document>>,
     /// the comparisons with HEAD: the text each is of, and its reading of git, whose place the next one takes
-    heads: HashMap<u64, (Rope, Task<()>)>,
+    heads: HashMap<u64, (u64, Task<()>)>,
     /// what git has of the files in the editors
     bases: HashMap<u64, Base>,
     git_watch: Option<GitWatch>,
@@ -1438,7 +1438,7 @@ impl Surfaces {
         self.outline(tab_id, cx);
         self.read_symbols(tab_id, cx);
         let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
-        if self.heads.get(&tab_id).is_some_and(|(of, _)| of != doc.read(cx).sync().text()) {
+        if self.heads.get(&tab_id).is_some_and(|(of, _)| *of != doc.read(cx).sync().text_id()) {
             self.compare_with_head(tab_id, TYPING, cx);
         }
         let Some(Mounted { doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
@@ -1585,8 +1585,8 @@ impl Surfaces {
     fn outline(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(file) = self.files.get_mut(&tab_id).filter(|f| matches!(f.view, FileView::Markdown(_))) else { return };
         let Some((doc, _)) = &file.doc else { return };
-        let text = doc.read(cx).sync().text().clone();
-        if text == file.outline.of {
+        let (text, id) = (doc.read(cx).sync().text().clone(), doc.read(cx).sync().text_id());
+        if file.outline.of == Some(id) {
             file.outlining = None;
             return;
         }
@@ -1595,7 +1595,7 @@ impl Surfaces {
             let outline = read.await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(file) = this.files.get_mut(&tab_id) {
-                    file.outline = outline;
+                    file.outline = Outline { of: Some(id), ..outline };
                     this.tell(tab_id, cx);
                 }
             });
@@ -2314,7 +2314,7 @@ impl Surfaces {
     fn compare_with_head(&mut self, tab_id: u64, after: Duration, cx: &mut Context<Self>) {
         let Some(Mounted { path, view: FileView::Compare(view, _), doc: Some((doc, _)), .. }) = self.files.get(&tab_id) else { return };
         let (view, path, text) = (view.downgrade(), path.clone(), doc.read(cx).sync().text().clone());
-        let (of, file) = (text.clone(), PathBuf::from(&path));
+        let (of, file) = (doc.read(cx).sync().text_id(), PathBuf::from(&path));
         let wait = cx.background_executor().timer(after);
         let read = cx.background_spawn(async move {
             wait.await;

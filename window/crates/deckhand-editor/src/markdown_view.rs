@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use deckhand_kit::code::same_text;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Rope;
 use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState, TextViewStyle};
@@ -51,6 +52,8 @@ pub struct MarkdownView {
     preview: Entity<TextViewState>,
     /// The text the preview has.
     previewed: Rope,
+    /// Its number (`DocSync::text_id`).
+    previewed_id: u64,
     images: Entity<LocalImages>,
     mode: MarkdownMode,
     focus: FocusHandle,
@@ -64,11 +67,11 @@ impl EventEmitter<MarkdownEvent> for MarkdownView {}
 impl MarkdownView {
     pub fn new(doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let source = cx.new(|cx| CodeEditorView::new(doc.clone(), window, cx).show_toolbar(false));
-        let previewed = doc.read(cx).sync().text().clone();
+        let (previewed, previewed_id) = (doc.read(cx).sync().text().clone(), doc.read(cx).sync().text_id());
         let preview = cx.new(|cx| TextViewState::markdown(&previewed.to_string(), cx));
         let images = cx.new(|cx| LocalImages::new(Places::of_this_user(), HELD_BYTES_MAX, cx));
         let changed = [cx.observe(&doc, |this, _, cx| this.refresh(cx)), cx.observe(&preview, |this, _, cx| this.look_again(cx))];
-        Self { doc, source, preview, previewed, images, mode: MarkdownMode::default(), focus: cx.focus_handle(), finding: None, _changed: changed }
+        Self { doc, source, preview, previewed, previewed_id, images, mode: MarkdownMode::default(), focus: cx.focus_handle(), finding: None, _changed: changed }
     }
 
     pub fn mode(&self) -> MarkdownMode {
@@ -109,11 +112,11 @@ impl MarkdownView {
     /// The preview follows the live text, unsaved edits and all; not while nobody sees it.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.mode == MarkdownMode::Preview {
-            let text = self.doc.read(cx).sync().text().clone();
-            if text != self.previewed {
+            let (text, id) = (self.doc.read(cx).sync().text().clone(), self.doc.read(cx).sync().text_id());
+            if id != self.previewed_id {
                 self.images.update(cx, |i, cx| i.document_changed(cx));
                 self.preview.update(cx, |p, cx| p.set_text(&text.to_string(), cx));
-                self.previewed = text;
+                (self.previewed, self.previewed_id) = (text, id);
             }
             cx.notify();
         }
@@ -183,7 +186,7 @@ impl MarkdownView {
 
     /// The text changed, and its page is there.
     fn look_again(&mut self, cx: &mut Context<Self>) {
-        if self.finding.as_ref().is_some_and(|(_, looked, _)| *looked != self.previewed) && !self.preview.read(cx).is_parsing() {
+        if self.finding.as_ref().is_some_and(|(_, looked, _)| !same_text(looked, &self.previewed)) && !self.preview.read(cx).is_parsing() {
             self.look(false, cx);
         }
     }

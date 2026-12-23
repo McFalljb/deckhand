@@ -478,6 +478,12 @@ impl ScriptHost for Desk<'_> {
             ("screen_hashes", []) => return self.screen_hashes(),
             ("app_waitframe" | "app_waitstatus" | "assert_app_pixel", _) => return self.app_step(verb, &args),
             ("menu", [id]) => return self.menu(id),
+            #[cfg(target_os = "macos")]
+            ("dock_quit", []) => {
+                if !crate::os::quit_event() {
+                    return HostStep::Failed("dock_quit: nobody asks about it: macOS would end the app now".into());
+                }
+            }
             ("tree_dump", [name]) => return self.tree_dump(name),
             _ => {
                 return match self.pane_step(verb, rest) {

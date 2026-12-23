@@ -372,6 +372,11 @@ impl Prompt {
         }
     }
 
+    /// Closing the window again answers it: nothing is lost by that.
+    fn closes_again(&self) -> bool {
+        matches!(self, Self::Quit(q) if !q.loses_work())
+    }
+
     /// Whether `choice` is an answer to it.
     fn takes(&self, choice: Choice) -> bool {
         match (choice, self) {
@@ -702,6 +707,15 @@ impl ProtectedHostLayer {
         self.shown_changed(window, cx);
     }
 
+    /// Asks whether the window may close. Closing again while it says only that the sessions run on is its
+    /// Close Window.
+    pub fn ask_to_close(&mut self, notice: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        if self.armed(cx).is_some_and(|p| p.prompt == notice && p.prompt.closes_again()) {
+            return self.answer(Choice::Approve, window, cx);
+        }
+        self.open(notice, window, cx);
+    }
+
     /// Takes a question back: it was answered elsewhere, or no longer applies.
     pub fn dismiss(&mut self, key: &PromptKey, window: &mut Window, cx: &mut Context<Self>) {
         self.queue.retain(|p| p.prompt.key() != *key);
@@ -922,6 +936,10 @@ impl ProtectedHostLayer {
         if let Prompt::ModPrompt(prompt) = &current.prompt {
             let prompt = prompt.clone();
             return self.on_prompt_key(&prompt, event, window, cx);
+        }
+        // (the menus see no key while a prompt is up)
+        if current.prompt.closes_again() && crate::menubar::quits(&event.keystroke, cx) {
+            return self.answer(Choice::Approve, window, cx);
         }
         let choices = current.prompt.choices();
         let Keystroke { key, modifiers, .. } = &event.keystroke;
@@ -1512,7 +1530,7 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
         Prompt::Quit(q) => column
             .when(!q.unsaved.is_empty(), |el| el.child("These files have unsaved changes. Closing now loses them:").children(q.unsaved.iter().map(|f| div().pl(px(10.)).child(one_line_path(f)))))
             .when(q.job_draft, |el| el.child("The job you are writing is not saved. Closing now loses it."))
-            .when(q.sessions_run_on, |el| el.child("Your sessions keep running: Deckhand's background core keeps your sessions and jobs going after the window closes.")),
+            .when(q.sessions_run_on, |el| el.child(deckhand_kit::read("Your sessions keep running: Deckhand's background core keeps your sessions and jobs going after the window closes."))),
     }
 }
 

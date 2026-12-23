@@ -1449,7 +1449,7 @@ impl DeckhandApp {
             return true;
         }
         let notice = Prompt::Quit(QuitNotice { unsaved, job_draft, sessions_run_on, then: None });
-        self.layer.update(cx, |layer, cx| layer.open(notice, window, cx)).is_err()
+        self.layer.update(cx, |layer, cx| layer.ask_to_close(notice, window, cx)).is_err()
     }
 
     /// Closes the window, or else asks the user.
@@ -1466,8 +1466,7 @@ impl DeckhandApp {
     #[cfg(any(target_os = "macos", test))]
     fn quit_from_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.close(window, cx) {
-            cx.activate(true);
-            window.activate_window();
+            self.machine.come_forward(window, cx);
         }
     }
 
@@ -5427,6 +5426,50 @@ mod link_tests {
         let _link = AppLink::connect(&mut cx, &view);
         cx.update(|cx| view.update(cx, |v, _| v.data_dir = Some(dir.path().into())));
         assert!(cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.may_close(window, cx))).unwrap(), "said already");
+    }
+
+    // docs/GUIDE.md, "How Deckhand runs".
+    #[test]
+    fn quitting_again_closes_the_window_unless_work_is_lost() {
+        use gpui_kit::{InputEvent as _, KeyDownEvent, Keystroke};
+        type Quits = fn(&mut HeadlessAppContext, AnyWindowHandle, &Entity<DeckhandApp>);
+        let key = |cx: &mut HeadlessAppContext, handle: AnyWindowHandle, is_held| {
+            let event = KeyDownEvent { keystroke: Keystroke::parse("cmd-q").unwrap(), is_held, prefer_character_input: false };
+            cx.update_window(handle, |_, window, cx| window.dispatch_event(event.to_platform_input(), cx)).unwrap();
+        };
+        let ways: [(&str, Quits); 3] = [
+            ("the key", |cx, handle, _| _ = cx.update_window(handle, |_, window, cx| window.dispatch_keystroke(Keystroke::parse("cmd-q").unwrap(), cx)).unwrap()),
+            ("the menu", |cx, _, view| cx.update(|cx| view.update(cx, |v, cx| v.run_action(deckhand_kit::action("quit").unwrap(), None, cx)))),
+            ("the Dock", |cx, handle, view| cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.quit_from_outside(window, cx))).unwrap()),
+        ];
+        for (way, quit) in ways {
+            for work in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut cx, handle, view) = open_app_with(Launch::None, None, WINDOW_MIN);
+                let _link = AppLink::connect(&mut cx, &view);
+                cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        v.data_dir = Some(dir.path().into());
+                        v.start_menus(cx);
+                        v.link.set_facts(|f| f.unsaved = if work { vec!["/p/a.rs".into()] } else { vec![] });
+                    })
+                });
+                draw(&mut cx, handle);
+                quit(&mut cx, handle, &view);
+                draw(&mut cx, handle);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}");
+                quit(&mut cx, handle, &view);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}: too soon to have read it");
+                cx.advance_clock(crate::protected::ARM_DELAY);
+                draw(&mut cx, handle);
+                key(&mut cx, handle, true);
+                assert_eq!(prompt(&cx, &view), Some(PromptKey::Quit), "{way}: a key that is still held");
+                quit(&mut cx, handle, &view);
+                cx.run_until_parked();
+                assert_eq!(cx.update_window(handle, |_, _, _| ()).is_err(), !work, "{way}, with work to lose: {work}");
+                assert_eq!(dir.path().join(QUIT_NOTICE_FILE).exists(), !work, "{way}");
+            }
+        }
     }
 
     // A scene script's whole run in this window: its steps reach the core and the panels as the user's

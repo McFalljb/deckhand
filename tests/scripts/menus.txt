@@ -25,13 +25,27 @@ eventually
 assert_state open_sessions.1.comments.# 1
 assert_state open_sessions.1.comments.0.text Keep this menu visible
 assert_state open_sessions.0.comments.# 0
+assert_node inspect-review Review (1)
+assert_no_node inspect-save
 clicknode inspect-review
 eventually
 assert_node inspect-list/"Edit" Edit
 ui_command {"type":"comments_clear","session":$open1}
 eventually
 assert_state open_sessions.1.comments.# 0
+assert_node inspect-review Review (0)
 clicknode inspect-review
+eventually
+assert_no_node inspect-list/*
+# a region of the window can be marked too; Cancel leaves nothing behind
+clicknode inspect-region
+drag 120 190 45 130 held
+eventually
+assert_node inspect-save Save
+clicknode inspect-cancel
+eventually
+assert_no_node inspect-save
+assert_state open_sessions.1.comments.# 0
 # folded away, and back
 clicknode inspect-collapse
 eventually
@@ -54,13 +68,17 @@ assert_state open_sessions.# 2
 rclicknode sessions/"Alpha work*"
 clicknode palette-results/pin
 eventually
-assert_state open_sessions.0.pinned true
+assert_state sidebar.pinned_sessions.# 1
+eventually
+assert_drawn Pinned
 rclicknode sessions/"Alpha work*"
 eventually
 assert_node palette-results/pin Unpin
 clicknode palette-results/pin
 eventually
-assert_state open_sessions.0.pinned false
+assert_state sidebar.pinned_sessions.# 0
+eventually
+assert_not_drawn Pinned
 # Hide: gone from the list until hidden ones are shown too; Show brings it back
 rclicknode sessions/"Alpha work*"
 type hide
@@ -90,4 +108,84 @@ type rename
 clicknode palette-results/rename
 eventually
 assert_drawn Project name
+key a cmd
+type Alpha One
+key enter
+eventually
+assert_node sessions/"Alpha One*" Alpha One|1
+# Cancel keeps the name
+rclicknode more-group-project-$project
+type rename
+clicknode palette-results/rename
+eventually
+assert_drawn Project name
+type Never this
+clicknode overlay-0/"Cancel"
+eventually
+assert_no_node overlay-0/*
+assert_node sessions/"Alpha One*" Alpha One|1
+# ==== a tab's menu: it never closes a tab by itself ====
+command {"type":"focus_session","session":$open0}
+command {"type":"new_shell_tab","session":$open0}
+waitstate 5000 open_sessions.0.tabs.# 2
+rclicknode strip-tab-$strip1
+eventually
+assert_node palette-results/close Close tab
+assert_state open_sessions.0.tabs.# 2
+# Split right: the shell to a pane of its own
+clicknode palette-results/split-right
+waitstate 5000 open_sessions.0.panes.# 2
+assert_state open_sessions.0.panes.1.tabs.0 $strip1
+# Move to next pane: back with the pi tab (its pane left empty collapses)
+rclicknode strip-tab-$strip1
+clicknode palette-results/move-next
+waitstate 5000 open_sessions.0.panes.# 1
+# Split down
+rclicknode strip-tab-$strip1
+clicknode palette-results/split-down
+waitstate 5000 open_sessions.0.panes.# 2
+assert_state open_sessions.0.layout.dir down
+# The agent's tab has a Restart, and no Close tab
+rclicknode strip-tab-$strip0
+eventually
+assert_node palette-results/restart Restart session
+assert_no_node palette-results/"Close tab"
+key escape
+eventually
+assert_no_node overlay-0/*
+# Keep open: a preview tab's (a file opened as a preview)
+command {"type":"open_file","path":"$homedir/code/alpha/notes.md","preview":true}
+waitstate 5000 open_sessions.0.tabs.# 3
+assert_state open_sessions.0.tabs.2.preview true
+rclicknode strip-tab-$strip2
+clicknode palette-results/keep
+waitstate 5000 open_sessions.0.tabs.2.preview <missing>
+# Close tab
+rclicknode strip-tab-$strip2
+clicknode palette-results/close
+waitstate 5000 open_sessions.0.tabs.# 2
+# ==== a file's menu in the Explorer: Rename, on the disk and in the list (the IDE opened with the file) ====
+rclicknode tree/"a.txt"
+clicknode menu-items/"Rename"
+eventually
+assert_drawn New name
+key a cmd
+type b.txt
+key enter
+eventually
+assert_file $homedir/code/alpha/b.txt changed
+eventually
+assert_node tree/"b.txt" b.txt|Actions for b.txt
+assert_no_node tree/"a.txt"
+# ==== Close session, on its row: the core asks while something runs in it ====
+rclicknode sessions/"Plain session*"
+type close
+clicknode palette-results/close
+waitstate 5000 pending_confirmations.# 1
+assert_state open_sessions.# 2
+eventually
+assert_node protected-choice-1 Approve
+clicknode protected-choice-1
+waitstate 6000 open_sessions.# 1
+assert_state open_sessions.0.pi_session_id a1
 quit

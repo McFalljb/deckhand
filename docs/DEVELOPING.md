@@ -380,6 +380,7 @@ CI links the window there with `rust-lld`, debug builds only (a release build al
 | CEF | `vendor/cef/VERSION` |
 | Browser client (`web/`): Vite, TypeScript, Preact, Zustand, Tailwind CSS, xterm.js | `web/package.json`, locked in `web/package-lock.json`; Node 22.18+ |
 | tree-sitter + 13 grammars | lib `v0.27.1`; grammars at pinned tags in `vendor/tree-sitter/` (`VERSIONS`; refresh with `scripts/vendor-tree-sitter.sh`) |
+| tree-sitter (Rust: the window and `crates/`) | 0.27.3 with our change (`vendor/tree-sitter/rust/`; `VERSIONS` says what to do at the next one) |
 
 libghostty-vt's C ABI is not stable yet, and `src/ghostty/ghostty.odin` is hand-written for
 v1.4.0. `./build.sh test` checks struct sizes, offsets and key-enum values against the C headers.

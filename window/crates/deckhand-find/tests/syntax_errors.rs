@@ -4,7 +4,7 @@
 
 use tree_sitter::{Language, Parser};
 
-/// Tree-sitter as published takes 1 to 2 GB for these, in one step at the end that nothing can stop. The window is
+/// Tree-sitter as published takes 1 and 5 GB for these, in one step at the end that nothing can stop. The window is
 /// built with our copy (vendor/tree-sitter/rust; its VERSIONS says what to do when a new version comes), and so are the
 /// editor and the brackets: Cargo allows only one Tree-sitter in a program. No time limit here, which could end it early.
 #[test]

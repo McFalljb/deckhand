@@ -67,6 +67,7 @@ tempfile = "3"
 # - gpui-fast & gpui-pre-macros: Rust 1.98.1 compat (drop once devbox pins rustc >= 1.99); gpui-fast's
 #   HeadlessAppContext can also simulate a visibility change and a display's refresh rate (tests), and
 #   its SystemNotification has the text field and the thread that gpui-fast-macos shows.
+# - tree-sitter: syntax errors take little memory; the core's copy (vendor/tree-sitter/VERSIONS says when it can go).
 # - gpui-fast, gpui-fast-apple & gpui-fast-macos: `image` with the formats the window shows, and `test-support`
 #   (which the release has too, for its off-screen driver) without proptest.
 [patch.crates-io]
@@ -74,6 +75,7 @@ gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
 gpui-fast-macos = { path = "vendor/gpui-fast-macos" }
 gpui-fast = { path = "vendor/gpui-fast" }
 gpui-pre-macros = { path = "vendor/gpui-pre-macros" }
+tree-sitter = { path = "../vendor/tree-sitter/rust" }
 
 # The window binary itself (`deckhand`): W0-C boots GPUI against live deckhand-core-serve here.
 [package]

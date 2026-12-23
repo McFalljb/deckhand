@@ -696,6 +696,25 @@ describe("the explorer's tree", () => {
     expect(named("Tabs", "ide-tabs")[0].args[1]).toEqual(["Explorer", "Changes 1", "History", "Search"]);
   });
 
+  test("a Changes tab with nothing chosen in it has the list of changes beside it, until the user goes elsewhere", async () => {
+    const tabs = (changes: any) => ({ files: { ...FILES, changes: { ...FILES.changes, ...changes } } });
+    const tab = async () => (await settle(), store.getState().ui.ide_tab);
+    answers.changes_list = () => ({ ok: true, data: { root: REPO, files: [] } });
+    start(Ide, { ide_open: true, ide_tab: "tree" }, { ...VIEWS, ...tabs({ selected: 0, repos: [], files: [] }) });
+    expect(await tab()).toBe("tree");
+    show(tabs({ loading: true, files: [] })); // it opened, whoever asked for it
+    expect(await tab()).toBe("tree");
+    show(tabs({}));
+    expect(await tab()).toBe("changes");
+    setUi({ ide_tab: "tree" });
+    show(tabs({ files: CHANGED.slice(1) }));
+    expect(await tab()).toBe("tree");
+    // one that shows a file already asks for none
+    show(tabs({ selected: 0 }));
+    show(tabs({ files: CHANGED.map((file, i) => ({ ...file, selected: i === 0 })) }));
+    expect(await tab()).toBe("tree");
+  });
+
   test("git's word that is still being read is asked for again by one timer, without the files", async () => {
     await open({ ...BESIDE, files: { ...BESIDE.files, changes: { repos: [] } } }); // no Changes tab says it
     timers.clear();

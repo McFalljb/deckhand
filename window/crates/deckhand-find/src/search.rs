@@ -107,6 +107,11 @@ impl Found {
     fn weight(&self) -> usize {
         self.hits.iter().filter_map(|hit| hit.edit.as_ref()).map(|edit| size_of::<Edit>() + edit.old.len() + edit.new.len()).sum()
     }
+
+    /// How much it holds until it is told.
+    fn size(&self) -> usize {
+        self.weight() + self.hits.capacity() * size_of::<Hit>() + self.hits.iter().map(|hit| hit.text.len() + hit.with.as_ref().map_or(0, String::len)).sum::<usize>()
+    }
 }
 
 const TOO_MUCH: &str = "too much for one Undo";
@@ -119,23 +124,21 @@ struct Kept {
 }
 
 impl Kept {
-    /// How much of `file` it takes.
-    fn take(&mut self, file: &mut Found) -> usize {
+    fn take(&mut self, file: &mut Found) {
         let weight = file.weight();
         self.full |= self.size + weight > UNDO_MAX || file.stays == Some(TOO_MUCH);
         if weight == 0 || self.full {
             if weight > 0 {
                 file.stay(TOO_MUCH);
             }
-            return 0;
+            return;
         }
         self.size += weight;
-        weight
     }
 }
 
 /// How much the threads have found that is not told yet. One that is ahead of its turn waits while that is
-/// more than an Undo keeps: most of it would not be replaced.
+/// more than an Undo keeps: most of it would not be replaced, or not even be shown.
 #[derive(Default)]
 struct Ahead {
     /// whose turn it is, and how much is held
@@ -296,15 +299,17 @@ pub fn search(query: &Query, guard: &Guard, stop: &Stop, tell: &mut dyn FnMut(Ve
                 while !over() {
                     let from = next.fetch_add(CHUNK, Ordering::Relaxed);
                     let Some(chunk) = files.get(from..files.len().min(from + CHUNK)).filter(|chunk| !chunk.is_empty()) else { return };
-                    let (mut found, mut kept) = (Vec::new(), Kept::default());
+                    let (mut found, mut kept, mut held) = (Vec::new(), Kept::default(), 0);
                     for rel in chunk.iter().take_while(|_| !over()) {
                         ahead.wait(from / CHUNK, over);
                         if let Some(mut file) = look.file(guard, root, rel) {
-                            ahead.holds(kept.take(&mut file));
+                            kept.take(&mut file);
+                            held += file.size();
+                            ahead.holds(file.size());
                             found.push(file);
                         }
                     }
-                    if send.send((from / CHUNK, found, kept.size)).is_err() {
+                    if send.send((from / CHUNK, found, held)).is_err() {
                         return;
                     }
                 }

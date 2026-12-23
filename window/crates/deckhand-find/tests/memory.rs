@@ -70,19 +70,29 @@ fn a_search_holds_no_more_than_an_undo_would_keep() {
     assert_eq!((all[0].hits.len(), all[0].stays), (1000, None));
     assert!(held < 8 * MB, "{} MB", held / MB);
 
-    // whoever is told is slow: the threads wait, and do not find all the 450 MB meanwhile
+    // whoever is told is slow: the threads wait, and do not find all of it meanwhile
+    let slow = |root: &Path, query: Query| {
+        let mut first = true;
+        most(root, query, &mut |_| {
+            while std::mem::take(&mut first) {
+                let before = NOW.load(Relaxed);
+                std::thread::sleep(Duration::from_millis(500));
+                first = NOW.load(Relaxed) > before;
+            }
+        })
+    };
     let line = "x".repeat(MB / 4);
     let root = project("many", &mut (0..600).map(|n| (format!("{n:03}"), line.clone())));
-    let mut first = true;
-    let (all, held) = most(&root, asks("(x+)", "$1$1".into()), &mut |_| {
-        while std::mem::take(&mut first) {
-            let before = NOW.load(Relaxed);
-            std::thread::sleep(Duration::from_millis(500));
-            first = NOW.load(Relaxed) > before;
-        }
-    });
+    let (all, held) = slow(&root, asks("(x+)", "$1$1".into()));
     let kept = all.iter().filter(|file| file.stays.is_none()).count();
     assert_eq!((all.len(), kept, all[kept].stays), (600, UNDO_MAX / (3 * MB / 4 + 100), Some("too much for one Undo")));
     assert!(all[kept..].iter().all(|file| file.stays.is_some()), "in their order: the first that fit, and none after them");
+    assert!(held < 3 * UNDO_MAX, "{} MB", held / MB);
+
+    // nor what is not even an edit: here some 400 MB of places that are as they would be
+    let lines = "x\n".repeat(10_000);
+    let root = project("same", &mut (0..300).map(|n| (format!("{n:03}"), if n < 32 { "x\n".to_owned() } else { lines.clone() })));
+    let (all, held) = slow(&root, asks("x", "x".into()));
+    assert_eq!((all.iter().map(|file| file.hits.len()).sum::<usize>(), all[0].hits[0].edit.is_none()), (10_000, true));
     assert!(held < 3 * UNDO_MAX, "{} MB", held / MB);
 }
